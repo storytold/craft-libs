@@ -265,14 +265,16 @@ pub(super) struct Writer {
     pub(super) section_styles: Vec<String>,
     /// The page a section starts, for the next top-level block.
     pub(super) pending_start: Option<SecStart>,
-    /// The line number the document's first paragraph starts at (`text:line-number`), until it
-    /// is written; and the paragraph being written's.
+    /// The line number the document's first numbered paragraph starts at (`text:line-number`),
+    /// where a reader takes it, until it is written; and the paragraph being written's.
     pub(super) line_number_start: Option<u32>,
     para_line_number: Option<u32>,
-    /// The document's first paragraph is still to be written; and the start its markup kept
-    /// as read has (see `KeptXml::line_number_start`): it is written as read only with the same.
+    /// The document's first numbered paragraph is still to be written: its markup kept as read
+    /// is written so only while the restart its styles give is the start.
     pub(super) first_para: bool,
-    pub(super) line_number_read: Option<u32>,
+    /// A style kept as read restarts line numbering: a first paragraph written from the model
+    /// says its start, 1 included, over one it may inherit.
+    pub(super) restarts_kept: bool,
     /// The next top-level list continues the one that ended the previous section.
     pub(super) continue_list: bool,
     /// `xml:id` of the last top-level list written, for `text:continue-list`.
@@ -781,17 +783,24 @@ impl Writer {
         true
     }
 
-    /// Whether the document's first paragraph's markup kept as read has line numbering start
-    /// `start` (`None`: none written), so it can be written as read.
-    fn start_as_read(&self, start: Option<u32>) -> bool {
-        start == self.line_number_read.filter(|n| *n > 1)
+    /// Whether markup kept as read, written while the first numbered paragraph is still to come,
+    /// gives line numbering start `start` (`None`: a reader takes none there) as it is: the
+    /// restart its first numbered paragraph's styles give, else 1. Markup with no numbered
+    /// paragraph gives it nothing, and passes it on.
+    fn start_as_read(&self, xml: Option<&str>, start: Option<u32>) -> bool {
+        start.is_none_or(|n| xml.is_some_and(|x| super::kept::line_restart(x, &self.kept_defs).is_none_or(|r| r.unwrap_or(1) == n)))
     }
 
     fn para_in(&mut self, p: &Para, chain: Option<&Vec<Para>>, out: &mut String) {
-        // The first paragraph takes the line numbering start, written from the model or as read
-        // (its markup then has it: the pages, line numbering with them, are as read).
-        let line_number = self.line_number_start.take();
-        let start_as_read = !std::mem::take(&mut self.first_para) || self.start_as_read(line_number);
+        // The first numbered paragraph takes the line numbering start, written from the model or
+        // as read while its markup gives it. One left out of the numbering (by the model, or by
+        // its markup written as read) passes it on.
+        let unnumbered = p.extra.as_ref().and_then(|x| x.suppress_line_numbers) == Some(true)
+            || p.kept.as_deref().is_some_and(|x| super::kept::line_restart(x, &self.kept_defs).is_none());
+        let first = self.first_para && !unnumbered;
+        let line_number = if first { self.line_number_start.take() } else { None };
+        self.first_para &= !first;
+        let start_as_read = !first || self.start_as_read(p.kept.as_deref(), line_number);
         if chain.is_none() && start_as_read && (self.master.is_none() || self.kept_pages) && self.kept_para(p, out) {
             // Its own page start, if any, is in its markup.
             self.master = None;
@@ -801,7 +810,8 @@ impl Writer {
         let start = self.master.take();
         self.chain = chain.map(|c| c.iter().map(|q| self.para_style(q)).collect()).unwrap_or_default();
         self.part = 0;
-        self.para_line_number = line_number;
+        // A start of 1 is written only over a restart a style kept as read may give.
+        self.para_line_number = line_number.filter(|n| *n > 1 || self.restarts_kept);
         let style = self.para_style_at(p, start.as_ref());
         self.para_line_number = None;
         self.cur_style = style.clone();
@@ -878,8 +888,8 @@ impl Writer {
         if !(self.master.is_none() || self.kept_pages) {
             return None;
         }
-        // The document's first paragraph: its markup has the line numbering start as read.
-        if self.first_para && !self.start_as_read(self.line_number_start) {
+        // The document's first numbered paragraph: its markup gives the line numbering start.
+        if self.first_para && !self.start_as_read(Some(&ix.0), self.line_number_start) {
             return None;
         }
         // The sections kept as read its first paragraph opens and its last closes, around it.
@@ -906,9 +916,11 @@ impl Writer {
         out.push_str(&markup);
         self.close_wrap(last.as_ref(), 0, out);
         self.master = None;
-        // Its first paragraph's line numbering start, if any, is in its markup too.
-        self.line_number_start = None;
-        self.first_para = false;
+        // Its first numbered paragraph's line numbering start, if any, is in its markup too.
+        if super::kept::line_restart(&ix.0, &self.kept_defs).is_some() {
+            self.line_number_start = None;
+            self.first_para = false;
+        }
         // A list kept so: a list continuing it, written from the model, names it.
         if let Some(l) = list
             && let Some(id) = markup.find("<text:list").and_then(|i| markup.get(i..)).and_then(list_xml_id)

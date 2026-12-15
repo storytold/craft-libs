@@ -204,6 +204,54 @@ pub(super) fn defined(xml: &str, def: &str) -> bool {
     })
 }
 
+/// The line numbering restart (ODF 1.3 §20.315 `text:line-number`) that the first paragraph
+/// in `xml` (markup kept as read) whose lines are numbered takes from its styles in `defs`, as
+/// the reader finds it: `Some(None)` for none, `None` when no paragraph there is numbered.
+pub(super) fn line_restart(xml: &str, defs: &BTreeMap<String, Arc<str>>) -> Option<Option<u32>> {
+    let mut paras = xml.match_indices("<text:").filter_map(|(i, _)| {
+        let t = xml.get(i..)?;
+        let name = t.get(1..)?.split(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/').next()?;
+        matches!(name, "text:p" | "text:h").then(|| t.split('>').next().unwrap_or(t))
+    });
+    paras.find_map(|tag| para_restart(tag, defs))
+}
+
+/// The restart paragraph start tag `tag` takes from its styles in `defs` (`Some(None)`: none),
+/// or `None` when its lines aren't numbered: from the nearest style giving one, on a paragraph
+/// whose lines are numbered (the nearest style saying `text:number-lines` deciding).
+fn para_restart(tag: &str, defs: &BTreeMap<String, Arc<str>>) -> Option<Option<u32>> {
+    let Some(name) = raw_attr(tag, "text:style-name") else { return Some(None) };
+    let mut name = attr_text(name).into_owned();
+    let (mut numbered, mut restart) = (None, None);
+    // Its style (automatic, else common), then the common styles it derives from.
+    let mut groups: &[&str] = &["auto", "common"];
+    for _ in 0..32 {
+        let Some(def) = groups.iter().find_map(|g| para_def(defs, g, &name)) else { break };
+        let head = def.split('>').next().unwrap_or("");
+        if let Some(props) = def.find("<style:paragraph-properties").and_then(|i| def.get(i..)).and_then(|t| t.split('>').next()) {
+            let lines = raw_attr(props, "text:number-lines").map(|v| v.trim() != "false");
+            numbered = numbered.or(lines);
+            if restart.is_none() && lines != Some(false) {
+                restart = raw_attr(props, "text:line-number").and_then(|v| v.trim().parse::<u32>().ok()).filter(|n| *n > 0);
+            }
+        }
+        let Some(parent) = raw_attr(head, "style:parent-style-name") else { break };
+        name = attr_text(parent).into_owned();
+        groups = &["common"];
+    }
+    (numbered != Some(false)).then(|| restart.map(|n| n.min(32_767)))
+}
+
+/// The paragraph style `name` of `group` (`"auto"`, `"common"`) in `defs`.
+fn para_def<'a>(defs: &'a BTreeMap<String, Arc<str>>, group: &str, name: &str) -> Option<&'a str> {
+    let base = format!("{group}:{name}");
+    defs.range(base.clone()..)
+        .take_while(|(k, _)| k.starts_with(&base))
+        .filter(|(k, _)| k.strip_prefix(&base).is_some_and(|r| r.is_empty() || r.starts_with('|')))
+        .map(|(_, d)| &**d)
+        .find(|d| d.split('>').next().is_some_and(|h| raw_attr(h, "style:family").is_some_and(|f| f == "paragraph")))
+}
+
 /// An attribute's value as it reads, however XML spells it (`O'Brien`, `O&apos;Brien`).
 pub(super) fn attr_text(raw: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(craft_xml::unescape(raw))

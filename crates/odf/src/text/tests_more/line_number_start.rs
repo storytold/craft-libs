@@ -123,3 +123,67 @@ fn a_start_of_one_or_per_page_writes_no_line_number() {
         assert!(!content_of(&export_model(&d).unwrap()).contains("text:line-number="), "{start} {restart:?}");
     }
 }
+
+#[test]
+fn a_start_reset_to_one_overrides_a_kept_styles_restart() {
+    // The first paragraph's common style `MyStyle` (kept as read) restarts at 41: a start of 1
+    // is written on the rebuilt paragraph over it, directly or through its automatic style.
+    for through_auto in [false, true] {
+        let mut d = open_named(through_auto);
+        d.last_section.line_numbers.as_mut().unwrap().start = 1;
+        assert_eq!(start(&import(&export(&d).unwrap()).unwrap()), Some(1), "through_auto {through_auto}");
+    }
+}
+
+#[test]
+fn a_restart_ignored_per_page_is_checked_when_numbering_turns_continuous() {
+    // Read per page, the restart at 41 is no start; numbering then made continuous keeps 1.
+    let mut d = open(true, r#"text:number-lines="true" text:line-number="41""#);
+    assert_eq!(start(&d), Some(1));
+    d.last_section.line_numbers.as_mut().unwrap().restart = LineNumberRestart::Continuous;
+    assert_eq!(start(&import(&export(&d).unwrap()).unwrap()), Some(1));
+    // Left per page, the paragraph is still written as read.
+    let d = open(true, r#"text:number-lines="true" text:line-number="41""#);
+    assert!(content_of(&export(&d).unwrap()).contains(r#"text:line-number="41""#));
+}
+
+#[test]
+fn a_start_follows_the_first_paragraph_when_it_is_removed() {
+    // The paragraph whose markup gives 41 removed: the next one, as read, gives none, so it is
+    // written from the model with the start.
+    let mut d = open(false, r#"text:number-lines="true" text:line-number="41""#);
+    d.remove_block(craft_wordmodel::StoryRef::Body, &craft_wordmodel::Path::top(0)).unwrap();
+    assert_eq!(start(&d), Some(41));
+    assert_eq!(start(&import(&export(&d).unwrap()).unwrap()), Some(41));
+}
+
+#[test]
+fn a_parent_left_out_of_numbering_drops_a_childs_restart() {
+    // `MyStyle` says its lines aren't numbered; `P1` restarts at 41 and says nothing of it.
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles><style:style style:name="MyStyle" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties text:number-lines="false"/></style:style><text:linenumbering-configuration text:number-lines="true" text:increment="1" style:num-format="1" text:number-position="left" text:restart-on-page="false"/></office:styles><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/></office:master-styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="P1" style:family="paragraph" style:parent-style-name="MyStyle"><style:paragraph-properties text:line-number="41"/></style:style></office:automatic-styles><office:body><office:text><text:p text:style-name="P1">First</text:p><text:p>Second</text:p></office:text></office:body></office:document-content>"#
+    );
+    assert_eq!(start(&import(&package(&content, Some(&styles))).unwrap()), Some(1));
+}
+
+#[test]
+fn an_unnumbered_first_paragraph_passes_the_start_on() {
+    // Read: the first paragraph is left out, the second restarts at 41: numbering starts there.
+    let d = open(false, r#"text:number-lines="false""#);
+    assert_eq!(start(&d), Some(1));
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles><text:linenumbering-configuration text:number-lines="true" text:increment="1" style:num-format="1" text:number-position="left" text:restart-on-page="false"/></office:styles><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/></office:master-styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="P1" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties text:number-lines="false"/></style:style><style:style style:name="P2" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties text:line-number="41"/></style:style></office:automatic-styles><office:body><office:text><text:p text:style-name="P1">First</text:p><text:p text:style-name="P2">Second</text:p></office:text></office:body></office:document-content>"#
+    );
+    let d = import(&package(&content, Some(&styles))).unwrap();
+    assert_eq!(start(&d), Some(41));
+    // Saved as read: the first paragraph stays out of the numbering, the second gives 41.
+    let bytes = export(&d).unwrap();
+    assert!(content_of(&bytes).contains(r#"text:number-lines="false""#));
+    assert_eq!(start(&import(&bytes).unwrap()), Some(41));
+}

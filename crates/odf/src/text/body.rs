@@ -361,8 +361,9 @@ pub(super) struct Body<'a> {
     /// the file's default, or a columned section), in order; and the one just named.
     pub(super) section_masters: Vec<Option<String>>,
     pending_master: Option<String>,
-    /// The line numbering start the first paragraph gave the first section, as read.
-    pub(super) line_number_start: Option<u32>,
+    /// A paragraph of the text whose lines are numbered has been read (the first one's line
+    /// numbering restart is the first section's start).
+    numbered_seen: bool,
     /// Paragraphs finished so far (a kept paragraph must come out of its element whole).
     paras_done: usize,
     /// `(width, height, picture bytes, alt text, equation read from an embedded `draw:object`)`.
@@ -518,7 +519,7 @@ impl<'a> Body<'a> {
             kept_sections: Vec::new(),
             section_masters: vec![None],
             pending_master: None,
-            line_number_start: None,
+            numbered_seen: false,
             paras_done: 0,
             frame: None,
             frame_unread: None,
@@ -1157,16 +1158,18 @@ impl Body<'_> {
         if std::mem::take(&mut self.break_next) && !new_page {
             pb = true;
         }
-        // The document's first paragraph restarting line numbering (`text:line-number`) is the
-        // first section's start number, where numbering doesn't restart on each page (it would
-        // then start there on every page, not only the first).
+        // The first paragraph whose lines are numbered restarting line numbering
+        // (`text:line-number`) gives the first section's start number, where numbering doesn't
+        // restart on each page (it would then start there on every page, not only the first).
+        // Paragraphs left out of the numbering before it don't count: its first line is the
+        // first numbered one.
         if self.note.is_none()
-            && self.para_seq == 1
+            && !look.unnumbered
+            && !std::mem::replace(&mut self.numbered_seen, true)
             && let Some(n) = look.line_number
             && let Some(l) = self.sec.line_numbers.as_mut().filter(|l| l.restart != craft_wordmodel::section::LineNumberRestart::Page)
         {
             l.start = n;
-            self.line_number_start = Some(n);
         }
         let mut p = Para { kind, align, page_break: pb, keep_next, spacing: look.spacing, ..Default::default() };
         // A paragraph starting a column (`fo:break-before="column"`): Word's column break first.

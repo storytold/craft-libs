@@ -87,10 +87,6 @@ pub struct KeptXml {
     /// Each section's master page, as the file named it where its section starts (`None`: the
     /// file's default), for a writer naming the file's own master pages.
     pub section_masters: Vec<Option<String>>,
-    /// The line numbering start the document's first paragraph gave as read (ODF
-    /// `text:line-number`): its kept markup has that start, and is written as read only while
-    /// the document's is the same.
-    pub line_number_start: Option<u32>,
 }
 
 impl PartialEq for Kept {

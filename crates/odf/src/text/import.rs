@@ -770,8 +770,6 @@ struct Parsed {
     kept_files: Vec<(String, Vec<u8>)>,
     /// Each section's master page as the file named it.
     section_masters: Vec<Option<String>>,
-    /// The line numbering start the first paragraph gave, as read.
-    line_number_start: Option<u32>,
     /// The space between paragraphs is their spacings' sum (else the larger).
     sum_spacing: bool,
     /// The last section's properties.
@@ -987,7 +985,6 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
     let sources = std::mem::take(&mut body.sources);
     resolve_groups(&mut blocks);
     let section_masters = std::mem::take(&mut body.section_masters);
-    let line_number_start = body.line_number_start;
     // And the pictures paragraphs and tables kept as read show.
     let mut linking: Vec<(String, std::sync::Arc<str>)> = kept_defs.clone();
     kept_markup(&blocks, 0, &mut linking);
@@ -1044,7 +1041,6 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
         kept_defs,
         kept_files,
         section_masters,
-        line_number_start,
     })
 }
 
@@ -1091,7 +1087,6 @@ pub fn import_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> 
         kept_defs,
         kept_files,
         section_masters,
-        line_number_start,
     } = parse_tracked(bytes, (page.page_w, page.page_h))?;
     let mut doc = model::to_doc(&flow);
     kept.store(&mut doc);
@@ -1176,7 +1171,6 @@ pub fn import_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> 
             k.keep_file(path, bytes);
         }
         k.section_masters = section_masters;
-        k.line_number_start = line_number_start;
         // Which of the file's styles became which of the document's (by kept key): a save names
         // an edited style's definition, parent and next style by the file's names for them.
         let paras = named_odt.iter().map(|n| (format!("common:{n}"), super::styles::style_id(n)));

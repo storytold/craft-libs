@@ -464,6 +464,9 @@ pub(super) struct ParaLook {
     pub(super) contextual: Option<bool>,
     /// The line number its first line takes (`text:line-number`), from its own style.
     pub(super) line_number: Option<u32>,
+    /// Its lines are left out of line numbering (`text:number-lines="false"`, the nearest
+    /// style saying either deciding).
+    pub(super) unnumbered: bool,
     /// Right to left (`style:writing-mode`).
     pub(super) rtl: Option<bool>,
     /// A drop cap: lines it spans (2–10) and its distance from the text, points.
@@ -1884,6 +1887,7 @@ impl Styles {
             named,
             contextual,
             line_number,
+            unnumbered: !numbered,
             rtl,
             tab_origin,
             drop_cap,
