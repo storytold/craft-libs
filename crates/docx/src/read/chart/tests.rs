@@ -337,6 +337,11 @@ fn bar_value_axis_plot(direction: &str, grouping: &str, orientation: &str, (min,
 const MIN_MAX: &str = r#"<c:orientation val="minMax"/>"#;
 const MAX_MIN: &str = r#"<c:orientation val="maxMin"/>"#;
 
+/// `plot` with `crossing` (a `c:crosses` or `c:crossesAt`) in its category axis.
+fn with_category_crossing(plot: &str, crossing: &str) -> String {
+    plot.replace(r#"<c:crosses val="autoZero"/></c:catAx>"#, &format!("{crossing}</c:catAx>"))
+}
+
 fn bar_chart_items(plot: &str) -> Vec<GraphicItem> {
     chart_items(&space(plot), &theme(), 300.0, 200.0)
 }
@@ -401,7 +406,7 @@ fn reversed_horizontal_category_axis_honors_the_value_axis_crossing() {
     let series = [ser(0, "Volume", Some("FF0000"), &["Cedar", "Willow"], &["3", "7"])];
     let render = |orientation, crossing: &str| {
         let plot = bar_value_axis_plot("bar", "clustered", orientation, (0, 10), &series);
-        bar_chart_items(&plot.replace("</c:valAx>", &format!("{crossing}</c:valAx>")))
+        bar_chart_items(&with_category_crossing(&plot, crossing))
     };
     let automatic = render(MAX_MIN, r#"<c:crosses val="autoZero"/>"#);
     let [left, _, right, _] = plot_box(&automatic);
@@ -432,9 +437,11 @@ fn reversed_horizontal_category_axis_honors_the_value_axis_crossing() {
         }
     }
 
-    let unrelated = bar_value_axis_plot("bar", "clustered", MAX_MIN, (0, 10), &series)
-        .replace(r#"<c:crosses val="autoZero"/></c:catAx>"#, r#"<c:crosses val="max"/></c:catAx>"#);
-    assert_eq!(bar_chart_items(&unrelated), automatic);
+    // The value axis's own crossing places the value axis along the categories, not this axis.
+    for crossing in [r#"<c:crosses val="max"/>"#, r#"<c:crosses val="min"/>"#, r#"<c:crossesAt val="1"/>"#] {
+        let unrelated = bar_value_axis_plot("bar", "clustered", MAX_MIN, (0, 10), &series).replace("</c:valAx>", &format!("{crossing}</c:valAx>"));
+        assert_eq!(bar_chart_items(&unrelated), automatic, "{crossing} in the value axis");
+    }
     assert_eq!(render(MIN_MAX, r#"<c:crosses val="max"/>"#), render(MIN_MAX, ""));
 }
 
@@ -442,8 +449,7 @@ fn reversed_horizontal_category_axis_honors_the_value_axis_crossing() {
 fn horizontal_category_tick_labels_follow_the_crossing_or_requested_edge() {
     let series = [ser(0, "Volume", Some("FF0000"), &["Cedar", "Willow"], &["3", "7"])];
     for (orientation, reversed) in [(MIN_MAX, false), (MAX_MIN, true)] {
-        let plot =
-            bar_value_axis_plot("bar", "clustered", orientation, (0, 10), &series).replace("</c:valAx>", r#"<c:crossesAt val="4.25"/></c:valAx>"#);
+        let plot = with_category_crossing(&bar_value_axis_plot("bar", "clustered", orientation, (0, 10), &series), r#"<c:crossesAt val="4.25"/>"#);
         let render = |position: &str| bar_chart_items(&plot.replace("</c:catAx>", &format!(r#"<c:tickLblPos val="{position}"/></c:catAx>"#)));
         let next_to = render("nextTo");
         assert_eq!(bar_chart_items(&plot), next_to, "omitted and explicit nextTo");
@@ -467,9 +473,11 @@ fn reversed_category_labels_stay_outside_the_plot_when_the_crossing_is_its_left_
     for (bounds, crossing) in cases {
         let values: &[&str] = if bounds.1 == 0 { &["-3", "-7"] } else { &["3", "7"] };
         let series = if bounds.1 == 0 { [ser(0, "Volume", Some("FF0000"), &["Cedar", "Willow"], values)] } else { series.clone() };
-        let plot = bar_value_axis_plot("bar", "clustered", MAX_MIN, bounds, &series).replace("</c:valAx>", &format!("{crossing}</c:valAx>"));
+        let plot = with_category_crossing(&bar_value_axis_plot("bar", "clustered", MAX_MIN, bounds, &series), crossing);
         let items = bar_chart_items(&plot);
         let [left, _, _, _] = plot_box(&items);
+        let [title_x, _, title_w, _] = chart_label(&items, "Region");
+        assert!(title_x + title_w <= left && title_x >= 0.0, "{bounds:?} {crossing}: the title sits left of the plot with its axis");
         assert!(has_vertical_chart_line(&items, AXIS, left), "{bounds:?} {crossing} crossing at the left edge");
         for name in ["Cedar", "Willow"] {
             let [x, _, w, _] = chart_label(&items, name);

@@ -113,7 +113,7 @@ impl Frame {
         if !self.reverse_values {
             return self.plot.x;
         }
-        // The value axis stores where the category axis crosses it. Bar endpoints use
+        // The category axis stores where it crosses the value axis. Bar endpoints use
         // their own zero baseline or signed stack positions.
         self.val(crossing_value(crossing, self.vs))
     }
@@ -257,6 +257,12 @@ fn crossing_at_left_edge(crossing: Crossing, vs: Scale, reverse_values: bool) ->
     reverse_values && crossing_value(crossing, vs) >= vs.hi
 }
 
+/// Whether the category axis title sits on the plot's right: on a reversed value axis, unless the
+/// category axis crosses at the left edge, where its line and labels are.
+fn title_on_right(reverse_values: bool, crossing_at_left_edge: bool) -> bool {
+    reverse_values && !crossing_at_left_edge
+}
+
 /// Room for the centered value labels at the two ends of a horizontal plot.
 fn value_tick_margins(ticks: &[(f64, String)], size: f32, reverse_values: bool) -> (f32, f32) {
     let half_width = |tick: Option<&(f64, String)>| tick.map_or(0.0, |(_, s)| centered_text_width(s, size) / 2.0);
@@ -281,10 +287,11 @@ fn axis_margins(c: &Chart, ax: &Axes, area: Rect, reverse_values: bool) -> Margi
     } else {
         0.0
     };
-    let at_left = crossing_at_left_edge(c.val.crossing, ax.vs, reverse_values);
+    let at_left = crossing_at_left_edge(c.cat.crossing, ax.vs, reverse_values);
     let (label_left, label_right) =
         if c.horizontal && category_labels_on_right(c.cat.tick_label_position, reverse_values, at_left) { (0.0, side) } else { (side, 0.0) };
-    let (mut left, mut right) = if reverse_values { (label_left, label_right + title) } else { (label_left + title, label_right) };
+    let (mut left, mut right) =
+        if title_on_right(reverse_values, at_left) { (label_left, label_right + title) } else { (label_left + title, label_right) };
     if c.horizontal && val_labels {
         let (tick_left, tick_right) = value_tick_margins(&ax.vticks, fs, reverse_values);
         let (with_left, with_right) = (left.max(tick_left), right.max(tick_right));
@@ -406,7 +413,8 @@ pub(super) fn cartesian(out: &mut Vec<GraphicItem>, c: &Chart, area: Rect) {
 fn draw_axis_titles(out: &mut Vec<GraphicItem>, c: &Chart, g: &Frame, area: Rect) {
     let lh = c.text_size * LINE;
     let (vertical, bottom) = if c.horizontal { (&c.cat, &c.val) } else { (&c.val, &c.cat) };
-    let side_x = |width| if g.reverse_values { area.right() - width } else { area.x };
+    let on_right = title_on_right(g.reverse_values, crossing_at_left_edge(c.cat.crossing, g.vs, g.reverse_values));
+    let side_x = |width| if on_right { area.right() - width } else { area.x };
     // Word turns the vertical axis's title counter-clockwise (reading upwards) unless the file
     // turns it the other way or keeps it horizontal (`rot="0"`, wrapped in its own strip); any
     // other rotation would not fit the strip and is read as counter-clockwise.
@@ -414,7 +422,7 @@ fn draw_axis_titles(out: &mut Vec<GraphicItem>, c: &Chart, g: &Frame, area: Rect
     if !vertical.deleted
         && let Some(lines) = flat_title_lines(c, area.w)
     {
-        let room = if g.reverse_values { area.right() - g.plot.right() } else { g.plot.x - area.x };
+        let room = if on_right { area.right() - g.plot.right() } else { g.plot.x - area.x };
         let strip = (room - GAP).max(1.0);
         let top = g.plot.y + g.plot.h / 2.0 - lines.len() as f32 * lh / 2.0;
         for (k, l) in lines.iter().enumerate() {
@@ -475,7 +483,7 @@ fn draw_cat_grid(out: &mut Vec<GraphicItem>, g: &Frame, xticks: &[(f64, String)]
 fn draw_axes(out: &mut Vec<GraphicItem>, c: &Chart, g: &Frame) {
     let plot = g.plot;
     if !c.cat.deleted && c.cat.line {
-        let x = g.category_axis_x(c.val.crossing);
+        let x = g.category_axis_x(c.cat.crossing);
         let segs = if g.horiz { seg(x, plot.y, x, plot.bottom()) } else { seg(plot.x, plot.bottom(), plot.right(), plot.bottom()) };
         stroke(out, segs, AXIS, 0.75);
     }
@@ -513,10 +521,10 @@ fn draw_category_labels(out: &mut Vec<GraphicItem>, c: &Chart, g: &Frame, xticks
         }
     } else if g.horiz {
         let position = c.cat.tick_label_position;
-        let at_left = crossing_at_left_edge(c.val.crossing, g.vs, g.reverse_values);
+        let at_left = crossing_at_left_edge(c.cat.crossing, g.vs, g.reverse_values);
         let right = category_labels_on_right(position, g.reverse_values, at_left);
         let anchor = match position {
-            TickLabelPosition::NextTo => g.category_axis_x(c.val.crossing),
+            TickLabelPosition::NextTo => g.category_axis_x(c.cat.crossing),
             _ if right => plot.right(),
             _ => plot.x,
         };
