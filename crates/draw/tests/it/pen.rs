@@ -1704,7 +1704,9 @@ fn curvature_alt_hover_previews_the_click_edit_and_keeps_plain_append_preview() 
     assert_eq!(appended.knots.len(), CURVE.len() + 1, "plain empty-canvas click still appends");
     let [a, b] = &appended.knots[CURVE.len() - 1..] else { unreachable!("the append adds one final segment") };
     let segment = CubicBez::new(a.anchor, a.out_ctrl, b.in_ctrl, b.anchor);
-    assert_band_is(&preview, segment, "plain empty-canvas hover previews the appended segment");
+    assert_band_follows_draft(&preview, &appended, "plain empty-canvas hover previews the reflowed draft");
+    let appended_preview: Vec<_> = preview.iter().copied().filter(|point| segment.nearest(*point, 1e-6).distance_sq.sqrt() < 0.6).collect();
+    assert_band_is(&appended_preview, segment, "plain empty-canvas hover previews the appended segment");
 }
 
 /// Every dashed point is on the exact reflowed draft that the corresponding click produced.
