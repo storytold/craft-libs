@@ -21,6 +21,7 @@
 
 /// The frame-rate picture of one track: whether it is variable, and the rates its frame
 /// spacings imply. All rates are in frames per second.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FrameRateInfo {
     /// True when the usable durations take more than one distinct value, so the track is
@@ -69,8 +70,13 @@ impl FrameRateInfo {
             return Self { frame_count: durations.iter().filter(|d| **d > 0).count(), distinct_durations: nonzero.len(), ..Self::default() };
         }
         let scale = ticks_per_second as f64;
-        let secs: Vec<f64> = durations.iter().filter(|d| **d > 0).map(|d| *d as f64 / scale).collect();
-        Self::from_usable_secs(secs)
+        // Group by the integer tick counts first: converting every duration to f64 up front
+        // would merge distinct counts above 2^53 (9007199254740992 and ...93 alike).
+        let ticks: Vec<u64> = durations.iter().copied().filter(|d| *d > 0).collect();
+        Self::from_usable_ticks(ticks, |d| {
+            let fps = 1.0 / (d as f64 / scale);
+            fps.is_finite().then_some(fps)
+        })
     }
 
     /// Rates from presentation timestamps in seconds: the durations are the gaps between
@@ -111,15 +117,58 @@ impl FrameRateInfo {
         let mut pts: Vec<i64> = track.samples.iter().map(|s| s.pts).collect();
         pts.sort_unstable();
         let secs_per_tick = num as f64 / den as f64;
-        let gaps: Vec<f64> = pts
+        // As in from_durations_ticks, group the integer gaps before any f64 conversion.
+        let gaps: Vec<u64> = pts
             .windows(2)
             .filter_map(|w| {
                 let delta = i128::from(w[1]) - i128::from(w[0]);
-                u64::try_from(delta).ok().filter(|d| *d > 0).map(|d| d as f64 * secs_per_tick)
+                u64::try_from(delta).ok().filter(|d| *d > 0)
             })
             .collect();
         // frame_count counts the usable gaps, matching the other constructors.
-        Self::from_durations_secs(&gaps)
+        Self::from_usable_ticks(gaps, |d| {
+            let fps = 1.0 / (d as f64 * secs_per_tick);
+            fps.is_finite().then_some(fps)
+        })
+    }
+
+    /// Rates from usable (positive) durations in ticks, already collected. Grouping and
+    /// mode selection happen on the integers, so tick counts that would merge as f64
+    /// (above 2^53) still count as distinct durations; only the selected shortest,
+    /// longest and most common counts are converted, by `rate`, when the FPS values are
+    /// computed. Ties for the mode go to the shortest duration, as in
+    /// [`from_usable_secs`](Self::from_usable_secs).
+    fn from_usable_ticks(mut ticks: Vec<u64>, rate: impl Fn(u64) -> Option<f64>) -> Self {
+        ticks.sort_unstable();
+        let frame_count = ticks.len();
+        let mut distinct_durations = 0usize;
+        let mut best_count = 0usize;
+        let mut best_ticks = 0u64;
+        let mut start = 0usize;
+        while start < ticks.len() {
+            let duration = ticks[start];
+            let mut end = start + 1;
+            while end < ticks.len() && ticks[end] == duration {
+                end += 1;
+            }
+            distinct_durations += 1;
+            if end - start > best_count {
+                best_count = end - start;
+                best_ticks = duration;
+            }
+            start = end;
+        }
+        if frame_count < 2 {
+            return Self { frame_count, distinct_durations, ..Self::default() };
+        }
+        Self {
+            is_vfr: distinct_durations > 1,
+            nominal_fps: rate(best_ticks),
+            min_fps: rate(ticks[ticks.len() - 1]),
+            max_fps: rate(ticks[0]),
+            frame_count,
+            distinct_durations,
+        }
     }
 
     /// Rates from usable (positive, finite) durations in seconds, already collected.
@@ -190,6 +239,17 @@ mod tests {
             assert_eq!(info.frame_count, 12);
             assert_eq!(info.distinct_durations, 1);
         }
+    }
+
+    #[test]
+    fn tick_counts_above_f64_precision_stay_distinct() {
+        // 9007199254740992 and ...93 are the same f64; grouping must happen on the
+        // integers (as the docs' exact-equality rule promises), not after conversion.
+        let info = FrameRateInfo::from_durations_ticks(&[9_007_199_254_740_992, 9_007_199_254_740_993], 1);
+        assert!(info.is_vfr, "{info:?}");
+        assert_eq!(info.distinct_durations, 2, "{info:?}");
+        assert_eq!(info.frame_count, 2, "{info:?}");
+        assert!(info.nominal_fps.is_some_and(|f| f > 0.0), "{info:?}");
     }
 
     #[test]
