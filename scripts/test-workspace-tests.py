@@ -395,7 +395,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn("          select-tests: true\n", source)
         self.assertIn("        CRAFT_TESTS=${{ needs.platforms.result == 'success' && needs.platforms.outputs.tests || 'all' }}\n"
                       "        CRAFT_TEST_FILTER=${{ needs.platforms.result == 'success' && needs.platforms.outputs.filter || 'all()' }}\n"
-                      "        CRAFT_IMAGE_CODECS=${{ needs.platforms.outputs.codecs }}\n", source)
+                      "        CRAFT_IMAGE_CODECS=${{ needs.platforms.result == 'success' && needs.platforms.outputs.codecs || 'true' }}\n", source)
         self.assertIn('          echo "codecs=$(bash scripts/ci-workspace-tests.sh codecs)" >> "$GITHUB_OUTPUT"\n', source)
         self.assertIn("      codecs: ${{ steps.audit.outputs.codecs }}\n", source)
         self.assertIn("          CRAFT_TEST_SKIP: ${{ steps.select.outputs.skip }}\n", source)
@@ -409,7 +409,12 @@ class WorkspaceTests(unittest.TestCase):
         # Only the Linux leg splits into a build job and shards, and only for the audit.
         self.assertEqual(source.count("test-shards:"), 1)
         # The script that writes the archives and runs the shards also gives their count.
-        self.assertIn("test-shards: ${{ fromJSON(needs.platforms.outputs.shards) }}\n", source)
+        self.assertIn("test-shards: ${{ fromJSON(needs.platforms.result == 'success' && needs.platforms.outputs.shards || '5') }}\n", source)
+        # The fallback shard count is the one a full selection gives.
+        self.assertEqual(NO_TIFF_SHARD, 5)
+        self.assertIn("shard-archives: ${{ needs.platforms.result != 'success' || needs.platforms.outputs.audit == 'true' }}\n", source)
+        self.assertIn("archive-command: ${{ (needs.platforms.result != 'success' || needs.platforms.outputs.audit == 'true') "
+                      "&& 'bash scripts/ci-workspace-tests.sh archive' || '' }}\n", source)
         self.assertIn("      shards: ${{ steps.audit.outputs.shards }}\n", source)
         self.assertIn('          echo "shards=$(bash scripts/ci-workspace-tests.sh shards)" >> "$GITHUB_OUTPUT"\n', source)
         # The Linux leg's entry, which keeps workspace crates, is named after every profile override;
