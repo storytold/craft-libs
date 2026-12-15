@@ -115,8 +115,7 @@ fn list_and_field_widths(story: Story) -> (f32, f32) {
 #[trial]
 fn a_content_wide_pick_list_is_narrower_than_its_wide_field() {
     use craft_ui::pickers::PickListWidth;
-    let (content, field) =
-        list_and_field_widths(Story::new("select_content_wide", |ui, data| wide_select(ui, data, PickListWidth::Content)));
+    let (content, field) = list_and_field_widths(Story::new("select_content_wide", |ui, data| wide_select(ui, data, PickListWidth::Content)));
     assert!(content < field / 2.0, "the list ({content}) is far narrower than its field ({field})");
     let (default, _) = list_and_field_widths(Story::new("select_field_wide", |ui, data| wide_select(ui, data, PickListWidth::Field)));
     assert!(default > field / 2.0, "by default the list ({default}) spans its field ({field})");
