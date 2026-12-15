@@ -31,7 +31,7 @@ struct Host {
 }
 
 fn spec(kind: EffectKind) -> EffectSpec {
-    EffectSpec { kind, label: Cow::Borrowed(""), fields: Vec::new(), defaults: StyleParams::default() }
+    EffectSpec { kind, label: Cow::Borrowed(""), fields: Vec::new(), defaults: StyleParams::default(), max_instances: None }
 }
 
 fn instance(id: u32, kind: EffectKind, on: bool) -> EffectInstance {
@@ -118,7 +118,7 @@ fn size_spec(kind: EffectKind) -> EffectSpec {
     let field = EffectField { key: "size".into(), label: "Size".into(), kind: FieldKind::Slider { min: 0.0, max: 250.0, unit: FieldUnit::Pixels } };
     let mut defaults = StyleParams::default();
     defaults.set("size", StyleValue::Number(5.0));
-    EffectSpec { kind, label: Cow::Borrowed(""), fields: vec![field], defaults }
+    EffectSpec { kind, label: Cow::Borrowed(""), fields: vec![field], defaults, max_instances: None }
 }
 
 /// Typing in Size and then clicking another effect's row commits the typing: the page the click leaves is drawn in the
@@ -217,6 +217,42 @@ fn outer_glow_shows_its_rows_in_titled_groups() {
     }
 }
 
+/// storytold/photocraft#16710: the Gradient Overlay page shows its controls in one group titled Gradient, as the
+/// reference application does; the page's Reset to Default and Make Default stay outside it.
+#[trial]
+fn gradient_overlay_shows_its_controls_in_one_gradient_group() {
+    let (fixture, _host) = page_rig(EffectKind::GradientOverlay, None);
+    let tree = fixture.tree();
+    let within = |child: &Target, group: &Target| {
+        std::iter::successors(tree.parent_of_key(child.node), |node| tree.parent_of_key(*node)).any(|node| node == group.node)
+    };
+    let heading = one(&fixture, Role::HEADING, "Gradient");
+    let group = named(&fixture, Role::GROUP, "Gradient").into_iter().find(|group| within(&heading, group)).expect("the Gradient title heads a group");
+    let angle = named(&fixture, Role::SPIN_BUTTON, "Angle")
+        .into_iter()
+        .next()
+        .or_else(|| named(&fixture, Role::TEXT_INPUT, "Angle").into_iter().next())
+        .expect("the Angle field");
+    let rows = [
+        one(&fixture, Role::COMBO_BOX, "Blend Mode"),
+        one(&fixture, Role::SLIDER, "Opacity"),
+        one(&fixture, Role::CHECK_BOX, "Reverse"),
+        one(&fixture, Role::COMBO_BOX, "Style"),
+        angle,
+        one(&fixture, Role::SLIDER, "Scale"),
+        one(&fixture, Role::COMBO_BOX, "Method"),
+    ];
+    for row in &rows {
+        let label = name(tree, row.node).unwrap_or_default();
+        assert!(within(row, &group), "{label} sits in the Gradient group");
+        assert!(heading.rect.bottom() <= row.rect.top(), "the Gradient title heads {label}");
+    }
+    for label in ["Reset to Default", "Make Default"] {
+        let button = fixture.by_label(label).expect(label);
+        assert!(!within(&button, &group), "{label} stays outside the Gradient group");
+    }
+}
+
 /// Bevel & Emboss offers the five styles in the reference application's menu order, and a stored Stroke Emboss shows
 /// by name rather than as a blank.
 #[trial]
@@ -258,6 +294,51 @@ fn page_shows_defaults_under_the_values_and_writes_only_edits() {
     let written = edit.value().and_then(|style| style.effect(EffectId(1))).map(|e| e.params.clone()).unwrap_or_default();
     assert!(written.number("distance") > defaults.number("distance"), "the arrow key steps the distance up from its default");
     assert_eq!(written.number("opacity"), None, "only the edited key is written");
+}
+
+/// The number of Drop Shadows in the host's draft.
+fn drop_shadows(host: &Rc<RefCell<Host>>) -> usize {
+    host.borrow().draft.style.instances(EffectKind::DropShadow).count()
+}
+
+/// photocraft#14891: eleven clicks on the first Drop Shadow's `+` stop at the spec's ten; at ten every Drop Shadow's
+/// `+` is greyed (no button left to press) and the `+` key adds none either. Removing one lets `+` add again.
+#[trial]
+fn the_plus_stops_at_ten_drop_shadows() {
+    let draft = LayerStyleDraft::new(LayerStyle { effects: vec![instance(1, EffectKind::DropShadow, true)], ..LayerStyle::default() });
+    let (mut fixture, host) = rig_of(host(draft, vec![EffectSpec::photoshop(EffectKind::DropShadow)]));
+    let plus = one(&fixture, Role::BUTTON, "Add another Drop Shadow");
+    for _ in 0..11 {
+        fixture.click_at(plus.center());
+        fixture.idle(2);
+    }
+    assert_eq!(drop_shadows(&host), 10, "eleven clicks on + give ten Drop Shadows");
+    let adders: Vec<_> =
+        fixture.by_role(Role::BUTTON).into_iter().filter(|b| name(fixture.tree(), b.node).is_some_and(|n| n.starts_with("Add another"))).collect();
+    assert!(adders.iter().all(|b| !is_interactive(fixture.tree(), b.node)), "no + is pressable at ten");
+
+    let row = one(&fixture, Role::LIST_ITEM, "Drop Shadow 1");
+    fixture.click(&row);
+    fixture.idle(2);
+    fixture.type_key(Key::Plus, "+");
+    fixture.idle(2);
+    assert_eq!(drop_shadows(&host), 10, "the + key adds none at ten");
+
+    fixture.click(&one(&fixture, Role::BUTTON, "Add a layer style"));
+    fixture.idle(2);
+    let entry = one(&fixture, Role::MENU_ITEM, "Drop Shadow");
+    assert!(!is_interactive(fixture.tree(), entry.node), "the fx menu's Drop Shadow is greyed at ten");
+    fixture.type_key(Key::Escape, "");
+    fixture.idle(2);
+
+    let minus = one(&fixture, Role::BUTTON, "Remove this Drop Shadow 1");
+    fixture.click(&minus);
+    fixture.idle(2);
+    assert_eq!(drop_shadows(&host), 9);
+    let plus = one(&fixture, Role::BUTTON, "Add another Drop Shadow 1");
+    fixture.click(&plus);
+    fixture.idle(2);
+    assert_eq!(drop_shadows(&host), 10, "at nine + adds one again");
 }
 
 /// A Drop Shadow with its own `size`, so an action that rewrote an effect's values shows up in the tests below.

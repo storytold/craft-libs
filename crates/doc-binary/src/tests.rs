@@ -1741,7 +1741,7 @@ fn bookmarks_become_objects() {
     let ccp = text.chars().count() as u32;
     let spec = StructSpec {
         text,
-        extra_pairs: vec![(21, sttbf_bkmk(&["bm1"])), (22, plc(&[0, ccp], &[0, 0, 0, 0])), (23, plc(&[5, ccp], &[0, 0]))],
+        extra_pairs: vec![(21, sttbf_bkmk(&["bm1"])), (22, plc(&[0, ccp], &[0, 0, 0, 0])), (23, plc(&[5, ccp], &[]))],
         ..structured_spec(text, ccp)
     };
     let doc = read(&struct_doc(&spec)).expect("opens");
@@ -1758,6 +1758,168 @@ fn bookmarks_become_objects() {
         p0.objects
     );
     assert_eq!(p0.text, "\u{FFFC}Hello\u{FFFC} world");
+}
+
+/// The bookmark boundaries in `blocks`: `+name` for a start, `-name` for an end.
+fn bookmark_marks(blocks: &[std::sync::Arc<craft_wordmodel::Block>]) -> std::collections::BTreeSet<String> {
+    use craft_wordmodel::para::InlineObject;
+    blocks
+        .iter()
+        .filter_map(|b| b.as_para())
+        .flat_map(|p| &p.objects)
+        .filter_map(|o| match o {
+            InlineObject::BookmarkStart { name } => Some(format!("+{name}")),
+            InlineObject::BookmarkEnd { name } => Some(format!("-{name}")),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Bookmarks in a header and a footnote land in those parts (#1818): their CPs are in the whole
+/// document's CP space, past the main text. One ending at the footnote's last CP, which is also
+/// the header's first, does not put its end into the header: the footnote closes it at its end.
+#[test]
+fn bookmarks_in_headers_and_notes_land_in_their_parts() {
+    // CPs: main text 0..10, footnote subdocument 10..20, header subdocument 20..33.
+    let text = "See\u{2} here\r";
+    let ccp = text.chars().count() as u32;
+    let names = ["body", "note", "tail", "head"];
+    let (starts, ends) = ([5, 10, 14, 20], [9, 14, 20, 26]);
+    let limit = 34;
+    let spec = StructSpec {
+        text,
+        note_stories: vec!["Note body\r"],
+        header_stories: vec!["Header text\r\r"],
+        extra_pairs: vec![
+            (2, plc(&[3, ccp], &1u16.to_le_bytes())),
+            (3, plc(&[0, 10], &[])),
+            (21, sttbf_bkmk(&names)),
+            (22, plc(&[starts.as_slice(), &[limit]].concat(), &[0; 16])),
+            (23, plc(&[ends.as_slice(), &[limit]].concat(), &[])),
+        ],
+        ..structured_spec(text, ccp)
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let body = bookmark_marks(&doc.body);
+    let header = bookmark_marks(&doc.parts.get(&doc.last_section.headers.default.expect("odd header part")).expect("header part").blocks);
+    let note = doc.parts.values().find(|p| p.kind == craft_wordmodel::PartKind::Footnote).expect("footnote part");
+    let note = bookmark_marks(&note.blocks);
+    let set = |m: &[&str]| m.iter().map(|s| s.to_string()).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(body, set(&["+body", "-body"]), "the main text keeps its own bookmark only");
+    assert_eq!(note, set(&["+note", "-note", "+tail", "-tail"]), "the footnote's bookmarks are read, and one ending at its last CP is closed there");
+    assert_eq!(header, set(&["+head", "-head"]), "the header's bookmark is read, and no end of the footnote's");
+}
+
+/// `Plcfbkl` holds CPs only, so the end table is read with no data bytes: the last bookmark,
+/// here the header's, is not lost.
+#[test]
+fn a_cp_only_bookmark_end_table_keeps_the_last_bookmark() {
+    // CPs: main text 0..4, header subdocument 4..17.
+    let text = "See\r";
+    let ccp = text.chars().count() as u32;
+    let spec = StructSpec {
+        text,
+        header_stories: vec!["Header text\r\r"],
+        extra_pairs: vec![(21, sttbf_bkmk(&["body", "head"])), (22, plc(&[0, 4, 18], &[0; 8])), (23, plc(&[3, 10, 18], &[]))],
+        ..structured_spec(text, ccp)
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let header = &doc.parts.get(&doc.last_section.headers.default.expect("odd header part")).expect("header part").blocks;
+    let set = |m: &[&str]| m.iter().map(|s| s.to_string()).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(bookmark_marks(&doc.body), set(&["+body", "-body"]));
+    assert_eq!(bookmark_marks(header), set(&["+head", "-head"]));
+}
+
+/// A header bookmark that includes the story's last paragraph mark, or runs to the story's last
+/// CP, does not bring back the guard paragraph (#5922): its end moves into the paragraph before.
+#[test]
+fn header_bookmark_ending_at_the_guard_keeps_one_paragraph() {
+    for head_end in [26, 32, 33] {
+        let text = "See\u{2} here\r";
+        let ccp = text.chars().count() as u32;
+        let (starts, ends) = ([5, 10, 14, 20], [9, 14, 20, head_end]);
+        let spec = StructSpec {
+            text,
+            note_stories: vec!["Note body\r"],
+            header_stories: vec!["Header text\r\r"],
+            extra_pairs: vec![
+                (2, plc(&[3, ccp], &1u16.to_le_bytes())),
+                (3, plc(&[0, 10], &[])),
+                (21, sttbf_bkmk(&["body", "note", "tail", "head"])),
+                (22, plc(&[starts.as_slice(), &[34]].concat(), &[0; 16])),
+                (23, plc(&[ends.as_slice(), &[34]].concat(), &[])),
+            ],
+            ..structured_spec(text, ccp)
+        };
+        let doc = read(&struct_doc(&spec)).expect("opens");
+        let part = doc.parts.get(&doc.last_section.headers.default.expect("odd header part")).expect("header part");
+        let paras: Vec<_> = part.blocks.iter().filter_map(|b| b.as_para()).collect();
+        assert_eq!(paras.len(), 1, "end at {head_end}: no guard paragraph: {:?}", paras.iter().map(|p| &p.text).collect::<Vec<_>>());
+        let set = ["+head", "-head"].iter().map(|s| s.to_string()).collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(bookmark_marks(&part.blocks), set, "end at {head_end}: the bookmark keeps both ends");
+    }
+}
+
+/// #3600 review: a header is walked once per section, so its bookmarks are copied again each
+/// time. The copies are paid from the work budget: once it is spent, later bookmarks are left
+/// out whole (no start without its end) and noted, and the walk goes on.
+#[test]
+fn bookmarks_past_the_work_budget_are_left_out_whole() {
+    use super::notes::Mark;
+    let marks: Vec<(u32, Mark)> = ["a", "b", "c"]
+        .iter()
+        .enumerate()
+        .flat_map(|(i, n)| [(2 * i as u32, Mark::Start(n.to_string())), (2 * i as u32 + 1, Mark::End(n.to_string()))])
+        .collect();
+    let pair = 2 * (std::mem::size_of::<super::InlineObject>() + 1) as u64;
+    let work = super::Work::new(pair);
+    let mut walk = super::MarkWalk::new(&marks, 0, &work);
+    let mut pb = super::ParaBuild::default();
+    walk.emit_through(u32::MAX, &mut pb);
+    let (mut starts, mut ends) = (Vec::new(), Vec::new());
+    for o in &pb.objects {
+        match o {
+            super::InlineObject::BookmarkStart { name } => starts.push(name.clone()),
+            super::InlineObject::BookmarkEnd { name } => ends.push(name.clone()),
+            _ => {}
+        }
+    }
+    assert!(!starts.is_empty(), "the budget paid for a bookmark");
+    assert!(starts.len() < marks.len() / 2, "bookmarks past the budget are left out: {starts:?}");
+    assert_eq!(starts, ends, "every bookmark kept has its end");
+    assert_eq!(work.dropped(), [super::Cost::Bookmark], "the left-out bookmarks are noted, to be logged");
+}
+
+/// #3600 review: a walk that stops right after a row-end mark (the character budget, or the
+/// story's end) closes its open bookmarks in the row's last cell, not in the empty row-end
+/// mark, which would then read as one more cell.
+#[test]
+fn an_open_bookmark_closes_in_the_cell_before_an_empty_row_end() {
+    use super::notes::Mark;
+    use super::table::{ParaOut, RowInfo};
+    let row = |ttp: bool| {
+        let mut r = RowInfo::default();
+        (r.in_table, r.cell_mark, r.ttp, r.edges) = (true, true, ttp, vec![0.0, 100.0]);
+        Some(Box::new(r))
+    };
+    let marks = [(0, Mark::Start("t".to_string()))];
+    let work = super::Work::new(10_000);
+    let mut walk = super::MarkWalk::new(&marks, 0, &work);
+    let mut cell = super::ParaBuild::default();
+    walk.emit_through(0, &mut cell);
+    cell.push('x', craft_wordmodel::props::CharProps::default());
+    let para = |text: String, objects| craft_wordmodel::para::Paragraph { text, objects, ..Default::default() };
+    let mut out = vec![
+        ParaOut { para: para(cell.text, cell.objects), end_cp: 2, row: row(false) },
+        ParaOut { para: para(String::new(), Vec::new()), end_cp: 3, row: row(true) },
+    ];
+    walk.close_open(&mut super::ParaBuild::default(), &mut out);
+    let blocks = super::table::assemble(out);
+    let table = blocks.iter().find_map(|b| b.as_table()).expect("the row is a table");
+    let cells: Vec<_> = table.rows.iter().flat_map(|r| &r.cells).collect();
+    assert_eq!(cells.len(), 1, "the row-end mark stays a terminator, not a second cell");
+    let ends = cells[0].blocks.iter().filter_map(|b| b.as_para()).flat_map(|p| &p.objects);
+    assert!(ends.into_iter().any(|o| matches!(o, super::InlineObject::BookmarkEnd { name } if name == "t")), "the bookmark's end is in the cell");
 }
 
 #[test]
@@ -1808,7 +1970,7 @@ fn extras_doc() -> Vec<u8> {
             (3, plc(&[0, 10], &[])),
             (21, sttbf_bkmk(&["bm"])),
             (22, plc(&[0, ccp], &[0, 0, 0, 0])),
-            (23, plc(&[4, ccp], &[0, 0])),
+            (23, plc(&[4, ccp], &[])),
         ],
         data_stream: [picf, png].concat(),
         chpx_runs: vec![(0, grpprl(&[(0x6A03, &0u32.to_le_bytes())]))],
