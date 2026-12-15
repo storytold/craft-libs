@@ -666,7 +666,7 @@ impl Codec for NumberCodec {
         let (value, note) = if trimmed.is_empty() {
             (self.empty, ParseNote::default())
         } else {
-            if self.strict_decimal_input
+            let recovery = if self.strict_decimal_input
                 && self.primary.is_none()
                 && let Some(mark) = match self.reader.decimal_separator() {
                     '.' => Some(','),
@@ -675,15 +675,20 @@ impl Codec for NumberCodec {
                 }
                 && trimmed.split_once(mark).is_some_and(|(_, after)| after.trim_start().chars().next().and_then(crate::quantity::digit).is_some())
             {
-                match self.reader.read_tagged_strict(trimmed, *start) {
+                let start = if (self.plus || self.absolute_plus) && trimmed.starts_with('+') { None } else { *start };
+                match self.reader.read_tagged_strict(trimmed, start) {
                     Err(crate::quantity::StrictReadError::WrongDecimalSeparator { leading }) => {
-                        return Ok((Some(leading), ParseNote { wrong_decimal_separator: Some(leading), ..ParseNote::default() }));
+                        Some((Some(leading), ParseNote { wrong_decimal_separator: Some(leading), ..ParseNote::default() }))
                     }
                     Err(crate::quantity::StrictReadError::Invalid) => return Err(NotAValue),
-                    Ok(_) => {}
+                    Ok(_) => None,
                 }
-            }
-            if let Some(parse) = &self.primary {
+            } else {
+                None
+            };
+            if let Some(recovery) = recovery {
+                recovery
+            } else if let Some(parse) = &self.primary {
                 let number = parse(trimmed).filter(|number| number.is_finite()).ok_or(NotAValue)?;
                 (Some(number), ParseNote::default())
             } else {
