@@ -85,8 +85,7 @@ fn compact_footer_padding_preserves_action_targets_and_other_densities() {
             *out.borrow_mut() = (result.response.rect, result.responses[0].rect);
         });
         fixture.density(density).room(Vec2::new(WIDE, 80.0)).settle();
-        let result = *seen.borrow();
-        result
+        *seen.borrow()
     };
     let (normal, normal_button) = shown(Size::Compact, false);
     let (tight, tight_button) = shown(Size::Compact, true);
