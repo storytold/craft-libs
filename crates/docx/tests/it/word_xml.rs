@@ -268,6 +268,10 @@ fn flat_opc_limits_count_what_is_not_kept() {
     assert!(limited(&r#"<pkg:part pkg:name="/word/media/dot.png"><pkg:binaryData>AA==</pkg:binaryData></pkg:part>"#.repeat(20_000)));
     assert!(limited(&"<x/>".repeat(20_000)));
     // A part nothing reads, one element over what the XML tree reader takes in a part (8 000 000).
+    // Millions of elements: nightly only; the checks above prove the same counting at the gate.
+    if craft_testkit::hostile::divisor() > 1 {
+        return;
+    }
     assert!(limited(&format!(r#"<pkg:part pkg:name="/word/unused.xml"><pkg:xmlData><r>{}</r></pkg:xmlData></pkg:part>"#, "<y/>".repeat(8_000_000))));
 }
 
@@ -278,4 +282,149 @@ fn word_2003_xml_with_windows_line_ends_reads_one_space_per_line_break() {
     let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<w:wordDocument xmlns:w=\"http://schemas.microsoft.com/office/word/2003/wordml\">\r\n<w:body><w:p><w:r><w:t>a\r\nb</w:t></w:r></w:p></w:body></w:wordDocument>\r\n";
     let d = read_xml(xml.as_bytes()).unwrap();
     assert_eq!(paras(&d)[0].plain_text(), "a b");
+}
+
+/// A 2003 note with `w:suppressRef="on"` keeps its custom mark when saved as DOCX: the note
+/// reference carries `w:customMarkFollows="1"` with the literal `#` beside it, while the
+/// automatically numbered control notes stay plain (#7136).
+#[test]
+fn wordml2003_custom_note_flags_round_trip() {
+    use std::io::Read;
+
+    let xml = r##"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:wordDocument xmlns:w="http://schemas.microsoft.com/office/word/2003/wordml">
+  <w:body>
+    <w:p><w:r><w:footnote w:suppressRef="on"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t xml:space="preserve"> Custom body</w:t></w:r></w:p></w:footnote><w:t>#</w:t></w:r></w:p>
+    <w:p><w:r><w:footnote><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t xml:space="preserve"> Auto body</w:t></w:r></w:p></w:footnote></w:r></w:p>
+    <w:p><w:r><w:endnote w:suppressRef="on"><w:p><w:r><w:endnoteRef/></w:r><w:r><w:t xml:space="preserve"> Custom end body</w:t></w:r></w:p></w:endnote><w:t>#</w:t></w:r></w:p>
+    <w:p><w:r><w:endnote><w:p><w:r><w:endnoteRef/></w:r><w:r><w:t xml:space="preserve"> Auto end body</w:t></w:r></w:p></w:endnote></w:r></w:p>
+  </w:body>
+</w:wordDocument>"##;
+
+    let doc = read_xml(xml.as_bytes()).unwrap();
+    let bytes = craft_docx::write(&doc).unwrap();
+    let part = |name: &str| {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+        let mut s = String::new();
+        zip.by_name(name).unwrap().read_to_string(&mut s).unwrap();
+        s
+    };
+    let document = part("word/document.xml");
+    let footnotes = part("word/footnotes.xml");
+    let endnotes = part("word/endnotes.xml");
+
+    // Both note bodies and the automatic controls survive the import and save.
+    assert!(footnotes.contains("Custom body"), "footnote body: {footnotes}");
+    assert!(footnotes.contains("Auto body"), "automatic footnote body: {footnotes}");
+    assert!(endnotes.contains("Custom end body"), "endnote body: {endnotes}");
+    assert!(endnotes.contains("Auto end body"), "automatic endnote body: {endnotes}");
+
+    // Exactly the two suppressed references are custom-marked, with the literal mark next to them.
+    assert_eq!(document.matches(r#"w:customMarkFollows="1""#).count(), 2, "custom mark flags: {document}");
+    assert!(
+        document.contains(r#"<w:footnoteReference w:customMarkFollows="1" w:id="1"/><w:t xml:space="preserve">#</w:t>"#),
+        "custom footnote mark: {document}"
+    );
+    assert!(
+        document.contains(r#"<w:endnoteReference w:customMarkFollows="1" w:id="1"/><w:t xml:space="preserve">#</w:t>"#),
+        "custom endnote mark: {document}"
+    );
+    // The automatic controls keep ordinary, unflagged references.
+    assert!(document.contains(r#"<w:footnoteReference w:id="2"/>"#), "automatic footnote: {document}");
+    assert!(document.contains(r#"<w:endnoteReference w:id="2"/>"#), "automatic endnote: {document}");
+}
+
+#[test]
+fn word_2003_xml_imports_all_six_formatting_revisions() {
+    let xml = r##"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:wordDocument xmlns:w="http://schemas.microsoft.com/office/word/2003/wordml" xmlns:wx="http://schemas.microsoft.com/office/word/2003/auxHint" xmlns:aml="http://schemas.microsoft.com/aml/2001/core">
+  <w:body>
+    <wx:sect>
+      <w:p>
+        <w:pPr>
+          <w:jc w:val="center"/>
+          <aml:annotation aml:id="1" aml:author="Alice" aml:createdate="2026-10-01T00:00:00Z" w:type="Word.Formatting">
+            <aml:content><w:pPr><w:jc w:val="left"/></w:pPr></aml:content>
+          </aml:annotation>
+        </w:pPr>
+        <w:r>
+          <w:rPr>
+            <w:b/>
+            <aml:annotation aml:id="2" aml:author="Alice" aml:createdate="2026-10-01T00:00:00Z" w:type="Word.Formatting">
+              <aml:content><w:rPr><w:b w:val="off"/><w:sz-cs w:val="20"/></w:rPr></aml:content>
+            </aml:annotation>
+          </w:rPr>
+          <w:t>Styled</w:t>
+        </w:r>
+      </w:p>
+      <w:tbl>
+        <w:tblPr>
+          <w:tblW w:w="0" w:type="auto"/>
+          <w:jc w:val="center"/>
+          <aml:annotation aml:id="3" aml:author="Bob" aml:createdate="2026-10-02T00:00:00Z" w:type="Word.Formatting">
+            <aml:content><w:tblPr><w:tblW w:w="0" w:type="auto"/><w:jc w:val="left"/></w:tblPr></aml:content>
+          </aml:annotation>
+        </w:tblPr>
+        <w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>
+        <w:tr>
+          <w:trPr>
+            <w:cantSplit/>
+            <aml:annotation aml:id="4" aml:author="Bob" aml:createdate="2026-10-02T00:00:00Z" w:type="Word.Formatting">
+              <aml:content><w:trPr/></aml:content>
+            </aml:annotation>
+          </w:trPr>
+          <w:tc>
+            <w:tcPr>
+              <w:tcW w:w="2000" w:type="dxa"/>
+              <w:shd w:val="clear" w:color="auto" w:fill="FFFF00"/>
+              <aml:annotation aml:id="5" aml:author="Bob" aml:createdate="2026-10-02T00:00:00Z" w:type="Word.Formatting">
+                <aml:content><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr></aml:content>
+              </aml:annotation>
+            </w:tcPr>
+            <w:p><w:r><w:t>Cell</w:t></w:r></w:p>
+          </w:tc>
+        </w:tr>
+      </w:tbl>
+      <w:sectPr>
+        <w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/>
+        <aml:annotation aml:id="6" aml:author="Carol" aml:createdate="2026-10-03T00:00:00Z" w:type="Word.Formatting">
+          <aml:content><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></aml:content>
+        </aml:annotation>
+      </w:sectPr>
+    </wx:sect>
+  </w:body>
+</w:wordDocument>"##;
+    let d = read_xml(xml.as_bytes()).expect("read");
+    let ps = paras(&d);
+    let pc = ps[0].props.fmt_change.as_deref().expect("pPrChange");
+    assert_eq!(d.revisions[pc.rev as usize].author, "Alice");
+    assert_eq!(pc.old.align, Some(Align::Left));
+
+    let rc = ps[0].props_of_char(0).fmt_change.as_deref().expect("rPrChange");
+    assert_eq!(d.revisions[rc.rev as usize].author, "Alice");
+    assert_eq!(rc.old.bold, Some(false));
+    assert_eq!(rc.old.size_cs, Some(10.0));
+
+    let tbl = d
+        .body
+        .iter()
+        .find_map(|b| match b.as_ref() {
+            Block::Table(t) => Some(t),
+            _ => None,
+        })
+        .expect("table");
+    let tc = tbl.props.fmt_change.as_deref().expect("tblPrChange");
+    assert_eq!(d.revisions[tc.rev as usize].author, "Bob");
+    assert_eq!(tc.old.align, Some(Align::Left));
+
+    let trc = tbl.rows[0].props.fmt_change.as_deref().expect("trPrChange");
+    assert_eq!(d.revisions[trc.rev as usize].author, "Bob");
+
+    let tcc = tbl.rows[0].cells[0].props.fmt_change.as_deref().expect("tcPrChange");
+    assert_eq!(d.revisions[tcc.rev as usize].author, "Bob");
+
+    let sc = d.last_section.fmt_change.as_deref().expect("sectPrChange");
+    assert_eq!(d.revisions[sc.rev as usize].author, "Carol");
+    assert_eq!(sc.old.page_w, 612.0);
+    assert!(!sc.old.landscape);
 }
