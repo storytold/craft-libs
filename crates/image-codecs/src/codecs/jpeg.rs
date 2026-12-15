@@ -294,7 +294,7 @@ pub(crate) fn scan_metadata(b: &[u8]) -> JpegMeta {
             0xED if seg.starts_with(PHOTOSHOP_HEADER) => {
                 if photoshop.len() < 1 << 24 {
                     photoshop.extend_from_slice(&seg[PHOTOSHOP_HEADER.len()..]);
-                } else {
+                } else if seg.len() > PHOTOSHOP_HEADER.len() {
                     m.photoshop_cut = true;
                 }
             }
