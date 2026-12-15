@@ -1,0 +1,4 @@
+*.iff binary
+*.rgb binary
+*.rgba binary
+*.json text eol=lf

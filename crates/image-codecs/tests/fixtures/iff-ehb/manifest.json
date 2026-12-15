@@ -1,0 +1,249 @@
+{
+  "generator": "generate.py",
+  "author": "PhotoCraft EHB contribution (Codex-assisted)",
+  "license": "MIT OR Apache-2.0",
+  "origin": "Original generated swatches",
+  "palette_rgb8": [
+    [
+      255,
+      127,
+      1
+    ],
+    [
+      1,
+      255,
+      129
+    ],
+    [
+      17,
+      33,
+      255
+    ],
+    [
+      255,
+      255,
+      255
+    ],
+    [
+      159,
+      65,
+      129
+    ],
+    [
+      196,
+      138,
+      148
+    ],
+    [
+      233,
+      211,
+      167
+    ],
+    [
+      14,
+      28,
+      186
+    ],
+    [
+      51,
+      101,
+      205
+    ],
+    [
+      88,
+      174,
+      224
+    ],
+    [
+      125,
+      247,
+      243
+    ],
+    [
+      162,
+      64,
+      6
+    ],
+    [
+      199,
+      137,
+      25
+    ],
+    [
+      236,
+      210,
+      44
+    ],
+    [
+      17,
+      27,
+      63
+    ],
+    [
+      54,
+      100,
+      82
+    ],
+    [
+      91,
+      173,
+      101
+    ],
+    [
+      128,
+      246,
+      120
+    ],
+    [
+      165,
+      63,
+      139
+    ],
+    [
+      202,
+      136,
+      158
+    ],
+    [
+      239,
+      209,
+      177
+    ],
+    [
+      20,
+      26,
+      196
+    ],
+    [
+      57,
+      99,
+      215
+    ],
+    [
+      94,
+      172,
+      234
+    ],
+    [
+      131,
+      245,
+      253
+    ],
+    [
+      168,
+      62,
+      16
+    ],
+    [
+      205,
+      135,
+      35
+    ],
+    [
+      242,
+      208,
+      54
+    ],
+    [
+      23,
+      25,
+      73
+    ],
+    [
+      60,
+      98,
+      92
+    ],
+    [
+      97,
+      171,
+      111
+    ],
+    [
+      134,
+      244,
+      130
+    ]
+  ],
+  "files": [
+    {
+      "file": "ehb-stored.iff",
+      "sha256": "37992796bb167637d9102c8e6bd59de6d1e1557fdf84f6fe19176dfa6defcace",
+      "width": 65,
+      "height": 2,
+      "options": {},
+      "expected": "ehb-stored.rgb",
+      "expected_sha256": "f90bfcc8d60cc0065b3e2a144c73168ec45186e88a61ab39a7ee4623a09d1107"
+    },
+    {
+      "file": "ehb-byterun1.iff",
+      "sha256": "f4b477a2379d9ca757e8031f9416170883daa42c5d37b470aa0255df59597a44",
+      "width": 65,
+      "height": 2,
+      "options": {
+        "compression": 1
+      },
+      "expected": "ehb-byterun1.rgb",
+      "expected_sha256": "f90bfcc8d60cc0065b3e2a144c73168ec45186e88a61ab39a7ee4623a09d1107"
+    },
+    {
+      "file": "ehb-mask.iff",
+      "sha256": "3b604b80866fa57e28bdb0833bf1dd2631759bc2655a539b6de18103e0caf388",
+      "width": 65,
+      "height": 2,
+      "options": {
+        "compression": 1,
+        "masking": 1
+      },
+      "expected": "ehb-mask.rgba",
+      "expected_sha256": "42658558d519be74bffbf381e15aa5035054a3f4f50fe8bc7ad26c4fda791859"
+    },
+    {
+      "file": "ehb-transparent.iff",
+      "sha256": "a301822dd3b9b91a068a0883d95ab822beec435b7df4c7dce775e6be27a65d37",
+      "width": 65,
+      "height": 2,
+      "options": {
+        "masking": 2
+      },
+      "expected": "ehb-transparent.rgba",
+      "expected_sha256": "b8ccc718da1b6819da8d9000a1cd93a92fa0f428aa42293749baea6c37053b7d"
+    },
+    {
+      "file": "ehb-extra-cmap.iff",
+      "sha256": "d0029e4966a4040cd440f8f57c2156ac32cfce19dbda9fcecd56573377cb587f",
+      "width": 65,
+      "height": 2,
+      "options": {
+        "extra": true
+      },
+      "expected": "ehb-extra-cmap.rgb",
+      "expected_sha256": "f90bfcc8d60cc0065b3e2a144c73168ec45186e88a61ab39a7ee4623a09d1107"
+    },
+    {
+      "file": "ordinary-control.iff",
+      "sha256": "fcf0b39954f5c785ba26f837a57158ffbb1e13100bf9ca98f81b9a107bb74d68",
+      "width": 65,
+      "height": 2,
+      "options": {
+        "mode": 0
+      },
+      "expected": "ordinary-control.rgb",
+      "expected_sha256": "b8c49bc17f21456346b66691894b890a2f50f5fe78ecbae303b8d8494901f4a4"
+    },
+    {
+      "file": "ehb-demo.iff",
+      "sha256": "5314d5f8ec1262f4b0ec4541d0574e96171e272c7dec4b96cea69c91cfbf51ba",
+      "width": 257,
+      "height": 128,
+      "options": {
+        "width": 257,
+        "height": 128,
+        "compression": 1,
+        "demo": true
+      },
+      "expected": "ehb-demo.rgb",
+      "expected_sha256": "350b168bf7eedc85bc062858dfad50e56712ef307e622b31909429334688227a"
+    }
+  ]
+}

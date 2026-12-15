@@ -6,6 +6,18 @@
 //! 24-bitplane "deep" ILBMs (8 planes each of red, green and blue, least significant bit first,
 //! no palette) with masking 0/1, both stored (0) and ByteRun1/PackBits (1) compressed. Anything
 //! else is a clear `Unsupported`/`Malformed` error, never a panic.
+//! Six-plane Extra Half-Brite (CAMG 0x80) uses the first 32 CMAP entries; indices 32–63
+//! halve their 8-bit components, rounding down. Six-plane HAM (CAMG 0x800) selects
+//! one of 16 CMAP colors or modifies one component of the previous pixel. Each row
+//! starts with CMAP register 0; four-bit modifications scale to RGB8 by nibble replication.
+//! CMAP keeps its stored RGB8 precision. Masks affect alpha, not the held color.
+//! Eight-plane HAM uses 64 colors and six-bit modifications, preserving the modified
+//! component's two low bits (Commodore AA specification, p. 4):
+//! <https://shanson.com/spencer/Amiga-AA-Chipset.pdf>. ILBM files use high control
+//! planes, unlike physical AGA's low control planes (LightWave ILBM CAMG note):
+//! <https://documentation.help/LightWave/ilbm.html>.
+//! See the ILBM specification (1986, CAMG updated 1988), Appendix F "How Amiga HALFBRITE
+//! mode works" / "How Amiga HAM mode works": <https://wiki.amigaos.net/wiki/ILBM_IFF_Interleaved_Bitmap>.
 //!
 //! Write: a 24-bitplane ILBM, ByteRun1 compressed one plane row at a time, with a mask plane
 //! (masking 1) when the image has alpha. The mask plane is one bit per pixel: alpha of 128 or
@@ -18,6 +30,126 @@ use crate::image::{ChannelLayout, Image, SampleType};
 use crate::options::Limits;
 
 const F: Format = Format::Iff;
+
+/// One original ILBM `CRNG` record, including its reserved word and flags.
+///
+/// The EA ILBM specification (January 1986, CRNG update October 1988), CRNG
+/// section defines these fields: <https://wiki.amigaos.net/wiki/ILBM_IFF_Interleaved_Bitmap#CRNG>.
+/// Records are retained even when inactive, reversed, or outside the source palette.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IffColorRange {
+    bytes: [u8; 8],
+}
+
+impl IffColorRange {
+    /// The complete eight bytes as stored, in file order.
+    pub fn raw_bytes(&self) -> [u8; 8] {
+        self.bytes
+    }
+
+    /// The reserved first word, preserved without interpreting it.
+    pub fn reserved(&self) -> u16 {
+        u16::from_be_bytes([self.bytes[0], self.bytes[1]])
+    }
+
+    /// Signed rate, in units of 60/16384 steps per second.
+    ///
+    /// Negative and zero values are retained, not converted to positive speeds.
+    /// The specification also records a historical inactive sentinel of 36,
+    /// even when the active flag is set. This recovery API does not play cycles.
+    pub fn rate(&self) -> i16 {
+        i16::from_be_bytes([self.bytes[2], self.bytes[3]])
+    }
+
+    /// All flag bits, including reserved bits. Bit 0 is active and bit 1 reverse.
+    /// An active bit alone does not establish playback: see [`Self::rate`].
+    pub fn flags(&self) -> u16 {
+        u16::from_be_bytes([self.bytes[4], self.bytes[5]])
+    }
+
+    /// First selected color register, inclusive.
+    pub fn low(&self) -> u8 {
+        self.bytes[6]
+    }
+
+    /// Last selected color register, inclusive; retained even if below `low`.
+    pub fn high(&self) -> u8 {
+        self.bytes[7]
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+struct IndexedData {
+    indices: Vec<u8>,
+    palette: Vec<[u8; 3]>,
+    source_palette: Option<Vec<u8>>,
+    ranges: Vec<IffColorRange>,
+    range_count: usize,
+    enhanced_size: usize,
+    enhanced: Vec<u8>,
+    masking: u8,
+    transparent: u16,
+}
+
+/// An ordinary indexed ILBM's initial still and the source data needed to
+/// interpret its CRNG instructions without guessing indices from RGB colors.
+///
+/// This is data recovery, not animation playback or an indexed ILBM writer.
+/// HAM, EHB, deep images, PBM, dual playfields, per-scanline palettes,
+/// DEST/CLUT/DCOL/XBMI interpretations and other cycling models are outside this API. [`crate::decode`]
+/// retains its existing broader still-image support.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IffIndexedImage {
+    image: Image,
+    indexed: IndexedData,
+}
+
+impl IffIndexedImage {
+    /// The complete initial RGB/RGBA image, including original mask alpha.
+    pub fn image(&self) -> &Image {
+        &self.image
+    }
+
+    /// Original palette indices, one byte per pixel, row-major with no padding.
+    /// Equal palette colors do not collapse distinct source indices.
+    pub fn indices(&self) -> &[u8] {
+        &self.indexed.indices
+    }
+
+    /// Effective RGB8 palette used by the initial still, with 2^nPlanes entries.
+    /// Absent/empty CMAP uses the reader's gray ramp; missing entries are black.
+    pub fn palette(&self) -> &[[u8; 3]] {
+        &self.indexed.palette
+    }
+
+    /// Exact last CMAP payload before BODY. `None` and an explicitly empty CMAP
+    /// remain distinct; extra entries and incomplete trailing bytes are retained.
+    pub fn source_palette(&self) -> Option<&[u8]> {
+        self.indexed.source_palette.as_deref()
+    }
+
+    /// Every CRNG before BODY, in file order, including inactive/default ranges.
+    /// Range bounds and reserved bits are preserved without playback validation.
+    pub fn color_ranges(&self) -> &[IffColorRange] {
+        &self.indexed.ranges
+    }
+
+    /// Original DRNG payloads prefixed by two big-endian u32 words:
+    /// count of preceding CRNGs and payload length, in file order.
+    pub fn enhanced_ranges(&self) -> &[u8] {
+        &self.indexed.enhanced
+    }
+
+    /// Original BMHD masking mode: 0 opaque, 1 mask plane, 2 transparent index.
+    pub fn masking(&self) -> u8 {
+        self.indexed.masking
+    }
+
+    /// Original BMHD transparent-color word (only meaningful for masking 2).
+    pub fn transparent_color(&self) -> u16 {
+        self.indexed.transparent
+    }
+}
 
 fn bad(msg: impl std::fmt::Display) -> CodecError {
     CodecError::malformed(F, msg)
@@ -52,34 +184,66 @@ struct Header {
     chunky: bool,
 }
 
-/// One four-byte chunk's id and byte range.
-struct Chunk<'a> {
-    id: [u8; 4],
-    data: &'a [u8],
+/// The properties in effect at the image's BODY chunk.
+struct Chunks<'a> {
+    bmhd: &'a [u8],
+    cmap: Option<&'a [u8]>,
+    camg: Option<&'a [u8]>,
+    scanline_palette: bool,
+    body: &'a [u8],
 }
 
-/// Walk the `FORM`'s chunks from offset 12 to `end` (the form length), stopping at the first
-/// malformed length so a hostile file can't run past the buffer.
-fn chunks(b: &[u8]) -> impl Iterator<Item = Chunk<'_>> {
-    let end = be32(b, 4).map_or(b.len(), |n| (n as usize).saturating_add(8).min(b.len()));
-    let mut pos = 12usize;
-    std::iter::from_fn(move || {
-        if pos + 8 > end {
-            return None;
+/// Validate every child against FORM's declared end, including unknown chunks and padding.
+/// ILBM Standard Properties / Appendix A: the last property before BODY wins; properties
+/// after BODY are superfluous. Bytes following the FORM cannot supply its chunks or data.
+fn chunks(b: &[u8]) -> Result<Chunks<'_>, CodecError> {
+    walk_chunks(b, |_, _| Ok(()))
+}
+
+/// The optional visitor sees only chunks before BODY, after their bounds and
+/// padding have been validated. Both still and indexed recovery use this walker.
+fn walk_chunks(b: &[u8], mut before_body: impl FnMut(&[u8], &[u8]) -> Result<(), CodecError>) -> Result<Chunks<'_>, CodecError> {
+    let len = be32(b, 4).ok_or_else(|| bad("short FORM header"))? as usize;
+    if len < 4 {
+        return Err(bad("FORM is too short for its type"));
+    }
+    let end = len.checked_add(8).ok_or_else(|| bad("FORM length overflow"))?;
+    let mut rest = b.get(12..end).ok_or_else(|| bad("truncated FORM"))?;
+    let (mut bmhd, mut cmap, mut camg, mut body) = (None, None, None, None);
+    let mut scanline_palette = false;
+    while !rest.is_empty() {
+        let id = rest.get(..4).ok_or_else(|| bad("truncated chunk header"))?;
+        let len = be32(rest, 4).ok_or_else(|| bad("truncated chunk header"))? as usize;
+        let data_end = 8usize.checked_add(len).ok_or_else(|| bad("chunk length overflow"))?;
+        let padded_end = data_end.checked_add(len & 1).ok_or_else(|| bad("chunk padding overflow"))?;
+        let data = rest.get(8..data_end).ok_or_else(|| bad("chunk extends beyond FORM"))?;
+        let next = rest.get(padded_end..).ok_or_else(|| bad("chunk padding extends beyond FORM"))?;
+        if id == b"BODY" {
+            if body.replace(data).is_some() {
+                return Err(bad("multiple BODY chunks"));
+            }
+        } else if body.is_none() {
+            before_body(id, data)?;
+            match id {
+                b"BMHD" => bmhd = Some(data),
+                b"CMAP" => cmap = Some(data),
+                b"CAMG" => camg = Some(data),
+                b"PCHG" | b"CTBL" | b"SHAM" | b"DYCP" => scanline_palette = true,
+                _ => {}
+            }
         }
-        let id = b.get(pos..pos + 4)?.try_into().ok()?;
-        let len = be32(b, pos + 4)? as usize;
-        let start = pos + 8;
-        let data = b.get(start..start.checked_add(len)?)?;
-        // Chunks are padded to an even length.
-        pos = start.checked_add(len)?.checked_add(len & 1)?;
-        Some(Chunk { id, data })
+        rest = next;
+    }
+    Ok(Chunks {
+        bmhd: bmhd.ok_or_else(|| bad("no BMHD chunk before BODY"))?,
+        cmap,
+        camg,
+        scanline_palette,
+        body: body.ok_or_else(|| bad("no BODY chunk"))?,
     })
 }
 
-fn parse_header(b: &[u8], chunky: bool) -> Result<Header, CodecError> {
-    let bmhd = chunks(b).find(|c| &c.id == b"BMHD").ok_or_else(|| bad("no BMHD chunk"))?;
-    let d = bmhd.data;
+fn parse_header(d: &[u8], chunky: bool) -> Result<Header, CodecError> {
     if d.len() < 20 {
         return Err(bad("BMHD chunk is too short"));
     }
@@ -144,29 +308,112 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
     if !looks_like_iff(b) {
         return Err(bad("not an IFF/ILBM file (no FORM ... ILBM)"));
     }
-    let h = parse_header(b, b.get(8..12) == Some(b"PBM "))?;
-    if let Some(camg) = chunks(b).find(|c| &c.id == b"CAMG") {
-        let mode = be32(camg.data, 0).ok_or_else(|| bad("short CAMG chunk"))?;
-        if mode & (0x80 | 0x800) != 0 {
-            return Err(unsupported("EHB and HAM viewport modes"));
+    let chunks = chunks(b)?;
+    decode_chunks(b, limits, chunks, None)
+}
+
+pub(crate) fn decode_indexed(b: &[u8], limits: &Limits, enhanced: bool) -> Result<IffIndexedImage, CodecError> {
+    if !looks_like_iff(b) {
+        return Err(bad("not an IFF/ILBM file (no FORM ... ILBM)"));
+    }
+    let mut indexed = IndexedData::default();
+    let chunks = walk_chunks(b, |id, data| {
+        if id == b"CRNG" {
+            if data.len() != 8 {
+                return Err(bad("CRNG must contain exactly eight bytes"));
+            }
+            indexed.range_count = indexed.range_count.checked_add(1).ok_or_else(|| bad("too many CRNG chunks"))?;
+        } else if id == b"DRNG" && enhanced {
+            super::iff_cycle::drng_size(data)?;
+            indexed.enhanced_size =
+                indexed.enhanced_size.checked_add(8).and_then(|n| n.checked_add(data.len())).ok_or_else(|| bad("DRNG storage overflow"))?;
+        } else if matches!(id, b"DRNG" | b"CCRT") {
+            return Err(unsupported("indexed CRNG recovery does not interpret DRNG or CCRT"));
+        } else if matches!(id, b"DEST" | b"CLUT" | b"DCOL" | b"XBMI") {
+            // ILBM DEST scatters source planes into destination color indices;
+            // the published ILBM.CLUT supplement translates color values.
+            // XBMI declares a pixel model, and DCOL marks direct-color data
+            // (https://netpbm.sourceforge.net/doc/ppmtoilbm.html).
+            // Raw indices and CMAP alone cannot describe these interpretations.
+            return Err(unsupported("indexed CRNG recovery does not interpret DEST, CLUT, DCOL or XBMI"));
         }
+        Ok(())
+    })?;
+    let image = decode_chunks(b, limits, chunks, Some(&mut indexed))?;
+    Ok(IffIndexedImage { image, indexed })
+}
+
+pub(crate) fn has_color_cycling(b: &[u8]) -> Result<bool, CodecError> {
+    if !looks_like_iff(b) {
+        return Err(bad("not an IFF/ILBM file (no FORM ... ILBM)"));
+    }
+    let mut present = false;
+    walk_chunks(b, |id, _| {
+        present |= matches!(id, b"CRNG" | b"DRNG" | b"CCRT");
+        Ok(())
+    })?;
+    Ok(present)
+}
+
+fn decode_chunks(b: &[u8], limits: &Limits, chunks: Chunks<'_>, mut indexed: Option<&mut IndexedData>) -> Result<Image, CodecError> {
+    let h = parse_header(chunks.bmhd, b.get(8..12) == Some(b"PBM "))?;
+    let (mut ehb, mut ham) = (false, false);
+    if let Some(camg) = chunks.camg {
+        let mode = be32(camg, 0).ok_or_else(|| bad("short CAMG chunk"))?;
+        if indexed.is_some() && mode & (0x80 | 0x800 | 0x400) != 0 {
+            return Err(unsupported("indexed CRNG recovery requires ordinary single-playfield colors"));
+        }
+        ham = mode & 0x800 != 0;
+        ehb = mode & 0x80 != 0;
+        if ham && ehb {
+            return Err(unsupported("combined HAM and EHB viewport modes"));
+        }
+        if ham && (h.chunky || !matches!(h.planes, 6 | 8)) {
+            return Err(unsupported("HAM requires a six- or eight-bitplane ILBM"));
+        }
+        if ehb && (h.chunky || h.planes != 6) {
+            return Err(unsupported("EHB requires a six-bitplane ILBM"));
+        }
+        // Both modes are single-playfield; DUALPF gives the planes a different meaning.
+        if (ehb || ham) && mode & 0x400 != 0 {
+            return Err(unsupported("EHB or HAM with dual-playfield mode"));
+        }
+    }
+    // These extensions change palette registers between scanlines. Using only CMAP
+    // would silently give the wrong colors (ILBM specification, ILBM.PCHG/CTBL.DYCP).
+    if (ehb || ham) && chunks.scanline_palette {
+        return Err(unsupported("EHB or HAM with per-scanline palette changes"));
+    }
+    if indexed.is_some() && (h.chunky || h.planes == DEEP_PLANES || chunks.scanline_palette) {
+        return Err(unsupported("indexed CRNG recovery requires 1–8 ordinary ILBM planes without per-scanline palettes"));
     }
     let layout = if h.masking == 0 { ChannelLayout::Rgb } else { ChannelLayout::Rgba };
     limits.check(h.width, h.height, layout, SampleType::U8)?;
 
     // Palette: three bytes per colour; missing entries read as black.
-    let cmap = chunks(b).find(|c| &c.id == b"CMAP").map(|c| c.data).filter(|p| !p.is_empty());
-    let colors = 1usize << h.planes;
+    let cmap = chunks.cmap.filter(|p| !p.is_empty());
+    let colors = if ham {
+        1usize << (h.planes - 2)
+    } else if ehb {
+        32
+    } else {
+        1usize << h.planes
+    };
     let palette = |idx: usize| -> [u8; 3] {
-        if let Some(p) = cmap {
-            p.get(idx * 3..idx * 3 + 3).map(|c| [c[0], c[1], c[2]]).unwrap_or([0; 3])
+        let base = if ehb { idx & 31 } else { idx };
+        let color = if let Some(p) = cmap {
+            p.get(base * 3..base * 3 + 3).map(|c| [c[0], c[1], c[2]]).unwrap_or([0; 3])
         } else {
-            let v = ((idx as u32 * 255) / (colors as u32 - 1).max(1)) as u8;
+            let v = ((base as u32 * 255) / (colors as u32 - 1).max(1)) as u8;
             [v, v, v]
-        }
+        };
+        // Preserve CMAP's 8-bit precision; do not quantize it to a particular chipset.
+        // Derive EHB after the usual missing-entry defaults (ILBM CMAP specification).
+        // An optional second bank in CMAP cannot override the EHB-derived colours.
+        if ehb && idx & 32 != 0 { color.map(|v| v >> 1) } else { color }
     };
 
-    let body = chunks(b).find(|c| &c.id == b"BODY").map(|c| c.data).ok_or_else(|| bad("no BODY chunk"))?;
+    let body = chunks.body;
     let (w, hh) = (h.width as usize, h.height as usize);
     // Each plane row is stored as a whole number of 16-bit words.
     let plane_row = if h.chunky { w.div_ceil(2) * 2 } else { w.div_ceil(16) * 2 };
@@ -180,6 +427,48 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
         return Err(CodecError::LimitExceeded("bitmap storage exceeds max_alloc".into()));
     }
     Limits::check_plausible(total_bytes as u64, body.len(), if h.compression == 0 { 1 } else { 128 })?;
+    if let Some(retained) = indexed.as_deref_mut() {
+        // Include every retained buffer and the simultaneously live planar work
+        // buffer. Count CRNG before allocating, so many tiny chunks share the
+        // same budget as pixels, indices and both palette representations.
+        let pixels = u64::from(h.width) * u64::from(h.height);
+        let range_bytes = (retained.range_count as u64).checked_mul(std::mem::size_of::<IffColorRange>() as u64);
+        let required = range_bytes
+            .and_then(|n| n.checked_add(total_bytes as u64))
+            .and_then(|n| n.checked_add(retained.enhanced_size as u64))
+            .and_then(|n| n.checked_add(pixels * (layout.channels() as u64 + 1)))
+            .and_then(|n| n.checked_add((colors * 3) as u64))
+            .and_then(|n| n.checked_add(chunks.cmap.map_or(0, |p| p.len() as u64)))
+            .ok_or_else(|| CodecError::LimitExceeded("indexed ILBM storage overflow".into()))?;
+        if required > limits.max_alloc || usize::try_from(required).is_err() {
+            return Err(CodecError::LimitExceeded("indexed ILBM storage exceeds max_alloc".into()));
+        }
+        retained.indices = crate::options::alloc_zeroed::<u8>(pixels as usize)?;
+        retained.palette.try_reserve_exact(colors).map_err(|_| CodecError::LimitExceeded("cannot allocate the ILBM palette".into()))?;
+        retained.palette.extend((0..colors).map(&palette));
+        if let Some(source) = chunks.cmap {
+            let mut copy = crate::options::alloc_zeroed::<u8>(source.len())?;
+            copy.copy_from_slice(source);
+            retained.source_palette = Some(copy);
+        }
+        retained.ranges.try_reserve_exact(retained.range_count).map_err(|_| CodecError::LimitExceeded("cannot allocate CRNG records".into()))?;
+        retained.enhanced.try_reserve_exact(retained.enhanced_size).map_err(|_| CodecError::LimitExceeded("cannot allocate DRNG records".into()))?;
+        // A second walk reuses the same container validation, after the aggregate
+        // allocation preflight. No borrowed-chunk vector is needed during counting.
+        walk_chunks(b, |id, data| {
+            if id == b"CRNG" {
+                let bytes = data.try_into().map_err(|_| bad("CRNG must contain exactly eight bytes"))?;
+                retained.ranges.push(IffColorRange { bytes });
+            } else if id == b"DRNG" {
+                retained.enhanced.extend_from_slice(&(retained.ranges.len() as u32).to_be_bytes());
+                retained.enhanced.extend_from_slice(&(data.len() as u32).to_be_bytes());
+                retained.enhanced.extend_from_slice(data);
+            }
+            Ok(())
+        })?;
+        retained.masking = h.masking;
+        retained.transparent = h.transparent;
+    }
     let mut stored = crate::options::alloc_zeroed::<u8>(total_bytes)?;
     let mut cursor = 0usize;
     for row in stored.chunks_mut(plane_row.max(1)).take(total_rows) {
@@ -203,13 +492,26 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
         .map_err(|_| CodecError::LimitExceeded("cannot allocate the image".into()))?;
     let planes = usize::from(h.planes);
     for y in 0..hh {
+        // HAM never carries the previous scanline's final color into the next row.
+        let mut held = palette(0);
         for x in 0..w {
             let index = if h.chunky {
                 usize::from(*stored.get(y * plane_row + x).ok_or_else(|| bad("PBM pixel outside BODY"))?)
             } else {
                 (0..planes).filter(|&p| bit_at(&stored, (y * rows_planes + p) * plane_row, x)).fold(0usize, |acc, p| acc | (1 << p))
             };
-            let c = if h.planes == DEEP_PLANES { [index as u8, (index >> 8) as u8, (index >> 16) as u8] } else { palette(index) };
+            if let Some(retained) = indexed.as_deref_mut() {
+                retained.indices[y * w + x] = index as u8;
+            }
+            let c = if ham && h.planes == 8 {
+                ham8_color(index, &mut held, &palette)
+            } else if ham {
+                ham6_color(index, &mut held, &palette)
+            } else if h.planes == DEEP_PLANES {
+                [index as u8, (index >> 8) as u8, (index >> 16) as u8]
+            } else {
+                palette(index)
+            };
             out.extend_from_slice(&c);
             if h.masking != 0 {
                 let opaque =
@@ -219,6 +521,32 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
         }
     }
     Image::from_u8(h.width, h.height, layout, out)
+}
+
+/// The high two plane bits choose direct color, blue, red or green respectively.
+/// Alpha is applied separately: even an invisible pixel updates the held color.
+fn ham6_color(code: usize, held: &mut [u8; 3], palette: &impl Fn(usize) -> [u8; 3]) -> [u8; 3] {
+    let value = ((code & 15) as u8) * 17;
+    match code >> 4 {
+        0 => *held = palette(code & 15),
+        1 => held[2] = value,
+        2 => held[0] = value,
+        _ => held[1] = value,
+    }
+    *held
+}
+
+/// ILBM's high two bits select the operation; six data bits replace only the
+/// high six component bits. The low two survive from the last direct color.
+fn ham8_color(code: usize, held: &mut [u8; 3], palette: &impl Fn(usize) -> [u8; 3]) -> [u8; 3] {
+    let value = ((code & 63) as u8) << 2;
+    match code >> 6 {
+        0 => *held = palette(code & 63),
+        1 => held[2] = value | (held[2] & 3),
+        2 => held[0] = value | (held[0] & 3),
+        _ => held[1] = value | (held[1] & 3),
+    }
+    *held
 }
 
 /// The bit for pixel `x` of a stored plane row at `base` (bits run MSB-first).
@@ -428,12 +756,15 @@ mod tests {
     }
 
     #[test]
-    fn rejects_ham_and_ehb_instead_of_returning_wrong_colours() {
+    fn rejects_ham_and_ehb_with_the_wrong_plane_count() {
         for mode in [0x80u32, 0x800] {
             let mut b = ilbm(1, 1, 1, &[], 0, &[0, 0]);
+            // Properties take effect only before BODY; keep this mode-rejection fixture valid.
+            let body = b.split_off(b.len() - 10);
             b.extend_from_slice(b"CAMG");
             b.extend_from_slice(&4u32.to_be_bytes());
             b.extend_from_slice(&mode.to_be_bytes());
+            b.extend_from_slice(&body);
             let len = (b.len() - 8) as u32;
             b[4..8].copy_from_slice(&len.to_be_bytes());
             assert!(matches!(decode(&b, &Limits::default()), Err(CodecError::Unsupported { .. })));
@@ -478,9 +809,10 @@ mod tests {
         let bytes = encode(&img, plan(ChannelLayout::Rgb)).unwrap();
         assert!(looks_like_iff(&bytes));
         assert_eq!(be32(&bytes, 4).unwrap() as usize, bytes.len() - 8, "FORM length");
-        let h = parse_header(&bytes, false).unwrap();
+        let chunks = chunks(&bytes).unwrap();
+        let h = parse_header(chunks.bmhd, false).unwrap();
         assert_eq!((h.width, h.height, h.planes, h.masking, h.compression), (37, 3, 24, 0, 1));
-        assert!(chunks(&bytes).all(|c| &c.id != b"CMAP"), "a deep ILBM has no palette");
+        assert!(chunks.cmap.is_none(), "a deep ILBM has no palette");
         let back = decode(&bytes, &Limits::default()).unwrap();
         assert_eq!(back.layout(), ChannelLayout::Rgb);
         assert_eq!(back.data(), &data[..]);
@@ -491,7 +823,7 @@ mod tests {
         let data = [10, 20, 30, 0, 40, 50, 60, 127, 70, 80, 90, 128, 1, 2, 3, 255];
         let img = Image::from_u8(4, 1, ChannelLayout::Rgba, data.to_vec()).unwrap();
         let bytes = encode(&img, plan(ChannelLayout::Rgba)).unwrap();
-        assert_eq!(parse_header(&bytes, false).unwrap().masking, 1);
+        assert_eq!(parse_header(chunks(&bytes).unwrap().bmhd, false).unwrap().masking, 1);
         let back = decode(&bytes, &Limits::default()).unwrap();
         assert_eq!(back.layout(), ChannelLayout::Rgba);
         assert_eq!(back.data(), &[10, 20, 30, 0, 40, 50, 60, 0, 70, 80, 90, 255, 1, 2, 3, 255]);
