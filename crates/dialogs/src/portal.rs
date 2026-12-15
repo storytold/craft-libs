@@ -26,8 +26,8 @@ use std::time::{Duration, Instant};
 use raw_window_handle::RawWindowHandle;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
-use crate::service::ends_with_extension;
-use crate::{FileDialog, Filter, SaveHint};
+use crate::service::{ends_with_extension, normal, supported_suffix};
+use crate::{Answer, DialogAnswer, FileDialog, Filter, SaveHint};
 
 /// How soon an empty answer means the dialog never showed: a portal that fails answers at once
 /// (#2999), and no user closes a file dialog this quickly.
@@ -48,8 +48,7 @@ const PORTAL: &str = "org.freedesktop.portal.Desktop";
 pub(crate) struct SaveRequest {
     /// The portal's parent window identifier (`x11:<xid>`), or empty.
     pub parent: String,
-    /// The name the dialog shows: the stem of the suggested file (`test`), see
-    /// [`crate::service::dialog_file_name`], or the whole name when the dialog keeps its extension.
+    /// The name the dialog shows, without its offered suffix unless the dialog keeps its extension.
     pub name: Option<String>,
     /// The folder the dialog opens in.
     pub folder: Option<PathBuf>,
@@ -57,30 +56,100 @@ pub(crate) struct SaveRequest {
     pub filters: Vec<Filter>,
     /// The filter the dialog starts on.
     pub current: Option<usize>,
+    /// The offered suffix removed from the shown name.
+    omitted_suffix: Option<String>,
 }
 
 impl SaveRequest {
-    /// The portal request for a Save `dialog` attached to the window `parent` names, shown as
-    /// `hint` says. The dialog starts on the hint's filter, else the type that lists the suggested
-    /// name's extension (`tar.gz` whole), else the first, so a name left alone keeps its extension:
-    /// the app lists the type it suggests among its filters.
+    /// The portal request for a Save `dialog` attached to the window `parent` names. When the
+    /// recipient settles the picked type, the longest offered suffix identifies the initial type
+    /// and can be removed from the suggestion. An explicit filter in `hint` takes precedence.
     // pc: apps/photocraft/src/services.rs:244-280 show_file_dialog (the Linux Save request)
     pub(crate) fn new(dialog: &FileDialog, hint: SaveHint, parent: String) -> Self {
         let suggested = dialog.file_name.as_deref().and_then(|n| Path::new(n).file_name()).map(|n| n.to_string_lossy().into_owned());
-        let lists = |f: &Filter, name: &str| f.extensions.iter().any(|e| ends_with_extension(name, e));
         let current = hint
             .filter
             .filter(|&at| at < dialog.filters.len())
-            .or_else(|| suggested.as_deref().and_then(|name| dialog.filters.iter().position(|f| lists(f, name))))
+            .or_else(|| {
+                let name = suggested.as_deref()?;
+                if hint.picked_type {
+                    suggested_type(&dialog.filters, name)
+                } else {
+                    dialog.filters.iter().position(|filter| filter.extensions.iter().any(|ext| ends_with_extension(name, ext)))
+                }
+            })
             .or(Some(0));
+        let stripped = suggested
+            .as_deref()
+            .filter(|_| hint.picked_type && !hint.keeps_extension)
+            .and_then(|name| offered_suffix(name, dialog.filters.iter().flat_map(|filter| &filter.extensions)));
         Self {
             parent,
-            name: dialog.file_name.as_deref().and_then(|n| crate::service::dialog_file_name(n, !hint.keeps_extension)),
+            name: stripped
+                .as_ref()
+                .map(|(stem, _)| (*stem).to_owned())
+                .or_else(|| suggested.as_deref().and_then(|name| crate::service::dialog_file_name(name, !hint.keeps_extension))),
             folder: dialog.directory.clone(),
             filters: dialog.filters.clone(),
             current: current.filter(|_| !dialog.filters.is_empty()),
+            omitted_suffix: stripped.map(|(_, suffix)| suffix),
         }
     }
+
+    /// Records the portal's raw answer and the chosen name when the offered suffix was hidden and
+    /// the submitted basename still matches the name shown.
+    fn answer(&self, saved: Saved) -> SaveOutcome {
+        let filter = saved.filter.as_deref().and_then(|label| {
+            let mut matches = self.filters.iter().enumerate().filter(|(_, filter)| filter.name == label);
+            let (index, _) = matches.next()?;
+            matches.next().is_none().then_some(index)
+        });
+        let omitted = self.omitted_suffix.as_deref().filter(|_| saved.path.file_name().and_then(|name| name.to_str()) == self.name.as_deref());
+        if filter.is_none() && (is_ambiguous(&self.filters, &saved.path) || (omitted.is_some() && self.filters.len() > 1)) {
+            return SaveOutcome::Unavailable(AMBIGUOUS.into());
+        }
+        let chosen = filter.and_then(|index| self.filters.get(index)).or(match self.filters.as_slice() {
+            [only] => Some(only),
+            _ => None,
+        });
+        let settled_portal_path = omitted.zip(chosen).and_then(|(suffix, chosen)| with_untouched_suffix(&saved.path, suffix, &chosen.extensions));
+        SaveOutcome::Saved(DialogAnswer { answer: Answer::Saved { path: saved.path, filter }, settled_portal_path })
+    }
+}
+
+/// Starts on the type that lists the longest matching suffix, with the first type winning ties.
+fn suggested_type(filters: &[Filter], name: &str) -> Option<usize> {
+    filters
+        .iter()
+        .enumerate()
+        .flat_map(|(index, filter)| filter.extensions.iter().map(move |extension| (index, extension)))
+        .filter(|(_, extension)| ends_with_extension(name, extension))
+        .max_by_key(|(index, extension)| (normal(extension).len(), std::cmp::Reverse(*index)))
+        .map(|(index, _)| index)
+}
+
+/// The portal leaves the entered name alone when the filter changes. Remove an offered lowercase
+/// suffix from the initial name so the selected type can supply its own. A whole compound suffix
+/// takes precedence over its shorter tail.
+fn offered_suffix<'a, 'ext>(name: &'a str, extensions: impl Iterator<Item = &'ext String>) -> Option<(&'a str, String)> {
+    extensions
+        .filter_map(|extension| supported_suffix(extension))
+        .filter_map(|extension| {
+            let stem = name.strip_suffix(extension.as_str())?.strip_suffix('.')?;
+            (!stem.is_empty()).then_some((stem, extension))
+        })
+        .min_by_key(|(stem, _)| stem.len())
+}
+
+/// Settle a name the person accepted exactly as shown. A dot at the end of that stem belongs
+/// to the name, and an original compound or alternate suffix still belongs to a type that offers it.
+fn with_untouched_suffix(answered: &Path, original: &str, chosen: &[String]) -> Option<PathBuf> {
+    let suffix =
+        if chosen.iter().any(|ext| normal(ext) == original) { original.to_owned() } else { chosen.iter().find_map(|ext| supported_suffix(ext))? };
+    let mut path = answered.as_os_str().to_owned();
+    path.push(".");
+    path.push(suffix);
+    Some(PathBuf::from(path))
 }
 
 /// What the user chose: the path, as typed, and the label of the file type picked.
@@ -132,9 +201,8 @@ impl Cancel {
 /// How a portal Save ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SaveOutcome {
-    /// The user saved to this path, as typed, with the index of the file type picked (into the
-    /// request's filters) when the portal reported one.
-    Saved(PathBuf, Option<usize>),
+    /// The saved path, picked type and any name that follows from an unchanged portal stem.
+    Saved(DialogAnswer),
     /// The user cancelled, or the Save was cancelled.
     Cancelled,
     /// The portal could not show the dialog: the caller shows rfd's.
@@ -375,12 +443,7 @@ pub(crate) fn save_as(req: SaveRequest, cancel: &Cancel) -> SaveOutcome {
         Ok(Decision::Retry) => return SaveOutcome::UseRfd(CLOSED_AT_ONCE.into()),
         Ok(Decision::Unavailable(why)) | Err(why) => return SaveOutcome::UseRfd(why),
     };
-    let picked = saved.filter.as_deref().and_then(|label| req.filters.iter().position(|f| f.name == label));
-    // With one type offered the service takes that one; with several, the typed extension must name one.
-    if picked.is_none() && is_ambiguous(&req.filters, &saved.path) {
-        return SaveOutcome::Unavailable(AMBIGUOUS.into());
-    }
-    SaveOutcome::Saved(saved.path, picked)
+    req.answer(saved)
 }
 
 #[cfg(test)]

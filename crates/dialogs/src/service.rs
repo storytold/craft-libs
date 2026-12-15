@@ -38,7 +38,7 @@ use craft_host::{PickKind, Picked};
 
 #[cfg(feature = "ui")]
 use crate::ui::FileChooser;
-use crate::{Answer, Dialogs, FileDialog, Filter, Kind, Message, MessageButtons, MessageLevel, MessageResult, SaveHint, probe};
+use crate::{Answer, DialogAnswer, Dialogs, FileDialog, Filter, Kind, Message, MessageButtons, MessageLevel, MessageResult, SaveHint, probe};
 
 /// The words of the Replace question: a native message box, so they come from the app's catalog
 /// (see `ReplaceLabels` in the `ui` feature) instead of `words!` at draw time.
@@ -200,6 +200,12 @@ pub(crate) fn normal(ext: &str) -> String {
     ext.trim_start_matches('.').to_ascii_lowercase()
 }
 
+/// The suffix a filter can put on a filename. A match-all pattern does not name a suffix.
+pub(crate) fn supported_suffix(extension: &str) -> Option<String> {
+    let suffix = normal(extension);
+    (!suffix.is_empty() && suffix != "*").then_some(suffix)
+}
+
 /// Whether the file name `name` ends with the extension `ext` after a stem, in any letter case:
 /// `backup.tar.gz` ends with `gz` and with `tar.gz`, `.gz` ends with neither.
 pub(crate) fn ends_with_extension(name: &str, ext: &str) -> bool {
@@ -221,8 +227,7 @@ pub(crate) fn ends_with_extension(name: &str, ext: &str) -> bool {
 // PLAN: fl.F9 says `&[Filter]`; `settled_save_path` holds a `PickRequest`, whose filters are `FileFilter`s
 // pc: apps/photocraft/src/services.rs:161 with_chosen_type
 pub(crate) fn with_chosen_type(path: &Path, opened_with: Option<&str>, chosen: &[String], filters: &[FileFilter]) -> PathBuf {
-    let Some(first) = chosen.first() else { return path.to_path_buf() };
-    let first = normal(first);
+    let Some(first) = chosen.iter().find_map(|extension| supported_suffix(extension)) else { return path.to_path_buf() };
     let listed = || chosen.iter().chain(filters.iter().flat_map(|f| f.extensions.iter()));
     let file_name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     // The extension a name ends with: the longest one listed (`tar.gz` over `gz`), else the part
@@ -502,7 +507,7 @@ impl FilePanels {
         // answer is left to settle.
         loop {
             self.dialogs.show_pending(parent);
-            let answers = self.dialogs.take_answers();
+            let answers = self.dialogs.take_panel_answers();
             if answers.is_empty() {
                 break;
             }
@@ -544,7 +549,7 @@ impl FilePanels {
         self.cancel_forgotten();
         loop {
             self.dialogs.show_pending(parent);
-            let answers = self.dialogs.take_answers();
+            let answers = self.dialogs.take_panel_answers();
             if answers.is_empty() {
                 break;
             }
@@ -552,7 +557,7 @@ impl FilePanels {
                 // No native dialog could show: the chooser answers the pick, unless it was
                 // forgotten or is settling a replace question.
                 let answer = match answer {
-                    Answer::Unavailable(why) => {
+                    DialogAnswer { answer: Answer::Unavailable(why), .. } => {
                         let unsettled =
                             lock(&self.inner).pending.get(&id).filter(|p| p.awaiting_replace.is_none() && !p.forgotten).map(|p| p.request.clone());
                         match unsettled {
@@ -560,7 +565,7 @@ impl FilePanels {
                                 self.choosers.push(AskedChooser { id, request, cause: Some(why), dialog: None });
                                 continue;
                             }
-                            None => Answer::Unavailable(why),
+                            None => Answer::Unavailable(why).into(),
                         }
                     }
                     answer => answer,
@@ -709,7 +714,8 @@ impl FilePanels {
         // In a sandbox the portal grants only the name its Save panel answers, so that panel shows the
         // whole name, extension included: a name left alone is granted as it is, and a second panel
         // opens only when the person edits the extension (see `finish`).
-        let hint = SaveHint { keeps_extension: request.kind == PickKind::Save && (self.sandboxed)(), filter: None };
+        let save = request.kind == PickKind::Save;
+        let hint = SaveHint { keeps_extension: save && (self.sandboxed)(), filter: None, picked_type: save && self.extension_policy.picked_type };
         self.dialogs.ask_save(dialog, hint, id);
     }
 
@@ -816,11 +822,12 @@ impl FilePanels {
     /// forgotten pick is dropped. `from_panel` says a native panel answered, not the fallback
     /// chooser, whose Cancel is always the user's, nor a forced answer ([`Files::answer_next`]),
     /// whose Cancel is the caller's.
-    fn finish(&mut self, id: PickId, answer: Answer, from_panel: bool) -> Option<ReplaceQuestion> {
+    fn finish(&mut self, id: PickId, answer: impl Into<DialogAnswer>, from_panel: bool) -> Option<ReplaceQuestion> {
         let Pending { request, forgotten, awaiting_replace, bytes, asked_name, .. } = lock(&self.inner).pending.remove(&id)?;
         if forgotten {
             return None;
         }
+        let DialogAnswer { answer, settled_portal_path } = answer.into();
         let picked = match (answer, awaiting_replace) {
             (Answer::Message(result), Some(question)) => {
                 let replace =
@@ -832,13 +839,14 @@ impl FilePanels {
             (Answer::Saved { path, filter }, _) => {
                 // The name a second panel was opened with is the one its answer left alone or changed.
                 // The fallback chooser shows the request's name, so its answer is settled against that.
-                let settled = match asked_name.filter(|_| from_panel) {
-                    Some(name) => {
-                        let asked = PickRequest { file_name: Some(name), ..request.clone() };
-                        Self::settled_save_path(self.extension_policy, &path, &asked, filter)
-                    }
-                    None => Self::settled_save_path(self.extension_policy, &path, &request, filter),
-                };
+                let settled =
+                    settled_portal_path.filter(|_| self.extension_policy.picked_type).unwrap_or_else(|| match asked_name.filter(|_| from_panel) {
+                        Some(name) => {
+                            let asked = PickRequest { file_name: Some(name), ..request.clone() };
+                            Self::settled_save_path(self.extension_policy, &path, &asked, filter)
+                        }
+                        None => Self::settled_save_path(self.extension_policy, &path, &request, filter),
+                    });
                 // Only a native panel's answer comes from the portal; a forced answer and the
                 // in-app chooser's are settled as before, without a panel the caller did not ask for.
                 // A later panel can only suggest a UTF-8 name; any other name keeps the answered one.
@@ -900,7 +908,7 @@ impl FilePanels {
         let name = settled.file_name().map(|n| n.to_string_lossy().into_owned());
         dialog.directory = answered.parent().map(Path::to_path_buf);
         dialog.file_name = name.clone();
-        let hint = SaveHint { keeps_extension: true, filter: chosen_type(&request.filters, picked) };
+        let hint = SaveHint { keeps_extension: true, filter: chosen_type(&request.filters, picked), ..SaveHint::default() };
         lock(&self.inner)
             .pending
             .insert(id, Pending { request, forgotten: false, set_aside: false, awaiting_replace: None, bytes, asked_name: name });
@@ -1095,6 +1103,19 @@ pub(crate) mod service_tests {
         (service, panels, log)
     }
 
+    /// Simulates the native worker's reply, including name information that overrides cannot supply.
+    fn service_with_panel_answers(answers: Vec<DialogAnswer>) -> (FileService, FilePanels, Log) {
+        let (service, mut panels, log) = service_with(Vec::new());
+        let seen = log.clone();
+        let mut answers = answers.into_iter();
+        panels.dialogs.set_custom(move |request, reply| {
+            seen.borrow_mut().push(request);
+            reply.send(answers.next().expect("a native reply for each request"));
+            crate::native::Shown::default()
+        });
+        (service, panels, log)
+    }
+
     fn answered(service: &FileService, id: PickId) -> Picked {
         service.take_answer(id).expect("answered")
     }
@@ -1174,9 +1195,9 @@ pub(crate) mod service_tests {
             panels.pump(NONE);
             assert_eq!(answered(&service, id), Picked::Saved { path: folder.join("poster.png"), file_type: None });
             assert_eq!(log.borrow().len(), 2, "the Save panel opens again");
-            let shown = SaveHint { keeps_extension: true, filter: None };
+            let shown = SaveHint { keeps_extension: true, ..SaveHint::default() };
             assert_eq!(save_panel(&log, &panels, 1), (Some(folder.clone()), Some("poster.png".into()), shown));
-            assert_eq!(save_panel(&log, &panels, 0).2, SaveHint::default(), "the first panel shows the request as asked");
+            assert_eq!(save_panel(&log, &panels, 0).2, SaveHint { picked_type: true, ..SaveHint::default() });
         }
 
         let folder = PathBuf::from("/run/user/1000/doc/a1b2c3d4");
@@ -1248,7 +1269,7 @@ pub(crate) mod service_tests {
         panels.pump(NONE);
         assert_eq!(answered(&service, id), Picked::Saved { path: folder.join("poster.png"), file_type: Some(0) });
         assert_eq!(log.borrow().len(), 1, "the name left alone needs no second panel");
-        assert_eq!(save_panel(&log, &panels, 0).2, SaveHint { keeps_extension: true, filter: None });
+        assert_eq!(save_panel(&log, &panels, 0).2, SaveHint { keeps_extension: true, picked_type: true, ..SaveHint::default() });
 
         // The extension edited to one no type lists gets the type's extension: asked again.
         let (service, mut panels, log) = service_with(vec![
@@ -1591,9 +1612,10 @@ pub(crate) mod service_tests {
         let two = [FileFilter::new("Photoshop", &["psd", "psb"]), FileFilter::new("PNG", &["png"])];
         let only = [FileFilter::new("Swatches", &["aco"])];
         let archives = [FileFilter::new("Archive", &["tar.gz"]), FileFilter::new("Zip", &["zip"])];
+        let mixed = [FileFilter::new("PNG", &["*", "png"]), FileFilter::new("All files", &["*"])];
         // (path, opened with, filters, picked type, expected path)
         type Case<'a> = (&'a str, Option<&'a str>, &'a [FileFilter], Option<usize>, &'a str);
-        let table: [Case; 11] = [
+        let table: [Case; 13] = [
             ("/s/backup", None, &archives, Some(0), "/s/backup.tar.gz"),
             ("/s/backup.tar.gz", Some("backup.tar.gz"), &archives, Some(0), "/s/backup.tar.gz"),
             ("/s/my.backup.TAR.GZ", Some("my.backup.tar.gz"), &archives, Some(1), "/s/my.backup.zip"),
@@ -1605,6 +1627,8 @@ pub(crate) mod service_tests {
             ("/s/Swatches", None, &only, None, "/s/Swatches.aco"),
             ("/s/Swatches.aco", None, &only, None, "/s/Swatches.aco"),
             ("/s/free", None, &two, None, "/s/free"),
+            ("/s/free", None, &mixed, Some(0), "/s/free.png"),
+            ("/s/free", None, &mixed, Some(1), "/s/free"),
         ];
         for (path, opened, filters, picked, expected) in table {
             let chosen: &[String] = match chosen_type(filters, picked) {
@@ -1613,6 +1637,55 @@ pub(crate) mod service_tests {
             };
             assert_eq!(with_chosen_type(Path::new(path), opened, chosen, filters), PathBuf::from(expected), "{path} with type {picked:?}");
         }
+    }
+
+    #[trial]
+    fn only_a_reported_portal_stem_takes_its_picked_type() {
+        let raw = PathBuf::from("/scratch/drawing.svg");
+        let settled = PathBuf::from("/scratch/drawing.svg.svg");
+        for (portal, policy, expected) in
+            [(true, ExtensionPolicy::default(), &settled), (false, ExtensionPolicy::default(), &raw), (true, ExtensionPolicy::AS_TYPED, &raw)]
+        {
+            let reply = DialogAnswer {
+                answer: Answer::Saved { path: raw.clone(), filter: portal.then_some(0) },
+                settled_portal_path: portal.then(|| settled.clone()),
+            };
+            let (service, mut panels, log) = service_with_panel_answers(vec![reply]);
+            panels.set_extension_policy(policy);
+            let request = PickRequest::save("export").file_name("drawing.svg.svg").filter("SVG", &["svg"]);
+            let id = service.pick(request);
+            panels.pump(NONE);
+            assert_eq!(save_panel(&log, &panels, 0).2.picked_type, policy.picked_type);
+            assert!(
+                matches!(answered(&service, id), Picked::Saved { path, file_type } if path == *expected && file_type == portal.then_some(0)),
+                "a result from the portal ({portal}) under {policy:?} should save {expected:?}"
+            );
+        }
+    }
+
+    #[trial]
+    fn the_portal_asks_for_the_settled_compound_name_in_a_new_grant() {
+        let old_folder = Path::new("/run/user/1000/doc/a1b2c3d4");
+        let granted = Path::new("/run/user/1000/doc/ff112233").join("archive.v2.tar.gz");
+        let (service, mut panels, log) = service_with_panel_answers(vec![
+            DialogAnswer {
+                answer: Answer::Saved { path: old_folder.join("archive.v2"), filter: Some(0) },
+                settled_portal_path: Some(old_folder.join("archive.v2.tar.gz")),
+            },
+            Answer::Saved { path: granted.clone(), filter: Some(0) }.into(),
+        ]);
+        let id = service.pick(PickRequest::save("export").file_name("archive.v2.tar.gz").filter("Archive", &["gz", "tar.gz"]));
+        panels.pump(NONE);
+        assert_eq!(
+            save_panel(&log, &panels, 1),
+            (
+                Some(old_folder.to_path_buf()),
+                Some("archive.v2.tar.gz".to_owned()),
+                SaveHint { keeps_extension: true, filter: Some(0), ..SaveHint::default() }
+            ),
+            "use the settled basename and the raw answer's folder"
+        );
+        assert_eq!(answered(&service, id), Picked::Saved { path: granted, file_type: Some(0) });
     }
 
     // A panel that reports the picked type gets its extension under the default policy; AS_TYPED keeps

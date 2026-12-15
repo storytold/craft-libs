@@ -104,11 +104,110 @@ fn a_save_dialog_shows_the_stem_unless_it_keeps_the_extension() {
     dialog.file_name = Some("poster.pdf".into());
     let shown = SaveRequest::new(&dialog, SaveHint::default(), String::new());
     assert_eq!((shown.name.as_deref(), shown.current), (Some("poster"), Some(1)));
-    let again = SaveHint { keeps_extension: true, filter: Some(2) };
+    let again = SaveHint { keeps_extension: true, filter: Some(2), ..SaveHint::default() };
     let shown = SaveRequest::new(&dialog, again, String::new());
     assert_eq!((shown.name.as_deref(), shown.current), (Some("poster.pdf"), Some(2)));
-    let out_of_range = SaveHint { keeps_extension: true, filter: Some(3) };
+    let out_of_range = SaveHint { keeps_extension: true, filter: Some(3), ..SaveHint::default() };
     assert_eq!(SaveRequest::new(&dialog, out_of_range, String::new()).current, Some(1));
+}
+
+#[trial]
+fn the_name_box_omits_an_offered_suffix_after_a_dotted_stem() {
+    let mut dialog = FileDialog::save();
+    dialog.filters = vec![Filter::new("SVG", &["svg"]), Filter::new("PNG", &["png"]), Filter::new("Archives", &["gz", "tar.gz"])];
+    for (suggested, shown, current) in [
+        ("Untitled-1.svg", "Untitled-1", Some(0)),
+        ("v1.2 logo.svg", "v1.2 logo", Some(0)),
+        ("notes.v2.png", "notes.v2", Some(1)),
+        ("Logo.v2.SVG", "Logo.v2.SVG", Some(0)),
+        ("archive.v2.tar.gz", "archive.v2", Some(2)),
+        ("archive.v2.zip", "archive.v2.zip", Some(0)),
+    ] {
+        dialog.file_name = Some(suggested.into());
+        let open = SaveRequest::new(&dialog, SaveHint { picked_type: true, ..SaveHint::default() }, String::new());
+        assert_eq!((open.name.as_deref(), open.current), (Some(shown), current), "{suggested}");
+
+        let hint = SaveHint { keeps_extension: true, ..SaveHint::default() };
+        let portal_grant = SaveRequest::new(&dialog, hint, String::new());
+        assert_eq!(portal_grant.name.as_deref(), Some(suggested), "the portal grant includes the exact name");
+    }
+}
+
+fn portal_reply(uri: &str, filter: Option<&Filter>) -> Saved {
+    let mut results = HashMap::from([("uris".to_owned(), OwnedValue::try_from(Value::from(vec![uri.to_owned()])).unwrap())]);
+    if let Some(filter) = filter {
+        results.insert("current_filter".to_owned(), OwnedValue::try_from(Value::from(wire(filter))).unwrap());
+    }
+    saved(&results).expect("a valid SaveFile response")
+}
+
+#[trial]
+fn a_raw_portal_request_preserves_the_dotted_name_and_reports_the_raw_path() {
+    let mut dialog = FileDialog::save();
+    dialog.file_name = Some("report.v2.pdf".into());
+    dialog.filters = vec![Filter::new("PDF", &["pdf"])];
+    let request = SaveRequest::new(&dialog, SaveHint::default(), String::new());
+    assert_eq!(request.name.as_deref(), Some("report.v2.pdf"));
+    let reply = portal_reply("file:///scratch/report.v2.pdf", dialog.filters.first());
+    assert_eq!(request.answer(reply), SaveOutcome::Saved(Answer::Saved { path: "/scratch/report.v2.pdf".into(), filter: Some(0) }.into()));
+}
+
+#[trial]
+fn a_portal_reply_settles_only_the_unchanged_basename_it_showed_without_its_suffix() {
+    let mut dialog = FileDialog::save();
+    dialog.filters = vec![
+        Filter::new("SVG", &["svg"]),
+        Filter::new("PNG", &["*", "png"]),
+        Filter::new("Gzip", &["gz"]),
+        Filter::new("Archive", &["gz", "tar.gz"]),
+        Filter::new("Photoshop", &["psd", "psb"]),
+    ];
+    for (suggested, returned, chosen, expected) in [
+        ("drawing.svg.png", "drawing.svg", 1, Some("drawing.svg.png")),
+        ("drawing.svg.png", "drawing.svg", 0, Some("drawing.svg.svg")),
+        ("drawing.svg.png", "edited.svg", 1, None),
+        ("drawing.svg.png", "drawing.svg.png", 1, None),
+        ("archive.v2.tar.gz", "archive.v2", 3, Some("archive.v2.tar.gz")),
+        ("photo.v2.psb", "photo.v2", 4, Some("photo.v2.psb")),
+        ("photo.v2.psb", "photo.v2", 1, Some("photo.v2.png")),
+        ("Logo.v2.SVG", "Logo.v2.SVG", 0, None),
+        ("archive.v2.zip", "archive.v2.zip", 3, None),
+    ] {
+        dialog.file_name = Some(suggested.to_owned());
+        let request = SaveRequest::new(&dialog, SaveHint { picked_type: true, ..SaveHint::default() }, String::new());
+        let folder = Path::new("/run/user/1000/doc/a1b2c3d4");
+        let reply = portal_reply(&format!("file:///run/user/1000/doc/a1b2c3d4/{returned}"), dialog.filters.get(chosen));
+        let SaveOutcome::Saved(DialogAnswer { answer, settled_portal_path }) = request.answer(reply) else {
+            panic!("the portal selected a known type for {suggested}");
+        };
+        assert_eq!(answer, Answer::Saved { path: folder.join(returned), filter: Some(chosen) }, "leave the granted path intact");
+        assert_eq!(settled_portal_path, expected.map(|name| folder.join(name)), "{suggested} as {returned}");
+    }
+}
+
+#[trial]
+fn an_unchanged_portal_stem_does_not_imply_a_type_if_several_were_offered() {
+    let mut dialog = FileDialog::save();
+    dialog.file_name = Some("drawing.svg.png".into());
+    dialog.filters = vec![Filter::new("PNG", &["png"])];
+    let raw_uri = "file:///scratch/drawing.svg";
+    let hint = SaveHint { picked_type: true, ..SaveHint::default() };
+    let only = SaveRequest::new(&dialog, hint, String::new());
+    assert_eq!(
+        only.answer(portal_reply(raw_uri, None)),
+        SaveOutcome::Saved(DialogAnswer {
+            answer: Answer::Saved { path: "/scratch/drawing.svg".into(), filter: None },
+            settled_portal_path: Some("/scratch/drawing.svg.png".into()),
+        })
+    );
+
+    dialog.filters.push(Filter::new("SVG", &["svg"]));
+    let several = SaveRequest::new(&dialog, hint, String::new());
+    assert_eq!(several.answer(portal_reply(raw_uri, None)), SaveOutcome::Unavailable(AMBIGUOUS.into()));
+
+    dialog.filters[1].name = "PNG".into();
+    let duplicate = SaveRequest::new(&dialog, hint, String::new());
+    assert_eq!(duplicate.answer(portal_reply(raw_uri, dialog.filters.first())), SaveOutcome::Unavailable(AMBIGUOUS.into()));
 }
 
 /// An extension with a dot in it (`tar.gz`) picks the type that lists it whole, and a name ending
@@ -116,9 +215,11 @@ fn a_save_dialog_shows_the_stem_unless_it_keeps_the_extension() {
 #[trial]
 fn a_compound_extension_is_compared_whole() {
     let mut dialog = FileDialog::save();
-    dialog.filters = vec![Filter::new("Zip", &["zip"]), Filter::new("Archive", &["tar.gz"])];
+    dialog.filters = vec![Filter::new("Gzip", &["gz"]), Filter::new("Archive", &["tar.gz"])];
     dialog.file_name = Some("backup.tar.gz".into());
-    assert_eq!(SaveRequest::new(&dialog, SaveHint::default(), String::new()).current, Some(1));
+    assert_eq!(SaveRequest::new(&dialog, SaveHint::default(), String::new()).current, Some(0));
+    let hint = SaveHint { picked_type: true, ..SaveHint::default() };
+    assert_eq!(SaveRequest::new(&dialog, hint, String::new()).current, Some(1));
     assert!(!is_ambiguous(&dialog.filters, Path::new("/s/backup.TAR.GZ")));
-    assert!(is_ambiguous(&dialog.filters, Path::new("/s/backup.gz")));
+    assert!(is_ambiguous(&dialog.filters, Path::new("/s/backup.zip")));
 }
