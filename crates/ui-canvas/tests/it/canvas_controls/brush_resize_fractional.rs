@@ -141,3 +141,18 @@ fn the_level_still_rounds_to_whole_percents_at_a_zoom_other_than_100_percent() {
         }
     }
 }
+
+/// The per-movement axis mode (`step_by_axis`, the mode PhotoCraft's Brush tool resizes in) keeps the fraction too
+/// when asked, and rounds as today when not.
+#[trial]
+fn the_per_movement_axis_mode_keeps_the_fraction_when_asked() {
+    for (fractional, want) in [(FRACTIONAL, 292.307_692), (DEFAULT, 292.0)] {
+        let mut resize = BrushResize::default();
+        let options = BrushResizeOptions::new(MAX).fractional(fractional).step_by_axis(true);
+        resize.begin(&view(0.52), PRESS, BrushDimensions::new(100.0, 0.5), &options).expect("a press at the centre starts a resize");
+        // Two horizontal movements of 25 points each: 50 points right in all.
+        resize.track(&view(0.52), Pos2::new(PRESS.x + 25.0, PRESS.y)).expect("a moved pointer reports an update");
+        let step = resize.track(&view(0.52), Pos2::new(PRESS.x + 50.0, PRESS.y)).expect("a moved pointer reports an update");
+        assert!((step.dimensions.diameter - want).abs() < 0.01, "{fractional}: 52 %, +50 px from 100 px: {}", step.dimensions.diameter);
+    }
+}

@@ -197,7 +197,9 @@ impl BrushResize {
         if dx.abs() >= 2.0 * dy.abs() {
             let zoom = if view.zoom.is_finite() && view.zoom > 0.0 { view.zoom } else { 1.0 };
             event.unrounded.diameter += 2.0 * dx / zoom;
-            now.diameter = event.unrounded.diameter.round().clamp(MIN_DIAMETER, run.options.max_diameter.max(MIN_DIAMETER));
+            let computed = event.unrounded.diameter;
+            let diameter = if run.options.fractional { computed } else { computed.round() };
+            now.diameter = diameter.clamp(MIN_DIAMETER, run.options.max_diameter.max(MIN_DIAMETER));
         } else if dy.abs() > 3.0 * dx.abs() {
             let travel = f64::from(run.options.travel);
             if travel.is_finite() && travel > 0.0 {
