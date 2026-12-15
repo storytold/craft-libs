@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets
+
+- `Select::mixed_label` sets the word a select shows while its value is mixed; without it the select keeps the
+  pickers' "Mixed". A mixed select now reads that word as its accessible value instead of an empty one.
+
+### craft-text
+
+- `CharacterControls::language_mixed_label` sets the word the Language select shows, and reads as its value, while
+  the selected text mixes languages; the other selects keep theirs.
+
 ### craft-shx: the box AutoCAD lays a shape out by (breaking)
 
 - `Glyph::extent` is the box AutoCAD measures an SHX shape by when it wraps and justifies MTEXT, `None` for a shape that
