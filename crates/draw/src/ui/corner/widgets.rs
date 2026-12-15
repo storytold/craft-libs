@@ -239,7 +239,7 @@ impl CornerWidgets<'_> {
                 self.report.change = Some(edit);
             }
         }
-        if matches!(cx.part_activated(WIDGET.at(at)), Some(FireSource::Key)) {
+        if matches!(cx.part_activated(WIDGET.at(at)), Some(FireSource::Key | FireSource::Access)) {
             self.report.activate = Some(widget.corner);
         }
     }

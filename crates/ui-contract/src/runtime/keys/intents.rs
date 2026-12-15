@@ -93,11 +93,13 @@ impl Intents {
         found.is_some()
     }
 
-    /// Whether an AccessKit click names `part`; reads without taking.
+    /// Whether an AccessKit click names `part`; reads without taking. A click on a part with a focus stop of its own
+    /// reaches it as an activation, which the click's node (`access_click`) tells from a key's.
     pub(crate) fn access_click(&self, part: PartRef) -> bool {
-        self.items.iter().any(|(item, taken)| {
-            !taken && matches!(item, Intent::Access(request) if request.target == Some(part) && request.action == AccessAction::Click)
-        })
+        self.access_click == Some(Some(part))
+            || self.items.iter().any(|(item, taken)| {
+                !taken && matches!(item, Intent::Access(request) if request.target == Some(part) && request.action == AccessAction::Click)
+            })
     }
 
     /// Takes a `Reset`, once per pass: `Some(true)` when the label step sent it (the whole binding resets),

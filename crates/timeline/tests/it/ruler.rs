@@ -841,6 +841,15 @@ fn in_the_ruler_a_marker_over_the_work_area_bar_takes_the_double_click() {
     assert!(seen.contains(&MarkerEdit::Pressed(MarkerId(8))), "a press on the end seeks to its marker: {seen:?}");
     assert!(seen.contains(&MarkerEdit::Open(MarkerId(8))), "the double click on the end opens its marker: {seen:?}");
     assert!(work.borrow().is_empty(), "the bar under the end takes nothing: {:?}", work.borrow());
+
+    // An assistive technology's or a script's click on the flag's node is a press: it seeks, and opens nothing.
+    edits.borrow_mut().clear();
+    fixture.advance(1.0);
+    let flag = fixture.target(fixture.tree().find_key("markers.marker.7")[0]).expect("the flag's node");
+    fixture.access(craft_ui::testing::focus::AccessActionKind::Click, &flag).settle();
+    let seen = edits.borrow().clone();
+    assert!(seen.contains(&MarkerEdit::Pressed(MarkerId(7))), "a click on the flag's node seeks to its marker: {seen:?}");
+    assert!(!seen.contains(&MarkerEdit::Open(MarkerId(7))), "a click on the flag's node opens nothing: {seen:?}");
 }
 
 impl Strip {

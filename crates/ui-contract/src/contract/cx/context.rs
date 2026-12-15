@@ -320,16 +320,18 @@ impl<C: Component> Cx<'_, C> {
 
     /// Where an activation of `part` came from this pass: `Key` for a keyboard activation while `part` is the
     /// active part, `Pointer` for a click on it, `Access` for an AccessKit click on its sub-node; `None` when
-    /// `part` was not activated. A part that is not declared is never activated.
+    /// `part` was not activated. A part that is not declared is never activated. An AccessKit click also activates the
+    /// part it focuses as a key would; it reads as `Access`, so a part that tells a press from Enter (a marker flag
+    /// seeks on a press and opens on Enter) takes it as the press it stands for.
     pub fn part_activated(&self, part: impl Into<PartRef>) -> Option<FireSource> {
         let part = part.into();
         let result = self.core.part_if_declared(part)?;
-        if self.core.activation.is_some_and(|activation| activation.by_key) && self.core.active_now() == Some(part) {
+        if self.core.intents.access_click(part) {
+            Some(FireSource::Access)
+        } else if self.core.activation.is_some_and(|activation| activation.by_key) && self.core.active_now() == Some(part) {
             Some(FireSource::Key)
         } else if result.press.phase.is_click() && !crate::contract::steps::scrub_press_blocked(self.core, result.press) {
             Some(FireSource::Pointer)
-        } else if self.core.intents.access_click(part) {
-            Some(FireSource::Access)
         } else {
             None
         }
