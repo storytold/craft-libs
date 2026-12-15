@@ -144,7 +144,8 @@ pub trait SkinPainter: Send + Sync + 'static {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SkinState {
-    /// The control takes input.
+    /// The control takes input: it is enabled and not read-only, as the edit guard decides. A read-only control
+    /// paints as one that takes no input, and clearing read-only brings its editable look back.
     pub enabled: bool,
     /// The pointer is over the part a press would move.
     pub hovered: bool,
@@ -192,6 +193,9 @@ pub struct SliderTrack {
     pub travel: Rect,
     /// The thumb's centre on the track; `None` while the value is mixed.
     pub at: Option<Pos2>,
+    /// The end of the travel the value grows from, where a fill starts: the left end of a horizontal track, the right
+    /// end in right-to-left flow, and the bottom end of a vertical track in either flow.
+    pub start: Pos2,
     /// The control's state.
     pub state: SkinState,
 }

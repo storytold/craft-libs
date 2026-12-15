@@ -14,6 +14,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   and value, and automation keys stay the control's. A painter that draws a longer fader cap sizes the thumb, so the
   thumb pressed is the thumb painted and its centre follows the pointer. Under high contrast every control draws its
   built-in look.
+- A painter is told whether the control takes input (enabled and not read-only), whether a drag runs (not on the
+  pass that ends it, nor while the wheel steps the value), and where a slider track's fill starts (`SliderTrack::start`:
+  the flow's start edge across, the bottom up).
 - `ConsoleSkin` (`ControlSkin::console()`) is a mixing console's look: a shaded knob with a ring and a pointer inside an
   arc lit from its centre to the value, and a narrow slot with a tall lit cap on vertical cap sliders. Its colours come
   from theme tokens (`ConsolePalette::from_theme`); `ConsoleSkin::with_palette` takes an app's own.

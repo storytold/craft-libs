@@ -795,10 +795,10 @@ impl Component for Slider<'_> {
         let over_picture = ui.env.get::<crate::buttons::ControlPlace>() == crate::buttons::ControlPlace::OverPicture;
         // Whether a skin paints this slider was decided with its style, so the thumb painted is the thumb laid out.
         let skin = ControlSkin::in_paint(ui).filter(|_| style.skinned && !over_picture);
-        // The skin's state: enabled, the pointer anywhere on the slider (a press there moves the thumb), a drag running
+        // The skin's state: taking input (enabled, not read-only), the pointer anywhere on the slider (a press there moves the thumb), a drag running
         // (not on the pass that commits or cancels it).
         let skin_state = || SkinState {
-            enabled: cx.resolved.enabled,
+            enabled: cx.resolved.enabled && !cx.resolved.read_only,
             hovered: [Self::THUMB, TRACK].into_iter().any(|part| cx.hover_pos(part).is_some()),
             held: SkinState::running(cx.gesture(), cx.in_wheel_run()),
         };
@@ -808,7 +808,12 @@ impl Component for Slider<'_> {
                 Axis::X => Rect::from_center_size(span.center(), Vec2::new(span.width(), style.thumb.y)),
                 _ => Rect::from_center_size(span.center(), Vec2::new(style.thumb.x, span.height())),
             };
-            let track = SliderTrack { axis: self.axis, travel, at: value.map(|_| centre), state: skin_state() };
+            // The fill's start, as the built-in track draws it: the flow's start edge across, the bottom up.
+            let start = match self.axis {
+                Axis::X => Pos2::new(if flow.is_rtl() { travel.right() } else { travel.left() }, travel.center().y),
+                _ => Pos2::new(travel.center().x, travel.bottom()),
+            };
+            let track = SliderTrack { axis: self.axis, travel, at: value.map(|_| centre), start, state: skin_state() };
             painter.paint_slider_track(&SkinCx::new(ui.content_painter(cx), &ui.env.tokens), &track);
         } else if !faced {
             let reach = if self.axis == Axis::X { (centre.x - flow.start_x()).abs() } else { along.area.bottom() - centre.y };

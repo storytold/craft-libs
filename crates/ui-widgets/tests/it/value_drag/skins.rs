@@ -518,3 +518,115 @@ fn a_painter_is_not_told_a_wheel_run_is_a_drag() {
         assert!(seen.iter().all(|held| !held), "{label}: a wheel run is no drag, so the control is never shown held: {seen:?}");
     }
 }
+
+/// What a [`Looks`] painter was handed: whether each dial and thumb takes input, and each track.
+#[derive(Default)]
+struct Seen {
+    enabled: Vec<bool>,
+    tracks: Vec<SliderTrack>,
+}
+
+/// A painter that takes over dials and every slider and records what it is told.
+struct Looks {
+    seen: Arc<Mutex<Seen>>,
+}
+
+impl SkinPainter for Looks {
+    fn name(&self) -> &str {
+        "looks"
+    }
+
+    fn key(&self) -> u64 {
+        6
+    }
+
+    fn dial(&self) -> bool {
+        true
+    }
+
+    fn paint_dial(&self, _: &SkinCx<'_>, dial: &DialFace) {
+        self.seen.lock().expect("the looks").enabled.push(dial.state.enabled);
+    }
+
+    fn slider(&self, _: SliderThumb, _: Axis, standard: Vec2, _: &UiTokens) -> Option<Vec2> {
+        Some(standard)
+    }
+
+    fn paint_slider_track(&self, _: &SkinCx<'_>, track: &SliderTrack) {
+        self.seen.lock().expect("the looks").tracks.push(*track);
+    }
+
+    fn paint_slider_thumb(&self, _: &SkinCx<'_>, thumb: &SliderHandle) {
+        self.seen.lock().expect("the looks").enabled.push(thumb.state.enabled);
+    }
+}
+
+#[trial]
+fn a_read_only_control_is_painted_as_taking_no_input_until_read_only_clears() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    type Shown = fn(&mut Ui, bool);
+    let fader: Shown = |ui, read_only| {
+        let mut value = -12.0;
+        Slider::new(craft_ui::contract::Bind::bound(&mut value), -60.0..=12.0)
+            .axis(Axis::Y)
+            .thumb(SliderThumb::Cap)
+            .label("Volume")
+            .read_only(read_only)
+            .show(ui);
+    };
+    let pan: Shown = |ui, read_only| {
+        let mut value = 0.0;
+        AngleDial::new(craft_ui::contract::Bind::bound(&mut value)).label("Pan").range(-100.0..=100.0).sweep(135.0).read_only(read_only).show(ui);
+    };
+    for (show, label) in [(fader, "Volume"), (pan, "Pan")] {
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let read_only = Rc::new(Cell::new(false));
+        let flag = Rc::clone(&read_only);
+        let mut fixture = Fixture::new(move |ui| show(ui, flag.get()));
+        fixture.root_value(ControlSkin::painted(Looks { seen: Arc::clone(&seen) }));
+        let looks = |fixture: &mut Fixture, on: bool| {
+            read_only.set(on);
+            seen.lock().expect("the looks").enabled.clear();
+            fixture.frame(vec![]).settle();
+            let looks = seen.lock().expect("the looks").enabled.clone();
+            assert!(!looks.is_empty(), "{label}: the painter painted");
+            looks
+        };
+        let editable = looks(&mut fixture, false);
+        assert!(editable.iter().all(|enabled| *enabled), "{label}: an editable control is painted as taking input: {editable:?}");
+        let held = looks(&mut fixture, true);
+        assert!(held.iter().all(|enabled| !enabled), "{label}: read-only, it is painted as taking no input: {held:?}");
+        let cleared = looks(&mut fixture, false);
+        assert!(cleared.iter().all(|enabled| *enabled), "{label}: clearing read-only brings the editable look back: {cleared:?}");
+    }
+}
+
+#[trial]
+fn a_painted_track_starts_its_fill_at_the_flow_s_start_across_and_at_the_bottom_up() {
+    use craft_i18n::Direction;
+    let tracks = |axis: Axis, direction: Direction| {
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let size = if axis == Axis::X { Vec2::new(200.0, 40.0) } else { Vec2::new(40.0, 200.0) };
+        let rect = Rect::from_min_size(egui::Pos2::new(20.0, 20.0), size);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut value = 50.0;
+            Slider::new(craft_ui::contract::Bind::bound(&mut value), 0.0..=100.0).axis(axis).label("Level").show_at(ui, rect);
+        });
+        fixture.root_value(ControlSkin::painted(Looks { seen: Arc::clone(&seen) }));
+        fixture.direction(direction).settle();
+        let last = *seen.lock().expect("the looks").tracks.last().expect("the painter painted the track");
+        last
+    };
+    let (ltr, rtl) = (tracks(Axis::X, Direction::Ltr), tracks(Axis::X, Direction::Rtl));
+    assert_eq!((ltr.travel, ltr.at), (rtl.travel, rtl.at), "at the midpoint the track and the thumb's centre match in both directions");
+    assert!(
+        ltr.start.x < ltr.travel.center().x && rtl.start.x > rtl.travel.center().x,
+        "the fill starts at the flow's start edge: {:?} then {:?}",
+        ltr.start,
+        rtl.start
+    );
+    let (up, up_rtl) = (tracks(Axis::Y, Direction::Ltr), tracks(Axis::Y, Direction::Rtl));
+    assert_eq!(up, up_rtl, "a vertical track is the same in either direction");
+    assert!(up.start.y > up.travel.center().y, "a vertical fill starts at the bottom: {:?} in {:?}", up.start, up.travel);
+}

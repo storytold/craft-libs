@@ -510,7 +510,7 @@ impl Component for AngleDial<'_> {
                 share,
                 sweep: self.sweep.map(|sweep| sweep as f32),
                 state: SkinState {
-                    enabled: cx.resolved.enabled,
+                    enabled: cx.resolved.enabled && !cx.resolved.read_only,
                     hovered: cx.hover_pos(FACE).is_some(),
                     held: SkinState::running(cx.gesture(), cx.in_wheel_run()),
                 },
