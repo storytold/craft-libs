@@ -495,13 +495,16 @@ struct DeskRow {
     scroll: Rc<Cell<f32>>,
     /// The id of the strip to reveal, taken by the next pass: a request is sent once.
     reveal: Rc<Cell<Option<u64>>>,
+    /// Whether the row reported a reveal still in flight in the latest pass.
+    revealing: Rc<Cell<bool>>,
 }
 
 fn desk_row(count: usize, routes: Vec<StripRoute>) -> DeskRow {
     let rects = Rc::new(RefCell::new(vec![Rect::NOTHING; count]));
     let scroll = Rc::new(Cell::new(0.0));
     let reveal = Rc::new(Cell::new(None));
-    let (shown, offset, request) = (Rc::clone(&rects), Rc::clone(&scroll), Rc::clone(&reveal));
+    let revealing = Rc::new(Cell::new(false));
+    let (shown, offset, request, in_flight) = (Rc::clone(&rects), Rc::clone(&scroll), Rc::clone(&reveal), Rc::clone(&revealing));
     let ids: Vec<u64> = (0..count as u64).collect();
     let mut fixture = Fixture::new(move |ui| {
         shown.borrow_mut().iter_mut().for_each(|rect| *rect = Rect::NOTHING);
@@ -530,10 +533,34 @@ fn desk_row(count: usize, routes: Vec<StripRoute>) -> DeskRow {
                 }
             });
             offset.set(out.scroll);
+            in_flight.set(out.revealing);
         });
     });
     fixture.room(Vec2::new(400.0, 300.0)).settle();
-    DeskRow { fixture, rects, scroll, reveal }
+    DeskRow { fixture, rects, scroll, reveal, revealing }
+}
+
+/// An automation client holds a request on a strip scrolled out of view while the row reveals it: the row reports the
+/// reveal in flight until the pass that runs the strip in view, so the strip's controls have access nodes when it
+/// stops (journeys 3 and 14: `mixer.1.select` after the row scrolled to strip 6).
+#[trial]
+fn a_row_reports_its_reveal_until_the_revealed_strip_has_access_nodes() {
+    let DeskRow { mut fixture, reveal, revealing, .. } = desk_row(43, Vec::new());
+    let solo = |fixture: &Fixture| fixture.by_label("Solo 42").map(|node| node.rect);
+    assert!(solo(&fixture).is_none() && !revealing.get(), "the far strip's control has no node, and nothing reveals");
+    reveal.set(Some(42));
+    fixture.frame(Vec::new());
+    assert!(revealing.get(), "the pass that asks for the reveal reports it in flight");
+    for _ in 0..600 {
+        if !revealing.get() {
+            break;
+        }
+        fixture.frame(Vec::new());
+    }
+    assert!(!revealing.get(), "the reveal ends");
+    let view = keyed(&fixture, "mixer.scroll").expect("the strips' view");
+    let control = solo(&fixture).expect("the pass that ends the reveal gives the strip's control its node");
+    assert!(view.contains(control.center()), "and the control shows in the view: {control:?} in {view:?}");
 }
 
 /// Production LoopCraft's mixer showed its master and its first inserts whole in a narrow docked column
@@ -616,7 +643,7 @@ fn a_forward_reveal_reaches_an_unbuilt_interior_mixer_strip() {
 }
 
 fn assert_forward_reveal(count: usize) {
-    let DeskRow { mut fixture, rects, scroll, reveal } = desk_row(count, Vec::new());
+    let DeskRow { mut fixture, rects, scroll, reveal, .. } = desk_row(count, Vec::new());
     let master = rects.borrow()[0];
     assert_eq!(rects.borrow()[42], Rect::NOTHING);
     reveal.set(Some(42));
@@ -633,7 +660,7 @@ fn assert_forward_reveal(count: usize) {
 /// unseen.
 #[trial]
 fn a_fixed_strip_stays_while_the_rest_scroll_and_a_revealed_strip_comes_into_view() {
-    let DeskRow { mut fixture, rects, scroll, reveal } = desk_row(12, Vec::new());
+    let DeskRow { mut fixture, rects, scroll, reveal, .. } = desk_row(12, Vec::new());
     let at_rest = rects.borrow().clone();
     assert!(
         at_rest[1].width() < at_rest[2].width() && at_rest[2].width() < at_rest[3].width(),

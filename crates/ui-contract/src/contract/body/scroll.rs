@@ -99,6 +99,15 @@ pub fn scroll_position(ctx: &Context, owner: Id) -> ScrollPos {
     })
 }
 
+/// Whether the scrolling body `owner` is still bringing a `Lazy` child into view (`Lazy::reveal`): the request waits
+/// for the body's next pass, or the glide has not reached the child yet. Once it reads false after a reveal, the pass
+/// that ended the glide ran the child where it shows: a host that holds an automation request on a control inside the
+/// child waits for this.
+pub fn scroll_revealing(ctx: &Context, owner: Id) -> bool {
+    crate::contract::steps::scroll_owner::child_reveal_queued(ctx, owner)
+        || crate::runtime::memory::MemoryStage::peek_session::<ScrollState>(ctx, crate::runtime::memory::sub(owner, "scroll")).glide.is_some()
+}
+
 /// Clears a body's retained scroll position and pending moves. Its next layout starts at the top.
 /// End-anchored bodies stop following the end. Resets made inside the body apply when its current layout finishes.
 /// Cached views containing the body run again to show the reset position.
