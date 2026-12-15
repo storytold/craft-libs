@@ -444,6 +444,10 @@ impl FindReplaceDialog {
 
     /// Takes every value of `fields` but the message, which only the app sets.
     fn apply(&mut self, fields: FindFields) {
+        // A request the old kind's field could not take does not carry over to the new kind's.
+        if self.go_to_kind != fields.go_to_kind {
+            self.focus_input_pending = false;
+        }
         self.focus_input_pending |= self.focus_inputs && self.tab != fields.tab;
         self.tab = fields.tab;
         self.query = fields.find;
@@ -610,7 +614,7 @@ impl StackDialog for FindReplaceDialog {
                                 }
                                 field.show(ui, |ui, _| {
                                     let edit = TextField::new(Label::from(kind.label.clone()), Bind::given(target.clone())).show(ui);
-                                    if focus_input {
+                                    if focus_input && go_kind == kind_at {
                                         focus_input = !focus::request(ui.ctx(), FocusTarget::Id(edit.response.id));
                                     }
                                     if let Some(value) = edit.events.value() {
@@ -633,7 +637,7 @@ impl StackDialog for FindReplaceDialog {
                                     let entries: Vec<Entry<usize>> =
                                         names.iter().enumerate().map(|(at, name)| Entry::new(at, name.clone())).collect();
                                     let edit = Select::new(Label::from(kind.label.clone()), Bind::given(at), &entries).show(ui);
-                                    if focus_input {
+                                    if focus_input && go_kind == kind_at {
                                         focus_input = !focus::request(ui.ctx(), FocusTarget::Id(edit.response.id));
                                     }
                                     if let Some(&picked) = edit.events.value()
