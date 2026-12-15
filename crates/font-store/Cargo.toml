@@ -14,18 +14,25 @@ default = []
 bundled-index = []
 
 [dependencies]
+brotli-decompressor = "5"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.10"
 skrifa = { version = "0.47", default-features = false, features = ["std"] }
 thiserror = { workspace = true }
+wuff = { version = "0.2.9", default-features = false }
+
+[package.metadata.craft]
+reads = ["crates/fonts-build/tests/fixture/subset/Tiny-glyf.ttf"]
 
 # The store and the network are native only; the web keeps fonts elsewhere.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 cap-primitives = "4.0.3"
 craft-atomic = { workspace = true }
 craft-font-catalog = { workspace = true }
+# The Windows font registry and session calls; empty elsewhere.
+craft-font-os-windows = { workspace = true }
 log = "0.4"
 # Language packs (`language_packs`): `<locale>.tar.zst` archives, unpacked in pure Rust.
 ruzstd = { version = "0.9", default-features = false, features = ["std"] }

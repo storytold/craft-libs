@@ -171,6 +171,7 @@ impl Graphic {
                 match super::styles::writing_direction(m) {
                     TextDirection::Down => TextVert::Vert,
                     TextDirection::Up => TextVert::Vert270,
+                    TextDirection::DownLeftToRight => TextVert::VertLeftToRight,
                     TextDirection::Horizontal => TextVert::Horz,
                 }
             }),

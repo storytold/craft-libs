@@ -260,14 +260,15 @@ fn export_keeps_a_fields_lock() {
 }
 
 /// A HYPERLINK field with an unsafe target exports as its cached result text, not a clickable
-/// field — the same check the run path applies to links.
+/// field — the same check the run path applies to links. The content before and after the field
+/// survives: an unsafe field is flattened in place, not the rest of the paragraph.
 #[test]
 fn a_hyperlink_field_with_an_unsafe_target_writes_its_result_as_text() {
-    let mut p = craft_wordmodel::Paragraph::with_text("link", Default::default());
+    let mut p = craft_wordmodel::Paragraph::with_text("before ", Default::default());
     p.push_object(
         craft_wordmodel::para::InlineObject::Field {
             instr: r#"HYPERLINK "file://host/share/secret""#.into(),
-            result: "link".into(),
+            result: "cached".into(),
             locked: false,
             dirty: false,
             form: String::new(),
@@ -275,9 +276,44 @@ fn a_hyperlink_field_with_an_unsafe_target_writes_its_result_as_text() {
         },
         &Default::default(),
     );
+    p.push_text(" after", &Default::default());
     let mut doc = craft_wordmodel::Document::new();
     doc.body = vec![std::sync::Arc::new(craft_wordmodel::Block::Para(p))];
     let rtf = export(&doc);
     assert!(!rtf.contains("fldinst"), "no clickable field is written: {rtf}");
-    assert!(rtf.contains("link"), "the cached result stays as text: {rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    let f = fields_of(&back.body);
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert!(f[0].1.is_empty(), "no field comes back: {f:?}");
+    let text = f[0].0.as_str();
+    assert_eq!(text, "before cached after", "the prefix, cached result and trailing text all survive in order: {rtf}");
+    assert_eq!((text.matches("before ").count(), text.matches("cached").count(), text.matches(" after").count()), (1, 1, 1), "{text:?}");
+}
+
+/// A field opened in hidden text stays out even when a `\plain` inside its group clears
+/// the hidden state before the close.
+#[test]
+fn a_field_opened_hidden_stays_out_when_plain_clears_hidden_early() {
+    let rtf = br"{\rtf1\ansi\pard{\v{\field\plain{\*\fldinst PAGE}{\fldrslt 2}}}end\par}";
+    let d = import(rtf).unwrap();
+    assert_eq!(fields_of(&d.body)[0].1, Vec::new(), "the field stays out: {:?}", fields_of(&d.body));
+}
+
+/// `parse()` — which makes no field objects — drops hidden text inside a field's result
+/// too: field membership is syntactic, not a side of the field objects.
+#[test]
+fn parse_drops_hidden_text_inside_a_field_result() {
+    let f = parse(br"{\rtf1\ansi\pard x{\field{\*\fldinst PAGE}{\fldrslt {\v hid}}2}y\par}").unwrap();
+    let FBlock::Para(p) = &f.blocks[0] else { panic!("{:?}", f.blocks) };
+    assert_eq!(p.text(), "x2y", "the hidden part of the result drops: {:?}", p.text());
+}
+
+/// Retained hidden text passes the marker replacement: a marker character in it would
+/// pair with a real note marker's other half and delete the span between.
+#[test]
+fn retained_hidden_text_cannot_smuggle_a_note_marker() {
+    let d = import(br"{\rtf1\ansi{\v\u-1808?}VISIBLE{\footnote note}\par}").unwrap();
+    let p = d.body[0].as_para().unwrap();
+    assert!(p.text.contains("VISIBLE"), "the visible text after the hidden marker survives: {:?}", p.text);
+    assert_eq!(p.objects.len(), 1, "the note keeps its reference");
 }
