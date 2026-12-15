@@ -217,6 +217,42 @@ fn outer_glow_shows_its_rows_in_titled_groups() {
     }
 }
 
+/// storytold/photocraft#16710: the Gradient Overlay page shows its controls in one group titled Gradient, as the
+/// reference application does; the page's Reset to Default and Make Default stay outside it.
+#[trial]
+fn gradient_overlay_shows_its_controls_in_one_gradient_group() {
+    let (fixture, _host) = page_rig(EffectKind::GradientOverlay, None);
+    let tree = fixture.tree();
+    let within = |child: &Target, group: &Target| {
+        std::iter::successors(tree.parent_of_key(child.node), |node| tree.parent_of_key(*node)).any(|node| node == group.node)
+    };
+    let heading = one(&fixture, Role::HEADING, "Gradient");
+    let group = named(&fixture, Role::GROUP, "Gradient").into_iter().find(|group| within(&heading, group)).expect("the Gradient title heads a group");
+    let angle = named(&fixture, Role::SPIN_BUTTON, "Angle")
+        .into_iter()
+        .next()
+        .or_else(|| named(&fixture, Role::TEXT_INPUT, "Angle").into_iter().next())
+        .expect("the Angle field");
+    let rows = [
+        one(&fixture, Role::COMBO_BOX, "Blend Mode"),
+        one(&fixture, Role::SLIDER, "Opacity"),
+        one(&fixture, Role::CHECK_BOX, "Reverse"),
+        one(&fixture, Role::COMBO_BOX, "Style"),
+        angle,
+        one(&fixture, Role::SLIDER, "Scale"),
+        one(&fixture, Role::COMBO_BOX, "Method"),
+    ];
+    for row in &rows {
+        let label = name(tree, row.node).unwrap_or_default();
+        assert!(within(row, &group), "{label} sits in the Gradient group");
+        assert!(heading.rect.bottom() <= row.rect.top(), "the Gradient title heads {label}");
+    }
+    for label in ["Reset to Default", "Make Default"] {
+        let button = fixture.by_label(label).expect(label);
+        assert!(!within(&button, &group), "{label} stays outside the Gradient group");
+    }
+}
+
 /// Bevel & Emboss offers the five styles in the reference application's menu order, and a stored Stroke Emboss shows
 /// by name rather than as a blank.
 #[trial]
