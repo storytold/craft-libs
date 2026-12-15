@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use craft_host::target::Os;
 use craft_i18n::Direction;
-use craft_ui::contract::Show as _;
+use craft_ui::contract::{Props as _, Show as _};
 use craft_ui::menu::MenuItem;
 use craft_ui::menu::bar::{MenuBar, MenuHelp, MenuTitle};
 use craft_ui::menu::search::HelpEntry;
