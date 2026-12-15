@@ -196,6 +196,27 @@ fn fontconfig_dirs_follow_includes_prefixes_and_skip_the_rest() {
     );
 }
 
+// Uses Unix paths, which Windows doesn't treat as absolute (#619).
+#[cfg(unix)]
+#[test]
+fn a_parent_step_in_an_absolute_fontconfig_path_leaves_the_folder_before_it() {
+    let root = temp("conf-parent");
+    let _remove = RemoveOnDrop(root.clone());
+    let etc = root.join("etc/fonts");
+    write(
+        &etc.join("fonts.conf"),
+        "<fontconfig><dir>/opt/vendor/cache/../fonts</dir><include>/opt/conf/cache/../more.conf</include><dir>/../../above/fonts</dir></fontconfig>",
+    );
+    // The folder a dropped `..` would name exists, with a configuration of its own.
+    write(&root.join("opt/conf/cache/more.conf"), "<fontconfig><dir>/wrong/fonts</dir></fontconfig>");
+    write(&root.join("opt/conf/more.conf"), "<fontconfig><dir>/more/fonts</dir></fontconfig>");
+    let mut env = linux_env(&root);
+    assert_eq!(fontconfig_dirs(&env), [root.join("opt/vendor/fonts"), root.join("more/fonts"), root.join("above/fonts")]);
+    // `XDG_DATA_DIRS` entries are under the root the same way.
+    env.xdg_data_dirs = Some("/opt/data/lib/../share".into());
+    assert!(font_dirs(&env).contains(&root.join("opt/data/share/fonts")), "{:?}", font_dirs(&env));
+}
+
 // The fontconfig search tests use Unix paths, which Windows doesn't treat as absolute (#619).
 #[cfg(unix)]
 #[test]

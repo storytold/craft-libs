@@ -633,7 +633,9 @@ impl CanvasTool for HandTool {
         self.start = cx.space().map(|space| (if space.easing() { space.view } else { space.target() }, pointer.pos));
         self.last = pointer.pos;
         self.birds_eye = if pointer.button == PointerButton::Primary && pointer.kind == PointerKind::Mouse && cx.held(Key::H) {
-            cx.space().zip(cx.fit_view()).and_then(|(space, fitted)| BirdsEyeView::new(space.target(), fitted, pointer.pos))
+            cx.space()
+                .zip(cx.fit_view())
+                .and_then(|(space, fitted)| BirdsEyeView::with_below_fit(space.target(), fitted, pointer.pos, self.options.birds_eye_below_fit))
         } else {
             None
         };
@@ -709,7 +711,7 @@ impl CanvasTool for HandTool {
     }
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
-        let (Some(overview), Some(style)) = (self.birds_eye, cx.style()) else { return };
+        let (Some(overview), Some(style)) = (self.birds_eye.filter(BirdsEyeView::shows_frame), cx.style()) else { return };
         draw.stroke(
             &PaintShape::Polygon(overview.frame().to_vec()),
             StrokeWidth::Hairline,

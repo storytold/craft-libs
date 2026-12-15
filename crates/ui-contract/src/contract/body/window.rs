@@ -5,7 +5,7 @@ use super::placement::{Placement, PlacementSlot, overlay_of};
 use super::regions::Regions;
 use super::view::BodyParts;
 use crate::contract::cx::CxCore;
-use crate::contract::overlay::{PlacementChange, PlacementKind, ResizeEdges};
+use crate::contract::overlay::{OverlayFit, Place, PlacementChange, PlacementKind, ResizeEdges};
 use crate::contract::{Container, ContainerProps, Cx, Mount};
 use crate::runtime::commands::{self, CommandSet as _, WindowCommand};
 use crate::runtime::egui::pass;
@@ -442,6 +442,8 @@ impl BodyHooks<'_> {
         let rtl = core.env.direction().is_rtl();
         let mut slot = PlacementSlot::new(&mut *core.memory, id, self.save.as_ref(), overlay);
         let current = slot.read();
+        let fit_saved_size =
+            overlay.fit_saved_layer_size_to_room && overlay.fit == OverlayFit::Resizable && matches!(&overlay.place, Place::Float(_));
         let step = |rect: Rect, phase: GesturePhase| PlacementChange { rect, phase, pointer: None, kind: PlacementKind::Keyboard, continued: false };
         let started = commands::take_for_instance(&ctx, Some(window), false, WindowCommand::from_ref).map(|(command, _)| command);
         let mut mode = self.mode.clone();
@@ -451,40 +453,67 @@ impl BodyHooks<'_> {
                 _ => WindowModeKind::Size,
             };
             if mode.kind.is_some() {
-                self.reports.push(step(current.rect_over(rect), GesturePhase::Commit));
+                self.reports.push(step(if fit_saved_size { rect } else { current.rect_over(rect) }, GesturePhase::Commit));
             }
             if mode.kind == Some(kind) {
                 mode = WindowMode::default();
             } else {
-                mode = WindowMode { kind: Some(kind), restore: current.clone(), began: Some(current.rect_over(rect)), ..WindowMode::default() };
-                self.reports.push(step(current.rect_over(rect), GesturePhase::Begin));
+                let began = if fit_saved_size { rect } else { current.rect_over(rect) };
+                mode = WindowMode { kind: Some(kind), restore: current.clone(), began: Some(began), ..WindowMode::default() };
+                self.reports.push(step(began, GesturePhase::Begin));
             }
         }
         // A primary press ends the mode and keeps the placement reached, like Enter.
         let pressed = || pointer::with_frame(&ctx, |frame, _| frame.is_some_and(|frame| frame.press.is_some()));
         if mode.kind.is_some() && (!commands::focus_within(&ctx, id) || pressed()) {
-            self.reports.push(step(current.rect_over(rect), GesturePhase::Commit));
+            self.reports.push(step(if fit_saved_size { rect } else { current.rect_over(rect) }, GesturePhase::Commit));
             mode = WindowMode::default();
         }
         if let Some(kind) = mode.kind {
             let unit = self.nudge;
             // Size mode moves the edges whose grips stand at this pass's side of the anchor.
             let (size_x, size_y) = size_edges(overlay.resize.edges, Pinned::of(overlay, &ctx, id, rtl));
+            // A fitted saved position or size is only materialized after a keyboard step actually changes its displayed geometry.
+            // Until then the stored placement remains intact, and Escape still restores that exact placement.
+            let remembered_size = current.size;
             let mut placement = current;
+            // A room change can clamp an already materialized keyboard resize on a later pass. Keep
+            // using the displayed rectangle as the next step's baseline whenever the saved position or size is
+            // still being fitted; otherwise arrows would keep changing hidden saved geometry.
+            let mut fitted_baseline = fit_saved_size && placement.rect_over(rect) != rect;
+            let mut fitted_move = (fit_saved_size && kind == WindowModeKind::Move).then_some(rect);
+            let mut shown_step = rect;
+            let mut changed = false;
             for (key, direction) in MODE_ARROWS {
                 for (mods, scale) in [(Mods::NONE, 1.0), (Mods::SHIFT, 4.0)] {
                     let chord = Chord::new(mods, key);
                     keys::capture(&ctx, id, chord);
                     while keys::take_claimed(&ctx, id, chord) {
                         let delta = Vec2::new(f32::from(direction[0]), f32::from(direction[1])) * unit * scale;
-                        let before = placement.rect_over(rect);
+                        let before = match kind {
+                            WindowModeKind::Move => fitted_move.unwrap_or_else(|| placement.rect_over(rect)),
+                            WindowModeKind::Size if fit_saved_size && fitted_baseline => rect,
+                            _ => placement.rect_over(rect),
+                        };
                         let next = match kind {
                             WindowModeKind::Move => limits.moved(before, delta),
                             // Left and Right act on the free horizontal edge only, Up and Down on the vertical one.
                             WindowModeKind::Size if direction[0] != 0 => limits.resized(before, size_x, 0, delta),
                             WindowModeKind::Size => limits.resized(before, 0, size_y, delta),
                         };
-                        placement = Placement::at(next);
+                        if next != before {
+                            placement = if kind == WindowModeKind::Move && fit_saved_size {
+                                Placement { pos: Some(next.min.into()), size: remembered_size }
+                            } else {
+                                Placement::at(next)
+                            };
+                            if kind == WindowModeKind::Move && fit_saved_size {
+                                fitted_move = Some(next);
+                            }
+                            fitted_baseline = false;
+                            changed = true;
+                        }
+                        shown_step = next;
                         self.reports.push(step(next, GesturePhase::Update));
                     }
                 }
@@ -495,14 +524,17 @@ impl BodyHooks<'_> {
                 if keys::take_claimed(&ctx, id, chord) {
                     if key == Key::Escape {
                         placement = mode.restore.clone();
+                        changed = true;
                         self.reports.push(step(mode.began.unwrap_or(rect), GesturePhase::Cancel));
                     } else {
-                        self.reports.push(step(placement.rect_over(rect), GesturePhase::Commit));
+                        self.reports.push(step(if fit_saved_size { shown_step } else { placement.rect_over(rect) }, GesturePhase::Commit));
                     }
                     mode = WindowMode::default();
                 }
             }
-            slot.write(placement);
+            if changed {
+                slot.write(placement);
+            }
         }
         self.mode = mode;
     }
@@ -539,9 +571,12 @@ impl BodyHooks<'_> {
         };
         let mut slot = PlacementSlot::new(&mut *core.memory, id, self.save.as_ref(), overlay);
         let current = slot.read();
-        // Where the layer stands: at the placement's size, where it is shown, which the window's keep rule
-        // (`Overlay::drag_bounds`) may have moved from the stored position a drag past the window's edge left.
-        let shown = Rect::from_min_size(rect.min, current.rect_over(rect).size());
+        // An opted-in fitting float starts from the host's displayed size; a move still leaves the remembered size unchanged below.
+        let shown = if overlay.fit_saved_layer_size_to_room && overlay.fit == OverlayFit::Resizable && matches!(&overlay.place, Place::Float(_)) {
+            rect
+        } else {
+            Rect::from_min_size(rect.min, current.rect_over(rect).size())
+        };
         let (start, pos, gesture) = match phase {
             PressPhase::Down { .. } => {
                 self.mode.pressed = Some(shown);
