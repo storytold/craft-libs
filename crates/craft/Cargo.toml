@@ -252,6 +252,7 @@ craft-asr = { workspace = true, optional = true }
 craft-nest = { workspace = true, optional = true }
 craft-naming = { workspace = true, optional = true }
 craft-preview-policy = { workspace = true, optional = true }
+craft-font-features = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -542,6 +543,8 @@ flow = ["dep:craft-flow"]
 
 font-catalog = ["dep:craft-font-catalog"]
 font-catalog-system = ["font-catalog", "craft-font-catalog/system"]
+
+font-features = ["dep:craft-font-features"]
 
 font-manager = ["dep:craft-font-manager"]
 

@@ -72,6 +72,8 @@ fn photoshop_resources_round_trip_through_jpeg() {
         let bytes = encode(&img, Format::Jpeg, &EncodeOptions::default()).unwrap();
         let back = decode(&bytes).unwrap();
         assert_eq!(back.meta.photoshop_resources.as_deref(), Some(resources.as_slice()), "{layout:?}");
+        // Read from the marker segments alone, without decoding the image.
+        assert_eq!(jpeg_photoshop_resources(&bytes).unwrap(), Some(resources.clone()), "{layout:?}");
     }
 }
 
@@ -365,4 +367,15 @@ fn resources_past_the_scanner_bound_are_left_out_whole() {
         let want = if written { Some(resources.as_slice()) } else { None };
         assert_eq!(back.meta.photoshop_resources.as_deref(), want, "{len} resource bytes");
     }
+}
+
+#[test]
+fn photoshop_resources_past_the_bound_are_refused_not_cut_short() {
+    // Marker segments only: SOI, full APP13 segments, EOI. The reader stops joining at 16 MiB.
+    let payload = [b"Photoshop 3.0\0".as_slice(), &[0x5A; 65519]].concat();
+    let segment = [&[0xFF, 0xED][..], &((payload.len() + 2) as u16).to_be_bytes(), &payload].concat();
+    let file = |count: usize| [vec![0xFF, 0xD8], segment.repeat(count), vec![0xFF, 0xD9]].concat();
+    assert!(jpeg_photoshop_resources(&file(2)).unwrap().is_some());
+    let past = (1 << 24) / 65519 + 2;
+    assert!(matches!(jpeg_photoshop_resources(&file(past)), Err(CodecError::LimitExceeded(_))));
 }
