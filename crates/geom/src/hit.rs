@@ -330,7 +330,8 @@ mod tests {
         let outside = shapes::rectangle(Rect::new(12.0, 2.0, 14.0, 8.0));
         let touching = shapes::line(Point::new(-2.0, 5.0), Point::new(0.0, 5.0));
         let edge_only = shapes::rectangle(Rect::new(-4.0, 2.0, 0.0, 8.0));
-        for r in [Rect::new(0.0, 0.0, 10.0, 10.0), Rect::new(10.0, 0.0, 0.0, 10.0), Rect::new(0.0, 10.0, 10.0, 0.0), Rect::new(10.0, 10.0, 0.0, 0.0)] {
+        for r in [Rect::new(0.0, 0.0, 10.0, 10.0), Rect::new(10.0, 0.0, 0.0, 10.0), Rect::new(0.0, 10.0, 10.0, 0.0), Rect::new(10.0, 10.0, 0.0, 0.0)]
+        {
             assert!(intersects_rect(&crossing, r), "crossing: {r:?}");
             assert!(intersects_rect(&inside, r), "inside: {r:?}");
             assert!(!intersects_rect(&outside, r), "outside: {r:?}");
@@ -343,7 +344,8 @@ mod tests {
     fn marquee_degenerate_rect() {
         let p = shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0));
         // zero-height / zero-width marquee crossing the shape
-        for r in [Rect::new(-5.0, 5.0, 15.0, 5.0), Rect::new(15.0, 5.0, -5.0, 5.0), Rect::new(5.0, -5.0, 5.0, 15.0), Rect::new(5.0, 15.0, 5.0, -5.0)] {
+        for r in [Rect::new(-5.0, 5.0, 15.0, 5.0), Rect::new(15.0, 5.0, -5.0, 5.0), Rect::new(5.0, -5.0, 5.0, 15.0), Rect::new(5.0, 15.0, 5.0, -5.0)]
+        {
             assert!(intersects_rect(&p, r), "crossing: {r:?}");
         }
         // zero-height marquee missing it
