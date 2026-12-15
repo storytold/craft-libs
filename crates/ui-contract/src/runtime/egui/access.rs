@@ -150,7 +150,7 @@ pub(crate) fn settle_output(ctx: &Context, output: &mut egui::FullOutput) {
         let clips = settled.clips.remove(&viewport);
         match update {
             Some(update) => {
-                settled.trees.insert(viewport, std::sync::Arc::new(AccessTree::with_clips(update, hinted, clips.clone().unwrap_or_default())));
+                settled.trees.insert(viewport, std::sync::Arc::new(AccessTree::new(update, hinted, clips.clone().unwrap_or_default())));
             }
             None => {
                 settled.trees.remove(&viewport);
@@ -547,7 +547,7 @@ pub(crate) fn kept_tree(ctx: &Context, viewport: ViewportId) -> Option<AccessTre
 /// does, [`kept_tree`]), so this tree reports no node hinted.
 #[cfg(feature = "testing")]
 pub(crate) fn tree_of(output: &mut FullOutput) -> Option<AccessTree> {
-    output.platform_output.accesskit_update.take().map(|update| AccessTree::new(update, HashSet::new()))
+    output.platform_output.accesskit_update.take().map(|update| AccessTree::new(update, HashSet::new(), HashMap::new()))
 }
 
 /// Drops relations that name a node this update does not carry.

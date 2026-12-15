@@ -165,12 +165,8 @@ impl TreeSnapshot {
 }
 
 impl AccessTree {
-    pub(crate) fn new(update: TreeUpdate, hinted: HashSet<NodeId>) -> Self {
-        AccessTree::with_clips(update, hinted, HashMap::new())
-    }
-
     /// The tree with the clips its nodes showed under ([`AccessTree::clipped`]).
-    pub(crate) fn with_clips(update: TreeUpdate, hinted: HashSet<NodeId>, clips: HashMap<NodeId, egui::Rect>) -> Self {
+    pub(crate) fn new(update: TreeUpdate, hinted: HashSet<NodeId>, clips: HashMap<NodeId, egui::Rect>) -> Self {
         AccessTree { snapshot: Arc::new(TreeSnapshot { update, rows: OnceLock::new(), below_hidden: OnceLock::new(), hinted, clips }) }
     }
 
@@ -201,7 +197,11 @@ impl AccessTree {
     /// The tree of a frame that made none.
     #[cfg(feature = "testing")]
     pub(crate) fn none() -> Self {
-        AccessTree::new(TreeUpdate { nodes: Vec::new(), tree: None, tree_id: accesskit::TreeId::ROOT, focus: NodeId(0) }, HashSet::new())
+        AccessTree::new(
+            TreeUpdate { nodes: Vec::new(), tree: None, tree_id: accesskit::TreeId::ROOT, focus: NodeId(0) },
+            HashSet::new(),
+            HashMap::new(),
+        )
     }
 
     fn node(&self, id: Id) -> Option<&Node> {

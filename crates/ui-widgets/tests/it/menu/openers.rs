@@ -64,6 +64,48 @@ fn right_click(fixture: &mut Fixture, at: egui::Pos2) {
     fixture.settle();
 }
 
+/// A row whose run also closes the popover its menu was opened from leaves no close behind: when the popover opens
+/// again, a right-click opens the menu and it stays open.
+#[trial]
+fn a_context_menu_opens_again_after_its_row_closed_the_popover_it_hangs_in() {
+    let open = Rc::new(Cell::new(false));
+    let shared = open.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        if Button::new("Patterns").show(ui).clicked() {
+            shared.set(true);
+        }
+        let mut is_open = shared.get();
+        Popover::new("Pattern list", Bind::bound(&mut is_open)).show(ui, |ui, _| {
+            let row = Button::new("Pattern 1").show(ui);
+            Menu::context("Pattern menu", &row).show(ui, |ui, _| {
+                // The pick closes the list in the pass it runs, as an app that closes its picker on a choice does.
+                if MenuItem::new("Rename").show(ui).ran {
+                    shared.set(false);
+                }
+            });
+        });
+        if !is_open {
+            shared.set(false);
+        }
+    });
+    fixture.settle();
+    let open_list = |fixture: &mut Fixture| {
+        let opener = fixture.by_label("Patterns").expect("the list's opener");
+        fixture.advance(1.0).click(&opener).settle();
+        fixture.by_label("Pattern 1").expect("a click on the opener shows the list").center()
+    };
+    let row = open_list(&mut fixture);
+    right_click(&mut fixture, row);
+    let rename = fixture.by_label("Rename").expect("a right-click on the row opens its menu");
+    fixture.advance(1.0).click(&rename).settle();
+    assert!(!open.get() && fixture.by_label("Pattern 1").is_none(), "the row's run closed the list");
+
+    let row = open_list(&mut fixture);
+    fixture.advance(1.0);
+    right_click(&mut fixture, row);
+    assert!(fixture.by_label("Rename").is_some(), "the menu opens again and stays open");
+}
+
 #[trial]
 fn a_context_menu_beneath_a_popover_does_not_open_from_its_click() {
     let mut fixture = Fixture::new(|ui| {
