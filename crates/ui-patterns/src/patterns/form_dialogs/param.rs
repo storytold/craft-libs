@@ -1684,7 +1684,8 @@ impl Param {
     /// wheel takes the fine step. Drags and clicks on the slider's track still snap to the step, and typed values
     /// commit when the field does, as they do on a row with a step. It replaces a step that [`step`](Param::step) set,
     /// and a later `step` replaces it. A step that is not finite and positive leaves the row as it was; other kinds are
-    /// unchanged.
+    /// unchanged. If the arrow step is smaller than the value of the row's last stored decimal place, the row uses
+    /// that decimal place as the step.
     #[must_use]
     pub fn arrow_step(mut self, step: f64) -> Self {
         if matches!(self.kind, ParamKind::Range { .. }) && step.is_finite() && step > 0.0 {
@@ -2086,10 +2087,13 @@ impl RowOptions {
         self.range_decimals
     }
 
-    /// The step a range row's slider and field use: the one [`Param::step`] set, else the one its decimals imply, or
-    /// `None` for the controls' own.
+    /// The step a range row's slider and field use: the one [`Param::step`] or [`Param::arrow_step`] set (an arrow step
+    /// no finer than the row's last decimal), else the one its decimals imply, or `None` for the controls' own.
     pub(crate) fn range_step(&self) -> Option<f64> {
-        self.range_step.or_else(|| self.range_decimals.map(|places| 10f64.powi(-(places as i32))))
+        match (self.arrow_step, self.range_step, self.range_decimals) {
+            (true, Some(step), Some(places)) => Some(step.max(10f64.powf(-f64::from(places)))),
+            _ => self.range_step.or_else(|| self.range_decimals.map(|places| 10f64.powi(-(places as i32)))),
+        }
     }
 
     pub(crate) fn numeric_only(&self) -> bool {

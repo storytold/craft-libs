@@ -2442,8 +2442,9 @@ fn a_range_row_shows_the_decimals_it_keeps_where_its_unit_shows_fewer() {
 }
 
 /// Degree rows over -180 to 180 that keep three decimals: Rotation and Popup (in a popup slider) with an arrow step of a
-/// tenth, Stepped with a set step of a tenth and Plain with neither; and unitless rows over 0 to 100 that keep five
-/// decimals with an arrow step of a tenth: Exact and Exact popup (in a popup slider).
+/// tenth, Stepped with a set step of a tenth and Plain with neither; Coarse, which keeps one decimal with an arrow step
+/// of a hundredth; and unitless rows over 0 to 100 that keep five decimals with an arrow step of a tenth: Exact and
+/// Exact popup (in a popup slider).
 fn arrow_step_rows(fields: Rc<RefCell<DialogFields>>) -> Fixture {
     use craft_ui::value_drag::SliderScale;
     let row = |key: &'static str, name: &'static str| {
@@ -2458,6 +2459,7 @@ fn arrow_step_rows(fields: Rc<RefCell<DialogFields>>) -> Fixture {
             row("popup", "Popup").arrow_step(0.1).popup_slider(),
             row("stepped", "Stepped").step(0.1),
             row("plain", "Plain"),
+            row("coarse", "Coarse").decimals(1).arrow_step(0.01),
             exact("exact", "Exact"),
             exact("exact_popup", "Exact popup").popup_slider(),
         ];
@@ -2483,7 +2485,7 @@ fn press_in(fixture: &mut Fixture, label: &str, key: Key, modifiers: Modifiers) 
 /// A range row with an arrow step keeps a typed value at its decimals and moves by the arrow step on the arrow keys,
 /// in a slider row and in a popup slider row, and Alt with an arrow key moves the slider row by a tenth of it
 /// (vectorcraft#12264). A row with a set step still snaps a typed value to it, and a row with neither still moves by
-/// its last decimal.
+/// its last decimal. Coarse moves by its last decimal when its arrow step is smaller.
 #[trial]
 fn a_range_rows_arrow_step_leaves_typed_values_at_its_decimals() {
     let fields = Rc::new(RefCell::new(DialogFields::new()));
@@ -2540,4 +2542,8 @@ fn a_range_rows_arrow_step_leaves_typed_values_at_its_decimals() {
     type_into(&mut fixture, "Plain", "10");
     press_in(&mut fixture, "Plain", Key::ArrowUp, Modifiers::NONE);
     assert!(near(number("plain"), 10.001), "a row with neither moves by its last decimal: {}", number("plain"));
+
+    type_into(&mut fixture, "Coarse", "10");
+    press_in(&mut fixture, "Coarse", Key::ArrowUp, Modifiers::NONE);
+    assert!(near(number("coarse"), 10.1), "Up moves Coarse by its last decimal: {}", number("coarse"));
 }
