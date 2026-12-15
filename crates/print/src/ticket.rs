@@ -17,7 +17,7 @@ fn spool_error(e: impl std::fmt::Display) -> Error {
 
 /// Points to micrometres; `None` for a size no printer takes (at most 200 inches, so the
 /// conversion can't overflow).
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 pub(crate) fn micrometres(points: f64) -> Option<u32> {
     (points.is_finite() && points > 0.0 && points <= 14_400.0).then(|| (points * 25_400.0 / 72.0).round() as u32)
 }
@@ -246,6 +246,47 @@ pub(crate) fn dialog_xml(job: &Job, grey: Grey) -> Result<String, Error> {
     without_schema_names(&ticket_xml_with(job, false, false, grey), |name| {
         !(matches!(name, "JobCopiesAllDocuments" | "DocumentCollate") || (job.output_color().is_some() && name == "PageOutputColor"))
     })
+}
+
+/// The paper the driver's dialog opens on ([`crate::DialogPaper`]) as a ticket of its own, which
+/// the dialog's seed merges last ([`seed_layers`]): the earlier settings lose their paper and
+/// orientation to [`driver_settings_xml`], and the driver's default would otherwise show its own.
+/// It holds the paper's `PageOrientation`, and with `custom_size` a `PageMediaSize` of the
+/// paper's size as a `CustomMediaSize`, portrait, in micrometres, for a driver with no option of
+/// that size (the driver's own option is merged with the orientation otherwise). `None` for a
+/// size no printer takes.
+#[cfg(any(windows, test))]
+pub(crate) fn dialog_paper_xml(paper: crate::DialogPaper, custom_size: bool) -> Option<String> {
+    let (a, b) = (micrometres(paper.width)?, micrometres(paper.height)?);
+    let (width, height) = (a.min(b), a.max(b));
+    let orientation = if paper.landscape { "Landscape" } else { "Portrait" };
+    let size = if custom_size {
+        format!(
+            r#"
+ <psf:Feature name="psk:PageMediaSize"><psf:Option name="psk:CustomMediaSize">
+  <psf:ScoredProperty name="psk:MediaSizeWidth"><psf:ParameterRef name="psk:PageMediaSizeMediaSizeWidth"/></psf:ScoredProperty>
+  <psf:ScoredProperty name="psk:MediaSizeHeight"><psf:ParameterRef name="psk:PageMediaSizeMediaSizeHeight"/></psf:ScoredProperty>
+ </psf:Option></psf:Feature>
+ <psf:ParameterInit name="psk:PageMediaSizeMediaSizeWidth"><psf:Value xsi:type="xsd:integer">{width}</psf:Value></psf:ParameterInit>
+ <psf:ParameterInit name="psk:PageMediaSizeMediaSizeHeight"><psf:Value xsi:type="xsd:integer">{height}</psf:Value></psf:ParameterInit>"#
+        )
+    } else {
+        String::new()
+    };
+    Some(format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<psf:PrintTicket version="1" xmlns:psf="{NS_PSF}" xmlns:psk="{NS_PSK}" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">{size}
+ <psf:Feature name="psk:PageOrientation"><psf:Option name="psk:{orientation}"/></psf:Feature>
+</psf:PrintTicket>"#
+    ))
+}
+
+/// The tickets the driver dialog's seed merges over the driver's default, in order, each over
+/// the ones before: the job's earlier settings, its options ([`dialog_xml`]), then the paper to
+/// open on ([`dialog_paper_xml`]), so that paper wins over both and over the default.
+#[cfg(any(windows, test))]
+pub(crate) fn seed_layers<T>(earlier: Option<T>, options: T, paper: Vec<T>) -> Vec<T> {
+    earlier.into_iter().chain(std::iter::once(options)).chain(paper).collect()
 }
 
 fn gray_option_in(root: roxmltree::Node<'_, '_>) -> bool {
