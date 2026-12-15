@@ -377,19 +377,19 @@ impl Component for Button<'_> {
         match cx.env::<ControlPlace>() {
             ControlPlace::HomeAction => {
                 style.text.role = TypeRole::BodyStrong;
-                style.metrics.min_size = HOME_ACTION_MIN_SIZE;
+                style.metrics.min_size = style.metrics.min_size.max(HOME_ACTION_MIN_SIZE);
             }
             ControlPlace::HomeOpen => {
                 style.text.role = TypeRole::BodyStrong;
-                style.metrics.min_size = HOME_OPEN_MIN_SIZE;
+                style.metrics.min_size = style.metrics.min_size.max(HOME_OPEN_MIN_SIZE);
             }
             ControlPlace::HomeNavigation => {
                 style.text.role = TypeRole::BodyStrong;
-                style.metrics.min_size.y = 32.0;
+                style.metrics.min_size.y = style.metrics.min_size.y.max(32.0);
             }
             ControlPlace::HomeCommunity => {
                 style.text.role = TypeRole::Body;
-                style.metrics.min_size.y = 28.0;
+                style.metrics.min_size.y = style.metrics.min_size.y.max(28.0);
             }
             _ => {}
         }
