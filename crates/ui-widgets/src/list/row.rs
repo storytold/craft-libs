@@ -462,6 +462,10 @@ pub struct ListRow<'a> {
     /// The line under the row's label: `Solid` underlines the label span, `Dashed` draws a dashed line under it.
     #[prop]
     pub(super) underline: LabelUnderline,
+    /// A label too long for its row is cut in the middle, keeping its start and its end (a layer name), instead of at
+    /// its end.
+    #[prop]
+    pub(super) elide_middle: bool,
     /// A filled right triangle in the row's trailing top corner, in the label's ink: it marks the list's current row
     /// and mirrors.
     #[prop]
@@ -742,6 +746,7 @@ impl<'a> ListRow<'a> {
             divider_below: true,
             italic: false,
             underline: LabelUnderline::None,
+            elide_middle: false,
             corner_mark: false,
             thumbnails_only: false,
             stripe: None,
@@ -1249,8 +1254,13 @@ impl<'a> ListRow<'a> {
         self
     }
 
-    /// The payload of the drag that starts on `spot`, if it drags.
+    /// The payload of the drag that starts on `spot`, if it drags. A disabled trailing part is no drag handle.
     pub(super) fn drag_at(&self, spot: RowDragSpot) -> Option<&ThumbPayload> {
+        if let RowDragSpot::Trailing(part) = spot
+            && self.trailing.iter().any(|held| matches!(&held.item, TrailingItem::Part { part: have, enabled: false, .. } if *have == part))
+        {
+            return None;
+        }
         self.drags.iter().find(|(held, _)| *held == spot).map(|(_, payload)| payload)
     }
 }

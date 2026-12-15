@@ -2873,7 +2873,10 @@ fn missing_list_start_keeps_instance_overrides() {
         ("", r#"<w:startOverride w:val="0"/>"#, 0),
         ("", r#"<w:startOverride w:val="1"/>"#, 1),
         (r#"<w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>"#, "", 0),
-        (r#"<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>"#, "", 1),
+        // A level the list defines itself first counts from the abstract list's start (Word for
+        // Windows: 0. 1. 2.; wordcraft#7381). Its own start is used when a start override is beside
+        // it, or when a paragraph of a higher level restarts it.
+        (r#"<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>"#, "", 0),
         (r#"<w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>"#, r#"<w:startOverride w:val="5"/>"#, 5),
     ] {
         let instance = format!(r#"<w:lvlOverride w:ilvl="0">{explicit_override}{definition}</w:lvlOverride>"#);
@@ -5675,5 +5678,68 @@ fn extreme_chart_with_text_fallback_uses_the_package_order_map() {
         assert_eq!(float.z, chart_raw);
         let other = paras(&d).iter().flat_map(|p| &p.objects).find(|o| matches!(o, InlineObject::Shape { .. })).unwrap();
         assert_eq!(other.frame().unwrap().2.z, shape_raw);
+    }
+}
+
+/// wordcraft#7207: a tracked vertical merge or split of a cell (`w:cellMerge`) survives open and
+/// save: its revision, and the merge after and before it. It is written as Word for Windows writes
+/// it: after the cell's other properties and before a `w:tcPrChange`, with `w:vMergeOrig` before
+/// `w:vMerge`.
+#[test]
+fn a_tracked_cell_merge_round_trips() {
+    use craft_wordmodel::props::MergeMark;
+    let cell = |t: &str, extra: &str| {
+        format!(r#"<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/>{extra}</w:tcPr><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:tc>"#)
+    };
+    let attr = |name: &str, m: Option<MergeMark>| m.map_or(String::new(), |m| format!(r#" {name}="{}""#, m.ooxml()));
+    let merged = |d: &Document, r: usize, c: usize| {
+        let Some(Block::Table(t)) = d.body.first().map(|b| &**b) else { panic!("table") };
+        t.rows[r].cells[c].props.merge_change
+    };
+    for (v_merge, orig) in [
+        (None, Some(MergeMark::Continue)),
+        (None, Some(MergeMark::Restart)),
+        (Some(MergeMark::Continue), Some(MergeMark::Restart)),
+        (Some(MergeMark::Restart), Some(MergeMark::Continue)),
+        (None, None),
+    ] {
+        let merge = format!(
+            r#"<w:cellMerge w:id="9" w:author="Reviewer" w:date="2020-03-01T12:00:00Z"{}{}/>"#,
+            attr("w:vMerge", v_merge),
+            attr("w:vMergeOrig", orig)
+        );
+        let fmt = r#"<w:tcPrChange w:id="10" w:author="Bob"><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr></w:tcPrChange>"#;
+        let body = format!(
+            r#"<w:tbl><w:tblPr><w:tblW w:w="4000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>{}{}</w:tr><w:tr>{}{}</w:tr></w:tbl><w:p/>"#,
+            cell("A1", ""),
+            cell("B1", ""),
+            cell("A2", ""),
+            cell("B2", &format!("{merge}{fmt}"))
+        );
+        let d = read_body(&body);
+        let m = merged(&d, 1, 1).expect("cellMerge");
+        assert_eq!((m.v_merge, m.v_merge_orig), (v_merge, orig));
+        let r = &d.revisions[m.rev as usize];
+        assert_eq!((r.kind, r.author.as_str(), r.date.as_str()), (craft_wordmodel::RevisionKind::Format, "Reviewer", "2020-03-01T12:00:00Z"));
+        assert_eq!(merged(&d, 1, 0), None);
+        assert!(
+            merged(&d, 1, 1).is_some()
+                && d.body.first().is_some_and(|b| matches!(&**b, Block::Table(t) if t.rows[1].cells[1].props.fmt_change.is_some()))
+        );
+
+        let bytes = craft_docx::write(&d).unwrap();
+        let xml = text(&unzip(&bytes), "word/document.xml");
+        assert_eq!(xml.matches("<w:cellMerge ").count(), 1, "{xml}");
+        let at = xml.find("<w:cellMerge ").unwrap();
+        let el = &xml[at..at + xml[at..].find("/>").unwrap()];
+        assert!(el.contains(r#"w:author="Reviewer""#) && el.contains(r#"w:date="2020-03-01T12:00:00Z""#), "{el}");
+        assert!(el.ends_with(&format!("{}{}", attr("w:vMergeOrig", orig), attr("w:vMerge", v_merge))), "{el}");
+        let fmt_at = xml.find("<w:tcPrChange").expect("tcPrChange");
+        assert!(at < fmt_at && xml[at..fmt_at].find("</w:tcPr>").is_none(), "in the same tcPr, before the tcPrChange: {xml}");
+
+        let back = craft_docx::read(&bytes).unwrap();
+        let b = merged(&back, 1, 1).expect("read back");
+        assert_eq!((b.v_merge, b.v_merge_orig), (v_merge, orig));
+        assert_eq!(back.revisions[b.rev as usize].author, "Reviewer");
     }
 }

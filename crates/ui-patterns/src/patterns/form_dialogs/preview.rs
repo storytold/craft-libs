@@ -271,6 +271,8 @@ impl Outcome for PreviewOutput {
 ///   steps the same view with buttons. Panes that show the same picture area (a 2-up or 4-up dialog) take one view
 ///   and the dialog applies the first view any of them reports to all.
 /// - A pane whose state is not `Ready` draws no picture and reports no view.
+/// - An `opaque` pane draws no checkerboard, under the picture or in the well while it renders: the picture has no
+///   transparency, so a checkerboard would only read as transparent parts it does not have.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(content_painter)]
 pub struct PreviewPane<'a> {
@@ -285,6 +287,9 @@ pub struct PreviewPane<'a> {
     /// Snaps only the painted picture origin to the device-pixel grid; the stored, bounded view stays unchanged.
     #[prop]
     pixel_aligned_origin: bool,
+    /// Whether the picture has no transparency, so no checkerboard is drawn.
+    #[prop]
+    opaque: bool,
     /// The well's width over its height: the pane is as tall as its width over this. Without one, the height is the
     /// one its container gives, at least the plot height.
     #[prop(quantity = "aspect ratio")]
@@ -353,6 +358,7 @@ impl PreviewPane<'_> {
             fit_below_min_zoom: false,
             click_centres: true,
             pixel_aligned_origin: false,
+            opaque: false,
             aspect: None,
             thumbnail: false,
             thumbnail_width: None,
@@ -560,6 +566,9 @@ impl Component for PreviewPane<'_> {
         let Some(texture) = self.picture() else { return };
         let well = cx.rect;
         let shown = self.shown(well.size());
+        // The click results identify pixels in the picture as painted, including the device-pixel origin snap. Keep
+        // that display-only adjustment out of `self.view` and use the same transform as paint below.
+        let (_, painted) = Self::painted_picture(shown, well, texture.size, self.pixel_aligned_origin, cx.ctx.pixels_per_point());
         let mut next = shown;
         // The second press of a double click returns to fit, as the other double-click readers detect it. The pane
         // reports a view only when the result differs from what it shows, so the press staying down changes nothing.
@@ -569,7 +578,7 @@ impl Component for PreviewPane<'_> {
                 next.offset += delta;
                 cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
                 if self.fixed && start.button == PointerButton::Primary && delta != Vec2::ZERO {
-                    self.pressed = Self::picture_point(pos, well, shown, texture.size);
+                    self.pressed = Self::picture_point(pos, well, painted, texture.size);
                 }
             }
             PressPhase::DragStart { start, pos, .. } if !self.fixed => {
@@ -578,17 +587,17 @@ impl Component for PreviewPane<'_> {
                 cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
             }
             PressPhase::DragStart { start, pos, .. } if self.fixed && start.button == PointerButton::Primary => {
-                self.pressed = Self::picture_point(pos, well, shown, texture.size);
+                self.pressed = Self::picture_point(pos, well, painted, texture.size);
             }
             PressPhase::Down { start, .. } if self.fixed && start.button == PointerButton::Primary => {
-                self.pressed = Self::picture_point(start.origin, well, shown, texture.size);
+                self.pressed = Self::picture_point(start.origin, well, painted, texture.size);
             }
             PressPhase::Down { start, .. } if start.clicks >= 2 && !self.fixed => {
                 refit = true;
                 self.double_clicked = true;
             }
             PressPhase::Release { start, pos, click: true, .. } if start.clicks < 2 => {
-                self.clicked = Self::picture_point(pos, well, shown, texture.size);
+                self.clicked = Self::picture_point(pos, well, painted, texture.size);
                 if self.click_centres {
                     next.offset += well.center() - pos;
                 }
@@ -647,12 +656,14 @@ impl Component for PreviewPane<'_> {
             match &self.state {
                 PreviewState::Ready(texture) => {
                     let view = self.shown(cx.rect.size());
+                    let (picture, painted) =
+                        Self::painted_picture(view, cx.rect, texture.size, self.pixel_aligned_origin, painter.pixels_per_point());
                     let size = texture.size * view.scale;
-                    let picture = Rect::from_center_size(cx.rect.center() + view.offset, size);
-                    let picture = if self.pixel_aligned_origin { align_picture_origin(picture, inside, painter.pixels_per_point()) } else { picture };
                     let visible = picture.intersect(inside);
                     if size.x > 0.0 && size.y > 0.0 && visible.width() > 0.0 && visible.height() > 0.0 {
-                        painter.checker(visible);
+                        if !self.opaque {
+                            painter.checker(visible);
+                        }
                         let uv = Rect::from_min_max(
                             pos2((visible.min.x - picture.min.x) / size.x, (visible.min.y - picture.min.y) / size.y),
                             pos2((visible.max.x - picture.min.x) / size.x, (visible.max.y - picture.min.y) / size.y),
@@ -668,12 +679,11 @@ impl Component for PreviewPane<'_> {
                         }
                     }
                     if let Some(PaneOverlay(overlay)) = self.overlay.take() {
-                        let painted = CanvasTransform::new(view.scale, picture.center() - cx.rect.center());
                         overlay(&painter, painted, picture);
                     }
                 }
-                PreviewState::Pending(_) => painter.checker(inside),
-                PreviewState::Failed(_) | PreviewState::Empty(_) => {}
+                PreviewState::Pending(_) if !self.opaque => painter.checker(inside),
+                PreviewState::Pending(_) | PreviewState::Failed(_) | PreviewState::Empty(_) => {}
             }
             inside
         };
@@ -702,6 +712,16 @@ impl Component for PreviewPane<'_> {
             }
             PreviewState::Ready(_) => {}
         }
+    }
+
+    /// The picture's drawn bounds and transform. The well is the snap clip in both update and paint, so pointer
+    /// results use exactly the origin the user sees.
+    fn painted_picture(view: CanvasTransform, well: Rect, picture_size: Vec2, align: bool, pixels_per_point: f32) -> (Rect, CanvasTransform) {
+        let size = picture_size * view.scale;
+        let picture = Rect::from_center_size(well.center() + view.offset, size);
+        let picture = if align { align_picture_origin(picture, well, pixels_per_point) } else { picture };
+        let painted = CanvasTransform::new(view.scale, picture.center() - well.center());
+        (picture, painted)
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> PreviewOutput {

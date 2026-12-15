@@ -46,6 +46,8 @@ pub struct PaintUi<'a> {
     pub(crate) flags: Flags,
     /// The composite's resolved enabled state and size, which the children it builds inherit.
     pub(crate) enabled: bool,
+    /// The component's resolved read-only state.
+    pub(crate) read_only: bool,
     pub(crate) size: ControlSize,
     /// The selection parts step 7 declared.
     pub(crate) selections: &'a [PartRef],
@@ -56,6 +58,8 @@ pub struct PaintUi<'a> {
     pub(crate) node: bool,
     /// The children's `Ui`, built on the first child under `sub(id, "children")`.
     pub(crate) kids: Option<Ui>,
+    /// The bounds of the rects the children were given so far.
+    pub(crate) shown: Option<Rect>,
 }
 
 impl PaintUi<'_> {
@@ -76,7 +80,8 @@ impl PaintUi<'_> {
     /// paints it, with the selection behind its characters; a line wider than `rect` is cut at its edge. A run that
     /// elides (shown so while nothing selects in it; the part declares the whole line) records its full text as
     /// `Draw::text` does, the tooltip and name while it is cut. A part step 7 did not declare (a face, an inert
-    /// component) paints as plain text.
+    /// component) paints as plain text. A shown selection part supports selection and copy. It reports a primary
+    /// click only while the component is enabled and writable.
     pub fn selectable_text(&mut self, part: impl Into<PartRef>, rect: Rect, run: &TextRun<'_>) {
         let part = part.into();
         if !self.selections.contains(&part) {
@@ -91,13 +96,17 @@ impl PaintUi<'_> {
                 record.elided = Some(layout.full().to_owned());
             }
         }
-        crate::primitives::text::note_painted(self.ui.ctx(), &layout);
+        crate::primitives::text::note_painted(self.ui.ctx(), self.ui.layer_id(), &layout);
         let widget = super::text::selection_id(self.id, part);
         let ink = crate::style::ink_color(&self.env.tokens, self.ink);
-        text_adapter::show_selectable(
+        let can_activate = self.enabled && !self.read_only;
+        let click = text_adapter::show_selectable(
             self.ui,
-            text_adapter::Selectable { widget, owner: self.id, rect, layout: &layout, at, run, enabled: self.enabled, ink },
+            text_adapter::Selectable { widget, owner: self.id, rect, layout: &layout, at, run, enabled: self.enabled, can_activate, ink },
         );
+        if let Some(click) = click {
+            self.record.borrow_mut().selection_clicks.push((part, click));
+        }
     }
 
     /// The content-paint API for painting `part`: as [`draw`](Self::draw), and when the part was declared
@@ -148,6 +157,17 @@ impl PaintUi<'_> {
         )
         .surface_ink(env.ink);
         f(&cx)
+    }
+
+    /// The bounds of the rects of the children shown so far, with their labels; `None` before the first. They are the
+    /// rects given, not what a child paints in its own, so they hold still while a child's look changes.
+    pub fn children_rect(&self) -> Option<Rect> {
+        self.shown
+    }
+
+    /// Adds `rect` to the bounds of the children shown.
+    fn note_shown(&mut self, rect: Rect) {
+        self.shown = Some(self.shown.map_or(rect, |shown| shown.union(rect)));
     }
 
     /// Shows a child component at a physical rect, with id `cx.key(key)`. The child `Ui` is pinned left to
@@ -222,6 +242,7 @@ impl PaintUi<'_> {
     /// The label step of `labelled`, with the label column `column` says.
     fn label_step<C: Show>(&mut self, key: impl Hash + Debug, rect: Rect, label: Label, side: SideLabel, child: C, column: Column) -> C::Output {
         let id = self.id.with(key);
+        self.note_shown(rect);
         let env = Env::of(self.ui);
         let mut child = child;
         let under = label::leaf_under(&env, &side, &child, (self.enabled, self.size));
@@ -309,12 +330,14 @@ impl PaintUi<'_> {
         body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R,
     ) -> Inner<C::Output, R> {
         let id = self.id.with(key);
+        self.note_shown(rect);
         self.in_kids(None, |kids, _| super::Props::id(container, id).show_at(kids, rect, body))
     }
 
     /// Shows `child` at `rect` under the composite's `enabled` and `size`, and `inside`, the inside label of the side
     /// label the child is the control of.
     fn child_with<C: Show>(&mut self, id: Id, rect: Rect, child: C, tip: Option<TipFn<'_>>, inside: Option<Arc<InsideLabel>>) -> C::Output {
+        self.note_shown(rect);
         self.in_kids(inside, |kids, env| run::show_leaf(&mut Some(super::Props::id(child, id)), kids, (ShowAt::Rect(rect), env), tip))
     }
 

@@ -456,7 +456,12 @@ impl BodyHooks<'_> {
             if mode.kind == Some(kind) {
                 mode = WindowMode::default();
             } else {
-                mode = WindowMode { kind: Some(kind), restore: current.clone(), began: Some(current.rect_over(rect)), ..WindowMode::default() };
+                let fit_saved = kind == WindowModeKind::Size
+                    && overlay.fit_saved_layer_size_to_room
+                    && overlay.fit == OverlayFit::Resizable
+                    && matches!(&overlay.place, Place::Float(_));
+                let began = if fit_saved { rect } else { current.rect_over(rect) };
+                mode = WindowMode { kind: Some(kind), restore: current.clone(), began: Some(began), ..WindowMode::default() };
                 self.reports.push(step(current.rect_over(rect), GesturePhase::Begin));
             }
         }
@@ -470,7 +475,10 @@ impl BodyHooks<'_> {
             let unit = self.nudge;
             // Size mode moves the edges whose grips stand at this pass's side of the anchor.
             let (size_x, size_y) = size_edges(overlay.resize.edges, Pinned::of(overlay, &ctx, id, rtl));
-            let mut placement = current;
+            // The first size step starts from the fitted size on screen, while Escape still restores the untouched
+            // stored placement. After the first step, `current` is the size this mode has already written.
+            let mut placement =
+                if kind == WindowModeKind::Size && current == mode.restore { Placement::at(mode.began.unwrap_or(rect)) } else { current };
             for (key, direction) in MODE_ARROWS {
                 for (mods, scale) in [(Mods::NONE, 1.0), (Mods::SHIFT, 4.0)] {
                     let chord = Chord::new(mods, key);
@@ -913,11 +921,11 @@ impl BodyHooks<'_> {
                 crate::primitives::sensing::hand_over_press(&ctx, at.id, MOVE_BAND.into(), rect.min + grab);
             }
         }
-        let edges = match &props.mount {
-            _ if own_full_window => ResizeEdges::ALL,
-            Mount::Layer(overlay) | Mount::Viewport { fallback: overlay, .. } => overlay.resize.edges,
-            Mount::Window { resize } => resize.edges,
-            _ => ResizeEdges::NONE,
+        let (edges, corners_only) = match &props.mount {
+            _ if own_full_window => (ResizeEdges::ALL, false),
+            Mount::Layer(overlay) | Mount::Viewport { fallback: overlay, .. } => (overlay.resize.edges, overlay.resize.corners_only),
+            Mount::Window { resize } => (resize.edges, resize.corners_only),
+            _ => (ResizeEdges::NONE, false),
         };
         if edges == ResizeEdges::NONE || !stands.grips {
             return;
@@ -934,7 +942,9 @@ impl BodyHooks<'_> {
         let caller_sizes = overlay_of(props).is_some_and(|overlay| overlay.resize.by_caller);
         let grip_name = props.resize_name.as_ref().map(|name| at.env.resolve(name).as_str().to_owned());
         for (index, (dx, dy, cursor)) in GRIPS.into_iter().enumerate() {
-            if held != Some(index) && !grip_stands(edges, pinned, dx, dy) {
+            // With `corners_only` the edge grips step aside, so only the corners between the edges resize.
+            let edge_grip = dx == 0 || dy == 0;
+            if held != Some(index) && (!grip_stands(edges, pinned, dx, dy) || (corners_only && edge_grip)) {
                 continue;
             }
             let span = |edge: i8, low: f32, high: f32, deep: f32| match edge {

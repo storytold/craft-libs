@@ -152,6 +152,40 @@ fn pixel_aligned_pictures_cover_pan_edges_and_align_the_fitting_axis() {
     assert!(on_device_pixel(trailing.min.y, pixels_per_point), "the fitting axis remains aligned: {trailing:?}");
 }
 
+#[trial]
+fn pixel_aligned_click_uses_the_painted_origin_without_changing_the_view() {
+    let clicked = Rc::new(Cell::new(None::<Pos2>));
+    let painted = Rc::new(Cell::new(None::<CanvasTransform>));
+    let click_result = Rc::clone(&clicked);
+    let painted_result = Rc::clone(&painted);
+    let view = PreviewView::new(CanvasTransform::new(0.8, Vec2::new(0.137, -0.219)));
+    let original = view.transform;
+    let texture = SizedTexture::new(TextureId::User(5), PICTURE);
+    let mut fixture = Fixture::new(move |ui| {
+        let transform = Rc::clone(&painted_result);
+        let out = PreviewPane::new("Preview", texture, &view)
+            .pixel_aligned_origin(true)
+            .overlay(move |_, painted, _| {
+                transform.set(Some(painted));
+            })
+            .show(ui);
+        if out.clicked.is_some() {
+            click_result.set(out.clicked);
+        }
+    });
+    fixture.room(vec2(420.0, 300.0)).pixels_per_point(1.65).settle();
+    let well = fixture.by_label("Preview").expect("the preview well").rect;
+    fixture.click_at(well.center() + vec2(8.0, -4.0)).settle();
+    let clicked = clicked.get();
+    let painted = painted.get().expect("the painted transform is reported");
+    let expected = (well.center() + vec2(8.0, -4.0) - well.center() - painted.offset) / painted.scale + PICTURE / 2.0;
+    assert!(
+        clicked.is_some_and(|point| (point - expected.to_pos2()).length() < 0.5),
+        "click maps through the painted transform: {clicked:?} vs {expected:?}"
+    );
+    assert_eq!(view.transform, original, "pixel snapping does not change the stored view");
+}
+
 /// The zoom text the row shows for `scale`, under the env's zoom precision when one is given.
 fn shown_zoom(scale: f32, precision: Option<ZoomPrecision>) -> Vec<String> {
     let view = PreviewView::new(CanvasTransform::new(scale, Vec2::ZERO));
