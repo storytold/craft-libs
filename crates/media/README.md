@@ -26,6 +26,7 @@ that codec crates use to describe a file and configure a decoder.
 | `mpegts` | `craft_media::mpegts` | none |
 | `vmd` | `craft_media::vmd` | none |
 | (none) | `Container`, `CodecId`, `CodecParams`, `PcmFormat`, `xiph_lace`, `ByteSource`, `ReadSeekSource`, `craft_media::interleave`, `craft_media::timing`, `craft_media::dolby_vision` | none |
+| (native) | `craft_media::resumable_export` | none (not wasm) |
 | `serde` | `Serialize`/`Deserialize` on `Container`, `CodecId`, `CodecParams`, `PcmFormat` and `DolbyVisionSummary` | `serde` |
 
 `default = ["isobmff"]`, so `bitstream` and `isobmff` build. `matroska` is opt-in: it is about as
@@ -423,6 +424,26 @@ for b in BoxIter::new(&bytes) {
   read, and chapter-track samples are read as titles only (`styl`/`hlit` atoms and per-chapter URLs or
   images are ignored). ffprobe ends the last chapter early by the empty edit when the first chapter
   starts after zero.
+
+## Resumable export (native)
+
+`resumable_export::ResumableExportSession` makes a segmented export crash-safe. The caller encodes
+and finishes one segment at a time (a fragmented-MP4 `moof`+`mdat` fragment, a GOP-sized chunk, or
+any other self-contained byte range of the final file) and calls `commit_segment(index, pts_range,
+bytes)`: the bytes are written to their own file in the session's `segments/` directory (temp file,
+sync, rename), and only then is the JSON checkpoint (`checkpoint.json`, schema version 1) atomically
+replaced with the segment's index, presentation-time range `[start, end)`, byte length and FNV-1a
+checksum. Segments must be consecutive in index and contiguous in presentation time.
+
+`resume(checkpoint_path)` re-reads the journal, verifies every recorded segment file's length and
+checksum, and discards the first damaged segment and everything after it (including an orphaned
+segment file that was written but never journalled, and leftover temp files), rewriting the
+checkpoint to the valid prefix. It reports the exact `next_segment_index` / `next_pts` to continue
+from — no duplicated or missing ranges. A checkpoint that does not parse, or is from a newer
+schema, is an error and is left in place, never silently reset. `finalize(output_path)` re-checks
+every segment, assembles the output through a temporary sibling, and removes the session.
+`pause()` is an explicit checked handoff that writes the checkpoint and consumes the session;
+dropping the session is equally resumable. One session directory is written by one process at a time.
 
 ## `matroska`
 
