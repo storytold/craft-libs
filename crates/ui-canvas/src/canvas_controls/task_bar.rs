@@ -65,7 +65,7 @@ impl TaskBarPlace {
 }
 
 /// The contextual task bar: a movable modeless layer hung on a side of the screen bounds of `anchor`, with a body of
-/// members and a More menu (Hide, Pin, Reset, then the host's rows). One place, pin and Hide setting for Crop and
+/// members and a More menu (Hide, Reset, Pin, then the host's rows). One place, pin and Hide setting for Crop and
 /// Frame.
 ///
 /// - Place: on `side` of the anchor's bounds on screen (below, centred, by default), a section gap away (or as far as
@@ -125,7 +125,7 @@ pub struct TaskBar<'a> {
     /// How far from its anchor's bounds a bar hung from document points hangs: a section gap by default.
     #[prop]
     hang_gap: TaskBarHang,
-    /// Whether the task bar has its More menu (Hide, Pin, Reset and the host's rows): on by default. Off, the bar has
+    /// Whether the task bar has its More menu (Hide, Reset, Pin and the host's rows): on by default. Off, the bar has
     /// no More button, `TaskBarCx::more_menu` places nothing, and Hide is the host's to offer elsewhere (Photoshop's
     /// Free Transform bar). The grip and the move stay. A selection or fixed bar never has the menu.
     #[prop]
@@ -261,8 +261,8 @@ impl MoreMenu {
         let mut pick = None;
         let rows = [
             (MenuPick::Hide, "eye_off", &words.task_bar_hide, false),
-            (MenuPick::Pin, "pin", &words.task_bar_pin, self.pinned),
             (MenuPick::Reset, "reset", &words.task_bar_reset, false),
+            (MenuPick::Pin, "pin", &words.task_bar_pin, self.pinned),
         ];
         let host = &self.rows;
         let _ = Menu::new(words.task_bar_more.clone()).opened_by(&more, Trigger::Click).align(Align::End).show(ui, |ui, _| {
@@ -348,7 +348,7 @@ impl<'a> TaskBar<'a> {
         TaskBar::anchored(label, Hang::Points(anchor), TaskBarKind::Selection)
     }
 
-    /// Adds `rows` to the More menu after Hide, Pin and Reset and a divider: command rows take their label, chord, check
+    /// Adds `rows` to the More menu after Hide, Reset and Pin and a divider: command rows take their label, chord, check
     /// and enabled state from the command, and submenus show as in panel menus. A dock row (`PanelRow::Item`) is not
     /// offered.
     pub fn more_rows(mut self, rows: Vec<PanelRow>) -> Self {
