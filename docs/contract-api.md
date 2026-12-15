@@ -2880,8 +2880,10 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
 
 The ghost layer's content (8.4, 8.5): the running drag's preview beside the pointer, the mark of the drop target that would take the payload (with the payload's name inside a region mark, for a drag that names it), and the painted pointer the cursor service settled on, which goes to the window as its cursor image instead where the window takes one.
 
+- `craft_ui::contract::ghost::ReadoutCorner`: `pub enum ReadoutCorner { Beside, TopLeft, TopRight, BottomLeft, BottomRight }`. Where a value readout sits from the pointer: beside it, toward the lower end side (the lower right, mirrored under right-to-left) at `size.pointer_tip`'s offset, or at one of its four corners on screen, `size.pointer_tip.corner` away across and up or down (Show Transformation Values' choice of corner).
 - `craft_ui::contract::ghost::paint`: `pub fn paint(ctx: &Context)`. The end hook's painter of the ghost layer: pass it to `InstallSpec::frame_layers`.
-- `craft_ui::contract::ghost::readout`: `pub fn readout(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(Label, String)])`. Paints rows of a label and a value beside the pointer at `at`, on the ghost layer, in `env`'s tokens, words and direction: the env of the region that asks, for this pass only.
+- `craft_ui::contract::ghost::readout`: `pub fn readout(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(Label, String)])`. Paints rows of a label and a value beside the pointer at `at` ([`ReadoutCorner::Beside`]); see [`readout_at`].
+- `craft_ui::contract::ghost::readout_at`: `pub fn readout_at(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(Label, String)], corner: ReadoutCorner)`. Paints rows of a label and a value at `corner` of the pointer at `at`, on the ghost layer, in `env`'s tokens, words and direction: the env of the region that asks, for this pass only.
 
 ## `craft_ui::contract::overlay`
 

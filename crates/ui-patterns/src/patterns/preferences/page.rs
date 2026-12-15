@@ -586,11 +586,7 @@ fn show_page<H: PreferencesModel + ?Sized>(ui: &mut Ui, host: &mut H, page: &Sho
             show_groups(ui, page.arrangement, page.groups.len(), |ui, at| {
                 let group = &page.groups[at];
                 let mut rows = |ui: &mut Ui| {
-                    Stack::new().id_salt(at).show(ui, |ui, _| {
-                        for row in &group.rows {
-                            show_row(ui, host, row, units, (PreferencesLayout::Paged, key), &mut out.rows);
-                        }
-                    });
+                    show_columns(ui, at, &group.rows, |ui, row| show_row(ui, host, row, units, (PreferencesLayout::Paged, key), &mut out.rows));
                 };
                 match &group.title {
                     Some(title) if classic => {
@@ -677,9 +673,7 @@ fn show_card<H: PreferencesModel + ?Sized>(ui: &mut Ui, host: &mut H, page: &Sho
             let mut rows = |ui: &mut Ui| {
                 let name = group.title.clone().unwrap_or_else(|| page.title.clone());
                 FieldGroup::new(name).show(ui, |ui, _| {
-                    for row in &group.rows {
-                        show_row(ui, host, row, units, (PreferencesLayout::Cards, key), &mut out.rows);
-                    }
+                    show_columns(ui, at, &group.rows, |ui, row| show_row(ui, host, row, units, (PreferencesLayout::Cards, key), &mut out.rows));
                 });
             };
             match &group.title {
@@ -701,6 +695,23 @@ fn show_card<H: PreferencesModel + ?Sized>(ui: &mut Ui, host: &mut H, page: &Sho
 
 /// The two equal columns of a [`PageArrangement::Two`] page.
 const HALVES: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
+
+/// Shows the rows of group `at`, each through `row`: in one stack, or, when some stand in the second column, in two
+/// columns of equal width side by side, the other rows in order down the first and those down the second. Two columns
+/// wider at their least than the room stand one under the other.
+fn show_columns(ui: &mut Ui, at: usize, rows: &[ShownRow], mut row: impl FnMut(&mut Ui, &ShownRow)) {
+    if !rows.iter().any(|shown| shown.second_column) {
+        Stack::new().id_salt(at).show(ui, |ui, _| rows.iter().for_each(|shown| row(ui, shown)));
+        return;
+    }
+    Grid::new(&HALVES).fill_width().gap(Gap::Section).cells(CellAlign::Top).fit(GridFit::Stack).id_salt(at).show(ui, |ui, _| {
+        for second in [false, true] {
+            Stack::new()
+                .id_salt((at, second))
+                .show(ui, |ui, _| rows.iter().filter(|shown| shown.second_column == second).for_each(|shown| row(ui, shown)));
+        }
+    });
+}
 
 /// Shows a page's `count` groups, each through `group`, as `arrangement` lays them out. In two columns each group is
 /// measured at a column's width and goes to the column shorter so far, so the columns end as level as the groups'
