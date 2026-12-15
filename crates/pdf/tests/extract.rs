@@ -169,6 +169,7 @@ fn clips_count_only_where_they_may_cut() -> TestResult {
     assert_eq!(clips(b"q 10 10 280 180 re W n 20 20 50 50 re f Q")?, 0, "a rectangle around the fill cuts nothing");
     assert_eq!(clips(b"q 0 0 100 100 re W n 10 w 1 20 m 1 80 l S Q")?, 1, "the stroke reaches past the clip's edge");
     assert_eq!(clips(b"q 0 0 3 2 re 1 1 3 2 re W n 3.2 0.2 0.5 0.5 re f Q")?, 1, "two overlapping rectangles are not one");
+    assert_eq!(clips(b"q 0 0 m 10 0 l 0 0 l 0 10 l h W n 2 2 1 1 re f Q")?, 1, "a contour that retraces its edges is not a rectangle");
     assert_eq!(clips(b"20 20 50 50 re f 30 30 10 10 re W n 20 20 50 50 re S")?, 1, "the stroke joined to the fill is clipped");
     Ok(())
 }

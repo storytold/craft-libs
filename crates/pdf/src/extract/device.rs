@@ -452,7 +452,10 @@ fn rectangle(path: &BezPath) -> Option<Rect> {
     let near = |a: f64, b: f64| (a - b).abs() <= 1e-6;
     let on_corner = |p: &Point| (near(p.x, bounds.x0) || near(p.x, bounds.x1)) && (near(p.y, bounds.y0) || near(p.y, bounds.y1));
     let edges_straight = ring.iter().zip(ring.iter().skip(1)).all(|(p, q)| near(p.x, q.x) != near(p.y, q.y));
-    (bounds.width() > 1e-6 && bounds.height() > 1e-6 && ring.iter().all(on_corner) && edges_straight).then_some(bounds)
+    // Opposite corners must differ in both axes, or the contour retraces an edge (A, B, A, D).
+    let diagonal = |p: &Point, q: &Point| !near(p.x, q.x) && !near(p.y, q.y);
+    let four_corners = diagonal(a, c) && diagonal(b, d);
+    (bounds.width() > 1e-6 && bounds.height() > 1e-6 && ring.iter().all(on_corner) && edges_straight && four_corners).then_some(bounds)
 }
 
 /// The bounds of what a path paints: a stroke reaches half its width out, further at miter joins
