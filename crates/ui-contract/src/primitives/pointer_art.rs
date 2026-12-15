@@ -243,6 +243,8 @@ const ARROW_TRIANGLES: [[usize; 3]; 5] = [[0, 1, 2], [0, 2, 5], [0, 5, 6], [2, 3
 /// The direction the base arrow's tip points in, in radians with y down: opposite the bisector of its two edges (67.5
 /// degrees).
 const ARROW_TIP_ANGLE: f32 = 11.0 * PI / 8.0;
+/// The side of the selection square in cursor-art points, before fitting it to device pixels.
+const ANCHOR_SELECTION_SIDE: f32 = 5.0;
 /// The path-text pointer's triangle toward a grabbable start; the end's is its mirror.
 const GRAB_TRIANGLE: [[f32; 2]; 3] = [[3.0, -4.0], [8.0, 0.0], [3.0, 4.0]];
 /// The precise crosshair: its arms run from the first to the second distance from the hotspot, and its centre dot is
@@ -786,6 +788,12 @@ pub(crate) fn locator(pen: &Pen) {
 /// `hollow`. With `toward`, the art turns about the tip so the tip points along that direction (a zero or non-finite
 /// one leaves the art unturned); `None` is the base art.
 pub(crate) fn arrow(pen: &Pen, hollow: bool, toward: Option<Vec2>) {
+    for mark in arrow_marks(pen, hollow, toward) {
+        pen.push(mark);
+    }
+}
+
+fn arrow_marks(pen: &Pen, hollow: bool, toward: Option<Vec2>) -> [Mark; 2] {
     let (fill, edge) = if hollow { (pen.fill, pen.halo) } else { (pen.halo, pen.fill) };
     let points: Vec<Vec2> = ARROW.iter().map(|&p| v(p)).collect();
     let turned: Vec<Vec2> = match toward {
@@ -798,14 +806,12 @@ pub(crate) fn arrow(pen: &Pen, hollow: bool, toward: Option<Vec2>) {
             points.into_iter().map(|p| Vec2::new(cos * p.x - sin * p.y, sin * p.x + cos * p.y)).collect()
         }
     };
-    pen.push(Mark::Fill(turned.clone(), &ARROW_TRIANGLES, fill));
-    pen.push(Mark::Path(turned, true, Stroke::new(pen.thin, edge)));
+    [Mark::Fill(turned.clone(), &ARROW_TRIANGLES, fill), Mark::Path(turned, true, Stroke::new(pen.thin, edge))]
 }
 
 /// The anchor badge keeps its own fill while the arrow uses the hollow pointer's colors.
 fn anchor_selection(pen: &Pen, selected: bool, badge_fit: Option<Fit>) {
-    arrow(pen, true, None);
-    let square = Rect::from_min_size(Pos2::new(11.0, 13.0), Vec2::splat(5.0));
+    let square = Rect::from_min_size(Pos2::new(11.0, 13.0), Vec2::splat(ANCHOR_SELECTION_SIDE));
     let border = pen.thin.min(square.width() * 0.25);
     // Fit the square and border together so an unselected badge keeps at least one
     // interior pixel when the cursor follows a small interface zoom.
@@ -818,11 +824,14 @@ fn anchor_selection(pen: &Pen, selected: bool, badge_fit: Option<Fit>) {
     } else {
         (square, border)
     };
+    // Empty the arrow where the badge will go, including its rim, so a thick arrow stroke cannot darken translucent ink.
+    let rim = square.expand(border);
+    pen.push(Mark::Cutout(Art::from(arrow_marks(pen, true, None)), rim));
     // The three regions meet without stacking their theme colors. A translucent
     // border or interior should keep its own opacity.
     let outline = |rect: Rect| [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()].map(|point| point.to_vec2()).to_vec();
     let ring = |outer: Rect, inner: Rect, color| pen.push(Mark::Solid(vec![outline(outer)], vec![outline(inner)], color));
-    ring(square.expand(border), square, pen.fill);
+    ring(rim, square, pen.fill);
     if selected {
         pen.push(Mark::Block(square, pen.halo));
     } else {

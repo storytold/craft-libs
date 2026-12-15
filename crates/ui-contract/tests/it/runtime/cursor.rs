@@ -256,11 +256,42 @@ fn anchor_selection_badges_keep_their_themed_opacity() {
     }"##;
     let theme = Arc::new(format::parse(json).expect("the cursor colors form a valid theme").theme);
     let mut frames = frames(linux(), 2.0);
-    frames.root(RootEnv::new().library_theme(theme).mode(ModeChoice::Dark));
+    frames.root(RootEnv::new().library_theme(Arc::clone(&theme)).mode(ModeChoice::Dark));
     let selected = painted(&mut frames, PaintedCursor::anchor_selection(true)).image.unwrap();
     let [hx, hy] = selected.hotspot.map(i32::from);
     let ink = pixel(&selected, hx + 26, hy + 30);
     assert!((126..=130).contains(&ink[3]), "the square uses the halo alpha once: {ink:?}");
+
+    let mut thick = RootEnv::new().library_theme(theme).mode(ModeChoice::Dark);
+    Arc::make_mut(&mut thick.sizes).all.insert("stroke.thin".into(), craft_theme::SizeValue::Number(8.0));
+    frames.root(thick);
+    frames.frame(Vec::new(), |_| {});
+    for selected in [false, true] {
+        let image = painted(&mut frames, PaintedCursor::anchor_selection(selected)).image.unwrap();
+        let [hx, hy] = image.hotspot.map(i32::from);
+        let ink = pixel(&image, hx + 24, hy + 32);
+        assert_eq!(ink, [0, 0, 0, 128], "anchor selected={selected}: the arrow stroke must not darken the badge");
+    }
+}
+
+/// The painted fallback clips the arrow out of the anchor badge before the badge is drawn.
+#[trial]
+fn painted_anchor_takes_the_arrow_stroke_out_of_the_badge() {
+    let mut frames = frames(linux().runtime(Runtime::Web), 2.0);
+    let mut root = RootEnv::new();
+    Arc::make_mut(&mut root.sizes).all.insert("stroke.thin".into(), craft_theme::SizeValue::Number(8.0));
+    frames.root(root);
+    frames.frame(Vec::new(), |_| {});
+    frames.frame(vec![moved(AT)], |ui| {
+        cursor::request(ui.ctx(), Cursor::Painted(PaintedCursor::anchor_selection(true)), CursorPriority::Tool);
+    });
+    assert!(frames.cursor_image().is_none(), "this shell paints the fallback");
+    let mut paint = frames.take_paint().expect("the frames record their paint");
+    paint.textures_delta.clear();
+    let arrow = paint.shapes.iter().filter(|shape| matches!(&shape.shape, egui::Shape::Path(_))).collect::<Vec<_>>();
+    assert!(!arrow.is_empty(), "the arrow outline still paints");
+    let inside = AT + Vec2::new(12.0, 16.0);
+    assert!(arrow.iter().all(|shape| !shape.clip_rect.contains(inside)), "the arrow never paints inside the badge");
 }
 
 /// Sa-9 (4): a shell that cannot set the system cursor (Wayland with no cursor theme, where a hidden pointer never
