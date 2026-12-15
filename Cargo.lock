@@ -2840,6 +2840,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-font-features"
+version = "0.1.0"
+
+[[package]]
 name = "craft-font-manager"
 version = "0.1.0"
 dependencies = [
