@@ -179,7 +179,10 @@ fn tab_and_escape_leave_the_list() {
     search(&mut fixture, "grid");
     key(&mut fixture, Key::ArrowDown);
     key(&mut fixture, Key::Escape);
-    assert!(!listing(&fixture), "Escape leaves the list");
+    assert!(
+        !listing(&fixture),
+        "Escape leaves the list (and cancels the window: `classic::escape_from_search_cancels_the_window_and_discards_the_draft`)"
+    );
     assert_eq!(state.borrow().selected, "general", "Escape picks nothing");
 }
 

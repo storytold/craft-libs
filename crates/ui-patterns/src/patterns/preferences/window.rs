@@ -438,7 +438,7 @@ impl<'a> PreferencesWindow<'a> {
                 session.begin(cx);
                 let search_slot = Dialog::title_slot(cx, ui);
                 // While a nested dialog is open only the page is disabled: the nested dialog drawn after it takes input.
-                let (mut color_request, mut page, mut pages) = (None, None, Vec::new());
+                let (mut color_request, mut page, mut pages, mut escaped) = (None, None, Vec::new(), false);
                 Stack::new().fill().enabled(!nested).show(ui, |ui, _| {
                     let shown_page = PreferencesPage::new(Bind::bound(&mut session.work)).layout(layout).search_in(search_slot);
                     let shown_page = match &automation_key {
@@ -447,9 +447,14 @@ impl<'a> PreferencesWindow<'a> {
                     };
                     let shown = shown_page.show(ui, &mut *session.host);
                     (color_request, page, pages) = (shown.pick_color, shown.page, shown.pages);
+                    escaped = shown.escaped;
                 });
                 if let Some(request) = color_request {
                     pick_color = Some(request);
+                }
+                // Escape the search's suggestion list took cancels the window, as it does with no list open.
+                if escaped && !nested {
+                    cx.request_close();
                 }
                 session.host.nested(ui);
                 // Each pass applies its own edits; a successful apply clears differs before any second pass.

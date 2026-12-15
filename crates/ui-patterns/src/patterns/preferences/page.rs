@@ -23,11 +23,12 @@ use crate::patterns::form_dialogs::SectionList;
 use crate::popover::PopupList;
 use crate::runtime::env::{Env, Label, Units};
 use crate::runtime::memory::Remember as _;
+use crate::runtime::overlay::CloseReason;
 use crate::runtime::requests::ColorRequest;
 use crate::sections::{GroupBox, Section};
 use crate::style::{SurfaceKind, TypeRole};
 use crate::text::TextField;
-use craft_behavior::{CancelRule, ColumnWidth, DisplayOrder, EditEvent, ItemSource, Mixed, Proposal, Selection};
+use craft_behavior::{ColumnWidth, DisplayOrder, EditEvent, ItemSource, Mixed, Proposal, Selection};
 use craft_i18n::matcher::Matcher;
 use craft_theme::variant::Tone;
 use egui::{Response, Ui};
@@ -107,6 +108,9 @@ pub struct PreferencesPageOutput {
     /// The ids of the pages the search lists, in order: the pages the footer's Previous and Next
     /// ([`PreferencesWindow::page_steps`](super::PreferencesWindow::page_steps)) step through.
     pub pages: Vec<String>,
+    /// Escape reached the suggestion list under the search field: the window cancels, as Escape in the field does
+    /// while no list is open.
+    pub escaped: bool,
 }
 
 impl Outcome for PreferencesPageOutput {
@@ -124,6 +128,8 @@ struct BodyOut {
     rows: RowsOut,
     reset: Option<String>,
     custom_changed: bool,
+    /// Escape reached the suggestion list.
+    escaped: bool,
 }
 
 /// What one run of the page's body did: the state it read and the state it leaves, and what the rows asked for.
@@ -216,8 +222,8 @@ impl<'a> PreferencesPage<'a> {
                 run.out.rows.pick_color.take()
             })
             .flatten();
-        let (page, pages) = shown.inner.map_or((None, Vec::new()), |run| (run.page, run.listed));
-        PreferencesPageOutput { response: shown.output, pick_color, page, pages }
+        let (page, pages, escaped) = shown.inner.map_or((None, Vec::new(), false), |run| (run.page, run.listed, run.out.escaped));
+        PreferencesPageOutput { response: shown.output, pick_color, page, pages, escaped }
     }
 }
 
@@ -394,7 +400,7 @@ fn show_body<H: PreferencesModel + ?Sized>(
     let snap = build(&*host, state);
     if let Some(field) = field.as_ref().filter(|_| classic) {
         state.suggestions.follow(&state.search);
-        show_suggestions(ui, field, suggestions_id, &snap, state, words);
+        out.escaped |= show_suggestions(ui, field, suggestions_id, &snap, state, words);
     }
     let Some(page) = &snap.shown else {
         Notice::new(Tone::Info, words.no_matches.clone()).layout(NoticeLayout::Centred).show(ui);
@@ -498,12 +504,19 @@ impl ItemSource<usize> for Offers<'_> {}
 /// the list opens, then the offered settings, or a no-results row. The field keeps the key focus, so typing goes on
 /// there, and drives the list: Up and Down move the highlight, which is the list's selected option. Enter or a click on a setting closes
 /// the list and shows the setting's page with its page-list row selected, keeping the typed text, and announces the
-/// page. Enter on the see-all or the no-results row changes nothing. Escape stays the field's, and Tab or a press
-/// outside closes the list.
-fn show_suggestions(ui: &mut Ui, field: &Response, list_id: egui::Id, snap: &Snapshot, state: &mut PreferencesState, words: &PreferencesWords) {
+/// page. Enter on the see-all or the no-results row changes nothing. Tab or a press outside closes the list; Escape,
+/// which the list takes as the top layer, is reported (`true`), so the window cancels as Escape in the field does.
+fn show_suggestions(
+    ui: &mut Ui,
+    field: &Response,
+    list_id: egui::Id,
+    snap: &Snapshot,
+    state: &mut PreferencesState,
+    words: &PreferencesWords,
+) -> bool {
     let mut open = suggesting(state);
     if !open {
-        return;
+        return false;
     }
     let typed = state.search.trim().to_owned();
     let mut offers = Vec::with_capacity(snap.suggestions.len() + 1);
@@ -526,12 +539,11 @@ fn show_suggestions(ui: &mut Ui, field: &Response, list_id: egui::Id, snap: &Sna
     let mut picked = None;
     // The list is as wide as the field: a longer label ends in an ellipsis.
     let wide = LeastWidth::Points(field.rect.width().round().clamp(0.0, f32::from(u16::MAX)) as u16);
-    PopupList::new(name.clone(), Bind::bound(&mut open))
+    let shown = PopupList::new(name.clone(), Bind::bound(&mut open))
         .opened_by(field)
         .overlay(|mut overlay| {
-            // A row closes the list only when it picks a setting, and Escape goes on to the field.
+            // A row closes the list only when it picks a setting.
             overlay.dismiss.on_activate = false;
-            overlay.focus = overlay.focus.cancel(CancelRule::Ignore);
             overlay.most_width(wide)
         })
         .show(ui, |ui, _| {
@@ -559,6 +571,8 @@ fn show_suggestions(ui: &mut Ui, field: &Response, list_id: egui::Id, snap: &Sna
     if !open {
         state.suggestions.closed = true;
     }
+    // Escape closes the whole window as Cancel, with the list open too: the list takes it as the top layer.
+    shown.output.closed == Some(CloseReason::Escape)
 }
 
 /// The page's title, groups, footnote and Reset Section.

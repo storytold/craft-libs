@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 /// A setting label longer than the field is wide.
-const LONG: &str = "Snap Vector Tools and Transforms to the Pixel Grid";
+const LONG: &str = "Snap Vector Tools and Transforms to the Pixel Grid While Moving Them Across the Canvas";
 
 struct Model;
 
@@ -118,8 +118,8 @@ fn the_suggestion_list_is_as_wide_as_the_field_and_cuts_a_long_label() {
     let list = fixture.by_role(Role::LIST_BOX).into_iter().find(|list| fixture.tree().name_of(list.node) == Some("Suggested settings"));
     let list = list.expect("the suggestion list").rect;
     assert!(list.width() <= field.width() + 1.0, "the list is no wider than the field: {list:?} vs {field:?}");
-    let run = fixture.texts().iter().find(|run| run.text == LONG).expect("the long setting is offered");
-    assert!(run.elided, "a label longer than the list ends in an ellipsis");
+    let run = fixture.texts().iter().find(|run| run.text == LONG && list.contains(run.rect.left_center())).expect("the long setting is offered");
+    assert!(run.elided && run.rect.right() <= list.right() + 1.0, "a label longer than the list ends in an ellipsis: {run:?} in {list:?}");
 }
 
 #[trial]
