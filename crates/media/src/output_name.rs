@@ -148,10 +148,41 @@ const SIMPLE_TOKENS: &[&str] = &["project", "seq", "res", "fps", "codec", "date"
 const KNOWN_TOKENS: &[&str] = &["project", "seq", "res", "fps", "codec", "date", "time", "counter"];
 
 /// Windows reserved device basenames (matched case-insensitively, before any extension).
+/// The superscript spellings (`COM¹`, `LPT²`, …) are reserved device names too.
 const RESERVED: &[&str] = &[
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5",
-    "LPT6", "LPT7", "LPT8", "LPT9",
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    "COM1",
+    "COM2",
+    "COM3",
+    "COM4",
+    "COM5",
+    "COM6",
+    "COM7",
+    "COM8",
+    "COM9",
+    "LPT1",
+    "LPT2",
+    "LPT3",
+    "LPT4",
+    "LPT5",
+    "LPT6",
+    "LPT7",
+    "LPT8",
+    "LPT9",
+    "COM\u{00B9}",
+    "COM\u{00B2}",
+    "COM\u{00B3}",
+    "LPT\u{00B9}",
+    "LPT\u{00B2}",
+    "LPT\u{00B3}",
 ];
+
+/// Longest single file name component, in bytes, on the filesystems we target.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_COMPONENT_BYTES: usize = 255;
 
 /// Sanitize `raw` into one safe file name component (no extension handling): illegal characters
 /// and path separators become `_`, leading/trailing dots and spaces are trimmed, a Windows
@@ -163,20 +194,48 @@ pub fn sanitize_file_name(raw: &str) -> String {
         out.push(sanitize_char(c));
     }
     let trimmed = out.trim_matches(['.', ' ']);
-    let mut name = if trimmed.is_empty() { "_".to_string() } else { trimmed.to_string() };
-    let base = name.split('.').next().unwrap_or(&name);
-    if RESERVED.iter().any(|r| r.eq_ignore_ascii_case(base)) {
-        name.insert(0, '_');
+    let name = if trimmed.is_empty() { "_".to_string() } else { trimmed.to_string() };
+    cap_component(name, MAX_NAME_BYTES)
+}
+
+/// Whether the part of `name` before the first dot is a Windows reserved device name.
+fn is_reserved_name(name: &str) -> bool {
+    let base = name.split('.').next().unwrap_or(name);
+    RESERVED.iter().any(|r| r.eq_ignore_ascii_case(base))
+}
+
+/// `s` shortened to at most `max_bytes` bytes, ending on a char boundary (`truncate` panics on a
+/// non-boundary index, so the cut is walked back first).
+fn truncate_str_to_boundary(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
     }
-    if name.len() > MAX_NAME_BYTES {
-        name.truncate(MAX_NAME_BYTES);
-        // Truncating may expose a trailing dot/space or split a char (truncate on a byte index
-        // that is a char boundary is required: walk back to one).
-        while !name.is_char_boundary(name.len()) {
-            name.pop();
-        }
+    let mut cut = max_bytes;
+    while cut > 0 && !s.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    s.get(..cut).unwrap_or("")
+}
+
+/// Cap `name` at `max_bytes`: truncate on a char boundary, trim trailing dots/spaces that the
+/// cut may expose, and re-check the Windows reserved names on the final result (truncation plus
+/// trimming can expose one, e.g. `CON` + padding + a tail character). A needed `_` prefix counts
+/// against the cap. `max_bytes` must be at least 1.
+fn cap_component(mut name: String, max_bytes: usize) -> String {
+    if name.len() > max_bytes {
+        let keep = truncate_str_to_boundary(&name, max_bytes).len();
+        name.truncate(keep);
         let cut = name.trim_end_matches(['.', ' ']).to_string();
         name = if cut.is_empty() { "_".to_string() } else { cut };
+    }
+    if is_reserved_name(&name) {
+        name.insert(0, '_');
+        if name.len() > max_bytes {
+            let keep = truncate_str_to_boundary(&name, max_bytes).len();
+            name.truncate(keep);
+            let cut = name.trim_end_matches(['.', ' ']).to_string();
+            name = if cut.is_empty() { "_".to_string() } else { cut };
+        }
     }
     name
 }
@@ -275,11 +334,23 @@ impl OutputNameTemplate {
     }
 
     /// Render a full file name: sanitized base from [`render`](Self::render) plus a sanitized
-    /// extension (`"mp4"` or `".mp4"` both work; an empty extension adds nothing).
+    /// extension (`"mp4"` or `".mp4"` both work; an empty extension adds nothing). The length cap
+    /// applies to the complete name: the base is shortened to make room for `.` + extension, and
+    /// an extension that cannot fit alongside any base is an error.
     pub fn render_with_extension(&self, context: &OutputNameContext, extension: &str) -> Result<String> {
         let base = self.render(context)?;
+        if extension.trim().is_empty() {
+            return Ok(base);
+        }
         let ext = sanitize_file_name(extension.trim().trim_start_matches('.'));
-        if extension.trim().is_empty() { Ok(base) } else { Ok(format!("{base}.{ext}")) }
+        let Some(avail) = MAX_NAME_BYTES.checked_sub(ext.len() + 1) else {
+            return Err(Error::InvalidName(format!("extension {ext:?} does not fit within the {MAX_NAME_BYTES}-byte name limit")));
+        };
+        if avail == 0 {
+            return Err(Error::InvalidName(format!("extension {ext:?} does not fit within the {MAX_NAME_BYTES}-byte name limit")));
+        }
+        let base = cap_component(base, avail);
+        Ok(format!("{base}.{ext}"))
     }
 
     /// Join a rendered name onto `dir`. The rendered name is a single component by construction,
@@ -316,7 +387,7 @@ fn split_token(inner: &str, template: &str) -> Result<(&'static str, usize)> {
             w.parse::<usize>().map_err(|_| Error::InvalidTemplate(format!("bad width in {{{inner}}}")))?
         }
     };
-    if width > 0 && known != "counter" {
+    if width_text.is_some() && known != "counter" {
         return invalid_template(format!("only {{counter}} takes a width, in {template:?}"));
     }
     Ok((known, width))
@@ -347,22 +418,33 @@ fn token_value(name: &str, pad_width: usize, ctx: &OutputNameContext) -> Result<
     }
 }
 
+/// Whether `path` names something, including a dangling symlink (`Path::exists` follows links
+/// and reports a broken link as absent, but the name is still occupied).
+#[cfg(not(target_arch = "wasm32"))]
+fn path_occupied(path: &Path) -> bool {
+    path.symlink_metadata().is_ok()
+}
+
 /// The first free variant of `path`: itself when it does not exist, otherwise `stem_1.ext`,
-/// `stem_2.ext`, … (the extension, if any, stays last).
+/// `stem_2.ext`, … (the extension, if any, stays last). The stem is shortened so the candidate
+/// component stays within 255 bytes, the common filesystem component limit.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn resolve_collision(path: &Path) -> PathBuf {
-    if !path.exists() {
+    if !path_occupied(path) {
         return path.to_path_buf();
     }
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let ext = path.extension().map(|e| e.to_string_lossy().into_owned());
     for n in 1..=u32::MAX {
-        let name = match &ext {
-            Some(e) => format!("{stem}_{n}.{e}"),
-            None => format!("{stem}_{n}"),
+        let suffix = format!("_{n}");
+        let ext_part = match &ext {
+            Some(e) => format!(".{e}"),
+            None => String::new(),
         };
-        let candidate = path.with_file_name(name);
-        if !candidate.exists() {
+        let avail = MAX_COMPONENT_BYTES.saturating_sub(suffix.len() + ext_part.len());
+        let stem = truncate_str_to_boundary(&stem, avail);
+        let candidate = path.with_file_name(format!("{stem}{suffix}{ext_part}"));
+        if !path_occupied(&candidate) {
             return candidate;
         }
     }
@@ -456,6 +538,18 @@ mod tests {
         assert_eq!(sanitize_file_name("COM1"), "_COM1");
         assert_eq!(sanitize_file_name("lpt9"), "_lpt9");
         assert_eq!(sanitize_file_name("console"), "console", "only the exact base name is reserved");
+        // The superscript device names are reserved too, extensions included.
+        assert_eq!(sanitize_file_name("COM\u{00B9}"), "_COM\u{00B9}");
+        assert_eq!(sanitize_file_name("com\u{00B2}.txt"), "_com\u{00B2}.txt");
+        assert_eq!(sanitize_file_name("LPT\u{00B3}"), "_LPT\u{00B3}");
+    }
+
+    #[test]
+    fn reserved_names_are_rechecked_after_truncation_and_trimming() {
+        // 201 bytes: the trailing `x` keeps this from reading as `CON` at first; truncation
+        // removes it and the trailing-space trim then exposes the reserved name.
+        let raw = format!("CON{}x", " ".repeat(197));
+        assert_eq!(sanitize_file_name(&raw), "_CON");
     }
 
     #[test]
@@ -480,6 +574,8 @@ mod tests {
             "{counter:0000}",
             "{counter:x}",
             "{project:03}",
+            "{project:00}",
+            "{project:000}",
             "{pro{ject}",
             "{ counter}",
         ] {
@@ -498,6 +594,14 @@ mod tests {
         assert_eq!(t.render_with_extension(&c, ".mp4").unwrap(), "clip.mp4");
         assert_eq!(t.render_with_extension(&c, "").unwrap(), "clip");
         assert_eq!(t.render_with_extension(&c, "m/p4").unwrap(), "clip.m_p4");
+        // The length cap applies to the complete name: a max-length base is shortened to make
+        // room for the extension, and an extension that leaves no room at all is an error.
+        let long_c = OutputNameContext { project: Some("a".repeat(MAX_NAME_BYTES)), ..Default::default() };
+        let ext = "b".repeat(60);
+        let name = t.render_with_extension(&long_c, &ext).unwrap();
+        assert_eq!(name.len(), MAX_NAME_BYTES, "{name}");
+        assert!(name.ends_with(&ext), "{name}");
+        assert!(t.render_with_extension(&long_c, &"b".repeat(MAX_NAME_BYTES)).is_err(), "extension alone busts the cap");
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -527,5 +631,35 @@ mod tests {
         let name = sanitize_file_name(&long);
         assert!(name.len() <= MAX_NAME_BYTES, "{}", name.len());
         assert!(name.is_char_boundary(name.len()));
+        // Unaligned cut: byte 200 falls inside an `é` here, so truncating at the cap must walk
+        // back to a boundary instead of panicking.
+        let unaligned = format!("a{}", "é".repeat(300));
+        let name = sanitize_file_name(&unaligned);
+        assert!(name.len() <= MAX_NAME_BYTES, "{}", name.len());
+        assert!(name.is_char_boundary(name.len()));
+        assert_eq!(name.len(), MAX_NAME_BYTES - 1, "cut walked back one byte: {}", name.len());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn dangling_symlinks_and_long_stems_collide_safely() {
+        let dir = craft_media_testkit::private_dir("name-tokens-collision-long");
+        // A dangling symlink occupies its name even though following it finds nothing.
+        #[cfg(windows)]
+        let created = std::os::windows::fs::symlink_file(dir.join("missing-target"), dir.join("clip.mp4"));
+        #[cfg(unix)]
+        let created = std::os::unix::fs::symlink(dir.join("missing-target"), dir.join("clip.mp4"));
+        if created.is_ok() {
+            assert_eq!(resolve_collision(&dir.join("clip.mp4")), dir.join("clip_1.mp4"), "dangling symlink counts as occupied");
+        }
+        // A 255-byte component still gets a usable numbered candidate within the limit.
+        let long_stem = "a".repeat(251);
+        let long_path = dir.join(format!("{long_stem}.mp4"));
+        std::fs::write(&long_path, b"x").unwrap();
+        let resolved = resolve_collision(&long_path);
+        let component = resolved.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        assert!(component.len() <= 255, "{} bytes: {component}", component.len());
+        assert_eq!(resolved, dir.join(format!("{}_1.mp4", "a".repeat(249))));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
