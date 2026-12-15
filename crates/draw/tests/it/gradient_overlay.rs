@@ -36,6 +36,8 @@ struct Shown {
     ended: Rc<RefCell<(usize, usize)>>,
     /// The host's read-only switch for the overlay.
     read_only: Rc<Cell<bool>>,
+    /// How many times the overlay asked for the gradient's removal.
+    deleted: Rc<RefCell<usize>>,
 }
 
 fn shown() -> Shown {
@@ -50,6 +52,8 @@ fn shown_with(initial: LineGradient, tear_off_distance: Option<f32>, arrows_turn
     let read_only = Rc::new(Cell::new(false));
     let (held, chosen, asked, edits) = (Rc::clone(&value), Rc::clone(&selected), Rc::clone(&requested), Rc::clone(&ended));
     let locked = Rc::clone(&read_only);
+    let deleted = Rc::new(RefCell::new(0));
+    let removed = Rc::clone(&deleted);
     let mut fixture = Fixture::new(move |ui| {
         let room = ui.available_rect_before_wrap();
         let view = CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), 1.0);
@@ -69,11 +73,12 @@ fn shown_with(initial: LineGradient, tear_off_distance: Option<f32>, arrows_turn
             let mut edits = edits.borrow_mut();
             edits.0 += usize::from(out.edit.events.committed().is_some());
             edits.1 += usize::from(out.turned);
+            *removed.borrow_mut() += usize::from(out.delete_requested);
             out
         });
     });
     fixture.settle();
-    Shown { fixture, value, selected, requested, ended, read_only }
+    Shown { fixture, value, selected, requested, ended, read_only, deleted }
 }
 
 #[trial]
@@ -127,6 +132,52 @@ fn an_invalid_tear_off_distance_falls_back_to_the_default() {
             s.fixture.drag(&stop, delta).settle();
             assert_eq!(s.value.borrow().stops.color.len(), left, "override {distance}, drag {delta:?}");
         }
+    }
+}
+
+/// A click on an end selects the colour stop there, and Delete or Backspace then asks for the whole gradient's removal
+/// instead of removing that stop; a middle stop still removes itself, and a drag of an end still moves the end.
+#[trial]
+fn a_click_on_an_end_selects_its_stop_and_delete_then_asks_to_remove_the_gradient() {
+    let mut s = shown();
+    let before = s.value.borrow().clone();
+    let last = before.stops.color.len() - 1;
+    for (label, stop, key) in [("Start point", 0, Key::Delete), ("End point", last, Key::Backspace)] {
+        let end = s.fixture.by_label(label).expect("the overlay shows its ends as parts");
+        let asked = *s.deleted.borrow();
+        s.fixture.click(&end).settle();
+        assert_eq!(*s.selected.borrow(), Some(StopRef::Color(stop)), "a click on the {label} selects the stop there");
+        s.fixture.key(key, Modifiers::NONE).settle();
+        assert!(*s.deleted.borrow() > asked, "{key:?} on the {label} asks for the gradient's removal");
+        assert_eq!(*s.value.borrow(), before, "{key:?} on the {label} keeps its stop");
+        s.fixture.advance(1.0);
+    }
+
+    let asked = *s.deleted.borrow();
+    let middle = s.fixture.by_label("Color stop 2 of 3").expect("the overlay shows its stops as parts");
+    s.fixture.click(&middle).settle();
+    s.fixture.key(Key::Delete, Modifiers::NONE).settle();
+    assert!(s.value.borrow().stops.color.len() < before.stops.color.len(), "Delete on a middle stop removes it");
+    assert_eq!(*s.deleted.borrow(), asked, "a middle stop asks for no removal");
+
+    s.fixture.advance(1.0);
+    let end = s.fixture.by_label("End point").expect("the overlay shows its ends as parts");
+    s.fixture.drag(&end, egui::vec2(0.0, 30.0)).settle();
+    assert_ne!(s.value.borrow().line.end, before.line.end, "a drag of the end moves it");
+}
+
+/// With no colour stops there is no stop at an end to select, so Delete on an end asks for no removal.
+#[trial]
+fn delete_on_an_end_with_no_stops_asks_for_no_removal() {
+    let mut empty = gradient();
+    empty.stops = GradientStops::new(vec![]);
+    let mut s = shown_with(empty, None, false);
+    for label in ["Start point", "End point"] {
+        let end = s.fixture.by_label(label).expect("the overlay shows its ends as parts");
+        s.fixture.click(&end).settle();
+        s.fixture.key(Key::Delete, Modifiers::NONE).settle();
+        assert_eq!(*s.deleted.borrow(), 0, "Delete on the {label} with no stops asks for no removal");
+        s.fixture.advance(1.0);
     }
 }
 

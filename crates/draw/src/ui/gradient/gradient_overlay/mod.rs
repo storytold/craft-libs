@@ -100,7 +100,8 @@ const TEAR_OFF: f32 = 36.0;
 ///   [`tear_off_distance`](Self::tear_off_distance) when one is set, while its row is above `rules.min`, a
 ///   midpoint moves within its segment. Alt drags a copy of a stop with [`alt_copies`](Self::alt_copies). Every update is
 ///   the whole edit of the gradient at the press. Ends and the line snap through the canvas's `Snap`.
-/// - A press on a stop or midpoint selects it and the selection follows a dragged stop. A click on the line does nothing;
+/// - A press on a stop or midpoint selects it, a press on an end the colour stop at it (stop 0 or the last, swapped under
+///   `reverse`), and the selection follows a dragged stop. A click on the line does nothing;
 ///   a click in the band beside it (up to 23 points each side, and up to 22 before the start on its extension, under
 ///   every other part, with the copy cursor) adds a colour stop at its projection onto the line and selects it, while a
 ///   drag from that band is the canvas tool's. A double-click on a stop, or on an end for the stop there, sets
@@ -111,7 +112,9 @@ const TEAR_OFF: f32 = 36.0;
 ///   arrows move a picked stop or midpoint by 1 %, 10 % with Shift, Left always lowering the location, and a picked end
 ///   or the line by 1 document unit, 10 with Shift. With [`arrows_turn`](Self::arrows_turn), Left and Right instead
 ///   turn the line about its start, 1 degree (15 with Shift), Right clockwise on screen, and Up and Down do nothing,
-///   while the line, an end or a stop is picked; a picked midpoint keeps its arrows. Delete and Backspace remove a stop, Insert and Cmd/Ctrl+Enter add one
+///   while the line, an end or a stop is picked; a picked midpoint keeps its arrows. Delete and Backspace remove a stop;
+///   on an end with its stop selected they set [`delete_requested`](GradientOverlayOutput::delete_requested) and change
+///   nothing. Insert and Cmd/Ctrl+Enter add one
 ///   halfway after the picked stop. Enter and Space on a colour stop or an end set `color_requested`. Each change is one
 ///   Set.
 /// - With [`shared_selection`](Self::shared_selection) the overlay and a [`GradientEditor`](craft_color_ui::ui::gradient::GradientEditor) share one selected stop.
@@ -178,6 +181,7 @@ struct Report {
     torn: bool,
     /// An arrow turned the line this pass.
     turned: bool,
+    delete_requested: bool,
 }
 
 impl<'a> GradientOverlay<'a> {
@@ -234,16 +238,9 @@ impl<'a> GradientOverlay<'a> {
     /// The colour a part asks for: a colour stop's, or the one at an end handle (stop 0 or the last, swapped under
     /// `reverse`).
     fn color_request(&self, value: &LineGradient, part: LinePart) -> Option<StopColor> {
-        let len = value.stops.color.len();
         let index = match part {
             LinePart::Stop(i) => i,
-            LinePart::Start | LinePart::End if len > 0 => {
-                if (part == LinePart::Start) != self.reverse {
-                    0
-                } else {
-                    len - 1
-                }
-            }
+            LinePart::Start | LinePart::End => self.end_stop(value, part)?,
             _ => return None,
         };
         let stop = value.stops.color.get(index)?;
@@ -287,6 +284,9 @@ pub struct GradientOverlayOutput {
     /// An arrow turned the line about its start this pass, under [`arrows_turn`](GradientOverlay::arrows_turn): the
     /// edit's `Set` is that turn.
     pub turned: bool,
+    /// Delete or Backspace on an end handle with its colour stop selected. The stop at an end is not removed on the
+    /// canvas: the host removes the whole gradient (a gradient fill layer, say).
+    pub delete_requested: bool,
 }
 
 impl Outcome for GradientOverlayOutput {
@@ -383,8 +383,8 @@ impl Component for GradientOverlay<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> GradientOverlayOutput {
-        let Report { color_requested, picked, hovered, context, selected, turned, .. } = self.report;
-        GradientOverlayOutput { edit: cx.edit_response(), color_requested, picked, hovered, context, selected, turned }
+        let Report { color_requested, picked, hovered, context, selected, turned, delete_requested, .. } = self.report;
+        GradientOverlayOutput { edit: cx.edit_response(), color_requested, picked, hovered, context, selected, turned, delete_requested }
     }
 }
 
