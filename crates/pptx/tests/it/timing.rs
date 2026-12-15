@@ -433,3 +433,30 @@ fn a_bookmark_sequence_after_many_others_is_not_read_as_clicks() {
     let kept = q.slides[0].kept_sequences.len();
     assert!(kept > 0 && kept < 1001, "{kept} kept");
 }
+
+/// A kept sequence with a time node whose id is not a number cannot be renumbered: it is left out,
+/// so the nodes after that one do not keep ids the saved slide's own nodes also have.
+#[test]
+fn a_kept_sequence_with_a_time_node_id_that_is_not_a_number_is_left_out() {
+    let mut p = button_deck();
+    let slide = Arc::make_mut(&mut p.slides[0]);
+    let (button, content) = (slide.shapes[0].id, slide.shapes[2].id);
+    slide.animations.push(Animation { shape: content, effect: "fade".into(), ..Default::default() });
+    let seq = |root: &str, marker: u32| KeptSequence {
+        xml: format!(
+            r#"<p:seq {NS_P} concurrent="1"><p:cTn id="{root}" nodeType="interactiveSeq"><p:stCondLst><p:cond evt="onMediaBookmark" delay="0"><p:tgtEl><p:spTgt spid="{b}"/></p:tgtEl></p:cond></p:stCondLst><p:childTnLst><p:par><p:cTn id="1" presetID="{marker}" fill="hold"/></p:par><p:par><p:cTn id="2" fill="hold"/></p:par></p:childTnLst></p:cTn></p:seq>"#,
+            b = button.0
+        ),
+        builds: vec![],
+    };
+    slide.kept_sequences.push(seq("first", 71));
+    slide.kept_sequences.push(seq("7", 72));
+    let xml = slide_xml(&p);
+    assert!(!xml.contains(r#"presetID="71""#), "the sequence that cannot be renumbered is left out: {xml}");
+    assert!(xml.contains(r#"presetID="72""#), "the other is written: {xml}");
+    let mut ctn: Vec<&str> = xml.split("<p:cTn id=\"").skip(1).map(|t| &t[..t.find('"').unwrap()]).collect();
+    let n = ctn.len();
+    ctn.sort_unstable();
+    ctn.dedup();
+    assert_eq!(ctn.len(), n, "time-node ids are unique: {xml}");
+}

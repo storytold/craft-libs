@@ -619,6 +619,15 @@ fn kept_with_file_ids(kept: &[KeptSequence], idmap: &IdMap) -> (Vec<El>, Vec<El>
     // A condition (`p:tn`) naming a node outside the kept sequences would point at another node
     // once ours are written: such a sequence is left out, its build entries with it. Leaving one
     // out removes its nodes, so a sequence naming those goes too: repeat until none changes.
+    // A time node whose id is not a number cannot be renumbered, and the nodes after it would keep
+    // ids that ours also get: such a sequence is left out before its nodes count as kept.
+    mapped.retain_mut(|(seq, _)| {
+        let ok = map_attr(seq, Some("cTn"), "id", &mut Some);
+        if !ok {
+            log::warn!("pptx: a kept animation sequence has a time node without a numeric id and was left out");
+        }
+        ok
+    });
     loop {
         let mut nodes = std::collections::HashSet::new();
         for (seq, _) in &mut mapped {
@@ -666,6 +675,8 @@ fn kept_groups(kept_builds: &[El]) -> std::collections::HashMap<u32, u32> {
 }
 
 /// Write the kept sequences with time-node ids after ours; a condition naming a node (`p:tn`) follows it.
+/// Every node id in `kept` is a number ([`kept_with_file_ids`] leaves out a sequence with another),
+/// so each is renumbered.
 fn write_kept(w: &mut Writer, ids: &mut Ids, mut kept: Vec<El>) {
     // Every kept node is numbered first, so a condition in one kept sequence can name a node in
     // another. A sequence's own nodes come first: two copies of one sequence share their old ids.
