@@ -2608,3 +2608,186 @@ fn a_dialog_button_size_sizes_the_footer_buttons() {
     assert!(ok.width() >= 82.0, "OK is at least 82 across: {ok:?}");
     assert!((ok.height() - 30.0).abs() < 0.5, "OK is 30 high: {ok:?}");
 }
+
+/// A dialog opened at the start of a pass, as a command fired by a key or a menu opens it, holds the window from that
+/// pass on, before its first show: an access click, a click released in that pass and a shortcut reach nothing behind
+/// it (production TextureCraft ac7ffdbd). Each is checked against the same input with no dialog opening.
+#[trial]
+fn a_dialog_opened_by_a_command_holds_the_window_from_the_pass_it_opens_in() {
+    use craft_ui::buttons::Button;
+    use craft_ui::testing::focus::AccessActionKind;
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let (open, clicks) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(0_usize)));
+    let (shown, opening, counted) = (Rc::clone(&host), Rc::clone(&open), Rc::clone(&clicks));
+    let mut name = String::new();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        if opening.take() {
+            let _ = host.open_in(ui.ctx(), HostedAlert::new(Alert::new("Could not open", "The file is damaged.")));
+        }
+        TextField::new("Name", Bind::bound(&mut name)).show(ui);
+        if craft_ui::contract::clicked(&Button::new("Add layer").show(ui)) {
+            counted.set(counted.get() + 1);
+        }
+        host.run(ui);
+    });
+    fixture.settle();
+    let add = fixture.by_label("Add layer").expect("the window's button shows");
+    let close_alert = |fixture: &mut Fixture| {
+        fixture.key(egui::Key::Escape, Modifiers::NONE).settle();
+        assert!(host.borrow_mut().take::<HostedAlert>().is_some(), "the alert opened and Escape answered it");
+    };
+
+    fixture.access(AccessActionKind::Click, &add).settle();
+    assert_eq!(clicks.get(), 1, "with no dialog an access click reaches the button");
+    open.set(true);
+    fixture.access(AccessActionKind::Click, &add).settle();
+    assert_eq!(clicks.get(), 1, "an access click in the dialog's opening pass reaches nothing behind it");
+    close_alert(&mut fixture);
+
+    fixture.press(&add).release(&add).settle();
+    assert_eq!(clicks.get(), 2, "with no dialog a click reaches the button");
+    fixture.press(&add);
+    open.set(true);
+    fixture.release(&add).settle();
+    assert_eq!(clicks.get(), 2, "a click released in the dialog's opening pass reaches nothing behind it");
+    close_alert(&mut fixture);
+
+    let field = fixture.by_label("Name").expect("the window's field shows");
+    let undo_fired = |fixture: &mut Fixture| {
+        take_output(fixture.ctx());
+        fixture.key(egui::Key::Z, Modifiers::COMMAND).settle();
+        take_output(fixture.ctx()).fired.iter().any(|fired| fired.command.id == EditCommands::Undo.id())
+    };
+    fixture.click(&field).settle();
+    assert!(undo_fired(&mut fixture), "with no dialog the field's leftover Undo runs the window's Undo");
+    fixture.click(&field).settle();
+    open.set(true);
+    assert!(!undo_fired(&mut fixture), "a shortcut in the dialog's opening pass runs no command behind it");
+    close_alert(&mut fixture);
+}
+
+/// Of two modal dialogs stacked on the host, only the top one takes Enter and Escape, and an access click on a button
+/// of the covered one answers nothing (production TextureCraft a86da787).
+#[trial]
+fn only_the_top_of_two_stacked_dialogs_takes_the_keys_and_access_clicks() {
+    use craft_ui::testing::focus::AccessActionKind;
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = running(&host);
+    host.borrow_mut().open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd")));
+    fixture.idle(6);
+    let dont_save = reply(&fixture, |words| &words.unsaved_dont_save);
+    for key in [egui::Key::Enter, egui::Key::Escape] {
+        host.borrow_mut().open(HostedAlert::new(Alert::new("Could not open", "The file is damaged.")));
+        fixture.idle(6);
+        fixture.access(AccessActionKind::Click, &dont_save).idle(4);
+        assert_eq!(unsaved_answer(&host), None, "{key:?}: an access click on the covered question answers nothing");
+        fixture.key(key, Modifiers::NONE).idle(4);
+        assert_eq!(host.borrow_mut().take::<HostedAlert>(), Some(DialogResult::Ok(())), "{key:?} answers the dialog on top");
+        assert_eq!(unsaved_answer(&host), None, "{key:?} leaves the covered question unanswered");
+        assert!(host.borrow().is_open::<HostedUnsavedChangesDialog>(), "{key:?}: the covered question stays open");
+    }
+    fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
+    assert_eq!(unsaved_answer(&host), Some(CloseAnswer::Cancel), "once uncovered, the question takes its own Escape");
+}
+
+/// A dialog with an Ask button that opens a question over itself, as a child.
+struct Asking {
+    child: Option<ChildDialog>,
+}
+
+impl StackDialog for Asking {
+    type Result = ();
+
+    fn id(&self) -> DialogId {
+        dialog_id("asking")
+    }
+
+    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+        use craft_ui::buttons::Button;
+        let mut ask = false;
+        let shown = Dialog::new("Layer settings").id_salt("asking").show(ui, |ui, _| {
+            ask = craft_ui::contract::clicked(&Button::new("Ask").show(ui));
+        });
+        if ask {
+            self.child = Some(ChildDialog::new(HostedAlert::new(Alert::new("Layer locked", "Unlock it to edit it."))));
+        }
+        shown.output.closed.map(|_| DialogResult::Cancel)
+    }
+
+    fn take_child(&mut self) -> Option<ChildDialog> {
+        self.child.take()
+    }
+}
+
+/// Focus returns through nested dialogs: a question asked over a dialog, answered, gives the focus back to the control
+/// in the dialog that asked, each time it is asked again; the dialog, closed, gives it back to the window's control
+/// that opened it (production TextureCraft's modal dialog focus trials).
+#[trial]
+fn focus_returns_through_a_question_asked_over_a_dialog_to_the_window() {
+    use craft_ui::buttons::Button;
+    use craft_ui::testing::focus::AccessActionKind;
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        if craft_ui::contract::clicked(&Button::new("Layer options").show(ui)) {
+            let _ = host.open_unless_open(Asking { child: None });
+        }
+        host.run(ui);
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Layer options").expect("the opener shows");
+    fixture.access(AccessActionKind::Focus, &opener).idle(2);
+    fixture.key(egui::Key::Enter, Modifiers::NONE).settle();
+    assert!(host.borrow().is_open::<Asking>(), "Enter on the opener opens the dialog");
+    let ask = fixture.by_label("Ask").expect("the dialog's Ask shows");
+    for round in 0..2 {
+        fixture.access(AccessActionKind::Focus, &ask).idle(2);
+        fixture.key(egui::Key::Enter, Modifiers::NONE).settle();
+        assert!(host.borrow().is_open::<HostedAlert>(), "round {round}: Ask opens the question");
+        assert_ne!(fixture.tree().focused_key(), ask.node, "round {round}: the question takes the focus");
+        fixture.key(egui::Key::Enter, Modifiers::NONE).settle();
+        assert!(host.borrow_mut().take::<HostedAlert>().is_some(), "round {round}: Enter answers the question");
+        assert_eq!(fixture.tree().focused_key(), ask.node, "round {round}: the focus is back on Ask");
+    }
+    fixture.key(egui::Key::Escape, Modifiers::NONE).settle();
+    assert!(!host.borrow().is_open::<Asking>(), "Escape closes the dialog");
+    assert_eq!(fixture.tree().focused_key(), opener.node, "the focus is back on the window's opener");
+}
+
+/// Escape closes the topmost surface first: with a popover open from a modeless dialog, it closes the popover and
+/// leaves the dialog; the next Escape closes the dialog (production TextureCraft's autosave recovery trials).
+#[trial]
+fn escape_closes_a_popover_over_a_modeless_dialog_before_the_dialog() {
+    use craft_ui::choice::Checkbox;
+    use craft_ui::testing::focus::AccessActionKind;
+    let (open, popover) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(false)));
+    let (shown, popped) = (Rc::clone(&open), Rc::clone(&popover));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = shown.get();
+        Dialog::new("Autosave copies").opened(Bind::bound(&mut now)).buttons([FooterButton::new(FOLDER_CANCEL, DialogRole::Cancel)]).modeless().show(
+            ui,
+            |ui, _| {
+                Checkbox::new(Bind::kept()).label("Show all").show(ui);
+                let mut up = popped.get();
+                Popover::new("Sort", Bind::bound(&mut up)).show(ui, |ui, _| {
+                    Text::new("By date").show(ui);
+                });
+                popped.set(up);
+            },
+        );
+        shown.set(now);
+    });
+    fixture.settle();
+    let show_all = fixture.by_label("Show all").expect("the dialog's check box shows");
+    fixture.access(AccessActionKind::Focus, &show_all).idle(2);
+    popover.set(true);
+    fixture.idle(4);
+    assert!(fixture.by_label("By date").is_some(), "the popover shows");
+    fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
+    assert!(!popover.get(), "the first Escape closes the popover");
+    assert!(open.get(), "the first Escape leaves the dialog open");
+    fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
+    assert!(!open.get(), "the next Escape closes the dialog");
+}
