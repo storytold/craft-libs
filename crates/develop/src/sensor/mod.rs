@@ -9,11 +9,14 @@ pub mod demosaic;
 pub mod gaintable;
 pub mod highlight;
 pub mod opcodes;
+mod single_pass;
+pub mod spectral;
 
 pub use craft_color_transform::Mat3;
 pub use craft_raw::opcodes::{Opcode, OpcodeLists};
 pub use craft_raw::{BlackLevel, Cfa, ColorData, MAX_SAMPLES, RawData, RawError, RawFormat, RawImage, RawInfo, Rect, Result, stretched_height};
 pub use demosaic::{Method, demosaic};
+pub use single_pass::develop_single_pass;
 
 use crate::raster::resample::{Filter, resize};
 use crate::raster::{Rgb32f, par_rows};
@@ -50,6 +53,18 @@ fn deferred_linearization_table(raw: &RawImage) -> Option<&[u16]> {
         return None;
     }
     raw.linearization_table.as_deref().filter(|table| !table.is_empty())
+}
+
+/// The stored sample `code` linearized by `table`, with `black` at 0 and white (`1 / scale` above it) at 1.
+fn normalized_sample(code: f32, table: Option<&[u16]>, black: f32, scale: f32) -> f32 {
+    let v = match table {
+        // The LUT is indexed by unsigned integer codes. List1's scratch buffer
+        // uses floats, so round to the nearest code at the lookup boundary.
+        Some(table) if code.is_finite() => f32::from(table[usize::from(code.round() as u16).min(table.len() - 1)]),
+        _ => code,
+    };
+    let n = (v - black) * scale;
+    if n.is_finite() { n } else { 0.0 }
 }
 
 /// Sensor development operations on [`craft_raw::RawImage`].
@@ -121,19 +136,7 @@ impl RawDevelopExt for RawImage {
             Some(v)
         };
         let table = deferred_linearization_table(self);
-        let src = |i: usize| {
-            let code = stage1.as_ref().map_or_else(|| self.data.get(i), |v| v[i]);
-            if let Some(table) = table
-                && code.is_finite()
-            {
-                // The LUT is indexed by unsigned integer codes. List1's scratch buffer
-                // uses floats, so round to the nearest code at the lookup boundary.
-                let index = usize::from(code.round() as u16).min(table.len() - 1);
-                f32::from(table[index])
-            } else {
-                code
-            }
-        };
+        let src = |i: usize| stage1.as_ref().map_or_else(|| self.data.get(i), |v| v[i]);
         let scale: Vec<f32> = (0..cpp)
             .map(|s| {
                 let range = self.white_at(s) - self.black.mean();
@@ -146,10 +149,7 @@ impl RawDevelopExt for RawImage {
             let base = ((a.y + y) * w + a.x) * cpp;
             for x in 0..a.width {
                 for s in 0..cpp {
-                    let v = src(base + x * cpp + s);
-                    let b = self.black.at(x, y, s, cpp);
-                    let n = (v - b) * scale[s];
-                    row[x * cpp + s] = if n.is_finite() { n } else { 0.0 };
+                    row[x * cpp + s] = normalized_sample(src(base + x * cpp + s), table, self.black.at(x, y, s, cpp), scale[s]);
                 }
             }
         });
@@ -168,7 +168,7 @@ impl RawDevelopExt for RawImage {
 
     fn develop_balanced_masked(&self, method: Method, wb: [f32; 3], clip: f32) -> Result<(Rgb32f, Option<Vec<u8>>)> {
         let n = self.normalized()?;
-        let mask = clip_mask(self, &n, method, clip);
+        let mask = raw_clip_mask(self, &n, method, clip);
         Ok((develop_full(self, n, method, Some(wb)), mask))
     }
 
@@ -253,17 +253,34 @@ fn scale_mosaic(n: &mut Normalized, method: Method, gains: [f32; 3]) -> bool {
     true
 }
 
-fn clip_mask(raw: &RawImage, n: &Normalized, method: Method, clip: f32) -> Option<Vec<u8>> {
+fn raw_clip_mask(raw: &RawImage, n: &Normalized, method: Method, clip: f32) -> Option<Vec<u8>> {
+    let crop = raw.develop_crop(n.width, n.height);
+    if !raw.opcodes.list3.is_empty() || stretched_height(crop.height, raw.pixel_aspect) != crop.height {
+        return None;
+    }
+    clip_mask(n, crop, method, clip)
+}
+
+/// The [`highlight::reconstruct_masked`] mask for the output of [`demosaic()`] with `method` on the single-plane CFA
+/// mosaic `n`, cropped to `crop` (one entry per pixel of `crop`, row-major). `n` holds sensor values normalised so
+/// that 1.0 is white and before white balance; samples at or above `clip` count as clipped. Use it when the mosaic
+/// is demosaicked by the caller (for example white-balanced first) rather than through [`RawDevelopExt`].
+/// `None` when nothing is clipped, `n` is not a single-plane RGB CFA mosaic, `crop` does not fit inside it, or `clip`
+/// is not a positive finite level.
+pub fn clip_mask(n: &Normalized, crop: Rect, method: Method, clip: f32) -> Option<Vec<u8>> {
     use highlight::{CLIPPED_BITS, FROM_CLIPPED_BITS};
 
     // This radius covers samples read directly by the directional interpolators. Estimates
     // that build on interpolated green can depend on samples farther away.
     const REACH: usize = 2;
 
-    let cfa = n.cfa.as_ref().filter(|_| n.cpp == 1)?;
+    let cfa = n.cfa.as_ref().filter(|c| n.cpp == 1 && cfa_valid(c) && c.pattern.iter().all(|&p| p <= 2))?;
     let (w, h) = (n.width, n.height);
-    let crop = raw.develop_crop(w, h);
-    if !clip.is_finite() || clip <= 0.0 || !raw.opcodes.list3.is_empty() || stretched_height(crop.height, raw.pixel_aspect) != crop.height {
+    let fits = crop.width > 0
+        && crop.height > 0
+        && crop.x.checked_add(crop.width).is_some_and(|r| r <= w)
+        && crop.y.checked_add(crop.height).is_some_and(|b| b <= h);
+    if !clip.is_finite() || clip <= 0.0 || !fits || w.checked_mul(h) != Some(n.data.len()) {
         return None;
     }
     let is_clipped = |v: &f32| *v >= clip;

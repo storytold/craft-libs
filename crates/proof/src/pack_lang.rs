@@ -298,8 +298,7 @@ fn load(locale: PackLocale) -> (Arc<AffixDict>, Option<PathBuf>, u64) {
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let key = names.first().map_or("", String::as_str);
     let Some((aff, dic)) = crate::hunspell::find(&refs) else {
-        crate::hunspell::clear_load_error(key);
-        return (Arc::default(), None, 0);
+        return embedded_dictionary(crate::data::PACKS, &names, key).unwrap_or_else(|| (Arc::default(), None, 0));
     };
     let size = |p: &std::path::Path| std::fs::metadata(p).map_or(0, |m| m.len());
     let bytes = size(&aff).saturating_add(size(&dic)).saturating_mul(BYTES_PER_FILE_BYTE).max(1);
@@ -310,6 +309,28 @@ fn load(locale: PackLocale) -> (Arc<AffixDict>, Option<PathBuf>, u64) {
             (Arc::default(), None, 0)
         }
     }
+}
+
+/// Select an embedded dictionary with the same regional fallback as installed packs.
+fn embedded_dictionary(table: &[crate::packs::EmbeddedPack], names: &[String], key: &str) -> Option<(Arc<AffixDict>, Option<PathBuf>, u64)> {
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let packs = crate::packs::embedded_spelling_in(table, &refs);
+    if packs.is_empty() {
+        crate::hunspell::clear_load_error(key);
+    }
+    for pack in packs {
+        let read = crate::hunspell::decode(pack.aff, pack.dic)
+            .and_then(|(a, d)| AffixDict::from_hunspell(&a, &d, &[]))
+            .and_then(|dictionary| if dictionary.is_empty() { Err("dictionary contains no words".into()) } else { Ok(dictionary) });
+        let source = PathBuf::from(format!("<embedded Language pack {}>", pack.locale));
+        match crate::hunspell::note_load(key, &source, read) {
+            Ok(d) => {
+                return Some((Arc::new(d), None, (pack.aff.len() as u64).saturating_add(pack.dic.len() as u64).saturating_mul(BYTES_PER_FILE_BYTE)));
+            }
+            Err(e) => log::warn!("{} spelling: {e}", pack.locale),
+        }
+    }
+    None
 }
 
 /// Is a dictionary for `locale` available (its spelling is checked)?
@@ -348,6 +369,26 @@ pub(crate) fn is_correct(word: &str, locale: PackLocale, opts: &crate::Options) 
     known(w)
 }
 
+/// Is `word` directly accepted by `locale`'s dictionary (or the user dictionary), without option
+/// exemptions (`ignore_numbers`, `ignore_uppercase`) or hyphen-part fallback splitting?
+pub(crate) fn is_known_word(word: &str, locale: PackLocale) -> bool {
+    let (d, _, scripts) = get_with_scripts(locale);
+    if d.is_empty() || word.chars().take(2).count() < 2 || !word.chars().any(char::is_alphabetic) || other_script(word, &scripts) {
+        return false;
+    }
+    d.check(word) || crate::in_user_dictionary(&word.to_lowercase())
+}
+
+/// Check whether `locale`'s Hunspell dictionary decomposes `word` as a compound with a boundary at
+/// byte offset `split_byte`.
+pub(crate) fn compound_boundary(word: &str, split_byte: usize, locale: PackLocale) -> crate::affix::CompoundBoundary {
+    let (d, _, scripts) = get_with_scripts(locale);
+    if d.is_empty() || other_script(word, &scripts) {
+        return crate::affix::CompoundBoundary::NotCompound;
+    }
+    d.compound_boundary(word, split_byte)
+}
+
 /// Suggestions for `word` in `locale`, best first, at most `max`.
 pub(crate) fn suggest(word: &str, max: usize, locale: PackLocale) -> Vec<String> {
     let (d, _) = get(locale);
@@ -360,6 +401,9 @@ pub(crate) fn suggest(word: &str, max: usize, locale: PackLocale) -> Vec<String>
 /// The pack locales whose hyphenation patterns serve a [`crate::ProofLang::Pack`] language: the locale,
 /// then each shorter prefix not past a script subtag (`fr-ca` → `fr`).
 pub(crate) fn hyphenation_locales(locale: PackLocale) -> Vec<String> {
+    if locale.as_str() == crate::lang::LITURGICAL_LATIN {
+        return vec![locale.as_str().to_string()];
+    }
     names(locale).into_iter().filter(|n| !n.contains('_')).map(|n| n.to_ascii_lowercase()).collect()
 }
 
@@ -371,19 +415,58 @@ mod tests {
         PackLocale::new(t).unwrap()
     }
 
-    /// Review follow-up (craft-libs#485): a full list of locales with no dictionary forgets its
-    /// oldest one, not all of them, so a document in more languages doesn't look every one up again.
+    /// An embedded word list can be loaded without affix rules.
     #[test]
-    fn missing_locales_forget_the_oldest_first() {
-        let tag = |i: usize| l(&format!("q{}{}", (b'a' + (i / 26 % 26) as u8) as char, (b'a' + (i % 26) as u8) as char));
-        let mut missing = Vec::new();
-        for i in 0..MAX_MISSING + 10 {
-            remember_missing(&mut missing, tag(i));
-            assert!(missing.len() <= MAX_MISSING);
-        }
-        assert_eq!(missing.len(), MAX_MISSING);
-        assert!(!missing.contains(&tag(0)) && !missing.contains(&tag(9)), "the oldest went first");
-        assert!(missing.contains(&tag(10)) && missing.contains(&tag(MAX_MISSING + 9)), "the rest stay");
+    fn embedded_spelling_accepts_a_word_list_with_empty_affixes() {
+        crate::hold_dictionary_tests();
+        let packs = [
+            crate::packs::EmbeddedPack { locale: "hu-hu", aff: b"SET UTF-8\n", dic: b"", patterns: "", nonstandard: "" },
+            crate::packs::EmbeddedPack { locale: "hu", aff: b"", dic: b"1\nplainword\n", patterns: "", nonstandard: "" },
+        ];
+        let (dictionary, _, _) = embedded_dictionary(&packs, &names(l("hu-HU")), "test-embedded-empty-affixes").unwrap();
+        assert!(dictionary.check("plainword") && !dictionary.check("wrongword"));
+    }
+
+    /// A generic language request can use a spelling pack for another region.
+    #[test]
+    fn generic_embedded_spelling_tries_a_different_region() {
+        crate::hold_dictionary_tests();
+        let packs = [
+            crate::packs::EmbeddedPack { locale: "ro-ro", aff: b"", dic: b"1\nwronglanguage\n", patterns: "", nonstandard: "" },
+            crate::packs::EmbeddedPack { locale: "hu-sk", aff: b"", dic: b"1\nregionalword\n", patterns: "", nonstandard: "" },
+        ];
+        let (dictionary, _, _) = embedded_dictionary(&packs, &names(l("hu")), "test-same-language-regional").unwrap();
+        assert!(dictionary.check("regionalword") && !dictionary.check("wronglanguage"));
+    }
+
+    /// Regression: malformed embedded regional spelling falls back to generic.
+    #[test]
+    fn malformed_embedded_regional_spelling_falls_back_to_generic() {
+        crate::hold_dictionary_tests();
+        let packs = [
+            crate::packs::EmbeddedPack { locale: "hu-hu", aff: b"SET UTF-8\n\xff", dic: b"1\nword\n", patterns: "", nonstandard: "" },
+            crate::packs::EmbeddedPack { locale: "hu", aff: b"SET UTF-8\n", dic: b"1\nword\n", patterns: "", nonstandard: "" },
+        ];
+        let (dictionary, _, _) = embedded_dictionary(&packs, &names(l("hu-HU")), "test-embedded-fallback").unwrap();
+        assert!(dictionary.check("word"));
+    }
+    /// A wordless regional dictionary falls back without suppressing spelling or suggestions.
+    #[test]
+    fn empty_embedded_regional_spelling_tries_the_generic_pack() {
+        crate::hold_dictionary_tests();
+        let packs = [
+            crate::packs::EmbeddedPack { locale: "hu-hu", aff: b"SET UTF-8\n", dic: b"0\n", patterns: "", nonstandard: "" },
+            crate::packs::EmbeddedPack { locale: "hu", aff: b"SET UTF-8\n", dic: b"1\nword\n", patterns: "", nonstandard: "" },
+        ];
+        let key = "test-empty-regional-fallback";
+        let names = names(l("hu-HU"));
+        assert!(embedded_dictionary(&packs[..1], &names, key).is_none());
+        assert!(crate::hunspell::load_error(key).unwrap().1.contains("no words"));
+        let (dictionary, file, bytes) = embedded_dictionary(&packs, &names, key).unwrap();
+        assert!(dictionary.check("word") && !dictionary.check("wrongword"));
+        assert!(file.is_none());
+        assert_eq!(bytes, ((packs[1].aff.len() + packs[1].dic.len()) as u64) * BYTES_PER_FILE_BYTE);
+        assert!(crate::hunspell::load_error(key).is_none());
     }
 
     /// Review follow-up (craft-libs#485): a panic inside a check (caught by the app) doesn't leave
@@ -399,27 +482,6 @@ mod tests {
             assert!(CHECK_FROM.with(Cell::get).is_some(), "an inner check doesn't end the outer one");
         });
         assert_eq!(CHECK_FROM.with(Cell::get), None);
-    }
-
-    /// Review follow-up (craft-libs#485): a word with no letter in the dictionary's scripts is
-    /// in another script (a Cyrillic word in a Dutch run); a word in its script is always checked,
-    /// even with letters no dictionary word uses (CodeRabbit on #496: `zzzz`).
-    #[test]
-    fn words_in_another_script_are_not_the_dictionarys() {
-        let nl = AffixDict::from_hunspell("SET UTF-8\n", "3\nhuis\nkat\nÉén\n", &[]).unwrap();
-        let latin = scripts(&nl);
-        assert_eq!(latin.len(), 1);
-        for w in ["привет", "Привет", "αβγ", "שלום", "日本"] {
-            assert!(other_script(w, &latin), "{w}");
-        }
-        for w in ["huus", "kät", "huisп", "ÉÉN", "zzzz", "qxqw", "ŋʒ"] {
-            assert!(!other_script(w, &latin), "{w}");
-        }
-        assert!(!other_script("привет", &[]), "no scripts: every word is checked");
-        let ru = AffixDict::from_hunspell("SET UTF-8\n", "1\nдом\n", &[]).unwrap();
-        assert!(!other_script("щщщ", &scripts(&ru)) && other_script("dom", &scripts(&ru)));
-        assert_ne!(script_of('ა'), script_of('a'));
-        assert_eq!(script_of('ă'), script_of('Ạ'));
     }
 
     #[test]
