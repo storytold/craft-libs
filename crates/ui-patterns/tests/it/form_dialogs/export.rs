@@ -319,7 +319,7 @@ fn actual_pixels_requires_full_output_for_the_current_request() {
     };
     let _ = painted_origin(&mut fixture);
     let sized_dialog = fixture.by_role(Role::DIALOG).first().expect("the resized dialog").rect;
-    fixture.window(Vec2::new(1320.0, 920.0)).settle();
+    fixture.window(Vec2::new(1200.0, 800.0)).settle();
     let fitted_dialog = fixture.by_role(Role::DIALOG).first().expect("the dialog fitted to the smaller window").rect;
     assert!(fitted_dialog.width() < sized_dialog.width() && fitted_dialog.height() < sized_dialog.height());
     let before_pan = painted_origin(&mut fixture);

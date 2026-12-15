@@ -435,7 +435,7 @@ fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
     frames.window(Vec2::new(1200.0, 900.0));
     frames.idle(4, &mut show);
     let opened = shown.get();
-    pointer::drag(&mut frames, opened.right_bottom() - Vec2::splat(1.0), Vec2::new(600.0, 600.0), &mut show);
+    pointer::drag(&mut frames, opened.right_bottom() - Vec2::splat(1.0), Vec2::new(600.0, 0.0), &mut show);
     frames.idle(3, &mut show);
     let remembered = shown.get();
     assert!(remembered.width() > opened.width() + 200.0, "the user has a genuinely oversized saved layer: {opened:?} -> {remembered:?}");
@@ -449,7 +449,6 @@ fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
     );
     log.borrow_mut().clear();
     pointer::click(&mut frames, probe_center(fitted), &mut show);
-    frames.idle(2, &mut show);
     assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "the floating layer accepts keyboard Size");
     frames.idle(2, &mut show);
     let began = *log.borrow().last().expect("keyboard Size reports its fitted Begin");
@@ -479,16 +478,15 @@ fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
     let fitted = shown.get();
     log.borrow_mut().clear();
     pointer::click(&mut frames, probe_center(fitted), &mut show);
-    frames.idle(2, &mut show);
     assert!(commands::fire(&frames.ctx, WindowCommand::Move, FireSource::Menu), "the floating layer accepts keyboard Move");
     frames.idle(2, &mut show);
     let move_begin = *log.borrow().last().expect("keyboard Move reports its fitted Begin");
     assert_eq!(move_begin.phase, GesturePhase::Begin);
     assert!(near(move_begin.rect, fitted), "Move begins at the displayed fitted geometry: {:?} vs {fitted:?}", move_begin.rect);
-    frames.frame(vec![key_press(Key::ArrowRight, Modifiers::NONE), key_press(Key::ArrowDown, Modifiers::NONE)], &mut show);
+    frames.frame(vec![key_press(Key::ArrowLeft, Modifiers::NONE), key_press(Key::ArrowDown, Modifiers::NONE)], &mut show);
     frames.idle(2, &mut show);
     let moved = shown.get();
-    assert!(moved.min.x > fitted.min.x + 2.0, "keyboard Move nudges from the visible fitted rectangle: {fitted:?} -> {moved:?}");
+    assert!(moved.min.x < fitted.min.x - 2.0, "keyboard Move nudges from the visible fitted rectangle: {fitted:?} -> {moved:?}");
     assert!(moved.min.y > fitted.min.y + 2.0, "same-frame vertical Move accumulates after horizontal Move: {fitted:?} -> {moved:?}");
     assert_eq!(moved.size(), fitted.size(), "keyboard Move keeps the visible size during the fitted pass");
     frames.frame(vec![key_press(Key::Enter, Modifiers::NONE)], &mut show);
@@ -502,13 +500,12 @@ fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
     let fitted = shown.get();
     log.borrow_mut().clear();
     pointer::click(&mut frames, probe_center(fitted), &mut show);
-    frames.idle(2, &mut show);
     assert!(commands::fire(&frames.ctx, WindowCommand::Move, FireSource::Menu), "keyboard Move restarts on the fitted float");
     frames.idle(2, &mut show);
-    frames.frame(vec![key_press(Key::ArrowRight, Modifiers::NONE)], &mut show);
+    frames.frame(vec![key_press(Key::ArrowLeft, Modifiers::NONE)], &mut show);
     frames.idle(2, &mut show);
     let before_cancel = shown.get();
-    assert!(before_cancel.min.x > fitted.min.x + 2.0, "the temporary Move changes the displayed position: {fitted:?} -> {before_cancel:?}");
+    assert!(before_cancel.min.x < fitted.min.x - 2.0, "the temporary Move changes the displayed position: {fitted:?} -> {before_cancel:?}");
     frames.frame(vec![key_press(Key::Escape, Modifiers::NONE)], &mut show);
     frames.idle(2, &mut show);
     let cancelled = *log.borrow().last().expect("keyboard Move reports its Cancel");
@@ -517,14 +514,25 @@ fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
     assert!(near(shown.get(), fitted), "Escape restores the fitted position: {:?} vs {fitted:?}", shown.get());
 
     pointer::click(&mut frames, probe_center(fitted), &mut show);
-    frames.idle(2, &mut show);
     assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "keyboard Size restarts on the fitted float");
     frames.idle(2, &mut show);
-    frames.frame(vec![key_press(Key::ArrowRight, Modifiers::NONE)], &mut show);
+    frames.frame(vec![key_press(Key::ArrowLeft, Modifiers::NONE)], &mut show);
     frames.idle(2, &mut show);
     let resized = shown.get();
-    assert!(resized.width() > fitted.width() + SLACK, "keyboard resize starts from the displayed fitted edge: {fitted:?} -> {resized:?}");
+    assert!(resized.width() < fitted.width() - SLACK, "keyboard resize starts from the displayed fitted edge: {fitted:?} -> {resized:?}");
+    frames.window(Vec2::new(560.0, 400.0));
+    frames.idle(3, &mut show);
+    let clamped = shown.get();
+    frames.frame(vec![key_press(Key::ArrowLeft, Modifiers::NONE)], &mut show);
+    frames.idle(2, &mut show);
+    let resized_after_room_change = shown.get();
+    assert!(
+        resized_after_room_change.width() < clamped.width() - SLACK,
+        "Size rebases to the newly fitted rectangle after the room shrinks: {clamped:?} -> {resized_after_room_change:?}"
+    );
     frames.frame(vec![key_press(Key::Escape, Modifiers::NONE)], &mut show);
+    frames.idle(3, &mut show);
+    frames.window(SMALL_WINDOW);
     frames.idle(3, &mut show);
     assert!(
         near(shown.get(), fitted),
