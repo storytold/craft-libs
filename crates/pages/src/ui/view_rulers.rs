@@ -94,30 +94,44 @@ fn measurable(page: &PlacedPage) -> bool {
     page.rect.is_finite() && page.rect.is_positive() && page.scale.is_finite() && page.scale > 0.0
 }
 
-/// The page of `pages` the rulers count from (see [`RulerOrigin::page`]); ties of shown area go to the lower page.
+/// The part of `page` that shows: its band of the page's rectangle, the whole page when the band is not a stretch. With
+/// Hide White Space the full rectangles of neighbouring pages overlap in the margins that are hidden, so only the
+/// shown part says which page the pointer is on.
+fn shown_rect(page: &PlacedPage) -> Rect {
+    let (top, bottom) = page.band;
+    if top.is_finite() && bottom.is_finite() && bottom > top {
+        Rect::from_min_max(pos2(page.rect.min.x, page.rect.min.y + top), pos2(page.rect.max.x, page.rect.min.y + bottom))
+    } else {
+        page.rect
+    }
+}
+
+/// The page of `pages` the rulers count from (see [`RulerOrigin::page`]); ties of shown area go to the lower page. The
+/// pointer, the middle of the view and the shown area are read from each page's shown part, not its full rectangle.
 fn anchor(pages: &[PlacedPage], content: Rect, pointer: Option<Pos2>, current: Option<usize>) -> Option<&PlacedPage> {
     let usable = || pages.iter().filter(|page| measurable(page));
-    let pointed = pointer.filter(|at| content.contains(*at)).and_then(|at| usable().find(|page| page.rect.contains(at)));
+    let pointed = pointer.filter(|at| content.contains(*at)).and_then(|at| usable().find(|page| shown_rect(page).contains(at)));
     pointed
         .or_else(|| current.and_then(|current| usable().find(|page| page.page == current)))
-        .or_else(|| usable().find(|page| page.rect.contains(content.center())))
+        .or_else(|| usable().find(|page| shown_rect(page).contains(content.center())))
         .or_else(|| {
             let shown = |page: &PlacedPage| {
-                let seen = page.rect.intersect(content);
+                let seen = shown_rect(page).intersect(content);
                 if seen.is_positive() { seen.area() } else { 0.0 }
             };
             usable().max_by(|a, b| shown(a).total_cmp(&shown(b)).then_with(|| b.page.cmp(&a.page)))
         })
 }
 
-/// The other page of `page`'s spread: the nearest page beside it in its row.
-fn partner<'p>(pages: &'p [PlacedPage], page: &PlacedPage) -> Option<&'p PlacedPage> {
+/// The page of `others` beside `page` in its row: the nearest one that overlaps its rows and does not overlap it side
+/// to side. The page view uses this to place each page's [`partner`](PlacedPage::partner).
+pub(super) fn nearest_beside<'p>(page: &PlacedPage, others: impl IntoIterator<Item = &'p PlacedPage>) -> Option<&'p PlacedPage> {
     let rect = page.rect;
     let gap = |other: &PlacedPage| {
         if other.rect.center().x < rect.center().x { rect.left() - other.rect.right() } else { other.rect.left() - rect.right() }
     };
-    pages
-        .iter()
+    others
+        .into_iter()
         .filter(|other| other.page != page.page && measurable(other))
         .filter(|other| {
             let overlap = rect.bottom().min(other.rect.bottom()) - rect.top().max(other.rect.top());
@@ -125,6 +139,12 @@ fn partner<'p>(pages: &'p [PlacedPage], page: &PlacedPage) -> Option<&'p PlacedP
             overlap > SAME_ROW && beside
         })
         .min_by(|a, b| gap(a).abs().total_cmp(&gap(b).abs()))
+}
+
+/// The other page of `page`'s spread: the partner the page view placed with it, which stays known while that page is
+/// off screen, else the nearest page beside it among `pages`.
+fn partner<'p>(pages: &'p [PlacedPage], page: &'p PlacedPage) -> Option<&'p PlacedPage> {
+    page.partner.as_deref().filter(|other| measurable(other)).or_else(|| nearest_beside(page, pages))
 }
 
 /// What the rulers count from over `pages` shown in `content` (the view inside the strips), with the pointer at
@@ -209,8 +229,9 @@ struct MenuAt(Option<Pos2>);
 ///   page at the middle of the view, else the page that shows most, in the page's displayed orientation (a turned
 ///   view's page rects are already turned). With [`spreads`](Self::spreads), a page beside another counts out from
 ///   their spine: the left page leftward from its right edge, the right page from its left edge, and the gap between
-///   them, which is not on paper, has no ticks. [`ruler_origin`] gives the same answer to an app that measures on its
-///   own (a guide, a readout).
+///   them, which is not on paper, has no ticks. The spine stays where it is while one page of a spread is scrolled
+///   out of view ([`PlacedPage::partner`]). [`ruler_origin`] gives the same answer to an app that measures on its own
+///   (a guide, a readout).
 /// - A marker on each strip follows the pointer over the view.
 /// - A secondary click on a strip or the corner, a click on the corner, or the Menu key or Shift+F10 on the focused
 ///   corner opens the units menu when [`units`](Self::units) lists units, the shown unit checked; the pick is reported

@@ -84,6 +84,43 @@ fn a_spread_counts_out_from_its_spine_and_its_gap_has_no_length() {
     assert!(single.x_points(left.left()).unwrap_or(0.0) < -612.0, "without spreads the gap counts as screen distance");
 }
 
+/// With Hide White Space the full rectangles of stacked pages overlap in their hidden margins: the pointer is on the
+/// page whose shown part it is over, and the page still counts from its full rectangle's top-left corner.
+#[trial]
+fn the_pointer_picks_the_page_by_its_shown_part() {
+    let size = vec2(612.0, 792.0);
+    let first = Rect::from_min_size(pos2(100.0, 50.0), size);
+    let second = Rect::from_min_size(pos2(100.0, first.top() + 661.0), size);
+    // The first page shows its top 726 points and the second page its part from 66 points down: they meet at 777.
+    let pages = [PlacedPage::new(0, first, 1.0, (0.0, 726.0)), PlacedPage::new(1, second, 1.0, (66.0, 792.0))];
+    let at = pos2(300.0, 800.0);
+    assert!(first.contains(at) && second.contains(at), "the full rectangles overlap at the pointer");
+    let origin = ruler_origin(&pages, CONTENT, Some(at), Some(0), false).expect("an origin");
+    assert_eq!(origin.page, 1, "the pointer is over the second page's shown part");
+    assert!(close(origin.y_points(at.y), f64::from(at.y - second.top())), "counted from the page's full top edge");
+    let hidden = ruler_origin(&pages, CONTENT, Some(pos2(300.0, 740.0)), None, false).expect("an origin");
+    assert_eq!(hidden.page, 0, "the first page's shown part reaches 776");
+}
+
+/// A spread keeps its spine while its other page is scrolled out of view: the list holds only the pages in view, so the
+/// view hands each page its partner. A page with none counts from its own left edge.
+#[trial]
+fn a_spread_keeps_its_spine_while_its_partner_is_out_of_view() {
+    let both = spread(0.5);
+    let (left, right) = (both[0].rect, both[1].rect);
+    let alone = [both[0].clone().beside(both[1].clone())];
+    let origin = ruler_origin(&alone, CONTENT, Some(left.center()), None, true).expect("an origin");
+    assert_eq!(origin.page, 0);
+    assert_eq!(origin.horizontal.len(), 2, "one stretch per page of the spread");
+    assert!(close(origin.x_points(left.right()).unwrap_or(f64::NAN), 0.0), "the left page counts from its right edge");
+    assert!(close(origin.x_points(left.left()).unwrap_or(f64::NAN), -612.0), "and leftward from it");
+    assert!(close(origin.x_points(right.left()).unwrap_or(f64::NAN), 0.0), "the partner's stretch is still there");
+
+    let isolated = ruler_origin(&both[..1], CONTENT, Some(left.center()), None, true).expect("an origin");
+    assert_eq!(isolated.horizontal.len(), 1, "a page with no partner counts from its own left edge");
+    assert!(close(isolated.x_points(left.left()).unwrap_or(f64::NAN), 0.0));
+}
+
 /// Pages with no size, no scale or no finite place give no origin, and the rulers paint no number for them.
 #[trial]
 fn pages_that_cannot_be_measured_give_no_origin_and_no_numbers() {
