@@ -92,7 +92,8 @@ fn help_search_ignores_accents_and_matches_the_english_label_and_the_path() {
     }
 }
 
-/// A keyed title's key names that title's node: a click on it opens its own menu.
+/// A keyed title's key names that title's node: a click on it opens its own menu. A title given a hint carries it,
+/// and one without none.
 #[trial]
 fn a_keyed_title_names_the_title_that_opens_its_menu() {
     let mut fixture = Fixture::new(|ui| {
@@ -104,7 +105,8 @@ fn a_keyed_title_names_the_title_that_opens_its_menu() {
             MenuTitle::new("&Edit", |ui| {
                 MenuItem::new("Cu&t").show(ui);
             })
-            .automation_key("menu.Edit"),
+            .automation_key("menu.Edit")
+            .hint("Cut, copy and paste"),
         ];
         MenuBar::new("Main menu", titles).show(ui);
     });
@@ -112,6 +114,9 @@ fn a_keyed_title_names_the_title_that_opens_its_menu() {
     fixture.settle();
     let nodes = fixture.tree().find_key("menu.Edit");
     assert_eq!(nodes.len(), 1, "the key names one title");
+    assert!(fixture.tree().hinted(nodes[0]), "the hinted title carries its hint");
+    let file = fixture.tree().find_key("menu.File");
+    assert!(file.first().is_some_and(|node| !fixture.tree().hinted(*node)), "a title with no hint has none");
     let edit = fixture.target(nodes[0]).expect("the title has bounds");
     fixture.click_at(edit.center());
     fixture.settle();

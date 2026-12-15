@@ -222,12 +222,21 @@ pub struct MenuTitle<'a> {
     mnemonic: Option<char>,
     /// The title's whole automation key.
     key: Option<std::sync::Arc<str>>,
+    /// The title's hint: its tooltip, read as its access description.
+    hint: Option<Label>,
 }
 
 impl<'a> MenuTitle<'a> {
     /// A menu titled `label` (a `&` marks the mnemonic) whose rows `body` shows.
     pub fn new(label: impl Into<Label>, body: impl FnMut(&mut Ui) + 'a) -> Self {
-        MenuTitle { label: label.into(), body: Box::new(body), holds: Arc::default(), mnemonic: None, key: None }
+        MenuTitle { label: label.into(), body: Box::new(body), holds: Arc::default(), mnemonic: None, key: None, hint: None }
+    }
+
+    /// The title's hint, shown as its tooltip and read as its access description.
+    #[must_use]
+    pub fn hint(mut self, hint: impl Into<Label>) -> Self {
+        self.hint = Some(hint.into());
+        self
     }
 
     /// Names the title for automation with `key`, a whole key the host supplies (a host's `menu.File`).
@@ -569,7 +578,10 @@ impl Component for MenuBar<'_> {
             let (cell, rest) = flow.take_start(*width);
             flow = rest;
             let cell = Flow::new(cell, cx.flow.is_rtl()).take_start(width - gap).0;
-            cx.part(TITLE.at(at as u64), cell).sense(Sense::CLICK | Sense::FOCUS).focusable().toggles_at("menu", at);
+            let part = cx.part(TITLE.at(at as u64), cell).sense(Sense::CLICK | Sense::FOCUS).focusable().toggles_at("menu", at);
+            if let Some(hint) = self.titles.get(at).and_then(|title| title.hint.clone()) {
+                let _ = part.tooltip(hint);
+            }
         }
         if fit.overflow {
             let cell = flow.take_start(more - gap).0;
