@@ -23,7 +23,7 @@ use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, Flags, IconLook, RuleKind, Span, StyleColor, StyleCx, SurfaceLook, TextLook, UiTokens};
 use craft_behavior::layout_memory::measure_tolerance;
 use craft_behavior::{Flow, IconId, Insets, Metrics, PartKey, Proposal, Sense};
-use craft_theme::{Contrast, Rgba, Size, Stateful, States, TypeRole};
+use craft_theme::{Contrast, Rgba, Stateful, States, TypeRole};
 use egui::{Pos2, Rect, Response, Vec2};
 
 #[cfg(feature = "suite")]
@@ -509,9 +509,7 @@ impl Component for Tab<'_> {
         let (role, idle_role) = label_roles(&key, strong, cx.env::<super::TabTitleWidth>(), text_look.semibold_shown());
         let line = |role: TypeRole| tokens.typography.get(role).line_height;
         // Opted-in compact panels fit their live label while keeping a control-sized target.
-        let panel_fit =
-            (key.kind == TabKind::Panel && !key.large && cx.density() == Size::Compact && cx.env::<PanelTabSizing>() == PanelTabSizing::FitLabel)
-                .then_some(space.gap.item);
+        let panel_fit = (key.kind == TabKind::Panel && !key.large && cx.env::<PanelTabSizing>().fits(cx.density())).then_some(space.gap.item);
         // A ribbon tab is a bar's tab, its label in the middle of the old ribbon's 28-point strip (compact sizes) and
         // padded by an item and a tight gap on each side (10 points in the compact sizes, as the old ribbon padded them).
         let height = if panel_fit.is_some() {

@@ -129,6 +129,14 @@ pub enum PanelTabSizing {
     FitLabel,
 }
 
+impl PanelTabSizing {
+    /// Whether panel tabs fit their label at `density`: only [`FitLabel`](Self::FitLabel) in the compact density.
+    /// A dock's header follows the tabs it holds by the same rule.
+    pub fn fits(self, density: craft_theme::Size) -> bool {
+        self == Self::FitLabel && density == craft_theme::Size::Compact
+    }
+}
+
 /// The look of panel tabs ([`TabKind::Panel`]): a strip's choice ([`TabStrip::panel_look`](super::TabStrip)), which a
 /// dock makes for its groups' tabs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]

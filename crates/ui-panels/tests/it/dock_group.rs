@@ -117,6 +117,41 @@ fn the_panel_menu_button_stands_level_with_pill_block_and_underlined_tabs() {
     }
 }
 
+// With compact panel tabs fitted to their labels, the group's header is as high as the tab: the body starts under the
+// tab, no panel header token lower, and follows the font when it changes.
+#[trial]
+fn a_fitted_tab_sets_the_height_of_the_groups_header() {
+    use craft_theme::{Size, TextSize};
+    use craft_ui::tabs::{PanelTabLook, PanelTabSizing};
+    let start = |look: PanelTabLook, fit: bool, text: TextSize| {
+        let panels = vec![PanelTitle::new(PanelKey::new(1), "Layers"), PanelTitle::new(PanelKey::new(2), "Channels")];
+        let mut fixture = Fixture::new(move |ui| {
+            let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).tab_look(look);
+            let _ = group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(300.0, 240.0)), |ui, _| {
+                Button::new("Body button").show(ui);
+            });
+        });
+        fixture.density(Size::Compact).text_size(text).pixels_per_point(1.2);
+        if fit {
+            fixture.root_value(PanelTabSizing::FitLabel);
+        }
+        fixture.settle();
+        let Some(tab) = fixture.by_label("Layers") else { panic!("the tab shows") };
+        let Some(body) = fixture.by_label("Body button") else { panic!("the body shows") };
+        (tab.rect, body.rect.top() - 10.0)
+    };
+    for look in [PanelTabLook::Plain, PanelTabLook::Underline, PanelTabLook::Pill, PanelTabLook::Block] {
+        let (fixed_tab, fixed_body) = start(look, false, TextSize::Small);
+        let (tab, body) = start(look, true, TextSize::Small);
+        assert!(tab.height() < fixed_tab.height(), "{look:?}: the fitted tab is lower: {tab:?} against {fixed_tab:?}");
+        assert!(body < fixed_body, "{look:?}: the body starts higher under the fitted tab: {body} against {fixed_body}");
+        let band = body - (tab.bottom() - 10.0);
+        assert!(band <= 0.5, "{look:?}: no empty band under the fitted tab: {band}");
+        let (large_tab, large_body) = start(look, true, TextSize::Large);
+        assert!(large_tab.height() > tab.height() && large_body > body, "{look:?}: larger text gives the header more room");
+    }
+}
+
 // A titled group shows the shown panel's name as a heading with its count and a close button, not a tab strip: the
 // panel's name is not cut to a tab's width, and the close button closes the shown panel.
 #[trial]
