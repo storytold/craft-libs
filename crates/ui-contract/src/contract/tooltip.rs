@@ -89,17 +89,25 @@ fn spec_text(ctx: &egui::Context, env: &crate::runtime::env::EnvView<'_>, spec: 
 /// hint), whether or not popups are on; `None` when nothing hinted is hovered. It shows no popup and asks for no
 /// repaint.
 ///
-/// The record lives for the frame: a reader shown before the hovered component (a bar's hint well) notes its read
-/// here, and the write that follows reruns the pass by the value-edit rule, so the rerun reads this frame's hint.
+/// A reader shown before the hovered component (a bar's hint well) reads the hint its subject wrote last, while this
+/// pass's hover resolution still puts the pointer on that subject, and notes its read here. A write that differs from
+/// what it read, or no write at all by the end of the pass, reruns the pass by the value-edit rule, so the frame
+/// settles on this frame's hint; a pointer resting or moving on one subject runs one pass per frame.
 pub fn hovered_hint(ctx: &egui::Context) -> Option<std::sync::Arc<str>> {
     crate::runtime::reads::note(ctx, BindKey::Record(hint_key()), egui::Id::NULL, crate::runtime::measure::active(ctx), &[]);
-    with_hint(ctx, |hint| hint.0.clone())
+    with_hint(ctx, |hint| hint.kept.as_ref().map(|(_, text)| std::sync::Arc::clone(text)))
 }
 
-/// The hint text the pointer's subject resolved in this frame. Stamped by the frame, not the pass, so it lives through
-/// the frame's reruns (which is what lets a reader shown earlier read it) and starts empty with the next frame.
+/// The hint text of the pointer's subject. Stamped by the frame, not the pass: `written` lives through the frame's
+/// reruns, so the subject writes once per frame, and starts unset with the next frame, which keeps the text only while
+/// its subject is still under the pointer.
 #[derive(Default)]
-struct HoveredHint(Option<std::sync::Arc<str>>);
+struct HoveredHint {
+    /// The subject whose hover the hint is (the component, or a pointer tip's owner) and its text.
+    kept: Option<(egui::Id, std::sync::Arc<str>)>,
+    /// A subject wrote the hint in this frame.
+    written: bool,
+}
 
 impl frame::Stored for HoveredHint {}
 
@@ -110,22 +118,44 @@ fn hint_key() -> egui::Id {
 
 fn with_hint<R>(ctx: &egui::Context, f: impl FnOnce(&mut HoveredHint) -> R) -> R {
     let viewport = pass::current_viewport(ctx);
-    PerViewport::<Stamped<HoveredHint>>::with_pass(ctx, viewport, pass::frame_nr(ctx, viewport), |hint, _| hint.0 = None, f)
+    // Asked outside the record's borrow, as the hover lives in another pass record.
+    let kept = PerViewport::<Stamped<HoveredHint>>::with_existing(ctx, viewport, |hint| hint.value().kept.as_ref().map(|(subject, _)| *subject));
+    let still_over = kept.flatten().is_some_and(|subject| pointer::over(ctx, subject));
+    let start = |hint: &mut HoveredHint, _| {
+        hint.written = false;
+        if !still_over {
+            hint.kept = None;
+        }
+    };
+    PerViewport::<Stamped<HoveredHint>>::with_pass(ctx, viewport, pass::frame_nr(ctx, viewport), start, f)
 }
 
-/// Writes `text` as the frame's hovered hint, written by `editor`. The arena hands its hover to one hit, so one subject
-/// writes per pass; a value already present stays, which also keeps a rerun of the frame from writing it again. A
-/// write that changes the record reruns the pass when something read it earlier in the pass.
-fn note_hint(ctx: &egui::Context, editor: egui::Id, text: &str) {
-    let written = with_hint(ctx, |hint| {
-        if hint.0.is_some() {
+/// Writes `text` as the frame's hovered hint, for the hovered `subject`. The arena hands its hover to one hit, so one
+/// subject writes per frame; a rerun of the frame does not write it again. A write that changes the record reruns the
+/// pass when something read it earlier in the pass.
+fn note_hint(ctx: &egui::Context, subject: egui::Id, text: &str) {
+    let changed = with_hint(ctx, |hint| {
+        if hint.written {
             return false;
         }
-        hint.0 = Some(std::sync::Arc::from(text));
+        hint.written = true;
+        if hint.kept.as_ref().is_some_and(|(kept, kept_text)| *kept == subject && **kept_text == *text) {
+            return false;
+        }
+        hint.kept = Some((subject, std::sync::Arc::from(text)));
         true
     });
-    if written {
-        crate::runtime::inspect::edited(ctx, BindKey::Record(hint_key()), editor);
+    if changed {
+        crate::runtime::inspect::edited(ctx, BindKey::Record(hint_key()), subject);
+    }
+}
+
+/// The end of a pass: a hint no subject wrote in this frame is gone, and its going reruns the pass when something read
+/// it earlier in the pass (the pointer stays on a subject that no longer has a hint).
+pub(crate) fn end_pass(ctx: &egui::Context) {
+    let cleared = with_hint(ctx, |hint| !hint.written && hint.kept.take().is_some());
+    if cleared {
+        crate::runtime::inspect::edited(ctx, BindKey::Record(hint_key()), hint_key());
     }
 }
 
@@ -469,8 +499,9 @@ fn show_tip(call: TipCall<'_>) {
     let built = std::cell::OnceCell::new();
     let text = || built.get_or_init(build).as_deref().filter(|text| !text.is_empty());
     // The hovered hint is the same text whether or not popups show, so it is written before the tooltips gate.
+    // A pointer tip's own id names no shape: the pointer is on its owner.
     if pointer_on && let Some(hint) = text() {
-        note_hint(ctx, id, hint);
+        note_hint(ctx, if at_pointer { owner } else { id }, hint);
     }
     // The host turned tooltips off: none shows, and one that was showing goes as it does when the pointer leaves.
     let wants_input = wants_input && env.tooltips;

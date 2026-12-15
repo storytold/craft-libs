@@ -1650,6 +1650,11 @@ pub fn hovers(ctx: &Context, id: Id) -> bool {
     })
 }
 
+/// Whether a shape of the root or member `id` lies under the running pass's hover point, on top or not.
+pub(crate) fn over(ctx: &Context, id: Id) -> bool {
+    with_hover(ctx, pass::current_viewport(ctx), |under, _| under.is_some_and(|under| under.contains(id) || under.owners.contains(&id)))
+}
+
 /// The resolutions of what lies under a point the running viewport's latest pass made.
 #[cfg(feature = "testing")]
 pub(crate) fn resolutions(ctx: &Context) -> u32 {

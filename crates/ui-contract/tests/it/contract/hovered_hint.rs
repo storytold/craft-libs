@@ -243,6 +243,36 @@ fn the_hovered_hint_is_the_tooltip_text_with_popups_off() {
     }
 }
 
+/// A pointer moving on one hinted component reruns no pass once its hint is up: a reader shown before the component
+/// reads the hint it wrote, so a hint well above the hovered control does not run every frame twice (K03).
+#[trial]
+fn a_pointer_moving_on_one_hinted_component_runs_one_pass_per_frame() {
+    let (mut fixture, shown, read) = scene(RootEnv::new());
+    let ids = shown.get().expect("the scene ran");
+    let spot = fixture.node_of(ids.tipped).expect("the spot reports its node").rect;
+    fixture.frame(vec![pointer::moved(spot.center())]);
+    let arriving = fixture.passes();
+    assert_eq!(read.borrow().after.as_deref(), Some(OWN_TIP), "the spot's tip is the hint");
+    for step in 1..=4 {
+        fixture.frame(vec![pointer::moved(spot.center() + vec2(step as f32 * 4.0, 0.0))]);
+        assert!(fixture.passes() < arriving, "move {step} on the spot runs fewer passes than the arrival ({arriving})");
+        let read = read.borrow();
+        assert_eq!(read.before.as_deref(), Some(OWN_TIP), "move {step}: the reader before the spot reads its hint");
+    }
+}
+
+/// A hint its component stops having while the pointer stays on it is gone in that frame, for a reader shown before it.
+#[trial]
+fn a_hint_the_hovered_component_drops_is_gone_for_an_earlier_reader() {
+    let (mut fixture, shown, read) = scene(RootEnv::new());
+    let ids = shown.get().expect("the scene ran");
+    let parted = fixture.node_of(ids.parted).expect("the spot reports its node").rect;
+    let root_only = Pos2::new(parted.right() - SPOT.x / 8.0, parted.center().y);
+    assert!(hint_at(&mut fixture, &read, Some(root_only), "with the hint").is_some(), "the command hint is up");
+    fixture.command_state(explained(), CommandState::new());
+    assert_eq!(hint_at(&mut fixture, &read, Some(root_only), "hint dropped"), None, "the dropped hint is gone");
+}
+
 /// A node with a tooltip or a bound command's hint reports hinted and a plain node does not, in the tree the fixture
 /// hands out and in the one the window host keeps; turning the tip off clears the flag with the next settled tree.
 #[trial]
