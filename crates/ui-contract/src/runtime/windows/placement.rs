@@ -65,7 +65,9 @@ fn root_standard_facts(ctx: &Context) -> Option<(bool, Option<bool>, Option<Plac
     // Read before `ctx.input`, which holds the context while the closure runs.
     let monitors = monitors(ctx);
     ctx.input(|input| {
-        let info = input.raw.viewports.get(&ViewportId::ROOT).filter(|info| info.minimized != Some(true))?;
+        // A really minimized window has no rects. macOS keeps `minimized` set after a restore from the Dock, so the
+        // flag alone does not drop a report that carries its inner rect.
+        let info = input.raw.viewports.get(&ViewportId::ROOT).filter(|info| info.minimized != Some(true) || info.inner_rect.is_some())?;
         Some((info.fullscreen?, info.maximized, normal_placement(info, zoom, &monitors)))
     })
 }

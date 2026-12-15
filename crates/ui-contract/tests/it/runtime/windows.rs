@@ -327,6 +327,38 @@ fn a_later_root_toggle_uses_its_own_placement_after_leaving_fullscreen() {
     assert_eq!(placement.position_px, None, "there is no invented position when the backend does not report it");
 }
 
+/// On macOS the minimized flag stays set after a restore from the Dock, while the rects are reported again.
+#[trial]
+fn graceful_restart_is_captured_when_a_stale_minimized_flag_comes_with_reported_rects() {
+    let windows = windows_for_standard_restart();
+    let host = WindowHost::of(&windows.ctx);
+    let normal = Rect::from_min_size(Pos2::new(100.0, 80.0), Vec2::new(640.0, 480.0));
+    windows.root_info(ViewportInfo { minimized: Some(true), ..reported_root(normal, false, false) });
+    windows.frame(vec![], vec![], |_| {
+        assert!(host.act(ViewportId::ROOT, WindowAction::SetFullscreen(true)));
+    });
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1536.0, 864.0));
+    windows.root_info(ViewportInfo { minimized: Some(true), ..reported_root(screen, false, true) });
+    windows.frame(vec![], vec![], |_| {});
+    windows.ctx.on_exit();
+    let standard = host.standard_for_graceful_restart().expect("the restored window's Standard placement is captured");
+    assert!(!standard.maximized);
+    assert_eq!(standard.placement.expect("normal geometry").normal.size, [640.0, 480.0]);
+}
+
+/// A window that is really minimized reports no rects, so no capture is made from it.
+#[trial]
+fn graceful_restart_is_not_captured_from_a_minimized_report_without_rects() {
+    let windows = windows_for_standard_restart();
+    let host = WindowHost::of(&windows.ctx);
+    windows.root_info(ViewportInfo { minimized: Some(true), maximized: Some(false), fullscreen: Some(false), ..ViewportInfo::default() });
+    windows.frame(vec![], vec![], |_| {
+        assert!(host.act(ViewportId::ROOT, WindowAction::SetFullscreen(true)));
+    });
+    windows.ctx.on_exit();
+    assert!(host.standard_for_graceful_restart().is_none());
+}
+
 #[trial]
 fn a_child_entry_and_a_completed_root_exit_leave_no_graceful_restart_capture() {
     let windows = windows_for_standard_restart();
