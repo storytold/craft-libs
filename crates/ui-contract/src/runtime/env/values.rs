@@ -176,6 +176,14 @@ impl EnvValue for InBar {
 
 impl super::StyleValue for InBar {}
 
+/// Set for a region whose controls act on something else that holds the keyboard: a pointer press on one of them
+/// leaves key focus where it is, so the keys go on reaching what the control acted on, and a menu or list it opens
+/// gives the focus back there. A panel group's header tools, whose commands work on the panel's body. A control that
+/// takes typed letters still takes focus. Tab and a keyboard press reach the controls as before. A layer opened from
+/// the region starts without it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, crate::contract::MemoProps)]
+pub struct PressKeepsFocus(pub bool);
+
 /// The component set: an app sets it on its root (`RootEnv::set`) and a container may set another for its subtree
 /// (`Overrides::values`); every window, layer and popup opened inside takes the scope's. A component with variants
 /// reads it in `style` (`StyleCx::set`) and maps it to one of them. It is in the style key, so a change restyles as a

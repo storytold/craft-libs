@@ -738,7 +738,7 @@ pub(crate) fn replay(ctx: &Context, transcript: &Transcript) {
         for (id, mut scope) in placed.scopes {
             // A replayed scope keeps the opener the last pass held: an overlay's scope, the one kind that notes an opener,
             // took it in the pass that first showed the layer, which ran.
-            scope.opener = opener(state, id, None, focused);
+            scope.opener = opener(state, id, None, focused, false);
             if scope.entering.is_none() {
                 state.seen.insert(id, frame);
             }
@@ -932,7 +932,7 @@ pub(crate) fn push_scope_from(
     let focused = egui_focus::focused(ctx);
     with(ctx, |state| {
         let parent = state.open.last().map(|(parent, _)| *parent);
-        let opener = opener(state, id, noted, focused);
+        let opener = opener(state, id, noted, focused, entering == Some(true));
         state.scopes.insert(id, ScopeRec { policy, parent, label, opener, closing, entering });
         state.scope_order.push(id);
         let first = state.stops.len();
@@ -951,11 +951,11 @@ pub(crate) fn nest_scope(ctx: &Context, id: Id, parent: Id) {
 }
 
 /// The opener of the scope `id` registered in the running pass, by a run or a replay alike: taken once, when the scope
-/// first appears, as the stop `noted` or else the stop of the focused widget `focused`; then kept from the pass before,
-/// with what focus entering it noted there (`note_entry`). It is never taken again from the focus of a later pass,
-/// which may be a stop inside the scope itself.
-fn opener(state: &State, id: Id, noted: Option<StopKey>, focused: Option<Id>) -> Option<StopKey> {
-    match state.last_scopes.get(&id) {
+/// first appears (and again each time its layer appears anew, `entering`), as the stop `noted` or else the stop of the
+/// focused widget `focused`; then kept from the pass before, with what focus entering it noted there (`note_entry`). It
+/// is never taken again from the focus of a later pass, which may be a stop inside the scope itself.
+fn opener(state: &State, id: Id, noted: Option<StopKey>, focused: Option<Id>, entering: bool) -> Option<StopKey> {
+    match state.last_scopes.get(&id).filter(|_| !entering) {
         Some(last) => last.opener,
         None => noted.or_else(|| focused.map(|root| state.focused.get(&root).copied().unwrap_or((root, None)))),
     }

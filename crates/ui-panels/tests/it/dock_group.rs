@@ -303,6 +303,54 @@ fn a_click_on_an_app_field_in_the_body_keeps_its_focus() {
     assert_ne!(on_field, group_stop, "the clicks on the field left the group's stop unfocused");
 }
 
+/// A header tool's menu, picked with the pointer, leaves the focus in the panel's body, where the keys after the pick
+/// go; opened and picked by keyboard from the tool, it gives the focus back to the tool.
+#[trial]
+fn a_header_tools_pointer_pick_leaves_the_focus_in_the_panel() {
+    use craft_ui::contract::Trigger;
+    use craft_ui::menu::{Menu, MenuItem};
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use egui::{Key, Modifiers};
+    let (picks, ids) = (Rc::new(Cell::new(0)), Rc::new(Cell::new((None, None))));
+    let (picked, shown) = (Rc::clone(&picks), Rc::clone(&ids));
+    let panels = vec![PanelTitle::new(PanelKey::new(1), "Notes")];
+    let mut fixture = Fixture::new(move |ui| {
+        let (picked, shown, in_body) = (Rc::clone(&picked), Rc::clone(&shown), Rc::clone(&shown));
+        let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).extra(move |ui, _| {
+            let opener = Button::new("Tools").show(ui);
+            shown.set((Some(opener.id), shown.get().1));
+            Menu::new("Note tools").opened_by(&opener, Trigger::Press).show(ui, |ui, _| {
+                if MenuItem::new("Transpose").show(ui).ran {
+                    picked.set(picked.get() + 1);
+                }
+            });
+        });
+        group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(320.0, 240.0)), move |ui, _| {
+            in_body.set((in_body.get().0, Some(Button::new("Grid").show(ui).id)));
+        });
+    });
+    fixture.settle();
+    let (Some(tools), Some(grid)) = ids.get() else { panic!("the header shows its tool and the body its grid") };
+    let at = |fixture: &Fixture, label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
+
+    request(fixture.ctx(), FocusTarget::Id(grid));
+    fixture.settle();
+    let target = at(&fixture, "Tools");
+    fixture.click(&target).settle();
+    let row = at(&fixture, "Transpose");
+    fixture.click(&row).settle();
+    assert_eq!(picks.get(), 1, "the pointer picked the row");
+    assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(grid), "the pointer pick leaves the focus on the body's grid");
+
+    request(fixture.ctx(), FocusTarget::Id(tools));
+    fixture.settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(fixture.by_label("Transpose").is_some(), "Enter on the tool opens its menu");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(picks.get(), 2, "Enter picked the row");
+    assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(tools), "the keyboard pick gives the focus back to the tool");
+}
+
 /// Tabs for `panels`, each keyed by its panel and named by `names`, so a group's members name its tabs.
 fn tabs_of(panels: &[usize], names: &[&str]) -> Vec<PanelTitle> {
     panels.iter().zip(names).map(|(panel, name)| PanelTitle::new(PanelKey::of(panel), name.to_string())).collect()

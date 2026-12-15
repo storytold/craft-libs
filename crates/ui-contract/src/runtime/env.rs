@@ -48,7 +48,7 @@ mod view;
 pub use app_values::{AppValues, EnvValue, StyleValue};
 pub use craft_platform::appearance::SystemReader;
 use host_words::{host_dates, host_format, host_words};
-pub use overrides::{Overrides, ThemeScope, WheelScope, WordsOverride, in_room, with_env};
+pub use overrides::{Overrides, ThemeScope, WheelScope, WordsOverride, in_room, with_env, with_values};
 pub use root::{ResolvedRoot, RootEnv};
 pub use scrub::ScrubDrags;
 pub use system::{SystemState, system_appearance, system_text_scale};
@@ -57,7 +57,8 @@ pub(crate) use tokens::TokenInputs;
 pub(crate) use tokens::root_token_resolves;
 use tokens::tokens_for;
 pub use values::{
-    AltCodeKeys, AltCodePages, ArenaId, ColumnAlign, InBar, MotionPolicy, PaneEdge, PopupRegion, RowPressed, Scale, ScaleChoice, WheelSpeed,
+    AltCodeKeys, AltCodePages, ArenaId, ColumnAlign, InBar, MotionPolicy, PaneEdge, PopupRegion, PressKeepsFocus, RowPressed, Scale, ScaleChoice,
+    WheelSpeed,
 };
 pub use view::EnvView;
 
@@ -686,6 +687,7 @@ impl Scoped {
         self.surface = SurfaceKind::Background;
         self.footer_slot = None;
         self.inherited_mut().values.set(InBar(false));
+        self.inherited_mut().values.set(PressKeepsFocus(false));
         self.inherited_mut().values.set(windows::OnMoveBand(false));
     }
 

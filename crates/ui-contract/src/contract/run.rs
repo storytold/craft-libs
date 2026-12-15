@@ -742,11 +742,14 @@ fn expand_for_overflow(ui: &mut Ui, at: ShowAt, rect: Rect, overflow: f32, rtl: 
 /// What the component senses itself: a disabled one that shows a reason on focus stays a Tab stop and senses nothing else.
 /// Any other disabled one takes a press without acting on it and leaves the focus where it was, so the press does not
 /// fall through to its container (a dock group that focuses its panel on a press on its empty body). One bound to an
-/// edit command keeps the focus where it is on a press, so the edit reaches the focused component.
-fn own_sense(e: &dyn ErasedPass<'_>, resolved: &Resolved, inert: bool) -> Sense {
+/// edit command, or one in a region that keeps the focus (`PressKeepsFocus`) and takes no typed letters, keeps the focus
+/// where it is on a press, so its action reaches the focused component.
+fn own_sense(e: &dyn ErasedPass<'_>, resolved: &Resolved, inert: bool, keeps: bool) -> Sense {
     match (inert, resolved.enabled) {
         (true, _) => Sense::HOVER,
-        (false, true) if resolved.command.is_some_and(|command| command.edit) => e.sense().difference(Sense::TAKE_FOCUS).union(Sense::KEEP_FOCUS),
+        (false, true) if keeps || resolved.command.is_some_and(|command| command.edit) => {
+            e.sense().difference(Sense::TAKE_FOCUS).union(Sense::KEEP_FOCUS)
+        }
         (false, true) => e.sense(),
         (false, false) if steps::takes_focus(resolved) => Sense::HOVER | e.comp_sense().intersection(Sense::FOCUS),
         (false, false) => Sense::HOVER | Sense::CLICK | Sense::KEEP_FOCUS,
@@ -1176,7 +1179,8 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     let keys = e.keys();
     let drafting = parts.text.decl.is_some() && crate::contract::text::draft(e.core().memory, id).is_some();
     let (holder_widget, text_keys) = text_holder(id, &parts, keys, drafting);
-    let own = own_sense(e, resolved, inert);
+    let keeps = env.values.get::<crate::contract::PressKeepsFocus>().0 && !focus::takes_letters(&keys);
+    let own = own_sense(e, resolved, inert, keeps);
     // The collection handles a row's click, but its access node must still offer the redirected action.
     let unnarrowed = own;
     // An item never senses the whole row for a press: the collection's root takes the click and the focus (17.2). It

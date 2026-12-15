@@ -307,8 +307,13 @@ impl<'a> HeaderHook<'a> {
         HeaderHook(Box::new(add))
     }
 
+    /// The items are the panel's tools: a pointer press on one leaves the focus in the panel, where their commands and
+    /// the keys after them go (`PressKeepsFocus`).
     fn run(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
-        (self.0)(ui, cx);
+        let keeps = |values: &mut crate::runtime::env::AppValues| {
+            values.set(crate::contract::PressKeepsFocus(true));
+        };
+        crate::runtime::env::with_values(ui, keeps, |ui| (self.0)(ui, cx));
     }
 }
 
