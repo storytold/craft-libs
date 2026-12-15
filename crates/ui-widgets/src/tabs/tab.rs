@@ -120,6 +120,28 @@ fn label_roles(key: &TabStyleKey, strong: bool, title_width: super::TabTitleWidt
 
 /// The padding on each side of a tab's contents: a ribbon tab's, an even text tab's segment pad, none for another
 /// text tab, and the control pad twice over for the others.
+/// The height of a tab of `key`, its label in `role`; `face_side` is an icon tab's face, a tool button's square.
+fn tab_height(tokens: &UiTokens, key: &TabStyleKey, role: TypeRole, face_side: f32) -> f32 {
+    let (space, size) = (&tokens.space, &tokens.size);
+    // A ribbon tab is a bar's tab, its label in the middle of the old ribbon's 28-point strip (compact sizes) and
+    // padded by an item and a tight gap on each side (10 points in the compact sizes, as the old ribbon padded them).
+    if key.kind == TabKind::Ribbon {
+        size.bar.tab + space.gap.tight
+    } else if key.kind.text_only() {
+        tokens.typography.get(role).line_height + space.gap.tight + tokens.stroke.thick
+    } else if key.kind == TabKind::Filled {
+        size.control.sm
+    } else if key.kind == TabKind::Icon {
+        face_side
+    } else if key.large {
+        size.bar.tab_large
+    } else if key.kind == TabKind::Panel {
+        size.panel_header
+    } else {
+        size.bar.tab
+    }
+}
+
 fn side_pad(tokens: &UiTokens, ribbon: bool, even: bool, text_only: bool) -> f32 {
     if ribbon {
         ribbon_pad(tokens)
@@ -530,23 +552,7 @@ impl Component for Tab<'_> {
         let accent_text = text_look == super::TextTabLook::Accent;
         let (role, idle_role) = label_roles(&key, strong, cx.env::<super::TabTitleWidth>(), text_look.semibold_shown());
         let line = |role: TypeRole| tokens.typography.get(role).line_height;
-        // A ribbon tab is a bar's tab, its label in the middle of the old ribbon's 28-point strip (compact sizes) and
-        // padded by an item and a tight gap on each side (10 points in the compact sizes, as the old ribbon padded them).
-        let height = if ribbon {
-            size.bar.tab + space.gap.tight
-        } else if text_only {
-            line(role) + space.gap.tight + stroke.thick
-        } else if filled {
-            size.control.sm
-        } else if icon_tab {
-            face_side
-        } else if key.large {
-            size.bar.tab_large
-        } else if key.kind == TabKind::Panel {
-            size.panel_header
-        } else {
-            size.bar.tab
-        };
+        let height = tab_height(tokens, &key, role, face_side);
         let shared_width = text_only && !ribbon && matches!(key.width, super::TabWidth::Even | super::TabWidth::Fill);
         let centred = shared_width || icon_tab;
         // An icon tab's face fills its height and stands in the middle of its pitch, so it takes no side padding.
