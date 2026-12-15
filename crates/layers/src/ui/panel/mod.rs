@@ -95,6 +95,7 @@ craft_ui::words! {
         disabled_mask: "layersPanel.disabledMask" = "disabled mask";
         has_effects: "layersPanel.hasEffects" = "effects";
         has_smart_filters: "layersPanel.hasSmartFilters" = "Smart Filters";
+        font_missing: "layersPanel.fontMissing" = "font missing";
         hidden: "layersPanel.hidden" = "hidden";
         pixels_targeted: "layersPanel.pixelsTargeted" = "pixels targeted";
         layer_mask_targeted: "layersPanel.layerMaskTargeted" = "layer mask targeted";
