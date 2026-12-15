@@ -267,9 +267,10 @@ impl SystemClipboard {
         Self { handle: Reopen::new(&UNAVAILABLE_LOGGED), decode: None, offer: offer::Offer::new(), owner: owner_token(), written_image: None }
     }
 
-    /// Decodes a `image/png` flavor to pixels for [`ClipboardBackend::write`](crate::clipboard::ClipboardBackend::write), which hands the
-    /// platform pixels only. Without one, a PNG flavor gives a write no bitmap: that comes from an `RGBA8` flavor, if
-    /// there is one. A write of pixels may still offer them as PNG (on Wayland this crate encodes it).
+    /// Decodes a `image/png` flavor to pixels for [`ClipboardBackend::write`](crate::clipboard::ClipboardBackend::write), which makes
+    /// the platform's bitmap formats from pixels (a TIFF on macOS, `CF_DIBV5` and `CF_DIB` on Windows). Without one, a
+    /// PNG flavor is offered as its bytes only, and those formats come from an `RGBA8` flavor, if there is one. A write
+    /// of pixels only offers them as PNG on Windows, Wayland and X11, where this crate encodes it.
     pub fn decoder(mut self, decode: impl Fn(&[u8]) -> Option<ClipboardImage> + Send + 'static) -> Self {
         self.decode = Some(Box::new(decode));
         self
@@ -459,8 +460,8 @@ impl ClipboardBackend for SystemClipboard {
                     }
                     RTF => offer::read_rtf(&mut self.offer, limit, &mut offered)?.map(|text| Flavor::new(RTF, text.into_bytes())),
                     // The bytes as the clipboard holds them; a read converts nothing to PNG. The PNG held may be one a
-                    // write gave, or one made from its pixels when it was written (by this crate on Wayland and X11,
-                    // by arboard on Windows; none on macOS).
+                    // write gave, or one this crate made from its pixels when it was written (on Windows, Wayland and
+                    // X11; none on macOS).
                     SVG => offer::read_encoded(&mut self.offer, SVG, limit, &mut offered)?.map(|data| Flavor::new(SVG, data)),
                     PDF => offer::read_encoded(&mut self.offer, PDF, limit, &mut offered)?.map(|data| Flavor::new(PDF, data)),
                     PNG => offer::read_encoded(&mut self.offer, PNG, limit, &mut offered)?.map(|data| Flavor::new(PNG, data)),

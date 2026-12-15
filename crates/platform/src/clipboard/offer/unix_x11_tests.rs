@@ -1132,10 +1132,9 @@ fn native_x11_formats_and_grab_recovery() {
         reopened(&mut cached.x11, Asker::User, || admission, super::x11::Targets::connect).is_none(),
         "the same cache must retire the timed-out connection"
     );
-    let mut handle = arboard::Clipboard::new().unwrap();
     let flavors = [crate::clipboard::Flavor::new(crate::clipboard::TEXT, b"our text".to_vec())];
     let plan = super::Plan::new(&flavors, None);
-    assert_eq!(super::write_arboard(&mut handle, &mut cached, &plan), Ok(0));
+    assert_eq!(super::write_x11(&mut cached, &plan), Ok(0));
     assert_eq!(super::owns(&mut cached, b"our marker"), Some(true));
     let selection = conn.intern_atom(false, b"CLIPBOARD").unwrap().reply().unwrap().atom;
     conn.set_selection_owner(window, selection, x11rb::CURRENT_TIME).unwrap().check().unwrap();
@@ -1346,9 +1345,8 @@ fn native_prepared_paths_and_complete_mismatch() {
     );
 
     let mut state = super::State::new();
-    let mut writer = arboard::Clipboard::new().unwrap();
     let text = [Flavor::text("ab")];
-    assert_eq!(super::write_arboard(&mut writer, &mut state, &super::Plan::new(&text, None)), Ok(0));
+    assert_eq!(super::write_x11(&mut state, &super::Plan::new(&text, None)), Ok(0));
     assert_eq!(super::owns(&mut state, b"marker"), Some(true));
     super::x11_write::NativeOffer::publish(vec![("UTF8_STRING", b"abc".to_vec())]).unwrap();
     assert_eq!(super::owns(&mut state, b"marker"), Some(false));

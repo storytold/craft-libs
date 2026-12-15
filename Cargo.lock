@@ -3944,6 +3944,7 @@ dependencies = [
  "craft-png",
  "craft-testkit",
  "craft-theme",
+ "craft-tiff",
  "craft-wayland",
  "craft-win32",
  "fmv-macos-events",

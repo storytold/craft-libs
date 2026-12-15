@@ -1,7 +1,10 @@
-//! The macOS pasteboard types and the MIME type each is read as. Plain names, so the mapping is
-//! tested on every platform.
+//! The macOS pasteboard types: the types and data each part of a write goes under, and the MIME type each type is
+//! read as. Plain names and bytes, so the mapping is tested on every platform.
 
-use crate::clipboard::types::{EPS, HTML, MATHML, PDF, PNG, RTF, SVG, TEXT, URI_LIST};
+use std::borrow::Cow;
+
+use super::{Content, Picture};
+use crate::clipboard::types::{ClipboardImage, EPS, HTML, MATHML, PDF, PNG, RTF, SVG, TEXT, URI_LIST};
 
 /// RTF's pasteboard type (`NSPasteboardTypeRTF`, whose extern static needs `unsafe` to read,
 /// which this crate forbids). The other standard types are named the same way.
@@ -12,6 +15,12 @@ pub(super) const SVG_TYPE: &str = "public.svg-image";
 pub(super) const PDF_TYPE: &str = "com.adobe.pdf";
 /// PNG's pasteboard type (`NSPasteboardTypePNG`).
 pub(super) const PNG_TYPE: &str = "public.png";
+/// TIFF's pasteboard type (`NSPasteboardTypeTIFF`), the bitmap type every macOS app reads.
+pub(super) const TIFF_TYPE: &str = "public.tiff";
+/// Text's pasteboard type (`NSPasteboardTypeString`).
+pub(super) const TEXT_TYPE: &str = "public.utf8-plain-text";
+/// HTML's pasteboard type (`NSPasteboardTypeHTML`).
+pub(super) const HTML_TYPE: &str = "public.html";
 /// EPS's pasteboard type (the `com.adobe.encapsulated-postscript` uniform type). Read only.
 pub(super) const EPS_TYPE: &str = "com.adobe.encapsulated-postscript";
 /// The MathML types (W3C MathML 3 §6.2.4): presentation markup, and the generic type for
@@ -32,9 +41,9 @@ pub(super) fn pasteboard_type(mime: &str) -> Option<&'static str> {
 /// The MIME type a pasteboard type is read as, for `formats`; `None` for types nothing reads.
 pub(super) fn mime(name: &str) -> Option<&'static str> {
     match name {
-        "public.utf8-plain-text" => Some(TEXT),
-        "public.html" => Some(HTML),
-        PNG_TYPE | "public.tiff" => Some(PNG),
+        TEXT_TYPE => Some(TEXT),
+        HTML_TYPE => Some(HTML),
+        PNG_TYPE | TIFF_TYPE => Some(PNG),
         SVG_TYPE => Some(SVG),
         PDF_TYPE => Some(PDF),
         EPS_TYPE => Some(EPS),
@@ -43,4 +52,66 @@ pub(super) fn mime(name: &str) -> Option<&'static str> {
         name if MATHML_TYPES.contains(&name) => Some(MATHML),
         _ => None,
     }
+}
+
+/// What a pasteboard type is set to.
+#[derive(Debug, PartialEq)]
+pub(super) enum Item<'a> {
+    /// A string (`setString:forType:`).
+    String(Cow<'a, str>),
+    /// Bytes (`setData:forType:`).
+    Data(Cow<'a, [u8]>),
+}
+
+/// The pasteboard types one part of a write goes under, in the order they are set, each with its data. A bitmap
+/// goes as the caller's PNG and as a TIFF of its pixels; copied files are written by arboard, so they give none.
+pub(super) fn items<'a>(content: &'a Content<'_>) -> Vec<(&'a str, Item<'a>)> {
+    match content {
+        Content::Bytes { mime, data } => {
+            let string = || Item::String(String::from_utf8_lossy(data));
+            match *mime {
+                TEXT => vec![(TEXT_TYPE, string())],
+                HTML => vec![(HTML_TYPE, string())],
+                MATHML => MATHML_TYPES.into_iter().map(|name| (name, string())).collect(),
+                RTF => vec![(RTF_TYPE, Item::Data(Cow::Borrowed(*data)))],
+                mime => pasteboard_type(mime).map(|name| (name, Item::Data(Cow::Borrowed(*data)))).into_iter().collect(),
+            }
+        }
+        Content::Picture(Picture { pixels, png }) => [
+            png.map(|png| (PNG_TYPE, Item::Data(Cow::Borrowed(png)))),
+            pixels.as_ref().and_then(tiff).map(|tiff| (TIFF_TYPE, Item::Data(Cow::Owned(tiff)))),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
+        Content::Files(_) => Vec::new(),
+    }
+}
+
+/// `pixels` as an uncompressed TIFF with straight alpha, at 72 pixels per inch. `None` for an image that isn't
+/// whole or is too large for a TIFF.
+pub(super) fn tiff(pixels: &ClipboardImage) -> Option<Vec<u8>> {
+    use craft_tiff::writer::{IfdBuilder, ImageData, TiffWriter};
+    use craft_tiff::{ByteOrder, Value, tags};
+    // Photometric RGB, one strip, chunky samples, and the fourth sample as unassociated alpha.
+    const RGB: u16 = 2;
+    const UNASSOCIATED_ALPHA: u16 = 2;
+    const INCH: u16 = 2;
+    if !pixels.is_whole() {
+        return None;
+    }
+    let mut ifd = IfdBuilder::new();
+    ifd.set(tags::IMAGE_WIDTH, Value::Long(vec![pixels.width]))
+        .set(tags::IMAGE_LENGTH, Value::Long(vec![pixels.height]))
+        .set(tags::BITS_PER_SAMPLE, Value::Short(vec![8; 4]))
+        .set(tags::COMPRESSION, Value::Short(vec![1]))
+        .set(tags::PHOTOMETRIC, Value::Short(vec![RGB]))
+        .set(tags::SAMPLES_PER_PIXEL, Value::Short(vec![4]))
+        .set(tags::X_RESOLUTION, Value::Rational(vec![(72, 1)]))
+        .set(tags::Y_RESOLUTION, Value::Rational(vec![(72, 1)]))
+        .set(tags::PLANAR_CONFIGURATION, Value::Short(vec![1]))
+        .set(tags::RESOLUTION_UNIT, Value::Short(vec![INCH]))
+        .set(tags::EXTRA_SAMPLES, Value::Short(vec![UNASSOCIATED_ALPHA]))
+        .set_image(ImageData::Strips { rows_per_strip: pixels.height, strips: vec![pixels.rgba.clone()] });
+    TiffWriter::new(ByteOrder::Little, false).write(&[ifd]).ok()
 }

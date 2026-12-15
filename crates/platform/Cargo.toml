@@ -31,7 +31,7 @@ screen = ["dep:zbus", "zbus?/blocking-api", "dep:futures-lite", "dep:async-io", 
 clipboard = []
 # `clipboard-system`: `SystemClipboard` over the OS: arboard, and the formats on offer asked of Windows, macOS, Wayland and X11.
 # On Linux, `craft-wayland` links `libwayland-client` via pkg-config, so building with this feature requires libwayland development files.
-clipboard-system = ["clipboard", "dep:arboard", "dep:image", "dep:clipboard-win", "dep:craft-win32", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:wl-clipboard-rs", "dep:craft-png", "dep:x11rb", "dep:craft-wayland", "dep:raw-window-handle", "dep:zbus", "dep:futures-lite", "dep:async-io", "dep:getrandom", "dep:libc"]
+clipboard-system = ["clipboard", "dep:arboard", "dep:image", "dep:clipboard-win", "dep:craft-win32", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:craft-tiff", "dep:wl-clipboard-rs", "dep:craft-png", "dep:x11rb", "dep:craft-wayland", "dep:raw-window-handle", "dep:zbus", "dep:futures-lite", "dep:async-io", "dep:getrandom", "dep:libc"]
 # `open::apple_events`: Apple Events requests (macOS).
 apple-events = ["dep:fmv-macos-events"]
 # `watch::FileWatch` hears of changes from the system (ReadDirectoryChangesW, inotify, FSEvents,
@@ -92,6 +92,8 @@ craft-wayland = { workspace = true, optional = true }
 # (`NSWorkspace`, `NSAccessibility`); `objc2-foundation`: the RTF, PNG, SVG and PDF bytes (`NSData`).
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSWorkspace", "NSAccessibility"], optional = true }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSEnumerator", "NSData"], optional = true }
+# The TIFF of a copied bitmap's pixels, which apps that don't read PNG take from the pasteboard.
+craft-tiff = { workspace = true, optional = true }
 # Apple Events behind a safe API, pinned exactly: review the diff before bumping.
 fmv-macos-events = { version = "=0.1.0", optional = true }
 core-graphics = { version = "0.23", optional = true }
@@ -125,6 +127,8 @@ wasm-bindgen-futures = { version = "0.4", optional = true }
 
 [dev-dependencies]
 craft-testkit = { workspace = true }
+# Reads back the TIFF a macOS copy puts on the pasteboard, in the tests of every platform.
+craft-tiff = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "0.3"

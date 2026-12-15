@@ -74,7 +74,7 @@ pub(super) fn serialize(paths: &[std::path::PathBuf]) -> Vec<u8> {
 }
 
 impl NativeOffer {
-    pub(super) fn publish(parts: Vec<(&'static str, Vec<u8>)>) -> Option<()> {
+    pub(super) fn publish(parts: Vec<(&str, Vec<u8>)>) -> Option<()> {
         Self::publish_with(parts, || {})
     }
 
@@ -85,7 +85,7 @@ impl NativeOffer {
         }
     }
 
-    pub(super) fn publish_with(parts: Vec<(&'static str, Vec<u8>)>, acquired: impl FnOnce()) -> Option<()> {
+    pub(super) fn publish_with(parts: Vec<(&str, Vec<u8>)>, acquired: impl FnOnce()) -> Option<()> {
         // Cover ownership acquisition and publication with the same lock. Otherwise an older
         // publisher can replace (and stop) the actual, newer selection owner.
         let mut offers = OFFERS.lock().unwrap_or_else(PoisonError::into_inner);

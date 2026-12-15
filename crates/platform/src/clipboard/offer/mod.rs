@@ -1,12 +1,26 @@
 //! What the system clipboard offers and how it is written, per platform.
 //!
-//! Each platform publishes the primary bitmap, HTML with text, text, or file list.
-//! Extra formats go beside it where the platform supports a second writer: on
-//! Windows and macOS RTF, MathML, SVG, PDF (macOS only: Windows has no standard PDF format) and
-//! (beside a bitmap) PNG and HTML, after arboard's write; on Wayland everything in one offer. On
-//! X11 a native offer serves text and HTML, the bitmap as PNG, or a prepared file list. Reading another program's RTF, SVG and PDF works on all four
-//! (PDF except on Windows), and the PNG a write added beside its bitmap reads back on Windows,
-//! macOS and Wayland.
+//! A write puts every flavour the caller gives that the platform has a format for on the clipboard as one offer, in
+//! the caller's order, the first being the one the caller prefers. [`Plan`] lists the write's parts; each platform maps
+//! every part to its own names and bytes in one place.
+//!
+//! - macOS: one pasteboard item with every type set on it: text, HTML, RTF, MathML, SVG, PDF, the PNG the caller
+//!   gave and a TIFF of the pixels. Copied files go through arboard, which writes one item per file as the system's
+//!   file managers do, and the other types are set on the first of those items. The pasteboard's change count after
+//!   the write tells whether the copy is still ours.
+//! - Windows: one opening of the clipboard, emptied and given every format: `CF_UNICODETEXT`, CF_HTML
+//!   (`HTML Format`), `Rich Text Format`, MathML, SVG (`image/svg+xml`), `PNG`, the pixels as `CF_DIBV5` and over
+//!   white as `CF_DIB`, and the owner marker last. A PDF has no standard Windows format and is left out. Copied files
+//!   go through arboard (`CF_HDROP`), and the other formats are added beside them in a second opening, unless another
+//!   app wrote to the clipboard in between.
+//! - Wayland (`data-control`, else `wl_data_device`): one offer of every part, the file list (`text/uri-list` and
+//!   GNOME Files' list) among them, and the owner marker.
+//! - X11: a native offer that serves every part, with the file list's paths prepared once; the native reader
+//!   compares copied content to tell whether the copy is still ours.
+//!
+//! On Wayland and X11 the text also goes under every plain-text name. A bitmap given as pixels only is offered as PNG
+//! on Windows, Wayland and X11 (encoded here) and as TIFF on macOS. Reading another program's RTF, SVG and PDF works
+//! on all four (PDF except on Windows).
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -16,6 +30,8 @@ mod pasteboard;
 mod tests;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod unix;
+#[cfg(any(windows, test))]
+mod win_formats;
 #[cfg(windows)]
 mod windows;
 
@@ -26,7 +42,7 @@ use self::unix as platform;
 #[cfg(windows)]
 use self::windows as platform;
 
-use std::borrow::Cow;
+use std::path::PathBuf;
 
 use super::backend::{Decode, system_error};
 use super::convert::{parse_uri_list, rgba8_image};
@@ -94,152 +110,110 @@ impl Offer {
     pub(super) fn attach_wayland_client(&mut self, _client: WaylandClient) {}
 }
 
-/// One text-like flavour a write offers, with its index in the caller's flavours.
-struct Part<'a> {
-    index: usize,
-    text: Cow<'a, str>,
+/// The flavours a write carries as the caller's own bytes, under each platform's names for them.
+const BYTE_TYPES: [&str; 6] = [TEXT, HTML, RTF, MATHML, SVG, PDF];
+
+/// What one part of a write holds.
+enum Content<'a> {
+    /// The bytes of one of [`BYTE_TYPES`], as the caller gave them.
+    Bytes { mime: &'a str, data: &'a [u8] },
+    /// The bitmap.
+    Picture(Picture<'a>),
+    /// Copied files: the local paths of the first file list that names any.
+    Files(Vec<PathBuf>),
 }
 
-/// The bitmap a write offers: its pixels for arboard and, when the caller gave one, its PNG
-/// bytes for the platforms that take an encoded picture beside them.
+/// The bitmap a write offers: its pixels, for the formats made from pixels, and the caller's PNG as it is. At least
+/// one of the two is there.
 struct Picture<'a> {
-    index: usize,
-    pixels: ClipboardImage,
+    pixels: Option<ClipboardImage>,
     png: Option<&'a [u8]>,
 }
 
-/// The copied files a write offers: the local paths of the first file list that names any.
-struct FileList {
+/// One part of a write, with the index in the caller's flavours of the first flavour it comes from.
+struct Part<'a> {
     index: usize,
-    paths: Vec<std::path::PathBuf>,
+    content: Content<'a>,
 }
 
-/// The types a write adds as their own bytes beside arboard's bitmap or text: SVG markup and a PDF.
-const ENCODED: [&str; 2] = [SVG, PDF];
-
-/// One of a write's [`ENCODED`] flavours: its MIME type and bytes.
-struct Encoded<'a> {
-    mime: &'static str,
-    data: &'a [u8],
-}
-
-/// What a write puts on the clipboard: the first flavour of each kind among the caller's.
+/// What a write puts on the clipboard: a part for the first flavour of each type the platforms carry, in the caller's
+/// order (the first is the one the caller prefers). The bitmap is one part, made of the first PNG and the first
+/// pixels (an [`RGBA8`] flavour, or a PNG the app's decoder reads), at the place of the first of the two. Only
+/// `file:` URIs become files; a list that names none is left out, as is a flavour of any other type.
+///
+/// Each platform maps every part to its own names and bytes in one place: `pasteboard::items` (macOS),
+/// `win_formats::formats` (Windows) and `unix::offer_part` (Wayland and X11).
 struct Plan<'a> {
-    text: Option<Part<'a>>,
-    html: Option<Part<'a>>,
-    rtf: Option<Part<'a>>,
-    mathml: Option<Part<'a>>,
-    picture: Option<Picture<'a>>,
-    files: Option<FileList>,
-    /// The first SVG and the first PDF, in [`ENCODED`]'s order. They go beside the bitmap or the
-    /// text and never decide the shape of the write.
-    encoded: Vec<Encoded<'a>>,
-}
-
-/// Which of a plan's shapes a write takes: a bitmap, rich text or a file list, one of them.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Primary {
-    Picture,
-    Rich,
-    /// Copied files, the way a file manager's Copy puts them.
-    Files,
+    parts: Vec<Part<'a>>,
 }
 
 impl<'a> Plan<'a> {
     fn new(flavors: &'a [Flavor], decode: Option<&Decode>) -> Self {
-        let part = |mime: &str| {
-            flavors
-                .iter()
-                .enumerate()
-                .find(|(_, flavor)| flavor.mime == mime)
-                .map(|(index, flavor)| Part { index, text: String::from_utf8_lossy(&flavor.data) })
-        };
-        let png = flavors.iter().find(|flavor| flavor.mime == PNG).map(|flavor| flavor.data.as_slice());
-        let picture = flavors.iter().enumerate().find_map(|(index, flavor)| {
+        let mut parts: Vec<Part<'a>> = Vec::new();
+        for (index, flavor) in flavors.iter().enumerate() {
+            let mime = &*flavor.mime;
+            if BYTE_TYPES.contains(&mime) && !parts.iter().any(|part| matches!(part.content, Content::Bytes { mime: held, .. } if held == mime)) {
+                parts.push(Part { index, content: Content::Bytes { mime, data: &flavor.data } });
+            }
+        }
+        let png = flavors.iter().enumerate().find(|(_, flavor)| flavor.mime == PNG).map(|(index, flavor)| (index, flavor.data.as_slice()));
+        let pixels = flavors.iter().enumerate().find_map(|(index, flavor)| {
             let pixels = match &*flavor.mime {
                 RGBA8 => rgba8_image(&flavor.data),
                 PNG => decode.and_then(|decode| decode(&flavor.data)),
                 _ => None,
             }?;
-            pixels.is_whole().then_some(Picture { index, pixels, png })
+            pixels.is_whole().then_some((index, pixels))
         });
-        // Only `file:` URIs become files; a list that names none leaves the write to the other flavours.
+        if let Some(index) = png.map(|(index, _)| index).into_iter().chain(pixels.as_ref().map(|&(index, _)| index)).min() {
+            let picture = Picture { pixels: pixels.map(|(_, pixels)| pixels), png: png.map(|(_, png)| png) };
+            parts.push(Part { index, content: Content::Picture(picture) });
+        }
         let files = flavors.iter().enumerate().find_map(|(index, flavor)| {
             let paths = (flavor.mime == URI_LIST).then(|| parse_uri_list(&flavor.data, usize::MAX))?;
-            (!paths.is_empty()).then_some(FileList { index, paths })
+            (!paths.is_empty()).then_some(Part { index, content: Content::Files(paths) })
         });
-        let encoded = ENCODED
-            .into_iter()
-            .filter_map(|mime| flavors.iter().find(|flavor| flavor.mime == mime).map(|flavor| Encoded { mime, data: &flavor.data }))
-            .collect();
-        Self { text: part(TEXT), html: part(HTML), rtf: part(RTF), mathml: part(MATHML), picture, files, encoded }
+        parts.extend(files);
+        parts.sort_by_key(|part| part.index);
+        Self { parts }
     }
 
-    /// The shape of the write: whichever of the bitmap, the HTML or text and the file list the caller put first.
-    fn primary(&self) -> Option<Primary> {
-        let rich = [&self.html, &self.text].into_iter().flatten().map(|part| part.index).min();
-        [
-            self.picture.as_ref().map(|picture| (picture.index, Primary::Picture)),
-            rich.map(|index| (index, Primary::Rich)),
-            self.files.as_ref().map(|files| (files.index, Primary::Files)),
-        ]
-        .into_iter()
-        .flatten()
-        .min_by_key(|&(index, _)| index)
-        .map(|(_, primary)| primary)
+    /// The copied files and the index of their flavour.
+    #[cfg(any(windows, target_os = "macos"))]
+    fn files(&self) -> Option<(usize, &[PathBuf])> {
+        self.parts.iter().find_map(|part| match &part.content {
+            Content::Files(paths) => Some((part.index, paths.as_slice())),
+            _ => None,
+        })
     }
-}
 
-/// The primary bitmap, HTML with text, text, or file list written through the handle.
-/// Returns the index and kind of the content written.
-fn arboard_write(handle: &mut arboard::Clipboard, plan: &Plan<'_>) -> Result<(usize, Primary), ClipboardError> {
-    match plan.primary().ok_or(ClipboardError::NoFormat)? {
-        Primary::Picture => {
-            let picture = plan.picture.as_ref().ok_or(ClipboardError::NoFormat)?;
-            let pixels = &picture.pixels;
-            handle
-                .set_image(arboard::ImageData { width: pixels.width as usize, height: pixels.height as usize, bytes: Cow::Borrowed(&pixels.rgba) })
-                .map_err(system_error)?;
-            Ok((picture.index, Primary::Picture))
-        }
-        Primary::Rich => match (&plan.html, &plan.text) {
-            (Some(html), alt) => {
-                handle.set_html(html.text.clone(), alt.as_ref().map(|text| text.text.clone())).map_err(system_error)?;
-                Ok((html.index, Primary::Rich))
-            }
-            (None, Some(text)) => {
-                handle.set_text(text.text.clone()).map_err(system_error)?;
-                Ok((text.index, Primary::Rich))
-            }
-            (None, None) => Err(ClipboardError::NoFormat),
-        },
-        Primary::Files => {
-            let files = plan.files.as_ref().ok_or(ClipboardError::NoFormat)?;
-            handle.set().file_list(&files.paths).map_err(system_error)?;
-            Ok((files.index, Primary::Files))
-        }
+    /// Whether the write holds a bitmap.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn has_picture(&self) -> bool {
+        self.parts.iter().any(|part| matches!(part.content, Content::Picture(_)))
+    }
+
+    /// What a write whose first flavour written is the one at `index` reports: the [`image_signature`] of the
+    /// pixels when that flavour is the bitmap's.
+    fn written(&self, index: usize) -> WrittenOffer {
+        let image_signature = self.parts.iter().find(|part| part.index == index).and_then(|part| match &part.content {
+            Content::Picture(Picture { pixels: Some(pixels), .. }) => Some(image_signature(pixels.width, pixels.height, &pixels.rgba)),
+            _ => None,
+        });
+        WrittenOffer { index, image_signature }
     }
 }
 
-/// What [`write`] or [`try_wayland_write`] put on the clipboard: the index of the first flavour
-/// written and, for a bitmap write, the [`image_signature`] of its pixels.
+/// What [`write`] or [`try_wayland_write`] put on the clipboard: the index of the first of the caller's flavours
+/// written and, when that is the bitmap and it had pixels, the [`image_signature`] of its pixels.
 pub(super) struct WrittenOffer {
     pub(super) index: usize,
     pub(super) image_signature: Option<u64>,
 }
 
-fn picture_signature(plan: &Plan<'_>) -> Option<u64> {
-    match plan.primary() {
-        Some(Primary::Picture) => plan.picture.as_ref().map(|picture| {
-            let pixels = &picture.pixels;
-            image_signature(pixels.width, pixels.height, &pixels.rgba)
-        }),
-        _ => None,
-    }
-}
-
-/// Writes the primary content and any additional formats this platform supports.
-/// On Unix, `try_wayland_write` already attempted native Wayland before this fallback.
+/// Writes every part of the write this platform has a format for, as one offer. On Linux and the BSDs,
+/// [`try_wayland_write`] already wrote it when Wayland is active; this is X11's native offer, and `handle` and
+/// `owner` are not used there.
 pub(super) fn write(
     handle: &mut arboard::Clipboard,
     offer: &mut Offer,
@@ -253,14 +227,17 @@ pub(super) fn write(
         return Ok(WrittenOffer { index: 0, image_signature: None });
     }
     let plan = Plan::new(flavors, decode);
+    if plan.parts.is_empty() {
+        return Err(ClipboardError::NoFormat);
+    }
     #[cfg(all(unix, not(target_os = "macos")))]
     let index = {
         let _ = owner;
-        platform::write_arboard(handle, &mut offer.state, &plan)?
+        platform::write_x11(&mut offer.state, &plan)?
     };
     #[cfg(not(all(unix, not(target_os = "macos"))))]
     let index = platform::write(handle, &mut offer.state, &plan, owner)?;
-    Ok(WrittenOffer { index, image_signature: picture_signature(&plan) })
+    Ok(plan.written(index))
 }
 
 /// Whether the regular Wayland `wl_data_device` backend is active on this offer.
@@ -292,9 +269,7 @@ pub(super) fn try_wayland_write(
             return None;
         }
         let plan = Plan::new(flavors, decode);
-        let signature = picture_signature(&plan);
-        platform::try_wayland_write(&mut offer.state, &plan, owner)
-            .map(|result| result.map(|index| WrittenOffer { index, image_signature: signature }))
+        platform::try_wayland_write(&mut offer.state, &plan, owner).map(|result| result.map(|index| plan.written(index)))
     }
     #[cfg(not(all(unix, not(target_os = "macos"))))]
     {
@@ -349,7 +324,7 @@ pub(super) fn read_rtf(offer: &mut Offer, limit: u64, offered: &mut Option<Offer
 /// The clipboard's bytes of `mime` ([`SVG`], [`PDF`], [`PNG`], [`EMF`] or [`EPS`]), at most `limit` of them. `None`
 /// for any other type, and where the platform has no format for it (PDF on Windows).
 pub(super) fn read_encoded(offer: &mut Offer, mime: &str, limit: u64, offered: &mut Option<Offered>) -> Result<Option<Vec<u8>>, ClipboardError> {
-    if !(ENCODED.contains(&mime) || [PNG, EMF, EPS].contains(&mime)) {
+    if ![SVG, PDF, PNG, EMF, EPS].contains(&mime) {
         return Ok(None);
     }
     platform::encoded(&mut offer.state, mime, limit, offered)

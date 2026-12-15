@@ -1,7 +1,8 @@
 //! The offer on Windows.
 //!
-//! arboard writes first and empties the clipboard; the formats it doesn't hold are added after
-//! it without emptying, each with `clipboard-win`, SVG markup among them, and the owner marker last.
+//! A write opens the clipboard once, empties it and sets every format of every part ([`win_formats::formats`]), then
+//! the owner marker. Copied files are written by arboard (`CF_HDROP`), which empties the clipboard itself; the other
+//! formats are then added beside them in a second opening.
 //!
 //! A read checks the size the clipboard gives for a block before copying it: an enhanced metafile's
 //! records, EPS, text and the file list. Text and the file list are read here rather than through
@@ -14,26 +15,14 @@ use std::num::{NonZeroU32, NonZeroUsize};
 
 use clipboard_win::{Clipboard, EnumFormats, formats as cf, raw};
 
-use super::{
-    MAX_FILE_LIST_BYTES, Plan, Primary, arboard_write, drop_files_within, read_enhmetafile_with, read_padded, read_stable, utf16_prefix, utf16_text,
-    wrap_cf_html,
-};
-use crate::clipboard::dib::{Copied, Decoded, opaque_bmp, png_image, read_dibs, read_result};
+use super::win_formats::{self, Format, HTML_FORMAT, MATHML_FORMATS, PNG_FORMAT, RTF_FORMAT, SVG_FORMAT};
+use super::{MAX_FILE_LIST_BYTES, Plan, drop_files_within, read_enhmetafile_with, read_padded, read_stable, utf16_prefix, utf16_text};
+use crate::clipboard::backend::system_error;
+use crate::clipboard::dib::{Copied, Decoded, png_image, read_dibs, read_result};
 use crate::clipboard::types::{ClipboardError, ClipboardImage, EMF, EPS, HTML, MATHML, PNG, RTF, SVG, TEXT, URI_LIST};
 
 /// The registered format the owner marker goes under.
 const OWNER_FORMAT: &str = "Craft Clipboard Owner";
-/// RTF's registered format.
-const RTF_FORMAT: &str = "Rich Text Format";
-/// HTML's registered format (CF_HTML).
-const HTML_FORMAT: &str = "HTML Format";
-/// The encoded picture's registered format.
-const PNG_FORMAT: &str = "PNG";
-/// SVG markup's registered format, named by its MIME type as browsers and drawing programs name it.
-const SVG_FORMAT: &str = SVG;
-/// The clipboard format names for MathML that Windows programs read (W3C MathML 3 §6.2.4; Office
-/// reads and writes both).
-const MATHML_FORMATS: [&str; 2] = ["MathML", "MathML Presentation"];
 /// The registered formats EPS is read from, the first one held first.
 const EPS_FORMATS: [&str; 2] = ["Encapsulated PostScript", EPS];
 /// Most formats looked at.
@@ -63,86 +52,67 @@ fn register(name: &str) -> Option<u32> {
     raw::register_format(name).map(|format| format.get())
 }
 
-/// Adds `bytes` under the registered format `name` beside what is there. A format that can't be
-/// added is logged: what arboard wrote still carries the copy. Whether it was added.
-fn add(name: &str, bytes: &[u8]) -> bool {
-    let Some(format) = register(name) else {
-        log::warn!("clipboard: couldn't register {name}");
-        return false;
+/// Sets `bytes` under `format` beside what the open clipboard holds.
+fn set(format: Format<'_>, bytes: &[u8]) -> Result<(), String> {
+    let id = match format {
+        Format::Standard(id) => id,
+        Format::Registered(name) => register(name).ok_or_else(|| format!("couldn't register {name}"))?,
     };
-    if let Err(error) = raw::set_without_clear(format, bytes) {
-        log::warn!("clipboard: {name}: {error}");
-        return false;
-    }
-    true
+    raw::set_without_clear(id, bytes).map_err(|error| format!("{format:?}: {error}"))
+}
+
+/// Adds `bytes` under the registered format `name` beside what is there; one that can't be added is logged. Whether
+/// it was added.
+fn add(name: &str, bytes: &[u8]) -> bool {
+    set(Format::Registered(name), bytes).inspect_err(|error| log::warn!("clipboard: {error}")).is_ok()
 }
 
 pub(super) fn write(handle: &mut arboard::Clipboard, state: &mut State, plan: &Plan<'_>, owner: &[u8]) -> Result<usize, ClipboardError> {
-    // The bitmap over white is made before arboard publishes, so the clipboard is reopened as soon
-    // as arboard closes it. Only a write whose primary part is the picture adds it.
-    let opaque = match plan.primary() {
-        Some(Primary::Picture) => plan.picture.as_ref().and_then(|picture| opaque_bmp(&picture.pixels)),
-        _ => None,
-    };
-    let (index, primary) = arboard_write(handle, plan)?;
+    // Every format's bytes are made before the clipboard is opened, so it is held open only for the writes.
+    let parts: Vec<_> = plan.parts.iter().map(|part| (part.index, win_formats::formats(&part.content))).collect();
     // Until the marker is on the clipboard, `owns` can't tell and the caller compares content.
     state.unmarked = true;
-    let written = raw::seq_num();
-    let _open = match open() {
-        Ok(open) => open,
-        Err(error) => {
-            log::warn!("clipboard: couldn't open it to add formats beside arboard's: {error}");
-            return Ok(index);
+    let mut first = None;
+    let _open = match plan.files() {
+        Some((index, paths)) => {
+            handle.set().file_list(paths).map_err(system_error)?;
+            first = Some(index);
+            let written = raw::seq_num();
+            let open = match open() {
+                Ok(open) => open,
+                Err(error) => {
+                    log::warn!("clipboard: couldn't open it to add formats beside the file list: {error}");
+                    return Ok(index);
+                }
+            };
+            // Another app wrote after arboard's file list: its contents get none of ours.
+            if raw::seq_num() != written {
+                log::warn!("clipboard: changed by another app before the formats beside the file list were added");
+                return Ok(index);
+            }
+            open
+        }
+        None => {
+            let open = open()?;
+            raw::empty().map_err(|error| ClipboardError::Other(error.to_string()))?;
+            open
         }
     };
-    // Another app wrote between arboard's write and this one: its contents get none of ours.
-    if raw::seq_num() != written {
-        log::warn!("clipboard: changed by another app before the other formats were added");
-        return Ok(index);
-    }
-    match primary {
-        Primary::Rich => {
-            if let Some(rtf) = &plan.rtf {
-                // NUL-terminated, as is usual.
-                let bytes: Vec<u8> = rtf.text.as_bytes().iter().copied().chain(std::iter::once(0)).collect();
-                add(RTF_FORMAT, &bytes);
-            }
-            if let Some(mathml) = &plan.mathml {
-                // UTF-16LE text with its terminating NUL, as Windows text formats have.
-                let bytes: Vec<u8> = mathml.text.encode_utf16().chain(std::iter::once(0)).flat_map(u16::to_le_bytes).collect();
-                for name in MATHML_FORMATS {
-                    add(name, &bytes);
+    let mut failed = None;
+    for (index, formats) in &parts {
+        for (format, bytes) in formats {
+            match set(*format, bytes) {
+                Ok(()) => first = Some(first.map_or(*index, |first: usize| first.min(*index))),
+                Err(error) => {
+                    log::warn!("clipboard: {error}");
+                    failed = Some(error);
                 }
             }
         }
-        Primary::Picture => {
-            if let Some(picture) = &plan.picture {
-                if let Some(png) = picture.png {
-                    add(PNG_FORMAT, png);
-                }
-                // The bitmap over white as `CF_DIB` (the BMP without its 14-byte file header), for apps
-                // that read arboard's `CF_DIBV5` alpha as black.
-                if let Some(dib) = opaque.as_deref().and_then(|bmp| bmp.get(14..))
-                    && let Err(error) = raw::set_without_clear(cf::CF_DIB, dib)
-                {
-                    log::warn!("clipboard: CF_DIB: {error}");
-                }
-            }
-            if let Some(html) = &plan.html {
-                add(HTML_FORMAT, &wrap_cf_html(&html.text));
-            }
-        }
-        // arboard's file list is the whole copy.
-        Primary::Files => {}
     }
-    // Windows has no standard PDF format, so a PDF is not added.
-    if primary != Primary::Files
-        && let Some(svg) = plan.encoded.iter().find(|encoded| encoded.mime == SVG)
-    {
-        add(SVG_FORMAT, svg.data);
-    }
+    let Some(first) = first else { return Err(failed.map_or(ClipboardError::NoFormat, ClipboardError::Other)) };
     state.unmarked = !add(OWNER_FORMAT, owner);
-    Ok(index)
+    Ok(first)
 }
 
 pub(super) fn rtf(_state: &mut State, limit: u64, _offered: &mut Option<super::Offered>) -> Result<Option<Vec<u8>>, ClipboardError> {

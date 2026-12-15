@@ -1,7 +1,39 @@
-//! The offer's format boundary: the CF_HTML header, the flavours added beside arboard's and the
+//! The offer's format boundary: the CF_HTML header, the parts of a write and each platform's names for them, and the
 //! padding after a block read back.
 
-use super::wrap_cf_html;
+use super::{Content, Plan, wrap_cf_html};
+use crate::clipboard::types::{ClipboardImage, Flavor};
+
+/// Each part of `plan` as the index of its flavour and the MIME type of what it holds (`files`, `picture`).
+fn parts<'a>(plan: &'a Plan<'_>) -> Vec<(usize, &'a str)> {
+    plan.parts
+        .iter()
+        .map(|part| {
+            let kind = match &part.content {
+                Content::Bytes { mime, .. } => mime,
+                Content::Picture(_) => "picture",
+                Content::Files(_) => "files",
+            };
+            (part.index, kind)
+        })
+        .collect()
+}
+
+/// A 2×1 bitmap with one half-transparent pixel.
+fn pixels() -> ClipboardImage {
+    ClipboardImage { width: 2, height: 1, rgba: vec![255, 0, 0, 255, 0, 0, 255, 128] }
+}
+
+/// The PNG of [`pixels`].
+fn png() -> Vec<u8> {
+    crate::clipboard::dib::png(&pixels()).expect("PNG")
+}
+
+/// The app's decoder for [`png`].
+fn decode(png: &[u8]) -> Option<ClipboardImage> {
+    let image = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?.into_rgba8();
+    Some(ClipboardImage { width: image.width(), height: image.height(), rgba: image.into_raw() })
+}
 
 fn field(data: &[u8], name: &str) -> usize {
     let at = data.windows(name.len()).position(|window| window == name.as_bytes()).expect("field") + name.len();
@@ -42,58 +74,158 @@ fn rtf_target_prefers_text_rtf() {
 
 // Copied files reach the system clipboard as a file list holding the same paths, spaces and
 // non-ASCII names included; a URI that names no local file is never written as one, and a list
-// with no file in it leaves the write to the next flavour.
+// with no file in it is left out of the write.
 #[test]
 fn a_file_list_is_written_as_files() {
-    use super::{Plan, Primary};
-    use crate::clipboard::types::{Flavor, URI_LIST};
+    use crate::clipboard::types::{TEXT, URI_LIST};
 
     let paths = vec![std::env::temp_dir().join("a b#1.pdf"), std::env::temp_dir().join("café 100%.png")];
     let flavors = [Flavor::files(&paths), Flavor::text("names")];
     let plan = Plan::new(&flavors, None);
-    assert_eq!(plan.primary(), Some(Primary::Files));
-    assert_eq!(plan.files.as_ref().map(|files| (files.index, files.paths.clone())), Some((0, paths.clone())));
+    assert_eq!(parts(&plan), [(0, "files"), (1, TEXT)]);
+    assert!(matches!(&plan.parts[0].content, Content::Files(files) if *files == paths));
 
     let mut mixed = b"# copied\r\nhttps://example.com/a.pdf\r\n".to_vec();
     mixed.extend(Flavor::files(&paths[..1]).data);
     let flavors = [Flavor::new(URI_LIST, mixed)];
     let plan = Plan::new(&flavors, None);
-    assert_eq!(plan.primary(), Some(Primary::Files));
-    assert_eq!(plan.files.as_ref().map(|files| files.paths.clone()), Some(paths[..1].to_vec()));
+    assert!(matches!(&plan.parts[..], [part] if matches!(&part.content, Content::Files(files) if files[..] == paths[..1])));
 
     let flavors = [Flavor::new(URI_LIST, b"https://example.com/a.pdf\r\n".to_vec()), Flavor::text("names")];
-    let plan = Plan::new(&flavors, None);
-    assert!(plan.files.is_none());
-    assert_eq!(plan.primary(), Some(Primary::Rich));
-    assert_eq!(plan.text.as_ref().map(|text| text.index), Some(1));
+    assert_eq!(parts(&Plan::new(&flavors, None)), [(1, TEXT)]);
 
-    // Text put first stays the write's shape even with files beside it.
+    // Text put first stays first, with the files beside it.
     let flavors = [Flavor::text("names"), Flavor::files(&paths)];
-    assert_eq!(Plan::new(&flavors, None).primary(), Some(Primary::Rich));
+    assert_eq!(parts(&Plan::new(&flavors, None)), [(0, TEXT), (1, "files")]);
 }
 
-// A copy's SVG and PDF go beside its bitmap or text with their own bytes, and never decide the
-// shape of the write: a copy of only SVG and PDF has nothing for arboard to write.
+// A write keeps every flavour the platforms carry, in the caller's order, whichever comes first: text and a bitmap
+// both stay, as do the SVG and PDF beside them. Only the first flavour of each type is taken, and a type no platform
+// carries, an app's own among them, is left out without stopping the write.
 #[test]
-fn svg_and_pdf_go_beside_the_bitmap_or_text() {
-    use super::{Plan, Primary};
-    use crate::clipboard::types::{Flavor, PDF, SVG};
+fn every_flavour_is_kept_in_the_callers_order() {
+    use crate::clipboard::types::{EMF, PDF, PNG, SVG, TEXT};
 
-    let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec();
-    let pdf = b"%PDF-1.7\n".to_vec();
-    let flavors = [Flavor::new(SVG, svg.clone()), Flavor::new(PDF, pdf.clone()), Flavor::text("x")];
-    let plan = Plan::new(&flavors, None);
-    assert_eq!(plan.primary(), Some(Primary::Rich));
-    assert_eq!(plan.text.as_ref().map(|text| text.index), Some(2));
-    let encoded: Vec<(&str, &[u8])> = plan.encoded.iter().map(|encoded| (encoded.mime, encoded.data)).collect();
-    assert_eq!(encoded, vec![(SVG, svg.as_slice()), (PDF, pdf.as_slice())]);
+    let svg = Flavor::new(SVG, b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec());
+    let pdf = Flavor::new(PDF, b"%PDF-1.7\n".to_vec());
+    let flavors = [Flavor::text("x"), Flavor::new(PNG, png()), svg.clone(), pdf.clone()];
+    let plan = Plan::new(&flavors, Some(&(Box::new(decode) as super::Decode)));
+    assert_eq!(parts(&plan), [(0, TEXT), (1, "picture"), (2, SVG), (3, PDF)]);
+    assert_eq!(plan.written(0).image_signature, None, "text first: content is compared by the text");
 
-    // The PDF given first still follows the SVG, and only the first of each type is taken.
-    let flavors = [Flavor::new(PDF, pdf.clone()), Flavor::new(SVG, svg.clone()), Flavor::new(SVG, b"<svg/>".to_vec())];
+    let flavors = [Flavor::rgba8(&pixels()), Flavor::text("x"), svg.clone(), pdf.clone(), Flavor::new(SVG, b"<svg/>".to_vec())];
     let plan = Plan::new(&flavors, None);
-    assert_eq!(plan.primary(), None);
-    let encoded: Vec<(&str, &[u8])> = plan.encoded.iter().map(|encoded| (encoded.mime, encoded.data)).collect();
-    assert_eq!(encoded, vec![(SVG, svg.as_slice()), (PDF, pdf.as_slice())]);
+    assert_eq!(parts(&plan), [(0, "picture"), (1, TEXT), (2, SVG), (3, PDF)]);
+    let image = pixels();
+    assert_eq!(plan.written(0).image_signature, Some(super::image_signature(image.width, image.height, &image.rgba)));
+    assert!(matches!(&plan.parts[2].content, Content::Bytes { data, .. } if *data == svg.data.as_slice()));
+
+    // The PNG and the pixels are one part, at the first of them; a PNG no decoder reads is still offered as it is.
+    let flavors = [Flavor::new(PNG, b"given".to_vec()), Flavor::text("x"), Flavor::rgba8(&pixels())];
+    let plan = Plan::new(&flavors, None);
+    assert_eq!(parts(&plan), [(0, "picture"), (1, TEXT)]);
+    assert!(matches!(&plan.parts[0].content, Content::Picture(picture) if picture.png == Some(&b"given"[..]) && picture.pixels.is_some()));
+    let flavors = [Flavor::new(PNG, b"given".to_vec())];
+    let plan = Plan::new(&flavors, None);
+    assert!(matches!(&plan.parts[..], [part] if matches!(&part.content, Content::Picture(picture) if picture.pixels.is_none())));
+    assert_eq!(plan.written(0).image_signature, None);
+
+    let flavors = [Flavor::new("application/x-app-fragment", b"{}".to_vec()), Flavor::new(EMF, b"emf".to_vec()), Flavor::text("x")];
+    assert_eq!(parts(&Plan::new(&flavors, None)), [(2, TEXT)]);
+    let flavors = [Flavor::new("application/x-app-fragment", b"{}".to_vec())];
+    assert!(Plan::new(&flavors, None).parts.is_empty());
+}
+
+// On macOS every part goes on the one pasteboard item in the caller's order: text and markup as strings, the rest as
+// data, MathML under both of its types, and a bitmap as the caller's PNG and as a TIFF of its pixels that reads back
+// as them. Copied files are arboard's to write.
+#[test]
+fn the_pasteboard_gets_every_part_under_its_types() {
+    use super::pasteboard::{Item, items, tiff};
+    use crate::clipboard::types::{HTML, MATHML, PDF, PNG, RTF, SVG};
+
+    let flavors = [
+        Flavor::text("x"),
+        Flavor::new(HTML, b"<b>x</b>".to_vec()),
+        Flavor::new(RTF, b"{\\rtf1 x}".to_vec()),
+        Flavor::new(MATHML, b"<math/>".to_vec()),
+        Flavor::new(SVG, b"<svg/>".to_vec()),
+        Flavor::new(PDF, b"%PDF".to_vec()),
+        Flavor::new(PNG, b"given".to_vec()),
+        Flavor::rgba8(&pixels()),
+        Flavor::files(&[std::env::temp_dir().join("a.txt")]),
+    ];
+    let plan = Plan::new(&flavors, None);
+    let types: Vec<(&str, bool)> =
+        plan.parts.iter().flat_map(|part| items(&part.content)).map(|(name, item)| (name, matches!(item, Item::String(_)))).collect();
+    assert_eq!(
+        types,
+        [
+            ("public.utf8-plain-text", true),
+            ("public.html", true),
+            ("public.rtf", false),
+            ("public.mathml.presentation", true),
+            ("public.mathml", true),
+            ("public.svg-image", false),
+            ("com.adobe.pdf", false),
+            ("public.png", false),
+            ("public.tiff", false),
+        ]
+    );
+
+    let image = pixels();
+    let tiff = tiff(&image).expect("TIFF");
+    let read = craft_tiff::Tiff::parse(&tiff).expect("a TIFF");
+    let info = read.ifds[0].image().expect("an image");
+    let strips: Vec<u8> =
+        info.chunks(tiff.len() as u64).iter().flat_map(|chunk| craft_tiff::image::chunk_bytes(&tiff, chunk).expect("strip").to_vec()).collect();
+    assert_eq!((info.width, info.height, strips), (image.width, image.height, image.rgba.clone()));
+    assert_eq!(read.find(craft_tiff::tags::EXTRA_SAMPLES).and_then(|entry| entry.value.get_u64(0)), Some(2), "straight alpha");
+}
+
+// On Windows every part goes in the caller's order under its formats: text as UTF-16 with its NUL, HTML with its
+// CF_HTML header, and a bitmap as PNG (encoded when the caller gave pixels only), as CF_DIBV5 that reads back as its
+// pixels, and over white as CF_DIB. A PDF has no Windows format, and copied files are arboard's to write.
+#[test]
+fn windows_gets_every_part_under_its_formats() {
+    use super::win_formats::{CF_UNICODETEXT, Format, formats};
+    use crate::clipboard::dib::{CF_DIB, CF_DIBV5, Decoded, dib_image};
+    use crate::clipboard::types::{HTML, MATHML, PDF, RTF, SVG};
+
+    let flavors = [
+        Flavor::rgba8(&pixels()),
+        Flavor::text("x"),
+        Flavor::new(HTML, b"<b>x</b>".to_vec()),
+        Flavor::new(RTF, b"{\\rtf1 x}".to_vec()),
+        Flavor::new(MATHML, b"<math/>".to_vec()),
+        Flavor::new(SVG, b"<svg/>".to_vec()),
+        Flavor::new(PDF, b"%PDF".to_vec()),
+        Flavor::files(&[std::env::temp_dir().join("a.txt")]),
+    ];
+    let plan = Plan::new(&flavors, None);
+    let written: Vec<(Format<'_>, Vec<u8>)> =
+        plan.parts.iter().flat_map(|part| formats(&part.content)).map(|(format, bytes)| (format, bytes.into_owned())).collect();
+    let names: Vec<Format<'_>> = written.iter().map(|(format, _)| *format).collect();
+    assert_eq!(
+        names,
+        [
+            Format::Registered("PNG"),
+            Format::Standard(CF_DIBV5),
+            Format::Standard(CF_DIB),
+            Format::Standard(CF_UNICODETEXT),
+            Format::Registered("HTML Format"),
+            Format::Registered("Rich Text Format"),
+            Format::Registered("MathML"),
+            Format::Registered("MathML Presentation"),
+            Format::Registered("image/svg+xml"),
+        ]
+    );
+    let bytes = |format: Format<'_>| written.iter().find(|(held, _)| *held == format).map(|(_, bytes)| bytes.as_slice()).expect("format");
+    assert_eq!(decode(bytes(Format::Registered("PNG"))), Some(pixels()), "the pixels encoded");
+    assert!(matches!(dib_image(bytes(Format::Standard(CF_DIBV5)), 1 << 20), Decoded::Image(image) if image == pixels()));
+    assert!(matches!(dib_image(bytes(Format::Standard(CF_DIB)), 1 << 20), Decoded::Image(image) if image.rgba.chunks(4).all(|px| px[3] == 255)));
+    assert_eq!(bytes(Format::Standard(CF_UNICODETEXT)), [b'x', 0, 0, 0]);
+    assert_eq!(bytes(Format::Registered("Rich Text Format")).last(), Some(&0));
 }
 
 // A clipboard block read back can be longer than what was written: the PNG ends at its IEND chunk
@@ -286,7 +418,6 @@ fn a_read_finds_the_offered_spelling_of_a_type() {
 #[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn a_wayland_bitmap_from_pixels_keeps_its_svg_and_pdf() {
-    use super::Plan;
     use super::unix::wayland_offer;
     use crate::clipboard::types::{ClipboardImage, Flavor, PDF, PNG, SVG};
 
@@ -306,6 +437,66 @@ fn a_wayland_bitmap_from_pixels_keeps_its_svg_and_pdf() {
     let flavors = [Flavor::rgba8(&image), Flavor::new(PNG, b"given".to_vec()), svg, pdf];
     let (_, offer) = wayland_offer(&Plan::new(&flavors, None), b"owner").expect("offer").expect("a Wayland offer");
     assert_eq!(offer[0], (PNG, b"given".to_vec()));
+}
+
+// A Wayland and an X11 copy offer every part in the caller's order, each with its own bytes: the text under every
+// plain-text name (never the SVG markup it may look like), HTML, RTF, MathML, the PNG of the pixels, SVG, PDF and the
+// file list, and leave out a type no platform carries. Wayland adds GNOME Files' list and the owner marker.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_unix_copy_offers_every_part() {
+    /// The names an offer holds, in order.
+    fn names<'a>(offer: &[(&'a str, Vec<u8>)]) -> Vec<&'a str> {
+        offer.iter().map(|&(name, _)| name).collect()
+    }
+
+    use super::unix::{wayland_offer, x11_offer};
+    use crate::clipboard::types::{GNOME_COPIED_FILES, HTML, MATHML, PDF, PNG, RTF, SVG, URI_LIST};
+
+    let dir = crate::temp::TempDir::new("craft-clipboard-every-part").unwrap();
+    let file = dir.path().join("a b.txt");
+    std::fs::write(&file, "x").unwrap();
+    let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec();
+    let flavors = [
+        Flavor::new("application/x-app-fragment", b"{}".to_vec()),
+        Flavor::text("<svg/>"),
+        Flavor::new(HTML, b"<b>x</b>".to_vec()),
+        Flavor::new(RTF, b"{\\rtf1 x}".to_vec()),
+        Flavor::new(MATHML, b"<math/>".to_vec()),
+        Flavor::rgba8(&pixels()),
+        Flavor::new(SVG, svg.clone()),
+        Flavor::new(PDF, b"%PDF".to_vec()),
+        Flavor::files(std::slice::from_ref(&file)),
+    ];
+    let plan = Plan::new(&flavors, None);
+    let served = |offer: &[(&str, Vec<u8>)], name: &str| offer.iter().find(|&&(held, _)| held == name).map(|(_, data)| data.clone());
+    let plain = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", "TEXT"];
+    let x11: Vec<&str> = plain.into_iter().chain([HTML, RTF, MATHML, PNG, SVG, PDF, URI_LIST]).collect();
+
+    let (first, offer) = wayland_offer(&plan, b"owner").unwrap().expect("a Wayland offer");
+    assert_eq!(first, 1);
+    let wayland: Vec<&str> = x11.iter().copied().chain([GNOME_COPIED_FILES, "application/x-craft-clipboard-owner"]).collect();
+    assert_eq!(names(&offer), wayland);
+    for name in plain {
+        assert_eq!(served(&offer, name).as_deref(), Some(&b"<svg/>"[..]), "{name}");
+    }
+    assert_eq!(served(&offer, SVG), Some(svg.clone()));
+    assert_eq!(served(&offer, PNG).and_then(|png| decode(&png)), Some(pixels()));
+
+    let (first, offer, files) = x11_offer(&plan).unwrap();
+    assert_eq!(first, 1);
+    assert_eq!(names(&offer), x11);
+    assert_eq!(served(&offer, SVG), Some(svg));
+    assert_eq!(files, Some(vec![file.canonicalize().unwrap()]));
+
+    // Without text, a copy that holds a bitmap offers no plain text, and one holding only types no platform carries
+    // offers nothing.
+    let flavors = [Flavor::rgba8(&pixels()), Flavor::new(PDF, b"%PDF".to_vec())];
+    let (_, offer) = wayland_offer(&Plan::new(&flavors, None), b"owner").unwrap().expect("a Wayland offer");
+    assert_eq!(names(&offer), [PNG, PDF, "application/x-craft-clipboard-owner"]);
+    let flavors = [Flavor::new("application/x-app-fragment", b"{}".to_vec())];
+    assert!(wayland_offer(&Plan::new(&flavors, None), b"owner").unwrap().is_none());
+    assert!(matches!(x11_offer(&Plan::new(&flavors, None)), Err(crate::clipboard::types::ClipboardError::NoFormat)));
 }
 
 // An X11 transfer sent in pieces (INCR) is read until its empty piece, and a piece that would take
@@ -382,7 +573,6 @@ fn eps_on_offer_is_available_on_every_platform() {
 #[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn a_wayland_offer_serves_plain_text_from_the_text_only() {
-    use super::Plan;
     use super::unix::wayland_offer;
     use crate::clipboard::types::{ClipboardImage, Flavor, HTML, SVG};
 
@@ -404,13 +594,12 @@ fn a_wayland_offer_serves_plain_text_from_the_text_only() {
     }
 }
 
-// A Wayland picture copy with RTF or MathML but no text or HTML does not offer RTF or MathML and
-// must not serve their raw markup under the plain-text names, while a non-picture copy with RTF
-// or MathML still falls back to it.
+// A Wayland picture copy with RTF or MathML but no text or HTML offers the RTF or MathML under its own type and
+// never serves its raw markup under the plain-text names, while a non-picture copy with RTF or MathML still falls
+// back to it.
 #[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn a_wayland_picture_with_rtf_or_mathml_offers_no_plain_text() {
-    use super::Plan;
     use super::unix::wayland_offer;
     use crate::clipboard::types::{ClipboardImage, Flavor, MATHML, RTF};
 
@@ -421,16 +610,16 @@ fn a_wayland_picture_with_rtf_or_mathml_offers_no_plain_text() {
     let mathml = Flavor::new(MATHML, b"<math><mi>x</mi></math>".to_vec());
 
     for extra in [rtf.clone(), mathml.clone()] {
-        let flavors = [Flavor::rgba8(&image), extra];
+        let flavors = [Flavor::rgba8(&image), extra.clone()];
         let (_, offer) = wayland_offer(&Plan::new(&flavors, None), b"owner").expect("offer").expect("a Wayland offer");
-        assert_eq!(served(&offer, RTF), None);
-        assert_eq!(served(&offer, MATHML), None);
+        assert_eq!(served(&offer, &extra.mime), Some(extra.data));
         for name in plain_names {
             assert_eq!(served(&offer, name), None, "{name}");
         }
     }
 
-    let (_, offer) = wayland_offer(&Plan::new(&[rtf], None), b"owner").expect("offer").expect("a Wayland offer");
+    let flavors = [rtf];
+    let (_, offer) = wayland_offer(&Plan::new(&flavors, None), b"owner").expect("offer").expect("a Wayland offer");
     assert_eq!(served(&offer, RTF).as_deref(), Some(&b"{\\rtf1 hi}"[..]));
     for name in plain_names {
         assert_eq!(served(&offer, name).as_deref(), Some(&b"{\\rtf1 hi}"[..]), "{name}");
@@ -656,8 +845,7 @@ fn macos_reads_eps_under_its_pasteboard_type() {
 #[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn portal_key_validation_and_wayland_file_offer_and_limits() {
-    use super::Plan;
-    use super::unix::{build_wayland_offer, limit_types, offered_has, offered_name, parse_portal_key, wayland_offer};
+    use super::unix::{limit_types, offered_has, offered_name, parse_portal_key, wayland_offer};
     use crate::clipboard::types::{Flavor, GNOME_COPIED_FILES, PORTAL_FILE_TRANSFER, URI_LIST};
 
     assert_eq!(parse_portal_key(b"  42  ").as_deref(), Some("42"));
@@ -669,9 +857,7 @@ fn portal_key_validation_and_wayland_file_offer_and_limits() {
 
     let paths = vec![std::path::PathBuf::from("/tmp/example file.txt")];
     let flavors = [Flavor::files(&paths)];
-    let plan = Plan::new(&flavors, None);
-    assert!(wayland_offer(&plan, b"owner").unwrap().is_none(), "data-control leaves file lists to arboard");
-    let (first, offer) = build_wayland_offer(&plan, b"owner", true).unwrap().expect("wl_data_device includes file lists");
+    let (first, offer) = wayland_offer(&Plan::new(&flavors, None), b"owner").unwrap().expect("a Wayland offer of the file list");
     assert_eq!(first, 0);
     assert!(offer.iter().any(|(mime, data)| *mime == URI_LIST && data == b"file:///tmp/example%20file.txt\r\n"));
     assert!(offer.iter().any(|(mime, data)| *mime == GNOME_COPIED_FILES && data == b"copy\nfile:///tmp/example%20file.txt\r\n"));

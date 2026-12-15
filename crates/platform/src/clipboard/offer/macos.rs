@@ -1,14 +1,15 @@
 //! The offer on macOS.
 //!
-//! arboard writes first (it clears the pasteboard); the types it doesn't hold are added to the
-//! item it wrote, SVG and PDF included. The pasteboard's change count after the write tells a later
-//! call whether the copy is still ours, so no marker is written.
+//! A write clears the pasteboard and sets every type of every part ([`items`]) on its one item. Copied files are
+//! written by arboard, one item per file, and the other types are set on the first of them. The pasteboard's change
+//! count after the write tells a later call whether the copy is still ours, so no marker is written.
 
 use objc2_app_kit::NSPasteboard;
 use objc2_foundation::{NSData, NSString};
 
-use super::pasteboard::{MATHML_TYPES, PNG_TYPE, RTF_TYPE, mime, pasteboard_type};
-use super::{Plan, Primary, arboard_write};
+use super::Plan;
+use super::pasteboard::{Item, RTF_TYPE, items, mime, pasteboard_type};
+use crate::clipboard::backend::system_error;
 use crate::clipboard::types::{ClipboardError, RTF};
 
 /// Most types looked at.
@@ -31,48 +32,39 @@ impl State {
 }
 
 pub(super) fn write(handle: &mut arboard::Clipboard, state: &mut State, plan: &Plan<'_>, _owner: &[u8]) -> Result<usize, ClipboardError> {
-    let (index, primary) = arboard_write(handle, plan)?;
     let board = NSPasteboard::generalPasteboard();
-    // A type that can't be added is logged: what arboard wrote still carries the copy.
-    let data = |name: &str, bytes: &[u8]| {
-        if !board.setData_forType(Some(&NSData::with_bytes(bytes)), &NSString::from_str(name)) {
-            log::warn!("clipboard: couldn't add {name}");
+    let mut first = None;
+    match plan.files() {
+        Some((index, paths)) => {
+            handle.set().file_list(paths).map_err(system_error)?;
+            first = Some(index);
         }
-    };
-    let string = |name: &str, text: &str| {
-        if !board.setString_forType(&NSString::from_str(text), &NSString::from_str(name)) {
-            log::warn!("clipboard: couldn't add {name}");
-        }
-    };
-    match primary {
-        Primary::Rich => {
-            if let Some(rtf) = &plan.rtf {
-                data(RTF_TYPE, rtf.text.as_bytes());
-            }
-            if let Some(mathml) = &plan.mathml {
-                for name in MATHML_TYPES {
-                    string(name, &mathml.text);
-                }
-            }
-        }
-        Primary::Picture => {
-            if let Some(png) = plan.picture.as_ref().and_then(|picture| picture.png) {
-                data(PNG_TYPE, png);
-            }
-            if let Some(html) = &plan.html {
-                string("public.html", &html.text);
-            }
-        }
-        // arboard's file list is the whole copy.
-        Primary::Files => {}
-    }
-    if primary != Primary::Files {
-        for encoded in &plan.encoded {
-            data(pasteboard_type(encoded.mime).unwrap_or(encoded.mime), encoded.data);
+        None => {
+            board.clearContents();
         }
     }
+    let mut failed = false;
+    for part in &plan.parts {
+        for (name, item) in items(&part.content) {
+            let set = match &item {
+                Item::String(text) => board.setString_forType(&NSString::from_str(text), &NSString::from_str(name)),
+                Item::Data(bytes) => board.setData_forType(Some(&NSData::with_bytes(bytes)), &NSString::from_str(name)),
+            };
+            if set {
+                first = Some(first.map_or(part.index, |first: usize| first.min(part.index)));
+            } else {
+                log::warn!("clipboard: couldn't set {name}");
+                failed = true;
+            }
+        }
+    }
+    let first = match first {
+        Some(first) => first,
+        None if failed => return Err(ClipboardError::Other("the pasteboard took none of the copy's types".to_owned())),
+        None => return Err(ClipboardError::NoFormat),
+    };
     state.change = Some(board.changeCount());
-    Ok(index)
+    Ok(first)
 }
 
 /// The pasteboard's data of type `name`, at most `limit` bytes of it.
