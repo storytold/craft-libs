@@ -394,18 +394,18 @@ impl<'a, P: Clone + Send + Sync + 'static> SwatchPair<'a, P> {
     /// end, over the wells or under them.
     fn button_rects(&self, style: &SwatchPairStyle, size: Vec2) -> [Rect; 2] {
         let width = self.width_at(style, size);
-        // Two buttons share the pair's width: a theme whose control icon is wider than half the pair shrinks them so
-        // their hit targets do not overlap.
-        let buttons = self.button_side(style, size).min(width / 2.0);
+        let buttons = self.button_side(style, size);
         let side = Vec2::splat(buttons);
         let (well, step) = self.fitted(style, size);
         let top = if style.buttons_below { well + step + 2.0 * self.edge(style) } else { 0.0 };
         [Rect::from_min_size(pos2(0.0, top), side), Rect::from_min_size(pos2(width - buttons, top), side)]
     }
 
-    /// The side of a button in `size`: it shrinks with the wells and does not grow with them.
+    /// The side of a button in `size`: it shrinks with the wells and does not grow with them. Two buttons share the
+    /// pair's width: a theme whose control icon is wider than half the pair shrinks them so their hit targets do not
+    /// overlap. The wells' offset and the pair's height use this side too, so no strip is left under or over the buttons.
     fn button_side(&self, style: &SwatchPairStyle, size: Vec2) -> f32 {
-        style.buttons * self.scale(style, size).min(1.0)
+        (style.buttons * self.scale(style, size).min(1.0)).min(self.width_at(style, size) / 2.0)
     }
 
     /// The pair's width in `room`: the wells' full width, or `room` where it is narrower or the pair fills its width.
