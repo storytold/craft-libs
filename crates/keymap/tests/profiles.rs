@@ -49,3 +49,15 @@ fn profiles_copy_built_ins_on_edit_and_round_trip_as_json() {
     assert_eq!(junk.sets()["ok"].get("a"), Some(&["A".to_string()][..]));
     assert!(text.contains(r#""overrides":[{"command":"edit.copy","keys":[]}]"#), "{text}");
 }
+
+#[test]
+fn unique_shortcut_name_checks_collisions_after_truncation() {
+    let prefix = "界".repeat(craft_keymap::MAX_SET_NAME);
+    let long = format!("{prefix} extra");
+    assert_eq!(Profiles::default().unique(&long, &[]).unwrap(), prefix);
+    let mut profiles = Profiles::default();
+    profiles.save_as(&prefix, Overrides::new(), &[]).unwrap();
+    let offered = profiles.unique(&long, &[]).unwrap();
+    assert!(!profiles.taken(&offered, &[]));
+    assert!(offered.chars().count() <= craft_keymap::MAX_SET_NAME);
+}

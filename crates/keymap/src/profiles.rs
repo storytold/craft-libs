@@ -394,6 +394,8 @@ impl Profiles {
         if self.sets.len() >= MAX_SETS {
             return Err(ProfileError::TooMany);
         }
+        let candidate: String = base.chars().take(MAX_SET_NAME).collect();
+        let base = candidate.trim_end();
         if !self.taken(base, builtins) {
             return Ok(base.to_string());
         }

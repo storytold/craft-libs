@@ -218,3 +218,23 @@ fn switching_away_from_a_modified_set_asks_to_save_first() {
     rig.answer("Create");
     assert_eq!(rig.active_set().as_deref(), Some("Other"), "the offered name is accepted as it stands");
 }
+
+#[trial]
+fn refused_switch_does_not_save_a_copy_or_change_the_active_set() {
+    let mut profiles = Profiles::default();
+    profiles.save_as("fixture defaults", Overrides::new(), &[]).unwrap();
+    profiles.save_as("Mine", Overrides::new(), &[]).unwrap();
+    let mut rig = Rig::mac_with_sets(profiles);
+    rig.click("Save: ⌘S");
+    rig.press(Modifiers::NONE, Key::F2);
+    rig.choose("Set:", "fixture defaults");
+    rig.answer("Yes");
+    rig.answer("Create");
+    assert_eq!(rig.active_set().as_deref(), Some("Mine"));
+    assert!(rig.has("Name:"));
+    assert_eq!(rig.bindings("file.save"), ["F2"]);
+    let shared = rig.shared.borrow();
+    let profiles = &shared.sets.as_ref().unwrap().0;
+    assert!(profiles.sets().contains_key("fixture defaults"));
+    assert!(!profiles.sets().contains_key("Mine Copy"));
+}
