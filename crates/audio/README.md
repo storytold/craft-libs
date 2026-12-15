@@ -132,6 +132,11 @@ that were damaged and replaced by silence of their length. A FLAC frame whose ch
 dropped by the demuxer; the jump in the timestamps shows it, and the lost frames are silence too (one
 count per run of them), so the audio after them stays in place.
 
+For a raw MP1/MP2/MP3, ADTS or AC-3 stream, `info.stream_end` says where the last whole frame ends
+and what follows it before the tags at the end of the file (an APEv2 tag, an ID3v1 tag): nothing,
+a frame cut short (its declared and available bytes), zero padding, or unknown bytes. Those bytes are
+never decoded and are not counted in `damaged`, so a checker can choose its own policy for them.
+
 ### Choose a track
 
 ```rust

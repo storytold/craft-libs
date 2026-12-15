@@ -735,6 +735,49 @@ pub struct AudioInfo {
     /// their length), and runs of FLAC frames lost to a failed checksum, counted as audio is decoded: by [`decode`] for the whole file, and so far by
     /// a [`Decoder`]. 0 from [`probe`] when it read only headers.
     pub damaged: u64,
+    /// How a raw stream of self-delimiting frames (MP1, MP2 or MP3, ADTS AAC, AC-3 or E-AC-3)
+    /// ends after its last whole frame, for callers that check files: playback, `frames` and
+    /// `damaged` do not depend on it. `None` for other containers and for streams decoded through
+    /// symphonia.
+    pub stream_end: Option<StreamEnd>,
+}
+
+/// Where a raw stream's last whole frame ends, and what the bytes after it hold. The bytes after
+/// the last whole frame are never decoded.
+///
+/// `#[non_exhaustive]`: fields may be added, so it is only built by this crate.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct StreamEnd {
+    /// The byte offset just past the last whole frame.
+    pub frames_end: u64,
+    /// What the bytes from `frames_end` to `tags_start` hold.
+    pub tail: StreamTail,
+    /// The byte offset where the tags recognized at the end of the file start (an APEv2 tag, then
+    /// an ID3v1 tag); the file's length when there are none.
+    pub tags_start: u64,
+}
+
+/// What lies between a raw stream's last whole frame and the tags at the end of the file.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum StreamTail {
+    /// Nothing: the last whole frame ends where the tags, or the file, do.
+    Empty,
+    /// A frame header at [`StreamEnd::frames_end`] that declares `declared` bytes, of which only
+    /// `available` are left: the stream was cut short.
+    CutShortFrame {
+        /// The frame's length, as its header gives it.
+        declared: u64,
+        /// The bytes left for it.
+        available: u64,
+    },
+    /// Only zero bytes, as padding.
+    Zeros,
+    /// Bytes that are none of these.
+    Unknown,
 }
 
 impl AudioInfo {
@@ -749,7 +792,7 @@ impl AudioInfo {
         frames: u64,
     ) -> AudioInfo {
         let channels = layout.channels();
-        AudioInfo { container, codec, sample_format, sample_rate, channels, layout, frames, bwf: None, damaged: 0 }
+        AudioInfo { container, codec, sample_format, sample_rate, channels, layout, frames, bwf: None, damaged: 0, stream_end: None }
     }
 
     /// Duration in seconds.
