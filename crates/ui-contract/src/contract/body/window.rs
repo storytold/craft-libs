@@ -475,6 +475,7 @@ impl BodyHooks<'_> {
             let (size_x, size_y) = size_edges(overlay.resize.edges, Pinned::of(overlay, &ctx, id, rtl));
             // A fitted saved size is only materialized after a keyboard step actually changes its displayed geometry.
             // Until then the stored placement remains intact, and Escape still restores that exact placement.
+            let remembered_size = current.size;
             let mut placement = current;
             let mut fitted_baseline = fit_saved_size && placement == mode.restore;
             let mut fitted_move = (fit_saved_size && kind == WindowModeKind::Move).then_some(rect);
@@ -498,8 +499,8 @@ impl BodyHooks<'_> {
                             WindowModeKind::Size => limits.resized(before, 0, size_y, delta),
                         };
                         if next != before {
-                            placement = if kind == WindowModeKind::Move {
-                                Placement { pos: Some(next.min.into()), size: current.size }
+                            placement = if kind == WindowModeKind::Move && fit_saved_size {
+                                Placement { pos: Some(next.min.into()), size: remembered_size }
                             } else {
                                 Placement::at(next)
                             };
