@@ -473,13 +473,13 @@ impl BodyHooks<'_> {
             let unit = self.nudge;
             // Size mode moves the edges whose grips stand at this pass's side of the anchor.
             let (size_x, size_y) = size_edges(overlay.resize.edges, Pinned::of(overlay, &ctx, id, rtl));
-            // A fitted saved size is only materialized after a keyboard step actually changes its displayed geometry.
+            // A fitted saved position or size is only materialized after a keyboard step actually changes its displayed geometry.
             // Until then the stored placement remains intact, and Escape still restores that exact placement.
             let remembered_size = current.size;
             let mut placement = current;
             // A room change can clamp an already materialized keyboard resize on a later pass. Keep
-            // using the displayed rectangle as the next step's baseline whenever the saved size is
-            // still being fitted; otherwise arrows would keep changing the hidden oversized size.
+            // using the displayed rectangle as the next step's baseline whenever the saved position or size is
+            // still being fitted; otherwise arrows would keep changing hidden saved geometry.
             let mut fitted_baseline = fit_saved_size && placement.rect_over(rect) != rect;
             let mut fitted_move = (fit_saved_size && kind == WindowModeKind::Move).then_some(rect);
             let mut shown_step = rect;

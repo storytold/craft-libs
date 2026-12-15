@@ -512,7 +512,8 @@ fn keyboard_size_on_a_position_fitted_saved_float_starts_at_its_displayed_rect()
     frames.window(Vec2::new(1200.0, 900.0));
     frames.idle(4, &mut show);
     let opened = shown.get();
-    pointer::drag(&mut frames, header_of(opened), Vec2::new(850.0, 0.0), &mut show);
+    let move_to_right_edge = 1140.0 - opened.right();
+    pointer::drag(&mut frames, header_of(opened), Vec2::new(move_to_right_edge, 0.0), &mut show);
     frames.idle(3, &mut show);
     let remembered = shown.get();
     assert!((remembered.size() - opened.size()).abs().max_elem() < SLACK, "moving keeps the saved size: {opened:?} -> {remembered:?}");
@@ -537,10 +538,11 @@ fn keyboard_size_on_a_position_fitted_saved_float_starts_at_its_displayed_rect()
     assert_keyboard_size_focus_and_press(dispatched, probe, "after Menu command consumption");
     assert_keyboard_size_began(&log.borrow(), fitted);
 
-    frames.frame(vec![key_press(Key::ArrowRight, Modifiers::NONE)], &mut show);
+    assert!(fitted.width() > BODY.x + SLACK, "the fitted width has room above its body minimum: {fitted:?}");
+    frames.frame(vec![key_press(Key::ArrowLeft, Modifiers::NONE)], &mut show);
     frames.idle(2, &mut show);
     let resized = shown.get();
-    assert!(resized.right() > fitted.right() + SLACK, "the first Size arrow grows from the displayed right edge: {fitted:?} -> {resized:?}");
+    assert!(resized.right() < fitted.right() - SLACK, "the first Size arrow shrinks from the displayed right edge: {fitted:?} -> {resized:?}");
     assert!((resized.min - fitted.min).abs().max_elem() < SLACK, "the first Size arrow preserves the displayed left edge: {fitted:?} -> {resized:?}");
     frames.frame(vec![key_press(Key::Escape, Modifiers::NONE)], &mut show);
     frames.idle(2, &mut show);
