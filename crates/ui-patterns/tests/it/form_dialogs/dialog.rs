@@ -2346,3 +2346,97 @@ fn a_param_dialogs_own_values_reach_its_rows() {
     let (name, format) = caption_lefts(true);
     assert!((name - format).abs() <= 0.5, "under the dialog's Start the captions start together: {name} {format}");
 }
+
+/// A dialog of degree rows over -180 to 180: Rotation and Popup keep three decimals (Popup in a popup slider), Turn
+/// keeps two, Snapped keeps two with a set step of a quarter, Coarse keeps two with a set step of a tenth and Fine
+/// keeps twelve.
+fn angle_rows(fields: Rc<RefCell<DialogFields>>) -> Fixture {
+    use craft_ui::value_drag::SliderScale;
+    let row = |key: &'static str, name: &'static str, value: f64, places: u32| {
+        Param::new(key, name, ParamKind::range(-180.0, 180.0, value, SliderScale::Linear)).decimals(places).unit(UnitKind::Degrees)
+    };
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = vec![
+            row("rotation", "Rotation", 35.264, 3),
+            row("turn", "Turn", 45.0, 2),
+            row("popup", "Popup", 35.264, 3).popup_slider(),
+            row("snapped", "Snapped", 10.0, 2).step(0.25),
+            row("coarse", "Coarse", 10.04, 2).step(0.1),
+            row("fine", "Fine", 0.000000000001, 12),
+        ];
+        let mut held = fields.borrow_mut();
+        ParamDialog::new("angles", "Angles", rows).values(Bind::bound(&mut *held)).show(ui);
+    });
+    fixture.room(Vec2::new(1440.0, 900.0));
+    fixture.settle();
+    fixture
+}
+
+/// The text of the number field named `label`; a range row's slider carries the same name.
+fn spin_text(fixture: &Fixture, label: &str) -> String {
+    let field = fixture
+        .by_role(Role::SPIN_BUTTON)
+        .into_iter()
+        .find(|target| fixture.tree().name_of(target.node) == Some(label))
+        .unwrap_or_else(|| panic!("the {label} field"));
+    fixture.tree().value_of(field.node).unwrap_or_default().to_owned()
+}
+
+/// Types `text` into the number field named `label` and moves on with Tab.
+fn type_into(fixture: &mut Fixture, label: &str, text: &str) {
+    let field = fixture
+        .by_role(Role::SPIN_BUTTON)
+        .into_iter()
+        .find(|target| fixture.tree().name_of(target.node) == Some(label))
+        .unwrap_or_else(|| panic!("the {label} field"));
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text(text);
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+}
+
+/// A range row shows the decimals it keeps where its unit shows fewer (vectorcraft#12264): 35.264 degrees shows all
+/// three, in a slider row and in a popup slider row, and a whole 45 shows no decimals. A typed angle keeps the row's
+/// decimals, and a row with a set step still snaps a typed angle to it and shows the step's decimals.
+#[trial]
+fn a_range_row_shows_the_decimals_it_keeps_where_its_unit_shows_fewer() {
+    let fields = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = angle_rows(fields.clone());
+    let number = |key: &str| fields.borrow().number(key);
+
+    let rotation = spin_text(&fixture, "Rotation");
+    assert!(rotation.starts_with("35.264"), "Rotation shows its three decimals: {rotation:?}");
+    let popup = spin_text(&fixture, "Popup");
+    assert!(popup.starts_with("35.264"), "the popup slider row shows its three decimals: {popup:?}");
+    let turn = spin_text(&fixture, "Turn");
+    assert!(turn.starts_with("45") && !turn.contains(['.', ',']), "a whole angle shows no decimals: {turn:?}");
+    let fine = spin_text(&fixture, "Fine");
+    assert!(fine.starts_with("0.000000000001"), "Fine shows its twelfth decimal: {fine:?}");
+    let coarse = spin_text(&fixture, "Coarse");
+    assert!(coarse.starts_with("10.04"), "Coarse shows the hundredths it stores: {coarse:?}");
+
+    type_into(&mut fixture, "Rotation", "12.3456");
+    assert_eq!(number("rotation"), Some(12.346), "a typed angle rounds to the row's three decimals");
+    let rotation = spin_text(&fixture, "Rotation");
+    assert!(rotation.starts_with("12.346"), "and shows them: {rotation:?}");
+    type_into(&mut fixture, "Turn", "35.26");
+    assert_eq!(number("turn"), Some(35.26), "Turn keeps two decimals");
+    let turn = spin_text(&fixture, "Turn");
+    assert!(turn.starts_with("35.26"), "and shows them: {turn:?}");
+    type_into(&mut fixture, "Snapped", "12.34");
+    assert_eq!(number("snapped"), Some(12.25), "a row with a set step snaps a typed angle to it");
+    let snapped = spin_text(&fixture, "Snapped");
+    assert!(snapped.starts_with("12.25"), "and shows both decimals: {snapped:?}");
+
+    type_into(&mut fixture, "Coarse", "10");
+    assert_eq!(number("coarse"), Some(10.0), "Coarse takes a typed 10");
+    for (label, key, expected) in [("Coarse", "coarse", 10.1), ("Fine", "fine", 2e-12)] {
+        let field = fixture
+            .by_role(Role::SPIN_BUTTON)
+            .into_iter()
+            .find(|target| fixture.tree().name_of(target.node) == Some(label))
+            .unwrap_or_else(|| panic!("the {label} field"));
+        fixture.click(&field).settle();
+        fixture.key(egui::Key::ArrowUp, Modifiers::ALT).settle();
+        assert_eq!(number(key), Some(expected), "Alt+Up moves {label} by a full step");
+    }
+}

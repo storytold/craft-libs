@@ -5,6 +5,7 @@ mod annotation_ids;
 mod bidi;
 mod bidi_runs;
 mod border_lines;
+mod break_clear;
 mod cell_margin_inheritance;
 mod char_units;
 mod citations;

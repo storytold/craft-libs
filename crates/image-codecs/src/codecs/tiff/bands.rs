@@ -355,8 +355,14 @@ fn convert_row(lay: &Layout, src: &[u8], dst: &mut [u8], n: usize, plane: usize)
     if let Some(map) = &lay.palette {
         let ob = lay.out.bytes();
         for (i, d) in dst.chunks_exact_mut(och * ob).take(n).enumerate() {
-            let index = sample_index(lay.src, src, i);
+            let index = sample_index(lay.src, src, i * lay.chunk_spp);
             let Some(rgb) = map.get(index) else { continue };
+            if och == 4 {
+                // The alpha byte follows the index.
+                if let Some(a) = d.get_mut(3) {
+                    *a = src.get(i * lay.chunk_spp + 1).copied().unwrap_or(255);
+                }
+            }
             for (c, v) in d.chunks_exact_mut(ob).zip(rgb) {
                 if ob == 1 {
                     c.copy_from_slice(&[(v >> 8) as u8]);
