@@ -741,16 +741,23 @@ fn enter_closing_a_popup_slider_commits_its_held_chevron_scrub_once() {
     use std::rc::Rc;
 
     let value = Rc::new(Cell::new(Some(50.0)));
+    let proposed = Rc::new(Cell::new(None));
     let events = Rc::new(RefCell::new(Vec::new()));
-    let (shown, seen) = (value.clone(), events.clone());
+    let (shown, latest, seen) = (value.clone(), proposed.clone(), events.clone());
     let mut fixture = Fixture::new(move |ui| {
         let mut now = shown.get();
         let out = NumberField::new("Opacity", Bind::bound(&mut now))
+            .policy(craft_behavior::EditPolicy::OnCommit)
             .range(0.0..=100.0)
             .popup_slider(0.0..=100.0)
             .popup_slider_close_on_enter(true)
             .show(ui);
         shown.set(now);
+        for event in &out.edit.events {
+            if let craft_behavior::EditEvent::Update { value, .. } = event {
+                latest.set(Some(*value));
+            }
+        }
         seen.borrow_mut().extend(out.edit.events.iter().map(step_name));
     });
     fixture.settle();
@@ -758,14 +765,15 @@ fn enter_closing_a_popup_slider_commits_its_held_chevron_scrub_once() {
     let by = Vec2::new(30.0, 0.0);
     fixture.drag_hold_at(chevron.center(), by).settle();
     assert!(!fixture.by_role(Role::SLIDER).is_empty(), "the held chevron drag opened the slider");
-    let held = value.get().expect("the number remains set");
-    assert_ne!(held, 50.0, "the chevron scrub changed the number before Enter");
+    let held = proposed.get().expect("the held scrub proposed a preview value");
+    assert!(held > 50.0, "the held chevron scrub previewed a larger value: {held}");
+    assert_eq!(value.get(), Some(50.0), "OnCommit kept the consumer's value unchanged during the held scrub");
 
     events.borrow_mut().clear();
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert!(fixture.by_role(Role::SLIDER).is_empty(), "Enter closed the popup slider");
     assert!(fixture.focused().is_some(), "the field's text receives focus after Enter");
-    assert_eq!(value.get(), Some(held), "Enter kept the current scrub value");
+    assert_eq!(value.get(), Some(held), "OnCommit wrote the current preview on Enter");
     assert_eq!(events.borrow().iter().filter(|event| **event == "commit").count(), 1, "the active scrub committed once");
     assert_eq!(events.borrow().last().copied(), Some("commit"), "the commit is the gesture's terminal event");
 
