@@ -3,6 +3,7 @@
 
 pub(crate) mod drawer;
 pub(crate) mod extras;
+pub(crate) mod flyout_hold_threshold;
 pub(crate) mod locate;
 pub(crate) mod work;
 
@@ -25,7 +26,7 @@ use std::rc::Rc;
 const UNDO: u8 = 1;
 const REDO: u8 = 2;
 const CUT: u8 = 3;
-/// More than the 0.5 s a press must be held to open the flyout.
+/// More than the 0.15 s a press must be held to open the flyout.
 const HELD: f64 = 0.7;
 
 fn tools(ids: &[u8]) -> Vec<RailTool<u8>> {
@@ -83,6 +84,30 @@ fn button(rig: &Rig) -> craft_ui::testing::Target {
 }
 
 #[trial]
+fn a_host_title_names_only_the_button_and_keeps_its_command_shortcut() {
+    let mut fixture = Fixture::new(|ui| {
+        let all = tools(&[UNDO]);
+        FlyoutButton::new(&all, &UNDO).button_title(craft_ui::runtime::env::Label::from("Reverse the last edit")).show(ui);
+    });
+    fixture.settle();
+    let button = fixture.by_label("Reverse the last edit").expect("the face uses the supplied name");
+    let command = craft_ui::runtime::commands::resolve(fixture.ctx(), EditCommands::Undo);
+    assert_eq!(command.label.as_ref(), "Undo", "the command keeps its own title");
+    let chord = command.chord_text.as_deref().expect("Undo has a shortcut");
+    let tip = format!("Reverse the last edit ({chord})");
+    fixture.frame(vec![moved(button.center())]);
+    fixture.advance(craft_ui::contract::tooltip::DELAY);
+    fixture.settle();
+    assert!(fixture.texts().iter().any(|run| run.text == tip), "the button shows the new title and its command's shortcut");
+
+    fixture.click(&button);
+    fixture.idle(2);
+    let fired = take_output(fixture.ctx()).fired;
+    assert_eq!(fired.len(), 1);
+    assert_eq!(fired[0].command, EditCommands::Undo.into(), "the same command still fires");
+}
+
+#[trial]
 fn a_click_selects_the_shown_tool_and_holding_opens_the_flyout() {
     let mut clicked_rig = rig(true);
     let target = button(&clicked_rig);
@@ -112,6 +137,36 @@ fn dragging_a_press_away_opens_the_flyout_and_releasing_over_a_row_picks_it() {
     dragged.fixture.frame(vec![craft_ui::testing::pointer::moved(row.center())]);
     dragged.fixture.release_at(row.center()).idle(2);
     assert_eq!(*dragged.selected.borrow(), [REDO], "releasing over Redo picks it and nothing else");
+}
+
+#[trial]
+fn the_flyout_highlights_the_row_under_the_opening_press() {
+    let mut held = rig(true);
+    let target = button(&held);
+    held.fixture.press(&target).advance(HELD).idle(3);
+    let redo = held.fixture.by_label("Redo").expect("the held flyout lists Redo");
+    let cut = held.fixture.by_label("Cut").expect("the held flyout lists Cut");
+    let fills = |shapes: Vec<egui::Shape>, row: &Target| {
+        shapes
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(shape) if shape.rect.contains(row.center()) && row.rect.expand(1.0).contains_rect(shape.rect) => Some(shape.fill),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let redo_idle = fills(held.fixture.frame_shapes(), &redo);
+    let cut_idle = fills(held.fixture.frame_shapes(), &cut);
+    let redo_hover = fills(held.fixture.frame_shapes_with(vec![moved(redo.center())]), &redo);
+    assert_ne!(redo_hover, redo_idle, "a held pointer over Redo paints its row highlight");
+    held.fixture.frame(vec![moved(cut.center())]);
+    let redo_after_move = fills(held.fixture.frame_shapes(), &redo);
+    let cut_hover = fills(held.fixture.frame_shapes(), &cut);
+    assert_eq!(redo_after_move, redo_idle, "the old candidate clears when the pointer leaves it");
+    assert_ne!(cut_hover, cut_idle, "the highlight follows the pointer to Cut");
+    assert!(held.selected.borrow().is_empty(), "the held press has not selected a tool");
+    held.fixture.frame(vec![craft_ui::testing::pointer::release(cut.center()), moved(redo.center())]).idle(2);
+    assert_eq!(*held.selected.borrow(), [CUT], "release selects Cut even if the pointer moves again in the same frame");
 }
 
 /// Under `FlyoutReleaseAway::StaysOpen` (FilmCraft's) a flyout opened by dragging the press away stays open when that

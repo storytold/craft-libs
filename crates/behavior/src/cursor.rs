@@ -166,6 +166,8 @@ pub enum PaintedCursor {
     Crosshair,
     /// The precise painting crosshair: four short arms that leave an empty gap round a one-pixel dot on the hotspot.
     PreciseCrosshair,
+    /// Four separate dots around an open hotspot.
+    FourDots,
     /// A circle of `radius` points: a round brush tip at this zoom.
     #[non_exhaustive]
     Circle {
@@ -195,6 +197,23 @@ pub enum PaintedCursor {
         /// The colours of the rings and their centre mark.
         tone: RingTone,
     },
+    /// A brush tip too small to read on its own (under [`SMALL_TIP`](PaintedCursor::SMALL_TIP) points across): its
+    /// rings around the pointer, with four crosshair arms that start [`SMALL_TIP_GAP`](PaintedCursor::SMALL_TIP_GAP)
+    /// points beyond its farthest point and run [`SMALL_TIP_ARM`](PaintedCursor::SMALL_TIP_ARM) points, so the tip
+    /// stays in sight inside them.
+    #[non_exhaustive]
+    SmallTip {
+        /// The rings.
+        rings: Vec<Vec<Pos2>>,
+        /// The distance from the pointer to the rings' farthest point.
+        extent: f32,
+        /// How thick the rings are drawn.
+        weight: OutlineWeight,
+        /// A mark beside the pointer.
+        badge: Option<CursorBadge>,
+        /// The colours of the rings and their arms.
+        tone: RingTone,
+    },
     /// A tool's own pointer drawn as strokes around the pointer, in points, as an outline's rings are drawn. A
     /// pointer of a fixed size, not a brush tip: it takes the window's tool cursor size as the other pointers do.
     #[non_exhaustive]
@@ -204,6 +223,8 @@ pub enum PaintedCursor {
     },
     /// An open hand, closed into a fist while the primary or middle button is down.
     Hand,
+    /// The Rotate View hand with a curved arrow above it, open both at rest and during a drag.
+    RotateView,
     /// A closed hand: the fist, whatever button is down.
     Grabbing,
     /// The move pointer: four arrowheads out from the hotspot, up, down, left and right.
@@ -300,13 +321,25 @@ pub enum PaintedCursor {
     },
     /// No cursor at all.
     Hidden,
-    /// A plain I-beam, visible on light and dark.
+    /// A plain I-beam with a tick across its stem at the baseline, visible on light and dark.
     IBeam,
 }
 
 impl PaintedCursor {
     /// The arm of the centre mark of a circle or an outline, in points.
     pub const CENTRE_ARM: f32 = 3.0;
+
+    /// A brush tip narrower than this many points across shows as a [`SmallTip`](PaintedCursor::SmallTip).
+    pub const SMALL_TIP: f32 = 3.0;
+
+    /// The clear gap between a small tip and its crosshair arms, in points.
+    pub const SMALL_TIP_GAP: f32 = 5.0;
+
+    /// The length of a small tip's crosshair arms, in points.
+    pub const SMALL_TIP_ARM: f32 = 5.0;
+
+    /// The least radius a small tip's ring is drawn at, in points: a smaller tip shows as a dot of this radius.
+    pub const SMALL_TIP_DOT: f32 = 0.5;
 
     /// A circle of `radius` points, [`OutlineWeight::ExtraBold`], with no centre mark and no badge.
     pub const fn circle(radius: f32) -> Self {
@@ -323,33 +356,42 @@ impl PaintedCursor {
         PaintedCursor::Strokes { strokes }
     }
 
-    /// A circle or an outline with the centre mark when `centre` and `badge` centred on the pointer; any other cursor
-    /// unchanged.
+    /// A small tip of `rings` whose farthest point lies `extent` points from the pointer, [`OutlineWeight::ExtraBold`],
+    /// with no badge.
+    pub fn small_tip(rings: Vec<Vec<Pos2>>, extent: f32) -> Self {
+        PaintedCursor::SmallTip { rings, extent, weight: OutlineWeight::ExtraBold, badge: None, tone: RingTone::Themed }
+    }
+
+    /// A circle or an outline with the centre mark when `centre` and `badge` centred on the pointer, a small tip with
+    /// `badge` (its arms are its crosshair); any other cursor unchanged.
     #[must_use]
     pub fn marked(self, centre: bool, badge: Option<CursorBadge>) -> Self {
         match self {
             PaintedCursor::Circle { radius, weight, tone, .. } => PaintedCursor::Circle { radius, weight, centre, badge, tone },
             PaintedCursor::Outline { rings, weight, tone, .. } => PaintedCursor::Outline { rings, weight, centre, badge, tone },
+            PaintedCursor::SmallTip { rings, extent, weight, tone, .. } => PaintedCursor::SmallTip { rings, extent, weight, badge, tone },
             other => other,
         }
     }
 
-    /// A circle or an outline in the colours of `tone`; any other cursor unchanged.
+    /// A circle, an outline or a small tip's rings in the colours of `tone`; any other cursor unchanged.
     #[must_use]
     pub fn toned(self, tone: RingTone) -> Self {
         match self {
             PaintedCursor::Circle { radius, weight, centre, badge, .. } => PaintedCursor::Circle { radius, weight, centre, badge, tone },
             PaintedCursor::Outline { rings, weight, centre, badge, .. } => PaintedCursor::Outline { rings, weight, centre, badge, tone },
+            PaintedCursor::SmallTip { rings, extent, weight, badge, .. } => PaintedCursor::SmallTip { rings, extent, weight, badge, tone },
             other => other,
         }
     }
 
-    /// A circle or an outline drawn at `weight`; any other cursor unchanged.
+    /// A circle, an outline or a small tip's rings drawn at `weight`; any other cursor unchanged.
     #[must_use]
     pub fn weighted(self, weight: OutlineWeight) -> Self {
         match self {
             PaintedCursor::Circle { radius, centre, badge, tone, .. } => PaintedCursor::Circle { radius, weight, centre, badge, tone },
             PaintedCursor::Outline { rings, centre, badge, tone, .. } => PaintedCursor::Outline { rings, weight, centre, badge, tone },
+            PaintedCursor::SmallTip { rings, extent, badge, tone, .. } => PaintedCursor::SmallTip { rings, extent, weight, badge, tone },
             other => other,
         }
     }

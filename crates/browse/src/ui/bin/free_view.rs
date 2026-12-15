@@ -59,6 +59,7 @@ where
         let mut order: Vec<usize> = (0..shown.keys.len()).collect();
         order.sort_by_key(|at| stack_led_by(cards, &shown.keys[*at]).is_some());
         shown = Cards {
+            model,
             keys: order.iter().map(|at| shown.keys[*at].clone()).collect(),
             names: order.iter().map(|at| shown.names[*at].clone()).collect(),
         };

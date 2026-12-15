@@ -158,8 +158,10 @@ impl<T: Value> Outcome for ToolbarDrawerOutput<T> {
 }
 
 /// The All Tools drawer: a popover beside the rail with one list over all groups, a heading row for each group. A
-/// tool that is on the toolbar is dimmed. The drawer is as tall as its rows, up to the share of the window a dialog
-/// takes, and the list scrolls inside that height.
+/// tool that is on the toolbar is grayed in `text.disabled` and shows an "On toolbar" note, whose tooltip says how to
+/// remove it; for a tool grouped with others in its slot, the tooltip says to close the drawer and pick it from its
+/// group first. The drawer is as tall as its rows, up to the share of the window a dialog takes, and the list scrolls
+/// inside that height.
 ///
 /// - **Rows.** A click on a row, or Enter on the lead row, reports its tool as `select`. The rows pick without
 ///   selecting: no row keeps a selection fill.
@@ -473,8 +475,14 @@ impl<T: Value + 'static> ToolbarDrawer<'_, T> {
                                 } else if let Some(icon) = &command.icon {
                                     row = row.icon(IconSpec::svg(IconId::from(icon.clone())));
                                 }
-                                if on_toolbar(toolbar, &groups[group].tools[tool].id, grouped_tools_drag) {
-                                    row = row.ink(RowInk::Dimmed).description(words.in_toolbar.as_str());
+                                let id = &groups[group].tools[tool].id;
+                                if on_toolbar(toolbar, id, grouped_tools_drag) {
+                                    // A drag from the toolbar takes the tool its button shows, and the group menus are
+                                    // off while the drawer is open, so a tool only grouped behind others is first picked
+                                    // from its group with the drawer closed. The note's tooltip is also the row's
+                                    // description for a screen reader.
+                                    let tip = if on_toolbar(toolbar, id, true) { &words.on_toolbar_tip } else { &words.on_toolbar_grouped_tip };
+                                    row = row.ink(RowInk::Disabled).trailing_named(words.on_toolbar.clone(), tip.clone());
                                 }
                                 match chord_of(command) {
                                     Some(chord) => row.trailing(chord),

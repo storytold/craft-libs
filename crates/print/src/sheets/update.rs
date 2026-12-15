@@ -6,14 +6,14 @@ use super::{Edit, Error, MAX_PAGES, MAX_REPEATED, Sheets};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// The whole document printed `copies` times in one job, for collated copies the driver can't
-/// make: each copy's pages follow the previous copy's. On two-sided paper, a document with an odd
-/// number of sheets gets a blank page after every copy but the last, so each copy starts on a
-/// sheet of its own.
+/// Copies arranged before submission when the driver has no collation control.
+/// Collated jobs repeat the document. Uncollated jobs repeat each sheet, including its back.
+/// Both orders pad odd duplex copies with blank backs where another sheet follows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Repeat {
     pub(crate) copies: u32,
     pub(crate) two_sided: bool,
+    pub(crate) collate: bool,
 }
 
 fn has_annotations(dict: &Dict) -> bool {
@@ -62,7 +62,7 @@ impl Sheets<'_> {
     /// the PDF is encrypted (strings are encrypted with keys made from their object's number),
     /// a page has annotations (an annotation belongs to one page; whether a renderer draws it on
     /// others is unknown), or the job would be too large.
-    #[cfg(windows)]
+    #[cfg(any(test, windows))]
     pub(crate) fn repeated(&self, edits: &[Edit], repeat: Repeat) -> Result<Option<Vec<u8>>, Error> {
         self.write(edits, Some(repeat))
     }
@@ -141,7 +141,7 @@ impl Sheets<'_> {
                 out.extend_from_slice(b"\nendobj\n");
             }
         }
-        if let Some(Repeat { copies, two_sided }) = repeat {
+        if let Some(Repeat { copies, two_sided, collate }) = repeat {
             let refuse = |why: &str| Error::Spool(format!("the copies can't be written: {why}"));
             if get(&self.trailer, b"Encrypt").is_some() || self.sheets.iter().any(|s| s.annotated) {
                 return Ok(None);
@@ -226,11 +226,15 @@ impl Sheets<'_> {
                 bodies.push(body);
             }
             let mut kids = Vec::with_capacity(count);
-            for body in bodies.iter().cycle().take(count) {
+            let sides = if two_sided { 2 } else { 1 };
+            for index in 0..count {
+                // Uncollated copies repeat a *physical sheet*. Swapping the order of the
+                // two loops at page level would pair the wrong fronts and backs.
+                let source = if collate { index % per_copy } else { index / (sides * copies as usize) * sides + index % sides };
                 let num = next;
                 next = next.checked_add(1).ok_or_else(|| refuse("too many objects"))?;
                 new_object(&mut out, num, 0, &mut written);
-                out.extend_from_slice(body);
+                out.extend_from_slice(&bodies[source]);
                 out.extend_from_slice(b"\nendobj\n");
                 kids.push(Obj::Ref(num, 0));
             }

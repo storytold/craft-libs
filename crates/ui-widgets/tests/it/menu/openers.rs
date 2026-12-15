@@ -105,6 +105,81 @@ fn a_secondary_click_on_a_press_menu_button_opens_its_menu() {
     assert!(menu.min.y >= button.max.y - 1.0 || menu.max.y <= button.min.y + 1.0, "the menu hangs from the button, not the pointer");
 }
 
+#[trial]
+fn a_press_menu_ignores_the_previous_release_in_its_opening_pass() {
+    let ran = Rc::new(Cell::new(0));
+    let seen = ran.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Layers").show(ui);
+        Menu::new("Layers menu").opened_by(&opener, Trigger::Press).show(ui, |ui, _| {
+            if MenuItem::new("New layer").show(ui).ran {
+                seen.set(seen.get() + 1);
+            }
+        });
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Layers").expect("the button");
+    fixture.press(&opener).settle();
+    let row = fixture.by_label("New layer").expect("the visible row").center();
+    assert!(!opener.rect.contains(row), "the row lies outside the opener");
+    fixture.release(&opener).settle();
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    assert!(fixture.by_label("New layer").is_none(), "the menu is closed before the two-press sequence");
+
+    fixture.frame(vec![pointer::press(row)]).settle();
+    fixture.frame(vec![pointer::release(row), pointer::press(opener.center())]).settle();
+    assert_eq!(ran.get(), 0, "the earlier release does not pick a row in the new menu");
+    assert!(fixture.by_label("New layer").is_some(), "the later press opens the menu");
+
+    fixture.frame(vec![pointer::moved(row)]).settle();
+    fixture.frame(vec![pointer::release(row)]).settle();
+    assert_eq!(ran.get(), 1, "the release that belongs to the opening press picks the row");
+}
+
+#[trial]
+fn a_press_menu_does_not_pick_a_row_on_synthesized_release() {
+    use craft_host::target::ShellInfo;
+    use craft_ui::runtime::InstallSpec;
+    use craft_ui::testing::Frames;
+    use craft_ui::testing::windows::{FakeSystem, HeldButtons};
+    use std::sync::Arc;
+
+    for cancelled in [false, true] {
+        let system = Arc::new(FakeSystem::new());
+        let mut frames = Frames::uninstalled();
+        craft_ui::install(&frames.ctx, InstallSpec::new(ShellInfo::default(), system.clone())).unwrap();
+        let opener_at = Cell::new(None);
+        let item_at = Cell::new(None);
+        let ran = Cell::new(0);
+        let mut show = |ui: &mut egui::Ui| {
+            let opener = Button::new("Layers").show(ui);
+            opener_at.set(Some(opener.response.rect.center()));
+            Menu::new("Layers menu").opened_by(&opener, Trigger::Press).show(ui, |ui, _| {
+                let item = MenuItem::new("New layer").show(ui);
+                item_at.set(Some(item.response.rect.center()));
+                ran.set(ran.get() + usize::from(item.ran));
+            });
+        };
+        frames.idle(3, &mut show);
+        let opener = opener_at.get().expect("the opener is shown");
+        system.set_buttons_held(Some(HeldButtons::PRIMARY));
+        frames.frame(vec![pointer::moved(opener), pointer::press(opener)], &mut show);
+        let row = item_at.get().expect("the held press opened the menu");
+        frames.frame(vec![pointer::moved(row)], &mut show);
+        assert_eq!(ran.get(), 0, "moving onto a row never runs it");
+
+        let events = if cancelled {
+            // The host knows the button is up, but delivered no release to this window.
+            system.set_buttons_held(Some(HeldButtons::NONE));
+            vec![]
+        } else {
+            vec![pointer::release(row)]
+        };
+        frames.frame(events, &mut show);
+        assert_eq!(ran.get(), usize::from(!cancelled), "only a real release picks the row");
+    }
+}
+
 /// A right-click elsewhere on the widget while its context menu is open moves the menu to the new point.
 #[trial]
 fn a_new_right_click_moves_an_open_context_menu_to_the_pointer() {
@@ -417,4 +492,61 @@ fn return_in_a_pointer_opened_menu_whose_first_row_opens_a_submenu() {
     fixture.key(egui::Key::Enter, egui::Modifiers::NONE).settle();
     assert_eq!(ran.get(), Some("Reset"), "Return runs the row the pointer lit");
     assert!(fixture.by_label("Clear All").is_none(), "and the run closes the menu");
+}
+
+/// A non-absorbing popover splits two absorbing menu chains. A press in the popover
+/// outside the inner menu dismisses only that inner chain, not its ancestors.
+fn nested_absorbing_menus() -> Fixture {
+    let mut fixture = Fixture::new(|ui| {
+        let opener = Button::new("Open outer menu").show(ui);
+        Menu::new("Outer menu").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            let opener = Button::new("Open nested popover").show(ui);
+            Popover::new("Nested popover", Bind::kept()).overlay(|overlay| overlay.opened_by(&opener, Trigger::Click)).show(ui, |ui, _| {
+                let opener = Button::new("Open inner menu").show(ui);
+                ui.add_space(140.0);
+                Button::new("Inside popover").show(ui);
+                Menu::new("Inner menu").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                    MenuItem::new("Nested action").show(ui);
+                });
+            });
+        });
+        Button::new("Outside all layers").show_at(ui, Rect::from_min_max(pos2(600.0, 400.0), pos2(780.0, 440.0)));
+    });
+    fixture.settle();
+    for label in ["Open outer menu", "Open nested popover", "Open inner menu"] {
+        let opener = fixture.by_label(label).expect("the next layer's opener is shown");
+        fixture.click(&opener).settle();
+    }
+    assert_eq!(nested_menu_states(&fixture), (true, true, true), "all three real widget layers opened");
+    fixture
+}
+
+fn nested_menu_states(fixture: &Fixture) -> (bool, bool, bool) {
+    (fixture.by_label("Open nested popover").is_some(), fixture.by_label("Inside popover").is_some(), fixture.by_label("Nested action").is_some())
+}
+
+#[trial]
+fn a_press_in_a_nested_popover_closes_only_its_inner_menu() {
+    let mut fixture = nested_absorbing_menus();
+    let at = fixture.by_label("Inside popover").expect("the popover control").center();
+    let popover = fixture.by_role(Role::DIALOG).first().expect("the popover layer").rect;
+    let action = fixture.by_label("Nested action").expect("the inner menu row").center();
+    let menu = fixture.by_role(Role::MENU).into_iter().find(|menu| menu.rect.contains(action)).expect("the inner menu layer").rect;
+    let anchor = fixture.by_label("Open inner menu").expect("the inner menu anchor").rect;
+    assert!(popover.contains(at) && !menu.contains(at) && !anchor.contains(at), "press is inside B but outside C and C's anchor");
+    fixture.frame(vec![pointer::moved(at), pointer::press(at)]).settle();
+    let states = nested_menu_states(&fixture);
+    eprintln!("inside B outside C: A={}, B={}, C={}", states.0, states.1, states.2);
+    assert_eq!(states, (true, true, false), "only the inner absorbing menu closes");
+}
+
+#[trial]
+fn a_press_outside_nested_menu_chains_closes_the_whole_family() {
+    let mut fixture = nested_absorbing_menus();
+    let at = fixture.by_label("Outside all layers").expect("the outside control").center();
+    assert!(fixture.by_role(Role::MENU).iter().chain(fixture.by_role(Role::DIALOG).iter()).all(|layer| !layer.rect.contains(at)));
+    fixture.frame(vec![pointer::moved(at), pointer::press(at)]).settle();
+    let states = nested_menu_states(&fixture);
+    eprintln!("outside all three: A={}, B={}, C={}", states.0, states.1, states.2);
+    assert_eq!(states, (false, false, false), "both absorbing menus and their popover family close");
 }

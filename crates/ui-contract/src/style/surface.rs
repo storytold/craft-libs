@@ -14,6 +14,9 @@ pub enum BandFill {
     Surface(SurfaceKind),
     /// A tone's tinted fill (`Tone::soft_fill`).
     Tone(Tone),
+    /// No paint: the band only lays the header across the container's top edge, on the container's own surface (a
+    /// dialog's flat title, whose close square sits in the corner).
+    Clear,
 }
 
 /// A surface's edge, resolved from the theme's edge style.
@@ -91,11 +94,12 @@ fn shadow(e: Elevation) -> Option<Shadow> {
     (shadow.color.a() > 0).then_some(shadow)
 }
 
-/// The colour a band behind a header paints: the surface's fill, or the tone's tinted fill.
-pub(crate) fn band_color(tokens: &UiTokens, fill: BandFill) -> Color32 {
+/// The colour a band behind a header paints: the surface's fill, or the tone's tinted fill; none for a clear band.
+pub(crate) fn band_color(tokens: &UiTokens, fill: BandFill) -> Option<Color32> {
     match fill {
-        BandFill::Surface(kind) => surface_style(tokens, kind).fill,
-        BandFill::Tone(tone) => color(tone.soft_fill(tokens)),
+        BandFill::Surface(kind) => Some(surface_style(tokens, kind).fill),
+        BandFill::Tone(tone) => Some(color(tone.soft_fill(tokens))),
+        BandFill::Clear => None,
     }
 }
 

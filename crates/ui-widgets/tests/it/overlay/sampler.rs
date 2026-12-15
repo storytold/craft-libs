@@ -9,11 +9,12 @@ use craft_ui::contract::{
     Show as _, Trigger,
 };
 use craft_ui::runtime::commands::{self, CommandRef};
-use craft_ui::runtime::env::Label;
+use craft_ui::runtime::env::{Label, RootEnv};
 use craft_ui::runtime::focus::Initial;
+use craft_ui::runtime::frame::{FrameInput, set_input};
 use craft_ui::runtime::sampler;
 use craft_ui::style::StyleCx;
-use craft_ui::testing::focus::is_focused;
+use craft_ui::testing::focus::{is_focused, key_release};
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::{middle, moved, wheel, zoom_wheel};
 use craft_ui::testing::{Frames, trial};
@@ -402,6 +403,42 @@ fn a_kept_view_passes_the_wheel_and_the_middle_pan_and_blocks_the_primary_press(
     scene.frame(&mut frames, vec![middle(CANVAS.center(), false)]);
     scene.settle(&mut frames, 2);
     assert!(scene.canvas.borrow().wheels == 0 && !scene.took(PointerButton::Middle), "the canvas is blocked");
+}
+
+/// Releasing Space while a system dialog takes input ends the canvas's temporary pan, even if its own dialog stays open.
+#[trial]
+fn releasing_space_behind_a_system_dialog_ends_the_canvas_pan_hold() {
+    let mut frames = Frames::new();
+    let scene = Scene::new(Arm::View);
+    scene.open_dialog(&mut frames);
+    let at = CANVAS.center();
+    let by = Vec2::new(40.0, 10.0);
+
+    scene.frame(&mut frames, vec![moved(at)]);
+    scene.frame(&mut frames, vec![key_press(Key::Space, Modifiers::NONE)]);
+    scene.drag(&mut frames, at, by);
+    assert!(scene.took(PointerButton::Primary), "Space gives the canvas the primary press");
+    scene.forget_canvas();
+
+    set_input(&frames.ctx, FrameInput::new(RootEnv::default()).external_modal(true));
+    frames.frame_without_input(vec![key_release(Key::Space, Modifiers::NONE)], |ui| scene.show(ui));
+    scene.drag(&mut frames, at, by);
+    scene.assert_dialog_holds(&frames);
+    assert!(!scene.took(PointerButton::Primary), "a bare primary press stays blocked when the system dialog closes");
+
+    set_input(&frames.ctx, FrameInput::new(RootEnv::default()).external_modal(true));
+    frames.frame_without_input(vec![], |ui| scene.show(ui));
+    scene.frame(&mut frames, vec![key_press(Key::Space, Modifiers::NONE)]);
+    scene.drag(&mut frames, at, by);
+    assert!(scene.took(PointerButton::Primary), "a fresh Space press works without moving the pointer");
+    scene.frame(&mut frames, vec![key_release(Key::Space, Modifiers::NONE)]);
+    scene.forget_canvas();
+
+    set_input(&frames.ctx, FrameInput::new(RootEnv::default()).external_modal(true));
+    frames.frame_without_input(vec![moved(OPENER.center())], |ui| scene.show(ui));
+    scene.frame(&mut frames, vec![key_press(Key::Space, Modifiers::NONE)]);
+    scene.drag(&mut frames, at, by);
+    assert!(!scene.took(PointerButton::Primary), "Space pressed after the pointer left the canvas stays out of the canvas");
 }
 
 /// A modal opened from a dialog that keeps the canvas, and keeping the same canvas (a Color Picker opened from a color

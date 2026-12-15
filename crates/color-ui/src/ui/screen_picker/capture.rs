@@ -128,8 +128,8 @@ impl Container for CaptureWindow {
 #[derive(Debug)]
 pub(super) struct CaptureViewOutput {
     response: Response,
-    /// A primary click picked this desktop pixel (physical pixels).
-    pub picked: Option<Pos2>,
+    /// A primary click picked this pixel (x, y) of the view's own capture.
+    pub picked: Option<(usize, usize)>,
     /// A secondary click asked to cancel.
     pub cancelled: bool,
     /// Wheel notches up (positive) or down this pass.
@@ -156,7 +156,7 @@ pub(super) struct CaptureView<'a> {
     /// Screen pixels per captured pixel in the loupe.
     zoom: usize,
     hints: [Label; 2],
-    picked: Option<Pos2>,
+    picked: Option<(usize, usize)>,
     cancelled: bool,
     notches: i32,
 }
@@ -212,10 +212,7 @@ impl Component for CaptureView<'_> {
         }
         if let PressPhase::Release { start, pos, click: true, .. } = cx.press().phase {
             match start.button {
-                PointerButton::Primary => {
-                    let area = area(self.snapshot);
-                    self.picked = self.pixel(cx.rect, pos).map(|(x, y)| pos2((area.origin[0] + x as i32) as f32, (area.origin[1] + y as i32) as f32));
-                }
+                PointerButton::Primary => self.picked = self.pixel(cx.rect, pos),
                 PointerButton::Secondary => self.cancelled = true,
                 _ => {}
             }

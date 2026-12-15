@@ -204,6 +204,18 @@ pub fn tabs_from_indent(doc: &Document) -> bool {
     doc.settings.odf.is_some_and(|o| o.tabs_from_indent)
 }
 
+/// [`Para::extra`] of a paragraph for `opts`: all of [`para_extra`] with [`FlowOpts::paras`]; a
+/// tracked flow (RTF's writer) holds the one thing of it that it needs, widow control off.
+fn flow_para_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps, opts: FlowOpts) -> Option<Box<craft_wordmodel::props::ParaProps>> {
+    if opts.paras {
+        para_extra(doc, p)
+    } else if opts.tracked && !doc.styles.resolve_para(p).widow_control {
+        Some(Box::new(craft_wordmodel::props::ParaProps { widow_control: Some(false), ..Default::default() }))
+    } else {
+        None
+    }
+}
+
 /// The paragraph formatting only [`Para::extra`] holds that `p` sets itself; `None` when none.
 fn para_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps) -> Option<Box<craft_wordmodel::props::ParaProps>> {
     let tabs = p.tabs.clone().filter(|t| !t.is_empty()).map(|mut tabs| {
@@ -285,6 +297,7 @@ fn props_kind(doc: &Document, props: &ParaProps, blank: bool) -> (Kind, Option<L
             level: n.level.min(8),
             start: lv.start,
             list: n.num,
+            num: n.num,
             label: Some(super::types::Label::of_level(lv.format, &lv.text).placed(lv.indent, lv.hanging, lv.align)),
         })
     });
@@ -498,6 +511,9 @@ fn numbered_by_outline(doc: &Document, p: &Paragraph, li: &ListInfo) -> bool {
 /// numbers instead, in its first six levels.
 fn flow_list(doc: &Document, kind: Kind, list: Option<ListInfo>, p: &Paragraph, opts: FlowOpts) -> Option<ListInfo> {
     let mut li = list?;
+    if !opts.numbering {
+        li.num = 0;
+    }
     if !opts.lists {
         (li.list, li.label) = (0, None);
     } else if matches!(kind, Kind::Heading(_)) && li.level < 6 && (p.props.numbering.is_none() || numbered_by_outline(doc, p, &li)) {
@@ -566,9 +582,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
         group: None,
         item: p.props.list_item.filter(|_| list.is_none()).map(|l| l.min(8)),
     };
-    if opts.paras {
-        out.extra = para_extra(doc, &p.props);
-    }
+    out.extra = flow_para_extra(doc, &p.props, opts);
     let in_code = kind == Kind::Code;
     let mut k = 0usize;
     let mut control = OpenControl::default();
@@ -720,13 +734,18 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
         out.fmt_change = p.props.fmt_change.as_deref().map(|c| {
             let blank = out.inlines.is_empty();
             let (kind, mut list) = props_kind(doc, &c.old, blank);
+            if let Some(li) = &mut list
+                && !opts.numbering
+            {
+                li.num = 0;
+            }
             if !opts.lists
                 && let Some(li) = &mut list
             {
                 (li.list, li.label) = (0, None);
             }
             // Direction resolved like the current paragraph's: the old properties' own `w:bidi`, else
-            // the style's.
+            // the style's. Widow control is carried the same way, so a rejected change restores it.
             let rtl = doc.styles.resolve_para(&c.old).bidi;
             let old = Para {
                 kind,
@@ -736,6 +755,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
                 page_break: c.old.page_break_before.unwrap_or(false),
                 spacing: direct_spacing(&c.old),
                 borders: c.old.borders,
+                extra: flow_para_extra(doc, &c.old, opts),
                 ..Default::default()
             };
             Box::new(FmtChange { mark: rev_mark(doc, c.rev), old })
@@ -1163,13 +1183,15 @@ fn styled_cell(t: &Table, style: Option<&craft_wordmodel::styles::TableStyleProp
 
 /// `blocks` with what a table style's character and paragraph formatting changes (see
 /// [`craft_wordmodel::styles::StyleSheet::table_para_patch`]) stated on each paragraph and run.
-fn with_cell_text(doc: &Document, blocks: &Blocks, chr: &CharProps, align: Option<craft_wordmodel::Align>, para: &ParaProps) -> Blocks {
-    if chr.is_empty() && align.is_none() && para.is_empty() {
+fn with_cell_text(doc: &Document, blocks: &Blocks, styled: &StyledCell, margins: bool) -> Blocks {
+    let StyledCell { chr, align, para, .. } = styled;
+    if chr.is_empty() && align.is_none() && para.is_empty() && !margins {
         return blocks.clone();
     }
     blocks
         .iter()
-        .map(|b| match &**b {
+        .enumerate()
+        .map(|(index, b)| match &**b {
             Block::Para(p) => {
                 let mut p = p.clone();
                 let pstyle = p.props.style.clone();
@@ -1192,6 +1214,14 @@ fn with_cell_text(doc: &Document, blocks: &Blocks, chr: &CharProps, align: Optio
                     props.list_item = p.props.list_item;
                     p.props = props;
                 }
+                if margins {
+                    let resolved = doc.styles.resolve_para(&p.props);
+                    // Word suppresses automatic spacing at the first and last blocks of each cell.
+                    p.props.space_before = Some(if resolved.before_auto && index == 0 { 0.0 } else { resolved.space_before });
+                    p.props.space_after = Some(if resolved.after_auto && index + 1 == blocks.len() { 0.0 } else { resolved.space_after });
+                    // The style's or the document default's line spacing, as the margins are.
+                    p.props.line_spacing = Some(resolved.line_spacing);
+                }
                 Arc::new(Block::Para(p))
             }
             _ => b.clone(),
@@ -1203,7 +1233,7 @@ fn flow_table(doc: &Document, t: &Table, depth: usize, tracked: FlowOpts, links:
     let mut rows = Vec::new();
     // Formats that keep cell formatting get the table style's and the table's borders cell by cell.
     let style = t.props.style.as_deref().and_then(|id| doc.styles.table_style(id));
-    let bake = tracked.paras;
+    let bake = tracked.paras || tracked.cell_paragraph_margins;
     let ncols =
         t.rows.iter().map(|r| r.first_grid() + r.cells.iter().map(|c| c.span()).sum::<usize>() + r.grid_after()).max().unwrap_or(0).max(t.grid.len());
     for (ri, r) in t.rows.iter().enumerate() {
@@ -1229,7 +1259,7 @@ fn flow_table(doc: &Document, t: &Table, depth: usize, tracked: FlowOpts, links:
                 }
             }
             let blocks = match &styled {
-                Some(st) => flow_blocks(doc, &with_cell_text(doc, &c.blocks, &st.chr, st.align, &st.para), depth + 1, tracked, links),
+                Some(st) => flow_blocks(doc, &with_cell_text(doc, &c.blocks, st, tracked.cell_paragraph_margins), depth + 1, tracked, links),
                 None => flow_blocks(doc, &c.blocks, depth + 1, tracked, links),
             };
             cells.push(Cell {
@@ -1292,8 +1322,11 @@ fn flow_table(doc: &Document, t: &Table, depth: usize, tracked: FlowOpts, links:
             fixed: t.props.fixed,
             space: [t.props.space_before, t.props.space_after],
             header_rows: t.rows.iter().take_while(|r| r.props.header).count(),
+            rtl: t.props.bidi_visual,
         }
     });
+    // The others still get its direction (RTF's `\taprtl`), when it runs right to left.
+    let extra = extra.or_else(|| t.props.bidi_visual.then(|| super::types::TableExtra { rtl: true, ..Default::default() }));
     // Kept whole for formats that ask for it: its header rows count even without the rest.
     let extra = extra.map(Box::new);
     let kept = (tracked.paras && depth == 0).then(|| doc.kept.of("odt").and_then(|k| k.table(t)).cloned()).flatten();

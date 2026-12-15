@@ -7,7 +7,8 @@ use std::rc::Rc;
 
 use craft_automation::access::{NO_CONTROL, NO_TREE};
 use craft_automation::synthetic::{
-    At, Click, ClickTarget, Focus, KeyPress, MAX_CLICKS, MAX_DRAG_STEPS, MAX_SCREEN_POINT, NO_DOCUMENT, NOT_FINITE, input_method,
+    At, Click, ClickTarget, Focus, KeyPress, MAX_CLICKS, MAX_DRAG_STEPS, MAX_SCREEN_POINT, NO_DOCUMENT, NO_NODES, NOT_FINITE, OFF_SCREEN,
+    input_method,
 };
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::runtime::egui::injected::hook_without_pass;
@@ -833,10 +834,38 @@ fn a_point_that_is_not_finite_is_refused() {
     let no_nodes = &|_: &_| Err(NO_TREE.to_owned());
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         for at in [At::Screen(pos2(bad, 1.0)), At::Screen(pos2(1.0, bad)), At::Document(pos2(bad, 1.0), 0)] {
-            assert_eq!(at.resolve(&|_, p| Some(p), no_controls, no_nodes), Err(NOT_FINITE.to_owned()), "{at:?}");
+            assert_eq!(at.resolve_with_nodes(&|_, p| Some(p), no_controls, no_nodes), Err(NOT_FINITE.to_owned()), "{at:?}");
         }
     }
-    assert_eq!(At::Screen(pos2(3.0, 4.0)).resolve(&|_, _| None, no_controls, no_nodes), Ok(pos2(3.0, 4.0)));
+    assert_eq!(At::Screen(pos2(3.0, 4.0)).resolve_with_nodes(&|_, _| None, no_controls, no_nodes), Ok(pos2(3.0, 4.0)));
+}
+
+/// The deprecated two-map `resolve` places screen, document and control points as before; a node point, which it
+/// has no nodes for, is the error `NO_NODES`.
+#[trial]
+#[allow(deprecated)]
+fn the_deprecated_resolve_places_points_as_before_and_refuses_a_node() {
+    let control = Rect::from_min_size(pos2(10.0, 20.0), egui::vec2(30.0, 40.0));
+    let controls = &|_: &_| Ok(control);
+    let no_controls = &|_: &_| Err(NO_TREE.to_owned());
+    let page_one = |page: usize, p: Pos2| (page == 1).then(|| p + egui::vec2(100.0, 0.0));
+    assert_eq!(At::Screen(pos2(3.0, 4.0)).resolve(&|_, _| None, no_controls), Ok(pos2(3.0, 4.0)));
+    assert_eq!(At::Screen(pos2(f32::NAN, 4.0)).resolve(&|_, _| None, no_controls), Err(NOT_FINITE.to_owned()));
+    assert_eq!(At::Document(pos2(3.0, 4.0), 1).resolve(&page_one, no_controls), Ok(pos2(103.0, 4.0)));
+    assert_eq!(At::Document(pos2(3.0, 4.0), 0).resolve(&page_one, no_controls), Err(NO_DOCUMENT.to_owned()));
+    assert_eq!(At::Document(pos2(1e30, 4.0), 0).resolve(&|_, p| Some(p), no_controls), Err(OFF_SCREEN.to_owned()));
+    let Ok(Click { target: ClickTarget::At(at @ At::Control { .. }), .. }) =
+        Click::from_params(&json!({"control": {"name": "OK"}, "button": "middle"}))
+    else {
+        panic!("a control press is a point at the control");
+    };
+    assert_eq!(at.resolve(&|_, _| None, controls), Ok(control.center()));
+    assert_eq!(at.resolve(&|_, _| None, no_controls), Err(NO_TREE.to_owned()));
+    let Ok(Click { target: ClickTarget::At(node @ At::Node { .. }), .. }) = Click::from_params(&json!({"label": "Save", "button": "middle"})) else {
+        panic!("a node press is a point at the node");
+    };
+    assert_eq!(node.resolve(&|_, p| Some(p), controls), Err(NO_NODES.to_owned()));
+    assert_eq!(node.resolve_with_nodes(&|_, p| Some(p), controls, &|_| Ok(control)), Ok(control.center()));
 }
 
 /// `ui.wheel` in lines queues whole notches in the line unit, clamped; without `unit` the turn is in points; an

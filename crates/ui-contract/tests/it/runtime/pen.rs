@@ -94,6 +94,56 @@ fn as_many_moves_as_readings_take_one_each_and_a_lifted_tap_keeps_its_contact_pr
     assert_eq!(taps.take(), [(Some(0.6), true)], "the tap is the pen's, at its contact pressure");
 }
 
+/// The target reading owns availability, while pressure and numeric rotation keep their interpolation.
+#[trial]
+fn paired_moves_keep_target_rotation_availability_and_existing_numeric_axes() {
+    for available in [Some(false), None, Some(true)] {
+        let pen = PenSource::default();
+        let mut frames = Frames::uninstalled();
+        craft_ui::install(&frames.ctx, install_spec().pen(pen.clone())).expect("the runtime installs once");
+        frames.idle(2, |_| {});
+        let measured = PointerSample::new(0.2).with_rotation(Some(1.0));
+        pen.set(Some(measured));
+        frames.frame(vec![moved(Pos2::new(10.0, 10.0))], |_| {});
+        let mut next = PointerSample::new(0.6);
+        next.rotation_available = available;
+        pen.set(Some(next));
+        let moves = [20.0, 30.0, 40.0, 50.0].map(|x| moved(Pos2::new(x, 10.0))).to_vec();
+        frames.frame(moves, |ui| {
+            with_pass_pointer(ui.ctx(), |pass| {
+                let samples: Vec<_> = pass
+                    .events
+                    .iter()
+                    .filter_map(|event| match event {
+                        PointerEvent::Moved { sample, .. } => *sample,
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(samples.len(), 4, "each public move carries a paired reading");
+                let quarter = samples.first().expect("first move");
+                assert_eq!(quarter.rotation_available, available);
+                assert!((quarter.rotation - 0.75).abs() < 1e-6, "numeric interpolation stays unchanged");
+                assert!((quarter.pressure - 0.3).abs() < 1e-6);
+                assert_eq!(samples.last().expect("last move").rotation_available, available);
+            });
+        });
+        pen.set(Some(PointerSample::new(0.6).with_rotation(Some(0.0))));
+        frames.frame(vec![moved(Pos2::new(60.0, 10.0))], |ui| {
+            with_pass_pointer(ui.ctx(), |pass| {
+                let sample = pass
+                    .events
+                    .iter()
+                    .find_map(|event| match event {
+                        PointerEvent::Moved { sample, .. } => *sample,
+                        _ => None,
+                    })
+                    .expect("zero reading reaches the public move");
+                assert_eq!((sample.rotation, sample.rotation_available), (0.0, Some(true)));
+            });
+        });
+    }
+}
+
 /// A touch event at `x` of contact `id`, with `force`.
 fn touch(id: u64, phase: egui::TouchPhase, x: f32, force: Option<f32>) -> Event {
     Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(id), phase, pos: Pos2::new(x, 10.0), force }

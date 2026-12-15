@@ -599,6 +599,43 @@ impl BinModel<u32> for Durations {
     }
 }
 
+/// Drag Clip B onto the empty folder beside it. Keep only the events that change the project.
+fn drag_to_folder(view: BinView, by_name: bool, target: impl FnOnce(egui::Rect) -> egui::Pos2) -> Vec<BinEvent<u32>> {
+    let seen: Rc<RefCell<Vec<BinEvent<u32>>>> = Rc::default();
+    let events = seen.clone();
+    let mut state = BinState::<u32>::default();
+    state.settings.view = view;
+    state.settings.icon_sort = by_name.then(|| ColumnSort::new(ColumnKey::new("name"), false));
+    let mut fixture = Fixture::new(move |ui| {
+        let out = MediaBin::new("Project", Bind::bound(&mut state), &Durations).show(ui);
+        events.borrow_mut().extend(out.events.into_iter().filter(|event| matches!(event, BinEvent::Reorder(_) | BinEvent::Drop { .. })));
+    });
+    fixture.room(vec2(900.0, 500.0)).settle();
+    let from = fixture.by_label("Clip B").expect("the clip").center();
+    let folder = fixture.by_label(if view == BinView::Icon { "Empty, 0 items" } else { "Empty" }).expect("the folder").rect;
+    fixture.drag_at(from, target(folder) - from).settle();
+    seen.take()
+}
+
+/// A clip dropped on a folder in the same panel moves into it once, even in User Order.
+#[trial]
+fn dragging_a_clip_onto_a_folder_in_the_same_bin() {
+    for (view, by_name) in [(BinView::List, false), (BinView::Icon, true), (BinView::Icon, false)] {
+        let events = drag_to_folder(view, by_name, |folder| folder.center());
+        assert!(matches!(events.as_slice(), [BinEvent::Drop { items, into: Some(3), .. }] if items == &[10]), "{view:?}, by name: {by_name}");
+    }
+}
+
+/// The edge of a folder is still an insertion point in User Order.
+#[trial]
+fn dragging_to_a_folder_edge_reorders_the_clip() {
+    let events = drag_to_folder(BinView::Icon, false, |folder| folder.left_center() + vec2(folder.width() * 0.1, 0.0));
+    assert!(
+        matches!(events.as_slice(), [BinEvent::Reorder(edit)] if edit.value().is_some_and(|mv| mv.key == 10 && mv.to == 2)),
+        "the clip moves before Empty"
+    );
+}
+
 /// The List view's rows from the top, sorted by `column`.
 fn sorted_rows(column: &'static str, descending: bool) -> Vec<&'static str> {
     let mut state = BinState::<u32>::default();
@@ -655,4 +692,85 @@ fn the_tight_chrome_sets_the_header_and_the_view_higher() {
     assert!(tight_search.top() < standard_search.top(), "the search row rises: {tight_search:?} against {standard_search:?}");
     assert!(tight_row.top() < standard_row.top(), "the view's first row rises: {tight_row:?} against {standard_row:?}");
     assert!((tight_search.left() - standard_search.left()).abs() < 0.5, "the header keeps its side padding");
+}
+
+/// Items whose size text does not sort in size order: `900 bytes`, `12.0 KB`, `1.2 MB`, and one with no size.
+struct Sizes;
+
+impl BinModel<u32> for Sizes {
+    fn children(&self, parent: Option<&u32>, out: &mut Vec<BinEntry<u32>>) {
+        if parent.is_none() {
+            out.extend([BinEntry::Item(10), BinEntry::Item(11), BinEntry::Item(12), BinEntry::Item(13)]);
+        }
+    }
+
+    fn item(&self, key: &u32, item: &mut BinItem) {
+        item.name = match key {
+            10 => "Large",
+            11 => "Small",
+            12 => "Huge",
+            _ => "Title",
+        }
+        .to_owned();
+    }
+
+    fn cell(&self, key: &u32, _: &ColumnKey) -> String {
+        match key {
+            10 => "12.0 KB",
+            11 => "900 bytes",
+            12 => "1.2 MB",
+            _ => "",
+        }
+        .to_owned()
+    }
+
+    fn sort_value(&self, key: &u32, _: &ColumnKey) -> Option<f64> {
+        match key {
+            10 => Some(12_288.0),
+            11 => Some(900.0),
+            12 => Some(1_258_291.0),
+            _ => None,
+        }
+    }
+
+    fn is_bin(&self, _: &u32) -> bool {
+        false
+    }
+
+    fn parent(&self, _: &u32) -> Option<u32> {
+        None
+    }
+
+    fn count(&self, _: &u32) -> usize {
+        0
+    }
+}
+
+/// A column with a sort value sorts by the number, not by its text (whose leading figures would put `1.2 MB` first),
+/// in the List view as drawn and in `sorted_entries`, which a host's keyboard stepping follows.
+#[trial]
+fn a_sort_value_orders_the_column_by_its_number() {
+    let mut state = BinState::<u32>::default();
+    state.settings.sort = Some(ColumnSort::new(ColumnKey::new("size"), false));
+    let columns = vec![
+        ColumnSpec::new(ColumnKey::new("name"), "Name", ColumnWidth::fill(1.0)).sortable(),
+        ColumnSpec::new(ColumnKey::new("size"), "File Size", ColumnWidth::Fixed(80.0)).sortable(),
+    ];
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = MediaBin::new("Project", Bind::bound(&mut state), &Sizes).columns(columns.clone()).show(ui);
+    });
+    fixture.room(vec2(600.0, 400.0)).settle();
+    let mut rows: Vec<(f32, &'static str)> = ["Small", "Large", "Huge", "Title"]
+        .into_iter()
+        .map(|name| (fixture.by_label(name).unwrap_or_else(|| panic!("{name} shows")).center().y, name))
+        .collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let drawn: Vec<&str> = rows.into_iter().map(|(_, name)| name).collect();
+    assert_eq!(drawn, ["Small", "Large", "Huge", "Title"], "smallest first, the item without a size last");
+
+    let collator = craft_i18n::Collator::new("en");
+    let entries = vec![BinEntry::Item(10), BinEntry::Item(11), BinEntry::Item(12), BinEntry::Item(13)];
+    let sort = ColumnSort::new(ColumnKey::new("size"), true);
+    let sorted = craft_browse::ui::bin::sorted_entries(&Sizes, Some(&sort), &collator, entries);
+    assert_eq!(sorted, vec![BinEntry::Item(13), BinEntry::Item(12), BinEntry::Item(10), BinEntry::Item(11)], "descending turns the order");
 }

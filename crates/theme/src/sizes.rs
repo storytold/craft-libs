@@ -102,6 +102,7 @@ pub(crate) fn leaves(b: &mut Preset) -> Vec<Leaf<'_>> {
         "base.size.rail.width" Num 24.0..=96.0 => s.rail.width;
         "base.size.rail.button" Num 16.0..=64.0 => s.rail.button;
         "base.size.bar.title" Num 16.0..=80.0 => s.bar.title;
+        "base.size.bar.dialog_title" Num 16.0..=80.0 => s.bar.dialog_title;
         "base.size.bar.tab" Num 16.0..=64.0 => s.bar.tab;
         "base.size.bar.tab_large" Num 16.0..=80.0 => s.bar.tab_large;
         "base.size.bar.status" Num 16.0..=64.0 => s.bar.status;
@@ -118,11 +119,15 @@ pub(crate) fn leaves(b: &mut Preset) -> Vec<Leaf<'_>> {
         "base.size.thumb.sample.sm" Num 12.0..=192.0 => s.thumb.sample.sm;
         "base.size.thumb.sample.md" Num 12.0..=192.0 => s.thumb.sample.md;
         "base.size.thumb.sample.lg" Num 12.0..=192.0 => s.thumb.sample.lg;
+        "base.size.thumb.fit.sm" Num 12.0..=96.0 => s.thumb.fit.sm;
+        "base.size.thumb.fit.md" Num 12.0..=96.0 => s.thumb.fit.md;
+        "base.size.thumb.fit.lg" Num 12.0..=96.0 => s.thumb.fit.lg;
         "base.size.handle.sm" Num 2.0..=32.0 => s.handle.sm;
         "base.size.handle.md" Num 2.0..=32.0 => s.handle.md;
         "base.size.handle.ring" Num 2.0..=64.0 => s.handle.ring;
         "base.size.hit.slop" Num 0.0..=32.0 => s.hit.slop;
         "base.size.hit.target" Num 0.0..=32.0 => s.hit.target;
+        "base.size.hit.grab" Num 0.0..=48.0 => s.hit.grab;
         "base.size.hit.edge" Num 0.0..=128.0 => s.hit.edge;
         "base.size.checker" Num 1.0..=32.0 => s.checker;
         "base.size.plot.width" Num 48.0..=640.0 => s.plot.width;

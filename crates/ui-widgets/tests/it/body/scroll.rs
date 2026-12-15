@@ -2,10 +2,13 @@
 //! scroll offset follow the content.
 
 use craft_behavior::{ColumnWidth, PartKey};
+use craft_theme::Size;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, ContainerProps, MemoProps, MemoView, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, Trigger};
-use craft_ui::layout_components::Grid;
+use craft_ui::contract::{Bind, ContainerProps, MemoProps, MemoView, Props as _, RowAlign, Scroll, Show as _, ShowContainer as _, Sizing, Trigger};
+use craft_ui::display::Text;
+use craft_ui::layout_components::{Grid, Row};
 use craft_ui::menu::{Menu, MenuItem};
+use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::testing::layout::{Block, in_region, measured_block};
 use craft_ui::testing::text::widget_id;
@@ -302,6 +305,270 @@ fn a_column_change_of_lazy_grid_cells_runs_only_the_cells_in_view() {
                 assert!(!a.shrink(SAME).intersects(b.shrink(SAME)), "at {count} columns the cards that ran overlap: {a:?} and {b:?}");
             }
         }
+    }
+}
+
+/// A single grid culls rows at their own positions, including in the first sizing sweep.
+#[trial]
+fn a_fresh_multirow_grid_culls_lazy_cells_at_their_rows() {
+    const CELLS: usize = 24;
+    const COLUMNS: &[ColumnWidth] = &[ColumnWidth::fill(1.0); 2];
+    let runs = [const { Cell::new(0) }; CELLS];
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("multirow_lazy").show(ui, |ui, _| {
+                Grid::new(COLUMNS).show(ui, |ui, _| {
+                    for (index, runs) in runs.iter().enumerate() {
+                        craft_ui::contract::Lazy::new(index, HUNDRED).show(ui, |ui| {
+                            runs.set(runs.get() + 1);
+                            Block::new(Vec2::new(LINE.x, HUNDRED)).show(ui);
+                        });
+                    }
+                });
+            });
+        });
+    };
+    let mut frames = Frames::new();
+    frames.frame(vec![], &mut show);
+    assert!(runs[0].get() > 0 && runs[1].get() > 0, "both cells in the first row run");
+    assert_eq!(runs[CELLS - 1].get(), 0, "the last row starts outside the view");
+    for _ in 0..10 {
+        wheel_at(&mut frames, ORIGIN + VIEW / 2.0, -BIG_STEP, &mut show);
+    }
+    assert!(runs[CELLS - 1].get() > 0, "the last row runs when scrolled into view");
+}
+
+/// Text can wrap much more in the minimum-width sweep than in the layout shown on screen.
+/// A visible cell beneath it still supplies the width that tells the grid to stack.
+#[trial]
+fn a_visible_lazy_cell_can_make_a_grid_stack_during_the_width_probe() {
+    const COLUMNS: &[ColumnWidth] = &[ColumnWidth::Content; 2];
+    let first = Cell::new(Rect::NOTHING);
+    let second = Cell::new(Rect::NOTHING);
+    let paragraph = "word ".repeat(48);
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("minimum_width_grid").show(ui, |ui, _| {
+                Grid::new(COLUMNS).show(ui, |ui, _| {
+                    let text = Text::new(paragraph.clone()).show(ui);
+                    let block = Block::new(Vec2::new(VIEW.x * 0.62, LINE.y)).show(ui);
+                    if !ui.is_sizing_pass() {
+                        first.set(text.rect);
+                        second.set(block.rect);
+                    }
+                    craft_ui::contract::Lazy::new("visible_lower_row", LINE.y).show(ui, |ui| {
+                        Block::new(Vec2::new(VIEW.x * 0.62, LINE.y)).show(ui);
+                    });
+                    Block::new(Vec2::new(LINE.y, LINE.y)).show(ui);
+                });
+            });
+        });
+    };
+    Frames::new().frame(vec![], &mut show);
+    let (text, cell) = (first.get(), second.get());
+    assert!(
+        text.is_finite() && cell.is_finite() && (cell.left() - text.left()).abs() < 1.0 && cell.top() >= text.bottom(),
+        "the two wide columns stack below the paragraph: {text:?} and {cell:?}"
+    );
+}
+
+/// A wide cell can move out of the viewport when it makes the Grid stack. Scrolling past its old
+/// row must preserve the stacked layout until the cell comes into view at its new position.
+#[trial]
+fn a_wide_lazy_cell_stays_reachable_after_its_grid_stacks() {
+    scrolling_a_grid_with_a_wide_lazy_cell(WideCellChange::None);
+}
+
+#[trial]
+fn changing_density_discards_a_hidden_grid_cells_old_width() {
+    scrolling_a_grid_with_a_wide_lazy_cell(WideCellChange::Style {
+        change: |frames| frames.root(RootEnv::new().density(Size::Comfortable)),
+        narrows: true,
+    });
+}
+
+#[trial]
+fn changing_fonts_discards_a_hidden_grid_cells_old_width() {
+    scrolling_a_grid_with_a_wide_lazy_cell(WideCellChange::Style {
+        change: |frames| {
+            let mut definitions = frames.ctx.fonts(|fonts| fonts.definitions().clone());
+            definitions.families.insert(egui::FontFamily::Name("grid width trial".into()), Vec::new());
+            frames.ctx.set_fonts(definitions);
+            // A direct egui change leaves the outer body's style key alone. Run its next
+            // sizing pass without clearing the lazy cell's retained width.
+            craft_ui::testing::forget_measurements(&frames.ctx);
+        },
+        narrows: true,
+    });
+}
+
+#[trial]
+fn changing_density_keeps_a_grid_stacked_when_its_hidden_cell_is_still_wide() {
+    scrolling_a_grid_with_a_wide_lazy_cell(WideCellChange::Style {
+        change: |frames| frames.root(RootEnv::new().density(Size::Comfortable)),
+        narrows: false,
+    });
+}
+
+#[trial]
+fn a_lazy_cell_that_narrows_in_its_stacked_row_lets_the_grid_unstack() {
+    scrolling_a_grid_with_a_wide_lazy_cell(WideCellChange::NarrowInView);
+}
+
+/// A hidden child still reserves its known width for the wrapping text beside it in a SpaceBetween row.
+#[trial]
+fn space_between_sizing_reserves_the_width_of_its_hidden_lazy_child() {
+    let text = Cell::new(Rect::NOTHING);
+    let lazy_visible = Cell::new(false);
+    let paragraph = "topic ".repeat(19);
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("spaced_lazy_row").show(ui, |ui, _| {
+                if !ui.is_sizing_pass() {
+                    lazy_visible.set(false);
+                }
+                Row::new().align(RowAlign::SpaceBetween).fill_width().show(ui, |ui, _| {
+                    let first = Text::new(paragraph.clone()).show(ui);
+                    if !ui.is_sizing_pass() {
+                        text.set(first.rect);
+                    }
+                    craft_ui::contract::Lazy::new("spaced", LINE.y).show(ui, |ui| {
+                        Block::new(Vec2::new(HUNDRED, LINE.y)).show(ui);
+                        if !ui.is_sizing_pass() {
+                            lazy_visible.set(true);
+                        }
+                    });
+                });
+                for _ in 0..4 {
+                    Block::new(Vec2::new(LINE.x, HUNDRED)).show(ui);
+                }
+            });
+        });
+    };
+    let mut frames = Frames::new();
+    frames.frame(vec![], &mut show);
+    let visible = text.get();
+    assert!(lazy_visible.get(), "the row first measures the lazy child in view");
+    wheel_at(&mut frames, ORIGIN + VIEW / 2.0, -BIG_STEP, &mut show);
+    assert!(!lazy_visible.get(), "scrolling carries the lazy child out of view");
+    craft_ui::testing::forget_measurements(&frames.ctx);
+    frames.frame(vec![], &mut show);
+    assert!(text.get().width() <= visible.width() + SAME, "the lazy child's width stays reserved: {visible:?} to {:?}", text.get());
+}
+
+enum WideCellChange {
+    None,
+    Style { change: fn(&mut Frames), narrows: bool },
+    NarrowInView,
+    MoveWhileHidden,
+}
+
+/// The Grid still needs a wide cell's minimum when that same keyed cell moves to another column out of view.
+#[trial]
+fn moving_a_hidden_keyed_grid_cell_keeps_its_width_constraint() {
+    scrolling_a_grid_with_a_wide_lazy_cell(WideCellChange::MoveWhileHidden);
+}
+
+fn scrolling_a_grid_with_a_wide_lazy_cell(change: WideCellChange) {
+    const COLUMNS: &[ColumnWidth] = &[ColumnWidth::Content; 3];
+    let first = Cell::new(Rect::NOTHING);
+    let second = Cell::new(Rect::NOTHING);
+    let wide = Cell::new(Rect::NOTHING);
+    let view = Cell::new(Rect::NOTHING);
+    let wide_width = Cell::new(VIEW.x * 0.7);
+    let wide_index = Cell::new(5);
+    let narrow_seen = Cell::new(false);
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("stacked_lazy_grid").show(ui, |ui, cx| {
+                if !ui.is_sizing_pass() {
+                    view.set(cx.rect);
+                    wide.set(Rect::NOTHING);
+                }
+                Grid::new(COLUMNS).show(ui, |ui, _| {
+                    for index in 0..12 {
+                        if index == wide_index.get() {
+                            craft_ui::contract::Lazy::new("wide", HUNDRED).show(ui, |ui| {
+                                let rect = Block::new(Vec2::new(wide_width.get(), HUNDRED)).show(ui).rect;
+                                if !ui.is_sizing_pass() {
+                                    wide.set(rect);
+                                    if rect.width() < VIEW.x * 0.7 {
+                                        narrow_seen.set(true);
+                                    }
+                                }
+                            });
+                        } else {
+                            let rect = Block::new(Vec2::new(VIEW.x / 4.0, HUNDRED)).show(ui).rect;
+                            if !ui.is_sizing_pass() {
+                                match index {
+                                    0 => first.set(rect),
+                                    1 => second.set(rect),
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                });
+            });
+        });
+    };
+    let stacked = || {
+        let (a, b) = (first.get(), second.get());
+        a.is_finite() && b.is_finite() && (a.left() - b.left()).abs() <= SAME && b.top() >= a.bottom()
+    };
+    let mut frames = Frames::new();
+    frames.frame(vec![], &mut show);
+    assert!(stacked(), "the wide cell makes the first two cells stack: {:?}, {:?}", first.get(), second.get());
+    assert!(!wide.get().is_finite(), "the wide cell does not run below the initial viewport");
+
+    let starting_top = first.get().top();
+    wheel_at(&mut frames, view.get().center(), -BIG_STEP - HUNDRED / 2.0, &mut show);
+    assert!(first.get().top() < starting_top, "the wheel moves the grid");
+    assert!(stacked(), "the grid stays stacked after scrolling past the old row: {:?}, {:?}", first.get(), second.get());
+    assert!(!wide.get().is_finite(), "the stacked row does not run while it is still below the viewport");
+
+    if matches!(change, WideCellChange::MoveWhileHidden) {
+        wide_index.set(4);
+        craft_ui::testing::forget_measurements(&frames.ctx);
+        frames.frame(vec![], &mut show);
+        assert!(stacked(), "the moved cell still needs the stacked layout: {:?} and {:?}", first.get(), second.get());
+        return;
+    }
+
+    if let WideCellChange::Style { change, narrows } = change {
+        if narrows {
+            wide_width.set(VIEW.x / 4.0);
+        }
+        change(&mut frames);
+        frames.frame(vec![], &mut show);
+        let (a, b) = (first.get(), second.get());
+        assert!(a.is_finite() && b.is_finite(), "both cells have positions: {a:?} and {b:?}");
+        if narrows {
+            assert!(b.left() >= a.right(), "the old width no longer keeps the grid stacked: {a:?} and {b:?}");
+        } else {
+            assert!(stacked(), "the hidden cell still needs the stacked layout: {a:?} and {b:?}");
+        }
+        return;
+    }
+
+    let mut reached = false;
+    for _ in 0..6 {
+        wheel_at(&mut frames, view.get().center(), -HUNDRED, &mut show);
+        assert!(stacked(), "the grid keeps the stacked rows: {:?}, {:?}", first.get(), second.get());
+        if wide.get().is_finite() && view.get().intersects(wide.get()) {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "the wide cell runs in its stacked row as it scrolls into view");
+    if matches!(change, WideCellChange::NarrowInView) {
+        wide_width.set(VIEW.x / 4.0);
+        frames.frame(vec![], &mut show);
+        assert!(narrow_seen.get(), "a visible pass sees the cell at its narrower width");
+        craft_ui::testing::forget_measurements(&frames.ctx);
+        frames.frame(vec![], &mut show);
+        let (a, b) = (first.get(), second.get());
+        assert!(a.is_finite() && b.is_finite() && b.left() >= a.right(), "the narrower cell allows the columns to fit side by side: {a:?}, {b:?}");
     }
 }
 
@@ -632,6 +899,36 @@ fn a_revealed_child_glides_to_the_view_start() {
     }
     assert!(arrived, "the child reached the view's start");
     assert!(between > 1, "the glide showed offsets between the start and the child: {between} frames");
+}
+
+/// A wheel turned while a reveal glide still runs ends the glide: once the input stops, the content stays where the
+/// wheel left it and the glide does not resume toward its child. Guards that the cleared glide is stored, not only
+/// dropped for the frame of the move.
+#[trial]
+fn a_wheel_during_a_reveal_glide_ends_it() {
+    const CHILDREN: usize = 40;
+    // Frames the glide would take to finish: two seconds at 60 Hz.
+    const GLIDE_FRAMES: usize = 120;
+    let column = LazyColumn::new(CHILDREN);
+    let mut show = |ui: &mut Ui| column.show(ui, varied, |_| HUNDRED / 2.0);
+    let mut frames = Frames::new();
+    frames.idle(3, &mut show);
+    let target = CHILDREN - 6;
+    column.reveal.set(Some(target));
+    frames.frame(vec![], &mut show);
+    column.reveal.set(None);
+    frames.idle(4, &mut show);
+    let (gliding, _) = column.top().expect("a child in view");
+    assert!(gliding > 0 && gliding < target, "the glide is under way: child {gliding} at the top");
+    let view = column.view.get();
+    for _ in 0..3 {
+        wheel_at(&mut frames, view.center(), BIG_STEP, &mut show);
+    }
+    let (left, rect) = column.top().expect("a child in view");
+    frames.idle(GLIDE_FRAMES, &mut show);
+    let (top, at) = column.top().expect("a child in view");
+    assert_eq!(top, left, "the child the wheel left at the top is still there, not the glide's child {target}");
+    assert!((at.min.y - rect.min.y).abs() <= SAME, "and at the same place: {at:?}, then {rect:?}");
 }
 
 /// A press on a field the view shows only in part focuses it where it lies: the body moves no content under the held

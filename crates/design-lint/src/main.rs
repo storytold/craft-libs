@@ -13,7 +13,10 @@ const USAGE: &str = "usage:
   craft-design-lint structure [--root <dir>] [--config <path>]  layer map, imports, exceptions, crate graph, features and clones
   craft-design-lint clippy [--write] [--clippy-toml <path>]   print the template, or merge it into clippy.toml
   craft-design-lint check-clippy [--clippy-toml <path>]       fail unless clippy.toml carries the template and no other
-                                                              clippy.toml or CLIPPY_CONF_DIR shadows it";
+                                                              clippy.toml or CLIPPY_CONF_DIR shadows it
+  craft-design-lint time-bounds [--root <dir>] [--baseline <path> | --write-baseline <path> | --all]
+                                                              wall-clock bounds in test code under crates/, against
+                                                              design/time-bounds.toml; fails when a file's count rises";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -46,6 +49,9 @@ fn run(args: &[String]) -> Result<ExitCode, Error> {
     }
     if command == "structure" {
         return craft_design_lint::run_structure(rest);
+    }
+    if command == "time-bounds" {
+        return craft_design_lint::run_time_bounds(rest);
     }
     let mut write = false;
     let mut clippy_toml = PathBuf::from("clippy.toml");
