@@ -67,7 +67,7 @@ fn strict_size_fields_report_the_committing_field_and_its_own_unit_range() {
     let height_before = fixture.tree().value_of(height.node).map(str::to_owned);
     fixture.click(&height).settle();
     let height_focus_after_click = fixture.tree().focused_key();
-    assert_eq!(height_focus_after_click, Some(height.node), "clicking the on-screen Height SpinButton gives it focus before typing");
+    assert_eq!(height_focus_after_click, height.node, "clicking the on-screen Height SpinButton gives it focus before typing");
     fixture.key(Key::A, Modifiers::COMMAND);
     fixture.type_text("2,5");
     let height_draft = fixture.tree().value_of(height.node).map(str::to_owned);
