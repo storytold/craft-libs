@@ -121,6 +121,9 @@ pub struct TypedSide {
     pub value: f64,
     /// The unit it was typed in: the shared unit, or Columns for a width in columns.
     pub unit: UnitKind,
+    /// Whether this remains a single-side edit made with Resample and the link on.
+    /// An explicit edit to both dimensions clears this, and later link toggles do not rewrite it.
+    pub constrained: bool,
 }
 
 /// A value typed in a width or height field, with the state it produced.
@@ -132,6 +135,7 @@ struct Typed {
     relative: bool,
     size: PixelSize,
     ppi: f64,
+    constrained: bool,
 }
 
 /// The width, height and resolution of Image Size, Canvas Size, export and Save for Web, linked so that a change in
@@ -161,6 +165,8 @@ pub struct LinkedSize {
     /// Whether the width shows Columns while the height keeps `unit`. Only ever on with `columns` set.
     width_in_columns: bool,
     typed: Option<Typed>,
+    edited_side: Option<Side>,
+    multiple_sides_edited: bool,
     /// The paper's width and height in inches that the pixel size was rounded from.
     paper: Option<[f64; 2]>,
 }
@@ -227,6 +233,8 @@ impl LinkedSize {
             columns: None,
             width_in_columns: false,
             typed: None,
+            edited_side: None,
+            multiple_sides_edited: false,
             paper: None,
         }
     }
@@ -310,6 +318,8 @@ impl LinkedSize {
         if !on {
             self.current = self.original;
             self.typed = None;
+            self.edited_side = None;
+            self.multiple_sides_edited = false;
         }
     }
 
@@ -381,7 +391,7 @@ impl LinkedSize {
             && typed.relative == self.relative
             && typed.size == self.current
             && (is_pixel_unit(typed.unit) || typed.ppi == self.ppi);
-        stands.then_some(TypedSide { width: typed.side == Side::Width, value: typed.value, unit: typed.unit })
+        stands.then_some(TypedSide { width: typed.side == Side::Width, value: typed.value, unit: typed.unit, constrained: typed.constrained })
     }
 
     /// Puts back the opening size and resolution.
@@ -389,6 +399,8 @@ impl LinkedSize {
         self.current = self.original;
         self.ppi = self.original_ppi;
         self.typed = None;
+        self.edited_side = None;
+        self.multiple_sides_edited = false;
     }
 
     /// Whether the height field, and the width field while it shows the shared unit, take input: in pixels and
@@ -549,6 +561,10 @@ impl LinkedSize {
         }
         let (current, original) = (pixels_along(self.current, side), pixels_along(self.original, side));
         let Some(pixels) = self.unit_pixels(side, value, original, self.relative) else { return };
+        if self.edited_side.is_some_and(|edited| edited != side) {
+            self.multiple_sides_edited = true;
+        }
+        self.edited_side = Some(side);
         self.typed = None;
         if !self.resampling {
             if !is_pixel_unit(self.side_unit(side)) && pixels > 0.0 {
@@ -570,7 +586,15 @@ impl LinkedSize {
         if !self.range(side).contains(&value) {
             return;
         }
-        self.typed = Some(Typed { side, value, unit: self.side_unit(side), relative: self.relative, size: self.current, ppi: self.ppi });
+        self.typed = Some(Typed {
+            side,
+            value,
+            unit: self.side_unit(side),
+            relative: self.relative,
+            size: self.current,
+            ppi: self.ppi,
+            constrained: self.resampling && self.sides_scale_together() && !self.multiple_sides_edited,
+        });
     }
 
     /// Sets one side in pixels, scaling the other by the opening ratio when locked. Returns whether the other side

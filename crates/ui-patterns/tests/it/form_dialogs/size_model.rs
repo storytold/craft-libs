@@ -218,6 +218,39 @@ fn the_side_typed_last_stands_until_the_size_changes_otherwise() {
     assert_eq!(typed(&size), Some((false, 400.0, UnitKind::Pixels)), "a linked side within range is reported");
 }
 
+/// A recorded single-side edit is constrained only when its edit was accepted with Resample and the link on.
+#[trial]
+fn a_typed_side_remembers_whether_its_edit_was_constrained() {
+    let mut size = document();
+    size.set_width(600.0);
+    assert_eq!(size.typed().map(|typed| typed.constrained), Some(true));
+
+    // The accepted size still exposes the current link separately. Toggling it later does not rewrite the history
+    // of the accepted width, and turning it back on cannot make an unlocked edit constrained retroactively.
+    size.lock(false);
+    assert_eq!(size.typed().map(|typed| typed.constrained), Some(true));
+    size.set_width(500.0);
+    assert_eq!(size.typed().map(|typed| typed.constrained), Some(false));
+    size.lock(true);
+    assert!(size.is_linked());
+    assert_eq!(size.typed().map(|typed| typed.constrained), Some(false));
+
+    size.set_height(400.0);
+    assert_eq!(size.typed().map(|typed| typed.constrained), Some(false), "explicit edits to both sides remain a two-value answer");
+
+    size.reset();
+    size.set_height(400.0);
+    assert_eq!(size.typed().map(|typed| typed.constrained), Some(true), "Reset starts a new dimension-edit sequence");
+
+    // Seeded sizes and edits made while Resample is off do not represent a constrained pixel-size edit.
+    assert_eq!(document().typed(), None);
+    let mut fixed = document();
+    fixed.resampling(false);
+    fixed.set_unit(UnitKind::Inches);
+    fixed.set_width(5.0);
+    assert_eq!(fixed.typed().map(|typed| typed.constrained), Some(false));
+}
+
 /// A size rounded from a paper shows the paper exactly in a physical unit while its pixels stand: A3 at 300 ppi is
 /// 3508 x 4961 pixels, which converted back would read 297.01 x 420.03 mm. A side whose pixels move off the paper
 /// shows its pixels converted again, and a paper the pixels do not round from is ignored.
