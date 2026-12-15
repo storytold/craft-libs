@@ -18,7 +18,7 @@ use craft_ui::testing::input::key_press;
 use craft_ui::testing::layout::{allocate, in_region};
 use craft_ui::testing::{Frames, MemoRun, audit_replays, last_frame_memo_runs, pointer, trial};
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
-use egui::{Align2, Key, Modifiers, Pos2, Rect, Response, Ui, Vec2};
+use egui::{Align2, Id, Key, Modifiers, Pos2, Rect, Response, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 
 use super::super::collection::kit::{Count, List, Row};
@@ -49,7 +49,7 @@ struct FocusPane<'a> {
     #[container]
     props: ContainerProps,
     log: &'a RefCell<Vec<PlacementChange>>,
-    focus_press: &'a RefCell<Vec<(bool, bool)>>,
+    focus_press: &'a RefCell<Vec<(bool, bool, Option<Id>)>>,
 }
 
 impl Component for Pane<'_> {
@@ -89,7 +89,8 @@ impl Component for FocusPane<'_> {
         let (ctx, id) = (cx.core.ctx.clone(), cx.core.id);
         let focused = commands::focus_within(&ctx, id);
         let pressed = craft_ui::runtime::pointer::frame(&ctx).press.is_some();
-        self.focus_press.borrow_mut().push((focused, pressed));
+        let stop = craft_ui::runtime::focus::focused_rec(&ctx).map(|record| record.stop.id);
+        self.focus_press.borrow_mut().push((focused, pressed, stop));
         cx.response.clone()
     }
 }
@@ -227,10 +228,11 @@ fn assert_keyboard_size_began(changes: &[PlacementChange], fitted: Rect) {
     assert!(near(began.rect, fitted), "Size begins at the displayed fitted geometry: {:?} vs {fitted:?}", began.rect);
 }
 
-fn assert_keyboard_size_focus_and_press(state: (bool, bool), when: &str) {
-    let (focused, pressed) = state;
+fn assert_keyboard_size_focus_and_press(state: (bool, bool, Option<Id>), probe: Id, when: &str) {
+    let (focused, pressed, stop) = state;
     assert!(focused, "{when}: focus remains within the Pane: {state:?}");
     assert!(!pressed, "{when}: no primary press remains: {state:?}");
+    assert_eq!(stop, Some(probe), "{when}: the Probe owns the Tab focus stop");
 }
 
 fn assert_keyboard_size_committed(changes: &[PlacementChange], displayed: Rect, remembered: Rect) {
@@ -523,12 +525,13 @@ fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
     pointer::click(&mut frames, probe_center(fitted), &mut show);
     frames.frame(vec![key_press(Key::Tab, Modifiers::NONE)], &mut show);
     frames.idle(1, &mut show);
+    let probe = seen.borrow().id.expect("the Probe has an instance id");
     let focused = *focus_press.borrow().last().expect("the Tab focus step reports focus and pointer state");
-    assert_keyboard_size_focus_and_press(focused, "after the settled Tab focus step");
+    assert_keyboard_size_focus_and_press(focused, probe, "after the settled Tab focus step");
     assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "the floating layer accepts keyboard Size");
     frames.idle(1, &mut show);
     let dispatched = *focus_press.borrow().last().expect("the command-consumption pass reports focus and pointer state");
-    assert_keyboard_size_focus_and_press(dispatched, "after Menu command consumption");
+    assert_keyboard_size_focus_and_press(dispatched, probe, "after Menu command consumption");
     assert_keyboard_size_began(&log.borrow(), fitted);
     frames.window(Vec2::new(1200.0, 900.0));
     frames.idle(3, &mut show);
