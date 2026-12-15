@@ -289,7 +289,7 @@ impl Writer<'_> {
         self.pic(w, o, &file, MemberInfo { id: None, off: (0.0, 0.0), link: None }, rels);
         w.close("a:graphicData");
         w.close("a:graphic");
-        w.close(if float.wrap == Wrap::Inline { "wp:inline" } else { "wp:anchor" });
+        super::drawing::close_frame(w, float);
         w.close("w:drawing");
         w.close("w:r");
         self.rev_close(w, props);
@@ -410,7 +410,7 @@ impl Writer<'_> {
         let content = self.wsp(w, o, MemberInfo { id: None, off: (0.0, 0.0), link: None }, rels, depth);
         w.close("a:graphicData");
         w.close("a:graphic");
-        w.close(if float.wrap == Wrap::Inline { "wp:inline" } else { "wp:anchor" });
+        super::drawing::close_frame(w, float);
         w.close("w:drawing");
         if fallback {
             w.close("mc:Choice");
@@ -626,7 +626,7 @@ impl Writer<'_> {
         w.close(outer);
         w.close("a:graphicData");
         w.close("a:graphic");
-        w.close(if float.wrap == Wrap::Inline { "wp:inline" } else { "wp:anchor" });
+        super::drawing::close_frame(w, float);
         w.close("w:drawing");
         w.close("w:r");
         self.rev_close(w, props);

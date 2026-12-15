@@ -197,7 +197,8 @@ const SEGMENT: PartKey = PartKey::new("segment");
 /// The part under the whole canvas that a Direct Selection marquee drags from.
 const MARQUEE: PartKey = PartKey::new("marquee");
 /// The part under the whole canvas that takes the presses off the paths under Add and Delete Anchor, whose canvas tool
-/// takes no press: the overlay reports them ([`BezierOutput::pressed_empty`]).
+/// takes no press: the overlay reports them ([`BezierOutput::pressed_empty`], and a secondary click
+/// [`BezierOutput::context_empty`]).
 const EMPTY: PartKey = PartKey::new("empty");
 
 /// Bits of a part index that hold the knot, then the subpath; the path's index takes the rest.
@@ -228,6 +229,7 @@ struct Report {
     pressed_empty: bool,
     clicked_empty: bool,
     context: Option<(BezierHit, Pos2)>,
+    context_empty: Option<Pos2>,
     hover: Option<BezierHit>,
 }
 
@@ -549,7 +551,8 @@ fn outlines(paths: &[EditPath], view: &ObjectView) -> Vec<Vec<PaintShape>> {
 ///   then segments; of equal distances within a kind the path drawn last. A press on a part stays with the overlay;
 ///   one elsewhere reaches the host's tool, except under Direct Selection (and [`BezierTool::DirectConvert`]), which
 ///   takes it for a marquee. [`BezierTool`] says what a press does. Past the click slop a press drags; Escape cancels
-///   the drag.
+///   the drag. A secondary click on a part reports [`context`](BezierOutput::context), and one on empty canvas under
+///   Direct Selection, Add Anchor or Delete Anchor [`context_empty`](BezierOutput::context_empty).
 /// - Keyboard: one Tab stop. Page Down and Page Up pick the next and previous part (anchors in path order, each
 ///   followed by its shown handles, in then out), Home and End the first and last; picking an anchor selects it alone.
 ///   ⇧ Page Down and ⇧ Page Up add the next and previous anchor; ⌘A selects every anchor of the path. The arrows move
@@ -1250,7 +1253,7 @@ impl<'a> BezierOverlay<'a> {
     }
 
     /// The pointer on the canvas background under Add Anchor and Delete Anchor: their cursor, and a press or click off
-    /// the paths.
+    /// the paths, and a secondary click there.
     fn run_empty(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, has_paths: bool) {
         if !matches!(self.tool, BezierTool::AddAnchor | BezierTool::DeleteAnchor) {
             return;
@@ -1261,6 +1264,9 @@ impl<'a> BezierOverlay<'a> {
         if hover.is_some() {
             let tool = if self.tool == BezierTool::AddAnchor { PathTool::AddAnchor } else { PathTool::DeleteAnchor };
             cx.cursor(Cursor::Painted(cursor_of(tool, press.mods, space.precise(), has_paths)), CursorPriority::Part);
+        }
+        if let Some(at) = context_click(&press) {
+            self.report.context_empty = Some(at);
         }
         if matches!(press.phase, PressPhase::Down { start, .. } if start.button == PointerButton::Primary) {
             self.report.pressed_empty = true;
@@ -1332,6 +1338,10 @@ impl<'a> BezierOverlay<'a> {
                 cx.cursor(Cursor::Painted(cursor_of(PathTool::DeleteAnchor, press.mods, space.precise(), !paths.is_empty())), CursorPriority::Part);
             }
             pressed |= press.phase.is_press();
+            // The marquee part senses a drag, so it captures a secondary press too: its release is the host's menu.
+            if let Some(at) = context_click(&press) {
+                self.report.context_empty = Some(at);
+            }
             match press.phase {
                 PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
                     let target = self.marquee_target(paths, view, start.origin, cx.style.reach);
@@ -1677,6 +1687,11 @@ pub struct BezierOutput {
     pub clicked_empty: bool,
     /// A secondary click on a part of a path, with its screen position, for the host's path menu.
     pub context: Option<(BezierHit, Pos2)>,
+    /// A secondary click on empty canvas, outside every path, with its screen position, under Direct Selection, Add
+    /// Anchor or Delete Anchor, whose parts cover the canvas: the host's path menu without a point entry. Under the
+    /// other tools, and when the overlay draws outlines only ([`MAX_ANCHORS`], [`AnchorsShown::Hidden`]), the canvas's
+    /// tool takes such a click.
+    pub context_empty: Option<Pos2>,
     /// The part under the pointer.
     pub hover: Option<BezierHit>,
 }
@@ -1759,13 +1774,14 @@ impl Component for BezierOverlay<'_> {
         };
         if self.tool.direct() && !scene.limited {
             cx.part(MARQUEE, HitShape::Rect(rect))
-                .sense(Sense::DRAG.union(Sense::CLICK).union(Sense::TAKE_FOCUS))
+                .sense(Sense::DRAG.union(Sense::CLICK).union(Sense::CONTEXT_CLICK).union(Sense::TAKE_FOCUS))
                 .priority(HitPriority::new(HitLevel::Background, 0))
                 .pointer_only("⌘A selects every anchor and the arrows move the selected anchors");
         }
         if matches!(self.tool, BezierTool::AddAnchor | BezierTool::DeleteAnchor) && (!scene.limited || self.tool == BezierTool::DeleteAnchor) {
             // Hidden or limited anchors still identify an editable target for its cursor, without taking clicks.
-            let sense = if scene.limited { Sense::HOVER } else { Sense::CLICK };
+            // `CONTEXT_CLICK`: the part covers the canvas, so a secondary press it did not capture would reach no one.
+            let sense = if scene.limited { Sense::HOVER } else { Sense::CLICK.union(Sense::CONTEXT_CLICK) };
             cx.part(EMPTY, HitShape::Rect(rect))
                 .sense(sense)
                 .priority(HitPriority::new(HitLevel::Background, 0))
@@ -1882,11 +1898,13 @@ impl Component for BezierOverlay<'_> {
         if let Some(side) = options.and_then(|options| options.anchor_size) {
             anchor_look.side = side;
         }
+        // A handle end is a dot as wide as the anchor square, a large one as wide as the anchor under the pointer.
         let mut control_look = style.control.clone();
-        if handle_style == HandleStyle::Large {
-            control_look.side = style.close.side;
-        }
-        let handle_fill = if handle_style == HandleStyle::Hollow { &style.anchor.fill } else { &style.control.fill };
+        control_look.side = if handle_style == HandleStyle::Large { style.close.side } else { anchor_look.side };
+        // A hollow end is filled as an unselected anchor and outlined; a solid or large one is a dot in the path's
+        // colour with no outline, and takes the anchor's hover and pressed fills.
+        let hollow = handle_style == HandleStyle::Hollow;
+        let handle_fill = &style.anchor.fill;
         let circles = self.anchors == AnchorsShown::Curvature;
         // A direction handle: its line from the anchor and its end dot.
         let handle_mark = |path: &EditPath, knot: KnotRef, end: Pos2, fill: Fill| Mark {
@@ -1952,7 +1970,7 @@ impl Component for BezierOverlay<'_> {
         };
         #[cfg(all(test, feature = "screen-testing"))]
         laid::record_other_marks(others.len());
-        let other_fill = Fill::Style(cx.resolve(handle_fill));
+        let other_fill = if hollow { Fill::Style(cx.resolve(handle_fill)) } else { Fill::Path(style.line) };
         let mut marks = Vec::with_capacity(scene.items.len() + others.len());
         let mut items = scene.items.iter().filter(|item| item.kind != Kind::Segment).peekable();
         let mut extra = others.iter().peekable();
@@ -1960,11 +1978,13 @@ impl Component for BezierOverlay<'_> {
             while let Some(item) = items.next_if(|item| item.path == at) {
                 match item.kind {
                     Kind::Handle(_) => {
-                        let fill = Fill::Style(if cx.part_if_declared(item.part()).is_some() {
+                        let resolved = if cx.part_if_declared(item.part()).is_some() {
                             cx.resolve_part(item.part(), handle_fill)
                         } else {
                             cx.resolve(handle_fill)
-                        });
+                        };
+                        // A solid end at rest is the path's colour; under the pointer or pressed the fill moves off its rest value.
+                        let fill = if !hollow && resolved == handle_fill.off.rest { Fill::Path(style.line) } else { Fill::Style(resolved) };
                         marks.push(handle_mark(path, item.knot, item.at, fill));
                     }
                     Kind::Anchor if item.shown => {
@@ -1986,7 +2006,14 @@ impl Component for BezierOverlay<'_> {
                 marks.push(handle_mark(path, shown.knot, shown.at, other_fill));
             }
         }
-        let looks = MarkLooks { anchor: anchor_look.clone(), control: control_look.clone(), line: style.line, halo: Halo::of(style), circles };
+        let looks = MarkLooks {
+            anchor: anchor_look.clone(),
+            control: control_look.clone(),
+            line: style.line,
+            halo: Halo::of(style),
+            circles,
+            solid_ends: !hollow,
+        };
         let key = (looks, marks);
         draw.kept_mesh(cx.id.with("marks"), &key, |shapes| {
             let (looks, marks) = &key;
@@ -2049,7 +2076,7 @@ impl Component for BezierOverlay<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> BezierOutput {
-        let Report { change, select, insert, delete, pressed_empty, clicked_empty, context, hover } = self.report;
-        BezierOutput { edit: cx.edit_response(), change, select, insert, delete, pressed_empty, clicked_empty, context, hover }
+        let Report { change, select, insert, delete, pressed_empty, clicked_empty, context, context_empty, hover } = self.report;
+        BezierOutput { edit: cx.edit_response(), change, select, insert, delete, pressed_empty, clicked_empty, context, context_empty, hover }
     }
 }
