@@ -241,6 +241,12 @@ impl DisplayOrder<usize> for Presets<'_> {
         !self.rows[at].is_item()
     }
 
+    /// A disabled preset never takes the lead, so neither the keyboard nor an assistive action picks it, as a press on
+    /// its dimmed row does not.
+    fn enabled(&self, at: usize) -> bool {
+        self.rows[at].is_enabled()
+    }
+
     fn text(&self, at: usize) -> Option<Cow<'_, str>> {
         Some(Cow::Borrowed(self.labels[at].as_str()))
     }

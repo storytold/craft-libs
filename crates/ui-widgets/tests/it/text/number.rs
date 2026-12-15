@@ -2058,6 +2058,37 @@ fn alt_down_opens_the_presets_enter_picks_without_the_dialog_and_escape_returns(
     assert_eq!(fixture.focused_stop(), focus, "and the field keeps the focus");
 }
 
+/// A disabled preset cannot be picked from the keyboard: Down from the lead passes over it, and Enter never picks it.
+#[trial]
+fn the_keyboard_cannot_pick_a_disabled_preset() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+    let value = Rc::new(Cell::new(Some(24.0)));
+    let picked: Rc<RefCell<Vec<NumberPick>>> = Rc::default();
+    let (held, pick) = (value.clone(), picked.clone());
+    let presets = vec![
+        Entry::new(NumberPick::Number(24.0), "24 px"),
+        Entry::new(NumberPick::Number(12.0), "12 px").enabled(false),
+        Entry::new(NumberPick::Number(36.0), "36 px"),
+    ];
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        let out = NumberField::new("Size", Bind::bound(&mut now)).id_salt("size").presets(&presets).show(ui);
+        held.set(now);
+        pick.borrow_mut().extend(out.preset);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert!(fixture.focused_stop().is_some(), "Tab puts the field in focus");
+
+    fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+    assert!(fixture.by_label("12 px").is_some(), "Alt+Down opens the presets, the lead on the held 24 px");
+    fixture.key(Key::ArrowDown, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
+    let picks = picked.borrow().clone();
+    assert!(!picks.iter().any(|pick| matches!(pick, NumberPick::Number(n) if *n == 12.0)), "the disabled 12 px is never picked: {picks:?}");
+    assert_ne!(value.get(), Some(12.0), "the field never takes the disabled preset's value");
+}
+
 /// Preset hover neither changes the field nor reports an edit. Cancellation and activation end it once.
 #[trial]
 fn preset_hover_is_reversible_and_does_not_edit_the_number() {
