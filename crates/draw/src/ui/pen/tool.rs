@@ -211,8 +211,8 @@ struct Run {
 ///   toggles it between smooth and corner. Every change reflows the handles ([`EditSubpath::reflow_kept`] with
 ///   [`kept`](Self::kept)). Alt alone places, toggles, moves or inserts a corner while drawing a fresh curve. The
 ///   keys and the gesture are the Pen's, and a press on an open path's end point resumes it. Hover: with Path Options'
-///   Rubber Band on (off by default), the preview follows the next click's curve or edit, including Alt corner edits;
-///   no preview while it is off.
+///   Rubber Band on (off by default), one anchor previews a dashed line and larger drafts preview the next click's
+///   curve or edit, including Alt corner edits; no preview while it is off or over an anchor a press only grabs.
 /// - [`PenMode::Corners`] adds corner anchors without pulling handles. A [`PenShape::Closed`] draft closes on Enter,
 ///   Escape or interruption once it has enough anchors; shorter drafts are discarded on Escape or interruption.
 /// - [`sensing`](Self::sensing) false: keys kept, no press taken and not drawn (but while a press is held, which ⌘ pressed mid-drag does not end, the Pen goes on drawing its pull): the host's path overlay, which it passes

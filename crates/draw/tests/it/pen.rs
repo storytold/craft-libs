@@ -1357,6 +1357,7 @@ fn curvature_first_anchor_alt_preview_and_dispatch_follow_modifier_changes() {
 
     pen.move_to(first, Modifiers::NONE);
     pen.fixture.fixture().frame(Vec::new());
+    let close_mark = colours_at(&pen.fixture.fixture().frame_shapes(), first);
     assert!(matches!(
         craft_ui::runtime::cursor::current(pen.fixture.fixture().ctx()),
         Some(Cursor::Painted(PaintedCursor::Tool { badge: Some(CursorBadge::Close), .. }))
@@ -1365,6 +1366,8 @@ fn curvature_first_anchor_alt_preview_and_dispatch_follow_modifier_changes() {
     pen.move_to(first, Modifiers::ALT);
     let preview = band(&mut pen);
     assert!(!preview.is_empty(), "Alt shows the corner-edit rubber band at the first anchor");
+    let edit_mark = colours_at(&pen.fixture.fixture().frame_shapes(), first);
+    assert!(edit_mark.len() < close_mark.len(), "Alt removes the painted close cue while its edit preview is shown");
     pen.click(first, Modifiers::ALT);
     let toggled = pen.draft();
     assert!(!toggled.closed, "Alt dispatches the corner edit instead of closing");
