@@ -8,6 +8,7 @@ use craft_behavior::kurbo::Point;
 use craft_color_ui::ui::gradient::{ColorStop, GradientStops, StopRef, StopRow};
 use craft_draw::ui::gradient::GradientOverlay;
 use craft_draw::ui::gradient::gradient_line::{GradientLine, LineGradient, LinePart, at};
+use craft_draw::ui::gradient::gradient_overlay::GradientLineDraw;
 use craft_theme::Srgba;
 use craft_ui::canvas::Canvas;
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
@@ -36,24 +37,53 @@ struct Shown {
     ended: Rc<RefCell<(usize, usize)>>,
     /// The host's read-only switch for the overlay.
     read_only: Rc<Cell<bool>>,
+    /// How many times the overlay asked for the gradient's removal.
+    deleted: Rc<RefCell<usize>>,
+    drawn: Rc<RefCell<Vec<GradientLineDraw>>>,
+    draw_parts: Rc<RefCell<Vec<Option<LinePart>>>>,
+    camera: Rc<Cell<(egui::Vec2, f64)>>,
+    last_view: Rc<Cell<Option<CanvasView>>>,
 }
 
 fn shown() -> Shown {
-    shown_with(false)
+    shown_with(gradient(), None, false)
 }
 
-/// The overlay over [`gradient`], with or without `arrows_turn`.
-fn shown_with(arrows_turn: bool) -> Shown {
-    let value = Rc::new(RefCell::new(gradient()));
+fn shown_with(initial: LineGradient, tear_off_distance: Option<f32>, arrows_turn: bool) -> Shown {
+    shown_full(initial, tear_off_distance, arrows_turn, false)
+}
+
+/// The overlay over [`gradient`], with or without `arrows_turn` and `shift_draws_line`.
+fn shown_options(arrows_turn: bool, shift_draws_line: bool) -> Shown {
+    shown_full(gradient(), None, arrows_turn, shift_draws_line)
+}
+
+fn shown_full(initial: LineGradient, tear_off_distance: Option<f32>, arrows_turn: bool, shift_draws_line: bool) -> Shown {
+    let value = Rc::new(RefCell::new(initial));
     let selected = Rc::new(RefCell::new(None));
     let requested = Rc::new(RefCell::new(0));
     let ended = Rc::new(RefCell::new((0, 0)));
     let read_only = Rc::new(Cell::new(false));
+    let drawn = Rc::new(RefCell::new(Vec::new()));
+    let lines = Rc::clone(&drawn);
+    let draw_parts = Rc::new(RefCell::new(Vec::new()));
+    let parts = Rc::clone(&draw_parts);
     let (held, chosen, asked, edits) = (Rc::clone(&value), Rc::clone(&selected), Rc::clone(&requested), Rc::clone(&ended));
     let locked = Rc::clone(&read_only);
+    let deleted = Rc::new(RefCell::new(0));
+    let removed = Rc::clone(&deleted);
+    let camera = Rc::new(Cell::new((egui::Vec2::ZERO, 1.0)));
+    let last_view = Rc::new(Cell::new(None));
+    let (camera_now, viewed) = (camera.clone(), last_view.clone());
     let mut fixture = Fixture::new(move |ui| {
         let room = ui.available_rect_before_wrap();
-        let view = CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), 1.0);
+        let (pan, zoom) = camera_now.get();
+        let view = CanvasView::new(
+            room,
+            Point::new(f64::from(room.width()) / 2.0 + f64::from(pan.x), f64::from(room.height()) / 2.0 + f64::from(pan.y)),
+            zoom,
+        );
+        viewed.set(Some(view));
         Canvas::new("Document").view(view).show(ui, |ui, body| {
             let mut value = held.borrow_mut();
             let mut selection = chosen.borrow_mut();
@@ -62,16 +92,213 @@ fn shown_with(arrows_turn: bool) -> Shown {
             if arrows_turn {
                 overlay = overlay.arrows_turn();
             }
+            if let Some(distance) = tear_off_distance {
+                overlay = overlay.tear_off_distance(distance);
+            }
+            if shift_draws_line {
+                overlay = overlay.shift_draws_line();
+            }
             let out = overlay.show_at(ui, body.rect);
+            if let Some(line) = &out.line_draw {
+                lines.borrow_mut().push(line.clone());
+                parts.borrow_mut().push(out.picked);
+            }
             *asked.borrow_mut() += usize::from(out.color_requested.is_some());
             let mut edits = edits.borrow_mut();
             edits.0 += usize::from(out.edit.events.committed().is_some());
             edits.1 += usize::from(out.turned);
+            *removed.borrow_mut() += usize::from(out.delete_requested);
             out
         });
     });
     fixture.settle();
-    Shown { fixture, value, selected, requested, ended, read_only }
+    Shown { fixture, value, selected, requested, ended, read_only, deleted, drawn, draw_parts, camera, last_view }
+}
+
+#[trial]
+fn an_overridden_tear_off_distance_includes_the_boundary_and_both_ends() {
+    let mut initial = gradient();
+    let shift = craft_behavior::kurbo::Vec2::new(120.0, 40.0);
+    initial.line.start += shift;
+    initial.line.end += shift;
+    for (delta, left, moved) in [
+        (egui::vec2(0.0, 99.0), 3, Some(0.5)),
+        (egui::vec2(0.0, -100.0), 2, None),
+        (egui::vec2(195.0, 0.0), 3, Some(1.0)),
+        (egui::vec2(-195.0, 0.0), 3, Some(0.0)),
+        (egui::vec2(200.0, 0.0), 2, None),
+        (egui::vec2(-200.0, 0.0), 2, None),
+    ] {
+        let mut s = shown_with(initial.clone(), Some(100.0), false);
+        let stop = s.fixture.by_label("Color stop 2 of 3").expect("the middle stop");
+        s.fixture.drag(&stop, delta).settle();
+        let value = s.value.borrow();
+        assert_eq!(value.stops.color.len(), left, "drag {delta:?}");
+        if let Some(location) = moved {
+            assert_eq!(value.stops.color[1].location, location, "drag {delta:?} clamps to the line");
+        }
+    }
+}
+
+#[trial]
+fn the_default_tear_off_and_two_stop_minimum_still_apply() {
+    let mut default = shown();
+    let middle = default.fixture.by_label("Color stop 2 of 3").expect("the middle stop");
+    default.fixture.drag(&middle, egui::vec2(0.0, 37.0)).settle();
+    assert_eq!(default.value.borrow().stops.color.len(), 2);
+
+    let mut initial = gradient();
+    initial.stops.color.remove(0);
+    let mut minimum = shown_with(initial, Some(100.0), false);
+    let stop = minimum.fixture.by_label("Color stop 1 of 2").expect("the interior stop");
+    minimum.fixture.drag(&stop, egui::vec2(0.0, 101.0)).settle();
+    assert_eq!(minimum.value.borrow().stops.color.len(), 2);
+}
+
+/// A zero, negative, NaN or infinite override falls back to the default tear-off: a stop dragged just inside it stays,
+/// one dragged just past it tears off, so no invalid value disables tear-off or tears every stop off.
+#[trial]
+fn an_invalid_tear_off_distance_falls_back_to_the_default() {
+    for distance in [0.0, -100.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        for (delta, left) in [(egui::vec2(0.0, 35.0), 3), (egui::vec2(0.0, 37.0), 2)] {
+            let mut s = shown_with(gradient(), Some(distance), false);
+            let stop = s.fixture.by_label("Color stop 2 of 3").expect("the middle stop");
+            s.fixture.drag(&stop, delta).settle();
+            assert_eq!(s.value.borrow().stops.color.len(), left, "override {distance}, drag {delta:?}");
+        }
+    }
+}
+
+/// A click on an end selects the colour stop there, and Delete or Backspace then asks for the whole gradient's removal
+/// instead of removing that stop; a middle stop still removes itself, and a drag of an end still moves the end.
+#[trial]
+fn a_click_on_an_end_selects_its_stop_and_delete_then_asks_to_remove_the_gradient() {
+    let mut s = shown();
+    let before = s.value.borrow().clone();
+    let last = before.stops.color.len() - 1;
+    for (label, stop, key) in [("Start point", 0, Key::Delete), ("End point", last, Key::Backspace)] {
+        let end = s.fixture.by_label(label).expect("the overlay shows its ends as parts");
+        let asked = *s.deleted.borrow();
+        s.fixture.click(&end).settle();
+        assert_eq!(*s.selected.borrow(), Some(StopRef::Color(stop)), "a click on the {label} selects the stop there");
+        s.fixture.key(key, Modifiers::NONE).settle();
+        assert!(*s.deleted.borrow() > asked, "{key:?} on the {label} asks for the gradient's removal");
+        assert_eq!(*s.value.borrow(), before, "{key:?} on the {label} keeps its stop");
+        s.fixture.advance(1.0);
+    }
+
+    let asked = *s.deleted.borrow();
+    let middle = s.fixture.by_label("Color stop 2 of 3").expect("the overlay shows its stops as parts");
+    s.fixture.click(&middle).settle();
+    s.fixture.key(Key::Delete, Modifiers::NONE).settle();
+    assert!(s.value.borrow().stops.color.len() < before.stops.color.len(), "Delete on a middle stop removes it");
+    assert_eq!(*s.deleted.borrow(), asked, "a middle stop asks for no removal");
+
+    s.fixture.advance(1.0);
+    let end = s.fixture.by_label("End point").expect("the overlay shows its ends as parts");
+    s.fixture.drag(&end, egui::vec2(0.0, 30.0)).settle();
+    assert_ne!(s.value.borrow().line.end, before.line.end, "a drag of the end moves it");
+}
+
+/// With no colour stops there is no stop at an end to select, so Delete on an end asks for no removal.
+#[trial]
+fn delete_on_an_end_with_no_stops_asks_for_no_removal() {
+    let mut empty = gradient();
+    empty.stops = GradientStops::new(vec![]);
+    let mut s = shown_with(empty, None, false);
+    for label in ["Start point", "End point"] {
+        let end = s.fixture.by_label(label).expect("the overlay shows its ends as parts");
+        s.fixture.click(&end).settle();
+        s.fixture.key(Key::Delete, Modifiers::NONE).settle();
+        assert_eq!(*s.deleted.borrow(), 0, "Delete on the {label} with no stops asks for no removal");
+        s.fixture.advance(1.0);
+    }
+}
+
+/// A host may draw a fresh gradient from an overlay control without editing the old gradient. The request uses
+/// the press itself as its origin, not the opposite endpoint, and its endpoint is not constrained to 45 degrees.
+#[trial]
+fn shift_can_draw_a_fresh_line_from_a_handle_the_line_or_a_color_stop() {
+    use craft_behavior::GesturePhase;
+    for part in ["Start point", "End point", "Color stop 2 of 3", "Gradient line"] {
+        let mut s = shown_options(false, true);
+        let before = s.value.borrow().clone();
+        let start = s.fixture.by_label("Start point").unwrap().center();
+        let end = s.fixture.by_label("End point").unwrap().center();
+        // Stops are at 0/.5/1, so .25 is a midpoint diamond, above the line in hit priority. .35 is clear of both.
+        let at = if part == "Gradient line" { start.lerp(end, 0.35) } else { s.fixture.by_label(part).unwrap().center() };
+        *s.selected.borrow_mut() = Some(StopRef::Color(0));
+        s.fixture.hold(Modifiers::SHIFT).drag_at(at, egui::vec2(37.0, 29.0)).settle();
+        assert_eq!(*s.value.borrow(), before, "{part}: the bound fill stays untouched");
+        assert_eq!(*s.selected.borrow(), Some(StopRef::Color(0)), "{part}: the old selection stays");
+        assert_eq!(*s.ended.borrow(), (0, 0), "{part}: no old-fill edit");
+        let draws = s.drawn.borrow();
+        let expected_part = match part {
+            "Start point" => LinePart::Start,
+            "End point" => LinePart::End,
+            "Color stop 2 of 3" => LinePart::Stop(1),
+            _ => LinePart::Line,
+        };
+        assert!(s.draw_parts.borrow().iter().all(|picked| *picked == Some(expected_part)), "{part}: captured the intended control");
+        let last = draws.last().expect("a line request");
+        assert_eq!(last.phase, GesturePhase::Commit);
+        let delta = last.line.end - last.line.start;
+        assert!((delta.x - 37.0).abs() < 1e-6 && (delta.y - 29.0).abs() < 1e-6, "{part}: follows the unsnapped pointer");
+        assert_eq!(draws.iter().filter(|draw| draw.phase == GesturePhase::Commit).count(), 1);
+    }
+}
+
+/// Late Shift discards an already previewed edit before asking the host to draw the new line.
+#[trial]
+fn late_shift_restores_the_old_gradient_and_selection_before_requesting_a_new_line() {
+    use craft_behavior::GesturePhase;
+    let mut s = shown_options(false, true);
+    let before = s.value.borrow().clone();
+    *s.selected.borrow_mut() = Some(StopRef::Color(0));
+    let at = s.fixture.by_label("End point").unwrap().center();
+    s.fixture.drag_hold_at(at, egui::vec2(-35.0, 29.0));
+    assert_ne!(*s.value.borrow(), before, "an ordinary drag first previews its edit");
+    let to = at + egui::vec2(-87.0, 91.0);
+    s.fixture.hold(Modifiers::SHIFT).frame(vec![egui::Event::PointerMoved(to)]).settle();
+    assert_eq!(*s.value.borrow(), before, "the old edit is restored during the drag");
+    assert_eq!(*s.selected.borrow(), Some(StopRef::Color(0)));
+    assert!(s.drawn.borrow().iter().any(|draw| draw.phase == GesturePhase::Begin));
+    s.fixture.release_at(to).settle();
+    assert_eq!(*s.value.borrow(), before);
+    assert_eq!(*s.ended.borrow(), (0, 0));
+    let draws = s.drawn.borrow();
+    let last = draws.last().unwrap();
+    assert_eq!(last.phase, GesturePhase::Commit);
+    assert_eq!(last.line.start, before.line.end, "the new line starts at the original press");
+}
+
+#[trial]
+fn a_shift_click_or_cancelled_new_line_does_not_edit_the_gradient_or_selection() {
+    use craft_behavior::GesturePhase;
+    let mut s = shown_options(false, true);
+    let before = s.value.borrow().clone();
+    *s.selected.borrow_mut() = Some(StopRef::Color(0));
+    let line = s.fixture.by_label("Start point").unwrap().center().lerp(s.fixture.by_label("End point").unwrap().center(), 0.35);
+    s.fixture.hold(Modifiers::SHIFT).drag_at(line, egui::Vec2::ZERO).settle();
+    assert_eq!(*s.value.borrow(), before, "a click adds no stop");
+    assert!(s.drawn.borrow().is_empty(), "a click has no Begin and therefore no terminal phase");
+    s.fixture.advance(1.0).drag_hold_at(line, egui::vec2(37.0, 29.0)).key(Key::Escape, Modifiers::NONE).release_at(line).settle();
+    assert_eq!(*s.value.borrow(), before);
+    assert_eq!(*s.selected.borrow(), Some(StopRef::Color(0)));
+    assert_eq!(*s.ended.borrow(), (0, 0));
+    assert!(s.drawn.borrow().iter().any(|draw| draw.phase == GesturePhase::Cancel));
+}
+
+#[trial]
+fn hosts_without_new_line_requests_keep_shift_endpoint_snapping() {
+    let mut s = shown();
+    let at = s.fixture.by_label("End point").unwrap().center();
+    s.fixture.hold(Modifiers::SHIFT).drag_at(at, egui::vec2(-87.0, 91.0)).settle();
+    let value = s.value.borrow();
+    let turns = angle(&value) / 45.0;
+    assert!((turns - turns.round()).abs() < 1e-6, "the endpoint still snaps to a 45-degree ray");
+    assert_eq!(*s.ended.borrow(), (1, 0));
+    assert!(s.drawn.borrow().is_empty());
 }
 
 /// The pointer drifting while the second press of a double click on a stop is held asks for its color and moves
@@ -412,7 +639,7 @@ fn focus_line(s: &mut Shown) {
 /// each press is one edit reported as a turn.
 #[trial]
 fn arrows_turn_the_line_about_its_start_and_shift_turns_farther() {
-    let mut s = shown_with(true);
+    let mut s = shown_with(gradient(), None, true);
     focus_line(&mut s);
     let (before, right) = press(&mut s, Key::ArrowRight, Modifiers::NONE);
     assert_eq!(right.line.start, before.line.start, "the start stays");
@@ -431,7 +658,7 @@ fn arrows_turn_the_line_about_its_start_and_shift_turns_farther() {
 /// Under `arrows_turn`, Up and Down change nothing and end no edit.
 #[trial]
 fn under_arrows_turn_up_and_down_do_nothing() {
-    let mut s = shown_with(true);
+    let mut s = shown_with(gradient(), None, true);
     focus_line(&mut s);
     for key in [Key::ArrowUp, Key::ArrowDown] {
         for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
@@ -445,7 +672,7 @@ fn under_arrows_turn_up_and_down_do_nothing() {
 /// A picked stop turns with the line under `arrows_turn`: it keeps its location and its selection.
 #[trial]
 fn under_arrows_turn_a_picked_stop_turns_with_the_line() {
-    let mut s = shown_with(true);
+    let mut s = shown_with(gradient(), None, true);
     let stop = s.fixture.by_label("Color stop 2 of 3").expect("the overlay shows its stops as parts");
     s.fixture.click(&stop).settle();
     assert_eq!(*s.selected.borrow(), Some(StopRef::Color(1)), "the click selects the stop");
@@ -461,7 +688,7 @@ fn under_arrows_turn_a_picked_stop_turns_with_the_line() {
 /// refused.
 #[trial]
 fn under_arrows_turn_a_refused_turn_is_not_reported() {
-    let mut s = shown_with(true);
+    let mut s = shown_with(gradient(), None, true);
     focus_line(&mut s);
     s.read_only.set(true);
     let (before, after) = press(&mut s, Key::ArrowRight, Modifiers::NONE);
@@ -484,7 +711,7 @@ fn without_arrows_turn_right_moves_the_line() {
 /// A picked midpoint keeps its arrows under `arrows_turn`: Right moves it and the line stays.
 #[trial]
 fn under_arrows_turn_a_picked_midpoint_still_moves() {
-    let mut s = shown_with(true);
+    let mut s = shown_with(gradient(), None, true);
     let midpoint = s.fixture.by_label("Midpoint 1").expect("the overlay shows its midpoints as parts");
     s.fixture.click(&midpoint).settle();
     let (before, after) = press(&mut s, Key::ArrowRight, Modifiers::NONE);
@@ -664,4 +891,121 @@ fn the_band_shows_its_own_cursor() {
     let on_line = a.screen(0.375, Vec2::ZERO);
     a.fixture.frame(vec![pointer::moved(on_line)]).frame(Vec::new());
     assert_eq!(a.fixture.cursor_icon(), egui::CursorIcon::Move);
+}
+
+/// A real button-up event may carry different modifiers from the frame's held keys.
+fn release_event(s: &mut Shown, at: Pos2, modifiers: Modifiers) {
+    s.fixture
+        .hold(Modifiers::NONE)
+        .frame(vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers }])
+        .settle();
+}
+
+fn line_lifecycle(draws: &[GradientLineDraw], terminal: craft_behavior::GesturePhase) {
+    use craft_behavior::GesturePhase;
+    assert_eq!(draws.first().map(|draw| draw.phase), Some(GesturePhase::Begin));
+    assert_eq!(draws.last().map(|draw| draw.phase), Some(terminal));
+    assert_eq!(draws.iter().filter(|draw| draw.phase == GesturePhase::Begin).count(), 1);
+    assert_eq!(draws.iter().filter(|draw| matches!(draw.phase, GesturePhase::Commit | GesturePhase::Cancel)).count(), 1);
+    assert!(draws.iter().skip(1).take(draws.len().saturating_sub(2)).all(|draw| draw.phase == GesturePhase::Update));
+}
+
+#[trial]
+fn a_fresh_line_keeps_its_press_document_point_through_pan_zoom_and_late_shift() {
+    use craft_behavior::GesturePhase;
+    for late in [false, true] {
+        for cancel in [false, true] {
+            let mut s = shown_options(false, true);
+            let before = s.value.borrow().clone();
+            *s.selected.borrow_mut() = Some(StopRef::Color(0));
+            let at = s.fixture.by_label("End point").unwrap().center();
+            let origin = s.last_view.get().unwrap().to_doc(at);
+            s.fixture.hold(if late { Modifiers::NONE } else { Modifiers::SHIFT }).drag_hold_at(at, egui::vec2(35.0, 29.0));
+            s.camera.set((egui::vec2(10.0, -15.0), 2.0));
+            let to = at + egui::vec2(87.0, 91.0);
+            s.fixture.hold(Modifiers::SHIFT).frame(vec![egui::Event::PointerMoved(to)]).settle();
+            assert_ne!(s.last_view.get().unwrap().to_doc(at), origin, "the camera change exercises a different document projection");
+            let endpoint = s.last_view.get().unwrap().to_doc(to);
+            assert_eq!(s.drawn.borrow().last().unwrap().line.end, endpoint, "the moving pointer uses the current view");
+            if cancel {
+                s.fixture.key(Key::Escape, Modifiers::NONE).settle();
+                release_event(&mut s, to, Modifiers::NONE);
+            } else {
+                release_event(&mut s, to, Modifiers::NONE);
+            }
+            let draws = s.drawn.borrow();
+            line_lifecycle(&draws, if cancel { GesturePhase::Cancel } else { GesturePhase::Commit });
+            assert!(draws.iter().all(|draw| draw.line.start == origin), "the press point is fixed even when Shift arrives later");
+            if cancel {
+                assert_eq!(draws.last().unwrap().line.end, origin, "cancel retains the original document-space basis");
+            } else {
+                assert_eq!(draws.last().unwrap().line.end, endpoint);
+            }
+            assert_eq!(*s.value.borrow(), before);
+            assert_eq!(*s.selected.borrow(), Some(StopRef::Color(0)));
+            assert_eq!(*s.ended.borrow(), (0, 0));
+        }
+    }
+}
+
+#[trial]
+fn a_cmd_modified_button_up_finishes_an_already_owned_line_request() {
+    use craft_behavior::GesturePhase;
+    let mut s = shown_options(false, true);
+    let before = s.value.borrow().clone();
+    *s.selected.borrow_mut() = Some(StopRef::Color(0));
+    let at = s.fixture.by_label("End point").unwrap().center();
+    let by = egui::vec2(37.0, 29.0);
+    s.fixture.hold(Modifiers::SHIFT).drag_hold_at(at, by);
+    assert!(s.drawn.borrow().iter().any(|draw| draw.phase == GesturePhase::Begin));
+    release_event(&mut s, at + by, Modifiers::COMMAND);
+    line_lifecycle(&s.drawn.borrow(), GesturePhase::Commit);
+    assert_eq!(*s.value.borrow(), before);
+    assert_eq!(*s.selected.borrow(), Some(StopRef::Color(0)));
+    assert_eq!(*s.ended.borrow(), (0, 0));
+}
+
+#[trial]
+fn shift_first_seen_in_the_button_up_event_keeps_the_ordinary_edit_route() {
+    let mut reference = None;
+    for opted_in in [false, true] {
+        let mut s = shown_options(false, opted_in);
+        let before = s.value.borrow().clone();
+        let at = s.fixture.by_label("End point").unwrap().center();
+        let by = egui::vec2(-87.0, 91.0);
+        s.fixture.drag_hold_at(at, by);
+        assert!(s.drawn.borrow().is_empty());
+        release_event(&mut s, at + by, Modifiers::SHIFT);
+        assert!(s.drawn.borrow().is_empty(), "release-only Shift cannot invent a terminal line without Begin");
+        assert_eq!(*s.ended.borrow(), (1, 0), "the old fill's normal drag still commits");
+        let after = s.value.borrow().clone();
+        assert_ne!(after, before);
+        if let Some(expected) = &reference {
+            assert_eq!(&after, expected, "the opt-in does not change ordinary release routing");
+        } else {
+            reference = Some(after);
+        }
+    }
+}
+
+#[trial]
+fn cancelling_a_shift_press_before_slop_reports_no_unstarted_line() {
+    let mut s = shown_options(false, true);
+    let before = s.value.borrow().clone();
+    *s.selected.borrow_mut() = Some(StopRef::Color(0));
+    let at = s.fixture.by_label("End point").unwrap().center();
+    // The press event owns Shift even though the following frame's held modifiers are clear.
+    s.fixture
+        .hold(Modifiers::NONE)
+        .frame(vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::SHIFT },
+        ])
+        .settle();
+    s.fixture.key(Key::Escape, Modifiers::NONE).settle();
+    release_event(&mut s, at, Modifiers::NONE);
+    assert!(s.drawn.borrow().is_empty(), "without Begin there is no Cancel or Commit");
+    assert_eq!(*s.value.borrow(), before);
+    assert_eq!(*s.selected.borrow(), Some(StopRef::Color(0)));
+    assert_eq!(*s.ended.borrow(), (0, 0));
 }

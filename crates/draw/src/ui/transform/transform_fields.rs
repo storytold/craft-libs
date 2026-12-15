@@ -251,6 +251,7 @@ pub struct TransformFields<'a> {
     bar: bool,
     groups: TransformGroups,
     interpolation: Option<Bind<'a, Interpolation>>,
+    unavailable: &'a [Interpolation],
     size_units: Option<&'a [Entry<UnitKind>]>,
     enabled: bool,
     relative: Option<Bind<'a, bool>>,
@@ -277,6 +278,7 @@ impl<'a> TransformFields<'a> {
             bar: false,
             groups: TransformGroups::ALL,
             interpolation: None,
+            unavailable: &[],
             size_units: None,
             enabled: true,
             relative: None,
@@ -347,6 +349,12 @@ impl<'a> TransformFields<'a> {
         self
     }
 
+    /// The interpolations the select lists greyed: shown in their place, never picked. All are available by default.
+    pub fn unavailable_interpolations(mut self, choices: &'a [Interpolation]) -> Self {
+        self.unavailable = choices;
+        self
+    }
+
     /// The units of the W and H menu, the current one checked.
     pub fn size_units(mut self, units: &'a [Entry<UnitKind>]) -> Self {
         self.size_units = Some(units);
@@ -391,6 +399,7 @@ impl<'a> TransformFields<'a> {
             bar,
             groups,
             interpolation,
+            unavailable,
             size_units,
             enabled,
             relative,
@@ -407,6 +416,7 @@ impl<'a> TransformFields<'a> {
             row,
             linked,
             interpolation,
+            unavailable,
             size_units,
             start,
             size_unit,
@@ -454,6 +464,7 @@ struct Cells<'a> {
     row: Bind<'a, TransformRow>,
     linked: Bind<'a, bool>,
     interpolation: Option<Bind<'a, Interpolation>>,
+    unavailable: &'a [Interpolation],
     size_units: Option<&'a [Entry<UnitKind>]>,
     start: Rect,
     size_unit: SizeUnit,
@@ -688,7 +699,7 @@ impl Cells<'_> {
                     Interpolation::Bilinear => &words.bilinear,
                     _ => &words.nearest_neighbor,
                 };
-                Entry::new(choice, label.clone())
+                Entry::new(choice, label.clone()).enabled(!self.unavailable.contains(&choice))
             })
             .collect();
         let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::caption(words.interpolation.clone())));

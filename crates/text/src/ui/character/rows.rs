@@ -81,6 +81,15 @@ pub(crate) fn disabled_for<P: Props>(component: P, name: &Label, reason: Option<
     }
 }
 
+/// What a length row reports to its host to word as an alert.
+#[derive(Default)]
+pub(crate) struct RowAlerts {
+    /// A typed value committed outside the range and was clamped (the field's `out_of_range`).
+    pub(crate) out_of_range: Option<RangeAlert>,
+    /// Text with the other decimal mark committed the number in front of it (the field's `invalid_entry`).
+    pub(crate) invalid_entry: Option<RangeAlert>,
+}
+
 impl Lengths<'_> {
     /// `field` with the rows' edit target, when one is set.
     fn targeted<'a, V: NumberValue + 'static>(&self, field: NumberField<'a, V>) -> NumberField<'a, V> {
@@ -98,12 +107,14 @@ impl Lengths<'_> {
     /// exactly that many; `None` keeps the unit's own display. The field fills its grid cell. It is an options bar's
     /// field: only its side label scrubs, and a drag on the field selects its text (photocraft#16814); typing and the
     /// step keys change only its text until the text commits ([`NumberField::applies_on_commit`], photocraft#19757).
+    /// It reads the locale's decimal mark only ([`NumberField::strict_decimal`]): text with the other mark commits the
+    /// number in front of it and is reported in the [`RowAlerts::invalid_entry`].
     pub(crate) fn row_with_alert(
         &self,
         ui: &mut Ui,
         spec: LengthRow<'_>,
         decimals: Option<usize>,
-    ) -> (EditEvents<Option<f64>>, Option<NumberPick>, Option<RangeAlert>) {
+    ) -> (EditEvents<Option<f64>>, Option<NumberPick>, RowAlerts) {
         self.row_keyed_alert(ui, spec, None, decimals, true)
     }
 
@@ -114,8 +125,8 @@ impl Lengths<'_> {
     }
 
     /// Both knobs: the field carries `key` and, with `decimals`, writes up to that many decimals and reports the
-    /// clamped out-of-range value with its ends at exactly that many. With `bar`, only the side label scrubs and the
-    /// value changes when the text commits.
+    /// clamped out-of-range value with its ends at exactly that many. With `bar`, only the side label scrubs, the
+    /// value changes when the text commits and the field reads the locale's decimal mark only.
     fn row_keyed_alert(
         &self,
         ui: &mut Ui,
@@ -123,7 +134,7 @@ impl Lengths<'_> {
         key: Option<DocKey>,
         decimals: Option<usize>,
         bar: bool,
-    ) -> (EditEvents<Option<f64>>, Option<NumberPick>, Option<RangeAlert>) {
+    ) -> (EditEvents<Option<f64>>, Option<NumberPick>, RowAlerts) {
         let LengthRow { label, side, value, range, presets, disabled } = spec;
         let points = value.map_or(Mixed::Mixed, |value| Mixed::Same(Some(f64::from(value))));
         let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
@@ -133,7 +144,7 @@ impl Lengths<'_> {
                 .mixed_word(true)
                 .sizing(Sizing::FillWidth);
             let field = self.targeted(field);
-            let field = if bar { field.label_scrub_only().applies_on_commit() } else { field };
+            let field = if bar { field.label_scrub_only().applies_on_commit().strict_decimal() } else { field };
             let field = match key {
                 Some(key) => field.doc_key(key),
                 None => field,
@@ -143,13 +154,14 @@ impl Lengths<'_> {
                 None => field,
             };
             let out = disabled_for(field, &label, disabled.as_ref()).show(ui);
-            let alert = out.out_of_range.map(|mut alert| {
+            let at_decimals = |mut alert: RangeAlert| {
                 if let Some(decimals) = decimals {
                     alert.decimals = decimals..=decimals;
                 }
                 alert
-            });
-            (out.edit.events, out.preset, alert)
+            };
+            let alerts = RowAlerts { out_of_range: out.out_of_range.map(at_decimals), invalid_entry: out.invalid_entry.map(at_decimals) };
+            (out.edit.events, out.preset, alerts)
         });
         field.inner.unwrap_or_default()
     }

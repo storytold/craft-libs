@@ -160,6 +160,10 @@ craft_ui::words! {
         figures_oldstyle: "fontPicker.figuresOldstyle" = "Oldstyle";
         /// The similar-fonts chip, with `{family}` for the reference family.
         similar_to: template "fontPicker.similarTo" = "≈ {family}";
+        /// The `Toolbar` layout's line naming the reference family of Show Similar Fonts, with `{family}` for it.
+        similar_view: template "fontPicker.similarView" = "Similar to {family}…";
+        /// The same line when other filters are on too, with `{filtering}` for their "Filtering …" summary.
+        similar_view_filtering: template "fontPicker.similarViewFiltering" = "Similar to {family}… {filtering}";
         clear_similar: "fontPicker.clearSimilar" = "Clear Similar Fonts";
         /// The name of a row's show-similar action, with `{row}` for the row's label.
         show_similar: template "fontPicker.showSimilar" = "Show fonts similar to {row}";
@@ -910,9 +914,17 @@ struct Typing {
     lead_style: Option<String>,
     /// The lead's family was proposed by the pointer, so it ends when the pointer leaves the rows.
     lead_by_pointer: bool,
+    /// The family of the row the lead last moved to while the list is open, kept after its preview ends: the row the
+    /// pointer last hovered or the keys last reached, which Show Similar Fonts takes as its reference.
+    highlight: Option<String>,
     /// The pointer was over the open list's rows in the last pass.
     over_rows: bool,
     hide_classes: bool,
+    /// The room the class column took when it last showed, across (with the gap after it) and down: the similar view
+    /// gives it to the list, so collapsing the column there keeps the menu's rect.
+    classes_room: Option<egui::Vec2>,
+    /// How wide the class column and the list were together in the last pass: the toolbar's summary line is cut there.
+    rows_width: Option<f32>,
     /// The `Chips` layout's Appearance chip is on, so the property dropdowns show.
     properties_open: bool,
     expanded: Vec<String>,

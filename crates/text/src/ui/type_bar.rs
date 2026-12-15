@@ -82,6 +82,10 @@ pub struct TypeBarOutput {
     /// report as the out-of-range alert (PhotoCraft #12053). Its ends, its decimals and whether they are whole
     /// are the size field's own, in the unit the bar shows.
     pub size_out_of_range: Option<RangeAlert>,
+    /// The size field took text with the other decimal mark ("12,5" where the decimal mark is the dot) and kept the
+    /// number in front of it, in the pass it committed: the host raises the invalid-entry alert (`Alert::restored`)
+    /// over the field's range, in the unit it shows.
+    pub size_invalid_entry: Option<RangeAlert>,
     /// The Warp Text button was pressed.
     pub warp: bool,
     /// The Character and Paragraph panels button was pressed.
@@ -200,6 +204,7 @@ impl<'a> TypeBar<'a> {
         let mut requests = HostRequests::new();
         let (mut warp, mut panels) = (false, false);
         let mut size_out_of_range = None;
+        let mut size_invalid_entry = None;
 
         let row = Row::new().gap(Gap::Item).show(ui, |ui, _| {
             let shown_vertical = orientation.map(|o| o == TextOrientation::Vertical);
@@ -248,8 +253,9 @@ impl<'a> TypeBar<'a> {
                 disabled: None,
             };
             // The size changes when its typed or stepped text commits, not on each key.
-            let (event, _, alert) = lengths.row_with_alert(ui, size, decimals);
-            size_out_of_range = alert;
+            let (event, _, alerts) = lengths.row_with_alert(ui, size, decimals);
+            size_out_of_range = alerts.out_of_range;
+            size_invalid_entry = alerts.invalid_entry;
             edits.extend(number_change(event, CharacterChange::Size).into_iter().map(|event| event.map(TypeBarChange::Character)));
 
             let method = Field::new(option_words.anti_alias.clone()).side(hidden_side()).show(ui, |ui, _| {
@@ -289,6 +295,7 @@ impl<'a> TypeBar<'a> {
             rested_family,
             requests,
             size_out_of_range,
+            size_invalid_entry,
             warp,
             panels,
         }

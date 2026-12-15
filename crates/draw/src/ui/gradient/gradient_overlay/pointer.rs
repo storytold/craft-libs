@@ -3,14 +3,14 @@
 
 use craft_behavior::geometry::turn_to_45;
 use craft_behavior::kurbo::Point;
-use craft_behavior::{Axis, CanvasView, PointerButton, PressPhase};
+use craft_behavior::{Axis, CancelReason, CanvasView, GesturePhase, PointerButton, PressPhase};
 use craft_keymap::Mods;
 use craft_ui::canvas::{CanvasSpace, Snap, context_click};
 use craft_ui::contract::{Cx, Edit as _, Focus as _, Pointer as _, Remember as _};
 use egui::Pos2;
 
-use super::GradientOverlay;
-use super::parts::{ADD, keyboard_order, part_ref, selection_of};
+use super::parts::{ADD, keyboard_order, part_ref};
+use super::{GradientLineDraw, GradientOverlay};
 use crate::ui::gradient::gradient_line::{MIN_MIDPOINT_GAP, project};
 use crate::ui::gradient::{GradientLine, LineGradient, LinePart};
 use craft_color_ui::ui::gradient::stops::{self, round_location};
@@ -27,6 +27,12 @@ pub(super) struct Held {
     before: Option<StopRef>,
     /// The press asked for a stop's color (a double click): moving the pointer before its release moves nothing.
     requested: bool,
+    /// Shift chose a fresh line instead of an edit of `base`; kept until this press ends.
+    draw_line: bool,
+    /// The press in document space, frozen before any pan or zoom during this gesture.
+    origin: Point,
+    /// A request has crossed slop and emitted Begin; armed clicks have no terminal report.
+    line_begun: bool,
 }
 
 /// What a pointer position makes of the held press.
@@ -66,8 +72,11 @@ impl GradientOverlay<'_> {
             let (mods, view) = (press.mods, &space.view);
             match press.phase {
                 PressPhase::Down { start, .. } if start.button == PointerButton::Primary && !mods.cmd => {
-                    *cx.press_slot::<Held>() = Some(self.held(cx, part, value, mods));
-                    if let Some(selected) = selection_of(part) {
+                    *cx.press_slot::<Held>() = Some(self.held(cx, part, value, mods, view.to_doc(start.origin)));
+                    if cx.press_slot::<Held>().as_ref().is_some_and(|held| held.draw_line) {
+                        continue;
+                    }
+                    if let Some(selected) = self.selection_of(value, part) {
                         self.select(cx, Some(selected));
                     }
                     if press.double_pressed() {
@@ -81,22 +90,51 @@ impl GradientOverlay<'_> {
                     if start.button == PointerButton::Primary && !mods.cmd =>
                 {
                     if cx.press_slot::<Held>().is_none() {
-                        *cx.press_slot::<Held>() = Some(self.held(cx, part, value, mods));
+                        *cx.press_slot::<Held>() = Some(self.held(cx, part, value, mods, view.to_doc(start.origin)));
                     }
                     if cx.press_slot::<Held>().as_ref().is_some_and(|held| held.requested) {
+                        continue;
+                    }
+                    let Some(mut held) = cx.press_slot::<Held>().clone() else { continue };
+                    let fresh = !held.draw_line && self.draws_line(held.part, mods);
+                    if fresh {
+                        held.draw_line = true;
+                        cx.cancel(CancelReason::Dismissed);
+                        self.select(cx, held.before);
+                    }
+                    if held.draw_line {
+                        let phase = if held.line_begun { GesturePhase::Update } else { GesturePhase::Begin };
+                        held.line_begun = true;
+                        *cx.press_slot::<Held>() = Some(held.clone());
+                        self.report.line_draw = Some(GradientLineDraw { line: GradientLine::new(held.origin, view.to_doc(pos)), phase });
                         continue;
                     }
                     if matches!(press.phase, PressPhase::DragStart { .. }) {
                         cx.begin();
                     }
-                    let Some(held) = cx.press_slot::<Held>().clone() else { continue };
                     let dragged = self.drag_to(view, snap, &held, start.origin, pos, mods, cx.style.tear_off);
                     self.report.torn = dragged.torn;
                     cx.propose(if dragged.torn { held.base.clone() } else { dragged.value });
                     self.follow(cx, dragged.selected);
                 }
-                PressPhase::Release { start, pos, click, .. } if start.button == PointerButton::Primary && !mods.cmd => {
+                PressPhase::Release { start, pos, click, .. } if start.button == PointerButton::Primary => {
                     let Some(held) = cx.press_slot::<Held>().clone() else { continue };
+                    // An owned request must end even if Cmd arrives with the button-up event. Shift first seen
+                    // at release cannot take over an ordinary edit: there was no line Begin for the host.
+                    if held.draw_line {
+                        if held.line_begun {
+                            cx.cancel(CancelReason::Dismissed);
+                            self.select(cx, held.before);
+                            self.report.line_draw = Some(GradientLineDraw {
+                                line: GradientLine::new(held.origin, view.to_doc(pos)),
+                                phase: if click { GesturePhase::Cancel } else { GesturePhase::Commit },
+                            });
+                        }
+                        continue;
+                    }
+                    if mods.cmd {
+                        continue;
+                    }
                     // A click on a part only selects it (the line: nothing); the band beside the line adds stops.
                     if !click && !held.requested {
                         let dragged = self.drag_to(view, snap, &held, start.origin, pos, mods, cx.style.tear_off);
@@ -108,13 +146,17 @@ impl GradientOverlay<'_> {
                 PressPhase::Cancel { start, .. } if start.button == PointerButton::Primary => {
                     if let Some(held) = cx.press_slot::<Held>().take() {
                         self.select(cx, held.before);
+                        if held.line_begun {
+                            self.report.line_draw =
+                                Some(GradientLineDraw { line: GradientLine::new(held.origin, held.origin), phase: GesturePhase::Cancel });
+                        }
                     }
                 }
                 _ => {}
             }
             if context_click(&press).is_some() {
                 self.report.context = Some(part);
-                if let Some(selected) = selection_of(part) {
+                if let Some(selected) = self.selection_of(value, part) {
                     self.select(cx, Some(selected));
                 }
             }
@@ -130,14 +172,21 @@ impl GradientOverlay<'_> {
     }
 
     /// The press on `part` of `value`, taken now: the gradient and the selection it starts from.
-    fn held(&mut self, cx: &mut Cx<'_, Self>, part: LinePart, value: &LineGradient, mods: Mods) -> Held {
+    fn held(&mut self, cx: &mut Cx<'_, Self>, part: LinePart, value: &LineGradient, mods: Mods, origin: Point) -> Held {
         Held {
             part,
             base: value.clone(),
             copy: mods.alt && self.alt_copies && matches!(part, LinePart::Stop(_)),
             before: self.selection(cx),
             requested: false,
+            draw_line: self.draws_line(part, mods),
+            origin,
+            line_begun: false,
         }
+    }
+
+    fn draws_line(&self, part: LinePart, mods: Mods) -> bool {
+        self.shift_draws_line && mods.shift && matches!(part, LinePart::Start | LinePart::End | LinePart::Line | LinePart::Stop(_))
     }
 
     /// The selection a drag makes, and the focus following the stop it moves.
@@ -191,8 +240,14 @@ impl GradientOverlay<'_> {
             LinePart::Stop(i) => {
                 let (t, off) = self.located(view, &base.line, pointer);
                 let at = round_location(t);
-                // At the row's minimum a stop dragged off the line stays and moves.
-                let torn = (!held.copy && off > tear_off).then(|| stops::remove(&base.stops, StopRow::Color, i, &self.rules)).flatten();
+                // At the row's minimum a stop dragged off the line stays and moves. An override that is not a finite
+                // positive distance falls back to the style's distance and its strict boundary; it never disables
+                // tear-off.
+                let outside = self
+                    .tear_off_distance
+                    .filter(|distance| distance.is_finite() && *distance > 0.0)
+                    .map_or(off > tear_off, |distance| off >= distance);
+                let torn = (!held.copy && outside).then(|| stops::remove(&base.stops, StopRow::Color, i, &self.rules)).flatten();
                 if let Some((stops, _)) = torn {
                     out.value.stops = stops;
                     out.selected = Some(None);
