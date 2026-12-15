@@ -465,7 +465,7 @@ impl ClipboardBackend for SystemClipboard {
         if cfg!(not(all(unix, not(target_os = "macos")))) || flavors.is_empty() {
             self.open()?;
         }
-        let Self { handle, offer, decode, owner, written_image } = self;
+        let Self { handle, offer, decode, owner, written_image, .. } = self;
         let written = offer::write(handle.opened(), offer, flavors, decode.as_ref(), owner)?;
         *written_image = written.image_signature;
         Ok(written.index)
