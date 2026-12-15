@@ -551,11 +551,11 @@ fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
     let move_begin = *log.borrow().last().expect("keyboard Move reports its fitted Begin");
     assert_eq!(move_begin.phase, GesturePhase::Begin);
     assert!(near(move_begin.rect, fitted), "Move begins at the displayed fitted geometry: {:?} vs {fitted:?}", move_begin.rect);
-    frames.frame(vec![key_press(Key::ArrowLeft, Modifiers::NONE), key_press(Key::ArrowDown, Modifiers::NONE)], &mut show);
+    frames.frame(vec![key_press(Key::ArrowLeft, Modifiers::NONE), key_press(Key::ArrowUp, Modifiers::NONE)], &mut show);
     frames.idle(2, &mut show);
     let moved = shown.get();
     assert!(moved.min.x < fitted.min.x - 2.0, "keyboard Move nudges from the visible fitted rectangle: {fitted:?} -> {moved:?}");
-    assert!(moved.min.y > fitted.min.y + 2.0, "same-frame vertical Move accumulates after horizontal Move: {fitted:?} -> {moved:?}");
+    assert!(moved.min.y < fitted.min.y - 2.0, "same-frame upward Move accumulates after horizontal Move: {fitted:?} -> {moved:?}");
     assert_eq!(moved.size(), fitted.size(), "keyboard Move keeps the visible size during the fitted pass");
     frames.frame(vec![key_press(Key::Enter, Modifiers::NONE)], &mut show);
     frames.idle(2, &mut show);
