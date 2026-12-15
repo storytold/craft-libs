@@ -174,6 +174,34 @@ fn a_painted_pointer_is_the_window_cursor_image_where_the_window_takes_one() {
     assert!(hidden.image.is_none() && hidden.shapes == 0 && hidden.icon == egui::CursorIcon::None);
 }
 
+/// Selecting an anchor fills its square without filling the Direct Selection arrow.
+#[trial]
+fn anchor_selection_fills_only_the_selected_square() {
+    use craft_ui::primitives::DrawingCursorLook;
+
+    let pixel = |image: &CustomCursorImage, dx: usize, dy: usize| -> [u8; 4] {
+        let [hx, hy] = image.hotspot.map(usize::from);
+        let at = ((hy + dy) * usize::from(image.size[0]) + hx + dx) * 4;
+        image.rgba[at..at + 4].try_into().unwrap()
+    };
+    for (shell, scale, pixels_per_point) in [(linux(), 2.0, 2), (linux().os(Os::Mac), 2.0, 1)] {
+        let mut frames = frames(shell, scale);
+        let mut root = RootEnv::new().library_theme(tinted_theme(false)).mode(ModeChoice::Dark);
+        root.values.set(DrawingCursorLook::Monochrome);
+        frames.root(root);
+        let hollow = painted(&mut frames, PaintedCursor::arrow(true)).image.unwrap();
+        let unselected = painted(&mut frames, PaintedCursor::anchor_selection(false)).image.unwrap();
+        let selected = painted(&mut frames, PaintedCursor::anchor_selection(true)).image.unwrap();
+        let body = |image: &CustomCursorImage| pixel(image, 3 * pixels_per_point, 7 * pixels_per_point);
+        assert_eq!(body(&hollow), [255; 4], "the sampled pixel is within the hollow pointer");
+        assert_eq!(body(&unselected), body(&hollow));
+        assert_eq!(body(&selected), body(&hollow));
+        let square = |image: &CustomCursorImage| pixel(image, 13 * pixels_per_point, 15 * pixels_per_point);
+        assert_eq!(square(&unselected), [255; 4]);
+        assert_eq!(square(&selected), [0, 0, 0, 255]);
+    }
+}
+
 /// Sa-9 (4): a shell that cannot set the system cursor (Wayland with no cursor theme, where a hidden pointer never
 /// comes back) keeps the system pointer under every painted cursor and paints none, in the main window and another.
 #[trial]

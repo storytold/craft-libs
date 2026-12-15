@@ -174,6 +174,7 @@ fn art_of(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool, fit
         PaintedCursor::IBeam => i_beam_pointer(&pen),
         PaintedCursor::Locator => locator(&pen),
         PaintedCursor::Arrow { hollow, toward, .. } => arrow(&pen, *hollow, *toward),
+        PaintedCursor::AnchorSelection { selected, .. } => anchor_selection(&pen, *selected),
         PaintedCursor::BlackArrow => arrow(&pen, false, None),
         PaintedCursor::PathText { start, end, .. } => path_text(&pen, *start, *end),
         PaintedCursor::PointerTool { pointer, icon, badge, .. } => {
@@ -796,6 +797,17 @@ pub(crate) fn arrow(pen: &Pen, hollow: bool, toward: Option<Vec2>) {
     };
     pen.push(Mark::Fill(turned.clone(), &ARROW_TRIANGLES, fill));
     pen.push(Mark::Path(turned, true, Stroke::new(pen.thin, edge)));
+}
+
+/// The anchor badge keeps its own fill while the arrow uses the hollow pointer's colors.
+fn anchor_selection(pen: &Pen, selected: bool) {
+    arrow(pen, true, None);
+    let square = pen.snapped(Rect::from_min_size(Pos2::new(11.0, 13.0), Vec2::splat(5.0)));
+    pen.push(Mark::Block(square.expand(pen.thin), pen.fill));
+    if selected {
+        pen.push(Mark::Block(square, pen.halo));
+    }
+    pen.push(Mark::Frame(square, Stroke::new(pen.thin, pen.halo)));
 }
 
 /// The I-beam across a path with a filled triangle toward each grabbable end: right for `start`, left for `end`.
