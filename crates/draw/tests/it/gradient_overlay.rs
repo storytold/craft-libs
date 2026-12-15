@@ -7,13 +7,13 @@ use craft_behavior::CanvasView;
 use craft_behavior::kurbo::Point;
 use craft_color_ui::ui::gradient::{ColorStop, GradientStops, StopRef, StopRow};
 use craft_draw::ui::gradient::GradientOverlay;
-use craft_draw::ui::gradient::gradient_line::{GradientLine, LineGradient};
+use craft_draw::ui::gradient::gradient_line::{GradientLine, LineGradient, LinePart, at};
 use craft_theme::Srgba;
 use craft_ui::canvas::Canvas;
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, pointer, trial};
 use egui::epaint::ColorMode;
-use egui::{Color32, Key, Modifiers, Pos2, Rect, Shape};
+use egui::{Color32, Key, Modifiers, Pos2, Rect, Shape, Vec2, vec2};
 
 fn black() -> Srgba {
     Srgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
@@ -100,6 +100,292 @@ fn a_cancelled_press_on_a_stop_leaves_the_selection_as_it_was() {
     assert_eq!(*s.selected.borrow(), None);
 }
 
+/// The measured hit zones, through what a press takes.
+///
+/// `Zones` shows the overlay in a canvas whose view the trial reads, so a trial presses at a screen point given as a
+/// document point of the line plus a screen offset. The part a press takes is the overlay's `hovered` output: the arena
+/// resolves hover to the shape a press at the pointer would go to.
+struct Zones {
+    fixture: Fixture,
+    line: GradientLine,
+    view: Rc<RefCell<Option<CanvasView>>>,
+    hovered: Rc<RefCell<Option<LinePart>>>,
+}
+
+/// The line the zone trials draw: 240 document points, upright, in a 600 by 500 room.
+fn flat() -> GradientLine {
+    GradientLine::new(Point::new(60.0, 200.0), Point::new(300.0, 200.0))
+}
+
+/// `flat` run the other way: its start at the right.
+fn flat_backwards() -> GradientLine {
+    GradientLine::new(Point::new(300.0, 200.0), Point::new(60.0, 200.0))
+}
+
+/// An overlay of `line` at zoom `zoom` with three stops and their centred midpoints.
+fn zones(line: GradientLine, zoom: f64) -> Zones {
+    zones_with(line, zoom, GradientStops::new(vec![ColorStop::new(0.0, black()), ColorStop::new(0.5, black()), ColorStop::new(1.0, black())]))
+}
+
+/// An overlay of `line` at zoom `zoom` with `stops`.
+fn zones_with(line: GradientLine, zoom: f64, stops: GradientStops) -> Zones {
+    let value = Rc::new(RefCell::new(LineGradient::new(line, stops)));
+    let view: Rc<RefCell<Option<CanvasView>>> = Rc::default();
+    let hovered = Rc::new(RefCell::new(None));
+    let (held, seen, hover) = (Rc::clone(&value), Rc::clone(&view), Rc::clone(&hovered));
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let view = CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), zoom);
+        *seen.borrow_mut() = Some(view);
+        Canvas::new("Document").view(view).show(ui, |ui, body| {
+            let mut value = held.borrow_mut();
+            let out = GradientOverlay::new("Gradient", Bind::bound(&mut value)).show_at(ui, body.rect);
+            *hover.borrow_mut() = out.hovered;
+            out
+        });
+    });
+    fixture.room(vec2(600.0, 500.0));
+    fixture.settle();
+    Zones { fixture, line, view, hovered }
+}
+
+impl Zones {
+    /// The document point at location `t` on the trial's line.
+    fn at(&self, t: f32) -> Point {
+        at(&self.line, t, false)
+    }
+
+    /// The part a press at the document point `p` moved by the screen points `by` takes: `None` when the press is the
+    /// canvas tool's and no part of the overlay.
+    fn press(&mut self, p: Point, by: Vec2) -> Option<LinePart> {
+        let at = self.view.borrow().expect("a pass showed the canvas view").to_screen(p) + by;
+        self.fixture.frame(vec![pointer::moved(at)]).frame(Vec::new());
+        *self.hovered.borrow()
+    }
+
+    /// What the last frame painted, clip included.
+    fn painted(&mut self) -> Vec<egui::Shape> {
+        self.fixture.frame_shapes()
+    }
+}
+
+/// The bounds of `points`, as a closed line paints them.
+fn bounds_of(points: &[Pos2]) -> Rect {
+    points.iter().fold(Rect::NOTHING, |bounds, point| bounds.union(Rect::from_min_max(*point, *point)))
+}
+
+/// The end handle takes a press 22 screen px from its point, in either direction, and lets it go at 23.
+#[trial]
+fn the_end_handle_reaches_22_px_and_no_farther() {
+    let mut z = zones(flat(), 1.0);
+    let end = z.at(1.0);
+    assert_eq!(z.press(end, vec2(22.0, 0.0)), Some(LinePart::End), "out along the line");
+    assert_eq!(z.press(end, vec2(0.0, -22.0)), Some(LinePart::End), "across the line");
+    assert_eq!(z.press(end, vec2(23.0, 0.0)), None, "23 px is the canvas's, not the handle's");
+    assert_eq!(z.press(end, vec2(0.0, -23.0)), None, "nor is it across the line");
+}
+
+/// The start handle keeps the reach it has today and the zones stay screen-sized, not document-sized, at every zoom.
+#[trial]
+fn the_start_handle_keeps_todays_reach_at_every_zoom() {
+    // At 200 % the same document line would run off the room, so the zoomed trial draws a half as long one: what
+    // matters is the distance on screen.
+    for (zoom, line) in [(1.0, flat()), (2.0, GradientLine::new(Point::new(240.0, 250.0), Point::new(360.0, 250.0)))] {
+        let mut z = zones(line, zoom);
+        let start = z.at(0.0);
+        assert_eq!(z.press(start, vec2(-10.0, 0.0)), Some(LinePart::Start), "zoom {zoom}: a press inside today's start zone is the start's");
+        assert_eq!(
+            z.press(start, vec2(-12.0, 0.0)),
+            None,
+            "zoom {zoom}: 12 px is past the start's own reach and past the reach of the stop sitting on it: today's, not a grown zone"
+        );
+        let end = z.at(1.0);
+        assert_eq!(z.press(end, vec2(22.0, 0.0)), Some(LinePart::End), "zoom {zoom}: the measured end reach is screen points at any zoom");
+        assert_eq!(z.press(end, vec2(23.0, 0.0)), None, "zoom {zoom}: and stays screen points at a zoomed view");
+    }
+}
+
+/// Measured consequence, not a bug fixed here: the zones are screen points, so at a zoom below 1 the 22 px stop disc
+/// shadows part of a midpoint's diamond on a short line. A 300 document px line at zoom 0.25 is 75 screen px: the
+/// free stop sits 18.75 screen px along from the t=0.25 midpoint, and presses inside that diamond at (9,-18) and
+/// (8,-18) resolve Stop(1), not Midpoint. At zoom 1 the (8,-18) press is the midpoint's. The ticket's box 4 says
+/// other zooms keep today's behaviour; this pins what today looks like once the zones are screen-sized.
+#[trial]
+fn at_zoom_0_25_the_stop_disc_shadows_part_of_a_midpoint_diamond_on_a_short_line() {
+    let short = GradientLine::new(Point::new(150.0, 250.0), Point::new(450.0, 250.0));
+    let mut z = zones(short, 0.25);
+    let mid = z.at(0.25);
+    assert_eq!(
+        z.press(mid, vec2(9.0, -18.0)),
+        Some(LinePart::Stop(1)),
+        "the reviewer's press: the stop's 22 px disc covers the diamond's outer corner"
+    );
+    assert_eq!(z.press(mid, vec2(8.0, -18.0)), Some(LinePart::Stop(1)), "and the shadow reaches into the diamond's widest row");
+    let mut z = zones(short, 1.0);
+    let mid = z.at(0.25);
+    assert_eq!(
+        z.press(mid, vec2(8.0, -18.0)),
+        Some(LinePart::Midpoint(0)),
+        "at zoom 1 that press is the midpoint's: the shadow is the zoom, not the shape"
+    );
+}
+
+/// A colour stop no end sits on takes a press 22 screen px around it, along the line and across it.
+#[trial]
+fn a_colour_stop_reaches_22_px_along_and_across_the_line() {
+    let mut z = zones(flat(), 1.0);
+    let stop = z.at(0.5);
+    assert_eq!(z.press(stop, vec2(0.0, -22.0)), Some(LinePart::Stop(1)), "across the line");
+    assert_eq!(z.press(stop, vec2(22.0, 0.0)), Some(LinePart::Stop(1)), "along the line, where the line band reaches too");
+    assert_eq!(z.press(stop, vec2(0.0, -23.0)), None, "and no farther across");
+    assert_eq!(z.press(stop, vec2(23.0, 0.0)), Some(LinePart::Line), "farther along the line the press is the line's");
+}
+
+/// The 22 px stop zone is for a colour stop not at an end. A stop that sits on the start or the end point keeps its
+/// previous, theme marker reach: a press in the ring between the start handle's reach and 22 px out from the start
+/// takes nothing, and near the end only the measured end zone takes. A stop in the middle of the line keeps 22 px.
+#[trial]
+fn a_stop_sitting_on_an_end_keeps_its_old_reach() {
+    let mut z = zones(flat(), 1.0);
+    let start = z.at(0.0);
+    assert_eq!(z.press(start, vec2(-10.0, 0.0)), Some(LinePart::Start), "inside the start's own reach is the start's");
+    assert_eq!(z.press(start, vec2(-12.0, 0.0)), None, "12 px out from the start, past its reach: its stop on the point does not widen it");
+    assert_eq!(z.press(start, vec2(-20.0, 0.0)), None, "20 px out, inside what a free stop's 22 px zone would cover, stays the canvas's");
+    assert_eq!(z.press(start, vec2(0.0, -15.0)), None, "and the stop on the start does not reach across the line either");
+    let end = z.at(1.0);
+    assert_eq!(z.press(end, vec2(22.0, 0.0)), Some(LinePart::End), "near the end it is the end's own measured zone that takes, not the stop on it");
+    assert_eq!(z.press(end, vec2(23.0, 0.0)), None, "and nothing of the overlay reaches past that zone");
+    let stop = z.at(0.5);
+    assert_eq!(z.press(stop, vec2(0.0, -22.0)), Some(LinePart::Stop(1)), "a stop in the middle of the line still takes 22 px across");
+    assert_eq!(z.press(stop, vec2(22.0, 0.0)), Some(LinePart::Stop(1)), "and 22 px along the line");
+}
+
+/// The line takes a press within 7 screen px of it between the handle zones, on either side.
+#[trial]
+fn the_line_band_reaches_7_px_across_the_line() {
+    let mut z = zones(flat(), 1.0);
+    let bare = z.at(0.375);
+    assert_eq!(z.press(bare, vec2(0.0, -7.0)), Some(LinePart::Line), "above");
+    assert_eq!(z.press(bare, vec2(0.0, 7.0)), Some(LinePart::Line), "below");
+    assert_eq!(z.press(bare, vec2(0.0, -8.0)), None, "8 px is neither the line nor a stop");
+}
+
+/// A midpoint's zone is a diamond 18 screen px off a horizontal line, on the side facing the top of the screen,
+/// whichever way the line runs.
+#[trial]
+fn a_midpoint_takes_a_press_in_the_diamond_above_a_horizontal_line() {
+    for line in [flat(), flat_backwards()] {
+        let mut z = zones(line, 1.0);
+        let mid = z.at(0.25);
+        assert_eq!(z.press(mid, vec2(0.0, -10.5)), Some(LinePart::Midpoint(0)), "at the near tip");
+        assert_eq!(z.press(mid, vec2(0.0, -9.5)), None, "short of the near tip there is no midpoint");
+        assert_eq!(z.press(mid, vec2(0.0, -29.5)), Some(LinePart::Midpoint(0)), "at the far tip");
+        assert_eq!(z.press(mid, vec2(0.0, -30.5)), None, "past the far tip there is no midpoint");
+        assert_eq!(z.press(mid, vec2(8.0, -18.0)), Some(LinePart::Midpoint(0)), "8 px along the line at its widest");
+        assert_eq!(z.press(mid, vec2(10.0, -18.0)), None, "10 px along the line is outside the diamond");
+        assert_eq!(z.press(mid, vec2(0.0, 18.0)), None, "the side away from the top of the screen has no diamond");
+    }
+}
+
+/// The diamond stands left of a vertical line drawn top to bottom.
+#[trial]
+fn a_midpoint_takes_a_press_in_the_diamond_left_of_a_vertical_line() {
+    let line = GradientLine::new(Point::new(300.0, 80.0), Point::new(300.0, 320.0));
+    let mut z = zones(line, 1.0);
+    let mid = z.at(0.25);
+    assert_eq!(z.press(mid, vec2(-18.0, 0.0)), Some(LinePart::Midpoint(0)), "left of the line is the side facing its top");
+    assert_eq!(z.press(mid, vec2(-9.5, 0.0)), None, "short of the near tip");
+    assert_eq!(z.press(mid, vec2(18.0, 0.0)), None, "right of the line there is no diamond");
+}
+
+/// A deliberate tie, not an accident: with the perpendicular exactly horizontal the rule takes the left, so an
+/// exactly vertical line puts its midpoint diamond LEFT even though the perpendicular faces neither the top nor the
+/// bottom. Pinned so a later change cannot silently move it.
+#[trial]
+fn an_exactly_vertical_line_ties_its_midpoint_diamond_to_the_left() {
+    let line = GradientLine::new(Point::new(300.0, 80.0), Point::new(300.0, 320.0));
+    let mut z = zones(line, 1.0);
+    let mid = z.at(0.25);
+    assert_eq!(z.press(mid, vec2(-18.0, 0.0)), Some(LinePart::Midpoint(0)), "the tie side is the left");
+    assert_eq!(z.press(mid, vec2(18.0, 0.0)), None, "and not the right");
+}
+
+/// Away from the tie, the perpendicular faces the top of the screen: an exactly vertical line tilted by 0.01 px
+/// puts its diamond on whichever side faces the top, so the tilt's side, not the left, wins. Pinned next to the
+/// tie above so the two cannot be confused.
+#[trial]
+fn a_near_vertical_line_puts_its_midpoint_diamond_on_the_top_facing_side() {
+    for tilt in [0.01, -0.01] {
+        let line = GradientLine::new(Point::new(300.0, 80.0), Point::new(300.0 + tilt, 320.0));
+        let mut z = zones(line, 1.0);
+        let mid = z.at(0.25);
+        // For a line drawn top to bottom the top-facing perpendicular leans to the tilt's side: up = (unit.y, -unit.x)
+        // with unit.x of the same sign as the tilt, no flip.
+        let side = if tilt > 0.0 { 18.0 } else { -18.0 };
+        assert_eq!(z.press(mid, vec2(side, 0.0)), Some(LinePart::Midpoint(0)), "tilt {tilt}: the diamond is on the top-facing side");
+        assert_eq!(z.press(mid, vec2(-side, 0.0)), None, "tilt {tilt}: the other side has no diamond");
+    }
+}
+
+/// The diamond stands to the upper right of a 45 degree line running from the top left to the bottom right.
+#[trial]
+fn a_midpoint_takes_a_press_in_the_diamond_right_of_a_turned_line() {
+    let line = GradientLine::new(Point::new(60.0, 60.0), Point::new(240.0, 240.0));
+    let mut z = zones(line, 1.0);
+    let mid = z.at(0.25);
+    let off = 18.0 / 2.0f32.sqrt();
+    assert_eq!(z.press(mid, vec2(off, -off)), Some(LinePart::Midpoint(0)), "to the upper right is the side facing the top");
+    assert_eq!(z.press(mid, vec2(-off, off)), None, "to the lower left there is no diamond");
+}
+
+/// The midpoint's diamond is painted where it is hit: wholly on the screen-top side of the line, about 18 px off it,
+/// and as large as its zone.
+#[trial]
+fn the_midpoint_diamond_is_painted_off_the_line_it_stands_on() {
+    let mut z = zones(flat(), 1.0);
+    let line_y = z.view.borrow().expect("a pass showed the canvas view").to_screen(z.at(0.0)).y;
+    let diamonds: Vec<Rect> = z
+        .painted()
+        .into_iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Path(path) if path.closed && path.points.len() == 4 => Some(bounds_of(&path.points)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(diamonds.len(), 2, "the overlay paints one diamond per midpoint");
+    for diamond in diamonds {
+        assert!(diamond.max.y < line_y, "the diamond is painted clear of the line, at y {} against the line's {line_y}", diamond.max.y);
+        let off = line_y - diamond.center().y;
+        assert!((15.0..=25.0).contains(&off), "its centre stands {off} px off the line, about the 18 px it is hit at");
+        assert!(diamond.width() >= 16.0 && diamond.height() >= 18.0, "the painted diamond is as large as the zone it is hit in");
+    }
+}
+
+/// Where zones overlap the press still goes to the end, then the start, then a stop, then a midpoint, then the line.
+#[trial]
+fn an_overlapping_press_still_goes_to_the_end_then_the_start_then_a_stop_then_a_midpoint() {
+    let mut z = zones(flat(), 1.0);
+    assert_eq!(z.press(z.at(1.0), Vec2::ZERO), Some(LinePart::End), "the end, where its stop, the line and it all reach");
+    assert_eq!(z.press(z.at(0.0), Vec2::ZERO), Some(LinePart::Start), "the start, where its stop and it all reach");
+    assert_eq!(z.press(z.at(0.375), Vec2::ZERO), Some(LinePart::Line), "the line where only it reaches");
+    assert_eq!(z.press(z.at(0.25), Vec2::ZERO), Some(LinePart::Line), "on the line, where its midpoint's diamond stands beside it");
+    // A midpoint pushed up close to the free stop at half the line: its diamond lies inside that stop's zone, and the
+    // stop keeps the press. (A stop sitting on the start keeps its old reach, so it is not the one to pin this with.)
+    let near = GradientStops::new(vec![ColorStop::new(0.0, black()), ColorStop::new(0.5, black()).with_midpoint(0.05), ColorStop::new(1.0, black())]);
+    let mut z = zones_with(flat(), 1.0, near);
+    assert_eq!(z.press(z.at(0.5125), vec2(0.0, -18.0)), Some(LinePart::Stop(1)), "the stop keeps a press its neighbour's diamond also covers");
+}
+
+/// A line with no length on screen keeps taking presses: it has no side facing the top, so its midpoint diamond stands
+/// above it, and nothing panics.
+#[trial]
+fn a_line_that_is_one_point_still_takes_its_presses() {
+    let point = GradientLine::new(Point::new(200.0, 200.0), Point::new(200.0, 200.0));
+    let mut z = zones(point, 1.0);
+    assert_eq!(z.press(point.start, Vec2::ZERO), Some(LinePart::End), "its handles still take the point");
+    let above = z.press(point.start, vec2(0.0, -24.0));
+    assert!(matches!(above, Some(LinePart::Midpoint(_))), "and a press above the point is some midpoint's: {above:?}");
+}
 /// The line's angle in degrees, counter-clockwise on screen from the x axis (the document's y runs down).
 fn angle(value: &LineGradient) -> f64 {
     let d = value.line.end - value.line.start;

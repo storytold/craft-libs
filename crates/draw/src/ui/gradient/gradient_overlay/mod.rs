@@ -27,7 +27,7 @@ use egui::{Color32, Pos2, Rect, Response, Vec2, vec2};
 use super::gradient_line::{at_screen, midpoint_location};
 use super::{GradientStyle, LineGradient, LinePart};
 use craft_color_ui::ui::gradient::{GradientWords, Sampler, StopColor, StopRef, StopRow, StopRows, StopRules, marker_texts};
-use parts::{END, LINE, MIDPOINT, START, STOP, line_part};
+use parts::{END, LINE, MIDPOINT, START, STOP, line_part, midpoint_diamond};
 
 craft_ui::words! {
     /// The names a screen reader reads for the overlay's group and parts.
@@ -416,8 +416,7 @@ impl GradientOverlay<'_> {
                 for i in 0..value.stops.color.len() {
                     let Some(t) = midpoint_location(&value.stops, i) else { continue };
                     let at = at_screen(start, end, t, self.reverse);
-                    let r = style.diamond_radius;
-                    let diamond = PaintShape::Polygon(vec![at + vec2(r, 0.0), at + vec2(0.0, r), at - vec2(r, 0.0), at - vec2(0.0, r)]);
+                    let diamond = PaintShape::Polygon(midpoint_diamond(start, end, at));
                     draw.fill(&diamond, style.line);
                     let (width, ink) = if keyboard_part == Some(LinePart::Midpoint(i)) {
                         (StrokeWidth::Medium, style.focus)

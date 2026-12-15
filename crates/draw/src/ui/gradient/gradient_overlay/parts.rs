@@ -4,7 +4,7 @@ use craft_behavior::{CursorIcon, HitLevel, HitPriority, HitShape, NavShape, Part
 use craft_ui::canvas::canvas_space;
 use craft_ui::contract::PartsCx;
 use craft_ui::primitives::{Marker, MarkerSize};
-use egui::Pos2;
+use egui::{Pos2, Vec2, vec2};
 
 use super::{GradientOverlay, screen_line};
 use crate::ui::gradient::gradient_line::{at_screen, midpoint_location};
@@ -21,6 +21,43 @@ pub(super) const END: PartKey = PartKey::new("end");
 pub(super) const STOP: PartKey = PartKey::new("stop");
 /// The diamond after colour stop `i`: `MIDPOINT.at(i)`.
 pub(super) const MIDPOINT: PartKey = PartKey::new("midpoint");
+
+/// How far a press reaches past the end handle, in screen points at any zoom.
+const END_REACH: f32 = 22.0;
+/// How far around a colour stop that is not at an end a press reaches, in screen points.
+const STOP_REACH: f32 = 22.0;
+/// How far each side of the line a press still drags it, in screen points.
+const LINE_BAND: f32 = 7.0;
+/// How far off the line a midpoint's diamond stands, on the side facing the top of the screen, in screen points.
+const MID_OFF: f32 = 18.0;
+/// Its nearer and farther tips, in screen points from the line.
+const MID_NEAR: f32 = 10.0;
+const MID_FAR: f32 = 30.0;
+/// Half its width along the line, at its widest.
+const MID_HALF: f32 = 9.0;
+
+/// The line's unit direction and the unit normal of the side that faces the top of the screen: up for a horizontal
+/// line, left for one drawn top to bottom, upper right for a 45 degree line from the top left. A line with no length
+/// on screen stands upright from its start.
+fn axes(start: Pos2, end: Pos2) -> (Vec2, Vec2) {
+    let d = end - start;
+    let length = d.length();
+    let (dir, up) = if length.is_finite() && length > 0.0 {
+        let unit = d / length;
+        (unit, vec2(unit.y, -unit.x))
+    } else {
+        (vec2(1.0, 0.0), vec2(0.0, -1.0))
+    };
+    let up = if up.y > 0.0 || (up.y == 0.0 && up.x > 0.0) { -up } else { up };
+    (dir, up)
+}
+
+/// The corners of the midpoint diamond standing off the line `start` to `end` at the line point `at`, in the order
+/// its outline is drawn.
+pub(super) fn midpoint_diamond(start: Pos2, end: Pos2, at: Pos2) -> Vec<Pos2> {
+    let (dir, up) = axes(start, end);
+    vec![at + up * MID_NEAR, at + up * MID_OFF + dir * MID_HALF, at + up * MID_FAR, at + up * MID_OFF - dir * MID_HALF]
+}
 
 /// The part ref of `part`.
 pub(super) fn part_ref(part: LinePart) -> PartRef {
@@ -78,9 +115,16 @@ impl GradientOverlay<'_> {
         let (start, end) = screen_line(&space.view, value);
         let sense = if live { Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS | Sense::CONTEXT_CLICK } else { Sense::HOVER };
         let radius = |part: LinePart| match part {
-            LinePart::Start | LinePart::End => Marker::reach(&style.marker, MarkerSize::Large),
-            LinePart::Stop(_) => Marker::reach(&style.marker, MarkerSize::Regular),
-            _ => style.diamond_radius,
+            LinePart::Start => Marker::reach(&style.marker, MarkerSize::Large),
+            LinePart::End => END_REACH,
+            LinePart::Stop(i) => {
+                // The measured 22 px stop zone is for a stop not at an end: a stop that sits on the start or the end
+                // point keeps its old theme marker reach, so the end and start zones stay the only wider thing near
+                // an end.
+                let at = at_screen(start, end, value.stops.color[i].location, self.reverse);
+                if at == start || at == end { Marker::reach(&style.marker, MarkerSize::Regular) } else { STOP_REACH }
+            }
+            LinePart::Line | LinePart::Midpoint(_) => 0.0,
         };
         let at = |part: LinePart| -> Pos2 {
             match part {
@@ -93,11 +137,11 @@ impl GradientOverlay<'_> {
         };
         for part in keyboard_order(value, self.midpoints) {
             let (shape, level, sub, cursor) = match part {
-                LinePart::Line => (HitShape::segment(start, end), HitLevel::Edge, 0, CursorIcon::Move),
+                LinePart::Line => (HitShape::polyline_within(vec![start, end], false, LINE_BAND), HitLevel::Edge, 0, CursorIcon::Move),
                 LinePart::End => (HitShape::circle(at(part), radius(part)), HitLevel::Handle, 4, CursorIcon::Move),
                 LinePart::Start => (HitShape::circle(at(part), radius(part)), HitLevel::Handle, 3, CursorIcon::Move),
                 LinePart::Stop(_) => (HitShape::circle(at(part), radius(part)), HitLevel::Handle, 2, CursorIcon::Grab),
-                LinePart::Midpoint(_) => (HitShape::circle(at(part), radius(part)), HitLevel::Handle, 1, CursorIcon::Grab),
+                LinePart::Midpoint(_) => (HitShape::Polygon(midpoint_diamond(start, end, at(part))), HitLevel::Handle, 1, CursorIcon::Grab),
             };
             let builder =
                 cx.part(part_ref(part), shape).sense(sense).priority(HitPriority::new(level, sub)).cursor(cursor).drag_cursor(CursorIcon::Grabbing);
