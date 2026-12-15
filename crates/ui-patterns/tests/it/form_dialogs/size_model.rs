@@ -157,6 +157,67 @@ fn resample_off() {
     assert!(fixed.resolution_changed());
 }
 
+/// PhotoCraft #11722, #15451, #11721: the side typed last is reported, with the value as typed, while the size it made
+/// stands, so a recorded step can keep what the user asked for. A value in pixels or percent stands through a
+/// resolution change, which keeps the pixels; another side, another unit, Resample off or Reset ends it.
+#[trial]
+fn the_side_typed_last_stands_until_the_size_changes_otherwise() {
+    let typed = |size: &LinkedSize| size.typed().map(|t| (t.width, t.value, t.unit));
+    let mut size = document();
+    assert_eq!(typed(&size), None, "nothing typed yet");
+    size.set_width(600.0);
+    assert_eq!(typed(&size), Some((true, 600.0, UnitKind::Pixels)));
+    size.set_resolution(144.0);
+    assert_eq!(typed(&size), Some((true, 600.0, UnitKind::Pixels)), "a resolution change keeps the pixels");
+    size.set_height(200.0);
+    assert_eq!(typed(&size), Some((false, 200.0, UnitKind::Pixels)), "the height typed after it");
+
+    // A percentage is reported as typed, not worked back from the rounded pixels.
+    assert!(size.set_unit(UnitKind::Percent));
+    size.set_width(33.3);
+    assert_eq!(pixels(&size), (400, 267));
+    assert_eq!(typed(&size), Some((true, 33.3, UnitKind::Percent)));
+    assert!(size.set_unit(UnitKind::Pixels));
+    assert_eq!(typed(&size), None, "shown in another unit, the field no longer holds what was typed");
+
+    size.set_width(600.0);
+    size.resampling(false);
+    assert_eq!(typed(&size), None, "Resample off puts back the opening size");
+    size.resampling(true);
+    assert_eq!(typed(&size), None);
+    size.set_width(600.0);
+    size.reset();
+    assert_eq!(typed(&size), None, "Reset");
+
+    // A physical size needs the resolution it was typed at: with Resample on a new resolution moves the pixels.
+    assert!(size.set_unit(UnitKind::Inches));
+    size.set_width(5.0);
+    assert_eq!(typed(&size), Some((true, 5.0, UnitKind::Inches)));
+    size.set_resolution(144.0);
+    assert_eq!(typed(&size), None, "the pixels followed the resolution");
+
+    // A value outside the side's range is clamped to the limit; it no longer describes the size, so it is not reported.
+    let mut size = document();
+    size.set_width(400_000.0);
+    assert_eq!(size.pixels().width, 300_000, "the width is clamped to the limit");
+    assert_eq!(typed(&size), None, "a value over the limit is not what was applied");
+    size.set_width(0.0);
+    assert_eq!(size.pixels().width, 1, "the width is clamped to one pixel");
+    assert_eq!(typed(&size), None, "a value under the range is not what was applied");
+    size.lock(false);
+    size.set_height(300_000.0);
+    assert_eq!(typed(&size), Some((false, 300_000.0, UnitKind::Pixels)), "the limit itself is in range, with the sides apart");
+
+    // With the sides linked, the other side is scaled from the opening ratio and clamped on its own: 300,000 high
+    // would make the 1200 × 800 image 450,000 wide, so the size is not what the typed side describes.
+    let mut size = document();
+    size.set_height(300_000.0);
+    assert_eq!(pixels(&size), (300_000, 300_000), "the linked width is clamped to the limit");
+    assert_eq!(typed(&size), None, "the typed height no longer describes the clamped size");
+    size.set_height(400.0);
+    assert_eq!(typed(&size), Some((false, 400.0, UnitKind::Pixels)), "a linked side within range is reported");
+}
+
 /// A size rounded from a paper shows the paper exactly in a physical unit while its pixels stand: A3 at 300 ppi is
 /// 3508 x 4961 pixels, which converted back would read 297.01 x 420.03 mm. A side whose pixels move off the paper
 /// shows its pixels converted again, and a paper the pixels do not round from is ignored.

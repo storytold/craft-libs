@@ -3,7 +3,7 @@
 use super::{Cur, METADATA_ENTRY_COST, Metadata, boxes, find};
 
 /// Takes an entry of `key_len` and `value_len` bytes from `left`; false once it would not fit.
-fn charge_metadata(left: &mut usize, key_len: usize, value_len: usize) -> bool {
+pub(super) fn charge_metadata(left: &mut usize, key_len: usize, value_len: usize) -> bool {
     let cost = key_len.saturating_add(value_len).saturating_add(METADATA_ENTRY_COST);
     match left.checked_sub(cost) {
         Some(rest) => {

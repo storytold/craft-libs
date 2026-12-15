@@ -6,7 +6,7 @@ use super::{
 };
 use crate::buttons::Button;
 use crate::choice::Segmented;
-use crate::contract::{Bind, Entry, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, TooltipSpec, clicked};
+use crate::contract::{Bind, Entry, Gap, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, TooltipSpec, clicked};
 use crate::display::{Shade, Text};
 use crate::layout_components::{Row, Stack};
 use crate::patterns::form_dialogs::{PreviewPane, PreviewState, PreviewView, PreviewZoom};
@@ -114,7 +114,7 @@ fn speed_label(words: &SaveForWebWords, units: &Units, kbps: f64) -> String {
     word.fill(&[("n", units.number(n, 0..=1).as_str())])
 }
 
-/// Fit, the zoom steps, 100%, the Download speed, the hint and Preview in Browser, over the one view the panes share.
+/// Preview controls for the view the panes share, and a separate line for the navigation hint.
 fn zoom_row(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, pressed: &mut bool) {
     let words = panes.words;
     Row::new().wrap(true).id_salt("zoom").show(ui, |ui, _| {
@@ -135,7 +135,6 @@ fn zoom_row(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, pressed: &mut bool)
         {
             live.speed = *kbps;
         }
-        Text::new(panes.hint.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
         if !matches!(panes.browser, BrowserPreview::Hidden) {
             let mut button = Button::new(words.preview_browser.clone()).id_salt("browser");
             if let BrowserPreview::Unavailable(reason) = panes.browser {
@@ -146,6 +145,7 @@ fn zoom_row(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, pressed: &mut bool)
             }
         }
     });
+    Text::new(panes.hint.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
 }
 
 /// The panes of the view, two to a row, over the one shared view: the first view any pane reports is applied to all.
@@ -153,9 +153,9 @@ fn zoom_row(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, pressed: &mut bool)
 fn pane_grid(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut Option<SliceClick>) {
     let list = live.view.panes();
     let mut reported = Reported::default();
-    Stack::new().fill().scroll(Scroll::vertical()).id_salt("panes").show(ui, |ui, _| {
+    Stack::new().fill().gap(Gap::Stack).scroll(Scroll::vertical()).id_salt("panes").show(ui, |ui, _| {
         for (line, row) in list.chunks(2).enumerate() {
-            Row::new().fill().id_salt(line).show(ui, |ui, _| {
+            Row::new().fill().gap(Gap::Stack).id_salt(line).show(ui, |ui, _| {
                 for (at, pane) in row.iter().enumerate() {
                     one_pane(ui, panes, live, *pane, line * 2 + at, &mut reported);
                 }
@@ -209,8 +209,10 @@ fn one_pane(ui: &mut Ui, panes: &Panes<'_>, live: &Live, pane: WebPane, at: usiz
         if shown.response.rect.is_positive() {
             reported.shown.get_or_insert(shown.shown);
         }
-        Text::new(Label::from(first.clone())).role(TypeRole::Caption).shade(shade).id_salt("first").show(ui);
-        Text::new(Label::from(second.clone())).role(TypeRole::Caption).shade(shade).id_salt("second").show(ui);
+        Stack::new().gap(Gap::Tight).id_salt("caption").show(ui, |ui, _| {
+            Text::new(Label::from(first.clone())).role(TypeRole::Caption).shade(shade).id_salt("first").show(ui);
+            Text::new(Label::from(second.clone())).role(TypeRole::Caption).shade(shade).id_salt("second").show(ui);
+        });
     });
 }
 

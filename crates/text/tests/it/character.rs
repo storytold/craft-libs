@@ -130,7 +130,7 @@ fn character_fields_are_readable_when_the_panel_is_narrowed() {
         fixture.room(vec2(width, 500.0)).settle();
         let size = fixture.by_label("Font size").expect("the font-size field is shown").rect;
         let leading = fixture.by_label("Leading").expect("the leading field is shown").rect;
-        for value in ["144", "172.8", "Metrics"] {
+        for value in ["144", "(Auto)", "Metrics"] {
             let text = fixture
                 .texts()
                 .iter()
@@ -144,6 +144,70 @@ fn character_fields_are_readable_when_the_panel_is_narrowed() {
             assert!(size.right() <= leading.left(), "the two fields sit side by side at {width} pt");
         }
     }
+}
+
+#[trial]
+fn character_hover_previews_size_in_points_and_style_without_editing() {
+    use craft_behavior::{EditEvent, Preview};
+    use craft_text::ui::{DocUnit, character::CharacterChange};
+    use craft_ui::runtime::env::UnitKind;
+    use egui::{Event, Key, Modifiers};
+    use std::{cell::RefCell, rc::Rc};
+
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let sizes = Rc::new(RefCell::new(Vec::new()));
+    let styles = Rc::new(RefCell::new(Vec::new()));
+    let ids = Rc::new(RefCell::new((None, None)));
+    let (edits, shown_size, shown_style, owners) = (changes.clone(), sizes.clone(), styles.clone(), ids.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let available = ["Regular".to_owned(), "Bold".to_owned(), "Italic".to_owned()];
+        let values = CharacterValues { size: Some(20.0), style: Some(available[0].clone()), ..CharacterValues::default() };
+        let out = CharacterControls::new("Character", &values, &[], &available)
+            .rows(CharacterRows::PROPERTIES)
+            .unit(DocUnit::new(UnitKind::Pixels, 144.0))
+            .preview_font_choices(true)
+            .show(ui);
+        if out.preview_size != Preview::Unchanged {
+            shown_size.borrow_mut().push(out.preview_size);
+        }
+        if out.preview_face_style != Preview::Unchanged {
+            shown_style.borrow_mut().push(out.preview_face_style);
+        }
+        *owners.borrow_mut() = (out.size_picker, out.style_picker);
+        edits.borrow_mut().extend(out.edits);
+    });
+    fixture.room(vec2(402.0, 800.0)).settle();
+    let (size_owner, style_owner) = *ids.borrow();
+    assert!(size_owner.is_some() && style_owner.is_some() && size_owner != style_owner);
+
+    let size = fixture.by_label("Font size").expect("the font-size field");
+    fixture.click(&size).key(Key::ArrowDown, Modifiers::ALT).settle();
+    let preset = fixture.by_label("24 px").expect("the preset at twice the document-point size");
+    fixture.frame(vec![Event::PointerMoved(preset.center())]).settle();
+    let expected_points = 12.0;
+    assert_eq!(sizes.borrow().as_slice(), &[Preview::Shows(expected_points)]);
+    assert!(changes.borrow().is_empty(), "hover does not edit size");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(sizes.borrow().last(), Some(&Preview::Ended));
+    assert!(changes.borrow().is_empty(), "Escape restores the committed size without an edit");
+
+    let style = fixture.by_label("Style").expect("the style dropdown");
+    fixture.click(&style).settle();
+    let bold = fixture.by_label("Bold").expect("the Bold option");
+    fixture.frame(vec![Event::PointerMoved(bold.center())]).settle();
+    assert_eq!(styles.borrow().as_slice(), &[Preview::Shows("Bold".to_owned())]);
+    assert!(changes.borrow().is_empty(), "hover does not edit style");
+    fixture.key(Key::End, Modifiers::NONE).settle();
+    assert!(changes.borrow().is_empty(), "moving to another style by keyboard keeps the document unchanged");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(styles.borrow().last(), Some(&Preview::Ended));
+    assert!(
+        matches!(
+            changes.borrow().as_slice(),
+            [EditEvent::Set { after: CharacterChange::Style(style), .. }] if style == "Italic"
+        ),
+        "only the activated style is committed"
+    );
 }
 
 #[trial]
@@ -379,6 +443,62 @@ fn character_fields_stay_inside_the_controls_in_a_measured_container() {
         let field = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect;
         assert!(group.expand(EDGE).contains_rect(field), "{label} {field:?} is inside the controls {group:?}");
     }
+}
+
+/// The text runs painted inside the field named `label`, and the field's accessible value.
+fn shown_in_field(fixture: &Fixture, label: &str) -> (Vec<String>, Option<String>) {
+    let field = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} field is shown"));
+    let texts = fixture.texts().iter().filter(|run| field.rect.contains_rect(run.rect) && !run.text.is_empty()).map(|run| run.text.clone()).collect();
+    (texts, fixture.tree().value_of(field.node).map(str::to_owned))
+}
+
+/// A layer at 48 pt with auto leading reads "(Auto)" in the leading field, not the worked-out 57.6 pt; a fixed
+/// leading still reads its number.
+#[trial]
+fn auto_leading_reads_auto_in_the_leading_field() {
+    let shown = |leading: Leading| {
+        let values = CharacterValues { size: Some(48.0), leading: Some(leading), kerning: Some(Kerning::Metrics), ..CharacterValues::default() };
+        let mut fixture = Fixture::new(move |ui| {
+            CharacterControls::new("Character", &values, &[], &[]).show(ui);
+        });
+        fixture.room(vec2(402.0, 600.0)).settle();
+        shown_in_field(&fixture, "Leading")
+    };
+
+    let (texts, value) = shown(Leading::Auto);
+    assert!(texts.iter().any(|text| text == "(Auto)"), "auto leading reads (Auto): {texts:?}");
+    assert!(!texts.iter().any(|text| text.contains("57")), "auto leading does not show the worked-out number: {texts:?}");
+    assert_eq!(value.as_deref(), Some("(Auto)"), "a screen reader reads (Auto) too");
+
+    let (texts, _) = shown(Leading::Fixed(60.0));
+    assert!(texts.iter().any(|text| text == "60"), "a fixed leading shows its number: {texts:?}");
+    assert!(!texts.iter().any(|text| text.contains("Auto")), "a fixed leading does not read Auto: {texts:?}");
+}
+
+/// Focus on the "(Auto)" field starts the edit from the worked-out number, as before, and a typed number sets a
+/// fixed leading.
+#[trial]
+fn a_number_typed_over_auto_leading_sets_a_fixed_leading() {
+    use craft_text::ui::character::CharacterChange;
+    use egui::{Key, Modifiers};
+    use std::{cell::RefCell, rc::Rc};
+
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let sink = edits.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues { size: Some(48.0), leading: Some(Leading::Auto), ..CharacterValues::default() };
+        let output = CharacterControls::new("Character", &values, &[], &[]).show(ui);
+        sink.borrow_mut().extend(output.edits.iter().filter_map(|edit| edit.value().cloned()));
+    });
+    fixture.room(vec2(402.0, 600.0)).settle();
+    let leading = fixture.by_label("Leading").expect("the leading field");
+    fixture.click(&leading).settle();
+    let (_, value) = shown_in_field(&fixture, "Leading");
+    // The decimal separator is the locale's ("57,6" in German).
+    assert_eq!(value.map(|value| value.replace(',', ".")).as_deref(), Some("57.6"), "focus edits from the worked-out number");
+
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("30").key(Key::Enter, Modifiers::NONE).settle();
+    assert!(edits.borrow().contains(&CharacterChange::Leading(Leading::Fixed(30.0))), "a typed number sets a fixed leading: {:?}", edits.borrow());
 }
 
 /// The Digits select shows only for an app that passes its digit styles, and a pick reports the app's tag.
