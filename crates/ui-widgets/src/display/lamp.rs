@@ -108,6 +108,12 @@ impl Component for Lamp {
 ///
 /// Every colour is a theme role or `tone` painted at an opacity, so each theme's own colours apply.
 pub(crate) fn lamp_face(draw: &Draw<'_>, rect: Rect, level: f32, tone: StyleColor, near: f32, press: f32) {
+    lamp_face_unlit(draw, rect, level, tone, draw.role(|c| c.surface.sunken), near, press);
+}
+
+/// [`lamp_face`] with `unlit` as the face's colour while it is off, in place of the well's: a switch's lamp, unlit in its
+/// tone's soft tint, so an off lamp still reads as a lamp of that tone.
+pub(crate) fn lamp_face_unlit(draw: &Draw<'_>, rect: Rect, level: f32, tone: StyleColor, unlit: StyleColor, near: f32, press: f32) {
     let side = rect.width().min(rect.height());
     // The rim is `line.control_edge`, the edge a control's boundary is drawn in, which holds the non-text contrast on
     // the panel.
@@ -125,7 +131,7 @@ pub(crate) fn lamp_face(draw: &Draw<'_>, rect: Rect, level: f32, tone: StyleColo
         draw.faded(near, |draw| draw.fill(&rim_shape, draw.role(|c| c.text.normal)));
     }
     let face = PaintShape::Rect(inner, corner(inner));
-    draw.fill(&face, draw.role(|c| c.surface.sunken));
+    draw.fill(&face, unlit);
     let level = if level.is_nan() { 0.0 } else { level.clamp(0.0, 1.0) };
     if level <= 0.0 {
         return;
