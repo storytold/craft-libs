@@ -796,7 +796,7 @@ mod alpha_tests {
         let legacy = write_pages(std::slice::from_ref(&page), &[], &SelectionFont::default(), None);
         assert_eq!(opaque, legacy);
         assert!(!String::from_utf8_lossy(pdf_object(&opaque, 5)).contains("/SMask"));
-        assert!(write_pages_with_vector_content_and_alpha(&[page.clone()], &[Some(&[])], &[], &SelectionFont::default(), None).is_none());
+        assert!(write_pages_with_vector_content_and_alpha(std::slice::from_ref(&page), &[Some(&[])], &[], &SelectionFont::default(), None).is_none());
         assert!(write_pages_with_vector_content_and_alpha(&[page], &[Some(&[1]), None], &[], &SelectionFont::default(), None).is_none());
         assert!(write_pages_with_vector_content_and_alpha(&[Page::default()], &[Some(&[1])], &[], &SelectionFont::default(), None).is_none());
         let zero_size = Page { image: Some(Image { width: 0, height: 1, channels: 1, data: Vec::new(), icc: None }), ..Default::default() };
@@ -813,7 +813,8 @@ mod alpha_tests {
                 stroke: None,
             })],
         }];
-        let pdf = write_pages_with_vector_content_and_alpha(&[page.clone()], &[Some(&[128])], &vectors, &SelectionFont::default(), None).unwrap();
+        let pdf = write_pages_with_vector_content_and_alpha(std::slice::from_ref(&page), &[Some(&[128])], &vectors, &SelectionFont::default(), None)
+            .unwrap();
         let contents = String::from_utf8(decoded_stream(pdf_object(&pdf, 4))).unwrap();
         assert!(contents.contains("1 2 m"));
         assert!(contents.contains("0.5 g"));
