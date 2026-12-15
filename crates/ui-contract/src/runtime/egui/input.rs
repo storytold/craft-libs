@@ -231,6 +231,17 @@ pub(crate) fn set_wheel_modifiers(ctx: &Context, zoom: egui::Modifiers, sideways
     });
 }
 
+/// The farthest a press may move and still be a click by egui's options (`InputOptions::max_click_dist`): egui's text
+/// widgets start selecting by drag past it.
+pub(crate) fn max_click_dist(ctx: &Context) -> f32 {
+    ctx.options(|options| options.input_options.max_click_dist)
+}
+
+/// Whether text widgets extend the existing selection on press, including word and line selection presses.
+pub(crate) fn extends_selection_on_press(ctx: &Context) -> bool {
+    ctx.input(|input| input.modifiers.shift)
+}
+
 /// Stops the pass's egui drag, so hover reaches other widgets again.
 pub(crate) fn stop_dragging(ctx: &Context) {
     ctx.stop_dragging();
@@ -1138,11 +1149,11 @@ pub(crate) fn take_refused(ctx: &Context, keeps: &dyn Fn(char) -> bool) -> bool 
     })
 }
 
-/// The most characters one text, paste or IME event carries into a component.
+/// The most characters one text input or accessibility replacement carries into a component.
 pub const INPUT_TEXT_LIMIT: usize = 1 << 20;
 
-/// Cuts every `Event::Text`, `Event::Paste`, IME commit and preedit at `INPUT_TEXT_LIMIT` characters, at a character
-/// boundary, before any component sees it; a preedit range past the cut is dropped.
+/// Cuts text, paste, IME text and accessibility replacements at a character boundary before components see them.
+/// A preedit range past the cut is dropped.
 pub(crate) fn cap_text(events: &mut [Event]) {
     for event in events {
         match event {
@@ -1154,6 +1165,13 @@ pub(crate) fn cap_text(events: &mut [Event]) {
                     *active_range_chars = None;
                 }
             }
+            Event::AccessKitActionRequest(request) if request.action == egui::accesskit::Action::ReplaceSelectedText => {
+                if let Some(egui::accesskit::ActionData::Value(text)) = &mut request.data
+                    && let Some(at) = text_cap_boundary(text)
+                {
+                    *text = text[..at].into();
+                }
+            }
             _ => {}
         }
     }
@@ -1161,13 +1179,17 @@ pub(crate) fn cap_text(events: &mut [Event]) {
 
 /// Truncates `text` after `INPUT_TEXT_LIMIT` characters; returns whether it was longer.
 fn cut_text(text: &mut String) -> bool {
-    match text.char_indices().nth(INPUT_TEXT_LIMIT) {
-        Some((at, _)) => {
+    match text_cap_boundary(text) {
+        Some(at) => {
             text.truncate(at);
             true
         }
         None => false,
     }
+}
+
+fn text_cap_boundary(text: &str) -> Option<usize> {
+    text.char_indices().nth(INPUT_TEXT_LIMIT).map(|(at, _)| at)
 }
 
 /// How long after a pinch step a whole Ctrl+wheel notch still belongs to the pinch, in seconds: touchpad drivers

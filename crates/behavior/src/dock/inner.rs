@@ -267,6 +267,8 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                 };
                 let window = self.floating.iter_mut().find(|g| g.contains(&panel)).ok_or(DockError::InvalidPlacement)?;
                 window.native = placement;
+                window.native_revision = window.native_revision.wrapping_add(1);
+                window.native_source = Default::default();
                 Ok(())
             }
         }

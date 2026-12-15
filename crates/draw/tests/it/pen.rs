@@ -2,7 +2,7 @@
 //! node, driven through `ToolFixture`.
 
 use craft_behavior::geometry::{SnapKind, SnapOptions, SnapTarget, SnapTargets};
-use craft_behavior::kurbo::{CubicBez, Line, ParamCurveNearest as _, Point};
+use craft_behavior::kurbo::{CubicBez, Line, ParamCurveNearest as _, Point, Vec2 as DocVec};
 use craft_behavior::{Axis, CanvasView, EditEvent};
 use craft_draw::ui::pen::{EditSubpath, Knot, PathOptionsSettings, PenDraft, PenEnd, PenEvent, PenMode, PenShape, PenTool};
 use craft_ui::canvas::Snap;
@@ -140,6 +140,58 @@ impl Pen {
         }
         pen
     }
+}
+
+#[trial]
+fn pen_arrows_nudge_the_last_anchor_and_handles_inside_the_drawing_gesture() {
+    let mut p = pen_with(PenTool::new(), |room| CanvasView::new(room, MIDDLE, 2.0));
+    p.click_doc(100.0, 100.0);
+    p.click_doc(140.0, 100.0);
+    let (from, to) = (p.at(180.0, 140.0), p.at(205.0, 145.0));
+    p.drag(from, to, Modifiers::NONE);
+    let before = p.draft();
+    let knot = before.knots[2];
+    assert_ne!(knot.anchor, knot.out_ctrl, "the last anchor has a handle");
+    let events = p.log.len();
+    p.fixture.fixture().key(egui::Key::ArrowRight, Modifiers::NONE);
+    p.fixture.fixture().key(egui::Key::ArrowUp, Modifiers::SHIFT);
+    p.sync();
+    let moved = p.draft();
+    let last = moved.knots[2];
+    assert_eq!(&moved.knots[..2], &before.knots[..2]);
+    assert_eq!(last.anchor - knot.anchor, DocVec::new(1.0, -10.0));
+    assert_eq!(last.in_ctrl - last.anchor, knot.in_ctrl - knot.anchor);
+    assert_eq!(last.out_ctrl - last.anchor, knot.out_ctrl - knot.anchor);
+    assert_eq!(last.smooth, knot.smooth);
+    assert!(!moved.closed);
+    assert!(matches!(p.kinds()[events..], ["update", "update"]));
+
+    p.fixture.fixture().key(egui::Key::Enter, Modifiers::NONE);
+    p.sync();
+    assert_eq!(p.filed().as_ref(), Some(&moved));
+    assert_eq!(p.kinds().into_iter().filter(|kind| *kind == "commit").count(), 1);
+}
+
+#[trial]
+fn pen_arrows_leave_empty_foreign_and_pressed_drafts_alone() {
+    let mut p = pen();
+    p.fixture.fixture().key(egui::Key::ArrowLeft, Modifiers::NONE);
+    p.sync();
+    assert!(p.log.is_empty());
+
+    let from = p.at(100.0, 100.0);
+    p.press(from, Modifiers::NONE);
+    let held = p.draft();
+    p.fixture.fixture().key(egui::Key::ArrowLeft, Modifiers::NONE);
+    p.sync();
+    assert_eq!(p.draft(), held);
+    p.release(from, Modifiers::NONE);
+
+    let draft = p.draft();
+    p.fixture.tool_mut().draft(Some(PenDraft::Foreign(&draft)));
+    p.fixture.fixture().key(egui::Key::ArrowLeft, Modifiers::NONE);
+    p.sync();
+    assert_eq!(p.draft(), draft);
 }
 
 #[trial]

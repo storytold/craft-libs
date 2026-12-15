@@ -552,7 +552,13 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
         self.hooks.content(self.comp, ui, env, self.cx, values);
     }
 
+    /// Reports a selection part's activation before the pipeline checks whether to fire the command.
     fn settle(&mut self) {
+        if let Some(click) = C::SELECTION_ACTIVATION.and_then(|part| self.cx.selection_click(part)) {
+            self.cx.core.activation = Some(crate::contract::Activation { by_key: false, mods: click.mods });
+            self.cx.core.response.flags.insert(egui::response::Flags::CLICKED);
+            self.cx.core.response.interact_pointer_pos_or_nan = click.pos;
+        }
         self.hooks.settle(self.comp, self.cx);
     }
 
@@ -817,11 +823,13 @@ pub(crate) fn paint_face<C: Show>(
             muted: None,
             flags: crate::style::Flags::empty(),
             enabled: step1.enabled && source.enabled,
+            read_only: resolved.read_only,
             size: step1.size,
             selections: &[],
             fade: None,
             node: false,
             kids: None,
+            shown: None,
         };
         face.paint(&mut pui, &cx);
     }

@@ -394,18 +394,13 @@ fn a_wheel_line_pans_the_canvas_photoshops_line_and_ctrl_alt_zooms_as_alt_does()
         wheel_line(&mut fixture, &view, 1.0, Modifiers::ALT);
         let alt = view.get().zoom / panned.zoom;
         assert!((alt - WheelNavigation::NOTCH).abs() < 1e-3, "{os:?}: Alt + a line zooms a notch: {alt}");
-        // egui reports Ctrl as `ctrl` with `command` off macOS, and the Control key as `ctrl` alone on macOS.
-        let ctrl_alt = if os.is_mac() {
-            Modifiers { alt: true, ctrl: true, ..Modifiers::NONE }
-        } else {
-            Modifiers { alt: true, ctrl: true, command: true, ..Modifiers::NONE }
-        };
+        let ctrl_alt = Mods { alt: true, ..Mods::CTRL }.to_egui(os);
         let at = view.get();
         wheel_line(&mut fixture, &view, 1.0, ctrl_alt);
         assert!((view.get().zoom / at.zoom - WheelNavigation::NOTCH).abs() < 1e-3, "{os:?}: Ctrl + Alt zooms as Alt does");
         if os.is_mac() {
             let at = view.get();
-            wheel_line(&mut fixture, &view, 1.0, Modifiers { alt: true, mac_cmd: true, command: true, ..Modifiers::NONE });
+            wheel_line(&mut fixture, &view, 1.0, Mods { alt: true, ..Mods::CMD }.to_egui(os));
             assert_eq!(view.get().zoom, at.zoom, "⌘ + ⌥ is no zoom");
         }
     }
@@ -479,7 +474,8 @@ fn the_wheel_line_sets_the_scroll_but_not_the_zoom_per_notch_in_the_acrobat_sche
 #[trial]
 fn ctrl_wheel_sideways_scrolls_whole_notches_sideways_and_a_trackpad_still_zooms() {
     let line = f64::from(NavigationOptions::default().wheel_line);
-    for (os, lead) in [(Platform::Mac, Modifiers::MAC_CMD | Modifiers::COMMAND), (Platform::Windows, Modifiers::CTRL | Modifiers::COMMAND)] {
+    for os in [Platform::Mac, Platform::Windows] {
+        let lead = Mods::CMD.to_egui(os);
         for scheme in [WheelScheme::Scroll, WheelScheme::Zoom] {
             let mut options = NavigationOptions::default();
             options.wheel = scheme;
