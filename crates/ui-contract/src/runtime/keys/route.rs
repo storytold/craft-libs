@@ -1142,8 +1142,7 @@ fn press_route(ctx: &Context, os: Os, rec: &StopRec, press: &Press, driven: Opti
             // The arrow key, not its move, decides: on macOS Cmd+Left and Cmd+Right are line moves (Start, End), which
             // no stop keeps as arrows, yet a divider must still leave them to the shortcuts.
             // A stop that acts on its moves (`KeyUse::moves`) speaks for its arrows as one that keeps them does.
-            let takes_arrow = keeps_arrow_key(stop.keys.keep, press.key) || stop.keys.moves;
-            let undeclared = is_arrow(press.key) && takes_arrow && !stop.keys.keeps_arrow_mods(press.mods);
+            let undeclared = undeclared_arrow(&stop.keys, press.key, press.mods);
             // A stop that does not act on its moves leaves a move key a scoped command around it binds to that
             // command, ahead of its roving group and the scroll owner; the document canvas leaves a bound page key.
             if undeclared || (!leaves_row && !kept && !stop.role.moves && commands::binds_scoped(ctx, &chord)) || page_key_runs(ctx, rec, press) {
@@ -1208,6 +1207,12 @@ fn keeps_arrow_key(keep: focus::KeepKeys, key: Key) -> bool {
         Key::Down => keep.keeps_arrow(craft_behavior::NavMove::Down),
         _ => false,
     }
+}
+
+/// Whether an arrow `key` pressed with `mods` is one a stop with `keys` takes yet leaves to the shortcuts: the stop
+/// keeps or acts on that arrow, but not with these modifiers (`KeyUse::nudge_mods`).
+pub(super) fn undeclared_arrow(keys: &focus::KeyUse, key: Key, mods: Mods) -> bool {
+    is_arrow(key) && (keeps_arrow_key(keys.keep, key) || keys.moves) && !keys.keeps_arrow_mods(mods)
 }
 
 fn is_arrow(key: Key) -> bool {

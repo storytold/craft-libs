@@ -1,6 +1,6 @@
 //! The input hook's key steps (H3): what it strips from each raw key event and records.
 
-use super::route::layout_of;
+use super::route::{layout_of, undeclared_arrow};
 use super::{AltTrack, Batch, EscapePress, LastPress, LeftClip, MenuKey, NavKeys, Press, Released, Shortcut, Stage, TabPress, Typed, current, with};
 use crate::runtime::commands::{self, EditCommands, FirePhase, NavCommand, WindowShortcut};
 use crate::runtime::egui::alt_code::DigitOwner;
@@ -28,6 +28,8 @@ struct Strip<'a> {
     records: bool,
     /// The focused stop reads what is typed (`FocusedRecord::typed`).
     typed: bool,
+    /// The focused stop's key use, if a stop has the focus.
+    stop_keys: Option<KeyUse>,
     /// A press or a drag session is open: an Escape cancels it whatever the modifiers.
     press_captured: bool,
     claims: &'a Claims,
@@ -474,13 +476,16 @@ impl Strip<'_> {
 
     /// Whether a press of `key` with `input` shows the focus ring of the stop that has the focus. The app's commands and
     /// Escape act elsewhere and leave it as it is: a Cmd or Ctrl chord, and a key an enabled command is bound to
-    /// when the stop reads no typing. The keys that move within a stop or activate it show it whatever is bound to them.
-    /// A chord read by a shortcut recorder shows the ring.
+    /// when the stop reads no typing. The keys that move within a stop or activate it show it whatever is bound to them,
+    /// except an arrow with modifiers the stop leaves to the shortcuts (`route::undeclared_arrow`), which counts as any
+    /// other key. A chord read by a shortcut recorder shows the ring.
     fn shows_ring(&self, key: Key, input: &KeyInput) -> bool {
-        let stop_key = matches!(
-            key,
-            Key::Up | Key::Down | Key::Left | Key::Right | Key::Home | Key::End | Key::PageUp | Key::PageDown | Key::Enter | Key::Space
-        );
+        let undeclared = self.stop_keys.is_some_and(|keys| undeclared_arrow(&keys, key, input.mods));
+        let stop_key = !undeclared
+            && matches!(
+                key,
+                Key::Up | Key::Down | Key::Left | Key::Right | Key::Home | Key::End | Key::PageUp | Key::PageDown | Key::Enter | Key::Space
+            );
         match self.use_of(key, input) {
             PressUse::Escape => false,
             PressUse::Press if !stop_key && !self.records => {
@@ -942,6 +947,7 @@ pub(crate) fn input_hook(
             pages: record.pages,
             records: keys.is_some_and(|keys| matches!(keys.owner, OwnerClass::Recorder)),
             typed: record.typed,
+            stop_keys: keys,
             press_captured,
             claims: &claims,
             edits: &edits,

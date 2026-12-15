@@ -526,9 +526,11 @@ fn the_cursors_modified_arrows_are_the_hosts_until_the_keyboard_shows_the_cursor
 
     let before = roll.host.borrow().cursor;
     roll.fixture.key(Key::ArrowUp, Modifiers::SHIFT);
+    // The command's chord leaves the focus ring as it was, so the cursor stays hidden and the next one is the host's too.
+    roll.fixture.key(Key::ArrowUp, Modifiers::SHIFT);
     {
         let host = roll.host.borrow();
-        assert_eq!(host.commands, [TrialGrid::TransposeUp], "with the cursor hidden Shift+Up runs the host's command");
+        assert_eq!(host.commands, [TrialGrid::TransposeUp, TrialGrid::TransposeUp], "with the cursor hidden Shift+Up runs the host's command");
         assert_eq!(host.cursor, before, "the hidden cursor stays");
     }
 
