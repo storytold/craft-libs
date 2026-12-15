@@ -380,6 +380,11 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// A blank, mixed or named value is shown as it would be without this.
     #[prop]
     derived: bool,
+    /// With [`derived`](Self::derived), the word a derived value reads at rest in place of its number, in parentheses
+    /// and with no unit ("(Auto)" for an automatic leading); that text is its accessible value. Focus still starts an
+    /// edit from the plain number, and the field is sized for the word as it shows. Without `derived` it changes nothing.
+    #[prop(into)]
+    derived_word: Option<Label>,
     /// The field writes exactly this many decimals, zeros included ("1.00"), when it has no codec of its own.
     #[prop]
     fixed_decimals: Option<usize>,
@@ -508,6 +513,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             automatic: false,
             mixed_word: false,
             derived: false,
+            derived_word: None,
             commit_decimals: None,
             whole_only: false,
             refuse_typed_decimal: false,
@@ -714,6 +720,15 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         match self.unit_label(units).filter(|_| self.look == NumberLook::Centred) {
             Some(unit) => format!("({number} {})", unit.as_str()),
             None => format!("({number})"),
+        }
+    }
+
+    /// A derived value as it reads at rest: the [`derived_word`](Self::derived_word) in parentheses when there is one,
+    /// else `number` as [`derived_text`](Self::derived_text) writes it.
+    fn derived_reading(&self, number: &str, env: &EnvView<'_>) -> String {
+        match &self.derived_word {
+            Some(word) => format!("({})", env.resolve(word).as_str()),
+            None => self.derived_text(number, &env.units()),
         }
     }
 
@@ -1191,10 +1206,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             // value is sized as it shows at rest, in parentheses with its unit.
             let derived = self.derives(shown);
             let role = self.value_role();
-            let units = cx.env.units();
+            let env = &cx.env;
             codec
                 .samples(shown.unwrap_or(&blank), if content { self.fit } else { NumberFit::Range })
-                .map(|sample| if derived { self.derived_text(sample.as_str(), &units) } else { sample })
+                .map(|sample| if derived { self.derived_reading(sample.as_str(), env) } else { sample })
                 .map(|sample| {
                     let span = Span::new(sample.as_str());
                     let span = if self.options.tabular { span.tabular() } else { span };
@@ -1243,7 +1258,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         self.value_width = cx.value().map_or(0.0, |value| {
             let text = self.floor_value_text(Some(value), &cx.env).unwrap_or_else(|| {
                 let text = self.ruled(&cx.env, false, names).format(value);
-                if self.derives(Some(value)) { self.derived_text(&text, &cx.env.units()) } else { text }
+                if self.derives(Some(value)) { self.derived_reading(&text, &cx.env) } else { text }
             });
             // Measured in the role and face the text part paints it in.
             let span = Span::new(text.as_str());
@@ -1276,7 +1291,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // edit to start from.
         self.options.resting = self
             .floor_value_text(shown, &cx.env)
-            .or_else(|| shown.filter(|value| self.derives(Some(*value))).map(|value| self.derived_text(&ruled.format(value), &cx.env.units())));
+            .or_else(|| shown.filter(|value| self.derives(Some(*value))).map(|value| self.derived_reading(&ruled.format(value), &cx.env)));
         let mut options = self.options.clone();
         if options.placeholder.is_none() {
             if self.mixed_word && shown.is_none() {
