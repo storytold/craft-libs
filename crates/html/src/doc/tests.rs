@@ -82,6 +82,59 @@ fn table_style(html: &str) -> Option<String> {
 }
 
 #[test]
+fn table_captions_respect_caption_side_and_legacy_align() {
+    let f = parse("<table><caption style='caption-side:bottom'>CSS note</caption><tr><td>CSS cell</td></tr></table><p>After CSS</p>");
+    assert_eq!(texts(&f), ["table1x1", "NormalNone:CSS note", "NormalNone:After CSS"]);
+
+    let f = parse("<table><caption align='bottom'>Legacy note</caption><tr><td>Legacy cell</td></tr></table><p>After legacy</p>");
+    assert_eq!(texts(&f), ["table1x1", "NormalNone:Legacy note", "NormalNone:After legacy"]);
+
+    let f = parse("<table style='caption-side:bottom'><caption>Inherited note</caption><tr><td>Cell</td></tr></table>");
+    assert_eq!(texts(&f), ["table1x1", "NormalNone:Inherited note"]);
+
+    for html in [
+        "<table><caption>Top note</caption><tr><td>Top cell</td></tr></table>",
+        "<table><caption align='top'>Align top note</caption><tr><td>Align top cell</td></tr></table>",
+        "<table><caption style='caption-side:top'>CSS top note</caption><tr><td>CSS top cell</td></tr></table>",
+        "<table><caption align='bottom' style='caption-side:top'>CSS wins note</caption><tr><td>Cell</td></tr></table>",
+    ] {
+        let f = parse(html);
+        assert_eq!(f.blocks.len(), 2, "{html}: {:?}", texts(&f));
+        let FBlock::Para(caption) = &f.blocks[0] else { panic!("{html}: caption before table") };
+        assert!(matches!(caption.text().as_str(), "Top note" | "Align top note" | "CSS top note" | "CSS wins note"), "{html}");
+        assert!(matches!(&f.blocks[1], FBlock::Table(_)), "{html}");
+    }
+
+    // `caption-side` inherits. Explicit inheritance overrides an earlier declaration
+    // or a legacy presentational hint, while `initial` always goes back to top.
+    for (table, align, css, bottom) in [
+        ("bottom", "top", "caption-side:unset", true),
+        ("bottom", "top", "caption-side:top; caption-side:inherit", true),
+        ("top", "bottom", "caption-side:inherit", false),
+        ("bottom", "bottom", "caption-side:initial", false),
+    ] {
+        let html =
+            format!("<table style='caption-side:{table}'><caption align='{align}' style='{css}'>Caption</caption><tr><td>Cell</td></tr></table>");
+        let f = parse(&html);
+        let order = if bottom { ["table1x1", "NormalNone:Caption"] } else { ["NormalNone:Caption", "table1x1"] };
+        assert_eq!(texts(&f), order, "{html}");
+    }
+
+    // A nested table's bottom caption stays in its own cell, before the cell's following
+    // paragraph, not at the outer table level.
+    let f = parse(
+        "<table><tr><td><table><caption style='caption-side:bottom'>Inner note</caption><tr><td>Inner cell</td></tr></table><p>After inner</p></td></tr></table><p>After outer</p>",
+    );
+    assert_eq!(texts(&f), ["table1x1", "NormalNone:After outer"]);
+    let FBlock::Table(outer) = &f.blocks[0] else { panic!("outer table") };
+    let cell = &outer.rows[0][0];
+    assert_eq!(cell.blocks.len(), 3, "{:?}", cell.blocks);
+    assert!(matches!(&cell.blocks[0], FBlock::Table(_)));
+    assert!(matches!(&cell.blocks[1], FBlock::Para(p) if p.text() == "Inner note"));
+    assert!(matches!(&cell.blocks[2], FBlock::Para(p) if p.text() == "After inner"));
+}
+
+#[test]
 fn borderless_tables_get_no_grid_style() {
     assert_eq!(table_style("<table><tr><td>a<td>b</table>").as_deref(), Some(""));
     assert_eq!(table_style("<table style='border:none'><tr><td style='border:0'>a</table>").as_deref(), Some(""));
