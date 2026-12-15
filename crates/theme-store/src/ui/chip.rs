@@ -58,7 +58,7 @@ pub struct ThemeChipStyle {
     inset: f32,
     /// The height of the chrome strip along the miniature's top.
     strip: f32,
-    /// The diameter of the accent dot (`Swatch`) or of the good-status dot (`Sequencer`).
+    /// The diameter of the accent dot.
     dot: f32,
     /// `Sequencer`: the height of the well of steps.
     well: f32,
@@ -94,10 +94,8 @@ struct Miniature {
     chrome: Color32,
     /// The Sequencer's well (`surface.sunken`).
     sunken: Color32,
-    /// The Swatch's dot and the Sequencer's on steps (`accent.solid`).
+    /// The dot and the Sequencer's on steps (`accent.solid`).
     accent: Color32,
-    /// The Sequencer's dot (`status.good.solid`).
-    good: Color32,
     /// The Sequencer's name (`text.normal`).
     text: Color32,
 }
@@ -130,7 +128,6 @@ impl Sampled {
             chrome: egui(color.surface.chrome),
             sunken: egui(color.surface.sunken),
             accent: egui(color.accent.solid),
-            good: egui(color.status.good.solid),
             text: egui(color.text.normal),
         };
         Sampled { theme: Some(theme.clone()), dark, colors }
@@ -183,7 +180,7 @@ pub enum ThemeChipLook {
     #[default]
     Swatch,
     /// A raised miniature of the theme and mode: a chrome strip, a well with four steps alternating accent and chrome,
-    /// a dot in the theme's good colour at the top end, and the name centred at the bottom; taller than `Swatch`.
+    /// a lamp dot in the theme's accent at the top end, and the name centred at the bottom; taller than `Swatch`.
     Sequencer,
 }
 
@@ -239,8 +236,8 @@ impl<V: Value + 'static> ThemeChip<'_, V> {
         draw.data_fill(&PaintShape::Circle(Pos2::new(x, inner.bottom() - toward_end), style.dot / 2.0), DataColor::new(colors.accent));
     }
 
-    /// The `Sequencer` miniature in `inner`: the panel fill, the chrome strip along the top with the good-status dot at
-    /// its end, the sunken well with its steps from the start edge, on and off by turns, and the name centred in the
+    /// The `Sequencer` miniature in `inner`: the panel fill, the chrome strip along the top with the accent dot, a lit
+    /// lamp, at its end, the sunken well with its steps from the start edge, on and off by turns, and the name centred in the
     /// line under the well.
     fn paint_sequencer(&self, draw: &Draw<'_>, inner: Rect, cx: &Cx<'_, Self>) {
         let (style, colors) = (cx.style, self.sampled);
@@ -252,7 +249,7 @@ impl<V: Value + 'static> ThemeChip<'_, V> {
         // The dot sits on the strip's centre line, as far in from the end edge as from the top.
         let half = style.strip / 2.0;
         let x = if rtl { strip.left() + half } else { strip.right() - half };
-        draw.data_fill(&PaintShape::Circle(Pos2::new(x, strip.center().y), style.dot / 2.0), DataColor::new(colors.good));
+        draw.data_fill(&PaintShape::Circle(Pos2::new(x, strip.center().y), style.dot / 2.0), DataColor::new(colors.accent));
         let well = Rect::from_min_size(Pos2::new(inner.left(), strip.bottom() + style.step_gap), Vec2::new(inner.width(), style.well));
         draw.data_fill(&PaintShape::Rect(well, style.well_radius), DataColor::new(colors.sunken));
         let steps = well.shrink(style.well_pad);
