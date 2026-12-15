@@ -37,7 +37,7 @@ pub(super) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, now: f64, env: &mut Env<'_
     });
     holds(ui, env, state);
     if state.can_edit(env) {
-        Text::new(env.text.words().edit_shortcut_hint.clone()).id_salt("shortcutEditHint").shade(Shade::Faint).show(ui);
+        Text::new(env.text.edit_hint().edit_shortcut_hint.clone()).id_salt("shortcutEditHint").shade(Shade::Faint).show(ui);
     }
 }
 
