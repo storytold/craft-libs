@@ -493,6 +493,24 @@ fn a_popup_slider_opens_from_a_typed_range_row() {
     assert_eq!(standard.by_role(Role::SLIDER).len(), 1, "standard range uses its visible slider");
 }
 
+/// A popup slider row's slider reports the decimals its field shows where its unit shows fewer (vectorcraft#12264).
+#[trial]
+fn a_popup_slider_reports_the_decimals_its_field_shows() {
+    let angle = Param::new("angle", "Angle", ParamKind::range(-180.0, 180.0, 10.04, SliderScale::Linear))
+        .unit(UnitKind::Degrees)
+        .decimals(2)
+        .step(0.1)
+        .popup_slider();
+    let mut fixture = rows(vec![angle], &Rc::new(RefCell::new(DialogFields::new())));
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the angle field");
+    assert!(fixture.tree().value_of(field.node).is_some_and(|text| text.starts_with("10.04")), "the field shows 10.04");
+
+    let chevron = fixture.by_label("Slider").expect("the slider arrow");
+    fixture.click(&chevron).settle();
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the popup slider");
+    assert_eq!(fixture.tree().value_of(slider.node), Some("10.04"), "the popup slider reports what its field shows");
+}
+
 // A popup-slider row's tooltip shows while the pointer rests on its field or on the popup's thumb, not only over
 // the gaps the row's controls leave (photocraft#19643).
 #[trial]
@@ -565,6 +583,23 @@ fn truncated_range_readouts_keep_seeded_values_and_typed_rounding() {
         fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("12.6");
         fixture.key(Key::Tab, Modifiers::NONE).settle();
         assert_eq!(values.borrow().number("radius"), Some(13.0), "typed values still round");
+    }
+}
+
+/// A percent range row with a truncated readout keeps its trailing zero, in a slider row and in a popup slider row.
+#[trial]
+fn a_truncated_percent_range_keeps_its_trailing_zero() {
+    for popup in [false, true] {
+        let percent = Param::new("opacity", "Opacity", ParamKind::range(0.0, 100.0, 66.7, SliderScale::Linear))
+            .unit(UnitKind::Percent)
+            .decimals(2)
+            .step(0.1)
+            .truncated_range_display(2);
+        let percent = if popup { percent.popup_slider() } else { percent };
+        let fixture = rows(vec![percent], &Rc::new(RefCell::new(DialogFields::new())));
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the opacity field");
+        let shown = fixture.tree().value_of(field.node).expect("the opacity field's value");
+        assert_eq!(shown.trim_end_matches('%').trim_end(), "66.70", "popup slider: {popup}");
     }
 }
 
