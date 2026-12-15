@@ -217,7 +217,7 @@ pub(crate) fn ends_with_extension(name: &str, ext: &str) -> bool {
 /// without the dot), where the panel left the name alone: the format follows the extension, and
 /// the GTK file chooser keeps the typed name when another type is picked. Only a name that still
 /// has the extension the panel opened with (`opened_with`, `Untitled-1.psd` with PNG picked) or
-/// none gets the type's first extension, as PolyMeilex/rfd#341 does. An extension of the picked
+/// none gets the type's first extension other than `*`, as PolyMeilex/rfd#341 does. An extension of the picked
 /// type stays (`.psb` for PSD), and so does one that any of the request's `filters` lists
 /// (`art.png` with the PSD type untouched): the user typed a type the app saves. Any other
 /// extension (`scan.2024`) is part of the name, and the type's extension is added after it. With
@@ -712,8 +712,8 @@ impl FilePanels {
         let folder = lock(&self.inner).last_folder.get(&request.purpose).cloned();
         let dialog = self.file_dialog(request, folder.as_deref());
         // In a sandbox the portal grants only the name its Save panel answers, so that panel shows the
-        // whole name, extension included: a name left alone is granted as it is, and a second panel
-        // opens only when the person edits the extension (see `finish`).
+        // whole name, extension included: a second panel opens only when the settled name differs from
+        // the answered one, as after an edited extension or another type picked (see `finish`).
         let save = request.kind == PickKind::Save;
         let hint = SaveHint { keeps_extension: save && (self.sandboxed)(), filter: None, picked_type: save && self.extension_policy.picked_type };
         self.dialogs.ask_save(dialog, hint, id);
@@ -908,7 +908,7 @@ impl FilePanels {
         let name = settled.file_name().map(|n| n.to_string_lossy().into_owned());
         dialog.directory = answered.parent().map(Path::to_path_buf);
         dialog.file_name = name.clone();
-        let hint = SaveHint { keeps_extension: true, filter: chosen_type(&request.filters, picked), ..SaveHint::default() };
+        let hint = SaveHint { keeps_extension: true, filter: chosen_type(&request.filters, picked), picked_type: self.extension_policy.picked_type };
         lock(&self.inner)
             .pending
             .insert(id, Pending { request, forgotten: false, set_aside: false, awaiting_replace: None, bytes, asked_name: name });
@@ -1195,7 +1195,7 @@ pub(crate) mod service_tests {
             panels.pump(NONE);
             assert_eq!(answered(&service, id), Picked::Saved { path: folder.join("poster.png"), file_type: None });
             assert_eq!(log.borrow().len(), 2, "the Save panel opens again");
-            let shown = SaveHint { keeps_extension: true, ..SaveHint::default() };
+            let shown = SaveHint { keeps_extension: true, picked_type: true, ..SaveHint::default() };
             assert_eq!(save_panel(&log, &panels, 1), (Some(folder.clone()), Some("poster.png".into()), shown));
             assert_eq!(save_panel(&log, &panels, 0).2, SaveHint { picked_type: true, ..SaveHint::default() });
         }
@@ -1615,8 +1615,9 @@ pub(crate) mod service_tests {
         let mixed = [FileFilter::new("PNG", &["*", "png"]), FileFilter::new("All files", &["*"])];
         // (path, opened with, filters, picked type, expected path)
         type Case<'a> = (&'a str, Option<&'a str>, &'a [FileFilter], Option<usize>, &'a str);
-        let table: [Case; 13] = [
+        let table: [Case; 14] = [
             ("/s/backup", None, &archives, Some(0), "/s/backup.tar.gz"),
+            ("/s/backup.TAR.gz", Some("backup.TAR.gz"), &archives, Some(0), "/s/backup.TAR.gz"),
             ("/s/backup.tar.gz", Some("backup.tar.gz"), &archives, Some(0), "/s/backup.tar.gz"),
             ("/s/my.backup.TAR.GZ", Some("my.backup.tar.gz"), &archives, Some(1), "/s/my.backup.zip"),
             ("/s/Untitled", Some("Untitled.psd"), &two, Some(1), "/s/Untitled.png"),
@@ -1681,7 +1682,7 @@ pub(crate) mod service_tests {
             (
                 Some(old_folder.to_path_buf()),
                 Some("archive.v2.tar.gz".to_owned()),
-                SaveHint { keeps_extension: true, filter: Some(0), ..SaveHint::default() }
+                SaveHint { keeps_extension: true, filter: Some(0), picked_type: true }
             ),
             "use the settled basename and the raw answer's folder"
         );

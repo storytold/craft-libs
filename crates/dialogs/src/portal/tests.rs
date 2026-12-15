@@ -121,6 +121,8 @@ fn the_name_box_omits_an_offered_suffix_after_a_dotted_stem() {
         ("notes.v2.png", "notes.v2", Some(1)),
         ("Logo.v2.SVG", "Logo.v2.SVG", Some(0)),
         ("archive.v2.tar.gz", "archive.v2", Some(2)),
+        ("backup.TAR.gz", "backup.TAR.gz", Some(2)),
+        ("backup.tar.GZ", "backup.tar.GZ", Some(2)),
         ("archive.v2.zip", "archive.v2.zip", Some(0)),
     ] {
         dialog.file_name = Some(suggested.into());
@@ -161,6 +163,7 @@ fn a_portal_reply_settles_only_the_unchanged_basename_it_showed_without_its_suff
         Filter::new("Gzip", &["gz"]),
         Filter::new("Archive", &["gz", "tar.gz"]),
         Filter::new("Photoshop", &["psd", "psb"]),
+        Filter::new("All files", &["*"]),
     ];
     for (suggested, returned, chosen, expected) in [
         ("drawing.svg.png", "drawing.svg", 1, Some("drawing.svg.png")),
@@ -170,7 +173,10 @@ fn a_portal_reply_settles_only_the_unchanged_basename_it_showed_without_its_suff
         ("archive.v2.tar.gz", "archive.v2", 3, Some("archive.v2.tar.gz")),
         ("photo.v2.psb", "photo.v2", 4, Some("photo.v2.psb")),
         ("photo.v2.psb", "photo.v2", 1, Some("photo.v2.png")),
+        ("drawing.svg.png", "drawing.svg", 5, Some("drawing.svg.png")),
+        ("drawing.svg.png", "edited.svg", 5, None),
         ("Logo.v2.SVG", "Logo.v2.SVG", 0, None),
+        ("backup.TAR.gz", "backup.TAR.gz", 3, None),
         ("archive.v2.zip", "archive.v2.zip", 3, None),
     ] {
         dialog.file_name = Some(suggested.to_owned());
@@ -201,6 +207,24 @@ fn an_unchanged_portal_stem_does_not_imply_a_type_if_several_were_offered() {
         })
     );
 
+    // A suffix no type lists is hidden too, and returns under a type with no suffix of its own.
+    for filters in [vec![Filter::new("All files", &["*"])], Vec::new()] {
+        let unlisted = FileDialog { file_name: Some("report.txt".into()), filters, ..dialog.clone() };
+        let request = SaveRequest::new(&unlisted, hint, String::new());
+        assert_eq!(request.name.as_deref(), Some("report"));
+        for (returned, settled) in [("report", Some("/scratch/report.txt")), ("edited", None)] {
+            assert_eq!(
+                request.answer(portal_reply(&format!("file:///scratch/{returned}"), None)),
+                SaveOutcome::Saved(DialogAnswer {
+                    answer: Answer::Saved { path: Path::new("/scratch").join(returned), filter: None },
+                    settled_portal_path: settled.map(PathBuf::from),
+                }),
+                "{:?}",
+                unlisted.filters
+            );
+        }
+    }
+
     dialog.filters.push(Filter::new("SVG", &["svg"]));
     let several = SaveRequest::new(&dialog, hint, String::new());
     assert_eq!(several.answer(portal_reply(raw_uri, None)), SaveOutcome::Unavailable(AMBIGUOUS.into()));
@@ -220,6 +244,11 @@ fn a_compound_extension_is_compared_whole() {
     assert_eq!(SaveRequest::new(&dialog, SaveHint::default(), String::new()).current, Some(0));
     let hint = SaveHint { picked_type: true, ..SaveHint::default() };
     assert_eq!(SaveRequest::new(&dialog, hint, String::new()).current, Some(1));
+    let again = SaveHint { keeps_extension: true, ..hint };
+    assert_eq!(SaveRequest::new(&dialog, again, String::new()).current, Some(1), "a panel asked again starts on the whole suffix too");
+    dialog.file_name = Some("backup.TAR.gz".into());
+    let capitals = SaveRequest::new(&dialog, hint, String::new());
+    assert_eq!((capitals.name.as_deref(), capitals.current), (Some("backup.TAR.gz"), Some(1)), "the shorter `gz` stays on the name");
     assert!(!is_ambiguous(&dialog.filters, Path::new("/s/backup.TAR.GZ")));
     assert!(is_ambiguous(&dialog.filters, Path::new("/s/backup.zip")));
 }
