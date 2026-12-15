@@ -270,3 +270,47 @@ fn an_rgba8_tiff_strip_is_not_charged_a_converted_copy() {
     let r = decode_reduced(&bytes, 8, 8, &opts(Limits { max_alloc: strip + strip / 4, ..Limits::default() }));
     assert!(matches!(r, Ok(Some(_))), "{r:?}");
 }
+
+/// The least `max_alloc` (to the nearest KiB above) `bytes` reduces to 16 × 12 within.
+fn least_limit(bytes: &[u8]) -> u64 {
+    let (mut low, mut high) = (0, 1 << 20);
+    while high - low > 1 {
+        let mid = (low + high) / 2;
+        let limits = Limits { max_alloc: mid << 10, ..Limits::default() };
+        if matches!(decode_reduced(bytes, 16, 12, &opts(limits)), Ok(Some(_))) { high = mid } else { low = mid }
+    }
+    high << 10
+}
+
+/// On every route what the picture keeps of the file, or the decoder holds beside the output, is
+/// counted against the limit: a colour profile, and an EXIF block after a PNG's pixels.
+#[test]
+fn a_profile_counts_against_the_limit() {
+    let plain = picture(64, 48, false);
+    let noise: Vec<u8> = (0..1u32 << 20).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+    let profiled = plain.clone().with_icc(Some(noise.clone()));
+    let progressive = |o: &mut EncodeOptions| o.jpeg_format = JpegFormat::Progressive;
+    let png = encoded(&plain, Format::Png, |_| {});
+    for (name, without, with) in [
+        ("PNG", png.clone(), encoded(&profiled, Format::Png, |_| {})),
+        ("PNG, late EXIF", png.clone(), with_chunk_at_end(&png, b"eXIf", &noise)),
+        ("TIFF", encoded(&plain, Format::Tiff, |_| {}), encoded(&profiled, Format::Tiff, |_| {})),
+        ("baseline JPEG", encoded(&plain, Format::Jpeg, |_| {}), encoded(&profiled, Format::Jpeg, |_| {})),
+        ("progressive JPEG", encoded(&plain, Format::Jpeg, progressive), encoded(&profiled, Format::Jpeg, progressive)),
+    ] {
+        let (without, with) = (least_limit(&without), least_limit(&with));
+        assert!(with >= without + noise.len() as u64, "{name}: {with} with a block of {}, {without} without", noise.len());
+    }
+}
+
+/// Text the reduced picture doesn't keep isn't inflated beside it, however large.
+#[test]
+fn a_png_with_more_text_than_the_limit_reduces() {
+    let mut z = flate2::write::ZlibEncoder::new(b"Comment\0\0".to_vec(), flate2::Compression::best());
+    std::io::Write::write_all(&mut z, &vec![b'a'; 8 << 20]).unwrap();
+    let bytes = with_chunk_at_end(&encoded(&picture(64, 48, false), Format::Png, |_| {}), b"zTXt", &z.finish().unwrap());
+    let small = Limits { max_alloc: 4 << 20, ..Limits::default() };
+    assert!(decode_with(&bytes, &opts(small)).is_err(), "the whole decode keeps the text, and refuses it");
+    let r = decode_reduced(&bytes, 16, 12, &opts(small));
+    assert!(matches!(r, Ok(Some(_))), "{r:?}");
+}

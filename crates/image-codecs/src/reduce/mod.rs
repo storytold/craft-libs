@@ -52,7 +52,9 @@ pub struct Reduced {
 /// `opts.limits` checks the source as the whole-picture decoder would (its sides, pixels and
 /// plausibility), and its `max_alloc` bounds what this holds at once: the output, the decoder's
 /// band and the conversion of that band, or a JPEG's coefficients on the [`Route::JpegReduced`]
-/// route. `opts.keep_orientation` keeps the pixels as stored.
+/// route, and the ICC profile. The source's other metadata isn't kept: text chunks and a TIFF's
+/// layers aren't even read, and a JPEG's is let go before the rest is held.
+/// `opts.keep_orientation` keeps the pixels as stored.
 ///
 /// `Ok(None)`: the picture has no such route (another format, an interlaced PNG, a TIFF with
 /// extra samples, a JPEG that can't be reduced by at least half): decode it whole, if it fits.
