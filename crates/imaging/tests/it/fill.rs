@@ -743,10 +743,16 @@ fn polygonal_fill_two_point_closure_releases_pending_preview() {
     rig.fixture.advance(click_delay + 1.0);
     rig.fixture.click_at(a).click_at(b);
     let pointer_preview_jobs_before = rig.preview_jobs();
-    rig.set("colorAdaptation", serde_json::json!("low"));
+    rig.set("colorAdaptation", serde_json::json!("none"));
     rig.fixture.idle(2);
+    assert_eq!(
+        rig.with(|workspace| workspace.settings().color_adaptation),
+        ColorAdaptation::None,
+        "the second fill parameter changed while the polygon stayed open"
+    );
     assert_eq!(rig.preview_jobs(), pointer_preview_jobs_before, "an open two-point line suppresses its changed preview request");
-    rig.fixture.advance(0.01);
+    // Keep the first b click below separate from this pair so these releases produce the double-click.
+    rig.fixture.advance(click_delay + 1.0);
     for _ in 0..2 {
         rig.fixture.frame(vec![pointer::moved(b)]);
         rig.fixture.frame(vec![pointer::press(b)]);
@@ -756,6 +762,7 @@ fn polygonal_fill_two_point_closure_releases_pending_preview() {
     assert!(rig.with(|workspace| workspace.session().fill_edits.is_empty()), "a two-point double-click does not make a fill edit");
     assert!(rig.preview_jobs() > pointer_preview_jobs_before, "pointer closure starts the changed preview job");
 
+    rig.fixture.advance(click_delay + 1.0);
     for at in [a, b, c] {
         rig.fixture.click_at(at);
     }
