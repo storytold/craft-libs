@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-timeline: a focused ruler leaves Up and Down to the commands around it
+
+- `TimelineRuler` declares the arrows it keeps as Left and Right instead of claiming every arrow move, and takes only
+  the moves it acts on (a frame back or forward, the start, the end). After a press on the ruler, Up and Down reach a
+  command an app scopes around it (Go to Next Edit Point and Go to Previous Edit Point in FilmCraft) instead of being
+  taken and dropped. Left, Right, Home and End step the playhead as before.
+
 ### craft-shx: the box AutoCAD lays a shape out by (breaking)
 
 - `Glyph::extent` is the box AutoCAD measures an SHX shape by when it wraps and justifies MTEXT, `None` for a shape that

@@ -12,8 +12,10 @@ use craft_timeline::ui::{
     RangeGrab, RulerLook, RulerWithMarkers, SplitMarks, TimeAxis, TimelineLook, TimelineRuler, TimelineView, ruler_ladder, ruler_ticks,
 };
 use craft_timeline::{FrameRate, Marker, MarkerId, SnapTargets, Tick, TimeFormat, TimeRange, TimeView};
-use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, CommandSet, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::dialog::{DialogStack, StackDialog as _};
+use craft_ui::layout_components::Stack;
+use craft_ui::runtime::commands::Commands as _;
 use craft_ui::runtime::env::with_env;
 use craft_ui::runtime::open::OpenRequest;
 use craft_ui::testing::{Fixture, pointer, trial};
@@ -293,6 +295,72 @@ fn ruler_with(setup: Setup) -> Ruler {
     fixture.room(vec2(600.0, 120.0));
     fixture.settle();
     Ruler { fixture, playhead, seen, in_out_body_movable }
+}
+
+/// A host's commands scoped around the ruler, bound to the vertical arrows the ruler does not act on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
+#[command(prefix = "host", scope = "trial.ruler")]
+#[non_exhaustive]
+pub enum VerticalCommand {
+    #[command(label = "Next Edit Point", default = "Down")]
+    Next,
+    #[command(label = "Previous Edit Point", default = "Up")]
+    Previous,
+}
+
+/// A press on the ruler gives it the focus. Up and Down are no moves of the playhead, so they reach the commands
+/// scoped around the ruler, while Right still steps the playhead and runs no command.
+#[trial]
+fn a_focused_ruler_leaves_up_and_down_to_the_commands_around_it_and_steps_on_left_and_right() {
+    let runs = Rc::new(Cell::new(0_usize));
+    let playhead = Rc::new(RefCell::new(Tick::ZERO));
+    let (counted, bound) = (runs.clone(), playhead.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.max_rect();
+        Stack::new().sizing(Sizing::Fill).command_scope(<VerticalCommand as CommandSet>::SCOPE).show_at(ui, room, |ui, cx| {
+            while cx.take_command::<VerticalCommand>().is_some() {
+                counted.set(counted.get() + 1);
+            }
+            let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+            let mut playhead = bound.borrow_mut();
+            let format = TimeFormat::timecode(FrameRate::FPS_30);
+            TimelineView::new("Time", Bind::bound(&mut view), format, secs(60.0)).strip().show(ui, |ui, _| {
+                TimelineRuler::new("Time ruler", Bind::bound(&mut *playhead)).show(ui);
+            });
+        });
+    });
+    fixture.room(vec2(600.0, 120.0)).settle();
+    let rect = fixture.by_label("Time ruler").expect("the ruler").rect;
+    fixture.click_at(pos2(rect.left() + 100.0, rect.center().y)).settle();
+    let pressed = *playhead.borrow();
+    assert!(pressed > Tick::ZERO, "the press scrubbed the playhead and gave the ruler the focus");
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(runs.get(), 1, "Down ran the command scoped around the focused ruler");
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(runs.get(), 2, "Up ran the command scoped around the focused ruler");
+    assert_eq!(*playhead.borrow(), pressed, "and neither moved the playhead");
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    assert!(*playhead.borrow() > pressed, "Right still steps the playhead forward");
+    assert_eq!(runs.get(), 2, "and runs no command");
+    fixture.key(Key::ArrowLeft, Modifiers::NONE).settle();
+    assert_eq!(*playhead.borrow(), pressed, "Left steps it back");
+    assert_eq!(runs.get(), 2, "and runs no command");
+}
+
+/// With no command around it on Up and Down, a focused ruler takes them as no move: the playhead stays and nothing
+/// panics over a move the ruler's keys do not declare.
+#[trial]
+fn a_focused_ruler_with_no_command_on_up_and_down_ignores_them() {
+    let mut ruler = ruler_with(Setup::default());
+    let at = ruler.at(secs(5.0), ruler.rect().height() / 2.0);
+    ruler.fixture.click_at(at).settle();
+    let before = ruler.playhead();
+    assert!(before > Tick::ZERO, "the press scrubbed the playhead and gave the ruler the focus");
+    ruler.fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    ruler.fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(ruler.playhead(), before, "Up and Down left the playhead where it was");
+    ruler.fixture.key(Key::Home, Modifiers::NONE).settle();
+    assert_eq!(ruler.playhead(), Tick::ZERO, "Home still takes the playhead to the start");
 }
 
 #[trial]

@@ -13,7 +13,7 @@ use craft_ui::contract::{
 };
 use craft_ui::primitives::{PaintShape, RulerFace, StrokeWidth, TextRun, Tick as TickMark, TickEdge, TickRank};
 use craft_ui::runtime::env::Label;
-use craft_ui::runtime::focus::{ActivateKeys, KeyUse};
+use craft_ui::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
 use craft_ui::style::{ComponentStyle, FocusLook, Stateful, StyleColor, StyleCx, TextLook, TypeRole, UiTokens};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 use std::ops::Deref;
@@ -771,7 +771,9 @@ fn bracket_points(axis: &TimeAxis, rect: Rect, style: &TimelineRulerStyle, brack
 impl Component for TimelineRuler<'_> {
     const ROLE: Role = Role::SLIDER;
     const OVERLAYS: bool = false;
-    const KEYS: KeyUse = KeyUse::of(Input::Pointer).with_activate(ActivateKeys::Neither).with_moves();
+    // The ruler steps the playhead on Left and Right only (and Home and End). It keeps no Up or Down, so a command an app
+    // scopes around it on those arrows (Go to Next Edit Point) still runs after a press has given the ruler the focus.
+    const KEYS: KeyUse = KeyUse::of(Input::Pointer).with_activate(ActivateKeys::Neither).with_keep(KeepKeys::InlineArrows);
     type Style = TimelineRulerStyle;
     type Output = TimelineRulerResponse;
 
@@ -1017,7 +1019,9 @@ impl Component for TimelineRuler<'_> {
         // The keys: a frame (Shift: five) either way, or the start or the end.
         if cx.gesture().is_none() {
             let rtl = cx.env.direction().is_rtl();
-            while let Some((mv, mods)) = cx.intents().take_move() {
+            while let Some((mv, mods)) =
+                cx.intents().take_move_where(|mv, _| matches!(mv, NavMove::Back | NavMove::Forward | NavMove::Start | NavMove::End))
+            {
                 let frames = if mods.extend { SHIFT_STEP_FRAMES } else { STEP_FRAMES };
                 let from = rate.frame_at(cx.value().copied().unwrap_or(Tick::ZERO));
                 let to = match mv {
