@@ -248,7 +248,7 @@ fn visit_v6(
 
         match &key {
             b"samp" => {
-                visit_samp(source, data_start, actual_len, subversion, limits, &mut summary, &mut budget, cancelled, visit)?;
+                visit_samp(Cursor::new(source, data_start, actual_len)?, subversion, limits, &mut summary, &mut budget, cancelled, visit)?;
             }
             b"patt" => {
                 let data = read_metadata(source, data_start, actual_len, &mut metadata_left)?;
@@ -323,9 +323,7 @@ fn read_metadata(source: &Source, offset: u64, len: u64, remaining: &mut usize) 
 }
 
 fn visit_samp(
-    source: &Source,
-    offset: u64,
-    len: u64,
+    mut r: Cursor<'_>,
     subversion: u16,
     limits: AbrVisitLimits,
     summary: &mut AbrVisitSummary,
@@ -333,7 +331,6 @@ fn visit_samp(
     cancelled: &mut impl FnMut() -> bool,
     visit: &mut impl FnMut(AbrVisitEvent) -> Result<()>,
 ) -> Result<()> {
-    let mut r = Cursor::new(source, offset, len)?;
     while r.left() >= 4 {
         check_cancelled(cancelled)?;
         if summary.samples >= MAX_BRUSHES {
@@ -360,7 +357,7 @@ fn visit_samp(
             r.skip(actual)?;
             continue;
         }
-        let body = source.read_vec(r.offset(), actual)?;
+        let body = r.source.read_vec(r.offset(), actual)?;
         check_cancelled(cancelled)?;
         let parsed = parse_samp_entry(&body, subversion, budget);
         r.skip(actual)?;
@@ -400,18 +397,6 @@ impl<'a> Cursor<'a> {
 
     fn offset(&self) -> u64 {
         self.start.saturating_add(self.pos)
-    }
-
-    fn read_vec(&mut self, len: u64) -> Result<Vec<u8>> {
-        if len > self.left() {
-            return Err(PsdError::UnexpectedEof {
-                offset: usize::try_from(self.offset()).unwrap_or(usize::MAX),
-                needed: usize::try_from(len - self.left()).unwrap_or(usize::MAX),
-            });
-        }
-        let bytes = self.source.read_vec(self.offset(), len)?;
-        self.pos = self.pos.checked_add(len).ok_or(PsdError::LimitExceeded("abr offset overflow"))?;
-        Ok(bytes)
     }
 
     fn arr<const N: usize>(&mut self) -> Result<[u8; N]> {
