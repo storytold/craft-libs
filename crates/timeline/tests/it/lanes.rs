@@ -95,6 +95,20 @@ fn overview_rig(start: f64, shown: f64) -> (Fixture, Rc<RefCell<TimeView>>) {
     (fixture, view)
 }
 
+/// A press outside the window moves by one visible span in either direction.
+#[trial]
+fn an_exterior_overview_press_pages_by_one_window() {
+    let (mut fixture, view) = overview_rig(5.0, 10.0);
+    let overview = overview_rect(&fixture);
+    let zoom = view.borrow().points_per_second;
+    for (fraction, expected_start) in [(0.95, 15.0), (0.05, 5.0)] {
+        fixture.click_at(pos2(overview.left() + overview.width() * fraction, overview.center().y));
+        let current = view.borrow();
+        assert_eq!(current.start, seconds(expected_start));
+        assert_eq!(current.points_per_second, zoom);
+    }
+}
+
 /// A press inside the window that does not move leaves the view alone; a drag moves the start forward by no more
 /// than the dragged share of the span (the window keeps its grab rather than jumping to the pointer). An end drag on
 /// a window that reaches past the runs' span zooms about the start while the strip stays put under the pointer, and
