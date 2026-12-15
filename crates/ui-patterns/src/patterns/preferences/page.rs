@@ -258,6 +258,8 @@ impl<'a> PreferencesPage<'a> {
 struct PageEntry {
     id: String,
     title: Label,
+    /// [`PageSpec::hint`](super::PageSpec::hint): the tab's or list row's tooltip.
+    hint: Option<Label>,
     dimmed: bool,
 }
 
@@ -301,7 +303,12 @@ fn snapshot<H: PreferencesModel + ?Sized>(host: &H, matcher: &Matcher, selected:
     let listed = search::list_pages(&pages, matcher);
     let list = listed
         .iter()
-        .map(|l| PageEntry { id: pages[l.index].id.to_owned(), title: Label::from(pages[l.index].title.to_owned()), dimmed: l.dimmed })
+        .map(|l| PageEntry {
+            id: pages[l.index].id.to_owned(),
+            title: Label::from(pages[l.index].title.to_owned()),
+            hint: pages[l.index].hint.map(|hint| Label::from(hint.to_owned())),
+            dimmed: l.dimmed,
+        })
         .collect();
     let shown = search::shown_position(&listed, &pages, selected).map(|at| shown_page(matcher, &listed[at], &pages[listed[at].index]));
     Snapshot { list, shown, searching: !matcher.is_empty() }
@@ -407,7 +414,10 @@ fn show_body<H: PreferencesModel + ?Sized>(
         ui,
         |key| {
             let entry = snap.list.iter().find(|entry| entry.id == *key);
-            let row = ListRow::new(entry.map_or_else(Label::default, |entry| entry.title.clone()));
+            let mut row = ListRow::new(entry.map_or_else(Label::default, |entry| entry.title.clone()));
+            if let Some(hint) = entry.and_then(|entry| entry.hint.clone()) {
+                row = row.tooltip(hint);
+            }
             if entry.is_some_and(|entry| entry.dimmed) { row.ink(RowInk::Dimmed) } else { row }
         },
         |ui| show_page(ui, host, page, snap.searching, look, out),
@@ -439,7 +449,11 @@ fn show_tabs<H: PreferencesModel + ?Sized>(
         ui,
         &source,
         &mut |id: &String, _| {
-            let tab = Tab::new(snap.list.iter().find(|entry| entry.id == *id).map_or_else(Label::default, |entry| entry.title.clone()));
+            let entry = snap.list.iter().find(|entry| entry.id == *id);
+            let mut tab = Tab::new(entry.map_or_else(Label::default, |entry| entry.title.clone()));
+            if let Some(hint) = entry.and_then(|entry| entry.hint.clone()) {
+                tab = tab.tooltip(hint);
+            }
             match look.key {
                 Some(owner) => tab.automation_key(part_key(owner, &format!("tab.{id}"))),
                 None => tab,

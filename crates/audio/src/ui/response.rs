@@ -504,6 +504,10 @@ impl Component for ResponsePlot<'_> {
             let mut handle = PlotHandle::new(name, value, map.clone(), fixed_y);
             handle.step = step;
             handle.width = width;
+            // A node is a part of the plot: the pointer over it shows the plot's hint, as over the curve beside it.
+            if let Some(tooltip) = cx.resolved.tooltip.cloned() {
+                handle = handle.tooltip(tooltip);
+            }
             let handle = match automation_key {
                 Some(script) => handle.automation_key(script),
                 None => handle,

@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use craft_audio::ui::response::{PlotAxis, PlotCurve, PlotNode, ResponsePlot};
 use craft_behavior::{EditEvent, Mixed};
-use craft_ui::contract::{Bind, Show as _};
+use craft_ui::contract::{Bind, Props as _, Show as _};
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Key, Modifiers, Shape, vec2};
 
@@ -114,6 +114,26 @@ fn a_drag_paints_the_node_label_and_ring_at_the_same_value() {
         }
     }
     rig.fixture.frame(vec![pointer::release(from + vec2(70.0, -35.0))]);
+}
+
+/// A node is a part of its plot: the pointer over it shows the plot's hint, as over the curve (an equaliser's bands).
+#[trial]
+fn the_pointer_over_a_node_shows_its_plots_hint() {
+    const HINT: &str = "Drag a band to set its frequency and gain";
+    let seen = Rc::new(RefCell::new(None));
+    let hovered = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut peak = Mixed::each(PEAK);
+        ResponsePlot::new("Equaliser", PlotAxis::LogFrequency, -30.0..=30.0)
+            .tooltip(HINT)
+            .nodes(vec![PlotNode::new("peak", "Peak", Bind::bound(&mut peak))])
+            .show(ui);
+        *hovered.borrow_mut() = craft_ui::contract::tooltip::hovered_hint(ui.ctx());
+    });
+    fixture.room(vec2(700.0, 400.0)).settle();
+    let node = fixture.by_label("Peak").expect("the node is in the tree").center();
+    fixture.frame(vec![pointer::moved(node)]).idle(1);
+    assert_eq!(seen.borrow().as_deref(), Some(HINT), "the node shows the plot's hint");
 }
 
 /// An editor's plot takes the app's `size.plot.editor` and a preview plot keeps `size.plot.height`: an app that sets the

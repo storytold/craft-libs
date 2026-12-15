@@ -117,7 +117,7 @@ pub(in crate::shortcuts) fn search(ui: &mut Ui, now: f64, env: &mut Env<'_>, sta
     let key = env.part_key("search");
     let mut edited = false;
     Field::new(label.clone()).id_salt("shortcuts.search").sizing(Sizing::Content).show(ui, |ui, _| {
-        let field = TextField::search(label.clone(), Bind::bound(&mut query)).id_salt("search");
+        let field = TextField::search(label.clone(), Bind::bound(&mut query)).id_salt("search").tooltip(words.search_hint.clone());
         let out = match key.clone() {
             Some(key) => field.automation_key(key).show(ui),
             None => field.show(ui),
