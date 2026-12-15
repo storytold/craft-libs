@@ -356,6 +356,14 @@ impl Row {
         self
     }
 
+    /// Makes the children one roving group: one Tab entry whose members the arrows move between. With
+    /// `Roving::grid_row` the row is one row of a grid of controls, and Up and Down go to the rows beside it.
+    #[must_use]
+    pub fn roving(mut self, roving: craft_behavior::Roving) -> Self {
+        self.props = self.props.roving(roving);
+        self
+    }
+
     /// Where the block of children sits along the row.
     pub fn align(mut self, align: RowAlign) -> Self {
         self.props.layout = std::mem::replace(&mut self.props.layout, BodyLayout::Stack).align(align);

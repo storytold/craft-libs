@@ -228,9 +228,9 @@ pub(crate) struct State {
     pub(super) body_end: FastMap<Id, usize>,
     pub(crate) groups: FastMap<Id, Group>,
     pub(crate) last_groups: FastMap<Id, Group>,
-    /// The member each row of a roving group with `Roving::row_stops` last held the focus at, by (group, row): Tab
-    /// enters the row there, as `Group::selected` names the arrival of a whole group. Dropped for a group no pass
-    /// registers (`rotate`).
+    /// The member each row of a roving group with `Roving::row_stops` last held the focus at, by (group, row), and a
+    /// group that is one row of a grid (`Roving::grid`) as its own row 0: Tab enters the row there, as
+    /// `Group::selected` names the arrival of a whole group. Dropped for a group no pass registers (`rotate`).
     pub(super) row_focus: FastMap<(Id, usize), StopKey>,
     pub(crate) row_sets: Vec<RowGroups>,
     pub(crate) last_row_sets: Vec<RowGroups>,
