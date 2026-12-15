@@ -297,25 +297,30 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         // and the horizontal bar's lane takes the height under it.
         let mut area = self.clear_of_lane(pcx.content_rect, rtl);
         area.max.y -= self.horizontal_bar;
-        self.header.parts(pcx, self.offset_x as f32, area);        self.edge_parts(comp, pcx);
+        self.header.parts(pcx, self.offset_x as f32, area);
+        self.edge_parts(comp, pcx);
         self.row_parts(pcx);
         self.notch = comp.items().wheel_notch(pcx.tokens.typography.body.line_height);
-        if !self.scrolls || self.in_view || self.lane <= 0.0 {
+        if !self.scrolls || self.in_view {
             return;
         }
         let view = self.below_header(pcx.content_rect);
         let look = bar_look(pcx.tokens, pcx.env, comp.items().docked_bar);
-        let track = bar_track(view, self.lane, rtl);
+        // The vertical bar takes a lane of its own beside the rows; with no lane there is no bar.
+        if self.lane > 0.0 {
+            let track = bar_track(view, self.lane, rtl);
+            self.offset = self.in_range(self.offset, view.height());
+            let span = ScrollSpan::new(
+                self.min_offset(view.height())..self.max_offset(view.height()) + f64::from(view.height()),
+                self.offset..self.offset + f64::from(view.height()),
+            );
+            pcx.scroll_with(SCROLL, track, Axis::Y, zoomable(span, self.bar_zooms), look.min_thumb);
+        }
         if self.horizontal_bar > 0.0 {
             let look = bar_look(pcx.tokens, pcx.env, true);
             let (lane, span) = horizontal_scroll(view, self.horizontal_bar, self.content.x, self.offset_x);
             pcx.scroll_with(SCROLL_X, lane, Axis::X, span, look.min_thumb);
-        }        self.offset = self.in_range(self.offset, view.height());
-        let span = ScrollSpan::new(
-            self.min_offset(view.height())..self.max_offset(view.height()) + f64::from(view.height()),
-            self.offset..self.offset + f64::from(view.height()),
-        );
-        pcx.scroll_with(SCROLL, track, Axis::Y, zoomable(span, self.bar_zooms), look.min_thumb);
+        }
     }
 
     fn sensed(&mut self, comp: &mut C, cx: &mut Cx<'_, C>) {
@@ -908,7 +913,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             offset: ScrollPos { x: self.offset_x, y: self.offset },
             range: (self.min_offset(rect.height()), self.max_offset(rect.height())),
             bar: self.lane > 0.0,
-            horizontal_bar: self.horizontal_bar,            docked: comp.items().docked_bar,
+            horizontal_bar: self.horizontal_bar,
+            docked: comp.items().docked_bar,
             zooms: self.bar_zooms,
             rtl,
             surface: own,
@@ -1880,7 +1886,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // was given, and the lane keeps them clear of the bar that shows it.
         // A bar whose ends zoom the rows always shows: a zoom bar that is zoomed out to fit must
         // stay, or there is no way to zoom back in.
-        self.lane = if lane > 0.0 && (estimate(&layout) || self.bar_zooms) { lane.min(room.x) } else { 0.0 };
+        self.lane = if lane > 0.0 && estimate(&layout) { lane.min(room.x) } else { 0.0 };
         let width = rows_width_for(self.lane);
         if width != plain {
             layout = comp.item_layout_in_room(Some(layout), &*self.source, Vec2::new(width, room.y), item, scx);
@@ -1975,7 +1981,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// taken whole. `fixed` is the height the collection keeps for its header and a horizontal bar.
     fn whole_rows_in(layout: Option<&C::ItemLayout>, height: f32, room: f32, len: usize, fixed: f32) -> f32 {
         let Some(layout) = layout.filter(|_| height > room && len > 0) else { return height.min(room) };
-        let rows = room - fixed;        let mut fit = 0.0;
+        let rows = room - fixed;
+        let mut fit = 0.0;
         // From the top of the content, an inset before the first row included.
         for at in 0..len {
             let bottom = layout.rect(at, ScrollPos::default()).max.y;
@@ -1984,7 +1991,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
             fit = bottom;
         }
-        if fit > 0.0 { (fit + fixed).min(room) } else { room }    }
+        if fit > 0.0 { (fit + fixed).min(room) } else { room }
+    }
 }
 
 /// Whether a body around the collection, as its scope `env` names it, scrolls along the rows' overflow axis too: the
