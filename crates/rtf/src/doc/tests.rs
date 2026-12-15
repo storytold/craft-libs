@@ -2955,6 +2955,37 @@ fn complex_script_bold_change_compares_the_resolved_values() {
 }
 
 #[test]
+fn complex_script_bold_change_restores_the_old_fallback() {
+    use craft_wordmodel::props::{CharProps, PropChange};
+    use craft_wordmodel::{Revision, RevisionKind};
+
+    let old = CharProps { bold: Some(false), bold_cs: Some(true), ..Default::default() };
+    let cp = CharProps { bold: Some(true), fmt_change: PropChange::boxed(0, old), ..Default::default() };
+    let doc =
+        doc_with(vec![craft_wordmodel::Paragraph::with_text("عربي", cp)], vec![Revision::new(RevisionKind::Format, "Alice", "2024-03-15T10:30:00Z")]);
+    let rtf = export(&doc);
+    assert!(rtf.contains("{\\*\\oldcprops \\b0\\ab"), "{rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    let paras = doc_paras(&back);
+    let props = paras[0].props_of_char(0);
+    let change = props.fmt_change.as_deref().expect("formatting change read back");
+    assert_eq!(change.old.bold_cs, Some(true));
+    assert_ne!(change.old.bold, Some(true));
+}
+
+#[test]
+fn old_character_properties_inherit_the_script_selector() {
+    let inherited = import(br"{\rtf1\ansi\pard\ltrch{\*\oldcprops\ab}x\par}").unwrap();
+    let explicit = import(br"{\rtf1\ansi\pard\ltrch{\*\oldcprops\rtlch\ab}x\par}").unwrap();
+    for (doc, expected) in [(inherited, None), (explicit, Some(true))] {
+        let paras = doc_paras(&doc);
+        let props = paras[0].props_of_char(0);
+        let change = props.fmt_change.as_deref().expect("formatting change read back");
+        assert_eq!(change.old.bold_cs, expected);
+    }
+}
+
+#[test]
 fn ab_after_ltrch_is_the_latin_font_of_a_right_to_left_run() {
     let d = import(br"{\rtf1\ansi\pard {\ltrch\ab\rtlch xy} {\ltrch\ab0\rtlch\b xy} {\rtlch\ab\ltrch\b0 xy}\par}").unwrap();
     let paras = doc_paras(&d);
