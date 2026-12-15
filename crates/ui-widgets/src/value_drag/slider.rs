@@ -300,14 +300,16 @@ impl<'a> Slider<'a> {
 
     /// [`Slider::marks`] at the values, each with a caption centred under its mark and kept inside the slider. The
     /// slider is taller by one caption line, and at least as wide as the captions need to sit apart with a gap between
-    /// them. The captions are drawing only: assistive technology gets the value.
+    /// them. Where the room still leaves captions overlapping (a vertical track shorter than its scale), a mark whose
+    /// caption would overlap one kept before it is left out, as a printed scale's is ([`Self::fallback_marks_labelled`]
+    /// names the ones kept first). The captions are drawing only: assistive technology gets the value.
     pub fn marks_labelled<L: Into<Label>>(mut self, marks: impl IntoIterator<Item = (f64, L)>) -> Self {
         self.marks.set_labelled(marks);
         self
     }
 
     /// The marks kept first when the full set's labels overlap in the slider's room: the slider then shows these and
-    /// every other mark whose label fits beside the ones already kept.
+    /// every other mark whose label fits beside the ones already kept. Without them it keeps the marks in their order.
     pub fn fallback_marks_labelled<L: Into<Label>>(mut self, marks: impl IntoIterator<Item = (f64, L)>) -> Self {
         let mut fallback = Marks::default();
         fallback.set_labelled(marks);
@@ -459,10 +461,9 @@ impl Component for Slider<'_> {
         self.thinned = None;
         let scale = self.track_scale();
         let along = self.along(rect, cx.style, cx.flow);
-        if let Some(first) = &self.fallback_marks
-            && self.marks.overlaps(&scale, along, rect)
-        {
-            self.thinned = Some(self.marks.thinned(first, &scale, along, rect));
+        if self.marks.overlaps(&scale, along, rect) {
+            let none = Marks::default();
+            self.thinned = Some(self.marks.thinned(self.fallback_marks.as_ref().unwrap_or(&none), &scale, along, rect));
         }
         let along = self.along(rect, cx.style, cx.flow);
         let value = cx.value().copied().unwrap_or_else(|| scale.place(f64::NAN));

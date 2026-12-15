@@ -55,7 +55,11 @@ fn a_fader_unit_caption_keeps_the_scale_whole() {
 
 /// The painted glyphs of the scale labels of a fader `height` tall: where their ink stands, not their lines.
 fn label_glyphs(height: f32) -> Vec<Rect> {
-    let mut fixture = Fixture::story(&Story::new("fader", fader));
+    glyphs_of(Story::new("fader", fader), height)
+}
+
+fn glyphs_of(story: Story, height: f32) -> Vec<Rect> {
+    let mut fixture = Fixture::story(&story);
     fixture.room(Vec2::new(300.0, height)).settle();
     fixture
         .frame_shapes()
@@ -96,6 +100,23 @@ fn a_fader_scale_keeps_its_labels_clear_at_every_height() {
             for other in &labels[index + 1..] {
                 assert!(!rect.intersects(*other), "at {height} two scale labels touch: {rect:?} and {other:?}");
             }
+        }
+    }
+}
+
+/// A fader given no thin list still drops the labels that would overlap one kept before it, as production's scale
+/// did (K04: the master strip's -12 to -36 stood over each other).
+#[trial]
+fn a_short_fader_without_a_thin_list_drops_the_labels_that_would_overlap() {
+    fn plain(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+        Fader::new("Volume", data.bind("volume", 0.0), -96.0..=15.0).marks(MARKS.to_vec()).show(ui).into()
+    }
+    let tall = glyphs_of(Story::new("plain fader", plain), 900.0);
+    let short = glyphs_of(Story::new("plain fader", plain), 180.0);
+    assert!(short.len() < tall.len() && !short.is_empty(), "the shorter track keeps fewer labels: {} of {}", short.len(), tall.len());
+    for (index, rect) in short.iter().enumerate() {
+        for other in &short[index + 1..] {
+            assert!(!rect.intersects(*other), "scale labels overlap: {rect:?} and {other:?}");
         }
     }
 }
