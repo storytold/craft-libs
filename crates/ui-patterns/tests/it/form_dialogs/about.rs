@@ -47,6 +47,7 @@ fn hosted_about_keeps_enter_with_a_focused_checkbox_and_closes_from_its_footer()
     fixture.key(Key::Enter, Modifiers::NONE).idle(4);
     assert!(host.borrow().get_by_id::<HostedAbout>(id).is_some(), "Enter on the checkbox does not close About");
     let close = fixture.by_label("Close").expect("the footer");
+    assert_eq!(fixture.tree().role_of(close.node), Some(Role::BUTTON), "the footer's Close is a button");
     for _ in 0..8 {
         if access::focused_key(fixture.tree()) == close.node {
             break;

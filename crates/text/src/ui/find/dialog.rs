@@ -732,6 +732,9 @@ impl StackDialog for FindReplaceDialog {
         self.more = more;
         self.last_field = if next_tab == FindTab::Replace { last_field } else { Field::Find };
         if go_kind != kind_at {
+            // Choosing a kind leaves focus on the kind selector, so a request the old kind's field could not take
+            // (a disabled field never does) must not carry over to the new kind's field.
+            focus_input = false;
             target.clear();
             self.message.clear();
         }
