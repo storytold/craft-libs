@@ -1046,7 +1046,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let style_search = found.styles.is_some();
     let layout = Layout { sections: plain && query.trim().is_empty(), actions: actions.len() };
     let shown_host = host_rows(picker.host, &query, &folder);
-    let has_recents = !plain && found.first().is_some_and(|row| row.recent);
+    let has_recents = !plain && found.families.first().is_some_and(|row| row.recent);
     let slots = slots(catalog, picker.host, &shown_host, found, &expanded, &layout);
     let favorites_empty = settings.as_ref().is_none_or(|s| s.favorites.is_empty());
     let empty_message = empty_message(&words, &narrowing, favorites_empty);
