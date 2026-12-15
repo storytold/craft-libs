@@ -352,5 +352,27 @@ mod tests {
             over_lines.iter().map(Line::text).collect::<Vec<_>>(),
             first_word.rect
         );
+
+        // Public recognize() at the 10,000-pixel MAX_SIDE boundary with text near the far right edge,
+        // and OcrImage::new rejecting 10,001 pixels with ImageTooLarge.
+        let over_cap = crate::MAX_SIDE + 1;
+        assert!(matches!(OcrImage::new(over_cap, 64, vec![255u8; (over_cap as usize) * 64 * 4]), Err(OcrError::ImageTooLarge)));
+        let wide_origin_x = crate::MAX_SIDE - 1000;
+        let wide = render_text(crate::MAX_SIDE, 200, wide_origin_x, 50, 12, "HELLO WORLD");
+        let wide_lines = engine.recognize(&wide, &RecognizeOptions::default()).unwrap();
+        assert!(!wide_lines.is_empty(), "expected public recognize() OCR text at width={}", crate::MAX_SIDE);
+        let wide_word = &wide_lines[0].words[0];
+        assert!(
+            wide_word.rect[0] >= (wide_origin_x as f32) * 0.9 && wide_word.rect[2] <= crate::MAX_SIDE as f32,
+            "expected far-edge word box near x={wide_origin_x}..{}, got {:?}",
+            crate::MAX_SIDE,
+            wide_word.rect
+        );
+        eprintln!(
+            "windows_ocr_public_recognize_at_10000px: width={}, text={:?} rect={:?}",
+            crate::MAX_SIDE,
+            wide_lines.iter().map(Line::text).collect::<Vec<_>>(),
+            wide_word.rect
+        );
     }
 }
