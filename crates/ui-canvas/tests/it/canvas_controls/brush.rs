@@ -263,7 +263,12 @@ pub(crate) mod small_tip_rules {
             .fold((f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY), |(min_x, max_x, min_y, max_y), point| {
                 (min_x.min(point.x), max_x.max(point.x), min_y.min(point.y), max_y.max(point.y))
             });
+        let dot = PaintedCursor::SMALL_TIP_DOT;
         assert!(max_x > min_x && max_y > min_y, "the fallback is a visible dot, not a coincident off-centre point");
+        assert!(
+            (min_x + dot).abs() <= 0.01 && (max_x - dot).abs() <= 0.01 && (min_y + dot).abs() <= 0.01 && (max_y - dot).abs() <= 0.01,
+            "the fallback is centred on the hotspot and reaches the minimum dot on both axes: [{min_x}, {max_x}] x [{min_y}, {max_y}]"
+        );
     }
 
     #[track_caller]
