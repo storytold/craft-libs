@@ -309,6 +309,8 @@ fn adding_keys_a_click_anywhere_in_a_tracks_lane_adds_a_key_there() {
     seen.borrow_mut().edits.clear();
     seen.borrow_mut().tool = TimelineTool::Pen;
     fixture.settle();
+    // Apart from the click before, so the two are no double click.
+    fixture.advance(1.0);
     fixture.click_at(off_line);
     let events = line_events(&seen.borrow());
     assert!(events.iter().all(|(owner, _)| *owner == LineOwner::Track(A1)), "the track's line reports: {events:?}");
@@ -334,6 +336,40 @@ fn the_draw_tool_adds_a_key_where_it_clicks_on_a_clips_line() {
         [ValueLineEdit::AddKey { at, .. }] => assert!(*at > seconds(3.0) && *at < seconds(5.0), "the key is where the click was: {at:?}"),
         other => panic!("a Draw click on the line adds one key: {other:?}"),
     }
+}
+
+/// The pencil's click anywhere on a clip's body, off its line, adds a key at the click's time and height (LoopCraft's
+/// click anywhere on an automation clip adds a point there; above the line's band, at the top).
+#[trial]
+fn the_draw_tools_click_off_a_clips_line_adds_a_key_where_it_clicks() {
+    let (mut fixture, _, seen) = panel();
+    let place = Place::of(&fixture);
+    seen.borrow_mut().tool = TimelineTool::Draw;
+    fixture.settle();
+    fixture.click_at(pos2(place.at(4.0).x + 3.0, place.clip.top() + 2.0));
+    match sets(&seen.borrow()).as_slice() {
+        [ValueLineEdit::AddKey { at, position }] => {
+            assert!(*at > seconds(3.0) && *at < seconds(5.0), "the key is at the click's time: {at:?}");
+            assert!(*position > LEVEL, "the key is at the click's height, above the line: {position}");
+        }
+        other => panic!("a Draw click off the line adds one key: {other:?}"),
+    }
+}
+
+/// A double click on a clip's line under the pencil opens the clip, as one on its body does (LoopCraft's automation
+/// clip opens its editor): the first click adds its key, and the second adds none.
+#[trial]
+fn a_double_click_on_a_clips_line_opens_the_clip() {
+    let (mut fixture, _, seen) = panel();
+    let place = Place::of(&fixture);
+    seen.borrow_mut().tool = TimelineTool::Draw;
+    fixture.settle();
+    let at = place.at(4.0) + vec2(3.0, 0.0);
+    fixture.click_at(at);
+    fixture.click_at(at);
+    let seen = seen.borrow();
+    assert!(seen.edits.iter().any(|edit| matches!(edit, TimelineEdit::OpenClip(_))), "the double click opens the clip: {:?}", seen.edits);
+    assert_eq!(sets(&seen).iter().filter(|set| matches!(set, ValueLineEdit::AddKey { .. })).count(), 1, "only the first click adds a key");
 }
 
 /// A drag on the line moves its level between the keys around the press; a key drag moves the key in time and value
@@ -425,6 +461,8 @@ fn value_line_drags_levels_keys_and_ranks_between_body_and_edges() {
     }
     fixture.settle();
     let added_at = place.at(4.0) + vec2(3.0, 0.0);
+    // Apart from the clicks before, so this one is no double click.
+    fixture.advance(1.0);
     fixture.click_at(added_at);
     seen.borrow_mut().twice = false;
     let added = sets(&seen.borrow());

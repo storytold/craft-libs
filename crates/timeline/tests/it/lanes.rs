@@ -341,12 +341,13 @@ fn a_lane_and_a_marker_strip_hold_their_menu_target_while_it_is_open() {
     assert_eq!(held.borrow().2, None, "the strip lets its marker go when the menu closes");
 }
 
-/// A clip's hint is the frame's hovered hint while the pointer rests on the clip, as a hint well reads it after the lane
-/// shows; a clip with no hint leaves the record empty.
+/// A clip's hint is the frame's hovered hint while the pointer rests on the clip, its value line included (LoopCraft's
+/// automation clip shows its hint anywhere over it), as a hint well reads it after the lane shows; a clip with no hint
+/// leaves the record empty.
 #[trial]
 fn a_clips_hint_is_the_hovered_hint_over_it() {
-    use craft_timeline::ui::ClipLane;
-    use craft_timeline::{ClipId, ClipInfo, TrackId};
+    use craft_timeline::ui::{ClipLane, TimelineTool};
+    use craft_timeline::{ClipId, ClipInfo, TrackId, ValueKey, ValueLineInfo};
     use craft_ui::runtime::env::Label;
     const HINT: &str = "Double-click to open the pattern";
     let read: Rc<RefCell<Option<std::sync::Arc<str>>>> = Rc::new(RefCell::new(None));
@@ -362,14 +363,17 @@ fn a_clips_hint_is_the_hovered_hint_over_it() {
         };
         let clips = [clip(1, "Hinted", 1.0, 3.0), clip(2, "Plain", 4.0, 6.0)];
         let hint = |id: ClipId| (id == ClipId(1)).then(|| Label::from(HINT));
+        let keys = [ValueKey::new(seconds(1.5), 0.5), ValueKey::new(seconds(2.5), 0.5)];
+        let points = [(seconds(1.5), 0.5), (seconds(2.5), 0.5)];
+        let line = |id: ClipId| (id == ClipId(1)).then(|| ValueLineInfo::new(&points, &keys, "timeline.clip.1.level").name("Level"));
         let view = Bind::given(TimeView::new(Tick::ZERO, 80.0));
         TimelineView::new("Timeline", view, format(), seconds(10.0)).strip().show(ui, |ui, _| {
-            ClipLane::new(&clips).hints(&hint).show(ui);
+            ClipLane::new(&clips).tool(TimelineTool::Selection).lines(&line, None).hints(&hint).show(ui);
         });
         *seen.borrow_mut() = craft_ui::contract::tooltip::hovered_hint(ui.ctx());
     });
     fixture.room(vec2(900.0, 160.0)).settle();
-    for (name, wanted) in [("Hinted", Some(HINT)), ("Plain", None)] {
+    for (name, wanted) in [("Hinted", Some(HINT)), ("Level", Some(HINT)), ("Plain", None)] {
         let at = fixture.by_label(name).expect("the clip").rect.center();
         fixture.frame(vec![craft_ui::testing::pointer::moved(at)]).idle(1);
         assert_eq!(read.borrow().as_deref(), wanted, "over {name}");

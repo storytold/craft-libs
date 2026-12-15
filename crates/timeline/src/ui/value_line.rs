@@ -9,10 +9,13 @@ use craft_behavior::{
     PressState, SelectionChange, Sense,
 };
 use craft_theme::Opacity;
-use craft_ui::contract::{Access, Component, ContentPainter, Cx, Focus as _, Name, PaintUi, PartsCx, Pointer as _, Remember as _, Role, Styled as _};
+use craft_ui::contract::{
+    Access, Component, ContentPainter, Cx, Focus as _, Name, PaintUi, PartBuilder, PartsCx, Pointer as _, Remember as _, Role, Styled as _,
+};
 use craft_ui::primitives::{Draw, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::access::{Numeric, part_key};
 use craft_ui::runtime::edit::next_gesture_id;
+use craft_ui::runtime::env::Label;
 use craft_ui::style::{ScrollBarKind, Stateful, States, StyleColor, StyleCx, TypeRole};
 use egui::{CornerRadius, Pos2, Rect, Vec2, pos2, vec2};
 
@@ -115,6 +118,20 @@ pub struct ValueLineEvents {
     /// A change of the selected keys under [`ValueTool::Select`], each key by its place in time order: a click's
     /// pick or a box's sweep, reported once at its release, or the pick of an unselected key whose drag starts.
     pub select: Option<SelectionChange<usize>>,
+    /// A primary double press on the line (a key, the line, its band or its surface), at its press origin: the host
+    /// opens what the line belongs to, as a double click on a clip's body opens the clip. The double press's own click
+    /// adds no key and no stroke; a key the first click added is the host's to take back.
+    pub opened: Option<Pos2>,
+}
+
+/// Notes a primary double press of the pass in `events.opened`.
+fn note_opened(press: PressState, events: &mut ValueLineEvents) {
+    if let PressPhase::Down { start, .. } = press.phase
+        && start.button == PointerButton::Primary
+        && press.double_pressed()
+    {
+        events.opened = events.opened.or(Some(start.origin));
+    }
 }
 
 /// A band under this share of the control height is too short to edit a level on: the line is not drawn and takes no
@@ -389,6 +406,15 @@ pub struct ValueLine<'a> {
     info: ValueLineInfo<'a>,
     band: Rect,
     tool: ValueTool,
+    hint: Option<Label>,
+}
+
+/// `part` with `hint` as its tooltip, when there is one.
+fn hinted<'p>(part: PartBuilder<'p>, hint: Option<&Label>) -> PartBuilder<'p> {
+    match hint {
+        Some(hint) => part.tooltip(hint.clone()),
+        None => part,
+    }
 }
 
 impl<'a> ValueLine<'a> {
@@ -398,13 +424,21 @@ impl<'a> ValueLine<'a> {
     // The signature carries no lane rect, so `band` must be lane-wide for the times to land; a clip's band is the
     // lane's width over the clip's line height.
     pub fn new(owner: LineOwner, info: ValueLineInfo<'a>, band: Rect) -> Self {
-        ValueLine { owner, info, band, tool: ValueTool::Edit }
+        ValueLine { owner, info, band, tool: ValueTool::Edit, hint: None }
     }
 
     /// What a press off the keys and bend handles does.
     #[must_use]
     pub fn tool(mut self, tool: ValueTool) -> Self {
         self.tool = tool;
+        self
+    }
+
+    /// The tooltip every part of the line shows: the hint of what the line lies over (a clip's), so the pointer over
+    /// the line reads what it reads over the rest of the clip.
+    #[must_use]
+    pub fn hint(mut self, hint: Option<Label>) -> Self {
+        self.hint = hint;
         self
     }
 
@@ -436,6 +470,13 @@ impl<'a> ValueLine<'a> {
 
     fn position_of(&self, y: f32) -> f32 {
         ((self.band.bottom() - y) / self.band.height()).clamp(0.0, 1.0)
+    }
+
+    /// The key a click at `origin` adds: at its frame-snapped time and its height, at the top for a click above the
+    /// band (a clip's name band, where production's click on an automation clip added its point at the top).
+    pub(super) fn add_at(&self, axis: &TimeAxis, origin: Pos2) -> EditEvent<ValueLineEdit> {
+        let (at, position) = self.point_at(axis, origin);
+        EditEvent::set(Mixed::Same(ValueLineEdit::DeleteKey { at }), ValueLineEdit::AddKey { at, position }, Arc::from(self.name()), None)
     }
 
     /// The frame-snapped time and the position of the screen point `pos`: a stroke's point.
@@ -614,8 +655,9 @@ impl<'a> ValueLine<'a> {
         if !self.shown(look) {
             return;
         }
+        let hint = self.hint.as_ref();
         if let Some(band) = self.band_part(adding) {
-            cx.part(band, self.band)
+            hinted(cx.part(band, self.band), hint)
                 .sense(Sense::CLICK)
                 .priority(LINE_PRIORITY)
                 .cursor(CursorIcon::Crosshair)
@@ -623,7 +665,7 @@ impl<'a> ValueLine<'a> {
         }
         if let Some(surface) = self.surface(axis) {
             let cursor = if self.tool == ValueTool::Select { CursorIcon::Default } else { CursorIcon::Crosshair };
-            cx.part(self.surface_part(), surface)
+            hinted(cx.part(self.surface_part(), surface), hint)
                 .sense(Sense::CLICK | Sense::DRAG)
                 .priority(LINE_PRIORITY)
                 .cursor(cursor)
@@ -634,7 +676,7 @@ impl<'a> ValueLine<'a> {
                 let cursor = if adding { CursorIcon::Crosshair } else { CursorIcon::ResizeVertical };
                 // No context click: a secondary click on the line reaches the clip body under it. The line stacks over
                 // its own band, which shares its rank: a press on the line drags the level, one off it adds a key.
-                cx.part(self.line_part(), HitShape::polyline(points, false))
+                hinted(cx.part(self.line_part(), HitShape::polyline(points, false)), hint)
                     .sense(Sense::CLICK | Sense::DRAG)
                     .priority(LINE_PRIORITY)
                     .stacking(1)
@@ -643,7 +685,7 @@ impl<'a> ValueLine<'a> {
             }
         }
         for (bend, rect) in self.shown_bends(axis, look) {
-            cx.part(self.bend_part(bend.segment), rect)
+            hinted(cx.part(self.bend_part(bend.segment), rect), hint)
                 .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK)
                 .priority(BEND_PRIORITY)
                 .cursor(CursorIcon::ResizeVertical)
@@ -654,7 +696,7 @@ impl<'a> ValueLine<'a> {
             if !self.key_shown(rect) {
                 continue;
             }
-            cx.part(self.key_part(n), rect)
+            hinted(cx.part(self.key_part(n), rect), hint)
                 .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
                 .priority(KEY_PRIORITY)
                 .cursor(CursorIcon::Move)
@@ -732,6 +774,7 @@ impl<'a> ValueLine<'a> {
             if press.phase.start().is_none_or(|start| start.button != PointerButton::Primary) {
                 continue;
             }
+            note_opened(press, &mut events);
             match press.phase {
                 PressPhase::DragStart { start, .. } => {
                     let (lo, hi) = self.key_limits(&keys, n, axis.frame());
@@ -773,6 +816,7 @@ impl<'a> ValueLine<'a> {
             }
         }
         if let Some(press) = cx.part_if_declared(self.surface_part()).map(|result| result.press) {
+            note_opened(press, &mut events);
             match self.tool {
                 ValueTool::Select => self.sweep(cx, axis, &keys, press, &mut events),
                 ValueTool::Draw | ValueTool::Line => {
@@ -783,9 +827,14 @@ impl<'a> ValueLine<'a> {
                 ValueTool::Edit => {}
             }
         }
-        if let Some(press) = self.band_part(adding).and_then(|band| cx.part_if_declared(band)).map(|result| result.press)
+        let band = self.band_part(adding).and_then(|band| cx.part_if_declared(band)).map(|result| result.press);
+        if let Some(press) = band {
+            note_opened(press, &mut events);
+        }
+        if let Some(press) = band
             && let PressPhase::Release { start, click: true, .. } = press.phase
             && start.button == PointerButton::Primary
+            && start.clicks < 2
         {
             let at = axis.format.rate.snap_nearest(axis.tick_at(start.origin.x, self.band.left()));
             let position = self.position_of(start.origin.y);
@@ -794,6 +843,7 @@ impl<'a> ValueLine<'a> {
         if let Some(press) = cx.part_if_declared(self.line_part()).map(|result| result.press)
             && press.phase.start().is_some_and(|start| start.button == PointerButton::Primary)
         {
+            note_opened(press, &mut events);
             match press.phase {
                 PressPhase::DragStart { start, .. } => {
                     let t = axis.tick_at(start.origin.x, self.band.left());
@@ -804,7 +854,7 @@ impl<'a> ValueLine<'a> {
                     events.edit = Some(self.begin(cx, grab, rest.clone(), rest, label()));
                 }
                 PressPhase::Release { start, click: true, .. } if !adding => events.passed = Some((press.mods, start.origin)),
-                PressPhase::Release { start, click: true, .. } if adding => {
+                PressPhase::Release { start, click: true, .. } if adding && start.clicks < 2 => {
                     let at = axis.format.rate.snap_nearest(axis.tick_at(start.origin.x, self.band.left()));
                     let position = self.position_at(at).unwrap_or_else(|| self.position_of(start.origin.y));
                     let before = ValueLineEdit::DeleteKey { at };
@@ -835,7 +885,7 @@ impl<'a> ValueLine<'a> {
                 let points = if straight { vec![from, to] } else { extend_stroke(vec![from], to) };
                 Some(self.begin(cx, Grab::Stroke { straight }, none, ValueLineEdit::Stroke { points }, label))
             }
-            PressPhase::Release { start, click: true, .. } => {
+            PressPhase::Release { start, click: true, .. } if start.clicks < 2 => {
                 let point = self.point_at(axis, start.origin);
                 Some(EditEvent::set(Mixed::Same(none), ValueLineEdit::Stroke { points: vec![point] }, label, None))
             }
