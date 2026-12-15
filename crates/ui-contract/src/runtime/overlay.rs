@@ -716,25 +716,32 @@ pub(crate) fn begin_layer(ctx: &Context, id: Id, tier: Tier, exiting: bool, side
         }
     });
     let (down, released, at, slop) = pointer::with_pass_raw(ctx, |read| {
-        let released = read.frame.as_ref().filter(|frame| frame.release == Some(craft_behavior::PointerButton::Primary)).map(|frame| frame.pos);
-        (read.primary_down, released, read.frame.as_ref().and_then(|frame| frame.pos), read.frame.as_ref().map(|frame| frame.slop))
+        let frame = read.frame.as_ref();
+        // Host recovery may end the press without delivering a click.
+        let released = frame
+            .and_then(|frame| frame.releases.iter().find(|release| release.button == craft_behavior::PointerButton::Primary && !release.synthesized));
+        (read.primary_down, released.map(|release| release.pos), frame.and_then(|frame| frame.pos), frame.map(|frame| frame.slop))
     });
-    let origin = if new && down { pointer::held_press_origin(ctx).or(at) } else { None };
+    let opening_press = new && down;
+    let origin = if opening_press { pointer::held_press_origin(ctx).or(at) } else { None };
+    // The input pass ends at its first press. Any release in the opening press's pass
+    // belongs to an earlier press.
+    let released = if opening_press { None } else { released };
     let release = with_persist(ctx, pass::current_viewport(ctx), |persist| {
         if exiting {
             return None;
         }
         // A layer that first shows while the primary button is held was opened by that press.
-        if new && down {
+        if opening_press {
             persist.held_open.insert(id, HeldOpen { origin, moved: false });
         }
         // The opening press counts as a drag once the pointer went past the slop from where it went down, even if it
         // came back: as a native menu, only such a press's release picks the row under it.
-        if let (Some(held), Some(at), Some(slop)) = (persist.held_open.get_mut(&id), at, slop) {
+        if let (Some(held), Some(at), Some(slop)) = (persist.held_open.get_mut(&id), released.or(at), slop) {
             held.moved |= held.origin.is_none_or(|origin| origin.distance(at) > slop);
         }
         match released {
-            Some(at) => persist.held_open.get(&id).filter(|held| held.moved).and(at),
+            Some(at) => persist.held_open.remove(&id).filter(|held| held.moved).map(|_| at),
             None => {
                 if !down {
                     persist.held_open.remove(&id);
@@ -832,6 +839,18 @@ pub(crate) fn note_dragged_release(ctx: &Context, popup: Id, at: Pos2) {
 /// Whether a press that opened the layer whose body is running ended inside `rect` (screen space) in this pass.
 pub(crate) fn released_inside(ctx: &Context, rect: Rect) -> bool {
     with_pass(ctx, |pass| pass.dragged_release.is_some_and(|(popup, at)| pass.drawing.iter().any(|(id, _)| *id == popup) && rect.contains(at)))
+}
+
+/// Whether the press that opened the drawing layer is still being dragged inside `rect` in screen space.
+pub(crate) fn opening_drag_inside(ctx: &Context, rect: Rect) -> bool {
+    let Some(layer) = with_pass(ctx, |pass| pass.drawing.last().map(|(id, _)| *id).filter(|_| pass.exiting.last() == Some(&false))) else {
+        return false;
+    };
+    if !with_persist(ctx, pass::current_viewport(ctx), |persist| persist.held_open.get(&layer).is_some_and(|held| held.moved)) {
+        return false;
+    }
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Pointer);
+    pointer::with_pass_raw(ctx, |read| read.primary_down && read.frame.as_ref().and_then(|frame| frame.pos).is_some_and(|at| rect.contains(at)))
 }
 
 /// Brings the family of the open layer `id` in front of the other families of its class at the end of this pass, as a

@@ -54,7 +54,9 @@ fn strict_size_fields_report_the_committing_field_and_its_own_unit_range() {
     };
 
     host.borrow_mut().recovered = None;
-    let height = fixture.by_label("Height").expect("the height field");
+    let height_target = fixture.by_label("Height").expect("the height field");
+    let height = fixture.visible(&height_target).expect("the height field is visible");
+    let height_rect = height.rect;
     let height_name = fixture.tree().name_of(height.node).map(str::to_owned);
     let height_role = fixture.tree().role_of(height.node);
     let height_before = fixture.tree().value_of(height.node).map(str::to_owned);
@@ -71,7 +73,7 @@ fn strict_size_fields_report_the_committing_field_and_its_own_unit_range() {
     };
     let event = height_event.unwrap_or_else(|| {
         panic!(
-            "Height commit did not reach the host: target={:?}, name={height_name:?}, role={height_role:?}, before={height_before:?}, draft={height_draft:?}, focus_after_click={height_focus_after_click:?}, focus_after_text={height_focus_after_text:?}, focus_node={:?}, width_setting={width_setting:?}, height_setting={height_setting:?}, recovered=None",
+            "Height commit did not reach the host: target={:?}, visible_rect={height_rect:?}, name={height_name:?}, role={height_role:?}, before={height_before:?}, draft={height_draft:?}, focus_after_click={height_focus_after_click:?}, focus_after_text={height_focus_after_text:?}, focus_node={:?}, width_setting={width_setting:?}, height_setting={height_setting:?}, recovered=None",
             height.node,
             fixture.tree().focused_key(),
         )
