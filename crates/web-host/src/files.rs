@@ -38,6 +38,10 @@ impl Files for BrowserFiles {
         self.inner.pick(request)
     }
 
+    fn pick_with_read_limit(&self, request: PickRequest, limit: usize) -> PickId {
+        self.inner.pick_with_read_limit(request, limit)
+    }
+
     fn take_answer(&self, id: PickId) -> Option<Picked> {
         self.inner.take_answer(id)
     }
@@ -72,5 +76,10 @@ impl Files for BrowserFiles {
 
     fn browser_saves(&self) -> bool {
         self.inner.browser_saves()
+    }
+
+    /// Whether a hosting page is connected and keeps the document's file.
+    fn saves_to_page(&self) -> bool {
+        crate::web::connected().is_some()
     }
 }

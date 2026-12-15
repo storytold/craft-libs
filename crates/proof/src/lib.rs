@@ -80,6 +80,7 @@ mod data {
 }
 pub mod bg;
 pub mod cs;
+mod de;
 mod devanagari;
 pub mod dict;
 pub mod en_variants;
@@ -110,6 +111,7 @@ mod spelling;
 pub mod tr;
 mod user_dict;
 pub mod vi;
+mod vowel_letters;
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -564,7 +566,7 @@ pub fn check_spelling_in(text: &str, lang: ProofLang) -> Vec<Issue> {
 /// cost quadratic scanning (#1335).
 fn spelling_issues(text: &str, lang: impl Fn(usize) -> ProofLang, opts: &Options) -> Vec<Issue> {
     let mut token = (0, 0, false);
-    words(text)
+    let mut issues: Vec<Issue> = words(text)
         .into_iter()
         .filter_map(|(a, b)| {
             if a < token.0 || a >= token.1 {
@@ -572,7 +574,9 @@ fn spelling_issues(text: &str, lang: impl Fn(usize) -> ProofLang, opts: &Options
             }
             spelling_issue(text, a, b, lang(a), opts, token.2)
         })
-        .collect()
+        .collect();
+    de::filter_coordinated_compounds(text, &mut issues);
+    issues
 }
 
 /// The whitespace-delimited token enclosing the word at `a..b` of `text`: its byte range, and
@@ -585,8 +589,18 @@ fn enclosing_token(text: &str, a: usize, b: usize) -> (usize, usize, bool) {
     (ts, te, text.get(ts..te).is_some_and(is_address))
 }
 
+/// Is the word at `a..b` of `text` part of a web or e-mail address ([`is_address`])? The rules
+/// asking for a capital at the start of a sentence skip it: `https` in `https://…`, `www` in
+/// `www.…` and `someone` in `someone@example.org` don't start a sentence.
+pub(crate) fn in_address(text: &str, a: usize, b: usize) -> bool {
+    let (start, end, address) = enclosing_token(text, a, b);
+    // In `“www.example.test”` the opening quote belongs to the token, so `www.` starts at the word instead.
+    address || (start < a && text.get(a..end).is_some_and(is_address))
+}
+
 /// Does a whitespace-delimited token look like a web or e-mail address (`https://…`, `www.…`,
-/// `a@b.org`)? Spelling skips its words, and Spanish grammar its punctuation.
+/// `a@b.org`)? Spelling skips its words, Spanish grammar its punctuation, and the sentence-capital
+/// rules its first word ([`in_address`]).
 pub(crate) fn is_address(token: &str) -> bool {
     token.contains("://") || token.contains('@') || token.starts_with("www.")
 }

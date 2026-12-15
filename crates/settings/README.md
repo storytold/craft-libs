@@ -143,7 +143,7 @@ things that do not belong in `config.toml`.
 
 | File state | Result |
 |---|---|
-| Missing | Defaults, or the first `LegacyFile` that parses. The old file is left in place so a rollback still works. |
+| Missing | Defaults, or the first legacy import that parses, read from its files. The old files are left in place so a rollback still works. |
 | Not valid TOML | Moved aside; defaults; `report.broken_moved_to`. If it cannot be moved, read-only. |
 | Valid TOML, a section does not fit | That section's defaults; the rest kept; `report.section_errors`. |
 | Older `schema_version` | `Settings::migrate` once per step, then saved; `report.migrated_from`. |
@@ -234,5 +234,9 @@ In a browser `OpenOptions::default()` stores files in localStorage through
 browser has no folders. A stored item over the cap reads as absent (the store uses defaults and
 the next save replaces it); a write over the cap fails and leaves the old item. A damaged item is
 moved aside to `config.aside-<n>.toml`, as `std::time::SystemTime` does not work in a browser
-to give the native timestamp name. A `LegacyFile` is read through the same files, so an app's old localStorage item imports
-into a fresh store.
+to give the native timestamp name. A fresh store uses the first legacy import that parses, read from its files
+through the same storage. Legacy paths are literal, including localStorage keys; native apps supply absolute paths.
+`LegacyFile { paths, parse }` is a breaking change for callers constructing the former single-path literal.
+The parser receives one ordered `LegacyInput` per path: raw bytes (including invalid UTF-8), absence, or an I/O error.
+It decodes sections independently, keeping successful siblings and reporting defaults through `SectionError`.
+Failed imports also contribute diagnostics to `LoadReport::section_errors`; legacy files are never renamed or removed.
