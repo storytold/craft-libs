@@ -547,6 +547,8 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// List view: a leading toggle column that shows each row's `PresetRow::mark` and reports `PresetEvent::Mark`.
     #[prop]
     mark: Option<PresetMark>,
+    /// The cell width and gap of the columns the list view's rows flow into once it is wide enough (`list_columns`).
+    list_columns: Option<[f32; 2]>,
 }
 
 impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'a, K> {
@@ -602,7 +604,16 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             empty: None,
             no_match: None,
             mark: None,
+            list_columns: None,
         }
+    }
+
+    /// The list view's rows flow into columns of cells `cell` wide and `gap` apart once the list is as wide as two of
+    /// them: they keep that width and fill a column as tall as the list shows before the next one to the right
+    /// (`List::flow_columns`). A list with groups, and a narrower one, keeps one column across its width.
+    pub fn list_columns(mut self, cell: f32, gap: f32) -> Self {
+        self.list_columns = Some([cell, gap]);
+        self
     }
 
     /// Takes host payloads dropped onto a preset or between presets; each drop comes back as `PresetEvent::Dropped`.
@@ -989,6 +1000,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             empty: empty_text,
             no_match,
             mark,
+            list_columns,
         } = self;
 
         let env = Env::of(ui);
@@ -1111,6 +1123,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 list_style,
                 card_mark,
                 columns,
+                list_columns,
                 max_rows,
                 min_rows,
                 reorder,
@@ -1249,6 +1262,7 @@ struct ListProps<'p, 'a, K: 'static> {
     list_style: PresetListStyle,
     card_mark: CardMark,
     columns: u16,
+    list_columns: Option<[f32; 2]>,
     max_rows: Option<u16>,
     min_rows: u16,
     reorder: Option<PresetReorder>,
@@ -1519,6 +1533,9 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         }
         if props.list_style == PresetListStyle::TextOnly {
             list = list.row_height(RowHeight::Text);
+        }
+        if let Some([cell, gap]) = props.list_columns {
+            list = list.flow_columns(cell, gap);
         }
         if reorder.is_some() {
             list = list.reorder(ReorderRule::new().into_groups());
