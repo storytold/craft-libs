@@ -542,6 +542,8 @@ impl Component for MenuBar<'_> {
     // to the app's shortcuts, and a shortcut pressed on the bar gives the keyboard back to where it was.
     const KEYS: crate::runtime::focus::KeyUse =
         crate::runtime::focus::KeyUse::of(crate::contract::Input::Pointer).with_moves().with_activate(crate::runtime::focus::ActivateKeys::Enter);
+    // A title opens its menu on a press or a click by key in a tool bar too: the bar's keys work on the bar.
+    const PRESS_TAKES_FOCUS: bool = true;
     type Style = MenuBarStyle;
     type Output = MenuBarOutput;
 

@@ -4,6 +4,7 @@
 
 use craft_behavior::IconId;
 use craft_behavior::kurbo::Size;
+use craft_host::target::Os;
 use craft_theme::ControlSize;
 use craft_theme::variant::Tone;
 use craft_ui::bars::{
@@ -17,6 +18,7 @@ use craft_ui::display::Text;
 use craft_ui::form::Field;
 use craft_ui::layout::RowUnitCount;
 use craft_ui::layout_components::{Row, Stack};
+use craft_ui::menu::bar::{MenuBar, MenuTitle};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::commands::EditCommands;
@@ -68,6 +70,36 @@ fn a_click_on_a_tool_bar_segment_leaves_the_focus_where_it_was() {
     };
     assert!(run(BarKind::Tool), "an accessibility click on a tool bar's segment leaves the focus on Play");
     assert!(!run(BarKind::Options), "an options bar's segment takes it");
+}
+
+/// Regression (L-207): a menu bar inside a tool bar took the tool bar's leave-the-focus press, so a click by its
+/// accessibility action no longer opened the menu. A pointer press and an accessibility click both open it.
+#[trial]
+fn a_menu_bar_in_a_tool_bar_opens_on_a_pointer_press_and_on_an_accessibility_click() {
+    let open = |by_access: bool| {
+        let mut fixture = Fixture::new(|ui| {
+            Button::new("Play").show(ui);
+            Bar::new("Tools", BarKind::Tool).show(ui, |ui, _| {
+                let titles = vec![MenuTitle::new("&File", |ui| {
+                    MenuItem::new("&Save").show(ui);
+                })];
+                MenuBar::new("Main menu", titles).show(ui);
+            });
+        });
+        fixture.os(Os::Linux);
+        fixture.settle();
+        let play = fixture.by_label("Play").expect("the Play button");
+        fixture.access(AccessActionKind::Focus, &play).settle();
+        let file = fixture.by_label("File").expect("the File title");
+        if by_access {
+            fixture.access(AccessActionKind::Click, &file).settle();
+        } else {
+            fixture.click(&file).settle();
+        }
+        fixture.by_label("Save").is_some()
+    };
+    assert!(open(false), "a pointer press on File opens its menu");
+    assert!(open(true), "an accessibility click on File opens its menu");
 }
 
 /// The picker shares one focus and anchor across both glyphs, while the same response still opens Reset on right-click.

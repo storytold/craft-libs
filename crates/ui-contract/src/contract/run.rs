@@ -476,6 +476,8 @@ pub(crate) struct TypeFacts {
     pub canvas_control: bool,
     pub labelled_after: bool,
     pub binds_view: bool,
+    /// `PRESS_TAKES_FOCUS`.
+    pub press_takes_focus: bool,
     /// `DISABLED` is `Faded`.
     pub faded: bool,
     /// `RULE`.
@@ -497,6 +499,7 @@ impl TypeFacts {
             canvas_control: C::CANVAS_CONTROL,
             labelled_after: C::LABELLED_AFTER,
             binds_view: C::BINDS_VIEW,
+            press_takes_focus: C::PRESS_TAKES_FOCUS,
             faded: C::DISABLED == super::DisabledLook::Faded,
             rule: C::RULE,
             style_key: TypeId::of::<C::StyleKey>(),
@@ -1179,7 +1182,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     let keys = e.keys();
     let drafting = parts.text.decl.is_some() && crate::contract::text::draft(e.core().memory, id).is_some();
     let (holder_widget, text_keys) = text_holder(id, &parts, keys, drafting);
-    let keeps = env.values.get::<crate::contract::PressKeepsFocus>().0 && !focus::takes_letters(&keys);
+    let keeps = env.values.get::<crate::contract::PressKeepsFocus>().0 && !facts.press_takes_focus && !focus::takes_letters(&keys);
     let own = own_sense(e, resolved, inert, keeps);
     if keeps {
         parts.decls.keep_focus();
