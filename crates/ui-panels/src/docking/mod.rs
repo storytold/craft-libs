@@ -87,6 +87,7 @@ use tree::{FrameRules, SplitHandle};
 
 /// The host's script name for a source's access node.
 type SourceKeyFn<'a, P> = &'a dyn Fn(&SourceKind<P>) -> Option<Arc<str>>;
+pub(crate) type SourceHintFn<'a, P> = &'a dyn Fn(&SourceKind<P>) -> Option<Label>;
 
 const HANDLE: PartKey = PartKey::new("handle");
 
@@ -337,6 +338,10 @@ pub struct SplitArea<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> {
     /// The script name the host gives each source's access node; none from the host, no key.
     #[prop]
     source_key: Option<SourceKeyFn<'a, P>>,
+    /// The hint the host gives each handle ([`DockPanels::source_hint`](panels::DockPanels::source_hint)); none from
+    /// the host, no hint.
+    #[prop]
+    source_hint: Option<SourceHintFn<'a, P>>,
     /// The paths of the splits whose handles `parts` declared this pass, by handle index.
     declared: Vec<Vec<bool>>,
     /// The path of the split whose handle was double-clicked this pass.
@@ -361,6 +366,7 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
             revision,
             divider_label: None,
             source_key: None,
+            source_hint: None,
             declared: Vec::new(),
             reset: None,
             frames: None,
@@ -600,7 +606,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
         let frames = self.frames_of(cx.ui.ctx(), cx.id, layout, rect, &sizes, rtl);
         for (at, (handle, _)) in frames.handles.iter().enumerate() {
             let divider = divider_of(handle, (0.0, 0.0), rect, &sizes, rtl);
-            divider::declare(cx, rect, HANDLE, at as u64, &divider);
+            let hint = self.source_hint.and_then(|source_hint| source_hint(&SourceKind::Divider(DividerKind::Split(handle.path.clone()))));
+            let part = divider::declare(cx, rect, HANDLE, at as u64, &divider);
+            if let Some(hint) = hint {
+                let _ = part.tooltip(hint);
+            }
         }
         self.declared = frames.handles.iter().map(|(handle, _)| handle.path.clone()).collect();
         self.frames = Some(frames);

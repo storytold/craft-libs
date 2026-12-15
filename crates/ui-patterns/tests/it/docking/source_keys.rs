@@ -36,6 +36,10 @@ impl DockPanels<usize> for Host {
         self.keyed.then(|| key_of(source)).flatten()
     }
 
+    fn source_hint(&self, source: &SourceKind<usize>) -> Option<craft_ui::runtime::env::Label> {
+        (self.keyed && matches!(source, SourceKind::Divider(_))).then(|| "Drag to resize the panels".into())
+    }
+
     fn menu_key(&self, panel: &usize) -> Option<Arc<str>> {
         self.keyed.then(|| Arc::from(format!("panel.menu.{panel}")))
     }
@@ -124,6 +128,12 @@ fn dock_sources_carry_their_host_keys() {
         }
     }
     assert!(tree.find_key(&format!("panel.{LEFT_TWO}")).is_empty(), "a panel behind another tab carries no group key");
+
+    // Each divider (the split's handle, the column's divider and its edge) carries the hint `source_hint` gives it.
+    for (source, key) in keyed.iter().filter(|(source, _)| matches!(source, SourceKind::Divider(_))) {
+        let node = tree.find_key(key).first().copied().expect("the divider is found by its key");
+        assert!(tree.hinted(node), "the divider {source:?} carries the host's hint");
+    }
 
     let (fixture, sources) = shown(false);
     let tree = fixture.tree();

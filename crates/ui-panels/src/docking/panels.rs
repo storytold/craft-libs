@@ -136,6 +136,12 @@ pub trait DockPanels<P> {
         None
     }
 
+    /// The hint the host gives a divider `source` (between docked groups, a column's edge, a split's handle), shown
+    /// as its tooltip and read as its access description; the default has none.
+    fn source_hint(&self, _source: &super::sources::SourceKind<P>) -> Option<crate::runtime::env::Label> {
+        None
+    }
+
     /// The script name the host gives the panel-menu button of the group whose active panel is `panel`; the default has
     /// none.
     fn menu_key(&self, _panel: &P) -> Option<std::sync::Arc<str>> {

@@ -2346,12 +2346,14 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let mut revision = MemoKey::new();
         at.frames.key(&mut revision);
         body_only.key(&mut revision);
-        // The split dividers carry the host's keys, which the area asks for each divider it reports.
+        // The split dividers carry the host's keys and hints, which the area asks for each divider.
         let host = self.panels;
         let source_key = |kind: &SourceKind<P>| host.borrow().source_key(kind);
-        let area = SplitArea::new(at.label.clone(), Bind::given(scene.layout.clone()), rules, revision.finish()).source_key(&source_key).show(
-            ui,
-            |ui, split| {
+        let source_hint = |kind: &SourceKind<P>| host.borrow().source_hint(kind);
+        let area = SplitArea::new(at.label.clone(), Bind::given(scene.layout.clone()), rules, revision.finish())
+            .source_key(&source_key)
+            .source_hint(&source_hint)
+            .show(ui, |ui, split| {
                 DockTargets::<P>::register_room(&ctx, scene.dock, split.rect);
                 // The leaves of this run only: a measuring run of the area lays them out too, and registers nothing.
                 let mut leaves: Vec<(Vec<bool>, Rect)> = Vec::new();
@@ -2420,8 +2422,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 for rect in covered {
                     DockTargets::<P>::register(&ctx, scene.dock, DockSpot::Blocked, rect);
                 }
-            },
-        );
+            });
         let splits = area
             .output
             .dividers
@@ -2944,6 +2945,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             // The column's dividers carry the host's keys, which the column asks for each divider it reports.
             let host = self.panels;
             let source_key = |kind: &SourceKind<P>| host.borrow().source_key(kind);
+            let source_hint = |kind: &SourceKind<P>| host.borrow().source_hint(kind);
             let arrow = self.arrow_of(column);
             let column_id = placement_id.with("expanded column");
             let show = |ui: &mut Ui, rect: Rect, scrolling: bool, pass: &mut Self| {
@@ -2951,6 +2953,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     .id(column_id)
                     .saved_height_floors(scrolling)
                     .source_key(&source_key)
+                    .source_hint(&source_hint)
                     .edge(edge)
                     .bar(bar)
                     .arrow(arrow)
