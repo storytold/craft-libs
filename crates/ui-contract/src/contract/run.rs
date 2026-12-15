@@ -420,6 +420,7 @@ fn blank_core<'a>(
         cursor: None,
         part_cursors: Vec::new(),
         claims: Vec::new(),
+        strip_row: None,
         reveal: None,
         member_tip: None,
         header_stops: Vec::new(),
@@ -962,6 +963,9 @@ fn run_in_host(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, host_at: Option<ShowAt>, h
     // A host that runs the pass in a `Ui` of its own installs the env it gives for it; else the pass runs in the parent.
     let place = host_env.unwrap_or(p.place);
     if let Some(mut h) = sense_steps(p, ui, (host_at, place), env) {
+        let strip_env = h.strip_row.map(|(view, row)| env.derive_local(|scoped| scoped.hold_strip_row(view, row)));
+        let installed = strip_env.clone().map(|env| Env::install_for(ui, env));
+        let env = strip_env.as_ref().unwrap_or(env);
         sensing::open_host(ui);
         update_steps(p, env, &h);
         overlay_step(p, ui, env, &h);
@@ -970,6 +974,9 @@ fn run_in_host(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, host_at: Option<ShowAt>, h
         content_step(p, ui, env, &h);
         paint_over_step(p, ui, env, &h);
         report_steps(p, ui, env, &h);
+        if let Some(installed) = installed {
+            Env::restore(ui.ctx(), installed);
+        }
     }
     if let Some(ctx) = scope {
         focus::pop_scope(&ctx);
@@ -1005,8 +1012,10 @@ struct HostStep {
     member: Option<crate::runtime::env::ArenaId>,
     /// The bar line the member sits in, in the run that paints: a rule notes itself to it instead of painting.
     line: Option<Id>,
-    /// A bar's view cut the member: it shows nothing until the clip is restored.
+    /// A scroll view cut the member: it shows nothing until the clip is restored.
     cut: bool,
+    /// The fitting scroll member a descendant must reveal as a unit.
+    strip_row: Option<(crate::runtime::lazy::View, Rect)>,
     shown_clip: Rect,
     inspected: bool,
     /// The values `content_env` gave the content at step 13.
@@ -1207,7 +1216,9 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     // around them (a labelled control's pair is judged by the label step).
     let shown_clip = ui.clip_rect();
     let judged = !p.dropped && e.member() && matches!(at, ShowAt::Flow) && !scope::in_label(&ctx);
-    let cut = judged && bar_member(&ctx, env, hit, facts.rule);
+    let cut = judged && scroll_member(&ctx, env, hit, facts.rule);
+    let enclosing_row = env.view().scroll_reveal_row();
+    let strip_row = env.lazy.filter(|view| judged && enclosing_row.is_none() && view.fits_strip_row(hit)).map(|view| (view, hit));
     // A bar's line takes its rules only in the run that paints.
     let line = bar_line(env).filter(|_| judged && !crate::runtime::measure::active(&ctx));
     if cut {
@@ -1248,6 +1259,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     core.part_cursors =
         sensing::hovered_cursor(decls, &results).or_else(|| facts.role.hover_cursor().filter(|_| own_hovered).map(Into::into)).into_iter().collect();
     core.rect = rect;
+    core.strip_row = enclosing_row.or(strip_row.map(|(_, row)| row));
     core.content_rect = content_rect;
     core.flow = flow;
     // A component shows, and takes drops, as far as it paints: a node's port centred on its edge takes a wire on both
@@ -1338,6 +1350,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
         member,
         line,
         cut,
+        strip_row,
         shown_clip,
         inspected,
         values: AppValues::default(),
@@ -1607,14 +1620,16 @@ fn bar_line(env: &Env) -> Option<Id> {
     env.lazy.filter(|view| view.axes.0).map(|view| view.owner)
 }
 
-/// Judges a member of a bar's line whose hit target is `hit` (a control with the label it claims): whether its view
+/// Judges a scroll member whose hit target is `hit` (a control with the label it claims): whether its view
 /// shows it only in part. Such a member is not shown until a scroll brings it in whole; it keeps its stop, so Tab
 /// reaches it and the reveal scrolls it in. In the run that paints, a member that is not itself a `rule` is noted to
-/// the line, so the rules before it show with it or not (`draw_bar_rules`). Outside a bar's line nothing is cut.
-pub(crate) fn bar_member(ctx: &Context, env: &Env, hit: Rect, rule: bool) -> bool {
-    let Some(line) = bar_line(env) else { return false };
-    let cut = cut_by_bar_view(env, hit);
-    if !rule && !crate::runtime::measure::active(ctx) {
+/// the line, so the rules before it show with it or not (`draw_bar_rules`).
+pub(crate) fn scroll_member(ctx: &Context, env: &Env, hit: Rect, rule: bool) -> bool {
+    let cut = cut_by_scroll_view(env, hit);
+    if !rule
+        && !crate::runtime::measure::active(ctx)
+        && let Some(line) = bar_line(env)
+    {
         crate::runtime::lazy::note_line(ctx, line, LineItem::Member { cut });
     }
     cut
@@ -1663,16 +1678,16 @@ fn draw_bar_rule(ui: &Ui, rule: &LineItem) {
     painter.extend(crate::primitives::Rule::shapes(look, from, to, painter.pixels_per_point()));
 }
 
-/// Whether `rect`, in the scrolling body of a bar, lies partly outside the body's view along x. A member wider than the
-/// view shows in part, since no scroll shows it whole.
-pub(crate) fn cut_by_bar_view(env: &Env, rect: Rect) -> bool {
-    if !env.values.get::<crate::contract::InBar>().0 {
-        return false;
-    }
-    let Some(view) = env.lazy.filter(|view| view.axes.0) else { return false };
-    // Half a point: less than a pixel shows at any scale the box runs.
-    let outside = rect.min.x < view.rect.min.x - 0.5 || rect.max.x > view.rect.max.x + 0.5;
-    outside && rect.width() <= view.rect.width() + 0.5
+/// Bars show whole members horizontally. A strip-scrolled view shows whole rows vertically. A member larger
+/// than the view still shows in part so that it can be reached by scrolling.
+pub(crate) fn cut_by_scroll_view(env: &Env, rect: Rect) -> bool {
+    let Some(view) = env.lazy else { return false };
+    let room = view.rect.expand(0.5);
+    (view.fits_strip_row(rect) && (rect.top() < room.top() || rect.bottom() > room.bottom()))
+        || (view.axes.0
+            && env.values.get::<crate::contract::InBar>().0
+            && rect.width() <= view.rect.width() + 0.5
+            && (rect.left() < room.left() || rect.right() > room.right()))
 }
 
 /// Step 5's size for `input`: what the component measures plus `extent`, padded and bounded by its style.

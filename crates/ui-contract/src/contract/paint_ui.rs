@@ -312,10 +312,31 @@ impl PaintUi<'_> {
                 let ideal = run::measure_under(&mut child, &*self.ui, Some(id), craft_behavior::Proposal::Ideal, Some(&under));
                 control.max.y = control.max.y.min(control.min.y + ideal.y);
             }
-            let output = self.child_with(id, control, child, None, under.inside.clone());
+            let output = self.show_labelled_control(id, control, child, under.inside.clone(), &env, placed.scroll_row(true));
             placed.finish(&ctx);
             output
         })
+    }
+
+    fn show_labelled_control<C: Show>(
+        &mut self,
+        id: Id,
+        control: Rect,
+        child: C,
+        inside: Option<Arc<InsideLabel>>,
+        env: &Env,
+        row: Rect,
+    ) -> C::Output {
+        let Some(view) = env.lazy.filter(|view| view.whole_rows) else {
+            return self.child_with(id, control, child, None, inside);
+        };
+        let clipped = !self.ui.is_sizing_pass() && run::cut_by_scroll_view(env, row);
+        let child_env = Env::of(self.ui).derive_local(|scoped| scoped.hold_strip_row(view, row));
+        let installed = Env::install_for(self.ui, child_env);
+        let clip = if clipped { Rect::NOTHING } else { self.ui.clip_rect() };
+        let output = self.clipped(clip, |paint| paint.child_with(id, control, child, None, inside));
+        Env::restore(self.ui.ctx(), installed);
+        output
     }
 
     /// Shows a container component with its `body` at a physical rect, with id `cx.key(key)`: the container runs as

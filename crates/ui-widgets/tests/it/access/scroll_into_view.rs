@@ -2,12 +2,16 @@
 
 use craft_behavior::{DisplayOrder, ItemSource, Selection};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, Props as _, Scroll, Show as _, ShowCollection as _, ShowContainer as _};
+use craft_ui::contract::{
+    Bind, FieldLayout, Props as _, Role, STRIP_BACK, STRIP_FORWARD, Scroll, Show as _, ShowCollection as _, ShowContainer as _, SideLabel,
+};
+use craft_ui::form::SliderField;
 use craft_ui::layout_components::Stack;
 use craft_ui::list::{List, ListRow};
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::layout::Block;
 use craft_ui::testing::{Fixture, trial};
+use craft_ui::text::NumberField;
 use egui::{Id, Key, Modifiers, Rect, Vec2};
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -120,4 +124,75 @@ fn scroll_into_view_on_a_button_below_a_stacks_view_scrolls_the_stack_to_it() {
     fixture.access(AccessActionKind::ScrollIntoView, &button).settle();
     let shown = fixture.by_label("Far").expect("the button's node").rect;
     assert!(shows(view.get(), shown), "Scroll Into View brought the button into the stack's view: {shown:?} in {:?}", view.get());
+}
+
+#[trial]
+fn scroll_into_view_reveals_a_control_and_its_caption_between_strips() {
+    let mut fixture = strip_field();
+    let bottom = fixture.by_label("Bottom").expect("the bottom button's node");
+    fixture.access(AccessActionKind::ScrollIntoView, &bottom).settle();
+    assert!(!paints_caption(&mut fixture), "the caption starts above the scrolling view");
+    let target = fixture.by_label(CAPTION).expect("the control's labelled node");
+    fixture.access(AccessActionKind::ScrollIntoView, &target).settle();
+    assert!(paints_caption(&mut fixture), "revealing the control also reveals its caption");
+}
+
+#[trial]
+fn scroll_into_view_on_the_caption_reveals_its_strip_row() {
+    let mut fixture = strip_field();
+    assert!(!paints_caption(&mut fixture), "the caption starts below the scrolling view");
+    let caption =
+        fixture.by_role(Role::LABEL).into_iter().find(|target| fixture.tree().name_of(target.node) == Some(CAPTION)).expect("the caption's node");
+    fixture.access(AccessActionKind::ScrollIntoView, &caption).settle();
+    assert!(paints_caption(&mut fixture), "revealing the caption also reveals its control's row");
+}
+
+#[trial]
+fn scrolling_to_a_number_field_reveals_its_stacked_slider_between_strips() {
+    let stack = Id::NULL.with("strip-scroll");
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().fill_width().room_height(120.0).show(ui, |ui, _| {
+            Stack::new().id(stack).fill_width().scroll(Scroll::vertical().strips()).show(ui, |ui, _| {
+                Block::new(Vec2::new(100.0, 200.0)).show(ui);
+                SliderField::new("Strength", Bind::given(50.0), 0.0..=100.0).show(ui);
+                Block::new(Vec2::new(100.0, 200.0)).show(ui);
+            });
+        });
+    });
+    fixture.room(Vec2::new(300.0, 220.0)).settle();
+    let back = fixture.part_rect(stack, STRIP_BACK).expect("the upper strip");
+    let forward = fixture.part_rect(stack, STRIP_FORWARD).expect("the lower strip");
+    let view = Rect::from_min_max(back.left_bottom(), forward.right_top());
+    let field = fixture.by_role(Role::SPIN_BUTTON).first().copied().expect("the number field");
+    let slider = fixture.by_role(Role::SLIDER).first().copied().expect("the slider");
+    assert!(!shows(view, slider.rect), "the slider starts below the scroll view");
+    fixture.access(AccessActionKind::ScrollIntoView, &field).settle();
+    let slider = fixture.target(slider.node).expect("the slider after scrolling");
+    assert!(shows(view, slider.rect), "revealing the number field also reveals its stacked slider");
+}
+
+const CAPTION: &str = "Target caption";
+
+fn strip_field() -> Fixture {
+    let mut fixture = Fixture::new(|ui| {
+        Stack::new().fill_width().room_height(120.0).show(ui, |ui, _| {
+            Stack::new().fill_width().scroll(Scroll::vertical().strips()).show(ui, |ui, cx| {
+                Block::new(Vec2::new(100.0, 200.0)).show(ui);
+                let side = SideLabel::new().layout(FieldLayout::Above);
+                cx.labelled(ui, "target", CAPTION.into(), side, NumberField::new("Target value", Bind::given(Some(10.0))));
+                Block::new(Vec2::new(100.0, 200.0)).show(ui);
+                Button::new("Bottom").show(ui);
+            });
+        });
+    });
+    fixture.room(Vec2::new(300.0, 220.0)).settle();
+    fixture
+}
+
+fn paints_caption(fixture: &mut Fixture) -> bool {
+    fixture.frame_clipped_shapes().iter().any(|(clip, shape)| {
+        clip.is_positive()
+            && clip.intersects(shape.visual_bounding_rect())
+            && matches!(shape, egui::Shape::Text(text) if text.galley.job.text.starts_with(CAPTION))
+    })
 }

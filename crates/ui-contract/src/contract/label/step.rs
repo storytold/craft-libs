@@ -112,14 +112,25 @@ pub(crate) struct LeafPlaced {
     pub control: Rect,
     /// The label's rect; `Rect::NOTHING` for a hidden label.
     pub label: Rect,
+    trailing: Rect,
     scope: Id,
 }
 
 impl LeafPlaced {
+    /// Bounds of the control and its label for scroll clipping and reveal.
+    pub(crate) fn scroll_row(&self, whole_rows: bool) -> Rect {
+        scroll_row(self.label, self.control, self.trailing, whole_rows)
+    }
+
     /// Closes the label scope after the child ran.
     pub(crate) fn finish(self, ctx: &egui::Context) {
         scope::finish(ctx, self.scope, None);
     }
+}
+
+fn scroll_row(label: Rect, control: Rect, trailing: Rect, whole_rows: bool) -> Rect {
+    let row = label.union(control);
+    if whole_rows { row.union(trailing) } else { row }
 }
 
 /// The label step for one leaf child, decided: measures the child's narrowest width and decides where the label, with
@@ -142,7 +153,7 @@ pub(crate) fn show_leaf(ui: &mut Ui, env: &Env, at: &LeafLabel<'_>, decided: Dec
     let size = trailing.as_ref().map_or(Vec2::ZERO, |trailing| trailing.size);
     let input = leaf_input(env, at, at.row.translate(Vec2::new(0.0, down)), decided.facts, size);
     let placed = show(ui, env, &input, decided.moved(down), trailing);
-    LeafPlaced { control: placed.control, label: placed.label, scope: input.scope }
+    LeafPlaced { control: placed.control, label: placed.label, trailing: placed.trailing, scope: input.scope }
 }
 
 /// What a label step reads of its control before it decides.
@@ -310,11 +321,14 @@ fn show(ui: &mut Ui, env: &Env, input: &LabelIn<'_>, decided: Decided, trailing:
     // The label without its reset dot, which keeps its own press. The gap before the dot stays with the label, so a
     // control that claims the label takes a press there.
     let (_, unslotted) = Flow::new(placed.label, rtl).take_end(reset_cell(env, slot));
-    // A label shows with the control it names: where a bar's view shows the two only in part, neither shows.
-    if crate::contract::run::cut_by_bar_view(env, placed.label.union(placed.control)) {
+    // A label and its control show together when the scroll view has room for the whole row or bar member.
+    let strip_view = env.lazy.filter(|view| view.whole_rows);
+    let row = scroll_row(placed.label, placed.control, placed.trailing, strip_view.is_some());
+    let cut = crate::contract::run::cut_by_scroll_view(env, row);
+    if cut {
         kids.set_clip_rect(Rect::NOTHING);
     }
-    let shown = Props::id(leaf, label_id).show_at(&mut kids, placed.label);
+    let shown = show_strip_row(&mut kids, strip_view, row, |kids| Props::id(leaf, label_id).show_at(kids, placed.label));
     Env::restore(&ctx, installed);
     if let Some(fact) = reset.filter(|_| shown.double_click || shown.dot_click) {
         keys::route_whole_reset(&ctx, fact.control);
@@ -322,7 +336,14 @@ fn show(ui: &mut Ui, env: &Env, input: &LabelIn<'_>, decided: Decided, trailing:
     // The content belongs to the label, not to the controls it names, so it shows before the scope opens. It also
     // shows before the control, so a control that claims the label lies over it and takes its presses.
     if let Some(trailing) = trailing {
-        (trailing.show)(ui, placed.trailing);
+        let clip = ui.clip_rect();
+        if strip_view.is_some() && cut {
+            ui.set_clip_rect(Rect::NOTHING);
+        }
+        show_strip_row(ui, strip_view, row, |ui| (trailing.show)(ui, placed.trailing));
+        if strip_view.is_some() && cut {
+            ui.set_clip_rect(clip);
+        }
     }
     let label = field_label(env, input, label_id, placed.label);
     let linked = label.is_link;
@@ -333,6 +354,13 @@ fn show(ui: &mut Ui, env: &Env, input: &LabelIn<'_>, decided: Decided, trailing:
         scope::offer_claim(&ctx, unslotted.rect());
     }
     placed
+}
+
+/// Lets a caption or its trailing content ask to reveal the same strip row as the control.
+fn show_strip_row<R>(ui: &mut Ui, view: Option<crate::runtime::lazy::View>, row: Rect, show: impl FnOnce(&mut Ui) -> R) -> R {
+    let Some(view) = view else { return show(ui) };
+    let env = Env::of(ui).derive_local(|scoped| scoped.hold_strip_row(view, row));
+    Env::run_in(ui, env, show)
 }
 
 /// Whether a row shown in `flow` is a row of a vertical flow, not a member of a row's line. The first child of an
@@ -452,12 +480,22 @@ fn flow_leaf_row<C: Show>(
         report_after_reach(ui.ctx(), &env, &side, (avail, control), extent);
     }
     // The child runs under the inside label its measures saw.
-    let inside = under.inside.clone().map(|inside| env.derive_local(|scoped| scoped.inside_label = Some(inside as crate::runtime::env::Held)));
+    let strip_view = env.lazy.filter(|view| view.whole_rows);
+    let row = placed.scroll_row(strip_view.is_some());
+    let inside = (under.inside.is_some() || strip_view.is_some()).then(|| {
+        env.derive_local(|scoped| {
+            if let Some(inside) = under.inside.clone() {
+                scoped.inside_label = Some(inside as crate::runtime::env::Held);
+            }
+            if let Some(view) = strip_view {
+                scoped.hold_strip_row(view, row);
+            }
+        })
+    });
     let installed = inside.clone().map(|inside| Env::install_for(ui, inside));
-    // The control and its label are one member of a bar's line: judged together, and hidden together, as the label
-    // step hid the label.
+    // Judge the control and its label as one scroll member, as the label step did.
     let shown_clip = ui.clip_rect();
-    let cut = !ui.is_sizing_pass() && crate::contract::run::bar_member(ui.ctx(), &env, placed.label.union(placed.control), false);
+    let cut = !ui.is_sizing_pass() && crate::contract::run::scroll_member(ui.ctx(), &env, row, false);
     if cut {
         ui.set_clip_rect(Rect::NOTHING);
     }

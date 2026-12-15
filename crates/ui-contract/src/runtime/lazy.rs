@@ -69,6 +69,8 @@ pub(crate) struct View {
     pub(crate) content: Rect,
     /// The axes the area scrolls along (x, y).
     pub(crate) axes: (bool, bool),
+    /// The view has scroll strips and only shows whole rows where they fit.
+    pub(crate) whole_rows: bool,
     pub(crate) rtl: bool,
     /// The content runs in a unit its row counts in no room along x (`layout::counts_in_no_room`): what the view shows
     /// bounds nothing there.
@@ -76,6 +78,11 @@ pub(crate) struct View {
 }
 
 impl View {
+    /// Whether this strip view can show the entire row in one position.
+    pub(crate) fn fits_strip_row(self, row: Rect) -> bool {
+        self.whole_rows && row.height() <= self.rect.height() + 0.5
+    }
+
     /// How far `rect` starts from the content's start edge, along each axis.
     pub(crate) fn start_of(&self, rect: Rect) -> Vec2 {
         let x = if self.rtl { self.content.max.x - rect.max.x } else { rect.min.x - self.content.min.x };
@@ -1004,9 +1011,9 @@ pub(crate) fn settled(
     // read and the commands queued for its instances are read outside the store.
     let (size, fills, content_fills, handed, content_facts, Moved { shift, with_clip }, settled) = settled?;
     let rect = shift.rect(settled.rect);
-    // The scroll view a nested child decided by: the run's, moved with the record, while the clip moved with it; a run
-    // that lay wholly in its clip ran every nested child, which holds at any view.
-    let view = place.and_then(|_| with_clip.then(|| (settled.view.map(|ran| ran.moved(shift.offset)), view)));
+    // A strip view makes a whole-row visibility decision even for a run that fits in its old clip.
+    let strips = settled.view.is_some_and(|view| view.whole_rows) || view.is_some_and(|view| view.whole_rows);
+    let views = place.and_then(|_| (with_clip || strips).then(|| (settled.view.map(|ran| ran.moved(shift.offset)), view)));
     let shown = shift.rect(settled.place.interactive_rect(settled.rect)).intersect(shift.clip);
     // The rects the run left to content shown after it, moved with the record.
     let holes: Vec<Rect> = settled.record.facts.holes.iter().map(|hole| hole.rect.translate(shift.offset)).collect();
@@ -1014,7 +1021,8 @@ pub(crate) fn settled(
         || dragged_widget(ctx, &settled, dragged, &holes)
         || pointer_reaches(ctx, &settled, shown, shift.offset, &holes)
         || crate::runtime::memory::ended_since(ctx, &settled.record.facts.owners, settled.lives)
-        || moved(ctx, &settled, view)
+        || (strips && views.is_some_and(|(before, after)| before != after))
+        || moved(ctx, &settled, views)
     {
         if real {
             write(ctx, id, |store, pass_nr, _| {

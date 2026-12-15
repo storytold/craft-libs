@@ -1935,6 +1935,12 @@ impl BodyHooks<'_> {
         plan.body_env = Some(plan.line_env.derive_local(|scoped| {
             self.scope_body(scoped, props, id, BodyScope { room, real, content_column, scroll, label_width, beside, layout: layout_id });
             scoped.inside_label = inside.map(|inside| inside as crate::runtime::env::Held);
+            if props.label.is_some()
+                && props.transform.is_none()
+                && let Some(view) = env.lazy.filter(|view| view.whole_rows)
+            {
+                scoped.hold_strip_row(view, plan.rect);
+            }
             scoped.cell_fills = cell_fills;
             if footer_slot.is_some() {
                 scoped.footer_slot = footer_slot;
@@ -2139,6 +2145,7 @@ impl BodyHooks<'_> {
             rect: seen.translate(shift),
             content: max,
             axes: (scroll.horizontal_on(), scroll.vertical_on()),
+            whole_rows: shows != at,
             rtl,
             no_room_x: false,
         };

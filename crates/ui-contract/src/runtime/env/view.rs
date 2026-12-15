@@ -60,6 +60,11 @@ impl<'a> EnvView<'a> {
         self.scoped.scroll_owner.map(|owner| owner.id)
     }
 
+    /// The whole labelled row a strip-scrolled body reveals for focus or an accessibility request.
+    pub(crate) fn scroll_reveal_row(&self) -> Option<egui::Rect> {
+        self.scoped.scroll_reveal_row.filter(|(owner, _)| Some(*owner) == self.scroll_owner()).map(|(_, row)| row)
+    }
+
     pub(crate) fn fallback_collection(&self) -> Option<Id> {
         self.scoped.fallback_collection
     }
