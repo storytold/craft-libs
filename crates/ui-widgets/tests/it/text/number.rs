@@ -741,7 +741,7 @@ fn a_root_layer_popup_slider_accounts_for_the_medium_thumb() {
                 field(ui);
             }
         });
-        fixture.root_value(LayerSize::Root).room(Vec2::new(480.0, 100.0)).settle();
+        fixture.root_value(LayerSize::Root).room(Vec2::new(480.0, 400.0)).settle();
         let arrow = fixture.by_role(Role::BUTTON).first().expect("the number field's slider button").center();
         let button = *fixture.by_role(Role::BUTTON).first().expect("the number field's slider button");
         fixture.click(&button).settle();
@@ -769,6 +769,7 @@ fn changing_popup_slider_placement_while_open_repositions_the_track() {
     let place = Rc::new(Cell::new(PopupSliderPlace::FieldAligned));
     let shown_place = Rc::clone(&place);
     let mut fixture = Fixture::new(move |ui| {
+        ui.add_space(200.0);
         NumberField::new("Opacity", Bind::given(Some(75.0)))
             .range(0.0..=100.0)
             .popup_slider(0.0..=100.0)
