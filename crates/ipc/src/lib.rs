@@ -22,6 +22,10 @@ pub mod payload;
 pub mod record;
 pub mod refresh;
 pub mod server;
+/// Optional control messages for native resources shared by two peers.
+pub mod surface {
+    pub mod vulkan;
+}
 pub mod trust;
 pub mod watch;
 pub mod wire;
