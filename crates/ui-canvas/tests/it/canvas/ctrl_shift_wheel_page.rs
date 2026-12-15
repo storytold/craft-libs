@@ -62,9 +62,9 @@ fn ctrl_shift_wheel_pages_sideways_with_a_sixteen_point_overlap() {
 #[trial]
 fn ctrl_shift_page_scrolling_preserves_other_mouse_wheel_gestures() {
     for os in [Platform::Windows, Platform::Linux] {
+        // Ctrl and a horizontal Ctrl+Shift wheel keep their one sideways line.
         for (delta, modifiers) in [
             (Vec2::new(0.0, -1.0), Modifiers::CTRL | Modifiers::COMMAND),
-            (Vec2::new(0.0, -1.0), Modifiers::SHIFT),
             (Vec2::new(-1.0, 0.0), Modifiers::CTRL | Modifiers::COMMAND | Modifiers::SHIFT),
         ] {
             let mut options = NavigationOptions::default();
@@ -73,10 +73,22 @@ fn ctrl_shift_page_scrolling_preserves_other_mouse_wheel_gestures() {
             let (mut fixture, view) = rig(os, 1456.0, 1.0, options);
             let before = view.get();
             wheel(&mut fixture, &view, delta, modifiers, MouseWheelSource::Wheel);
-            assert!((view.get().center.x - before.center.x - 16.0).abs() < 1e-3);
+            assert!((view.get().center.x - before.center.x - 16.0).abs() < 1e-3, "{os:?} {modifiers:?}");
             assert_eq!(view.get().center.y, before.center.y);
             assert_eq!(view.get().zoom, before.zoom);
         }
+        // Shift alone keeps its own page down the canvas (photocraft#12029,
+        // `wheel_shift_page::shift_with_a_wheel_notch_over_the_canvas_pages_it_by_its_height_less_one_line`).
+        let mut options = NavigationOptions::default();
+        options.ctrl_wheel_sideways = true;
+        options.ctrl_shift_wheel_pages = true;
+        let (mut fixture, view) = rig(os, 1456.0, 1.0, options);
+        let before = view.get();
+        wheel(&mut fixture, &view, Vec2::new(0.0, -1.0), Modifiers::SHIFT, MouseWheelSource::Wheel);
+        let page = f64::from(before.rect.height()) - 16.0;
+        assert!((view.get().center.y - before.center.y - page).abs() < 1e-3, "{os:?}: Shift + wheel pages down: {before:?} -> {:?}", view.get());
+        assert_eq!(view.get().center.x, before.center.x);
+        assert_eq!(view.get().zoom, before.zoom);
     }
 }
 
