@@ -81,6 +81,21 @@ fn field_results_keep_break_clear() {
     }
 }
 
+/// `ASK` and `SET` never show their result: a clearing break in it doesn't turn the field into a
+/// range, which would put the result in the paragraph's text.
+#[test]
+fn a_clearing_break_keeps_ask_and_set_results_hidden() {
+    for instr in ["SET name other", "ask name other"] {
+        let body = format!(r#"<w:fldSimple w:instr=" {instr} "><w:r><w:t>A</w:t><w:br w:clear="none"/><w:t>B</w:t></w:r></w:fldSimple>"#);
+        let mut d = craft_docx::read(&package(&body)).unwrap();
+        for generation in 0..2 {
+            let p = d.body.iter().find_map(|b| b.as_para()).unwrap();
+            assert!(!p.text.contains(['A', 'B']), "generation {generation}: {instr} shows {:?}", p.text);
+            d = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
+        }
+    }
+}
+
 /// A paragraph started by Enter right after a clearing break gets a mark that clears nothing, so
 /// a line break typed there later doesn't clear floats.
 #[test]
