@@ -402,9 +402,15 @@ impl<'a> Imp<'a, '_, '_> {
         let src = child(n, "media-rep").and_then(|m| m.attribute("src")).or_else(|| n.attribute("src"));
         let fmt = n.attribute("format").and_then(|f| self.formats.get(f)).copied();
         let mut has_video = flag(n, "hasVideo").unwrap_or(false);
-        let has_audio = flag(n, "hasAudio").unwrap_or(false);
+        let audio_flag = flag(n, "hasAudio");
+        let mut has_audio = audio_flag.unwrap_or(false);
         if !has_video && !has_audio {
-            has_video = kind_from_ext(src.unwrap_or(&name)) != MediaKind::AudioOnly;
+            // An asset with neither flag is guessed from its extension; audio must then be set too,
+            // or the clip has no kind and drops off the timeline. An explicit `hasAudio="0"` stays
+            // authoritative: only an omitted audio flag is inferred.
+            let audio_ext = kind_from_ext(src.unwrap_or(&name)) == MediaKind::AudioOnly;
+            has_audio = audio_flag.is_none() && audio_ext;
+            has_video = !audio_ext;
         }
         let start = attr_time(n, "start").unwrap_or(Tick::ZERO);
         let rate = fmt.map(|f| f.0).unwrap_or_default();
@@ -938,7 +944,13 @@ impl<'a> Imp<'a, '_, '_> {
             }
             _ => None,
         };
-        let (speed, reverse, hold, src_base) = time_map(el, local_start);
+        let (speed, reverse, hold, src_base) = time_map(el, local_start).unwrap_or_else(|| {
+            self.report.warn_limited(
+                self.report_limit,
+                format!("FCPXML clip \"{name}\" has a timeMap with no time between its first and last points; imported at normal speed"),
+            );
+            (1.0, false, false, local_start)
+        });
         if let Some((item, origin, has_v, has_a)) = media
             && dur > Tick::ZERO
         {
@@ -1197,12 +1209,13 @@ fn parse_db(v: &str) -> f64 {
     s.trim().parse().unwrap_or(0.0)
 }
 
-/// (speed, reverse, freeze, source time at the element's local start) from a `timeMap`.
-fn time_map(el: Node, local_start: Tick) -> (f64, bool, bool, Tick) {
-    let Some(tm) = child(el, "timeMap") else { return (1.0, false, false, local_start) };
+/// (speed, reverse, freeze, source time at the element's local start) from a `timeMap`, or `None`
+/// when its first and last points share a time, so it gives no speed.
+fn time_map(el: Node, local_start: Tick) -> Option<(f64, bool, bool, Tick)> {
+    let Some(tm) = child(el, "timeMap") else { return Some((1.0, false, false, local_start)) };
     let pts: Vec<(Tick, Tick)> = children(tm, "timept").filter_map(|p| Some((attr_time(p, "time")?, attr_time(p, "value")?))).collect();
     if pts.len() < 2 {
-        return (1.0, false, false, pts.first().map(|p| p.1).unwrap_or(local_start));
+        return Some((1.0, false, false, pts.first().map(|p| p.1).unwrap_or(local_start)));
     }
     let (t0, v0) = pts[0];
     let (t1, v1) = pts[pts.len() - 1];
@@ -1210,17 +1223,25 @@ fn time_map(el: Node, local_start: Tick) -> (f64, bool, bool, Tick) {
     let dv = (v1 - v0).0 as f64;
     let at_start = |s: f64| v0 + Tick(((local_start - t0).0 as f64 * s).round() as i64);
     if dv == 0.0 {
-        return (1.0, false, true, v0);
+        return Some((1.0, false, true, v0));
     }
     let s = (dv / dt * 1_000_000.0).round() / 1_000_000.0;
+    // No time between the ends gives an infinite speed, which a saved project cannot hold.
+    if !s.is_finite() {
+        return None;
+    }
+    // Too slow to tell from zero at the precision kept: a freeze, like values that do not change.
+    if s == 0.0 {
+        return Some((1.0, false, true, v0));
+    }
     if s < 0.0 {
         // Reverse: source runs from v0 down; our source_in is the lowest source time used.
         let speed = -s;
         let hi = at_start(s);
         let len = (t1 - local_start).max(Tick::ZERO);
-        return (speed, true, false, hi - scaled(len, speed));
+        return Some((speed, true, false, hi - scaled(len, speed)));
     }
-    (s, false, false, at_start(s))
+    Some((s, false, false, at_start(s)))
 }
 
 // ---------------------------------------------------------------------------------------------

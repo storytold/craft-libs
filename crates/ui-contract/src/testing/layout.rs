@@ -57,6 +57,11 @@ pub fn entry_id(ui: &Ui, key: &'static str) -> Id {
     sub(ui.scope_id(), key)
 }
 
+/// How many fill counts of sharing bodies the measuring sweeps of `ctx`'s passes left open.
+pub fn open_fill_counts(ctx: &egui::Context) -> usize {
+    crate::layout::body::open_fill_counts(ctx)
+}
+
 /// Shows `text` wrapped to the available width of a sizing slot, for `measure_slot` trials.
 pub fn wrapped_text(ui: &mut Ui, text: &str) {
     fixture::wrapped_text(ui, text);
@@ -138,9 +143,19 @@ pub fn allocate(ui: &mut Ui, size: Vec2) -> egui::Rect {
     crate::runtime::egui::alloc::space(ui, size)
 }
 
+/// The owner of scrolling and document focus inherited by a component from its containing body.
+pub fn scroll_owner(env: &crate::runtime::env::EnvView<'_>) -> Option<Id> {
+    env.scroll_owner()
+}
+
 /// The innermost scroll area `ui` lays content out for, as the area keys its scroll state.
 pub fn scroll_area(ui: &Ui) -> Option<Id> {
     crate::runtime::env::Env::of(ui).view().lazy_view().map(|view| view.owner)
+}
+
+/// The visible content rect of the innermost scroll area, excluding scrollbar lanes and scroll strips.
+pub fn scroll_view(ui: &Ui) -> Option<egui::Rect> {
+    crate::runtime::env::Env::of(ui).view().lazy_view().map(|view| view.rect)
 }
 
 /// The child the scroll position of the scroll area `area` ([`scroll_area`]) is named by: the first child at or after

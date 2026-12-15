@@ -14,7 +14,7 @@ use crate::choice::Segmented;
 use crate::contract::Gap;
 use crate::contract::{
     Bind, CollectionEvent, ColumnEvent, ColumnSort, ColumnSpec, Entry, LeastWidth, NoValue, Outcome, Props as _, Remember as _, Scroll, SelectMode,
-    Show as _, ShowCollection as _, ShowContainer as _, clicked,
+    Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked,
 };
 use crate::dialog::{Dialog, DialogId, DialogOutput, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
 use crate::display::{Divider, Picture, PictureSize, Shade, Text};
@@ -22,13 +22,14 @@ use crate::layout::RowAlign;
 use crate::layout_components::{Row, Stack};
 use crate::list::{ListRow, ThumbSize};
 use crate::pickers::Select;
+use crate::primitives::HAlign;
 use crate::runtime::env::{Env, Label};
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::words::CommonWords;
 use crate::sections::{DialogRole, FooterButton};
 use crate::style::TypeRole;
 use crate::table::Table;
-use crate::tabs::{Tab, TabKind, TabStrip};
+use crate::tabs::{DialogTabLook, Tab, TabKind, TabStrip};
 use crate::text::SelectableText;
 use contributors::{Writer, sorted_indices};
 use craft_behavior::{ColumnKey, ColumnWidth, EditEvent, IconId, Mixed, SelectionChange, keyed};
@@ -131,10 +132,24 @@ pub enum AboutLayout {
     /// link and then the other links in their order, the built-with line as a faint caption, the links set apart from
     /// the lines above and below them by the item gap; Close closes.
     Listed,
-    /// One centred column, as DeckCraft's About: the mark large, the app's name as a heading and the version muted
-    /// under it; then each line of the blurb; then the community link and the other links, one to a line; then the
-    /// built-with line as a faint caption, the four blocks set apart by the item gap; Close closes.
+    /// One column, as DeckCraft's About: the mark large, the app's name as a heading and the version muted under it;
+    /// then each line of the blurb; then the community link and the other links, one to a line; then the built-with
+    /// line as a faint caption, the four blocks set apart by the item gap; Close closes. [`AboutColumn`] says how the
+    /// column's lines stand.
     Column,
+}
+
+/// How [`AboutLayout::Column`]'s lines stand ([`AboutDialog::column`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum AboutColumn {
+    /// Every line centred, the mark large, the community link and the other links as links.
+    #[default]
+    Centred,
+    /// From the start edge, one block under another in a dialog as wide as its content: the app's mark, the name as a
+    /// heading with the version and the blurb under it, the community button across the body, the links one to a line
+    /// with their icons, the built-with line as a faint caption. FilmCraft's About, as production drew it.
+    Start,
 }
 
 /// A tab the app adds after Models and Licenses: a name for the hosted dialog's `tab` field, a title and a body.
@@ -228,8 +243,8 @@ pub struct AboutOutput {
     pub response: Response,
     /// How the dialog closed in this pass; `None` while it stays open.
     pub closed: Option<CloseReason>,
-    /// The URL of the link, the community button or the contributor activated in this pass. The dialog never opens
-    /// it: the app does.
+    /// The URL of the link, the community button or the contributor activated in this pass. The dialog opens it
+    /// itself only under [`open_links`](AboutDialog::open_links); otherwise the app does.
     pub link: Option<String>,
 }
 
@@ -245,11 +260,13 @@ impl Outcome for AboutOutput {
 ///
 /// - **About.** The app's mark when it has one, the blurb, the version, the community button and the link row
 ///   centred, then "Part of" with the suite's logo when it has one, the built-with line faint; or, with
-///   [`AboutLayout::Listed`], the name, version, blurb and links one to a line, and Close for OK.
+///   [`AboutLayout::Listed`], the name, version, blurb and links one to a line, and Close for OK; or, with
+///   [`AboutLayout::Column`], the mark, name, version and blurb, the community button and the links one to a line,
+///   and Close.
 /// - **Contributors.** Show (Username, Display name, Real name), Sort (the list, with a button to reverse) and View
-///   (Grab bag or Table). The grab bag flows the names as links: a click reports the contributor's profile URL as the
-///   link (nothing for one without a profile), and the link's tooltip is the summary. The table has every figure; a
-///   header press sorts by its column, activating a row (Enter or a double click) reports the profile URL, and the
+///   (Grab bag or Table). The grab bag flows the names as links to contributor profiles, when available, and the
+///   link's tooltip is the summary. The table has every figure; a
+///   header press sorts by its column, activating a row (Enter or a double click) opens the profile URL, and the
 ///   row's tooltip is the summary.
 /// - **Models.** A table of the credited models with their commits, share of all commits and lines.
 /// - **Licenses.** Shown only when the app gives [`AboutLicense`]s ([`licenses`](AboutDialog::licenses)): a License
@@ -260,7 +277,8 @@ impl Outcome for AboutOutput {
 ///
 /// The name mode, the sort order, the view and the picked license are kept in the dialog's container while it is open,
 /// and so is the tab unless [`tab`](AboutDialog::tab) binds it. Links are reported in [`AboutOutput::link`] and never
-/// opened from here. Enter and Escape close the dialog.
+/// opened from here, unless [`open_links`](AboutDialog::open_links) has the dialog open them itself. Enter and Escape
+/// close the dialog.
 #[must_use = "show the dialog with `show`"]
 #[derive(crate::contract::Pattern, crate::contract::Props)]
 pub struct AboutDialog<'a> {
@@ -281,17 +299,34 @@ pub struct AboutDialog<'a> {
     /// How the About tab lays out the info, and the footer button that goes with it.
     #[prop]
     layout: AboutLayout,
+    /// How the column layout's lines stand ([`AboutLayout::Column`]).
+    #[prop]
+    column: AboutColumn,
+    /// Whether the dialog opens an activated link itself (`request_open`); off by default, when the app opens the
+    /// link it reads from [`AboutOutput::link`]. A link is reported either way.
+    #[prop]
+    open_links: bool,
 }
 
 impl<'a> AboutDialog<'a> {
     /// The dialog over `info` and `credits`, opening on the About tab.
     pub fn new(info: &'a AboutInfo, credits: &'a Credits) -> Self {
-        AboutDialog { info, credits, open: None, tab: None, licenses: None, app_tabs: None, layout: AboutLayout::default() }
+        AboutDialog {
+            info,
+            credits,
+            open: None,
+            tab: None,
+            licenses: None,
+            app_tabs: None,
+            layout: AboutLayout::default(),
+            column: AboutColumn::default(),
+            open_links: false,
+        }
     }
 
     /// Shows the dialog.
     pub fn show(self, ui: &mut Ui) -> AboutOutput {
-        let AboutDialog { info, credits, open, tab, licenses, mut app_tabs, layout } = self;
+        let AboutDialog { info, credits, open, tab, licenses, mut app_tabs, layout, column, open_links } = self;
         let licenses = licenses.unwrap_or_default();
         // The strip shows the titles while the body draws a tab, so it reads its own copy of them.
         let app_titles: Vec<Label> = app_tabs.as_deref().unwrap_or_default().iter().map(|app| app.title.clone()).collect();
@@ -301,11 +336,11 @@ impl<'a> AboutDialog<'a> {
         let dates = env.dates();
         let writer = Writer { format: env.format(), dates: &dates, words: &words };
         let title = Label::from(words.title.fill(&[("app", info.app_name.as_str())]));
-        let shown = Shown { words: &words, writer: &writer, info, credits, licenses, layout };
+        let link = RefCell::new(None);
+        let shown_at = Shown { words: &words, writer: &writer, info, credits, licenses, layout, column, wide: false, open_links, link: &link };
 
         let mut tab = tab;
         let view = RefCell::new(View::default());
-        let link = RefCell::new(None);
         let button = match layout {
             AboutLayout::Centred => common.ok.clone(),
             AboutLayout::Listed | AboutLayout::Column => words.close.clone(),
@@ -314,7 +349,9 @@ impl<'a> AboutDialog<'a> {
         if let Some(open) = open {
             dialog = dialog.opened(open);
         }
-        // The listed layout is a wide dialog, as WordCraft's About, whose tabs hold the credit tables.
+        // The listed layout is a wide dialog, as WordCraft's About, whose tabs hold the credit tables. The column
+        // layout is narrow on its About tab and as wide on the tabs that hold a table or a license text, as
+        // FilmCraft's production sized it: its body asks for that width in the pass that shows the tab.
         if layout == AboutLayout::Listed {
             dialog = dialog.least_width(LeastWidth::WideDialog);
         }
@@ -330,6 +367,7 @@ impl<'a> AboutDialog<'a> {
             // The column layout is as narrow as its About tab, as DeckCraft's; its credit tables open as wide as the
             // listed layout's, so their toolbars and columns show whole.
             let credits = layout == AboutLayout::Column && matches!(kept.tab, AboutTab::Contributors | AboutTab::Models | AboutTab::Licenses);
+            let shown = Shown { wide: layout == AboutLayout::Listed || credits, ..shown_at };
             *view.borrow_mut() = kept;
             // The section gap sets the tab strip apart from the shown tab's content.
             let body = Stack::new().gap(Gap::Section).header(|ui, _| shown.tabs(ui, &title, &app_titles, &view)).fill_width();
@@ -341,14 +379,14 @@ impl<'a> AboutDialog<'a> {
                     _ => None,
                 };
                 match (tab, app) {
-                    (AboutTab::Contributors, _) => shown.contributors(ui, &view, &link),
+                    (AboutTab::Contributors, _) => shown.contributors(ui, &view),
                     (AboutTab::Models, _) => shown.models(ui),
                     (AboutTab::Licenses, _) if !shown.licenses.is_empty() => shown.licenses(ui, &view),
                     (AboutTab::App(_), Some(app)) => {
                         Stack::new().scroll(Scroll::vertical()).fill().show(ui, |ui, _| (app.body)(ui));
                     }
                     // An app tab past the given ones, and Licenses without licenses, show About.
-                    _ => shown.about(ui, &link),
+                    _ => shown.about(ui),
                 }
             });
             let picked = view.borrow().tab;
@@ -373,9 +411,27 @@ struct Shown<'s> {
     credits: &'s Credits,
     licenses: &'s [AboutLicense],
     layout: AboutLayout,
+    column: AboutColumn,
+    /// The dialog is at its wide size this pass: a table measured at the narrow size measures again.
+    wide: bool,
+    /// Whether an activated link is opened here as well as reported.
+    open_links: bool,
+    /// The link activated in this pass, reported in [`AboutOutput::link`].
+    link: &'s RefCell<Option<String>>,
 }
 
 impl Shown<'_> {
+    /// A link, the community button or a contributor was activated: report its URL (`None` for a contributor without a
+    /// profile) and, under `open_links`, open it.
+    fn activate(&self, ui: &Ui, url: Option<&str>) {
+        if self.open_links
+            && let Some(url) = url
+        {
+            craft_ui::runtime::open::request_open(ui.ctx(), craft_ui::runtime::open::OpenRequest::url(url, true));
+        }
+        *self.link.borrow_mut() = url.map(str::to_owned);
+    }
+
     /// The tab strip: the three built in, Licenses when there are licenses, then one per app tab titled `app`. A pick
     /// of a tab is kept in `view`.
     fn tabs(&self, ui: &mut Ui, title: &Label, app: &[Label], view: &RefCell<View>) {
@@ -393,15 +449,19 @@ impl Shown<'_> {
         let shown = view.borrow().tab;
         // The strip sits in the stack's header, which is as tall as what it holds: it takes its tabs' height. The listed
         // layout's tabs are a strip of tab faces over a rule, as WordCraft's About had them; the centred and column
-        // layouts' are their text.
+        // layouts' are the app's dialog categories (`DialogTabLook`), as its other tabbed dialogs show them.
         let kind = match self.layout {
             AboutLayout::Listed => TabKind::Panel,
-            AboutLayout::Centred | AboutLayout::Column => TabKind::Text,
+            AboutLayout::Centred | AboutLayout::Column => Env::of(ui).get::<DialogTabLook>().kind(),
         };
-        let out =
-            TabStrip::new(title.clone()).kind(kind).shown(shown).natural_height(true).show_items(ui, &source, &mut |key, _| {
-                Tab::new(tabs.iter().find(|tab| tab.0 == *key).map_or_else(Label::default, |tab| tab.1.clone()))
-            });
+        let out = TabStrip::new(title.clone()).kind(kind).shown(shown).natural_height(true).show_items(ui, &source, &mut |key, _| {
+            let tab = Tab::new(tabs.iter().find(|tab| tab.0 == *key).map_or_else(Label::default, |tab| tab.1.clone()));
+            // A built-in tab is keyed `about.tab.<name>` by its name in the hosted dialog's `tab` field.
+            match TAB_NAMES.iter().find(|(known, _)| known == key) {
+                Some((_, name)) => tab.automation_key(format!("about.tab.{name}")),
+                None => tab,
+            }
+        });
         for event in out.response.events {
             if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
                 && let Some(picked) = keys.last()
@@ -411,8 +471,15 @@ impl Shown<'_> {
         }
     }
 
+    /// The version line in `shade`: selectable text, so the whole version (a nightly's build and commit too) can be
+    /// selected and copied into a report. It wraps rather than cuts, so none of it is lost on a narrow dialog.
+    fn version(&self, ui: &mut Ui, shade: Shade) {
+        let line = self.words.version.fill(&[("version", self.info.version.as_str())]);
+        SelectableText::new(line.clone(), &line).multiline().shade(shade).id_salt("version").show(ui);
+    }
+
     /// The About tab, laid out as [`AboutLayout`] says.
-    fn about(&self, ui: &mut Ui, link: &RefCell<Option<String>>) {
+    fn about(&self, ui: &mut Ui) {
         let (words, info) = (self.words, self.info);
         if self.layout == AboutLayout::Listed {
             // Three blocks set apart by the item gap, as WordCraft's About spaced them: the name, version and blurb; the
@@ -420,13 +487,13 @@ impl Shown<'_> {
             Stack::new().gap(Gap::Item).show(ui, |ui, _| {
                 Stack::new().show(ui, |ui, _| {
                     Text::new(info.app_name.clone()).role(TypeRole::Heading).show(ui);
-                    Text::new(words.version.fill(&[("version", info.version.as_str())])).show(ui);
+                    self.version(ui, Shade::Normal);
                     Text::new(info.blurb.clone()).show(ui);
                 });
                 Stack::new().show(ui, |ui, _| {
                     for (at, item) in info.community.iter().chain(info.links.iter()).enumerate() {
                         if clicked(&Link::new(item.label.clone()).id_salt(("link", at)).show(ui)) {
-                            *link.borrow_mut() = Some(item.url.clone());
+                            self.activate(ui, Some(&item.url));
                         }
                     }
                 });
@@ -436,7 +503,10 @@ impl Shown<'_> {
         }
         let dark = Env::of(ui).view().mode() == Mode::Dark;
         if self.layout == AboutLayout::Column {
-            self.column(ui, link, dark);
+            match self.column {
+                AboutColumn::Centred => self.column(ui, dark),
+                AboutColumn::Start => self.column_start(ui, dark),
+            }
             return;
         }
         // Four blocks set apart by the section gap: the blurb and version at the start edge, the community button and
@@ -450,12 +520,12 @@ impl Shown<'_> {
             }
             Stack::new().show(ui, |ui, _| {
                 Text::new(info.blurb.clone()).show(ui);
-                Text::new(words.version.fill(&[("version", info.version.as_str())])).show(ui);
+                self.version(ui, Shade::Normal);
             });
             if let Some(community) = &info.community {
                 Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
                     if clicked(&Button::new(community.label.clone()).variant(Variant::PRIMARY).id_salt("community").show(ui)) {
-                        *link.borrow_mut() = Some(community.url.clone());
+                        self.activate(ui, Some(&community.url));
                     }
                 });
             }
@@ -472,7 +542,7 @@ impl Shown<'_> {
                             clicked(&Link::new(item.label.clone()).id_salt(("link", at)).show(ui))
                         };
                         if activated {
-                            *link.borrow_mut() = Some(item.url.clone());
+                            self.activate(ui, Some(&item.url));
                         }
                     }
                 });
@@ -488,8 +558,8 @@ impl Shown<'_> {
     }
 
     /// The About tab in [`AboutLayout::Column`]: every line centred, the blocks set apart by the item gap.
-    fn column(&self, ui: &mut Ui, link: &RefCell<Option<String>>, dark: bool) {
-        let (words, info) = (self.words, self.info);
+    fn column(&self, ui: &mut Ui, dark: bool) {
+        let info = self.info;
         let centred = |ui: &mut Ui, add: &mut dyn FnMut(&mut Ui)| {
             Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| add(ui));
         };
@@ -504,7 +574,7 @@ impl Shown<'_> {
                     Text::new(info.app_name.clone()).role(TypeRole::Heading).show(ui);
                 });
                 centred(ui, &mut |ui| {
-                    Text::new(words.version.fill(&[("version", info.version.as_str())])).shade(Shade::Muted).show(ui);
+                    self.version(ui, Shade::Muted);
                 });
             });
             // Each line of the blurb is centred on its own: wrapped text keeps to the start edge.
@@ -519,7 +589,7 @@ impl Shown<'_> {
                 for (at, item) in info.community.iter().chain(info.links.iter()).enumerate() {
                     centred(ui, &mut |ui| {
                         if clicked(&Link::new(item.label.clone()).id_salt(("link", at)).show(ui)) {
-                            *link.borrow_mut() = Some(item.url.clone());
+                            self.activate(ui, Some(&item.url));
                         }
                     });
                 }
@@ -530,31 +600,75 @@ impl Shown<'_> {
         });
     }
 
+    /// The About tab in [`AboutLayout::Column`] with [`AboutColumn::Start`]: blocks from the start edge set apart by the
+    /// item gap: the mark; the name, version and blurb; the community button; the links; the built-with line.
+    fn column_start(&self, ui: &mut Ui, dark: bool) {
+        let info = self.info;
+        Stack::new().gap(Gap::Item).fill_width().show(ui, |ui, _| {
+            if let Some(mark) = &info.mark {
+                Picture::svg(mark.label.clone(), mark.source(dark)).extent(PictureSize::Thumb(ThumbSize::Small)).show(ui);
+            }
+            Stack::new().show(ui, |ui, _| {
+                Text::new(info.app_name.clone()).role(TypeRole::Heading).show(ui);
+                self.version(ui, Shade::Normal);
+                Text::new(info.blurb.clone()).show(ui);
+            });
+            if let Some(community) = &info.community {
+                let mut button = Button::new(community.label.clone()).variant(Variant::PRIMARY).sizing(Sizing::FillWidth).align(HAlign::Start);
+                if let Some(icon) = &community.icon {
+                    button = button.icon(icon.clone());
+                }
+                if clicked(&button.id_salt("community").show(ui)) {
+                    self.activate(ui, Some(&community.url));
+                }
+            }
+            if !info.links.is_empty() {
+                Stack::new().fill_width().show(ui, |ui, _| {
+                    for (at, item) in info.links.iter().enumerate() {
+                        let mut button = Button::new(item.label.clone()).variant(Variant::GHOST).sizing(Sizing::FillWidth).align(HAlign::Start);
+                        if let Some(icon) = &item.icon {
+                            button = button.icon(icon.clone());
+                        }
+                        if clicked(&button.id_salt(("link", at)).show(ui)) {
+                            self.activate(ui, Some(&item.url));
+                        }
+                    }
+                });
+            }
+            Text::new(info.built_with.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+        });
+    }
+
     /// The Contributors tab: the controls, the counts line and the table.
-    fn contributors(&self, ui: &mut Ui, view: &RefCell<View>, link: &RefCell<Option<String>>) {
+    fn contributors(&self, ui: &mut Ui, view: &RefCell<View>) {
         let (words, writer) = (self.words, self.writer);
         let list: &[Contributor] = &self.credits.contributors;
         let mut work = view.borrow().clone();
+        // The controls are keyed `about.credits.*`, beside the tabs' `about.tab.*`.
         let names = [
-            Entry::new(NameMode::Username, words.username.clone()),
-            Entry::new(NameMode::DisplayName, words.display_name.clone()),
-            Entry::new(NameMode::RealName, words.real_name.clone()),
+            Entry::new(NameMode::Username, words.username.clone()).full_key("about.credits.names.username"),
+            Entry::new(NameMode::DisplayName, words.display_name.clone()).full_key("about.credits.names.displayName"),
+            Entry::new(NameMode::RealName, words.real_name.clone()).full_key("about.credits.names.realName"),
         ];
-        let views = [Entry::new(false, words.grab_bag.clone()), Entry::new(true, words.table.clone())];
+        let views = [
+            Entry::new(false, words.grab_bag.clone()).full_key("about.credits.grabBag"),
+            Entry::new(true, words.table.clone()).full_key("about.credits.table"),
+        ];
         let sorts: Vec<Entry<ContributorSort>> = ContributorSort::ALL.iter().map(|key| Entry::new(*key, key.labels(words).0.clone())).collect();
-        Stack::new().show(ui, |ui, _| {
+        // The tab takes the dialog's width, so its toolbar and its table spread over a wide dialog.
+        Stack::new().fill_width().show(ui, |ui, _| {
             Row::new().wrap(true).show(ui, |ui, _| {
                 Text::new(words.show.clone()).show(ui);
                 Segmented::new(words.show.clone(), Bind::bound(&mut work.names), &names).show(ui);
                 Divider::vertical().show(ui);
                 Text::new(words.sort.clone()).show(ui);
                 let before = work.sort;
-                Select::new(words.sort.clone(), Bind::bound(&mut work.sort), &sorts).show(ui);
+                Select::new(words.sort.clone(), Bind::bound(&mut work.sort), &sorts).automation_key("about.credits.sort").show(ui);
                 if work.sort != before {
                     work.descending = !work.sort.default_ascending();
                 }
                 let icon = IconId::new(if work.descending { "chevron_down" } else { "chevron_up" });
-                if clicked(&IconButton::new(icon).label(words.reverse.clone()).show(ui)) {
+                if clicked(&IconButton::new(icon).label(words.reverse.clone()).automation_key("about.credits.reverse").show(ui)) {
                     work.descending = !work.descending;
                 }
                 Divider::vertical().show(ui);
@@ -574,14 +688,20 @@ impl Shown<'_> {
             let mode = work.names;
             if !work.table {
                 // Each name is one link; a link that does not fit moves whole to the next line.
+                // The column layout runs the names as one paragraph, a dim dot between each two, as FilmCraft's
+                // production did; the others set each name apart.
+                let paragraph = self.layout == AboutLayout::Column;
                 Stack::new().scroll(Scroll::vertical()).fill().show(ui, |ui, _| {
-                    Row::new().wrap(true).gap(Gap::Section).show(ui, |ui, _| {
-                        for &at in &order {
+                    Row::new().wrap(true).gap(if paragraph { Gap::Inline } else { Gap::Section }).show(ui, |ui, _| {
+                        for (shown, &at) in order.iter().enumerate() {
+                            if paragraph && shown > 0 {
+                                Text::new("\u{b7}").shade(Shade::Faint).show(ui);
+                            }
                             let contributor = &list[at];
                             let name =
                                 Link::new(contributor.name(mode).into_owned()).tooltip(writer.summary(contributor)).id_salt(("name", at)).show(ui);
                             if clicked(&name) {
-                                *link.borrow_mut() = contributor.profile.as_deref().map(str::to_owned);
+                                self.activate(ui, contributor.profile.as_deref());
                             }
                         }
                     });
@@ -608,7 +728,7 @@ impl Shown<'_> {
                 .select(SelectMode::Single)
                 .sort(Some(by))
                 // The rows are the credits named by `mode`: their measure holds while it does, whatever the order.
-                .rows_stamp(mode as u64)
+                .rows_stamp(mode as u64 | u64::from(self.wide) << 8)
                 .show_items(ui, &source, &mut |key, icx| {
                     let contributor = &list[*key];
                     let mut row = ListRow::new(contributor.name(mode).into_owned())
@@ -629,7 +749,7 @@ impl Shown<'_> {
                         }
                     }
                     CollectionEvent::Activate(at) => {
-                        *link.borrow_mut() = list.get(at).and_then(|contributor| contributor.profile.as_deref()).map(str::to_owned);
+                        self.activate(ui, list.get(at).and_then(|contributor| contributor.profile.as_deref()));
                     }
                     _ => {}
                 }
@@ -657,7 +777,7 @@ impl Shown<'_> {
             .collect();
         let order: Vec<usize> = (0..models.len()).collect();
         let source = keyed(&order[..], |at: &usize| *at).with_text(|at| Cow::Owned(models[*at].company.to_string()));
-        let _ = Table::<usize>::new(words.models_tab.clone(), columns.clone()).select(SelectMode::None).rows_stamp(0).show_items(
+        let _ = Table::<usize>::new(words.models_tab.clone(), columns.clone()).select(SelectMode::None).rows_stamp(u64::from(self.wide)).show_items(
             ui,
             &source,
             &mut |key, icx| {
@@ -699,8 +819,8 @@ impl Shown<'_> {
 }
 
 /// An [`AboutDialog`] the [`DialogHost`](crate::dialog::DialogHost) owns, with the app's info and credits. A link the
-/// user activates waits in [`take_link`](HostedAbout::take_link) until the app opens it; the dialog answers `Ok(())`
-/// when it closes.
+/// user activates waits in [`take_link`](HostedAbout::take_link) until the app opens it, unless
+/// [`open_links`](HostedAbout::open_links) has the dialog open it; the dialog answers `Ok(())` when it closes.
 ///
 /// ```ignore
 /// host.open(HostedAbout::new(info, credits));
@@ -716,6 +836,8 @@ pub struct HostedAbout {
     licenses: Vec<AboutLicense>,
     app_tabs: Vec<AboutAppTab>,
     layout: AboutLayout,
+    column: AboutColumn,
+    open_links: bool,
     #[cfg(feature = "testing")]
     facts: crate::testing::StoryOutput,
 }
@@ -733,6 +855,8 @@ impl HostedAbout {
             licenses: Vec::new(),
             app_tabs: Vec::new(),
             layout: AboutLayout::default(),
+            column: AboutColumn::default(),
+            open_links: false,
             #[cfg(feature = "testing")]
             facts: crate::testing::StoryOutput::default(),
         }
@@ -766,7 +890,23 @@ impl HostedAbout {
         self
     }
 
-    /// The URL of the link the user activated since the last call, once. The app opens it.
+    /// How the column layout's lines stand ([`AboutDialog::column`]).
+    #[must_use]
+    pub fn column(mut self, column: AboutColumn) -> Self {
+        self.column = column;
+        self
+    }
+
+    /// Whether the dialog opens an activated link itself ([`AboutDialog::open_links`]); off by default, when the app
+    /// opens what [`take_link`](Self::take_link) gives.
+    #[must_use]
+    pub fn open_links(mut self, on: bool) -> Self {
+        self.open_links = on;
+        self
+    }
+
+    /// The URL of the link the user activated since the last call, once. The app opens it, unless
+    /// [`open_links`](Self::open_links) had the dialog open it.
     pub fn take_link(&mut self) -> Option<String> {
         self.link.take()
     }
@@ -841,6 +981,8 @@ impl StackDialog for HostedAbout {
             licenses: Some(&self.licenses[..]),
             app_tabs: Some(&mut self.app_tabs[..]),
             layout: self.layout,
+            column: self.column,
+            open_links: self.open_links,
         }
         .show(ui);
         #[cfg(feature = "testing")]

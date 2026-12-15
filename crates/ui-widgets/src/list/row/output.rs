@@ -83,8 +83,8 @@ pub struct RowOutput {
     pub menu: Option<Rect>,
     /// Where the label and detail are drawn, the full height of the row.
     pub label: Rect,
-    pub(super) lead_fill: Option<craft_theme::Rgba>,
-    pub(super) lead_focus_bounds: Option<Rect>,
+    /// Where the label's text is painted, as wide as the text: inside `label`, which spans the room to its right too.
+    pub name: Rect,
 }
 
 impl Outcome for RowOutput {
@@ -112,11 +112,7 @@ impl ItemOutput<RowEvent> for RowOutput {
         Some(self.label)
     }
 
-    fn lead_fill(&self) -> Option<craft_theme::Rgba> {
-        self.lead_fill
-    }
-
-    fn lead_focus_bounds(&self) -> Option<Rect> {
-        self.lead_focus_bounds
+    fn name_rect(&self) -> Option<Rect> {
+        Some(self.name)
     }
 }
