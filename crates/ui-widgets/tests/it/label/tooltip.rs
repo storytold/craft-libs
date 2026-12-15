@@ -134,6 +134,30 @@ fn a_control_that_paints_no_label_shows_its_own_label_as_tooltip() {
     assert_eq!(glyph_label(Some("Leading (1/1000 em)")), ["Leading (1/1000 em)"], "a glyph label's tooltip replaces its name");
 }
 
+/// The control inside a field, with no tooltip of its own, reports the field's tooltip as its hint; a control after the
+/// field does not. A rest shows the tooltip once, whether the field or the control is what the pointer hovers.
+#[trial]
+fn a_control_in_a_field_reports_the_fields_tooltip_as_its_hint() {
+    const TIP: &str = "How far the layer moves";
+    let mut fixture = Fixture::new(|ui| {
+        Field::new("Offset").tooltip(TIP.to_owned()).show(ui, |ui, _| Mark { common: Common::new() }.automation_key("inside").show(ui));
+        Mark { common: Common::new() }.automation_key("outside").show(ui);
+    });
+    fixture.settle();
+    let tree = fixture.tree();
+    let node = |key: &str| *tree.find_key(key).first().unwrap_or_else(|| panic!("{key} is reported"));
+    assert!(tree.hinted(node("inside")), "the control in the field is hinted");
+    assert!(tree.description_of(node("inside")).is_some_and(|text| text.contains(TIP)), "it describes itself by the field's tooltip");
+    assert!(!tree.hinted(node("outside")), "a control after the field is not");
+
+    // The field is hovered through a control that takes no press, and shows its tooltip there itself.
+    let shown = texts_added_by_hover(|ui| {
+        let shown = Field::new("Offset").tooltip(TIP.to_owned()).show(ui, |ui, _| Mark { common: Common::new() }.show(ui).rect);
+        shown.inner.unwrap_or(Rect::NOTHING)
+    });
+    assert_eq!(shown, [TIP], "a rest on a control that takes no press shows the field's tooltip once");
+}
+
 /// A label the layout cut shows its full text as the tooltip of a rest on it.
 #[trial]
 fn an_elided_label_shows_its_full_text_as_its_tooltip() {

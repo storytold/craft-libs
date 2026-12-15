@@ -1946,6 +1946,7 @@ impl BodyHooks<'_> {
                 in_column: self.in_column,
                 claims: false,
                 status: props.footer.is_some_and(|footer| footer.status),
+                tooltip: resolved.tooltip,
                 trailing: Vec2::ZERO,
             };
             let placed = label::run(ui, env, &input, None);

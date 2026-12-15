@@ -15,13 +15,16 @@
 //! component that declares parts shows none of the text it would only imply. A face (`PaintUi::face`) whose text the
 //! paint cut shows that text whole as the tooltip of its part, on a rest or with the keyboard on the part, when neither
 //! the part nor the component has a tooltip: a select narrower than its picked entry.
+//! A field (a container with a side label) shows its tooltip while it is hovered. A control inside that takes the
+//! pointer covers it, so such a control with no text of its own to show (no tooltip, command hint, unpainted label or
+//! cut text) shows the field's, as it does with the keyboard on it.
 
 use super::cx::{Decls, PartExtras};
 use super::overlay::{self, Anchor, Layer, Overlay, Place};
 use super::{Common, Component, Cx, Props as _, Show, TipFn, Tooltip, TooltipAt, TooltipSpec, TooltipWhen};
 use crate::primitives::sensing::PartDecl;
 use crate::primitives::{TextRun, Wrap};
-use crate::runtime::access::scope::LabelPatch;
+use crate::runtime::access::scope::{self, LabelPatch};
 use crate::runtime::access::{Access, Name};
 use crate::runtime::egui::memory as store;
 use crate::runtime::egui::{areas, pass, repaint};
@@ -304,9 +307,23 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
     // With only the keyboard on the root of a component with parts, the root implies nothing: its rect is every part's,
     // so a label hung under it names nothing the user points at.
     let implies = input.parts.parts().is_empty() || core.response.hovered();
-    let text = || match &part {
-        Some(part) => Some(spec_text(&core.ctx, &core.env, part.spec, core.resolved.enabled)),
-        None => text_of(core, shows_label, canvas_control, implies, message, cut.as_ref().map(|cut| cut.text.as_str())),
+    let own = || text_of(core, shows_label, canvas_control, implies, message, cut.as_ref().map(|cut| cut.text.as_str()));
+    // A field's tooltip stands in where the component shows nothing of its own and the field, which shows it under the
+    // pointer, is not hovered: the pointer is on a control that takes it, or only the keyboard is on the component.
+    // That is asked only while the pointer or the keyboard is on the component or its tooltip is still up.
+    let up = || hovered || store::exists::<TipState>(&core.ctx, sub(core.id, "tip_state"));
+    let bare = part.is_none() && core.resolved.tooltip.is_none() && input.rich.is_none();
+    let field = (bare && up())
+        .then(|| scope::field_tooltip(&core.ctx))
+        .flatten()
+        .filter(|(field, _)| !core.ctx.read_response(*field).is_some_and(|response| response.hovered()))
+        .filter(|_| own().is_none())
+        .map(|(_, tooltip)| tooltip);
+    let spec = spec.or(field.as_ref().map(Tooltip::spec));
+    let text = || match (&part, &field) {
+        (Some(part), _) => Some(spec_text(&core.ctx, &core.env, part.spec, core.resolved.enabled)),
+        (None, Some(field)) => Some(spec_text(&core.ctx, &core.env, field.spec(), core.resolved.enabled)),
+        (None, None) => own(),
     };
     // A part's tooltip is dismissed by a press on that part. The component's own tooltip is dismissed by a press on the
     // component or on any of its parts: a select's face is a part, and the press on it opens the list.

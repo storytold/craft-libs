@@ -23,6 +23,8 @@ pub(crate) struct Own<'a> {
     /// The node's one control carries its label as its name: the node itself has no name.
     pub names_nothing: bool,
     pub tooltip: Option<&'a str>,
+    /// The tooltip of the field around a component with none of its own (`scope::field_tooltip`).
+    pub field_tooltip: Option<&'a str>,
     /// The full text of the first elided run: the name when nothing else names the node, else, with no tooltip given,
     /// the description, as it is the tooltip.
     pub elided: Option<&'a str>,
@@ -311,7 +313,8 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
         .or_else(|| match own.tooltip {
             Some(tip) => Some(tip).filter(|tip| own.display || name.text.as_deref() != Some(*tip)),
             None => own.elided.filter(|full| name.text.as_deref() != Some(*full)),
-        });
+        })
+        .or(own.field_tooltip.filter(|tip| !own.display && name.text.as_deref() != Some(*tip)));
     let popup = own.popups.first();
     let expanded = expanded_of(own.flags, access.expanded.or_else(|| popup.filter(|_| !own.popups_by_part).map(|popup| popup.open)));
     let mut relations = access.relations.clone();
@@ -363,7 +366,7 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
     write_node(ctx, own.id, &spec);
     // The flag rides beside the node, not in it: the description merges the tip with other texts and hides whether
     // one was there.
-    if [own.tooltip, own.hint].iter().flatten().any(|text| !text.is_empty()) {
+    if [own.tooltip, own.hint, own.field_tooltip].iter().flatten().any(|text| !text.is_empty()) {
         crate::runtime::egui::access::note_hinted(ctx, own.id);
     }
     if inspect::recording(ctx) {

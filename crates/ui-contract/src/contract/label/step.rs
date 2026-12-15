@@ -5,6 +5,7 @@ use super::place::{Placed, decide, hidden_control, label_gap};
 use super::props::{FieldLayout, LabelKind, SideLabel};
 use crate::contract::Props;
 use crate::contract::Show;
+use crate::contract::Tooltip;
 use crate::contract::cx::Under;
 use crate::runtime::access::{
     self,
@@ -57,6 +58,8 @@ pub(crate) struct LabelIn<'a> {
     pub claims: bool,
     /// The container shows its control's validity message as its status line (`FooterRegion::status`).
     pub status: bool,
+    /// The container's tooltip, which the controls inside show and report as their hint (`scope::field_tooltip`).
+    pub tooltip: Option<&'a Tooltip>,
     /// The size of the content shown after the label's text, inside the label; zero without one.
     pub trailing: Vec2,
 }
@@ -64,7 +67,7 @@ pub(crate) struct LabelIn<'a> {
 /// The label fact the scope records: the name's text, and the detail and the help line (resolved) as the control's
 /// description.
 fn field_label(env: &Env, input: &LabelIn<'_>, id: Id, rect: Rect) -> FieldLabel {
-    let label = FieldLabel::new(id, rect, input.text.as_str()).role(input.side.role).status(input.status);
+    let label = FieldLabel::new(id, rect, input.text.as_str()).role(input.side.role).status(input.status).tooltip(input.tooltip.cloned());
     let described: Vec<String> =
         [input.side.detail.as_ref(), input.help].into_iter().flatten().map(|text| env.view().resolve(text).as_str().to_owned()).collect();
     if described.is_empty() { label } else { label.detail(described.join(". ")) }
@@ -174,6 +177,7 @@ fn leaf_input<'a>(env: &Env, at: &LeafLabel<'a>, row: Rect, facts: LeafFacts, tr
         in_column: facts.in_column,
         claims: facts.claims,
         status: false,
+        tooltip: None,
         trailing,
     }
 }
