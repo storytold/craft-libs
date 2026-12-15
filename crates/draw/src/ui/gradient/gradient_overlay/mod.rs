@@ -404,17 +404,7 @@ impl Component for GradientOverlay<'_> {
 
     fn finish(self, cx: Cx<'_, Self>) -> GradientOverlayOutput {
         let Report { color_requested, picked, hovered, context, selected, turned, delete_requested, line_draw, .. } = self.report;
-        GradientOverlayOutput {
-            edit: cx.edit_response(),
-            color_requested,
-            picked,
-            hovered,
-            context,
-            selected,
-            turned,
-            delete_requested,
-            line_draw,
-        }
+        GradientOverlayOutput { edit: cx.edit_response(), color_requested, picked, hovered, context, selected, turned, delete_requested, line_draw }
     }
 }
 
