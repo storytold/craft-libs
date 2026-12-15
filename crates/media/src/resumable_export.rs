@@ -731,8 +731,6 @@ fn clear_tmp_files(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Cursor;
-    use std::sync::{Arc, Mutex};
 
     fn opaque(tag: &str) -> Vec<u8> {
         let mut v = Vec::new();
@@ -955,6 +953,7 @@ mod tests {
     #[test]
     fn fragmented_mp4_resumes_mid_export_and_demuxes_complete() {
         use crate::isobmff::{AvcConfig, Brand, FragmentedWriter, SampleEntry, TrackConfig, WriteSample, WriterOptions};
+        use std::sync::{Arc, Mutex};
 
         #[derive(Clone, Default)]
         struct Shared(Arc<Mutex<Vec<u8>>>);
@@ -1023,6 +1022,5 @@ mod tests {
             assert_eq!(sample.duration, 512);
         }
         let _ = fs::remove_dir_all(&dir);
-        let _ = Cursor::new(Vec::<u8>::new());
     }
 }
