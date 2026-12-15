@@ -27,6 +27,97 @@ fn character_leading_accepts_its_own_display_unit() {
     assert!(edits.borrow().contains(&CharacterChange::Leading(Leading::Fixed(72.0))));
 }
 
+/// The leading edits typing `text` into a Leading field shown in picas, with bare numbers read in `bare`.
+fn leading_typed_in_picas(
+    bare: Option<craft_ui::runtime::env::UnitKind>,
+    text: &str,
+    look: craft_ui::text::NumberLook,
+) -> Vec<craft_text::ui::character::CharacterChange> {
+    use craft_text::ui::{DocUnit, character::CharacterChange};
+    use craft_ui::runtime::env::UnitKind;
+    use egui::{Key, Modifiers};
+    use std::{cell::RefCell, rc::Rc};
+
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let sink = edits.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues { size: Some(18.0), leading: Some(Leading::Fixed(36.0)), ..CharacterValues::default() };
+        let picas = DocUnit::new(UnitKind::Picas, 72.0);
+        let output = CharacterControls::new("Character", &values, &[], &[]).leading_unit(bare.map_or(picas, |unit| picas.bare_in(unit))).show(ui);
+        sink.borrow_mut().extend(output.edits.iter().filter_map(|edit| edit.value().cloned()));
+    });
+    fixture.root_value(look);
+    fixture.room(vec2(402.0, 800.0)).settle();
+    let leading = fixture.by_label("Leading").expect("the leading field");
+    fixture.click(&leading).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Enter, Modifiers::NONE).settle();
+    let leading: Vec<CharacterChange> = edits.borrow().iter().filter(|edit| matches!(edit, CharacterChange::Leading(_))).cloned().collect();
+    leading
+}
+
+/// The one leading value `edits` set, whatever number of edit events carried it.
+fn only_leading(edits: &[craft_text::ui::character::CharacterChange]) -> Option<Leading> {
+    use craft_text::ui::character::CharacterChange;
+    let mut values = edits.iter().filter_map(|edit| match edit {
+        CharacterChange::Leading(leading) => Some(*leading),
+        _ => None,
+    });
+    let first = values.next()?;
+    values.all(|value| value == first).then_some(first)
+}
+
+#[trial]
+fn character_leading_reads_a_bare_number_in_its_bare_unit() {
+    use craft_ui::runtime::env::UnitKind;
+
+    for look in [craft_ui::text::NumberLook::Centred, craft_ui::text::NumberLook::Inline, craft_ui::text::NumberLook::Plain] {
+        let points = leading_typed_in_picas(Some(UnitKind::Points), "12", look);
+        assert_eq!(only_leading(&points), Some(Leading::Fixed(12.0)), "a bare 12 is 12 pt when bare numbers are points: {points:?}");
+        let picas = leading_typed_in_picas(None, "12", look);
+        assert_eq!(only_leading(&picas), Some(Leading::Fixed(144.0)), "a bare 12 is 12 pc without a bare unit: {picas:?}");
+        let typed = leading_typed_in_picas(Some(UnitKind::Points), "1 in", look);
+        assert_eq!(only_leading(&typed), Some(Leading::Fixed(72.0)), "a typed unit still converts when bare numbers are points: {typed:?}");
+        let shown = leading_typed_in_picas(Some(UnitKind::Points), "1 pica", look);
+        assert_eq!(only_leading(&shown), Some(Leading::Fixed(12.0)), "the shown unit typed out is still picas: {shown:?}");
+        let invalid = leading_typed_in_picas(Some(UnitKind::Points), "1 bogus pica", look);
+        assert!(invalid.is_empty(), "an invalid length emits no leading edit: {invalid:?}");
+    }
+}
+
+#[trial]
+fn character_size_reads_a_bare_number_in_the_units_bare_unit() {
+    use craft_text::ui::{DocUnit, character::CharacterChange};
+    use craft_ui::runtime::env::UnitKind;
+    use egui::{Key, Modifiers};
+    use std::{cell::RefCell, rc::Rc};
+
+    for look in [craft_ui::text::NumberLook::Centred, craft_ui::text::NumberLook::Inline, craft_ui::text::NumberLook::Plain] {
+        for (text, expected) in [("12", Some(12.0)), ("1 pica", Some(12.0)), ("1 in", Some(72.0)), ("1 bogus pica", None)] {
+            let edits = Rc::new(RefCell::new(Vec::new()));
+            let sink = edits.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let values = CharacterValues { size: Some(18.0), ..CharacterValues::default() };
+                let output = CharacterControls::new("Character", &values, &[], &[])
+                    .unit(DocUnit::new(UnitKind::Picas, 72.0).bare_in(UnitKind::Points))
+                    .show(ui);
+                sink.borrow_mut().extend(output.edits.iter().filter_map(|edit| edit.value().cloned()));
+            });
+            fixture.root_value(look);
+            fixture.room(vec2(402.0, 800.0)).settle();
+            let size = fixture.by_label("Font size").expect("the font-size field");
+            fixture.click(&size).settle();
+            fixture.key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Enter, Modifiers::NONE).settle();
+            let sizes: Vec<f32> =
+                edits.borrow().iter().filter_map(|edit| if let CharacterChange::Size(points) = edit { Some(*points) } else { None }).collect();
+            if let Some(expected) = expected {
+                assert!(!sizes.is_empty() && sizes.iter().all(|&points| points == expected), "{look:?}, {text}: {sizes:?}");
+            } else {
+                assert!(sizes.is_empty(), "an invalid length emits no size edit: {sizes:?}");
+            }
+        }
+    }
+}
+
 #[trial]
 fn character_fields_are_readable_when_the_panel_is_narrowed() {
     let mut fixture = Fixture::new(|ui| {
@@ -53,6 +144,70 @@ fn character_fields_are_readable_when_the_panel_is_narrowed() {
             assert!(size.right() <= leading.left(), "the two fields sit side by side at {width} pt");
         }
     }
+}
+
+#[trial]
+fn character_hover_previews_size_in_points_and_style_without_editing() {
+    use craft_behavior::{EditEvent, Preview};
+    use craft_text::ui::{DocUnit, character::CharacterChange};
+    use craft_ui::runtime::env::UnitKind;
+    use egui::{Event, Key, Modifiers};
+    use std::{cell::RefCell, rc::Rc};
+
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let sizes = Rc::new(RefCell::new(Vec::new()));
+    let styles = Rc::new(RefCell::new(Vec::new()));
+    let ids = Rc::new(RefCell::new((None, None)));
+    let (edits, shown_size, shown_style, owners) = (changes.clone(), sizes.clone(), styles.clone(), ids.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let available = ["Regular".to_owned(), "Bold".to_owned(), "Italic".to_owned()];
+        let values = CharacterValues { size: Some(20.0), style: Some(available[0].clone()), ..CharacterValues::default() };
+        let out = CharacterControls::new("Character", &values, &[], &available)
+            .rows(CharacterRows::PROPERTIES)
+            .unit(DocUnit::new(UnitKind::Pixels, 144.0))
+            .preview_font_choices(true)
+            .show(ui);
+        if out.preview_size != Preview::Unchanged {
+            shown_size.borrow_mut().push(out.preview_size);
+        }
+        if out.preview_face_style != Preview::Unchanged {
+            shown_style.borrow_mut().push(out.preview_face_style);
+        }
+        *owners.borrow_mut() = (out.size_picker, out.style_picker);
+        edits.borrow_mut().extend(out.edits);
+    });
+    fixture.room(vec2(402.0, 800.0)).settle();
+    let (size_owner, style_owner) = *ids.borrow();
+    assert!(size_owner.is_some() && style_owner.is_some() && size_owner != style_owner);
+
+    let size = fixture.by_label("Font size").expect("the font-size field");
+    fixture.click(&size).key(Key::ArrowDown, Modifiers::ALT).settle();
+    let preset = fixture.by_label("24 px").expect("the preset at twice the document-point size");
+    fixture.frame(vec![Event::PointerMoved(preset.center())]).settle();
+    let expected_points = 12.0;
+    assert_eq!(sizes.borrow().as_slice(), &[Preview::Shows(expected_points)]);
+    assert!(changes.borrow().is_empty(), "hover does not edit size");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(sizes.borrow().last(), Some(&Preview::Ended));
+    assert!(changes.borrow().is_empty(), "Escape restores the committed size without an edit");
+
+    let style = fixture.by_label("Style").expect("the style dropdown");
+    fixture.click(&style).settle();
+    let bold = fixture.by_label("Bold").expect("the Bold option");
+    fixture.frame(vec![Event::PointerMoved(bold.center())]).settle();
+    assert_eq!(styles.borrow().as_slice(), &[Preview::Shows("Bold".to_owned())]);
+    assert!(changes.borrow().is_empty(), "hover does not edit style");
+    fixture.key(Key::End, Modifiers::NONE).settle();
+    assert!(changes.borrow().is_empty(), "moving to another style by keyboard keeps the document unchanged");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(styles.borrow().last(), Some(&Preview::Ended));
+    assert!(
+        matches!(
+            changes.borrow().as_slice(),
+            [EditEvent::Set { after: CharacterChange::Style(style), .. }] if style == "Italic"
+        ),
+        "only the activated style is committed"
+    );
 }
 
 #[trial]

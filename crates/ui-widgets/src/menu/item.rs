@@ -107,10 +107,12 @@ impl RowInput {
     /// Makes the row `id` the level's active row when it `runs` and the keyboard landed on it. The pointer's row is
     /// made active by its `Menu` before the rows run (`MenuLevel::follow_pointer`); the focused row of a menu the
     /// pointer opened is not active until the keyboard lands on it, and a withheld first key does not make it so.
+    /// Rerun the pass when it changes the active row, so rows drawn earlier use the same selection.
     pub(crate) fn activate(&self, ctx: &Context, id: Id, level: &MenuLevel, runs: bool) {
         let landed = self.focused && self.keyboard && (self.gained || self.started);
         if runs && !self.withheld && landed && level.activate_row(id) {
             frame::request_repaint(ctx);
+            frame::discard_pass(ctx, "menu: keyboard changed the active row");
         }
     }
 }
@@ -756,7 +758,7 @@ impl Component for MenuItem<'_> {
         // A disabled row is never active.
         let (active, active_highlight) = level.row_activity(cx.id);
         self.active = enabled && active;
-        self.active_highlight = enabled && active_highlight;
+        self.active_highlight = enabled && (active_highlight || (!self.submenu && cx.opening_drag_over()));
         // A crossed row waits for the rest to end: one pass when it does.
         if hovered && heading && rested < AIM_REST {
             frame::request_repaint_after(&ctx, AIM_REST - rested);

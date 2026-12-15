@@ -233,7 +233,7 @@ fn show_tree(ui: &mut Ui, body: &Body<'_>, state: &mut ActionsPanelState, sessio
             }
             CollectionEvent::Delete(keys) if editable => {
                 if state.selected_sets.is_empty() {
-                    events.extend(keys.first().and_then(|key| delete_event(key, recording.is_some())));
+                    events.extend(keys.first().and_then(|key| delete_event(key, recording.is_some(), delete_locked(host))));
                 } else if recording.is_none() {
                     events.push(ActionsEvent::DeleteSets(state.selected_sets.clone()));
                 }
@@ -265,9 +265,15 @@ fn kept(list: &ActionList, selection: &Selection<ActionSelection>) -> (Option<Ac
     (lead, if sets.len() > 1 { sets } else { Vec::new() })
 }
 
-/// The `Delete` event for `selected`: a step always; a set or an action not while recording.
-pub(super) fn delete_event(selected: &ActionSelection, recording: bool) -> Option<ActionsEvent> {
-    (!recording || matches!(selected, ActionSelection::Step(..))).then(|| ActionsEvent::Delete(selected.clone()))
+/// The `Delete` event for `selected`: any row while no action records; while one records only a step, and nothing
+/// when `locked` ([`ActionsHost::locks_delete_while_recording`]).
+pub(super) fn delete_event(selected: &ActionSelection, recording: bool, locked: bool) -> Option<ActionsEvent> {
+    (!recording || (!locked && matches!(selected, ActionSelection::Step(..)))).then(|| ActionsEvent::Delete(selected.clone()))
+}
+
+/// Whether `host` locks Delete while recording; false without a host.
+pub(super) fn delete_locked(host: Option<&dyn ActionsHost>) -> bool {
+    host.is_some_and(|host| host.locks_delete_while_recording())
 }
 
 /// Opens or closes what `change` names in `state`: an action's steps, a set's actions, or with

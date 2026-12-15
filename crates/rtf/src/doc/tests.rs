@@ -39,6 +39,47 @@ fn basic_reader() {
 }
 
 #[test]
+fn note_export_declares_mixed_mode_only_when_both_types_are_written() {
+    use craft_wordmodel::para::NoteKind;
+    use craft_wordmodel::{PartKind, StoryRef};
+
+    // Original synthetic RTF with one automatic note per anchor.
+    let foot = (r"\pard Foot anchor{\super\chftn}{\footnote{\super\chftn} Copper body\par}\par", "Foot anchor", NoteKind::Footnote, "Copper body");
+    let end = (r"\pard End anchor{\super\chftn}{\footnote\ftnalt{\super\chftn} Quartz body\par}\par", "End anchor", NoteKind::Endnote, "Quartz body");
+    for (notes, orphan) in [(&[foot, end][..], None), (&[foot][..], Some(PartKind::Endnote)), (&[end][..], Some(PartKind::Footnote))] {
+        let body: String = notes.iter().map(|(rtf, _, _, _)| *rtf).collect();
+        let mut doc = import(format!(r"{{\rtf1\ansi {body}}}").as_bytes()).unwrap();
+        if let Some(kind) = orphan {
+            doc.add_part(kind, Vec::new());
+        }
+        let out = export(&doc);
+        assert_eq!(out.matches(r"\fet").count(), usize::from(notes.len() == 2), "{out}");
+        if notes.len() == 2 {
+            assert!(out.contains(r"\fet2\paperw"), "{out}");
+        }
+        assert_eq!(out.matches(r"{\super\chftn}{\footnote").count(), notes.len(), "{out}");
+        assert_eq!(out.matches(r"\footnote\ftnalt").count(), notes.iter().filter(|(_, _, kind, _)| *kind == NoteKind::Endnote).count(), "{out}");
+
+        let reopened = import(out.as_bytes()).unwrap();
+        let bindings: Vec<_> = reopened
+            .body
+            .iter()
+            .filter_map(|block| {
+                let Block::Para(p) = &**block else { return None };
+                p.objects.iter().find_map(|obj| {
+                    let InlineObject::NoteRef { kind, id, .. } = obj else { return None };
+                    Some((p.plain_text(), *kind, reopened.plain_text(StoryRef::Part(*id))))
+                })
+            })
+            .collect();
+        assert_eq!(bindings.len(), notes.len(), "{out}");
+        for ((anchor, kind, text), (_, expected_anchor, expected_kind, expected_text)) in bindings.iter().zip(notes) {
+            assert_eq!((anchor.trim(), kind, text.trim()), (*expected_anchor, expected_kind, *expected_text), "{out}");
+        }
+    }
+}
+
+#[test]
 fn rtl_paragraphs_read_and_write_their_direction() {
     // Word writes an RTL paragraph as `\rtlpar` (`\ltrpar` for LTR); reading it keeps the
     // direction as w:bidi on the document paragraph, and export writes it back.
@@ -1403,6 +1444,7 @@ fn old_formatting_in_a_code_paragraph_has_the_code_font() {
     p.push_text("x", &Fmt { font: Some("Arial".into()), fmt_change: Some(Box::new(FmtChange { mark, old: Fmt::default() })), ..Default::default() });
     let mut w = Writer {
         marks: Vec::new(),
+        notes_written: [false; 2],
         t: Tables::new("Aptos".into()),
         lists: Vec::new(),
         authors: None,
@@ -1433,6 +1475,7 @@ fn many_distinct_fonts_colours_and_authors_take_constant_steps_each() {
     }
     let mut w = Writer {
         marks: Vec::new(),
+        notes_written: [false; 2],
         t: Tables::new("Aptos".into()),
         lists: Vec::new(),
         authors: None,
@@ -1980,6 +2023,35 @@ fn escapes() {
 fn column_break_import() {
     let f = parse(br"{\rtf1\ansi \pard a\column b\par}").unwrap();
     assert_eq!(texts(&f), ["Normal:a\u{000E}b"]);
+}
+
+#[test]
+fn variable_columns_ignore_invalid_indexes_and_story_local_words() {
+    let rtf = br"{\rtf1\ansi
+\sectd\cols2\colsx600\linebetcol\colno1\colw3000\colsr720\colno46\colw500\colsr500\colno2\colw5640
+{\header \colno1\colw9000\colsr50 Head\par}
+{\footer \colno2\colw8000 Foot\par}
+First\column Second\sect
+\sectd\sbknone\cols2\colsx720 Equal left\column Equal right\par}";
+    let imported = import(rtf).unwrap();
+    let sections = imported.sections();
+    assert_eq!(sections.len(), 2);
+    assert!(sections[0].1.headers.default.is_some() && sections[0].1.footers.default.is_some());
+    let written = export(&imported);
+    assert!(written.contains("\\colno1\\colw3000\\colsr720\\colno2\\colw5640\\colsr0"), "{written}");
+    assert_eq!(written.matches("\\colno").count(), 2);
+
+    for doc in [imported, import(written.as_bytes()).unwrap()] {
+        let sections = doc.sections();
+        assert_eq!(sections.len(), 2);
+        let first = sections[0].1;
+        assert_eq!(first.columns.widths, [(150.0, 36.0), (282.0, 0.0)]);
+        assert_eq!((first.columns.count, first.columns.space, first.columns.separator), (2, 30.0, true));
+        let second = sections[1].1;
+        assert!(second.columns.widths.is_empty());
+        assert_eq!((second.columns.count, second.columns.space, second.columns.separator), (2, 36.0, false));
+        assert_eq!(second.start, craft_wordmodel::section::SectionStart::Continuous);
+    }
 }
 
 #[test]

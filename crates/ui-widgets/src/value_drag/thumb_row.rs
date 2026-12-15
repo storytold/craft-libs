@@ -1276,9 +1276,19 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                 pressed = Some(Press::Grab(thumb));
             }
         }
-        if let Some(wheel) = cx.take_wheel().filter(|_| !running) {
-            // A falling thumb moves the way the wheel points, so its value goes the other way.
-            let wheel = if falling { Wheel::new(-wheel.scroll, wheel.mods, wheel.unit, wheel.phase) } else { wheel };
+        let wheel = if running {
+            let _ = cx.take_wheel();
+            None
+        } else {
+            cx.take_value_wheel()
+        };
+        // A share without scroll (part of a notch, or a gesture's end) leaves the row, a mixed thumb included.
+        if let Some(mut wheel) = wheel.filter(|wheel| wheel.scroll.x != 0.0 || wheel.scroll.y != 0.0) {
+            // A falling thumb moves the way the wheel points, so its value goes the other way; the share keeps its
+            // notches.
+            if falling {
+                wheel.scroll = -wheel.scroll;
+            }
             cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Wheel(wheel, rtl)), &current(&*cx)));
             pressed = Some(Press::Grab(thumb));
         }
