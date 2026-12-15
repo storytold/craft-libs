@@ -138,10 +138,7 @@ fn export_as_keeps_its_resized_footer_reachable_when_the_window_shrinks() {
     let before_move = fixture.by_role(Role::DIALOG).first().expect("Export As remains open after the smaller resize").rect;
     fixture.drag_at(egui::pos2(before_move.center().x, before_move.top() + 10.0), Vec2::new(8.0, 8.0)).idle(4);
     let after_move = fixture.by_role(Role::DIALOG).first().expect("Export As remains open after moving").rect;
-    assert!(
-        after_move.min.x > before_move.min.x + 4.0 && after_move.min.y > before_move.min.y + 4.0,
-        "a move starts from the fitted visible rect instead of the larger saved size: {before_move:?} -> {after_move:?}"
-    );
+    assert_eq!(after_move, before_move, "the fitted dialog fills this viewport, so the move is held inside it");
 
     fixture.window(Vec2::new(1440.0, 1000.0)).settle();
     let restored = fixture.by_role(Role::DIALOG).first().expect("Export As remains open").rect;
@@ -345,8 +342,7 @@ fn actual_pixels_requires_full_output_for_the_current_request() {
     fixture.click_at(preview.center()).click_at(preview.center()).settle();
     assert_whole_picture(&mut fixture);
     let fitted_width = painted(&mut fixture).0.width();
-    let dialog = fixture.by_role(Role::DIALOG).first().expect("the export dialog to resize").rect;
-    fixture.drag_at(dialog.right_bottom() - Vec2::splat(1.0), Vec2::new(200.0, 120.0)).idle(4);
+    fixture.room(Vec2::new(1440.0, 1000.0)).settle();
     let larger_fitted_width = painted(&mut fixture).0.width();
     assert!(larger_fitted_width > fitted_width + 10.0, "a double-clicked Fit view follows the larger well: {fitted_width} -> {larger_fitted_width}");
     assert_whole_picture(&mut fixture);

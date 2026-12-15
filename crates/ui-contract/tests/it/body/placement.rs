@@ -448,6 +448,7 @@ fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
     );
     log.borrow_mut().clear();
     pointer::click(&mut frames, fitted.center(), &mut show);
+    frames.idle(2, &mut show);
     assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "the floating layer accepts keyboard Size");
     frames.idle(2, &mut show);
     let began = *log.borrow().last().expect("keyboard Size reports its fitted Begin");
@@ -477,6 +478,7 @@ fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
     let fitted = shown.get();
     log.borrow_mut().clear();
     pointer::click(&mut frames, fitted.center(), &mut show);
+    frames.idle(2, &mut show);
     assert!(commands::fire(&frames.ctx, WindowCommand::Move, FireSource::Menu), "the floating layer accepts keyboard Move");
     frames.idle(2, &mut show);
     let move_begin = *log.borrow().last().expect("keyboard Move reports its fitted Begin");
@@ -499,6 +501,7 @@ fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
     let fitted = shown.get();
     log.borrow_mut().clear();
     pointer::click(&mut frames, fitted.center(), &mut show);
+    frames.idle(2, &mut show);
     assert!(commands::fire(&frames.ctx, WindowCommand::Move, FireSource::Menu), "keyboard Move restarts on the fitted float");
     frames.idle(2, &mut show);
     frames.frame(vec![key_press(Key::ArrowRight, Modifiers::NONE)], &mut show);
@@ -513,6 +516,7 @@ fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
     assert!(near(shown.get(), fitted), "Escape restores the fitted position: {:?} vs {fitted:?}", shown.get());
 
     pointer::click(&mut frames, fitted.center(), &mut show);
+    frames.idle(2, &mut show);
     assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "keyboard Size restarts on the fitted float");
     frames.idle(2, &mut show);
     frames.frame(vec![key_press(Key::ArrowRight, Modifiers::NONE)], &mut show);
