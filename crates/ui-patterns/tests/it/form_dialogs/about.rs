@@ -161,6 +161,41 @@ fn the_about_action_reports_without_closing() {
     assert_eq!(actions.get(), 1, "OK was reported as the app's button");
 }
 
+/// The single page shows the About page with no tab strip and no closing footer button; the app's button, then the
+/// footer's only one, still reports without closing, and the hosted dialog names no other tab.
+#[trial]
+fn the_single_page_about_has_no_tabs_and_no_closing_button() {
+    use craft_ui::patterns::form_dialogs::AboutPages;
+    use craft_ui::sections::{DialogRole, FooterButton};
+    use std::cell::Cell;
+    let actions = Rc::new(Cell::new(0usize));
+    let acted = Rc::clone(&actions);
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = AboutDialog::new(&INFO, &CREDITS)
+            .layout(AboutLayout::Column)
+            .pages(AboutPages::Single)
+            .tab(Bind::given(AboutTab::Contributors))
+            .action(FooterButton::new("Copy diagnostics", DialogRole::Other))
+            .show(ui);
+        acted.set(acted.get() + usize::from(shown.action));
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    assert!(fixture.by_role(Role::TAB).is_empty(), "no tab strip");
+    assert!(painted(&fixture, "Version 1.0"), "the About page shows, whatever tab is asked for");
+    let button = fixture.by_label("Copy diagnostics").expect("the app's button shows in the footer");
+    assert!(fixture.by_label("OK").is_none(), "no OK");
+    // The title row's close x is named Close too; it stands above the body, not in the footer.
+    assert!(fixture.by_label("Close").is_none_or(|close| close.rect.bottom() < button.rect.top()), "no Close in the footer");
+    fixture.click(&button).idle(6);
+    assert_eq!(actions.get(), 1, "the app's button, the footer's first, reports once");
+    assert!(fixture.by_label("Copy diagnostics").is_some(), "the dialog stays open after the app's button");
+
+    let mut hosted = HostedAbout::new(INFO.clone(), CREDITS.clone()).pages(AboutPages::Single);
+    let ctx = egui::Context::default();
+    assert!(hosted.set_json_field(&ctx, "tab", json!("contributors")).is_err(), "the single page has no Contributors tab");
+    assert_eq!(hosted.json_fields(), Some(json!({ "tab": "about" })), "its one page is About");
+}
+
 /// With `open_links` the dialog opens an activated link itself, and still reports it.
 #[trial]
 fn with_open_links_the_dialog_opens_a_link_and_reports_it() {

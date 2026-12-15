@@ -2,8 +2,8 @@
 //! contributor, the Licenses tab, and an app tab.
 
 use super::{
-    AboutAppTab, AboutColumn, AboutDialog, AboutImage, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutTab, Contributor, Credits, HostedAbout,
-    ModelCredit,
+    AboutAppTab, AboutColumn, AboutDialog, AboutImage, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutPages, AboutTab, Contributor, Credits,
+    HostedAbout, ModelCredit,
 };
 use crate::contract::Show as _;
 use crate::dialog::stories::hosted;
@@ -87,6 +87,17 @@ fn about_dialog_column_start(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let mark = *data.value("mark", true);
     hosted(ui, data, (community, mark), || {
         HostedAbout::new(info(community, mark), CREDITS.clone()).layout(AboutLayout::Column).column(AboutColumn::Start)
+    })
+}
+
+/// The About page alone ([`AboutPages::Single`]) in the centred column: no tab strip and no OK, the title row's close x
+/// closes it, and the app's button is the footer's only one.
+#[story(AboutDialog<'static>, covers = [], drive = Drive::Never, title = "About on a single page")]
+fn about_dialog_single(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let action = *data.value("app_button", true);
+    hosted(ui, data, action, || {
+        let about = HostedAbout::new(info(false, false), CREDITS.clone()).layout(AboutLayout::Column).pages(AboutPages::Single);
+        if action { about.action(FooterButton::new("Copy diagnostics", DialogRole::Other)) } else { about }
     })
 }
 
