@@ -225,7 +225,17 @@ fn an_unchanged_portal_stem_does_not_imply_a_type_if_several_were_offered() {
         }
     }
 
-    dialog.filters.push(Filter::new("SVG", &["svg"]));
+    dialog.filters.push(Filter::new("All files", &["*"]));
+    let agreeing = SaveRequest::new(&dialog, hint, String::new());
+    assert_eq!(
+        agreeing.answer(portal_reply(raw_uri, None)),
+        SaveOutcome::Saved(DialogAnswer {
+            answer: Answer::Saved { path: "/scratch/drawing.svg".into(), filter: None },
+            settled_portal_path: Some("/scratch/drawing.svg.png".into()),
+        })
+    );
+
+    dialog.filters[1] = Filter::new("SVG", &["svg"]);
     let several = SaveRequest::new(&dialog, hint, String::new());
     assert_eq!(several.answer(portal_reply(raw_uri, None)), SaveOutcome::Unavailable(AMBIGUOUS.into()));
 
@@ -251,4 +261,40 @@ fn a_compound_extension_is_compared_whole() {
     assert_eq!((capitals.name.as_deref(), capitals.current), (Some("backup.TAR.gz"), Some(1)), "the shorter `gz` stays on the name");
     assert!(!is_ambiguous(&dialog.filters, Path::new("/s/backup.TAR.GZ")));
     assert!(is_ambiguous(&dialog.filters, Path::new("/s/backup.zip")));
+}
+
+/// A matching glob other than `*` keeps the whole suggestion under the picked-type hint.
+#[trial]
+fn a_glob_pattern_keeps_the_suggested_name_whole() {
+    let mut dialog = FileDialog::save();
+    dialog.filters = vec![Filter::new("Gzip", &["gz"]), Filter::new("Archive", &["t?r.gz"]), Filter::new("All files", &["*"])];
+    dialog.file_name = Some("backup.tar.gz".into());
+    let hint = SaveHint { picked_type: true, ..SaveHint::default() };
+    let request = SaveRequest::new(&dialog, hint, String::new());
+    assert_eq!(request.name.as_deref(), Some("backup.tar.gz"));
+    let reply = portal_reply("file:///scratch/backup.tar.gz", dialog.filters.get(1));
+    assert_eq!(request.answer(reply), SaveOutcome::Saved(Answer::Saved { path: "/scratch/backup.tar.gz".into(), filter: Some(1) }.into()));
+
+    // A name with one dot stays whole too, though a raw caller's panel leaves its suffix off.
+    let single = FileDialog { file_name: Some("report.png".into()), filters: vec![Filter::new("PNG", &["p?g"])], ..dialog.clone() };
+    let request = SaveRequest::new(&single, hint, String::new());
+    assert_eq!((request.name.as_deref(), request.omitted_suffix.as_deref()), (Some("report.png"), None));
+    assert_eq!(SaveRequest::new(&single, SaveHint::default(), String::new()).name.as_deref(), Some("report"));
+
+    let images = FileDialog { filters: vec![Filter::new("PNG", &["png"]), Filter::new("JPEG", &["jpg", "jp?g"])], ..single };
+    let request = SaveRequest::new(&images, hint, String::new());
+    assert_eq!((request.name.as_deref(), request.current, request.omitted_suffix.as_deref()), (Some("report"), Some(0), Some("png")));
+
+    // The match-all `*` leaves the usual suffix hiding in effect.
+    dialog.filters.remove(1);
+    assert_eq!(SaveRequest::new(&dialog, hint, String::new()).name.as_deref(), Some("backup.tar"));
+
+    dialog.filters = vec![Filter::new("Gzip", &["gz"]), Filter::new("Archive", &["[ab].gz"])];
+    dialog.file_name = Some("backup.[ab].gz".into());
+    let request = SaveRequest::new(&dialog, hint, String::new());
+    assert_eq!((request.name.as_deref(), request.current, request.omitted_suffix.as_deref()), (Some("backup.[ab]"), Some(0), Some("gz")));
+
+    dialog.file_name = Some("x.a.gz".into());
+    let request = SaveRequest::new(&dialog, hint, String::new());
+    assert_eq!((request.name.as_deref(), request.omitted_suffix.as_deref()), (Some("x.a.gz"), None));
 }

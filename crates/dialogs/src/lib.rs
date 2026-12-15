@@ -107,8 +107,10 @@ pub(crate) struct SaveHint {
     /// The dialog shows `file_name` with its extension instead of the stem: the document portal
     /// grants only the exact name the dialog answers.
     pub keeps_extension: bool,
-    /// The filter the dialog starts on, the one picked in the panel before, instead of the first
-    /// that lists the name's extension.
+    /// The index of the filter the dialog starts on. When no valid index is given, `picked_type`
+    /// starts on the filter with the longest matching suffix, with the first filter winning ties.
+    /// Without `picked_type`, the first matching filter is used. If none match, the dialog starts
+    /// on the first offered filter.
     pub filter: Option<usize>,
     /// The recipient can settle an offered suffix removed from the portal's suggested name.
     pub picked_type: bool,
