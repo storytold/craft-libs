@@ -107,18 +107,22 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Reads a feature file of at most 2 MiB. Rejects unsupported statements atomically.
+/// Reads a feature file of at most 2 MiB, with an optional leading BOM and default
+/// `languagesystem DFLT dflt;` declaration before the feature blocks.
+/// Rejects unsupported statements atomically.
 pub fn read(source: &str) -> Result<Vec<Feature>, Error> {
     check_size(source.len())?;
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let mut reader = Reader { source, location: Location { line: 1, column: 1 }, after_cr: false };
     let mut features = Vec::new();
+    let mut declared_default = false;
     while let Some(token) = reader.next() {
         match token.text {
-            "languagesystem" if features.is_empty() => {
+            "languagesystem" if features.is_empty() && !declared_default => {
                 reader.expect("DFLT", "Only the default DFLT dflt language system is supported.")?;
                 reader.expect("dflt", "Only the default DFLT dflt language system is supported.")?;
                 reader.expect(";", "Expected a semicolon after the language system.")?;
+                declared_default = true;
             }
             "feature" => features.push(reader.feature()?),
             _ => return Err(at(token.location, "Expected a feature block. This top-level statement is unsupported.")),
@@ -410,7 +414,11 @@ impl<'a> Reader<'a> {
     }
 
     fn pair(&mut self) -> Result<Rule, Error> {
-        let left = self.name()?;
+        let token = self.token("Expected a glyph name.")?;
+        if matches!(token.text, "base" | "ligature") {
+            return Err(at(token.location, "Attachment positioning is unsupported."));
+        }
+        let left = Self::name_token(token)?;
         let right = self.name()?;
         let token = self.token("Expected an integer pair adjustment.")?;
         let adjustment = metric(token.text).ok_or_else(|| at(token.location, "Expected a 16-bit decimal adjustment without leading zeros."))?;

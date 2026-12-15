@@ -73,6 +73,54 @@ fn reserved_glyph_names_require_escaping() {
 }
 
 #[test]
+fn attachment_selectors_are_rejected_at_the_first_operand() {
+    for verb in ["pos", "position"] {
+        for selector in ["base", "ligature"] {
+            for operands in ["A -20", "A <anchor 0 0> mark @TOP"] {
+                let source = format!("feature kern {{\n    {verb} {selector} {operands};\n}} kern;");
+                let error = read(&source).unwrap_err();
+                assert_eq!(error.location, Some(Location { line: 2, column: 6 + verb.len() }));
+                assert!(error.message.contains("Attachment"), "{error}");
+            }
+        }
+    }
+}
+
+#[test]
+fn attachment_selector_names_survive_pair_and_substitution_round_trips() {
+    let blocks = read(
+        r"feature kern {
+    pos \base ligature -20;
+    position \ligature base -10;
+} kern;
+feature liga { sub base by ligature; } liga;",
+    )
+    .unwrap();
+    assert!(matches!(&blocks[0].statements[0].rule, Rule::Pair { left, right, .. }
+        if left.as_str() == "base" && right.as_str() == "ligature"));
+    assert!(matches!(&blocks[0].statements[1].rule, Rule::Pair { left, right, .. }
+        if left.as_str() == "ligature" && right.as_str() == "base"));
+    assert!(matches!(&blocks[1].statements[0].rule, Rule::Substitute { input, output }
+        if input[0].as_str() == "base" && output.as_str() == "ligature"));
+    assert_eq!(meanings(read(&write(&blocks).unwrap()).unwrap()), meanings(blocks));
+}
+
+#[test]
+fn only_one_default_language_declaration_can_precede_the_features() {
+    let feature = "feature kern { pos A V -20; } kern;";
+    let declared = read(&format!("\u{feff}languagesystem DFLT dflt;\n{feature}")).unwrap();
+    assert_eq!(meanings(declared), meanings(read(feature).unwrap()));
+
+    for prefix in ["languagesystem DFLT dflt;", feature] {
+        let duplicate_or_late = format!("{prefix}\n  languagesystem DFLT dflt;");
+        let error = read(&duplicate_or_late).unwrap_err();
+        assert_eq!(error.location, Some(Location { line: 2, column: 3 }));
+    }
+    let unsupported = read("languagesystem latn dflt;").unwrap_err();
+    assert_eq!(unsupported.location, Some(Location { line: 1, column: 16 }));
+}
+
+#[test]
 fn pair_metrics_require_signed_decimal_without_leading_zeros() {
     for ambiguous in ["010", "-010", "+010", "0x10"] {
         let error = read(&format!("feature kern {{ pos A V {ambiguous}; }} kern;")).unwrap_err();
