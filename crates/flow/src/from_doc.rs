@@ -283,7 +283,13 @@ fn props_kind(doc: &Document, props: &ParaProps, blank: bool) -> (Kind, Option<L
         Some(ListInfo {
             ordered: !matches!(lv.format, NumFormat::Bullet | NumFormat::None),
             level: n.level.min(8),
-            start: lv.start,
+            // The num's own start override for this level wins over the level definition's, as in
+            // the model's counters (Word's "Set numbering value").
+            start: doc
+                .numbering
+                .num(n.num)
+                .and_then(|x| x.start_overrides.iter().find(|(l, _)| (*l).min(8) == n.level.min(8)))
+                .map_or(lv.start, |(_, s)| *s),
             list: n.num,
             num: n.num,
             label: Some(super::types::Label::of_level(lv.format, &lv.text).placed(lv.indent, lv.hanging, lv.align)),

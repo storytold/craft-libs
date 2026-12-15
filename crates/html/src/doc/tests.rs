@@ -2409,3 +2409,25 @@ fn nums_of_one_abstract_list_stay_one_list_unless_restarted() {
     d.body.push(item(3, "e"));
     assert_eq!(export(&d).matches("<ol").count(), 2, "{}", export(&d));
 }
+
+/// A num whose start override sets the level's number (Word's "Set numbering value") exports its
+/// `<ol>` with that number as its start.
+#[test]
+fn a_start_override_sets_the_ol_start() {
+    use craft_wordmodel::numbering::{AbstractNum, ListKind, Num, levels_for};
+    use craft_wordmodel::props::NumRef;
+    let mut d = craft_wordmodel::Document::new();
+    let numbering = std::sync::Arc::make_mut(&mut d.numbering);
+    numbering.abstracts = vec![AbstractNum { id: 0, levels: levels_for(ListKind::Numbered), ..Default::default() }];
+    numbering.nums =
+        vec![Num { id: 1, abstract_id: 0, ..Default::default() }, Num { id: 2, abstract_id: 0, start_overrides: vec![(0, 5)], ..Default::default() }];
+    let item = |num: u32, text: &str| {
+        let mut p = craft_wordmodel::Paragraph::with_text(text, Default::default());
+        p.props.numbering = Some(NumRef { num, level: 0 });
+        craft_wordmodel::para_block(p)
+    };
+    d.body = vec![item(1, "a"), item(2, "b")];
+    let html = export(&d);
+    assert_eq!(html.matches("<ol").count(), 2, "{html}");
+    assert!(html.contains("<ol start=\"5\">"), "{html}");
+}
