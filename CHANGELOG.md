@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-audio: how a raw MPEG audio, ADTS or AC-3 stream ends
+
+- New `AudioInfo::stream_end` (`Option<StreamEnd>`), set for raw MP1/MP2/MP3, ADTS and AC-3 streams read natively:
+  `StreamEnd::frames_end` is the byte offset just past the last whole frame, `tags_start` where the tags at the end of
+  the file start (an APEv2 tag, an ID3v1 tag), and `tail` what lies between them: `StreamTail::Empty`,
+  `CutShortFrame { declared, available }`, `Zeros` or `Unknown`. A checker can now tell a stream cut inside its last
+  frame from one that ends cleanly or with padding; playback, `frames` and `damaged` are unchanged (#9057).
+
 ### craft-develop: a Highlights/Shadows detail radius that follows a wide source's pixel scale
 
 - New `local::base_detail_radius_capped(px_per_long, short_over_long)` and `local::BASE_DETAIL_ASPECT_MAX` (1.5):
