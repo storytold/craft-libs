@@ -45,6 +45,8 @@ pub(crate) trait ValueSteps<'a> {
     fn core_ref(&self) -> &CxCore<'a>;
     /// `Edit::gesture`.
     fn gesture(&self) -> Option<GesturePhase>;
+    /// Whether the gesture stays canceled until its press is released.
+    fn gesture_dead(&mut self) -> bool;
     /// `Edit::begin`.
     fn begin(&mut self);
     /// `Edit::commit`.
@@ -105,6 +107,11 @@ impl<'a, V: Value> ValueSteps<'a> for StepsOf<'_, 'a, V> {
 
     fn gesture(&self) -> Option<GesturePhase> {
         self.vals.gesture()
+    }
+
+    fn gesture_dead(&mut self) -> bool {
+        let slot = gesture_key(self.vals.core.id);
+        self.vals.core.memory.shown::<Gesture<V>>(slot).dead
     }
 
     fn begin(&mut self) {

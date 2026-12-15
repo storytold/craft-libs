@@ -13,7 +13,7 @@ use crate::style::DataColor;
 use crate::testing::{Drive, StoryData, StoryOutput, story};
 use craft_behavior::{Axis, IconId};
 use craft_keymap::Mods;
-use craft_theme::ControlSize;
+use craft_theme::{ControlSize, Srgba};
 use egui::{Color32, CornerRadius, Ui, pos2};
 
 /// A sample that paints a colour ramp from `from` to `to` across its cell, as a style or colour preset row previews
@@ -96,6 +96,22 @@ fn menu_item_marks_and_submenu(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
             MenuItem::new("Snap to Grid").check(false).show(ui);
             MenuItem::new("Fit in Window").radio_mark(true).show(ui);
             MenuItem::submenu("Open Recent").show(ui)
+        })
+        .inner
+        .map(StoryOutput::from)
+        .unwrap_or_default()
+}
+
+/// Label rows of a text-only menu, each with its colour's swatch in the mark column; the checked row shows its check
+/// instead, so a row has one mark.
+#[story(MenuItem<'static>, covers = [], drive = Drive::Never)]
+fn menu_item_swatches(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Stack::new()
+        .show(ui, |ui, _| {
+            MenuItem::new("None").no_icon(true).show(ui);
+            MenuItem::new("Red").no_icon(true).swatch(Srgba::rgb(0.86, 0.24, 0.2)).show(ui);
+            MenuItem::new("Green").no_icon(true).swatch(Srgba::rgb(0.3, 0.7, 0.32)).show(ui);
+            MenuItem::new("Blue").no_icon(true).swatch(Srgba::rgb(0.22, 0.42, 0.86)).check(true).show(ui)
         })
         .inner
         .map(StoryOutput::from)
@@ -351,6 +367,69 @@ fn context_menu(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         output.clicked |= ran;
         output
     })
+}
+
+/// The context menu of an app that hides a context menu's shortcuts (`ContextMenuShortcuts::Hidden`, FilmCraft's): its
+/// rows and its submenu's show no shortcut column, while the click menu beside it keeps its shortcuts.
+#[story(Menu<'static>, covers = [], drive = Drive::Never, title = "Context menu without shortcuts")]
+fn context_menu_shortcuts_hidden(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::ContextMenuShortcuts::Hidden);
+        },
+        |ui| {
+            in_row(ui, |ui| {
+                let target = Button::new("Right-click, or focus and press Shift+F10").show(ui);
+                let mut ran = false;
+                let shown = Menu::context("Edit", &target).open(Bind::bound(data.value("open", true))).show(ui, |ui, _| {
+                    ran |= MenuItem::new("Cut").shortcut("Ctrl+X").show(ui).ran;
+                    ran |= MenuItem::new("Copy").shortcut("Ctrl+C").show(ui).ran;
+                    ran |= MenuItem::new("Paste").shortcut("Ctrl+V").show(ui).ran;
+                    Divider::horizontal().show(ui);
+                    Menu::submenu_row(ui, "Zoom", |ui, _| {
+                        ran |= MenuItem::new("Fit on Screen").shortcut("Ctrl+0").show(ui).ran;
+                        ran |= MenuItem::new("100%").shortcut("Ctrl+1").show(ui).ran;
+                    });
+                });
+                let tools = Button::new("Click menu").show(ui);
+                let _ = Menu::new("Tools").opened_by(&tools, Trigger::Click).show(ui, |ui, _| {
+                    ran |= MenuItem::new("Undo").shortcut("Ctrl+Z").show(ui).ran;
+                });
+                let mut output = StoryOutput::from(shown.output);
+                output.clicked |= ran;
+                output
+            })
+        },
+    )
+}
+
+/// The menu of an app whose menus show no icons (`MenuIcons::Hidden`, FilmCraft's): rows that name an icon start their
+/// labels at the menu's edge like the rest, and the check and swatch marks stay.
+#[story(Menu<'static>, covers = [], drive = Drive::Never, title = "Menu without icons")]
+fn menu_icons_hidden(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::MenuIcons::Hidden);
+        },
+        |ui| {
+            in_row(ui, |ui| {
+                let opener = Button::new("File").show(ui);
+                let mut ran = false;
+                let shown = Menu::new("File").open(data.bind("open", true)).opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                    ran |= MenuItem::new("New").icon(IconId::new("image")).shortcut("Ctrl+N").show(ui).ran;
+                    ran |= MenuItem::new("Open").icon(IconId::new("settings")).shortcut("Ctrl+O").show(ui).ran;
+                    Divider::horizontal().show(ui);
+                    ran |= MenuItem::new("Show Rulers").check(true).show(ui).ran;
+                    ran |= MenuItem::new("Red").swatch(Srgba::rgb(0.86, 0.24, 0.2)).show(ui).ran;
+                });
+                let mut output = StoryOutput::from(shown.output);
+                output.clicked |= ran;
+                output
+            })
+        },
+    )
 }
 
 /// An open context menu with a row of alignment icons between two rows, its middle icon disabled.

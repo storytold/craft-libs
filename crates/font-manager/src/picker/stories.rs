@@ -167,6 +167,14 @@ fn font_picker_open_with_filters(ui: &mut Ui, data: &mut StoryData) -> StoryOutp
     show_with(ui, data, demo("Inter", settings, FontFilters::default()), &styled_catalog(), &Extras::default())
 }
 
+/// The library list narrowed to the monospaced families: the summary names the filter, and the menu is as large as it
+/// is with every family listed.
+#[story(FontPicker<'static>, covers = [Open], drive = Drive::Custom(open_list))]
+fn font_picker_open_on_a_class(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let filters = FontFilters { class: Some(super::FontClass::Monospace), ..FontFilters::default() };
+    show_with(ui, data, demo("Inter", FontPickerSettings::default(), filters), &styled_catalog(), &Extras::default())
+}
+
 /// Opens the list and expands Inter through its row's expand request: focus stays in the field, whose caret keeps
 /// Left and Right. A disabled or read-only picker opens no list, and nothing expands.
 fn expand_inter(fixture: &mut Fixture) {
