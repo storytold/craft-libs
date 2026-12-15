@@ -40,7 +40,7 @@ pub use contour::{
     from_curve, to_curve,
 };
 pub use dialog::{LayerStyleDialog, LayerStyleOutput};
-pub use hosted::{HostedLayerStyle, LayerStyleAsk};
+pub use hosted::{HostedLayerStyle, LayerStyleAnswer, LayerStyleAsk};
 pub use labels::LayerStyleWords;
 pub use list::LayerStyleCommand;
 
