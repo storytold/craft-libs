@@ -21,6 +21,8 @@ pub(super) const END: PartKey = PartKey::new("end");
 pub(super) const STOP: PartKey = PartKey::new("stop");
 /// The diamond after colour stop `i`: `MIDPOINT.at(i)`.
 pub(super) const MIDPOINT: PartKey = PartKey::new("midpoint");
+/// The band beside the line where a click adds a colour stop.
+pub(super) const ADD: PartKey = PartKey::new("add");
 
 /// How far a press reaches past the end handle, in screen points at any zoom.
 const END_REACH: f32 = 22.0;
@@ -35,6 +37,18 @@ const MID_NEAR: f32 = 10.0;
 const MID_FAR: f32 = 30.0;
 /// Half its width along the line, at its widest.
 const MID_HALF: f32 = 9.0;
+/// How far each side of the line a click still adds a stop, in screen points; nearer than [`LINE_BAND`] the line takes it.
+const ADD_REACH: f32 = 23.0;
+/// How far before the start, on the line's extension, a click still adds a stop (at the start), in screen points.
+const ADD_BEFORE: f32 = 22.0;
+
+/// The add band around the line `start` to `end`: from [`ADD_BEFORE`] before the start to the end, [`ADD_REACH`] each
+/// side. The parts declared over it (the line, the handles, the stops and midpoints) take their presses first.
+fn add_band(start: Pos2, end: Pos2) -> Vec<Pos2> {
+    let (dir, up) = axes(start, end);
+    let before = start - dir * ADD_BEFORE;
+    vec![before + up * ADD_REACH, end + up * ADD_REACH, end - up * ADD_REACH, before - up * ADD_REACH]
+}
 
 /// The line's unit direction and the unit normal of the side that faces the top of the screen: up for a horizontal
 /// line, left for one drawn top to bottom, upper right for a 45 degree line from the top left. A line with no length
@@ -154,6 +168,16 @@ impl GradientOverlay<'_> {
             }
         }
         if live {
+            // Under every other part, and no keyboard stop (Insert adds one): a click adds a stop, a drag is the
+            // canvas tool's, as one that starts away from the line.
+            if start != end {
+                let band = Sense::CLICK | Sense::PASSES_DRAG | Sense::TAKE_FOCUS;
+                cx.part(ADD, HitShape::Polygon(add_band(start, end)))
+                    .sense(band)
+                    .priority(HitPriority::new(HitLevel::Body, 0))
+                    .cursor(CursorIcon::Copy)
+                    .drag_to_root();
+            }
             cx.roving(Roving::new(NavShape::Flat).page(Some(1)));
         }
     }

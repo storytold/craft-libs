@@ -540,3 +540,128 @@ fn the_midpoint_outline_marks_keyboard_focus_but_not_pointer_selection() {
     assert_eq!(*s.selected.borrow(), selected, "a click still selects the midpoint");
     assert_eq!(diamond_outline(&mut s.fixture, midpoint.center()), neutral, "pointer selection keeps its neutral outline");
 }
+
+/// The overlay of [`flat`] at zoom 1 with an added colour, for the add band's trials: what it holds, what it selected,
+/// how many edits it ended and whether the canvas under it took a drag.
+struct Adds {
+    fixture: Fixture,
+    view: Rc<RefCell<Option<CanvasView>>>,
+    value: Rc<RefCell<LineGradient>>,
+    selected: Rc<RefCell<Option<StopRef>>>,
+    ended: Rc<Cell<usize>>,
+    canvas_dragged: Rc<Cell<bool>>,
+}
+
+fn red() -> Srgba {
+    Srgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }
+}
+
+fn adds() -> Adds {
+    let value = Rc::new(RefCell::new(LineGradient::new(
+        flat(),
+        GradientStops::new(vec![ColorStop::new(0.0, black()), ColorStop::new(0.5, black()), ColorStop::new(1.0, black())]),
+    )));
+    let view: Rc<RefCell<Option<CanvasView>>> = Rc::default();
+    let selected = Rc::new(RefCell::new(None));
+    let ended = Rc::new(Cell::new(0));
+    let canvas_dragged = Rc::new(Cell::new(false));
+    let (held, seen, chosen, edits, dragged) =
+        (Rc::clone(&value), Rc::clone(&view), Rc::clone(&selected), Rc::clone(&ended), Rc::clone(&canvas_dragged));
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let view = CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), 1.0);
+        *seen.borrow_mut() = Some(view);
+        let shown = Canvas::new("Document").view(view).show(ui, |ui, body| {
+            let mut value = held.borrow_mut();
+            let mut selection = chosen.borrow_mut();
+            let out = GradientOverlay::new("Gradient", Bind::bound(&mut *value))
+                .shared_selection(Bind::bound(&mut *selection))
+                .added_color(red())
+                .show_at(ui, body.rect);
+            edits.set(edits.get() + usize::from(out.edit.events.ended().is_some()));
+            out
+        });
+        if shown.output.press.phase.is_drag() {
+            dragged.set(true);
+        }
+    });
+    fixture.room(vec2(600.0, 500.0));
+    fixture.settle();
+    Adds { fixture, view, value, selected, ended, canvas_dragged }
+}
+
+impl Adds {
+    /// The screen point at location `t` on the line, moved by the screen points `by`.
+    fn screen(&self, t: f32, by: Vec2) -> Pos2 {
+        self.view.borrow().expect("a pass showed the canvas view").to_screen(at(&flat(), t, false)) + by
+    }
+}
+
+/// A click 15 px beside the line, above or below, adds one stop at the click's projection onto the line, in the added
+/// colour, selected, as one edit.
+#[trial]
+fn a_click_beside_the_line_adds_a_stop_in_the_added_colour_at_its_projection() {
+    let mut a = adds();
+    let above = a.screen(0.35, vec2(0.0, -15.0));
+    a.fixture.click_at(above).settle();
+    let value = a.value.borrow().clone();
+    assert_eq!(value.stops.color.len(), 4, "the click above the line added a stop");
+    let added = value.stops.color.iter().position(|s| (s.location - 0.35).abs() < 1e-4).expect("at the click's projection");
+    assert_eq!(value.stops.color[added].color, red(), "in the added colour");
+    assert_eq!(*a.selected.borrow(), Some(StopRef::Color(added)), "and selected");
+    assert_eq!(a.ended.get(), 1, "as one edit");
+
+    let below = a.screen(0.7, vec2(0.0, 20.0));
+    a.fixture.advance(1.0).click_at(below).settle();
+    let value = a.value.borrow().clone();
+    assert_eq!(value.stops.color.len(), 5, "a click below the line adds one too");
+    assert!(value.stops.color.iter().any(|s| (s.location - 0.7).abs() < 1e-4 && s.color == red()));
+}
+
+/// A click on the line itself, or past the band, adds nothing and ends no edit.
+#[trial]
+fn a_click_on_the_line_or_past_the_band_adds_nothing() {
+    let mut a = adds();
+    let before = a.value.borrow().clone();
+    let on_line = a.screen(0.375, Vec2::ZERO);
+    a.fixture.click_at(on_line).settle();
+    let past = a.screen(0.35, vec2(0.0, -24.0));
+    a.fixture.advance(1.0).click_at(past).settle();
+    assert_eq!(*a.value.borrow(), before);
+    assert_eq!(a.ended.get(), 0);
+}
+
+/// A click on the line's extension 19 px before the start adds a stop at the start.
+#[trial]
+fn a_click_on_the_extension_before_the_start_adds_a_stop_at_the_start() {
+    let mut a = adds();
+    let before_start = a.screen(0.0, vec2(-19.0, 0.0));
+    a.fixture.click_at(before_start).settle();
+    let value = a.value.borrow().clone();
+    assert_eq!(value.stops.color.len(), 4);
+    assert_eq!(value.stops.color.iter().filter(|s| s.location == 0.0).count(), 2, "the new stop sits at 0 %");
+    assert!(value.stops.color.iter().any(|s| s.location == 0.0 && s.color == red()));
+}
+
+/// A drag that starts in the band is the canvas tool's, as one that starts away from the line: the gradient stays.
+#[trial]
+fn a_drag_from_the_band_is_the_canvas_tools() {
+    let mut a = adds();
+    let before = a.value.borrow().clone();
+    let from = a.screen(0.35, vec2(0.0, -15.0));
+    a.fixture.drag_at(from, vec2(40.0, 30.0)).settle();
+    assert_eq!(*a.value.borrow(), before, "the drag adds and moves nothing");
+    assert!(a.canvas_dragged.get(), "the canvas under the overlay takes the drag");
+}
+
+/// The band shows the copy cursor (an arrow with a plus); the line keeps its move cursor.
+#[trial]
+fn the_band_shows_its_own_cursor() {
+    let mut a = adds();
+    let beside = a.screen(0.35, vec2(0.0, -15.0));
+    a.fixture.frame(vec![pointer::moved(beside)]).frame(Vec::new());
+    assert_eq!(a.fixture.cursor_icon(), egui::CursorIcon::Copy);
+    let on_line = a.screen(0.375, Vec2::ZERO);
+    a.fixture.frame(vec![pointer::moved(on_line)]).frame(Vec::new());
+    assert_eq!(a.fixture.cursor_icon(), egui::CursorIcon::Move);
+}
