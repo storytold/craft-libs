@@ -48,6 +48,11 @@ craft_ui::words! {
         contributors_tab: "aboutDialog.contributors" = "Contributors";
         models_tab: "aboutDialog.models" = "Models";
         licenses_tab: "aboutDialog.licenses" = "Licenses";
+        /// The hints of the four built-in tabs, shown under the pointer.
+        about_hint: "aboutDialog.tabHint" = "Show the version and the links";
+        contributors_hint: "aboutDialog.contributorsHint" = "Show the people who built this app";
+        models_hint: "aboutDialog.modelsHint" = "Show the models that helped build this app";
+        licenses_hint: "aboutDialog.licensesHint" = "Show the licenses of the code this app uses";
         /// The name of the Licenses tab's picker, which lists the licenses by name.
         license: "aboutDialog.license" = "License";
         /// The footer button of the listed layout ([`AboutLayout::Listed`]).
@@ -158,13 +163,21 @@ pub enum AboutColumn {
 pub struct AboutAppTab {
     name: &'static str,
     title: Label,
+    hint: Option<Label>,
     body: Box<dyn FnMut(&mut Ui) + Send>,
 }
 
 impl AboutAppTab {
     /// A tab named `name` in the hosted dialog's `tab` field, titled `title`, whose content `body` draws.
     pub fn new(name: &'static str, title: impl Into<Label>, body: impl FnMut(&mut Ui) + Send + 'static) -> Self {
-        AboutAppTab { name, title: title.into(), body: Box::new(body) }
+        AboutAppTab { name, title: title.into(), hint: None, body: Box::new(body) }
+    }
+
+    /// The hint the tab shows under the pointer; none by default.
+    #[must_use]
+    pub fn hint(mut self, hint: impl Into<Label>) -> Self {
+        self.hint = Some(hint.into());
+        self
     }
 }
 
@@ -345,7 +358,8 @@ impl<'a> AboutDialog<'a> {
         let action = action.map(|button| button.stays_open(true));
         let licenses = licenses.unwrap_or_default();
         // The strip shows the titles while the body draws a tab, so it reads its own copy of them.
-        let app_titles: Vec<Label> = app_tabs.as_deref().unwrap_or_default().iter().map(|app| app.title.clone()).collect();
+        let app_titles: Vec<(Label, Option<Label>)> =
+            app_tabs.as_deref().unwrap_or_default().iter().map(|app| (app.title.clone(), app.hint.clone())).collect();
         let env = Env::of(ui);
         let words = env.words::<AboutWords>();
         let common = env.words::<CommonWords>();
@@ -453,20 +467,24 @@ impl Shown<'_> {
         *self.link.borrow_mut() = url.map(str::to_owned);
     }
 
-    /// The tab strip: the three built in, Licenses when there are licenses, then one per app tab titled `app`. A pick
-    /// of a tab is kept in `view`.
-    fn tabs(&self, ui: &mut Ui, title: &Label, app: &[Label], view: &RefCell<View>) {
+    /// The tab strip: the three built in, Licenses when there are licenses, then one per app tab of `app`'s title and
+    /// hint. Each tab shows its hint under the pointer. A pick of a tab is kept in `view`.
+    fn tabs(&self, ui: &mut Ui, title: &Label, app: &[(Label, Option<Label>)], view: &RefCell<View>) {
         let words = self.words;
         let mut tabs = vec![
-            (AboutTab::About, words.about_tab.clone()),
-            (AboutTab::Contributors, words.contributors_tab.clone()),
-            (AboutTab::Models, words.models_tab.clone()),
+            (AboutTab::About, words.about_tab.clone(), Some(words.about_hint.clone())),
+            (AboutTab::Contributors, words.contributors_tab.clone(), Some(words.contributors_hint.clone())),
+            (AboutTab::Models, words.models_tab.clone(), Some(words.models_hint.clone())),
         ];
         if !self.licenses.is_empty() {
-            tabs.push((AboutTab::Licenses, words.licenses_tab.clone()));
+            tabs.push((AboutTab::Licenses, words.licenses_tab.clone(), Some(words.licenses_hint.clone())));
         }
-        tabs.extend(app.iter().enumerate().filter_map(|(at, title)| u8::try_from(at).ok().map(|at| (AboutTab::App(at), title.clone()))));
-        let source = keyed(&tabs[..], |tab: &(AboutTab, Label)| tab.0).with_text(|tab| Cow::Borrowed(tab.1.as_str()));
+        tabs.extend(
+            app.iter()
+                .enumerate()
+                .filter_map(|(at, (title, hint))| u8::try_from(at).ok().map(|at| (AboutTab::App(at), title.clone(), hint.clone()))),
+        );
+        let source = keyed(&tabs[..], |tab: &(AboutTab, Label, Option<Label>)| tab.0).with_text(|tab| Cow::Borrowed(tab.1.as_str()));
         let shown = view.borrow().tab;
         // The strip sits in the stack's header, which is as tall as what it holds: it takes its tabs' height. The listed
         // layout's tabs are a strip of tab faces over a rule, as WordCraft's About had them; the centred and column
@@ -476,7 +494,11 @@ impl Shown<'_> {
             AboutLayout::Centred | AboutLayout::Column => Env::of(ui).get::<DialogTabLook>().kind(),
         };
         let out = TabStrip::new(title.clone()).kind(kind).shown(shown).natural_height(true).show_items(ui, &source, &mut |key, _| {
-            let tab = Tab::new(tabs.iter().find(|tab| tab.0 == *key).map_or_else(Label::default, |tab| tab.1.clone()));
+            let entry = tabs.iter().find(|tab| tab.0 == *key);
+            let mut tab = Tab::new(entry.map_or_else(Label::default, |tab| tab.1.clone()));
+            if let Some(hint) = entry.and_then(|tab| tab.2.clone()) {
+                tab = tab.tooltip(hint);
+            }
             // A built-in tab is keyed `about.tab.<name>` by its name in the hosted dialog's `tab` field.
             match TAB_NAMES.iter().find(|(known, _)| known == key) {
                 Some((_, name)) => tab.automation_key(format!("about.tab.{name}")),

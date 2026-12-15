@@ -43,6 +43,26 @@ fn icon_links_leave_room_for_their_visible_labels() {
     assert!(long.width() > short.width(), "the icon link must show its label");
 }
 
+/// Every tab of the dialog shows a hint under the pointer, an app tab its own: no tab of an app's About is left without
+/// one (LoopCraft's every-control-has-a-hint check).
+#[trial]
+fn every_tab_shows_a_hint_under_the_pointer() {
+    let seen: Rc<RefCell<Option<Arc<str>>>> = Rc::new(RefCell::new(None));
+    let read = Rc::clone(&seen);
+    let mut extra = [AboutAppTab::new("languageData", "Languages", |_: &mut egui::Ui| {}).hint("Show the languages")];
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = AboutDialog::new(&INFO, &CREDITS).app_tabs(&mut extra).show(ui);
+        *read.borrow_mut() = craft_ui::contract::tooltip::hovered_hint(ui.ctx());
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    for title in ["About", "Contributors", "Models", "Languages"] {
+        let at = fixture.by_label(title).unwrap_or_else(|| panic!("the {title} tab")).center();
+        fixture.frame(vec![craft_ui::testing::pointer::moved(at)]).idle(1);
+        assert!(seen.borrow().as_deref().is_some_and(|hint| !hint.is_empty()), "the {title} tab shows a hint");
+    }
+    assert_eq!(seen.borrow().as_deref(), Some("Show the languages"), "an app tab shows its own hint");
+}
+
 /// Each built-in tab is keyed `about.tab.<name>` by its name in the hosted dialog's `tab` field, so a script opens a
 /// tab by its key; the key names the tab with that title.
 #[trial]
