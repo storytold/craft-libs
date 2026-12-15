@@ -795,11 +795,12 @@ impl Component for Slider<'_> {
         let over_picture = ui.env.get::<crate::buttons::ControlPlace>() == crate::buttons::ControlPlace::OverPicture;
         // Whether a skin paints this slider was decided with its style, so the thumb painted is the thumb laid out.
         let skin = ControlSkin::in_paint(ui).filter(|_| style.skinned && !over_picture);
-        // The skin's state: enabled, the pointer anywhere on the slider (a press there moves the thumb), a drag running.
+        // The skin's state: enabled, the pointer anywhere on the slider (a press there moves the thumb), a drag running
+        // (not on the pass that commits or cancels it).
         let skin_state = || SkinState {
             enabled: cx.resolved.enabled,
             hovered: [Self::THUMB, TRACK].into_iter().any(|part| cx.hover_pos(part).is_some()),
-            held: cx.gesture().is_some(),
+            held: SkinState::running(cx.gesture()),
         };
         if let Some(painter) = skin.as_deref().filter(|_| !faced) {
             let span = along.span();

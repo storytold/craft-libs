@@ -10,7 +10,7 @@ use crate::contract::{MemoProps, PaintUi};
 use crate::primitives::ContentPainterCx;
 use crate::runtime::env::EnvValue;
 use crate::style::{UiTokens, rgba_color};
-use craft_behavior::Axis;
+use craft_behavior::{Axis, GesturePhase};
 use craft_theme::{ColorTokens, Contrast, Rgba};
 use egui::{Color32, CornerRadius, Pos2, Rect, Vec2};
 use std::fmt;
@@ -146,8 +146,16 @@ pub struct SkinState {
     pub enabled: bool,
     /// The pointer is over the part a press would move.
     pub hovered: bool,
-    /// A drag is running.
+    /// A drag is running: from the pass it begins in through each pass it moves in. It is false on the pass that
+    /// commits or cancels the drag, so the first paint after a release or a cancel is already the resting look.
     pub held: bool,
+}
+
+impl SkinState {
+    /// Whether a drag in `phase` is still running: begun or moving, not committed or cancelled in this pass.
+    pub(crate) fn running(phase: Option<GesturePhase>) -> bool {
+        matches!(phase, Some(GesturePhase::Begin | GesturePhase::Update))
+    }
 }
 
 /// An angle dial to paint: its square and the needle's direction.

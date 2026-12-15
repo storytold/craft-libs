@@ -416,3 +416,68 @@ fn a_disabled_console_dial_draws_its_face_flat_even_while_mixed() {
     let (lit, flat) = (shaded(&mut enabled), shaded(&mut disabled));
     assert!(flat < lit, "the disabled face drops its shading: {flat} shaded shapes against {lit} enabled");
 }
+
+/// A painter that takes over dials and fader caps and records, for each face or cap it paints, whether it was told a
+/// drag is running.
+struct Held {
+    seen: Arc<Mutex<Vec<bool>>>,
+}
+
+impl SkinPainter for Held {
+    fn name(&self) -> &str {
+        "held"
+    }
+
+    fn key(&self) -> u64 {
+        5
+    }
+
+    fn dial(&self) -> bool {
+        true
+    }
+
+    fn paint_dial(&self, _: &SkinCx<'_>, dial: &DialFace) {
+        self.seen.lock().expect("the states").push(dial.state.held);
+    }
+
+    fn slider(&self, thumb: SliderThumb, _: Axis, standard: Vec2, _: &UiTokens) -> Option<Vec2> {
+        (thumb == SliderThumb::Cap).then_some(standard)
+    }
+
+    fn paint_slider_thumb(&self, _: &SkinCx<'_>, thumb: &SliderHandle) {
+        self.seen.lock().expect("the states").push(thumb.state.held);
+    }
+}
+
+/// What a [`Held`] painter saw on the control labelled `label`: on the last paint while a drag holds still, and on
+/// the first paint of the pass `end` ends it in.
+fn held_around(show: fn(&mut Ui, &mut StoryData) -> StoryOutput, label: &str, end: fn(&mut Fixture, egui::Pos2)) -> (bool, bool) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut fixture = shown(show, ControlSkin::painted(Held { seen: Arc::clone(&seen) }));
+    let from = fixture.by_label(label).expect("the control").rect.center();
+    let by = Vec2::new(0.0, -12.0);
+    fixture.drag_hold_at(from, by);
+    let running = *seen.lock().expect("the states").last().expect("the painter painted the running drag");
+    seen.lock().expect("the states").clear();
+    end(&mut fixture, from + by);
+    let ended = *seen.lock().expect("the states").first().expect("the painter painted the pass the drag ended in");
+    (running, ended)
+}
+
+#[trial]
+fn a_painter_is_told_a_drag_runs_until_the_pass_that_commits_or_cancels_it() {
+    let release: fn(&mut Fixture, egui::Pos2) = |fixture, at| {
+        fixture.release_at(at);
+    };
+    let cancel: fn(&mut Fixture, egui::Pos2) = |fixture, at| {
+        fixture.key(Key::Escape, Modifiers::NONE);
+        fixture.release_at(at);
+    };
+    for (show, label) in [(fader as fn(&mut Ui, &mut StoryData) -> StoryOutput, "Volume"), (pan, "Pan")] {
+        for (end, how) in [(release, "released"), (cancel, "cancelled")] {
+            let (running, ended) = held_around(show, label, end);
+            assert!(running, "{label}: a painter sees the drag held while it runs");
+            assert!(!ended, "{label}: the first paint of the pass the drag is {how} in shows it no longer held");
+        }
+    }
+}
