@@ -32,6 +32,8 @@ impl Reader {
             out.font = out.font.or(d.font);
             out.rtl = out.rtl.or(d.rtl);
             out.widow = out.widow.or(d.widow);
+            out.keep_next = out.keep_next.or(d.keep_next);
+            out.keep_lines = out.keep_lines.or(d.keep_lines);
             cur = d.based_on;
         }
         out
@@ -89,18 +91,21 @@ impl Reader {
     pub(super) fn para_props(&self, st: &St) -> Para {
         let mut p = Para::new(self.para_kind(st));
         p.align = st.align;
+        let style = self.file_style(st.style);
         // Direct `\rtlpar`/`\ltrpar` wins over the style's direction.
-        p.rtl = st.rtldir.or_else(|| self.file_style(st.style).rtl).unwrap_or(false);
+        p.rtl = st.rtldir.or(style.rtl).unwrap_or(false);
         p.page_break = st.pagebb;
-        p.keep_next = st.keepn;
+        // A direct `\keep`/`\keepn` (or its `…0` reset) wins over the paragraph style's; with
+        // neither set, the flags are off.
+        p.keep_next = st.keepn.or(style.keep_next).unwrap_or(false);
         let x = p.extra.get_or_insert_with(Default::default);
-        if st.keep && x.keep_lines.is_none() {
+        if st.keep.or(style.keep_lines).unwrap_or(false) && x.keep_lines.is_none() {
             x.keep_lines = Some(true);
         }
         // The widow words carry the state: the paragraph's own `\widctlpar`/`\nowidctlpar`
         // wins, then its style's, then the document-level `\widowctrl` (which `\pard` leaves
         // alone) decides — off by default, not every paragraph importing as on (#7098).
-        x.widow_control = Some(st.widctlpar.or_else(|| self.file_style(st.style).widow).unwrap_or(st.widow_doc));
+        x.widow_control = Some(st.widctlpar.or(style.widow).unwrap_or(st.widow_doc));
         p.spacing = spacing(st);
         p.borders = st.borders.any_visible().then_some(st.borders);
         if let Some(ls) = st.ls {
@@ -156,6 +161,10 @@ pub(super) struct StyleDef {
     pub(super) rtl: Option<bool>,
     /// `\widctlpar` (`Some(true)`) or `\nowidctlpar`: the widow control the style sets.
     pub(super) widow: Option<bool>,
+    /// `\keepn` (`Some(true)`) or `\keepn0` (`Some(false)`): keep with next.
+    pub(super) keep_next: Option<bool>,
+    /// `\keep` (`Some(true)`) or `\keep0` (`Some(false)`): keep lines together.
+    pub(super) keep_lines: Option<bool>,
 }
 
 /// Clear from `f` the formatting a paragraph of kind `kind` gets from its style, whose
