@@ -2,8 +2,9 @@
 
 use craft_behavior::{Mixed, PixelSize};
 use craft_ui::contract::Role;
-use craft_ui::dialog::{DialogHost, DialogResult, StackDialog as _, dialog_id};
+use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, StackDialog as _, dialog_id};
 use craft_ui::patterns::form_dialogs::{HostedImageSize, ImageSize, ImageSizeValues};
+use craft_ui::runtime::env::Label;
 use craft_ui::testing::{Fixture, trial};
 use egui::vec2;
 use serde_json::json;
@@ -159,4 +160,36 @@ fn the_dimensions_unit_is_pixels_at_each_opening() {
     pick(&mut fixture, "Centimetres");
     let (fixture, _host) = open(ImageSizeValues::new(SIZE).pixels_per_inch(72.0));
     assert_line(&fixture, "400 px × 300 px", "a new opening reads pixels");
+}
+
+/// A unit pick is no edit of the values: a refusal the host gave a held OK stays under the rows, and OK still files
+/// its answer for the host.
+#[trial]
+fn a_dimensions_unit_pick_keeps_a_held_refusal() {
+    let mut host = DialogHost::new();
+    #[allow(clippy::redundant_closure, reason = "the builder must be generic over the bind's lifetime")]
+    host.open(HostedImageSize::new(ImageSizeValues::new(SIZE).pixels_per_inch(72.0), |values| ImageSize::new(values)).held_ok());
+    let host = Rc::new(RefCell::new(host));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(vec2(1400.0, 1000.0)).idle(10);
+    let id = dialog_id(HostedImageSize::KEY);
+    let held = |host: &Rc<RefCell<DialogHost>>| host.borrow_mut().get_mut_by_id::<HostedImageSize>(id).and_then(HostedImageSize::take_ok);
+
+    let ok = fixture.by_label("OK").expect("the dialog's OK");
+    fixture.click(&ok).idle(4);
+    assert!(held(&host).is_some(), "OK files its answer for the host");
+    let reason = Label::from("Too large for this document");
+    host.borrow_mut().get_mut_by_id::<HostedImageSize>(id).expect("open").answer_ok(Err(reason.clone()));
+    fixture.idle(4);
+    assert!(fixture.by_label(reason.as_str()).is_some(), "the refusal shows under the rows");
+
+    pick(&mut fixture, "Centimetres");
+    assert_line(&fixture, "14.11 cm × 10.58 cm", "the line reads the picked unit");
+    assert!(fixture.by_label(reason.as_str()).is_some(), "a unit pick keeps the refusal");
+    assert_eq!(host.borrow().held_state(id), Some(HeldOk::Refused(reason)), "the host's refusal is still held");
+
+    let ok = fixture.by_label("OK").expect("the dialog's OK");
+    fixture.click(&ok).idle(4);
+    assert!(held(&host).is_some(), "OK still asks the host");
 }

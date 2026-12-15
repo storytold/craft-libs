@@ -2,7 +2,7 @@
 
 use super::{Kit, LinkedSize, Resample, SizeForm, SizingOutput, set_size_json, show_form, size_json, size_valid};
 use crate::choice::Checkbox;
-use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use crate::contract::{Bind, Props as _, Remember as _, Show as _, ShowContainer as _};
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id};
 use crate::layout_components::Row;
 use crate::pickers::Select;
@@ -45,9 +45,18 @@ pub struct ImageSizeValues {
     size: LinkedSize,
     method: Resample,
     scale_styles: bool,
-    /// The unit the Dimensions line reads in, picked in its menu: it changes only that line, not the fields or the
-    /// result. Pixels at every opening.
-    dimensions_unit: UnitKind,
+}
+
+/// The unit the Dimensions line reads in, picked in its menu: the dialog keeps it in its own memory, not in the
+/// values, so a pick changes only that line and is no edit (it leaves a held refusal and the Reset state alone).
+/// Pixels at every opening.
+#[derive(Clone, Copy)]
+struct DimensionsUnit(UnitKind);
+
+impl Default for DimensionsUnit {
+    fn default() -> Self {
+        DimensionsUnit(UnitKind::Pixels)
+    }
 }
 
 impl ImageSizeValues {
@@ -75,7 +84,7 @@ impl ImageSizeValues {
     /// The values for a document of `size` pixels, at 72 pixels per inch, in pixels, resampling automatically with
     /// Scale Styles on.
     pub fn new(size: PixelSize) -> Self {
-        ImageSizeValues { size: LinkedSize::new(size), method: Resample::Automatic, scale_styles: true, dimensions_unit: UnitKind::Pixels }
+        ImageSizeValues { size: LinkedSize::new(size), method: Resample::Automatic, scale_styles: true }
     }
 
     /// The resolution the document opens with, in pixels per inch.
@@ -197,7 +206,7 @@ impl<'a> ImageSize<'a> {
             open,
             values,
             (held, initial_focus),
-            |ui, state| {
+            |ui, form, state| {
                 if let (false, Some(first)) = (entries.iter().any(|entry| entry.value() == Some(&state.method)), first_method) {
                     state.method = first;
                 }
@@ -211,7 +220,9 @@ impl<'a> ImageSize<'a> {
                     words.size_was.fill(&[("size", size.as_str()), ("old", kit.file_size(original, bytes_per_pixel).as_str())])
                 };
                 show_image_size_options(ui, words, shown, tone, &mut state.scale_styles);
-                show_dimensions(ui, &kit, &state.size, &mut state.dimensions_unit, tone);
+                let mut unit = if form.first() { UnitKind::Pixels } else { form.memory::<DimensionsUnit>().0 };
+                show_dimensions(ui, &kit, &state.size, &mut unit, tone);
+                form.memory::<DimensionsUnit>().0 = unit;
                 kit.refusal(ui, now);
                 kit.sides(ui, &mut state.size);
                 kit.resolution(ui, &mut state.size);

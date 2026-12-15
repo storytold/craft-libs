@@ -1,8 +1,8 @@
 //! The size dialogs `ImageSize` and `CanvasSize`: the rows, the readouts and the dialog around them that the two share,
 //! and the `Resample` and `CanvasExtension` choices.
 
-use super::FormDialog;
 use super::size_model::{LinkedSize, MAX_DOCUMENT_SIDE};
+use super::{FormCx, FormDialog};
 use crate::contract::{Bind, Bracket, Entry, NoValue, Outcome, Props as _, Show as _, ShowContainer as _, Sizing};
 use crate::dialog::{DialogResult, FieldRefusal, HeldAnswer};
 use crate::display::Text;
@@ -295,7 +295,7 @@ pub(super) fn show_form<'a, S: SizeForm + Default, R>(
     open: Option<Bind<'a, bool>>,
     values: Bind<'a, S>,
     (held, initial_focus): (Option<&'a mut HeldAnswer<S>>, Initial),
-    mut rows: impl FnMut(&mut Ui, &mut S),
+    mut rows: impl FnMut(&mut Ui, &mut FormCx<'_, '_>, &mut S),
     answer: impl Fn(&S) -> R,
 ) -> SizingOutput<R> {
     let mut dialog = FormDialog::new(title.clone(), values).outer_gesture(true).initial_focus(initial_focus);
@@ -305,8 +305,8 @@ pub(super) fn show_form<'a, S: SizeForm + Default, R>(
     if let Some(open) = open {
         dialog = dialog.opened(open);
     }
-    let shown = dialog.show(ui, |ui, _, state| {
-        FieldGroup::new(title.clone()).show(ui, |ui, _| rows(ui, state));
+    let shown = dialog.show(ui, |ui, form, state| {
+        FieldGroup::new(title.clone()).show(ui, |ui, _| rows(ui, form, state));
         size_valid(state.pixels())
     });
     SizingOutput { response: shown.response, closed: shown.closed, result: shown.accepted.map(|state| answer(&state)) }
