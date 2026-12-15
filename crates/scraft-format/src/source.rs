@@ -19,6 +19,9 @@ pub enum FileFormat {
     Aac,
     Alac,
     Caf,
+    /// Audio read from an MXF file. Hosts set it themselves: `of` never returns it. A session
+    /// holding one declares format version 3.
+    Mxf,
     /// Anything else that decodes: Matroska, WebM, raw AC-3.
     Other,
 }
@@ -45,6 +48,48 @@ impl FileFormat {
     }
 }
 
+/// Persistent identity of a recording. Package UMIDs use the same byte order as the MXF.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum MediaIdentity {
+    /// UMID of a native managed WAV stored in its Broadcast Wave header.
+    BroadcastWave(craft_audio::BwfUmid),
+    /// File source requested by an AAF or observed in an MXF.
+    Mxf {
+        /// UMID of the file package that owns the essence track.
+        file_package_umid: [u8; 32],
+        /// SourceMob slot from the AAF when the reference came from a turnover.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        aaf_source_slot: Option<u32>,
+        /// Observed track ID within the MXF, when it has been opened.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mxf_track_id: Option<u32>,
+        /// Optional material-package UMID for editorial relationships.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        material_package_umid: Option<[u8; 32]>,
+    },
+}
+
+/// How the host holds a source's file. The default (managed, nothing verified) is not saved.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SourceReference {
+    /// Linked in place: the host reads the file where it is and never rewrites or moves it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub external: bool,
+    /// Content digest (32 bytes) the host computed when it last verified the file, so a later
+    /// open can tell a changed file from the one the session used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<[u8; 32]>,
+    /// The path the host resolved on open, or why it could not. Never saved; set again on open.
+    #[serde(skip)]
+    pub location: Option<Result<std::path::PathBuf, String>>,
+}
+
+impl SourceReference {
+    fn wire_empty(&self) -> bool {
+        !self.external && self.digest.is_none()
+    }
+}
+
 /// Metadata for an audio file used by the session (serialised).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Source {
@@ -56,6 +101,14 @@ pub struct Source {
     pub frames: u64,
     pub sample_rate: u32,
     pub format: FileFormat,
+    /// Identity expected at the resolved file location.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_identity: Option<MediaIdentity>,
+    #[serde(default, skip_serializing_if = "SourceReference::wire_empty")]
+    pub reference: SourceReference,
+    /// Original recording identity retained when a new representation is written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_media_identity: Option<MediaIdentity>,
     /// Original BWF time stamp (samples), if any.
     #[serde(default)]
     pub time_reference: u64,
@@ -171,9 +224,9 @@ mod tests {
     /// these words; they must keep reading, and new sessions must keep writing them.
     #[test]
     fn the_format_names_in_session_files_do_not_change() {
-        use FileFormat::{Aac, Aiff, Alac, Caf, Flac, Mp3, Ogg, Other, Wav};
-        let names = ["Wav", "Aiff", "Flac", "Mp3", "Ogg", "Aac", "Alac", "Caf", "Other"];
-        for (format, name) in [Wav, Aiff, Flac, Mp3, Ogg, Aac, Alac, Caf, Other].into_iter().zip(names) {
+        use FileFormat::{Aac, Aiff, Alac, Caf, Flac, Mp3, Mxf, Ogg, Other, Wav};
+        let names = ["Wav", "Aiff", "Flac", "Mp3", "Ogg", "Aac", "Alac", "Caf", "Mxf", "Other"];
+        for (format, name) in [Wav, Aiff, Flac, Mp3, Ogg, Aac, Alac, Caf, Mxf, Other].into_iter().zip(names) {
             assert_eq!(serde_json::to_string(&format).unwrap(), format!("\"{name}\""));
             assert_eq!(serde_json::from_str::<FileFormat>(&format!("\"{name}\"")).unwrap(), format);
         }

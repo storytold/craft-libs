@@ -121,9 +121,11 @@ impl TextRuler<'_> {
         self.run_strip(cx, &layout.g, step, &mut held, &text, &values);
         self.run_columns(cx, &layout.g, step, &mut held);
         self.run_gaps(cx, &layout.g, step, &mut held);
-        if self.kind.is_some() {
+        // A selector the corner leaves no room to draw is not declared, so a press there cycles nothing.
+        if layout.selector.is_some()
+            && let Some(press) = cx.part_if_declared(super::items::SELECTOR).map(|declared| declared.press)
+        {
             // runtime::pointer::begin feeds the pass's own events; an event-free second pass repeats no selector step.
-            let press = cx.part(super::items::SELECTOR).press;
             if let PressPhase::Release { start, click: true, .. } = press.phase {
                 let kind = self.kind.unwrap_or_default();
                 self.report.kind = Some(self.model.next(kind, start.button == PointerButton::Secondary));

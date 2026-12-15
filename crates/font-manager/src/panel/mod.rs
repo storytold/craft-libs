@@ -17,7 +17,8 @@ pub(crate) mod specimen;
 pub(crate) mod subsets;
 
 pub use app::{
-    FontsCommand, FontsPanel, FontsPanelOutput, FontsPanelSettings, FontsPanelView, FontsPanelWords, Options, Preset, Tab, install_interface_fonts,
+    FontsCommand, FontsPanel, FontsPanelOutput, FontsPanelSettings, FontsPanelView, FontsPanelWords, Options, Preset, ShowFilter, SourceCount, Tab,
+    install_interface_fonts,
 };
 pub use browse::FontsBrowseWords;
 pub use i18n::CATALOGS;

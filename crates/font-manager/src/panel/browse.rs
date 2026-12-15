@@ -16,28 +16,27 @@ use craft_theme::variant::{Emphasis, Tone};
 use craft_ui::buttons::{Button, Link};
 use craft_ui::choice::{Checkbox, Radio, RadioGroup};
 use craft_ui::contract::{
-    Access, ActivateOn, Bind, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, Entry,
-    ItemOutput, MeasureCx, Name, NoValue, Outcome, PartsCx, Props as _, Role, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
-    Sizing, clicked,
+    Access, Bind, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, Entry, ItemOutput,
+    MeasureCx, Name, NoValue, Outcome, PartsCx, Props as _, Role, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+    clicked,
 };
 use craft_ui::display::{Badge, Progress, Shade, Spinner, Text};
 use craft_ui::form::{SliderField, SliderFieldLayout};
 use craft_ui::layout_components::{Grid, Row, Stack};
-use craft_ui::list::{List, ListRow};
 use craft_ui::notices::{Notice, NoticeAction, NoticeLayout};
 use craft_ui::pickers::Select;
 use craft_ui::primitives::TextRun;
-use craft_ui::runtime::env::{Label, UnitKind};
+use craft_ui::runtime::env::{Env, Label, UnitKind};
 use craft_ui::sections::Section;
 use craft_ui::style::{ComponentStyle, Ink, RuleKind, Stateful, StyleCx, TextLook, TypeRole, Variant};
-use craft_ui::tabs::{Tab as TabItem, TabKind, TabStrip};
+use craft_ui::tabs::{DialogTabLook, Tab as TabItem, TabStrip};
 use craft_ui::text::TextField;
 use egui::{Id, Pos2, Rect, Response, Ui, Vec2};
 
 use crate::Source;
 use crate::index::{Category, Family, Index, source_label};
 use crate::panel::app::{
-    Detail, FontsPanel, FontsPanelWords, Origin, Pending, Preset, Show, Tab, category_label, family_key, regular, source_name, style_count,
+    Detail, FontsPanel, FontsPanelWords, Origin, Pending, Preset, ShowFilter, Tab, category_label, family_key, regular, source_name, style_count,
 };
 use crate::panel::faces::Owner;
 use crate::panel::jobs::Kind;
@@ -45,8 +44,6 @@ use crate::panel::samples;
 use crate::panel::specimen::{FontSample, HeldFace};
 use crate::panel::subsets::{Row as SubsetRow, Subsets};
 
-/// The language filter lists this many matches under its search field.
-const LANGUAGE_MATCHES: usize = 8;
 /// The most source problems the panel spells out.
 const SOURCE_NOTICES: usize = 4;
 /// How often a pass is asked for while the installed fonts are being read.
@@ -74,8 +71,6 @@ craft_ui::words! {
         all_categories: "fontsBrowse.allCategories" = "All categories";
         language: "fontsBrowse.language" = "Language";
         any_language: "fontsBrowse.anyLanguage" = "Any language";
-        language_placeholder: "fontsBrowse.languagePlaceholder" = "Name in English or in the language";
-        find_language: "fontsBrowse.findLanguage" = "Find a language";
         script: "fontsBrowse.script" = "Script";
         any_script: "fontsBrowse.anyScript" = "Any script";
         source: "fontsBrowse.source" = "Source";
@@ -179,13 +174,17 @@ impl FontsPanel {
     pub(crate) fn top_bar(&mut self, ui: &mut Ui, browse: &FontsBrowseWords, format: &Format, search: Id) {
         Grid::new(&TOP_BAR).fill_width().show(ui, |ui, _| {
             let counts = [self.catalogue.as_ref().map_or(0, |c| c.index.families().len()), self.installed.len()];
-            let out = TabStrip::new(browse.tabs.clone()).kind(TabKind::Text).shown(self.tab).show_items(ui, &Tabs, &mut |tab, _| {
-                let (label, count) = match tab {
-                    Tab::Catalogue => (&browse.tab_browse, counts[0]),
-                    Tab::Installed => (&browse.tab_installed, counts[1]),
-                };
-                TabItem::new(label.clone()).detail(Label::from(format.integer(count as u64)))
-            });
+            let out = TabStrip::new(browse.tabs.clone()).kind(Env::of(ui).get::<DialogTabLook>().kind()).shown(self.tab).show_items(
+                ui,
+                &Tabs,
+                &mut |tab, _| {
+                    let (label, count) = match tab {
+                        Tab::Catalogue => (&browse.tab_browse, counts[0]),
+                        Tab::Installed => (&browse.tab_installed, counts[1]),
+                    };
+                    TabItem::new(label.clone()).detail(Label::from(format.integer(count as u64)))
+                },
+            );
             for event in out.response.events {
                 if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
                     && let Some(tab) = keys.into_iter().last()
@@ -236,7 +235,7 @@ impl FontsPanel {
         let (browse, panel) = (texts.browse, texts.panel);
         let Ok(c) = &self.catalogue else { return };
         let index = Arc::clone(&c.index);
-        let matches = c.search.languages(&self.language_text);
+        let languages: Vec<usize> = c.search.languages().to_vec();
         let scripts: Vec<usize> = c.search.scripts().to_vec();
 
         let mut rows = vec![(None, browse.all_categories.clone(), self.category_counts[0])];
@@ -250,40 +249,17 @@ impl FontsPanel {
             radio_column(ui, browse.category.clone(), texts.format, &mut self.query.category, &rows);
         });
 
-        Section::fixed(browse.language.clone()).id_salt("language").show(ui, |ui, _| {
-            TextField::search(browse.find_language.clone(), Bind::bound(&mut self.language_text))
-                .placeholder(browse.language_placeholder.clone())
-                .show(ui);
-            let label = |i: usize| {
-                index.languages().get(i).map_or_else(String::new, |l| match l.autonym.as_deref() {
-                    Some(autonym) if autonym != l.name => format!("{} · {autonym}", l.name),
-                    _ => l.name.clone(),
-                })
+        let mut entries = vec![Entry::new(None, browse.any_language.clone())];
+        entries.extend(languages.iter().filter_map(|&i| {
+            let l = index.languages().get(i)?;
+            let label = match l.autonym.as_deref() {
+                Some(autonym) if autonym != l.name => format!("{} · {autonym}", l.name),
+                _ => l.name.clone(),
             };
-            // Row 0 is "Any language"; row n + 1 is language n. The chosen language stays listed while the search hides it.
-            let mut rows = vec![0usize];
-            rows.extend(self.query.language.filter(|l| !matches.contains(l)).map(|l| l + 1));
-            rows.extend(matches.iter().take(LANGUAGE_MATCHES).map(|l| l + 1));
-            let current = Selection::single(self.query.language.map_or(0, |l| l + 1));
-            let any = browse.any_language.clone();
-            let listed = List::<usize>::new(browse.language.clone())
-                .select(SelectMode::Single)
-                .activate(ActivateOn::Click)
-                .allow_empty(false)
-                .header(false)
-                .sizing(Sizing::FillWidth)
-                .natural_height(true)
-                .selection(Bind::given(current))
-                .show_items(ui, &CardKeys::new(&rows, |_| None), &mut |key, _| {
-                    ListRow::new(if *key == 0 { any.clone() } else { Label::from(label(*key - 1)) })
-                });
-            for event in listed.events {
-                if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
-                    && let Some(key) = keys.into_iter().last()
-                {
-                    self.query.language = key.checked_sub(1);
-                }
-            }
+            Some(Entry::new(Some(i), label))
+        }));
+        Section::fixed(browse.language.clone()).id_salt("language").show(ui, |ui, _| {
+            Select::new(browse.language.clone(), Bind::bound(&mut self.query.language), &entries).searchable().sizing(Sizing::FillWidth).show(ui);
         });
 
         let mut entries = vec![Entry::new(None, browse.any_script.clone())];
@@ -301,9 +277,9 @@ impl FontsPanel {
         }
 
         let rows = [
-            (Show::All, browse.all_fonts.clone(), self.show_counts[0]),
-            (Show::Installed, browse.installed.clone(), self.show_counts[1]),
-            (Show::NotInstalled, browse.not_installed.clone(), self.show_counts[2]),
+            (ShowFilter::All, browse.all_fonts.clone(), self.show_counts[0]),
+            (ShowFilter::Installed, browse.installed.clone(), self.show_counts[1]),
+            (ShowFilter::NotInstalled, browse.not_installed.clone(), self.show_counts[2]),
         ];
         Section::fixed(browse.show.clone()).id_salt("show").show(ui, |ui, _| {
             radio_column(ui, browse.show.clone(), texts.format, &mut self.show, &rows);
@@ -312,7 +288,7 @@ impl FontsPanel {
         let filtered = self.query.category.is_some()
             || self.query.language.is_some()
             || self.query.script.is_some()
-            || self.show != Show::All
+            || self.show != ShowFilter::All
             || self.source.is_some();
         if filtered && clicked(&Link::new(browse.clear_filters.clone()).show(ui)) {
             self.clear_filters();
@@ -324,7 +300,7 @@ impl FontsPanel {
         self.query.language = None;
         self.query.script = None;
         self.source = None;
-        self.show = Show::All;
+        self.show = ShowFilter::All;
     }
 
     fn installed_filters(&mut self, ui: &mut Ui, texts: &Texts<'_>) {

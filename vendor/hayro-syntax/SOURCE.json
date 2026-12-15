@@ -98,7 +98,7 @@
       "path": "src/crypto/mod.rs",
       "source_sha256": "6fca01cee7e67f3aaf435101b7ea98fa4fe23f807eadeaec63ee1c2ece759189",
       "source_git_blob": "15371514c10dc993b335edfec19a3f989b497954",
-      "sha256": "bc89905e8c24197656a045ccc52cfcfbc61c4e1f996b4d3655f061789b1fbbb3"
+      "sha256": "45f09b23d67e06fb3f18937851f18278caf674e4c662708a246ca1432ffc759f"
     },
     {
       "path": "src/crypto/rc4.rs",
@@ -242,7 +242,7 @@
       "path": "src/object/mod.rs",
       "source_sha256": "6188f89366cdb1bcfc0742c778dd5997447ad79015b9994fcaa9437cb006e615",
       "source_git_blob": "d692db8b385600474db3dbda9ee7c0da01713c04",
-      "sha256": "667a77bdc9bd0b36ea52f5f4361cf1d352bde1f7babb08be8430b18eea725642"
+      "sha256": "099f044722f7d4207d12162129368b081e6eb99bcc89c6cc3e0b1ac3967cdbfb"
     },
     {
       "path": "src/object/name.rs",
@@ -278,7 +278,7 @@
       "path": "src/object/stream.rs",
       "source_sha256": "f5229eb2f52c9918830027c93112e042a9e97d34b5fec72f97dcc7de8c5410ac",
       "source_git_blob": "a80f0730cba317ed3771cee61d6a7ab18de296d7",
-      "sha256": "c30871333f31c9e8fa2a0233e2c5c6b05e76f0752f183dffc7128b7d2a1c558f"
+      "sha256": "42b924989b4dd223fc312d2eb35e53727dd0cce933ed5cc53bfe4f1618433ba9"
     },
     {
       "path": "src/object/string.rs",
@@ -296,7 +296,7 @@
       "path": "src/page.rs",
       "source_sha256": "17be32b2eaa03a3367f1f20040556f7ee5b207588cf44a1af3e5253386fb46f9",
       "source_git_blob": "d7f0ec953722a938508f1f31f0adaecc0a181d20",
-      "sha256": "b1d8518fdecdcffef289ba7008b27af15676f743f7f0650b5deb9bce45018084"
+      "sha256": "fd5107c8eda51a034bf9cb95aeb60883787072ec8335cc05bf20869eb948f61c"
     },
     {
       "path": "src/pdf.rs",
@@ -338,7 +338,7 @@
       "path": "src/xref.rs",
       "source_sha256": "51ffeeb7d4ac035bae2cd5ba9288c180088ae06cdcefe2b29dfeda560a793aa0",
       "source_git_blob": "20e33a410489d42e438a3f2b87d70c7bb8d66eae",
-      "sha256": "a24252b9af3b2851ef9bb613980a0d929db079580cd388c440231a04cde103e4"
+      "sha256": "f3ea09998fa9023d206669a0e89fd2c6ebfa4a1c569ca6725bc7ec006053182f"
     },
     {
       "path": "src/decode_limits_tests.rs",
