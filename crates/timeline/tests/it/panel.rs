@@ -1292,6 +1292,24 @@ fn a_move_with_the_command_key_inserts() {
     assert_eq!(inserts(&panel), Some(true), "a drag with the command key inserts");
 }
 
+/// A drop inserts as the last drag frame showed, when the command key is let go on the frame the button is.
+#[trial]
+fn a_move_whose_command_key_comes_up_with_the_button_still_inserts() {
+    let mut panel = panel();
+    panel.set(|sequence| sequence.clips = vec![(ClipId(1), V1, span(2.0, 6.0))]);
+    let on_clip = panel.at(V1, 4.0);
+    let by = Vec2::new(MOVE_TRAVEL, 0.0);
+    panel.fixture.hold(Modifiers::COMMAND);
+    panel.fixture.drag_hold_at(on_clip, by);
+    panel.fixture.hold(Modifiers::NONE);
+    panel.fixture.release_at(on_clip + by);
+    let insert = panel.clip_events().into_iter().rev().find_map(|event| match event {
+        EditEvent::Commit { after: ClipEdit::Move { insert, .. }, .. } => Some(insert),
+        _ => None,
+    });
+    assert_eq!(insert, Some(true), "the drop inserts as the drag showed");
+}
+
 /// Track Select Forward picks, at the press, the clips from the press on across the tracks, skipping locked tracks,
 /// and that set moves with the drag; Shift limits it to the pressed track. The set is the press's: a release or an
 /// Escape forgets it, so the next press picks its own.

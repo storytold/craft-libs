@@ -1480,13 +1480,13 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     capture.start.set_moving(&selection);
                     capture.sources = move_sources(model, &placed, &tracks, capture.track, &selection);
                 }
-                if let (Some(capture), Some((id, _)), Some(axis)) = (&held.move_capture, &memory.moving, axis) {
+                if let (Some(capture), Some(moving), Some(axis)) = (&held.move_capture, &memory.moving, axis) {
                     let press = cx.part_press(MOVE_CAPTURE);
                     if press.phase.is_drag() {
                         cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
                     }
                     let look = ClipLook::of(&StyleCx::of_env(ui.ctx(), &Env::of(ui)));
-                    if let Some((event, moved)) = capture.edit(*id, &press, &axis, &look, targets.as_ref(), held.track_select.as_ref()) {
+                    if let Some((event, moved)) = capture.edit(moving, &press, &axis, &look, targets.as_ref(), held.track_select.as_ref()) {
                         if let Some((snapped, pointer)) = moved {
                             reports.snapped = snapped;
                             reports.drag = Some((capture.track, pointer));
@@ -1776,21 +1776,23 @@ fn moving_after(edits: &[TimelineEdit], mut moving: Option<(GestureId, ClipEdit)
 type CaptureEdit = (EditEvent<ClipEdit>, Option<(Option<Tick>, MovePointer)>);
 
 impl MoveCapture {
-    /// The clip edit of gesture `id` the held `press` makes this pass: an update while it drags, the commit at its
+    /// The clip edit of the `moving` gesture the held `press` makes this pass: an update while it drags, the commit at its
     /// release and a cancel when it is cancelled, with the time it snapped to and the pointer over the row while it
-    /// moves; none while it is only down. A Track Select's `picked` clips are what it moves.
+    /// moves; none while it is only down. A Track Select's `picked` clips are what it moves. The commit is the gesture's
+    /// last update, as a lane's drop is: a key let go on the frame the button is changes nothing the drag showed.
     fn edit(
         &self,
-        id: GestureId,
+        moving: &(GestureId, ClipEdit),
         press: &PressState,
         axis: &TimeAxis,
         look: &ClipLook,
         targets: Option<&SnapTargets>,
         picked: Option<&Vec<ClipId>>,
     ) -> Option<CaptureEdit> {
+        let (id, last) = moving;
         let pos = match press.phase {
             PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } | PressPhase::Release { pos, .. } => pos,
-            PressPhase::Cancel { reason, .. } => return Some((EditEvent::cancel(id, cancel_reason(reason), Some(self.before.clone())), None)),
+            PressPhase::Cancel { reason, .. } => return Some((EditEvent::cancel(*id, cancel_reason(reason), Some(self.before.clone())), None)),
             _ => return None,
         };
         let (mut value, snapped) = self.start.edit(axis, self.row, look, targets, pos.x, press.mods)?;
@@ -1798,9 +1800,9 @@ impl MoveCapture {
             clips.clone_from(picked);
         }
         let event = if matches!(press.phase, PressPhase::Release { .. }) {
-            EditEvent::commit(id, self.before.clone(), value)
+            EditEvent::commit(*id, self.before.clone(), last.clone())
         } else {
-            EditEvent::update(id, value)
+            EditEvent::update(*id, value)
         };
         Some((event, Some((snapped, MovePointer { y: pos.y, row: self.row }))))
     }
