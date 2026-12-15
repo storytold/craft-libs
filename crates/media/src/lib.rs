@@ -20,6 +20,8 @@
 //!   the time order muxers take.
 //! - `timing` (no feature): back-to-back audio packet start positions from coarse container
 //!   timestamps.
+//! - `chapter_batch` (no feature): named markers planned into numbered batch-export ranges with
+//!   sanitized file names, plus a formatted timestamp list for descriptions.
 //! - [`Container`] and [`CodecId`] (no feature): the identifiers the codec crates report a file's
 //!   container and codec with.
 //! - `FileReader` (native): a pooled file `ByteSource` so many clips can be open without holding a
@@ -34,6 +36,7 @@ pub mod avi;
 pub mod bink;
 #[cfg(feature = "bitstream")]
 pub mod bitstream;
+pub mod chapter_batch;
 pub mod dolby_vision;
 #[cfg(not(target_arch = "wasm32"))]
 mod file;
