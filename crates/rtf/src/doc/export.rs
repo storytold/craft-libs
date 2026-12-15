@@ -520,11 +520,11 @@ impl Writer {
         let cur = &styled(&self.base, cur);
         let mut ctl = String::new();
         let underline = |f: &Fmt| f.underline || f.link.is_some();
-        // Complex-script bold falls back to bold, so the resolved values are compared; `\b` alone
-        // carries a change when neither side sets it.
+        // Compare after restoring regular bold: a bare `\b` also changes the fallback for
+        // complex-script bold when the current run has no explicit override.
         let bold_cs = |f: &Fmt| f.extra.as_ref().and_then(|x| x.bold_cs);
         let explicit = bold_cs(old).is_some() || bold_cs(cur).is_some();
-        let (old_ab, cur_ab) = if explicit { (bold_cs(old).unwrap_or(old.bold), bold_cs(cur).unwrap_or(cur.bold)) } else { (false, false) };
+        let (old_ab, cur_ab) = if explicit { (bold_cs(old).unwrap_or(old.bold), bold_cs(cur).unwrap_or(old.bold)) } else { (false, false) };
         let flags = [
             (old.bold, cur.bold, "\\b", "\\b0"),
             (old_ab, cur_ab, "\\ab", "\\ab0"),
