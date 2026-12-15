@@ -260,17 +260,19 @@ fn only_the_glyph_scrubs_the_bar_s_size() {
 
 /// photocraft#19767: the bar's size reads the region's decimal mark only. A size typed with the other mark keeps the
 /// number in front of it and is reported as an invalid entry over the bar's range, never as a thousands mark; the
-/// region's own mark is a decimal with no report.
+/// region's own mark is a decimal with no report. `d` is the env's decimal mark and `o` the other of dot and comma.
 #[trial]
 fn a_size_with_the_other_decimal_mark_keeps_its_leading_number_and_reports_an_invalid_entry() {
-    for (typed, kept, invalid) in [("12.5", 12.5, false), ("12,5", 12.0, true), ("1,000", 1.0, true)] {
+    for (typed, kept, invalid) in [("12d5", 12.5, false), ("12o5", 12.0, true), ("1o000", 1.0, true)] {
         let (edits, reports) = (Rc::new(RefCell::new(vec![])), Rc::new(RefCell::new(vec![])));
         let invalids = Rc::new(RefCell::new(Vec::<RangeAlert>::new()));
+        let decimal = Rc::new(Cell::new('.'));
         let character = CharacterValues { size: Some(50.0), ..Default::default() };
         let paragraph = ParagraphValues::default();
         let (families, styles) = (families(), families());
-        let (seen, ranges, wrong) = (edits.clone(), reports.clone(), invalids.clone());
+        let (seen, ranges, wrong, mark) = (edits.clone(), reports.clone(), invalids.clone(), decimal.clone());
         let mut fixture = Fixture::new(move |ui| {
+            mark.set(Env::of(ui).units().reader(None).decimal_separator());
             let out = TypeBar::new(&character, &paragraph, &families, &styles).unit(DocUnit::points()).show(ui);
             ranges.borrow_mut().extend(out.size_out_of_range);
             wrong.borrow_mut().extend(out.size_invalid_entry);
@@ -278,7 +280,9 @@ fn a_size_with_the_other_decimal_mark_keeps_its_leading_number_and_reports_an_in
         });
         fixture.room(vec2(1200.0, 200.0));
         fixture.idle(10);
-        type_into(&mut fixture, "Set font size", typed);
+        let other = if decimal.get() == '.' { ',' } else { '.' };
+        let typed = typed.replace('d', &decimal.get().to_string()).replace('o', &other.to_string());
+        type_into(&mut fixture, "Set font size", &typed);
         let sizes = bar_sizes(&edits);
         assert!(!sizes.is_empty() && sizes.iter().all(|s| *s == kept), "{typed}: the size becomes {kept}: {sizes:?}");
         let invalids = invalids.borrow();

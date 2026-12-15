@@ -92,7 +92,8 @@ fn strict_bar(settings: CropSettings, locale: &str) -> (Fixture, Rc<RefCell<Stri
     let (i18n, _) = craft_i18n::I18n::from_owned(catalogs, &[locale]);
     i18n.set_format(craft_i18n::Format::from_tag(locale));
     fixture.host(Arc::new(AppHost::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).build()));
-    fixture.settle();
+    // Room for every cell, so none goes to the bar's overflow menu.
+    fixture.room(egui::vec2(2400.0, 200.0)).settle();
     (fixture, host)
 }
 
