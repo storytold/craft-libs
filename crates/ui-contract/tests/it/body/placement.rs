@@ -5,21 +5,23 @@
 use craft_behavior::overlay::{Align, Side};
 use craft_behavior::{GesturePhase, Sense};
 use craft_theme::{Contrast, Mode};
-use craft_ui::contract::overlay::{Anchor, DragBounds, FloatPlace, OverlayFit, Place, PlacementChange, PlacementKind};
+use craft_ui::contract::overlay::{Anchor, DragBounds, FloatPlace, OverlayFit, Place, PlacementChange, PlacementKind, ResizeEdges};
 use craft_ui::contract::{
     BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, HeaderRegion, MemoProps, MemoView, Mount, Overlay, Props as _, Role, Scroll,
-    Show as _, ShowContainer as _, Sizing,
+    Show as _, ShowCollection as _, ShowContainer as _, Sizing,
 };
 use craft_ui::layout::BodyLayout;
 use craft_ui::runtime::commands::{self, CommandSet, FireSource, WindowCommand};
 use craft_ui::runtime::env::{Direction, with_env};
 use craft_ui::style::StyleCx;
 use craft_ui::testing::input::key_press;
-use craft_ui::testing::layout::allocate;
+use craft_ui::testing::layout::{allocate, in_region};
 use craft_ui::testing::{Frames, MemoRun, audit_replays, last_frame_memo_runs, pointer, trial};
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
 use egui::{Align2, Key, Modifiers, Pos2, Rect, Response, Ui, Vec2};
 use std::cell::{Cell, RefCell};
+
+use super::super::collection::kit::{Count, List, Row};
 
 const SLACK: f32 = 1.5;
 const MOVE: Vec2 = Vec2::new(40.0, 30.0);
@@ -61,6 +63,63 @@ impl Container for Pane<'_> {
     fn placement_changed(&mut self, change: &PlacementChange) {
         self.log.borrow_mut().push(*change);
     }
+}
+
+/// Resetting an unbound end-anchored list on layer open starts at its leading row; after the user returns to the end,
+/// ordinary end-follow resumes as new rows arrive.
+#[trial]
+fn a_reset_end_anchored_list_opens_at_its_start_and_follows_again_at_its_end() {
+    use craft_ui::contract::{ContentAlign, ScrollAnchor, SelectMode};
+
+    let open = Cell::new(true);
+    let count = Cell::new(40);
+    let shown = RefCell::new(Vec::<(usize, Rect)>::new());
+    let rect = Cell::new(Rect::NOTHING);
+    let log = RefCell::new(Vec::new());
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        if !open.get() {
+            return;
+        }
+        let props = ContainerProps::new().mount(Mount::Layer(Overlay::floating().placed_at(START.min))).sizing(Sizing::Content);
+        Pane { common: Common::new(), props, log: &log }.id_salt("reset end list").show(ui, |ui, _| {
+            in_region(ui, Rect::from_min_size(START.min, Vec2::new(200.0, 120.0)), |ui| {
+                let list = List::new(SelectMode::None)
+                    .placed(ScrollAnchor::End, ContentAlign::Start, false)
+                    .rows(0, Some(4))
+                    .reset_scroll_on_open(true)
+                    .id_salt("rows");
+                let out = list.show_items(ui, &Count(count.get()), &mut |_, _| Row::new());
+                rect.set(out.response.rect);
+                *shown.borrow_mut() = out.shown.iter().map(|row| (row.key, row.rect)).collect();
+            });
+        });
+    };
+    let contains = |key| shown.borrow().iter().any(|(shown, _)| *shown == key);
+
+    frames.idle(3, &mut show);
+    assert!(contains(0), "reset-on-open shows the leading row instead of following the inherited end");
+
+    frames.frame(vec![pointer::moved(rect.get().center())], &mut show);
+    for _ in 0..3 {
+        frames.frame(vec![pointer::wheel(-100_000.0)], &mut show);
+    }
+    assert!(contains(39), "the unbound list still scrolls to its end");
+
+    open.set(false);
+    frames.idle(2, &mut show);
+    open.set(true);
+    frames.idle(3, &mut show);
+    assert!(contains(0), "reopening resets the list to its leading row");
+
+    frames.frame(vec![pointer::moved(rect.get().center())], &mut show);
+    for _ in 0..3 {
+        frames.frame(vec![pointer::wheel(-100_000.0)], &mut show);
+    }
+    assert!(contains(39), "the user can return to the end after the reset");
+    count.set(44);
+    frames.idle(2, &mut show);
+    assert!(contains(43), "the list follows newly added rows after the user returns to its end");
 }
 
 /// The caller of a `Pane`: it places the layer at the rect of the last change it was told of.
@@ -307,6 +366,57 @@ fn keyboard_size_mode_moves_the_free_edges() {
     }
 }
 
+/// A layer hung below its anchor that grows by its right and bottom edges: by default a drag on either edge resizes
+/// it, as the corner between them does; with `resize_corners_only` the edges keep the size and only the corner resizes.
+#[trial]
+fn a_corners_only_layer_resizes_by_its_corner_and_not_its_edges() {
+    for corners_only in [false, true] {
+        let (shown, log, seen) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()));
+        let mut show = |ui: &mut Ui| {
+            let overlay = Overlay::popover()
+                .place(Place::anchored(Anchor::Rect(ANCHOR), Side::Below, Align::Start))
+                .resize_edges(ResizeEdges::RIGHT.union(ResizeEdges::BOTTOM));
+            let overlay = if corners_only { overlay.resize_corners_only() } else { overlay };
+            let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content);
+            let out = Pane { common: Common::new(), props, log: &log }.id_salt("corner").show(ui, |ui, _| {
+                Probe::new(&seen).size(BODY).show(ui);
+            });
+            shown.set(out.output.rect);
+        };
+        let mut frames = Frames::new();
+        frames.idle(4, &mut show);
+        let start = shown.get();
+        assert!(start.is_positive(), "corners_only={corners_only}: the layer shows: {start:?}");
+
+        pointer::drag(&mut frames, start.right_center() - Vec2::new(1.0, 0.0), Vec2::new(60.0, 0.0), &mut show);
+        frames.idle(3, &mut show);
+        let by_side = shown.get();
+        assert_eq!(
+            by_side.width() > start.width() + SLACK,
+            !corners_only,
+            "corners_only={corners_only}: the right edge resizes only without the option: {start:?} -> {by_side:?}"
+        );
+
+        pointer::drag(&mut frames, by_side.center_bottom() - Vec2::new(0.0, 1.0), Vec2::new(0.0, 60.0), &mut show);
+        frames.idle(3, &mut show);
+        let by_end = shown.get();
+        assert_eq!(
+            by_end.height() > by_side.height() + SLACK,
+            !corners_only,
+            "corners_only={corners_only}: the bottom edge resizes only without the option: {by_side:?} -> {by_end:?}"
+        );
+
+        pointer::drag(&mut frames, by_end.right_bottom() - Vec2::splat(3.0), Vec2::new(50.0, 40.0), &mut show);
+        frames.idle(3, &mut show);
+        let by_corner = shown.get();
+        assert!(
+            by_corner.width() > by_end.width() + SLACK && by_corner.height() > by_end.height() + SLACK,
+            "corners_only={corners_only}: the corner resizes: {by_end:?} -> {by_corner:?}"
+        );
+        assert!((by_corner.min - start.min).abs().max_elem() < SLACK, "corners_only={corners_only}: the top left stays: {start:?} -> {by_corner:?}");
+    }
+}
+
 /// The rect the layers of the bounds trial are kept inside, and an anchor at its bottom end corner.
 const BOUNDS: Rect = Rect { min: Pos2::new(100.0, 100.0), max: Pos2::new(400.0, 360.0) };
 const EDGE: Rect = Rect { min: Pos2::new(370.0, 320.0), max: Pos2::new(400.0, 340.0) };
@@ -359,6 +469,110 @@ fn a_float_placed_by_its_top_share_keeps_its_top_within_bounds_as_its_body_grows
         assert!((rect.center().x - BOUNDS.center().x).abs() < SLACK, "body {height}: the layer is centered across {BOUNDS:?}: {rect:?}");
         assert!(rect.bottom() <= BOUNDS.bottom() + SLACK, "body {height}: the layer stays inside {BOUNDS:?}: {rect:?}");
     }
+}
+
+/// The windows a centered float shows in.
+const WINDOW: Vec2 = Vec2::new(800.0, 600.0);
+const SMALL_WINDOW: Vec2 = Vec2::new(640.0, 480.0);
+
+/// Runs a centered float that holds a control and, below it, a row `row` tall (none at 0), until it rests, and returns
+/// the float's rect and the control's.
+fn centered_with_row(frames: &mut Frames, overlay: &Overlay, row: f32) -> (Rect, Rect) {
+    let (shown, log) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()));
+    let (control, below) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
+    frames.idle(4, |ui: &mut Ui| {
+        let props = ContainerProps::new().mount(Mount::Layer(overlay.clone())).sizing(Sizing::Content).scroll(Scroll::vertical());
+        let out = Pane { common: Common::new(), props, log: &log }.id_salt("centered").show(ui, |ui, _| {
+            Probe::new(&control).size(BODY).id_salt("control").show(ui);
+            if row > 0.0 {
+                Probe::new(&below).size(Vec2::new(BODY.x, row)).id_salt("row").show(ui);
+            }
+        });
+        shown.set(out.output.rect);
+    });
+    (shown.get(), control.into_inner().rect)
+}
+
+/// A centered float keeps its top edge, its center across and its controls where they are when a row appears below them
+/// and when it goes again. A row too tall for the room below moves the float up only as far as its bottom edge needs to
+/// stay inside, and without the row it is back at the top it opened at.
+#[trial]
+fn a_centered_float_keeps_its_top_as_rows_appear_and_go() {
+    for overlay in [
+        Overlay::floating(),
+        Overlay::floating().bounds(BOUNDS),
+        Overlay::floating().movable(true).drag_bounds(DragBounds::TitleVisible),
+        Overlay::floating().movable(true).drag_bounds(DragBounds::TitleVisible).bounds(BOUNDS),
+    ] {
+        let region = overlay.bounds.unwrap_or(Rect::from_min_size(Pos2::ZERO, WINDOW));
+        let mut frames = Frames::new();
+        frames.window(WINDOW);
+        let (opened, control) = centered_with_row(&mut frames, &overlay, 0.0);
+        assert!((opened.center() - region.center()).abs().max_elem() < SLACK, "it opens centered in {region:?}: {opened:?}");
+        let (grown, below) = centered_with_row(&mut frames, &overlay, BODY.y);
+        assert!(grown.height() > opened.height() + BODY.y - SLACK, "the row makes it taller: {opened:?}, {grown:?}");
+        assert!((grown.top() - opened.top()).abs() < SLACK, "its top stays: {opened:?}, {grown:?}");
+        assert!((grown.center().x - opened.center().x).abs() < SLACK, "it stays centered across: {opened:?}, {grown:?}");
+        assert!(near(below, control), "the control stays: {control:?}, {below:?}");
+        let (full, _) = centered_with_row(&mut frames, &overlay, region.height() * 0.6);
+        assert!(full.top() < opened.top() - SLACK, "a row taller than the room below moves it up: {opened:?}, {full:?}");
+        assert!((full.bottom() - region.bottom()).abs() < SLACK, "it moves up no further than it needs: {full:?} in {region:?}");
+        let (oversized, _) = centered_with_row(&mut frames, &overlay, region.height() * 2.0);
+        if oversized.height() > region.height() {
+            assert!(
+                (oversized.top() - region.top()).abs() < SLACK,
+                "a float taller than its bounds starts at their top: {oversized:?} in {region:?}"
+            );
+        } else {
+            assert!(region.expand(SLACK).contains_rect(oversized), "capped content stays inside the region: {oversized:?} in {region:?}");
+        }
+        let (back, control_back) = centered_with_row(&mut frames, &overlay, 0.0);
+        assert!(near(back, opened) && near(control_back, control), "without the row it is where it opened: {opened:?}, {back:?}");
+    }
+}
+
+/// An explicitly positioned float keeps the title-only rule when content grows below the window.
+#[trial]
+fn an_explicit_float_keeps_its_title_only_bounds_as_content_grows() {
+    let mut frames = Frames::new();
+    frames.window(WINDOW);
+    let overlay = Overlay::floating().movable(true).drag_bounds(DragBounds::TitleVisible).placed_at(Pos2::new(200.0, 400.0));
+    let (opened, _) = centered_with_row(&mut frames, &overlay, 0.0);
+    let (grown, _) = centered_with_row(&mut frames, &overlay, 300.0);
+    assert!(grown.height() > opened.height() + SLACK, "the content grows: {opened:?}, {grown:?}");
+    assert!((grown.top() - opened.top()).abs() < SLACK, "explicit placement keeps its top: {opened:?}, {grown:?}");
+    assert!(grown.bottom() > WINDOW.y + SLACK, "the title-only rule allows content below the window: {grown:?}");
+    let (back, _) = centered_with_row(&mut frames, &overlay, 0.0);
+    assert!(near(back, opened), "shrinking restores the opening size and position: {opened:?}, {back:?}");
+}
+
+/// A centered float is centered by its height at the time when its window changes size, when it opens again and when it
+/// stops hanging from an anchor.
+#[trial]
+fn a_centered_float_centers_again_in_a_resized_window_and_when_it_reopens() {
+    let centered = |rect: Rect, window: Vec2| (rect.center() - window.to_pos2() / 2.0).abs().max_elem() < SLACK;
+    let mut frames = Frames::new();
+    frames.window(WINDOW);
+    let overlay = Overlay::floating();
+    centered_with_row(&mut frames, &overlay, 0.0);
+    let (grown, _) = centered_with_row(&mut frames, &overlay, BODY.y);
+    assert!(!centered(grown, WINDOW), "the row grew it downward: {grown:?}");
+    frames.window(SMALL_WINDOW);
+    let (resized, _) = centered_with_row(&mut frames, &overlay, BODY.y);
+    assert!(centered(resized, SMALL_WINDOW), "the resized window centers it: {resized:?}");
+    let (shrunk, _) = centered_with_row(&mut frames, &overlay, 0.0);
+    assert!(!centered(shrunk, SMALL_WINDOW), "it keeps the top the resize gave it: {shrunk:?}");
+    let anchored = overlay.clone().place(Place::anchored(Anchor::Rect(START), Side::Below, Align::Start));
+    centered_with_row(&mut frames, &anchored, 0.0);
+    let (released, _) = centered_with_row(&mut frames, &overlay, 0.0);
+    assert!(centered(released, SMALL_WINDOW), "off its anchor it centers: {released:?}");
+    let fixed = overlay.clone().placed_at(Pos2::new(100.0, 100.0));
+    centered_with_row(&mut frames, &fixed, BODY.y);
+    let (unplaced, _) = centered_with_row(&mut frames, &overlay, BODY.y);
+    assert!(centered(unplaced, SMALL_WINDOW), "after fixed placement it centers: {unplaced:?}");
+    frames.idle(2, |_: &mut Ui| {});
+    let (reopened, _) = centered_with_row(&mut frames, &overlay, BODY.y);
+    assert!(centered(reopened, SMALL_WINDOW), "it opens centered again: {reopened:?}");
 }
 
 /// A resizable float placed by its top share within bounds, with a default size taller than the bounds, takes at most

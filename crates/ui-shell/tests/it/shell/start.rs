@@ -5,6 +5,7 @@ use craft_theme::{AppSizes, SizeValue};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::display::Text;
+use craft_ui::runtime::commands::{AppCatalog, Binding, CommandInput};
 use craft_ui::runtime::env::{Env, RootEnv};
 use craft_ui::runtime::open::OpenRequest;
 use craft_ui::shell::{
@@ -668,6 +669,50 @@ fn the_recent_section_takes_the_apps_title() {
             .find(|list| fixture.tree().name_of(list.node) == Some("Recent Files"));
         assert!(list.is_some(), "the app's title names the list in {layout:?}");
     }
+}
+
+#[trial]
+fn a_column_recent_view_switch_keeps_the_same_files_and_open_actions() {
+    let files = [RecentFile::new("/tmp/work/Poster.psd", "Poster.psd"), RecentFile::new("/tmp/work/Flyer.psd", "Flyer.psd")];
+    let mut view = RecentView::List;
+    let log: Log = Rc::default();
+    let actions = Rc::clone(&log);
+    let mut fixture = Fixture::new(move |ui| {
+        let out = StartScreen::column_with_recent_views(&mut view, &files).offers_new(false).offers_open(false).show(ui);
+        actions.borrow_mut().extend(out.actions);
+    });
+    let catalog = AppCatalog::new(Vec::new(), 0).unwrap().replace_defaults("startRecent.remove", vec![Binding::parse("F18").unwrap()]);
+    fixture.commands(CommandInput::new().catalog(catalog)).room(egui::Vec2::new(1100.0, 800.0)).settle();
+    let row = target(&fixture, "Poster.psd, /tmp/work");
+    let grid = target(&fixture, "Grid");
+    assert_eq!(fixture.tree().role_of(grid.node), Some(Role::RADIO_BUTTON));
+    let focused = |fixture: &Fixture| fixture.focused_stop().and_then(|(_, part)| part).and_then(|part| part.index);
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(focused(&fixture), Some(1), "Tab focuses the selected List segment");
+    fixture.key(Key::ArrowLeft, Modifiers::NONE).settle();
+    assert_eq!(focused(&fixture), Some(0), "Left moves focus to Grid");
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    let card = target(&fixture, "Poster.psd");
+    assert!(card.rect.height() > row.rect.height());
+    assert_eq!(focused(&fixture), Some(0), "the view switch keeps keyboard focus");
+    fixture.click(&card).settle();
+    let path = PathBuf::from("/tmp/work/Poster.psd");
+    assert_eq!(log.borrow_mut().drain(..).collect::<Vec<_>>(), [StartAction::OpenRecent(path.clone())]);
+    fixture.key(Key::F18, Modifiers::NONE).settle();
+    assert_eq!(log.borrow_mut().drain(..).collect::<Vec<_>>(), [StartAction::RemoveRecent(path.clone())]);
+    fixture.key(Key::Delete, Modifiers::NONE).settle();
+    assert_eq!(log.borrow_mut().drain(..).collect::<Vec<_>>(), [StartAction::RemoveRecent(path)]);
+    fixture.key(Key::Tab, Modifiers::SHIFT).settle();
+    assert_eq!(focused(&fixture), Some(0), "Shift+Tab returns keyboard focus to Grid");
+    fixture.key(Key::F18, Modifiers::NONE).settle();
+    assert_eq!(&*log.borrow(), &[], "The remove shortcut leaves the files alone on the view switch");
+    fixture.key(Key::Delete, Modifiers::NONE).settle();
+    assert_eq!(&*log.borrow(), &[], "Delete on the view switch leaves the files alone");
+    assert!(fixture.by_label("Poster.psd").is_some(), "Delete leaves Grid selected");
+    let list = target(&fixture, "List");
+    fixture.click(&list).settle();
+    assert!(target(&fixture, "Poster.psd, /tmp/work").rect.height() < card.rect.height());
+    assert!(fixture.by_label("Flyer.psd, /tmp/work").is_some());
 }
 
 /// The painted recent rows of `files` on a Column page with `rows`, the accent text color of the page's theme, and the

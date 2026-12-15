@@ -4,13 +4,21 @@
 use std::sync::Arc;
 
 use craft_fonts_build::EmbeddedFace;
-use craft_ui::fonts::{FaceList, FontRef, I18nScripts, RegularWeight, Stack, SystemFonts, UiFonts, covers_language, set_weight};
-use craft_ui::testing::trial;
-use egui::{FallbackRequest, FontData, FontFamily, FontInsert, FontPriority, FontProvider, InsertFontFamily};
+use craft_ui::fonts::{
+    CjkRows, FaceList, Family, FontRef, I18nScripts, RegularWeight, Stack, SystemFonts, UiFonts, covers_language, load, set_weight,
+};
+use craft_ui::testing::{Frames, trial};
+use egui::epaint::text::FallbackAlign;
+use egui::{FallbackRequest, FontData, FontFamily, FontId, FontInsert, FontPriority, FontProvider, InsertFontFamily};
+
+use super::on_demand::{primary_without_descent, remap_one_glyph};
+use super::{ROW_PROBE_SIZE, row_and_baseline_in, row_and_ink, row_and_ink_in};
 
 const ARABIC: &[u8] = include_bytes!("../../fonts/NotoSansArabic-test.ttf");
 const CJK: &[u8] = include_bytes!("../../fonts/NotoSansCJKsc-test.otf");
 const NOTO_SANS: &[u8] = include_bytes!("../../fonts/NotoSans-test.ttf");
+/// A face whose ascent and descent differ from the app face's in proportion, as the monospace family's face.
+const SYMBOLS2: &[u8] = include_bytes!("../../fonts/NotoSansSymbols2-test.ttf");
 
 const OFFERED: &[&str] = &["en", "ar", "ja", "zh-CN", "zh-TW", "zh-HK", "ko", "th", "ka", "ru"];
 
@@ -348,6 +356,428 @@ fn covers_language_follows_the_installed_stack() {
     install(Arc::new(with_cjk));
     assert!(covers_language(&ctx, "ja", true), "a system provider with CJK covers Japanese");
     assert!(!covers_language(&ctx, "ja", false), "the stack's own faces still have no CJK face");
+}
+
+/// A CJK face the system fonts provide fits the rows of the app's face, as the stack's own CJK faces do: Han text lays
+/// out in a row as tall as Latin text, with its ink at the height of the Latin capitals, so a label centered in a
+/// button sits at the same height in every language. The face fits the monospace family's rows in that family. A
+/// system face for another script stays on the baseline and grows the row. With [`CjkRows::Grow`] the CJK face keeps
+/// its own metrics, and its row is taller.
+#[trial]
+fn a_system_cjk_face_keeps_the_app_faces_row() {
+    let with_cjk = |request: &FallbackRequest<'_>| -> Option<FontInsert> {
+        let (name, bytes) = if request.cluster.contains('ع') { ("system:Arabic", ARABIC) } else { ("system:CJK", CJK) };
+        Some(FontInsert::new(
+            name,
+            FontData::from_static(bytes),
+            vec![InsertFontFamily { family: request.family.clone(), priority: FontPriority::Lowest }],
+        ))
+    };
+    let measure = |rows: CjkRows| {
+        let mut frames = Frames::new();
+        UiFonts::new(&I18nScripts)
+            .app_face("ui", egui_face("Ubuntu-Light"), &[FontRef::proportional()])
+            .app_face("mono", FontData::from_static(SYMBOLS2), &[FontRef::monospace()])
+            .languages(&["en", "zh-CN"])
+            .ui_language("zh-CN")
+            .cjk_rows(rows)
+            .system_provider(Arc::new(with_cjk))
+            .install(&frames.ctx);
+        for _ in 0..3 {
+            frames.frame(vec![], |ui| {
+                ui.label("H 中 ع");
+                ui.label(egui::RichText::new("H 中").monospace());
+            });
+        }
+        let font = egui::FontId::proportional(ROW_PROBE_SIZE);
+        assert!(frames.ctx.fonts_mut(|f| f.has_glyph(&font, '中') && f.has_glyph(&font, 'ع')), "the system faces draw Han and Arabic");
+        let proportional = (row_and_ink(&frames.ctx, "H"), row_and_ink(&frames.ctx, "中"), row_and_ink(&frames.ctx, "ع").0);
+        let (.., above) = row_and_baseline_in(&frames.ctx, "中", FontFamily::Proportional);
+        (proportional, above, row_and_baseline_in(&frames.ctx, "中", FontFamily::Monospace))
+    };
+
+    let (((latin_row, latin_ink), (cjk_row, cjk_ink), arabic_row), above, (mono_cjk_row, mono_row, mono_above)) = measure(CjkRows::Fit);
+    assert_eq!(cjk_row, latin_row, "Han text keeps the Latin row's height");
+    assert!(arabic_row > latin_row, "the Arabic face stays on the baseline and grows the row: {arabic_row} against {latin_row}");
+    assert!((cjk_ink - latin_ink).abs() <= 0.1 * ROW_PROBE_SIZE, "Han ink at {cjk_ink}, Latin capitals at {latin_ink}, from the row's middle");
+    assert!(mono_cjk_row <= mono_row.ceil(), "monospace Han text keeps the monospace face's row height: {mono_cjk_row} against {mono_row}");
+    assert!((mono_above - above).abs() <= 0.75, "Han ink {mono_above} above the monospace baseline, {above} above the proportional one");
+
+    let (((latin_row, _), (cjk_row, _), _), ..) = measure(CjkRows::Grow);
+    assert!(cjk_row > latin_row, "with Grow the system face's taller line grows the row: {cjk_row} against {latin_row}");
+}
+
+/// Reloading the primary face refits the system CJK fallback with Fit and preserves its own metrics with Grow.
+#[trial]
+fn a_system_cjk_face_refits_when_definitions_change() {
+    let provider =
+        |request: &FallbackRequest<'_>| request.cluster.contains('中').then(|| FontInsert::new("system:CJK", FontData::from_static(CJK), Vec::new()));
+    let measure = |rows| {
+        let mut frames = Frames::new();
+        let mut primary = egui_face("Ubuntu-Light");
+        primary.tweak.scale *= 0.25;
+        UiFonts::new(&I18nScripts)
+            .app_face("ui", primary, &[FontRef::proportional()])
+            .cjk_rows(rows)
+            .system_provider(Arc::new(provider))
+            .install(&frames.ctx);
+        frames.frame(vec![], |_| {});
+        let face_height = |ctx: &egui::Context| {
+            ctx.fonts_mut(|fonts| {
+                let font = egui::FontId::proportional(4.0 * ROW_PROBE_SIZE);
+                assert!(fonts.has_glyph(&font, '中'), "the system fallback draws Han");
+                let galley = fonts.layout_no_wrap("中".to_owned(), font, egui::Color32::WHITE);
+                galley.rows[0].row.glyphs[0].font_face_height
+            })
+        };
+        let before = face_height(&frames.ctx);
+        let mut definitions = frames.ctx.fonts(|fonts| fonts.definitions().clone());
+        Arc::make_mut(definitions.font_data.get_mut("ui").expect("the primary face")).tweak.scale *= 2.0;
+        load(&frames.ctx, definitions);
+        frames.frame(vec![], |_| {});
+        (before, face_height(&frames.ctx))
+    };
+    let (before, after) = measure(CjkRows::Fit);
+    assert!(after > before, "the system fallback grows to fit the taller primary row");
+    let (before, after) = measure(CjkRows::Grow);
+    assert_eq!(after, before, "the system fallback keeps its own metrics across the reload with Grow");
+}
+
+/// A system fallback that maps a corner bracket but has no CJK letters keeps its baseline placement.
+#[trial]
+fn a_system_face_with_only_cjk_punctuation_keeps_its_metrics() {
+    let data = FontData::from_owned(remap_one_glyph(ARABIC, 'ا', '「'));
+    let bracket = data.clone();
+    let provider =
+        move |request: &FallbackRequest<'_>| request.cluster.contains('「').then(|| FontInsert::new("system:Bracket", bracket.clone(), Vec::new()));
+    let mut primary = FontData::from_owned(remap_one_glyph(egui_face("Ubuntu-Light").bytes(), 'H', 'H'));
+    primary.tweak.scale *= 0.25;
+    let mut frames = Frames::new();
+    UiFonts::new(&I18nScripts)
+        .app_face("ui", primary, &[FontRef::proportional()])
+        .cjk_rows(CjkRows::Fit)
+        .system_provider(Arc::new(provider))
+        .install(&frames.ctx);
+    frames.frame(vec![], |_| {});
+    let height = frames.ctx.fonts_mut(|fonts| {
+        let font = egui::FontId::proportional(4.0 * ROW_PROBE_SIZE);
+        assert!(fonts.has_glyph(&font, '「'), "the system fallback draws the corner bracket");
+        let galley = fonts.layout_no_wrap("「".to_owned(), font, egui::Color32::WHITE);
+        let face =
+            fonts.discovered_fonts().iter().find(|face| face.data.bytes() == data.bytes()).expect("egui discovered the provider's bracket face");
+        let glyph = &galley.rows[0].row.glyphs[0];
+        assert_eq!(face.data.tweak.fallback_align, FallbackAlign::Baseline, "the system provider's bracket face keeps its baseline placement");
+        assert!(glyph.uv_rect.size.y > 0.0, "the corner bracket draws ink");
+        assert_eq!(glyph.font_face_align, FallbackAlign::Baseline, "the bracket alone does not qualify the face for fitting");
+        assert!(glyph.font_face_height > glyph.font_height, "the fallback keeps its taller metrics");
+        glyph.font_face_height
+    });
+    let han = FontData::from_owned(remap_one_glyph(ARABIC, 'ا', '中'));
+    assert!(height > system_cjk_face_height(han, CjkRows::Fit, 0.25, 400), "the same outline fits when mapped to a Han letter");
+}
+
+/// A configured CJK subset shrinks its corner bracket to fit even when it maps no CJK letters.
+#[trial]
+fn an_embedded_cjk_subset_fits_its_corner_bracket() {
+    let bytes = remap_one_glyph(ARABIC, 'ا', '「').leak();
+    let cjk = EmbeddedFace { bytes, ..face("Bracket subset", "Regular", &["Jpan"]) };
+    let mut primary = egui_face("Ubuntu-Light");
+    primary.tweak.scale *= 0.25;
+    let measure = |rows| {
+        let definitions = UiFonts::new(&I18nScripts)
+            .app_face("ui", primary.clone(), &[FontRef::proportional()])
+            .craft_faces(&[cjk])
+            .system_fonts(SystemFonts::Off)
+            .cjk_rows(rows)
+            .stack()
+            .flat_definitions();
+        definitions.font_data[&cjk.name()].tweak.scale
+    };
+    assert!(measure(CjkRows::Fit) < measure(CjkRows::Grow), "measuring the corner bracket shrinks the configured subset");
+}
+
+/// A system CJK face still draws on the baseline when the primary has no descent or line gap.
+#[trial]
+fn a_system_cjk_face_stays_visible_without_primary_descent() {
+    let provider =
+        |request: &FallbackRequest<'_>| request.cluster.contains('中').then(|| FontInsert::new("system:CJK", FontData::from_static(CJK), Vec::new()));
+    let mut frames = Frames::new();
+    UiFonts::new(&I18nScripts)
+        .app_face("ui", primary_without_descent(), &[FontRef::proportional()])
+        .system_provider(Arc::new(provider))
+        .install(&frames.ctx);
+    frames.frame(vec![], |_| {});
+    frames.ctx.fonts_mut(|fonts| {
+        let font = egui::FontId::proportional(ROW_PROBE_SIZE);
+        assert!(fonts.has_glyph(&font, '中'), "the system fallback supplies Han");
+        let galley = fonts.layout_no_wrap("中".to_owned(), font, egui::Color32::WHITE);
+        let glyph = &galley.rows[0].row.glyphs[0];
+        assert_eq!(glyph.font_face_align, FallbackAlign::Baseline, "the system fallback sits on the baseline");
+        assert!(glyph.uv_rect.size.y > 0.0, "the system fallback draws ink");
+    });
+}
+
+/// An embedded CJK face keeps its baseline placement when the primary has no descent or line gap.
+#[trial]
+fn an_embedded_cjk_face_stays_visible_without_primary_descent() {
+    let cjk = EmbeddedFace { bytes: CJK, ..face("Noto Sans CJK SC", "Regular", &["Hans", "Latn"]) };
+    for system in [SystemFonts::Off, SystemFonts::BeforeCraft] {
+        let definitions = UiFonts::new(&I18nScripts)
+            .app_face("ui", primary_without_descent(), &[FontRef::proportional()])
+            .craft_faces(&[cjk])
+            .system_fonts(system)
+            .stack()
+            .flat_definitions();
+        let tweak = &definitions.font_data[&cjk.name()].tweak;
+        assert_eq!(tweak.fallback_align, FallbackAlign::Baseline, "the embedded fallback sits on the baseline");
+        assert!(tweak.scale.is_finite() && tweak.scale > 0.0, "the embedded fallback stays visible");
+    }
+}
+
+/// A failed refit to the system UI face restores the embedded CJK face's original baseline tweaks.
+#[trial]
+fn an_embedded_cjk_face_restores_its_tweaks_when_the_system_ui_row_cannot_fit_it() {
+    let cjk = EmbeddedFace { bytes: CJK, ..face("Noto Sans CJK SC", "Regular", &["Hans", "Latn"]) };
+    let name = cjk.name();
+    let mut original = FontData::from_static(CJK).tweak;
+    original.set_baseline_fallback(true);
+    let mut primary = egui_face("Ubuntu-Light");
+    primary.tweak.scale *= 0.5;
+    primary.tweak.y_offset += 0.25;
+    let fonts =
+        |system| UiFonts::new(&I18nScripts).app_face("ui", primary.clone(), &[FontRef::proportional()]).craft_faces(&[cjk]).system_fonts(system);
+    for system in [SystemFonts::Off, SystemFonts::BeforeCraft] {
+        let provisional = fonts(system).stack().flat_definitions();
+        let fitted = &provisional.font_data[&name].tweak;
+        assert!(fitted.scale < original.scale, "the provisional row shrinks the CJK face");
+        assert_ne!(fitted.y_offset, original.y_offset, "the provisional row shifts the CJK face");
+        let resolved =
+            fonts(system).interface_font(craft_theme::InterfaceFont::System).stack_with_test_system_ui(primary_without_descent()).flat_definitions();
+        assert_eq!(resolved.font_data[&name].tweak, original, "the failed refit restores the face's original baseline placement");
+    }
+}
+
+/// The height of the system fallback's own face when it draws Han in a configured Latin family.
+fn system_cjk_face_height(data: FontData, rows: CjkRows, primary_scale: f32, weight: u16) -> f32 {
+    let provider =
+        move |request: &FallbackRequest<'_>| request.cluster.contains('中').then(|| FontInsert::new("system:CJK", data.clone(), Vec::new()));
+    let mut primary = egui_face("Ubuntu-Light");
+    primary.tweak.scale = primary_scale;
+    let mut frames = Frames::new();
+    UiFonts::new(&I18nScripts)
+        .app_face("ui", primary, &[FontRef::proportional()])
+        .family(Family::proportional().weight(weight))
+        .cjk_rows(rows)
+        .system_provider(Arc::new(provider))
+        .install(&frames.ctx);
+    frames.frame(vec![], |_| {});
+    let font = egui::FontId::proportional(4.0 * ROW_PROBE_SIZE);
+    frames.ctx.fonts_mut(|fonts| {
+        assert!(fonts.has_glyph(&font, '中'), "the system fallback draws Han");
+        let galley = fonts.layout_no_wrap("中".to_owned(), font, egui::Color32::WHITE);
+        galley.rows[0].row.glyphs[0].font_face_height
+    })
+}
+
+/// A variable CJK face from the system fonts is measured at the family's weight, the instance it draws at.
+#[trial]
+fn a_variable_system_cjk_face_is_fitted_at_the_family_weight() {
+    // The alif grows upward with weight, so the heavier instance needs a smaller scale in the same short row.
+    let data = FontData::from_owned(remap_one_glyph(ARABIC, 'ا', '中'));
+    let thin = system_cjk_face_height(data.clone(), CjkRows::Fit, 0.5, 100);
+    let heavy = system_cjk_face_height(data, CjkRows::Fit, 0.5, 900);
+    assert!(heavy < thin, "the taller heavy outline is fitted at a smaller scale: {heavy} against {thin}");
+}
+
+/// Fitting only shrinks a CJK face: a provider face that already fits at its own smaller scale keeps that scale.
+#[trial]
+fn fitting_preserves_a_cjk_provider_faces_smaller_scale() {
+    let mut data = FontData::from_static(CJK);
+    data.tweak.scale = 0.5;
+    let grown = system_cjk_face_height(data.clone(), CjkRows::Grow, 1.0, 400);
+    let fitted = system_cjk_face_height(data, CjkRows::Fit, 1.0, 400);
+    assert_eq!(fitted, grown, "the provider's face already fits the Latin row at its supplied scale");
+}
+
+/// Returns the system CJK face as registered by a Han glyph lookup, without laying out any text.
+fn discover_system_cjk_face(primary: FontData, data: FontData) -> FontInsert {
+    let provided = data.clone();
+    let provider =
+        move |request: &FallbackRequest<'_>| request.cluster.contains('中').then(|| FontInsert::new("system:CJK", provided.clone(), Vec::new()));
+    let mut frames = Frames::new();
+    UiFonts::new(&I18nScripts)
+        .app_face("ui", primary, &[FontRef::proportional()])
+        .cjk_rows(CjkRows::Fit)
+        .system_provider(Arc::new(provider))
+        .install(&frames.ctx);
+    frames.frame(vec![], |_| {});
+    frames.ctx.fonts_mut(|fonts| {
+        assert!(fonts.has_glyph(&FontId::proportional(ROW_PROBE_SIZE), '中'), "the system fallback maps Han");
+        fonts.discovered_fonts().iter().find(|face| face.data.bytes() == data.bytes()).expect("egui discovered the provider's CJK face").clone()
+    })
+}
+
+/// A non-finite provider scale or computed offset leaves the system fallback on the baseline.
+#[trial]
+fn fitting_rejects_non_finite_scales_and_offsets() {
+    let mut primary = egui_face("Ubuntu-Light");
+    primary.tweak.scale = 2.0;
+    let mut data = FontData::from_static(CJK);
+    let fitted = discover_system_cjk_face(primary.clone(), data.clone());
+    assert_eq!(fitted.data.tweak.fallback_align, FallbackAlign::Center, "finite tweaks let the same fallback fit");
+    let mut baseline = data.tweak.clone();
+    baseline.set_baseline_fallback(true);
+
+    data.tweak.scale = f32::NAN;
+    let mut rejected = discover_system_cjk_face(primary.clone(), data.clone()).data.tweak;
+    assert!(rejected.scale.is_nan(), "an ink bound cannot replace a NaN scale");
+    rejected.scale = baseline.scale;
+    assert_eq!(rejected, baseline, "a rejected scale preserves the other baseline tweaks");
+
+    data.tweak.scale = baseline.scale;
+    primary.tweak.y_offset_factor = f32::MAX;
+    let rejected = discover_system_cjk_face(primary, data).data.tweak;
+    assert_eq!(rejected, baseline, "an overflowing offset preserves the baseline tweaks");
+}
+
+/// A sampled CJK outline that fails to draw leaves the system fallback on the baseline.
+#[trial]
+fn a_cjk_outline_draw_error_rejects_the_measurement() {
+    let primary = egui_face("Ubuntu-Light");
+    let intact = discover_system_cjk_face(primary.clone(), FontData::from_static(CJK));
+    let damaged = discover_system_cjk_face(primary, FontData::from_owned(cjk_with_undrawable_outline()));
+    assert_eq!(intact.data.tweak.fallback_align, FallbackAlign::Center, "the intact outlines let the face fit");
+    assert_eq!(damaged.data.tweak.fallback_align, FallbackAlign::Baseline, "the draw error invalidates the measurement");
+}
+
+/// A sampled outline draw error leaves an embedded fallback at its original baseline placement.
+#[trial]
+fn an_embedded_cjk_face_keeps_baseline_tweaks_after_an_outline_draw_error() {
+    let cjk = EmbeddedFace { bytes: cjk_with_undrawable_outline().leak(), ..face("CJK subset", "Regular", &["Hans"]) };
+    let tweaks = |rows| {
+        let definitions = UiFonts::new(&I18nScripts)
+            .app_face("ui", egui_face("Ubuntu-Light"), &[FontRef::proportional()])
+            .craft_faces(&[cjk])
+            .system_fonts(SystemFonts::Off)
+            .cjk_rows(rows)
+            .stack()
+            .flat_definitions();
+        definitions.font_data[&cjk.name()].tweak.clone()
+    };
+    let baseline = tweaks(CjkRows::Grow);
+    assert_eq!(baseline.fallback_align, FallbackAlign::Baseline);
+    assert_eq!(tweaks(CjkRows::Fit), baseline, "a draw error preserves all the original baseline tweaks");
+}
+
+fn cjk_with_undrawable_outline() -> Vec<u8> {
+    use skrifa::instance::{LocationRef, Size};
+    use skrifa::outline::{DrawSettings, pen::NullPen};
+    use skrifa::raw::{TableProvider as _, ps::cff::CffFontRef};
+    use skrifa::{FontRef as ParsedFont, MetadataProvider as _};
+
+    let font = ParsedFont::new(CJK).expect("the CJK fixture");
+    let glyph = font.charmap().map('中').expect("a mapped Han letter");
+    let cff = font.cff().expect("the fixture's CFF table");
+    let cff = CffFontRef::new(cff.offset_data().as_bytes(), 0, None).expect("the fixture's CFF font");
+    let charstring = cff.charstrings().get(glyph.to_u32() as usize).expect("the Han outline's charstring");
+    let offset = charstring.as_ptr() as usize - CJK.as_ptr() as usize;
+    let mut bytes = CJK.to_vec();
+    bytes[offset] = 10; // callsubr requires an operand, but the stack is empty at the start of the outline.
+    let font = ParsedFont::new(&bytes).expect("the damaged font still parses");
+    assert_eq!(font.charmap().map('中'), Some(glyph), "the damaged outline is still mapped");
+    let outlines = font.outline_glyphs();
+    let outline = outlines.get(glyph).expect("the damaged outline is found");
+    assert!(outline.draw(DrawSettings::unhinted(Size::unscaled(), LocationRef::default()), &mut NullPen).is_err());
+
+    bytes
+}
+
+/// A CJK face the system provider supplies up front after a configured face fits that face's row with
+/// [`CjkRows::Fit`] and grows the row with [`CjkRows::Grow`].
+#[trial]
+fn an_up_front_cjk_face_fits_a_configured_row() {
+    struct FamilyFace;
+    impl FontProvider for FamilyFace {
+        fn fonts_for_family(&self, family: &FontFamily) -> Vec<FontInsert> {
+            if *family == FontFamily::Proportional { vec![FontInsert::new("system:CJK", FontData::from_static(CJK), Vec::new())] } else { Vec::new() }
+        }
+    }
+
+    let measure = |rows| {
+        let mut frames = Frames::new();
+        UiFonts::new(&I18nScripts)
+            .app_face("ui", egui_face("Ubuntu-Light"), &[FontRef::proportional()])
+            .cjk_rows(rows)
+            .system_provider(Arc::new(FamilyFace))
+            .install(&frames.ctx);
+        frames.frame(vec![], |ui| {
+            ui.label("H 中");
+        });
+        let font = egui::FontId::proportional(ROW_PROBE_SIZE);
+        assert!(frames.ctx.fonts_mut(|f| f.has_glyph(&font, '中')), "the up-front system face draws Han");
+        (row_and_ink(&frames.ctx, "H").0, row_and_ink(&frames.ctx, "中").0)
+    };
+
+    let (latin, han) = measure(CjkRows::Fit);
+    assert_eq!(han, latin, "the up-front CJK face keeps the configured Latin row's height");
+    let (latin, han) = measure(CjkRows::Grow);
+    assert!(han > latin, "the up-front CJK face grows the row with Grow: {han} against {latin}");
+}
+
+/// A CJK face the system provider gives up front for a family may lead that family, so it keeps its own metrics with
+/// [`CjkRows::Fit`] too: Han text in that family lays out as it does with [`CjkRows::Grow`]. The same face found as a
+/// fallback still fits the proportional family's rows, whichever family lays text out first.
+#[trial]
+fn a_cjk_face_a_system_provider_gives_for_a_family_keeps_its_metrics() {
+    struct FamilyFace;
+    impl FontProvider for FamilyFace {
+        fn fonts_for_family(&self, family: &FontFamily) -> Vec<FontInsert> {
+            if *family != FontFamily::Name("cjk-only".into()) {
+                return Vec::new();
+            }
+            vec![FontInsert::new("system:CJK", FontData::from_static(CJK), Vec::new())]
+        }
+        fn font_for(&self, request: &FallbackRequest<'_>) -> Option<FontInsert> {
+            request.cluster.contains('中').then(|| FontInsert::new("system:CJK", FontData::from_static(CJK), Vec::new()))
+        }
+    }
+    let family = FontFamily::Name("cjk-only".into());
+    let measure = |rows: CjkRows, family_first: bool| {
+        let mut frames = Frames::new();
+        UiFonts::new(&I18nScripts)
+            .app_face("ui", egui_face("Ubuntu-Light"), &[FontRef::proportional()])
+            .cjk_rows(rows)
+            .system_provider(Arc::new(FamilyFace))
+            .install(&frames.ctx);
+        let in_family = |frames: &mut Frames| {
+            frames.frame(vec![], |ui| {
+                ui.label(egui::RichText::new("中").family(family.clone()));
+            });
+        };
+        let in_proportional = |frames: &mut Frames| {
+            frames.frame(vec![], |ui| {
+                ui.label("H 中");
+            });
+        };
+        if family_first {
+            in_family(&mut frames);
+            in_proportional(&mut frames);
+        } else {
+            in_proportional(&mut frames);
+            in_family(&mut frames);
+        }
+        assert!(frames.ctx.fonts_mut(|f| f.has_glyph(&egui::FontId::new(ROW_PROBE_SIZE, family.clone()), '中')), "the family draws Han");
+        let in_family = row_and_ink_in(&frames.ctx, "中", family.clone());
+        (in_family, row_and_ink(&frames.ctx, "H").0, row_and_ink(&frames.ctx, "中").0)
+    };
+
+    let ((grow_row, grow_ink), ..) = measure(CjkRows::Grow, true);
+    for family_first in [true, false] {
+        let ((fit_row, fit_ink), latin_row, cjk_row) = measure(CjkRows::Fit, family_first);
+        assert_eq!(fit_row, grow_row, "the family's row keeps the face's own height (family first: {family_first})");
+        assert!((fit_ink - grow_ink).abs() < 0.01, "the Han ink stays where the face puts it: {fit_ink} against {grow_ink}");
+        assert_eq!(cjk_row, latin_row, "proportional Han text keeps the Latin row's height (family first: {family_first})");
+    }
 }
 
 /// The embedded Inter subsets keep their TrueType hinting tables so skrifa runs Inter's native bytecode
