@@ -235,7 +235,8 @@ pub enum SpellingScope {
 ///   box and the buttons.
 /// - Result: `()`; every close from inside (Done, Escape, the close action, automation's confirm) is
 ///   [`DialogResult::Ok`], and a close from outside is `Cancel`.
-/// - Automation fields: `word` and `count` (read only), `changeTo`, and `allLayers` under [`SpellingScope::Layers`].
+/// - Automation fields: `word` and `count` (read only), `changeTo`, and `allLayers` under [`SpellingScope::Layers`]
+///   (it reads `false` and takes no input while [`all_layers_locked`](Self::all_layers_locked)).
 #[derive(Clone, Debug, PartialEq, craft_ui::contract::Pattern)]
 pub struct CheckSpellingDialog {
     key: Option<String>,
@@ -244,7 +245,10 @@ pub struct CheckSpellingDialog {
     /// Ignore All words for this check.
     ignored: Vec<String>,
     change_to: String,
+    /// The remembered Check All Layers state; a locked check box shows it unticked but keeps this.
     all_layers: bool,
+    /// Check All Layers is greyed and unticked: the app scoped this check itself.
+    all_layers_locked: bool,
     scope: SpellingScope,
     note: Option<Label>,
     modeless: bool,
@@ -310,6 +314,7 @@ impl CheckSpellingDialog {
             ignored: Vec::new(),
             change_to,
             all_layers: false,
+            all_layers_locked: false,
             scope: SpellingScope::Layers,
             note: None,
             modeless: false,
@@ -323,6 +328,26 @@ impl CheckSpellingDialog {
     pub fn all_layers(mut self, on: bool) -> Self {
         self.all_layers = on;
         self
+    }
+
+    /// Greys Check All Layers and shows it unticked, for a check whose scope the app chose itself (for example only
+    /// the text being edited, from the caret or in the selection). The remembered state stays as it was:
+    /// [`all_layers_checked`](Self::all_layers_checked) still reports it, for the app to keep for its next check, while
+    /// Change All and the `allLayers` field act as if the box were off and the box takes no input.
+    #[must_use]
+    pub fn all_layers_locked(mut self, locked: bool) -> Self {
+        self.all_layers_locked = locked;
+        self
+    }
+
+    /// Whether Check All Layers is greyed and shown unticked ([`all_layers_locked`](Self::all_layers_locked)).
+    pub fn is_all_layers_locked(&self) -> bool {
+        self.all_layers_locked
+    }
+
+    /// Whether this check covers every layer: Check All Layers is on and not locked.
+    fn checks_all_layers(&self) -> bool {
+        self.all_layers && !self.all_layers_locked
     }
 
     /// The button pressed this pass that the app must run, once.
@@ -347,15 +372,16 @@ impl CheckSpellingDialog {
         self.change_to = self.items.get(self.index).and_then(|i| i.suggestions.first()).cloned().unwrap_or_default();
     }
 
-    /// Whether Check All Layers is on.
+    /// Whether Check All Layers is on: the remembered state, also while
+    /// [`all_layers_locked`](Self::all_layers_locked) shows the box unticked.
     pub fn all_layers_checked(&self) -> bool {
         self.all_layers
     }
 
     /// Sets Check All Layers to `on`. A change starts the list again and asks the app to find the misspellings anew;
-    /// the check box and automation both come here.
+    /// the check box and automation both come here. A locked check box keeps its state.
     fn relist_all_layers(&mut self, on: bool) {
-        if self.all_layers != on {
+        if !self.all_layers_locked && self.all_layers != on {
             self.all_layers = on;
             self.index = 0;
             self.action = Some(SpellingAction::Relist);
@@ -375,7 +401,8 @@ impl CheckSpellingDialog {
         let repeated = item.as_ref().is_some_and(|item| item.delete.is_some());
         let word_label = if repeated { &words.repeated } else { &words.not_in_dictionary };
         let body_press = Cell::new(None::<Press>);
-        let CheckSpellingDialog { change_to, all_layers, scope, note, modeless, open, .. } = self;
+        let CheckSpellingDialog { change_to, all_layers, all_layers_locked, scope, note, modeless, open, .. } = self;
+        let all_layers_locked = *all_layers_locked;
 
         let actions = [
             (&words.ignore, Press::Ignore),
@@ -444,9 +471,11 @@ impl CheckSpellingDialog {
                 Text::new(label.clone()).show(ui);
             }
             if *scope == SpellingScope::Layers {
-                let mut checked = *all_layers;
-                Checkbox::new(Bind::bound(&mut checked)).label(words.all_layers.clone()).show(ui);
-                if checked != *all_layers {
+                // Locked, the box shows unticked and greyed; the remembered state stays in `all_layers`.
+                let shown = *all_layers && !all_layers_locked;
+                let mut checked = shown;
+                Checkbox::new(Bind::bound(&mut checked)).label(words.all_layers.clone()).enabled(!all_layers_locked).show(ui);
+                if !all_layers_locked && checked != shown {
                     body_press.set(Some(Press::Relist(checked)));
                 }
             }
@@ -485,7 +514,7 @@ impl CheckSpellingDialog {
                     self.action = Some(SpellingAction::ChangeAll {
                         item,
                         to: self.change_to.clone(),
-                        all_layers: self.scope == SpellingScope::Document || self.all_layers,
+                        all_layers: self.scope == SpellingScope::Document || self.checks_all_layers(),
                     });
                 }
             }
@@ -526,7 +555,7 @@ impl StackDialog for CheckSpellingDialog {
         let word = self.current().map(|item| item.word.as_str());
         let mut fields = json!({ "word": word, "changeTo": self.change_to, "count": self.items.len() });
         if self.scope == SpellingScope::Layers {
-            fields["allLayers"] = json!(self.all_layers);
+            fields["allLayers"] = json!(self.checks_all_layers());
         }
         Some(fields)
     }
@@ -542,6 +571,9 @@ impl StackDialog for CheckSpellingDialog {
                 Ok(())
             }
             "allLayers" if self.scope == SpellingScope::Layers => {
+                if self.all_layers_locked {
+                    return Err(FieldRefusal::Inactive.message(field));
+                }
                 let on = value.as_bool().ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
                 self.relist_all_layers(on);
                 Ok(())

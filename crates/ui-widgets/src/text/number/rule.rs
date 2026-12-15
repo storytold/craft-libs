@@ -170,11 +170,25 @@ pub(super) fn round_to(value: f64, decimals: usize) -> f64 {
 /// a hair under 115 in binary, and is still 1.15, while 1.159 is 1.15 and 2.5 at no decimals is 2. Only a few units of
 /// the last place count as "already there", so a fraction just past the precision is still cut at many decimals.
 fn truncate_to(value: f64, decimals: usize) -> f64 {
+    truncate_within(value, decimals, 0.0)
+}
+
+/// [`truncate_to`] for a `value` worked out from numbers as large as `magnitude`, whose rounding error it carries: the
+/// few units of the last place are those of the larger of the two.
+fn truncate_within(value: f64, decimals: usize, magnitude: f64) -> f64 {
     let scale = 10f64.powi(i32::try_from(decimals).unwrap_or(0));
     let scaled = value * scale;
     let nearest = scaled.round();
-    let cut = if (scaled - nearest).abs() <= 16.0 * f64::EPSILON * nearest.abs().max(1.0) { nearest } else { scaled.trunc() };
+    let tolerance = 16.0 * f64::EPSILON * nearest.abs().max(magnitude * scale).max(1.0);
+    let cut = if (scaled - nearest).abs() <= tolerance { nearest } else { scaled.trunc() };
     cut / scale
+}
+
+/// `value` cut toward `start` to `decimals` decimal places: the travel from `start` is cut toward zero and added back,
+/// so the cut goes the way the scrub came from whatever the sign of the values. A `start` that is not at that
+/// precision is rounded to it.
+pub(super) fn truncate_toward(start: f64, value: f64, decimals: usize) -> f64 {
+    round_to(start + truncate_within(value - start, decimals, start.abs().max(value.abs())), decimals)
 }
 
 /// The scale of a step by an arrow key: Shift moves `LARGE_STEPS` steps, Alt a share of one where the field's
@@ -411,7 +425,13 @@ impl<V: NumberValue> Codec for Ruled<V> {
             Some(rest) if self.inner.writes_sign() || self.inner.reader().leading_plus_is_absolute() => rest,
             _ => text,
         };
-        !self.snap && !self.defer_plain && !self.mixed && is_plain(plain) && matches!(self.inner.parse(text, &None), Ok(Some(_)))
+        // Cleared text waits for the commit, also where the codec reads it as a number (`NumberCodec::empty_as`).
+        !self.snap
+            && !self.defer_plain
+            && !self.mixed
+            && !text.trim().is_empty()
+            && is_plain(plain)
+            && matches!(self.inner.parse(text, &None), Ok(Some(_)))
     }
 
     fn is_blank(&self, text: &str) -> bool {

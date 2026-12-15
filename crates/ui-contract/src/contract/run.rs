@@ -678,11 +678,13 @@ pub(super) fn paint_ui<'a>(ui: &'a mut Ui, env: &'a Env, core: &'a CxCore<'_>, s
         muted: if core.results.is_empty() { None } else { style.texts().get(1).map(|text| &text.color) },
         flags: core.state.flags & HOST_FLAGS,
         enabled: core.resolved.enabled,
+        read_only: core.resolved.read_only,
         size: core.resolved.size,
         selections: &core.selections,
         fade: core.fade,
         node: core.node,
         kids: None,
+        shown: None,
     }
 }
 
@@ -1195,6 +1197,9 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     p.trace.mark(Step::Sense);
     let decls = parts.decls.parts();
     let enabled = resolved.enabled && !inert;
+    if !inert && !own.takes_press() && e.sense().intersects(Sense::PRESS.union(Sense::FOCUS)) {
+        crate::runtime::pointer::record_idle_control(&ctx, id);
+    }
     // A control that draws only its mark senses over its own label too: indicator, gap and label are one target.
     let label = if facts.labelled_after && !inert { scope::claim(&ctx) } else { None };
     let hit = label.map_or(rect, |label| rect.union(label));

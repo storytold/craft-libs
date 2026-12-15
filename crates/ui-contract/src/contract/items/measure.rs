@@ -50,7 +50,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             0.0
         };
         let empty = match comp.items().empty.as_ref() {
-            Some(text) if self.source.is_empty() => super::empty_text::width(at.0, scx.tokens, text),
+            Some(_) if self.source.is_empty() => comp.empty_width(at.0, scx),
             _ => 0.0,
         };
         rows.max(empty).max(comp.ideal_width(item, Self::line(at.0.ctx(), id), scx)).min(room.x)
