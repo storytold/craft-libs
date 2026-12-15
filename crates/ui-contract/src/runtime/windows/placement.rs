@@ -10,6 +10,7 @@ use egui::{Context, Rect, ViewportId, ViewportInfo};
 
 /// The root window's state just before it entered full screen, available at graceful shutdown.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct StandardRestart {
     /// Its most recent known unmaximized geometry. An app that launched maximized may have none.
     pub placement: Option<Placement>,
