@@ -1659,7 +1659,7 @@ fn smooth_slider_options(path: &PathData, level: f64) -> SimplifyOptions {
 
 /// Object › Path › Smooth at slider level `level`, from 0 (minimum smoothing: the path stays within
 /// 0.1 % of its longer side of where it was) to 100 (maximum smoothing). The help page names only the
-/// two ends; the rest is VectorCraft's own rule ([`smooth_flow`], [`smooth_slider_options`]). Each subpath
+/// two ends; the rest is VectorCraft's own rule (`smooth_flow`, `smooth_slider_options`). Each subpath
 /// is smoothed along its length, more the higher the level, so that jags go first, then bumps and
 /// waves. It is then refitted with curves as Simplify does, keeping a corner only where the path
 /// turns back on itself. A refit with smoothing can use more anchor points than the subpath had,
