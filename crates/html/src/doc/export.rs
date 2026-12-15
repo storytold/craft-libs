@@ -140,6 +140,24 @@ fn fmt_tags(f: &Fmt) -> (String, Vec<&'static str>) {
     if f.code {
         tag("<code>", "</code>");
     }
+    // A highlight goes out as the `<mark>` that means one, outside the styled span: HTML has no
+    // highlight of its own, and `<mark>` is what a highlight comes back as. A browser's default
+    // `<mark>` style sets the text colour too, so inside the span it would override the run's
+    // `color`; outside, the span's colour wins. Another colour needs its own background, since
+    // `<mark>` paints yellow, and `Highlight::None` is no highlight.
+    match f.highlight {
+        Some(craft_wordmodel::props::Highlight::Yellow) => {
+            open.push_str("<mark>");
+            close.push("</mark>");
+        }
+        Some(h) => {
+            if let Some(c) = h.rgb() {
+                open.push_str(&format!(r#"<mark style="background-color:#{}">"#, c.hex()));
+                close.push("</mark>");
+            }
+        }
+        None => {}
+    }
     let mut css = Vec::new();
     if let Some(c) = f.color {
         css.push(format!("color:#{}", c.hex()));
@@ -156,22 +174,6 @@ fn fmt_tags(f: &Fmt) -> (String, Vec<&'static str>) {
     if !css.is_empty() {
         open.push_str(&format!("<span style=\"{}\">", css.join(";")));
         close.push("</span>");
-    }
-    // A highlight goes out as the `<mark>` that means one, inside the styled span: HTML has no
-    // highlight of its own, and `<mark>` is what a highlight comes back as. Another colour needs
-    // its own background, since `<mark>` paints yellow, and `Highlight::None` is no highlight.
-    match f.highlight {
-        Some(craft_wordmodel::props::Highlight::Yellow) => {
-            open.push_str("<mark>");
-            close.push("</mark>");
-        }
-        Some(h) => {
-            if let Some(c) = h.rgb() {
-                open.push_str(&format!(r#"<mark style="background-color:#{}">"#, c.hex()));
-                close.push("</mark>");
-            }
-        }
-        None => {}
     }
     (open, close)
 }

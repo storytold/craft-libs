@@ -1500,6 +1500,18 @@ fn a_flows_highlight_exports_as_a_mark() {
     assert!(html.contains("<mark>marked</mark>"), "the mark goes out as a mark: {html}");
 }
 
+/// A browser's default `<mark>` style sets the text colour, so the `<mark>` is written outside
+/// the span that carries the run's own colour, which then wins.
+#[test]
+fn a_highlight_is_written_outside_the_runs_colour_span() {
+    let flow = parse(r#"<p><mark><span style="color:#ff0000">marked</span></mark></p>"#);
+    let html = export_flow(&flow, "en").to_ascii_lowercase();
+    let mark = html.find("<mark>").expect("a mark");
+    let span = html.find("<span style=\"color:#ff0000").expect("a colour span");
+    assert!(mark < span, "the mark opens outside the span: {html}");
+    assert!(html.find("</span>").unwrap() < html.find("</mark>").unwrap(), "and closes outside it: {html}");
+}
+
 /// A highlight of another colour keeps it: `<mark>` paints yellow, so the colour goes with it.
 /// `Highlight::None` is no highlight and is left out (storytold/wordcraft#8694).
 #[test]
