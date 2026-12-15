@@ -132,6 +132,7 @@ pub fn linearize(img: Image, cicp: Cicp) -> Result<Image, CodecError> {
         px[..3].copy_from_slice(&out);
     }
     let mut out = Image::from_raw(w, h, layout, SampleType::F32, v.iter().flat_map(|x| x.to_ne_bytes()).collect())?;
+    out.set_cursor_hotspot(img.cursor_hotspot());
     out.meta = img.meta;
     out.warnings = img.warnings;
     // CICP describes the samples, not their source encoding. These samples are now linear.
@@ -248,5 +249,14 @@ mod tests {
         let srgb = Cicp { primaries: 1, transfer: 13, matrix: 6, full_range: false };
         let img = Image::from_u16(1, 1, ChannelLayout::Rgb, &[1, 2, 3]).unwrap();
         assert_eq!(linearize(img.clone(), srgb).unwrap(), img);
+    }
+
+    #[test]
+    fn linearize_keeps_the_cursor_hotspot() {
+        // Linearization changes samples, not positions, so a cursor hotspot still points at the
+        // same pixel.
+        let hlg = Cicp { primaries: 9, transfer: Cicp::TRANSFER_HLG, matrix: 9, full_range: true };
+        let img = Image::from_u16(1, 1, ChannelLayout::Rgb, &[1000, 1000, 1000]).unwrap().with_cursor_hotspot((0, 0));
+        assert_eq!(linearize(img, hlg).unwrap().cursor_hotspot(), Some((0, 0)));
     }
 }

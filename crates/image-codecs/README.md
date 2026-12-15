@@ -46,7 +46,8 @@ craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "<
 | GIF | yes | yes | U8 | RGBA | 1-bit | no | no | no | no | no | yes (256-colour palette) | `image` |
 | BMP | yes | yes | U8 | RGB, RGBA | yes | no | no | no | yes (header pixels per metre) | no | no | `image` |
 | TGA | yes | yes | U8 | Gray, GrayA, RGB, RGBA | yes | no | no | no | no | no | no | `image` (read) / built in (RLE write, one scanline per packet) |
-| ICO | yes | yes | U8 | RGBA (at most 256×256) | yes | no | no | no | no | no | no | `image` |
+| ICO | yes | yes | U8 | RGBA (at most 256×256) | yes | no | no | no | no | no | no | built in |
+| CUR | yes | yes | U8 | RGBA (at most 256×256, hotspot kept in metadata) | yes | no | no | no | no | no | no | built in |
 | DDS | yes | yes | U8, U16 (U16 read only) | Gray, GrayA, RGB, RGBA | yes | no | no | no | no | no | yes (BC1–BC5, when `EncodeOptions::dds` asks for one) | [`craft-dds`](../dds/README.md) |
 | Netpbm (PBM/PGM/PPM/PAM/PFM) | yes | yes | U8, U16, F32 (float: PFM gray/RGB only) | all six (PAM `CMYK`/`CMYK_ALPHA`) | yes (PAM) | no | no | no | no | no | no | built in |
 | QOI | yes | yes | U8 | RGB, RGBA | yes | no | no | no | no | no | no | `image` |
@@ -93,7 +94,7 @@ retains the default codec set for existing facade consumers.
 | `webp` | WebP, with the VP8 encoder (the `image-webp` dependency) |
 | `xpm` | XPM |
 
-PNG, JPEG, GIF, BMP, ICO, QOI, Radiance HDR and PCX are always built. A format left
+PNG, JPEG, GIF, BMP, ICO, CUR, QOI, Radiance HDR and PCX are always built. A format left
 out is still detected; reading or writing it returns `CodecError::Unsupported` naming the feature,
 and its `caps` say it can be neither read nor written. The functions specific to a left-out format
 (`exr_info`, `decode_webp_frames`, `webp_encoding`, `xpm_named_color_rgb`...) are not compiled in.

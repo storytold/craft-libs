@@ -27,6 +27,7 @@ mod exr_stream;
 mod fidelity;
 mod gif_frames;
 mod heif;
+mod ico_cur;
 mod jp2_feature;
 mod jpeg_inks;
 mod jpeg_photoshop;
