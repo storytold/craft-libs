@@ -138,7 +138,37 @@ fn damaged_or_oversized_input_is_refused_without_panicking() -> TestResult {
         return Err("one line expected".into());
     };
     assert_eq!(text(line).len(), 100);
+    let exact = Limits { max_text_bytes: 100, ..Limits::default() };
+    assert!(extract::extract(&long, exact).is_ok(), "text that fits the budget exactly is kept");
     let short = Limits { max_text_bytes: 50, ..Limits::default() };
     assert!(matches!(extract::extract(&long, short), Err(Error::OutputLimit)));
+    Ok(())
+}
+
+/// Text in rendering mode 2 is filled and then stroked: read once. A later operator drawing
+/// other text at the same origin in stroke mode is read too.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn filled_and_stroked_text_reads_once_and_later_operators_still_read() -> TestResult {
+    let content = b"BT /F1 12 Tf 20 100 Td (A) Tj 1 Tr 1 0 0 1 20 100 Tm (B) Tj 2 Tr 1 0 0 1 20 50 Tm (Hi) Tj ET";
+    let document = extract::extract(&pdf("", content), Limits::default())?;
+    let page = document.pages.first().ok_or("no page")?;
+    let lines: Vec<String> = page.items.iter().filter_map(|item| if let Item::Text(line) = item { Some(text(line)) } else { None }).collect();
+    assert_eq!(lines, ["A", "B", "Hi"]);
+    Ok(())
+}
+
+/// Clips are counted only where they may cut what is drawn under them.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn clips_count_only_where_they_may_cut() -> TestResult {
+    let clips = |content: &[u8]| -> Result<usize, Box<dyn std::error::Error>> {
+        let document = extract::extract(&pdf("", content), Limits::default())?;
+        Ok(document.pages.first().ok_or("no page")?.dropped.clips)
+    };
+    assert_eq!(clips(b"q 10 10 280 180 re W n 20 20 50 50 re f Q")?, 0, "a rectangle around the fill cuts nothing");
+    assert_eq!(clips(b"q 0 0 100 100 re W n 10 w 1 20 m 1 80 l S Q")?, 1, "the stroke reaches past the clip's edge");
+    assert_eq!(clips(b"q 0 0 3 2 re 1 1 3 2 re W n 3.2 0.2 0.5 0.5 re f Q")?, 1, "two overlapping rectangles are not one");
+    assert_eq!(clips(b"20 20 50 50 re f 30 30 10 10 re W n 20 20 50 50 re S")?, 1, "the stroke joined to the fill is clipped");
     Ok(())
 }

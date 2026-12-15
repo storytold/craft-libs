@@ -143,7 +143,7 @@ pub(super) struct TextGlyph {
 
 impl TextGlyph {
     /// The font key used for grouping glyphs into runs.
-    pub(super) fn font_key(glyph: &Glyph<'_>) -> u128 {
+    fn font_key(glyph: &Glyph<'_>) -> u128 {
         match glyph {
             Glyph::Outline(outline) => outline.font_cache_key(),
             Glyph::Type3(_) => TYPE3_FONT,
@@ -249,9 +249,10 @@ pub(super) struct Lines {
 }
 
 impl Lines {
-    /// Add `glyph` to the open line in `items`, or return the new line it starts. The caller
-    /// pushes a new line and reports its index with [`Lines::opened`].
-    pub(super) fn append(&mut self, glyph: &TextGlyph, items: &mut [Item]) -> Option<TextLine> {
+    /// Add `glyph` to the open line in `items`, or return the new line it starts, and whether a
+    /// space was inserted before it. The caller pushes a new line and reports its index with
+    /// [`Lines::opened`].
+    pub(super) fn append(&mut self, glyph: &TextGlyph, items: &mut [Item]) -> (Option<TextLine>, bool) {
         if let Some(open) = &mut self.open
             && open.continues(glyph)
             && let Some(Item::Text(line)) = items.get_mut(open.index)
@@ -259,12 +260,14 @@ impl Lines {
             let em = open.size.max(glyph.size);
             let rise = open.rise(glyph);
             let gap = (glyph.origin - open.end).dot(open.dir);
+            let mut space = false;
             if gap > 0.2 * em
                 && !open.ends_with_space
                 && !glyph.text.starts_with(char::is_whitespace)
                 && let Some(run) = line.runs.last_mut()
             {
                 run.text.push(' ');
+                space = true;
             }
             match line.runs.last_mut() {
                 Some(run) if glyph.joins(run, open.run_key, rise) => run.text.push_str(&glyph.text),
@@ -275,10 +278,10 @@ impl Lines {
             open.size = glyph.size;
             open.run_key = glyph.key;
             open.ends_with_space = glyph.text.ends_with(char::is_whitespace);
-            return None;
+            return (None, space);
         }
         self.open = None;
-        Some(TextLine { runs: vec![glyph.run(0.0)], origin: glyph.origin, rotation: glyph.dir.atan2(), bounds: glyph.bounds })
+        (Some(TextLine { runs: vec![glyph.run(0.0)], origin: glyph.origin, rotation: glyph.dir.atan2(), bounds: glyph.bounds }), false)
     }
 
     /// End the open line: what is drawn next goes in front of it.

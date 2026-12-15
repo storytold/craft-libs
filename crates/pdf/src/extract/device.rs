@@ -5,8 +5,7 @@ use super::{Dropped, ImageItem, Item, Limits, Paint, PathItem, Stroke, Used};
 use hayro_interpret::font::Glyph;
 use hayro_interpret::pattern::Pattern;
 use hayro_interpret::{BlendMode, ClipPath, Device, FillRule, GlyphDrawMode, Image, ImageData, LumaData, PathDrawMode, SoftMask, StrokeProps};
-use kurbo::{Affine, BezPath, PathEl, Rect, Shape};
-use std::collections::HashSet;
+use kurbo::{Affine, BezPath, Join, PathEl, Point, Rect, Shape};
 
 pub(super) struct Collector<'f> {
     fonts: &'f mut FontTable,
@@ -20,9 +19,9 @@ pub(super) struct Collector<'f> {
     soft_mask_set: bool,
     /// The fill just pushed, which a stroke of the same path joins (`B`).
     last_fill: Option<usize>,
-    /// Glyphs filled by the current text operator, which its stroke pass (`2 Tr`) draws again.
-    filled_glyphs: HashSet<(u128, i64, i64)>,
-    stroking_glyphs: bool,
+    /// In the stroke pass of a text operator that fills and strokes (`2 Tr`): its glyphs were
+    /// read in the fill pass.
+    text_stroke_pass: bool,
     /// The open clip paths, innermost last.
     clips: Vec<Clip>,
     exceeded: bool,
@@ -47,8 +46,7 @@ impl<'f> Collector<'f> {
             opacity: Vec::new(),
             soft_mask_set: false,
             last_fill: None,
-            filled_glyphs: HashSet::new(),
-            stroking_glyphs: false,
+            text_stroke_pass: false,
             clips: Vec::new(),
             exceeded: false,
         }
@@ -119,7 +117,7 @@ impl<'f> Collector<'f> {
             return None;
         }
         self.used.elements += elements;
-        self.clipped(path.bounding_box());
+        self.clipped(painted_bounds(&path, stroke.as_ref().map(|(_, stroke)| stroke)));
         // Glyphs drawn after this item go in front of it, so they start a new line.
         self.lines.close();
         self.items.push(Item::Path(PathItem { path, fill, stroke, even_odd }));
@@ -129,13 +127,18 @@ impl<'f> Collector<'f> {
     /// Join a stroke to the fill just pushed when both draw the same path.
     fn join_stroke(&mut self, path: &BezPath, stroke: &(Paint, Stroke)) -> bool {
         let Some(index) = self.last_fill.take() else { return false };
-        match self.items.get_mut(index) {
+        let joined = match self.items.get_mut(index) {
             Some(Item::Path(item)) if item.stroke.is_none() && item.path == *path => {
                 item.stroke = Some(stroke.clone());
                 true
             }
             _ => false,
+        };
+        if joined {
+            // A clip pushed since the fill may cut the stroke.
+            self.clipped(painted_bounds(path, Some(&stroke.1)));
         }
+        joined
     }
 
     fn glyph(&mut self, glyph: &Glyph<'_>, full: Affine, paint: &hayro_interpret::Paint<'_>, invisible: bool) {
@@ -150,16 +153,21 @@ impl<'f> Collector<'f> {
         if glyph.unmapped {
             self.dropped.unmapped_glyphs += 1;
         }
-        // The text bytes bound the output too: one glyph's Unicode mapping can be any length.
-        let bytes = glyph.text.len().saturating_add(1);
-        if self.used.glyphs >= self.limits.max_glyphs || self.used.text_bytes.saturating_add(bytes) > self.limits.max_text_bytes {
+        if self.used.glyphs >= self.limits.max_glyphs {
             self.exceeded = true;
             return;
         }
         self.used.glyphs += 1;
-        self.used.text_bytes += bytes;
         self.clipped(glyph.bounds());
-        if let Some(line) = self.lines.append(&glyph, &mut self.items)
+        let (line, space) = self.lines.append(&glyph, &mut self.items);
+        // The text bytes bound the output too: one glyph's Unicode mapping can be any length.
+        let bytes = glyph.text.len().saturating_add(usize::from(space));
+        if self.used.text_bytes.saturating_add(bytes) > self.limits.max_text_bytes {
+            self.exceeded = true;
+            return;
+        }
+        self.used.text_bytes += bytes;
+        if let Some(line) = line
             && self.take_item()
         {
             self.items.push(Item::Text(line));
@@ -241,12 +249,6 @@ impl<'f> Collector<'f> {
         self.lines.close();
         self.items.push(Item::Image(ImageItem { width, height, rgba, xf }));
     }
-
-    /// Something other than a glyph was drawn: the next glyph fill starts a new text operator.
-    fn not_text(&mut self) {
-        self.filled_glyphs.clear();
-        self.stroking_glyphs = false;
-    }
 }
 
 impl<'a> Device<'a> for Collector<'_> {
@@ -260,7 +262,6 @@ impl<'a> Device<'a> for Collector<'_> {
     fn set_blend_mode(&mut self, _: BlendMode) {}
 
     fn draw_path(&mut self, path: &BezPath, transform: Affine, paint: &hayro_interpret::Paint<'a>, mode: &PathDrawMode) {
-        self.not_text();
         if self.exceeded || self.hidden() || path.is_empty() {
             self.last_fill = None;
             return;
@@ -311,30 +312,21 @@ impl<'a> Device<'a> for Collector<'_> {
             return;
         }
         let full = transform * glyph_transform;
-        let origin = full * kurbo::Point::ZERO;
-        let key = (TextGlyph::font_key(glyph), (origin.x * 64.0).round() as i64, (origin.y * 64.0).round() as i64);
         match mode {
             // Text that only clips paints nothing itself; the clip is counted where it is pushed.
             GlyphDrawMode::Clip => {}
             GlyphDrawMode::Invisible => self.glyph(glyph, full, paint, true),
-            GlyphDrawMode::Fill => {
-                if self.stroking_glyphs {
-                    self.not_text();
-                }
-                self.filled_glyphs.insert(key);
-                self.glyph(glyph, full, paint, false);
-            }
-            GlyphDrawMode::Stroke(_) => {
-                self.stroking_glyphs = true;
-                if !self.filled_glyphs.contains(&key) {
-                    self.glyph(glyph, full, paint, false);
-                }
-            }
+            GlyphDrawMode::Fill => self.glyph(glyph, full, paint, false),
+            GlyphDrawMode::Stroke(_) if self.text_stroke_pass => {}
+            GlyphDrawMode::Stroke(_) => self.glyph(glyph, full, paint, false),
         }
     }
 
+    fn text_stroke_pass(&mut self, replay: bool) {
+        self.text_stroke_pass = replay;
+    }
+
     fn draw_image(&mut self, image: Image<'a, '_>, transform: Affine) {
-        self.not_text();
         self.last_fill = None;
         if self.exceeded || self.hidden() {
             return;
@@ -438,11 +430,37 @@ fn stencil_rgba(mask: &LumaData, [r, g, b, a]: [u8; 4], budget: u64) -> Option<(
     Some((mask.width, mask.height, out))
 }
 
-/// The area of `path` when it is an axis-aligned rectangle: straight edges enclosing all of its
-/// bounding box.
+/// The area of `path` when it is one axis-aligned rectangle: a single contour through the four
+/// corners of its bounding box, each edge horizontal or vertical.
 fn rectangle(path: &BezPath) -> Option<Rect> {
+    let mut corners: Vec<Point> = Vec::with_capacity(5);
+    for (index, element) in path.elements().iter().enumerate() {
+        match element {
+            PathEl::MoveTo(point) if index == 0 => corners.push(*point),
+            PathEl::LineTo(point) if index > 0 => corners.push(*point),
+            PathEl::ClosePath if index + 1 == path.elements().len() => {}
+            _ => return None,
+        }
+    }
+    if corners.len() == 5 && corners.first() == corners.last() {
+        corners.pop();
+    }
     let bounds = path.bounding_box();
-    let straight = path.elements().iter().all(|element| matches!(element, PathEl::MoveTo(_) | PathEl::LineTo(_) | PathEl::ClosePath));
-    let area = bounds.area();
-    (straight && area.is_finite() && (path.area().abs() - area).abs() <= 1e-6 * area.max(1.0)).then_some(bounds)
+    let [a, b, c, d] = corners.as_slice() else { return None };
+    let ring = [*a, *b, *c, *d, *a];
+    // Transforms leave rounding error in coordinates that are equal on paper.
+    let near = |a: f64, b: f64| (a - b).abs() <= 1e-6;
+    let on_corner = |p: &Point| (near(p.x, bounds.x0) || near(p.x, bounds.x1)) && (near(p.y, bounds.y0) || near(p.y, bounds.y1));
+    let edges_straight = ring.iter().zip(ring.iter().skip(1)).all(|(p, q)| near(p.x, q.x) != near(p.y, q.y));
+    (bounds.width() > 1e-6 && bounds.height() > 1e-6 && ring.iter().all(on_corner) && edges_straight).then_some(bounds)
+}
+
+/// The bounds of what a path paints: a stroke reaches half its width out, further at miter joins
+/// (up to the miter limit) and square caps (√2).
+fn painted_bounds(path: &BezPath, stroke: Option<&Stroke>) -> Rect {
+    let bounds = path.bounding_box();
+    let Some(stroke) = stroke else { return bounds };
+    let reach = if stroke.join == Join::Miter { stroke.miter_limit.max(1.0) } else { 1.0 };
+    let out = stroke.width / 2.0 * reach.max(std::f64::consts::SQRT_2);
+    if out.is_finite() { bounds.inflate(out, out) } else { Rect::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::INFINITY) }
 }

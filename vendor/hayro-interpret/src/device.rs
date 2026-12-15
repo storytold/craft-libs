@@ -145,6 +145,10 @@ pub trait Device<'a> {
     /// Craft patch (flatten): the transparency group just pushed is isolated (`/I true`), until
     /// the matching `pop_transparency_group`.
     fn set_isolated(&mut self) {}
+    /// Craft patch (extract): `true` before the stroke pass of a text-showing operator that
+    /// fills and strokes (rendering modes 2 and 6), whose glyphs it filled in its fill pass just
+    /// before; `false` after it. A device that extracts text reads each glyph once.
+    fn text_stroke_pass(&mut self, _replay: bool) {}
 }
 
 /// A device that discards all drawing operations.
