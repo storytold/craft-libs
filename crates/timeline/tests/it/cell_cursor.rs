@@ -276,13 +276,13 @@ fn the_time_areas_bar_lines_show_through_a_track_rows_lane() {
     let row = rig.fixture.by_label("Keys").expect("the Keys row").rect;
     let y = row.center().y;
     let shapes = rig.fixture.frame_shapes();
+    // The headers take less than a quarter of the room; past them a vertical line across the row is a bar line.
+    let lane = ROOM.x / 4.0;
     let (at, x) = shapes
         .iter()
         .enumerate()
         .find_map(|(at, shape)| match shape {
-            egui::Shape::LineSegment { points: [a, b], .. }
-                if (a.x - b.x).abs() < 0.01 && a.y.min(b.y) < y && a.y.max(b.y) > y && a.x > row.center().x && a.x < row.right() =>
-            {
+            egui::Shape::LineSegment { points: [a, b], .. } if (a.x - b.x).abs() < 0.01 && a.y.min(b.y) < y && a.y.max(b.y) > y && a.x > lane => {
                 Some((at, a.x))
             }
             _ => None,
