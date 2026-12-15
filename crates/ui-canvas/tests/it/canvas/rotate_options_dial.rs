@@ -1,4 +1,5 @@
-//! The read-only Rotate View options dial follows the view and exposes its actual angle.
+//! The Rotate View options dial follows the view, exposes its actual angle and sets it from the pointer
+//! (photocraft#18741, photocraft#19013).
 
 use craft_behavior::CanvasView;
 use craft_behavior::kurbo::{Point, Size};
@@ -7,10 +8,9 @@ use craft_ui::canvas::{Canvas, NavigateBar, RotateViewTool, ToolHost, tool_pass}
 use craft_ui::contract::{Bind, ShowContainer as _};
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::env::{Word, WordRows, WordsOverride, with_env};
-use craft_ui::testing::access::Declared;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use craft_ui::value_drag::AngleOrientation;
-use egui::{Key, Modifiers, Shape, Vec2};
+use egui::{Modifiers, Shape, Vec2};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -99,14 +99,14 @@ fn dial_orientations_use_the_positive_half_turn_endpoint() {
 fn the_rotation_dial_sits_beside_the_field_and_exposes_the_current_angle() {
     let (mut fixture, view) = rig(false, false);
     for (angle, direction) in [
-        (0.0, Vec2::DOWN),
-        (90.0, Vec2::LEFT),
-        (-90.0, Vec2::RIGHT),
-        (180.0, Vec2::UP),
-        (270.0, Vec2::RIGHT),
-        (-270.0, Vec2::LEFT),
-        (720.0, Vec2::DOWN),
-        (-720.0, Vec2::DOWN),
+        (0.0, Vec2::UP),
+        (90.0, Vec2::RIGHT),
+        (-90.0, Vec2::LEFT),
+        (180.0, Vec2::DOWN),
+        (270.0, Vec2::LEFT),
+        (-270.0, Vec2::RIGHT),
+        (720.0, Vec2::UP),
+        (-720.0, Vec2::UP),
     ] {
         let current = view.get().rotation(angle);
         view.set(current);
@@ -124,18 +124,61 @@ fn the_rotation_dial_sits_beside_the_field_and_exposes_the_current_angle() {
 }
 
 #[trial]
-fn the_rotation_dial_has_a_translated_name_and_offers_no_value_edit() {
-    let (mut fixture, view) = rig(true, false);
-    let dial = dial(&fixture);
-    assert_eq!(fixture.tree().name_of(dial.node), Some("Drehwinkel"));
-    for action in [Declared::Increment, Declared::Decrement, Declared::SetValue] {
-        assert!(!fixture.tree().declares_key(dial.node, action), "the dial is read-only");
+fn the_rotation_dial_has_a_translated_name() {
+    let (fixture, _) = rig(true, false);
+    assert_eq!(fixture.tree().name_of(dial(&fixture).node), Some("Drehwinkel"));
+}
+
+/// The view's angle after a click on the dial `offset` from its centre.
+fn clicked(offset: Vec2, start: f64, modifiers: Modifiers) -> f64 {
+    let (mut fixture, view) = rig(false, false);
+    view.set(view.get().rotation(start));
+    fixture.frame(Vec::new());
+    let center = dial(&fixture).center();
+    fixture.hold(modifiers).click_at(center + offset).hold(Modifiers::NONE).settle();
+    view.get().rotation
+}
+
+#[trial]
+fn a_click_sets_the_angle_to_the_pointers_direction_clockwise_from_up() {
+    // Absolute, not added to the angle before: each click starts from 30 degrees.
+    for (offset, angle) in [
+        (Vec2::new(0.0, -12.0), 0.0),
+        (Vec2::new(12.0, 0.0), 90.0),
+        (Vec2::new(-12.0, 0.0), -90.0),
+        (Vec2::new(0.0, 12.0), 180.0),
+        // atan(10 / 3) = 73.30 degrees: whole degrees.
+        (Vec2::new(10.0, -3.0), 73.0),
+    ] {
+        assert_eq!(clicked(offset, 30.0, Modifiers::NONE), angle, "a click at {offset:?}");
     }
-    let before = view.get();
-    fixture.drag_at(dial.center(), Vec2::new(15.0, -15.0)).settle();
-    fixture.click(&dial).key(Key::ArrowRight, Modifiers::NONE).settle();
-    assert_eq!(view.get(), before);
-    assert_eq!(fixture.tree().numeric_of(dial.node).and_then(|numeric| numeric.value), Some(before.rotation));
+}
+
+#[trial]
+fn shift_does_not_snap_on_the_dial() {
+    // atan(8.66 / 5) = 60 degrees, which a 45-degree snap would turn into 45.
+    assert_eq!(clicked(Vec2::new(8.66, -5.0), 0.0, Modifiers::SHIFT), 60.0);
+}
+
+#[trial]
+fn a_drag_follows_the_pointer_outside_the_dial() {
+    let (mut fixture, view) = rig(false, false);
+    let dial = dial(&fixture);
+    let from = dial.center() + Vec2::new(-10.0, 0.0);
+    // 52 right and 30 down: 90 + atan(30 / 52) = 119.98 degrees, well outside the dial's face.
+    let by = Vec2::new(62.0, 30.0);
+    assert!(!dial.rect.contains(from + by), "the drag ends outside the dial");
+    fixture.drag_hold_at(from, by);
+    assert_eq!(view.get().rotation, 120.0, "the held drag follows the pointer");
+    fixture.release_at(from + by).settle();
+    assert_eq!(view.get().rotation, 120.0);
+    // Across the bottom the angle runs on through 180 to the negative side.
+    let (mut fixture, view) = rig(false, false);
+    let center = dial.center();
+    fixture.drag_hold_at(center + Vec2::new(5.0, 12.0), Vec2::new(-10.0, 0.0));
+    let past = view.get().rotation;
+    assert!(past < -150.0, "a drag past straight down reads {past}, on the negative side");
+    fixture.release_at(center + Vec2::new(-5.0, 12.0));
 }
 
 #[trial]
@@ -152,7 +195,7 @@ fn the_rotation_dial_updates_while_a_canvas_rotation_drag_is_still_held() {
     assert!((angle - 90.0).abs() < 1e-3, "the held canvas drag turns the view");
     let dial = dial(&fixture);
     assert_eq!(fixture.tree().numeric_of(dial.node).and_then(|numeric| numeric.value), Some(angle));
-    assert!((needle(&mut fixture, dial) - Vec2::LEFT).length() < 1e-3);
+    assert!((needle(&mut fixture, dial) - Vec2::RIGHT).length() < 1e-3);
     fixture.release_at(to);
 }
 
