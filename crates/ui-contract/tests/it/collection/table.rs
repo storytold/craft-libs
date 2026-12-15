@@ -672,6 +672,38 @@ fn sideways_bar_adds_room_under_capped_rows_and_owns_the_track_at_a_grip() {
     }
 }
 
+/// `Fill` columns that exactly fit the table never show a bar with nothing to scroll, at any whole-point width.
+#[trial]
+fn sideways_bar_stays_away_when_fill_columns_fit() {
+    use craft_ui::contract::Sizing;
+    for fills in [3, 6] {
+        let mut heights = Vec::new();
+        for width in 420..480 {
+            let rows = Rows::default();
+            let mut frames = Frames::new();
+            let bottom = std::cell::Cell::new(0.);
+            frames.idle(4, |ui| {
+                in_region(ui, Rect::from_min_size(ORIGIN, Vec2::new(width as f32, VIEW.y)), |ui| {
+                    let mut columns = vec![ColumnSpec::new(ColumnKey::new("fixed"), "", ColumnWidth::Fixed(72.))];
+                    columns.extend((0..fills).map(|n| ColumnSpec::new(ColumnKey::index(n), "", ColumnWidth::fill(1.))));
+                    let mut table = Table::new(CollectionProps::new().columns(columns).header(false).max_rows(4));
+                    table.props = ContainerProps::new().sizing(Sizing::FillWidth);
+                    let out = table.show_items(ui, &Count(4), &mut |key, cx| {
+                        rows.note(*key, cx.rect);
+                        Row::new()
+                    });
+                    bottom.set(out.response.rect.max.y);
+                });
+            });
+            heights.push((width, bottom.get() - rows.row(3).bottom()));
+        }
+        let first = heights[0].1;
+        for (width, below) in heights {
+            assert!((below - first).abs() < SAME, "{fills} fill columns at {width} points leave {below} below the rows, not {first}");
+        }
+    }
+}
+
 #[trial]
 fn sideways_bar_keeps_four_rows_when_a_sibling_takes_half_the_width() {
     use craft_ui::contract::{LeastWidth, ShowContainer as _, Sizing};

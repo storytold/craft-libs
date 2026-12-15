@@ -1717,9 +1717,15 @@ pub(super) fn rows_height(layout: &impl ItemLayout, len: usize, rows: u16, row: 
     built + rows.saturating_sub(laid) as f32 * row
 }
 
+/// How far (in points) the columns may run past the view before the sideways bar's lane is reserved: `Fill` columns
+/// are split and summed again in `f32`, so columns that exactly fit can total a hair wider than the view, and a lane
+/// that comes and goes with that error jumps the content below as a panel is resized.
+const SIDEWAYS_OVERFLOW_TOLERANCE: f64 = 0.5;
+
 impl<C: Collection> ItemsHooks<'_, '_, C> {
     fn scrollbar_lane(&self, width: f32, tokens: &UiTokens, env: crate::runtime::env::EnvView<'_>) -> f32 {
-        if self.scrolls && self.header.has_columns() && self.max_offset_x(width) > 0.0 { bar_look(tokens, env, true).thickness } else { 0.0 }
+        let overflows = self.max_offset_x(width) > SIDEWAYS_OVERFLOW_TOLERANCE;
+        if self.scrolls && self.header.has_columns() && overflows { bar_look(tokens, env, true).thickness } else { 0.0 }
     }
 
     /// Step 5 in both runs: what the rows take in the room `measuring` gives. The auto rows in view are measured
