@@ -15,7 +15,7 @@ use super::scroll::{
 };
 use super::size::MeasureKey;
 use super::view::{BodyParts, ContainerMeasure, ContainerPass, ContainerView, MeasureOf, PassOf};
-use super::window::{WindowMode, os_window, top_band, window_instance};
+use super::window::{WindowMode, layout_scale, os_window, top_band, window_instance};
 use super::{BodyHooks, BodyView};
 use crate::contract::cx::CxCore;
 use crate::contract::cx::{BodyCx, BodyOwner, RegionShare};
@@ -1004,7 +1004,7 @@ impl BodyHooks<'_> {
         self.header_room = header_room_of(props, self.pads(props, &env.tokens).y);
         let start = layout::flow_start(&ctx, env);
         self.after_rule = start == Some(true);
-        self.rules = RuleBands::of(props, env, crate::runtime::egui::scale::pixels_per_point(&ctx), start);
+        self.rules = RuleBands::of(props, env, layout_scale(props, &ctx, id), start);
         self.least_width = least_of(&env.tokens, props.least_width);
         self.most_width = most_of(&env.tokens, props.most_width);
         let quiet = stage.is_peek() || crate::runtime::measure::active(&ctx);
@@ -2474,7 +2474,7 @@ impl BodyHooks<'_> {
         self.header_gap = header_gap_of(&props, &at.env.tokens);
         let start = layout::flow_start(at.ui.ctx(), at.env);
         self.after_rule = start == Some(true);
-        self.rules = RuleBands::of(&props, at.env, crate::runtime::egui::scale::pixels_per_point(at.ui.ctx()), start);
+        self.rules = RuleBands::of(&props, at.env, layout_scale(&props, at.ui.ctx(), id), start);
         self.most_width = most_of(&at.env.tokens, props.most_width);
         // A body a role's width wide measures in that width at any width it is asked at.
         // One the row narrows measures as a content-sized body in the row's least measure.
