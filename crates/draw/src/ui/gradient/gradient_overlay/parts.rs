@@ -1,7 +1,7 @@
 //! The overlay's parts in the canvas's arena: the line, the two ends, a disc per colour stop and a diamond per midpoint.
 
 use craft_behavior::hit::LINE_REACH;
-use craft_behavior::{CursorIcon, HitLevel, HitPriority, HitShape, NavShape, PartKey, PartRef, Roving, Sense};
+use craft_behavior::{CursorBadge, CursorIcon, HitLevel, HitPriority, HitShape, NavShape, PaintedCursor, PartKey, PartRef, Roving, Sense};
 use craft_ui::canvas::canvas_space;
 use craft_ui::contract::PartsCx;
 use craft_ui::primitives::{Marker, MarkerSize};
@@ -203,7 +203,9 @@ impl GradientOverlay<'_> {
                 cx.part(ADD, HitShape::Polygon(add_band(start, end)))
                     .sense(band)
                     .priority(HitPriority::new(HitLevel::Body, 0))
-                    .cursor(CursorIcon::Copy)
+                    // An arrow with a plus, drawn the same on every system (a system copy cursor is a plain arrow on
+                    // some).
+                    .cursor(PaintedCursor::badged(CursorIcon::Default, CursorBadge::Add))
                     .drag_to_root();
             }
             cx.roving(Roving::new(NavShape::Flat).page(Some(1)));
