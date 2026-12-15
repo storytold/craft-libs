@@ -20,7 +20,7 @@ use craft_behavior::{
     PartRef, PointerButton, PressPhase, PressStart, Roving, Sense,
 };
 use craft_keymap::{Chord, Key, Mods};
-use craft_theme::Srgba;
+use craft_theme::{Srgba, State};
 use craft_ui::canvas::{CanvasSpace, GestureSnap, NUDGE, NUDGE_FAR, Snap, canvas_snap, canvas_space, context_click};
 use craft_ui::canvas_controls::{Marquee, MarqueeLook, line_run};
 use craft_ui::contract::{
@@ -1882,11 +1882,13 @@ impl Component for BezierOverlay<'_> {
         if let Some(side) = options.and_then(|options| options.anchor_size) {
             anchor_look.side = side;
         }
+        // A handle end is a dot as wide as the anchor square, a large one as wide as the anchor under the pointer.
         let mut control_look = style.control.clone();
-        if handle_style == HandleStyle::Large {
-            control_look.side = style.close.side;
-        }
-        let handle_fill = if handle_style == HandleStyle::Hollow { &style.anchor.fill } else { &style.control.fill };
+        control_look.side = if handle_style == HandleStyle::Large { style.close.side } else { anchor_look.side };
+        // A hollow end is filled as an unselected anchor and outlined; a solid or large one is a dot in the path's
+        // colour with no outline.
+        let hollow = handle_style == HandleStyle::Hollow;
+        let handle_fill = &style.anchor.fill;
         let circles = self.anchors == AnchorsShown::Curvature;
         // A direction handle: its line from the anchor and its end dot.
         let handle_mark = |path: &EditPath, knot: KnotRef, end: Pos2, fill: Fill| Mark {
@@ -1952,7 +1954,7 @@ impl Component for BezierOverlay<'_> {
         };
         #[cfg(all(test, feature = "screen-testing"))]
         laid::record_other_marks(others.len());
-        let other_fill = Fill::Style(cx.resolve(handle_fill));
+        let other_fill = if hollow { Fill::Style(cx.resolve(handle_fill)) } else { Fill::Path(style.line) };
         let mut marks = Vec::with_capacity(scene.items.len() + others.len());
         let mut items = scene.items.iter().filter(|item| item.kind != Kind::Segment).peekable();
         let mut extra = others.iter().peekable();
@@ -1960,11 +1962,17 @@ impl Component for BezierOverlay<'_> {
             while let Some(item) = items.next_if(|item| item.path == at) {
                 match item.kind {
                     Kind::Handle(_) => {
-                        let fill = Fill::Style(if cx.part_if_declared(item.part()).is_some() {
-                            cx.resolve_part(item.part(), handle_fill)
+                        // A solid or large end rests in the path's colour and takes the hover and pressed fills.
+                        let touched = matches!(cx.part_state(item.part()).state, State::Hover | State::Pressed);
+                        let fill = if !hollow && !touched {
+                            Fill::Path(style.line)
                         } else {
-                            cx.resolve(handle_fill)
-                        });
+                            Fill::Style(if cx.part_if_declared(item.part()).is_some() {
+                                cx.resolve_part(item.part(), handle_fill)
+                            } else {
+                                cx.resolve(handle_fill)
+                            })
+                        };
                         marks.push(handle_mark(path, item.knot, item.at, fill));
                     }
                     Kind::Anchor if item.shown => {
@@ -1986,7 +1994,15 @@ impl Component for BezierOverlay<'_> {
                 marks.push(handle_mark(path, shown.knot, shown.at, other_fill));
             }
         }
-        let looks = MarkLooks { anchor: anchor_look.clone(), control: control_look.clone(), line: style.line, halo: Halo::of(style), circles };
+        let looks = MarkLooks {
+            anchor: anchor_look.clone(),
+            control: control_look.clone(),
+            line: style.line,
+            halo: Halo::of(style),
+            circles,
+            dots: !hollow,
+            dot_color: option_color,
+        };
         let key = (looks, marks);
         draw.kept_mesh(cx.id.with("marks"), &key, |shapes| {
             let (looks, marks) = &key;
