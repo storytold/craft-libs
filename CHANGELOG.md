@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-print: a preview window that can match the printer's resolution
+
+- The hosted print dialog can open its preview in a window of its own, zoomable, from a button, `set_preview_window` or
+  automation (`preview_window`, `preview_zoom`). With Match printer resolution on, a still view asks the app for a finer
+  picture of only the part in view (`take_detail_ask`, `DetailRequest`, `set_detail`, `DetailPicture`), capped at the
+  printer's resolution and 4096 pixels a side, and says when what it shows is below the printer's resolution. Automation
+  lists `preview_detail_dpi`; moved pages drop the old drawing (`DetailPicture::pages` for one piece per page).
+- New `resolution` module: `printer_resolution` (Windows print ticket, CUPS option), `job_resolution`, `detail_scale`.
+  Additive; no existing item changes.
+
 ### craft-shx: the box AutoCAD lays a shape out by (breaking)
 
 - `Glyph::extent` is the box AutoCAD measures an SHX shape by when it wraps and justifies MTEXT, `None` for a shape that

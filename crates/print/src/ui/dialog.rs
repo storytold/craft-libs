@@ -501,10 +501,10 @@ fn paint_page(painter: &ContentPainterCx<'_>, style: &PrintPreviewStyle, place: 
 }
 
 /// Paints `detail` over the part of the paper it shows.
-fn paint_detail(painter: &ContentPainterCx<'_>, place: Placement, detail: &DetailPicture, tint: Color32) {
-    let rect = place.rect(detail.region);
-    let corners = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()];
-    painter.data_shapes([Shape::mesh(page_quad(detail.texture, corners, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), tint))]);
+fn paint_detail(painter: &ContentPainterCx<'_>, style: &PrintPreviewStyle, place: Placement, detail: &DetailPicture, tint: Color32) {
+    for piece in detail.pieces.iter().filter(|piece| piece.picture.is_some()) {
+        paint_page(painter, style, place, piece, tint);
+    }
 }
 
 /// The paper, its printable area, the picture in its box and the marks. The value is where the image box's top-left
@@ -706,7 +706,8 @@ impl Component for PrintPreview<'_> {
                     }
                 });
                 if let Some(detail) = self.detail {
-                    ui.clipped(paper, |ui| paint_detail(&ui.content_painter(cx), place, detail, tint));
+                    let shown = place.rect(detail.region).intersect(paper);
+                    ui.clipped(shown, |ui| paint_detail(&ui.content_painter(cx), style, place, detail, tint));
                 }
                 let corners = pages.iter().flat_map(|page| page.corners.map(|corner| place.point(corner)));
                 Some(Rect::from_points(&corners.collect::<Vec<_>>()).intersect(paper)).filter(|extent| extent.is_positive())
@@ -1314,7 +1315,8 @@ impl<'a> PrintDialog<'a> {
                         Text::new(sheet.readout.clone()).show(ui);
                         if let Some(open) = preview_window {
                             let label = Env::of(ui).words::<PreviewWindowWords>().open.clone();
-                            open_preview_window |= clicked(&Button::new(label).enabled(!open).show(ui));
+                            // Pressed again while open it only keeps the window open; disabling it would drop the focus it has.
+                            open_preview_window |= clicked(&Button::new(label).show(ui)) && !open;
                         }
                         for note in &sheet.notes {
                             Text::new(note.clone()).shade(Shade::Muted).show(ui);
@@ -2128,6 +2130,7 @@ impl StackDialog for HostedPrint {
         map.insert("section".to_owned(), self.shown_section().map_or(serde_json::Value::Null, Into::into));
         map.insert("preview_window".to_owned(), self.preview.window.open.into());
         map.insert("preview_zoom".to_owned(), self.preview_zoom().into());
+        map.insert("preview_detail_dpi".to_owned(), self.preview_detail_dpi().map_or(serde_json::Value::Null, Into::into));
         if let Some(pager) = &self.preview_pager {
             map.insert("sheet".to_owned(), pager.shown.into());
             map.insert("sheets".to_owned(), pager.count.into());

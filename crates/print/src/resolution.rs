@@ -31,6 +31,7 @@ impl DeviceResolution {
 
 /// The resolution a job is drawn at, and whether a cap lowered it below the printer's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct JobResolution {
     /// Dots per inch the job is drawn at.
     pub dpi: u32,

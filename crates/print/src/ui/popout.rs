@@ -3,7 +3,7 @@
 
 use craft_host::target::WindowChrome;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, Props as _, SaveKey, Scroll, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, Politeness, Props as _, SaveKey, Scroll, Show as _, ShowContainer as _, announce, clicked};
 use craft_ui::dialog::Dialog;
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
@@ -12,7 +12,7 @@ use craft_ui::runtime::frame::{clock, request_repaint_after};
 use craft_ui::runtime::windows::WindowSpec;
 use egui::{Pos2, Rect, TextureId, Ui, pos2};
 
-use super::dialog::{PrintDialogWords, PrintPreview, PrintSheet, SheetContent};
+use super::dialog::{PrintPreview, PrintSheet, SheetContent, SheetPage};
 use crate::raster::{RasterLimits, raster_grid};
 use crate::resolution::{JobResolution, detail_scale};
 
@@ -24,6 +24,8 @@ craft_ui::words! {
         zoom_in: "printPreviewWindow.zoomIn" = "Zoom In";
         zoom_out: "printPreviewWindow.zoomOut" = "Zoom Out";
         fit: "printPreviewWindow.fit" = "Fit";
+        sheet: "printPreviewWindow.sheet" = "Sheet in the preview window";
+        zoomed: template "printPreviewWindow.zoomed" = "Zoom {percent}%";
         below: template "printPreviewWindow.below" = "Shown at {shown} dpi; the printer prints at {printer} dpi";
         full: template "printPreviewWindow.full" = "Shown at the printer's {printer} dpi";
     }
@@ -72,12 +74,13 @@ pub enum DetailAsk {
     Stop,
 }
 
-/// A finer picture of part of a sheet, drawn for a [`DetailRequest`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A finer picture of part of a sheet, drawn for a [`DetailRequest`]: one picture of the whole part, or the visible
+/// part of each page placed there.
+#[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct DetailPicture {
-    /// The picture.
-    pub texture: TextureId,
+    /// The pictures, placed on the paper as the sheet's pages are.
+    pub pieces: Vec<SheetPage>,
     /// The part of the paper it shows, in paper points.
     pub region: Rect,
     /// The sheet it belongs to.
@@ -87,9 +90,18 @@ pub struct DetailPicture {
 }
 
 impl DetailPicture {
-    /// `texture` drawn for `request`.
+    /// `texture` drawn for `request`: one picture of the request's whole region.
     pub fn new(texture: TextureId, request: &DetailRequest) -> Self {
-        DetailPicture { texture, region: request.region, sheet: request.sheet, scale: request.scale }
+        let r = request.region;
+        let piece = SheetPage::new([r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()], String::new())
+            .picture(texture, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)));
+        DetailPicture::pages(request, vec![piece])
+    }
+
+    /// `pieces` drawn for `request`: each a picture of part of a page, with its corners on the paper in paper
+    /// points. Pieces without a picture draw nothing, and nothing draws outside the request's region.
+    pub fn pages(request: &DetailRequest, pieces: Vec<SheetPage>) -> Self {
+        DetailPicture { pieces, region: request.region, sheet: request.sheet, scale: request.scale }
     }
 
     /// Whether it shows all of `region` of `sheet` at least `scale` pixels per point.
@@ -120,11 +132,13 @@ pub(super) struct PreviewWindow {
     drawing: Option<(usize, Rect)>,
     ask: Option<DetailAsk>,
     pub(super) detail: Option<DetailPicture>,
+    /// The sheet and where its pages stood when the finer picture was asked for.
+    layout: Option<(usize, u64)>,
 }
 
 impl Default for PreviewWindow {
     fn default() -> Self {
-        PreviewWindow { open: false, zoom: 1.0, seen: None, asked: None, drawing: None, ask: None, detail: None }
+        PreviewWindow { open: false, zoom: 1.0, seen: None, asked: None, drawing: None, ask: None, detail: None, layout: None }
     }
 }
 
@@ -175,6 +189,18 @@ impl PreviewWindow {
         }
         self.drawing = None;
         self.seen = None;
+        self.layout = None;
+    }
+
+    /// Drops a finer picture drawn for pages that have since moved or changed: it would show old content as current.
+    fn follow(&mut self, shown: &WindowSheet<'_>) {
+        let layout = Some((shown.index, layout_of(shown.sheet)));
+        if self.layout != layout {
+            if self.layout.is_some() {
+                self.stop();
+            }
+            self.layout = layout;
+        }
     }
 
     /// Shows the window for this pass; closes it when the window asks to.
@@ -182,15 +208,18 @@ impl PreviewWindow {
         if !self.open {
             return;
         }
+        if let Some(shown) = shown.as_ref() {
+            self.follow(shown);
+        }
         let env = Env::of(ui);
         let words = env.words::<PreviewWindowWords>();
-        let preview_words = env.words::<PrintDialogWords>();
         let mut want = None;
         // A modeless window of its own where the platform has windows, as an app window is; else a layer over the app.
         let window = Dialog::new(words.title.clone()).resizable(true).modeless().fills_os_window();
         let window = window.viewport_with(WindowSpec::document().chrome(WindowChrome::Native)).remember(WINDOW_KEY);
         let mut open = true;
         let out = window.opened(Bind::bound(&mut open)).show(ui, |ui, _| {
+            let before = self.zoom;
             Row::new().show(ui, |ui, _| {
                 if clicked(&Button::new(words.zoom_out.clone()).enabled(self.zoom > 1.0).show(ui)) {
                     self.zoom = (self.zoom / ZOOM_STEP).max(1.0);
@@ -202,6 +231,10 @@ impl PreviewWindow {
                     self.zoom = 1.0;
                 }
             });
+            if self.zoom != before {
+                let percent = format!("{:.0}", self.zoom * 100.0);
+                announce(ui.ctx(), words.zoomed.fill(&[("percent", percent.as_str())]), Politeness::Polite);
+            }
             let Some(shown) = shown.as_ref() else { return };
             if let Some(readout) = self.readout(&words, shown) {
                 Text::new(readout).shade(Shade::Muted).show(ui);
@@ -209,13 +242,16 @@ impl PreviewWindow {
             let room = ui.available_size();
             let paper = shown.sheet.paper;
             // Zoom 1 fits the whole page in the room; a wide room fits the page's height instead of its width.
-            let fit = if paper.x > 0.0 && room.x > 0.0 { (room.y * paper.x / (paper.y * room.x)).clamp(f32::MIN_POSITIVE, 1.0) } else { 1.0 };
+            let fit = if paper.x > 0.0 && paper.y > 0.0 && room.x > 0.0 && room.y > 0.0 {
+                (room.y * paper.x / (paper.y * room.x)).clamp(f32::MIN_POSITIVE, 1.0)
+            } else {
+                1.0
+            };
             let detail = self.detail.as_ref().filter(|detail| detail.sheet == shown.index);
             Stack::new().fill().scroll(Scroll::both()).show(ui, |ui, _| {
                 let position = shown.sheet.image_box().map_or(Pos2::ZERO, |image| image.min);
-                let mut preview = PrintPreview::new(preview_words.preview.clone(), shown.sheet, Bind::given(position))
-                    .grayscale(shown.grayscale)
-                    .zoom(fit * self.zoom);
+                let mut preview =
+                    PrintPreview::new(words.sheet.clone(), shown.sheet, Bind::given(position)).grayscale(shown.grayscale).zoom(fit * self.zoom);
                 if let Some(detail) = detail {
                     preview = preview.detail(detail);
                 }
@@ -235,7 +271,7 @@ impl PreviewWindow {
 
     /// Asks for `want` once the view has kept it for [`SETTLE_SECONDS`].
     fn settle(&mut self, ui: &Ui, want: Option<Want>) {
-        let want = want.filter(|want| !self.detail.is_some_and(|detail| detail.covers(want.sheet, want.region, want.scale)));
+        let want = want.filter(|want| !self.detail.as_ref().is_some_and(|detail| detail.covers(want.sheet, want.region, want.scale)));
         let now = clock(ui.ctx());
         match self.seen {
             Some((seen, since)) if seen == want => {
@@ -262,7 +298,7 @@ impl PreviewWindow {
     fn readout(&self, words: &PreviewWindowWords, shown: &WindowSheet<'_>) -> Option<String> {
         let printer = shown.printer?;
         let base = shown.base_scale?;
-        let detail = self.detail.filter(|detail| detail.sheet == shown.index).map_or(0.0, |detail| detail.scale);
+        let detail = self.detail.as_ref().filter(|detail| detail.sheet == shown.index).map_or(0.0, |detail| detail.scale);
         // A float to integer cast saturates and maps NaN to zero.
         let dpi = (base.max(detail) * 72.0).round() as u32;
         let printer_dpi = printer.device_dpi.to_string();
@@ -272,6 +308,21 @@ impl PreviewWindow {
             words.full.fill(&[("printer", printer_dpi.as_str())])
         })
     }
+}
+
+/// A fingerprint of where the sheet's pages stand and which page each is.
+fn layout_of(sheet: &PrintSheet) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::hash::DefaultHasher::new();
+    if let SheetContent::Pages(pages) = &sheet.content {
+        for page in pages {
+            page.number.hash(&mut hasher);
+            for corner in page.corners {
+                (corner.x.to_bits(), corner.y.to_bits()).hash(&mut hasher);
+            }
+        }
+    }
+    hasher.finish()
 }
 
 /// The part of the sheet in view and the pixels per point it is worth drawing at: the paper drawn at `drawn` (screen
@@ -361,6 +412,12 @@ impl super::HostedPrint {
     /// Whether the preview window is open.
     pub fn preview_window(&self) -> bool {
         self.preview.window.open
+    }
+
+    /// The dots per inch of the finer picture the preview window shows, `None` without one.
+    pub fn preview_detail_dpi(&self) -> Option<u32> {
+        // A float to integer cast saturates.
+        self.preview.window.detail.as_ref().map(|detail| (detail.scale * 72.0).round() as u32)
     }
 
     /// The preview window's ask for a finer picture, taken once. The app draws a [`DetailAsk::Draw`] off the UI thread,

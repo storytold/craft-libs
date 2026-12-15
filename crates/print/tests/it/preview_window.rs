@@ -1,7 +1,7 @@
 //! The preview window: opened from the dialog, zoomed, and asking the app for a finer picture of the part in view once
 //! the view is still, no finer than the printer prints.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_print::resolution::{DeviceResolution, job_resolution};
@@ -21,14 +21,19 @@ const DETAIL: egui::TextureId = egui::TextureId::User(77);
 /// The printer's dots per inch.
 const PRINTER_DPI: u32 = 600;
 
-fn page(ui: &Ui) -> SheetPage {
+fn page(ui: &Ui, shift: f32) -> SheetPage {
     let id = TextureCache::texture(ui.ctx(), "preview-window-trial", || ColorImage::filled([61, 79], Color32::from_rgb(0x4a, 0x7f, 0xc1)));
-    let corners = [pos2(0.0, 0.0), pos2(PAPER.x, 0.0), pos2(PAPER.x, PAPER.y), pos2(0.0, PAPER.y)];
+    let corners = [pos2(0.0, 0.0), pos2(PAPER.x, 0.0), pos2(PAPER.x, PAPER.y), pos2(0.0, PAPER.y)].map(|corner| corner + vec2(shift, 0.0));
     SheetPage::new(corners, "1").picture(id, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)))
 }
 
 /// A hosted dialog over a one-page sheet for a 600 dpi printer, with Match printer resolution `matching`.
 fn rig(matching: bool) -> (Fixture, Rc<RefCell<DialogHost>>) {
+    rig_shifted(matching, Rc::new(Cell::new(0.0)))
+}
+
+/// [`rig`], with the page moved right by `shift` points.
+fn rig_shifted(matching: bool, shift: Rc<Cell<f32>>) -> (Fixture, Rc<RefCell<DialogHost>>) {
     let mut dialog = HostedPrint::new(State::default(), DialogFields::default(), Vec::new());
     let printer = DeviceResolution::new(PRINTER_DPI, PRINTER_DPI).expect("positive");
     dialog.set_printer_resolution(Some(job_resolution(printer, 1200)));
@@ -37,7 +42,7 @@ fn rig(matching: bool) -> (Fixture, Rc<RefCell<DialogHost>>) {
     host.borrow_mut().open(dialog);
     let shared = host.clone();
     let mut fixture = Fixture::new(move |ui| {
-        let sheet = PrintSheet::pages(PAPER, vec![page(ui)], "Letter".into());
+        let sheet = PrintSheet::pages(PAPER, vec![page(ui, shift.get())], "Letter".into());
         let mut host = shared.borrow_mut();
         if let Some(dialog) = host.get_mut::<HostedPrint>() {
             dialog.set_sheet(Some(sheet));
@@ -104,6 +109,8 @@ fn a_still_zoomed_view_asks_for_the_part_in_view_once() {
     assert!(!detail_painted(&mut fixture));
     on_print(&host, |dialog| dialog.set_detail(Some(DetailPicture::new(DETAIL, &request))));
     assert!(detail_painted(&mut fixture), "the drawing for the ask is shown over the part in view");
+    let dpi = on_print(&host, |dialog| dialog.preview_detail_dpi()).expect("a finer picture is shown");
+    assert!(dpi <= PRINTER_DPI, "the window says it shows no finer than the printer: {dpi}");
     fixture.advance(1.0).settle();
     assert_eq!(take(&host), None, "an answered view does not ask again");
 
@@ -114,6 +121,25 @@ fn a_still_zoomed_view_asks_for_the_part_in_view_once() {
     on_print(&host, |dialog| dialog.set_preview_window(true));
     fixture.settle();
     assert!(window_shown(&fixture) && !detail_painted(&mut fixture), "a reopened window does not show the old drawing");
+}
+
+/// A finer picture drawn before the pages moved is not shown over them, and the moved view is asked for afresh.
+#[trial]
+fn moved_pages_drop_the_old_drawing() {
+    let shift = Rc::new(Cell::new(0.0));
+    let (mut fixture, host) = rig_shifted(true, shift.clone());
+    open_and_zoom(&mut fixture, &host);
+    fixture.advance(1.0).settle();
+    let Some(DetailAsk::Draw(request)) = take(&host) else { panic!("a still view asks for a drawing") };
+    on_print(&host, |dialog| dialog.set_detail(Some(DetailPicture::new(DETAIL, &request))));
+    assert!(detail_painted(&mut fixture));
+
+    shift.set(36.0);
+    fixture.settle();
+    assert!(!detail_painted(&mut fixture), "the old drawing no longer matches the pages");
+    assert_eq!(take(&host), Some(DetailAsk::Stop), "the drawing for the old pages is no longer needed");
+    fixture.advance(1.0).settle();
+    assert!(matches!(take(&host), Some(DetailAsk::Draw(_))), "the moved pages are asked for afresh");
 }
 
 /// Without Match printer resolution the window only enlarges the dialog's picture: it asks for nothing.
