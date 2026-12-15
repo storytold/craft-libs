@@ -21,6 +21,13 @@ pub struct NestedDataField {
     /// As [`FieldPayload::data`].
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub data: String,
+    /// The tracked insertion and deletion it is in, as [`CharProps::ins`] and [`CharProps::del`]: a
+    /// manager replaces the record inside a field that stays. Like theirs, these are indexes into
+    /// `Document::revisions`, so code that renumbers or resolves revisions covers them too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ins: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub del: Option<u32>,
 }
 
 /// An inline object anchored at a U+FFFC in the paragraph text.

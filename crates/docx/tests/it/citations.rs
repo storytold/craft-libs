@@ -350,3 +350,57 @@ fn a_nested_field_with_a_result_still_gives_its_text_to_the_code() {
     assert!(parts.iter().any(|p| p.starts_with("code ADDIN X") && p.ends_with("shown")), "{parts:?}");
     assert!(parts.contains(&format!("data {OUTER}")), "{parts:?}");
 }
+
+#[test]
+fn a_data_field_keeps_its_own_tracked_change() {
+    // A manager that updated the citation with Track Changes on: the old record deleted, the new one
+    // inserted, in a field that is itself untracked, inserted or moved. Saving the old one as live would
+    // bring it back.
+    let change = |tag: &str, author: &str, s: &str| format!(r#"<w:{tag} w:id="9" w:author="{author}" w:date="2026-01-01T00:00:00Z">{s}</w:{tag}>"#);
+    let record = |data: &str, code: &str| {
+        [begin_with_data(data), format!(r#"<w:r><w:{code} xml:space="preserve"> ADDIN EN.CITE.DATA </w:{code}></w:r>"#), fld("end")].concat()
+    };
+    let nested = change("del", "Old", &record(OUTER, "delInstrText")) + &change("ins", "New", &record(INNER, "instrText"));
+    let (head, tail) = ([begin_with_data(INNER), instr(" ADDIN EN.CITE ")].concat(), [fld("separate"), t("[1]"), fld("end")].concat());
+    // Both ends of a move, the field being in the destination; the source holds plain text.
+    let range = |end: &str, s: &str| {
+        let start = format!(r#"<w:{end}RangeStart w:id="20" w:author="Mover" w:date="2026-01-01T00:00:00Z" w:name="m"/>"#);
+        format!(r#"{start}{s}<w:{end}RangeEnd w:id="20"/>"#)
+    };
+    let source_end = range("moveFrom", &change("moveFrom", "Mover", &t("See [1]")));
+    let dest_end = range("moveTo", &[change("moveTo", "Mover", &(t("See ") + &head)), nested.clone(), change("moveTo", "Mover", &tail)].concat());
+    for (name, body) in [
+        ("untracked", format!("{head}{nested}{tail}")),
+        ("inserted", change("ins", "Outer", &head) + &nested + &change("ins", "Outer", &tail)),
+        ("moved", source_end + &dest_end),
+    ] {
+        let source = package(&format!("<w:p>{body}</w:p>"));
+        let want = tracked_codes(&document_xml(&source));
+        assert_eq!(want.len(), 3, "{want:?}");
+        let mut d = read(&source).unwrap();
+        for _ in 0..2 {
+            let out = write(&d).unwrap();
+            assert_eq!(tracked_codes(&document_xml(&out)), want, "{name}");
+            d = read(&out).unwrap();
+        }
+    }
+}
+
+/// Each field code in `xml` with the tracked changes around it, outermost first, as kind and author.
+fn tracked_codes(xml: &str) -> Vec<(String, Vec<String>)> {
+    let (mut open, mut codes) = (Vec::new(), Vec::new());
+    for piece in xml.split('<') {
+        let Some((tag, text)) = piece.split_once('>') else { continue };
+        let name = tag.split(' ').next().unwrap_or_default();
+        match name {
+            "w:ins" | "w:del" | "w:moveTo" | "w:moveFrom" => {
+                let author = tag.split_once("w:author=\"").and_then(|(_, a)| a.split('"').next()).unwrap_or_default();
+                open.push(format!("{name} {author}"));
+            }
+            "/w:ins" | "/w:del" | "/w:moveTo" | "/w:moveFrom" => drop(open.pop()),
+            "w:instrText" | "w:delInstrText" => codes.push((format!("{name} {}", text.trim()), open.clone())),
+            _ => {}
+        }
+    }
+    codes
+}

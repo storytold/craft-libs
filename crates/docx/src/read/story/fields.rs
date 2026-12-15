@@ -130,7 +130,12 @@ impl Reader<'_> {
             && let Some(parent) = sc.fields.last_mut().filter(|p| is_addin(&p.instr))
         {
             if parent.payload.nested.len() < MAX_NESTED_DATA {
-                parent.payload.nested.push(NestedDataField { instr: f.instr.trim().to_string(), data: f.payload.data });
+                parent.payload.nested.push(NestedDataField {
+                    instr: f.instr.trim().to_string(),
+                    data: f.payload.data,
+                    ins: f.props.ins,
+                    del: f.props.del,
+                });
             } else {
                 log::warn!("docx: more than {MAX_NESTED_DATA} data fields in one field's code; the rest are dropped");
             }

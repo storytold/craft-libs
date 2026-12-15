@@ -509,6 +509,12 @@ impl Relink<'_> {
             InlineObject::NoteRef { id, .. } => map(self.notes, id),
             InlineObject::CommentStart { id } | InlineObject::CommentEnd { id } => map(self.comments, id),
             InlineObject::PermStart { id, .. } | InlineObject::PermEnd { id } => *id = id.saturating_add(self.perms),
+            InlineObject::FieldStart { payload: Some(payload), .. } if payload.nested.iter().any(|n| n.ins.or(n.del).is_some()) => {
+                for n in &mut Arc::make_mut(payload).nested {
+                    n.ins = n.ins.and_then(|r| self.rev_id(r));
+                    n.del = n.del.and_then(|r| self.rev_id(r));
+                }
+            }
             _ => {}
         }
         for story in o.text_box_slots() {

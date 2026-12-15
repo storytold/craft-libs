@@ -135,18 +135,33 @@ impl Writer<'_> {
             w.close("w:fldChar");
         }
         w.close("w:r");
-        let code = |w: &mut W, instr: &str| {
-            let instr_text = format!(" {} ", instr.trim());
-            field_run(w, props, &|w| w.leaf(if del { "w:delInstrText" } else { "w:instrText" }, &[("xml:space", "preserve")], &instr_text));
-        };
-        code(w, instr);
+        field_code(w, props, del, instr);
+        // Each data field goes in its own tracked change. The caller has the field's open, and closes it.
+        let mut open = props.clone();
         for nested in payload.iter().flat_map(|p| &p.nested) {
-            field_run(w, props, &|w| field_begin(w, &[("w:fldCharType", "begin")], &nested.data));
-            code(w, &nested.instr);
-            field_run(w, props, &|w| w.empty("w:fldChar", &[("w:fldCharType", "end")]));
+            self.switch_change(w, &mut open, nested.ins, nested.del);
+            field_run(w, &open, &|w| field_begin(w, &[("w:fldCharType", "begin")], &nested.data));
+            field_code(w, &open, self.is_del(&open), &nested.instr);
+            field_run(w, &open, &|w| w.empty("w:fldChar", &[("w:fldCharType", "end")]));
         }
+        self.switch_change(w, &mut open, props.ins, props.del);
         field_run(w, props, &|w| w.empty("w:fldChar", &[("w:fldCharType", "separate")]));
     }
+
+    /// Closes the tracked change `open` is in and opens that of `ins` and `del`, unless they are the same.
+    fn switch_change(&mut self, w: &mut W, open: &mut CharProps, ins: Option<u32>, del: Option<u32>) {
+        if (open.ins, open.del) != (ins, del) {
+            self.rev_close(w, open);
+            (open.ins, open.del) = (ins, del);
+            self.rev_open(w, open);
+        }
+    }
+}
+
+/// The run holding a field's code.
+fn field_code(w: &mut W, props: &CharProps, del: bool, instr: &str) {
+    let instr_text = format!(" {} ", instr.trim());
+    field_run(w, props, &|w| w.leaf(if del { "w:delInstrText" } else { "w:instrText" }, &[("xml:space", "preserve")], &instr_text));
 }
 
 /// A begin marker with its `w:fldData`, if any.
