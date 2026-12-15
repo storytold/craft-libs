@@ -138,3 +138,36 @@ fn on_macos_alt_with_a_letter_is_not_an_access_key() {
     fixture.key(Key::N, Modifiers::ALT).settle();
     assert_eq!(state.borrow().selected, "general", "Alt+N leaves the page shown on macOS");
 }
+
+/// The underlined text of a frame's shapes, each with the text it is part of.
+fn underlined(shapes: &[egui::Shape]) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    for shape in shapes {
+        if let egui::Shape::Text(text) = shape {
+            let job = &text.galley.job;
+            for section in job.sections.iter().filter(|section| !section.format.underline.is_empty()) {
+                found.push((job.text[section.byte_range.start.0..section.byte_range.end.0].to_owned(), job.text.clone()));
+            }
+        }
+    }
+    found
+}
+
+/// Holding Alt underlines the N of Next and the P of Prev (storytold/photocraft#18246); releasing it, and on macOS
+/// holding Option, shows no underline on them.
+#[trial]
+fn holding_alt_underlines_the_access_letters_of_next_and_prev() {
+    let (mut fixture, _) = classic("general", Os::Windows);
+    let on_steps = |shown: &[(String, String)]| shown.iter().filter(|(_, text)| text == "Next" || text == "Prev").cloned().collect::<Vec<_>>();
+    assert!(on_steps(&underlined(&fixture.frame_shapes())).is_empty(), "no underline without Alt");
+    fixture.hold(Modifiers::ALT);
+    let shown = on_steps(&underlined(&fixture.frame_shapes()));
+    assert!(shown.contains(&("N".to_owned(), "Next".to_owned())), "Next underlines its N: {shown:?}");
+    assert!(shown.contains(&("P".to_owned(), "Prev".to_owned())), "Prev underlines its P: {shown:?}");
+    fixture.hold(Modifiers::NONE);
+    assert!(on_steps(&underlined(&fixture.frame_shapes())).is_empty(), "releasing Alt drops the underlines");
+
+    let (mut mac, _) = classic("general", Os::Mac);
+    mac.hold(Modifiers::ALT);
+    assert!(on_steps(&underlined(&mac.frame_shapes())).is_empty(), "macOS underlines nothing while Option is held");
+}
