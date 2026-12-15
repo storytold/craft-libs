@@ -1247,6 +1247,7 @@ impl<'r> Builder<'r> {
             e.fmt.highlight.and_then(craft_wordmodel::props::Highlight::rgb).or(e.fmt.background).or(e.block_background)
         });
         let parent = ParentStyle { font_size: inherited_font_size, background: parent_bg };
+        let inherited_shading = fmt.background;
         let own = apply_style(css, &mut fmt, &mut align, &mut preserve, &mut page_break, &mut page_break_after, parent);
         if kind != ElKind::Inline {
             // A background does not inherit from an inline ancestor into a block (#1786), and
@@ -1257,9 +1258,18 @@ impl<'r> Builder<'r> {
             // paints over character shading: an element that paints a colour hides it, and an
             // image paints over it. A `<mark>` whose own background is transparent shows no
             // colour at all, as it did when its yellow was a background; a transparent child
-            // keeps the mark's colour, which shows through it.
+            // keeps the mark's colour, which shows through it. A `<mark>` painted in a highlighter
+            // colour is that highlight, as the exporter writes one other than yellow, and keeps
+            // the shading under it.
             match own {
-                OwnBackground::Colour(_) | OwnBackground::Image => fmt.highlight = None,
+                OwnBackground::Colour(c) => {
+                    use craft_wordmodel::props::Highlight;
+                    fmt.highlight = Highlight::ALL.into_iter().find(|h| name == "mark" && h.rgb() == Some(c));
+                    if fmt.highlight.is_some() {
+                        fmt.background = inherited_shading;
+                    }
+                }
+                OwnBackground::Image => fmt.highlight = None,
                 OwnBackground::Transparent if name == "mark" => fmt.highlight = None,
                 _ => {}
             }

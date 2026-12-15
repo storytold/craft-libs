@@ -4,18 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-<<<<<<< HEAD
 ### craft-flow and craft-html
 
 - A text highlight is now a highlight rather than a background colour. `craft_flow::Fmt` gains a
   `highlight` field, and `craft_flow::FlowOpts` a `highlights` flag for the formats that have a
   highlight of their own. The HTML importer reads `<mark>` as a highlight, and the HTML exporter
-  writes a highlight as the `<mark>` that means one, so it survives an HTML round trip. The other
-  formats keep writing the colour as a background, as before.
+  writes a highlight as the `<mark>` that means one, so it survives an HTML round trip. A `<mark>`
+  whose own background is a highlighter colour imports as that highlight, so colours other than
+  yellow survive the round trip too. The other formats keep writing the colour as a background, as
+  before.
 - Breaking: `craft_flow::Fmt` and `craft_flow::FlowOpts` gain public fields, so a consumer that
   names every field of either no longer compiles. This needs a minor release (0.1.x to 0.2.0); see
   [the versioning policy](docs/versioning.md).
-=======
+
 ### craft-ui-widgets: semibold document tab titles can use the regular-width face
 
 - `TabTitleWidth`, an env value an app sets at its root, picks the face of a standard-size document tab's title under
@@ -32,7 +33,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
   next one (storytold/egui#121). Before, such a request could go unanswered, and a screenshot of a floating panel
   waited until it timed out. The glow renderer is unchanged, and `ui.screenshot` in craft-automation still reports a
   minimized window as an error. The winit pin does not change.
->>>>>>> origin/main
 
 ### craft-ui-widgets, craft-color-ui: a stroke ring's color stays outside its open middle
 
