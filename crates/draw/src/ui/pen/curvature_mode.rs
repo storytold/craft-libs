@@ -149,9 +149,13 @@ impl PenTool {
             && self.drag.is_none()
             && !draft.closed
         {
-            // With ⇧ (and no ⌥) the click puts the anchor where `added_anchor` does, so the preview ends there.
+            // With ⇧ (and no ⌥) the click puts the anchor where `added_anchor` does, so the preview ends there; over
+            // an anchor the press closes the path or grabs that anchor and adds none, so the preview stays at the pointer.
             let at = view.to_doc(held.pos);
-            let end = if held.mods.shift && !held.mods.alt { super::tool::added_anchor(draft, at, held.mods) } else { at };
+            let reach = super::tool::reach(cx);
+            let on_anchor = self.closes_at(draft, held.pos, view, reach)
+                || draft.knots.iter().skip(self.kept).any(|k| view.to_screen(k.anchor).distance(held.pos) <= reach);
+            let end = if held.mods.shift && !held.mods.alt && !on_anchor { super::tool::added_anchor(draft, at, held.mods) } else { at };
             let line = next_segment(draft, self.kept, view, end);
             draw.dashed(&line, Dashes::new(look.dash, look.gap), StrokeWidth::Thin, look.line);
         }
