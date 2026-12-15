@@ -8,10 +8,11 @@
 //! A slow fade scores low at every step and is correctly *not* a cut. The detector works on
 //! packed 8-bit luma slices ([`LumaFrame`]) and adapts whole [`VideoFrame`]s.
 
-use crate::frame::{Samples, VideoFrame};
+use crate::frame::{ColorFamily, Samples, VideoFrame};
 use std::fmt;
 
 /// Detector errors.
+#[non_exhaustive]
 #[derive(Debug)]
 pub enum Error {
     /// Frames disagree in size, or a frame has no usable luma plane.
@@ -52,7 +53,9 @@ pub struct LumaFrame<'a> {
     pub data: &'a [u8],
 }
 
-/// Scene-cut settings.
+/// Scene-cut settings. `#[non_exhaustive]`: start from `SceneCutDetector::default()` and
+/// assign the public fields to change settings.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SceneCutDetector {
     /// Base cut threshold on the combined score (`0..=1`): frames scoring above it (or above
@@ -88,12 +91,22 @@ impl SceneCutDetector {
     }
 
     /// Detect over decoded frames, adapting each one's luma plane to 8-bit packed form.
+    /// Frames are packed and scored one at a time against their predecessor, so only the
+    /// previous and current packed images are ever held, not copies of the whole sequence.
     pub fn detect_video_frames(&self, frames: &[VideoFrame]) -> Result<Vec<usize>> {
-        let packed: Vec<Vec<u8>> =
-            frames.iter().map(luma_u8).collect::<Option<Vec<_>>>().ok_or_else(|| Error::Invalid("a frame has no usable luma plane".into()))?;
-        let views: Vec<LumaFrame<'_>> =
-            frames.iter().zip(&packed).map(|(f, data)| LumaFrame { width: f.width(), height: f.height(), data }).collect();
-        self.detect(&views)
+        let no_luma = || Error::Invalid("a frame has no usable luma plane".into());
+        let mut scores = Vec::with_capacity(frames.len().saturating_sub(1));
+        let mut prev: Option<(u32, u32, Vec<u8>)> = None;
+        for frame in frames {
+            let packed = luma_u8(frame).ok_or_else(no_luma)?;
+            let current = LumaFrame { width: frame.width(), height: frame.height(), data: &packed };
+            if let Some((width, height, data)) = &prev {
+                let previous = LumaFrame { width: *width, height: *height, data };
+                scores.push(score_pair(&previous, &current)?);
+            }
+            prev = Some((frame.width(), frame.height(), packed));
+        }
+        Ok(self.cuts_from_scores(&scores))
     }
 
     fn cuts_from_scores(&self, scores: &[f64]) -> Vec<usize> {
@@ -163,26 +176,49 @@ fn histogram(data: &[u8]) -> [u32; 32] {
     h
 }
 
-/// Packed 8-bit luma of a decoded frame: plane 0 (luma for YCbCr/gray, red for RGB), rescaled
-/// from its bit depth. `None` when the plane/stride cannot be walked.
+/// Packed 8-bit luma of a decoded frame: plane 0 rescaled from its bit depth for YCbCr and
+/// gray frames, and luma calculated from the three planes for RGB frames (whose plane 0 is
+/// red, so using it alone would miss changes confined to green or blue). `None` when a
+/// needed plane/stride cannot be walked.
 fn luma_u8(frame: &VideoFrame) -> Option<Vec<u8>> {
+    if frame.family() == ColorFamily::Rgb {
+        return rgb_luma_u8(frame);
+    }
     let plane = frame.plane(0)?;
-    let (w, h) = (plane.width() as usize, plane.height() as usize);
-    let depth = u32::from(plane.bit_depth());
-    let mut out = Vec::with_capacity(w.checked_mul(h)?);
+    let mut out = Vec::with_capacity((plane.width() as usize).checked_mul(plane.height() as usize)?);
     for y in 0..plane.height() {
-        match plane.samples() {
-            Samples::U8(_) => {
-                let row = plane.row_u8(y)?;
-                out.extend(row.iter().map(|&s| scale_sample(u32::from(s), depth)));
-            }
-            Samples::U16(_) => {
-                let row = plane.row_u16(y)?;
-                out.extend(row.iter().map(|&s| scale_sample(u32::from(s), depth)));
-            }
-        }
+        out.extend(scaled_row(plane, y)?);
     }
     Some(out)
+}
+
+/// [`luma_u8`] for an RGB frame: BT.709 luma (`0.2126 R + 0.7152 G + 0.0722 B`, the same
+/// coefficients the VP9 encoder's RGB conversion uses) of the planes rescaled to 8 bit.
+fn rgb_luma_u8(frame: &VideoFrame) -> Option<Vec<u8>> {
+    let (red, green, blue) = (frame.plane(0)?, frame.plane(1)?, frame.plane(2)?);
+    let mut out = Vec::with_capacity((frame.width() as usize).checked_mul(frame.height() as usize)?);
+    for y in 0..frame.height() {
+        let (r, g, b) = (scaled_row(red, y)?, scaled_row(green, y)?, scaled_row(blue, y)?);
+        if g.len() != r.len() || b.len() != r.len() {
+            return None;
+        }
+        out.extend(
+            r.iter()
+                .zip(&g)
+                .zip(&b)
+                .map(|((&r, &g), &b)| ((2126 * u32::from(r) + 7152 * u32::from(g) + 722 * u32::from(b) + 5000) / 10000).min(255) as u8),
+        );
+    }
+    Some(out)
+}
+
+/// Row `y` of a plane rescaled to 8 bit; `None` when the row cannot be walked.
+fn scaled_row(plane: &crate::frame::Plane, y: u32) -> Option<Vec<u8>> {
+    let depth = u32::from(plane.bit_depth());
+    match plane.samples() {
+        Samples::U8(_) => plane.row_u8(y).map(|row| row.iter().map(|&s| scale_sample(u32::from(s), depth)).collect()),
+        Samples::U16(_) => plane.row_u16(y).map(|row| row.iter().map(|&s| scale_sample(u32::from(s), depth)).collect()),
+    }
 }
 
 fn scale_sample(value: u32, bit_depth: u32) -> u8 {
@@ -272,5 +308,21 @@ mod tests {
     fn video_frame_adapter_detects_the_same_cuts() {
         let frames: Vec<VideoFrame> = [60u8, 60, 190, 190].iter().map(|&v| video_frame(v)).collect();
         assert_eq!(SceneCutDetector::default().detect_video_frames(&frames).unwrap(), vec![2]);
+    }
+
+    fn rgb_frame(r: u8, g: u8, b: u8) -> VideoFrame {
+        let planes = [r, g, b].iter().map(|&v| Plane::packed(16, 16, 8, Samples::U8(solid(16, 16, v))).unwrap()).collect();
+        VideoFrame::new(16, 16, ColorFamily::Rgb, Subsampling::S444, planes, None).unwrap()
+    }
+
+    #[test]
+    fn rgb_frames_are_scored_on_calculated_luma_not_the_red_plane() {
+        // Black to bright green: the red plane is 0 in both frames, so scoring plane 0
+        // would report no change at all; the green carries the cut.
+        let frames = vec![rgb_frame(0, 0, 0), rgb_frame(0, 255, 0), rgb_frame(0, 255, 0)];
+        assert_eq!(SceneCutDetector::default().detect_video_frames(&frames).unwrap(), vec![1]);
+        // A change confined to blue (small luma weight) is still a change, not a cut.
+        let frames = vec![rgb_frame(0, 0, 0), rgb_frame(0, 0, 255)];
+        assert!(SceneCutDetector::default().detect_video_frames(&frames).unwrap().is_empty());
     }
 }

@@ -11,7 +11,9 @@
 
 use crate::AudioBuffer;
 
-/// One detected silent interval.
+/// One detected silent interval. Built by [`SilenceDetector::detect`]; fields may be
+/// added later, so it is `#[non_exhaustive]` and cannot be constructed by callers.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SilenceInterval {
     /// First silent frame (after padding shrink).
@@ -31,7 +33,9 @@ impl SilenceInterval {
     }
 }
 
-/// Detector settings.
+/// Detector settings. `#[non_exhaustive]`: start from `SilenceDetector::default()` and
+/// assign the public fields to change settings.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SilenceDetector {
     /// A window counts as silent when its RMS level is at or below this, in dBFS.
@@ -63,7 +67,9 @@ impl SilenceDetector {
         }
         let window = ((self.window_secs.max(0.001)) * f64::from(rate)).round() as usize;
         let window = window.max(1);
-        let min_frames = (self.min_silence_secs.max(0.0) * f64::from(rate)).round() as u64;
+        // Round up, not to nearest: a fractional frame threshold must require the next
+        // whole frame, or a run shorter than min_silence_secs would be reported.
+        let min_frames = (self.min_silence_secs.max(0.0) * f64::from(rate)).ceil() as u64;
         let pad = (self.padding_secs.max(0.0) * f64::from(rate)).round() as u64;
 
         let mut intervals = Vec::new();
@@ -175,6 +181,18 @@ mod tests {
         assert!(SilenceDetector::default().detect(&b).is_empty());
         let eager = SilenceDetector { min_silence_secs: 0.05, padding_secs: 0.0, ..SilenceDetector::default() };
         assert_eq!(eager.detect(&b).len(), 1);
+    }
+
+    #[test]
+    fn a_run_shorter_than_the_minimum_by_a_fraction_of_a_frame_is_not_reported() {
+        // 2400 silent frames at 8000 Hz is exactly 0.3 s. A minimum of 0.30006 s is
+        // 2400.48 frames: rounding to nearest accepted the 2400-frame run, below the
+        // stated minimum; the ceiling (2401) rejects it and still accepts 2400 at 0.3 s.
+        let b = AudioBuffer { sample_rate: 8_000, channels: vec![vec![0.0; 2_400]] };
+        let just_over = SilenceDetector { min_silence_secs: 0.30006, padding_secs: 0.0, ..SilenceDetector::default() };
+        assert!(just_over.detect(&b).is_empty(), "2400 frames is shorter than 0.30006 s");
+        let exact = SilenceDetector { min_silence_secs: 0.3, padding_secs: 0.0, ..SilenceDetector::default() };
+        assert_eq!(exact.detect(&b).len(), 1, "2400 frames meets a 0.3 s minimum");
     }
 
     #[test]
