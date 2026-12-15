@@ -396,6 +396,13 @@ pub(crate) mod small_tip_rules {
             PaintedCursor::Outline { rings, .. } => {
                 assert!(reach_of(&rings) >= PaintedCursor::SMALL_TIP_DOT - 0.01, "an off-centre zero-length ring becomes the visible minimum dot");
                 assert!(rings.iter().flatten().all(|point| point.x.is_finite() && point.y.is_finite()));
+                let (min_x, max_x, min_y, max_y) = rings
+                    .iter()
+                    .flatten()
+                    .fold((f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY), |(min_x, max_x, min_y, max_y), point| {
+                        (min_x.min(point.x), max_x.max(point.x), min_y.min(point.y), max_y.max(point.y))
+                    });
+                assert!(max_x > min_x && max_y > min_y, "the fallback is a visible dot, not a coincident off-centre point");
             }
             other => panic!("an off-centre zero-length outline keeps a visible dot, not {other:?}"),
         }
