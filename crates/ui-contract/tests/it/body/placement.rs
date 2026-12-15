@@ -188,6 +188,20 @@ fn assert_keyboard_size_began(changes: &[PlacementChange], fitted: Rect) {
     assert!(near(began.rect, fitted), "Size begins at the displayed fitted geometry: {:?} vs {fitted:?}", began.rect);
 }
 
+fn assert_keyboard_size_committed(changes: &[PlacementChange], displayed: Rect, remembered: Rect) {
+    let committed = *changes.last().expect("keyboard Size reports its Commit");
+    assert_eq!(committed.phase, GesturePhase::Commit);
+    assert!(
+        near(committed.rect, displayed),
+        "no-op Size commits current displayed geometry after room growth: {:?} vs {displayed:?}",
+        committed.rect
+    );
+    assert!(
+        near(displayed, remembered),
+        "entering and leaving Size without an arrow preserves the remembered placement: {remembered:?} -> {displayed:?}"
+    );
+}
+
 fn header_of(rect: Rect) -> Pos2 {
     Pos2::new(rect.center().x, rect.min.y + 8.0)
 }
@@ -468,18 +482,7 @@ fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
     assert!(near(grown_during_size, remembered), "the displayed layer grows while Size is still active: {grown_during_size:?}");
     frames.frame(vec![key_press(Key::Enter, Modifiers::NONE)], &mut show);
     frames.idle(2, &mut show);
-    let committed = *log.borrow().last().expect("keyboard Size reports its Commit");
-    assert_eq!(committed.phase, GesturePhase::Commit);
-    assert!(
-        near(committed.rect, grown_during_size),
-        "no-op Size commits current displayed geometry after room growth: {:?} vs {grown_during_size:?}",
-        committed.rect
-    );
-    assert!(
-        near(shown.get(), remembered),
-        "entering and leaving Size without an arrow preserves the remembered placement: {remembered:?} -> {:?}",
-        shown.get()
-    );
+    assert_keyboard_size_committed(&log.borrow(), shown.get(), remembered);
 
     frames.window(SMALL_WINDOW);
     frames.idle(3, &mut show);
