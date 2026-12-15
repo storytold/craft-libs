@@ -222,7 +222,7 @@ fn orphan_markers_from_editing_are_dropped_on_save() {
     d.para_mut(StoryRef::Body, &Path::top(0)).unwrap().insert_object(0, InlineObject::FieldEnd, &c).unwrap();
     d.para_mut(StoryRef::Body, &Path::top(1))
         .unwrap()
-        .insert_object(1, InlineObject::FieldStart { instr: "ADDIN X".into(), locked: true, dirty: false, form: String::new() }, &c)
+        .insert_object(1, InlineObject::FieldStart { instr: "ADDIN X".into(), locked: true, dirty: false, form: String::new(), payload: None }, &c)
         .unwrap();
     let xml = document_xml(&write(&d).unwrap());
     assert_eq!(count(&xml, "begin"), 0);
@@ -236,8 +236,12 @@ fn programmatic_range_field_writes_as_word_field() {
     let mut d = Document::from_text("ab");
     let c = CharProps::default();
     let p = d.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
-    p.insert_object(1, InlineObject::FieldStart { instr: "ADDIN ZOTERO_ITEM {}".into(), locked: false, dirty: false, form: String::new() }, &c)
-        .unwrap();
+    p.insert_object(
+        1,
+        InlineObject::FieldStart { instr: "ADDIN ZOTERO_ITEM {}".into(), locked: false, dirty: false, form: String::new(), payload: None },
+        &c,
+    )
+    .unwrap();
     let end = 1 + OBJ.len_utf8() + 1;
     p.insert_object(end, InlineObject::FieldEnd, &c).unwrap();
     d.set_custom_prop("ZOTERO_PREF_1", "<data/>");
@@ -247,4 +251,102 @@ fn programmatic_range_field_writes_as_word_field() {
     assert_eq!(r[0].instr, "ADDIN ZOTERO_ITEM {}");
     assert_eq!(para_text(&d2, 0), "ab");
     assert_eq!(d2.custom_prop("ZOTERO_PREF_1"), Some("<data/>"));
+}
+
+// Citation managers keep long records outside the field code: base64 in `w:fldData` on the field's
+// begin (ECMA-376 §17.16.18), repeated on a field with no result nested in the code.
+
+const OUTER: &str = "PEVuZE5vdGU+PENpdGU+\nb3V0ZXI8L0NpdGU+";
+const INNER: &str = "PEVuZE5vdGU+PENpdGU+\naW5uZXI8L0NpdGU+";
+
+fn begin_with_data(data: &str) -> String {
+    format!(r#"<w:r><w:fldChar w:fldCharType="begin"><w:fldData xml:space="preserve">{data}</w:fldData></w:fldChar></w:r>"#)
+}
+
+fn cite(result: &str) -> String {
+    [
+        begin_with_data(OUTER),
+        instr(" ADDIN EN.CITE "),
+        begin_with_data(INNER),
+        instr(" ADDIN EN.CITE.DATA "),
+        fld("end"),
+        fld("separate"),
+        t(result),
+        fld("end"),
+    ]
+    .concat()
+}
+
+/// The field markers, codes, data and text of `xml` in order: what a program reading the fields sees.
+fn field_parts(xml: &str) -> Vec<String> {
+    // The writer spells a line break in text as a character reference.
+    let xml = xml.replace("&#10;", "\n");
+    let mut parts = Vec::new();
+    for piece in xml.split('<') {
+        let Some((tag, text)) = piece.split_once('>') else { continue };
+        match tag.split(' ').next().unwrap_or_default() {
+            "w:fldChar" => parts.extend(["begin", "separate", "end"].into_iter().find(|k| tag.contains(&format!("\"{k}\""))).map(String::from)),
+            "w:fldData" => parts.push(format!("data {text}")),
+            "w:instrText" | "w:delInstrText" => parts.push(format!("code {}", text.trim())),
+            "w:t" | "w:delText" => parts.push(format!("text {text}")),
+            _ => {}
+        }
+    }
+    parts
+}
+
+#[test]
+fn hidden_citation_data_survives_saves() {
+    // Plain, inserted and deleted with Track Changes, and with no result yet.
+    let tracked = |tag: &str, s: &str| format!(r#"<w:{tag} w:id="9" w:author="A" w:date="2026-01-01T00:00:00Z">{s}</w:{tag}>"#);
+    let deleted = cite("[2]").replace("w:instrText", "w:delInstrText").replace("w:t>", "w:delText>").replace("<w:t ", "<w:delText ");
+    let no_result =
+        [begin_with_data(OUTER), instr(" ADDIN EN.CITE "), begin_with_data(INNER), instr(" ADDIN EN.CITE.DATA "), fld("end"), fld("end")].concat();
+    for (name, body) in [("plain", cite("[1-3]")), ("inserted", tracked("ins", &cite("[1]"))), ("deleted", tracked("del", &deleted))] {
+        let source = package(&format!("<w:p>{}{body}{}</w:p>", t("See "), t(".")));
+        let want = field_parts(&document_xml(&source));
+        let mut d = read(&source).unwrap();
+        for _ in 0..2 {
+            let out = write(&d).unwrap();
+            assert_eq!(field_parts(&document_xml(&out)), want, "{name}");
+            d = read(&out).unwrap();
+        }
+    }
+    let d = read(&package(&format!("<w:p>{no_result}</w:p>"))).unwrap();
+    let parts = field_parts(&document_xml(&write(&d).unwrap()));
+    for data in [OUTER, INNER] {
+        assert!(parts.contains(&format!("data {data}")), "{parts:?}");
+    }
+}
+
+#[test]
+fn hidden_citation_data_survives_word_2003_xml() {
+    let d = read(&package(&format!("<w:p>{}</w:p>", cite("[1-3]")))).unwrap();
+    let xml = craft_docx::write_wordml2003(&d).unwrap();
+    let parts = field_parts(&document_xml(&write(&craft_docx::read_xml(&xml).unwrap()).unwrap()));
+    assert_eq!(parts, field_parts(&document_xml(&write(&d).unwrap())));
+    for data in [OUTER, INNER] {
+        assert!(parts.contains(&format!("data {data}")), "{parts:?}");
+    }
+}
+
+#[test]
+fn a_nested_field_with_a_result_still_gives_its_text_to_the_code() {
+    // Only fields with no result are data: one with a result is part of the code's text.
+    let body = [
+        begin_with_data(OUTER),
+        instr(" ADDIN X "),
+        fld("begin"),
+        instr(" ADDIN Y "),
+        fld("separate"),
+        t("shown"),
+        fld("end"),
+        fld("separate"),
+        t("r"),
+        fld("end"),
+    ]
+    .concat();
+    let parts = field_parts(&document_xml(&write(&read(&package(&format!("<w:p>{body}</w:p>"))).unwrap()).unwrap()));
+    assert!(parts.iter().any(|p| p.starts_with("code ADDIN X") && p.ends_with("shown")), "{parts:?}");
+    assert!(parts.contains(&format!("data {OUTER}")), "{parts:?}");
 }

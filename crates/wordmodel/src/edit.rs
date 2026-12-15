@@ -240,7 +240,7 @@ fn block_cost(b: &Block) -> (usize, bool) {
 
 /// Rough heap bytes a clone of `o` copies beyond its own storage: its strings and lists, and its
 /// group members however deep. What it shares through `Arc` (pictures' embedded objects, charts,
-/// freeforms, wrap polygons, gradients) is not copied, so not counted.
+/// field payloads, freeforms, wrap polygons, gradients) is not copied, so not counted.
 fn object_cost(o: &InlineObject) -> usize {
     let float = |f: &crate::para::Float| f.alt.text.len().saturating_add(f.alt.title.len());
     let mut cost = 0usize;

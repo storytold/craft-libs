@@ -387,7 +387,7 @@ fn toc_complex_field_spanning_paragraphs() {
     assert_eq!(p[0].text, "\u{FFFC}Intro\t\u{FFFC}");
     assert_eq!(
         p[0].objects[0],
-        InlineObject::FieldStart { instr: r#"TOC \o "1-3" \h \z \u"#.into(), locked: false, dirty: false, form: String::new() }
+        InlineObject::FieldStart { instr: r#"TOC \o "1-3" \h \z \u"#.into(), locked: false, dirty: false, form: String::new(), payload: None }
     );
     assert_eq!(
         p[0].objects[1],
@@ -3032,7 +3032,7 @@ fn includepicture_keeps_its_embedded_picture() {
             assert_eq!(objs.len(), 3, "{objs:?}");
             assert_eq!(
                 objs[0],
-                InlineObject::FieldStart { instr: "INCLUDEPICTURE \"picture.png\"".into(), locked, dirty: false, form: String::new() }
+                InlineObject::FieldStart { instr: "INCLUDEPICTURE \"picture.png\"".into(), locked, dirty: false, form: String::new(), payload: None }
             );
             let InlineObject::Image { media, .. } = &objs[1] else { panic!("{objs:?}") };
             assert_eq!(d.media.get(media).unwrap().as_slice(), png);
