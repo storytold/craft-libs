@@ -814,10 +814,13 @@ impl<K: Value + Eq + Hash + 'static> Component for PickerFace<'_, K> {
     }
 
     fn parts(&mut self, rect: egui::Rect, cx: &mut PartsCx<'_, Self>) {
-        cx.part(FACE, rect)
-            .sense(Sense::CLICK | Sense::HOVER | Sense::TAKE_FOCUS)
-            .priority(HitPriority::new(HitLevel::Body, 0))
-            .pointer_only("Enter, Space and Alt+Down open the presets");
+        cx.part(FACE, rect).sense(Sense::CLICK | Sense::HOVER | Sense::TAKE_FOCUS).priority(HitPriority::new(HitLevel::Body, 0)).pointer_only(
+            if self.edit_face {
+                "Enter, Space and Alt+Down open the presets; Ctrl+Enter opens the editor"
+            } else {
+                "Enter, Space and Alt+Down open the presets"
+            },
+        );
         if self.edit_face {
             let (thumb, _) = cx.flow.take_start(cx.content_rect.height());
             cx.part(THUMB, thumb)
@@ -831,13 +834,20 @@ impl<K: Value + Eq + Hash + 'static> Component for PickerFace<'_, K> {
         Some(self.value.reborrow())
     }
 
-    /// A click on the face, Enter and Space toggle the popover; Alt+Down opens it.
+    /// A click on the face, Enter and Space toggle the popover; Alt+Down opens it. With `edit_face`,
+    /// Ctrl+Enter (Cmd+Enter) on the focused field asks for the editor instead, as a click on the
+    /// thumbnail does, so the editor request has a keyboard route (#8059).
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let clicked = matches!(cx.part(FACE).press.phase, PressPhase::Release { click: true, .. });
-        let keyed = cx.activation().is_some_and(|activation| activation.by_key);
+        let activation = cx.activation();
+        let keyed = activation.is_some_and(|activation| activation.by_key);
+        // Ctrl+Enter reaches a field stop as `SubmitForce`, a part stop as a modified activation: either asks
+        // for the editor.
+        let edits = self.edit_face
+            && (activation.is_some_and(|activation| activation.by_key && activation.mods.cmd) || cx.intents().take(Intent::SubmitForce));
         let opens = !self.open && cx.intents().take(Intent::Open);
-        self.toggle = clicked || keyed || opens;
-        if self.edit_face && matches!(cx.part(THUMB).press.phase, PressPhase::Release { click: true, .. }) {
+        self.toggle = clicked || (keyed && !edits) || opens;
+        if edits || (self.edit_face && matches!(cx.part(THUMB).press.phase, PressPhase::Release { click: true, .. })) {
             self.edit_requested = true;
         }
     }
