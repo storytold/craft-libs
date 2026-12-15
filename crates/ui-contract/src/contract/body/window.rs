@@ -6,7 +6,7 @@ use super::regions::Regions;
 use super::view::BodyParts;
 use crate::contract::cx::CxCore;
 use crate::contract::overlay::{PlacementChange, PlacementKind, ResizeEdges};
-use crate::contract::{Container, ContainerProps, Cx, Mount};
+use crate::contract::{BandFill, Container, ContainerProps, Cx, Mount};
 use crate::runtime::commands::{self, CommandSet as _, WindowCommand};
 use crate::runtime::egui::pass;
 use crate::runtime::egui::viewports;
@@ -924,9 +924,13 @@ impl BodyHooks<'_> {
         // They stack above the body (`over`), so a root in the body never covers them (8.3), and each takes exactly its
         // rect (`exact_hit`), as the platform's hit test does for an exclusive grip. The top corners of a layer that
         // keeps a band over its header (`top_band`) are only as tall as the band, so no grip lies over the header.
+        // A clear header band stands in that band itself (the flat dialog's close square in its corner), so on such
+        // a layer the top grips do not stand at all: over the header they would take the square's presses and show
+        // the resize cursor on it (#8342). Its sides and bottom still resize it.
         let handle = grip_band(at.tokens);
         let corner = 2.0 * handle;
         let top = top_band(props, &ctx, at.id, at.tokens);
+        let clear_header = top > 0.0 && props.header.is_some_and(|header| header.fill == Some(BandFill::Clear));
         let pinned = overlay_of(props).map_or(Pinned::NONE, |overlay| Pinned::of(overlay, &ctx, at.id, at.env.text_direction().is_rtl()));
         let caller_sizes = overlay_of(props).is_some_and(|overlay| overlay.resize.by_caller);
         let grip_name = props.resize_name.as_ref().map(|name| at.env.resolve(name).as_str().to_owned());
@@ -934,6 +938,9 @@ impl BodyHooks<'_> {
             // With `corners_only` the edge grips step aside, so only the corners between the edges resize.
             let edge_grip = dx == 0 || dy == 0;
             if held != Some(index) && (!grip_stands(edges, pinned, dx, dy) || (corners_only && edge_grip)) {
+                continue;
+            }
+            if clear_header && dy == -1 {
                 continue;
             }
             let span = |edge: i8, low: f32, high: f32, deep: f32| match edge {
