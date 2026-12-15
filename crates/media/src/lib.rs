@@ -16,6 +16,9 @@
 //! - `vmd` (feature `vmd`): a clean-room Sierra VMD (Video and Music Data) demuxer.
 //! - `dolby_vision` (no feature): what a Dolby Vision decoder configuration record says (profile,
 //!   level, layers, and what the base layer shows as), whichever container carries it.
+//! - `framerate` (no feature): whether a track's frames are evenly spaced or variable, and the
+//!   rates its spacings imply, from frame durations or timestamps, with MP4 and Matroska track
+//!   adapters behind their features.
 //! - `interleave` (no feature): a bounded interleaver that merges live streams' packets into
 //!   the time order muxers take.
 //! - `timing` (no feature): back-to-back audio packet start positions from coarse container
@@ -37,6 +40,7 @@ pub mod bitstream;
 pub mod dolby_vision;
 #[cfg(not(target_arch = "wasm32"))]
 mod file;
+pub mod framerate;
 mod id;
 pub mod interleave;
 #[cfg(feature = "isobmff")]

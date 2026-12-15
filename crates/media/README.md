@@ -25,7 +25,7 @@ that codec crates use to describe a file and configure a decoder.
 | `mxf` | `craft_media::mxf` | `chrono` |
 | `mpegts` | `craft_media::mpegts` | none |
 | `vmd` | `craft_media::vmd` | none |
-| (none) | `Container`, `CodecId`, `CodecParams`, `PcmFormat`, `xiph_lace`, `ByteSource`, `ReadSeekSource`, `craft_media::interleave`, `craft_media::timing`, `craft_media::dolby_vision` | none |
+| (none) | `Container`, `CodecId`, `CodecParams`, `PcmFormat`, `xiph_lace`, `ByteSource`, `ReadSeekSource`, `craft_media::interleave`, `craft_media::timing`, `craft_media::dolby_vision`, `craft_media::framerate` | none |
 | `serde` | `Serialize`/`Deserialize` on `Container`, `CodecId`, `CodecParams`, `PcmFormat` and `DolbyVisionSummary` | `serde` |
 
 `default = ["isobmff"]`, so `bitstream` and `isobmff` build. `matroska` is opt-in: it is about as
@@ -1247,6 +1247,32 @@ container feature:
   "8.4 (HLG base layer)": the profile, a dot, the compatibility ID, and the base layer's name in
   brackets as `translate` gives it (`String::from` keeps it English). The caption an app shows it
   under, such as "Dolby Vision", and the name's translations are the application's.
+
+## Variable frame rate
+
+`craft_media::framerate` (always built) says whether a track's frames are evenly spaced
+(constant frame rate) or not, and the rates its spacings imply. It only reads the sample
+tables the demuxers already built; it decodes nothing.
+
+- `FrameRateInfo` carries `is_vfr`, `nominal_fps` (the rate of the most common duration; ties go
+  to the shortest duration), `min_fps` and `max_fps` (the reciprocals of the longest and shortest
+  durations), `frame_count` (how many usable durations the rates came from) and
+  `distinct_durations`. All durations equal is not `is_vfr`; more than one distinct duration is.
+- Constructors: `from_durations_secs(&[f64])`, `from_durations_ticks(&[u64], ticks_per_second)`
+  (equal tick counts are one duration, so a 30000 timescale with 1001-tick frames reads as
+  30000/1001 fps), and `from_timestamps_secs(&[f64])`, which sorts the timestamps and uses the
+  gaps between successive ones.
+- Adapters: `from_mp4_track(&isobmff::Track)` (feature `isobmff`) uses each sample's duration in
+  the track timescale; `from_matroska_track(&matroska::Track)` (feature `matroska`) uses the gaps
+  between the track's sorted sample timestamps, converted through its `timebase`.
+- Zero, negative and non-finite durations are skipped, so a zero duration never reads as an
+  infinite rate; fewer than two usable durations report no rates (`nominal_fps`, `min_fps` and
+  `max_fps` are `None`, `is_vfr` is false). For the Matroska adapter `frame_count` counts the
+  gaps, one fewer than the samples.
+- Durations are grouped by exact equality, with no tolerance: spacings that differ by one tick
+  of a coarse timescale read as variable. A track stamped in whole milliseconds, for instance,
+  alternates between 33 ms and 34 ms gaps at 29.97 fps and reads as variable, because that is
+  what its timestamps say.
 
 ## `ByteSource`
 
