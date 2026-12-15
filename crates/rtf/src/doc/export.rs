@@ -705,8 +705,10 @@ impl Writer {
                     }
                     // The field group carries the field's own formatting and revision, so an
                     // empty cached result takes them on reimport; a non-empty result keeps its
-                    // formatting inside `\fldrslt`.
-                    let ctl = self.fmt_ctl(fmt);
+                    // formatting inside `\fldrslt`. A custom character style is resolved here as
+                    // the run path does: an empty result never reaches `run`.
+                    let styled = model::with_char_style(&self.styles, fmt);
+                    let ctl = self.fmt_ctl(styled.as_ref().unwrap_or(fmt));
                     // A locked field keeps its lock: a reader leaves the cached result alone.
                     let lock = if *locked { "\\fldlock " } else { "" };
                     out.push_str(&format!("{{\\field{ctl}{lock}{{\\*\\fldinst{{{}}}}}{{\\fldrslt{{{}}}}}}}", esc(instr), r));

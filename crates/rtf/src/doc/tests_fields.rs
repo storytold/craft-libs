@@ -277,6 +277,46 @@ fn an_empty_inserted_field_keeps_its_mark_and_formatting_through_a_save() {
     assert_eq!(props.bold, Some(true), "the bold formatting survives: {props:?}");
 }
 
+/// An empty field whose bold and font come only from a custom character style keeps them: the
+/// field group resolves the style before its controls are written, as an empty result never
+/// reaches the run path where `with_char_style` otherwise applies. The revision mark stays too.
+#[test]
+fn an_empty_field_keeps_a_custom_character_styles_formatting() {
+    use craft_wordmodel::props::CharProps;
+    use craft_wordmodel::styles::{Style, StyleKind};
+    use craft_wordmodel::{Revision, RevisionKind};
+    let mut doc = craft_wordmodel::Document::new();
+    let mut styles = (*doc.styles).clone();
+    styles.upsert(Style {
+        id: "Emphasis".into(),
+        name: "Emphasis".into(),
+        kind: StyleKind::Character,
+        chr: CharProps { bold: Some(true), font: Some("Georgia".into()), ..Default::default() },
+        ..Default::default()
+    });
+    doc.styles = std::sync::Arc::new(styles);
+    doc.revisions = vec![Revision::new(RevisionKind::Insert, "Ann", "2025-01-02T08:05:00Z")];
+    let props = CharProps { style: Some("Emphasis".into()), ins: Some(0), ..Default::default() };
+    let mut p = craft_wordmodel::Paragraph::new();
+    p.push_object(
+        InlineObject::Field { instr: "PAGE".into(), result: String::new(), locked: false, dirty: false, form: String::new(), code: false },
+        &props,
+    );
+    doc.body = vec![craft_wordmodel::para_block(p)];
+    let rtf = export(&doc);
+    assert!(rtf.contains("\\b\\f1"), "the style's bold and font are written on the field: {rtf}");
+    assert!(rtf.contains("\\revised\\revauth1"), "the insertion mark is kept: {rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    let f = fields_of(&back.body);
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0].1, [("PAGE".to_string(), String::new(), false)], "the field round trips: {f:?}");
+    let p = back.body[0].as_para().unwrap();
+    let props = p.props_at(0);
+    assert!(props.ins.is_some(), "the insertion mark survives: {props:?}");
+    assert_eq!(props.bold, Some(true), "the style's bold survives: {props:?}");
+    assert_eq!(props.font.as_deref(), Some("Georgia"), "the style's font survives: {props:?}");
+}
+
 /// A HYPERLINK field with an unsafe target exports as its cached result text, not a clickable
 /// field — the same check the run path applies to links. The content before and after the field
 /// survives: an unsafe field is flattened in place, not the rest of the paragraph.
