@@ -39,10 +39,10 @@ pub use claims::{claim_alt_tap, take_alt_tap};
 pub(crate) use claims::{fire_claimed, hold_escape};
 /// The types `Intents` reads and returns, for an app that reads the window's intents (`with_window_intents`).
 pub use craft_behavior::{AccessRequest, Intent, MoveMods, NavMove, PartRef};
-pub use input::held;
 #[doc(hidden)]
 pub use input::keyed;
 pub use input::textless_paste;
+pub use input::{HeldKeys, held, held_keys};
 pub(crate) use input::{claims_press, count_sent, input_hook, keys_state, note_ime_presses, queue_nav, sent, stirred, take_menu_keys, take_nav};
 pub use intents::Intents;
 #[doc(hidden)]
@@ -470,8 +470,9 @@ pub(crate) struct Stage {
     scalar_rows: Vec<scalar::ScalarRow>,
     activated: IdMap<Id>,
     alt: AltTrack,
-    /// The keys down now, as the input hook read them before it withheld any press.
-    down: Vec<Key>,
+    /// The keys down now, as the input hook read them before it withheld any press, each with the press that put it
+    /// down: a held chord is matched against that press (`HeldKeys::holds`).
+    down: Vec<(Key, KeyInput)>,
     /// The keys down now whose first press, not a repeat, the input hook read, each as its physical key (or typed key
     /// without one) and its typed key: only their releases are routed.
     pressed: Vec<(Key, Option<Key>)>,

@@ -10,6 +10,7 @@ use crate::contract::{DragPreview, Pattern, PatternKind, PatternProbe, Politenes
 use crate::primitives::{ContentPainterCx, Draw};
 use crate::runtime::egui::repaint::Waker;
 use crate::runtime::env::{Direction, Env, Label, MotionPolicy, PointSize, UnitWords, Units, WordSet, Words};
+use crate::runtime::keys::HeldKeys;
 use crate::runtime::motion::loop_phase;
 use crate::style::StyleCx;
 use craft_behavior::geometry::{SnapKinds, SnapLine};
@@ -290,7 +291,7 @@ pub struct ToolContext<'a> {
     view_target: Option<ViewTarget>,
     navigation: Option<NavigationOptions>,
     gesture: Option<GestureId>,
-    down: &'a [Key],
+    down: Option<&'a HeldKeys>,
     painter: Option<&'a ContentPainterCx<'a>>,
     style: Option<StyleCx<'a>>,
     env: Option<&'a Env>,
@@ -353,7 +354,7 @@ impl<'a> ToolContext<'a> {
             view_target: None,
             navigation: None,
             gesture: None,
-            down: &[],
+            down: None,
             caps_lock: false,
             invert_wheel_zoom: false,
             painter: None,
@@ -454,10 +455,10 @@ impl<'a> ToolContext<'a> {
         self
     }
 
-    /// The keys held now.
+    /// The keys held now; a context built without them holds none.
     #[must_use]
-    pub fn down(mut self, down: &'a [Key]) -> Self {
-        self.down = down;
+    pub fn down(mut self, down: &'a HeldKeys) -> Self {
+        self.down = Some(down);
         self
     }
 
@@ -737,7 +738,14 @@ impl<'a> ToolContext<'a> {
     /// reads `held(Key::Space)` on every drag. The host withholds Space from the app's shortcuts while a gesture
     /// runs, so a momentary Hand does not take over mid-drag.
     pub fn held(&self, key: Key) -> bool {
-        self.down.contains(&key)
+        self.down.is_some_and(|down| down.contains(key))
+    }
+
+    /// Whether `chord` is held now, matched as a shortcut's press is: a rebindable hold (a chord with modifiers, a
+    /// shifted symbol on the user's layout) reads it instead of [`held`](Self::held). The modifiers of `also` that
+    /// `chord` lacks may be held too: a hold whose stroke Shift snaps passes `Mods::SHIFT`.
+    pub fn held_chord(&self, chord: &Chord, also: Mods) -> bool {
+        self.down.is_some_and(|down| down.holds(chord, also))
     }
 
     /// Labelled values to show beside the pointer this pass (a marquee's W and H). The last request of a pass wins.

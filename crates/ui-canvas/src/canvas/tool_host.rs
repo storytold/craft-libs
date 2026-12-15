@@ -315,14 +315,20 @@ pub struct ToolHostResponse {
     /// Whether this call cancelled a running gesture.
     pub cancelled: bool,
     /// The keys down in this pass, as the tool's [`ToolContext::held`] saw them ([`held`](Self::held)).
-    held: Vec<Key>,
+    held: keys::HeldKeys,
 }
 
 impl ToolHostResponse {
     /// Whether `key` was down in this pass, as the tool's [`ToolContext::held`] saw it: for an app that reads a held
     /// key after the host ran (a modifier-like key that changes what its own overlay shows).
     pub fn held(&self, key: Key) -> bool {
-        self.held.contains(&key)
+        self.held.contains(key)
+    }
+
+    /// Whether `chord` was held in this pass, as the tool's [`ToolContext::held_chord`] saw it: for an app's rebindable
+    /// hold read after the host ran. The modifiers of `also` that `chord` lacks may be held too.
+    pub fn held_chord(&self, chord: &Chord, also: Mods) -> bool {
+        self.held.holds(chord, also)
     }
 }
 
@@ -533,7 +539,7 @@ fn held_momentary(ctx: &Context, canvas: Id, around: &commands::CommandChain, ho
 /// Ends a key's held command once neither the board nor the key that started it holds it down. While the board holds
 /// it, notes the board's key as that key, so a keymap change during the hold does not end it. A hold the board never
 /// named falls back to the command's bound keys.
-fn release_when_up(ctx: &Context, at: Id, around: &commands::CommandChain, down: &[Key], momentary: &mut Momentary) {
+fn release_when_up(ctx: &Context, at: Id, around: &commands::CommandChain, down: &keys::HeldKeys, momentary: &mut Momentary) {
     let Some(held) = momentary.key_held() else {
         return;
     };
@@ -542,8 +548,8 @@ fn release_when_up(ctx: &Context, at: Id, around: &commands::CommandChain, down:
         return;
     }
     let up = match momentary.held_key() {
-        Some(key) => !down.contains(&key),
-        None => !commands::bindings(ctx, &commands::CommandRef::from(held)).iter().any(|binding| down.contains(&binding.trigger.chord.key)),
+        Some(key) => !down.contains(key),
+        None => !commands::bindings(ctx, &commands::CommandRef::from(held)).iter().any(|binding| down.contains(binding.trigger.chord.key)),
     };
     if up {
         momentary.fired(held, FirePhase::Release);
@@ -676,8 +682,7 @@ impl<'m> ToolHost<'m> {
         // The keys injected input holds with no key event are down for the pass, and run their momentary command
         // through the keymap as the window's keys fire it.
         let holds = WindowHost::of(&ctx).injected_holds(viewport);
-        // PLAN: `keys::held` is declared `Vec<egui::Key>`; the tool context takes `craft_keymap::Key`; shortcuts-w2 owns the type.
-        let down = keys::held(&ctx);
+        let down = keys::held_keys(&ctx);
         let caps = lock_keys::caps_lock(&ctx);
         let rect = pass.rect;
         let input = pointer::frame(&ctx);
@@ -972,8 +977,8 @@ impl<'m> ToolHost<'m> {
             Some(stand_in) => stand_in,
             None => run_as(momentary, latched, selected),
         };
-        // PLAN: `keys::held` answers for the running viewport, not the canvas's last one; shortcuts-w2 owns a viewport form.
-        let down = keys::held(ctx);
+        // PLAN: `keys::held_keys` answers for the running viewport, not the canvas's last one; shortcuts-w2 owns a viewport form.
+        let down = keys::held_keys(ctx);
         let mut cx = ToolContext::new(rect.unwrap_or(Rect::NOTHING), space)
             .pointer(Some(active.last))
             .gesture(Some(active.id))
@@ -1005,7 +1010,7 @@ impl<'m> ToolHost<'m> {
         let Some((rect, space)) = with_session(ctx, state_id(canvas), |slot: &mut HostState| slot.space.map(|space| (slot.rect, space))) else {
             return false;
         };
-        let down = keys::held(ctx);
+        let down = keys::held_keys(ctx);
         let mut cx = ToolContext::new(rect.unwrap_or(Rect::NOTHING), Some(space)).down(&down).caps_lock(lock_keys::caps_lock(ctx));
         leaving.cancel(CancelReason::HostChanged, &mut cx);
         if let Some(view) = cx.take_requests().view {
@@ -1250,7 +1255,7 @@ struct Run<'a, 't> {
     /// The device kind of the pass's pointer.
     kind: PointerKind,
     slop: f32,
-    down: &'a [Key],
+    down: &'a keys::HeldKeys,
     caps: bool,
     rect: Rect,
     mods: Mods,

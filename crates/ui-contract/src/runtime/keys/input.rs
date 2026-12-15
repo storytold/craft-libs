@@ -1023,7 +1023,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
                     visible = by_keys;
                 }
             }
-            let down = stage.down.clone();
+            let down: Vec<Key> = stage.down.iter().map(|(key, _)| *key).collect();
             if let egui::Event::PointerMoved(at) | egui::Event::PointerButton { pos: at, .. } = arrived.event {
                 pointer = Some(at);
             }
@@ -1198,14 +1198,14 @@ pub(super) fn press_repeat_at(events: &[(usize, egui::Event)], place: usize) -> 
 
 /// Updates the keys held after `event`: a press adds its key, a release removes it, and the window losing focus
 /// (which also reads as the right Alt coming up) forgets them all, since their releases go to another window.
-fn note_down(down: &mut Vec<Key>, event: &KeyEvent) {
+fn note_down(down: &mut Vec<(Key, KeyInput)>, event: &KeyEvent) {
     match event {
         KeyEvent::Press { input, .. } => {
-            if let Some(key) = input.physical.or(input.typed).filter(|key| !down.contains(key)) {
-                down.push(key);
+            if let Some(key) = input.physical.or(input.typed).filter(|key| !down.iter().any(|(held, _)| held == key)) {
+                down.push((key, *input));
             }
         }
-        KeyEvent::Release { input } => down.retain(|key| Some(*key) != input.physical.or(input.typed)),
+        KeyEvent::Release { input } => down.retain(|(key, _)| Some(*key) != input.physical.or(input.typed)),
         KeyEvent::RightAlt(false) => down.clear(),
         _ => {}
     }
@@ -1234,23 +1234,80 @@ fn note_fired_up(fired_down: &mut Vec<Key>, hold_ends: &mut Vec<(Key, usize)>, a
 /// The keys down in the running viewport this pass: the key stage's `down` (withheld presses included), plus each key
 /// automation holds there that is not already listed. It gives the same answer on every pass of a frame, and is a
 /// guard, never an event.
-// PLAN: the contract says `Vec<egui::Key>`, but the stage and `injected_holds` use `craft_keymap::Key`.
 pub fn held(ctx: &Context) -> Vec<Key> {
+    held_keys(ctx).keys().collect()
+}
+
+/// The keys down in the running viewport this pass, as [`held`] lists them, with what a held chord is matched against:
+/// each key's press, the modifiers held now, the viewport's keyboard layout and the platform. A guard, never an event.
+pub fn held_keys(ctx: &Context) -> HeldKeys {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Keys);
     let viewport = crate::runtime::egui::pass::current_viewport(ctx);
-    let mut down = current(ctx, |stage| stage.down.clone());
+    let (mut keys, layout) = current(ctx, |stage| (stage.down.clone(), stage.layout.clone()));
     for key in crate::runtime::windows::WindowHost::of(ctx).injected_holds(viewport) {
-        if !down.contains(&key) {
-            down.push(key);
+        if !keys.iter().any(|(held, _)| *held == key) {
+            // A key automation holds has no press: it stands for itself at its own position.
+            keys.push((key, KeyInput::new(Mods::NONE).with_typed(key).with_physical(key)));
         }
     }
-    down
+    let mods = crate::runtime::pointer::frame(ctx).mods;
+    HeldKeys { keys, mods, layout, platform: crate::runtime::windows::os_of(ctx) }
+}
+
+/// The keys down in one pass and what a held chord is matched against ([`held_keys`]). An app's rebindable hold (a key
+/// held to pick a layer, a shifted symbol, a chord with modifiers) asks [`holds`](Self::holds) instead of comparing
+/// keys, so the keyboard layout and the platform's modifiers count as they do for a shortcut's press.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HeldKeys {
+    keys: Vec<(Key, KeyInput)>,
+    mods: Mods,
+    layout: Layout,
+    platform: Os,
+}
+
+impl HeldKeys {
+    /// The keys down, each by its physical key, or its typed key when the platform reports no physical key.
+    pub fn keys(&self) -> impl Iterator<Item = Key> + '_ {
+        self.keys.iter().map(|(key, _)| *key)
+    }
+
+    /// Whether `key` is down.
+    pub fn contains(&self, key: Key) -> bool {
+        self.keys.iter().any(|(held, _)| *held == key)
+    }
+
+    /// The modifiers held now.
+    pub fn mods(&self) -> Mods {
+        self.mods
+    }
+
+    /// Whether `chord` is held: a key down, read with the modifiers held now, runs `chord` as the key stage matches a
+    /// press (the layout's shifted symbols and positions, Ctrl folded into Command off macOS). The modifiers of `also`
+    /// that `chord` lacks may be held too without ending the hold: a hold whose gesture Shift changes (a stroke Shift
+    /// snaps) passes `Mods::SHIFT`.
+    pub fn holds(&self, chord: &Chord, also: Mods) -> bool {
+        let wanted = chord.mods.effective(self.platform);
+        let now = self.mods.effective(self.platform);
+        let kept = |held: bool, want: bool, tolerated: bool| held && (want || !tolerated);
+        let mods = Mods {
+            cmd: kept(now.cmd, wanted.cmd, also.cmd),
+            ctrl: kept(now.ctrl, wanted.ctrl, also.ctrl),
+            alt: kept(now.alt, wanted.alt, also.alt),
+            shift: kept(now.shift, wanted.shift, also.shift),
+        };
+        self.keys.iter().any(|(_, press)| {
+            let mut input = *press;
+            input.mods = mods;
+            self.layout.matches(chord, &input, self.platform)
+        })
+    }
 }
 
 /// The key state, as the tracked input `Keys` compares it: the keys down, whether a key arrived, whether a paste with no
 /// text arrived and Caps Lock.
 pub(crate) fn keys_state(ctx: &Context) -> (Vec<Key>, bool, bool, bool) {
-    let (down, keyed, textless_paste) = current(ctx, |stage| (stage.down.clone(), stage.keyed, stage.textless_paste));
+    let (down, keyed, textless_paste) =
+        current(ctx, |stage| (stage.down.iter().map(|(key, _)| *key).collect::<Vec<Key>>(), stage.keyed, stage.textless_paste));
     (down, keyed, textless_paste, crate::runtime::lock_keys::caps_on(ctx))
 }
 

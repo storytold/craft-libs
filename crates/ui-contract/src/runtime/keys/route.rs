@@ -144,9 +144,9 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                 || (key == Key::Escape && batch.escapes.iter().any(|escape| !escape.repeat))
         };
         if modal != stage.modal_open {
-            stage.held_over = stage.down.clone();
+            stage.held_over = stage.down.iter().map(|(key, _)| *key).collect();
         }
-        stage.held_over.retain(|key| stage.down.contains(key) && !fresh(*key));
+        stage.held_over.retain(|key| stage.down.iter().any(|(down, _)| down == key) && !fresh(*key));
         stage.held_over.clone()
     });
     let held_press = |press: &Press| press.repeat && press.release.is_some_and(|key| held_over.contains(&key));
