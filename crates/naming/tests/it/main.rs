@@ -81,6 +81,20 @@ fn templates() {
 }
 
 #[test]
+fn copy_token_names_a_copy_apart_from_its_original() {
+    let original = NameInput::new("DSC_0001.ARW");
+    let mut copy = original.clone();
+    copy.copy = "B/W".into();
+    // the original keeps its own name: no trailing separator
+    assert_eq!(expand("{name}{copy}", &original, 1), expand("{name}", &original, 1));
+    let named = expand("{name}{copy}", &copy, 1);
+    assert_ne!(named, expand("{name}{copy}", &original, 1));
+    assert!(named.starts_with("DSC_0001 ") && named.ends_with(".ARW"), "{named}");
+    assert!(!named.contains('/'), "a copy name can't add a folder level: {named}");
+    assert!(unknown_tokens("{name}{copy}").is_empty());
+}
+
+#[test]
 fn number_folder_and_metadata_tokens() {
     let mut p = NameInput::new("DSC_0815.NEF");
     p.folder = "2026-09 Coast".into();
