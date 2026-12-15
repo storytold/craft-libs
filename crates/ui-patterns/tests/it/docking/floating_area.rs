@@ -232,6 +232,37 @@ fn a_window_that_fits_its_content_takes_its_size_inside_the_area_and_does_not_re
     assert!((at_place.min - tall.min).length() <= SLACK, "and at its place: {at_place:?}");
 }
 
+/// A window that fits its content keeps its place but shows whole inside the float area: one opened at a corner the
+/// area no longer reaches (a place remembered from a larger window), and one the area shrinks past (q246, journey 18).
+#[trial]
+fn a_window_that_fits_its_content_shows_whole_inside_a_smaller_area() {
+    let whole = |bed: &Bed| {
+        let text = bed.fixture.by_label(NARROW_LINE).expect("the window's content shows").rect;
+        let layers = layer_rects(bed.fixture.ctx()).into_iter().filter(|rect| rect.contains_rect(text));
+        layers.min_by(|a, b| a.area().total_cmp(&b.area())).expect("a layer holds the content")
+    };
+    let far = bed(Layout::new(None, vec![Floating::single(100, vec![NARROW], 0, Rect::from_min_size(Pos2::new(1200.0, 900.0), Vec2::ZERO))]));
+    let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+    let shown = whole(&far);
+    assert!(room.expand(SLACK).contains_rect(shown), "a place past the area shows the window inside it: {shown:?} in {room:?}");
+
+    let at = Rect::from_min_size(room.max - Vec2::new(120.0, 80.0), Vec2::ZERO);
+    let mut shrunk = bed(Layout::new(None, vec![Floating::single(100, vec![NARROW], 0, at)]));
+    let before = whole(&shrunk);
+    let smaller = room.size() * 0.6;
+    shrunk.fixture.window(smaller).settle();
+    let after = whole(&shrunk);
+    let room = Rect::from_min_size(Pos2::ZERO, smaller);
+    assert!(!room.contains_rect(before), "the window starts outside the smaller area: {before:?}");
+    assert!(room.expand(SLACK).contains_rect(after), "a shrunk area keeps the window inside it: {after:?} in {room:?}");
+
+    let mut scaled = bed(Layout::new(None, vec![Floating::single(100, vec![NARROW], 0, at)]));
+    scaled.fixture.scale(craft_ui::runtime::env::Scale::new(2.0)).settle();
+    let room = scaled.fixture.ctx().content_rect();
+    let after = whole(&scaled);
+    assert!(room.expand(SLACK).contains_rect(after), "a larger interface scale keeps the window inside the area: {after:?} in {room:?}");
+}
+
 #[trial]
 fn a_tab_dragged_over_a_floating_window_marks_and_joins_the_window() {
     let mut bed = bed(with_window(Some(Node::tabs(vec![DOCKED, SECOND], 0))));

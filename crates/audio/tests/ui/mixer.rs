@@ -545,7 +545,7 @@ fn desk_row(count: usize, routes: Vec<StripRoute>) -> DeskRow {
 /// stops (journeys 3 and 14: `mixer.1.select` after the row scrolled to strip 6).
 #[trial]
 fn a_row_reports_its_reveal_until_the_revealed_strip_has_access_nodes() {
-    let DeskRow { mut fixture, reveal, revealing, .. } = desk_row(43, Vec::new());
+    let DeskRow { mut fixture, reveal, revealing, scroll, .. } = desk_row(43, Vec::new());
     let solo = |fixture: &Fixture| fixture.by_label("Solo 42").map(|node| node.rect);
     assert!(solo(&fixture).is_none() && !revealing.get(), "the far strip's control has no node, and nothing reveals");
     reveal.set(Some(42));
@@ -561,6 +561,79 @@ fn a_row_reports_its_reveal_until_the_revealed_strip_has_access_nodes() {
     let view = keyed(&fixture, "mixer.scroll").expect("the strips' view");
     let control = solo(&fixture).expect("the pass that ends the reveal gives the strip's control its node");
     assert!(view.contains(control.center()), "and the control shows in the view: {control:?} in {view:?}");
+
+    // Back the other way: a strip before the view (journey 14).
+    let first = |fixture: &Fixture| fixture.by_label("Solo 1").map(|node| node.rect);
+    assert!(first(&fixture).is_none(), "the first scrolled strip is out of view");
+    let far = scroll.get();
+    reveal.set(Some(1));
+    fixture.frame(Vec::new());
+    assert!(revealing.get(), "the reveal of a strip before the view is in flight");
+    for _ in 0..600 {
+        if !revealing.get() {
+            break;
+        }
+        fixture.frame(Vec::new());
+    }
+    assert!(!revealing.get() && scroll.get() < far, "the row scrolls back: {far} then {}", scroll.get());
+    let control = first(&fixture).expect("the strip before the view runs once revealed");
+    assert!(view.contains(control.center()), "and its control shows in the view: {control:?} in {view:?}");
+
+    // A short way: the row scrolled just past strip 1 (journey 14's offset).
+    fixture.frame(vec![pointer::moved(view.center()), sideways_wheel(-41.0)]).settle();
+    let near = scroll.get();
+    assert!(near > 0.0 && first(&fixture).is_none(), "a short scroll hides strip 1: {near}");
+    reveal.set(Some(1));
+    fixture.frame(Vec::new());
+    for _ in 0..600 {
+        if !revealing.get() {
+            break;
+        }
+        fixture.frame(Vec::new());
+    }
+    assert!(scroll.get() < near && first(&fixture).is_some(), "the row scrolls back to strip 1 and runs it: {near} then {}", scroll.get());
+}
+
+/// A desk row beside a column of its own width (a mixer's effects column) in a row that fills the window: the strips
+/// scroll in what the column leaves, and the column shows whole at its width inside the window (K04: production's
+/// effects column kept its width and the strips scrolled under a bar).
+#[trial]
+fn a_desk_row_beside_a_column_scrolls_its_strips_in_what_the_column_leaves() {
+    use craft_ui::contract::{LeastWidth, Sizing};
+    let column = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&column);
+    let ids: Vec<u64> = (0..12).collect();
+    let mut fixture = Fixture::new(move |ui| {
+        // The desk stands in a body that scrolls only along y, as the mixer panel's.
+        Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+            Row::new().sizing(Sizing::Fill).gap(Gap::None).show(ui, |ui, _| {
+                StripRow::new("Mixer").automation_key("mixer").fixed(1).show(ui, &ids, |ui, index| {
+                    let width = if index == 0 { StripWidth::MasterNarrow } else { StripWidth::Narrow };
+                    ChannelStrip::new(format!("A{index}"), format!("Channel {index}"))
+                        .layout(StripLayout::Desk)
+                        .width(width)
+                        .switches(move |ui, _| {
+                            Button::new(format!("Solo {index}")).show(ui);
+                        })
+                        .show(ui);
+                });
+                let shown = Stack::new().sizing(Sizing::RoleWidth(LeastWidth::StripLarge)).show(ui, |ui, _| {
+                    Text::new("Effects").show(ui);
+                });
+                if !is_measuring(ui.ctx()) {
+                    seen.set(shown.output.rect);
+                }
+            });
+        });
+    });
+    fixture.room(Vec2::new(400.0, 300.0)).settle();
+    let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+    let effects = column.get();
+    let view = keyed(&fixture, "mixer.scroll").expect("the strips' view");
+    assert!(effects.width() > 0.0 && room.expand(0.5).contains_rect(effects), "the column shows whole in the window: {effects:?}");
+    assert!(view.right() <= effects.left() + 0.5, "the strips' view ends where the column starts: {view:?}, {effects:?}");
+    let last = fixture.by_label("Solo 11");
+    assert!(last.is_none_or(|node| !view.contains(node.rect.center())), "the last strip is past the view, to scroll to");
 }
 
 /// Production LoopCraft's mixer showed its master and its first inserts whole in a narrow docked column
