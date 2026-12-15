@@ -45,6 +45,8 @@ pub struct BrushCursorOptions {
     pub show_only_crosshair_while_painting: bool,
     /// Caps Lock swaps the precise crosshair and the brush tip.
     pub caps_lock_precise: bool,
+    /// Keep the fallback arms around a sampled round or traced brush outline too small to read on its own.
+    pub small_tip_crosshair_arms: bool,
     /// Brush Tip Outline: how thick a circle or an outline is drawn.
     pub outline_weight: OutlineWeight,
 }
@@ -52,7 +54,13 @@ pub struct BrushCursorOptions {
 impl BrushCursorOptions {
     /// Painting cursors `painting`, Caps Lock swapping the crosshair and the brush tip.
     pub fn new(painting: PaintingCursor) -> Self {
-        BrushCursorOptions { painting, show_only_crosshair_while_painting: false, caps_lock_precise: true, outline_weight: OutlineWeight::ExtraBold }
+        BrushCursorOptions {
+            painting,
+            show_only_crosshair_while_painting: false,
+            caps_lock_precise: true,
+            small_tip_crosshair_arms: true,
+            outline_weight: OutlineWeight::ExtraBold,
+        }
     }
 
     /// How thick a circle or an outline is drawn. Default [`OutlineWeight::ExtraBold`].
@@ -75,6 +83,14 @@ impl BrushCursorOptions {
         self.caps_lock_precise = on;
         self
     }
+
+    /// Whether a sampled round or traced brush outline too small to read keeps the fallback crosshair arms. Default `true`.
+    /// Pixel-cell tips keep their separate aliased-cursor behavior.
+    #[must_use]
+    pub fn small_tip_crosshair_arms(mut self, on: bool) -> Self {
+        self.small_tip_crosshair_arms = on;
+        self
+    }
 }
 
 /// The pointer of a brush tool: built each pass from the app's [`BrushTip`] and turned into the [`Cursor`] the tool
@@ -91,7 +107,8 @@ impl BrushCursorOptions {
 ///    small tip around the cell (the disc inside it when `round`, at least a
 ///    [`SMALL_TIP_DOT`](PaintedCursor::SMALL_TIP_DOT) dot), with arms clear of its farthest point from the pointer (the
 ///    crosshair while the pass has no pointer); a wider one the hidden pointer (the tool shows [`tip_cell`](Self::tip_cell)), or the crosshair
-///    when [`centre`](Self::centre) is on.
+///    when [`centre`](Self::centre) is on. This aliased pixel-cell behavior is independent of
+///    [`small_tip_crosshair_arms`](BrushCursorOptions::small_tip_crosshair_arms).
 /// 5. Otherwise Normal Brush Tip draws the 50 % outline (`normal_radius`, the `normal` rings), Full Size Brush Tip
 ///    the full reach (`full_radius`, the `full` rings), mapped through the [`pose`](Self::pose) and then the view
 ///    (zoom, rotation, flip, pixel aspect). A round tip under an upright pose and an isotropic view is a circle;
@@ -100,8 +117,9 @@ impl BrushCursorOptions {
 ///    [`BrushCursorOptions::outline_weight`].
 /// 6. A circle or an outline narrower than [`PaintedCursor::SMALL_TIP`] across (its farthest point nearer than half
 ///    that to the hotspot) of a tip whose diameter on screen is also under it: a [`SmallTip`](PaintedCursor::SmallTip), the outline (at least a
-///    [`SMALL_TIP_DOT`](PaintedCursor::SMALL_TIP_DOT) dot) inside four crosshair arms that leave it clear, as the
-///    reference application shows a tip too small to read (photocraft#13602). A non-finite outline: the crosshair.
+///    [`SMALL_TIP_DOT`](PaintedCursor::SMALL_TIP_DOT) dot) inside four crosshair arms. An app may opt out of those
+///    fallback arms for sampled round or traced outlines with [`BrushCursorOptions::small_tip_crosshair_arms`], retaining a visible outline. A non-finite
+///    outline: the crosshair.
 ///
 /// A [`badge`](Self::badge) rides on whichever pointer rules 1 to 6 give: in the Standard icon's own slot, beside the
 /// crosshair or a small tip, centred on the hotspot inside a circle or an outline; the hidden pointer of a pixel tip has none. A
@@ -280,13 +298,13 @@ impl<'a> BrushCursor<'a> {
         }
         // An outline with nothing to draw (no ring of two points or more) still shows the least dot.
         if !rings.iter().any(|ring| ring.len() >= 2) {
-            return small_tip(Vec::new(), NO_LENGTH).weighted(options.outline_weight).marked(false, self.badge).toned(self.tone);
+            return self.small_outline(Vec::new(), NO_LENGTH, options);
         }
         // The tip's own size decides, not only the ring: a soft tip's Normal ring lies well inside a tip that is
         // readable on screen.
         let reach = extent.max(semi_major(unit_axes));
         if reach < PaintedCursor::SMALL_TIP / 2.0 || extent <= NO_LENGTH {
-            return small_tip(rings, extent).weighted(options.outline_weight).marked(false, self.badge).toned(self.tone);
+            return self.small_outline(rings, extent, options);
         }
         let mut rings = rings;
         if let Some(radius) = self.inner_ring {
@@ -308,6 +326,15 @@ impl<'a> BrushCursor<'a> {
         PaintedCursor::outline(rings).weighted(options.outline_weight).marked(self.centre, self.badge).toned(self.tone)
     }
 
+    /// The sampled outline fallback, with an opt-in outline-only form; pixel-cell cursor behavior is separate.
+    fn small_outline(&self, rings: Vec<Vec<Pos2>>, extent: f32, options: &BrushCursorOptions) -> PaintedCursor {
+        if options.small_tip_crosshair_arms {
+            return small_tip(rings, extent).weighted(options.outline_weight).marked(false, self.badge).toned(self.tone);
+        }
+        let rings = visible_small_tip(rings, extent).0;
+        PaintedCursor::outline(rings).weighted(options.outline_weight).marked(self.centre, self.badge).toned(self.tone)
+    }
+
     /// The aliased tip's cell as a canvas control, for the tool to show beside the hidden pointer; `None` for another
     /// outline.
     pub fn tip_cell(&self) -> Option<TipCell> {
@@ -321,16 +348,22 @@ impl<'a> BrushCursor<'a> {
 /// The small tip of `rings`, whose farthest point lies `extent` points from the pointer: rings smaller than the least dot
 /// grow to it about the pointer, and none (a zero tip) are the dot.
 fn small_tip(rings: Vec<Vec<Pos2>>, extent: f32) -> PaintedCursor {
+    let (rings, extent) = visible_small_tip(rings, extent);
+    PaintedCursor::small_tip(rings, extent)
+}
+
+/// The rings and reach after growing an unreadable tip to the least visible dot, without adding cursor arms.
+fn visible_small_tip(rings: Vec<Vec<Pos2>>, extent: f32) -> (Vec<Vec<Pos2>>, f32) {
     let dot = PaintedCursor::SMALL_TIP_DOT;
     if extent <= NO_LENGTH {
-        return PaintedCursor::small_tip(vec![ellipse(Pos2::ZERO, [Vec2::X * dot, Vec2::Y * dot])], dot);
+        return (vec![ellipse(Pos2::ZERO, [Vec2::X * dot, Vec2::Y * dot])], dot);
     }
     if extent >= dot {
-        return PaintedCursor::small_tip(rings, extent);
+        return (rings, extent);
     }
     let grow = dot / extent;
     let rings = rings.into_iter().map(|ring| ring.into_iter().map(|p| Pos2::ZERO + p.to_vec2() * grow).collect()).collect();
-    PaintedCursor::small_tip(rings, dot)
+    (rings, dot)
 }
 
 /// `v` if it is a finite size, else 0; negative sizes count as 0.
