@@ -21,6 +21,9 @@ pub struct Diagram {
     /// Font size, in points, set for every node's text; none = sized automatically, all alike.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font_size: Option<f64>,
+    /// Font colour set for every node's text; none = the colours the graphic's style gives.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_color: Option<crate::style::ColorRef>,
     /// The group's shapes are the file's drawing, not generated from `nodes`: text typed into them
     /// isn't mapped back to nodes (the first outline edit regenerates them).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
