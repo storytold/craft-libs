@@ -1195,7 +1195,12 @@ fn photoshop_resources_with_dpi(resources: &[u8], dpi: Option<(f32, f32)>, embed
             Some((header, data, size, end))
         })();
         let Some((header, data, size, end)) = parsed else {
-            if embed_metadata {
+            // A cut-short resource that starts a stale picture is dropped too: what is left of it
+            // still holds part of the old image.
+            let stale = resources
+                .get(i..i + 6)
+                .is_some_and(|h| &h[..4] == b"8BIM" && PHOTOSHOP_STALE_PICTURE_RESOURCES.contains(&u16::from_be_bytes([h[4], h[5]])));
+            if embed_metadata && !stale {
                 out.extend_from_slice(&resources[i..]);
             }
             return out;

@@ -189,6 +189,23 @@ fn stale_picture_resources_are_dropped() {
     assert_eq!(decode(&bytes).unwrap().meta.photoshop_resources.as_deref(), Some(sampler.as_slice()));
 }
 
+/// A thumbnail or EXIF-copy resource cut short at the end of the block (its declared size runs
+/// past the data) is dropped too: what is left of it still holds part of the old picture.
+#[test]
+fn cut_short_stale_picture_resource_is_dropped() {
+    let mut img = synth(9, 7, ChannelLayout::Rgb, SampleType::U8, 5, 0.3);
+    let iptc = resource(1028, b"IPTC");
+    let marker = b"STALE-THUMBNAIL-BYTES";
+    for id in [1033, 1036, 1058] {
+        let mut cut = resource(id, marker);
+        cut.truncate(cut.len() - 8);
+        img.meta.photoshop_resources = Some([iptc.clone(), cut].concat());
+        let bytes = encode(&img, Format::Jpeg, &EncodeOptions::default()).unwrap();
+        assert!(!bytes.windows(8).any(|w| w == &marker[..8]), "resource {id}");
+        assert_eq!(decode(&bytes).unwrap().meta.photoshop_resources.as_deref(), Some(iptc.as_slice()));
+    }
+}
+
 /// A ResolutionInfo (1005) resource at `ppi` both ways, in pixels per inch.
 fn resolution_info(ppi: f32) -> Vec<u8> {
     resolution_info_with_units(ppi, 1)
