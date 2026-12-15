@@ -892,6 +892,7 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
         pages.first = Some(unstated_page(paper));
     }
     styles.read(&content, true);
+    styles.resolve_relative_sizes();
     let settings = read_entry(&mut z, "settings.xml");
     // Where tab stops are measured from: as the document's settings say (LibreOffice's own), else
     // the margin, as Word (the standard ties it only to indexes, §19.512.3).
@@ -1019,7 +1020,7 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
         outline: styles.outline.clone(),
         kern: styles.default_kern,
         widows: styles.stated_widows(),
-        scripts: styles.default_scripts.clone(),
+        scripts: styles.document_scripts(),
         default_lang: styles.document_lang(),
         default_tab: styles.default_tab,
         tabs_from_indent: styles.tabs_from_indent,
@@ -1166,11 +1167,16 @@ pub fn import_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> 
             k.keep_file(path, bytes);
         }
         k.section_masters = section_masters;
+        // Which of the file's styles became which of the document's (by kept key): a save names
+        // an edited style's definition, parent and next style by the file's names for them.
+        let paras = named_odt.iter().map(|n| (format!("common:{n}"), super::styles::style_id(n)));
+        let texts = char_styles.iter().map(|(n, id)| (format!("common:{n}|text"), id.clone()));
+        k.style_ids = paras.chain(texts).collect();
     }
     doc.seal_kept();
-    let (fp, pages) = (craft_wordmodel::kept::styles_fingerprint(&doc), craft_wordmodel::kept::pages_fingerprint(&doc));
+    let (prints, pages) = (super::package::style_prints(&doc), craft_wordmodel::kept::pages_fingerprint(&doc));
     if let Some(k) = doc.kept.get_mut() {
-        (k.styles_fp, k.pages_fp) = (Some(fp), Some(pages));
+        (k.style_prints, k.pages_fp) = (prints, Some(pages));
     }
     Ok(doc)
 }

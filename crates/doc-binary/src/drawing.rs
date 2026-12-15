@@ -182,8 +182,16 @@ fn spa_float(flags: u16, p: &crate::officeart::Props) -> Float {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many shapes [`leaf`] has built on this thread, for tests that bound the reader's work.
+    pub(crate) static LEAVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// One shape as a picture or a drawn shape, `w` × `h` points.
 fn leaf(sp: &Sp, w: f32, h: f32, float: Float, b: &Build, pics: &mut Pictures) -> Option<InlineObject> {
+    #[cfg(test)]
+    LEAVES.with(|n| n.set(n.get() + 1));
     let p = &sp.props;
     if let Some(pib) = p.pib {
         let media = pics.bse(pib, b.bstore, b.delay)?;
@@ -277,7 +285,7 @@ fn members_into(nodes: &[Node], t: (f32, f32, f32, f32), depth: usize, b: &Build
                 let float = Float { rot: sp.props.rot, flip_h: sp.flip_h(), flip_v: sp.flip_v(), ..Float::default() };
                 let (w, h) = (fit(ew * sx).max(0.0), fit(eh * sy).max(0.0));
                 if let Some(obj) = leaf(sp, w, h, float, b, pics) {
-                    out.push(GroupChild { x: fit(x0 + ox * sx), y: fit(y0 + oy * sy), obj });
+                    out.push(GroupChild { link: None, x: fit(x0 + ox * sx), y: fit(y0 + oy * sy), obj });
                 }
             }
         }
