@@ -208,4 +208,13 @@ fn switching_away_from_a_modified_set_asks_to_save_first() {
     assert_ne!(rig.bindings("file.save"), ["F2"], "Other has its own shortcuts");
     rig.choose("Set:", "Mine Copy");
     assert_eq!(rig.bindings("file.save"), ["F2"], "the copy holds the edits");
+
+    rig.choose("Set:", "Mine");
+    edit(&mut rig);
+    rig.choose("Set:", "Other");
+    rig.answer("Yes");
+    let name = rig.named("Name:", Role::TEXT_INPUT);
+    assert_eq!(rig.fixture.tree().value_of(name.node), Some("Mine Copy 2"), "the offered name is not already taken");
+    rig.answer("Create");
+    assert_eq!(rig.active_set().as_deref(), Some("Other"), "the offered name is accepted as it stands");
 }

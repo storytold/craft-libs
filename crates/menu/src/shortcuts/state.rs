@@ -1248,6 +1248,8 @@ impl DialogState {
         let excess = copy.chars().count().saturating_sub(MAX_SET_NAME);
         let base: String = set.chars().take(set.chars().count().saturating_sub(excess)).collect();
         let name = fill!(env, set_copy_name, ("set", &base));
+        // Offer a free name ("Mine Copy 2") when the plain copy name is already used.
+        let name = env.sets.as_ref().and_then(|(p, b)| p.unique(&name, b).ok()).unwrap_or(name);
         self.set_form = Some(SetForm { kind: SetFormKind::SaveCopyAndSwitch { target }, name, focus: true });
     }
 

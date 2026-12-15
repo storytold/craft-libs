@@ -390,7 +390,7 @@ impl Profiles {
     }
 
     /// `base`, or `base 2`, `base 3`… cut to fit [`MAX_SET_NAME`].
-    fn unique(&self, base: &str, builtins: &Builtins) -> Result<String, ProfileError> {
+    pub fn unique(&self, base: &str, builtins: &Builtins) -> Result<String, ProfileError> {
         if self.sets.len() >= MAX_SETS {
             return Err(ProfileError::TooMany);
         }
