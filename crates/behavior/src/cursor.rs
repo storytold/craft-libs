@@ -298,6 +298,12 @@ pub enum PaintedCursor {
         /// The art turns about its hotspot to point along this direction; `None` is the base art.
         toward: Option<Vec2>,
     },
+    /// A hollow arrow with the anchor square beside it.
+    #[non_exhaustive]
+    AnchorSelection {
+        /// Whether the square is filled.
+        selected: bool,
+    },
     /// A black arrow with a white outline and its tip on the hotspot, independent of the theme.
     BlackArrow,
     /// An I-beam across a path with a filled triangle toward each grabbable side.
@@ -434,6 +440,11 @@ impl PaintedCursor {
     /// An arrow with its tip on the hotspot, hollow when `hollow`.
     pub const fn arrow(hollow: bool) -> Self {
         PaintedCursor::Arrow { hollow, toward: None }
+    }
+
+    /// A hollow arrow with a filled square for a selected anchor, or an outlined square otherwise.
+    pub const fn anchor_selection(selected: bool) -> Self {
+        PaintedCursor::AnchorSelection { selected }
     }
 
     /// A solid arrow turned about its hotspot to point along `dir`.

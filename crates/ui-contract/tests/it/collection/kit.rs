@@ -235,6 +235,12 @@ impl<'a> List<'a> {
         self
     }
 
+    /// The ends of the docked bar's thumb zoom the rows, so the bar always shows.
+    pub fn zooms_rows(mut self) -> Self {
+        self.items = self.items.docked_bar(true).bar_zooms(true);
+        self
+    }
+
     /// Reset the list's unbound scroll when its containing overlay opens.
     pub fn reset_scroll_on_open(mut self, on: bool) -> Self {
         self.items.reset_scroll_on_open = on;

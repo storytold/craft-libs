@@ -452,8 +452,7 @@ impl Header {
         self.cells.clear();
         self.headless = false;
         if self.height <= 0.0 {
-            self.headless_parts(pcx, offset, area);
-            return;
+            self.headless_parts(pcx, offset, area);            return;
         }
         let view = Rect::from_min_size(area.min, Vec2::new(area.width(), self.height));
         self.view = Some(view);
@@ -536,8 +535,7 @@ impl Header {
     /// Step 7 with the header row off: a resizable column keeps its resize grip, a full-height one at its end edge
     /// over the rows, with the same part, drag and events as the header's. The columns have no header parts, so they
     /// take no focus; the `Resize` command works on the first resizable column while the collection holds focus.
-    fn headless_parts<C: Component>(&mut self, pcx: &mut PartsCx<'_, C>, offset: f32, area: Rect) {
-        self.view = None;
+    fn headless_parts<C: Component>(&mut self, pcx: &mut PartsCx<'_, C>, offset: f32, area: Rect) {        self.view = None;
         self.room = None;
         if !self.specs.iter().any(|spec| spec.resizable) {
             return;

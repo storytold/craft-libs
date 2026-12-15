@@ -96,6 +96,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let name = cx.label();
         let step = self.step.filter(|_| self.snap_popup_slider).map(|step| self.to_stored(step));
         let (rule, scale) = (self.rule(), self.scale);
+        let tooltip = self.popup_slider_tooltip.clone();
         let places = self.commit_places().filter(|_| !self.round_trip_f32 || self.whole_only);
         let restores = self.popup_slider_escape == PopupSliderEscape::Restore;
         // With `PopupSliderEscape::Restore`, Enter closes the slider as a press outside does, keeping the value.
@@ -109,7 +110,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             .map(|places| self.to_stored(10f64.powi(-i32::try_from(places).unwrap_or(i32::MAX))))
             .filter(|grid| step.is_none_or(|step| !stops_on_grid(step, range, *grid)));
         let edit = ui.show(popup, overlay, |ui, _| {
-            let slider = Slider::new(Bind::bound(&mut shown), range.clone()).label(name.clone());
+            let mut slider = Slider::new(Bind::bound(&mut shown), range.clone()).label(name.clone());
+            if let Some(tooltip) = &tooltip {
+                slider = slider.thumb_tooltip(tooltip.clone());
+            }
             let slider = match grid {
                 Some(grid) => slider.pointer_model_step(grid),
                 None => slider,

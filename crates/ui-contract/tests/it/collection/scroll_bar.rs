@@ -92,6 +92,30 @@ fn a_list_that_fits_keeps_its_rows_under_the_whole_width() {
     assert!((right - rect.max.x).abs() < SLACK, "the rows reach the list's end edge: {right} in {rect:?}");
 }
 
+/// A list whose bar zooms its rows keeps the bar, even when the rows fit the view: a zoom bar that
+/// is zoomed out to fit must stay, or there is no way to zoom back in.
+#[trial]
+fn a_zooming_list_keeps_its_bar_when_its_rows_fit() {
+    let mut frames = Frames::new();
+    let (rect, shown, lane) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), Cell::new(0.0));
+    let mut show = |ui: &mut Ui| {
+        lane.set(lane_of(ui));
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let response = List::new(SelectMode::Single).zooms_rows().id_salt("zoombar").show_items(ui, &Count(2), &mut |_, _| Row::new());
+            rect.set(response.response.rect);
+            *shown.borrow_mut() = response.shown.iter().map(|row| row.rect).collect();
+        });
+    };
+    frames.idle(3, &mut show);
+    let rows = shown.borrow().clone();
+    assert_eq!(rows.len(), 2, "the rows fit the view: {rows:?}");
+    let shapes = frames.frame_shapes(&mut show);
+    let track = track_of(&shapes, lane.get());
+    assert!(track.is_positive(), "the bar paints a track: {shapes:?}");
+    let thumb = thumb_of(&shapes, lane.get());
+    assert!(thumb.is_positive(), "the bar paints a thumb: {shapes:?}");
+}
+
 /// The bar of a list is the same width at rest and under the pointer: the row's end edge does not move when the
 /// pointer comes near it.
 #[trial]
