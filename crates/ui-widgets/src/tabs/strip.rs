@@ -937,6 +937,33 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
         width + gap * count.saturating_sub(1) as f32
     }
 
+    /// The least width the strip takes to show every tab of `tabs` with none in the overflow menu, the tab at `shown`
+    /// being the one shown: under a fit that shrinks tabs, each tab at the least the fit shrinks it to (the shown tab
+    /// whole where the fit keeps its width); under any other fit, [`ideal_width`](Self::ideal_width). A measure that
+    /// runs nothing, as `ideal_width` is, so a host that shares a line with the strip can leave the tabs the room to
+    /// shrink before any overflows.
+    pub fn shrunk_width<'r>(&self, ui: &egui::Ui, tabs: impl IntoIterator<Item = Tab<'r>>, shown: Option<usize>) -> f32 {
+        let env = crate::runtime::env::Env::of(ui);
+        let look = env.get::<super::DocumentTabLook>();
+        let FitMode::Shrink { keep_selected } = self.kind.fit_mode_for(look, self.panel_look) else { return self.ideal_width(ui, tabs) };
+        if pitch(self.kind, self.width, &env.tokens).is_some() || even(self.kind, self.width) {
+            return self.ideal_width(ui, tabs);
+        }
+        let gap = tab_gap(self.kind, self.width, look, &env.tokens);
+        let widths: Vec<(f32, f32)> = tabs
+            .into_iter()
+            .map(|tab| {
+                let mut tab = Collection::dress(self, tab, &RowState::default());
+                (tab.measure_in(ui, craft_behavior::Proposal::Ideal).x, tab.measure_in(ui, craft_behavior::Proposal::Min).x)
+            })
+            .collect();
+        // The fit shrinks every tab to one common least, the widest of the tabs' own.
+        let minimum = widths.iter().map(|&(_, least)| least).fold(0.0, f32::max);
+        let tabs: f32 =
+            widths.iter().enumerate().map(|(at, &(ideal, _))| if keep_selected && Some(at) == shown { ideal } else { ideal.min(minimum) }).sum();
+        strip_lead(self.kind, self.width, &env.tokens) + tabs + gap * widths.len().saturating_sub(1) as f32
+    }
+
     /// With `wheel_selects`, the wheel's whole notches step the shown tab through the tabs in the source's order:
     /// down to later tabs, up to earlier ones. The scroll short of a notch is kept for the next pass, so a trackpad's
     /// small deltas add up; it is dropped when the scroll reverses, when the strip stops at an end, and when the

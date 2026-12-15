@@ -993,13 +993,22 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                     // none, and handing that forward made every real run's width a change, a discard pass each frame.
                     (Some(hook), Some((share, when))) => {
                         let listed = strip_tabs(self.panels.as_slice(), self.closable);
-                        let tabs_ideal = panel_strip(Label::default(), self.tab_look)
-                            .ideal_width(ui, listed.iter().map(|tab| strip_tab(&tab.key, Some(tab), &marks, &keys, &env)));
+                        let strip = panel_strip(Label::default(), self.tab_look);
+                        let dressed = || listed.iter().map(|tab| strip_tab(&tab.key, Some(tab), &marks, &keys, &env));
+                        let tabs_ideal = strip.ideal_width(ui, dressed());
+                        let shown_key = shown_tab(self.panels.as_slice(), self.active);
+                        let shown_at = listed.iter().position(|tab| tab.key == shown_key);
+                        // A whole point up, so no rounding of the line leaves the strip a hair short of its least.
+                        let tabs_least = strip.shrunk_width(ui, dressed(), shown_at).ceil();
                         let line_width = line_rect.width();
-                        let width = match when {
+                        let held = match when {
                             HeaderShare::Always => line_width * share,
                             _ => (line_width - tabs_ideal - gap).max(line_width * share).min(line_width),
                         };
+                        // The tabs shrink before any overflows: where every tab fits at its least, the items give up
+                        // the room of their share the tabs need. Where even that does not fit, the items keep it.
+                        let beside_least = line_width - tabs_least - gap;
+                        let width = if beside_least >= 0.0 { held.min(beside_least) } else { held };
                         let room = craft_behavior::Flow::new(line_rect, rtl).take_end(width).0;
                         ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
                             Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| items().fill_width().show(ui, |ui, _| hook.run(ui, cx)))

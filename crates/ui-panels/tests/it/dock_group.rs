@@ -406,6 +406,38 @@ fn a_capped_end_placed_header_keeps_to_its_share_with_few_tabs() {
     assert!(item.right() <= menu.left() + 0.5, "the end items {item:?} are before the panel menu button {menu:?}");
 }
 
+// A narrow group whose end items want more than the line: the tabs shrink before any overflows, the items giving up the
+// part of their share the shrunk tabs need, so both tabs show (LoopCraft's tiled column, the playlist's tools after its
+// tabs).
+#[trial]
+fn an_end_placed_header_shrinks_its_tabs_before_they_overflow() {
+    use craft_ui::docking::HeaderPlace;
+    let (names, share) = (["Playlist", "Piano roll"], 0.7);
+    let item = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&item);
+    let panels = tabs_of(&[1, 2], &names);
+    let mut fixture = Fixture::new(move |ui| {
+        let seen = Rc::clone(&seen);
+        let group =
+            DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).menu(panel_rows).header_place(HeaderPlace::end(share));
+        // The items take all the room they are given, as a row of tools wider than the line does.
+        let group = group.extra(move |ui, _| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 12.0), egui::Sense::hover());
+            seen.set(rect);
+        });
+        // A line where the tabs at their ideal widths need more than the items' share leaves them.
+        let _ = group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(420.0, 300.0)), |_, _| ());
+    });
+    fixture.settle();
+    let tabs: Vec<Rect> = names.iter().filter_map(|name| fixture.by_label(name)).map(|tab| tab.rect).collect();
+    assert_eq!(tabs.len(), names.len(), "both tabs show, shrunk, with none in the overflow menu");
+    let item = item.get();
+    assert!(item.width() > 0.0, "the end items still show: {item:?}");
+    for tab in &tabs {
+        assert!(tab.right() <= item.left() + 0.5, "the tab {tab:?} is before the end items {item:?}");
+    }
+}
+
 // A header whose end items fill their share settles: once it has, each frame runs one pass, as a frame with nothing
 // new does, whether the items are held to their share always or only where the tabs need the room.
 #[trial]
