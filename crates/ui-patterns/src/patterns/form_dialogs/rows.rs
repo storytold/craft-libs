@@ -1261,11 +1261,7 @@ impl<'p> Pass<'p> {
                 }
                 .range(range.clone())
                 .popup_slider(range.clone())
-                .popup_slider_place(if option.popup_slider_under_thumb {
-                    PopupSliderPlace::UnderThumb
-                } else {
-                    PopupSliderPlace::FieldAligned
-                })
+                .popup_slider_place(if option.popup_slider_under_thumb { PopupSliderPlace::UnderThumb } else { PopupSliderPlace::FieldAligned })
                 .popup_slider_close_on_enter(option.popup_slider_close_on_enter)
                 .snap_popup_slider(set_step.is_some())
                 .scrub_by_label();
