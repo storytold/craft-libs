@@ -513,7 +513,7 @@ fn unix_name(mime: &str) -> Option<&str> {
 /// each protocol prepares its own way.
 fn offer_part<'a>(content: &Content<'a>, files: &mut Option<UnixOffer<'static>>) -> Result<UnixOffer<'a>, ClipboardError> {
     Ok(match content {
-        Content::Bytes { mime, data } => unix_name(*mime).map(|name| (name, data.to_vec())).into_iter().collect(),
+        Content::Bytes { mime, data } => unix_name(mime).map(|name| (name, data.to_vec())).into_iter().collect(),
         Content::Picture(Picture { png: Some(png), .. }) => vec![(PNG, png.to_vec())],
         Content::Picture(Picture { pixels: Some(pixels), png: None }) => vec![(PNG, encode_png(pixels)?)],
         Content::Picture(Picture { pixels: None, png: None }) => Vec::new(),
