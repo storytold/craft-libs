@@ -39,13 +39,23 @@ impl PageKey {
         device / ppp
     }
 
-    /// [`small_step`](Self::small_step) for each axis of `view` on a screen of `pixels_per_point`: sideways (`x`) at
-    /// the view's zoom times its pixel aspect, the width a document pixel is drawn at, and up and down (`y`) at its
-    /// zoom, so a Shift step is [`SMALL_STEP`](Self::SMALL_STEP) document pixels either way. An aspect that is not a
-    /// positive number counts as 1, as the view draws it.
+    /// [`small_step`](Self::small_step) for each screen axis of `view` on a screen of `pixels_per_point`: sideways (`x`)
+    /// and up and down (`y`), each at the screen length of one document pixel along that axis, so a Shift step is
+    /// [`SMALL_STEP`](Self::SMALL_STEP) document pixels either way at any zoom, rotation and pixel aspect (up to the
+    /// rounding to whole device pixels). Upright, a document pixel is drawn `zoom × aspect` wide and `zoom` tall; a
+    /// quarter turn swaps the two. A zoom that is not a positive number steps one device pixel each way.
     pub fn small_steps(view: &CanvasView, pixels_per_point: f32) -> Vec2 {
-        let aspect = if view.aspect.is_finite() && view.aspect > 0.0 { view.aspect } else { 1.0 };
-        Vec2::new(Self::small_step(view.zoom * aspect, pixels_per_point), Self::small_step(view.zoom, pixels_per_point))
+        if !(view.zoom.is_finite() && view.zoom > 0.0) {
+            let step = Self::small_step(view.zoom, pixels_per_point);
+            return Vec2::splat(step);
+        }
+        // Screen points per document pixel along a screen axis: one point along it crosses `|unmap_vec|` document
+        // pixels. A length of zero or one that is not finite gives a zoom `small_step` steps one device pixel at.
+        let along = |axis: Vec2| {
+            let d = view.unmap_vec(axis);
+            1.0 / d.x.hypot(d.y)
+        };
+        Vec2::new(Self::small_step(along(Vec2::X), pixels_per_point), Self::small_step(along(Vec2::Y), pixels_per_point))
     }
 
     /// Photoshop's page keys for the move a focused canvas took: Page Up and Page Down scroll a canvas height minus
