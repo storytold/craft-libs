@@ -328,6 +328,8 @@ pub struct ColorPickerDialog {
     /// The request asked to open on the Color Swatches view ([`ColorRequest::on_swatches`]); it wins over the
     /// remembered view, once.
     on_swatches: bool,
+    /// Whether the hex fields also take `0x` digits, `rgb(r, g, b)` and three channel values.
+    hex_notations: bool,
     /// [`external`](Self::external).
     external: bool,
 }
@@ -339,6 +341,7 @@ struct TabbedBody<'a> {
     words: &'a ColorPickerDialogWords,
     standard: Option<&'a StandardColors>,
     compare: Option<Mixed<PickedColor>>,
+    hex_notations: bool,
     /// The compare block's current half shows no colour and restores nothing.
     no_current: bool,
 }
@@ -438,7 +441,8 @@ impl TabbedBody<'_> {
         let mut picker = ColorPicker::new(self.title.clone(), Bind::bound_mixed(held))
             .layout(ColorPickerLayout::Compact)
             .models(models)
-            .shown_model(Bind::bound(&mut model));
+            .shown_model(Bind::bound(&mut model))
+            .hex_notations(self.hex_notations);
         if let Some(compare) = self.compare {
             picker = picker.compare(compare).compare_none(self.no_current);
         }
@@ -516,6 +520,7 @@ impl ColorPickerDialog {
             standard: None,
             tab: None,
             on_swatches: false,
+            hex_notations: false,
         }
     }
 
@@ -664,6 +669,14 @@ impl ColorPickerDialog {
             self.restored_swatch = false;
         }
         self.working_rgb = Some(Box::new(model));
+        self
+    }
+
+    /// Whether the hex fields also take a colour written as `0x` digits, `rgb(r, g, b)` or three channel values, as
+    /// WordCraft's custom colour field did; off by default.
+    #[must_use]
+    pub fn hex_notations(mut self, on: bool) -> ColorPickerDialog {
+        self.hex_notations = on;
         self
     }
 
@@ -1119,6 +1132,7 @@ impl StackDialog for ColorPickerDialog {
         let arm = self.sampling.then_some(self.canvas).flatten();
         let keep_open = self.canvas;
         let screen = self.eyedropper && full && env.view().shell().caps.contains(Caps::SCREEN_CAPTURE);
+        let hex_notations = self.hex_notations;
         // The Full picker keeps a cell for the buttons; the tabbed body has none, so they stand in the side column, as in
         // Word's Colors dialog.
         let place = if full { ButtonPlace::Body } else { ButtonPlace::Side };
@@ -1183,6 +1197,7 @@ impl StackDialog for ColorPickerDialog {
                         standard: standard.as_ref(),
                         compare: compare_with,
                         no_current: *no_current,
+                        hex_notations,
                     };
                     body.show(ui, &mut *memory, &mut held);
                     return;
@@ -1216,6 +1231,7 @@ impl StackDialog for ColorPickerDialog {
                     .warnings(warnings)
                     .eyedropper(screen)
                     .eyedropper_busy(busy)
+                    .hex_notations(hex_notations)
                     .focus_lab_lightness(*focus_lab_lightness)
                     .lab_values_as_shown(*lab_values_as_shown);
                 if let Some(sampled) = sampled {

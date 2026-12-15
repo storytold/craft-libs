@@ -159,7 +159,7 @@ impl Component for TitleFace {
                 picture: None,
                 trail: None,
                 loading: false,
-                mnemonic: None,
+                mnemonic: self.mnemonic,
                 align: crate::primitives::HAlign::Center,
                 chord: None,
                 detail: None,
@@ -438,12 +438,23 @@ impl<'a> MenuBar<'a> {
         if shown == 0 { words.bar_all.as_str().to_owned() } else { words.bar_more.as_str().to_owned() }
     }
 
-    /// Each title's width as its face measures, the face height, and the width of the "…" title, each with the gap
+    /// Each title's widest plain or marked face, the face height, and the width of the "…" title, each with the gap
     /// after it ([`Self::gap`]).
     fn widths(&self, cx: &MeasureCx<'_, Self>) -> (Vec<f32>, f32, f32) {
         let texts = self.texts(&cx.env);
         let gap = Self::gap(cx);
-        let sizes: Vec<Vec2> = texts.iter().map(|(text, _)| cx.face(Self::face(text, false, None))).collect();
+        let sizes: Vec<Vec2> = texts
+            .iter()
+            .map(|(text, mark)| {
+                let plain = cx.face(Self::face(text, false, None));
+                let marked = if self.keyboard {
+                    mark.and_then(|(_, index)| index).map_or(plain, |index| cx.face(Self::face(text, false, Some(index))))
+                } else {
+                    plain
+                };
+                Vec2::new(plain.x.max(marked.x), plain.y.max(marked.y))
+            })
+            .collect();
         let more = cx.face(Self::face(&Self::more_text(&cx.env.words::<MenuWords>(), 1), false, None));
         let height = sizes.iter().map(|size| size.y).fold(more.y, f32::max);
         (sizes.iter().map(|size| size.x + gap).collect(), height, more.x + gap)

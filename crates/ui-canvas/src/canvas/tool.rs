@@ -247,8 +247,8 @@ pub(crate) struct ToolRequests {
     pub(crate) pan: Option<bool>,
     /// A valid discrete Zoom click, including a source view that is already at its limit.
     pub(crate) zoom_step: Option<super::ViewZoomStep>,
-    /// Rows the Show Transformation Values gate never silences, from [`ToolContext::hud`].
-    pub(crate) hud: Option<Vec<(Label, String)>>,
+    /// Rows the Show Transformation Values gate never silences, from [`ToolContext::hud`] or [`ToolContext::hud_at`].
+    pub(crate) hud: Option<HudRequest>,
     /// The content a tool handed to a drag session, from [`ToolContext::start_drag`].
     pub(crate) drag: Option<DragRequest>,
     /// The pointer tip, from [`ToolContext::tip`].
@@ -262,6 +262,9 @@ pub(crate) struct DragRequest {
     pub(crate) also: Option<Arc<dyn Any + Send + Sync>>,
     pub(crate) preview: DragPreview,
 }
+
+/// A hud's rows and the screen point they sit beside instead of the pointer, from [`ToolContext::hud_at`].
+pub(crate) type HudRequest = (Vec<(Label, String)>, Option<Pos2>);
 
 /// What a tool sees and may ask for during a call.
 #[non_exhaustive]
@@ -722,7 +725,13 @@ impl<'a> ToolContext<'a> {
     /// Labelled values to show beside the pointer this pass, never gated by Show Transformation Values (brush size
     /// readouts). The last request of a pass wins. A hud asked for in the same pass as a readout replaces it.
     pub fn hud(&mut self, rows: Vec<(Label, String)>) {
-        self.requests.hud = Some(rows);
+        self.requests.hud = Some((rows, None));
+    }
+
+    /// [`hud`](Self::hud) beside the screen point `at` instead of the pointer: values tied to a place that stays put
+    /// while the pointer moves, such as a brush resize's circle.
+    pub fn hud_at(&mut self, at: Pos2, rows: Vec<(Label, String)>) {
+        self.requests.hud = Some((rows, Some(at)));
     }
 
     /// Hands `payload` to a drag session shown with `preview`: the content of the gesture the tool runs. The gesture
@@ -966,6 +975,13 @@ pub trait CanvasTool {
         true
     }
 
+    /// The image area for drag autoscroll on pointer moves and release, instead of on the pass clock.
+    /// The host steps outside this area and delivers the drag with the resulting view, including a final drag if
+    /// release scrolls. Default: no event-driven autoscroll.
+    fn pointer_autoscroll_area(&self, _view: Rect, _env: &Env) -> Option<Rect> {
+        None
+    }
+
     /// Whether, in its state after [`each_pass`](Self::each_pass), the tool asks the app to scroll the view while the
     /// pointer hovers near the canvas edge with no button down (a Polygonal Lasso with its outline open, whose rubber band
     /// follows the pointer). While it does, the host calls `hover` in every pass the pointer stays in the edge band,
@@ -1069,6 +1085,10 @@ impl<T: CanvasTool + ?Sized> CanvasTool for &mut T {
 
     fn autoscrolls(&self) -> bool {
         (**self).autoscrolls()
+    }
+
+    fn pointer_autoscroll_area(&self, view: Rect, env: &Env) -> Option<Rect> {
+        (**self).pointer_autoscroll_area(view, env)
     }
 
     fn autoscrolls_on_hover(&self) -> bool {

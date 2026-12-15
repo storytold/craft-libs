@@ -104,6 +104,18 @@ fn split_marks() -> SplitMarks {
     SplitMarks { video_in: Some(secs(12.0)), audio_out: Some(secs(26.0)), ..SplitMarks::default() }
 }
 
+/// Moves `playhead` to the start of each marker of `markers` that `edits` reports pressed, by its flag or its end, as a
+/// host does.
+fn seek_to_pressed(edits: &[MarkerEdit], markers: &[Marker], playhead: &mut Tick) {
+    for edit in edits {
+        if let MarkerEdit::Pressed(id) = edit
+            && let Some(marker) = markers.iter().find(|marker| marker.id == *id)
+        {
+            *playhead = marker.start;
+        }
+    }
+}
+
 /// The marker strip above the ruler over `demo`, as the timeline panel stacks them.
 fn with_markers(ui: &mut Ui, demo: &mut Demo) -> StoryOutput {
     let Demo { view, playhead, work_area, render } = demo;
@@ -111,7 +123,7 @@ fn with_markers(ui: &mut Ui, demo: &mut Demo) -> StoryOutput {
     in_view(ui, view, |ui| {
         Stack::new()
             .show(ui, |ui, _| {
-                MarkerStrip::new("Markers", &markers).show(ui);
+                seek_to_pressed(&MarkerStrip::new("Markers", &markers).show(ui).edits, &markers, playhead);
                 ruler(Bind::bound(&mut *playhead), *work_area, render).show(ui)
             })
             .inner
@@ -135,7 +147,9 @@ fn markers_in_the_ruler(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
                 Stack::new()
                     .show(ui, |ui, _| {
                         let strip = MarkerStrip::new("Markers", &markers);
-                        RulerWithMarkers::new(strip, ruler(Bind::bound(&mut *playhead), *work_area, render)).show(ui).1
+                        let (strip, shown) = RulerWithMarkers::new(strip, ruler(Bind::bound(&mut *playhead), *work_area, render)).show(ui);
+                        seek_to_pressed(&strip.edits, &markers, playhead);
+                        shown
                     })
                     .inner
             })
@@ -168,14 +182,7 @@ fn monitor(ui: &mut Ui, data: &mut StoryData, view: TimeView, marks: (Option<Tic
         Stack::new()
             .show(ui, |ui, _| {
                 if with_markers {
-                    // A press on a marker, its flag or its end, seeks to its start, as a host does.
-                    for edit in MarkerStrip::new("Markers", &markers).show(ui).edits {
-                        if let MarkerEdit::Pressed(id) = edit
-                            && let Some(marker) = markers.iter().find(|marker| marker.id == id)
-                        {
-                            *playhead = marker.start;
-                        }
-                    }
+                    seek_to_pressed(&MarkerStrip::new("Markers", &markers).show(ui).edits, &markers, playhead);
                 }
                 let shown = TimelineRuler::new("Time ruler", Bind::bound(&mut *playhead))
                     .look(RulerLook::Monitor)

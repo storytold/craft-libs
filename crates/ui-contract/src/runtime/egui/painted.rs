@@ -127,8 +127,7 @@ pub(crate) mod elision_tests {
         ctx.set_fonts(crate::fonts::deflated_default_definitions());
         let mut laid = None;
         let mut output = ctx.run_pass(Default::default(), |ctx| {
-            laid =
-                Some(ctx.fonts_mut(|fonts| fonts.layout_no_wrap("Tra\u{2026}".to_owned(), egui::FontId::proportional(12.0), egui::Color32::WHITE)));
+            laid = Some(ctx.fonts_mut(|fonts| fonts.layout_no_wrap("Tra\u{2026}".to_owned(), egui::FontId::default(), egui::Color32::PLACEHOLDER)));
         });
         output.textures_delta.clear();
         assert!(laid.is_some(), "the pass lays out the run");

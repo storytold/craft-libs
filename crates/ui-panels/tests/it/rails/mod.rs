@@ -139,6 +139,36 @@ fn dragging_a_press_away_opens_the_flyout_and_releasing_over_a_row_picks_it() {
     assert_eq!(*dragged.selected.borrow(), [REDO], "releasing over Redo picks it and nothing else");
 }
 
+#[trial]
+fn the_flyout_highlights_the_row_under_the_opening_press() {
+    let mut held = rig(true);
+    let target = button(&held);
+    held.fixture.press(&target).advance(HELD).idle(3);
+    let redo = held.fixture.by_label("Redo").expect("the held flyout lists Redo");
+    let cut = held.fixture.by_label("Cut").expect("the held flyout lists Cut");
+    let fills = |shapes: Vec<egui::Shape>, row: &Target| {
+        shapes
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(shape) if shape.rect.contains(row.center()) && row.rect.expand(1.0).contains_rect(shape.rect) => Some(shape.fill),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let redo_idle = fills(held.fixture.frame_shapes(), &redo);
+    let cut_idle = fills(held.fixture.frame_shapes(), &cut);
+    let redo_hover = fills(held.fixture.frame_shapes_with(vec![moved(redo.center())]), &redo);
+    assert_ne!(redo_hover, redo_idle, "a held pointer over Redo paints its row highlight");
+    held.fixture.frame(vec![moved(cut.center())]);
+    let redo_after_move = fills(held.fixture.frame_shapes(), &redo);
+    let cut_hover = fills(held.fixture.frame_shapes(), &cut);
+    assert_eq!(redo_after_move, redo_idle, "the old candidate clears when the pointer leaves it");
+    assert_ne!(cut_hover, cut_idle, "the highlight follows the pointer to Cut");
+    assert!(held.selected.borrow().is_empty(), "the held press has not selected a tool");
+    held.fixture.frame(vec![craft_ui::testing::pointer::release(cut.center()), moved(redo.center())]).idle(2);
+    assert_eq!(*held.selected.borrow(), [CUT], "release selects Cut even if the pointer moves again in the same frame");
+}
+
 /// Under `FlyoutReleaseAway::StaysOpen` (FilmCraft's) a flyout opened by dragging the press away stays open when that
 /// press is released over neither the flyout nor the button: only a release over the bar or a row ends it, and the
 /// release picks and fires nothing. The default closes it (photocraft#17831; `rails::extras`).

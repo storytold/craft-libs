@@ -723,6 +723,37 @@ fn the_color_picker_dialog_stands_its_buttons_over_the_second_group_in_photoshop
     }
 }
 
+#[trial]
+fn a_picker_channel_label_scrubs_while_its_number_is_focused() {
+    let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&dialogs);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(vec2(900.0, 700.0));
+    let start = Srgba::from_hex("#607080").expect("a valid starting color");
+    dialogs.borrow_mut().open(ColorPickerDialog::foreground(start).web_colors_remembered(false));
+    fixture.settle();
+
+    let red = fixture
+        .by_role(Role::SPIN_BUTTON)
+        .into_iter()
+        .find(|target| fixture.tree().name_of(target.node) == Some("Red"))
+        .expect("the picker shows a Red field");
+    fixture.click(&red).settle();
+    assert_eq!(craft_ui::testing::access::focused_key(fixture.tree()), red.node);
+    let color = || dialogs.borrow().get::<ColorPickerDialog>().and_then(ColorPickerDialog::current).expect("the picker has a color").color;
+    fixture.drag(&red, vec2(-16.0, 0.0)).settle();
+    assert_eq!(color(), start, "dragging the focused value still selects text");
+
+    let label = fixture.texts().iter().find(|run| run.text == "R:").expect("the Red channel label is painted").rect.center();
+    fixture.drag_at(label, vec2(32.0, 0.0)).settle();
+    let scrubbed = color();
+    assert!(scrubbed.r > start.r, "dragging the label adjusts the focused channel");
+    assert_eq!([scrubbed.g, scrubbed.b], [start.g, start.b]);
+
+    fixture.click(&red).key(Key::A, Modifiers::COMMAND).type_text("106").key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(color().to_hex(), "#6a7080", "the number still accepts typed edits");
+}
+
 /// Placement belongs to the opt-in key, independently of the picker ID and its answer.
 #[trial]
 fn the_hosted_color_picker_remembers_dragged_placement_across_answers_and_clamps_it() {
@@ -1563,6 +1594,34 @@ fn the_tabbed_colors_dialog_opens_on_its_tab_and_answers_from_either_page() {
     assert!(dialogs.borrow_mut().confirm::<ColorPickerDialog>(&ctx), "OK answers");
     let answered = dialogs.borrow_mut().take::<ColorPickerDialog>().and_then(DialogResult::ok).map(|result| result.picked.color.to_hex());
     assert_eq!(answered.as_deref(), Some("#0000ff"));
+}
+
+/// Asked to (WordCraft's custom colour field), the tabbed dialog's hex field also takes a colour written as `0x` digits,
+/// `rgb(r, g, b)` or three channel values; written text that is no colour leaves the colour as it was.
+#[trial]
+fn the_hex_field_takes_written_colours_when_the_host_asks() {
+    let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&dialogs);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(vec2(900.0, 700.0));
+    fixture.host(std::sync::Arc::new(Host::builder(AppInfo { id: "picker-test", name: "Picker test", version: "0" }).build()));
+    let colour = |hex: &str| Srgba::from_hex(hex).expect("a colour");
+    dialogs.borrow_mut().open(
+        ColorPickerDialog::new("fill", "Fill", colour("#123456"))
+            .layout(ColorPickerDialogLayout::Tabbed)
+            .tab(ColorPickerTab::Custom)
+            .web_colors_remembered(false)
+            .hex_notations(true),
+    );
+    fixture.idle(6);
+    for (typed, expected) in [("0xFF8800", "#ff8800"), ("rgb(12, 34, 56)", "#0c2238"), ("336699", "#336699"), ("12, 34, 56", "#0c2238")] {
+        type_into(&mut fixture, "Hex color", typed);
+        assert_eq!(dialog_color(&dialogs).as_deref(), Some(expected), "{typed} is the colour");
+    }
+    type_into(&mut fixture, "Hex color", "rgb(1, 2)");
+    assert_eq!(dialog_color(&dialogs).as_deref(), Some("#0c2238"), "two channel values are no colour");
+    type_into(&mut fixture, "Hex color", "12.5, 34, 56");
+    assert_eq!(dialog_color(&dialogs).as_deref(), Some("#0c2238"), "a channel value with a decimal point is no colour");
 }
 
 /// The Full dialog opens with its hex field focused and selected; digits typed there and Enter commit the colour and
