@@ -61,7 +61,7 @@ impl<'a> EnvView<'a> {
     }
 
     /// The whole strip row and its layer, for focus and accessibility reveals.
-    pub(crate) fn scroll_reveal_row(&self) -> Option<(egui::Rect, egui::LayerId)> {
+    pub(crate) fn scroll_reveal_row(&self) -> Option<(egui::Rect, crate::runtime::egui::LayerId)> {
         self.scoped.scroll_reveal_row.filter(|(owner, ..)| Some(*owner) == self.scroll_owner()).map(|(_, row, layer)| (row, layer))
     }
 

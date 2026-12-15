@@ -2013,9 +2013,9 @@ impl BodyHooks<'_> {
             // Coordinate reads during sizing need the current mapping. Restore it afterward because egui keeps
             // layer transforms across frames, and a sizing run may never show the layer.
             let previous = areas::layer_to_screen(run.ctx, layer);
-            run.ctx.set_transform_layer(layer, tf);
+            areas::set_layer_to_screen(run.ctx, layer, tf);
             let took = self.run_body(run, &mut measure_layer_ui(ui, layer, body_rect), body_rect, bcx, bars, end);
-            run.ctx.set_transform_layer(layer, previous);
+            areas::set_layer_to_screen(run.ctx, layer, previous);
             return took;
         }
         if self.props.arena {

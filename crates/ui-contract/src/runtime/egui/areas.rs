@@ -262,9 +262,9 @@ fn a_fully_clipped_transformed_body_lets_the_layer_below_take_the_pointer() {
     let parent = LayerId::new(Order::Middle, crate::runtime::egui::memory::unique("under the body"));
     let layer = body_layer(parent, crate::runtime::egui::memory::unique("clipped body"));
     let at = Pos2::new(20.0, 30.0);
-    let transform = TSTransform::new(Vec2::new(30.0, 40.0), 2.0);
+    let transform = TSTransform::new(Vec2::X * 30.0 + Vec2::Y * 40.0, 2.0);
     let point = transform * at;
-    let visible = Rect::from_center_size(point, Vec2::splat(40.0));
+    let visible = Rect::from_center_size(point, (Vec2::X + Vec2::Y) * 40.0);
     for (clip, expected) in [(visible, layer), (Rect::NOTHING, parent), (visible, layer)] {
         for _ in 0..2 {
             let mut ran = false;
@@ -572,6 +572,11 @@ pub(crate) fn layer_of(tier: Tier, id: Id) -> LayerId {
 /// The mapping from `layer`'s space to the screen's; the identity for a layer with no transform.
 pub(crate) fn layer_to_screen(ctx: &Context, layer: LayerId) -> TSTransform {
     ctx.layer_transform_to_global(layer).unwrap_or(TSTransform::IDENTITY)
+}
+
+/// Sets the mapping from `layer`'s space to the screen's.
+pub(crate) fn set_layer_to_screen(ctx: &Context, layer: LayerId, transform: TSTransform) {
+    ctx.set_transform_layer(layer, transform);
 }
 
 /// `rect`, in the space of `from`, in the space of `into`: through both layers' transforms.

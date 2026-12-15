@@ -376,7 +376,7 @@ pub struct Scoped {
     /// page and end moves a component leaves untaken go to it.
     pub(crate) scroll_owner: Option<ScrollOwner>,
     /// The enclosing fitting row, its scroll owner and its layer.
-    pub(crate) scroll_reveal_row: Option<(Id, egui::Rect, egui::LayerId)>,
+    pub(crate) scroll_reveal_row: Option<(Id, egui::Rect, crate::runtime::egui::LayerId)>,
     /// The enclosing region's fallback collection for unused moves.
     pub(crate) fallback_collection: Option<Id>,
     /// The axes (horizontal, vertical) the innermost scrolling body scrolls on: the room along them is unbounded, so
