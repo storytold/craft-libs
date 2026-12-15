@@ -20,6 +20,8 @@ pub fn nal(nal_ref_idc: u8, nal_type: u8, rbsp: &[u8]) -> Vec<u8> {
 #[derive(Clone, Debug)]
 pub struct Vui {
     pub sar: (u16, u16),
+    /// Table E-2 (5 = unspecified).
+    pub video_format: u8,
     pub video_full_range: bool,
     pub colour_primaries: u8,
     pub transfer: u8,
@@ -93,7 +95,7 @@ impl Sps {
         }
         w.write_bit(false); // overscan_info_present_flag
         w.write_bit(true); // video_signal_type_present_flag
-        w.write_bits(5, 3); // video_format: unspecified
+        w.write_bits(v.video_format as u32, 3);
         w.write_bit(v.video_full_range);
         w.write_bit(true); // colour_description_present_flag
         w.write_bits(v.colour_primaries as u32, 8);
