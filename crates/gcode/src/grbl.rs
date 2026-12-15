@@ -72,18 +72,18 @@ pub enum Ack {
     Rejected,
 }
 
-/// Reads what has arrived since a line was sent. `None` while the answer is still incomplete: read
-/// more and ask again with everything received so far. A rejection anywhere in the reply wins over
-/// an `ok`. The whole reply is searched, without copying it: unrelated lines may arrive before the
-/// answer, and how much to wait for is the sender's limit to set.
+/// Reads what has arrived since a line was sent. Only a standalone `ok` line acknowledges
+/// the command. Startup and parser-state messages do not acknowledge it. A standalone
+/// rejection anywhere in the reply wins over an acknowledgement.
 pub fn parse_ack(reply: &str) -> Option<Ack> {
-    if reply.contains("error") || reply.contains("ALARM") {
-        Some(Ack::Rejected)
-    } else if reply.contains("ok") {
-        Some(Ack::Ok)
-    } else {
-        None
+    let mut acked = false;
+    for line in reply.lines().map(str::trim) {
+        if line.starts_with("error") || line.starts_with("ALARM") {
+            return Some(Ack::Rejected);
+        }
+        acked |= line == "ok";
     }
+    acked.then_some(Ack::Ok)
 }
 
 #[cfg(test)]
@@ -122,6 +122,9 @@ mod tests {
         assert_eq!(parse_ack("error:22\r\n"), Some(Ack::Rejected));
         assert_eq!(parse_ack("ALARM:1\r\n"), Some(Ack::Rejected));
         assert_eq!(parse_ack("ok\r\nerror:9\r\n"), Some(Ack::Rejected));
+        assert_eq!(parse_ack(">G54G20:ok\r\n"), None);
+        assert_eq!(parse_ack(">G54G20:ok\r\nok\r\n"), Some(Ack::Ok));
+        assert_eq!(parse_ack(">G54G20:ok\r\nerror:9\r\n"), Some(Ack::Rejected));
         assert_eq!(parse_ack("o"), None);
         assert_eq!(parse_ack(""), None);
     }

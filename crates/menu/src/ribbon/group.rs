@@ -207,10 +207,10 @@ impl RibbonRow<'_> {
             RibbonFit::Scroll => 1,
             _ => LEVELS.len(),
         };
-        // A scrolling row shows whole groups only: a group that does not lie wholly inside the view, short of the edge
-        // chevrons' slots when groups run past that edge (as the chevrons show), is not drawn and takes no pointer. The
-        // body's room is unbounded along the row, so the groups' run is the first group's start edge to the end the
-        // content's extent reaches.
+        // A scrolling row cuts a group at the view's edge, short of the edge chevrons' slots when groups run past that
+        // edge (as the chevrons show): the part inside shows and takes the pointer, so the chevron stands in clear
+        // space. The body's room is unbounded along the row, so the groups' run is the first group's start edge to the
+        // end the content's extent reaches.
         let (body, view, chevron) = (self.ui.max_rect(), self.ui.clip_rect(), self.chevron);
         let rtl = Env::of(self.ui).direction.is_rtl();
         let extent = scroll_extent(self.ui.ctx(), self.owner).x;
@@ -220,8 +220,9 @@ impl RibbonRow<'_> {
             let first = first.unwrap_or(unit);
             let (start, end) = if rtl { (body.max.x - extent, first.max.x) } else { (first.min.x, body.min.x + extent) };
             let slots = (if start < view.min.x - 0.5 { chevron } else { 0.0 }, if end > view.max.x + 0.5 { chevron } else { 0.0 });
-            if unit.min.x < view.min.x + slots.0 - 0.5 || unit.max.x > view.max.x - slots.1 + 0.5 {
-                ui.set_clip_rect(Rect::NOTHING);
+            if slots != (0.0, 0.0) {
+                let inside = Rect::from_x_y_ranges(view.min.x + slots.0..=view.max.x - slots.1, view.y_range());
+                ui.set_clip_rect(view.intersect(inside));
             }
             let level = LEVELS.get(at).copied().unwrap_or(GroupLevel::Collapsed);
             // A ribbon's controls take the ribbon's look: flat buttons, fields as long as the ribbon's.

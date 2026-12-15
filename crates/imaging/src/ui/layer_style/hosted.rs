@@ -6,15 +6,15 @@ use std::sync::{Arc, LazyLock};
 use craft_behavior::{Metrics, Sense};
 use craft_color_ui::gradient::GradientStops;
 use craft_theme::Srgba;
-use craft_ui::choice::SwatchMetrics;
 use craft_ui::contract::{
     Bind, CanvasGesture, Common, Component, Cx, DisabledLook, Entry, MeasureCx, PaintUi, Props as _, Role, Sampler as _, Show as _,
 };
-use craft_ui::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
+use craft_ui::dialog::{Alert, ButtonPlace, ChildDialog, DialogId, DialogResult, DialogStack, FieldRefusal, HostedAlert, StackDialog, dialog_id};
 use craft_ui::patterns::form_dialogs::FormDialog;
 use craft_ui::patterns::presets::PresetSource;
 use craft_ui::primitives::ContentPainterCx;
 use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::focus::{self, FocusTarget};
 use craft_ui::runtime::requests::ColorRequest;
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::style::{ComponentStyle, StyleCx};
@@ -69,14 +69,15 @@ impl LayerStyleOutput {
 /// Paints the preview swatch beside the footer buttons from the draft.
 type PreviewPaint = dyn Fn(&ContentPainterCx, Rect, &LayerStyleDraft) + Send + Sync;
 
-/// The style of the preview swatch: a square as tall as a colour swatch.
+/// The style of the square preview under the dialog buttons.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PreviewSwatchStyle {
     #[style(metrics)]
     metrics: Metrics,
-    /// The side of the square.
+    /// The side of the framed square.
     side: f32,
+    gap: f32,
 }
 
 /// The preview swatch: the host's painting of the draft's style, in a square. It shows a picture and takes no input.
@@ -115,11 +116,15 @@ impl Component for PreviewSwatch<'_> {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: PreviewSwatchStyleKey) -> PreviewSwatchStyle {
-        PreviewSwatchStyle { metrics: Metrics::new(), side: SwatchMetrics::of(cx).side }
+        let gap = cx.tokens.space.gap.tight;
+        let side = cx.tokens.size.dialog.side_button + 2.0 * (gap + cx.tokens.stroke.thin);
+        PreviewSwatchStyle { metrics: Metrics::new(), side, gap }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::splat(cx.style.side)
+        // The footer measures height before the button labels settle its width. A wider label must
+        // not grow the square past the height the footer reserved on its first pass.
+        cx.picture_size(cx.style.side, cx.style.side, |width| width)
     }
 
     fn sense(&self) -> Sense {
@@ -127,7 +132,9 @@ impl Component for PreviewSwatch<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        (self.paint)(&ui.content_painter(cx), cx.rect, self.draft);
+        let painter = ui.content_painter(cx);
+        let inside = painter.plot_frame(cx.rect).shrink(cx.style.gap);
+        (self.paint)(&painter, inside, self.draft);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
@@ -155,6 +162,7 @@ pub struct HostedLayerStyle {
     specs: Option<Vec<EffectSpec>>,
     blend_keys: Option<HashMap<String, String>>,
     blend_modes: Vec<Entry<String>>,
+    blending_options_modes: Option<Vec<Entry<String>>>,
     patterns: Option<PresetSource<'static, String>>,
     user_contours: Vec<Contour>,
     sampler: Option<ContourSampler>,
@@ -164,6 +172,8 @@ pub struct HostedLayerStyle {
     preview_thumb: Option<Arc<PreviewPaint>>,
     asks: Vec<LayerStyleAsk>,
     comparing: bool,
+    range_alert: Option<HostedAlert>,
+    alert_return: Option<egui::Id>,
     #[cfg(feature = "screen-testing")]
     facts: craft_ui::testing::StoryOutput,
 }
@@ -184,6 +194,7 @@ impl HostedLayerStyle {
             specs: None,
             blend_keys: None,
             blend_modes: Vec::new(),
+            blending_options_modes: None,
             patterns: None,
             user_contours: Vec::new(),
             sampler: None,
@@ -193,6 +204,8 @@ impl HostedLayerStyle {
             preview_thumb: None,
             asks: Vec::new(),
             comparing: false,
+            range_alert: None,
+            alert_return: None,
             #[cfg(feature = "screen-testing")]
             facts: craft_ui::testing::StoryOutput::default(),
         }
@@ -216,6 +229,12 @@ impl HostedLayerStyle {
     #[must_use]
     pub fn blend_modes(mut self, modes: Vec<Entry<String>>) -> Self {
         self.blend_modes = modes;
+        self
+    }
+
+    /// Overrides the blend-mode entries on the Blending Options page only.
+    pub fn blending_options_modes(mut self, modes: Vec<Entry<String>>) -> Self {
+        self.blending_options_modes = Some(modes);
         self
     }
 
@@ -323,8 +342,9 @@ impl StackDialog for HostedLayerStyle {
         self.id
     }
 
-    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<LayerStyle>> {
+    fn show(&mut self, ui: &mut Ui, stack: &DialogStack) -> Option<DialogResult<LayerStyle>> {
         let HostedLayerStyle {
+            id,
             label,
             open,
             draft,
@@ -332,6 +352,7 @@ impl StackDialog for HostedLayerStyle {
             specs,
             blend_keys,
             blend_modes,
+            blending_options_modes,
             patterns,
             user_contours,
             sampler,
@@ -341,6 +362,8 @@ impl StackDialog for HostedLayerStyle {
             preview_thumb,
             asks,
             comparing,
+            range_alert,
+            alert_return,
             #[cfg(feature = "screen-testing")]
             facts,
             ..
@@ -374,6 +397,9 @@ impl StackDialog for HostedLayerStyle {
                     .blend_modes(blend_modes.as_slice())
                     .user_contours(user_contours.as_slice())
                     .gradient_presets(gradient_presets.as_slice());
+                if let Some(modes) = blending_options_modes.as_deref() {
+                    body = body.blending_options_modes(modes);
+                }
                 if let Some(patterns) = patterns.as_ref() {
                     body = body.patterns(patterns);
                 }
@@ -389,7 +415,7 @@ impl StackDialog for HostedLayerStyle {
                 if let Some(presets) = styles.as_ref() {
                     body = body.style_presets(presets);
                 }
-                let out = body.show(ui);
+                let mut out = body.show(ui);
                 #[cfg(feature = "screen-testing")]
                 {
                     *facts = craft_ui::contract::Outcome::story_facts(&out);
@@ -398,8 +424,26 @@ impl StackDialog for HostedLayerStyle {
                 if let Some(style) = out.edit.value() {
                     draft.style = style.clone();
                 }
+                if let Some((mut alert, field)) = out.range_alert.take() {
+                    // These fields commit whole numbers. Use the unadorned integer range in the notice.
+                    alert.whole = true;
+                    alert.unit = None;
+                    alert.unit_kind = None;
+                    alert.decimals = 0..=0;
+                    *range_alert = Some(HostedAlert::new(Alert::range(label.clone(), &alert, &Env::of(ui))));
+                    *alert_return = Some(field);
+                } else if let Some((mut alert, field)) = out.invalid_entry.take() {
+                    // Opacity, the one field that reports an emptied entry, takes whole percent.
+                    alert.whole = true;
+                    alert.unit = None;
+                    alert.unit_kind = None;
+                    alert.decimals = 0..=0;
+                    *range_alert = Some(HostedAlert::new(Alert::invalid_entry(label.clone(), &alert, &Env::of(ui))));
+                    *alert_return = Some(field);
+                }
                 asks.extend(out.asks());
-                true
+                // The same Enter may have committed the edit and asked the form to accept.
+                range_alert.is_none()
             });
         // `picked` is this pass's own press: a second pass in the same frame sees none and queues nothing.
         if shown.picked == Some(2) {
@@ -409,8 +453,19 @@ impl StackDialog for HostedLayerStyle {
             draft.preview = preview;
         }
         *comparing = shown.comparing;
+        if range_alert.is_none()
+            && stack.is_top(*id)
+            && let Some(field) = *alert_return
+            && focus::request(ui.ctx(), FocusTarget::Id(field))
+        {
+            *alert_return = None;
+        }
         let accepted = shown.accepted.map(|draft| DialogResult::Ok(draft.style));
         accepted.or(shown.closed.map(|_| DialogResult::Cancel))
+    }
+
+    fn take_child(&mut self) -> Option<ChildDialog> {
+        self.range_alert.take().map(ChildDialog::new)
     }
 
     fn key(&self) -> Option<&str> {

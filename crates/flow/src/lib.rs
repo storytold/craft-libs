@@ -22,6 +22,7 @@ use craft_wordmodel::{Align, Block, Blocks, Document, Paragraph, Revision, Revis
 
 mod color;
 mod from_doc;
+mod labels;
 mod media;
 pub mod odf_object;
 mod to_doc;
@@ -33,6 +34,7 @@ pub use from_doc::{
     ListCounter, flow_paras, from_doc, from_doc_tracked, from_doc_with, is_custom_char_style, is_custom_style, is_mono, para_kind, part_flow,
     tabs_from_indent,
 };
+pub use labels::ListLabels;
 pub use media::{base64_decode, base64_encode, data_uri, image_px, make_img, mime_of, percent_decode, sized_img, sniff_image};
 pub use to_doc::{char_props, part_blocks, to_doc, to_doc_in};
 pub use types::{
@@ -190,19 +192,24 @@ mod tests {
     #[test]
     fn trim_drops_a_long_run_of_blank_spans_in_linear_time() {
         // Separately formatted line breaks don't merge; each used to be removed with
-        // `Vec::remove(0)`, shifting all the rest (quadratic).
-        let mut p = Para::default();
+        // `Vec::remove(0)`, shifting all the rest (quadratic). The spans handled are counted, not timed.
         let (b, i) = (Fmt { bold: true, ..Default::default() }, Fmt { italic: true, ..Default::default() });
-        for _ in 0..200_000 {
-            p.push_text("\n", &b);
-            p.push_text(" ", &i);
-        }
-        p.push_text("  x ", &Fmt::default());
-        let t = std::time::Instant::now();
-        p.trim();
-        // A fraction of a second; `Vec::remove(0)` per span ran past 6 minutes.
-        assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
-        assert_eq!(p.inlines, vec![Inline::Text("x".into(), Fmt::default())]);
+        let trimmed = |n: usize| {
+            let mut p = Para::default();
+            for _ in 0..n {
+                p.push_text("\n", &b);
+                p.push_text(" ", &i);
+            }
+            p.push_text("  x ", &Fmt::default());
+            types::TRIM_STEPS.with(|steps| steps.set(0));
+            p.trim();
+            assert_eq!(p.inlines, vec![Inline::Text("x".into(), Fmt::default())], "{n} pairs");
+            types::TRIM_STEPS.with(std::cell::Cell::get)
+        };
+        let (small, large) = (trimmed(1_000), trimmed(8_000));
+        // Each span is handled a few times at most; removing them one at a time moves millions of
+        // spans at 8,000 pairs, 64 times as many as at 1,000.
+        assert!(small > 0 && large <= small * 16, "{small} spans handled at 1,000 pairs, {large} at 8,000");
         // The first span left keeps its formatting and loses only its leading blanks.
         let mut p = Para::default();
         p.push_text(" \t", &b);
