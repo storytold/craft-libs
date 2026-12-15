@@ -2140,6 +2140,7 @@ impl Lane<'_> {
             .iter()
             .find(|other| {
                 other.id != clip
+                    && other.range.duration > Tick::ZERO
                     && match edge {
                         ClipEdge::In => other.range.end() == cut,
                         ClipEdge::Out => other.range.start == cut,

@@ -1086,6 +1086,20 @@ fn each_tool_starts_its_trim_at_an_edge() {
     }
 }
 
+/// A zero-length item at the Out point cannot supply the other side of a roll.
+#[trial]
+fn a_cut_with_an_empty_neighbour_stays_a_one_sided_trim() {
+    let mut panel = panel();
+    panel.set(|sequence| {
+        sequence.cut_controls = true;
+        sequence.clips = vec![(ClipId(1), V1, span(2.0, 6.0)), (ClipId(3), V1, span(6.0, 6.0))];
+    });
+    let at = panel.at(V1, 6.0) - Vec2::new(ON_CUT, 0.0);
+    panel.fixture.drag_hold_at(at, Vec2::new(-TRIM_TRAVEL, 0.0));
+    let got = panel.clip_events().iter().find_map(|event| event.value().and_then(started));
+    assert_eq!(got, Some(Started::Trim(TrimKind::Trim)));
+}
+
 /// Hosts that haven't opted in keep a one-sided Selection trim even at a shared edge.
 #[trial]
 fn a_plain_cut_drag_stays_one_sided_by_default() {
