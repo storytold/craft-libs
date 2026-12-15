@@ -446,18 +446,52 @@ fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
         fitted.width() < remembered.width() - SLACK && fitted.height() < remembered.height() - SLACK,
         "the saved layer is fitted to the smaller window: {remembered:?} -> {fitted:?}"
     );
+    log.borrow_mut().clear();
     pointer::click(&mut frames, fitted.center(), &mut show);
     assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "the floating layer accepts keyboard Size");
     frames.idle(2, &mut show);
-    frames.frame(vec![key_press(Key::Enter, Modifiers::NONE)], &mut show);
-    frames.idle(2, &mut show);
+    let began = *log.borrow().last().expect("keyboard Size reports its fitted Begin");
+    assert_eq!(began.phase, GesturePhase::Begin);
+    assert!(near(began.rect, fitted), "Size begins at the displayed fitted geometry: {:?} vs {fitted:?}", began.rect);
     frames.window(Vec2::new(1200.0, 900.0));
     frames.idle(3, &mut show);
+    let grown_during_size = shown.get();
+    assert!(near(grown_during_size, remembered), "the displayed layer grows while Size is still active: {grown_during_size:?}");
+    frames.frame(vec![key_press(Key::Enter, Modifiers::NONE)], &mut show);
+    frames.idle(2, &mut show);
+    let committed = *log.borrow().last().expect("keyboard Size reports its Commit");
+    assert_eq!(committed.phase, GesturePhase::Commit);
+    assert!(
+        near(committed.rect, grown_during_size),
+        "no-op Size commits current displayed geometry after room growth: {:?} vs {grown_during_size:?}",
+        committed.rect
+    );
     assert!(
         near(shown.get(), remembered),
         "entering and leaving Size without an arrow preserves the remembered placement: {remembered:?} -> {:?}",
         shown.get()
     );
+
+    frames.window(SMALL_WINDOW);
+    frames.idle(3, &mut show);
+    let fitted = shown.get();
+    log.borrow_mut().clear();
+    pointer::click(&mut frames, fitted.center(), &mut show);
+    assert!(commands::fire(&frames.ctx, WindowCommand::Move, FireSource::Menu), "the floating layer accepts keyboard Move");
+    frames.idle(2, &mut show);
+    let move_begin = *log.borrow().last().expect("keyboard Move reports its fitted Begin");
+    assert_eq!(move_begin.phase, GesturePhase::Begin);
+    assert!(near(move_begin.rect, fitted), "Move begins at the displayed fitted geometry: {:?} vs {fitted:?}", move_begin.rect);
+    frames.frame(vec![key_press(Key::ArrowRight, Modifiers::NONE)], &mut show);
+    frames.idle(2, &mut show);
+    let moved = shown.get();
+    assert!(moved.min.x > fitted.min.x + 2.0, "keyboard Move nudges from the visible fitted rectangle: {fitted:?} -> {moved:?}");
+    assert_eq!(moved.size(), fitted.size(), "keyboard Move keeps the visible size during the fitted pass");
+    frames.frame(vec![key_press(Key::Enter, Modifiers::NONE)], &mut show);
+    frames.idle(2, &mut show);
+    frames.window(Vec2::new(1200.0, 900.0));
+    frames.idle(3, &mut show);
+    assert_eq!(shown.get().size(), remembered.size(), "keyboard Move preserves the remembered size when the room grows");
 
     frames.window(SMALL_WINDOW);
     frames.idle(3, &mut show);
