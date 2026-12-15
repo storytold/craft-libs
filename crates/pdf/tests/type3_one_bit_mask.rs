@@ -37,7 +37,7 @@ fn a_one_bit_image_mask_glyph_keeps_its_stroke_when_minified() {
     // Sample 0 paints (the mask's default decode), so column 1 is the stroke.
     let data = hex(&[0xBFu8, 0xFF]);
     let content = "BT /F1 1 Tf 0 0 Td (A) Tj ET";
-    let glyph = "10 0 d0 q 6 0 0 1 0 0 cm /Im0 Do Q";
+    let glyph = "6 0 d0 q 6 0 0 1 0 0 cm /Im0 Do Q";
     let pdf = format!(
         "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
          2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
@@ -71,7 +71,7 @@ fn a_ccitt_stencil_mask_glyph_keeps_its_stroke_when_minified() {
     // two fill bits.
     const STROKE_10X1: [u8; 2] = [0x1D, 0x4C];
     let content = "BT /F1 1 Tf 0 0 Td (A) Tj ET";
-    let glyph = "10 0 d0 q 6 0 0 1 0 0 cm /Im0 Do Q";
+    let glyph = "6 0 d0 q 6 0 0 1 0 0 cm /Im0 Do Q";
     let mut pdf = format!(
         "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
          2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
