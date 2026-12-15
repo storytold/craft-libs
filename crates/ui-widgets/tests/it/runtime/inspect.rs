@@ -88,6 +88,48 @@ fn a_region_records_its_own_elements_and_numbers_every_stop() {
     }
 }
 
+/// An inspected label records Click when it has one control to focus.
+#[trial]
+fn a_label_records_click_only_when_it_has_a_control_to_focus() {
+    use craft_ui::display::Text;
+    use craft_ui::form::Field;
+    use craft_ui::runtime::memory::sub;
+    use craft_ui::text::NumberField;
+
+    let seen = Rc::new(RefCell::new(None));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let ((readout, input), recorded) = inspect::record(ui, Id::NULL.with("trial.inspect.label_click"), |ui| {
+            let readout = Field::new("Total").id_salt("total").show(ui, |ui, _| {
+                Text::new("12").show(ui);
+            });
+            let input = Field::new("Quantity").id_salt("quantity").show(ui, |ui, _| {
+                NumberField::new("Quantity", Bind::given(Some(12.0))).show(ui);
+            });
+            (readout.id, input.id)
+        });
+        if let Some(recorded) = recorded {
+            *out.borrow_mut() = Some((readout, input, recorded));
+        }
+    });
+    fixture.ctx().disable_accesskit();
+    fixture.settle();
+
+    let seen = seen.borrow();
+    let (readout, input, recorded) = seen.as_ref().expect("the region ran");
+    let label = |field| {
+        let id = sub(field, "label");
+        let element = recorded.elements.iter().find(|element| element.node() == id).expect("the label is recorded");
+        element.facts.as_ref().expect("the label's facts are recorded")
+    };
+    let readout = label(*readout);
+    assert!(!readout.actions.contains(&"click"), "the static value gives the label nothing to focus");
+    assert!(!readout.interactive);
+    let input = label(*input);
+    assert!(input.actions.contains(&"click"), "the label can focus its one control");
+    assert!(input.interactive);
+}
+
 /// The inspected region's rect and its record, as the latest real pass showed them.
 type Drawn = (Rect, Arc<Recorded>);
 
