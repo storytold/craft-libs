@@ -822,17 +822,6 @@ fn a_root_layer_popup_slider_accounts_for_the_medium_thumb() {
     use craft_ui::runtime::env::LayerSize;
     use craft_ui::testing::Fixture;
 
-    #[derive(Debug)]
-    struct Geometry {
-        arrow: Pos2,
-        access: Rect,
-        track: Rect,
-        thumb: Rect,
-        arrow_to_access_center: f32,
-        arrow_to_thumb_center: f32,
-        track_center: f32,
-    }
-
     let popup_offset = |in_status_bar| {
         let mut fixture = Fixture::new(move |ui| {
             let field = |ui: &mut Ui| {
@@ -863,15 +852,13 @@ fn a_root_layer_popup_slider_accounts_for_the_medium_thumb() {
             .expect("the popup slider's registered track");
         let thumb = craft_ui::testing::pointer::part_rect_of_node(fixture.ctx(), slider.node.into(), craft_behavior::PartKey::new("thumb"))
             .expect("the popup slider's registered thumb");
-        let geometry = Geometry {
-            arrow,
-            access: slider.rect,
-            track,
-            thumb,
-            arrow_to_access_center: arrow.x - slider.rect.center().x,
-            arrow_to_thumb_center: arrow.x - thumb.center().x,
-            track_center: track.center().x,
-        };
+        let offset = arrow.x - slider.rect.center().x;
+        let diagnostic = format!(
+            "in_status_bar={in_status_bar}, opener={arrow:?}, AccessKit slider={:?}, registered track={track:?}, registered thumb={thumb:?}, arrow-to-AccessKit-center={offset}, arrow-to-thumb-center={}, track-center={}",
+            slider.rect,
+            arrow.x - thumb.center().x,
+            track.center().x,
+        );
         let outside = if in_status_bar { Pos2::new(10.0, 10.0) } else { Pos2::new(470.0, 390.0) };
         fixture.click_at(outside).settle();
         assert!(fixture.by_role(Role::SLIDER).is_empty(), "a later outside press closes the UnderThumb popup (in_status_bar={in_status_bar})");
@@ -879,14 +866,16 @@ fn a_root_layer_popup_slider_accounts_for_the_medium_thumb() {
         assert!(!fixture.by_role(Role::SLIDER).is_empty(), "the owner button opens the UnderThumb popup again");
         fixture.click(&button).settle();
         assert!(fixture.by_role(Role::SLIDER).is_empty(), "the owner button toggles the UnderThumb popup closed");
-        geometry
+        (offset, diagnostic)
     };
     let plain_offset = popup_offset(false);
     let status_bar_offset = popup_offset(true);
-    assert!(plain_offset.arrow_to_access_center > 1.0, "the 75% slider opens left of the button: {plain_offset:?}");
+    assert!(plain_offset.0 > 1.0, "the 75% slider opens left of the button: plain {}, status bar {}", plain_offset.1, status_bar_offset.1);
     assert!(
-        (status_bar_offset.arrow_to_access_center - plain_offset.arrow_to_access_center).abs() < 1.0,
-        "a LayerSize::Root popup uses the same thumb travel in a status bar ({status_bar_offset:?}) and plain field ({plain_offset:?})"
+        (status_bar_offset.0 - plain_offset.0).abs() < 1.0,
+        "a LayerSize::Root popup uses the same thumb travel in a status bar ({}) and plain field ({})",
+        status_bar_offset.1,
+        plain_offset.1
     );
 }
 
