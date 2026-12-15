@@ -932,9 +932,10 @@ impl Outcome for CharacterControlsOutput {
 ///   points), baseline shift −1296–1296; tracking and kerning −1000–10000; scales 0–1000 %. A typed value outside
 ///   a range commits the nearest limit; for the measured fields the host gets the report to alert with
 ///   ([`CharacterControlsOutput::out_of_range`]). The
-///   leading menu starts with an Auto row ([`Leading::Auto`]); while leading is Auto the field shows the font size
-///   × 120 %, or "(Auto)" over a selection of several sizes. The kerning menu starts with Metrics and Optical; while
-///   either is the kerning the field shows its name, and the name typed sets it.
+///   leading menu starts with an Auto row ([`Leading::Auto`]); while leading is Auto the field reads "(Auto)", and an
+///   edit starts from the font size × 120 % (from the name "Auto" over a selection of several sizes). The kerning
+///   menu starts with Metrics and Optical; while either is the kerning the field shows its name, and the name typed
+///   sets it.
 /// - Family: craft-font-manager's `FontPicker` with `font-picker` and `font_picker`, else a
 ///   `Select` of `families`.
 /// - Toggles are toggle buttons in one row, pressed while on; Tab reaches each.
@@ -1221,8 +1222,10 @@ impl<'a> CharacterControls<'a> {
                             }
                             None => None,
                         };
-                        let auto_over_mixed_size = matches!(shown, Some(NamedOr::Named(AutoLeading)));
                         let value = mixed(shown);
+                        // Auto leading reads "(Auto)" at rest, over one size or several; focus still starts an edit
+                        // from the worked-out number (or the name, over several sizes).
+                        let auto_word = (values.leading == Some(Leading::Auto)).then(|| words.auto.clone());
                         let label = words.leading.clone();
                         let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
                             let field = NumberField::named(label.clone(), Bind::given(value))
@@ -1231,11 +1234,14 @@ impl<'a> CharacterControls<'a> {
                                 .presets(&leading_presets)
                                 .scrub_by_label()
                                 .mixed_word(true)
-                                .derived(auto_over_mixed_size)
                                 .sizing(Sizing::FillWidth)
                                 .doc_key(keys::LEADING);
                             let field = match leading_decimals {
                                 Some(decimals) => field.max_decimals(decimals),
+                                None => field,
+                            };
+                            let field = match auto_word.clone() {
+                                Some(word) => field.derived(true).derived_word(word),
                                 None => field,
                             };
                             let field = match leading_lengths.target {
