@@ -737,8 +737,6 @@ fn write_pages_internal(
 
 #[cfg(test)]
 mod alpha_tests {
-    #![allow(clippy::unwrap_used, clippy::panic)]
-
     use super::*;
     use std::io::Read as _;
 
@@ -760,10 +758,20 @@ mod alpha_tests {
     #[test]
     fn alpha_soft_mask_is_referenced_and_neighboring_page_stays_opaque() {
         let pages = [
-            Page { image: Some(Image { width: 2, height: 1, channels: 3, data: vec![10, 20, 30, 40, 50, 60], icc: None }), ..Default::default() },
-            Page { image: Some(Image { width: 1, height: 1, channels: 1, data: vec![90], icc: None }), ..Default::default() },
+            Page {
+                paper: (100.0, 100.0),
+                rect: (0.0, 0.0, 10.0, 10.0),
+                image: Some(Image { width: 2, height: 1, channels: 3, data: vec![10, 20, 30, 40, 50, 60], icc: None }),
+                ..Default::default()
+            },
+            Page {
+                paper: (100.0, 100.0),
+                rect: (0.0, 0.0, 10.0, 10.0),
+                image: Some(Image { width: 1, height: 1, channels: 1, data: vec![90], icc: None }),
+                ..Default::default()
+            },
         ];
-        let pdf = write_pages_internal(&pages, &[Some(&[0, 128]), None], &[], &SelectionFont::default(), None).unwrap();
+        let pdf = write_pages_with_vector_content_and_alpha(&pages, &[Some(&[0, 128]), None], &[], &SelectionFont::default(), None).unwrap();
         let color = pdf_object(&pdf, 5);
         assert!(String::from_utf8_lossy(color).contains("/SMask 6 0 R"));
         assert!(String::from_utf8_lossy(color).contains("/ColorSpace /DeviceRGB"));
@@ -777,16 +785,22 @@ mod alpha_tests {
 
     #[test]
     fn opaque_alpha_is_omitted_and_invalid_alpha_is_rejected() {
-        let page = Page { image: Some(Image { width: 1, height: 1, channels: 4, data: vec![1, 2, 3, 4], icc: None }), ..Default::default() };
-        let opaque = write_pages_internal(std::slice::from_ref(&page), &[Some(&[255])], &[], &SelectionFont::default(), None).unwrap();
+        let page = Page {
+            paper: (100.0, 100.0),
+            rect: (0.0, 0.0, 10.0, 10.0),
+            image: Some(Image { width: 1, height: 1, channels: 4, data: vec![1, 2, 3, 4], icc: None }),
+            ..Default::default()
+        };
+        let opaque =
+            write_pages_with_vector_content_and_alpha(std::slice::from_ref(&page), &[Some(&[255])], &[], &SelectionFont::default(), None).unwrap();
         let legacy = write_pages(std::slice::from_ref(&page), &[], &SelectionFont::default(), None);
         assert_eq!(opaque, legacy);
         assert!(!String::from_utf8_lossy(pdf_object(&opaque, 5)).contains("/SMask"));
-        assert!(write_pages_internal(&[page.clone()], &[Some(&[])], &[], &SelectionFont::default(), None).is_none());
-        assert!(write_pages_internal(&[page], &[Some(&[1]), None], &[], &SelectionFont::default(), None).is_none());
-        assert!(write_pages_internal(&[Page::default()], &[Some(&[1])], &[], &SelectionFont::default(), None).is_none());
+        assert!(write_pages_with_vector_content_and_alpha(&[page.clone()], &[Some(&[])], &[], &SelectionFont::default(), None).is_none());
+        assert!(write_pages_with_vector_content_and_alpha(&[page], &[Some(&[1]), None], &[], &SelectionFont::default(), None).is_none());
+        assert!(write_pages_with_vector_content_and_alpha(&[Page::default()], &[Some(&[1])], &[], &SelectionFont::default(), None).is_none());
         let zero_size = Page { image: Some(Image { width: 0, height: 1, channels: 1, data: Vec::new(), icc: None }), ..Default::default() };
-        assert!(write_pages_internal(&[zero_size], &[Some(&[])], &[], &SelectionFont::default(), None).is_none());
+        assert!(write_pages_with_vector_content_and_alpha(&[zero_size], &[Some(&[])], &[], &SelectionFont::default(), None).is_none());
     }
 
     #[test]
