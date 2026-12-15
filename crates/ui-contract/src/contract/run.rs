@@ -604,8 +604,6 @@ pub(crate) trait ErasedPass<'a> {
     fn refresh_text_target(&mut self, step: &super::text::TextStep) -> bool;
     /// Blocks the previous target's scrub press using this pass's sensed input.
     fn block_edit_target_scrub(&mut self);
-    /// Notes a value the component set after its text step.
-    fn note_text_step(&mut self);
     /// Step 8b for a text part.
     fn text(&mut self, ui: &mut Ui, step: &mut super::text::TextStep, keys: focus::KeyUse, rtl: bool, ink: egui::Color32, underline: f32);
     /// Step 8b for an editor part.
@@ -1420,9 +1418,6 @@ fn state_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) {
     // 11 apply
     p.trace.mark(Step::Apply);
     let edit = e.apply_values();
-    if h.parts.text.decl.is_some() {
-        e.note_text_step();
-    }
     let leaf = e.shape() == ShapeKind::Leaf;
     steps::rerun_after_edit(e, style, edit, &MeasureIn { ui: &*ui, env: p.env, proposal: Proposal::Ideal, room: p.room }, resolved, leaf);
     e.apply();

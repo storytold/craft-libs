@@ -418,10 +418,10 @@ fn changing_a_slider_fields_edit_target_clears_the_old_draft_with_equal_values()
     }
 }
 
-/// A host refresh that replaces the field's bound value keeps a slider field's typed Undo, with or without the handoff:
-/// only a handoff itself, or a new edit target, starts a fresh history.
+/// A host refresh that replaces the field's bound value ends a slider field's typed Undo history, with or without the
+/// handoff: Undo does not bring the typed text back over the host's value.
 #[trial]
-fn a_host_value_refresh_keeps_a_slider_fields_typed_undo() {
+fn a_host_value_refresh_ends_a_slider_fields_undo_history() {
     for handoff in [false, true] {
         let model = Rc::new(Cell::new(20.0));
         let shown = model.clone();
@@ -444,7 +444,8 @@ fn a_host_value_refresh_keeps_a_slider_fields_typed_undo() {
         fixture.settle();
         assert!(fixture.texts().iter().any(|text| text.text == "30"), "the field shows the host's value (handoff {handoff})");
         fixture.key(Key::Z, Modifiers::COMMAND).settle();
-        assert!(fixture.texts().iter().any(|text| text.text == "9+9+1"), "Undo goes back to the typed text (handoff {handoff})");
+        assert!(!fixture.texts().iter().any(|text| text.text.starts_with("9+9")), "Undo does not bring the typing back (handoff {handoff})");
+        assert_eq!(model.get(), 30.0, "the host's value stands (handoff {handoff})");
     }
 }
 

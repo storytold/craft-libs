@@ -2182,7 +2182,7 @@ enum Unit<'a> {
 
 /// The dialog's latest Undo or Redo, as an edit target for a text-backed row: after one, the row starts a fresh text
 /// session, so editor Undo cannot step through text typed before the dialog's own step. Before any, the row keeps its
-/// ordinary target (and so its history across a host refresh).
+/// ordinary target.
 fn history_target(ui: &Ui) -> Option<u64> {
     Some(Env::of(ui).view().get::<HistoryRevision>().0).filter(|revision| *revision != 0)
 }
