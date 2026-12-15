@@ -9,7 +9,6 @@ use crate::contract::{
 };
 use crate::list::{List, ListRow};
 use crate::pickers::hover_preview;
-use crate::popover::Popover;
 use crate::runtime::env::Label;
 use crate::runtime::overlay::CloseReason;
 use crate::value_drag::{Slider, SliderScale};
@@ -154,10 +153,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             // Convert the slider's screen-point travel to the arrow's layer before placement clamps the strip.
             let shift = (0.5 - position) * cx.style.popup_slider_travel * direction / owner_scale;
             let place = Place::anchored(Anchor::Rect(arrow.translate(vec2(shift, 0.0))), Side::Below, Align::Center);
-            let layer = Popover::new(name.clone(), Bind::given(true))
-                .content_surface()
-                .overlay(|_| overlay.place(place).min_width(MinWidth::None).body_scroll(false));
-            ui.show_container(popup, layer, slider).and_then(|shown| shown.inner)
+            ui.show(popup, overlay.place(place).min_width(MinWidth::None).body_scroll(false), slider)
         } else {
             ui.show(popup, overlay, slider)
         };
