@@ -477,6 +477,8 @@ impl BodyHooks<'_> {
             // Until then the stored placement remains intact, and Escape still restores that exact placement.
             let mut placement = current;
             let mut fitted_baseline = fit_saved_size && placement == mode.restore;
+            let mut fitted_move = (fit_saved_size && kind == WindowModeKind::Move).then_some(rect);
+            let mut shown_step = rect;
             let mut changed = false;
             for (key, direction) in MODE_ARROWS {
                 for (mods, scale) in [(Mods::NONE, 1.0), (Mods::SHIFT, 4.0)] {
@@ -484,8 +486,11 @@ impl BodyHooks<'_> {
                     keys::capture(&ctx, id, chord);
                     while keys::take_claimed(&ctx, id, chord) {
                         let delta = Vec2::new(f32::from(direction[0]), f32::from(direction[1])) * unit * scale;
-                        let before =
-                            if fit_saved_size && (kind == WindowModeKind::Move || fitted_baseline) { rect } else { placement.rect_over(rect) };
+                        let before = match kind {
+                            WindowModeKind::Move => fitted_move.unwrap_or_else(|| placement.rect_over(rect)),
+                            WindowModeKind::Size if fit_saved_size && fitted_baseline => rect,
+                            _ => placement.rect_over(rect),
+                        };
                         let next = match kind {
                             WindowModeKind::Move => limits.moved(before, delta),
                             // Left and Right act on the free horizontal edge only, Up and Down on the vertical one.
@@ -498,9 +503,13 @@ impl BodyHooks<'_> {
                             } else {
                                 Placement::at(next)
                             };
+                            if kind == WindowModeKind::Move && fit_saved_size {
+                                fitted_move = Some(next);
+                            }
                             fitted_baseline = false;
                             changed = true;
                         }
+                        shown_step = next;
                         self.reports.push(step(next, GesturePhase::Update));
                     }
                 }
@@ -512,12 +521,9 @@ impl BodyHooks<'_> {
                     if key == Key::Escape {
                         placement = mode.restore.clone();
                         changed = true;
-                        self.reports.push(step(if fit_saved_size { rect } else { mode.began.unwrap_or(rect) }, GesturePhase::Cancel));
+                        self.reports.push(step(mode.began.unwrap_or(rect), GesturePhase::Cancel));
                     } else {
-                        self.reports.push(step(
-                            if fit_saved_size && placement == mode.restore { rect } else { placement.rect_over(rect) },
-                            GesturePhase::Commit,
-                        ));
+                        self.reports.push(step(if fit_saved_size { shown_step } else { placement.rect_over(rect) }, GesturePhase::Commit));
                     }
                     mode = WindowMode::default();
                 }

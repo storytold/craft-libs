@@ -482,10 +482,11 @@ fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
     let move_begin = *log.borrow().last().expect("keyboard Move reports its fitted Begin");
     assert_eq!(move_begin.phase, GesturePhase::Begin);
     assert!(near(move_begin.rect, fitted), "Move begins at the displayed fitted geometry: {:?} vs {fitted:?}", move_begin.rect);
-    frames.frame(vec![key_press(Key::ArrowRight, Modifiers::NONE)], &mut show);
+    frames.frame(vec![key_press(Key::ArrowRight, Modifiers::NONE), key_press(Key::ArrowDown, Modifiers::NONE)], &mut show);
     frames.idle(2, &mut show);
     let moved = shown.get();
     assert!(moved.min.x > fitted.min.x + 2.0, "keyboard Move nudges from the visible fitted rectangle: {fitted:?} -> {moved:?}");
+    assert!(moved.min.y > fitted.min.y + 2.0, "same-frame vertical Move accumulates after horizontal Move: {fitted:?} -> {moved:?}");
     assert_eq!(moved.size(), fitted.size(), "keyboard Move keeps the visible size during the fitted pass");
     frames.frame(vec![key_press(Key::Enter, Modifiers::NONE)], &mut show);
     frames.idle(2, &mut show);
@@ -496,6 +497,21 @@ fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
     frames.window(SMALL_WINDOW);
     frames.idle(3, &mut show);
     let fitted = shown.get();
+    log.borrow_mut().clear();
+    pointer::click(&mut frames, fitted.center(), &mut show);
+    assert!(commands::fire(&frames.ctx, WindowCommand::Move, FireSource::Menu), "keyboard Move restarts on the fitted float");
+    frames.idle(2, &mut show);
+    frames.frame(vec![key_press(Key::ArrowRight, Modifiers::NONE)], &mut show);
+    frames.idle(2, &mut show);
+    let before_cancel = shown.get();
+    assert!(before_cancel.min.x > fitted.min.x + 2.0, "the temporary Move changes the displayed position: {fitted:?} -> {before_cancel:?}");
+    frames.frame(vec![key_press(Key::Escape, Modifiers::NONE)], &mut show);
+    frames.idle(2, &mut show);
+    let cancelled = *log.borrow().last().expect("keyboard Move reports its Cancel");
+    assert_eq!(cancelled.phase, GesturePhase::Cancel);
+    assert!(near(cancelled.rect, fitted), "Cancel reports the restored fitted geometry: {:?} vs {fitted:?}", cancelled.rect);
+    assert!(near(shown.get(), fitted), "Escape restores the fitted position: {:?} vs {fitted:?}", shown.get());
+
     pointer::click(&mut frames, fitted.center(), &mut show);
     assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "keyboard Size restarts on the fitted float");
     frames.idle(2, &mut show);
