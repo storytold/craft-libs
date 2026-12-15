@@ -500,6 +500,7 @@ impl Component for AngleDial<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        cx.join_roving();
         cx.focus_shape(FocusShape::Circle);
         let pointing = self.pointing(cx.rect, cx.style.dead_zone);
         let press = cx.part(FACE).press;

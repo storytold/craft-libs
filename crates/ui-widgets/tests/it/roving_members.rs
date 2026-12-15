@@ -1,0 +1,40 @@
+//! The value controls a row makes one Tab stop (`ContainerProps::roving`, a channel rack's row) are members of it.
+
+use craft_behavior::{NavShape, Roving};
+use craft_ui::buttons::Button;
+use craft_ui::choice::Switch;
+use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft_ui::layout_components::Row;
+use craft_ui::testing::{Fixture, trial};
+use craft_ui::text::NumberField;
+use craft_ui::value_drag::AngleDial;
+use egui::{Key, Modifiers};
+use std::cell::Cell;
+use std::rc::Rc;
+
+/// Regression (L-208, journey 6): a switch, an angle dial and a number field kept a Tab stop each inside a row that is
+/// one roving stop, so Tab never got past a rack row to the steps. Tab enters the row once and the next Tab leaves it.
+#[trial]
+fn a_switch_a_dial_and_a_number_field_are_members_of_a_roving_row() {
+    let after = Rc::new(Cell::new(None));
+    let seen = after.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        Button::new("Before").show(ui);
+        Row::new().roving(Roving::new(NavShape::Flat)).show(ui, |ui, _| {
+            Switch::new(Bind::given(true)).label("Audible").show(ui);
+            AngleDial::new(Bind::given(0.0)).label("Panning").range(-1.0..=1.0).show(ui);
+            NumberField::new("Volume", Bind::given(Some(0.5))).show(ui);
+        });
+        seen.set(Some(Button::new("After").show(ui).id));
+    });
+    fixture.settle();
+    let before = fixture.by_label("Before").expect("the Before button");
+    fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &before).settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.settle();
+    let entered = fixture.focused_stop();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.settle();
+    assert!(entered.is_some() && entered.map(|(id, _)| id) != after.get(), "Tab enters the row");
+    assert_eq!(fixture.focused_stop().map(|(id, _)| id), after.get(), "the next Tab leaves the row for the button after it");
+}

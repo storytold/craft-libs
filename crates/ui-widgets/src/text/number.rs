@@ -1538,6 +1538,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     /// the wheel gesture's end commits; a key or an AccessKit set during the run commits it first and steps from the
     /// value it showed.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        cx.join_roving();
         // A drag from the slider's chevron is one gesture with the slider it opened: its release closes the slider.
         if cx.part_if_declared(SLIDER).is_some_and(|part| matches!(part.press.phase, PressPhase::Release { click: false, .. })) {
             cx.popup("slider").close(cx);

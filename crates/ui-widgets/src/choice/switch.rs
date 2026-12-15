@@ -133,6 +133,7 @@ impl Component for Switch<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        cx.join_roving();
         if cx.activation().is_some() {
             let on = cx.value().copied().unwrap_or(false);
             cx.set(!on);
