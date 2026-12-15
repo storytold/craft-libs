@@ -41,6 +41,7 @@ mod passthrough;
 mod picture_links;
 mod positional_tabs;
 mod privacy;
+mod relative_size;
 mod restart_after_break;
 mod roundtrip;
 mod row_property_exceptions;
