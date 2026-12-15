@@ -123,6 +123,8 @@ struct Sequence {
     detail: Option<&'static str>,
     /// Whether snapping is on.
     snap: bool,
+    /// Whether the playhead snaps too.
+    snap_playhead: bool,
 }
 
 impl TimelineModel for Sequence {
@@ -238,11 +240,12 @@ fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
     }
     let (tool, no_modifier_trims, drops, faces) = (sequence.tool, sequence.no_modifier_trims, sequence.drops, sequence.faces.clone());
     let (switch_parts, places) = (sequence.switch_parts.clone(), sequence.places.clone());
-    let (lead, span_drops, snap) = (sequence.lead, sequence.span_drops, sequence.snap);
+    let (lead, span_drops, snap, snap_playhead) = (sequence.lead, sequence.span_drops, sequence.snap, sequence.snap_playhead);
     // Keyed as a host keys it, so each track row carries its track key.
     let mut timeline = Timeline::new("Timeline", &mut *sequence)
         .automation_key("timeline")
         .snap(snap)
+        .snap_playhead(snap_playhead)
         .tool(tool)
         .no_modifier_trims(no_modifier_trims)
         .switch_parts(switch_parts);
@@ -353,6 +356,7 @@ fn panel_with(tracks: Vec<(TrackId, TrackKind, String)>, master: Option<f32>) ->
         cull: false,
         detail: None,
         snap: false,
+        snap_playhead: true,
     }));
     let shown = sequence.clone();
     let mut fixture = Fixture::new(move |ui| show(&shown, ui));
@@ -833,6 +837,40 @@ fn a_scrub_near_out_lands_where_the_band_ends_with_snapping_on_or_with_shift() {
     let end = RATE.tick_of(MARK_OUT_FRAME + 1);
     assert_eq!(snapping, Some(end), "with snapping on, the scrub lands where the band ends, the bound after the Out frame");
     assert_eq!(shift, snapping, "with snapping off, Shift lands the scrub where snapping does");
+}
+
+/// The playhead stops at a clip's end on any track while it snaps: with snapping on and its own setting on, and with Shift
+/// held whatever either says. Otherwise it goes where the pointer does.
+#[trial]
+fn a_scrub_stops_at_a_clips_end_by_its_setting_or_with_shift() {
+    let end = RATE.snap_nearest(secs(7.0));
+    let mut panel = panel();
+    panel.set(|sequence| sequence.clips = vec![(ClipId(1), V2, TimeRange::from_bounds(Tick::ZERO, end))]);
+    let cases = [
+        (true, true, Modifiers::NONE, true),
+        (true, false, Modifiers::NONE, false),
+        (true, false, Modifiers::SHIFT, true),
+        (false, true, Modifiers::NONE, false),
+        (false, false, Modifiers::SHIFT, true),
+    ];
+    for (snap, snap_playhead, held, stops) in cases {
+        panel.set(|sequence| (sequence.snap, sequence.snap_playhead, sequence.playhead) = (snap, snap_playhead, Tick::ZERO));
+        let to = Pos2::new(panel.at(V2, end.seconds()).x + EDGE_INSET, panel.ruler().rect.center().y);
+        panel.fixture.hold(held);
+        panel.fixture.drag_at(to + Vec2::new(SCRUB_TRAVEL, 0.0), Vec2::new(-SCRUB_TRAVEL, 0.0));
+        panel.fixture.hold(Modifiers::NONE);
+        let at = panel.sequence.borrow().playhead;
+        assert_eq!(at == end, stops, "snapping {snap}, the playhead's {snap_playhead}, {held:?}: {at:?} against {end:?}");
+        // the pointer is let go past the clip's end: a playhead that did not stop there followed it, and did not stay behind
+        assert!(stops || at > end, "snapping {snap}, the playhead's {snap_playhead}, {held:?}: {at:?} follows the pointer past {end:?}");
+        // ...and is under the pointer, to the frame
+        let frame = panel.at(V2, (end + RATE.tick_of(1)).seconds()).x - panel.at(V2, end.seconds()).x;
+        let off = (panel.at(V2, at.seconds()).x - to.x).abs();
+        assert!(
+            stops || off <= frame,
+            "snapping {snap}, the playhead's {snap_playhead}, {held:?}: {off} points from the pointer, a frame is {frame}"
+        );
+    }
 }
 
 /// Inside a clip, this near one of its edges: within every edge and roll zone the tokens give.
