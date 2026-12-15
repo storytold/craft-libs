@@ -438,6 +438,11 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// whichever codec the field reads with: a rotation angle or an offset from a neutral value.
     #[prop(flag)]
     explicit_plus: bool,
+    /// Typed text reads the locale's decimal mark only (`NumberCodec::strict_decimal`), whichever codec the field
+    /// reads with: the other of dot and comma after a number commits the number in front of it and is reported in
+    /// [`NumberOutput::invalid_entry`], instead of reading as a group mark or leaving the field as it was.
+    #[prop(flag)]
+    strict_decimal: bool,
     /// A leading `+` sets an absolute number without changing the displayed sign. Off by default.
     #[prop]
     leading_plus_absolute: bool,
@@ -578,6 +583,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             clamp_display: false,
             fixed_decimals: None,
             explicit_plus: false,
+            strict_decimal: false,
             leading_plus_absolute: false,
             whole_percent_typing: false,
             name_number: None,
@@ -907,6 +913,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let codec = if self.refuse_letters { codec.refuse_letters() } else { codec };
         let codec = if self.leading_plus_absolute { codec.leading_plus_absolute(true) } else { codec };
         let codec = if self.whole_percent_typing { codec.whole_percent_typing() } else { codec };
+        let codec = if self.strict_decimal { codec.strict_decimal() } else { codec };
         if self.explicit_plus { codec.explicit_plus() } else { codec }
     }
 
@@ -1763,7 +1770,13 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let text = cx.text(&text_part::<V>());
         let rejected = text.is_some_and(|outcome| outcome.rejected);
         let committed = text.and_then(|outcome| outcome.committed);
-        let out_of_range = committed.and_then(|note| note.held).map(|typed| self.range_alert(typed, self.shown_number(cx.value())));
+        let kept = self.shown_number(cx.value());
+        // An entry with a wrong decimal mark has one report, the invalid entry, whatever the range did to its number.
+        let invalid_entry = committed.filter(|note| note.wrong_decimal).map(|note| self.range_alert(note.held.or(kept).unwrap_or_default(), kept));
+        let out_of_range = committed
+            .filter(|note| !note.wrong_decimal)
+            .and_then(|note| note.held)
+            .map(|typed| self.range_alert(typed, self.shown_number(cx.value())));
         let edit = cx.edit_response();
         let proposed = edit.events.iter().any(|event| matches!(event, EditEvent::Update { .. }));
         let live_out_of_range = (committed.is_none() && proposed && !self.stepped).then(|| self.live_alert(&cx)).flatten();
@@ -1776,6 +1789,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             preset: self.picked,
             typed_unit: committed.and_then(|note| note.unit).and_then(UnitKind::from_tag),
             out_of_range,
+            invalid_entry,
             live_out_of_range,
             emptied,
             cut: committed.is_some_and(|note| note.cut),

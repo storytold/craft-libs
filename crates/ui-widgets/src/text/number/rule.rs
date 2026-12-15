@@ -464,7 +464,13 @@ impl<V: NumberValue> Codec for Ruled<V> {
             Some(rest) if self.inner.writes_sign() || self.inner.reader().leading_plus_is_absolute() => rest,
             _ => text,
         };
-        !self.snap && !self.defer_plain && !self.on_commit && !self.mixed && is_plain(plain) && matches!(self.inner.parse(text, &None), Ok(Some(_)))
+        // A strict field's wrong decimal mark is an invalid entry: it waits for the commit, which reports it.
+        !self.snap
+            && !self.defer_plain
+            && !self.on_commit
+            && !self.mixed
+            && is_plain(plain)
+            && matches!(self.inner.parse_tagged(text, &None), Ok((Some(_), note)) if !note.wrong_decimal)
     }
 
     fn is_blank(&self, text: &str) -> bool {

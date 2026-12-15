@@ -1,7 +1,7 @@
 //! `Codec`: how a text part turns a value into text and text into a value (18.2), with the library codecs of this
 //! crate.
 
-use crate::quantity::Reader;
+use crate::quantity::{Reader, StrictReadError};
 use std::borrow::Cow;
 use std::fmt;
 use std::ops::RangeInclusive;
@@ -21,6 +21,9 @@ pub struct ParseNote {
     pub held: Option<f64>,
     /// The text held more than the codec reads; the value is what came before the cut.
     pub cut: bool,
+    /// A strict decimal codec ([`NumberCodec::strict_decimal`]) read the other decimal mark after a number: the
+    /// entry is invalid, and the value is the number in front of the mark.
+    pub wrong_decimal: bool,
 }
 
 /// Where the caret goes when the part takes focus.
@@ -241,6 +244,8 @@ pub struct NumberCodec {
     absolute_plus: bool,
     /// Whole-percent typed keys, plus `+` when the reader explicitly treats it as an absolute sign.
     whole_percent: bool,
+    /// The other decimal mark is never a group mark ([`NumberCodec::strict_decimal`]).
+    strict: bool,
 }
 
 impl fmt::Debug for NumberCodec {
@@ -261,6 +266,7 @@ impl fmt::Debug for NumberCodec {
             .field("plus", &self.plus)
             .field("absolute_plus", &self.absolute_plus)
             .field("whole_percent", &self.whole_percent)
+            .field("strict", &self.strict)
             .field("custom", &self.custom.is_some())
             .field("primary", &self.primary.is_some())
             .field("empty", &self.empty)
@@ -296,6 +302,7 @@ impl PartialEq for NumberCodec {
             && self.empty.map(f64::to_bits) == other.empty.map(f64::to_bits)
             && self.absolute_plus == other.absolute_plus
             && self.whole_percent == other.whole_percent
+            && self.strict == other.strict
             && same_custom
             && same_primary
     }
@@ -359,6 +366,7 @@ impl NumberCodec {
             keep_unit_text: false,
             absolute_plus: false,
             whole_percent: false,
+            strict: false,
         }
     }
 
@@ -398,6 +406,23 @@ impl NumberCodec {
     pub fn numeric_only(mut self) -> Self {
         self.numeric_only = true;
         self
+    }
+
+    /// The same codec reading the locale's decimal mark only ([`Reader::read_tagged_strict`]): in a dot or comma
+    /// locale the other of the two marks is never a group mark. Text with that mark after a number reads as the number
+    /// in front of it, with [`ParseNote::wrong_decimal`] set, so the field can report an invalid entry ("1,5" and
+    /// "1,500" are 1 where the decimal mark is the dot); other text the strict reader refuses is no value. Zoom typing
+    /// and an authoritative [`parse_with`](Self::parse_with) reader keep their own reading.
+    #[must_use]
+    pub fn strict_decimal(mut self) -> Self {
+        self.strict = true;
+        self
+    }
+
+    /// Whether the codec reads with [`strict_decimal`](Self::strict_decimal).
+    #[must_use]
+    pub const fn is_strict_decimal(&self) -> bool {
+        self.strict
     }
 
     /// Whether inserted characters use the numeric-only alphabet.
@@ -573,7 +598,19 @@ impl NumberCodec {
         {
             return start.map(|start| (Some(start * share_of_start), ParseNote::default())).ok_or(NotAValue);
         }
-        match self.reader.read_tagged(trimmed, if absolute_plus { None } else { start }) {
+        let start = if absolute_plus { None } else { start };
+        let read = if self.strict {
+            match self.reader.read_tagged_strict(trimmed, start) {
+                Ok(read) => Ok(read),
+                Err(StrictReadError::WrongDecimalSeparator { leading }) => {
+                    return Ok((Some(leading), ParseNote { wrong_decimal: true, ..ParseNote::default() }));
+                }
+                Err(_) => Err(NotAValue),
+            }
+        } else {
+            self.reader.read_tagged(trimmed, start)
+        };
+        match read {
             Ok((number, tag)) => Ok((Some(number), ParseNote { unit: tag, ..ParseNote::default() })),
             Err(rejected) => self.custom.as_ref().and_then(|parse| parse(trimmed)).map(|number| (Some(number), ParseNote::default())).ok_or(rejected),
         }
@@ -714,6 +751,23 @@ impl Codec for NumberCodec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_strict_codec_reads_the_other_decimal_mark_as_an_invalid_entry_with_its_leading_number() {
+        for (decimal, group) in [('.', ','), (',', '.')] {
+            let reader = Reader::new().decimal(decimal).group(group);
+            let (lenient, strict) = (NumberCodec::new(reader.clone(), 3), NumberCodec::new(reader, 3).strict_decimal());
+            let read = |codec: &NumberCodec, text: &str| codec.parse_tagged(text, &Some(4.0)).map(|(value, note)| (value, note.wrong_decimal));
+            for typed in ["1{g}5", "1{g}500", "1{g}000"] {
+                let typed = typed.replace("{g}", &group.to_string());
+                assert_eq!(read(&strict, &typed), Ok((Some(1.0), true)), "{decimal}: {typed} keeps its leading number, flagged");
+            }
+            assert_eq!(read(&lenient, &format!("1{group}500")), Ok((Some(1500.0), false)), "{decimal}: the lenient codec still groups");
+            let decimal_text = format!("12{decimal}5");
+            assert_eq!(read(&strict, &decimal_text), Ok((Some(12.5), false)), "{decimal}: the region's mark is a decimal");
+            assert_eq!(read(&strict, "abc"), Err(NotAValue), "{decimal}: text with no number stays no value");
+        }
+    }
 
     #[test]
     fn whole_percent_plus_requires_the_absolute_reader_opt_in() {

@@ -155,6 +155,12 @@ pub struct NumberOutput<V: NumberValue = Option<f64>> {
     /// A typed value committed outside the range and was clamped, in the pass it committed (Enter, Tab, focus loss);
     /// never for arrow, wheel, scrub or accessibility steps.
     pub out_of_range: Option<RangeAlert>,
+    /// A typed entry with the other decimal mark committed in a strict field ([`NumberField::strict_decimal`]), in the
+    /// pass it committed: the field holds the number in front of the mark (held to the range), `kept` is that value
+    /// and `typed` the number before the range held it. The host words it as an invalid entry over the range.
+    ///
+    /// [`NumberField::strict_decimal`]: super::NumberField::strict_decimal
+    pub invalid_entry: Option<RangeAlert>,
     /// A keystroke that left the text outside the range and changed the value the field wrote, in the pass it was
     /// typed while the field was still being edited and before any commit; `None` in the pass the text commits, where
     /// [`Self::out_of_range`] reports it, and for a later keystroke that proposes the same held value again. The field
