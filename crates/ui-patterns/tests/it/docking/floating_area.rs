@@ -224,6 +224,12 @@ fn a_window_that_fits_its_content_takes_its_size_inside_the_area_and_does_not_re
     assert!(text.width() > WINDOW_AT.width() + SLACK, "the line does not wrap to the window's rect: {text:?}");
     assert!(wide.width() > WINDOW_AT.width() + SLACK, "a wide body widens the window past its rect: {wide:?}, {WINDOW_AT:?}");
     assert!(room.expand(SLACK).contains_rect(wide), "the window stays inside the area: {wide:?}");
+
+    // A rect with no size gives only the place.
+    let placed = bed(Layout::new(None, vec![Floating::single(100, vec![NARROW], 0, Rect::from_min_size(tall.min, Vec2::ZERO))]));
+    let (at_place, _) = window_of(&placed, NARROW_LINE);
+    assert!((at_place.size() - narrow.size()).length() <= SLACK, "a sizeless rect shows at the body's size: {at_place:?}, {narrow:?}");
+    assert!((at_place.min - tall.min).length() <= SLACK, "and at its place: {at_place:?}");
 }
 
 #[trial]

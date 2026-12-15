@@ -7,7 +7,7 @@ use craft_behavior::{Axis, Metrics, PressPhase, Proposal, Sense};
 use craft_ui::buttons::ControlPlace;
 use craft_ui::contract::{
     BodyCx, Common, Component, Container, ContainerProps, Cx, Gap, Input, Lazy, LeastHeight, LeastWidth, MeasureCx, NoValue, Outcome, PaintUi,
-    Pattern, Pointer as _, Props, Role, Scroll, Show as _, ShowContainer as _, Sizing, scroll_position,
+    Pattern, Pointer as _, Props, Role, Scroll, Show as _, ShowContainer as _, Sizing, scroll_position, scroll_revealing,
 };
 use craft_ui::display::{Divider, Elide, Text};
 use craft_ui::layout::{RowAlign, SectionGroup};
@@ -388,6 +388,10 @@ pub struct StripRowOutput {
     pub response: Response,
     /// The horizontal offset of the row's own scroll container, a pending jump included; 0 without fixed strips.
     pub scroll: f32,
+    /// The row's own scroll container is still bringing the strip of a [`StripRow::reveal`] into view: the strip has
+    /// not run in view yet, so its controls have no access nodes. A host that holds an automation request on a strip
+    /// scrolled out of view asks for the reveal and holds the request while this holds. False without fixed strips.
+    pub revealing: bool,
 }
 
 /// Shows `region`, the strip's section `name`, at least as tall as the tallest such section of the strips in the
@@ -759,7 +763,8 @@ impl StripRow {
             }
         });
         let scroll = owner.map_or(0.0, |owner| scroll_position(ui.ctx(), owner).x as f32);
-        StripRowOutput { response: shown.output, scroll }
+        let revealing = owner.is_some_and(|owner| scroll_revealing(ui.ctx(), owner));
+        StripRowOutput { response: shown.output, scroll, revealing }
     }
 }
 

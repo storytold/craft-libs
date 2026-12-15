@@ -8,8 +8,8 @@ pub(crate) mod stories;
 
 use super::words::PickerWords;
 use crate::contract::{
-    ActivateOn, Bind, BodyCx, CollectionEvent, NoValue, Outcome, Pattern, Props, Remember as _, SelectMode, Show as _, ShowCollection as _,
-    ShowContainer as _,
+    ActivateOn, Bind, BodyCx, CollectionEvent, LeadOnOpen, NoValue, Outcome, Pattern, Props, Remember as _, SelectMode, Show as _,
+    ShowCollection as _, ShowContainer as _, Tooltip,
 };
 use crate::layout_components::Stack;
 use crate::primitives::IconSpec;
@@ -169,6 +169,9 @@ pub struct IconPicker<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// keyed by its item (`IconPickerItem::automation_key`) keeps its own key.
     #[prop(into, name = "automation_key")]
     key: Option<Arc<str>>,
+    /// The grid's tooltip: the picker's hint, shown over the cells' gaps and reported to assistive technology.
+    #[prop(into)]
+    tooltip: Option<Tooltip>,
 }
 
 /// Whether the icon picker draws its search field.
@@ -229,7 +232,7 @@ impl<K> DisplayOrder<usize> for Cells<'_, K> {
 impl<K> ItemSource<usize> for Cells<'_, K> {}
 
 type PickerBodyOptions<'a> =
-    (IconPickerGroups, Option<&'a Label>, IconPickerSearch, bool, Option<u16>, bool, usize, PictureEdge, Option<&'a Arc<str>>);
+    (IconPickerGroups, Option<&'a Label>, IconPickerSearch, bool, Option<u16>, bool, usize, PictureEdge, Option<&'a Arc<str>>, Option<&'a Tooltip>);
 
 impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
     /// A picker named `label` over `value`, choosing among the cells of `groups`.
@@ -248,6 +251,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
             picture_edge: PictureEdge::default(),
             query: Bind::kept(),
             key: None,
+            tooltip: None,
         }
     }
 
@@ -267,6 +271,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
             picture_edge,
             mut query,
             key,
+            tooltip,
         } = self;
         let shown = Stack::new().show(ui, |ui, cx| {
             Self::body(
@@ -276,7 +281,18 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
                 &mut value,
                 &mut query,
                 groups,
-                (group_display, empty.as_ref(), search, natural_height, max_rows, large_previews, columns, picture_edge, key.as_ref()),
+                (
+                    group_display,
+                    empty.as_ref(),
+                    search,
+                    natural_height,
+                    max_rows,
+                    large_previews,
+                    columns,
+                    picture_edge,
+                    key.as_ref(),
+                    tooltip.as_ref(),
+                ),
             )
         });
         shown.inner.unwrap_or_else(|| IconPickerOutput { response: shown.output.clone(), picked: None, search_changed: false })
@@ -291,7 +307,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
         value: &mut Bind<'a, Option<K>>,
         query: &mut Bind<'a, String>,
         groups: &[IconPickerGroup<K>],
-        (group_display, empty, search, natural_height, max_rows, large_previews, columns, picture_edge, key): PickerBodyOptions<'_>,
+        (group_display, empty, search, natural_height, max_rows, large_previews, columns, picture_edge, key, tooltip): PickerBodyOptions<'_>,
     ) -> IconPickerOutput<K> {
         let env = Env::of(ui);
         let words = env.words::<PickerWords>();
@@ -386,8 +402,15 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
         if let Some(key) = key {
             grid = grid.automation_key(key.clone());
         }
+        if let Some(tooltip) = tooltip {
+            grid = grid.tooltip(tooltip.clone());
+        }
+        // While a query narrows the cells the first match is active, so Enter in the field picks it; the stamp the query
+        // gives the rows starts the lead afresh at each change.
+        let lead = if matcher.is_some() { LeadOnOpen::First } else { LeadOnOpen::Selected };
         let grid = grid
             .id(grid_id)
+            .lead_on_open(lead)
             .select(SelectMode::Single)
             .activate(ActivateOn::Click)
             .caption(CaptionPlace::None)
