@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft_behavior::{EditEvent, Mixed};
-use craft_timeline::ui::{ClipHandleEdit, ClipLane, ClipMenu, ContextTarget, TimelineTool, TimelineView};
+use craft_timeline::ui::{ClipHandleEdit, ClipLane, ClipMenu, ContextTarget, FadeSnap, TimelineTool, TimelineView};
 use craft_timeline::{ClipEdge, ClipHandles, ClipId, ClipInfo, FrameRate, SnapTargets, Tick, TimeFormat, TimeRange, TimeView, TrackId};
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::testing::{Fixture, Target, trial};
@@ -40,16 +40,16 @@ struct Seen {
 /// `clips` on a lane keyed under `timeline` that works with `tool`, with a snap target at `snap`, and the name band's
 /// menu arrow when `menu`.
 fn lane(clips: Vec<ClipInfo<'static>>, snap: Option<Tick>, menu: bool, tool: TimelineTool) -> (Fixture, Rc<RefCell<Seen>>) {
-    reaching_lane(clips, snap, menu, tool, None)
+    reaching_lane(clips, snap, menu, tool, (None, FadeSnap::Targets))
 }
 
-/// [`lane`] with the lane's gain reach set to `gain_reach`.
+/// [`lane`] with the lane's gain reach and fade snapping set.
 fn reaching_lane(
     clips: Vec<ClipInfo<'static>>,
     snap: Option<Tick>,
     menu: bool,
     tool: TimelineTool,
-    gain_reach: Option<f32>,
+    (gain_reach, fade_snap): (Option<f32>, FadeSnap),
 ) -> (Fixture, Rc<RefCell<Seen>>) {
     let seen = Rc::new(RefCell::new(Seen::default()));
     let captured = seen.clone();
@@ -64,7 +64,7 @@ fn reaching_lane(
         // The menu arrow lives in a name band, which a lane that fills the plain view, the room's whole height, has.
         let timeline = if menu { timeline.plain() } else { timeline.strip() };
         let shown = timeline.show(ui, |ui, _| {
-            let lane = ClipLane::new(&clips).panel_key(Some("timeline")).snap(Some(&targets)).tool(tool).gain_reach(gain_reach);
+            let lane = ClipLane::new(&clips).panel_key(Some("timeline")).snap(Some(&targets)).tool(tool).gain_reach(gain_reach).fade_snap(fade_snap);
             let lane = if menu { lane.clip_menu(ClipMenu::NameBand).sizing(Sizing::Fill) } else { lane };
             lane.show(ui)
         });
@@ -178,7 +178,7 @@ fn the_draw_tool_drags_a_clips_handles_as_the_selection_tool_does() {
 fn a_gain_reach_moves_the_gain_by_the_travel_from_the_grab() {
     let at_half = ClipInfo { handles: Some(ClipHandles::new(0.5, seconds(1.0), seconds(1.0))), ..clip(1, "Audio", 1.0, 5.0) };
     let moved = |reach: Option<f32>, travel: f32| -> f32 {
-        let (mut fixture, seen) = reaching_lane(vec![at_half.clone()], None, false, TimelineTool::Selection, reach);
+        let (mut fixture, seen) = reaching_lane(vec![at_half.clone()], None, false, TimelineTool::Selection, (reach, FadeSnap::Targets));
         let gain = keyed(&fixture, "timeline.clip.1.gain").expect("the gain handle is shown");
         // Pressed off the square's centre: the drag still starts from the gain at the grab.
         fixture.drag_at(gain.center() + vec2(0.0, 2.0), vec2(0.0, travel));
@@ -193,6 +193,31 @@ fn a_gain_reach_moves_the_gain_by_the_travel_from_the_grab() {
     assert!(short > 0.0, "a drag down lowers the handle from the gain at the grab: {short}");
     assert!(short < following, "a reach taller than the clip moves the gain less than the pointer does: {short} against {following}");
     assert!((long - 2.0 * short).abs() < 1e-4, "twice the travel moves the gain twice as far: {short} then {long}");
+}
+
+/// Under `FadeSnap::Frames` a fade's end stays where it is dropped, past a snap target within reach that the default
+/// snaps it onto.
+#[trial]
+fn a_fade_left_off_the_snap_targets_ends_where_it_is_dropped() {
+    let faded = ClipInfo { handles: Some(ClipHandles::new(0.5, seconds(1.0), seconds(1.0))), ..clip(1, "Audio", 1.0, 5.0) };
+    let target = seconds(2.5);
+    let committed = |fade_snap: FadeSnap| -> Tick {
+        let (mut fixture, seen) = reaching_lane(vec![faded.clone()], Some(target), false, TimelineTool::Selection, (None, fade_snap));
+        let fade_in = keyed(&fixture, "timeline.clip.1.fadeIn").expect("the fade-in handle is shown");
+        // 42 points at 80 a second: the fade's end lands 2 points past the target, within the snap reach.
+        fixture.drag_at(fade_in.center(), vec2(42.0, 0.0));
+        let events = std::mem::take(&mut seen.borrow_mut().handles);
+        events
+            .iter()
+            .find_map(|(_, event)| match event {
+                EditEvent::Commit { after: ClipHandleEdit::FadeLength { length, .. }, .. } => Some(*length),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("a drag of the fade commits a length: {events:?}"))
+    };
+    let on_target = target - seconds(1.0);
+    assert_eq!(committed(FadeSnap::Targets), on_target, "by default the fade's end snaps onto the target");
+    assert!(committed(FadeSnap::Frames) > on_target, "left off the targets, the fade's end stays past the target: dropped there");
 }
 
 /// Under `ClipMenu::NameBand` a click, Enter or Space on a clip's menu arrow asks for that clip's menu at the arrow's

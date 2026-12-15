@@ -444,6 +444,17 @@ pub enum ClipMenu {
     NameBand,
 }
 
+/// Where a drag of a [`ClipLane`]'s fade handle puts the fade's end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum FadeSnap {
+    /// On a frame, then on the lane's snap targets within the snap reach.
+    #[default]
+    Targets,
+    /// On a frame only: the fade follows the pointer, the lane's snap targets left out.
+    Frames,
+}
+
 type ClipContentFn<'a> = Rc<dyn Fn(&ContentPainterCx<'_>, &ClipFace, Rect, &ClipInfo<'_>) + 'a>;
 
 /// Paints a clip's content (thumbnails, waveform, fades): called with the painter, the clip's [`ClipFace`], the part of
@@ -1101,6 +1112,9 @@ pub struct ClipLane<'a> {
     /// handle follows the pointer over the clip's height.
     #[prop(optional)]
     gain_reach: Option<f32>,
+    /// Where a fade handle's drag puts the fade's end; [`FadeSnap::Targets`] by default.
+    #[prop]
+    fade_snap: FadeSnap,
     /// A tool is set: with none (`tool(None)`) the lane only shows its clips.
     editing: bool,
     /// The tool [`tool`](Self::tool) set: the lane's tool while none of [`modifier_tools`](Self::modifier_tool)'s
@@ -1202,6 +1216,7 @@ impl<'a> ClipLane<'a> {
             line_tool: ValueTool::Edit,
             clip_menu: ClipMenu::None,
             gain_reach: None,
+            fade_snap: FadeSnap::Targets,
             editing: true,
             base_tool: TimelineTool::Selection,
             modifier_tools: Vec::new(),
@@ -1307,6 +1322,7 @@ impl<'a> ClipLane<'a> {
             arrow: self.menu_live(look).then_some(look.menu_arrow),
             pad: look.pad,
             gain_reach: self.gain_reach,
+            fade_snap: self.fade_snap,
         }
     }
 
@@ -2657,6 +2673,8 @@ struct Lane<'a> {
     pad: f32,
     /// [`ClipLane::gain_reach`].
     gain_reach: Option<f32>,
+    /// [`ClipLane::fade_snap`].
+    fade_snap: FadeSnap,
 }
 
 /// The least body height that has its name band at its top and a picture of its own below it.
@@ -2722,7 +2740,8 @@ impl Lane<'_> {
     ///   [`ClipLane::gain_reach`], the gain at the grab moved by the vertical travel since the press over the reach.
     /// - A fade with `bend`: the vertical travel since the press over the snap reach, −1 to 1; the length is left.
     /// - A fade: the end the square marks (a fade-in square's start edge, a fade-out square's end edge) at the pointer,
-    ///   snapped to a frame and then to the snap targets within reach, the clip's own ends left out; the length is
+    ///   snapped to a frame and then, under [`FadeSnap::Targets`], to the snap targets within reach, the clip's own ends
+    ///   left out; the length is
     ///   measured from the clip's edge and kept within the clip. A press with no move reports the length it began
     ///   from, so a click changes nothing.
     fn handle_edit(&self, clip: &ClipInfo<'_>, drag: &HandleDrag, pos: Pos2, bend: bool) -> (ClipHandleEdit, Option<Tick>) {
@@ -2746,7 +2765,11 @@ impl Lane<'_> {
             ClipEdge::In => corner.x,
             ClipEdge::Out => corner.x + self.glyph,
         };
-        let (at, hit) = self.snapped(self.rate_snap(self.axis.tick_at(x, self.lane.left())), &[clip.id]);
+        let on_frame = self.rate_snap(self.axis.tick_at(x, self.lane.left()));
+        let (at, hit) = match self.fade_snap {
+            FadeSnap::Targets => self.snapped(on_frame, &[clip.id]),
+            FadeSnap::Frames => (on_frame, None),
+        };
         let wanted = match edge {
             ClipEdge::In => at - clip.range.start,
             ClipEdge::Out => clip.range.end() - at,
