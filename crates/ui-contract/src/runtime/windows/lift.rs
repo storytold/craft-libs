@@ -426,7 +426,7 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
     let window = viewports::viewport_id(id);
     // The owner keeps the first frame's paint while the lifted window opens.
     let on_screen = shared(ctx, |shared| shared.lifts.shown.iter().any(|lift| lift.window == window && lift.since < frame && lift.live(frame)))
-        && PerViewport::<Record>::with(ctx, window, |record| record.seen.is_some() && !record.hidden && !record.awaiting_first_paint);
+        && PerViewport::<Record>::with(ctx, window, |record| record.has_reported_place && !record.hidden && !record.awaiting_first_paint);
     // The window may be on a display of another density than its owner's: the factor from the owner's points to its.
     let lifted = PerViewport::<Record>::with(ctx, window, |record| record.facts);
     let ratio = lifted.map_or(1.0, |lifted| desktop_scale_of(ctx, &facts) / desktop_scale_of(ctx, &lifted));

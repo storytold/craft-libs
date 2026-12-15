@@ -62,6 +62,15 @@ impl PanelRow {
     pub fn keyed(part: impl Into<Arc<str>>, row: PanelRow) -> PanelRow {
         PanelRow::Keyed(part.into(), Box::new(row))
     }
+
+    fn is_separator(&self) -> bool {
+        match self {
+            Self::Separator => true,
+            Self::Item(entry) => entry.is_separator(),
+            Self::Keyed(_, row) => row.is_separator(),
+            _ => false,
+        }
+    }
 }
 
 /// What a [`PanelMenu`] reports.
@@ -89,17 +98,25 @@ impl PanelMenu {
     /// Shows the rows in the menu body `ui` and reports the dock row that ran.
     pub fn show(self, ui: &mut Ui) -> PanelMenuOutput {
         let mut picked = None;
-        Self::rows(ui, &self.host, &mut picked);
-        if !self.host.is_empty() && !self.group.is_empty() {
-            Divider::horizontal().show(ui);
-        }
-        Self::rows(ui, &self.group, &mut picked);
+        let boundary = PanelRow::Separator;
+        Self::rows(ui, self.host.iter().chain([&boundary]).chain(&self.group), &mut picked);
         PanelMenuOutput { picked }
     }
 
-    fn rows(ui: &mut Ui, rows: &[PanelRow], picked: &mut Option<GroupItem>) {
+    fn rows<'a>(ui: &mut Ui, rows: impl IntoIterator<Item = &'a PanelRow>, picked: &mut Option<GroupItem>) {
+        let mut has_row = false;
+        let mut separator = false;
         for row in rows {
+            if row.is_separator() {
+                separator = has_row;
+                continue;
+            }
+            if separator {
+                Divider::horizontal().show(ui);
+                separator = false;
+            }
             Self::row(ui, row, None, picked);
+            has_row = true;
         }
     }
 
@@ -155,9 +172,7 @@ impl PanelMenu {
                 }
                 item.show(ui);
             }
-            PanelRow::Separator => {
-                Divider::horizontal().show(ui);
-            }
+            PanelRow::Separator => {}
             PanelRow::Keyed(part, row) => {
                 let owner = Env::of(ui).get::<MenuLevel>().owner_key();
                 let key = owner.map(|owner| part_key(&owner, part));

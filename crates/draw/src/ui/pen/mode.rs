@@ -47,8 +47,8 @@ pub struct PathMode {
     /// The pen draft's mode, or `None` when the draft is not shown.
     pub draft: Option<PenMode>,
     /// Whether the draft takes presses ([`PenTool::sensing`](super::PenTool::sensing)): false while ⌘ makes the
-    /// pointer Direct Selection and under the anchor tools, so the draft is drawn and keeps its keys while the
-    /// overlay edits it.
+    /// pointer Direct Selection (or, with ⌥, Convert Point over anchors and handles) and under the anchor tools, so
+    /// the draft is drawn and keeps its keys while the overlay edits it.
     pub draft_senses: bool,
 }
 
@@ -58,7 +58,8 @@ impl PathMode {
     ///
     /// | Tool | Keys | `bezier` | `draft` | `draft_senses` |
     /// |---|---|---|---|---|
-    /// | any pen or anchor tool, Convert Point | ⌘ | `Direct` | the tool's draft mode if `drawing`, else `None` | false |
+    /// | any pen or anchor tool, Convert Point, Direct Selection | ⌘ | `Direct` | the tool's draft mode if `drawing`, else `None` | false |
+    /// | any pen or anchor tool, Convert Point, Direct Selection | ⌘⌥ | `DirectConvert` | as ⌘ | false |
     /// | Pen | none, drawing | `Anchors` | `Pen` | true |
     /// | Pen | none, not drawing | `AutoAddDelete` if `auto_add_delete`, else `Anchors` | `Pen` | true |
     /// | Pen | ⌥, not drawing | `Convert` | `Pen` | true |
@@ -67,7 +68,11 @@ impl PathMode {
     /// | Curvature | drawing | `Anchors` | `Curvature` | true |
     /// | Add Anchor, Delete Anchor | no ⌘ | `AddAnchor`, `DeleteAnchor` (with ⌥ the overlay makes Delete add and Add take whole subpaths) | `Pen` if `drawing` (shown, not sensing), else `None` | false |
     /// | Convert Point | no ⌘ | `Convert` | as Add Anchor | false |
-    /// | Direct Selection | any | `Direct` | as Add Anchor | false |
+    /// | Direct Selection | no ⌘ | `Direct` | as Add Anchor | false |
+    ///
+    /// ⌘ makes the pointer Direct Selection from every tool, and Direct Selection's ⌘⌥ over an anchor is Convert Point,
+    /// so ⌘⌥ gives [`BezierTool::DirectConvert`]: Convert Point on anchors and handles, Direct Selection with ⌥
+    /// elsewhere, as Photoshop's Pen, anchor tools and Direct Selection do.
     ///
     /// The draft's own Auto Add/Delete (while drawing) is [`PenTool::auto_add_delete`](super::PenTool::auto_add_delete),
     /// which the host passes the same option to; it is off while ⇧, ⌥ or ⌘ is held.
@@ -87,7 +92,7 @@ impl PathMode {
         let shown_only = drawing.then_some(draft_mode);
         let overlay = |bezier| PathMode { bezier, draft: shown_only, draft_senses: false };
         if mods.cmd {
-            return overlay(BezierTool::Direct);
+            return overlay(if mods.alt { BezierTool::DirectConvert } else { BezierTool::Direct });
         }
         let takes = |bezier, mode| PathMode { bezier, draft: Some(mode), draft_senses: true };
         match tool {

@@ -735,9 +735,16 @@ pub(crate) fn cancel_of(ctx: &Context, source: Id) {
     });
 }
 
-/// The begin hook: the window losing focus ends the session.
+/// The begin hook: retire drag results after their reporting frame and cancel sessions whose window lost focus.
 pub(crate) fn begin(ctx: &Context) {
-    if source_viewport(ctx) == Some(pass::current_viewport(ctx)) && pointer::with_pass_raw(ctx, |pointer| pointer.focus_lost) {
+    let frame = pass::root_frame_nr(ctx);
+    let (source, expired) = board(ctx, |board| {
+        let expired = board.ended.as_ref().is_some_and(|ended| frame > ended.frame.saturating_add(1));
+        (board.session.as_ref().map(|session| session.viewport), if expired { board.ended.take() } else { None })
+    });
+    // A payload destructor may read drag state again.
+    drop(expired);
+    if source == Some(pass::current_viewport(ctx)) && pointer::with_pass_raw(ctx, |pointer| pointer.focus_lost) {
         cancel(ctx, CancelReason::Blur);
     }
     os_files(ctx);

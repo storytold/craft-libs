@@ -50,6 +50,25 @@ fn a_separate_scrub_rate_keeps_fine_key_and_wheel_steps() {
     assert_eq!(value.get(), Some(80.02), "one wheel notch still adds one hundredth");
 }
 
+#[trial]
+fn a_compact_display_can_keep_more_scrub_decimals() {
+    let value = Rc::new(Cell::new(Some(120.24)));
+    let shown = Rc::clone(&value);
+    let mut fixture = Fixture::new(move |ui| {
+        Field::new("Weight").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+            let mut current = shown.get();
+            NumberField::new("Weight", Bind::bound(&mut current)).max_decimals(1).scrub_decimals(3).scrub_by_label().show(ui);
+            shown.set(current);
+        });
+    });
+    fixture.settle();
+    assert!(fixture.texts().iter().any(|text| text.text == "120.2"));
+    let caption = fixture.texts().iter().find(|text| text.text == "Weight").expect("the visible scrub caption").rect;
+    fixture.drag_at(caption.center(), vec2(20.0, 0.0)).settle();
+    assert_eq!(value.get(), Some(140.24));
+    assert!(fixture.texts().iter().any(|text| text.text == "140.2"));
+}
+
 /// What one input gives on a field by 1 that holds 30.25 and shows two decimals, set up by `setup`.
 fn stepped_from_a_quarter(setup: fn(NumberField<'_>) -> NumberField<'_>, input: impl FnOnce(&mut Fixture, egui::Rect)) -> f64 {
     let value = Rc::new(Cell::new(Some(30.25)));

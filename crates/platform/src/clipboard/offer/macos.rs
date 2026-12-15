@@ -84,11 +84,11 @@ fn read_type(name: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> 
     Ok(Some(data.to_vec()))
 }
 
-pub(super) fn rtf(_state: &mut State, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+pub(super) fn rtf(_state: &mut State, limit: u64, _offered: &mut Option<super::Offered>) -> Result<Option<Vec<u8>>, ClipboardError> {
     read_type(RTF_TYPE, limit)
 }
 
-pub(super) fn encoded(_state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+pub(super) fn encoded(_state: &mut State, mime: &str, limit: u64, _offered: &mut Option<super::Offered>) -> Result<Option<Vec<u8>>, ClipboardError> {
     match pasteboard_type(mime) {
         Some(name) => read_type(name, limit),
         None => Ok(None),
