@@ -20,6 +20,7 @@ craft_ui::words! {
         panel_close_group: "menu.panelCloseGroup" = "Close Tab Group";
         panel_maximize_frame: "menu.panelMaximizeFrame" = "Maximize Frame";
         panel_restore_frame: "menu.panelRestoreFrame" = "Restore Frame";
+        panel_show_all: "menu.panelShowAll" = "Show All Menu Items";
         radial_menu: "menu.radialMenu" = "Commands";
         radial_close: "menu.radialClose" = "Close";
     }

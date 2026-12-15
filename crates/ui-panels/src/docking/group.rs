@@ -266,6 +266,13 @@ const MENU_AT: &str = "menu_at";
 #[derive(Clone, Copy, Default)]
 struct MenuAt(Option<Pos2>);
 
+/// Whether the open group menu shows the rows the user hid: its Show All Menu Items ran. The menu's next opening hides
+/// them again.
+const SHOW_HIDDEN: &str = "menu_show_hidden";
+
+#[derive(Clone, Copy, Default)]
+struct ShowHidden(bool);
+
 /// The point of a request to open the group menu, a shown slot of the group read once by its next `update`: a context
 /// request on a tab in the last pass, or a host's request ([`ask_menu`]).
 #[derive(Clone, Copy, Default)]
@@ -750,10 +757,13 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         }
         let popup = cx.popup("panel_menu");
         let at_id = sub(cx.core.id, MENU_AT);
+        let hidden_id = sub(cx.core.id, SHOW_HIDDEN);
         if !popup.is_open(cx) {
             cx.core.memory.shown::<MenuAt>(at_id).0 = None;
+            cx.core.memory.shown::<ShowHidden>(hidden_id).0 = false;
             return;
         }
+        let show_hidden = cx.core.memory.shown::<ShowHidden>(hidden_id).0;
         let at = cx.core.memory.shown::<MenuAt>(at_id).0;
         let anchor = match at {
             Some(at) => Anchor::Point(at),
@@ -769,14 +779,15 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         // node takes none.
         let rows_key = self.menu_rows_key.clone().or_else(|| self.menu_key.clone());
         let layer = crate::menu::layer(false).anchor(anchor);
-        if let Some(item) = ui.show(popup, layer, |ui, _| {
-            Menu::inline(name.clone())
-                .rows_key(rows_key.clone())
-                .show(ui, |ui, _| PanelMenu::new(Vec::new(), rows.clone()).show(ui).picked)
-                .inner
-                .flatten()
+        if let Some(Some(shown)) = ui.show(popup, layer, |ui, _| {
+            Menu::inline(name.clone()).rows_key(rows_key.clone()).show(ui, |ui, _| PanelMenu::new(Vec::new(), rows.clone()).show_hidden(show_hidden).show(ui)).inner
         }) {
-            self.reported.item = item.or(self.reported.item);
+            self.reported.item = shown.picked.or(self.reported.item);
+            if shown.show_all {
+                // The menu stays open and shows every row from the next pass, without Show All Menu Items.
+                cx.core.memory.shown::<ShowHidden>(hidden_id).0 = true;
+                cx.core.ctx.request_repaint();
+            }
         }
     }
 
