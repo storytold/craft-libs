@@ -548,12 +548,7 @@ fn keyboard_size_on_a_position_fitted_saved_float_starts_at_its_displayed_rect()
     frames.idle(1, &mut show);
     let probe = seen.borrow().id.expect("the Probe has an instance id");
     let probe_rect = seen.borrow().rect;
-    assert!(
-        probe_rect.contains(probe_center(fitted)),
-        "the click point is inside the fitted Probe: {:?} in {:?}",
-        probe_center(fitted),
-        probe_rect
-    );
+    assert!(probe_rect.contains(probe_center(fitted)), "the click point is inside the fitted Probe: {:?} in {:?}", probe_center(fitted), probe_rect);
     let focused = *focus_press.borrow().last().expect("Tab focus reports the current focus");
     assert_keyboard_size_focus_and_press(focused, probe, "after the settled Tab focus step");
     assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "the floating layer accepts keyboard Size");
