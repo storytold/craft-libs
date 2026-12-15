@@ -257,7 +257,13 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     clips.dedup_by_key(|(command, _)| *command);
     for (command, place) in clips {
         let source = Some(Source { place, shift: false, mods: Mods::NONE });
-        routed.entry(focused).or_default().items.push(Item { intent: Intent::Edit(command), horizontal: false, source, reported: None });
+        routed.entry(focused).or_default().items.push(Item {
+            intent: Intent::Edit(command),
+            discarded: false,
+            horizontal: false,
+            source,
+            reported: None,
+        });
     }
     let queued = current(ctx, |stage| std::mem::take(&mut stage.queued_edits));
     for command in queued {
@@ -284,7 +290,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             continue;
         }
         let source = Some(Source { place: escape.place, shift: false, mods: escape.mods });
-        routed.entry(focused).or_default().items.push(Item { intent: Intent::Cancel, horizontal: false, source, reported: None });
+        routed.entry(focused).or_default().items.push(Item { intent: Intent::Cancel, discarded: false, horizontal: false, source, reported: None });
         cancel_mods = Some(escape.mods);
     }
     // The Escapes the windows opened from this one handed on are the window's. A modal that opened meanwhile blocks the
@@ -327,7 +333,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                     && let Some((id, intent)) = claimed_hover_delete(chord, hover)
                 {
                     let source = place.map(|place| Source { place, shift: false, mods: chord.mods });
-                    routed.entry(Some(id)).or_default().items.push(Item { intent, horizontal: false, source, reported: None });
+                    routed.entry(Some(id)).or_default().items.push(Item { intent, discarded: false, horizontal: false, source, reported: None });
                     continue;
                 }
                 claimed.extend(
@@ -447,7 +453,7 @@ fn page_key_runs(ctx: &Context, canvas: &StopRec, press: &Press) -> bool {
 }
 
 pub(super) fn push(routed: &mut HashMap<Option<Id>, Routed>, target: Option<Id>, intent: Intent, horizontal: bool) {
-    routed.entry(target).or_default().items.push(Item { intent, horizontal, source: None, reported: None });
+    routed.entry(target).or_default().items.push(Item { intent, discarded: false, horizontal, source: None, reported: None });
 }
 
 /// Routes the releases of `releases` that arrived before the event at `until` (all of them when `None`) to the focused
@@ -458,7 +464,7 @@ fn route_releases(releases: &[Released], until: Option<usize>, focused: Option<I
     let items = &mut routed.entry(Some(focused)).or_default().items;
     for release in releases.iter().take(count) {
         let source = Some(Source { place: release.place, shift: false, mods: Mods::NONE });
-        items.push(Item { intent: Intent::release(release.key, release.pointer), horizontal: false, source, reported: None });
+        items.push(Item { intent: Intent::release(release.key, release.pointer), discarded: false, horizontal: false, source, reported: None });
     }
     count
 }

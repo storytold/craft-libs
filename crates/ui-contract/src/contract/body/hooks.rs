@@ -27,7 +27,7 @@ use crate::primitives::SurfaceSlot;
 use crate::runtime::access::scope;
 use crate::runtime::access::{self, Politeness};
 use crate::runtime::commands;
-use crate::runtime::egui::{alloc, areas, child, repaint, response, style};
+use crate::runtime::egui::{alloc, areas, child, repaint, response, sizing, style};
 use crate::runtime::env::{AppValues, ArenaId, ColumnSweep, Env, FooterSlotOf, Installed, Label, Message, RowLine, ThemeScope};
 use crate::runtime::focus::FocusPolicy;
 use crate::runtime::memory::{MemoryStage, sub};
@@ -613,6 +613,7 @@ impl BodyHooks<'_> {
                 let height = crate::layout::fill_size(ui, place, id, craft_behavior::Axis::Y, size.y, room.y, self.given.1, weight);
                 Vec2::new(size.x, at_least_line(self.least_line(props, place), ui, place, height))
             }
+            Sizing::Content if super::size::submenu_in_vertical_slot(props, ui.ctx(), id) => size.min(ui.available_size()),
             Sizing::Content => size,
             // The role's width, and the height as `Fill` takes it.
             Sizing::RoleWidth(role) => {
@@ -651,11 +652,8 @@ impl BodyHooks<'_> {
         let pad = self.pads(&props, tokens);
         let band = top_band(&props, ui.ctx(), id, tokens);
         let inner = self.inner_rect(&props, tokens, content, band);
-        let regions = self.regions(&props, inner, pad, self.room_size(rect, inner), rtl, self.measured_sizes(), !ui.is_sizing_pass()).below(
-            &props,
-            content.min.y,
-            band,
-        );
+        let room = self.room_size(&props, ui.ctx(), id, rect, inner);
+        let regions = self.regions(&props, inner, pad, room, rtl, self.measured_sizes(), !ui.is_sizing_pass()).below(&props, content.min.y, band);
         let mut slots =
             header.map_or_else(PartSlots::default, |(header, parts)| self.header_line(regions.header, pad_of(tokens, header.inset), parts, rtl).1);
         slots.footer = (self.footer_band > 0.0).then_some(regions.parts_footer);
@@ -671,7 +669,7 @@ impl BodyHooks<'_> {
         let pad = self.pads(&props, tokens);
         let band = top_band(&props, &ctx, here.id, tokens);
         let inner = self.inner_rect(&props, tokens, here.content_rect, band);
-        let room = self.room_size(rect, inner);
+        let room = self.room_size(&props, &ctx, here.id, rect, inner);
         let regions = self.regions(&props, inner, pad, room, rtl, self.measured_sizes(), !here.ui.is_sizing_pass()).below(
             &props,
             here.content_rect.min.y,
@@ -705,7 +703,9 @@ impl BodyHooks<'_> {
                 // A positive wheel moves the offset back on y, and on x in left-to-right flow.
                 let (positive, negative) = if rtl { (Vec2::new(after.x, before.y), Vec2::new(before.x, after.y)) } else { (before, after) };
                 if vertical || horizontal {
-                    wheel::register(
+                    let reset_extent = Vec2::new(max.x as f32, max.y as f32);
+                    let reset_positive = if rtl { Vec2::new(reset_extent.x, 0.0) } else { Vec2::ZERO };
+                    wheel::register_scroll_body(
                         &ctx,
                         WheelTaker::new(here.id, at)
                             .vertical(vertical)
@@ -714,6 +714,7 @@ impl BodyHooks<'_> {
                             .gated(here.scope.wheel == crate::runtime::env::WheelScope::Gated)
                             .notch(notch)
                             .room(WheelRoom::new(positive, negative)),
+                        WheelRoom::new(reset_positive, reset_extent - reset_positive),
                     );
                 }
             }
@@ -949,6 +950,20 @@ impl BodyHooks<'_> {
                 state.row_line = row_line;
             }
         }
+        // The body may have reset itself while this stage held its old scroll state. Apply that request after all
+        // ordinary writes, so neither its offset, content anchor nor glide can bring the old reading position back.
+        if !stage.is_peek() && MemoryStage::peek_session::<ScrollState>(ctx, sub(id, "scroll")).reset_pending {
+            pass_state::with::<Jumps, _>(ctx, |jumps| jumps.0.retain(|(owner, ..)| *owner != id));
+            let state = stage.session::<ScrollState>(sub(id, "scroll"));
+            let reset_pending = !self.open_at_read || crate::runtime::overlay::drawing_exiting(ctx);
+            *state = ScrollState { reset_pending, follow_end: Some(false), extent: state.extent, ..ScrollState::default() };
+            if !reset_pending {
+                sizing::request_discard(ctx, sizing::Rerun::HeldUpdate);
+                if !ctx.will_discard() {
+                    repaint::request(ctx);
+                }
+            }
+        }
     }
 }
 
@@ -1038,20 +1053,23 @@ impl BodyHooks<'_> {
         self.strip = scroll_strip_height(&env.tokens);
         self.row = env.tokens.size.control.md;
         let Some(scroll) = scroll else { return };
-        // A scrolled body of a layer, or in one, starts at the top at every opening of the layer, as at its first.
+        // A layer opening resets saved scrolling unless the body already has an explicit reset.
         let opening = match props.mount {
             Mount::Layer(_) => crate::runtime::overlay::appears(&ctx, id, false),
             _ => crate::runtime::overlay::drawing_parent(&ctx).is_some_and(|layer| crate::runtime::overlay::opening(&ctx, layer)),
         };
-        if opening && bound_scroll.is_none() {
-            *stage.session::<ScrollState>(sub(id, "scroll")) = ScrollState::default();
+        let state = stage.session::<ScrollState>(sub(id, "scroll"));
+        if opening && bound_scroll.is_none() && !state.reset_pending {
+            *state = ScrollState::default();
         }
-        self.last_extent = stage.session::<ScrollState>(sub(id, "scroll")).extent;
+        if state.reset_pending && self.open && !crate::runtime::overlay::drawing_exiting(&ctx) {
+            state.reset_pending = false;
+        }
+        self.last_extent = state.extent;
         self.scroll_bound = bound_scroll.is_some();
         let held = match bound_scroll {
             Some(pos) => pos,
             None => {
-                let state = stage.session::<ScrollState>(sub(id, "scroll"));
                 self.anchor = state.anchor;
                 ScrollPos { x: state.offset.0, y: state.offset.1 }
             }
@@ -1582,7 +1600,7 @@ impl BodyHooks<'_> {
         let pad = self.pads(props, &env.tokens);
         let band = top_band(props, &ctx, id, &env.tokens);
         let inner = self.inner_rect(props, &env.tokens, core.content_rect, band);
-        let room = self.room_size(rect, inner);
+        let room = self.room_size(props, &ctx, id, rect, inner);
         // A measuring run lays out and measures: it registers no instance, focus body, scroll region or body layer,
         // and claims no room in a parent flow.
         let real = !ui.is_sizing_pass();

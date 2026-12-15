@@ -143,10 +143,11 @@ impl<T: LayerTree> DisplayOrder<LayerRowKey<T::Id>> for LayerRows<'_, T> {
         self.model.rows[at].has_children
     }
 
-    /// A [`LayerKind::Layer`] row holds other rows, so it takes a drop into itself when it is empty too.
+    /// A [`LayerKind::Layer`] or [`LayerKind::Group`] row holds other rows, so it takes a drop into itself when it is empty too.
     fn allows_center_drop(&self, at: usize) -> bool {
         let row = &self.model.rows[at];
-        row.has_children || matches!(&row.key, LayerRowKey::Layer(id) if self.tree.info(id).kind == LayerKind::Layer)
+        // A group takes a drop on its middle band whether or not it holds anything yet; so does a layer, at any depth.
+        row.has_children || matches!(&row.key, LayerRowKey::Layer(id) if matches!(self.tree.info(id).kind, LayerKind::Group | LayerKind::Layer))
     }
 
     fn open(&self, at: usize) -> bool {
