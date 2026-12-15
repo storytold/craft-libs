@@ -2791,3 +2791,108 @@ fn escape_closes_a_popover_over_a_modeless_dialog_before_the_dialog() {
     fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
     assert!(!open.get(), "the next Escape closes the dialog");
 }
+
+/// In a window with a document canvas whose bare Tab hides the panels, Tab inside an open modal dialog moves the focus
+/// between the dialog's controls and never hides the panels; with no dialog open the same Tab hides them (production
+/// TextureCraft's tab_moves_focus_inside_the_dialog_without_hiding_the_panels).
+#[trial]
+fn a_bare_tab_never_hides_the_panels_while_a_modal_is_open() {
+    use craft_ui::buttons::Button;
+    use craft_ui::runtime::env::RootEnv;
+    use craft_ui::runtime::focus::{KeyUse, host_canvas};
+    use craft_ui::runtime::frame::ChromeToggle;
+    let open = Rc::new(Cell::new(false));
+    let shown = Rc::clone(&open);
+    let canvas = egui::Id::new("document canvas");
+    let mut fixture = Fixture::new(move |ui| {
+        ui.interact(ui.available_rect_before_wrap(), canvas, egui::Sense::click());
+        host_canvas(ui.ctx(), canvas, KeyUse::CANVAS);
+        let mut now = shown.get();
+        Dialog::new("Bake settings").opened(Bind::bound(&mut now)).show(ui, |ui, _| {
+            Button::new("Low").show(ui);
+            Button::new("High").show(ui);
+        });
+        shown.set(now);
+    });
+    let mut root = RootEnv::default();
+    root.tab_toggles_chrome = true;
+    fixture.root(root);
+    fixture.settle();
+    let tab = |fixture: &mut Fixture| {
+        take_output(fixture.ctx());
+        fixture.key(egui::Key::Tab, Modifiers::NONE).idle(2);
+        take_output(fixture.ctx()).chrome_toggles
+    };
+    assert_eq!(tab(&mut fixture), [(ViewportId::ROOT, ChromeToggle::Panels)], "with no dialog a bare Tab hides the panels");
+    tab(&mut fixture);
+    open.set(true);
+    fixture.settle();
+    let low = fixture.by_label("Low").expect("the dialog shows");
+    fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &low).idle(2);
+    assert!(tab(&mut fixture).is_empty(), "a bare Tab in the dialog hides no panel");
+    assert!(open.get(), "the dialog stays open");
+    let high = fixture.by_label("High").expect("the dialog's second button shows");
+    assert_eq!(fixture.tree().focused_key(), high.node, "Tab moved the focus to the dialog's next control");
+}
+
+/// A dialog with an Ask button that asks the window to open a question (not a child of it), and finishes once told.
+struct Parent {
+    ask: Rc<Cell<bool>>,
+    close: Rc<Cell<bool>>,
+}
+
+impl StackDialog for Parent {
+    type Result = ();
+
+    fn id(&self) -> DialogId {
+        dialog_id("parent")
+    }
+
+    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+        use craft_ui::buttons::Button;
+        let ask = Rc::clone(&self.ask);
+        Dialog::new("Project settings").id_salt("parent").show(ui, |ui, _| {
+            if craft_ui::contract::clicked(&Button::new("Ask").show(ui)) {
+                ask.set(true);
+            }
+        });
+        self.close.take().then_some(DialogResult::Cancel)
+    }
+}
+
+/// Focus return skips a parent dialog that closed while a question asked from it stayed open: answering the question
+/// gives the focus to the window's control that opened the parent, not to a control of the closed dialog (production
+/// TextureCraft's dialog_focus_skips_a_removed_parent_and_a_replacement_project, framework half).
+#[trial]
+fn focus_return_skips_a_parent_dialog_that_closed_under_its_question() {
+    use craft_ui::buttons::Button;
+    use craft_ui::testing::focus::AccessActionKind;
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let (ask, close) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+    let (shown, asked, closing) = (Rc::clone(&host), Rc::clone(&ask), Rc::clone(&close));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        if craft_ui::contract::clicked(&Button::new("Settings").show(ui)) {
+            let _ = host.open_unless_open(Parent { ask: Rc::clone(&asked), close: Rc::clone(&closing) });
+        }
+        if asked.take() {
+            let _ = host.open_in(ui.ctx(), HostedAlert::new(Alert::new("Project replaced", "The open project changed.")));
+        }
+        host.run(ui);
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Settings").expect("the opener shows");
+    fixture.access(AccessActionKind::Focus, &opener).idle(2);
+    fixture.key(egui::Key::Enter, Modifiers::NONE).settle();
+    let ask_button = fixture.by_label("Ask").expect("the parent dialog shows");
+    fixture.access(AccessActionKind::Focus, &ask_button).idle(2);
+    fixture.key(egui::Key::Enter, Modifiers::NONE).settle();
+    assert!(host.borrow().is_open::<HostedAlert>(), "Ask opens the question");
+    close.set(true);
+    fixture.settle();
+    assert!(!host.borrow().is_open::<Parent>(), "the parent dialog closed under the question");
+    fixture.key(egui::Key::Enter, Modifiers::NONE).settle();
+    assert!(host.borrow_mut().take::<HostedAlert>().is_some(), "Enter answers the question");
+    assert_ne!(fixture.tree().focused_key(), ask_button.node, "the focus does not go back to the closed dialog's control");
+    assert_eq!(fixture.tree().focused_key(), opener.node, "the focus goes back to the window's opener of the closed dialog");
+}

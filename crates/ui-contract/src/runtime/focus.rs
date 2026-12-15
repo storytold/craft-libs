@@ -283,6 +283,12 @@ pub(crate) struct State {
     /// A commit of the focused draft asked for outside a pass or before this pass's focus stage (`commit_focused`);
     /// the next `begin` applies it once, after `PressState::rotate` cleared the last pass's.
     commit_requested: bool,
+    /// A release of the keyboard asked for before the pass (`release_keyboard`); the next `begin` turns it into
+    /// `release_at_end` for that pass.
+    release_requested: bool,
+    /// The widget that held the keyboard when the release applied: the running pass lets it go at its end, after it has
+    /// taken its keys and committed, unless the pass moved the focus elsewhere (a command that focuses its view).
+    release_at_end: Option<Id>,
     /// The focused text parts that ended their run holding typed text not yet committed: in the running pass, or in the
     /// last one between passes.
     drafts: Vec<Id>,
@@ -1387,6 +1393,26 @@ pub(crate) fn commit_focused_in(ctx: &Context, viewport: ViewportId) {
     });
 }
 
+/// Releases the keyboard in the running viewport for one pass: the focused component takes that pass's keys as usual,
+/// a text part being edited commits its draft as on any focus loss, and at the pass's end nothing holds the keyboard.
+/// An app calls it at the raw-input stage (eframe's `App::raw_input_hook`) when it routes a press elsewhere to a
+/// command of its own (a click bound to a command on a canvas view), so a field's edit ends before the command runs and
+/// the keys after it reach no field; it applies to the next pass. Called during a pass, it applies to that pass. A focus
+/// the pass gives elsewhere (the command focusing its view) stays.
+pub fn release_keyboard(ctx: &Context) {
+    let focused = egui_focus::focused(ctx);
+    with(ctx, |state| {
+        if state.in_pass {
+            commit_focused_stop(state);
+            state.release_at_end = focused;
+        } else {
+            state.commit_requested = true;
+            state.release_requested = true;
+        }
+    });
+    crate::runtime::egui::repaint::request_of(ctx, viewport(ctx));
+}
+
 /// Whether this pass's `commit_now` was asked for by a close, a chord or a drop rather than by the press.
 pub(crate) fn commit_asked(ctx: &Context) -> bool {
     with(ctx, |state| state.press.commit_asked)
@@ -1521,6 +1547,8 @@ pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach,
         if std::mem::take(&mut state.commit_requested) {
             commit_focused_stop(state);
         }
+        let release = std::mem::take(&mut state.release_requested);
+        state.release_at_end = focused.filter(|_| release);
         (acts, announcements, host_focus)
     });
     // egui's direction (its arrows, a Tab the key stage left to egui) moves focus from the widget it holds when that is
@@ -1631,6 +1659,9 @@ pub(crate) fn end(ctx: &Context) {
         } else {
             egui_focus::surrender(ctx, widget);
         }
+    }
+    if let Some(widget) = with(ctx, |state| state.release_at_end.take()) {
+        egui_focus::surrender(ctx, widget);
     }
     let app_widget = |id: Id| {
         let made = crate::runtime::pointer::made_by_component(ctx, viewport, id);
