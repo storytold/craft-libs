@@ -2676,6 +2676,28 @@ fn the_tab_stop_collection_is_bounded() {
     assert_eq!(x.last().map(|t| t.align), Some(craft_wordmodel::props::TabAlign::Right), "the kept stops carry their own alignment");
 }
 
+/// Tab stops left of the margin keep their negative position through a save: `\tx` and `\tb` may
+/// be negative, and the reader must not clamp them to 0.
+#[test]
+fn negative_tab_stops_keep_their_position_through_a_save() {
+    let d = import(br"{\rtf1\ansi\pard\tql\tx-300\tqr\tldot\tx-720\tqc\tx1440\tldot\tb-720 A\tab B\par}").unwrap();
+    let read = tabs_of(&d);
+    let stops = read[0].clone().expect("the paragraph has tab stops");
+    assert_eq!(
+        stops,
+        vec![
+            TabStop { pos: -15.0, align: TabAlign::Left, leader: TabLeader::None },
+            TabStop { pos: -36.0, align: TabAlign::Right, leader: TabLeader::Dot },
+            TabStop { pos: 72.0, align: TabAlign::Center, leader: TabLeader::None },
+            TabStop { pos: -36.0, align: TabAlign::Bar, leader: TabLeader::Dot },
+        ],
+        "{stops:?}"
+    );
+    let rtf = export(&d);
+    assert!(rtf.contains("\\tx-300") && rtf.contains("\\tx-720") && rtf.contains("\\tb-720"), "negative stops are written signed: {rtf}");
+    assert_eq!(tabs_of(&import(rtf.as_bytes()).unwrap()), read, "negative stops round trip");
+}
+
 /// Hidden body text keeps as hidden (the run's character props carry it, a save writes
 /// `w:vanish`) instead of vanishing from the import; a hidden field result still drops with
 /// the field (#7116).
@@ -3040,4 +3062,31 @@ fn widow_control_off_survives_in_a_footnote() {
     let back = import(rtf.as_bytes()).unwrap();
     assert_eq!(doc_paras(&back)[0].props.widow_control, Some(false));
     assert_eq!(note_widow(&back), Some(Some(false)), "the note stays off");
+}
+
+/// Inherited widow control off survives export when paragraph extras are kept: the document
+/// default is off and the paragraph sets nothing directly, but it has tab stops (so `paras: true`
+/// carries its extras) and a tracked paragraph-formatting change (so the old snapshot carries
+/// extras too). The current paragraph and the old snapshot both keep `\nowidctlpar`.
+#[test]
+fn inherited_widow_control_off_survives_with_paragraph_extras() {
+    use craft_wordmodel::props::{CharProps, ParaProps, PropChange};
+    use craft_wordmodel::{Align, Revision, RevisionKind};
+    let mut doc = Document::new();
+    std::sync::Arc::make_mut(&mut doc.styles).default_para.widow_control = Some(false);
+    let mut p = craft_wordmodel::Paragraph::with_text("Tabbed", CharProps::default());
+    p.props.tabs = Some(vec![TabStop { pos: 144.0, align: TabAlign::Right, leader: TabLeader::Dot }]);
+    p.props.fmt_change = PropChange::boxed(0, ParaProps { align: Some(Align::Left), widow_control: None, ..Default::default() });
+    doc.body = vec![craft_wordmodel::para_block(p)];
+    doc.revisions = vec![Revision::new(RevisionKind::Format, "Bob", "2025-01-02T08:05:00Z")];
+    let rtf = export(&doc);
+    assert_eq!(rtf.matches("\\nowidctlpar").count(), 2, "current and old snapshots keep widow control off: {rtf}");
+    assert!(rtf.contains("\\tqr\\tldot\\tx2880"), "the tab stops that need paragraph extras are written: {rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    let p = doc_paras(&back)[0];
+    assert_eq!(p.props.widow_control, Some(false), "the current paragraph keeps widow control off");
+    assert_eq!(p.props.tabs.clone(), Some(vec![TabStop { pos: 144.0, align: TabAlign::Right, leader: TabLeader::Dot }]), "its tab stops survive too");
+    let change = p.props.fmt_change.as_deref().expect("the paragraph formatting change is read back");
+    assert_eq!(change.old.widow_control, Some(false), "the old snapshot keeps widow control off");
+    assert!(!back.styles.resolve_para(&p.props).widow_control, "both resolve to off");
 }

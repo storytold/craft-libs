@@ -421,7 +421,7 @@ impl Reader {
                 let leader = self.st.tab_leader.take();
                 if self.st.tabs.len() < MAX_TABS {
                     self.st.tabs.push(craft_wordmodel::props::TabStop {
-                        pos: (pv.max(0) as f32) / 20.0,
+                        pos: (pv as f32 / 20.0).clamp(-1584.0, 1584.0),
                         align: align.unwrap_or_default(),
                         leader: leader.unwrap_or_default(),
                     });
@@ -433,7 +433,7 @@ impl Reader {
                 let leader = self.st.tab_leader.take();
                 if self.st.tabs.len() < MAX_TABS {
                     self.st.tabs.push(craft_wordmodel::props::TabStop {
-                        pos: (pv.max(0) as f32) / 20.0,
+                        pos: (pv as f32 / 20.0).clamp(-1584.0, 1584.0),
                         align: craft_wordmodel::props::TabAlign::Bar,
                         leader: leader.unwrap_or_default(),
                     });
