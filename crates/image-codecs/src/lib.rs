@@ -52,7 +52,7 @@ pub use crate::codecs::avif::{HDR_REFERENCE_WHITE_NITS, HdrTransfer, encode_avif
 #[cfg(feature = "exr")]
 pub use crate::codecs::exr_cryptomatte::{cryptomatte_id, cryptomatte_key, cryptomatte_preview_color};
 pub use crate::codecs::gif_frames::{AnimationFrame, MAX_GIF_FRAMES};
-pub use crate::codecs::jpeg::validate_jpeg_rgba8;
+pub use crate::codecs::jpeg::{jpeg_photoshop_resources, validate_jpeg_rgba8};
 pub use crate::codecs::png::{
     PngDecodeRows, PngExtras, PngHeader, PngPalette, PngRowSink, PngRows, SharedBytes, encode_indexed as encode_png_indexed,
     encode_indexed_with_icc as encode_png_indexed_with_icc, encode_pq as encode_png_pq, encode_rgba8 as encode_png_rgba8, palette as png_palette,

@@ -218,6 +218,16 @@ fn progressive_frame_coefficients(sof: &[u8]) -> Option<u64> {
     Some(factors.iter().fold(0u64, |sum, &(h, v)| sum.saturating_add(mcus.saturating_mul(2 * 64 * h * v))))
 }
 
+/// A JPEG's Photoshop image resource blocks (`8BIM` ...) from its APP13 segments, joined, without
+/// the identifier: what [`crate::Metadata::photoshop_resources`] holds after a decode, read from
+/// the marker segments alone. None for a file with none, or one that isn't a JPEG.
+pub fn jpeg_photoshop_resources(b: &[u8]) -> Option<Vec<u8>> {
+    if !b.starts_with(&[0xFF, 0xD8]) {
+        return None;
+    }
+    scan_metadata(b).photoshop
+}
+
 /// Walk the marker segments up to SOS and collect metadata.
 pub(crate) fn scan_metadata(b: &[u8]) -> JpegMeta {
     let mut m = JpegMeta::default();

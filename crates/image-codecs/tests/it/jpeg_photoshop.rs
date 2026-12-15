@@ -72,6 +72,8 @@ fn photoshop_resources_round_trip_through_jpeg() {
         let bytes = encode(&img, Format::Jpeg, &EncodeOptions::default()).unwrap();
         let back = decode(&bytes).unwrap();
         assert_eq!(back.meta.photoshop_resources.as_deref(), Some(resources.as_slice()), "{layout:?}");
+        // Read from the marker segments alone, without decoding the image.
+        assert_eq!(jpeg_photoshop_resources(&bytes), Some(resources.clone()), "{layout:?}");
     }
 }
 
