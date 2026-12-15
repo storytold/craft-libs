@@ -474,6 +474,8 @@ const FOCUS_BGS: &[Bg] =
 /// Classic's dark selection fill.
 const MARK_BGS: &[Bg] = &[Token(T::SurfacePanel), Token(T::SurfaceRaised), Token(T::SurfaceSunken), Token(T::StateHover), Token(T::StatePressed)];
 const HALO_BGS: &[Bg] = &[HaloOver(Rgba::BLACK), HaloOver(Rgba::WHITE)];
+/// Where a panel's edge or a separator between panels is drawn: the window background and the panels and chrome it parts.
+const PANEL_EDGE_BGS: &[Bg] = &[Token(T::SurfaceBackground), Token(T::SurfacePanel), Token(T::SurfaceChrome)];
 
 /// Every contrast pair, in the order the contrast pass fixes them: fills that serve as
 /// backgrounds later (state fills, `accent.solid`) come before the text drawn on them.
@@ -484,6 +486,9 @@ pub(super) const RULES: &[PairRule] = &[
     // one. Unpinned, it is the final `accent.solid`.
     rule(&[T::AccentBorder], CONTROL_BGS, STATE_CUE_MIN.0, STATE_CUE_MIN.1),
     rule(&[T::LineMark], MARK_BGS, NON_TEXT_MIN.0, NON_TEXT_MIN.1),
+    // The edges of panels and the lines between them are boundaries a user must find: high contrast draws them at the
+    // boundary minimum on the surfaces they part, so the layout reads at a glance. Standard keeps the theme's own lines.
+    rule(&[T::LineBorder, T::LineDivider], PANEL_EDGE_BGS, CONTROL_EDGE_MIN.0, CONTROL_EDGE_MIN.1),
     rule(&[T::TextNormal, T::TextMuted, T::TextFaint], TEXT_BGS, TEXT_MIN.0, TEXT_MIN.1),
     // A canvas scroll bar's thumb is a boundary on its track: Standard keeps the theme's own greys.
     rule(&[T::TextFaint, T::TextMuted], &[Token(T::SurfaceChrome)], CONTROL_EDGE_MIN.0, CONTROL_EDGE_MIN.1),
