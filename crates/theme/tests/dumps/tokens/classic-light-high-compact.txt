@@ -33,6 +33,7 @@ line.mark = #4e4a44ff
 line.grip = #c4c0b8ff
 line.focus = #0a246aff
 line.focus_weak = #0a246a80
+line.focus_pick = #0a246aff
 accent.solid = #0a246aff
 accent.hover = #092266ff
 accent.pressed = #0a2260ff
