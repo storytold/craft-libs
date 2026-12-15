@@ -520,10 +520,6 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
         self.hooks.roving(self.comp)
     }
 
-    fn roving_boundary(&self) -> bool {
-        self.hooks.roving_boundary(self.comp)
-    }
-
     fn expanded(&self) -> Option<bool> {
         self.hooks.expanded(self.comp)
     }

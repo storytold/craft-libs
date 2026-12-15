@@ -198,11 +198,6 @@ pub(crate) trait ShapeHooks<C: Component> {
         None
     }
 
-    /// Whether the body is a row of controls beside the roving group around it (`ContainerProps::roving_boundary`).
-    fn roving_boundary(&self, _comp: &C) -> bool {
-        false
-    }
-
     /// Whether a collapsible container is open, reported as its node's expanded state; `None` for a shape that does
     /// not collapse.
     fn expanded(&self, _comp: &C) -> Option<bool> {
@@ -653,7 +648,6 @@ pub(crate) trait ErasedPass<'a> {
     fn arena(&self) -> bool;
     fn key_role(&self) -> KeyRole;
     fn roving(&self) -> Option<Roving>;
-    fn roving_boundary(&self) -> bool;
     fn expanded(&self) -> Option<bool>;
     fn live(&self) -> Option<Politeness>;
     fn position(&self) -> Option<SetPosition>;
@@ -837,8 +831,7 @@ fn stops_step(at: StopsStep<'_>, e: &mut dyn ErasedPass<'_>, facts: &TypeFacts, 
         deletes: env.get::<focus::DeleteRouting>(),
         rtl,
         parts,
-        group: env.joined_roving(e.core_ref().roving_member),
-        grid_row: env.roving_row,
+        group: env.roving.filter(|_| e.core_ref().roving_member),
         body: env.roving,
         arena: env.arena.map(|arena| arena.0).filter(|arena| *arena != id),
         row: env.row,
@@ -1406,13 +1399,6 @@ fn update_steps(p: &mut Pass<'_, '_, '_>, env: &Env, h: &HostStep) {
         };
         focus::register_group(ctx, group);
     }
-    // Every row registers the one grid of the row controls, the same each time.
-    if e.roving_boundary()
-        && let Some(controls) = steps::controls_group(env)
-    {
-        let roving = Roving::new(craft_behavior::NavShape::RaggedGrid).vertical_members(true);
-        focus::register_group(ctx, focus::Group::new(controls, roving).rtl(rtl).grid_rows());
-    }
 }
 
 /// Step 10, overlay: the component's popups show their content here.
@@ -1598,7 +1584,7 @@ fn report_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) 
             scrolls: e.scrolls(),
             expanded: e.expanded(),
             position: e.position(),
-            group: env.joined_roving(e.core_ref().roving_member),
+            group: env.roving.filter(|_| e.core_ref().roving_member),
             owns: e.roving().map(|_| steps::body_group(id)),
         },
     );

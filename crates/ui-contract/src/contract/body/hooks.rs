@@ -166,11 +166,6 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
         comp.props(Internal::new()).roving
     }
 
-    fn roving_boundary(&self, comp: &C) -> bool {
-        let props = comp.props(Internal::new());
-        props.roving_boundary && props.roving.is_none()
-    }
-
     fn key_role(&self, comp: &C) -> KeyRole {
         let props = comp.props(Internal::new());
         KeyRole::new()
@@ -1783,17 +1778,12 @@ impl BodyHooks<'_> {
         let enabled = plan.gate.unwrap_or(true);
         // What the body and the end region share: gate, roving group and commands. The body adds its arena,
         // transform and scroll owner; the end region lies outside them.
-        let controls = (props.roving_boundary && props.roving.is_none()).then(|| crate::contract::steps::controls_group(&plan.region_env)).flatten();
-        if !enabled || props.roving.is_some() || controls.is_some() {
+        if !enabled || props.roving.is_some() {
             let id = plan.id;
             plan.line_env = plan.region_env.derive_local(|scoped| {
                 scoped.enabled &= enabled;
                 if props.roving.is_some() {
                     scoped.roving = Some(crate::contract::steps::body_group(id));
-                    scoped.roving_row = None;
-                } else if controls.is_some() {
-                    scoped.roving = controls;
-                    scoped.roving_row = Some(id);
                 }
             });
         }

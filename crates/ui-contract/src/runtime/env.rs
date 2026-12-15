@@ -277,9 +277,6 @@ pub struct Scoped {
     /// The roving group of the innermost body with `ContainerProps.roving`: components shown under it put
     /// their stops in it instead of the scope's Tab order.
     pub(crate) roving: Option<Id>,
-    /// The innermost container with `ContainerProps::roving_boundary` in a roving body, while `roving` is the grid of
-    /// the body's row controls: every component shown under it is a member, in this row.
-    pub(crate) roving_row: Option<Id>,
     /// The product of the `ContainerProps::transform` scales around the scope, 1.0 outside them.
     pub(crate) view_scale: f32,
     /// The `Grid` or spread `Row` body whose cursor places the children in flow.
@@ -645,13 +642,7 @@ impl Scoped {
         self.text_direction
     }
 
-    /// The roving group a component shown here joins: the one around it when it joins one by itself (`joins`), or
-    /// whatever it does among the controls of a row (`roving_row`).
-    pub(crate) fn joined_roving(&self, joins: bool) -> Option<Id> {
-        self.roving.filter(|_| joins || self.roving_row.is_some())
-    }
-
-    /// Starts a layer from its opener's scope:the inherited group stays, the layer-local fields start fresh, and the
+    /// Starts a layer from its opener's scope: the inherited group stays, the layer-local fields start fresh, and the
     /// layer is no line of a bar it was opened from and does not stand on the move band of a title bar it was opened
     /// from (`OnMoveBand`). A layer's content measures and runs in this.
     ///
@@ -676,7 +667,6 @@ impl Scoped {
         self.measure = None;
         self.arena = None;
         self.roving = None;
-        self.roving_row = None;
         self.view_scale = 1.0;
         self.scroll_owner = None;
         self.fallback_collection = None;
@@ -865,7 +855,7 @@ impl Scoped {
             // the wheel only over what shows now.
             key.feed_hash(&self.wheel_area.map(|area| [area.min.x, area.min.y, area.max.x, area.max.y].map(f32::to_bits)));
             key.feed_hash(&(self.direction, self.text_direction, self.ids_stable));
-            key.feed_hash(&(self.arena, self.roving, self.roving_row, self.item, self.row, self.scroll_owner.map(|owner| (owner.id, owner.view))));
+            key.feed_hash(&(self.arena, self.roving, self.item, self.row, self.scroll_owner.map(|owner| (owner.id, owner.view))));
             // The scale only: a zoom re-measures, a pan moves the settled region, which the layer's transform places.
             key.feed_hash(&self.view_scale.to_bits());
             self.footer_slot.map(|slot| (slot.owner, slot.size)).key(&mut key);
@@ -1073,7 +1063,6 @@ impl Env {
                 ids_stable: true,
                 arena: None,
                 roving: None,
-                roving_row: None,
                 view_scale: 1.0,
                 grid: None,
                 grid_top: false,
