@@ -1667,3 +1667,17 @@ fn native_write_limits() -> crate::clipboard::Clipboard {
     assert!(unchanged_files, "copied paths must compare independently of URI-list comments and ordinary read limits");
     app
 }
+
+// The fingerprint of an X11 bitmap copy is of the PNG bytes the offer serves when the caller gave a PNG, and of the
+// pixels only when the PNG is encoded from them.
+#[test]
+fn a_given_png_is_fingerprinted_by_its_bytes() {
+    use super::super::{Content, Part, Picture, Plan};
+    let pixels = crate::clipboard::types::ClipboardImage { width: 1, height: 1, rgba: vec![1, 2, 3, 4] };
+    let png = b"not decoded".as_slice();
+    let plan = |png| Plan { parts: vec![Part { index: 0, content: Content::Picture(Picture { pixels: Some(pixels.clone()), png }) }] };
+    let given = super::X11Content::written(&plan(Some(png)), 0, None).unwrap();
+    assert!(matches!(&given, super::X11Content::Bytes { target, .. } if target == "image/png"));
+    assert!(given.accepts(png));
+    assert!(matches!(super::X11Content::written(&plan(None), 0, None), Some(super::X11Content::Image { .. })));
+}

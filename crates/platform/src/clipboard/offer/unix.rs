@@ -35,6 +35,9 @@ const UTF8_TEXT: &str = "text/plain;charset=utf-8";
 /// wl-clipboard-rs would fill them from the first type it counts as text, which can be HTML or
 /// SVG markup (any type ending in `xml`).
 const TEXT_ALIASES: [&str; 5] = [UTF8_TEXT, "text/plain", "UTF8_STRING", "STRING", "TEXT"];
+/// The plain-text names an X11 offer serves its text under: those of [`TEXT_ALIASES`] that are not ICCCM's `STRING`
+/// and `TEXT`, which are Latin-1 and the copy's text is UTF-8.
+const X11_TEXT_ALIASES: [&str; 3] = [UTF8_TEXT, "text/plain", "UTF8_STRING"];
 /// HTML MIME names accepted by both offer probes and native Wayland HTML reads.
 const HTML_ALIASES: [&str; 2] = [HTML, "text/html;charset=utf-8"];
 /// BMP MIME names accepted by both bitmap offer probes and native Wayland image reads.
@@ -73,16 +76,18 @@ enum X11Content {
 
 impl X11Content {
     /// The fingerprint of the part at `index` that an X11 write served: its bytes under the first target it went
-    /// under, a bitmap's pixels (its PNG's bytes when it had no pixels), or the file list's prepared paths.
+    /// under, a bitmap's PNG bytes (its pixels when the PNG was encoded from them), or the file list's prepared paths.
     fn written(plan: &Plan<'_>, index: usize, published_files: Option<Vec<PathBuf>>) -> Option<Self> {
         let bytes = |target: &str, data: &[u8]| Self::Bytes { target: target.to_owned(), hash: hash_bytes(data), limit: data.len() as u64 };
         match &plan.parts.iter().find(|part| part.index == index)?.content {
             // Text by the X11 name every X11 owner of text offers it under.
             Content::Bytes { mime, data } => Some(bytes(if *mime == TEXT { "UTF8_STRING" } else { unix_name(mime)? }, data)),
-            Content::Picture(Picture { pixels: Some(pixels), .. }) => {
+            // The offer serves the caller's PNG as it is, so those bytes are what a read-back is compared with.
+            Content::Picture(Picture { png: Some(png), .. }) => Some(bytes(PNG, png)),
+            Content::Picture(Picture { pixels: Some(pixels), png: None }) => {
                 Some(Self::Image { hash: hash_bytes(&pixels.rgba), width: pixels.width, height: pixels.height, limit: pixels.rgba.len() as u64 })
             }
-            Content::Picture(Picture { pixels: None, png }) => Some(bytes(PNG, png.as_ref()?)),
+            Content::Picture(Picture { pixels: None, png: None }) => None,
             Content::Files(_) => Some(Self::Files(published_files?)),
         }
     }
@@ -494,7 +499,7 @@ fn encode_png(pixels: &ClipboardImage) -> Result<Vec<u8>, ClipboardError> {
 pub(super) type UnixOffer<'a> = Vec<(&'a str, Vec<u8>)>;
 
 /// The MIME type (X11 target) the bytes of `mime`, one of the write's byte types, go under on Wayland and X11. Text
-/// goes under every plain-text name ([`TEXT_ALIASES`]), this one first.
+/// goes under every plain-text name ([`TEXT_ALIASES`], on X11 [`X11_TEXT_ALIASES`]), this one first.
 fn unix_name(mime: &str) -> Option<&str> {
     match mime {
         TEXT => Some(UTF8_TEXT),
@@ -517,10 +522,14 @@ fn offer_part<'a>(content: &Content<'a>, files: &mut Option<UnixOffer<'static>>)
 }
 
 /// The plan as one Wayland or X11 offer, and the index of the first flavour it holds; `None` when it holds nothing.
-/// Every part goes in the caller's order ([`offer_part`]). The plain-text names ([`TEXT_ALIASES`]) hold the copy's
+/// Every part goes in the caller's order ([`offer_part`]). The plain-text names (`aliases`) hold the copy's
 /// text, or without text the first of the text-like parts the offer holds: HTML, or for a copy without a bitmap RTF
 /// or MathML. A copy with none of these offers no plain text. A name already in the offer is not offered again.
-fn unix_offer<'a>(plan: &Plan<'a>, mut files: Option<UnixOffer<'static>>) -> Result<Option<(usize, UnixOffer<'a>)>, ClipboardError> {
+fn unix_offer<'a>(
+    plan: &Plan<'a>,
+    mut files: Option<UnixOffer<'static>>,
+    aliases: &[&'static str],
+) -> Result<Option<(usize, UnixOffer<'a>)>, ClipboardError> {
     let held = |wanted: &str| plan.parts.iter().find(|part| matches!(part.content, Content::Bytes { mime, .. } if mime == wanted));
     let fallbacks: &[&str] = if plan.has_picture() { &[TEXT, HTML] } else { &[TEXT, HTML, RTF, MATHML] };
     let plain = fallbacks.iter().find_map(|&wanted| held(wanted)).map(|part| part.index);
@@ -531,7 +540,7 @@ fn unix_offer<'a>(plan: &Plan<'a>, mut files: Option<UnixOffer<'static>>) -> Res
         if Some(part.index) == plain
             && let Some((_, data)) = entries.first().cloned()
         {
-            for alias in TEXT_ALIASES {
+            for &alias in aliases {
                 if !entries.iter().any(|&(name, _)| name == alias) {
                     entries.push((alias, data.clone()));
                 }
@@ -557,7 +566,7 @@ pub(super) fn wayland_offer<'a>(plan: &Plan<'a>, owner: &[u8]) -> Result<Option<
         }
         _ => None,
     });
-    let Some((first, mut offer)) = unix_offer(plan, files)? else { return Ok(None) };
+    let Some((first, mut offer)) = unix_offer(plan, files, &TEXT_ALIASES)? else { return Ok(None) };
     offer.push((OWNER_MIME, owner.to_vec()));
     Ok(Some((first, offer)))
 }
@@ -624,7 +633,7 @@ pub(super) fn x11_offer<'a>(plan: &Plan<'a>) -> Result<(usize, UnixOffer<'a>, Op
         })
         .filter(|paths| !paths.is_empty());
     let files = published_files.as_ref().map(|paths| vec![(URI_LIST, x11_write::serialize(paths))]);
-    let (first, offer) = unix_offer(plan, files)?.ok_or(ClipboardError::NoFormat)?;
+    let (first, offer) = unix_offer(plan, files, &X11_TEXT_ALIASES)?.ok_or(ClipboardError::NoFormat)?;
     Ok((first, offer, published_files))
 }
 

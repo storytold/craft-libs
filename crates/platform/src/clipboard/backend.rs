@@ -422,10 +422,13 @@ impl ClipboardBackend for SystemClipboard {
                 Err(error) => return Err(error),
             }
         }
-        self.open()?;
+        // An X11 write with flavours is the native offer's; only clearing the clipboard needs arboard there, so a
+        // failure to open it doesn't fail a write that can be made without it.
+        if cfg!(not(all(unix, not(target_os = "macos")))) || flavors.is_empty() {
+            self.open()?;
+        }
         let Self { handle, offer, decode, owner, written_image } = self;
-        let handle = handle.opened().ok_or(ClipboardError::Unavailable)?;
-        let written = offer::write(handle, offer, flavors, decode.as_ref(), owner)?;
+        let written = offer::write(handle.opened(), offer, flavors, decode.as_ref(), owner)?;
         *written_image = written.image_signature;
         Ok(written.index)
     }

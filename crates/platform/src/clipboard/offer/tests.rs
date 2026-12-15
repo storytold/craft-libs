@@ -471,11 +471,13 @@ fn a_unix_copy_offers_every_part() {
     let plan = Plan::new(&flavors, None);
     let served = |offer: &[(&str, Vec<u8>)], name: &str| offer.iter().find(|&&(held, _)| held == name).map(|(_, data)| data.clone());
     let plain = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", "TEXT"];
-    let x11: Vec<&str> = plain.into_iter().chain([HTML, RTF, MATHML, PNG, SVG, PDF, URI_LIST]).collect();
+    // X11 does not serve the UTF-8 text under the Latin-1 names `STRING` and `TEXT`.
+    let x11: Vec<&str> = plain[..3].iter().copied().chain([HTML, RTF, MATHML, PNG, SVG, PDF, URI_LIST]).collect();
 
     let (first, offer) = wayland_offer(&plan, b"owner").unwrap().expect("a Wayland offer");
     assert_eq!(first, 1);
-    let wayland: Vec<&str> = x11.iter().copied().chain([GNOME_COPIED_FILES, "application/x-craft-clipboard-owner"]).collect();
+    let wayland: Vec<&str> =
+        plain.into_iter().chain(x11[3..].iter().copied()).chain([GNOME_COPIED_FILES, "application/x-craft-clipboard-owner"]).collect();
     assert_eq!(names(&offer), wayland);
     for name in plain {
         assert_eq!(served(&offer, name).as_deref(), Some(&b"<svg/>"[..]), "{name}");
@@ -989,4 +991,24 @@ fn encoded_and_rtf_reads_list_the_offer_once() {
     assert_eq!(read_with!(|formats| offered_name(formats, PNG).map(str::to_owned)).unwrap(), Some(b"png".to_vec()));
     assert_eq!(listed, 1);
     assert_eq!(read_targets, vec!["Image/PNG"]);
+}
+
+// A write reports the smallest index among the flavours it set, the file list's counting, and fails only when none was
+// set; a write with nothing to set is refused before the clipboard is emptied.
+#[test]
+fn a_write_reports_its_first_flavour_written() {
+    use super::{check_settable, first_written};
+    use crate::clipboard::types::ClipboardError;
+
+    let fail = |index| (index, Err("refused".to_owned()));
+    assert!(matches!(first_written(None, &[fail(0), (2, Ok(())), (3, Ok(())), fail(1)]), Ok(2)));
+    assert!(matches!(first_written(Some(1), &[fail(0), (2, Ok(()))]), Ok(1)));
+    assert!(matches!(first_written(Some(4), &[(2, Ok(()))]), Ok(2)));
+    assert!(matches!(first_written(Some(3), &[fail(5)]), Ok(3)));
+    assert!(matches!(first_written(None, &[fail(0), fail(1)]), Err(ClipboardError::Other(error)) if error == "refused"));
+    assert!(matches!(first_written(None, &[]), Err(ClipboardError::NoFormat)));
+
+    assert!(matches!(check_settable(false, 0), Err(ClipboardError::NoFormat)));
+    assert!(check_settable(false, 1).is_ok());
+    assert!(check_settable(true, 0).is_ok());
 }

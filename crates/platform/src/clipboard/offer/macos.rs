@@ -1,14 +1,15 @@
 //! The offer on macOS.
 //!
 //! A write clears the pasteboard and sets every type of every part ([`items`]) on its one item. Copied files are
-//! written by arboard, one item per file, and the other types are set on the first of them. The pasteboard's change
-//! count after the write tells a later call whether the copy is still ours, so no marker is written.
+//! written by arboard, one item per file, and the other types are set on the first of them, except the text type, which
+//! that item already carries. The pasteboard's change count after the write tells a later call whether the copy is
+//! still ours, so no marker is written.
 
 use objc2_app_kit::NSPasteboard;
 use objc2_foundation::{NSData, NSString};
 
 use super::Plan;
-use super::pasteboard::{Item, RTF_TYPE, items, mime, pasteboard_type};
+use super::pasteboard::{Item, RTF_TYPE, TEXT_TYPE, items, mime, pasteboard_type};
 use crate::clipboard::backend::system_error;
 use crate::clipboard::types::{ClipboardError, RTF};
 
@@ -32,37 +33,42 @@ impl State {
 }
 
 pub(super) fn write(handle: &mut arboard::Clipboard, state: &mut State, plan: &Plan<'_>, _owner: &[u8]) -> Result<usize, ClipboardError> {
+    let files = plan.files();
+    // Every type's data (the TIFF encoding included) is made before the pasteboard is cleared, so a write with nothing
+    // to set leaves it as it was. The file items arboard writes already carry the text type.
+    let parts: Vec<_> = plan
+        .parts
+        .iter()
+        .map(|part| {
+            let mut items = items(&part.content);
+            if files.is_some() {
+                items.retain(|&(name, _)| name != TEXT_TYPE);
+            }
+            (part.index, items)
+        })
+        .collect();
+    super::check_settable(files.is_some(), parts.iter().map(|(_, items)| items.len()).sum())?;
     let board = NSPasteboard::generalPasteboard();
-    let mut first = None;
-    match plan.files() {
-        Some((index, paths)) => {
-            handle.set().file_list(paths).map_err(system_error)?;
-            first = Some(index);
-        }
+    match files {
+        Some((_, paths)) => handle.set().file_list(paths).map_err(system_error)?,
         None => {
             board.clearContents();
         }
     }
-    let mut failed = false;
-    for part in &plan.parts {
-        for (name, item) in items(&part.content) {
-            let set = match &item {
+    let mut sets = Vec::new();
+    for (index, items) in &parts {
+        for (name, item) in items {
+            let set = match item {
                 Item::String(text) => board.setString_forType(&NSString::from_str(text), &NSString::from_str(name)),
                 Item::Data(bytes) => board.setData_forType(Some(&NSData::with_bytes(bytes)), &NSString::from_str(name)),
             };
-            if set {
-                first = Some(first.map_or(part.index, |first: usize| first.min(part.index)));
-            } else {
+            if !set {
                 log::warn!("clipboard: couldn't set {name}");
-                failed = true;
             }
+            sets.push((*index, set.then_some(()).ok_or_else(|| "the pasteboard took none of the copy's types".to_owned())));
         }
     }
-    let first = match first {
-        Some(first) => first,
-        None if failed => return Err(ClipboardError::Other("the pasteboard took none of the copy's types".to_owned())),
-        None => return Err(ClipboardError::NoFormat),
-    };
+    let first = super::first_written(files.map(|(index, _)| index), &sets)?;
     state.change = Some(board.changeCount());
     Ok(first)
 }

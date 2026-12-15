@@ -204,6 +204,30 @@ impl<'a> Plan<'a> {
     }
 }
 
+/// Whether a write has anything to set, decided before the clipboard is emptied: `NoFormat` when it has no file list
+/// and none of its parts has a type on this platform (`settable` counts the types), so a write that can't succeed
+/// leaves the user's clipboard alone.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+fn check_settable(has_files: bool, settable: usize) -> Result<(), ClipboardError> {
+    if has_files || settable > 0 { Ok(()) } else { Err(ClipboardError::NoFormat) }
+}
+
+/// The index of the first of the caller's flavours a write put on the clipboard on macOS or Windows: the file list's
+/// (`files`, written by arboard) or the smallest index among the `sets` that succeeded. When none did, the last set's
+/// error, or `NoFormat` when there was no set to try.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+fn first_written(files: Option<usize>, sets: &[(usize, Result<(), String>)]) -> Result<usize, ClipboardError> {
+    let written = sets.iter().filter(|(_, set)| set.is_ok()).map(|&(index, _)| index).chain(files).min();
+    match written {
+        Some(index) => Ok(index),
+        None => Err(sets
+            .iter()
+            .rev()
+            .find_map(|(_, set)| set.as_ref().err())
+            .map_or(ClipboardError::NoFormat, |error| ClipboardError::Other(error.clone()))),
+    }
+}
+
 /// What [`write`] or [`try_wayland_write`] put on the clipboard: the index of the first of the caller's flavours
 /// written and, when that is the bitmap and it had pixels, the [`image_signature`] of its pixels.
 pub(super) struct WrittenOffer {
@@ -212,10 +236,10 @@ pub(super) struct WrittenOffer {
 }
 
 /// Writes every part of the write this platform has a format for, as one offer. On Linux and the BSDs,
-/// [`try_wayland_write`] already wrote it when Wayland is active; this is X11's native offer, and `handle` and
-/// `owner` are not used there.
+/// [`try_wayland_write`] already wrote it when Wayland is active; this is X11's native offer, which needs `handle`
+/// only to clear the clipboard and uses no `owner`. Elsewhere `handle` is required.
 pub(super) fn write(
-    handle: &mut arboard::Clipboard,
+    handle: Option<&mut arboard::Clipboard>,
     offer: &mut Offer,
     flavors: &[Flavor],
     decode: Option<&Decode>,
@@ -223,7 +247,7 @@ pub(super) fn write(
 ) -> Result<WrittenOffer, ClipboardError> {
     if flavors.is_empty() {
         offer.state.forget();
-        handle.clear().map_err(system_error)?;
+        handle.ok_or(ClipboardError::Unavailable)?.clear().map_err(system_error)?;
         return Ok(WrittenOffer { index: 0, image_signature: None });
     }
     let plan = Plan::new(flavors, decode);
@@ -232,11 +256,11 @@ pub(super) fn write(
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     let index = {
-        let _ = owner;
+        let _ = (handle, owner);
         platform::write_x11(&mut offer.state, &plan)?
     };
     #[cfg(not(all(unix, not(target_os = "macos"))))]
-    let index = platform::write(handle, &mut offer.state, &plan, owner)?;
+    let index = platform::write(handle.ok_or(ClipboardError::Unavailable)?, &mut offer.state, &plan, owner)?;
     Ok(plan.written(index))
 }
 

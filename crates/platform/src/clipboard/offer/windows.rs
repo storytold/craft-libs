@@ -68,15 +68,16 @@ fn add(name: &str, bytes: &[u8]) -> bool {
 }
 
 pub(super) fn write(handle: &mut arboard::Clipboard, state: &mut State, plan: &Plan<'_>, owner: &[u8]) -> Result<usize, ClipboardError> {
-    // Every format's bytes are made before the clipboard is opened, so it is held open only for the writes.
+    // Every format's bytes are made before the clipboard is opened, so it is held open only for the writes, and a
+    // write with nothing to set leaves the clipboard as it was.
     let parts: Vec<_> = plan.parts.iter().map(|part| (part.index, win_formats::formats(&part.content))).collect();
+    let files = plan.files();
+    super::check_settable(files.is_some(), parts.iter().map(|(_, formats)| formats.len()).sum())?;
     // Until the marker is on the clipboard, `owns` can't tell and the caller compares content.
     state.unmarked = true;
-    let mut first = None;
-    let _open = match plan.files() {
+    let _open = match files {
         Some((index, paths)) => {
             handle.set().file_list(paths).map_err(system_error)?;
-            first = Some(index);
             let written = raw::seq_num();
             let open = match open() {
                 Ok(open) => open,
@@ -98,19 +99,17 @@ pub(super) fn write(handle: &mut arboard::Clipboard, state: &mut State, plan: &P
             open
         }
     };
-    let mut failed = None;
+    let mut sets = Vec::new();
     for (index, formats) in &parts {
         for (format, bytes) in formats {
-            match set(*format, bytes) {
-                Ok(()) => first = Some(first.map_or(*index, |first: usize| first.min(*index))),
-                Err(error) => {
-                    log::warn!("clipboard: {error}");
-                    failed = Some(error);
-                }
+            let result = set(*format, bytes);
+            if let Err(error) = &result {
+                log::warn!("clipboard: {error}");
             }
+            sets.push((*index, result));
         }
     }
-    let Some(first) = first else { return Err(failed.map_or(ClipboardError::NoFormat, ClipboardError::Other)) };
+    let first = super::first_written(files.map(|(index, _)| index), &sets)?;
     state.unmarked = !add(OWNER_FORMAT, owner);
     Ok(first)
 }
