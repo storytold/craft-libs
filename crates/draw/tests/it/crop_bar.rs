@@ -1,7 +1,7 @@
 //! The Crop bar's ratio fields: typed values held to their range and reported for the host's alert.
 
 use craft_behavior::kurbo::Size;
-use craft_draw::ui::crop::{CropBar, CropDocKey, CropDocument, CropLength, CropRatio, CropSettings, RATIO_MAX, RATIO_MIN};
+use craft_draw::ui::crop::{CropBar, CropDocKey, CropDocument, CropLength, CropRatio, CropSettings, CropSizeFields, RATIO_MAX, RATIO_MIN};
 use craft_host::{AppInfo, Host as AppHost};
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::contract::ShowContainer as _;
@@ -126,9 +126,8 @@ fn a_ratio_with_the_other_decimal_mark_keeps_its_leading_number_and_reports_an_i
 /// unit; Resolution still reads the other mark as a group mark.
 #[trial]
 fn w_with_the_other_decimal_mark_keeps_its_leading_number_and_resolution_still_groups() {
-    let mut settings = CropSettings::default();
-    settings.ratio = CropRatio::Size;
-    settings.size.width = Some(CropLength::new(2.0, UnitKind::Inches));
+    let size = CropSizeFields { width: Some(CropLength::new(2.0, UnitKind::Inches)), ..CropSizeFields::default() };
+    let settings = CropSettings { ratio: CropRatio::Size, size, ..CropSettings::default() };
     let (mut fixture, host) = strict_bar(settings, "en");
     let width = |host: &Rc<RefCell<Strict>>| host.borrow().settings.size.width;
 
