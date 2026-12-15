@@ -98,6 +98,8 @@ pub struct SwatchPalette<'a> {
     recent: Option<(Label, &'a [Srgba])>,
     /// A fixed number of cells to a row, passed on to its `SwatchTable`.
     per_row: Option<usize>,
+    /// The prefix of the swatches' automation keys, passed on to its `SwatchTable` as `cell_keys`.
+    cell_keys: Option<Arc<str>>,
 }
 
 /// What a palette binds: a colour, or a colour that may be none.
@@ -172,6 +174,7 @@ impl<'a> SwatchPalette<'a> {
             other: None,
             recent: None,
             per_row: None,
+            cell_keys: None,
         }
     }
 
@@ -193,7 +196,15 @@ impl<'a> SwatchPalette<'a> {
             other: None,
             recent: None,
             per_row: None,
+            cell_keys: None,
         }
+    }
+
+    /// Keys each swatch for automation as `prefix` followed by its index (`menu.color5`), passed on to its
+    /// `SwatchTable` as `cell_keys`.
+    pub fn cell_keys(mut self, prefix: impl Into<Arc<str>>) -> Self {
+        self.cell_keys = Some(prefix.into());
+        self
     }
 
     /// Selects the entry at `index` when the host knows the swatch's identity. The palette uses the
@@ -286,6 +297,7 @@ impl<'a> SwatchPalette<'a> {
             other,
             recent,
             per_row,
+            cell_keys,
         } = self;
         let recent = recent.filter(|(_, colors)| !colors.is_empty());
         let recent_cells: Vec<(Label, Srgba)> =
@@ -314,6 +326,9 @@ impl<'a> SwatchPalette<'a> {
                     .space(SpaceAction::ActivateLead)
                     .primary_picks(false)
                     .selection(Bind::bound(&mut current));
+                if let Some(prefix) = &cell_keys {
+                    table = table.cell_keys(Arc::clone(prefix));
+                }
                 if let Some(columns) = per_row {
                     table = table.per_row(columns);
                 }

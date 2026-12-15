@@ -462,6 +462,8 @@ pub struct SwatchTable<'a> {
     arrangement: SwatchArrangement,
     /// The icon cell after the entries: its name and glyph.
     trailing: Option<(Label, IconId)>,
+    /// The prefix of the entries' automation keys: entry `n` is keyed `<prefix><n>`.
+    cell_keys: Option<std::sync::Arc<str>>,
 }
 
 impl<'a> SwatchTable<'a> {
@@ -496,8 +498,17 @@ impl<'a> SwatchTable<'a> {
             room_for: 0,
             arrangement: SwatchArrangement::default(),
             trailing: None,
+            cell_keys: None,
         }
         .label(label)
+    }
+
+    /// Keys each entry for automation as `prefix` followed by its index (`menu.color5` for a prefix `menu.color`), so
+    /// a script finds and picks a colour cell by key, as it does any other control.
+    #[must_use]
+    pub fn cell_keys(mut self, prefix: impl Into<std::sync::Arc<str>>) -> Self {
+        self.cell_keys = Some(prefix.into());
+        self
     }
 
     /// Hands the drag of the cells to the host as `map` gives its payload, as `TileGrid::drag_payload` does.
@@ -550,6 +561,7 @@ impl<'a> SwatchTable<'a> {
     /// Shows the table.
     pub fn show_all(mut self, ui: &mut Ui) -> SwatchTableOutput {
         let (swatches, tips, wells) = (self.swatches, self.tips, self.wells);
+        let cell_keys = self.cell_keys.take();
         let shape = if self.arrangement == SwatchArrangement::Honeycomb { SwatchShape::Hexagon } else { SwatchShape::Square };
         let marks = self.marks.take();
         // A clone, not a take: `ideal_width` reads the trailing cell while the table shows.
@@ -570,6 +582,10 @@ impl<'a> SwatchTable<'a> {
             let cell = match &marks {
                 Some(marks) => cell.marks(marks.of(key)),
                 None => cell,
+            };
+            let cell = match &cell_keys {
+                Some(prefix) if *key < swatches.len() => cell.automation_key(format!("{prefix}{key}")),
+                _ => cell,
             };
             if tips { cell.tooltip(name) } else { cell }
         })
