@@ -62,7 +62,7 @@ pub struct PianoKeysStyle {
     gap: f32,
     /// A white key: light in every mode, as a piano's.
     white: StyleColor,
-    /// A black key: the theme's ink, dark on every light surface.
+    /// A black key: dark in every mode, as a piano's.
     black: StyleColor,
     /// A black key's rim: the frame colour, so the key reads apart from the white ones around it.
     black_edge: StyleColor,
@@ -292,8 +292,8 @@ impl Component for PianoKeys<'_> {
 
     fn style(cx: &StyleCx<'_>, _: PianoKeysStyleKey) -> PianoKeysStyle {
         let colors = &cx.tokens.color;
-        let white = cx.color(colors.surface.knob);
-        let black = cx.color(colors.text.normal);
+        let white = cx.color(colors.data.key_white);
+        let black = cx.color(colors.data.key_black);
         PianoKeysStyle {
             metrics: Metrics::new(),
             focus: cx.focus_look(),
