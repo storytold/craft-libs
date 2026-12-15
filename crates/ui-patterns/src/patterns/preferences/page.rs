@@ -8,7 +8,7 @@ use super::rows::{RowsOut, ShownRow, reset_button, show_row};
 use super::search::{self, Listed};
 use super::window::PreferencesState;
 use super::words::PreferencesWords;
-use crate::contract::{Bind, Gap, NoValue, Outcome, Pad, Pattern, Props, Scroll, Show as _, ShowContainer as _};
+use crate::contract::{Bind, BodyCx, Gap, Lazy, NoValue, Outcome, Pad, Pattern, Props, Scroll, Show as _, ShowContainer as _};
 use crate::display::{Shade, Text};
 use crate::form::FieldGroup;
 use crate::layout::{CellAlign, GridFit};
@@ -16,8 +16,9 @@ use crate::layout_components::{Grid, Row, Stack};
 use crate::list::{ListRow, RowInk};
 use crate::notices::{Notice, NoticeLayout};
 use crate::patterns::form_dialogs::SectionList;
+use crate::runtime::access::announce_focus_entry;
 use crate::runtime::env::{Env, Label, Units};
-use crate::runtime::memory::Remember as _;
+use crate::runtime::memory::Remember;
 use crate::runtime::requests::ColorRequest;
 use crate::sections::{GroupBox, Section};
 use crate::style::{SurfaceKind, TypeRole};
@@ -82,6 +83,11 @@ pub struct PreferencesPage<'a> {
     /// where each card has its own, `<key>.reset.<page id>`.
     #[prop(into)]
     automation_key: Option<Arc<str>>,
+    /// Reports the description of the row with a visible focus ring or under the pointer
+    /// ([`PreferencesPageOutput::description`]) for the host to show. The live region announces the description
+    /// each time focus enters its row, regardless of whether the ring shows.
+    #[prop(flag)]
+    descriptions: bool,
 }
 
 /// What a [`PreferencesPage`] reports: its response, the colour the host should pick and the page shown.
@@ -98,6 +104,10 @@ pub struct PreferencesPageOutput {
     /// The ids of the pages the search lists, in order: the pages the footer's Previous and Next
     /// ([`PreferencesWindow::page_steps`](super::PreferencesWindow::page_steps)) step through.
     pub pages: Vec<String>,
+    /// With [`descriptions`](PreferencesPage::descriptions), the description of the row with a visible focus ring, else of
+    /// the row under the pointer, else of the row it last named while that row is still shown; `None` when that row has
+    /// none, or there is no such row.
+    pub description: Option<Label>,
 }
 
 impl Outcome for PreferencesPageOutput {
@@ -124,18 +134,42 @@ struct PageRun {
     out: BodyOut,
     page: Option<String>,
     listed: Vec<String>,
+    description: Option<Label>,
 }
+
+/// The page remembers the row named by the description line.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct LineMemory {
+    named: Option<String>,
+}
+
+/// Returns the description for the line under the page ([`RowsOut::described`]). The live region announces a row's
+/// description once each time focus enters the row. Only the accepted pass remembers the displayed row.
+fn description_line(ui: &Ui, cx: &mut BodyCx<'_>, rows: &RowsOut) -> Option<Label> {
+    let memory = cx.memory_at::<LineMemory>(LINE_PART).clone();
+    let named = rows.described(memory.named.as_deref());
+    if !ui.is_sizing_pass() {
+        if let Some((key, description)) = rows.focused_description() {
+            announce_focus_entry(ui.ctx(), cx.key(LINE_PART), cx.key((LINE_PART, key)), description.clone());
+        }
+        cx.remember_when_shown(LINE_PART, LineMemory { named: named.as_ref().map(|(key, _)| key.clone()) }, |_| {});
+    }
+    named.and_then(|(_, text)| text)
+}
+
+/// The memory part of a page's description line.
+const LINE_PART: &str = "description line";
 
 impl<'a> PreferencesPage<'a> {
     /// A page over the host's `state`, laid out as [`PreferencesLayout::Paged`].
     pub fn new(state: Bind<'a, PreferencesState>) -> Self {
-        PreferencesPage { state, layout: PreferencesLayout::default(), automation_key: None }
+        PreferencesPage { state, layout: PreferencesLayout::default(), automation_key: None, descriptions: false }
     }
 
     /// Shows the page for this pass over `host`. The values the rows edit and Reset Section reach the host once, after
     /// the body's real run, so a measuring run of the body applies nothing.
     pub fn show<H: PreferencesModel + ?Sized>(self, ui: &mut Ui, host: &mut H) -> PreferencesPageOutput {
-        let PreferencesPage { mut state, layout, automation_key } = self;
+        let PreferencesPage { mut state, layout, automation_key, descriptions } = self;
         let key = automation_key.as_deref();
         let env = Env::of(ui);
         let words = env.words::<PreferencesWords>();
@@ -153,6 +187,7 @@ impl<'a> PreferencesPage<'a> {
             }
             let matcher = Matcher::new(&env.folder(), work.search.trim());
             let mut out = BodyOut::default();
+            out.rows.describe = descriptions;
             let listed: Vec<String>;
             let page = match layout {
                 PreferencesLayout::Paged | PreferencesLayout::Classic | PreferencesLayout::ClassicFooter => {
@@ -169,7 +204,16 @@ impl<'a> PreferencesPage<'a> {
                     shown.map(|page| page.id.clone())
                 }
             };
-            PageRun { before, work, out, page, listed }
+            let description = if descriptions {
+                description_line(ui, cx, &out.rows)
+            } else {
+                // A page that stops showing the line forgets it, so turning the line on again starts afresh.
+                if !ui.is_sizing_pass() {
+                    cx.remember_when_shown(LINE_PART, LineMemory::default(), |_| {});
+                }
+                None
+            };
+            PageRun { before, work, out, page, listed, description }
         });
         let pick_color = shown
             .settle(|cx, run| {
@@ -190,8 +234,8 @@ impl<'a> PreferencesPage<'a> {
                 run.out.rows.pick_color.take()
             })
             .flatten();
-        let (page, pages) = shown.inner.map_or((None, Vec::new()), |run| (run.page, run.listed));
-        PreferencesPageOutput { response: shown.output, pick_color, page, pages }
+        let (page, pages, description) = shown.inner.map_or((None, Vec::new(), None), |run| (run.page, run.listed, run.description));
+        PreferencesPageOutput { response: shown.output, pick_color, page, pages, description }
     }
 }
 
@@ -439,11 +483,9 @@ fn show_cards<H: PreferencesModel + ?Sized>(
     let jump = !state.selected.is_empty() && state.scrolled_to != state.selected && snap.shown.iter().any(|page| page.id == state.selected);
     Stack::new().fill().scroll(Scroll::vertical()).label(words.cards_label.clone()).show(ui, |ui, _| {
         for page in &snap.shown {
-            let top = ui.cursor().min;
+            // A contract scroll body ignores `scroll_to_rect`; a reveal mark at the card's top makes it glide there.
+            Lazy::new(("card", page.id.as_str()), 0.0).reveal(jump && page.id == state.selected).mark(ui);
             show_card(ui, host, page, snap.searching, look, out);
-            if jump && page.id == state.selected {
-                ui.scroll_to_rect(egui::Rect::from_min_size(top, egui::vec2(1.0, 1.0)), Some(egui::Align::TOP));
-            }
         }
     });
     if jump {

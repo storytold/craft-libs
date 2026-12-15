@@ -56,8 +56,8 @@ pub use intents::settle;
 #[doc(hidden)]
 pub use intents::take_submit;
 pub(crate) use intents::{
-    Lent, context_part, context_request, context_requests, give_back, hand_on_cancel, lend, request_context, route_whole_reset, scope_escape,
-    take_cancel, take_every_escape, take_window_cancel,
+    Lent, context_part, context_request, context_requests, discard_scroll_access, give_back, hand_on_cancel, lend, request_context,
+    route_whole_reset, scope_escape, take_cancel, take_every_escape, take_window_cancel,
 };
 pub use intents::{with_canvas_window_intents, with_window_intents};
 pub(crate) use nodes::{redirect_node, register_disabled, register_expanded, register_node};
@@ -162,6 +162,8 @@ pub(crate) struct NavKeys {
 }
 
 struct Press {
+    /// A logical Enter from the physical keypad position.
+    keypad_enter: bool,
     key: Key,
     mods: Mods,
     /// An auto-repeat of a key that is still held.
@@ -374,6 +376,8 @@ struct TabPress {
 #[derive(Clone)]
 struct Item {
     intent: Intent,
+    /// Whether this intent was discarded while a copy of the queue can still settle by index.
+    discarded: bool,
     /// A physical left or right arrow: under right-to-left text it reads as the opposite logical move.
     horizontal: bool,
     /// The press or text it came from; `None` for an intent of no one event.
@@ -389,6 +393,8 @@ struct Source {
     /// Shift was held at the press; never for a text.
     shift: bool,
     mods: Mods,
+    /// The physical keypad Enter produced this submit.
+    keypad_enter: bool,
 }
 
 #[derive(Clone, Default)]
@@ -560,6 +566,32 @@ fn with<R>(ctx: &Context, viewport: ViewportId, f: impl FnOnce(&mut Stage) -> R)
 
 fn current<R>(ctx: &Context, f: impl FnOnce(&mut Stage) -> R) -> R {
     with(ctx, crate::runtime::egui::pass::current_viewport(ctx), f)
+}
+
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod reset_scroll_tests {
+    use super::route::push;
+    use super::{AccessRequest, Context, Intent, current, discard_scroll_access, intents_of, settle};
+    use crate::testing::trial;
+    use craft_behavior::AccessAction;
+
+    #[trial]
+    fn discarding_scroll_access_preserves_activation_during_settlement() {
+        let ctx = Context::default();
+        let owner = crate::runtime::memory::unique("reset active scroll owner");
+        current(&ctx, |stage| {
+            push(&mut stage.routed, Some(owner), Intent::Access(AccessRequest::new(AccessAction::ScrollDown, None, None)), false);
+            push(&mut stage.routed, Some(owner), Intent::Activate, false);
+        });
+        let mut active = intents_of(&ctx, Some(owner), false);
+        discard_scroll_access(&ctx, owner);
+        assert!(active.take_scroll_access(false).is_some(), "the active copy received the original scroll request");
+        settle(&ctx, Some(owner), &active);
+
+        let mut next = intents_of(&ctx, Some(owner), false);
+        assert_eq!(next.take_where(|intent| *intent == Intent::Activate), Some(Intent::Activate));
+        assert!(next.take_scroll_access(false).is_none());
+    }
 }
 
 pub(crate) fn register_hover_keys(ctx: &Context, id: Id, keys: HoverKeys) {

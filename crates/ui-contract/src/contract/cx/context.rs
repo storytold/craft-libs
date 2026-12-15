@@ -146,6 +146,8 @@ pub struct CxCore<'a> {
     /// The keys a session member borrowed from its arena root and the window this pass (`KeyUse::session`).
     pub(crate) lent: crate::runtime::keys::Lent,
     pub(crate) activation: Option<Activation>,
+    /// Read-only keyboard input retained for a part's selection handler, separate from edit activation.
+    pub(crate) selection_activation: Option<Activation>,
     /// The activation `Cx::activate` injected this pass, which the pipeline runs as it runs a click.
     pub(crate) injected: Option<FireSource>,
     /// The activation leaves the layer chain open (`Cx::keep_open`).
@@ -210,6 +212,8 @@ pub struct CxCore<'a> {
     /// The component has an AccessKit node this pass (step 8), or as a collection member a sub-node under its
     /// collection's: its access data, its members' and its faces' have a reader.
     pub(crate) node: bool,
+    /// The component has an entry in its enclosing accessibility scope this pass, which its report closes.
+    pub(crate) in_scope: bool,
     /// Where the faded component's shapes start and the ground its veil takes (`steps::fade`).
     pub(crate) fade: Option<crate::contract::steps::Fade>,
     /// The focus ring shape each part declared (`focus_shape`), in which step 13 draws the active part's ring.
@@ -323,6 +327,21 @@ impl<C: Component> Cx<'_, C> {
             Some(FireSource::Access)
         } else {
             None
+        }
+    }
+
+    /// Takes a declared active part's keyboard activation so the component's own activation handlers do not use it.
+    /// Also accepts read-only input for selection; callers must gate edits separately. Disabled input is rejected.
+    pub fn take_part_key_activation(&mut self, part: impl Into<PartRef>) -> Option<Activation> {
+        let part = part.into();
+        self.core.part_if_declared(part)?;
+        if !self.core.resolved.enabled || self.core.active_now() != Some(part) {
+            return None;
+        }
+        if self.core.activation.is_some_and(|activation| activation.by_key) {
+            self.core.activation.take()
+        } else {
+            self.core.selection_activation.take()
         }
     }
 
