@@ -367,7 +367,10 @@ fn actual_pixels_requires_full_output_for_the_current_request() {
     let fitted_width = painted(&mut fixture).0.width();
     fixture.window(Vec2::new(1700.0, 1200.0)).settle();
     let available_well = fixture.by_label("Preview").expect("the preview well before room growth").rect;
-    let dialog = fixture.by_role(Role::DIALOG).first().expect("the dialog to resize after room growth").rect;
+    let before_move = fixture.by_role(Role::DIALOG).first().expect("the dialog to move after room growth").rect;
+    fixture.drag_at(egui::pos2(before_move.center().x, before_move.top() + 10.0), Vec2::new(-400.0, 0.0)).idle(4);
+    let dialog = fixture.by_role(Role::DIALOG).first().expect("the moved dialog to resize").rect;
+    assert!(dialog.left() < before_move.left() - 100.0, "the dialog moved left to create resize headroom: {before_move:?} -> {dialog:?}");
     let viewport = fixture.ctx().viewport_rect();
     assert!(viewport.max.x - dialog.max.x > 180.0, "the enlarged viewport leaves right-edge resize room: {dialog:?} in {viewport:?}");
     assert!(viewport.max.y - dialog.max.y > 100.0, "the enlarged viewport leaves bottom-edge resize room: {dialog:?} in {viewport:?}");
