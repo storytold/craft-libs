@@ -2791,3 +2791,30 @@ fn letter_spacing_css_wide_resets_restore_parent_or_normal() {
     assert_eq!(spacing_of("initial"), Some(0.0), "initial selects normal spacing: {:?}", paragraph.runs);
     assert_eq!(spacing_of("unset"), Some(2.0), "unset restores the 2pt parent and drops the 0.1em value: {:?}", paragraph.runs);
 }
+
+/// `vertical-align: initial` and `unset` select baseline (the initial value; `vertical-align`
+/// does not inherit), clearing an earlier numeric or relative shift while leaving the parent's
+/// baseline in place.
+#[test]
+fn vertical_align_initial_and_unset_clear_a_pending_shift() {
+    let f = parse(
+        "<p><span style='vertical-align:5pt'>Length</span></p>\
+         <p><span style='vertical-align:5pt;vertical-align:initial'>Initial</span></p>\
+         <p><span style='vertical-align:5pt;vertical-align:unset'>Unset</span></p>\
+         <p><span style='font-size:30pt;vertical-align:0.5em;vertical-align:initial'>Relative initial</span></p>\
+         <p><span style='font-size:30pt;vertical-align:0.5em;vertical-align:unset'>Relative unset</span></p>\
+         <p><span style='vertical-align:5pt'>o<span style='vertical-align:5pt;vertical-align:initial'>i</span> \
+            <span style='vertical-align:5pt;vertical-align:unset'>u</span></span></p>",
+    );
+    let doc = craft_flow::to_doc(&f);
+    let ps: Vec<_> = doc.body.iter().filter_map(|b| b.as_para().cloned()).collect();
+    let props = |p: usize| ps[p].runs[0].props.clone();
+    assert_eq!(props(0).position, Some(5.0), "a valid length still applies: {:?}", props(0));
+    assert_eq!(props(1).position, None, "initial clears the 5pt shift: {:?}", props(1));
+    assert_eq!(props(2).position, None, "unset clears the 5pt shift: {:?}", props(2));
+    assert_eq!(props(3).position, None, "initial clears the 0.5em shift: {:?}", props(3));
+    assert_eq!(props(4).position, None, "unset clears the 0.5em shift: {:?}", props(4));
+    let positions: Vec<_> = ps[5].runs.iter().map(|run| run.props.position).collect();
+    assert!(!positions.is_empty(), "expected runs");
+    assert!(positions.iter().all(|p| *p == Some(5.0)), "initial/unset keep the parent's 5pt baseline: {positions:?}");
+}

@@ -854,7 +854,10 @@ pub(super) fn apply_style(
                 f.sub = lv == "sub";
                 // A keyword selects its reference on the parent baseline, superseding an
                 // earlier numeric shift; a length shifts the box from the parent's baseline.
-                if matches!(lv.trim(), "baseline" | "super" | "sub" | "top" | "bottom" | "text-top" | "text-bottom" | "middle") {
+                // `initial`/`unset` select the initial value, baseline (`vertical-align` does not
+                // inherit); explicit `inherit` still needs the parent's computed shift.
+                if matches!(lv.trim(), "baseline" | "super" | "sub" | "top" | "bottom" | "text-top" | "text-bottom" | "middle" | "initial" | "unset")
+                {
                     own_shift = None;
                     own_shift_rel = None;
                 } else if is_relative_len(&lv) {
