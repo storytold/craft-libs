@@ -5,16 +5,28 @@
 //! control reads it with [`canvas_space`]; the canvas's tool reads it with `ToolContext::space`, handed over by
 //! `CanvasOutput::space`.
 
-use super::PasteboardColor;
-use crate::contract::{Component, Cx, Focus as _, Pointer as _};
+use super::{EaseToken, PasteboardColor};
+use crate::contract::{Component, Cx, Pointer as _};
 use crate::primitives::PaintSlot;
 use crate::runtime::env::{AppValues, EnvValue, EnvView, UnitKind, Units};
+use crate::runtime::memory::{sub, with_session};
 use craft_behavior::canvas::zoom;
-use craft_behavior::kurbo::{Point, Size};
-use craft_behavior::{Axis, CanvasView, Intent, MoveMods, NavMove, PartRef, PointerButton, PressPhase, PressState, RulerUnits, Ticks, ZoomScheme};
+use craft_behavior::geometry::SnapLine;
+use craft_behavior::kurbo::{Point, Rect, Size};
+use craft_behavior::{Axis, CanvasView, MoveMods, NavMove, PartRef, PointerButton, PressPhase, PressState, RulerUnits, Ticks, ZoomScheme};
 use craft_keymap::Mods;
 use egui::{Pos2, Vec2};
 use std::ops::RangeInclusive;
+
+/// The snap lines the canvas controls of a canvas's body snapped to in the running pass ([`CanvasSpace::add_snapped`]).
+#[derive(Clone, Debug, Default)]
+struct BodySnapped(Vec<SnapLine>);
+
+/// Takes the snap lines the body of the canvas `canvas` handed it so far in this pass: the canvas takes them before its
+/// body runs, and again when it paints them over the body.
+pub(crate) fn take_snapped(ctx: &egui::Context, canvas: egui::Id) -> Vec<SnapLine> {
+    with_session::<BodySnapped, _>(ctx, sub(canvas, "snapped"), |held| std::mem::take(&mut held.0))
+}
 
 /// How a canvas shows its document, as its body and its tool see it: the view, and the interface scale it is
 /// shown at.
@@ -28,9 +40,10 @@ pub struct CanvasSpace {
     pub pixels_per_point: f32,
     target: CanvasView,
     easing: bool,
+    ease_token: Option<EaseToken>,
     follows_pointer: bool,
     keys: BodyKeys,
-    document: Option<Size>,
+    document: Option<Rect>,
     rulers: Option<CanvasRulers>,
     background: BackgroundPress,
     /// The canvas's id, under which its controls claim keys on the focused canvas.
@@ -57,6 +70,7 @@ impl CanvasSpace {
             pixels_per_point,
             target: view,
             easing: false,
+            ease_token: None,
             follows_pointer: false,
             keys: BodyKeys::default(),
             document: None,
@@ -123,12 +137,15 @@ impl CanvasSpace {
         self.target = view;
         self.view = self.on_screen(view);
         self.easing = false;
+        self.ease_token = None;
     }
 
-    /// Shows `shown`, part way to the target while a zoom eases, by the same rule as [`set_view`](Self::set_view).
-    pub(crate) fn ease_through(&mut self, shown: CanvasView) {
+    /// Shows `shown`, part way to the target while a zoom eases, by the same rule as [`set_view`](Self::set_view);
+    /// `token` names a tool's ease.
+    pub(crate) fn ease_through(&mut self, shown: CanvasView, token: Option<EaseToken>) {
         self.view = self.on_screen(shown);
         self.easing = true;
+        self.ease_token = token;
     }
 
     fn on_screen(&self, view: CanvasView) -> CanvasView {
@@ -174,8 +191,14 @@ impl CanvasSpace {
     /// This space with the size of the document the canvas shows, in document units: the one size the zoom ladder's
     /// lower limit and the zoom tools read.
     #[must_use]
-    pub fn with_document(mut self, document: Option<Size>) -> Self {
-        self.document = document;
+    pub fn with_document(self, document: Option<Size>) -> Self {
+        self.with_document_bounds(document.map(|size| Rect::new(0.0, 0.0, size.width, size.height)))
+    }
+
+    /// [`with_document`](Self::with_document) for a document that covers `bounds`, which may start anywhere.
+    #[must_use]
+    pub fn with_document_bounds(mut self, bounds: Option<Rect>) -> Self {
+        self.document = bounds;
         self
     }
 
@@ -212,6 +235,17 @@ impl CanvasSpace {
     pub fn paint_picture(&self, ctx: &egui::Context, shapes: Vec<egui::Shape>) {
         if let Some(slot) = self.picture {
             slot.extend(ctx, shapes);
+        }
+    }
+
+    /// Hands the canvas the snap lines a canvas control of its body snapped to in this pass: the canvas paints their
+    /// smart kinds over its body while its snap shows smart guides, as the tool host paints a tool's, so no host draws
+    /// them. Outside a canvas it does nothing.
+    pub fn add_snapped(&self, ctx: &egui::Context, lines: impl IntoIterator<Item = SnapLine>) {
+        let Some(canvas) = self.canvas else { return };
+        let lines: Vec<SnapLine> = lines.into_iter().collect();
+        if !lines.is_empty() {
+            with_session::<BodySnapped, _>(ctx, sub(canvas, "snapped"), |held| held.0.extend(lines));
         }
     }
 
@@ -266,6 +300,11 @@ impl CanvasSpace {
 
     /// The size of the document, in document units, as given to [`Canvas::document`](super::Canvas::document).
     pub fn document(&self) -> Option<Size> {
+        self.document.map(|bounds| bounds.size())
+    }
+
+    /// The document's bounds, in document units: where a control that draws over the whole document draws.
+    pub fn document_bounds(&self) -> Option<Rect> {
         self.document
     }
 
@@ -290,6 +329,13 @@ impl CanvasSpace {
     /// Whether a zoom eases in this pass, so `view` is part way to [`target`](Self::target).
     pub fn easing(&self) -> bool {
         self.easing
+    }
+
+    /// The token of the ease running in this pass when a tool started it
+    /// ([`ToolContext::ease_view`](super::ToolContext::ease_view)): a tool tells its own ease from another with the
+    /// same target. `None` while nothing eases, or a view command, the app or the Navigator eases.
+    pub fn ease_token(&self) -> Option<EaseToken> {
+        self.ease_token
     }
 
     /// The screen point the wheel or a pinch zoomed about in this pass, in the canvas root's screen space; `None` when
@@ -482,17 +528,13 @@ pub fn context_click(press: &PressState) -> Option<Pos2> {
     }
 }
 
-/// Where `part` of the component was asked for its context menu in this pass: a secondary click on it, or the Menu key
-/// or Shift+F10 while it holds the focus (then its bottom start corner). The intent is taken, so the component's
-/// generic context request is not recorded.
+/// Where `part` of the component was asked for its context menu in this pass: a secondary click on it, one beside a
+/// press it holds (`context_click`), or what `Cx::part_context_menu` reads besides.
 pub(crate) fn context_menu<C: Component>(cx: &mut Cx<'_, C>, part: impl Into<PartRef>) -> Option<Pos2> {
     let part = part.into();
-    let result = cx.part_if_declared(part)?;
-    let (press, rect) = (result.press, result.rect);
-    if let Some(at) = context_click(&press) {
-        return Some(at);
-    }
-    (cx.active_part() == Some(part) && cx.intents().take(Intent::ContextMenu)).then(|| rect.left_bottom())
+    // `part_context_menu` runs in every pass: it declares the menu the canvas answers, so the part offers it.
+    let asked = cx.part_context_menu(part).map(|(at, _)| at);
+    cx.part_if_declared(part).and_then(|result| context_click(&result.press)).or(asked)
 }
 
 /// The env value that carries the space of the innermost canvas; `None` outside a canvas and inside a canvas that

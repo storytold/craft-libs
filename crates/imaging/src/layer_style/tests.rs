@@ -18,6 +18,19 @@ fn set_offset(draft: &mut LayerStyleDraft, n: u32, offset: [f64; 2]) {
 // Per effect, the field keys in order with their kinds and ranges match the table in
 // `EffectSpec::photoshop`'s doc (Outer Glow: Technique before Spread, Range after Contour).
 
+// photocraft#14944, #14917: both glow pages draw Noise right under Opacity, ahead of the Color
+// and Technique rows, so a host shows the reference order without reordering the spec.
+#[trial]
+fn the_glow_pages_put_noise_right_under_opacity() {
+    for kind in [EffectKind::OuterGlow, EffectKind::InnerGlow] {
+        let rows: Vec<String> = EffectSpec::photoshop(kind).fields.iter().map(|f| f.key.to_string()).collect();
+        let at = |key: &str| rows.iter().position(|k| k == key);
+        let (opacity, noise) = (at("opacity"), at("noise"));
+        assert!(opacity.is_some() && noise == opacity.map(|o| o + 1), "{}: Noise follows Opacity in {rows:?}", kind.key());
+        assert!(noise < at("color") && noise < at("technique"), "{}: Noise comes before Color and Technique in {rows:?}", kind.key());
+    }
+}
+
 // The ten tables' defaults equal PhotoCraft's engine `effect_defaults` (Drop Shadow Multiply,
 // black, 75, 120°, global light, 5, 0, 5; Satin Multiply, 50, 19°, 11, 14, anti-aliased, inverted).
 
@@ -74,6 +87,51 @@ fn shadow_drag_uses_whole_degrees_and_pixels_and_moves_the_global_angle() {
     // Other pages are not dragged.
     draft.page = LayerStylePage::Blending;
     assert!(!draft.drag_shadow(&defaults, true, [10.0, 10.0]));
+}
+
+// From 120° and 3 px, a drag of (+20, +20) gives 133° / 31 px, and a second drag of (−20, 0) 92° / 23 px, as
+// measured in the reference application (photocraft#14894): the angle's fraction is cut off (133.6°, 92.9°), the
+// distance rounds. Drop Shadow and Inner Shadow drag alike, and the shared angle follows. An angle below 0° was not
+// measured and still rounds.
+#[trial]
+fn shadow_drag_cuts_the_angle_fraction_off() {
+    for kind in [EffectKind::DropShadow, EffectKind::InnerShadow] {
+        let mut draft = LayerStyleDraft::new(style_with(&[(1, kind)]));
+        let defaults = EffectSpec::photoshop(kind).defaults;
+        draft.set_param(EffectId(1), "angle", StyleValue::Number(120.0));
+        draft.set_param(EffectId(1), "distance", StyleValue::Number(3.0));
+        let shown = |draft: &LayerStyleDraft| {
+            let params = &draft.style.effects[0].params;
+            (params.number("angle"), params.number("distance"))
+        };
+        for (total, want) in [([20.0, 20.0], (133.0, 31.0)), ([-20.0, 0.0], (92.0, 23.0))] {
+            // Each drag is its own press, from what the one before left.
+            draft.shadow_drag = None;
+            let _ = draft.drag_shadow(&defaults, true, [0.0, 0.0]);
+            assert!(draft.drag_shadow(&defaults, false, total), "{kind:?} {total:?}");
+            assert_eq!(shown(&draft), (Some(want.0), Some(want.1)), "{kind:?} {total:?}");
+            assert_eq!(f64::from(draft.style.global_light), want.0, "{kind:?} {total:?}");
+        }
+    }
+    assert_eq!(ShadowDrag::begin(120.0, 0.0).moved([21.5, -22.6]).map(|(angle, _)| angle), Some(-134.0));
+    // A drag that lands exactly on a whole angle keeps it, though sin/cos noise puts the raw angle just under.
+    for (angle, distance, total, want) in
+        [(90.0, 4.0, [0.0, -3.0], 90.0), (45.0, 4.0, [1.0, -1.0], 45.0), (180.0, 5.0, [-4.0, 0.0], 180.0), (120.0, 10.0, [-10.0, 0.0], 60.0)]
+    {
+        assert_eq!(ShadowDrag::begin(angle, distance).moved(total).map(|(a, _)| a), Some(want), "{angle} {distance} {total:?}");
+    }
+}
+
+// A press without movement keeps the angle it started from, though the offset's round trip through
+// sin/cos and atan2 lands a hair under some whole angles.
+#[trial]
+fn shadow_press_without_movement_keeps_the_angle() {
+    for angle in (0..=180).map(f64::from) {
+        for distance in (1..=40).map(f64::from) {
+            let moved = ShadowDrag::begin(angle, distance).moved([0.0, 0.0]).map(|(a, _)| a);
+            assert_eq!(moved, Some(angle), "{angle}° {distance} px");
+        }
+    }
 }
 
 /// A Satin at `angle` / `distance` on its selected page, with a Drop Shadow beside it.
@@ -266,3 +324,138 @@ fn a_gradient_offset_drag_starts_from_the_shown_offset_and_rebases_on_another_in
 
 // A `StyleValue::Other` key no field shows survives `set_param`, `toggle` and
 // `StyleParams::over` unchanged.
+
+fn drop_shadows(draft: &LayerStyleDraft) -> usize {
+    draft.style.instances(EffectKind::DropShadow).count()
+}
+
+/// A draft with `n` Drop Shadows, numbered `fx1`..
+fn drop_shadow_draft(n: u32) -> LayerStyleDraft {
+    LayerStyleDraft::new(style_with(&(1..=n).map(|id| (id, EffectKind::DropShadow)).collect::<Vec<_>>()))
+}
+
+// photocraft#14891: eleven adds from one Drop Shadow stop at the spec's limit; an add at the limit returns `None` and
+// leaves the selection alone, and Layer › Layer Style › Drop Shadow (`open_on`) adds none either.
+#[trial]
+fn adding_stops_at_the_specs_limit() {
+    let spec = EffectSpec::photoshop(EffectKind::DropShadow);
+    let max = spec.max_instances.expect("Drop Shadow has a limit");
+    let mut draft = drop_shadow_draft(1);
+    for _ in 0..=max {
+        draft.try_add_instance(&spec);
+    }
+    assert_eq!(drop_shadows(&draft), max);
+    assert!(!draft.can_add(&spec));
+    let page = draft.page;
+    assert_eq!(draft.try_add_instance(&spec), None);
+    assert_eq!(draft.page, page, "a refused add keeps the page");
+    draft.open_on(EffectKind::DropShadow);
+    assert_eq!(drop_shadows(&draft), max);
+}
+
+// Removing one at the limit lets one more in, and only one.
+#[trial]
+fn removing_one_at_the_limit_lets_one_more_in() {
+    let spec = EffectSpec::photoshop(EffectKind::DropShadow);
+    let max = spec.max_instances.expect("Drop Shadow has a limit");
+    let mut draft = drop_shadow_draft(max as u32);
+    draft.remove_instance(EffectId(1));
+    assert!(draft.can_add(&spec));
+    assert!(draft.try_add_instance(&spec).is_some());
+    assert_eq!(draft.try_add_instance(&spec), None);
+    assert_eq!(drop_shadows(&draft), max);
+}
+
+// A style over the limit (from a file) keeps every instance; only adding stops.
+#[trial]
+fn a_style_over_the_limit_keeps_every_instance() {
+    let spec = EffectSpec::photoshop(EffectKind::DropShadow);
+    let max = spec.max_instances.expect("Drop Shadow has a limit");
+    let mut draft = drop_shadow_draft(max as u32 + 2);
+    assert_eq!(draft.try_add_instance(&spec), None);
+    draft.open_on(EffectKind::DropShadow);
+    assert_eq!(drop_shadows(&draft), max + 2);
+}
+
+// The limit is the spec's: the other kinds that allow several take more than ten, and a spec without a limit adds a
+// Drop Shadow past ten.
+#[trial]
+fn kinds_without_a_limit_keep_adding() {
+    let mut draft = drop_shadow_draft(10);
+    for kind in [EffectKind::Stroke, EffectKind::InnerShadow, EffectKind::ColorOverlay, EffectKind::GradientOverlay] {
+        let spec = EffectSpec::photoshop(kind);
+        for _ in 0..12 {
+            assert!(draft.try_add_instance(&spec).is_some(), "{kind:?} is not limited");
+        }
+        assert_eq!(draft.style.instances(kind).count(), 12);
+    }
+    let unlimited = EffectSpec { max_instances: None, ..EffectSpec::photoshop(EffectKind::DropShadow) };
+    assert!(draft.try_add_instance(&unlimited).is_some());
+    assert_eq!(drop_shadows(&draft), 11);
+}
+
+/// Drop Shadows with a `size` of their own, so a move that rewrote an effect's values shows up. An odd id starts turned
+/// off, so a move that also touched a check shows up.
+fn shadows(sizes: &[(u32, f64)]) -> LayerStyle {
+    let effects = sizes
+        .iter()
+        .map(|&(n, size)| {
+            let mut params = StyleParams::default();
+            params.set("size", StyleValue::Number(size));
+            EffectInstance { id: EffectId(n), kind: EffectKind::DropShadow, on: n % 2 == 0, params }
+        })
+        .collect();
+    LayerStyle { effects, ..LayerStyle::default() }
+}
+
+/// The instance ids of `draft` in the style's order.
+fn order(draft: &LayerStyleDraft) -> Vec<u32> {
+    draft.style.effects.iter().map(|effect| effect.id.0).collect()
+}
+
+/// Each instance's own size and check, by id: what a move must leave exactly as it was, whatever order the instances
+/// end up in.
+fn values(draft: &LayerStyleDraft) -> Vec<(u32, Option<f64>, bool)> {
+    let mut values: Vec<(u32, Option<f64>, bool)> =
+        draft.style.effects.iter().map(|effect| (effect.id.0, effect.params.number("size"), effect.on)).collect();
+    values.sort_by_key(|value| value.0);
+    values
+}
+
+#[trial]
+fn moving_an_effect_swaps_it_with_the_sibling_of_its_kind() {
+    let mut draft = LayerStyleDraft::new(shadows(&[(1, 5.0), (2, 15.0), (3, 25.0)]));
+    let (before_values, before_style) = (values(&draft), draft.style.clone());
+    assert!(draft.move_instance(EffectId(2), -1));
+    assert_eq!(order(&draft), [2, 1, 3], "the second Drop Shadow took the first one's place");
+    assert_eq!(values(&draft), before_values, "every instance kept its own size and its own check");
+    assert!(draft.move_instance(EffectId(2), 1));
+    assert_eq!(order(&draft), [1, 2, 3], "and it came back down");
+    assert_eq!(draft.style, before_style, "the style is the one it started from");
+}
+
+#[trial]
+fn moving_an_effect_stays_among_the_effects_of_its_kind() {
+    let mut style = shadows(&[(1, 5.0), (3, 25.0)]);
+    style.effects.insert(1, EffectInstance { id: EffectId(2), kind: EffectKind::Satin, on: true, params: StyleParams::default() });
+    let mut draft = LayerStyleDraft::new(style);
+    let satin_at = draft.style.effects.iter().position(|effect| effect.kind == EffectKind::Satin);
+    assert!(draft.move_instance(EffectId(3), -1));
+    assert_eq!(order(&draft), [3, 2, 1], "the two Drop Shadows swapped across the Satin");
+    assert_eq!(draft.style.effects.iter().position(|effect| effect.kind == EffectKind::Satin), satin_at, "the Satin stayed where it was");
+    assert!(!draft.move_instance(EffectId(2), -1), "Satin takes one effect, so it has no sibling to swap with");
+}
+
+#[trial]
+fn moving_at_the_end_of_a_kind_or_an_unknown_effect_changes_nothing() {
+    let mut draft = LayerStyleDraft::new(shadows(&[(1, 5.0), (2, 15.0)]));
+    let before = draft.style.clone();
+    assert!(!draft.move_instance(EffectId(1), -1), "the first of its kind has nowhere to move up to");
+    assert!(!draft.move_instance(EffectId(2), 1), "the last of its kind has nowhere to move down to");
+    assert!(!draft.move_instance(EffectId(7), -1), "an instance the style does not have moves nothing");
+    assert_eq!(draft.style, before, "and the style is byte for byte what it was");
+    let mut lone = LayerStyleDraft::new(shadows(&[(1, 5.0)]));
+    let before = lone.style.clone();
+    assert!(!lone.move_instance(EffectId(1), -1) && !lone.move_instance(EffectId(1), 1));
+    assert_eq!(lone.style, before, "an only effect of its kind moves nowhere");
+}

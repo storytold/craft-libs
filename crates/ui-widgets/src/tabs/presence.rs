@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 
 /// One present tab or outgoing paint-only ghost. Use `visibility` for opacity/entry offset.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct TabPresenceFrame {
     /// Stable identity of the tab.
     pub id: Id,

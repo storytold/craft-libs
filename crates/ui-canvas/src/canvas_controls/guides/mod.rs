@@ -25,8 +25,8 @@ use crate::style::{ComponentStyle, Flags, FocusLook, RuleLook, RuleWidth, StyleC
 use craft_behavior::geometry::{coordinate_across, motion_across};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::{
-    Axis, CancelReason, GesturePhase, Granularity, HitLevel, HitPriority, HitShape, Intent, Metrics, NavMove, NavShape, PartKey, PointerButton,
-    PressPhase, Roving, Sense, resize_cursor,
+    Axis, CancelReason, GesturePhase, Granularity, HitLevel, HitPriority, HitShape, Intent, Metrics, Mixed, NavMove, NavShape, PartKey,
+    PointerButton, PressPhase, Roving, Sense, resize_cursor,
 };
 use craft_keymap::{Chord, Key, Mods};
 use craft_theme::Rgba;
@@ -104,6 +104,10 @@ pub struct GuideStyle {
     line: StyleColor,
     /// The selected guide.
     selected: StyleColor,
+    /// The line that follows the pointer while a guide is dragged.
+    drag: StyleColor,
+    /// The outline that keeps the drag line visible over artwork and the pasteboard.
+    drag_outline: StyleColor,
     focus: FocusLook,
     /// The width of a guide line.
     width: f32,
@@ -147,7 +151,10 @@ struct HeldGuide;
 ///   it by the large step) and Delete or Backspace removes it and clears the selection. With the canvas focused, Delete or Backspace removes
 ///   the selected guide unless it is locked, before the canvas's tool and the app's shortcuts.
 /// - A press on a guide selects it, so [`GuidesOutput::select`] reports the key. A press on the canvas background
-///   (one that reaches the canvas's tool) clears the selection, reported as `Some(None)`.
+///   (one that reaches the canvas's tool) clears the selection, reported as `Some(None)`. A guide a ruler drag
+///   creates is not selected.
+/// - While a drag moves or creates a guide, a hairline with a contrasting outline follows the pointer across the canvas.
+///   The guides draw as they were when the drag began: a moved guide stays at its old place until the release.
 /// - The units, the zero point and the ruler a guide is placed in come from the canvas
 ///   ([`Canvas::rulers`](crate::canvas::Canvas::rulers)).
 /// - The guide a ruler drag is creating shows and commits through [`ruler_guide`](crate::canvas::ruler_guide): the canvas
@@ -218,10 +225,7 @@ impl<'a> Guides<'a> {
 
     /// Snap to minor ruler ticks with Shift when the master Snap switch is on.
     fn snapped(space: &CanvasSpace, snap: Option<&Snap>, along: Axis, position: f64, mods: Mods) -> f64 {
-        if mods.shift {
-            if snap.is_some_and(|snap| !snap.options().on) {
-                return position;
-            }
+        if mods.shift && snap.is_none_or(|snap| snap.options().on) {
             let zoom = place::zoom_across(&space.view, along);
             let (ruler, zero) = space.rulers().across(along);
             ruler.units.snap_to_tick(position, zero, zoom, LABEL_STEP_MIN)
@@ -297,6 +301,39 @@ impl<'a> Guides<'a> {
         readout(cx, at, &[(Label::from(label.as_str().to_owned()), value)]);
     }
 
+    /// The guide a drag is creating or moving in this pass, where the pointer has it. PressMachine::step preserves the
+    /// held drag on an input-free pass; Rulers::drag_out publishes that state through ruler_guide. Reading it neither
+    /// begins nor proposes an edit. A moved guide reads where the edit keeps it, inside the drag range; with
+    /// `at_pointer` it reads at the pointer instead, past the range, as a guide dragged out of a ruler does.
+    fn live(cx: &Cx<'_, Self>, space: &CanvasSpace, guides: &[Guide], at_pointer: bool) -> Option<GuideReading> {
+        let pending = ruler_guide(&cx.env).and_then(|drag| {
+            if drag.key.is_some() || !matches!(drag.phase, GesturePhase::Begin | GesturePhase::Update) {
+                return None;
+            }
+            let position = drag.at?;
+            let snap = canvas_snap(&cx.env);
+            Some(GuideReading::new(drag.along, Self::snapped(space, snap.as_ref(), drag.along, position, drag.mods)))
+        });
+        pending.or_else(|| {
+            guides
+                .iter()
+                .find_map(|guide| {
+                    let press = cx.part_if_declared(guide.key.part(GUIDE))?.press;
+                    let held = press.phase.button_down() && press.phase.start().is_some_and(|start| start.button == PointerButton::Primary);
+                    held.then_some((guide, press))
+                })
+                .map(|(guide, press)| {
+                    let position = match press.phase {
+                        PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } if at_pointer => {
+                            Self::pointer_position(space, canvas_snap(&cx.env).as_ref(), guide.along, pos, press.mods)
+                        }
+                        _ => guide.position,
+                    };
+                    GuideReading::new(guide.along, position)
+                })
+        })
+    }
+
     /// The guide a ruler is dragging out: begins, follows and commits the new guide, or discards it.
     fn run_pending(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, guides: &[Guide], drag: GuideDrag) {
         if drag.key.is_some() {
@@ -326,7 +363,6 @@ impl<'a> Guides<'a> {
                     cx.begin();
                     cx.propose_with(shown(position), reading);
                     cx.commit();
-                    self.report.select = Some(Some(key));
                 }
                 cx.keep::<PendingKey>().0 = None;
             }
@@ -510,7 +546,9 @@ impl Component for Guides<'_> {
         GuideStyle {
             metrics: Metrics::new(),
             line: cx.color(tokens.color.overlay.guide),
-            selected: cx.color(tokens.color.accent.solid),
+            selected: cx.color(tokens.color.overlay.guide_selected),
+            drag: cx.color(tokens.color.overlay.guide_drag),
+            drag_outline: cx.color(craft_theme::ensure_contrast(tokens.color.overlay.handle_fill, tokens.color.overlay.guide_drag, 4.5)),
             focus,
             width: tokens.stroke.thin,
             key_width: tokens.stroke.medium,
@@ -545,7 +583,8 @@ impl Component for Guides<'_> {
                 .sense(Sense::DRAG | Sense::CLICK | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
                 .priority(HitPriority::new(HitLevel::Edge, 0))
                 .cursor(resize_cursor(&space.view, motion_across(guide.along)))
-                .focusable();
+                .focusable()
+                .deletes();
             if self.selected.contains(&guide.key) {
                 part.selected().flags(Flags::SELECTED);
             }
@@ -578,35 +617,21 @@ impl Component for Guides<'_> {
         if self.readout == GuideReadout::FromCentre
             && matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update))
             && let Some(at) = crate::runtime::pointer::frame(&cx.ctx).pos
+            && let Some(reading) = Self::live(cx, &space, guides, false)
         {
-            // PressMachine::step preserves the held drag on an input-free pass; Rulers::drag_out publishes
-            // that state through ruler_guide. Painting it neither begins nor proposes an edit.
-            let pending = ruler_guide(&cx.env).and_then(|drag| {
-                if drag.key.is_some() || !matches!(drag.phase, GesturePhase::Begin | GesturePhase::Update) {
-                    return None;
-                }
-                let position = drag.at?;
-                let snap = canvas_snap(&cx.env);
-                Some(GuideReading::new(drag.along, Self::snapped(&space, snap.as_ref(), drag.along, position, drag.mods)))
-            });
-            let reading = pending.or_else(|| {
-                guides
-                    .iter()
-                    .find(|guide| {
-                        cx.part_if_declared(guide.key.part(GUIDE)).is_some_and(|part| {
-                            part.press.phase.button_down() && part.press.phase.start().is_some_and(|start| start.button == PointerButton::Primary)
-                        })
-                    })
-                    .map(|guide| GuideReading::new(guide.along, guide.position))
-            });
-            if let Some(reading) = reading {
-                self.show_readout(cx, &space, at, reading.along, reading.position);
-            }
+            self.show_readout(cx, &space, at, reading.along, reading.position);
         }
         let painter = ui.content_painter(cx);
         let (style, ppp) = (&cx.style, painter.pixels_per_point());
         let focused = cx.focus_visible().then(|| cx.active_part()).flatten().filter(|part| part.key == GUIDE).and_then(|part| part.index);
-        for guide in guides {
+        // While a drag runs, the guides draw as the drag found them and the dragged guide's live place is the line.
+        let dragging = matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update));
+        let before = if dragging { cx.gesture_before() } else { None };
+        let drawn = match &before {
+            Some(Mixed::Same(before)) => before,
+            _ => guides,
+        };
+        for guide in drawn {
             let Some([a, b]) = place::segment(&space.view, guide.along, guide.position, guide.span, cx.rect) else { continue };
             let key = self.key_guide == Some(guide.key);
             let color =
@@ -622,9 +647,20 @@ impl Component for Guides<'_> {
                 painter.painter.extend(FocusRing::shapes(&style.focus, FocusKind::Halo, &footprint(&space, a, b, width), ppp));
             }
         }
+        let live = if dragging { Self::live(cx, &space, guides, true) } else { None };
+        if let Some(live) = live
+            && let Some([a, b]) = place::segment(&space.view, live.along, live.position, None, cx.rect)
+        {
+            // One physical pixel of outline on each side of the hairline, at every display scale.
+            let outline = RuleLook { color: style.drag_outline.egui(), width: RuleWidth::Points(3.0 / ppp) };
+            let line = RuleLook { color: style.drag.egui(), width: RuleWidth::Hairline };
+            painter.painter.extend(Rule::shapes(&outline, a, b, ppp));
+            painter.painter.extend(Rule::shapes(&line, a, b, ppp));
+        }
     }
 
-    /// One node per unlocked guide, named by its axis and valued by its position in the ruler's units.
+    /// One node per unlocked guide, named by its axis, valued by its position in the ruler's units and keyed
+    /// `<layer key>.guide.<guide key>`.
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let (Some(space), Some(guides)) = (canvas_space(&cx.env), cx.value()) else { return };
         let words = cx.words::<CanvasControlWords>();
@@ -641,6 +677,7 @@ impl Component for Guides<'_> {
             let node = access.node(guide.key.part(GUIDE), Role::SLIDER);
             node.name = Name::Text((if guide.along == Axis::Y { &words.vertical } else { &words.horizontal }).as_str().to_owned());
             node.numeric = Some(numeric);
+            node.automation_key(&format!("guide.{}", guide.key.get()));
         }
     }
 

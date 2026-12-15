@@ -8,12 +8,30 @@ use crate::runtime::InstallSpec;
 use crate::runtime::frame::{FrameInput, FrameOutput, request_repaint_after};
 use craft_behavior::placement::Defaults;
 use craft_host::target::{Backend, ShellInfo};
+use craft_platform::diagnostics::RuntimeDiagnostics;
 use craft_window::policy::Decision;
 use craft_window::restore::Store;
 use craft_window::system::{SystemWindows, WindowSystem};
 use egui::{Context, Ui};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use web_time::Instant;
+
+/// Copies the active adapter and the CPU time of the previous frame from eframe. Call when the user sends a
+/// report with system details enabled, then hand the values to the report's delivery worker.
+pub fn runtime_diagnostics(frame: &eframe::Frame) -> RuntimeDiagnostics {
+    let mut diagnostics = RuntimeDiagnostics::default();
+    if let Some(state) = frame.wgpu_render_state() {
+        let adapter = state.adapter.get_info();
+        if !adapter.name.trim().is_empty() {
+            diagnostics.graphics_adapter = Some(adapter.name);
+        }
+        diagnostics.graphics_backend = Some(adapter.backend.to_str().to_owned());
+    }
+    diagnostics.previous_frame_cpu_ms =
+        frame.info().cpu_usage.and_then(|seconds| Duration::try_from_secs_f32(seconds).ok()).and_then(|time| u64::try_from(time.as_millis()).ok());
+    diagnostics
+}
 
 /// What `run` needs of the app.
 #[non_exhaustive]
@@ -34,6 +52,12 @@ pub struct AppSpec {
     pub frame: Option<Decision>,
     /// Whether the stories' command sets load ([`InstallSpec::stories`]): the gallery's spec sets it.
     pub stories: bool,
+    /// The window icon, decoded by [`AppSpec::icon`]. Unset: the platform's default icon.
+    pub icon: Option<Arc<egui::IconData>>,
+    /// Whether the window opens without taking focus ([`AppSpec::automated`]).
+    pub automated: bool,
+    /// Whether the window opens on X11 where it can ([`AppSpec::prefer_x11_for_drops`]).
+    pub prefer_x11: bool,
     /// Whether the root is eframe's windowless root: never shown, with every window of the app a child
     /// ([`AppSpec::windowless_root`]). Native only; the web's one canvas stays the root.
     pub windowless_root: bool,
@@ -52,8 +76,49 @@ impl AppSpec {
             window_system: Arc::new(SystemWindows),
             frame: None,
             stories: false,
+            icon: None,
+            automated: false,
+            prefer_x11: false,
             windowless_root: false,
         }
+    }
+
+    /// Decodes the PNG into the window icon with `eframe::icon_data::from_png_bytes`; a bad PNG logs a warning and
+    /// leaves no icon.
+    pub fn icon(mut self, png: &[u8]) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.icon = match eframe::icon_data::from_png_bytes(png) {
+                Ok(icon) => Some(Arc::new(icon)),
+                Err(error) => {
+                    log::warn!("window icon could not be decoded: {error}");
+                    None
+                }
+            };
+        }
+        // eframe exposes its PNG icon decoder only on native targets.
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = png;
+            self.icon = None;
+        }
+        self
+    }
+
+    /// Opens the window without taking focus (`with_active(false)`); on macOS the app does not activate.
+    pub fn automated(mut self) -> Self {
+        self.automated = true;
+        self
+    }
+
+    /// On Linux and the BSDs, when `DISPLAY` is set and `CRAFT_WAYLAND` is not, opens the window on X11 so file drops
+    /// work. Not a default for other apps.
+    pub fn prefer_x11_for_drops(mut self) -> Self {
+        self.prefer_x11 = prefer_x11();
+        if self.prefer_x11 {
+            self.shell_info.backend = Backend::X11;
+        }
+        self
     }
 
     /// Loads the stories' command sets too, for an app that shows stories (the gallery).
@@ -123,7 +188,8 @@ pub trait ShellApp {
         CloseDecision::Close
     }
 
-    /// Receives what the runtime accumulated since the last frame: fired commands, announcements, the chrome toggle.
+    /// Receives what the runtime accumulated since the last frame; `embed::before_input` has already run the open
+    /// requests, and the driver has logged the ones that failed.
     fn output(&mut self, _output: FrameOutput) {}
 }
 
@@ -136,6 +202,9 @@ struct Driver<A> {
 impl<A: ShellApp> eframe::App for Driver<A> {
     fn raw_input_hook(&mut self, ctx: &Context, _: &mut crate::runtime::egui::input::RawInput) {
         embed::before_input(ctx, |output| {
+            for (request, error) in &output.open_failures {
+                log::warn!("open request {request:?} failed: {error}");
+            }
             self.app.output(output);
             self.app.frame_input()
         });
@@ -163,13 +232,9 @@ impl<A: ShellApp> eframe::App for Driver<A> {
 /// root's.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn native_options(spec: &AppSpec) -> eframe::NativeOptions {
-    use craft_behavior::placement::place;
     use craft_window::policy::apply;
-    use craft_window::restore::MAIN;
     use egui::{Pos2, ViewportBuilder};
-    let saved = spec.placement.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(MAIN);
-    // The monitors are not known before the window exists, so the saved geometry is kept as it is.
-    let placed = place(saved.as_ref(), &[], None, &spec.defaults);
+    let placed = root_placement(spec);
     let scale = placed.scale.max(f32::EPSILON);
     if spec.windowless_root {
         // No window is created for the root; the builder only names the app.
@@ -181,6 +246,8 @@ pub fn native_options(spec: &AppSpec) -> eframe::NativeOptions {
         .with_app_id(spec.app_id.clone())
         .with_inner_size(placed.normal.size)
         .with_min_inner_size(spec.defaults.min)
+        .with_drag_and_drop(true)
+        .with_active(!spec.automated)
         .with_maximized(placed.maximized)
         .with_fullscreen(placed.fullscreen);
     if let Some([x, y]) = placed.position_px {
@@ -189,7 +256,73 @@ pub fn native_options(spec: &AppSpec) -> eframe::NativeOptions {
     if let Some(decision) = &spec.frame {
         viewport = apply(viewport, &decision.frame);
     }
-    eframe::NativeOptions { viewport, ..eframe::NativeOptions::default() }
+    if let Some(icon) = &spec.icon {
+        viewport = viewport.with_icon(Arc::clone(icon));
+    }
+    eframe::NativeOptions { viewport, event_loop_builder: event_loop_hook(spec), ..eframe::NativeOptions::default() }
+}
+
+/// The root window's saved placement, else the defaults. The monitors are not known before the window exists, so the
+/// saved geometry is kept as it is.
+#[cfg(not(target_arch = "wasm32"))]
+fn root_placement(spec: &AppSpec) -> craft_behavior::placement::Placement {
+    use craft_behavior::placement::place;
+    use craft_window::restore::MAIN;
+    let saved = spec.placement.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(MAIN);
+    place(saved.as_ref(), &[], None, &spec.defaults)
+}
+
+/// Moves the opened `window` to `placement`'s saved position, in the space [`Placement::outer_position`] gives for the
+/// running system, then maximizes it again when it was saved maximized and gives it the saved size otherwise. macOS
+/// opens a new window on the primary display whatever position it is created at, so a window saved on another display
+/// moves there only now. Nothing moves where no position is saved (Wayland) or the window was saved full screen.
+/// The restore fits the saved position and size when the display coordinates can be compared.
+/// Without comparable display coordinates, the window keeps its startup size.
+///
+/// [`Placement::outer_position`]: craft_behavior::placement::Placement::outer_position
+#[cfg(not(target_arch = "wasm32"))]
+pub fn restore_position(window: &winit::window::Window, placement: &craft_behavior::placement::Placement) {
+    let defaults = Defaults::new(placement.normal.size, [0.0; 2]);
+    restore_position_with_defaults(window, placement, &defaults);
+}
+
+/// The function restores the window's saved placement using the application's minimum size and screen room.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn restore_position_with_defaults(window: &winit::window::Window, placement: &craft_behavior::placement::Placement, defaults: &Defaults) {
+    use craft_behavior::placement::OuterPosition;
+    use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition};
+    if placement.fullscreen {
+        return;
+    }
+    let listed = embed::window_monitors(window);
+    let monitors = craft_window::system::ListingWindows::new(move || listed.clone()).monitors();
+    let placement = craft_behavior::placement::place(Some(placement), &monitors, None, defaults);
+    match placement.outer_position(craft_host::target::Os::current()) {
+        Some(OuterPosition::Points([x, y])) => window.set_outer_position(LogicalPosition::new(x, y)),
+        Some(OuterPosition::Pixels([x, y])) => window.set_outer_position(PhysicalPosition::new(x, y)),
+        _ => return,
+    }
+    // A move takes a maximized window out of that state on Windows, so it is maximized again on the display it moved to.
+    if placement.maximized {
+        window.set_maximized(true);
+    } else if !monitors.is_empty() {
+        let [width, height] = placement.normal.size;
+        let _ = window.request_inner_size(LogicalSize::new(width, height));
+    }
+}
+
+fn prefer_x11() -> bool {
+    craft_host::target::prefer_x11()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn event_loop_hook(spec: &AppSpec) -> Option<eframe::EventLoopBuilderHook> {
+    let automated = spec.automated;
+    let prefer_x11 = spec.prefer_x11;
+    if !automated && !prefer_x11 {
+        return None;
+    }
+    Some(Box::new(move |builder| craft_host::target::configure_event_loop(builder, automated, prefer_x11)))
 }
 
 /// Installs the runtime on eframe's context, then builds the app with `make`. An install error (two style
@@ -199,6 +332,12 @@ fn create<A: ShellApp + 'static>(
     make: impl FnOnce(&Context) -> A + 'static,
 ) -> impl FnOnce(&eframe::CreationContext<'_>) -> Result<Box<dyn eframe::App>, Box<dyn std::error::Error + Send + Sync>> {
     move |cc| {
+        #[cfg(not(target_arch = "wasm32"))]
+        if !spec.windowless_root
+            && let Some(window) = cc.winit_window()
+        {
+            restore_position_with_defaults(window, &root_placement(&spec), &spec.defaults);
+        }
         let ctx = cc.egui_ctx.clone();
         let system = crate::runtime::env::SystemReader::start(move || ctx.request_repaint());
         let mut install = InstallSpec::new(spec.shell_info, spec.window_system).placement(spec.placement).system(system).app_id(spec.app_id.clone());
@@ -210,6 +349,10 @@ fn create<A: ShellApp + 'static>(
         }
         if spec.windowless_root {
             install = install.windowless_root();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            install = install.open_links(craft_platform::open::open_external);
         }
         // The suite's interface face; an app that installs its own fonts in `make` replaces it.
         let fonts = crate::fonts::UiFonts::new(&crate::fonts::I18nScripts);

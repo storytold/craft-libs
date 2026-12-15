@@ -50,14 +50,14 @@ name = "UpdatePromptDialog"
 old = "craft_update::stack_dialogs::UpdatePromptDialog"
 new = "craft_update::stack_dialogs::UpdatePromptDialog"
 status = "same"
-note = "Shown on `Dialog::prompt`; its `StackDialog::show` takes a `&mut Ui`. Its id is `updateDialog.prompt` (was `update-prompt`). Added `withdraw`. A link to the release page shows only for a safe web link."
+note = "Shown on `Dialog::prompt`; its `StackDialog::show` takes a `&mut Ui`. Its id is `updateDialog.prompt` (was `update-prompt`). Added `withdraw` and `set_app`, which the updater calls to give the prompt the app's icon, developer and accent. A link to the release page shows only for a safe web link."
 
 [[type]]
 name = "UpdateCheckDialog"
 old = "craft_update::stack_dialogs::UpdateCheckDialog"
 new = "craft_update::stack_dialogs::UpdateCheckDialog"
 status = "same"
-note = "Shown on `Dialog::prompt`; its id is `updateDialog.check` (was `update-check`). A host answer given with `DialogHost::confirm_by_id` before the first draw assumes an install that cannot update itself unless `with_self_updating` says otherwise."
+note = "Shown on `Dialog::prompt`; its id is `updateDialog.check` (was `update-check`). Added `set_app`, which `Updater::run` calls each pass to give the dialog the app's icon, developer and accent. A host answer given with `DialogHost::confirm_by_id` before the first draw assumes an install that cannot update itself unless `with_self_updating` says otherwise."
 
 [[type]]
 name = "CheckChoice"

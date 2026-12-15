@@ -20,7 +20,8 @@ use crate::runtime::egui::areas;
 use crate::runtime::env::Label;
 use crate::runtime::toggle_sweep::{self, Segment, Travel};
 use craft_behavior::{
-    Axis, ColumnKey, CopyKeys, DropOperation, EditEvent, Flow, GestureId, ItemLayout, Mixed, NavShape, Outline, PointerButton, PressPhase, ScrollPos,
+    Axis, CancelReason, ColumnKey, CopyKeys, DropOperation, EditEvent, Flow, GestureId, ItemLayout, Mixed, NavShape, Outline, PointerButton,
+    PressPhase, ScrollPos,
 };
 use egui::{Pos2, Rect, Vec2};
 use std::any::Any;
@@ -70,6 +71,19 @@ fn screen_row(layout: &dyn ItemLayout, view: Rect, at: usize, offset: ScrollPos,
     local.translate(view.min.to_vec2())
 }
 
+/// How a tree whose reorder rule lands items inside groups places a drop.
+#[derive(Clone, Copy)]
+struct TreeDrop {
+    /// The indent step of one depth.
+    step: f32,
+    /// Whether the dragged items may lie at the top level (`Collection::top_level_takes`).
+    top_level: bool,
+}
+
+fn inserts_across(nav: NavShape) -> bool {
+    !matches!(nav, NavShape::Flat | NavShape::Tree | NavShape::WrappedGrid { columns: 1, .. } | NavShape::BoundedGrid { columns: 1, .. })
+}
+
 /// Resolves a row drop's geometry independently of the collection and its key type.
 fn drop_spot(
     layout: &dyn ItemLayout,
@@ -77,14 +91,13 @@ fn drop_spot(
     section_stop: &dyn Fn(usize) -> bool,
     xf: Option<crate::runtime::egui::areas::LayerMap>,
     (rect, offset, rtl): (Rect, ScrollPos, bool),
-    groups: Option<f32>,
+    groups: Option<TreeDrop>,
     at: Pos2,
 ) -> Option<Spot> {
     let to_screen = |point: Pos2| xf.map_or(point, |map| map.to_screen(point));
     let nav = layout.nav();
     let hit = layout.drop_hit(logical_point(layout, rect, rtl, at), offset);
-    let across =
-        !matches!(nav, NavShape::Flat | NavShape::Tree | NavShape::WrappedGrid { columns: 1, .. } | NavShape::BoundedGrid { columns: 1, .. });
+    let across = inserts_across(nav);
     // With no item under the pointer, a point after the last item in reading order is over the last item. Across a
     // row-wise layout that is beyond the last item's end edge on its row, or below its row.
     let past = hit.is_none() && {
@@ -98,8 +111,12 @@ fn drop_spot(
         let (low, high) = (to_screen(row.min), to_screen(row.max));
         return Some(Spot { over, insert: over, parent: None, mark: DropMark::Into(Rect::from_min_max(low, high)) });
     }
-    if let Some(step) = groups {
-        let gap = reorder::tree_gap_at(outline, over, row, rtl, step, at);
+    if let Some(TreeDrop { step, top_level }) = groups {
+        let gap = if top_level {
+            reorder::tree_gap_at(outline, over, row, rtl, step, at)
+        } else {
+            reorder::tree_gap_below_top(outline, over, row, rtl, step, at)?
+        };
         let parent = gap.parent;
         return Some(Spot { over, insert: gap.insert, parent, mark: gap.mark.mapped(to_screen) });
     }
@@ -183,7 +200,12 @@ pub struct SweepApply {
 }
 
 /// A move of a collection's own items as they stand before the drop, and as the drop leaves them.
-type MovePair<K> = (ReorderMove<K>, ReorderMove<K>);
+struct OwnMove<K> {
+    before: ReorderMove<K>,
+    after: ReorderMove<K>,
+    /// The drop leaves every item where it is.
+    stays: bool,
+}
 
 impl SweepApply {
     /// A plain column: Alt is ignored.
@@ -272,13 +294,33 @@ impl SweepApply {
     }
 }
 
+/// Placement used for the last painted marker of a drag that did not start in the collection.
+#[derive(Clone, Copy)]
+struct FileHover {
+    session: u64,
+    point: Pos2,
+    rect: Rect,
+    rtl: bool,
+    rows: usize,
+    /// The first and last rows' rects at the start of the content: a relayout that moves or resizes rows changes them.
+    geometry: Option<(Rect, Rect)>,
+    offset: ScrollPos,
+    scrolled_y: f64,
+}
+
 /// What a collection keeps of the drags it runs, in session memory.
 #[derive(Clone)]
 pub(super) struct Drags<K> {
     /// The row a row drag started on: it stays built while scrolled out of view.
     pub(super) grabbed: Option<K>,
+    /// Where the last pass painted each row's name, in the rows' layer space, with the layer's mapping to the screen at
+    /// that paint, for a `rename_on_name_only` collection: a double click renames a row only on its name.
+    pub(super) names: Vec<(K, Rect, Option<crate::runtime::egui::areas::LayerMap>)>,
     sweep: Option<Sweep<K>>,
     moving: Option<GestureId>,
+    /// Stable key of the row carrying an ordinary spatial move while its rectangle changes.
+    moving_row: Option<K>,
+    file_hover: Option<FileHover>,
     /// The drop a release would make this pass.
     pub(super) pending: Option<PendingDrop<K>>,
     /// The selected row a plain press landed on: a click on it narrows the selection to it, a drag keeps it.
@@ -295,15 +337,31 @@ pub(super) struct Drags<K> {
     /// The row a Cmd/Ctrl press of a `command_click` collection landed on: the release as a click reports
     /// `CollectionEvent::CommandClick` with the modifiers held.
     pub(super) command: Option<K>,
+    /// The origin of a secondary click that has not moved beyond click slop.
+    pub(super) secondary_origin: Option<Pos2>,
     /// The marquee a press on empty space started.
     pub(super) marquee: Option<MarqueeDrag<K>>,
     /// A plain press on the only selected item of a `slow_click_rename` collection, waiting to become a rename.
     pub(super) slow: Option<SlowClick<K>>,
+    /// The second press of a double click on a renamable item of a `label_double_click_rename` collection: its release
+    /// renames when the press landed on the item's label, else activates the item.
+    pub(super) label_rename: Option<LabelPress<K>>,
     /// The row a press an item part won landed on, and whether the row held the lead when the press began.
     pub(super) part_press: Option<(K, bool)>,
     /// The request the collection last made for a row's menu: the row shows as the menu's row, and the response
     /// reports the request (`CollectionResponse::menu`), while a menu hung from the collection is open.
     pub(super) menu: Option<ContextMenuRequest<K>>,
+}
+
+/// The second press of a double click that renames when it landed on the item's label.
+#[derive(Clone)]
+pub(super) struct LabelPress<K> {
+    pub(super) key: K,
+    /// Where the press landed, in the rows' layer space.
+    pub(super) at: Pos2,
+    /// Whether the press landed on the label, decided by the first pass that shows the item after the press, so a
+    /// scroll while the button is held does not change it; `None` until then.
+    pub(super) on_label: Option<bool>,
 }
 
 /// A press that opens a rename when it ends as a click on the item's label and no second press follows within the
@@ -323,16 +381,21 @@ impl<K> Default for Drags<K> {
     fn default() -> Self {
         Drags {
             grabbed: None,
+            names: Vec::new(),
             sweep: None,
             moving: None,
+            moving_row: None,
+            file_hover: None,
             pending: None,
             collapse: None,
             pick: None,
             rename: None,
             activate: None,
             command: None,
+            secondary_origin: None,
             marquee: None,
             slow: None,
+            label_rename: None,
             part_press: None,
             menu: None,
         }
@@ -356,20 +419,21 @@ struct Landed {
     op: DropOperation,
 }
 
-struct RowDrop {
+struct RowDrop<'a> {
     spot: Option<Spot>,
     /// The held key that turns the drop into a copy; `None`: the drop only moves.
     copy: Option<CopyKeys>,
+    accepts: &'a dyn Fn(Landed) -> bool,
 }
 
-impl<K> DropTarget<ListDrag<K>> for RowDrop {
+impl<K> DropTarget<ListDrag<K>> for RowDrop<'_> {
     type Drop = Landed;
 
     fn accept(&self, _: &ListDrag<K>, _: Pos2, op: DropOperation) -> Option<Landed> {
         if matches!(op, DropOperation::Copy) && self.copy.is_none() {
             return None;
         }
-        self.spot.map(|spot| Landed { spot, op })
+        self.spot.map(|spot| Landed { spot, op }).filter(|landed| (self.accepts)(*landed))
     }
 
     fn mark(&self, drop: &Landed) -> DropMark {
@@ -420,7 +484,20 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         reorder::mark_edge_step(&cx.core.ctx);
         cx.core.ctx.request_repaint();
         let dt = crate::runtime::frame::facts(&cx.core.ctx).elapsed.clamp(0.0, 0.1) as f32;
-        self.offset = (self.offset + f64::from(rate * dt)).clamp(0.0, self.max_offset(view));
+        self.follows_end = false;
+        self.offset = (self.offset + f64::from(rate * dt)).clamp(self.min_offset(view), self.max_offset(view));
+    }
+
+    /// Takes the edge step without moving when `y` is in an edge band: a release keeps the gap it painted, and
+    /// the body around must not step in its place while the session ends.
+    fn edge_hold(&self, cx: &Cx<'_, C>, layout: &C::ItemLayout, view: f32, y: f32) {
+        if !self.scrolls || self.source.is_empty() {
+            return;
+        }
+        let row = layout.rect(0, ScrollPos::default()).height();
+        if reorder::edge_step(view, row, y, 1.0) != 0.0 {
+            reorder::mark_edge_step(&cx.core.ctx);
+        }
     }
 
     /// `at` in the layout's logical coordinates, relative to the rows' rect.
@@ -565,6 +642,28 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
+    /// A free-layout press owns its row across intervening layout and selection changes.
+    fn capture_moving_row(&mut self, comp: &C, cx: &Cx<'_, C>, props: &CollectionProps, at: usize) {
+        if self.drags.moving_row.is_none() {
+            self.take_moved_item(comp, cx, props, at);
+            self.drags.moving_row = Some(self.source.key(at));
+        }
+    }
+
+    /// A free layout's move carries the selection. A press outside the selection picks the dragged item, including
+    /// a press handed on by a part such as a Dot's body. With `DragSelection::Preserve`, only the lead moves.
+    fn take_moved_item(&mut self, comp: &C, cx: &Cx<'_, C>, props: &CollectionProps, at: usize) {
+        let mods = crate::runtime::pointer::frame_raw(&cx.core.ctx).mods;
+        let pick = self.drags.pick.take().and_then(|key| self.index_of(&key));
+        let handed = (self.drags.moving.is_none() && !(mods.shift || mods.cmd) && !self.holds(at)).then_some(at);
+        let Some(at) = pick.or(handed) else { return };
+        if props.drag_selection == DragSelection::Preserve {
+            self.move_lead(at, crate::contract::collection::LeadSource::Pointer);
+        } else {
+            self.click_pick(comp, at, false, false, mods);
+        }
+    }
+
     fn free_move(&mut self, cx: &mut Cx<'_, C>, origin: Pos2, pos: Pos2) {
         let gesture = match self.drags.moving {
             Some(gesture) => gesture,
@@ -578,7 +677,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         self.events.push(CollectionEvent::Move(EditEvent::update(gesture, pos - origin)));
     }
 
-    fn begin_row_drag(&mut self, cx: &mut Cx<'_, C>, props: &CollectionProps, at: usize) {
+    fn begin_row_drag(&mut self, cx: &mut Cx<'_, C>, props: &CollectionProps, at: usize) -> bool {
         let id = cx.core.id;
         let key = self.source.key(at);
         let places = if props.drag_scope == DragScope::Grabbed { vec![at] } else { self.acted_on(at) };
@@ -601,9 +700,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         } else if props.reorder.is_some() {
             cx.start_drag(drag, preview);
         } else {
-            return;
+            return false;
         }
+        self.events.push(CollectionEvent::DragStarted(key.clone()));
         self.drags.grabbed = Some(key);
+        true
     }
 
     /// The one drop spot of an empty collection: its first position, marked over the whole collection.
@@ -611,9 +712,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         rect.contains(at).then_some(Spot { over: 0, insert: 0, parent: None, mark: DropMark::Into(self.on_screen_rect(rect)) })
     }
 
-    /// Where a drop at `at` (the collection's layer space) lands, `None` outside the rows. `groups` is the indent step
-    /// of a tree whose reorder rule lets items land inside groups.
-    fn spot(&self, layout: &C::ItemLayout, rect: Rect, offset: ScrollPos, rtl: bool, groups: Option<f32>, at: Pos2) -> Option<Spot> {
+    /// Where a drop at `at` (the collection's layer space) lands, `None` outside the rows. `groups` is set for a tree
+    /// whose reorder rule lets items land inside groups.
+    fn spot(&self, layout: &C::ItemLayout, rect: Rect, offset: ScrollPos, rtl: bool, groups: Option<TreeDrop>, at: Pos2) -> Option<Spot> {
         if at.y < rect.min.y || self.source.is_empty() {
             return None;
         }
@@ -632,6 +733,44 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         Some(Spot { over, insert: gap.insert, parent: gap.parent, mark: gap.mark.mapped(|point| self.on_screen(point)) })
     }
 
+    /// Where a drop of the collection's own `payload` at `at` (the collection's layer space) lands, when the collection
+    /// accepts it there. `step` is the indent step of a tree whose reorder rule lands items inside groups or, with
+    /// `siblings_only`, between the siblings of the grabbed row.
+    fn own_spot(
+        &self,
+        comp: &C,
+        layout: &C::ItemLayout,
+        place: Placement,
+        (payload, at): (&ListDrag<C::Key>, Pos2),
+        (siblings_only, step): (bool, Option<f32>),
+    ) -> Option<Spot> {
+        let Placement { rect, offset, rtl } = place;
+        if self.source.is_empty() {
+            return self.empty_spot(rect, at).filter(|spot| comp.accepts(payload, None, spot.insert));
+        }
+        let spot = if siblings_only {
+            self.sibling_spot(layout, place, &payload.grabbed, step.unwrap_or(0.0), at)
+        } else {
+            let tree = step.map(|step| TreeDrop { step, top_level: comp.top_level_takes(payload) });
+            self.spot(layout, rect, offset, rtl, tree, at)
+        };
+        // A grid folder can take a drop from its own grid. Leave its center to the Onto
+        // target, keeping the edges for reordering along the same axis as the gap marker.
+        if let Some(spot) = spot
+            && matches!(layout.nav(), NavShape::WrappedGrid { .. } | NavShape::BoundedGrid { .. } | NavShape::RaggedGrid)
+            && self.source.allows_center_drop(spot.over)
+            && comp.drops().iter().any(|kind| matches!(kind.place(), DropPlace::Onto) && kind.payload() == std::any::TypeId::of::<ListDrag<C::Key>>())
+        {
+            let row = self.screen(layout, rect, spot.over, offset, rtl);
+            let (axis, point) = if inserts_across(layout.nav()) { (row.x_range(), at.x) } else { (row.y_range(), at.y) };
+            if row.contains(at) && axis.shrink(axis.span() * reorder::GROUP_EDGE).contains(point) {
+                return None;
+            }
+        }
+        spot.filter(|spot| comp.accepts(payload, Some(&self.source.key(spot.over)), spot.insert))
+            .filter(|spot| step.is_none() || !self.inside_dragged(payload, spot.parent))
+    }
+
     /// Whether a drop inside the group row `parent` would put a dragged item inside itself.
     fn inside_dragged(&self, payload: &ListDrag<C::Key>, parent: Option<usize>) -> bool {
         let outline = Outline::new(&*self.source);
@@ -645,9 +784,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         false
     }
 
-    /// The move a drop of the collection's own `payload` at `landed` makes, before and after; `None` when it would
-    /// leave every item where it is.
-    fn own_move(&self, payload: &ListDrag<C::Key>, landed: Landed, groups: bool) -> Option<MovePair<C::Key>> {
+    /// The move a drop of the collection's own `payload` at `landed` makes; `None` when the source holds none of the
+    /// dragged items.
+    fn own_move(&self, payload: &ListDrag<C::Key>, landed: Landed, groups: bool) -> Option<OwnMove<C::Key>> {
         // The moved items in display order, as they stand in the source now.
         let at: Vec<usize> =
             payload.keys.iter().filter_map(|key| self.index_of(key)).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
@@ -657,18 +796,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let together = at.iter().enumerate().all(|(n, &place)| place == from + n);
         let parent = landed.spot.parent.map(|row| self.source.key(row));
         let held = if groups { reorder::parent_of(&Outline::new(&*self.source), from).map(|row| self.source.key(row)) } else { None };
-        if to == from && together && !copy && parent == held {
-            return None;
-        }
+        let stays = to == from && together && !copy && parent == held;
         let keys: Vec<C::Key> = at.iter().map(|&place| self.source.key(place)).collect();
         let key = payload.grabbed.clone();
-        Some((ReorderMove::new(key.clone(), keys.clone(), from, false).in_group(held), ReorderMove::new(key, keys, to, copy).in_group(parent)))
-    }
-
-    fn land(&mut self, cx: &mut Cx<'_, C>, payload: &ListDrag<C::Key>, landed: Landed, groups: bool) {
-        if let Some((before, after)) = self.own_move(payload, landed, groups) {
-            self.events.push(CollectionEvent::Reorder(EditEvent::set(Mixed::Same(before), after, cx.core.label_arc(), None)));
-        }
+        let before = ReorderMove::new(key.clone(), keys.clone(), from, false).in_group(held);
+        Some(OwnMove { before, after: ReorderMove::new(key, keys, to, copy).in_group(parent), stays })
     }
 
     /// Where a drop kind at `place` would take a drop at `at` (the collection's layer space; `screen` is the same point
@@ -733,28 +865,65 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let (rect, _, rtl) = place;
         let spot_side = cx.core.env.shared_tokens().size.handle.sm;
         let drops = comp.drops();
+        let phase = if own { None } else { drag::drop_phase(&cx.core.ctx) };
+        let previous = self.drags.file_hover.take();
+        let rows = self.source.len();
+        let geometry = rows.checked_sub(1).map(|last| (layout.rect(0, ScrollPos::default()), layout.rect(last, ScrollPos::default())));
         for kind in drops {
             if own && !matches!(kind.place(), DropPlace::Onto) {
                 continue;
             }
             let Some((payload, at)) = cx.core.dragging_of(kind.payload()) else { continue };
             let point = xf.map_or(at, |map| map.to_layer(at));
+            let placement = match (phase, previous) {
+                (Some((session, true)), Some(shown))
+                    if shown.session == session
+                        && shown.point == point
+                        && shown.rect == rect
+                        && shown.rtl == rtl
+                        && shown.rows == rows
+                        && shown.geometry == geometry
+                        && shown.offset.x == place.1.x
+                        && shown.scrolled_y == place.1.y =>
+                {
+                    (rect, shown.offset, rtl)
+                }
+                _ => place,
+            };
             let onto_too = || drops.iter().any(|other| matches!(other.place(), DropPlace::Onto) && other.payload() == kind.payload());
-            if matches!(kind.place(), DropPlace::Between) && onto_too() && self.over_middle(layout, place, (at, point)) {
+            if matches!(kind.place(), DropPlace::Between) && onto_too() && self.over_middle(layout, placement, (at, point)) {
                 continue;
             }
-            let Some((at, mark)) = self.kind_spot(layout, place, kind.place(), (at, point), spot_side).filter(|(at, _)| kind.accepts(&*payload, at))
+            let Some((at, mark)) =
+                self.kind_spot(layout, placement, kind.place(), (at, point), spot_side).filter(|(at, _)| kind.accepts(&*payload, at))
             else {
                 continue;
             };
             if !own {
-                self.edge_scroll(cx, layout, rect.height(), Self::logical(layout, rect, rtl, point).y);
+                let y = Self::logical(layout, rect, rtl, point).y;
+                if phase.is_some_and(|(_, dropped)| dropped) {
+                    self.edge_hold(cx, layout, rect.height(), y);
+                } else {
+                    self.edge_scroll(cx, layout, rect.height(), y);
+                }
             }
             let ordinal = drag::next_ordinal(&cx.core.ctx, cx.core.id);
             if let Some(op) = cx.core.drop_target_of(kind.payload(), &KindDrop { mark }) {
                 self.events.push(CollectionEvent::Dropped { at, op, payload: DropPayload::new(payload) });
-            } else if drag::winning(&cx.core.ctx, cx.core.id, ordinal) {
-                self.drags.pending = Some(PendingDrop::Drop(at));
+            } else {
+                if drag::winning(&cx.core.ctx, cx.core.id, ordinal) {
+                    self.drags.pending = Some(PendingDrop::Drop(at));
+                }
+                // Saved for every registration, not only last pass's winner: the runtime paints this pass's winner's
+                // marker at the end of the pass, so a first hover's marker has a snapshot too. Reuse still needs the
+                // same session, pointer and geometry, and only the target the release resolves delivers.
+                if let Some((session, dropped)) = phase {
+                    self.drags.file_hover = if dropped {
+                        previous
+                    } else {
+                        Some(FileHover { session, point, rect, rtl, rows, geometry, offset: place.1, scrolled_y: self.offset })
+                    };
+                }
             }
             return;
         }
@@ -804,24 +973,26 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 let origin = layer(start.origin);
                 // The header lies above the rows on screen; under a body transform an item's layer point can lie above
                 // the rows' rect.
-                let hit = (start.origin.y >= rect.min.y)
-                    .then(|| layout.hit(Self::logical(layout, rect, rtl, origin), offset))
-                    .flatten()
-                    .filter(|&at| self.source.enabled(at) && !self.source.section_stop(at) && comp.can_drag(&self.source.key(at)));
+                let hit = if let Some(key) = &self.drags.moving_row {
+                    self.index_of(key)
+                } else {
+                    (start.origin.y >= rect.min.y).then(|| layout.hit(Self::logical(layout, rect, rtl, origin), offset)).flatten()
+                };
+                let hit = hit.filter(|&at| self.source.enabled(at) && !self.source.section_stop(at) && comp.can_drag(&self.source.key(at)));
                 if self.drags.sweep.is_none()
                     && let Some(at) = hit
                 {
-                    if free {
-                        // A move carries the selection, so the drag moves the item it started on: a plain press outside
-                        // the selection that the click would have picked picks now, and so does a press a part of the
-                        // item handed on to it (a Dot's body), which left the selection alone.
-                        let mods = crate::runtime::pointer::frame_raw(&cx.core.ctx).mods;
-                        let pick = self.drags.pick.take().and_then(|key| self.index_of(&key));
-                        let handed = (self.drags.moving.is_none() && !(mods.shift || mods.cmd) && !self.holds(at)).then_some(at);
-                        if let Some(at) = pick.or(handed) {
-                            self.click_pick(comp, at, false, false, mods);
-                        }
+                    if free && self.drags.grabbed.is_none() {
+                        self.capture_moving_row(comp, cx, props, at);
                         self.free_move(cx, origin, layer(pos));
+                        if !props.drag_payloads.is_empty()
+                            && !rect.contains(layer(pos))
+                            && self.begin_row_drag(cx, props, at)
+                            && let Some(gesture) = self.drags.moving.take()
+                        {
+                            self.drags.moving_row = None;
+                            self.events.push(CollectionEvent::Move(EditEvent::cancel(gesture, CancelReason::Blur, Some(Mixed::Same(Vec2::ZERO)))));
+                        }
                     } else if (props.reorder.is_some() || !props.drag_payloads.is_empty())
                         && self.drags.grabbed.is_none()
                         && matches!(phase, PressPhase::DragStart { .. })
@@ -834,6 +1005,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 }
             }
             PressPhase::Release { start, pos, .. } => {
+                self.drags.moving_row = None;
                 if let Some(gesture) = self.drags.moving.take() {
                     self.events.push(CollectionEvent::Move(EditEvent::commit(
                         gesture,
@@ -846,6 +1018,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 }
             }
             PressPhase::Cancel { reason, .. } => {
+                self.drags.moving_row = None;
                 if let Some(gesture) = self.drags.moving.take() {
                     self.events.push(CollectionEvent::Move(EditEvent::cancel(gesture, reason.into(), Some(Mixed::Same(Vec2::ZERO)))));
                 }
@@ -867,29 +1040,29 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 }
                 let groups = (rule.into_groups || rule.siblings_only) && matches!(layout.nav(), NavShape::Tree);
                 let step = groups.then(|| cx.env.control(cx.core.resolved.size).icon);
-                spot = if self.source.is_empty() {
-                    self.empty_spot(rect, layer(at)).filter(|spot| comp.accepts(&payload, None, spot.insert))
-                } else {
-                    let resolved = if rule.siblings_only {
-                        self.sibling_spot(layout, Placement { rect, offset, rtl }, &payload.grabbed, step.unwrap_or(0.0), layer(at))
-                    } else {
-                        self.spot(layout, rect, offset, rtl, step, layer(at))
-                    };
-                    resolved
-                        .filter(|spot| comp.accepts(&payload, Some(&self.source.key(spot.over)), spot.insert))
-                        .filter(|spot| !groups || !self.inside_dragged(&payload, spot.parent))
-                };
+                spot = self.own_spot(comp, layout, Placement { rect, offset, rtl }, (&payload, point), (rule.siblings_only, step));
                 let copy = rule.copy;
+                let op = drag::current_operation(&cx.core.ctx, copy.unwrap_or_default());
+                let moved = std::cell::OnceCell::new();
+                let refused = std::cell::Cell::new(false);
+                // The runtime checks the target's zone before asking for the move.
+                let accepts = |landed| {
+                    let moved = moved.get_or_init(|| self.own_move(&payload, landed, groups));
+                    let accepted = moved.as_ref().is_none_or(|moved| comp.accepts_move(&moved.after));
+                    refused.set(!accepted);
+                    accepted
+                };
                 let ordinal = drag::next_ordinal(&cx.core.ctx, cx.core.id);
-                if let Some(landed) = cx.drop_target::<ListDrag<C::Key>, _>(&RowDrop { spot, copy }) {
-                    self.land(cx, &payload, landed, groups);
-                } else if let Some(spot) = spot
-                    && drag::winning(&cx.core.ctx, cx.core.id, ordinal)
-                {
-                    let op = drag::current_operation(&cx.core.ctx, copy.unwrap_or_default());
-                    if copy.is_some() || !matches!(op, DropOperation::Copy) {
-                        self.drags.pending = self.own_move(&payload, Landed { spot, op }, groups).map(|(_, after)| PendingDrop::Reorder(after));
+                let landed = cx.drop_target::<ListDrag<C::Key>, _>(&RowDrop { spot, copy, accepts: &accepts });
+                spot = spot.filter(|_| !refused.get());
+                let moved = moved.into_inner().flatten().filter(|moved| !moved.stays);
+                if landed.is_some() {
+                    if let Some(OwnMove { before, after, .. }) = moved {
+                        self.events.push(CollectionEvent::Reorder(EditEvent::set(Mixed::Same(before), after, cx.core.label_arc(), None)));
                     }
+                } else if spot.is_some() && drag::winning(&cx.core.ctx, cx.core.id, ordinal) && (copy.is_some() || !matches!(op, DropOperation::Copy))
+                {
+                    self.drags.pending = moved.map(|moved| PendingDrop::Reorder(moved.after));
                 }
             }
             if spot.is_none() {
@@ -899,6 +1072,16 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             self.drags.grabbed = None;
             self.kind_drop(comp, cx, layout, (rect, offset, rtl), false);
         }
+    }
+
+    /// Redirects a stacking gap that cannot stay at the top level; only its first slot means a drop onto the root row.
+    fn key_drop_gap(&self, comp: &C, drag: &ListDrag<C::Key>, gap: reorder::KeyGap, groups: bool) -> Option<(reorder::KeyGap, Option<C::Key>)> {
+        if !groups || gap.parent.is_some() || comp.top_level_takes(drag) {
+            return Some((gap, None));
+        }
+        let gap = reorder::key_gap_below_top(&Outline::new(&*self.source), gap)?;
+        let over = gap.parent.filter(|&root| gap.insert == root + 1).map(|root| self.source.key(root));
+        Some((gap, over))
     }
 
     /// A stacking key on the lead row `at`: the rows `acted_on` names move, as a row drag takes them
@@ -924,7 +1107,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             });
         }
         let toward_end = mv.toward_end(self.overflow);
-        let Some(gap) = reorder::key_move(self.source.len(), tree, &places, toward_end, mv.all_the_way) else { return };
+        let (keys, key) = (self.keys_at(&places), self.source.key(at));
+        let drag = ListDrag::new(cx.core.id, keys.clone(), key.clone());
+        let gap = reorder::key_move(self.source.len(), tree, &places, toward_end, mv.all_the_way);
+        let gap = gap.and_then(|gap| self.key_drop_gap(comp, &drag, gap, groups));
+        // The root row the gap moved into can be one of the moved rows.
+        let Some((gap, over)) = gap.filter(|(gap, _)| !groups || !self.inside_dragged(&drag, gap.parent)) else { return };
         let Some(&from) = places.first() else { return };
         let to = reorder::move_all_to(&places, gap.insert);
         let parent = gap.parent.map(|row| self.source.key(row));
@@ -933,14 +1121,15 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         if to == from && together && parent == held {
             return;
         }
-        let keys = self.keys_at(&places);
-        let key = self.source.key(at);
         // The collection's own reorder rules govern a stacking key as they govern a drag.
-        if !keys.iter().all(|moved| comp.can_drag(moved)) || !comp.accepts(&ListDrag::new(cx.core.id, keys.clone(), key.clone()), None, gap.insert) {
+        if !keys.iter().all(|moved| comp.can_drag(moved)) || !comp.accepts(&drag, over.as_ref(), gap.insert) {
             return;
         }
         let before = ReorderMove::new(key.clone(), keys.clone(), from, false).in_group(held);
         let after = ReorderMove::new(key, keys, to, false).in_group(parent);
+        if !comp.accepts_move(&after) {
+            return;
+        }
         self.events.push(CollectionEvent::Reorder(EditEvent::set(Mixed::Same(before), after, cx.core.label_arc(), None)));
     }
 

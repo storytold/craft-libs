@@ -3,6 +3,15 @@
 use craft_ui::tabs::{TabPresence, TabPresenceFrame};
 use craft_ui::testing::trial;
 use egui::Id;
+
+fn assert_settled(frame: TabPresenceFrame, id: Id, position: usize) {
+    assert_eq!(frame.id, id);
+    assert_eq!(frame.position, position);
+    assert_eq!(frame.visibility, 1.0);
+    assert!(frame.present);
+    assert!(!frame.moving);
+}
+
 #[trial]
 fn outgoing_tabs_reverse_without_duplicates_and_keep_their_last_position() {
     let mut presence = TabPresence::default();
@@ -35,9 +44,8 @@ fn motion_off_invalid_parameters_and_rollback_drop_ghosts_and_settle() {
         let mut presence = TabPresence::default();
         presence.update(&[(a, 0)], 0.0, 1.0, true);
         presence.update(&[(b, 1)], 1.0, 1.0, true);
-        assert_eq!(
-            presence.update(&[(b, 1)], now, duration, motion),
-            vec![TabPresenceFrame { id: b, position: 1, visibility: 1.0, present: true, moving: false }]
-        );
+        let frames = presence.update(&[(b, 1)], now, duration, motion);
+        assert_eq!(frames.len(), 1);
+        assert_settled(frames[0], b, 1);
     }
 }

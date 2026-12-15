@@ -93,11 +93,16 @@ impl FillToolOptions {
         if brush_add != alt { EditMode::Add } else { EditMode::Subtract }
     }
 
-    /// `[`: × 0.9 rounded, at least 1. `]`: × 1.1 rounded, at least a pixel larger, at most 5000.
+    /// The bracket keys step by 5 px from sizes 10 through 100 px and by 10% elsewhere.
     pub fn step_size(&mut self, larger: bool) {
+        let size = self.brush_size;
+        if (10.0..=100.0).contains(&size) {
+            self.brush_size = size + if larger { 5.0 } else { -5.0 };
+            return;
+        }
+
         // pc: crates/ui-egui/src/dialogs/caf_ui/controls.rs:167-172 (PhotoCraft's `]` adds the
         // pixel after the cap, so at 5000 it reaches 5001; the cap holds here).
-        let size = self.brush_size;
         self.brush_size =
             if larger { (size * 1.1).min(Self::SIZE_MAX).round().max(size + 1.0).min(Self::SIZE_MAX) } else { (size * 0.9).max(1.0).round() };
     }
@@ -219,12 +224,12 @@ impl FillCanvasTool<'_> {
         canvas.events.push(FillEvent::Stroke(FillStrokeEvent::Update(added)));
     }
 
-    /// The resize's readout beside the pointer: the diameter only (the brush has no hardness).
+    /// The resize's readout beside the circle's centre: the diameter only (the brush has no hardness).
     fn show_readout(&self, cx: &mut ToolContext<'_>) {
         let Some(dimensions) = self.canvas.resize.dimensions() else { return };
         let words = cx.words::<CanvasControlWords>();
         let pixels = cx.units().pixels(dimensions.diameter.round().max(0.0));
-        cx.hud(vec![(words.diameter.clone(), pixels)]);
+        self.canvas.resize.show_readout(cx, vec![(words.diameter.clone(), pixels)]);
     }
 
     fn begin_resize(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
