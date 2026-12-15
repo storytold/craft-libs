@@ -202,6 +202,42 @@ fn anchor_selection_fills_only_the_selected_square() {
     }
 }
 
+/// The compact badge has crisp outer edges, and a thick theme stroke leaves an unselected square hollow.
+#[trial]
+fn compact_anchor_selection_badges_keep_their_hole_and_crisp_edge() {
+    use craft_theme::SizeValue;
+    use craft_ui::primitives::DrawingCursorLook;
+    use craft_ui::runtime::cursor::ToolCursorSize;
+
+    for thin in [1.0, 8.0] {
+        let mut frames = frames(linux(), 1.0);
+        let mut root = RootEnv::new();
+        Arc::make_mut(&mut root.sizes).all.insert("stroke.thin".into(), SizeValue::Number(thin));
+        root.values.set(DrawingCursorLook::Monochrome);
+        root.values.set(ToolCursorSize::Compact);
+        frames.root(root);
+        let unselected = painted(&mut frames, PaintedCursor::anchor_selection(false)).image.unwrap();
+        let selected = painted(&mut frames, PaintedCursor::anchor_selection(true)).image.unwrap();
+        let mut interior = 0;
+        for y in 0..i32::from(selected.size[1]) {
+            for x in 0..i32::from(selected.size[0]) {
+                let before = pixel(&unselected, x, y);
+                let after = pixel(&selected, x, y);
+                if before == [255; 4] && after == [0, 0, 0, 255] {
+                    interior += 1;
+                }
+            }
+        }
+        assert!(interior > 0, "stroke {thin}: selection fills the square");
+
+        // The default-size arrow stops well left of the outer edge of the badge.
+        if thin == 1.0 {
+            let edge = (0..selected.size[0]).rev().find(|&x| (0..selected.size[1]).any(|y| alpha(&selected, x, y) > 0)).unwrap();
+            assert!((0..selected.size[1]).all(|y| matches!(alpha(&selected, edge, y), 0 | 255)), "the right badge edge lies between pixels");
+        }
+    }
+}
+
 /// Sa-9 (4): a shell that cannot set the system cursor (Wayland with no cursor theme, where a hidden pointer never
 /// comes back) keeps the system pointer under every painted cursor and paints none, in the main window and another.
 #[trial]
