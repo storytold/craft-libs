@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 
-use craft_behavior::EditEvents;
+use craft_behavior::{EditEvent, EditEvents};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, EditResponse, Entry, Props as _, Remember, Show as _, ShowContainer as _};
 use craft_ui::form::{Field, FieldGroup, SliderField, SliderFieldLayout, SliderFieldOutput};
@@ -238,11 +238,15 @@ pub(super) fn with_current(ui: &Ui, cx: &mut impl Remember, modes: &[Entry<Strin
 }
 
 /// Forgets the unlisted mode [`with_current`] kept in `cx` when `edit` committed a value (the list is closed), and
-/// notes the mode the select proposed otherwise, which is the one preview that keeps the unlisted mode listed.
+/// notes the mode the select proposed otherwise, which is the one preview that keeps the unlisted mode listed. A
+/// cancelled preview forgets the proposal, since the draft is back on the layer's own mode.
 pub(super) fn settle_unlisted(cx: &mut impl Remember, edit: &EditResponse<String>) {
     let slot = cx.memory::<Unlisted>();
     if edit.events.committed().is_some() {
         *slot = Unlisted::default();
+    } else if matches!(edit.events.last(), Some(EditEvent::Cancel { .. })) {
+        // A cancelled preview put the draft back on the layer's own mode: no proposal is running any more.
+        slot.previewing = None;
     } else if let Some(proposed) = edit.events.value()
         && slot.mode.is_some()
     {

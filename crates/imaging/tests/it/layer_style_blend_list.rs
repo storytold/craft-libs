@@ -157,6 +157,25 @@ fn the_layers_unlisted_mode_stays_in_the_open_list_while_another_previews() {
     assert!(option(&fixture, "Pass Through").is_none(), "a mode no longer in the draft is not offered");
 }
 
+/// After Escape puts the layer's unlisted mode back, a host that sets the field to the mode just previewed (a Reset to
+/// Default) does not leave the old mode in the next list.
+#[trial]
+fn a_cancelled_preview_does_not_keep_the_unlisted_mode_after_the_host_sets_the_previewed_one() {
+    let (mut fixture, host) = fixture(dialog(LayerStylePage::Blending, "Pass Through"));
+    open_modes(&mut fixture);
+    let multiply = option(&fixture, "Multiply").expect("the Multiply row");
+    fixture.frame(vec![pointer::moved(multiply.rect.center())]).idle(4);
+    assert_eq!(draft_blend(&host).as_deref(), Some("Multiply"), "the hovered mode previews");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(draft_blend(&host).as_deref(), Some("Pass Through"), "Escape puts the layer's mode back");
+
+    host.borrow_mut().get_mut::<HostedLayerStyle>().expect("the dialog").draft_mut().style.blending.blend = "Multiply".to_owned();
+    fixture.idle(4);
+    open_modes(&mut fixture);
+    assert!(option(&fixture, "Multiply").is_some(), "the list shows");
+    assert!(option(&fixture, "Pass Through").is_none(), "the old mode is forgotten");
+}
+
 /// The layer's own mode that the list lacks does not outlive its dialog: after OK, another layer's dialog in the same
 /// host does not offer it.
 #[trial]
