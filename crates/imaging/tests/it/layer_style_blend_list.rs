@@ -156,3 +156,22 @@ fn the_layers_unlisted_mode_stays_in_the_open_list_while_another_previews() {
     open_modes(&mut fixture);
     assert!(option(&fixture, "Pass Through").is_none(), "a mode no longer in the draft is not offered");
 }
+
+/// The layer's own mode that the list lacks does not outlive its dialog: after OK, another layer's dialog in the same
+/// host does not offer it.
+#[trial]
+fn a_closed_dialogs_unlisted_mode_is_not_offered_to_the_next_layer() {
+    let (mut fixture, host) = fixture(dialog(LayerStylePage::Blending, "Pass Through"));
+    open_modes(&mut fixture);
+    assert!(option(&fixture, "Pass Through").is_some(), "the layer's mode is offered");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    let ok = fixture.by_label("OK").expect("the OK button");
+    fixture.click(&ok).idle(4);
+    host.borrow_mut().take::<HostedLayerStyle>().and_then(DialogResult::ok).expect("the dialog returns the style");
+
+    host.borrow_mut().open(dialog(LayerStylePage::Blending, "Normal"));
+    fixture.idle(10);
+    open_modes(&mut fixture);
+    assert!(option(&fixture, "Multiply").is_some(), "the new dialog's list shows");
+    assert!(option(&fixture, "Pass Through").is_none(), "another layer's mode is not offered");
+}
