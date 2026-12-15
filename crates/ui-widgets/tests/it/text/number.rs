@@ -846,7 +846,7 @@ fn a_root_layer_popup_slider_accounts_for_the_medium_thumb() {
         let slider = fixture
             .by_role(Role::SLIDER)
             .first()
-            .unwrap_or_else(|| panic!("the popup slider; {}", popup_slider_access_snapshot(&fixture, &button)))
+            .unwrap_or_else(|| panic!("the popup slider, in_status_bar={in_status_bar}; {}", popup_slider_access_snapshot(&fixture, &button)))
             .rect;
         arrow.x - slider.center().x
     };
@@ -882,7 +882,7 @@ fn a_non_finite_popup_slider_opening_uses_the_finite_midpoint() {
         fixture
             .by_role(Role::SLIDER)
             .first()
-            .unwrap_or_else(|| panic!("the open popup slider; {}", popup_slider_access_snapshot(&fixture, &button)))
+            .unwrap_or_else(|| panic!("the open popup slider, value={value:?}; {}", popup_slider_access_snapshot(&fixture, &button)))
             .rect
             .center()
             .x
