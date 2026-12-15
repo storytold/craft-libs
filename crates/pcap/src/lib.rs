@@ -940,14 +940,26 @@ fn escaped_text(bytes: &[u8]) -> String {
     bytes.iter().flat_map(|b| std::ascii::escape_default(*b)).map(char::from).collect()
 }
 
-/// Like `escaped_text`, but `'` and `"` stay as themselves: TXT values are not quoted in the
-/// output, and only `\` and non-printable bytes need escaping to keep distinct records distinct.
+/// Like `escaped_text`, but `'` and `"` stay as themselves and valid UTF-8 text stays readable
+/// (RFC 6763 §6.5): TXT values are not quoted in the output, so only `\` and bytes that are not
+/// part of valid UTF-8 need escaping to keep distinct records distinct. Control characters stay
+/// escaped byte by byte, as `escaped_text` writes them, so a value never carries one raw.
 fn escaped_txt(bytes: &[u8]) -> String {
     let mut out = String::new();
-    for &b in bytes {
-        if matches!(b, b'\'' | b'"') {
-            out.push(char::from(b));
-        } else {
+    for chunk in bytes.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            if c == '\\' {
+                out.push_str("\\\\");
+            } else if c.is_control() {
+                let mut utf8 = [0; 4];
+                for &b in c.encode_utf8(&mut utf8).as_bytes() {
+                    out.extend(std::ascii::escape_default(b).map(char::from));
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        for &b in chunk.invalid() {
             out.extend(std::ascii::escape_default(b).map(char::from));
         }
     }
@@ -1189,7 +1201,8 @@ fn dns(msg: &[u8], d: &mut Decoded, label: &'static str, mdns_wire_format: bool)
                     // string does not end the record. Consumers join them all
                     // (RFC 7208 §3.3), so keep every string instead of the
                     // first one and skip the rest of the RDATA. A character-string
-                    // is opaque bytes, so escape them rather than decode them as UTF-8.
+                    // may hold UTF-8 (RFC 6763 §6.5): keep valid UTF-8 text readable and
+                    // escape control characters and bytes that are not valid UTF-8.
                     let mut txt = String::new();
                     let mut pos = 0;
                     // UPDATE's answer section holds prerequisites. ANY/NONE

@@ -55,3 +55,12 @@ fn printable_txt_rdata_stays_readable_and_backslashes_stay_literal() {
     assert_eq!(literal.matches('\\').count(), 2, "{literal:?}");
     assert_eq!(escaped.matches('\\').count(), 1, "{escaped:?}");
 }
+
+/// TXT values may hold UTF-8 (RFC 6763 §6.5): valid UTF-8 text reads as itself, not byte escapes,
+/// while control characters are still escaped.
+#[test]
+fn utf8_txt_rdata_stays_readable_and_controls_stay_escaped() {
+    assert_eq!(txt_value(&[b"name=K\xc3\xbcche"]), "name=Küche");
+    let controls = txt_value(&[b"a\nb\x00\x1b[0m\x7f\xc2\x85"]);
+    assert!(!controls.contains(char::is_control), "{controls:?}");
+}
