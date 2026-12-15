@@ -33,6 +33,10 @@ mod java_attribute_names;
 mod java_class_level_deprecated_synthetic;
 
 #[cfg(test)]
+#[path = "regressions/java_condy_values.rs"]
+mod java_condy_values;
+
+#[cfg(test)]
 #[path = "regressions/java_constant_pool_slots.rs"]
 mod java_constant_pool_slots;
 

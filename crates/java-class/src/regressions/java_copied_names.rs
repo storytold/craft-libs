@@ -246,3 +246,38 @@ fn string_constants_over_one_utf8_are_rendered_once_past_the_budget() {
     // reuse the length kept for entry 1 instead of building the text again.
     assert_eq!(RENDERS.with(Cell::get), copied);
 }
+
+fn counted_dynamic_render(pool: &[Const], idx: u16) -> String {
+    RENDERS.with(|n| n.set(n.get() + 1));
+    let text = |i: u16| match pool.get(usize::from(i)) {
+        Some(Const::Utf8(s)) => s.as_str(),
+        _ => "",
+    };
+    match pool.get(usize::from(idx)) {
+        Some(Const::Dynamic(bsm, nat)) => match pool.get(usize::from(*nat)) {
+            Some(Const::NameAndType(n, d)) => format!("Dynamic #{bsm}:{}:{}", text(*n), text(*d)),
+            _ => String::new(),
+        },
+        _ => String::new(),
+    }
+}
+
+#[test]
+fn dynamic_constants_over_one_name_and_type_are_rendered_once_past_the_budget() {
+    // Entries 1 and 2 are long Utf8s and entry 3 is the `NameAndType` over them.
+    let entries = 2 * MAX_COPIED_TEXT / BIG;
+    let mut pool = vec![Const::Unusable, Const::Utf8("A".repeat(BIG)), Const::Utf8("B".repeat(BIG)), Const::NameAndType(1, 2)];
+    pool.extend((0..entries).map(|i| Const::Dynamic(i as u16, 3)));
+    let mut names = Names::new(&pool);
+    RENDERS.with(|n| n.set(0));
+    let kept: Vec<String> = (4..pool.len()).map(|i| names.constant(i as u16, counted_dynamic_render)).collect();
+    let copied = kept.iter().filter(|t| t.len() >= 2 * BIG).count();
+    assert!(copied >= 1 && copied < kept.len(), "{copied} of {} copied", kept.len());
+    assert_eq!(kept.last().map(String::as_str), Some(format!("<const#{}>", pool.len() - 1).as_str()));
+    // Each `Dynamic` entry is its own pool index, but all of them copy the `NameAndType` at
+    // entry 3, so the refusals reuse the length kept for it instead of building the text again.
+    // The key also holds the digit count of the bootstrap index, so a digit count first seen
+    // after the budget ran out costs one more build (at most four, for the 2- to 5-digit ones).
+    let renders = RENDERS.with(Cell::get);
+    assert!((copied..=copied + 4).contains(&renders), "{renders} renders for {copied} copied texts");
+}
