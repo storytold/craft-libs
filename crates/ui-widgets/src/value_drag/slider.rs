@@ -173,9 +173,6 @@ pub struct Slider<'a> {
     /// with a number field that keeps finer typed values reads the number the field shows.
     #[prop(vis = "pub(crate)")]
     text_decimals: Option<usize>,
-    /// The thumb's own tooltip, shown while the pointer rests on the thumb; none by default.
-    #[prop(into)]
-    thumb_tooltip: Option<Tooltip>,
     /// The look of the groove ([`Slider::track_face`]).
     track_face: Option<TrackFace<'a>>,
     /// The kept part of the range, its ends drawn across the track ([`Slider::trim`]).
@@ -254,7 +251,6 @@ impl<'a> Slider<'a> {
             value_text: None,
             thumb_tooltip: None,
             text_decimals: None,
-            thumb_tooltip: None,
             track_face: None,
             trim: None,
             short: false,
