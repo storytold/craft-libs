@@ -210,9 +210,9 @@ struct Run {
 ///   closes at once; a press on another anchor grabs and drags it; the second click of a double click on an anchor
 ///   toggles it between smooth and corner. Every change reflows the handles ([`EditSubpath::reflow_kept`] with
 ///   [`kept`](Self::kept)). ⇧ and ⌥ do nothing; the keys and the gesture are the Pen's, and a press on an open path's
-///   end point resumes it. Hover: with two or more anchors a dashed
-///   preview of the curve the next click makes, with one a dashed line; always drawn, whatever the rubber band
-///   setting.
+///   end point resumes it. Hover: with Path Options' Rubber Band on (off by default), with two or more anchors a
+///   dashed preview of the curve the next click makes, with one a dashed line; none with it off, and none while the
+///   pointer is over an anchor a press only grabs.
 /// - [`PenMode::Corners`] adds corner anchors without pulling handles. A [`PenShape::Closed`] draft closes on Enter,
 ///   Escape or interruption once it has enough anchors; shorter drafts are discarded on Escape or interruption.
 /// - [`sensing`](Self::sensing) false: keys kept, no press taken and not drawn (but while a press is held, which ⌘ pressed mid-drag does not end, the Pen goes on drawing its pull): the host's path overlay, which it passes
@@ -399,8 +399,8 @@ impl PenTool {
         self
     }
 
-    /// The user's Path Options: the draft line's colour and whether the Pen's rubber band shows (off by default, as
-    /// Photoshop).
+    /// The user's Path Options: the draft line's colour and whether the rubber band shows, the Pen's band and the
+    /// Curvature mode's preview alike (off by default, as Photoshop).
     pub fn path_options(&mut self, options: PathOptionsSettings) -> &mut Self {
         self.options = options;
         self
@@ -768,7 +768,7 @@ impl PenTool {
 
     // ---- reading the draft ----
 
-    fn rubber_band(&self) -> bool {
+    pub(super) fn rubber_band(&self) -> bool {
         self.options.rubber_band
     }
 
