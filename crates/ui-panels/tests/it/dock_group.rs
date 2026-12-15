@@ -507,6 +507,38 @@ fn an_end_placed_header_settles() {
     }
 }
 
+// Journey 2: a titled group whose end-placed header tools are wider than its header (the piano roll's row in a narrow
+// column) settles, each frame one pass with no discard loop, and shows no tool past the group's end: the tools that do
+// not fit scroll in the room the title and the close button leave, cut by it.
+#[trial]
+fn a_titled_groups_end_tools_wider_than_the_header_scroll_inside_it() {
+    use craft_ui::docking::HeaderPlace;
+    const TOOLS: [&str; 10] = ["Slide", "Porta", "Pluck", "Scale: Off", "Snap", "Ghosts", "Lock", "Stamp: Off", "View", "Tools"];
+    let panels = tabs_of(&[1], &["Piano roll"]);
+    let mut fixture = Fixture::new(move |ui| {
+        let group =
+            DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).titled().closable().header_place(HeaderPlace::end(0.5));
+        let group = group.extra(|ui, _| {
+            for tool in TOOLS {
+                Button::new(tool).show(ui);
+            }
+        });
+        let _ = group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(360.0, 200.0)), |_, _| ());
+    });
+    fixture.settle();
+    let passes: Vec<usize> = (0..4).map(|_| fixture.frame(Vec::new()).passes()).collect();
+    assert!(passes.iter().all(|passes| *passes == 1), "the settled header's frames each run one pass: {passes:?}");
+    let tree = fixture.tree();
+    let mut cut = 0;
+    for tool in TOOLS {
+        let Some(shown) = fixture.by_label(tool) else { continue };
+        let inside = shown.rect.right() <= 370.5;
+        assert!(inside || tree.clipped(shown.node), "the tool {tool:?} at {:?} shows past the group", shown.rect);
+        cut += usize::from(!inside);
+    }
+    assert!(cut > 0, "the tools are wider than the header, so some wait in its scroll");
+}
+
 // `DockTargets::panel_at` answers with the shown panel of the group on top at a point: over a docked group, a floating
 // window's group wins where it lies; where only the docked group is, its shown panel (not the panel of the tab under
 // the point); outside both, none.

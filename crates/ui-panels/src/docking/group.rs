@@ -12,7 +12,7 @@ use crate::contract::overlay::Anchor;
 use crate::contract::{
     Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, ContextMenuRequest, Cx, FooterRegion, Gap, HeaderEdge, HeaderParts,
     HeaderRegion, ListDrag, MeasureCx, MemoProps, MemoView, Name, Outbox, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _,
-    PopupKind, Props as _, Role, RowAlign, Show as _, ShowCollection as _, ShowContainer as _, Sizing, WordSetCx as _,
+    PopupKind, Props as _, Role, RowAlign, Scroll, Show as _, ShowCollection as _, ShowContainer as _, Sizing, WordSetCx as _,
 };
 use crate::display::{Shade, Text};
 use crate::layout_components::Row;
@@ -973,7 +973,31 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                         Text::new(count).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
                     }
                 }
-                // A titled group has no tab row to follow, so its items stay before the close button.
+                // A titled group has no tab row to follow, so its items stay before the close button. Placed at the end,
+                // they take the line the title leaves, less the close button, aligned to its end; where they do not
+                // fit, they scroll in that room rather than run past the header's end.
+                if titled && let (Some(hook), HeaderPlace::End { .. }) = (extra.as_mut(), self.place) {
+                    let close = shown.filter(|panel| self.closable && panel.closable).map(|panel| {
+                        let name = cx.words::<DockWords>().close_panel.fill(&[("name", panel.title.as_str())]);
+                        (panel.key, Label::from(name))
+                    });
+                    let room = ui.available_rect_before_wrap();
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
+                        Row::new().fill().gap(Gap::Item).show(ui, |ui, _| {
+                            Row::new()
+                                .fill_width()
+                                .align(RowAlign::End)
+                                .scroll(Scroll::horizontal())
+                                .show(ui, |ui, _| Row::new().gap(Gap::Item).show(ui, |ui, _| hook.run(ui, cx)));
+                            if let Some((key, name)) = &close
+                                && crate::contract::clicked(&IconButton::new(IconId::new("close")).size(ControlSize::Sm).label(name.clone()).show(ui))
+                            {
+                                sent.push(TabEvent::Closed(*key));
+                            }
+                        })
+                    });
+                    return None;
+                }
                 let end_share = match self.place {
                     HeaderPlace::End { share, when } if !titled => Some((share.clamp(0.0, 1.0), when)),
                     _ => None,
