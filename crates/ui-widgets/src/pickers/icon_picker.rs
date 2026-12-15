@@ -228,17 +228,8 @@ impl<K> DisplayOrder<usize> for Cells<'_, K> {
 
 impl<K> ItemSource<usize> for Cells<'_, K> {}
 
-type PickerBodyOptions<'a> = (
-    IconPickerGroups,
-    Option<&'a Label>,
-    IconPickerSearch,
-    bool,
-    Option<u16>,
-    bool,
-    usize,
-    PictureEdge,
-    Option<&'a Arc<str>>,
-);
+type PickerBodyOptions<'a> =
+    (IconPickerGroups, Option<&'a Label>, IconPickerSearch, bool, Option<u16>, bool, usize, PictureEdge, Option<&'a Arc<str>>);
 
 impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
     /// A picker named `label` over `value`, choosing among the cells of `groups`.
