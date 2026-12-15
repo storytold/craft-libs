@@ -203,7 +203,7 @@ impl<T> Entry<T> {
     pub fn key_text(&self) -> Option<&str> {
         match &self.row {
             Row::Item(item) => item.key.as_deref(),
-            Row::Heading(_) | Row::Separator => None,
+            Row::Heading(_) | Row::Separator { .. } => None,
         }
     }
 
@@ -211,7 +211,7 @@ impl<T> Entry<T> {
     pub fn full_key_text(&self) -> Option<&str> {
         match &self.row {
             Row::Item(item) => item.full_key.as_deref(),
-            Row::Heading(_) | Row::Separator => None,
+            Row::Heading(_) | Row::Separator { .. } => None,
         }
     }
 
