@@ -736,7 +736,7 @@ fn a_root_layer_popup_slider_accounts_for_the_medium_thumb() {
             if in_status_bar {
                 craft_ui::bars::Bar::new("Status", craft_ui::bars::BarKind::Status)
                     .trailing(|ui, _| field(ui))
-                    .show(ui, |ui| craft_ui::display::Text::new("Ready").show(ui));
+                    .show(ui, |ui, _| craft_ui::display::Text::new("Ready").show(ui));
             } else {
                 field(ui);
             }
