@@ -167,12 +167,14 @@ impl Marker<'_> {
                     // The plain flow carries no paragraph extras; widow control off is the one the
                     // writer needs, as for the body (tracked deletions stay out of notes).
                     let widow_off = !self.doc.styles.resolve_para(&q.props).widow_control;
-                    out.extend(model::flow_paras(self.doc, &q).into_iter().map(|mut fp| {
-                        if widow_off && fp.extra.is_none() {
-                            fp.extra = Some(Box::new(craft_wordmodel::props::ParaProps { widow_control: Some(false), ..Default::default() }));
-                        }
-                        FBlock::Para(fp)
-                    }));
+                    out.extend(model::flow_paras_with(self.doc, &q, model::FlowOpts { spacing: true, ..Default::default() }).into_iter().map(
+                        |mut fp| {
+                            if widow_off && fp.extra.is_none() {
+                                fp.extra = Some(Box::new(craft_wordmodel::props::ParaProps { widow_control: Some(false), ..Default::default() }));
+                            }
+                            FBlock::Para(fp)
+                        },
+                    ));
                 }
                 Block::Table(t) if depth < 4 => {
                     for c in t.rows.iter().flat_map(|r| r.cells.iter()) {

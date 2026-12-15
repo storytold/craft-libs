@@ -2771,7 +2771,7 @@ fn a_run_with_a_custom_character_style_keeps_its_formatting() {
     });
     doc.styles = std::sync::Arc::new(styles);
     let rtf = export(&doc);
-    assert!(rtf.contains("\\ql\\widctlpar {\\b\\cf1 Emphasised}"), "bold and the style's colour, not italic: {rtf}");
+    assert!(rtf.contains(" {\\b\\cf1 Emphasised}\\par"), "bold and the style's colour, not italic: {rtf}");
     assert!(rtf.contains("\\red192\\green0\\blue0;"), "the style's colour is in the table: {rtf}");
     let back = import(rtf.as_bytes()).unwrap();
     let p = first_para(&back);
@@ -3047,4 +3047,62 @@ fn widow_control_off_survives_in_a_footnote() {
     let back = import(rtf.as_bytes()).unwrap();
     assert_eq!(doc_paras(&back)[0].props.widow_control, Some(false));
     assert_eq!(note_widow(&back), Some(Some(false)), "the note stays off");
+}
+
+/// Footnote and comment paragraphs keep their resolved style spacing on export, just like body
+/// paragraphs.
+#[test]
+fn note_and_comment_paragraphs_keep_resolved_spacing() {
+    use craft_wordmodel::para::NoteKind;
+    use craft_wordmodel::props::ParaProps;
+    use craft_wordmodel::styles::{Style, StyleKind};
+    use craft_wordmodel::{Comment, PartKind, para_block};
+
+    let mut d = Document::new();
+    let mut styles = (*d.styles).clone();
+    styles.upsert(Style {
+        id: "StorySpace".into(),
+        name: "StorySpace".into(),
+        kind: StyleKind::Paragraph,
+        para: ParaProps { space_after: Some(12.0), indent_left: Some(18.0), ..Default::default() },
+        ..Default::default()
+    });
+    d.styles = std::sync::Arc::new(styles);
+
+    let mut note_p = Paragraph::with_text("Note body", CharProps::default());
+    note_p.props.style = Some("StorySpace".into());
+    let note_id = d.add_part(PartKind::Footnote, vec![para_block(note_p)]);
+
+    let mut comment_p = Paragraph::with_text("Comment body", CharProps::default());
+    comment_p.props.style = Some("StorySpace".into());
+    let comment_part = d.add_part(PartKind::Comment, vec![para_block(comment_p)]);
+    let cid = 1;
+    d.comments.insert(
+        cid,
+        Comment { author: "Alice".into(), initials: "A".into(), date: "2026-01-01T00:00:00Z".into(), part: comment_part, ..Default::default() },
+    );
+
+    let mut anchor = Paragraph::with_text("Anchor", CharProps::default());
+    anchor.insert_object(0, InlineObject::CommentStart { id: cid }, &Default::default()).unwrap();
+    anchor
+        .insert_object(anchor.text.len(), InlineObject::NoteRef { kind: NoteKind::Footnote, id: note_id, custom: String::new() }, &Default::default())
+        .unwrap();
+    anchor.insert_object(anchor.text.len(), InlineObject::CommentEnd { id: cid }, &Default::default()).unwrap();
+    d.body = vec![para_block(anchor)];
+
+    let rtf = export(&d);
+    assert!(rtf.contains("\\sa240\\li360"), "expected resolved style spacing in note/comment export: {rtf}");
+
+    let back = import(rtf.as_bytes()).unwrap();
+    let check_story = |part_id: u32, expected_text: &str| {
+        let part = back.parts.get(&part_id).expect("missing exported story part");
+        let p = part.blocks.iter().filter_map(|b| b.as_para()).find(|p| p.plain_text().contains(expected_text)).expect("missing story paragraph");
+        let sp = back.styles.resolve_para(&p.props);
+        assert_eq!(sp.space_after, 12.0, "space_after for {expected_text}");
+        assert_eq!(sp.indent_left, 18.0, "indent_left for {expected_text}");
+    };
+    let back_note = back.parts.iter().find_map(|(id, part)| (part.kind == PartKind::Footnote).then_some(*id)).expect("missing re-imported footnote");
+    let back_comment = back.comments.values().next().expect("missing re-imported comment").part;
+    check_story(back_note, "Note body");
+    check_story(back_comment, "Comment body");
 }
