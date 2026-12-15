@@ -741,20 +741,19 @@ fn enter_closing_a_popup_slider_commits_its_held_chevron_scrub_once() {
     use std::rc::Rc;
 
     let value = Rc::new(Cell::new(Some(50.0)));
-    let proposed = Rc::new(Cell::new(None));
+    let proposed = Rc::new(Cell::new(None::<f64>));
     let events = Rc::new(RefCell::new(Vec::new()));
     let (shown, latest, seen) = (value.clone(), proposed.clone(), events.clone());
     let mut fixture = Fixture::new(move |ui| {
         let mut now = shown.get();
-        let out = NumberField::new("Opacity", Bind::bound(&mut now))
-            .policy(craft_behavior::EditPolicy::OnCommit)
+        let out = NumberField::new("Opacity", Bind::bound(&mut now).policy(craft_behavior::EditPolicy::OnCommit))
             .range(0.0..=100.0)
             .popup_slider(0.0..=100.0)
             .popup_slider_close_on_enter(true)
             .show(ui);
         shown.set(now);
         for event in &out.edit.events {
-            if let craft_behavior::EditEvent::Update { value, .. } = event {
+            if let craft_behavior::EditEvent::Update { value: Some(value), .. } = event {
                 latest.set(Some(*value));
             }
         }
