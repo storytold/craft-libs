@@ -1907,6 +1907,24 @@ impl Lane<'_> {
         self.axis.format.rate.snap_nearest(t)
     }
 
+    /// A frame-aligned target can become fractional again when it hits a source or
+    /// length limit. On smooth release choose the adjacent frame inside the limit.
+    /// With no legal frame, restore the original edge instead of committing the preview.
+    fn bounded_edge(&self, base: Tick, delta: Tick, lowest: Tick, highest: Tick, smooth: bool) -> Tick {
+        if !self.on_frames || smooth {
+            return delta;
+        }
+        let rate = self.axis.format.rate;
+        let edge = base + delta;
+        let floor = rate.snap(edge);
+        if floor == edge {
+            return delta;
+        }
+        let inside = if delta == lowest { rate.tick_of(rate.frame_at(edge).saturating_add(1)) } else { floor };
+        let adjusted = inside - base;
+        if (lowest..=highest).contains(&adjusted) { adjusted } else { Tick::ZERO }
+    }
+
     /// A clip's block over the lane's full height, whole.
     fn whole(&self, clip: &ClipInfo<'_>) -> Rect {
         let (x0, x1) = (self.axis.x_of(clip.range.start, self.lane.left()), self.axis.x_of(clip.range.end(), self.lane.left()));
@@ -2173,6 +2191,7 @@ impl Lane<'_> {
                     lowest = lowest.max(source.start - right.range.start);
                 }
                 let delta = (target - cut).clamp(lowest, highest);
+                let delta = self.bounded_edge(cut, delta, lowest, highest, smooth);
                 let hit = hit.filter(|_| delta == target - cut);
                 Some((ClipEdit::Roll { left: left.id, right: right.id, delta }, hit))
             }
@@ -2199,6 +2218,7 @@ impl Lane<'_> {
                     }
                 }
                 let delta = (target - base).clamp(lowest, highest);
+                let delta = self.bounded_edge(base, delta, lowest, highest, smooth);
                 let hit = hit.filter(|_| delta == target - base);
                 Some((ClipEdit::Trim { clip, edge, kind, delta, linked: pressed.linked }, hit))
             }

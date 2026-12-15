@@ -2813,3 +2813,31 @@ fn a_shift_click_still_adds_to_the_selection() {
     panel.fixture.hold(Modifiers::NONE);
     assert_eq!(panel.selection(), vec![ClipId(1), ClipId(3)]);
 }
+
+/// A media boundary can fall between frames. The preview can reach it, but the
+/// committed edit must stay on the last legal frame inside the media.
+#[trial]
+fn a_smooth_trim_or_roll_lands_inside_fractional_media_bounds() {
+    for (tool, inset, direction) in [
+        (TimelineTool::Selection, -TRIM_INSET, 1.0),
+        (TimelineTool::Selection, TRIM_INSET, -1.0),
+        (TimelineTool::Rolling, EDGE_INSET, 1.0),
+        (TimelineTool::Rolling, EDGE_INSET, -1.0),
+    ] {
+        let mut panel = zoomed_on_a_cut();
+        panel.set(|sequence| {
+            (sequence.snap, sequence.smooth, sequence.tool) = (false, true, tool);
+            sequence.media = vec![(ClipId(1), span(0.0, 6.06)), (ClipId(3), span(5.94, 12.0))];
+        });
+        let from = panel.at(V1, 6.0) + Vec2::new(inset, 0.0);
+        let by = Vec2::new(direction * FRAME_POINTS * 3.0, 0.0);
+        panel.fixture.drag_hold_at(from, by);
+        panel.fixture.release_at(from + by);
+        let edge = panel.clip_events().into_iter().find_map(|event| match event {
+            EditEvent::Commit { after: ClipEdit::Trim { delta, .. } | ClipEdit::Roll { delta, .. }, .. } => Some(secs(6.0) + delta),
+            _ => None,
+        });
+        let expected = if direction > 0.0 { RATE.snap(secs(6.06)) } else { RATE.tick_of(RATE.frame_at(secs(5.94)) + 1) };
+        assert_eq!(edge, Some(expected), "{tool:?} towards {direction}");
+    }
+}
