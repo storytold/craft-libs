@@ -822,6 +822,14 @@ fn a_root_layer_popup_slider_accounts_for_the_medium_thumb() {
     use craft_ui::runtime::env::LayerSize;
     use craft_ui::testing::Fixture;
 
+    struct PopupObservation {
+        opener_x: f32,
+        thumb_x: f32,
+        popup_left: f32,
+        diagnostic: String,
+    }
+
+    let room = Vec2::new(480.0, 400.0);
     let popup_observation = |in_status_bar, leading_space| {
         let mut fixture = Fixture::new(move |ui| {
             let field = |ui: &mut Ui| {
@@ -842,7 +850,7 @@ fn a_root_layer_popup_slider_accounts_for_the_medium_thumb() {
                 });
             }
         });
-        fixture.root_value(LayerSize::Root).room(Vec2::new(480.0, 400.0)).settle();
+        fixture.root_value(LayerSize::Root).room(room).settle();
         let arrow = fixture.by_role(Role::BUTTON).last().expect("the number field's slider button").center();
         let button = *fixture.by_role(Role::BUTTON).last().expect("the number field's slider button");
         fixture.click(&button).settle();
@@ -864,7 +872,7 @@ fn a_root_layer_popup_slider_accounts_for_the_medium_thumb() {
             thumb.left() >= track.left() - 1.0 && thumb.right() <= track.right() + 1.0,
             "the opening thumb stays inside its registered track after viewport fitting: {diagnostic}"
         );
-        let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(480.0, 400.0));
+        let viewport = Rect::from_min_size(Pos2::ZERO, room);
         assert!(
             slider.rect.left() >= viewport.left() && slider.rect.right() <= viewport.right(),
             "the fitted popup stays within the viewport's horizontal bounds: {diagnostic}"
@@ -876,17 +884,25 @@ fn a_root_layer_popup_slider_accounts_for_the_medium_thumb() {
         assert!(!fixture.by_role(Role::SLIDER).is_empty(), "the owner button opens the UnderThumb popup again");
         fixture.click(&button).settle();
         assert!(fixture.by_role(Role::SLIDER).is_empty(), "the owner button toggles the UnderThumb popup closed");
-        (arrow.x, thumb_center, slider.rect.left(), diagnostic)
+        PopupObservation { opener_x: arrow.x, thumb_x: thumb_center, popup_left: slider.rect.left(), diagnostic }
     };
     let plain_edge = popup_observation(false, 0.0);
     let plain_interior = popup_observation(false, 80.0);
     let status_bar = popup_observation(true, 0.0);
-    assert!((status_bar.0 - status_bar.1).abs() < 1.0, "the status-bar opening position fits without clamping: {}", status_bar.2);
-    assert!((plain_interior.1 - plain_interior.0).abs() < 1.0, "the plain interior opening position fits without clamping: {}", plain_interior.3);
     assert!(
-        plain_edge.1 > plain_edge.0 && plain_edge.2 < plain_edge.0,
+        (status_bar.opener_x - status_bar.thumb_x).abs() < 1.0,
+        "the status-bar opening position fits without clamping: {}",
+        status_bar.diagnostic
+    );
+    assert!(
+        (plain_interior.thumb_x - plain_interior.opener_x).abs() < 1.0,
+        "the plain interior opening position fits without clamping: {}",
+        plain_interior.diagnostic
+    );
+    assert!(
+        plain_edge.thumb_x > plain_edge.opener_x && plain_edge.popup_left < plain_edge.opener_x,
         "the plain edge case fits the popup left of its opener and shifts the thumb right of the opener: {}",
-        plain_edge.3
+        plain_edge.diagnostic
     );
 }
 
