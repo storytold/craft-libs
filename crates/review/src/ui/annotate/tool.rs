@@ -1252,27 +1252,60 @@ impl CanvasTool for AnnotateTool {
                 // painted segment by segment, never as one wide stroke over the whole path. Tessellating a
                 // wide stroke through the path's own reversals throws long spikes across the page (a large
                 // eraser scrubbed back and forth covered the window in a grey fan), where a two-point stroke
-                // is a plain band. A disc at each end and at each turn fills what the segment caps leave open.
+                // is a plain band. The pieces meet without overlap, so the band's opacity lands once per
+                // covered pixel: a triangle on the outside of each turn fills what the segment caps leave
+                // open there, a semicircle fan closes each end, and only a reversal (where the path folds
+                // back on itself and the band already overlaps itself) takes a disc, for the coverage past
+                // the turn point that no disjoint piece reaches.
                 let radius = self.draw_options.eraser_radius;
                 let color = DataColor::new(Color32::from_rgba_unmultiplied(0x80, 0x80, 0x80, 0xA0));
-                let points = screen(path);
-                for pair in points.windows(2) {
-                    if pair[0] != pair[1] {
-                        draw.stroke(&PaintShape::Path(vec![pair[0], pair[1]]), DataWidth::points(2.0 * radius), color);
+                let points: Vec<Pos2> = screen(path).into_iter().fold(Vec::new(), |mut kept, point| {
+                    if kept.last() != Some(&point) {
+                        kept.push(point);
                     }
+                    kept
+                });
+                for pair in points.windows(2) {
+                    draw.stroke(&PaintShape::Path(vec![pair[0], pair[1]]), DataWidth::points(2.0 * radius), color);
                 }
-                let disc = |draw: &Draw<'_>, at: Pos2| draw.data_fill(&PaintShape::Circle(at, radius), color);
-                if let (Some(&first), Some(&last)) = (points.first(), points.last()) {
-                    disc(draw, first);
-                    disc(draw, last);
-                }
-                for turn in points.windows(3) {
-                    let (a, b, c) = (turn[0], turn[1], turn[2]);
-                    let incoming = b - a;
-                    let outgoing = c - b;
-                    let straight = incoming.x * outgoing.y - incoming.y * outgoing.x == 0.0 && incoming.dot(outgoing) > 0.0;
-                    if !straight {
-                        disc(draw, b);
+                // The outward semicircle closing an end of the band at `center`, in the direction
+                // `outward` the path leaves it: a fan disjoint from the end segment's butt edge.
+                let fan = |draw: &Draw<'_>, center: Pos2, outward: egui::Vec2| {
+                    if outward.length_sq() == 0.0 {
+                        return;
+                    }
+                    let dir = outward.normalized();
+                    let side = egui::vec2(-dir.y, dir.x);
+                    let mut polygon = vec![center];
+                    for step in 0..=8 {
+                        let angle = step as f32 / 8.0 * std::f32::consts::PI;
+                        polygon.push(center + (dir * angle.cos() + side * angle.sin()) * radius);
+                    }
+                    draw.data_fill(&PaintShape::Polygon(polygon), color);
+                };
+                if points.len() == 1 {
+                    draw.data_fill(&PaintShape::Circle(points[0], radius), color);
+                } else if points.len() > 1 {
+                    fan(draw, points[0], points[0] - points[1]);
+                    fan(draw, *points.last().unwrap(), points[points.len() - 1] - points[points.len() - 2]);
+                    for turn in points.windows(3) {
+                        let (a, b, c) = (turn[0], turn[1], turn[2]);
+                        let incoming = b - a;
+                        let outgoing = c - b;
+                        if incoming.length_sq() == 0.0 || outgoing.length_sq() == 0.0 {
+                            continue;
+                        }
+                        let (v1, v2) = (incoming.normalized(), outgoing.normalized());
+                        let straight = v1.x * v2.y - v1.y * v2.x == 0.0 && v1.dot(v2) > 0.0;
+                        if straight {
+                            continue;
+                        }
+                        if v1.dot(v2) < 0.0 {
+                            draw.data_fill(&PaintShape::Circle(b, radius), color);
+                        } else {
+                            let wedge = vec![b, b + egui::vec2(-v1.y, v1.x) * radius, b + egui::vec2(-v2.y, v2.x) * radius];
+                            draw.data_fill(&PaintShape::Polygon(wedge), color);
+                        }
                     }
                 }
             }

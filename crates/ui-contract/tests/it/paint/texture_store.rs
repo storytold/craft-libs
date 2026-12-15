@@ -197,6 +197,7 @@ fn a_packed_store_shares_pages_and_a_full_store_never_restarts_a_page_drawn_this
     // Sixteen pages of four TILE pictures each fill the store (see PAGE_COUNT in store.rs).
     let first: Vec<_> = (0..64).map(|key| packed.put(&ctx, key, Revision::new(1), square(TILE, shade(40 + key as u8)))).collect();
     let pages = distinct(first.iter().map(|texture| texture.id));
+    assert_eq!(pages.len(), 16, "64 TILE pictures fill the store's sixteen pages (PAGE_COUNT)");
     assert!(pages.len() < first.len(), "pictures share pages: {} pages for {} pictures", pages.len(), first.len());
     let (a, b) = (first[0], first[1]);
     assert_eq!(a.id, b.id, "the first two pictures share a page");
