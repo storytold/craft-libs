@@ -11,7 +11,7 @@ use crate::patterns::presets::{PresetId, PresetLibrary};
 use crate::primitives::{ContentPainterCx, StrokeWidth};
 use crate::runtime::env::{Env, EnvValue, Label, UnitKind};
 use crate::style::TypeRole;
-use crate::tabs::{Tab, TabKind, TabStrip};
+use crate::tabs::{DialogTabLook, Tab, TabStrip};
 use crate::tile_grid::{CardText, ColumnRule, Tile, TileGrid};
 use craft_behavior::{DisplayOrder, ItemSource, Selection, SelectionChange, keyed};
 use egui::epaint::PathShape;
@@ -148,10 +148,11 @@ pub(super) fn tabs<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, read:
     let words = read.words;
     let tabs = TabId::shown(read.tabs, read.categories.len(), read.saved_after_recent);
     let source = keyed(&tabs, |tab| *tab);
-    let strip = TabStrip::new(words.tabs.clone())
-        .kind(TabKind::Text)
-        .shown(session.tab)
-        .show_items(ui, &source, &mut |tab, _| Tab::new(tab_title(*tab, read.categories, words)));
+    let strip = TabStrip::new(words.tabs.clone()).kind(Env::of(ui).get::<DialogTabLook>().kind()).shown(session.tab).show_items(
+        ui,
+        &source,
+        &mut |tab, _| Tab::new(tab_title(*tab, read.categories, words)),
+    );
     for event in strip.response.events {
         if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
             && let Some(tab) = keys.last()
@@ -218,8 +219,9 @@ pub(super) fn show<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, value
             grid = grid.card_columns(RECENT_COLUMNS);
         }
         if items {
-            // Four cards to a row in the pane's room, as the preset cards fill it.
-            grid = grid.card_columns(RECENT_COLUMNS);
+            // Four cards to a row in the pane's room, as the preset cards fill it, also where the compact dialog's pane fits
+            // three preset cards.
+            grid = grid.card_columns(RECENT_COLUMNS).column_rule(ColumnRule::Exactly(RECENT_COLUMNS));
         }
         let shown = grid.select(SelectMode::Single).detail_line().rows_stamp(stamp).selection(Bind::given(selection)).show_items(
             ui,

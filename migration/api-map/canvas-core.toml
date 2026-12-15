@@ -942,7 +942,7 @@ name = "PageKey"
 old = "craft_ui::canvas::navigate::PageKey"
 new = "craft_ui::canvas::PageKey"
 status = "moved"
-note = "`PageKey::of(NavMove, MoveMods, canvas: Vec2)` reads the move a focused canvas takes (`Intents::take_move`) instead of an egui key; `handle`, `handle_where` and `apply(view, size, overscroll)` become `apply(view, size)` (the caller clamps)."
+note = "`PageKey::of(NavMove, MoveMods, canvas: Vec2, small: f32)` reads the move a focused canvas takes (`Intents::take_move`) instead of an egui key; `small` is the Shift step in points, from `PageKey::small_step(zoom, pixels_per_point)`; `handle`, `handle_where` and `apply(view, size, overscroll)` become `apply(view, size)` (the caller clamps)."
 
 [[type]]
 name = "FlickPan"

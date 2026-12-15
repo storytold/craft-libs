@@ -26,8 +26,8 @@ use std::time::{Duration, Instant};
 use raw_window_handle::RawWindowHandle;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
-use crate::service::normal;
-use crate::{FileDialog, Filter};
+use crate::service::ends_with_extension;
+use crate::{FileDialog, Filter, SaveHint};
 
 /// How soon an empty answer means the dialog never showed: a portal that fails answers at once
 /// (#2999), and no user closes a file dialog this quickly.
@@ -49,7 +49,7 @@ pub(crate) struct SaveRequest {
     /// The portal's parent window identifier (`x11:<xid>`), or empty.
     pub parent: String,
     /// The name the dialog shows: the stem of the suggested file (`test`), see
-    /// [`crate::service::dialog_file_name`].
+    /// [`crate::service::dialog_file_name`], or the whole name when the dialog keeps its extension.
     pub name: Option<String>,
     /// The folder the dialog opens in.
     pub folder: Option<PathBuf>,
@@ -60,17 +60,22 @@ pub(crate) struct SaveRequest {
 }
 
 impl SaveRequest {
-    /// The portal request for a Save `dialog` attached to the window `parent` names. The dialog
-    /// starts on the type that lists the suggested name's extension, else the first, so a name
-    /// left alone keeps its extension: the app lists the type it suggests among its filters.
+    /// The portal request for a Save `dialog` attached to the window `parent` names, shown as
+    /// `hint` says. The dialog starts on the hint's filter, else the type that lists the suggested
+    /// name's extension (`tar.gz` whole), else the first, so a name left alone keeps its extension:
+    /// the app lists the type it suggests among its filters.
     // pc: apps/photocraft/src/services.rs:244-280 show_file_dialog (the Linux Save request)
-    pub(crate) fn new(dialog: &FileDialog, parent: String) -> Self {
+    pub(crate) fn new(dialog: &FileDialog, hint: SaveHint, parent: String) -> Self {
         let suggested = dialog.file_name.as_deref().and_then(|n| Path::new(n).file_name()).map(|n| n.to_string_lossy().into_owned());
-        let ext = suggested.as_deref().and_then(|n| Path::new(n).extension()).map(|e| e.to_string_lossy().to_ascii_lowercase());
-        let current = ext.and_then(|ext| dialog.filters.iter().position(|f| f.extensions.iter().any(|e| normal(e) == ext))).or(Some(0));
+        let lists = |f: &Filter, name: &str| f.extensions.iter().any(|e| ends_with_extension(name, e));
+        let current = hint
+            .filter
+            .filter(|&at| at < dialog.filters.len())
+            .or_else(|| suggested.as_deref().and_then(|name| dialog.filters.iter().position(|f| lists(f, name))))
+            .or(Some(0));
         Self {
             parent,
-            name: dialog.file_name.as_deref().and_then(|n| crate::service::dialog_file_name(n, true)),
+            name: dialog.file_name.as_deref().and_then(|n| crate::service::dialog_file_name(n, !hint.keeps_extension)),
             folder: dialog.directory.clone(),
             filters: dialog.filters.clone(),
             current: current.filter(|_| !dialog.filters.is_empty()),
@@ -280,7 +285,7 @@ fn save_file(conn: &zbus::blocking::Connection, req: &SaveRequest, cancel: &Canc
 /// A filter as the portal takes it: its label and one `*.ext` glob per pattern (the case-insensitive
 /// patterns [`Filter`] gives rfd).
 fn wire(filter: &Filter) -> (String, Vec<(u32, String)>) {
-    (filter.name.clone(), filter.patterns().iter().map(|p| (0u32, format!("*.{p}"))).collect())
+    (filter.name.clone(), filter.patterns().iter().map(|p| (0u32, if p == "*" { p.clone() } else { format!("*.{p}") })).collect())
 }
 
 /// The `SaveFile` options for `req`.
@@ -346,14 +351,11 @@ fn file_uri_path(uri: &str) -> Option<PathBuf> {
 }
 
 /// Whether a Save answer with no file type picked leaves the format open: several types were
-/// offered and the typed name's extension is none of theirs.
+/// offered and the typed name ends with none of their extensions (`tar.gz` whole).
 // pc: apps/wordcraft/src/portal_save.rs:446 is_ambiguous_filter
 fn is_ambiguous(filters: &[Filter], path: &Path) -> bool {
-    let listed = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(normal)
-        .is_some_and(|ext| filters.iter().any(|f| f.extensions.iter().any(|e| normal(e) == ext)));
+    let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+    let listed = filters.iter().any(|f| f.extensions.iter().any(|e| ends_with_extension(&name, e)));
     filters.len() > 1 && !listed
 }
 

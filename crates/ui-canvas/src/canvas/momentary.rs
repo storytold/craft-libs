@@ -38,6 +38,32 @@ pub enum MomentaryCommands {
     RotateView,
 }
 
+impl MomentaryCommands {
+    /// Every momentary command.
+    pub(super) const ALL: [MomentaryCommands; 4] =
+        [MomentaryCommands::Hand, MomentaryCommands::ZoomIn, MomentaryCommands::ZoomOut, MomentaryCommands::RotateView];
+}
+
+/// Where the keys of [`MomentaryCommands`] (Space for the Hand, Cmd/Ctrl+Space Zoom In, Alt+Space Zoom Out, Rotate
+/// View) go at a canvas that runs no momentary set (either its [`ToolHost`](super::ToolHost) has no
+/// [`ToolHost::momentary`](super::ToolHost::momentary) or it runs no tool host).
+///
+/// An app can set this app-wide at its root (`RootEnv::values`), for a subtree through `with_env`, or for a single
+/// canvas with [`Canvas::momentary_keys`](super::Canvas::momentary_keys).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum MomentaryKeys {
+    /// The canvas takes them and drops them: a canvas without the momentary tools still holds their keys.
+    ///
+    /// This stays the default so Space over or in a canvas without momentary tools never unexpectedly activates a
+    /// focused control or triggers an unrelated binding unless the app opts into [`PassedOn`](Self::PassedOn).
+    #[default]
+    Taken,
+    /// The canvas (or its [`ToolHost`](super::ToolHost)) publishes the momentary commands disabled when no momentary
+    /// set runs, so their keys reach the next binding (e.g. a monitor's Play or a slide show's Next).
+    PassedOn,
+}
+
 /// What a held Shift does to the momentary Hand.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]

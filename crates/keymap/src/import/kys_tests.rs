@@ -148,3 +148,60 @@ fn a_written_set_reads_back_with_photoshops_key_spelling() {
         assert_eq!(fresh.bindings(&c), km.bindings(&c), "{id}");
     }
 }
+
+#[test]
+// A set saved on a French AZERTY keyboard writes characters egui has no key for (`À`, `"`, `*`,
+// `<`, `>`); each binds the chord an AZERTY press of that character runs, and the report says it
+// was read that way.
+fn azerty_characters_bind_the_key_that_types_them() {
+    use crate::chord::foreign::{ForeignError, ReadNote};
+    use crate::{Chord, Key, KeyInput, Layout, Mods};
+
+    let xml = set(
+        "<command kind=\"static\" name=\"Fit on Screen\"><shortcut>Ctrl+À</shortcut></command>\
+         <command kind=\"static\" name=\"Grid\"><shortcut>Ctrl+\"</shortcut></command>\
+         <command kind=\"static\" name=\"Quick Export as PNG\"><shortcut>Ctrl+*</shortcut></command>\
+         <command kind=\"static\" name=\"Lower Case\"><shortcut>Ctrl+é</shortcut></command>\
+         <tool name=\"Smaller\" type=\"9\">&lt;</tool>\
+         <tool name=\"Larger\" type=\"10\">&gt;</tool>",
+        "",
+    );
+    let read = kys::read(&xml).unwrap();
+    let cmd = Mods { cmd: true, ..Mods::NONE };
+    // egui names none of these characters and reports the key's position; `>` is Shift on `<`.
+    let presses = [
+        ("Fit on Screen", KeyInput::new(cmd).with_typed(Key::Num0).with_physical(Key::Num0)),
+        ("Grid", KeyInput::new(cmd).with_typed(Key::Num3).with_physical(Key::Num3)),
+        ("Quick Export as PNG", KeyInput::new(cmd).with_typed(Key::Backslash).with_physical(Key::Backslash)),
+        ("Lower Case", KeyInput::new(cmd).with_typed(Key::Num2).with_physical(Key::Num2)),
+        ("Smaller", KeyInput::new(Mods::NONE).with_typed(Key::IntlBackslash).with_physical(Key::IntlBackslash)),
+        ("Larger", KeyInput::new(Mods { shift: true, ..Mods::NONE }).with_typed(Key::IntlBackslash).with_physical(Key::IntlBackslash)),
+    ];
+    let layout = Layout::new();
+    for (name, press) in presses {
+        let entry = read.entries.iter().find(|e| e.path[0] == name).unwrap_or_else(|| panic!("{name} not read"));
+        let key = &entry.keys[0];
+        let chord: Chord = key.trigger.clone().unwrap_or_else(|e| panic!("{name}: {e}")).chord;
+        assert!(layout.matches(&chord, &press, Platform::Mac), "{name}: {} is not the AZERTY press", key.text);
+        assert!(key.notes.contains(&ReadNote::Azerty), "{name}: the report says how {} was read", key.text);
+    }
+
+    // A tool row's written-out Shift is still a modifier, also before a character that implies one.
+    for text in ["Shift+à", "Shift+&lt;", "Shift+&gt;"] {
+        let row = kys::read(&set(&format!("<tool name=\"Lasso Tool\">{text}</tool>"), "")).unwrap();
+        assert!(matches!(row.entries[0].keys[0].trigger, Err(ForeignError::UnsupportedModifier(_))), "{text}");
+    }
+
+    // The upper and lower case of a letter are one key, and the reading changes nothing else.
+    let lower = kys::read(&set("<command name=\"Fit on Screen\"><shortcut>Ctrl+à</shortcut></command>", "")).unwrap();
+    assert_eq!(keys(&lower.entries[0]), keys(&read.entries[0]));
+    let plain = kys::read(&set("<command name=\"Fit on Screen\"><shortcut>Ctrl+0</shortcut></command>", "")).unwrap();
+    assert!(plain.entries[0].keys[0].notes.is_empty());
+
+    // Imported, the AZERTY rows bind the commands they name.
+    let mut km = keymap(vec![command("view.fit", "Fit on Screen", &[]), command("view.grid", "Grid", &[])]);
+    let report = plan(&read, &km, &ImportOptions::default()).apply(&mut km);
+    assert!(report.unreadable.is_empty(), "{:?}", report.unreadable);
+    assert_eq!(km.bindings(&CommandRef::new("view.fit")), [binding("Cmd+0")]);
+    assert_eq!(km.bindings(&CommandRef::new("view.grid")), [binding("Cmd+3")]);
+}

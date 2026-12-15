@@ -223,7 +223,7 @@ impl<'a> CurveEditor<'a> {
             hover_readout,
         } = self;
         let words = craft_ui::runtime::env::Env::of(ui).words::<CurveWords>();
-        let rules = CurveRules { levels: levels as f32, max_points: max_points.max(2) };
+        let rules = CurveRules::new(levels as f32, max_points.max(2));
         // The readout samples the curve as the graph draws it.
         let reading_sampler = sampler.clone().filter(|_| hover_readout);
         let mut out: Option<(EditResponse<Curve>, Option<usize>)> = None;
@@ -283,7 +283,7 @@ impl<'a> CurveEditor<'a> {
             if let Some(now) = now.filter(|now| fields && (pencil || now.points().is_some())) {
                 let at = selected.filter(|&i| !pencil && now.points().is_some_and(|points| i < points.len()));
                 let reading = hover.filter(|_| hover_readout && at.is_none()).and_then(|input| {
-                    let output = *outputs(&now, reading_sampler.as_ref(), rules.levels).get(input as usize)?;
+                    let output = *outputs(&now, reading_sampler.as_ref(), rules.levels, rules.domain).get(input as usize)?;
                     Some([input, output.round().clamp(0.0, rules.levels)])
                 });
                 // Pencil mode has no point fields: its row is the readout alone, there only while the pointer is over
