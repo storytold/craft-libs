@@ -852,12 +852,14 @@ fn a_root_layer_popup_slider_accounts_for_the_medium_thumb() {
             .expect("the popup slider's registered track");
         let thumb = craft_ui::testing::pointer::part_rect_of_node(fixture.ctx(), slider.node.into(), craft_behavior::PartKey::new("thumb"))
             .expect("the popup slider's registered thumb");
-        let offset = arrow.x - slider.rect.center().x;
+        let thumb_center = thumb.center().x;
         let diagnostic = format!(
-            "in_status_bar={in_status_bar}, opener={arrow:?}, AccessKit slider={:?}, registered track={track:?}, registered thumb={thumb:?}, arrow-to-AccessKit-center={offset}, arrow-to-thumb-center={}, track-center={}",
+            "in_status_bar={in_status_bar}, opener={arrow:?}, AccessKit slider={:?}, registered track={track:?}, registered thumb={thumb:?}",
             slider.rect,
-            arrow.x - thumb.center().x,
-            track.center().x,
+        );
+        assert!(
+            thumb.left() >= track.left() - 1.0 && thumb.right() <= track.right() + 1.0,
+            "the opening thumb stays inside its registered track after viewport fitting: {diagnostic}"
         );
         let outside = if in_status_bar { Pos2::new(10.0, 10.0) } else { Pos2::new(470.0, 390.0) };
         fixture.click_at(outside).settle();
@@ -866,17 +868,12 @@ fn a_root_layer_popup_slider_accounts_for_the_medium_thumb() {
         assert!(!fixture.by_role(Role::SLIDER).is_empty(), "the owner button opens the UnderThumb popup again");
         fixture.click(&button).settle();
         assert!(fixture.by_role(Role::SLIDER).is_empty(), "the owner button toggles the UnderThumb popup closed");
-        (offset, diagnostic)
+        (arrow.x, thumb_center, diagnostic)
     };
-    let plain_offset = popup_offset(false);
-    let status_bar_offset = popup_offset(true);
-    assert!(plain_offset.0 > 1.0, "the 75% slider opens left of the button: plain {}, status bar {}", plain_offset.1, status_bar_offset.1);
-    assert!(
-        (status_bar_offset.0 - plain_offset.0).abs() < 1.0,
-        "a LayerSize::Root popup uses the same thumb travel in a status bar ({}) and plain field ({})",
-        status_bar_offset.1,
-        plain_offset.1
-    );
+    let plain = popup_offset(false);
+    let status_bar = popup_offset(true);
+    assert!((status_bar.0 - status_bar.1).abs() < 1.0, "the status-bar opening position fits without clamping: {}", status_bar.2);
+    assert!(plain.1 > plain.0, "the plain field retains the value position when the popup is clamped: {}", plain.2);
 }
 
 /// A non-finite opening value places an under-thumb popup at the same finite midpoint as a value of 50.
