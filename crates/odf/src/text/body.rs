@@ -2227,12 +2227,14 @@ impl Body<'_> {
             let occupied = t.row.iter().fold(0usize, |n, c| n.saturating_add(c.colspan.max(1) as usize));
             let room = craft_wordmodel::table::MAX_COLS.saturating_sub(occupied);
             let mut copies = repeat.min(room / span);
-            if copies == 0 && room > 0 {
-                // No full copy fits, but some columns remain: keep the original once with its
-                // span clipped to them, as a single non-repeated cell always was. Its later
-                // copies are still left out.
+            if copies == 0 && t.row.len() < craft_wordmodel::table::MAX_COLS {
+                // No full copy fits: keep the original once while the row has fewer than
+                // `MAX_COLS` cells, as a single non-repeated cell always was (its text stays; the
+                // document's table clips the spans that overrun the grid). Any columns that remain
+                // clip its span; its later copies are still left out. The column limit applies
+                // to the extra copies only.
                 copies = 1;
-                if span > room {
+                if room > 0 && span > room {
                     cell.colspan = room as u32;
                     span = room;
                 }

@@ -736,6 +736,30 @@ fn a_cell_whose_span_overruns_the_columns_keeps_its_text() {
 }
 
 #[test]
+fn non_repeated_spanning_cells_past_the_column_cap_keep_their_text() {
+    // 30 cells of 4 columns and 3 cells of 40 columns pass the 63 columns a table keeps. Each is
+    // a single cell, so it is kept (its span clipped) while the row has fewer than 63 cells, and
+    // the document's table keeps its text as it did before cells repeated.
+    let four: String = (0..30).map(|i| format!(r#"<table:table-cell table:number-columns-spanned="4"><text:p>c{i}</text:p></table:table-cell><table:covered-table-cell table:number-columns-repeated="3"/>"#)).collect();
+    let forty: String = (0..3).map(|i| format!(r#"<table:table-cell table:number-columns-spanned="40"><text:p>w{i}</text:p></table:table-cell><table:covered-table-cell table:number-columns-repeated="39"/>"#)).collect();
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:body><office:text><table:table><table:table-row>{four}</table:table-row><table:table-row>{forty}</table:table-row></table:table></office:text></office:body></office:document-content>"#
+    );
+    let f = parse(&package(&content, None)).unwrap();
+    let Some(FBlock::Table(t)) = f.blocks.iter().find(|b| matches!(b, FBlock::Table(_))) else { panic!("no table") };
+    let texts = |r: &Vec<Cell>| r.iter().filter(|c| !c.covered).map(|c| c.text()).collect::<Vec<_>>();
+    assert_eq!(texts(&t.rows[0]), (0..30).map(|i| format!("c{i}")).collect::<Vec<_>>());
+    assert_eq!(texts(&t.rows[1]), ["w0", "w1", "w2"]);
+    let d = import(&package(&content, None)).unwrap();
+    let Some(table) = d.body.iter().find_map(|b| b.as_table().cloned()) else { panic!("no table") };
+    let doc_texts = |r: &craft_wordmodel::Row| {
+        r.cells.iter().map(|c| c.blocks.iter().filter_map(|b| b.as_para().map(|p| p.plain_text())).collect::<String>()).collect::<Vec<_>>()
+    };
+    assert_eq!(doc_texts(&table.rows[0]), (0..30).map(|i| format!("c{i}")).collect::<Vec<_>>());
+    assert_eq!(doc_texts(&table.rows[1]), ["w0", "w1", "w2"]);
+}
+
+#[test]
 fn a_discarded_empty_row_leaves_its_properties_behind() {
     // A populated row repeated 32766 times leaves room for one more row. An empty styled row is
     // discarded there; its height and keep flag must not attach to the populated row after it.
