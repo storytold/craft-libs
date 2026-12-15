@@ -60,32 +60,39 @@ fn period_comma_on_non_qwerty_layouts() {
     // Pass through adjust to confirm it no longer rewrites Period/Comma Cmd chords.
     let mut layout = Layout::new();
     let dvorak_ctrl_shift_v = layout.adjust(at("Cmd+Shift+V", Key::Period), "");
-    assert_eq!(texts(&layout.candidates(&dvorak_ctrl_shift_v)), ["Ctrl+Shift+V"]);
+    assert_eq!(texts(&layout.candidates(&dvorak_ctrl_shift_v)), ["Cmd+Shift+V"]);
     assert!(!layout.matches(&chord("Ctrl+Shift+."), &dvorak_ctrl_shift_v, p));
     assert!(layout.matches(&chord("Ctrl+Shift+V"), &dvorak_ctrl_shift_v, p));
 
     // Dvorak: Ctrl+W (physical Comma) must resolve to Ctrl+W, not Ctrl+,
     let dvorak_ctrl_w = layout.adjust(at("Cmd+W", Key::Comma), "");
-    assert_eq!(texts(&layout.candidates(&dvorak_ctrl_w)), ["Ctrl+W"]);
+    assert_eq!(texts(&layout.candidates(&dvorak_ctrl_w)), ["Cmd+W"]);
     assert!(!layout.matches(&chord("Ctrl+,"), &dvorak_ctrl_w, p));
     assert!(layout.matches(&chord("Ctrl+W"), &dvorak_ctrl_w, p));
 
     // Dvorak: Ctrl+Shift+W (physical Comma) must resolve to Ctrl+Shift+W, not Ctrl+Shift+,
     let dvorak_ctrl_shift_w = layout.adjust(at("Cmd+Shift+W", Key::Comma), "");
-    assert_eq!(texts(&layout.candidates(&dvorak_ctrl_shift_w)), ["Ctrl+Shift+W"]);
+    assert_eq!(texts(&layout.candidates(&dvorak_ctrl_shift_w)), ["Cmd+Shift+W"]);
     assert!(!layout.matches(&chord("Ctrl+Shift+,"), &dvorak_ctrl_shift_w, p));
 
-    // German/Nordic Cmd+Shift+. (typed :, unshifted .): candidates must include both Cmd+: and
-    // Cmd+Shift+. — apps binding Cmd+: match first, apps binding Cmd+Shift+. match second.
-    // With a learned Comma mapping present, Ctrl+; must still not gain a Ctrl+Shift+, candidate.
+    // German Ctrl+; is Shift on the Comma key and must not run a Ctrl+Shift+, binding, whether
+    // the platform reports the key's unshifted `,` or the layout has seen the position type it.
     let mut german = Layout::new();
-    german.observe(Key::Comma, Mods::NONE, ","); // layout has seen Comma → ','
-    let semicolon = german.adjust(at("Cmd+Shift+;", Key::Comma), "");
-    assert!(german.matches(&chord("Ctrl+;"), &semicolon, p));
-    assert!(!german.matches(&chord("Ctrl+Shift+,"), &semicolon, p), "learned comma must not add Ctrl+Shift+, for Ctrl+;");
+    let reported = german.adjust(at("Cmd+Shift+;", Key::Comma).with_unshifted(Key::Comma), "");
+    assert!(german.matches(&chord("Ctrl+;"), &reported, p));
+    assert!(!german.matches(&chord("Ctrl+Shift+,"), &reported, p), "reported comma must not add Ctrl+Shift+, for Ctrl+;");
+    german.observe(Key::Comma, Mods::NONE, ",");
+    let learned = german.adjust(at("Cmd+Shift+;", Key::Comma), "");
+    assert!(german.matches(&chord("Ctrl+;"), &learned, p));
+    assert!(!german.matches(&chord("Ctrl+Shift+,"), &learned, p), "learned comma must not add Ctrl+Shift+, for Ctrl+;");
 
-    let german_cmd_shift_period = german.adjust(at("Cmd+Shift+:", Key::Period).with_unshifted(Key::Period), "");
-    assert_eq!(texts(&german.candidates(&german_cmd_shift_period)), ["Cmd+:", "Cmd+Shift+.", "Cmd+Shift+;"]);
-    assert!(german.matches(&chord("Cmd+:"), &german_cmd_shift_period, Platform::Mac));
-    assert!(german.matches(&chord("Cmd+Shift+."), &german_cmd_shift_period, Platform::Mac));
+    // German and Nordic Cmd+Shift+. types `:`: a Cmd+: binding wins, and a Cmd+Shift+. binding
+    // runs too, from the first press of a session, whether or not the platform reports the
+    // key's unshifted `.`.
+    for press in [at("Cmd+Shift+:", Key::Period), at("Cmd+Shift+:", Key::Period).with_unshifted(Key::Period)] {
+        let mut fresh = Layout::new();
+        let press = fresh.adjust(press, "");
+        assert_eq!(texts(&fresh.candidates(&press)), ["Cmd+:", "Cmd+Shift+.", "Cmd+Shift+;"]);
+        assert!(fresh.matches(&chord("Cmd+Shift+."), &press, Platform::Mac));
+    }
 }
