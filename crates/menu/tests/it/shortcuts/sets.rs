@@ -238,3 +238,30 @@ fn refused_switch_does_not_save_a_copy_or_change_the_active_set() {
     assert!(profiles.sets().contains_key("fixture defaults"));
     assert!(!profiles.sets().contains_key("Mine Copy"));
 }
+
+#[trial]
+fn saving_a_copy_cannot_overwrite_a_set_renamed_during_reconciliation() {
+    let mut profiles = Profiles::default();
+    for name in ["fixture defaults", "Other", "Mine"] {
+        profiles.save_as(name, Overrides::new(), &[]).unwrap();
+    }
+    let mut rig = Rig::mac_with_sets(profiles);
+    rig.click("Save: ⌘S");
+    rig.press(Modifiers::NONE, Key::F2);
+    rig.choose("Set:", "Other");
+    rig.answer("Yes");
+    let field = rig.named("Name:", Role::TEXT_INPUT);
+    rig.fixture.click(&field);
+    rig.press(Modifiers::COMMAND, Key::A);
+    rig.fixture.type_text("fixture defaults 2");
+    rig.fixture.idle(2);
+    assert_eq!(rig.fixture.tree().value_of(field.node), Some("fixture defaults 2"));
+    rig.answer("Create");
+    assert_eq!(rig.active_set().as_deref(), Some("Mine"));
+    assert!(rig.has("Name:"));
+    assert_eq!(rig.bindings("file.save"), ["F2"]);
+    let shared = rig.shared.borrow();
+    let profiles = &shared.sets.as_ref().unwrap().0;
+    assert!(profiles.sets().contains_key("fixture defaults"));
+    assert!(!profiles.sets().contains_key("fixture defaults 2"));
+}

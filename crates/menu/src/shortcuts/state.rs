@@ -1258,12 +1258,16 @@ impl DialogState {
         let result = match (env.sets.as_mut(), set_name(name)) {
             (_, None) => Err(ProfileError::BadName),
             (Some((p, b)), Some(_)) if p.get(target, b).is_none() => Err(ProfileError::NotFound),
-            (Some((p, b)), Some(name)) if p.taken(&name, b) => Err(ProfileError::NameTaken),
             (Some((p, b)), Some(name)) => {
                 // Saving can rename a loaded set that now clashes with a built-in.
                 // Publish the copy only if the destination still exists afterwards.
                 let mut next = (**p).clone();
-                next.save_as(&name, env.keymap.overrides().clone(), b).and_then(|_| next.select(target, b)).map(|()| **p = next)
+                next.reconcile(b);
+                if next.taken(&name, b) {
+                    Err(ProfileError::NameTaken)
+                } else {
+                    next.save_as(&name, env.keymap.overrides().clone(), b).and_then(|_| next.select(target, b)).map(|()| **p = next)
+                }
             }
             (None, Some(_)) => Err(ProfileError::NotFound),
         };
