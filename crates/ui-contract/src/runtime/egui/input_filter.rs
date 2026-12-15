@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use egui::{Context, Event, ViewportId};
 
-use super::injected::{egui_modifiers, key_press, key_release, key_repeat};
+use super::injected::{key_press, key_release, key_repeat};
 use super::memory::Service;
 use super::repaint;
 use crate::runtime::frame::WindowInput;
@@ -73,7 +73,7 @@ fn insert_equivalents(input: &mut egui::RawInput, queued: Vec<KeyEquivalent>, pl
             KeyEquivalent::Press(chord) => (chord, false),
             KeyEquivalent::Tap(chord) | KeyEquivalent::Repeat(chord) => (chord, true),
         };
-        let (key, modifiers) = (chord.key.to_egui(), egui_modifiers(chord.mods, platform));
+        let (key, modifiers) = chord.to_egui_input(platform);
         let press = if matches!(equivalent, KeyEquivalent::Repeat(_)) { key_repeat(key, modifiers) } else { key_press(key, modifiers) };
         let release =
             input.events.iter().zip(&taken).position(|(e, taken)| !taken && matches!(e, Event::Key { key: up, pressed: false, .. } if *up == key));

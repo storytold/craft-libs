@@ -1258,6 +1258,8 @@ fn enter_on_a_focused_cancel_cancels_the_form() {
 
 #[trial]
 fn enter_closes_an_opted_in_slider_before_it_accepts_the_form() {
+    use craft_ui::testing::focus::key_release;
+    use craft_ui::testing::input::key_press;
     use craft_ui::value_drag::SliderScale;
 
     let values = Rc::new(RefCell::new(DialogFields::new()));
@@ -1286,7 +1288,9 @@ fn enter_closes_an_opted_in_slider_before_it_accepts_the_form() {
     assert!((10.0..50.0).contains(&opacity), "the slider changed opacity to {opacity}");
     assert!(!fixture.by_role(Role::SLIDER).is_empty(), "the slider stays open after changing the value");
 
-    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    fixture.frame(vec![key_press(Key::Enter, Modifiers::NONE)]);
+    assert!(fixture.next_frame_asked(), "closing the slider schedules the focus-restoration pass");
+    fixture.frame(vec![key_release(Key::Enter, Modifiers::NONE)]);
     assert_eq!(accepted.get(), None, "the first Enter only closes the slider");
     assert!(fixture.by_role(Role::SLIDER).is_empty());
     assert_eq!(values.borrow().number("opacity"), Some(opacity));
@@ -1646,6 +1650,73 @@ fn a_typed_value_past_a_rows_range_is_clamped_and_the_host_takes_one_range_alert
     enter(&mut fixture, "Size", "abc");
     assert_eq!(on_dialog(&host, |dialog| dialog.fields().int("size")).flatten(), Some(1), "text that is no number leaves the value");
     assert!(!alert(), "and raises no alert");
+}
+
+// Enter on a value typed past a row's range clamps it and raises the range alert in the same pass. The dialog does not
+// also answer OK with the clamped value: it stays open with the alert, as the reference's Batch does with Starting
+// Serial # 12345 (photocraft#13893). A second Enter answers OK with the closest value.
+#[trial]
+fn enter_on_a_value_past_a_rows_range_alerts_and_keeps_the_dialog_open() {
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "light", DialogFields::new(), light));
+    fixture.idle(6);
+    let field = fixture.by_label("Size").expect("the size field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("0");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(host.borrow_mut().take_keyed::<HostedParamDialog>().is_none(), "the Enter that clamps answers nothing");
+    assert_eq!(on_dialog(&host, |dialog| dialog.fields().int("size")).flatten(), Some(1), "the dialog stays open with 0 clamped to 1");
+    assert_eq!(on_dialog(&host, |dialog| dialog.take_range_alert().is_some()), Some(true), "the open dialog holds the range alert");
+
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let answered = host.borrow_mut().take_keyed::<HostedParamDialog>();
+    assert!(
+        matches!(answered, Some((DialogResult::Ok(ref result), _)) if result.fields.int("size") == Some(1)),
+        "a second Enter answers OK with the closest value"
+    );
+}
+
+/// An empty value past 2^53, which an f64 would round.
+const BIG: i64 = 9_007_199_254_740_993;
+
+/// Batch's Starting Serial # (photocraft#13893): an int row whose emptied text is 0, beside one without an empty value,
+/// one whose empty value lies past its range, and one whose empty value an f64 cannot hold.
+fn serial(fields: &mut DialogFields) -> ParamDialog<'_> {
+    let params = vec![
+        Param::new("serial", "Serial", ParamKind::int(Some(0), Some(9999), 1)).empty_value(0),
+        Param::new("count", "Count", ParamKind::int(Some(0), Some(9999), 5)),
+        Param::new("start", "Start", ParamKind::int(Some(10), Some(9999), 20)).empty_value(0),
+        Param::new("big", "Big", ParamKind::int(None, None, 1)).empty_value(BIG),
+    ];
+    ParamDialog::new("serial", "Batch", params).values(Bind::bound(fields))
+}
+
+// An int row with an empty value takes it when its text is emptied and the field is left, with no range alert; a row
+// without one keeps its value.
+#[trial]
+fn an_emptied_int_row_takes_its_empty_value() {
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "serial", DialogFields::new(), serial));
+    fixture.idle(6);
+    let empty = |fixture: &mut Fixture, label: &str| {
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} field"));
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE);
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+    };
+    let int = |key: &str| on_dialog(&host, |dialog| dialog.fields().int(key)).flatten();
+    assert_eq!((int("serial"), int("count")), (Some(1), Some(5)), "the rows open with their defaults");
+    empty(&mut fixture, "Serial");
+    assert_eq!(int("serial"), Some(0), "an emptied Serial is its empty value, 0");
+    empty(&mut fixture, "Count");
+    assert_eq!(int("count"), Some(5), "an emptied row without an empty value keeps its value");
+    empty(&mut fixture, "Start");
+    assert_eq!(int("start"), Some(10), "an empty value below the row's range is held to its minimum");
+    empty(&mut fixture, "Big");
+    assert_eq!(int("big"), Some(BIG), "an empty value is kept whole, not rounded through an f64");
+    assert_eq!(on_dialog(&host, |dialog| dialog.take_range_alert().is_some()), Some(false), "emptying raises no range alert");
 }
 
 /// Runs a one-row dialog for `row`; the values of its answer are filed in the returned cell.
@@ -2255,6 +2326,63 @@ fn escape_in_a_modeless_form_restores_the_field_before_closing() {
         assert!(fixture.focused().is_some(), "leaves {leaves}: the field keeps the focus");
         fixture.key(Key::Escape, Modifiers::NONE).idle(6);
         assert!(!open.get(), "leaves {leaves}: the second Escape closes the window");
+    }
+}
+
+/// An empty list's message counts in the size a form measures from its content: the footer stays below what follows
+/// the list, for a message on one line and for one long enough to wrap at the form's width.
+#[trial]
+fn an_empty_list_s_message_keeps_the_footer_below_the_body() {
+    use craft_behavior::keyed;
+    use craft_ui::contract::ShowCollection as _;
+    use craft_ui::list::{List, ListRow};
+    for message in [
+        "This document has no custom properties.",
+        "This document has no custom properties yet. Add one with a name and a value below, and it is saved with the document the next time you save it.",
+    ] {
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = FormDialog::own("Custom Properties").show(ui, |ui, _cx, _value: &mut String| {
+                let keys: Vec<usize> = Vec::new();
+                let _ = List::new("Properties").max_rows(6).empty(message).show_items(ui, &keyed(&keys, |at| *at), &mut |_, _| ListRow::new("x"));
+                let _ = Button::new("After the list").show(ui);
+                true
+            });
+        });
+        fixture.idle(10);
+        let text = fixture.by_label(message).expect("the empty list shows its message").rect;
+        let after = fixture.by_label("After the list").expect("the button after the list").rect;
+        let ok = fixture.by_label("OK").expect("the footer's OK").rect;
+        assert!(above(text, after), "{message:?}: the button follows the message");
+        assert!(above(after, ok), "{message:?}: the footer is below the body, not over its last control");
+    }
+}
+
+/// An empty table's message adds to the width its header asks for in a form measured from its content: the table
+/// stays as wide as its columns, with a short message and with none.
+#[trial]
+fn an_empty_table_in_a_form_keeps_its_header_s_width() {
+    use craft_behavior::{ColumnKey, ColumnWidth, keyed};
+    use craft_ui::contract::{ColumnSpec, ShowCollection as _};
+    use craft_ui::list::ListRow;
+    use craft_ui::table::Table;
+    const WIDE: f32 = 520.0;
+    for message in [Some("None"), None] {
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = FormDialog::own("Fields").show(ui, |ui, _cx, _value: &mut String| {
+                let keys: Vec<usize> = Vec::new();
+                let columns = vec![ColumnSpec::new(ColumnKey::new("name"), "Name", ColumnWidth::Fixed(WIDE))];
+                let table = Table::new("Fields", columns).max_rows(6);
+                let table = match message {
+                    Some(message) => table.empty(message),
+                    None => table,
+                };
+                let _ = table.show_items(ui, &keyed(&keys, |at| *at), &mut |_, _| ListRow::new("x"));
+                true
+            });
+        });
+        fixture.idle(10);
+        let table = fixture.by_label("Fields").expect("the table").rect;
+        assert!(table.width() >= WIDE, "{message:?}: the empty table is {} wide, narrower than its column", table.width());
     }
 }
 

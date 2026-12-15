@@ -211,6 +211,56 @@ fn the_output_reports_the_width_every_title_takes_in_any_room() {
     assert!(narrow_titles < narrow, "a narrow bar draws titles {narrow_titles} narrower than its natural width {narrow}");
 }
 
+/// Alt draws a title's mnemonic as a separately styled text span. That span must fit in the same measured title
+/// width; otherwise a title that exactly fits with Alt up is elided while its access key is shown.
+#[trial]
+fn alt_mnemonics_do_not_elide_a_boundary_fit_title_or_change_overflow() {
+    let width = Rc::new(Cell::new(800.0));
+    let width_seen = Rc::clone(&width);
+    let natural = Rc::new(Cell::new(0.0));
+    let natural_seen = Rc::clone(&natural);
+    let button = Rc::new(Cell::new(None));
+    let button_seen = Rc::clone(&button);
+    let mut fixture = Fixture::new(move |ui| {
+        let top = ui.max_rect().left_top();
+        ui.add_space(60.0);
+        button_seen.set(Some(craft_ui::buttons::Button::new("Layer").show(ui).response.id));
+        let titles = vec![MenuTitle::new("File", |_| {}), MenuTitle::new("Type", |_| {}).mnemonic('y'), MenuTitle::new("Window", |_| {})];
+        let output = MenuBar::new("Main menu", titles).show_at(ui, egui::Rect::from_min_size(top, egui::vec2(width_seen.get(), 24.0)));
+        natural_seen.set(output.natural);
+    });
+    fixture.os(Os::Linux);
+    fixture.room(egui::vec2(800.0, 180.0)).settle();
+
+    let all_titles_width = natural.get();
+    width.set(all_titles_width);
+    fixture.frame(Vec::new()).settle();
+    let shown_whole = |fixture: &Fixture| fixture.texts().iter().any(|text| text.text == "Type" && !text.elided);
+    assert!(shown_whole(&fixture), "the title fits at its measured natural width without Alt");
+
+    // The bar gives the keyboard back to the widget that had it before the lone Alt.
+    focus_layer(&mut fixture, button.get().expect("the button ran"));
+    fixture.hold(Modifiers::ALT).settle();
+    assert!(shown_whole(&fixture), "the underlined mnemonic does not make the boundary-fit title elide");
+    assert!(underlines_text(&fixture.frame_shapes()), "Alt still underlines the mnemonic");
+    assert_eq!(fixture.by_label("Type").and_then(|node| fixture.tree().access_key_of(node.node)), Some('Y'));
+    assert!((natural.get() - all_titles_width).abs() < 0.5, "Alt does not change the natural title widths");
+
+    fixture.hold(Modifiers::NONE).settle();
+    assert!(shown_whole(&fixture), "releasing Alt keeps the title whole");
+    assert!(underlines_text(&fixture.frame_shapes()), "the lone Alt focuses the bar, so its mnemonic stays underlined");
+    leave_bar(&mut fixture);
+    assert!(!underlines_text(&fixture.frame_shapes()), "leaving the focused bar removes the mnemonic underline");
+
+    width.set(all_titles_width * 0.55);
+    fixture.frame(Vec::new()).settle();
+    assert!(fixture.by_label("Type").is_none(), "a title that no longer fits moves to the overflow menu");
+    assert!(fixture.by_label("…").is_some() || fixture.by_label("Menu").is_some(), "the bar shows its overflow menu");
+    fixture.hold(Modifiers::ALT).settle();
+    assert!(fixture.by_label("Type").is_none(), "Alt does not pull an overflowing title back into the bar");
+    assert!(fixture.by_label("…").is_some() || fixture.by_label("Menu").is_some(), "overflow remains visible while Alt is held");
+}
+
 /// The pass a pointer move over a menu's rows runs paints the row under the pointer as the active row and no other,
 /// entering the window or moving down or up, at 1x and at a fractional scale. The two frames egui runs after any
 /// frame with input change nothing, and then the menu asks for none.

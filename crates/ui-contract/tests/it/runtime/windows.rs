@@ -1666,7 +1666,12 @@ impl Palette {
 
     /// A full-window container in a dialog window of its own, as a workspace that opens its own window mounts.
     fn full_window(title: &'static str) -> Self {
-        let mount = Mount::viewport_with(Overlay::full_window(FocusPolicy::DIALOG), WindowSpec::dialog());
+        Self::full_window_with(title, WindowSpec::dialog())
+    }
+
+    /// A full-window container in a window of its own that opens as `spec` tells.
+    fn full_window_with(title: &'static str, spec: WindowSpec) -> Self {
+        let mount = Mount::viewport_with(Overlay::full_window(FocusPolicy::DIALOG), spec);
         Palette { common: Common::new(), props: ContainerProps::new().mount(mount) }.label(title).id_salt(title)
     }
 
@@ -2510,6 +2515,159 @@ fn a_window_on_the_second_of_two_monitors_reports_that_monitor_and_its_scale() {
     assert_eq!(host.facts(id).and_then(|facts| facts.scale), Some(second.scale), "the window takes the second monitor's scale");
 }
 
+/// #3580: a full-window container's first window, with nothing saved, opens at its opener's place with its size fitted
+/// to the opener's monitor. A maximized opener's content size, given to a window with a native frame of its own, would
+/// otherwise run off the work area; and the fitted place is no lasting rule: a window the user moves stays there.
+#[trial]
+fn a_full_window_viewports_first_window_fits_the_work_area_of_its_openers_monitor() {
+    use craft_behavior::{Monitor, MonitorKey};
+    let work = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 560.0));
+    let system = Arc::new(FakeSystem::new());
+    let monitor = Monitor::new(MonitorKey::new("only", [800, 600]), [0, 0], [800, 600], 1.0).with_work_px([0, 0], [800, 560]);
+    system.set_monitors(vec![monitor]);
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system));
+    // The opener is maximized: its frame hangs past the work area's edges, as the OS places a maximized window.
+    let outer = Rect::from_min_size(Pos2::new(-8.0, -8.0), Vec2::new(816.0, 576.0));
+    let inner = Rect::from_min_max(Pos2::new(0.0, 30.0), Pos2::new(800.0, 560.0));
+    windows.root_info(ViewportInfo {
+        inner_rect: Some(inner),
+        outer_rect: Some(outer),
+        native_pixels_per_point: Some(1.0),
+        maximized: Some(true),
+        ..ViewportInfo::default()
+    });
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::full_window("Workspace").show(ui, |_, _| {});
+        })
+    };
+    frame();
+    let out = frame();
+    let (dialog, builder) = builder_titled(&out, "Workspace");
+    let size = builder.inner_size.expect("the window opens at a size");
+    let corner = builder.position.expect("the window opens at a place on the opener's monitor");
+    let decoration = outer.size() - inner.size();
+    let opened = Rect::from_min_size(corner, size + decoration);
+    assert!(work.contains_rect(opened), "the window and its frame open inside the work area {work:?}: {opened:?}");
+
+    let moved = Rect::from_min_size(Pos2::new(300.0, 200.0), size);
+    windows.child_info(ViewportInfo {
+        inner_rect: Some(moved),
+        outer_rect: Some(moved.expand2(decoration / 2.0)),
+        native_pixels_per_point: Some(1.0),
+        ..ViewportInfo::default()
+    });
+    let placed: Vec<ViewportCommand> = (0..4)
+        .flat_map(|_| frame().commands)
+        .filter(|(id, command)| *id == dialog && matches!(command, ViewportCommand::OuterPosition(_)))
+        .map(|(_, command)| command)
+        .collect();
+    assert_eq!(placed, Vec::<ViewportCommand>::new(), "a window the user moved is not put back");
+}
+
+/// #3580 on Wayland: the opener reports no rect there and the platform gives no window positions, so a full-window
+/// container's first window is fitted in size alone, to the work area of the monitor of the opener's scale, and is
+/// sent to no place.
+#[trial]
+fn a_full_window_viewports_first_window_without_an_opener_rect_fits_the_work_area_in_size() {
+    use craft_behavior::{Monitor, MonitorKey};
+    let work = Vec2::new(800.0, 500.0);
+    let system = Arc::new(FakeSystem::new());
+    let monitor = Monitor::new(MonitorKey::new("only", [800, 600]), [0, 0], [800, 600], 1.0).with_work_px([0, 0], [800, 500]);
+    system.set_monitors(vec![monitor]);
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Linux).backend(Backend::Wayland), system));
+    windows.root_info(ViewportInfo { native_pixels_per_point: Some(1.0), ..ViewportInfo::default() });
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::full_window("Workspace").show(ui, |_, _| {});
+        })
+    };
+    let out = frame();
+    let (_, builder) = builder_titled(&out, "Workspace");
+    let size = builder.inner_size.expect("the window opens at a size");
+    assert!(size.x <= work.x && size.y <= work.y, "the window opens inside the work area {work:?}: {size:?}");
+    assert_eq!(builder.position, None, "no place is asked of a platform that keeps window positions to itself");
+}
+
+/// #3580 on Wayland, with two monitors: the window can open on either, so a size that fits one of them is left as it
+/// is, whichever the platform lists first; a size no monitor holds is shrunk to the largest.
+#[trial]
+fn a_full_window_viewports_size_without_an_opener_rect_shrinks_only_when_no_monitor_holds_it() {
+    use craft_behavior::{Monitor, MonitorKey};
+    let first_size = |monitors: Vec<Monitor>| {
+        let system = Arc::new(FakeSystem::new());
+        system.set_monitors(monitors);
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Linux).backend(Backend::Wayland), system));
+        windows.root_info(ViewportInfo { native_pixels_per_point: Some(1.0), ..ViewportInfo::default() });
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                Palette::full_window("Workspace").show(ui, |_, _| {});
+            })
+        };
+        let out = frame();
+        builder_titled(&out, "Workspace").1.inner_size.expect("the window opens at a size")
+    };
+    let small = Monitor::new(MonitorKey::new("small", [320, 200]), [0, 0], [320, 200], 1.0);
+    let large = Monitor::new(MonitorKey::new("large", [8000, 6000]), [320, 0], [8000, 6000], 1.0);
+    let natural = first_size(vec![large.clone()]);
+    assert!(natural.x > 320.0 && natural.y > 200.0, "the opening size is past the small monitor: {natural:?}");
+    for monitors in [vec![small.clone(), large.clone()], vec![large, small.clone()]] {
+        assert_eq!(first_size(monitors), natural, "a size the large monitor holds is kept");
+    }
+    let shrunk = first_size(vec![small]);
+    assert!(shrunk.x <= 320.0 && shrunk.y <= 200.0, "a size no monitor holds is shrunk to the monitor: {shrunk:?}");
+}
+
+/// #3580: a maximized opener that draws its own frame reports only the overhang of a maximized window, no title bar.
+/// The dialog's native frame has a title bar all the same: it and its frame open inside the work area.
+#[trial]
+fn a_native_dialog_from_a_maximized_opener_that_draws_its_own_frame_keeps_room_for_its_title_bar() {
+    let (work, opened, size) = first_dialog_of_maximized_opener(WindowSpec::dialog());
+    // A native title bar and borders take about 39 points of height at 100 %.
+    let frame = Vec2::new(16.0, 39.0);
+    let outer = Rect::from_min_size(opened, size + frame);
+    assert!(work.contains_rect(outer), "the window and a native frame open inside the work area {work:?}: {outer:?}");
+}
+
+/// #3580: a dialog that draws its own frame has no native frame to overhang with, so it does not start at the corner
+/// of a maximized Windows opener, which lies past the work area.
+#[trial]
+fn a_dialog_that_draws_its_own_frame_opens_inside_the_work_area_from_a_maximized_opener() {
+    let (work, opened, size) = first_dialog_of_maximized_opener(WindowSpec::dialog().chrome(WindowChrome::Integrated));
+    let outer = Rect::from_min_size(opened, size);
+    assert!(work.contains_rect(outer), "the window opens inside the work area {work:?}: {outer:?}");
+}
+
+/// The corner and inner size a full-window container's first window opens at, from a maximized opener on Windows
+/// that draws its own frame, on an 800x600 work area: `(work area, corner, size)`.
+fn first_dialog_of_maximized_opener(spec: WindowSpec) -> (Rect, Pos2, Vec2) {
+    use craft_behavior::{Monitor, MonitorKey};
+    let work = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    let system = Arc::new(FakeSystem::new());
+    system.set_monitors(vec![Monitor::new(MonitorKey::new("only", [800, 600]), [0, 0], [800, 600], 1.0).with_work_px([0, 0], [800, 600])]);
+    let shell = ShellInfo::default()
+        .os(Os::Windows)
+        .caps(Caps::native(Os::Windows))
+        .window(WindowInfo::new(WindowKind::Main).chrome(WindowChrome::Integrated));
+    let windows = Windows::with(InstallSpec::new(shell, system));
+    windows.root_info(ViewportInfo {
+        inner_rect: Some(work),
+        outer_rect: Some(work.expand(8.0)),
+        native_pixels_per_point: Some(1.0),
+        maximized: Some(true),
+        ..ViewportInfo::default()
+    });
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::full_window_with("Workspace", spec.clone()).show(ui, |_, _| {});
+        })
+    };
+    frame();
+    let out = frame();
+    let (_, builder) = builder_titled(&out, "Workspace");
+    (work, builder.position.expect("the window opens at a place"), builder.inner_size.expect("the window opens at a size"))
+}
+
 /// The monitor a window with a reported scale lies on, on a desktop of two monitors at different scales. On Windows a
 /// window's points are its physical pixels over its own scale: a window at pixel 2200 on a scale-2 monitor right of a
 /// scale-1 one reports its corner at 1100 points, and is on the second monitor, though 1100 at the first monitor's
@@ -3022,7 +3180,9 @@ fn the_focused_window_has_the_keys_and_its_text_field_types() {
     let windows = Windows::new();
     let host = WindowHost::of(&windows.ctx);
     let field = named_id("child_field");
-    let focus_field = Cell::new(false);
+    let editor = named_id("child_editor");
+    let focus = Cell::new(None);
+    let editor_focused = Cell::new(false);
     let copied = Cell::new((false, false));
     let frame = || {
         copied.set((false, false));
@@ -3033,9 +3193,12 @@ fn the_focused_window_has_the_keys_and_its_text_field_types() {
                 let ctx = cui.ctx().clone();
                 widget(cui, field);
                 register_stop(&ctx, Stop::new(field, KeyUse::of(Input::Text)));
-                if focus_field.take() {
-                    craft_ui::runtime::focus::request(&ctx, FocusTarget::Id(field));
+                widget(cui, editor);
+                register_stop(&ctx, Stop::new(editor, KeyUse::of(Input::Editor).with_chrome_key(true)));
+                if let Some(id) = focus.take() {
+                    craft_ui::runtime::focus::request(&ctx, FocusTarget::Id(id));
                 }
+                editor_focused.set(craft_ui::runtime::focus::has(&ctx, editor));
                 copied.set((root_copy, intents_of(&ctx, Some(field), false).take(copy.clone())));
             });
         });
@@ -3048,7 +3211,7 @@ fn the_focused_window_has_the_keys_and_its_text_field_types() {
     }
     assert_eq!(host.key_window(), child(), "the focused child window has the keys");
     assert!(!host.typing(), "nothing is focused in it yet");
-    focus_field.set(true);
+    focus.set(Some(field));
     for _ in 0..3 {
         frame();
     }
@@ -3057,6 +3220,14 @@ fn the_focused_window_has_the_keys_and_its_text_field_types() {
     host.key_equivalent(host.key_window(), KeyEquivalent::Copy);
     frame();
     assert_eq!(copied.get(), (false, true), "the key equivalent reaches the child's field only");
+
+    focus.set(Some(editor));
+    for _ in 0..3 {
+        frame();
+    }
+    assert_eq!(host.key_window(), child(), "the child's editor still has the keys");
+    assert!(editor_focused.get(), "the document editor owns focus");
+    assert!(!host.typing(), "the document editor does not take the text field's shortcut routing");
 
     windows.root_info(focused(true));
     windows.child_info(focused(false));
@@ -6648,4 +6819,362 @@ fn a_child_window_shown_again_in_a_later_pass_of_its_frame_runs_its_component_on
         assert_eq!(passes, if reopens { 2 } else { 1 }, "frame {frame}");
     }
     assert!(seen.borrow().id.is_some(), "the child window ran its component");
+}
+
+/// A later resize supersedes the size a content-sized mount sent. Position-only corrections and lagging child
+/// reports must keep that last command visible to placement readers.
+#[trial]
+fn a_position_only_merge_keeps_the_latest_native_resize() {
+    use craft_ui::runtime::windows::WindowAction;
+    for os in [Os::Linux, Os::Mac] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+        let at = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0));
+        let report = |at| ViewportInfo { inner_rect: Some(at), outer_rect: Some(at), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() };
+        windows.child_info(report(at));
+        let viewport = Cell::new(None);
+        let pending_checked = Cell::new(false);
+        let frame = |content: Vec2, resize: bool| {
+            windows.frame(vec![], vec![], |ui| {
+                let root_frame = WindowHost::of(ui.ctx()).root_frame();
+                let overlay = Overlay::floating().placed(Rect::from_min_size(at.min, content));
+                let props = ContainerProps::new().mount(Mount::viewport_with(overlay, WindowSpec::tool()));
+                Palette { common: Common::new(), props }.label("tool").id_salt("tool").show(ui, |ui, _| {
+                    ui.allocate_exact_size(content, egui::Sense::hover());
+                    let host = WindowHost::of(ui.ctx());
+                    if host.current() != ViewportId::ROOT && !ui.is_sizing_pass() {
+                        assert_eq!(host.root_frame(), root_frame, "the child shares the root frame number");
+                        viewport.set(Some(host.current()));
+                        if resize {
+                            let place = host.placement(host.current(), None).expect("the pending placement");
+                            assert_eq!(place.normal.size, [content.x, content.y], "a lagging child report keeps the pending mount size");
+                            pending_checked.set(true);
+                        }
+                    }
+                });
+                if resize {
+                    let host = WindowHost::of(ui.ctx());
+                    let viewport = viewport.get().expect("the palette opened");
+                    let original = host.observed_placement(viewport, None).expect("the observed geometry");
+                    assert_eq!(original.normal.size, [410.0, 310.0], "the OS report is available beside the pending mount size");
+                    assert_eq!(host.keep_merged(viewport, Some(at.min + Vec2::splat(10.0)), None), None);
+                    assert_eq!(
+                        host.observed_placement(viewport, None).expect("the observed geometry").normal.size,
+                        original.normal.size,
+                        "a position correction leaves the observed size available"
+                    );
+                    let size = Vec2::new(320.0, 240.0);
+                    let position = host.placement(viewport, None).expect("the position before resizing").position();
+                    assert!(host.act(viewport, WindowAction::SetInnerSize(size)));
+                    assert_eq!(
+                        host.placement(viewport, None).expect("the position after resizing").position(),
+                        position,
+                        "{os:?}: resizing keeps the pending position rather than the lagging report"
+                    );
+                    assert_eq!(host.keep_merged_with_status(viewport, Some(at.min + Vec2::splat(20.0)), None), (true, None));
+                    assert_eq!(
+                        host.placement(viewport, None).expect("the placement").normal.size,
+                        [size.x, size.y],
+                        "{os:?}: the later resize survives the position correction"
+                    );
+                }
+            })
+        };
+        frame(Vec2::new(200.0, 100.0), false);
+        frame(Vec2::new(200.0, 100.0), false);
+        windows.child_info(report(Rect::from_min_size(at.min + Vec2::splat(10.0), at.size() + Vec2::splat(10.0))));
+        frame(Vec2::new(250.0, 120.0), true);
+        assert!(pending_checked.get(), "the actual child pass checked the pending placement");
+    }
+}
+
+#[trial]
+fn a_macos_resize_keeps_an_explicit_outer_position_from_an_earlier_frame() {
+    use craft_ui::contract::overlay::OverlayFit;
+    use craft_ui::runtime::windows::WindowAction;
+
+    let os = Os::Mac;
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+    let at = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0));
+    let frame = |inner: Rect, outer, action: Option<WindowAction>| {
+        windows.child_info(ViewportInfo {
+            inner_rect: Some(inner),
+            outer_rect: outer,
+            native_pixels_per_point: Some(1.0),
+            ..ViewportInfo::default()
+        });
+        windows.frame(vec![], vec![], |ui| {
+            let overlay = Overlay::floating().fit(OverlayFit::Resizable);
+            let props = ContainerProps::new().mount(Mount::viewport_with(overlay, WindowSpec::tool()));
+            Palette { common: Common::new(), props }.label("tool").id_salt("tool").show(ui, |ui, _| {
+                let host = WindowHost::of(ui.ctx());
+                if let Some(action) = action.clone()
+                    && host.current() != ViewportId::ROOT
+                    && !ui.is_sizing_pass()
+                {
+                    assert!(host.act(host.current(), action));
+                }
+            });
+        })
+    };
+    let opened = frame(at, None, None);
+    let viewport = builder_titled(&opened, "tool").0;
+    let geometry = |out: Out| {
+        out.commands
+            .into_iter()
+            .filter_map(|(id, cmd)| {
+                (id == viewport && matches!(cmd, ViewportCommand::InnerSize(_) | ViewportCommand::OuterPosition(_))).then_some(cmd)
+            })
+            .collect::<Vec<_>>()
+    };
+    let size = at.size() + Vec2::new(0.0, 75.0);
+    let resize = || Some(WindowAction::SetInnerSize(size));
+    assert_eq!(geometry(frame(at, None, resize())), [ViewportCommand::InnerSize(size)]);
+    let commanded = at.min + Vec2::splat(45.0);
+    assert_eq!(geometry(frame(at, None, Some(WindowAction::SetOuterPosition(commanded)))), [ViewportCommand::OuterPosition(commanded)]);
+
+    for inner in [at, at.translate(Vec2::new(10.0, 25.0))] {
+        assert_eq!(
+            geometry(frame(inner, None, resize())),
+            [ViewportCommand::InnerSize(size), ViewportCommand::OuterPosition(commanded)],
+            "inner origins leave the explicit corner alone"
+        );
+    }
+    let reported = at.translate(Vec2::splat(95.0));
+    assert_eq!(
+        geometry(frame(reported, Some(reported), resize())),
+        [ViewportCommand::InnerSize(size), ViewportCommand::OuterPosition(reported.min)],
+        "an outer report can replace the corner"
+    );
+    assert_eq!(geometry(frame(reported, None, resize())), [ViewportCommand::InnerSize(size)], "the superseded command stays retired");
+}
+
+#[trial]
+fn a_macos_resize_uses_the_outer_report_that_constrained_a_move_in_its_frame() {
+    use craft_ui::contract::overlay::OverlayFit;
+    use craft_ui::runtime::windows::WindowAction;
+
+    let os = Os::Mac;
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+    let at = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0));
+    let report =
+        |rect| ViewportInfo { inner_rect: Some(rect), outer_rect: Some(rect), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() };
+    let show = |ui: &mut egui::Ui| {
+        let overlay = Overlay::floating().fit(OverlayFit::Resizable);
+        let props = ContainerProps::new().mount(Mount::viewport_with(overlay, WindowSpec::tool()));
+        Palette { common: Common::new(), props }.label("Tool").id_salt("tool").show(ui, |_, _| {});
+    };
+    windows.child_info(report(at));
+    let opened = windows.frame(vec![], vec![], show);
+    let viewport = builder_titled(&opened, "Tool").0;
+    let requested = at.min + Vec2::splat(80.0);
+    let constrained = at.translate(Vec2::new(30.0, 50.0));
+    windows.child_info(report(constrained));
+    windows.frame(vec![], vec![], |ui| {
+        let host = WindowHost::of(ui.ctx());
+        assert!(host.act(viewport, WindowAction::SetOuterPosition(requested)));
+        show(ui);
+        assert_eq!(host.placement(viewport, None).and_then(|place| place.position()), Some(requested.into()), "the queue wins in its own frame");
+        assert_eq!(host.observed_placement(viewport, None).and_then(|place| place.position()), Some(constrained.min.into()));
+    });
+    // The test host applies moves verbatim. The OS in this case continues to report the constrained corner.
+    windows.child_info(report(constrained));
+    let size = at.size() + Vec2::new(0.0, 75.0);
+    let out = windows.frame(vec![], vec![], |ui| {
+        show(ui);
+        let host = WindowHost::of(ui.ctx());
+        assert!(host.act(viewport, WindowAction::SetInnerSize(size)));
+    });
+    let geometry: Vec<_> = out
+        .commands
+        .into_iter()
+        .filter_map(|(id, cmd)| (id == viewport && matches!(cmd, ViewportCommand::InnerSize(_) | ViewportCommand::OuterPosition(_))).then_some(cmd))
+        .collect();
+    assert_eq!(
+        geometry,
+        [ViewportCommand::InnerSize(size), ViewportCommand::OuterPosition(constrained.min)],
+        "a later resize keeps the corner the OS reported"
+    );
+}
+
+#[trial]
+fn a_macos_resize_keeps_a_move_when_the_first_outer_report_is_stale() {
+    resize_after_first_stale_outer_report(Vec2::ZERO);
+}
+
+#[trial]
+fn a_macos_resize_keeps_a_move_when_the_first_outer_report_adds_decoration() {
+    resize_after_first_stale_outer_report(Vec2::new(8.0, 32.0));
+}
+
+fn resize_after_first_stale_outer_report(decoration: Vec2) {
+    use craft_ui::contract::overlay::OverlayFit;
+    use craft_ui::runtime::windows::WindowAction;
+
+    let os = Os::Mac;
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+    let at = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0));
+    let report = |outer_rect| ViewportInfo { inner_rect: Some(at), outer_rect, native_pixels_per_point: Some(1.0), ..ViewportInfo::default() };
+    let show = |ui: &mut egui::Ui| {
+        let overlay = Overlay::floating().fit(OverlayFit::Resizable);
+        let props = ContainerProps::new().mount(Mount::viewport_with(overlay, WindowSpec::tool()));
+        Palette { common: Common::new(), props }.label("Tool").id_salt("tool").show(ui, |_, _| {});
+    };
+    windows.child_info(report(None));
+    let opened = windows.frame(vec![], vec![], show);
+    let viewport = builder_titled(&opened, "Tool").0;
+    let requested = at.min + Vec2::splat(80.0);
+    let outer = Rect::from_min_max(at.min - decoration, at.max);
+    windows.child_info(report(Some(outer)));
+    windows.frame(vec![], vec![], |ui| {
+        assert!(WindowHost::of(ui.ctx()).act(viewport, WindowAction::SetOuterPosition(requested)));
+        show(ui);
+    });
+
+    // The child adds an outer rect before the first move reaches the OS, and its report still lags the resize.
+    windows.child_info(report(Some(outer)));
+    let size = at.size() + Vec2::new(0.0, 75.0);
+    let out = windows.frame(vec![], vec![], |ui| {
+        show(ui);
+        assert!(WindowHost::of(ui.ctx()).act(viewport, WindowAction::SetInnerSize(size)));
+    });
+    let geometry: Vec<_> = out
+        .commands
+        .into_iter()
+        .filter_map(|(id, cmd)| (id == viewport && matches!(cmd, ViewportCommand::InnerSize(_) | ViewportCommand::OuterPosition(_))).then_some(cmd))
+        .collect();
+    assert_eq!(geometry, [ViewportCommand::InnerSize(size), ViewportCommand::OuterPosition(requested)]);
+}
+
+/// A host can mount a viewport without accepting geometry commands.
+#[trial]
+fn a_merge_reports_rejected_geometry_and_accepts_an_already_placed_window() {
+    let shell = ShellInfo::default().os(Os::Linux).caps(Caps::VIEWPORTS);
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    let at = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0));
+    windows.child_info(ViewportInfo { inner_rect: Some(at), outer_rect: Some(at), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() });
+    let viewport = Cell::new(None);
+    let frame = |check| {
+        windows.frame(vec![], vec![], |ui| {
+            let overlay = Overlay::floating().placed(at);
+            let props = ContainerProps::new().mount(Mount::viewport_with(overlay, WindowSpec::tool()));
+            Palette { common: Common::new(), props }.label("tool").id_salt("tool").show(ui, |ui, _| {
+                let host = WindowHost::of(ui.ctx());
+                if host.current() != ViewportId::ROOT && !ui.is_sizing_pass() {
+                    viewport.set(Some(host.current()));
+                }
+            });
+            if check {
+                let host = WindowHost::of(ui.ctx());
+                let viewport = viewport.get().expect("the host opened the viewport");
+                assert_eq!(host.keep_merged_with_status(viewport, Some(at.min), Some(at.size())), (true, Some(at.size())));
+                let moved = at.min + Vec2::splat(20.0);
+                let grown = at.size() + Vec2::splat(20.0);
+                assert_eq!(host.keep_merged_with_status(viewport, Some(moved), None), (false, None));
+                assert_eq!(host.keep_merged_with_status(viewport, None, Some(grown)), (false, Some(grown)));
+                let legacy_size: Option<Vec2> = host.keep_merged(viewport, None, Some(grown));
+                assert_eq!(legacy_size, Some(grown), "the size-only API reports the size even when a command is rejected");
+                assert_eq!(host.keep_merged_with_status(viewport, Some(moved), Some(grown)), (false, Some(grown)));
+                assert_eq!(host.keep_merged_with_status(viewport, Some(at.min), Some(at.size())), (true, Some(at.size())));
+            }
+        })
+    };
+    frame(false);
+    let out = frame(true);
+    assert!(!out.commands.iter().any(|(_, command)| matches!(command, ViewportCommand::OuterPosition(_) | ViewportCommand::InnerSize(_))));
+}
+
+/// A backend without desktop positions can still accept a size in the same request as an unsupported move.
+#[trial]
+fn a_positionless_merge_rejects_the_move_and_applies_the_size() {
+    let shell = ShellInfo::default().os(Os::Linux).backend(Backend::Wayland).caps(Caps::native(Os::Linux));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    let at = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+    windows.child_info(ViewportInfo { inner_rect: Some(at), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() });
+    let show = |ui: &mut egui::Ui| {
+        let overlay = Overlay::floating().placed(at);
+        let props = ContainerProps::new().mount(Mount::viewport_with(overlay, WindowSpec::tool()));
+        Palette { common: Common::new(), props }.label("Positionless").id_salt("positionless").show(ui, |_, _| {});
+    };
+    let opened = windows.frame(vec![], vec![], show);
+    let viewport = builder_titled(&opened, "Positionless").0;
+    let grown = at.size() + Vec2::splat(20.0);
+    let out = windows.frame(vec![], vec![], |ui| {
+        show(ui);
+        let host = WindowHost::of(ui.ctx());
+        assert_eq!(host.keep_merged_with_status(viewport, None, Some(at.size())), (true, Some(at.size())));
+        assert_eq!(host.keep_merged_with_status(viewport, Some(at.min), None), (false, None), "the content origin is not a desktop position");
+        let moved = at.min + Vec2::splat(20.0);
+        assert_eq!(host.keep_merged_with_status(viewport, Some(moved), Some(grown)), (false, Some(grown)));
+        assert_eq!(host.keep_merged_with_status(viewport, None, Some(grown)), (true, Some(grown)));
+    });
+    let geometry: Vec<_> = out
+        .commands
+        .into_iter()
+        .filter(|(id, command)| *id == viewport && matches!(command, ViewportCommand::OuterPosition(_) | ViewportCommand::InnerSize(_)))
+        .collect();
+    assert_eq!(geometry, vec![(viewport, ViewportCommand::InnerSize(grown))]);
+}
+
+/// Commands stay pending across root passes. After their frame ends, a report may update one geometry axis while
+/// another still reports the value from before the command.
+#[trial]
+fn native_geometry_survives_root_passes_and_reports_only_update_changed_axes() {
+    use craft_ui::runtime::windows::WindowAction;
+    for os in [Os::Linux, Os::Mac] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+        let at = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0));
+        let report =
+            |rect| ViewportInfo { inner_rect: Some(rect), outer_rect: Some(rect), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() };
+        let show = |ui: &mut egui::Ui, size| {
+            let overlay = Overlay::floating().placed(Rect::from_min_size(at.min, size));
+            let props = ContainerProps::new().mount(Mount::viewport_with(overlay, WindowSpec::tool()));
+            Palette { common: Common::new(), props }.label("Pending").id_salt("Pending").show(ui, |_, _| {});
+        };
+        windows.child_info(report(at));
+        let opened = windows.frame(vec![], vec![], |ui| show(ui, at.size()));
+        let viewport = builder_titled(&opened, "Pending").0;
+        windows.frame(vec![], vec![], |ui| show(ui, at.size()));
+        let pending = Vec2::new(320.0, 240.0);
+        let desired = Cell::new(at.size());
+        let passes = Cell::new(0);
+        let stale = Rect::from_min_size(at.min + Vec2::splat(10.0), at.size() + Vec2::splat(10.0));
+        windows.frame(vec![], vec![], |ui| {
+            passes.set(passes.get() + 1);
+            show(ui, desired.get());
+            let host = WindowHost::of(ui.ctx());
+            if passes.get() == 1 {
+                assert!(host.act(viewport, WindowAction::SetInnerSize(pending)));
+                desired.set(pending);
+                windows.child_info(report(stale));
+                ui.ctx().request_discard("read another child report before the commands leave this root frame");
+            } else {
+                assert_eq!(
+                    host.placement(viewport, None).expect("the pending resize").normal.size,
+                    [pending.x, pending.y],
+                    "{os:?}: another root pass preserves the command"
+                );
+            }
+        });
+        assert!(passes.get() > 1, "a later root pass checked the pending command");
+        let width = stale.width() + 20.0;
+        let next = Rect::from_min_size(at.min + Vec2::splat(20.0), Vec2::new(width, stale.height()));
+        windows.child_info(report(next));
+        windows.frame(vec![], vec![], |ui| {
+            show(ui, desired.get());
+            let place = WindowHost::of(ui.ctx()).placement(viewport, None).expect("the partially acknowledged resize");
+            assert_eq!(
+                place.normal.size,
+                [width, pending.y],
+                "{os:?}: the changed width wins, and the unchanged report does not erase the pending height"
+            );
+        });
+        desired.set(Vec2::new(width, pending.y));
+        let height = pending.y + 20.0;
+        windows.child_info(report(Rect::from_min_size(next.min, Vec2::new(width, height))));
+        windows.frame(vec![], vec![], |ui| {
+            show(ui, desired.get());
+            let place = WindowHost::of(ui.ctx()).placement(viewport, None).expect("the updated height");
+            assert_eq!(place.normal.size, [width, height], "{os:?}: a later height report replaces the pending height");
+        });
+    }
 }
