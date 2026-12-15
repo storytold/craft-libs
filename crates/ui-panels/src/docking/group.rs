@@ -780,7 +780,10 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         let rows_key = self.menu_rows_key.clone().or_else(|| self.menu_key.clone());
         let layer = crate::menu::layer(false).anchor(anchor);
         if let Some(Some(shown)) = ui.show(popup, layer, |ui, _| {
-            Menu::inline(name.clone()).rows_key(rows_key.clone()).show(ui, |ui, _| PanelMenu::new(Vec::new(), rows.clone()).show_hidden(show_hidden).show(ui)).inner
+            Menu::inline(name.clone())
+                .rows_key(rows_key.clone())
+                .show(ui, |ui, _| PanelMenu::new(Vec::new(), rows.clone()).show_hidden(show_hidden).show(ui))
+                .inner
         }) {
             self.reported.item = shown.picked.or(self.reported.item);
             if shown.show_all {
