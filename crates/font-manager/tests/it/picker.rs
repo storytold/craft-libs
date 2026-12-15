@@ -54,12 +54,17 @@ struct Seen {
 }
 
 fn rig(catalog: Arc<Catalog>, served: Vec<String>) -> (Fixture, Rc<RefCell<Seen>>) {
-    rig_full(catalog, served, FontPickerSettings::default(), None, Vec::new(), None)
+    rig_full(catalog, served, FontPickerSettings::default(), None, Vec::new(), None, false)
+}
+
+/// A rig whose picker asks for the family's first listed style with a family row pick.
+fn rig_first_style(catalog: Arc<Catalog>) -> (Fixture, Rc<RefCell<Seen>>) {
+    rig_full(catalog, Vec::new(), FontPickerSettings::default(), None, Vec::new(), None, true)
 }
 
 /// A rig whose picker keeps `settings` and, when given, `filters`.
 fn rig_with(catalog: Arc<Catalog>, served: Vec<String>, settings: FontPickerSettings, filters: Option<FontFilters>) -> (Fixture, Rc<RefCell<Seen>>) {
-    rig_full(catalog, served, settings, filters, Vec::new(), None)
+    rig_full(catalog, served, settings, filters, Vec::new(), None, false)
 }
 
 /// A picker with one host group (without a heading) per entry of `host`, showing the host row `current_host` as its
@@ -70,7 +75,7 @@ fn rig_with_host(
     host: Vec<Vec<HostFontRow>>,
     current_host: Option<String>,
 ) -> (Fixture, Rc<RefCell<Seen>>) {
-    rig_full(catalog, served, FontPickerSettings::default(), None, host, current_host)
+    rig_full(catalog, served, FontPickerSettings::default(), None, host, current_host, false)
 }
 
 fn rig_full(
@@ -80,6 +85,7 @@ fn rig_full(
     filters: Option<FontFilters>,
     host: Vec<Vec<HostFontRow>>,
     current_host: Option<String>,
+    first_style: bool,
 ) -> (Fixture, Rc<RefCell<Seen>>) {
     let seen = Rc::new(RefCell::new(Seen::default()));
     let shown = Rc::clone(&seen);
@@ -90,7 +96,8 @@ fn rig_full(
         let mut picker = FontPicker::new("Font family", Bind::bound(&mut seen.family), &catalog)
             .settings(Bind::bound(&mut settings))
             .served(&served)
-            .host(&groups);
+            .host(&groups)
+            .first_style(first_style);
         if let Some(filters) = filters.as_mut() {
             picker = picker.filters(Bind::bound(filters));
         }
@@ -2360,7 +2367,7 @@ fn a_click_on_a_rows_sample_picks_its_family() {
         .expect("Inter's row shows its sample");
     fx.click_at(sample);
     fx.settle();
-    assert_eq!(seen.borrow().picks, [("Inter".to_owned(), Some("Regular".to_owned()))], "the click picks the row and its first style");
+    assert_eq!(seen.borrow().picks, [("Inter".to_owned(), None)], "the click picks the row");
 }
 
 /// A family whose styles are added heaviest first, so the first listed style is whatever the list puts at the top,
@@ -2388,11 +2395,18 @@ fn first_listed_style(fx: &mut Fixture) -> String {
 }
 
 /// A family row picked from the open list, by a click, by an accessibility click or by Enter with no typed query,
-/// picks the family with its first listed style, the style row at the top of its open styles.
+/// picks the family with its first listed style, the style row at the top of its open styles, when the picker asks for
+/// it; without that, the family row picks the family alone.
 #[trial]
 fn a_family_row_pick_reports_the_familys_first_listed_style() {
+    let (mut fx, seen) = rig(two_style_family(), vec![]);
+    open(&mut fx);
+    let row = fx.by_label("Fixture Sans").expect("the family row");
+    fx.click(&row);
+    fx.settle();
+    assert_eq!(seen.borrow().picks, [("Fixture Sans".to_owned(), None)], "without the option a family row picks no style");
     for way in ["click", "access", "enter"] {
-        let (mut fx, seen) = rig(two_style_family(), vec![]);
+        let (mut fx, seen) = rig_first_style(two_style_family());
         let first = first_listed_style(&mut fx);
         if way == "enter" {
             seen.borrow_mut().family = "Fixture Sans".to_owned();
@@ -2417,12 +2431,13 @@ fn a_family_row_pick_reports_the_familys_first_listed_style() {
     }
 }
 
-/// Enter or Tab on a typed family name picks the family alone, so the host keeps its style; a family row clicked while
-/// a query narrows the list is still a row pick, with the family's first listed style.
+/// Enter or Tab on a typed family name picks the family alone, so the host keeps its style; a family row picked while
+/// a query narrows the list, by a click or by Enter on a row the query only partly names, is still a row pick, with the
+/// family's first listed style.
 #[trial]
 fn a_typed_name_picks_no_style_and_a_row_clicked_under_a_query_does() {
     for key in [Key::Enter, Key::Tab] {
-        let (mut fx, seen) = rig(two_style_family(), vec![]);
+        let (mut fx, seen) = rig_first_style(two_style_family());
         let field = fx.by_label("Font family").expect("the family field");
         fx.click(&field);
         fx.settle();
@@ -2433,7 +2448,7 @@ fn a_typed_name_picks_no_style_and_a_row_clicked_under_a_query_does() {
         assert_eq!(seen.borrow().picks, [("Fixture Sans".to_owned(), None)], "{key:?} on the typed name picks no style");
     }
 
-    let (mut fx, seen) = rig(two_style_family(), vec![]);
+    let (mut fx, seen) = rig_first_style(two_style_family());
     let first = first_listed_style(&mut fx);
     let field = fx.by_label("Font family").expect("the family field");
     fx.click(&field);
@@ -2444,7 +2459,18 @@ fn a_typed_name_picks_no_style_and_a_row_clicked_under_a_query_does() {
     let row = fx.by_label("Fixture Sans").expect("the family row");
     fx.click(&row);
     fx.settle();
-    assert_eq!(seen.borrow().picks, [("Fixture Sans".to_owned(), Some(first))], "a row clicked under a query picks the first listed style");
+    assert_eq!(seen.borrow().picks, [("Fixture Sans".to_owned(), Some(first.clone()))], "a row clicked under a query picks the first listed style");
+
+    let (mut fx, seen) = rig_first_style(two_style_family());
+    let first = first_listed_style(&mut fx);
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.click(&field);
+    fx.settle();
+    fx.type_text("Fix");
+    fx.settle();
+    fx.key(Key::Enter, Modifiers::NONE);
+    fx.settle();
+    assert_eq!(seen.borrow().picks, [("Fixture Sans".to_owned(), Some(first))], "Enter on a row a query only partly names picks the first style");
 }
 
 /// The open list loads its rows' faces through the host's jobs, never in a pass, and a list opened again over the

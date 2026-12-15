@@ -1060,8 +1060,6 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let mut stars: Vec<(String, bool)> = Vec::new();
     let mut over_rows = false;
     let mut under_pointer: Option<SlotKey> = None;
-    // The row the activation key (Enter or Tab) activated this pass, as the list reports it on the row.
-    let mut keyed: Option<SlotKey> = None;
     // The field's list keys go to the family list, not to the class column beside it.
     let families = cx.id.with("families");
     let kept_room = if has_filters { kept_line + cx.style.row_gap } else { 0.0 };
@@ -1136,57 +1134,50 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                         .selection(Bind::given(selection))
                         .reset_scroll_on_open(has_recents)
                         .rows_stamp(stamp.finish())
-                        .show_items(ui, &source, &mut |_, item| {
-                            if item.row.activated_by_key {
-                                keyed = Some(slots[item.at].key());
+                        .show_items(ui, &source, &mut |_, item| match &slots[item.at] {
+                            Slot::Gap(_) => ListRow::separator(),
+                            Slot::HostHeading { name, .. } => ListRow::new(name.clone()).heading(),
+                            Slot::Host { row, .. } => host_line(row, current == Some(item.at), item.cells(), size, sample_size),
+                            Slot::Heading(Heading::Recent) => ListRow::new(words.recently_used.clone()).section_heading(),
+                            Slot::Heading(Heading::All) => ListRow::new(words.all_fonts.clone()).section_heading(),
+                            Slot::Action(at) => ListRow::new(actions[*at].clone()).option().depth(0),
+                            Slot::Style { family, shown, style, face } => {
+                                let line = ListRow::new(style.clone()).cells(item.cells()).in_label_column().option().depth(1).check(false);
+                                if size == ThumbSize::None {
+                                    return line;
+                                }
+                                let names = (family.as_str(), shown.as_str(), style.as_str());
+                                let sample = style_sample(faces_at, catalog, &infos, names, face, sample_text, sample_size).on_white(on_white);
+                                line.cell_field(SAMPLE, sample, |_| {})
                             }
-                            match &slots[item.at] {
-                                Slot::Gap(_) => ListRow::separator(),
-                                Slot::HostHeading { name, .. } => ListRow::new(name.clone()).heading(),
-                                Slot::Host { row, .. } => host_line(row, current == Some(item.at), item.cells(), size, sample_size),
-                                Slot::Heading(Heading::Recent) => ListRow::new(words.recently_used.clone()).section_heading(),
-                                Slot::Heading(Heading::All) => ListRow::new(words.all_fonts.clone()).section_heading(),
-                                Slot::Action(at) => ListRow::new(actions[*at].clone()).option().depth(0),
-                                Slot::Style { family, shown, style, face } => {
-                                    let line = ListRow::new(style.clone()).cells(item.cells()).in_label_column().option().depth(1).check(false);
-                                    if size == ThumbSize::None {
-                                        return line;
-                                    }
-                                    let names = (family.as_str(), shown.as_str(), style.as_str());
-                                    let sample = style_sample(faces_at, catalog, &infos, names, face, sample_text, sample_size).on_white(on_white);
-                                    line.cell_field(SAMPLE, sample, |_| {})
+                            Slot::Family { row, open } => {
+                                let mut line = ListRow::new(row.shown.clone()).cells(item.cells()).option().depth(0).check(current == Some(item.at));
+                                // The plain list has no filters, so `has_filters` keeps the similar part off it too.
+                                if chips && has_filters {
+                                    let similar = TrailingFace::Icon(IconSpec::svg(IconId::new("font_similar")));
+                                    let similar_name = Label::from(words.show_similar.fill(&[("row", row.shown.as_str())]));
+                                    line = line.trailing_part(SIMILAR, similar, similar_name);
                                 }
-                                Slot::Family { row, open } => {
-                                    let mut line =
-                                        ListRow::new(row.shown.clone()).cells(item.cells()).option().depth(0).check(current == Some(item.at));
-                                    // The plain list has no filters, so `has_filters` keeps the similar part off it too.
-                                    if chips && has_filters {
-                                        let similar = TrailingFace::Icon(IconSpec::svg(IconId::new("font_similar")));
-                                        let similar_name = Label::from(words.show_similar.fill(&[("row", row.shown.as_str())]));
-                                        line = line.trailing_part(SIMILAR, similar, similar_name);
-                                    }
-                                    if !plain {
-                                        let face = ToggleFace::icons(IconId::new("star_filled"), IconId::new("star"));
-                                        let name = Label::from(words.favorite.fill(&[("row", row.shown.as_str())]));
-                                        line = line.toggle(ToggleCell::new(STAR, face, ToggleState::of(row.starred), name).always_visible());
-                                    }
-                                    if source.has_children(item.at) {
-                                        line = line.group(*open);
-                                    }
-                                    line = match row.format {
-                                        Some(format) if !plain => {
-                                            line.trailing_named(Label::from(format.badge().to_owned()), format_label(format, &words))
-                                        }
-                                        Some(_) => line,
-                                        None => line.trailing_named(words.served.clone(), words.served.clone()),
-                                    };
-                                    if size == ThumbSize::None {
-                                        return line;
-                                    }
-                                    let sample =
-                                        sample(faces_at, catalog, &infos, &row.family, &row.shown, sample_text, sample_size).on_white(on_white);
-                                    line.cell_field(SAMPLE, sample, |_| {})
+                                if !plain {
+                                    let face = ToggleFace::icons(IconId::new("star_filled"), IconId::new("star"));
+                                    let name = Label::from(words.favorite.fill(&[("row", row.shown.as_str())]));
+                                    line = line.toggle(ToggleCell::new(STAR, face, ToggleState::of(row.starred), name).always_visible());
                                 }
+                                if source.has_children(item.at) {
+                                    line = line.group(*open);
+                                }
+                                line = match row.format {
+                                    Some(format) if !plain => {
+                                        line.trailing_named(Label::from(format.badge().to_owned()), format_label(format, &words))
+                                    }
+                                    Some(_) => line,
+                                    None => line.trailing_named(words.served.clone(), words.served.clone()),
+                                };
+                                if size == ThumbSize::None {
+                                    return line;
+                                }
+                                let sample = sample(faces_at, catalog, &infos, &row.family, &row.shown, sample_text, sample_size).on_white(on_white);
+                                line.cell_field(SAMPLE, sample, |_| {})
                             }
                         });
                     over_rows = rows.response.contains_pointer();
@@ -1286,9 +1277,12 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     {
         write(&mut picker.filters, cx, filters, "Font filters");
     }
-    // Enter or Tab on a typed query commits the typed name through the lead row: that names a family, not a row's style.
-    let typed_name = drafting && !query.trim().is_empty() && picked.is_some() && picked == keyed;
     let chosen = picked.and_then(|key| slot_of(&slots, &key));
+    // A typed name commits through the lead row: the row's family is named by the query, in its name or as shown, and
+    // that names a family, not a row's style. A row picked under a narrowing query, by key or by pointer, is a row pick.
+    let typed_name = drafting
+        && matches!(chosen, Some(Slot::Family { row, .. })
+            if [row.family.as_str(), row.shown.as_str()].iter().any(|name| name.to_lowercase() == query.trim().to_lowercase()));
     if let Some(Slot::Action(at)) = chosen {
         picker.action = Some(*at);
         end_preview(picker, cx);
@@ -1307,7 +1301,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         picker.picked = Some(family.to_owned());
         picker.picked_style = match style {
             Some(style) => Some(style.to_owned()),
-            None if typed_name => None,
+            None if typed_name || !picker.first_style => None,
             // A family row picked reports the family's first listed style, the first of its style rows.
             None => style_faces(catalog, family).into_iter().next().map(|face| face.style),
         };

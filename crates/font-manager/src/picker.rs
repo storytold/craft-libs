@@ -779,10 +779,11 @@ pub enum HostFontKind {
 pub struct FontPickerOutput {
     /// The field's edit: a pick commits the family.
     pub edit: EditResponse<String>,
-    /// The style picked with the family: a style row's own style, or the family's first listed style (the first of the
-    /// style rows its row opens) when a family row is picked from the open list by a click or an accessibility action,
-    /// or by Enter or Tab without a typed query. `None` for a typed name committed by Enter or Tab, for a family stepped
-    /// to on the closed field, and for a family with no listed styles.
+    /// The style picked with the family: a style row's own style, or, when the picker asks for it
+    /// ([`FontPicker::first_style`]), the family's first listed style (the first of the style rows its row opens) when
+    /// a family row is picked from the open list. `None` otherwise: for a family row without that option, for a typed
+    /// name committed by Enter or Tab, for a family stepped to on the closed field, and for a family with no listed
+    /// styles.
     pub picked_style: Option<String>,
     /// The family the pointer or the keyboard has rested on, for the host to fetch it when it is served.
     pub rested: Option<String>,
@@ -1110,6 +1111,10 @@ pub struct FontPicker<'a> {
     #[prop]
     advice: MissingAdvice,
     action: Option<usize>,
+    /// Reports the family's first listed style as `FontPickerOutput::picked_style` when a family row is picked from
+    /// the open list, so the host applies that style with the family. Off: a family row picks the family alone.
+    #[prop]
+    first_style: bool,
     /// Host groups listed above the catalogue families, in order, with a separator between groups.
     #[prop]
     host: &'a [HostFontGroup<'a>],
@@ -1172,6 +1177,7 @@ impl<'a> FontPicker<'a> {
             shown_as: None,
             advice: MissingAdvice::default(),
             action: None,
+            first_style: false,
             host: &[],
             current_host: None,
             host_picked: None,
