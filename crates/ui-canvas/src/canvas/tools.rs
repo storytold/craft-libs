@@ -123,25 +123,54 @@ pub(crate) fn in_uncovered(view: &mut CanvasView, covered: CoveredEdges, f: impl
 /// Applies `limit` to `view`, a drag's step from `before`: the drag stops at the limit, but never pulls back a view
 /// that already lay past it (put there by a wheel, a zoom or a turn). On an axis where `before` lay past the limit on
 /// the side the step crosses, the step may move back toward the limit but no further out than `before`.
+///
+/// An upright view's axes are the document's; a turned view's limit lies on the screen's axes
+/// ([`clamp_hand_overscroll`]), so its steps are weighed on those.
 pub(crate) fn limit_drag(before: &CanvasView, view: &mut CanvasView, limit: impl Fn(&mut CanvasView)) {
     let mut limited = *view;
     limit(&mut limited);
     let mut before_limited = *before;
     limit(&mut before_limited);
-    let axis = |proposed: f64, limited: f64, before: f64, before_limited: f64| {
+    let axis = |proposed: f64, limited: f64, before: f64, before_limited: f64, slack: f64| {
         let past = proposed - limited;
-        if past.abs() <= 1e-6 {
+        if past.abs() <= slack {
             return limited;
         }
         let out = past.signum();
-        if (before - before_limited) * out > 1e-6 { if (proposed - before) * out > 0.0 { before } else { proposed } } else { limited }
+        if (before - before_limited) * out > slack { if (proposed - before) * out > 0.0 { before } else { proposed } } else { limited }
     };
-    let center = Point::new(
-        axis(view.center.x, limited.center.x, before.center.x, before_limited.center.x),
-        axis(view.center.y, limited.center.y, before.center.y, before_limited.center.y),
-    );
+    let center = if view.rotation.abs() < 1e-8 {
+        Point::new(
+            axis(view.center.x, limited.center.x, before.center.x, before_limited.center.x, 1e-6),
+            axis(view.center.y, limited.center.y, before.center.y, before_limited.center.y, 1e-6),
+        )
+    } else {
+        // Each centre as a screen offset from `before`'s; a thousandth of a point absorbs the single-precision round
+        // trip.
+        let screen = |of: &CanvasView| view.map_vec(of.center - before.center);
+        let (proposed, at_limit, before_at_limit) = (screen(view), screen(&limited), screen(&before_limited));
+        let x = axis(f64::from(proposed.x), f64::from(at_limit.x), 0.0, f64::from(before_at_limit.x), 1e-3);
+        let y = axis(f64::from(proposed.y), f64::from(at_limit.y), 0.0, f64::from(before_at_limit.y), 1e-3);
+        if (x, y) == (f64::from(at_limit.x), f64::from(at_limit.y)) {
+            limited.center
+        } else if (x, y) == (f64::from(proposed.x), f64::from(proposed.y)) {
+            view.center
+        } else {
+            before.center + view.unmap_vec(egui::vec2(x as f32, y as f32))
+        }
+    };
     *view = limited;
     view.center = center;
+}
+
+/// The Overscroll-on limit of a Hand pan (the tool, Space, the middle button): an upright view stops where the scroll
+/// bars let a thumb go ([`CanvasScrollbars::clamp_overscroll`], photocraft#12025), a turned one where 100 points of the
+/// turned document's screen-aligned bounds stay in view on each screen axis
+/// ([`CanvasScrollbars::clamp_rotated_overscroll`], photocraft#18745).
+pub(crate) fn clamp_hand_overscroll(view: &mut CanvasView, document: Rect) {
+    if !CanvasScrollbars::clamp_overscroll(view, document) {
+        CanvasScrollbars::clamp_rotated_overscroll(view, document);
+    }
 }
 
 /// `view` as if its rect were the part `covered` leaves, showing the document where `view` does: its centre is the
@@ -613,9 +642,11 @@ impl HandTool {
 
     /// The limit of this tool's own pan: with Overscroll on the view stops where the canvas's scroll bars let a thumb
     /// go, with 100 points of the document left in view at the opposite edge of the part the canvas's chrome leaves
-    /// ([`CanvasScrollbars::clamp_overscroll`], photocraft#12025). With Overscroll off the canvas clamps the view it is given to the document's edges; the
-    /// glide's steps are the tool's own motion and keep their run, as a turned view keeps its free pan, because the
-    /// issue measured neither. A view the drag began past the limit is not pulled back ([`limit_drag`]).
+    /// ([`CanvasScrollbars::clamp_overscroll`], photocraft#12025); a turned view keeps 100 points of the turned
+    /// document's screen-aligned bounds instead (photocraft#18745, [`clamp_hand_overscroll`]). With Overscroll off the
+    /// canvas clamps the view it is given to the document's edges; an upright view's glide steps are the tool's own
+    /// motion and keep their run, because the issue measured none. A view the drag began past the limit is not pulled
+    /// back ([`limit_drag`]).
     fn limit_pan(&self, start: &CanvasView, view: &mut CanvasView, cx: &ToolContext<'_>) {
         if !self.options.overscroll {
             return;
@@ -627,7 +658,7 @@ impl HandTool {
         let covered = space.covered();
         limit_drag(start, view, |view| {
             in_uncovered(view, covered, |view| {
-                CanvasScrollbars::clamp_overscroll(view, document);
+                clamp_hand_overscroll(view, document);
             });
         });
     }
@@ -644,6 +675,19 @@ impl HandTool {
         let mut next = *view;
         self.rest.pan(&mut next, step, pixels_per_point);
         Some(next)
+    }
+
+    /// The limit of a glide's step from `from` to `view` in a turned view: the drag's ([`limit_pan`](Self::limit_pan)),
+    /// and a step it stops ends the glide, without a bounce (photocraft#18745). An upright view's glide keeps its run.
+    fn limit_glide(&mut self, from: &CanvasView, view: &mut CanvasView, cx: &ToolContext<'_>) {
+        if from.rotation.abs() < 1e-8 {
+            return;
+        }
+        let stepped = view.center;
+        self.limit_pan(from, view, cx);
+        if view.center != stepped {
+            self.flick.stop();
+        }
     }
 
     /// The drag's `offset` from its press, in whole device pixels of the canvas's space: the picture moves by whole
@@ -668,7 +712,9 @@ impl CanvasTool for HandTool {
         }
         let Some(space) = cx.space() else { return };
         // The glide steps from the view it set, not the shown one, so the parts of a device pixel it keeps add up.
-        if let Some(view) = self.glide(&space.target(), cx.time, space.pixels_per_point) {
+        let from = space.target();
+        if let Some(mut view) = self.glide(&from, cx.time, space.pixels_per_point) {
+            self.limit_glide(&from, &mut view, cx);
             cx.pan_view(view, self.scroll_all);
         }
         if self.flick.gliding() {
@@ -736,7 +782,8 @@ impl CanvasTool for HandTool {
         // Letting go while the pointer still moves starts the glide, whose first step is this pass's.
         self.flick.release(pointer.time, self.options.flick_panning && !self.shift_pressed);
         let pixels_per_point = cx.space().map_or(0.0, |space| space.pixels_per_point);
-        if let Some(view) = self.glide(&next, pointer.time, pixels_per_point) {
+        if let Some(mut view) = self.glide(&next, pointer.time, pixels_per_point) {
+            self.limit_glide(&next, &mut view, cx);
             next = view;
         }
         if self.flick.gliding() {

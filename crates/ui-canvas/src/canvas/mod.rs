@@ -568,6 +568,19 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// The limit of a middle-button pan with Overscroll on: the Hand tool's ([`tools::clamp_hand_overscroll`]), in the
+    /// part of the view the chrome over it leaves. Unlike [`limit_scroll`](Self::limit_scroll) it also bounds a turned
+    /// view (photocraft#18745).
+    fn limit_hand_pan(&self, view: &mut CanvasView) {
+        if self.navigation.overscroll
+            && let Some(target) = self.document.filter(|target| !target.is_unbounded())
+        {
+            tools::in_uncovered(view, target.covered, |view| {
+                tools::clamp_hand_overscroll(view, target.bounds());
+            });
+        }
+    }
+
     fn apply_page_key(&self, view: &mut CanvasView, key: PageKey, document: DocRect, bounds: Option<ViewTarget>) -> bool {
         let before = *view;
         let moved = key.apply_in(view, document);
@@ -686,9 +699,9 @@ impl<'a> Canvas<'a> {
             let before = view;
             motion.pan_rest.pan(&mut view, delta, pixels_per_point);
             // A middle-button drag is a Hand drag too: with Overscroll on it stops at the same limit as the tool's own
-            // (photocraft#12025), without pulling back a view that already lay past it; with Overscroll off
-            // [`clamped`] stops it at the document's edges.
-            tools::limit_drag(&before, &mut view, |view| self.limit_scroll(view));
+            // (photocraft#12025, a turned view's photocraft#18745), without pulling back a view that already lay past
+            // it; with Overscroll off [`clamped`] stops it at the document's edges.
+            tools::limit_drag(&before, &mut view, |view| self.limit_hand_pan(view));
             jumped = true;
         }
         let mut swallowing = false;
