@@ -1176,6 +1176,27 @@ fn character_formatting_change_round_trips() {
 }
 
 #[test]
+fn a_tracked_format_change_on_hidden_text_keeps_the_old_style_hidden() {
+    use craft_wordmodel::props::{CharProps, PropChange};
+    use craft_wordmodel::{Revision, RevisionKind};
+    // "Secret" was already hidden when Alice made it bold; it stays hidden.
+    let old = CharProps { hidden: Some(true), ..Default::default() };
+    let cp = CharProps { bold: Some(true), hidden: Some(true), fmt_change: PropChange::boxed(0, old), ..Default::default() };
+    let doc = doc_with(
+        vec![craft_wordmodel::Paragraph::with_text("Secret", cp)],
+        vec![Revision::new(RevisionKind::Format, "Alice", "2024-03-15T10:30:00Z")],
+    );
+    let rtf = export(&doc);
+    let back = import(rtf.as_bytes()).unwrap();
+    let paras = doc_paras(&back);
+    let p = paras.first().unwrap();
+    let cp = p.props_of_char(0);
+    assert_eq!(cp.hidden, Some(true), "{rtf}");
+    let change = cp.fmt_change.as_deref().expect("formatting change read back");
+    assert_eq!(change.old.hidden, Some(true), "{rtf}\nold={:?}", change.old);
+}
+
+#[test]
 fn paragraph_formatting_change_round_trips() {
     use craft_wordmodel::props::{CharProps, ParaProps, PropChange};
     use craft_wordmodel::{Align, Revision, RevisionKind};
