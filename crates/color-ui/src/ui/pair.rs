@@ -28,11 +28,6 @@ const WELL: PartKey = PartKey::new("well");
 const DEFAULT: PartKey = PartKey::new("default");
 /// The Swap Colours button.
 const SWAP: PartKey = PartKey::new("swap");
-/// A rail pair's well side: the 54-point proxy a two-column tool rail draws leaves 34 points for a well.
-const RAIL_WELL: f32 = 34.0;
-/// A rail pair's offset between its wells: the other 17 points of the 54-point proxy.
-const RAIL_STEP: f32 = 17.0;
-
 /// The largest side of a well that grows with its room. Half of it, with the outline, the frame and the widest gap a
 /// theme may set (32 points) round the well, stays under the 255 points a [`CornerRadius`] holds, so a round well and
 /// the lines round it are circles at every size.
@@ -494,8 +489,17 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
 
     fn style(cx: &StyleCx<'_>, key: SwatchPairStyleKey<P>) -> SwatchPairStyle {
         let colors = &cx.tokens.color;
-        let (well, step, buttons_below) =
-            if key.rail { (RAIL_WELL, RAIL_STEP, true) } else { (cx.tokens.size.icon.lg, cx.tokens.size.icon.sm, false) };
+        let (well, step, buttons_below) = if key.rail {
+            // The two-column tool rail's width: a rail button and the control padding at its first column, a rail
+            // button and the tight gap at its second. The pair fills it with a 2:1 well and offset inside the outline,
+            // so a theme that resizes the rail resizes the pair.
+            let button = cx.tokens.size.rail.button - cx.tokens.space.gap.tight;
+            let rail = 2.0 * button + 2.0 * cx.tokens.space.pad.control + cx.tokens.space.gap.tight;
+            let usable = (rail - 2.0 * cx.tokens.stroke.thin).max(0.0);
+            (usable * 2.0 / 3.0, usable / 3.0, true)
+        } else {
+            (cx.tokens.size.icon.lg, cx.tokens.size.icon.sm, false)
+        };
         let round = cx.tokens.shape.wells == WellShape::Round;
         let radius = if round { UiTokens::corner(well / 2.0) } else { SwatchMetrics::of(cx).radius };
         SwatchPairStyle {
