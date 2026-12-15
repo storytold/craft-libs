@@ -148,7 +148,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     if self.lead.key.as_ref() != Some(&key) {
                         self.move_lead(at, LeadSource::Keys);
                     }
-                    focus::request_now(&cx.core.ctx, focus::FocusTarget::Id(cx.core.id));
+                    // A Click takes the focus where a press on the row does: a dropdown's options leave it on the
+                    // opener, so the pick gives the keys back to the field.
+                    if request.action == AccessAction::Focus || props.focus_on_press {
+                        focus::request_now(&cx.core.ctx, focus::FocusTarget::Id(cx.core.id));
+                    }
                     if request.action == AccessAction::Click {
                         if self.source.section_stop(at) && !self.source.selectable_section(at) {
                             self.events.push(CollectionEvent::Activate(key));

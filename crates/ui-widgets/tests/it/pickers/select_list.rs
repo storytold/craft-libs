@@ -128,6 +128,36 @@ fn tab_in_the_open_list_chooses_the_row_the_keys_reached_and_moves_on() {
     assert_ne!(fixture.focused_stop(), on_select, "and the focus moved on");
 }
 
+/// Regression (L-208): a click on a row of the list closed it with nothing focused, so Enter after the pick never
+/// reached the dialog's footer. The pick gives the focus back to the field, by the pointer and by the accessibility
+/// action alike.
+#[trial]
+fn a_click_on_a_row_of_the_list_gives_the_focus_back_to_the_field() {
+    let pick = |by_access: bool| {
+        let mut fixture = Fixture::story(&Story::new("select", select));
+        fixture.settle();
+        let field = fixture.by_label("Pick").expect("the select");
+        if by_access {
+            fixture.access(craft_ui::testing::focus::AccessActionKind::Click, &field).settle();
+        } else {
+            fixture.click(&field).settle();
+        }
+        let on_select = fixture.focused_stop();
+        assert!(on_select.is_some() && list_open(&mut fixture), "the click focuses the field and opens its list");
+        let two = fixture.by_label("Two").expect("the Two row");
+        if by_access {
+            fixture.access(craft_ui::testing::focus::AccessActionKind::Click, &two).settle();
+        } else {
+            fixture.click(&two).settle();
+        }
+        assert!(!list_open(&mut fixture), "the pick closes the list");
+        assert_eq!(value(&mut fixture), 2, "and keeps the row clicked");
+        fixture.focused_stop() == on_select
+    };
+    assert!(pick(false), "a pointer pick gives the focus back to the field");
+    assert!(pick(true), "an accessibility pick gives the focus back to the field");
+}
+
 /// A select over a Latin entry, the two Turkic capital i's and a Greek one.
 fn turkic(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let entries = [Entry::new(1u8, "Kitap"), Entry::new(2u8, "IRMAK"), Entry::new(3u8, "İSTANBUL"), Entry::new(4u8, "Ωμέγα")];
