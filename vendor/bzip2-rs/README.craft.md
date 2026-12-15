@@ -27,3 +27,6 @@ dependency is introduced.
 
 The direct path dependency in craft-zip is deliberate: consumers of a Git dependency
 do not inherit this workspace's Cargo patch table.
+
+`rustfmt.toml` makes `cargo fmt --all` use rustfmt's defaults for this crate
+instead of the workspace's formatting settings.

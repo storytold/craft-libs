@@ -116,6 +116,10 @@ pub struct SliderField<'a> {
     /// share one line for a row labelled by an enclosing `Field`.
     #[prop]
     layout: SliderFieldLayout,
+    /// The tooltip of both enabled controls, without a tooltip on their caption. While the row is enabled it takes
+    /// precedence over a tooltip set through `Common`, which is then not shown; a disabled row shows only its own.
+    #[prop(into)]
+    controls_tooltip: Option<crate::contract::Tooltip>,
     /// How positions along the slider's track map to values.
     #[prop]
     scale: SliderScale,
@@ -190,6 +194,9 @@ pub struct SliderField<'a> {
     /// A unit shown after the number, for a quantity with no `UnitKind` (a font axis).
     #[prop(into)]
     unit: Option<Label>,
+    /// Where the number field shows its unit, without changing the units it accepts in typed text.
+    #[prop]
+    unit_placement: UnitPlacement,
     /// Whether the part of the track before the thumb is filled.
     #[prop]
     fill: bool,
@@ -244,6 +251,8 @@ pub struct SliderField<'a> {
     out_of_range: Option<RangeAlert>,
     /// The field refused a typed entry that is not a number this pass, which `finish` reports.
     rejected: bool,
+    /// The number field's draft is no value this pass, which `finish` reports.
+    invalid: bool,
     /// The field's emptied entry of this pass, which `finish` reports.
     emptied: Option<RangeAlert>,
 }
@@ -258,6 +267,11 @@ pub struct SliderFieldOutput {
     pub out_of_range: Option<RangeAlert>,
     /// Enter committed text in the field that is not a number, in that pass; the value stays.
     pub rejected: bool,
+    /// The number field's codec cannot read the open draft, which applies no value. True from the input that makes
+    /// it unreadable and in every pass while it stays unreadable. Enter refuses it ([`Self::rejected`]). Hosts can
+    /// use this flag to drop a preview of typed numbers. False while no draft is open. See
+    /// [`NumberOutput::invalid`](crate::text::NumberOutput::invalid).
+    pub invalid: bool,
     /// The field's text was emptied and committed (Enter, Tab, focus loss), in that pass; the value stays. The alert
     /// words the field's range, with `typed` and `kept` the value kept.
     pub emptied: Option<RangeAlert>,
@@ -293,6 +307,7 @@ impl<'a> SliderField<'a> {
             range,
             numeric_range: None,
             layout: SliderFieldLayout::Stacked,
+            controls_tooltip: None,
             scale: SliderScale::Linear,
             number_codec: None,
             truncate_display: None,
@@ -312,6 +327,7 @@ impl<'a> SliderField<'a> {
             unit_kind: None,
             lengths: None,
             unit: None,
+            unit_placement: UnitPlacement::Inside,
             fill: true,
             track_face: None,
             thumb: SliderThumb::Round,
@@ -329,6 +345,7 @@ impl<'a> SliderField<'a> {
             field_size: Vec2::ZERO,
             out_of_range: None,
             rejected: false,
+            invalid: false,
             emptied: None,
         }
         .label(label)
@@ -384,6 +401,7 @@ impl<'a> SliderField<'a> {
             unit_kind: self.unit_kind,
             lengths: self.lengths,
             unit: self.unit.clone(),
+            unit_placement: self.unit_placement,
             fill: self.fill,
             thumb: self.thumb,
             reset: self.value.reset_value().copied(),
@@ -434,6 +452,7 @@ struct Look {
     unit_kind: Option<UnitKind>,
     lengths: Option<LengthUnits>,
     unit: Option<Label>,
+    unit_placement: UnitPlacement,
     fill: bool,
     thumb: SliderThumb,
     /// The reset value of the composite's own binding, which both children restore on a double click.
@@ -567,6 +586,7 @@ impl Look {
             // accessibility step is in the shown one; a pair with no scale shows the stored value, as the field does.
             let access_step = self.key_policy.and_then(ScalarKeyPolicy::amount).unwrap_or(0.0) * length_scale.unwrap_or(1.0);
             let field = NumberField::length(name.clone(), bind, lengths)
+                .unit_placement(self.unit_placement)
                 .range(typed_range)
                 .scrub_by_label()
                 .pointer_modifiers(self.pointer_modifiers)
@@ -580,6 +600,7 @@ impl Look {
         let step = self.field_step();
         let typed_decimals = self.typed_decimals.map(|places| places.min(12));
         let field = NumberField::new(name.clone(), bind)
+            .unit_placement(self.unit_placement)
             .range(typed_range)
             .round_trip_f32(self.round_trip_f32)
             .step(step)
@@ -751,6 +772,7 @@ impl Component for SliderField<'_> {
         // The parts are shown in the order they are read, which is their Tab order: the field's line comes first when
         // stacked, and the slider comes before the field on the inline line.
         // The group has no stop, so its tooltip, and with it the reason it is disabled, is carried by the first stop.
+        let controls_tip = self.controls_tooltip.as_ref().filter(|_| cx.resolved.enabled);
         let face = self.track_face.take();
         let bind = self.value.reborrow();
         let field_view = look.field(&name, shown, Some(bind.check_of()), look.length_scale(&cx.env));
@@ -795,21 +817,25 @@ impl Component for SliderField<'_> {
         let (typed, dragged) = match self.layout {
             // The label step puts the caption at the line's start and the field in the number cell at its end.
             SliderFieldLayout::Stacked => {
-                let field_view = match cx.resolved.tooltip {
+                let field_view = match controls_tip.or(cx.resolved.tooltip) {
                     Some(tooltip) => field_view.tooltip(tooltip.clone()),
                     None => field_view,
+                };
+                let slider = match controls_tip {
+                    Some(tooltip) => slider.tooltip(tooltip.clone()),
+                    None => slider,
                 };
                 let typed = ui.labelled("field", place(field), name.clone(), SideLabel::new().layout(FieldLayout::Line).scrub(true), field_view);
                 (typed, ui.child("slider", place(track), slider))
             }
             SliderFieldLayout::Inline => {
-                let slider = match cx.resolved.tooltip {
+                let slider = match controls_tip.or(cx.resolved.tooltip) {
                     Some(tooltip) => slider.tooltip(tooltip.clone()),
                     None => slider,
                 };
                 // The number field the label focuses shows the tooltip too while enabled. Disabled, the slider alone
                 // carries the reason and stays the one Tab stop.
-                let field_view = match cx.resolved.tooltip {
+                let field_view = match controls_tip.or(cx.resolved.tooltip) {
                     Some(tooltip) if cx.resolved.enabled => field_view.tooltip(tooltip.clone()),
                     _ => field_view,
                 };
@@ -829,6 +855,7 @@ impl Component for SliderField<'_> {
         }
         self.out_of_range = typed.out_of_range.clone();
         self.rejected = typed.rejected;
+        self.invalid = typed.invalid;
         self.emptied = typed.emptied.clone();
         let start = *self.range.start();
         cx.adopt(&typed, &start, |value, mine| {
@@ -849,7 +876,13 @@ impl Component for SliderField<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> SliderFieldOutput {
-        SliderFieldOutput { edit: cx.edit_response(), out_of_range: self.out_of_range, rejected: self.rejected, emptied: self.emptied }
+        SliderFieldOutput {
+            edit: cx.edit_response(),
+            out_of_range: self.out_of_range,
+            rejected: self.rejected,
+            invalid: self.invalid,
+            emptied: self.emptied,
+        }
     }
 }
 
