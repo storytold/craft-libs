@@ -758,7 +758,7 @@ impl Component for MenuItem<'_> {
         // A disabled row is never active.
         let (active, active_highlight) = level.row_activity(cx.id);
         self.active = enabled && active;
-        self.active_highlight = enabled && active_highlight;
+        self.active_highlight = enabled && (active_highlight || (!self.submenu && cx.opening_drag_over()));
         // A crossed row waits for the rest to end: one pass when it does.
         if hovered && heading && rested < AIM_REST {
             frame::request_repaint_after(&ctx, AIM_REST - rested);

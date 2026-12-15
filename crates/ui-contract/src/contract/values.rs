@@ -476,7 +476,9 @@ impl<T: Value> BindMut<'_, T> {
         matches!(self.source, SourceMut::Kept)
     }
 
-    pub(crate) fn is_given(&self) -> bool {
+    /// Whether the caller owns writes to this binding.
+    #[doc(hidden)]
+    pub fn is_given(&self) -> bool {
         matches!(self.source, SourceMut::Given(_))
     }
 

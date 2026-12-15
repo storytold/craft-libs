@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use craft_behavior::{Axis, EditEvent, Metrics, Mixed, PartKey, Proposal, Sense};
 use craft_theme::{
-    Mix as _, Stateful, Variant,
+    Mix as _, Rgba, Stateful, Variant, contrast_ratio, non_text_contrast_min,
     variant::{Emphasis, Tone},
 };
 use craft_ui::contract::{Access, Bind, Common, Component, Cx, MeasureCx, Name, Numeric, PaintUi, PartsCx, Props, Role, Styled as _, WordSetCx as _};
@@ -35,15 +35,16 @@ pub struct LevelMeterStyle {
     #[style(metrics)]
     metrics: Metrics,
     track: TrackLook,
-    /// The zone tones: their rest looks, since a reading shows the same under the pointer as away from it.
-    good: StyleColor,
-    warn: StyleColor,
-    bad: StyleColor,
+    /// The zone tones, each against the well: their rest looks in every enabled state, since a reading shows the same
+    /// under the pointer as away from it.
+    good: Stateful<StyleColor>,
+    warn: Stateful<StyleColor>,
+    bad: Stateful<StyleColor>,
     thin: f32,
     /// The app's meter look ([`MeterLook`]).
     look: MeterLook,
-    /// What the video look's good zone darkens toward at the floor: the shadow's ink, opaque, in either mode.
-    shade: StyleColor,
+    /// The video and desk looks' shaded good tone at the floor, checked against the same well.
+    floor: Stateful<StyleColor>,
 }
 
 /// How meters and meter bridges draw, app-wide. An app sets it once at its root (`RootEnv::values`).
@@ -111,16 +112,43 @@ impl Component for LevelMeter<'_> {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: LevelMeterStyleKey) -> LevelMeterStyle {
-        let fill = |tone| cx.with_variant(Variant::look(Emphasis::Solid, tone)).variant_look().fill.off.rest;
+        // A reading shows the same under the pointer as away from it: every enabled state takes the rest look.
+        let fill = |tone| {
+            let mut fill = craft_ui::display::bar_fill(&cx.with_variant(Variant::look(Emphasis::Solid, tone)));
+            fill.off.hover = fill.off.rest;
+            fill.off.pressed = fill.off.rest;
+            fill
+        };
+        let good = fill(Tone::Good);
+        let look = cx.env::<MeterLook>();
+        let mut floor = good.clone();
+        if matches!(look, MeterLook::Video | MeterLook::Desk) {
+            // On a dark well the usual shadow can hide the bottom of the bar. Back off in the same
+            // increments as the gradient, keeping the corrected green if no shade passes.
+            let well = cx.tokens.color.surface.sunken;
+            let minimum = non_text_contrast_min(cx.contrast());
+            let shadow = cx.color(cx.tokens.color.surface.shadow.with_alpha(u8::MAX));
+            let states = &mut floor.off;
+            states.disabled = states.disabled.mix(shadow, SHADE_AT_FLOOR);
+            for ink in [&mut states.rest, &mut states.hover, &mut states.pressed] {
+                for step in (1..=SHADE_STEPS).rev() {
+                    let shaded = ink.mix(shadow, SHADE_AT_FLOOR * step as f32 / SHADE_STEPS as f32);
+                    if contrast_ratio(Rgba::from(shaded.egui()), well) >= minimum {
+                        *ink = shaded;
+                        break;
+                    }
+                }
+            }
+        }
         LevelMeterStyle {
             metrics: Metrics::new(),
             track: craft_ui::display::bar_track(cx),
-            good: fill(Tone::Good),
+            good,
             warn: fill(Tone::Warn),
             bad: fill(Tone::Bad),
             thin: cx.tokens.stroke.thin,
-            look: cx.env::<MeterLook>(),
-            shade: cx.color(cx.tokens.color.surface.shadow.with_alpha(u8::MAX)),
+            look,
+            floor,
         }
     }
 
@@ -189,7 +217,7 @@ impl Component for LevelMeter<'_> {
             } else {
                 self.clip_light.is_some_and(|threshold| self.peak.is_some_and(|peak| peak >= threshold))
             };
-            let color = if lit { cx.style.bad } else { cx.resolve(&cx.style.track.unfilled) };
+            let color = if lit { cx.resolve(&cx.style.bad) } else { cx.resolve(&cx.style.track.unfilled) };
             draw.fill(&PaintShape::Rect(cell, CornerRadius::ZERO), color);
         }
         if !self.in_well {
@@ -223,29 +251,45 @@ impl Component for LevelMeter<'_> {
             if b <= a {
                 continue;
             }
-            let top = *color;
+            let top = cx.resolve(color);
             // The zones that shade: the zone's extent and its floor tone. Video shades the good zone alone, from a darker
             // good tone; Desk shades every zone, the warn zone from the good tone and the bad zone from the warn tone.
             let shaded = match (cx.style.look, zone) {
-                (MeterLook::Video | MeterLook::Desk, 0) => Some((0.0, warn_top, top.mix(cx.style.shade, SHADE_AT_FLOOR))),
-                (MeterLook::Desk, 1) => Some((warn_top, bad_top, cx.style.good)),
-                (MeterLook::Desk, _) => Some((bad_top, 1.0, cx.style.warn)),
+                (MeterLook::Video | MeterLook::Desk, 0) => Some((0.0, warn_top, cx.resolve(&cx.style.floor))),
+                (MeterLook::Desk, 1) => Some((warn_top, bad_top, cx.resolve(&cx.style.good))),
+                (MeterLook::Desk, _) => Some((bad_top, 1.0, cx.resolve(&cx.style.warn))),
                 (MeterLook::Standard | MeterLook::Video, _) => None,
             };
-            let Some((from_zone, to_zone, floor)) = shaded else {
+            if let Some((from_zone, to_zone, floor)) = shaded {
+                // The zone shades in `SHADE_STEPS` strips over its whole extent, from its floor tone up to its own tone
+                // at its top, filled up to `b`, so a partly filled zone ends in the tone its level reaches.
+                let whole = (to_zone - from_zone).max(f32::EPSILON);
+                let steps = (((b - from_zone) / whole * SHADE_STEPS as f32).ceil().max(1.0) as usize).min(SHADE_STEPS);
+                for step in 0..steps {
+                    let from = (from_zone + whole * step as f32 / SHADE_STEPS as f32).max(a);
+                    let to = (from_zone + whole * (step + 1) as f32 / SHADE_STEPS as f32).min(b);
+                    if to > from {
+                        let ink = floor.mix(top, ((to - from_zone) / whole).clamp(0.0, 1.0));
+                        draw.fill(&PaintShape::Rect(span(from, to), CornerRadius::ZERO), ink);
+                    }
+                }
+            } else {
                 draw.fill(&PaintShape::Rect(span(a, b), CornerRadius::ZERO), top);
-                continue;
-            };
-            // The zone shades in `SHADE_STEPS` strips over its whole extent, from its floor tone up to its own tone at
-            // its top, filled up to `b`, so a partly filled zone ends in the tone its level reaches.
-            let whole = (to_zone - from_zone).max(f32::EPSILON);
-            let steps = (((b - from_zone) / whole * SHADE_STEPS as f32).ceil().max(1.0) as usize).min(SHADE_STEPS);
-            for step in 0..steps {
-                let from = (from_zone + whole * step as f32 / SHADE_STEPS as f32).max(a);
-                let to = (from_zone + whole * (step + 1) as f32 / SHADE_STEPS as f32).min(b);
-                if to > from {
-                    let ink = floor.mix(top, ((to - from_zone) / whole).clamp(0.0, 1.0));
-                    draw.fill(&PaintShape::Rect(span(from, to), CornerRadius::ZERO), ink);
+            }
+            // Adjacent hues can look alike. Notch the leading edge of each
+            // reached threshold, deeper for danger. Leave the level and the
+            // full-width peak line readable even in a narrow channel.
+            if zone > 0 && a > 0.0 && cx.resolved.enabled {
+                let length = if horizontal { bar.width() } else { bar.height() };
+                if length > 0.0 {
+                    let mut notch = span(a, (a + cx.style.thin / length).min(b));
+                    let depth = zone as f32 / 3.0;
+                    if horizontal {
+                        notch.set_height(bar.height() * depth);
+                    } else {
+                        notch.set_width(bar.width() * depth);
+                    }
+                    draw.fill(&PaintShape::Rect(notch, CornerRadius::ZERO), cx.resolve(&cx.style.track.unfilled));
                 }
             }
         }
@@ -254,8 +298,8 @@ impl Component for LevelMeter<'_> {
             if length > 0.0 {
                 let at = share(peak).max((cx.style.thin / length).min(1.0));
                 let width = (cx.style.thin / length).min(at);
-                let color = if peak > self.peak_danger { cx.style.bad } else { cx.style.warn };
-                draw.fill(&PaintShape::Rect(span(at - width, at), CornerRadius::ZERO), color);
+                let color = if peak > self.peak_danger { &cx.style.bad } else { &cx.style.warn };
+                draw.fill(&PaintShape::Rect(span(at - width, at), CornerRadius::ZERO), cx.resolve(color));
             }
         }
     }

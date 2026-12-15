@@ -710,9 +710,7 @@ impl Component for SelectionOutline<'_> {
                 return;
             }
             if whole(shift.x) && whole(shift.y) {
-                let mut moved = (*kept.shapes).clone();
-                moved.iter_mut().for_each(|shape| shape.translate(shift));
-                kept.shapes = Arc::new(moved);
+                Arc::make_mut(&mut kept.shapes).iter_mut().for_each(|shape| shape.translate(shift));
                 kept.centre = centre;
                 return;
             }

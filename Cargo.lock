@@ -2434,6 +2434,7 @@ dependencies = [
 name = "craft-develop"
 version = "0.1.0"
 dependencies = [
+ "craft-cms",
  "craft-color",
  "craft-color-transform",
  "craft-crop-geom",
@@ -3337,6 +3338,7 @@ dependencies = [
  "craft-settings",
  "craft-tracked",
  "craft-ui-macros",
+ "craft-win32",
  "craft-xml",
  "egui",
  "global-hotkey",
@@ -3377,6 +3379,7 @@ name = "craft-layers"
 version = "0.1.0"
 dependencies = [
  "craft-behavior",
+ "craft-host",
  "craft-i18n",
  "craft-keymap",
  "craft-theme",

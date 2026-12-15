@@ -74,6 +74,12 @@ impl WindowHost {
         pass::current_viewport(&self.ctx)
     }
 
+    /// The number of the root window's frame, which a child window's pass shares.
+    #[doc(hidden)]
+    pub fn root_frame(&self) -> u64 {
+        pass::root_frame_nr(&self.ctx)
+    }
+
     /// The shell as the running viewport sees it.
     pub fn shell(&self) -> ShellInfo {
         shell_of(&self.ctx, pass::current_viewport(&self.ctx))
@@ -406,10 +412,9 @@ impl WindowHost {
         PerViewport::<Record>::with_existing(&self.ctx, key, |record| record.opener.filter(|_| record.lifted)).flatten().unwrap_or(key)
     }
 
-    /// Whether a text field has the keys in [`key_window`](Self::key_window), as its last pass ended: the focused
-    /// stop types text, or egui focus is on a text edit the app drew itself.
+    /// Whether a text field has the keys in [`key_window`](Self::key_window), as its last pass ended.
     pub fn typing(&self) -> bool {
-        crate::runtime::focus::typing(&self.ctx, self.key_window())
+        crate::runtime::focus::typing_in_field(&self.ctx, self.key_window())
     }
 
     /// The window a native menu's key equivalent goes to as a key press: the [`key_window`](Self::key_window), except
@@ -430,6 +435,15 @@ impl WindowHost {
     pub fn placement(&self, viewport: ViewportId, previous: Option<Placement>) -> Option<Placement> {
         let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;
         placement_of(&self.ctx, &super::viewport::at_known(&self.ctx, viewport, facts), previous)
+    }
+
+    /// The placement after the child's changed geometry is recorded, without overlaying commands queued earlier
+    /// in this root frame. Unchanged report axes retain their known values. Used to merge app edits with new OS
+    /// geometry before correcting commands already sent in this frame.
+    #[doc(hidden)]
+    pub fn observed_placement(&self, viewport: ViewportId, previous: Option<Placement>) -> Option<Placement> {
+        let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;
+        placement_of(&self.ctx, &super::viewport::at_recorded(&self.ctx, viewport, facts, false), previous)
     }
 
     /// The connected monitors, in desktop pixels; none where the platform does not list them.
@@ -465,6 +479,24 @@ impl WindowHost {
         }
         sent &= act(&self.ctx, viewport, WindowAction::SetOuterPosition(outer.min));
         sent & act(&self.ctx, viewport, WindowAction::SetInnerSize(inner))
+    }
+
+    /// After `viewport`'s pass, sends its window to position `pos` and inner size `size`, within its size limits, where
+    /// they differ from its known place with the latest position and size sent in this root frame. `None` skips that
+    /// value. The host skips both while the window is minimized, maximized or full screen, or during a move gesture.
+    /// Returns the clamped size even when no size command goes out, or `None` if `size` was omitted.
+    #[doc(hidden)]
+    pub fn keep_merged(&self, viewport: ViewportId, pos: Option<Pos2>, size: Option<Vec2>) -> Option<Vec2> {
+        self.keep_merged_with_status(viewport, pos, size).1
+    }
+
+    /// Like [`Self::keep_merged`], returning whether all requested geometry was accepted alongside the clamped size.
+    /// An unknown or held window returns false. A request for a supported value the window already has succeeds
+    /// without a command. On a backend without window positions, a position request returns false and any requested
+    /// size is handled independently.
+    #[doc(hidden)]
+    pub fn keep_merged_with_status(&self, viewport: ViewportId, pos: Option<Pos2>, size: Option<Vec2>) -> (bool, Option<Vec2>) {
+        super::viewport::keep_merged(&self.ctx, viewport, pos, size)
     }
 
     /// The viewport of the container `id` while its window is open.
