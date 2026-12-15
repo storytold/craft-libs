@@ -523,8 +523,10 @@ impl Writer {
         // Compare after restoring regular bold: a bare `\b` also changes the fallback for
         // complex-script bold when the current run has no explicit override.
         let bold_cs = |f: &Fmt| f.extra.as_ref().and_then(|x| x.bold_cs);
-        let explicit = bold_cs(old).is_some() || bold_cs(cur).is_some();
-        let (old_ab, cur_ab) = if explicit { (bold_cs(old).unwrap_or(old.bold), bold_cs(cur).unwrap_or(old.bold)) } else { (false, false) };
+        // `char_ctl` omits `\ab0` when the current run is not bold; match what it actually writes.
+        let cur_ab_serialized = bold_cs(cur).filter(|&b| b || cur.bold);
+        let explicit = bold_cs(old).is_some() || cur_ab_serialized.is_some();
+        let (old_ab, cur_ab) = if explicit { (bold_cs(old).unwrap_or(old.bold), cur_ab_serialized.unwrap_or(old.bold)) } else { (false, false) };
         let flags = [
             (old.bold, cur.bold, "\\b", "\\b0"),
             (old_ab, cur_ab, "\\ab", "\\ab0"),

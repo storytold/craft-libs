@@ -2999,6 +2999,25 @@ fn ab_after_ltrch_is_the_latin_font_of_a_right_to_left_run() {
     assert_eq!(props(6).1, Some(true), "\\ab after \\rtlch is");
 }
 
+#[test]
+fn complex_script_bold_off_in_old_bold_survives_when_current_omits_ab0() {
+    use craft_wordmodel::props::{CharProps, PropChange};
+    use craft_wordmodel::{Revision, RevisionKind};
+
+    let old = CharProps { bold: Some(true), bold_cs: Some(false), ..Default::default() };
+    let cp = CharProps { bold: Some(false), bold_cs: Some(false), fmt_change: PropChange::boxed(0, old), ..Default::default() };
+    let doc =
+        doc_with(vec![craft_wordmodel::Paragraph::with_text("عربي", cp)], vec![Revision::new(RevisionKind::Format, "Alice", "2024-03-15T10:30:00Z")]);
+    let rtf = export(&doc);
+    assert!(rtf.contains("{\\*\\oldcprops \\b\\ab0"), "{rtf}");
+
+    let back = import(rtf.as_bytes()).unwrap();
+    let back_cp = doc_paras(&back)[0].props_of_char(0);
+    let change = back_cp.fmt_change.as_deref().expect("formatting change read back");
+    assert_eq!(change.old.bold, Some(true));
+    assert_eq!(change.old.bold_cs, Some(false));
+}
+
 /// Widow control is off unless the file asks for it: `\widowctrl` or `\widctlpar` turn it on
 /// and `\nowidctlpar` turns it back off, instead of every paragraph importing as on (#7098).
 #[test]
