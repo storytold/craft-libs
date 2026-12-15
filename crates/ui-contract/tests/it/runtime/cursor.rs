@@ -204,42 +204,63 @@ fn anchor_selection_fills_only_the_selected_square() {
 
 /// The compact badge has crisp outer edges, and a thick theme stroke leaves an unselected square hollow.
 #[trial]
-fn compact_anchor_selection_badges_keep_their_hole_and_crisp_edge() {
+fn anchor_selection_badges_keep_their_hole_and_crisp_edge_when_scaled() {
     use craft_theme::SizeValue;
     use craft_ui::primitives::DrawingCursorLook;
     use craft_ui::runtime::cursor::ToolCursorSize;
 
-    for (thin, zoom) in [(1.0, 1.0), (8.0, 1.0), (1.0, 0.5), (1.0, 0.25)] {
-        let mut frames = frames(linux(), 1.0);
-        let mut root = RootEnv::new().scale(Scale::new(zoom)).cursor_follows_zoom(true);
-        Arc::make_mut(&mut root.sizes).all.insert("stroke.thin".into(), SizeValue::Number(thin));
-        root.values.set(DrawingCursorLook::Monochrome);
-        root.values.set(ToolCursorSize::Compact);
-        frames.root(root);
-        frames.frame(Vec::new(), |_| {});
-        let unselected = painted(&mut frames, PaintedCursor::anchor_selection(false)).image.unwrap();
-        let selected = painted(&mut frames, PaintedCursor::anchor_selection(true)).image.unwrap();
-        let mut interior = 0;
-        for y in 0..i32::from(selected.size[1]) {
-            for x in 0..i32::from(selected.size[0]) {
-                let before = pixel(&unselected, x, y);
-                let after = pixel(&selected, x, y);
-                if before == [255; 4] && after == [0, 0, 0, 255] {
-                    interior += 1;
+    for size in [ToolCursorSize::Standard, ToolCursorSize::Compact] {
+        for (thin, zoom) in [(1.0, 1.0), (8.0, 1.0), (1.0, 0.5), (1.0, 0.25)] {
+            let mut frames = frames(linux(), 1.0);
+            let mut root = RootEnv::new().scale(Scale::new(zoom)).cursor_follows_zoom(true);
+            Arc::make_mut(&mut root.sizes).all.insert("stroke.thin".into(), SizeValue::Number(thin));
+            root.values.set(DrawingCursorLook::Monochrome);
+            root.values.set(size);
+            frames.root(root);
+            frames.frame(Vec::new(), |_| {});
+            let unselected = painted(&mut frames, PaintedCursor::anchor_selection(false)).image.unwrap();
+            let selected = painted(&mut frames, PaintedCursor::anchor_selection(true)).image.unwrap();
+            let mut interior = 0;
+            for y in 0..i32::from(selected.size[1]) {
+                for x in 0..i32::from(selected.size[0]) {
+                    let before = pixel(&unselected, x, y);
+                    let after = pixel(&selected, x, y);
+                    if before == [255; 4] && after == [0, 0, 0, 255] {
+                        interior += 1;
+                    }
                 }
             }
-        }
-        assert!(interior > 0, "stroke {thin}, zoom {zoom}: selection fills the square");
+            assert!(interior > 0, "{size:?}, stroke {thin}, zoom {zoom}: selection fills the square");
 
-        // The default-size arrow stops well left of the outer edge of the badge.
-        if thin == 1.0 {
-            let edge = (0..selected.size[0]).rev().find(|&x| (0..selected.size[1]).any(|y| alpha(&selected, x, y) > 0)).unwrap();
-            assert!(
-                (0..selected.size[1]).all(|y| matches!(alpha(&selected, edge, y), 0 | 255)),
-                "zoom {zoom}: the right badge edge lies between pixels"
-            );
+            // The default-size arrow stops well left of the outer edge of the badge.
+            if thin == 1.0 {
+                let edge = (0..selected.size[0]).rev().find(|&x| (0..selected.size[1]).any(|y| alpha(&selected, x, y) > 0)).unwrap();
+                assert!(
+                    (0..selected.size[1]).all(|y| matches!(alpha(&selected, edge, y), 0 | 255)),
+                    "{size:?}, zoom {zoom}: the right badge edge lies between pixels"
+                );
+            }
         }
     }
+}
+
+/// A translucent square keeps its own ink opacity, independent of the white halo around it.
+#[trial]
+fn anchor_selection_badges_keep_their_themed_opacity() {
+    let json = br##"{
+        "schema":"craft-design-theme","schema_version":1,"id":"trial.cursor-alpha","name":"Cursor alpha",
+        "seeds":{"neutral":"#535353","accent":"#78ADF6","status":{
+            "good":"#85DC6A","warn":"#E8B046","bad":"#FF8080","info":"#96B6E9"
+        }},
+        "dark":{"overlay.cursor":"#FFFFFF","overlay.halo":"#00000080"}
+    }"##;
+    let theme = Arc::new(format::parse(json).expect("the cursor colors form a valid theme").theme);
+    let mut frames = frames(linux(), 2.0);
+    frames.root(RootEnv::new().library_theme(theme).mode(ModeChoice::Dark));
+    let selected = painted(&mut frames, PaintedCursor::anchor_selection(true)).image.unwrap();
+    let [hx, hy] = selected.hotspot.map(i32::from);
+    let ink = pixel(&selected, hx + 26, hy + 30);
+    assert!((126..=130).contains(&ink[3]), "the square uses the halo alpha once: {ink:?}");
 }
 
 /// Sa-9 (4): a shell that cannot set the system cursor (Wayland with no cursor theme, where a hidden pointer never

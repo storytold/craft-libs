@@ -53,6 +53,11 @@ impl Fit {
         self.pixels / scale
     }
 
+    /// Fit straight filled edges without changing the standard cursor's point size.
+    pub(super) fn standard_edges(scale: f32) -> Option<Self> {
+        (scale.is_finite() && scale > 0.0).then_some(Self { pixels: scale, hairline: 1.0 })
+    }
+
     /// One fitted device pixel in art points.
     pub(super) fn pixel(self) -> f32 {
         self.pixels.recip()

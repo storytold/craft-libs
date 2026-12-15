@@ -56,7 +56,10 @@ pub(crate) fn is_compact(env: &Env, cursor: &PaintedCursor) -> bool {
 pub(crate) fn sized_art(env: &Env, cursor: &PaintedCursor, closed: bool, factor: f32, scale: f32) -> Art {
     let fit = if is_compact(env, cursor) { Fit::of(cursor, scale * factor, env.tokens.stroke.thin) } else { None };
     match fit {
-        Some(fit) => art_of(env, cursor, closed, false, Some(fit)).moved(fit.shift()).scaled(fit.factor(scale)),
+        Some(fit) => art_of(env, cursor, closed, false, Some(fit), None).moved(fit.shift()).scaled(fit.factor(scale)),
+        None if matches!(cursor, PaintedCursor::AnchorSelection { .. }) => {
+            art_of(env, cursor, closed, false, None, Fit::standard_edges(scale * factor)).scaled(factor)
+        }
         None => pointer_art(env, cursor, closed, false).scaled(factor),
     }
 }
@@ -65,11 +68,11 @@ pub(crate) fn sized_art(env: &Env, cursor: &PaintedCursor, closed: bool, factor:
 /// and badge without its ring. The ghost paints it and the window's cursor image is rasterised from it, so both look the
 /// same.
 pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool) -> Art {
-    art_of(env, cursor, closed, marks_only, None)
+    art_of(env, cursor, closed, marks_only, None, None)
 }
 
 /// [`pointer_art`], its hairlines and straight edges on the pixels of `fit` when there is one.
-fn art_of(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool, fit: Option<Fit>) -> Art {
+fn art_of(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool, fit: Option<Fit>, badge_fit: Option<Fit>) -> Art {
     let overlay = &env.tokens.color.overlay;
     let monochrome = env.values.get::<DrawingCursorLook>() == DrawingCursorLook::Monochrome;
     let cross = matches!(cursor, PaintedCursor::Crosshair | PaintedCursor::PointerTool { pointer: PointerGlyph::Crosshair, .. });
@@ -174,7 +177,7 @@ fn art_of(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool, fit
         PaintedCursor::IBeam => i_beam_pointer(&pen),
         PaintedCursor::Locator => locator(&pen),
         PaintedCursor::Arrow { hollow, toward, .. } => arrow(&pen, *hollow, *toward),
-        PaintedCursor::AnchorSelection { selected, .. } => anchor_selection(&pen, *selected),
+        PaintedCursor::AnchorSelection { selected, .. } => anchor_selection(&pen, *selected, fit.or(badge_fit)),
         PaintedCursor::BlackArrow => arrow(&pen, false, None),
         PaintedCursor::PathText { start, end, .. } => path_text(&pen, *start, *end),
         PaintedCursor::PointerTool { pointer, icon, badge, .. } => {
@@ -800,13 +803,13 @@ pub(crate) fn arrow(pen: &Pen, hollow: bool, toward: Option<Vec2>) {
 }
 
 /// The anchor badge keeps its own fill while the arrow uses the hollow pointer's colors.
-fn anchor_selection(pen: &Pen, selected: bool) {
+fn anchor_selection(pen: &Pen, selected: bool, badge_fit: Option<Fit>) {
     arrow(pen, true, None);
     let square = Rect::from_min_size(Pos2::new(11.0, 13.0), Vec2::splat(5.0));
     let border = pen.thin.min(square.width() * 0.25);
     // Fit the square and border together so an unselected badge keeps at least one
     // interior pixel when the cursor follows a small interface zoom.
-    let (square, border) = if let Some(fit) = pen.fit {
+    let (square, border) = if let Some(fit) = badge_fit {
         let pixel = fit.pixel();
         let side = (square.width() / pixel).round().max(3.0);
         let border = (border / pixel).round().clamp(1.0, ((side - 1.0) * 0.5).floor()) * pixel;
@@ -815,10 +818,17 @@ fn anchor_selection(pen: &Pen, selected: bool) {
     } else {
         (square, border)
     };
-    pen.push(Mark::Block(square.expand(border), pen.fill));
-    pen.push(Mark::Block(square, pen.halo));
-    if !selected {
-        pen.push(Mark::Block(square.shrink(border), pen.fill));
+    // The three regions meet without stacking their theme colors. A translucent
+    // border or interior should keep its own opacity.
+    let outline = |rect: Rect| [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()].map(|point| point.to_vec2()).to_vec();
+    let ring = |outer: Rect, inner: Rect, color| pen.push(Mark::Solid(vec![outline(outer)], vec![outline(inner)], color));
+    ring(square.expand(border), square, pen.fill);
+    if selected {
+        pen.push(Mark::Block(square, pen.halo));
+    } else {
+        let inside = square.shrink(border);
+        ring(square, inside, pen.halo);
+        pen.push(Mark::Block(inside, pen.fill));
     }
 }
 
