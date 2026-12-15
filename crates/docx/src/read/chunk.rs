@@ -97,6 +97,9 @@ impl Reader<'_> {
         let unlisted = nested.total.saturating_sub(list_len);
         self.doc.missing_pictures.add_unlisted(&part, unlisted);
         self.doc.missing_pictures.truncated |= nested.truncated;
+        // A chunk is a story of its own, so a range field it leaves open ends with it: drop its
+        // unpaired markers now, or the host would pair one with a field's end round the chunk.
+        doc.balance_field_ranges();
         let mut blocks = self.doc.adopt_blocks(doc, keep, &mut self.next_perm);
         // Bookmarks and comment marks read before the chunk stay before it.
         self.flush_pending_before(sc, out, &mut blocks);
