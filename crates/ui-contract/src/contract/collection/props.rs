@@ -69,6 +69,25 @@ pub enum RowPreview {
     None,
 }
 
+/// The rows of a collection side by side at their ideal widths, as the last measure of its largest row found them:
+/// what `Collection::ideal_width` reads for a collection whose rows stand in a line (a tab strip). Zero before a
+/// measure, and for a collection that does not measure its items (`Collection::measures_items`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct Line {
+    /// The rows' ideal widths added up, with no room between them.
+    pub run: f32,
+    /// How many rows the run holds.
+    pub count: usize,
+}
+
+impl Line {
+    /// `count` rows whose ideal widths add up to `run`.
+    pub const fn new(run: f32, count: usize) -> Self {
+        Line { run, count }
+    }
+}
+
 /// How the user may reorder items.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]

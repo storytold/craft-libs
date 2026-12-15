@@ -68,8 +68,8 @@ pub use body::{WindowKeys, pad_of};
 pub use collection::{
     ActivateOn, BarZoom, CollectionEvent, CollectionProps, CollectionResponse, ColumnAlign, ColumnEvent, ColumnKind, ColumnLayout, ColumnRemove,
     ColumnRequest, ColumnSort, ColumnSpec, ContextMenuRequest, DragPayload, DragScope, DragSelection, DropAt, DropKind, DropPayload, DropPlace,
-    EdgePress, HeaderMenuRequest, HoverKeys, HoverLead, ItemKeys, LeadOnOpen, LeadSource, ListDrag, OpenChange, PendingDrop, Rename, ReorderMove,
-    ReorderRule, RowHeight, RowPressed, RowPreview, RowState, SelectMode, ShownRow, SpaceAction, ToggleColumn, ToggleEdit,
+    EdgePress, HeaderMenuRequest, HoverKeys, HoverLead, ItemKeys, LeadOnOpen, LeadSource, Line, ListDrag, OpenChange, PendingDrop, Rename,
+    ReorderMove, ReorderRule, RowHeight, RowPressed, RowPreview, RowState, SelectMode, ShownRow, SpaceAction, ToggleColumn, ToggleEdit,
 };
 #[doc(hidden)]
 pub use container::InBar;
@@ -773,9 +773,9 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
 
     /// The width the collection asks for when it takes its width from its content, over its widest row: a grid of
     /// cards asks for its declared number of columns. 0 asks for nothing. `item` is as `item_layout_in_room` gets it;
-    /// `line` is the ideal widths of all the rows added up, for a collection whose rows stand side by side (measured
-    /// with `measures_items`, else 0).
-    fn ideal_width(&self, _item: Option<Vec2>, _line: f32, _cx: &StyleCx<'_>) -> f32 {
+    /// `line` is the rows side by side, their ideal widths added up and their count, for a collection whose rows
+    /// stand in a line (measured with `measures_items`, else empty).
+    fn ideal_width(&self, _item: Option<Vec2>, _line: Line, _cx: &StyleCx<'_>) -> f32 {
         0.0
     }
 

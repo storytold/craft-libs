@@ -452,6 +452,32 @@ fn an_even_text_strip_gives_its_tabs_one_width_with_centred_labels() {
     );
 }
 
+/// An even strip in a host sized from its content (journey 10's editor window) asks for every tab at the widest tab's
+/// width with the gaps between them, so all its pages show and none goes to the overflow menu (L-216).
+#[trial]
+fn an_even_strip_in_a_content_sized_host_shows_every_tab() {
+    use craft_ui::contract::{Props as _, ShowContainer as _, Sizing};
+    use craft_ui::layout_components::Row;
+    use craft_ui::tabs::TabWidth;
+    const PAGES: [&str; 5] = ["General", "Audio", "Recording and monitoring", "Files", "Keys"];
+    let mut fixture = Fixture::new(|ui| {
+        Row::new().sizing(Sizing::Content).show(ui, |ui, _| {
+            let keys = [0_usize, 1, 2, 3, 4];
+            let source = keyed(&keys, |key: &usize| *key);
+            let strip = TabStrip::new("Pages").kind(TabKind::Text).width(TabWidth::Even).shown(0);
+            let _ = strip.show_items(ui, &source, &mut |key, _| Tab::new(PAGES[*key]));
+        });
+    });
+    fixture.room(egui::vec2(1200.0, 100.0)).settle();
+    let strip = fixture.by_role(Role::TAB_LIST).first().map(|node| node.rect).expect("the strip's node");
+    assert!(strip.width() < 1200.0 - 1.0, "the host takes its width from the strip, not the room: {strip:?}");
+    assert!(fixture.by_label("More tabs").is_none(), "no tab goes to the overflow menu");
+    for page in PAGES {
+        let tab = fixture.by_label(page).unwrap_or_else(|| panic!("the tab {page:?} shows")).rect;
+        assert!(strip.expand(0.5).contains_rect(tab), "the tab {page:?} lies whole inside the strip: {tab:?} in {strip:?}");
+    }
+}
+
 /// A focused strip whose lead tab the overflow menu holds rings the strip, so the focus still shows.
 #[trial]
 fn a_focused_strip_whose_lead_tab_is_hidden_rings_the_strip() {

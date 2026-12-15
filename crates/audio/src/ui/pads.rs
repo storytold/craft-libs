@@ -340,7 +340,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for PadGrid<'_, K>
         TileLayout::new(source, width, vec2(pad_width, height), gap).in_columns(columns).nav(TileNav::Bounded)
     }
 
-    fn ideal_width(&self, _item: Option<Vec2>, _line: f32, cx: &StyleCx<'_>) -> f32 {
+    fn ideal_width(&self, _item: Option<Vec2>, _line: craft_ui::contract::Line, cx: &StyleCx<'_>) -> f32 {
         let (least, gap) = pad_sizes(cx);
         row_width(self.column_count(), least, gap)
     }

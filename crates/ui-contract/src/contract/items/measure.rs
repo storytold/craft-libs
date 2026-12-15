@@ -4,7 +4,7 @@
 use super::ItemsHooks;
 use super::{header, rows};
 use crate::contract::body::EnvFacts;
-use crate::contract::collection::{CollectionProps, RowState};
+use crate::contract::collection::{CollectionProps, Line, RowState};
 use crate::contract::run::{Measuring, ShowAt};
 use crate::contract::{Collection, Internal, ItemCx, Props, Show as _};
 use crate::runtime::access::SetPosition;
@@ -59,7 +59,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     /// The largest ideal size of the rows in this pass, the sum of their ideal widths, and the widest cell each column's
     /// items reported: each row is built as `content` builds it, with its column cells at the widths the header
     /// resolves with no room to share (a fixed or toggle column at its own width), and measured without allocating.
-    fn largest_row(&mut self, comp: &C, (ui, env): (&Ui, &Env), id: Id) -> (Vec2, f32, Vec<(craft_behavior::ColumnKey, f32)>) {
+    fn largest_row(&mut self, comp: &C, (ui, env): (&Ui, &Env), id: Id) -> (Vec2, Line, Vec<(craft_behavior::ColumnKey, f32)>) {
         let ctx = ui.ctx().clone();
         crate::contract::steps::measuring(&ctx, || self.largest_row_in(comp, (ui, env), id))
     }
@@ -124,9 +124,10 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             if inputs.is_some() {
                 layout_memory::begin_measure(&ctx, key);
             }
-            let (largest, run, cells) = self.largest_row(comp, (ui, env), id);
+            let (largest, line, cells) = self.largest_row(comp, (ui, env), id);
             layout_memory::emit_record(&ctx, key, layout_memory::Measured::new(room, largest));
-            layout_memory::emit_record(&ctx, run_id(id), layout_memory::Measured::new(room, Vec2::new(run, 0.0)));
+            // The run's record takes its length along x and the number of rows in it along y.
+            layout_memory::emit_record(&ctx, run_id(id), layout_memory::Measured::new(room, Vec2::new(line.run, line.count as f32)));
             let content: Vec<(usize, craft_behavior::ColumnKey)> = self.header.measured_columns().map(|(at, key)| (at, key.clone())).collect();
             for (at, column) in content {
                 let widest = cells.iter().find(|(held, _)| *held == column).map_or(0.0, |(_, width)| *width);
@@ -154,10 +155,10 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         })
     }
 
-    /// The ideal widths of the rows added up, as the last measure of the largest row recorded them (`largest_in`),
-    /// whatever room it was in: what the rows take side by side. 0 where the items were not measured.
-    pub(super) fn line(ctx: &egui::Context, id: Id) -> f32 {
-        layout_memory::measured(ctx, run_id(id)).map_or(0.0, |measured| measured.took.x)
+    /// The rows side by side, their ideal widths added up and their count, as the last measure of the largest row
+    /// recorded them (`largest_in`), whatever room it was in. Empty where the items were not measured.
+    pub(super) fn line(ctx: &egui::Context, id: Id) -> Line {
+        layout_memory::measured(ctx, run_id(id)).map_or_else(Line::default, |measured| Line::new(measured.took.x, measured.took.y as usize))
     }
 
     /// The length of the rows side by side at their ideal widths, as the last measure of the largest row in the room
@@ -169,13 +170,13 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             .map_or(0.0, |found| found.took.x)
     }
 
-    fn largest_row_in(&mut self, comp: &C, (ui, env): (&Ui, &Env), id: Id) -> (Vec2, f32, Vec<(craft_behavior::ColumnKey, f32)>) {
+    fn largest_row_in(&mut self, comp: &C, (ui, env): (&Ui, &Env), id: Id) -> (Vec2, Line, Vec<(craft_behavior::ColumnKey, f32)>) {
         let ctx = ui.ctx().clone();
         let mut memory = MemoryStage::open_peek(&ctx, id);
         let cells: Vec<(craft_behavior::ColumnKey, Rect)> =
             self.header.columns(0.0).into_iter().map(|(key, width)| (key, Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 0.0)))).collect();
         let mut largest = Vec2::ZERO;
-        let mut run = 0.0;
+        let mut run = Line::default();
         let mut widest: Vec<(craft_behavior::ColumnKey, f32)> = Vec::new();
         for at in 0..self.source.len() {
             if self.source.section_stop(at) {
@@ -184,7 +185,8 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             let row = RowMeasure::new(at, Rect::ZERO, cells.clone());
             let (size, cells) = self.measure_row(comp, ui, (id, env.view(), env), &mut memory, row, |measure, _, _| measure(Proposal::Ideal));
             largest = largest.max(size);
-            run += size.x;
+            run.run += size.x;
+            run.count += 1;
             for (column, width) in cells {
                 match widest.iter_mut().find(|(held, _)| *held == column) {
                     Some((_, held)) => *held = held.max(width),
