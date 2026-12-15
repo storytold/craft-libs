@@ -1,8 +1,6 @@
 //! `GradientBar`: the stop bar of the gradient editor, a leaf with a part per marker. The editor shows it
 //! above the fields row.
 
-use std::marker::PhantomData;
-
 use craft_behavior::part::PartRef;
 use craft_behavior::{
     Axis, CursorIcon, Granularity, HitLevel, HitPriority, Intent, Metrics, NavShape, PartKey, PointerButton, PressPhase, Roving, Sense,
@@ -187,9 +185,8 @@ pub struct GradientBar<'a, P: Clone + Send + Sync + 'static = ()> {
     /// Decimals of a location in percent, for the accessible values.
     #[prop]
     location_decimals: usize,
-    /// Registers the bar as a drop target for `P` payloads.
-    #[prop(flag)]
-    drop_target: bool,
+    /// The host's acceptance rule for dragging over or dropping on the bar.
+    drop_filter: Option<&'a super::DropFilter<'a, P>>,
     /// The selected marker.
     #[prop]
     selected_marker: Option<StopRef>,
@@ -197,10 +194,14 @@ pub struct GradientBar<'a, P: Clone + Send + Sync + 'static = ()> {
     color_requested: Option<(usize, Rect)>,
     field_requested: bool,
     dropped: Option<(StopDrop, P)>,
-    payload: PhantomData<fn() -> P>,
 }
 
 impl<'a, P: Clone + Send + Sync + 'static> GradientBar<'a, P> {
+    pub(super) fn accepts_drop(mut self, accepts: &'a super::DropFilter<'a, P>) -> Self {
+        self.drop_filter = Some(accepts);
+        self
+    }
+
     /// A bar named `label` over `value`.
     pub fn new(label: impl Into<craft_ui::runtime::env::Label>, value: Bind<'a, GradientStops>) -> Self {
         GradientBar {
@@ -211,13 +212,12 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientBar<'a, P> {
             opacity_midpoints: true,
             sampler: None,
             location_decimals: 0,
-            drop_target: false,
+            drop_filter: None,
             selected_marker: None,
             select: None,
             color_requested: None,
             field_requested: false,
             dropped: None,
-            payload: PhantomData,
         }
         .label(label)
         .ltr_axis()
@@ -466,15 +466,14 @@ fn diamond(center: Pos2, r: f32) -> PaintShape {
 struct OnBar<'s, P> {
     geo: Geometry,
     stops: &'s GradientStops,
-    live: bool,
-    payload: PhantomData<fn() -> P>,
+    accepts: &'s super::DropFilter<'s, P>,
 }
 
 impl<P: Clone + Send + Sync + 'static> DropTarget<P> for OnBar<'_, P> {
     type Drop = (StopDrop, P);
 
     fn accept(&self, payload: &P, at: Pos2, _: DropOperation) -> Option<Self::Drop> {
-        self.live.then(|| (self.geo.drop_place(self.stops, at), payload.clone()))
+        (self.accepts)(payload).then(|| (self.geo.drop_place(self.stops, at), payload.clone()))
     }
 
     fn mark(&self, drop: &Self::Drop) -> DropMark {
@@ -762,6 +761,7 @@ impl<P: Clone + Send + Sync + 'static> Component for GradientBar<'_, P> {
                 .priority(priority)
                 .cursor(CursorIcon::ResizeHorizontal)
                 .focusable()
+                .deletes()
                 .nudges()
                 .focus_shape(FocusShape::Rect);
             if self.selected_marker == Some(*marker) {
@@ -800,8 +800,8 @@ impl<P: Clone + Send + Sync + 'static> Component for GradientBar<'_, P> {
             if focused.is_some() && cx.memory::<Held>().drag.is_none() && cx.gesture().is_none() {
                 self.keys(cx, &geo, &stops);
             }
-            if self.drop_target {
-                let target = OnBar::<P> { geo, stops: &stops, live: true, payload: PhantomData };
+            if let Some(accepts) = self.drop_filter {
+                let target = OnBar::<P> { geo, stops: &stops, accepts };
                 self.dropped = cx.drop_target::<P, _>(&target);
             }
         }

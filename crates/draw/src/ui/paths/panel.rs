@@ -12,13 +12,14 @@ use craft_ui::contract::{
 };
 use craft_ui::layout_components::Stack;
 use craft_ui::list::{List, RowEvent};
+use craft_ui::menu::MenuRow;
 use craft_ui::runtime::commands::{CommandState, Commands as _};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::memory::Remember as _;
 use egui::Ui;
 
 use super::footer::{PathDrag, show_footer};
-use super::menu::show_row_menu;
+use super::menu::{RowMenu, RowPick, show_row_menu};
 use super::rows::{NAME, path_row};
 use super::{PathKind, PathRow, PathsCommands, PathsEvent, PathsOutput, PathsWords};
 
@@ -68,7 +69,8 @@ impl<K: Clone> ItemSource<K> for Order<'_, K> {}
 ///   field starts with [`work_name`](Self::work_name) and a commit reports [`PathsEvent::Rename`] even when the text
 ///   is unchanged; a saved row's empty or unchanged text reports nothing.
 /// - **Drag**: saved, work and vector-mask rows drop on the footer's Delete button.
-/// - **Menus**: a right-click opens the row's menu; commands of the panel menu act on the selected row.
+/// - **Menus**: a right-click opens the row's menu; [`row_menu`](Self::row_menu) adds the host's entries after the
+///   panel's, and a pick of one reports [`PathsEvent::Menu`]; commands of the panel menu act on the selected row.
 /// - **Passes**: a pass reports only its own input and takes the commands queued for it, so a second pass in one
 ///   frame repeats nothing.
 #[must_use = "show the panel with `show`"]
@@ -79,13 +81,14 @@ pub struct PathsPanel<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> 
     document: kurbo::Size,
     can_fill: bool,
     work_name: Option<Label>,
+    row_menu: Option<Box<RowMenu<'a, K>>>,
     rename: Option<K>,
 }
 
 impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> PathsPanel<'a, K> {
     /// The panel showing `rows` in their order, thumbnails scaled to the `document`'s size.
     pub fn new(rows: &'a [PathRow<K>], document: kurbo::Size) -> Self {
-        PathsPanel { rows, document, can_fill: true, work_name: None, rename: None }
+        PathsPanel { rows, document, can_fill: true, work_name: None, row_menu: None, rename: None }
     }
 
     /// Whether the document can be filled and stroked; true by default.
@@ -100,6 +103,14 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> PathsPanel<'a, K>
         self
     }
 
+    /// The host's entries for a row menu, asked with the key of the row the menu opened on and shown after the
+    /// panel's own entries. A pick of one reports [`PathsEvent::Menu`] with that row's key and the entry's value; the
+    /// host greys an entry as it builds it.
+    pub fn row_menu(mut self, menu: impl Fn(&K) -> Vec<MenuRow<String>> + 'a) -> Self {
+        self.row_menu = Some(Box::new(menu));
+        self
+    }
+
     /// Opens the rename field on the row `key`.
     pub fn start_rename(mut self, key: K) -> Self {
         self.rename = Some(key);
@@ -108,7 +119,7 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> PathsPanel<'a, K>
 
     /// Shows the panel.
     pub fn show(self, ui: &mut Ui) -> PathsOutput<K> {
-        let PathsPanel { rows, document, can_fill, work_name, rename } = self;
+        let PathsPanel { rows, document, can_fill, work_name, row_menu, rename } = self;
         let env = Env::of(ui);
         let words = env.words::<PathsWords>();
         let list = ui.scope_id().with("paths-rows");
@@ -167,19 +178,19 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> PathsPanel<'a, K>
                         let kind = payload_kinds.iter().find(|(key, _)| *key == drag.grabbed).map(|(_, kind)| *kind)?;
                         kind.drags().then(|| PathDrag { list: drag.list, grabbed: drag.grabbed.clone(), kind })
                     })
-                    .show_items(ui, &order, &mut |_key, item| path_row(&rows[item.at], document).cells(item.cells()).state(item.row.clone()));
+                    .show_items(ui, &order, &mut |_key, item| path_row(&rows[item.at], document, &words).cells(item.cells()).state(item.row.clone()));
 
                 let mut found = Vec::new();
                 map_events(rows, out.events, &mut found, stack.memory::<Session<K>>());
                 events.borrow_mut().extend(found);
 
                 let open = stack.memory::<Session<K>>().menu.clone();
-                if let Some(row) = open.and_then(|key| rows.iter().find(|row| row.key == key))
-                    && let Some(command) = show_row_menu(ui, &out.response, row, can_fill, &words)
-                {
-                    match command {
-                        PathsCommands::RenamePath => request_rename(&ctx, list, &row.key),
-                        command => events.borrow_mut().push(PathsEvent::command(command, Some(row.key.clone()))),
+                if let Some(row) = open.and_then(|key| rows.iter().find(|row| row.key == key)) {
+                    match show_row_menu(ui, &out.response, row, can_fill, row_menu.as_deref(), &words) {
+                        Some(RowPick::Panel(PathsCommands::RenamePath)) => request_rename(&ctx, list, &row.key),
+                        Some(RowPick::Panel(command)) => events.borrow_mut().push(PathsEvent::command(command, Some(row.key.clone()))),
+                        Some(RowPick::Host(command)) => events.borrow_mut().push(PathsEvent::menu(row.key.clone(), command)),
+                        None => {}
                     }
                 }
                 out.response

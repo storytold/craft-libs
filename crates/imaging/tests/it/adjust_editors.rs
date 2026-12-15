@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft_behavior::Mixed;
-use craft_imaging::ui::adjust::{AdjustSession, HueRangeValue, HueSaturation, HueSaturationEditor};
+use craft_imaging::ui::adjust::{AdjustSession, BrightnessContrast, BrightnessContrastEditor, HueRangeValue, HueSaturation, HueSaturationEditor};
 use craft_theme::Srgba;
 use craft_ui::contract::{Bind, Role};
 use craft_ui::testing::{Fixture, trial};
@@ -69,6 +69,56 @@ fn centre_labels(fixture: &Fixture) -> Vec<String> {
     let texts = fixture.texts();
     let hue = texts.iter().find(|text| text.text == "Hue").expect("the Hue row's title").rect;
     texts.iter().filter(|text| text.text.contains('°') && text.rect.bottom() <= hue.top() + 0.5).map(|text| text.text.clone()).collect()
+}
+
+/// Brightness/Contrast with its optional centered-neutral track, driven as an editor host.
+fn brightness_contrast(start: BrightnessContrast, center_neutral: bool) -> (Fixture, Rc<RefCell<BrightnessContrast>>) {
+    let value = Rc::new(RefCell::new(start));
+    let held = Rc::clone(&value);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut value = held.borrow_mut();
+        let mut editor = BrightnessContrastEditor::new("Brightness/Contrast", Bind::bound(&mut *value));
+        if center_neutral {
+            editor = editor.center_contrast_neutral();
+        }
+        editor.show(ui);
+    });
+    fixture.room(vec2(400.0, 420.0));
+    fixture.settle();
+    (fixture, value)
+}
+
+/// The Contrast slider in the editor's AccessKit tree.
+fn contrast_slider(fixture: &Fixture) -> craft_ui::testing::Target {
+    let tree = fixture.tree();
+    let key = tree.keys().into_iter().find(|key| tree.role_of(*key) == Some(Role::SLIDER) && tree.name_of(*key) == Some("Contrast"));
+    key.and_then(|key| fixture.target(key)).unwrap_or_else(|| panic!("no Contrast slider"))
+}
+
+/// Centering the thumb changes only the track projection; it is opt-in and keeps the established default mapping.
+#[trial]
+fn contrast_neutral_centering_is_opt_in_and_edits_model_values() {
+    let (mut centered, centered_value) = brightness_contrast(BrightnessContrast::default(), true);
+    let slider = contrast_slider(&centered);
+    centered.click(&slider).settle();
+    assert_eq!(centered_value.borrow().contrast, 0.0, "the track midpoint is neutral in the opt-in editor");
+    let slider = contrast_slider(&centered);
+    centered.drag_at(slider.rect.center(), vec2(-slider.rect.width() * 0.5, 0.0)).settle();
+    assert_eq!(centered_value.borrow().contrast, -50.0, "the left end keeps the modern model minimum");
+    let slider = contrast_slider(&centered);
+    centered.drag_at(slider.rect.left_center(), vec2(slider.rect.width(), 0.0)).settle();
+    assert_eq!(centered_value.borrow().contrast, 100.0, "the right end keeps the modern model maximum");
+
+    let (mut default, default_value) = brightness_contrast(BrightnessContrast::default(), false);
+    let slider = contrast_slider(&default);
+    default.click(&slider).settle();
+    assert_eq!(default_value.borrow().contrast, 25.0, "the default editor retains its linear -50..=100 model mapping");
+
+    let (fixture, existing) = brightness_contrast(BrightnessContrast::new(0.0, 35.0, false), true);
+    assert_eq!(existing.borrow().contrast, 35.0, "opening the opt-in editor preserves an existing model value");
+    let tree = fixture.tree();
+    let number = tree.keys().into_iter().find(|key| tree.role_of(*key) == Some(Role::SPIN_BUTTON) && tree.name_of(*key) == Some("Contrast"));
+    assert!(number.is_some_and(|key| tree.numeric_of(key).is_some_and(|value| value.value == Some(35.0))), "the number field remains in model units");
 }
 
 fn click(fixture: &mut Fixture, label: &str) {

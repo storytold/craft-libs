@@ -43,6 +43,9 @@ pub(crate) struct Profile {
     pub(crate) fixed_matrix: bool,
     /// `mcfg` holds 2 bytes and the page's two corners, not its width and height (R38).
     pub(crate) mcfg_corners: bool,
+    /// Bytes between a `bmp ` chunk's image id and its header (R78); `None` before version 6,
+    /// whose bitmaps are not read (R79).
+    pub(crate) bmp_head: Option<usize>,
 }
 
 /// The layouts of a color.
@@ -105,6 +108,13 @@ const fn profile(from: u16) -> Profile {
         old_master_flags: from < 1400,
         paths: from >= 1000,
         utf16_names: from >= 1200,
+        bmp_head: if from >= 700 {
+            Some(4)
+        } else if !short {
+            Some(0)
+        } else {
+            None
+        },
     }
 }
 
@@ -169,8 +179,9 @@ mod tests {
         assert!(for_version(1400).is_some_and(|p| p.tagged && !p.f64_rect && !p.old_master_flags));
         assert!(for_version(1500).is_some_and(|p| p.tagged && p.f64_rect && p.mcfg_skip == 12 && p.paths));
         assert!(for_version(2430).is_some_and(|p| p.f64_rect && p.paths && p.utf16_names));
-        assert!(for_version(500).is_some_and(|p| p.short && p.mcfg_skip == 0 && p.marker_after_dash.is_none()));
-        assert!(for_version(600).is_some_and(|p| !p.short && p.mcfg_skip == 28 && p.marker_after_dash == Some(22)));
+        assert!(for_version(500).is_some_and(|p| p.short && p.mcfg_skip == 0 && p.marker_after_dash.is_none() && p.bmp_head.is_none()));
+        assert!(for_version(600).is_some_and(|p| !p.short && p.mcfg_skip == 28 && p.marker_after_dash == Some(22) && p.bmp_head == Some(0)));
+        assert!(for_version(700).is_some_and(|p| p.bmp_head == Some(4)));
         assert!(for_version(801).is_some_and(|p| p.mcfg_skip == 0 && p.marker_after_dash == Some(22)));
         assert!(for_version(999).is_some_and(|p| !p.paths && p.marker_after_dash == Some(22)));
         assert!(for_version(1000).is_some_and(|p| p.mcfg_skip == 4 && p.four_radii && !p.utf16_names && p.paths));

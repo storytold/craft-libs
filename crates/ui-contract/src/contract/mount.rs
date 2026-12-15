@@ -70,6 +70,7 @@ pub(super) fn host(props: &ContainerProps, at: &HostCx<'_>, open: bool, title: &
                     save: props.save.as_ref().map(|key| key.as_str().to_owned()),
                     spec: spec.clone(),
                     dismissed: None,
+                    unopened: None,
                 };
                 Mounted { host: Box::new(viewport), exiting: false }
             } else {
@@ -259,6 +260,10 @@ impl Host for LayerHost {
         if let Some(pos) = placement.pos {
             overlay.place = Place::Float(FloatPlace::at(Pos2::from(pos)));
         }
+        // The opening height holds a layer sized from its content; one the user or the caller sized keeps that size.
+        if placement.size.is_some() {
+            overlay.opening_height = None;
+        }
         let sized = placement.size.map(Vec2::from);
         let at = placement.pos.zip(sized).map(|(pos, size)| ShowAt::Rect(Rect::from_min_size(Pos2::from(pos), size)));
         // Without an opener, an anchor given as a rect or point is in the parent's layer, and `Response` is the
@@ -348,6 +353,8 @@ struct ViewportHost {
     /// How the window opens; none opens by the fallback's rank.
     spec: Option<WindowSpec>,
     dismissed: Option<CloseReason>,
+    /// Set when the window could not be opened in this frame.
+    unopened: Option<CloseReason>,
 }
 
 impl Host for ViewportHost {
@@ -395,6 +402,9 @@ impl Host for ViewportHost {
             // window its caller sizes takes no resize from the OS: the app runs its grips.
             resizable: full_window || (self.overlay.resize.edges != ResizeEdges::NONE && !self.overlay.resize.by_caller),
             moved_by_app: self.overlay.moved_by_app,
+            // A full-window container's opening size is the opener's: a maximized opener's would run off the screen.
+            fits_opener: full_window,
+            app_modal: self.overlay.rank.is_modal(),
         };
         let dismissed = &mut self.dismissed;
         windows::show_viewport(&ctx, &open, |ui| {
@@ -434,9 +444,17 @@ impl Host for ViewportHost {
             }
             Env::restore(&ctx, installed);
         });
+        // A window that could not be opened ran no body to take the close request `show_viewport` queued for it.
+        if windows::take_close_request(&ctx, id) {
+            self.unopened = Some(CloseReason::Requested);
+        }
     }
 
     fn dismissed(&self) -> Option<CloseReason> {
         self.dismissed
+    }
+
+    fn unopened(&self) -> Option<CloseReason> {
+        self.unopened
     }
 }
