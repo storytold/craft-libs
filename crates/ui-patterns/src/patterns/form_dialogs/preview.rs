@@ -568,7 +568,8 @@ impl Component for PreviewPane<'_> {
         let shown = self.shown(well.size());
         // The click results identify pixels in the picture as painted, including the device-pixel origin snap. Keep
         // that display-only adjustment out of `self.view` and use the same transform as paint below.
-        let (_, painted) = painted_picture(shown, well, texture.size, self.pixel_aligned_origin, cx.ctx.pixels_per_point());
+        let to_global = cx.core.ctx.layer_transform_to_global(cx.core.response.layer_id).unwrap_or(egui::emath::TSTransform::IDENTITY);
+        let (_, painted) = painted_picture(shown, well, texture.size, self.pixel_aligned_origin, cx.ctx.pixels_per_point(), to_global);
         let mut next = shown;
         // The second press of a double click returns to fit, as the other double-click readers detect it. The pane
         // reports a view only when the result differs from what it shows, so the press staying down changes nothing.
@@ -656,7 +657,9 @@ impl Component for PreviewPane<'_> {
             match &self.state {
                 PreviewState::Ready(texture) => {
                     let view = self.shown(cx.rect.size());
-                    let (picture, painted) = painted_picture(view, cx.rect, texture.size, self.pixel_aligned_origin, painter.pixels_per_point());
+                    let to_global = cx.core.ctx.layer_transform_to_global(cx.core.response.layer_id).unwrap_or(egui::emath::TSTransform::IDENTITY);
+                    let (picture, painted) =
+                        painted_picture(view, cx.rect, texture.size, self.pixel_aligned_origin, painter.pixels_per_point(), to_global);
                     let size = texture.size * view.scale;
                     let visible = picture.intersect(inside);
                     if size.x > 0.0 && size.y > 0.0 && visible.width() > 0.0 && visible.height() > 0.0 {
@@ -728,10 +731,23 @@ impl Component for PreviewPane<'_> {
 
 /// The picture's drawn bounds and transform. The well is the snap clip in both update and paint, so pointer
 /// results use exactly the origin the user sees.
-fn painted_picture(view: CanvasTransform, well: Rect, picture_size: Vec2, align: bool, pixels_per_point: f32) -> (Rect, CanvasTransform) {
+fn painted_picture(
+    view: CanvasTransform,
+    well: Rect,
+    picture_size: Vec2,
+    align: bool,
+    pixels_per_point: f32,
+    to_global: egui::emath::TSTransform,
+) -> (Rect, CanvasTransform) {
     let size = picture_size * view.scale;
-    let picture = Rect::from_center_size(well.center() + view.offset, size);
-    let picture = if align { align_picture_origin(picture, well, pixels_per_point) } else { picture };
+    let mut picture = Rect::from_center_size(well.center() + view.offset, size);
+    if align {
+        // Layer transforms are applied by the painter after this component lays out its local geometry. Snap the
+        // final screen-space origin, then map it back so painting and pointer mapping share the same local transform.
+        let global_picture = to_global * picture;
+        let global_well = to_global * well;
+        picture = to_global.inverse() * align_picture_origin(global_picture, global_well, pixels_per_point);
+    }
     let painted = CanvasTransform::new(view.scale, picture.center() - well.center());
     (picture, painted)
 }

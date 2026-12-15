@@ -218,21 +218,24 @@ fn actual_pixels_uses_one_device_pixel_at_nine_pixels_per_point() {
 #[trial]
 fn pixel_aligned_preview_overlay_receives_the_painted_transform() {
     use craft_behavior::CanvasTransform;
-    use egui::Rect;
+    use egui::{Rect, emath::TSTransform};
 
     let overlay = Rc::new(RefCell::new(None::<(CanvasTransform, Rect)>));
     let received = Rc::clone(&overlay);
     let texture = egui::load::SizedTexture::new(egui::TextureId::User(3), egui::vec2(900.0, 500.0));
     let view = PreviewView::new(CanvasTransform::new(0.8, Vec2::new(0.137, -0.219)));
     let view_for_ui = view.clone();
+    let parent = TSTransform::from_translation(Vec2::new(0.25, -0.125));
+    let parent_for_ui = parent.clone();
     let mut fixture = Fixture::new(move |ui| {
+        ui.ctx().set_transform_layer(ui.layer_id(), parent_for_ui.clone());
         let slot = Rc::clone(&received);
         let _ = PreviewPane::new("Preview", texture, &view_for_ui)
             .pixel_aligned_origin(true)
             .overlay(move |_, transform, picture| *slot.borrow_mut() = Some((transform, picture)))
             .show(ui);
     });
-    fixture.room(Vec2::new(420.0, 300.0)).pixels_per_point(1.65).settle();
+    fixture.room(Vec2::new(420.0, 300.0)).pixels_per_point(2.0).settle();
 
     let well = fixture.by_label("Preview").expect("the preview pane").rect;
     let (painted, picture) = *overlay.borrow().as_ref().expect("the overlay ran");
@@ -243,6 +246,12 @@ fn pixel_aligned_preview_overlay_receives_the_painted_transform() {
         painted.offset
     );
     assert_eq!(painted.scale, view.transform.scale, "snapping changes only the painted origin");
+    let global_origin = parent * picture.min;
+    assert!(
+        (global_origin.x * 2.0 - (global_origin.x * 2.0).round()).abs() < 0.01
+            && (global_origin.y * 2.0 - (global_origin.y * 2.0).round()).abs() < 0.01,
+        "the painted origin is aligned after the parent's fractional translation: {global_origin:?}"
+    );
 }
 
 #[trial]
