@@ -18,7 +18,7 @@ use crate::contract::{
     Remember as _, Sampler as _, Scroll, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec, Validity, WrapWidth, clicked,
 };
 use crate::display::{Divider, Shade, Text};
-use crate::form::{Field, FieldGroup, Help, SliderField, SliderFieldLayout};
+use crate::form::{Field, FieldDecimals, FieldGroup, Help, SliderField, SliderFieldLayout};
 
 use crate::layout_components::{Row, Stack};
 
@@ -1084,6 +1084,8 @@ impl<'p> Pass<'p> {
             let mut slider = SliderField::new(line.name.clone(), line.bind(value, default), range.clone()).scale(scale).layout(layout);
             if let Some(places) = option.truncated_range_display {
                 slider = slider.truncate_display(places);
+            } else if let Some(places) = row_places(ui, places, line.param.unit, step).filter(|_| option.length().is_none()) {
+                slider = slider.field_decimals(FieldDecimals::AtMost(places));
             }
             if let Some(key) = &line.automation_key {
                 slider = slider.automation_key(key.clone());
@@ -1171,6 +1173,8 @@ impl<'p> Pass<'p> {
                 .scrub_by_label();
                 if let Some(places) = line.param.option().truncated_range_display {
                     field = field.truncate_display(places);
+                } else if let Some(places) = row_places(ui, places, kind, Some(step)).filter(|_| lengths.is_none()) {
+                    field = field.display_max_decimals(places);
                 }
                 if let Some(key) = &line.automation_key {
                     field = field.automation_key(key.clone());
@@ -1341,6 +1345,10 @@ impl<'p> Pass<'p> {
         let value = self.work.int(line.key).unwrap_or(0);
         let range = bounds(min.map(|m| m as f64), max.map(|m| m as f64));
         let random = line.param.option().randomize();
+        // Emptied text takes the row's empty value, when it has one ([`Param::empty_value`]), held to the row's range
+        // as a typed value is; else it keeps the value. The empty value stays an i64, so a large one is not rounded.
+        let empty = line.param.option().empty_value().map(|v| max.map_or(v, |m| v.min(m))).map(|v| min.map_or(v, |m| v.max(m)));
+        let whole = move |v: Option<f64>| v.map(|v| v.round() as i64).or(empty);
         let default = line.param.default_value().and_then(number_of).map(Some);
         line.show(ui, |ui| {
             beside(ui, |ui| {
@@ -1354,9 +1362,9 @@ impl<'p> Pass<'p> {
                 let shown = field.show(ui);
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
-                self.note(&shown.edit.events, |v| v.map(|v| FieldValue::Int(v.round() as i64)));
-                if let Some(v) = shown.edit.value().cloned().flatten() {
-                    self.work.set(line.key, FieldValue::Int(v.round() as i64));
+                self.note(&shown.edit.events, |v| whole(v).map(FieldValue::Int));
+                if let Some(v) = shown.edit.value().cloned().and_then(whole) {
+                    self.work.set(line.key, FieldValue::Int(v));
                 }
                 if random && clicked(&Button::new(self.words.randomize.clone()).id_salt("random").show(ui)) {
                     let mut state = self.seed.unwrap_or(self.start);
@@ -2152,6 +2160,26 @@ enum Unit<'a> {
     One(&'a Param),
     WithNested(&'a Param, &'a [Param]),
     Pair(&'a Param, &'a Param),
+}
+
+/// The most decimals a range row's field moving by `step` shows when the row keeps `places` and the field's own look
+/// for its `unit` shows fewer at the app's precision ("35.26°" over 35.26 where degrees show one, "12.5%" where a
+/// percent shows none). Only the display changes: typing, keys and the wheel keep the field's own precision. `None`
+/// leaves the field's own look.
+fn row_places(ui: &Ui, places: Option<u32>, unit: Option<UnitKind>, step: Option<f64>) -> Option<usize> {
+    let (unit, step) = (unit?, step?);
+    let step_places = decimals_for_step(step).min(12);
+    // The field's look ([`NumberField`]): its step's decimals in full at the stepped precision, a percent's own (one
+    // at most, none for a whole step), two at the hundredths precision, else the unit's.
+    let shown = match Env::of(ui).get::<NumberPrecision>() {
+        NumberPrecision::Stepped => step_places,
+        NumberPrecision::Measured | NumberPrecision::Hundredths if unit == UnitKind::Percent => 0,
+        _ if unit == UnitKind::Percent => step_places.min(1),
+        NumberPrecision::Hundredths => 2,
+        _ => *unit.decimals().end(),
+    };
+    let places = usize::try_from(places?).ok()?.min(12);
+    (places > shown).then_some(places)
 }
 
 /// A number field named `name` that reads and writes `decimals` digits and the spellings of `unit`.

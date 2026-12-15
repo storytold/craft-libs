@@ -2,7 +2,7 @@
 
 use super::value::NumberValue;
 use super::{DEFAULT_STEP, ON_GRID};
-use craft_behavior::nav::{LARGE_STEPS, snap_to_step};
+use craft_behavior::nav::{LARGE_STEPS, ValueSteps, snap_to_step};
 use craft_behavior::{Codec, MoveMods, NotAValue, NumberCodec, ParseNote, decimals_for_step};
 use std::borrow::Cow;
 use std::marker::PhantomData;
@@ -30,6 +30,11 @@ impl<'a> NumberStepper<'a> {
     pub(crate) fn next(&self, from: f64, direction: i32, scale: f64) -> f64 {
         (self.0)(from, direction, scale)
     }
+}
+
+/// Keys and the wheel read in steps from zero, independently of a control's scale or grid, for a stepper.
+pub(crate) fn ladder_steps() -> ValueSteps {
+    ValueSteps::new(0.0, f64::NEG_INFINITY, f64::INFINITY, 1.0, LARGE_STEPS)
 }
 
 /// The most notches one wheel share steps a stepper by; a share that carries more steps this many.
@@ -170,11 +175,25 @@ pub(super) fn round_to(value: f64, decimals: usize) -> f64 {
 /// a hair under 115 in binary, and is still 1.15, while 1.159 is 1.15 and 2.5 at no decimals is 2. Only a few units of
 /// the last place count as "already there", so a fraction just past the precision is still cut at many decimals.
 fn truncate_to(value: f64, decimals: usize) -> f64 {
+    truncate_within(value, decimals, 0.0)
+}
+
+/// [`truncate_to`] for a `value` worked out from numbers as large as `magnitude`, whose rounding error it carries: the
+/// few units of the last place are those of the larger of the two.
+fn truncate_within(value: f64, decimals: usize, magnitude: f64) -> f64 {
     let scale = 10f64.powi(i32::try_from(decimals).unwrap_or(0));
     let scaled = value * scale;
     let nearest = scaled.round();
-    let cut = if (scaled - nearest).abs() <= 16.0 * f64::EPSILON * nearest.abs().max(1.0) { nearest } else { scaled.trunc() };
+    let tolerance = 16.0 * f64::EPSILON * nearest.abs().max(magnitude * scale).max(1.0);
+    let cut = if (scaled - nearest).abs() <= tolerance { nearest } else { scaled.trunc() };
     cut / scale
+}
+
+/// `value` cut toward `start` to `decimals` decimal places: the travel from `start` is cut toward zero and added back,
+/// so the cut goes the way the scrub came from whatever the sign of the values. A `start` that is not at that
+/// precision is rounded to it.
+pub(super) fn truncate_toward(start: f64, value: f64, decimals: usize) -> f64 {
+    round_to(start + truncate_within(value - start, decimals, start.abs().max(value.abs())), decimals)
 }
 
 /// The scale of a step by an arrow key: Shift moves `LARGE_STEPS` steps, Alt a share of one where the field's

@@ -301,6 +301,10 @@ pub struct Timeline<'a, M: TimelineModel> {
     /// mark ([`TimelineModel::in_out`]), one frame after Out.
     #[prop]
     snap: bool,
+    /// Whether the playhead snaps too, to the same targets. Off, it scrubs freely; Shift held snaps it either way, and
+    /// with [`snap`](Self::snap) off.
+    #[prop]
+    snap_playhead: bool,
     /// Whether Linked Selection is on, for its toggle's look; the app owns the setting.
     #[prop]
     linked_selection: bool,
@@ -401,6 +405,7 @@ impl<'a, M: TimelineModel> Timeline<'a, M> {
             model,
             tool: TimelineTool::Selection,
             snap: true,
+            snap_playhead: true,
             linked_selection: true,
             no_modifier_trims: false,
             smooth_drags: false,
@@ -822,6 +827,8 @@ struct Panes<'p, 'a> {
     header: &'p HeaderColumns,
     selection: &'p [ClipId],
     targets: Option<&'p SnapTargets>,
+    /// What the playhead snaps to, and whether it does so without Shift.
+    scrub_targets: (&'p SnapTargets, bool),
     tool: TimelineTool,
     no_modifier_trims: bool,
     smooth_drags: bool,
@@ -1219,6 +1226,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
             model,
             tool,
             snap,
+            snap_playhead,
             linked_selection,
             no_modifier_trims,
             smooth_drags,
@@ -1328,19 +1336,26 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     for clip in clips.iter().flatten().filter(|clip| !rest.ids.contains(&clip.id)) {
                         targets.owned(clip.id, clip.range);
                     }
-                    targets.push(playhead);
                     targets.extend(markers.iter().map(|marker| marker.start));
                     targets.extend(marked_edges((mark_in, mark_out), format.rate, duration));
                     targets.ranges(work_area);
                     targets
                 };
-                let targets = snap.then(|| targets_from(&RestingClips::default()));
+                // Scrubbing must never snap the playhead to itself. Clip edits can snap to it.
+                let scrub_targets = targets_from(&RestingClips::default());
+                let all_targets = {
+                    let mut targets = scrub_targets.clone();
+                    targets.push(playhead);
+                    targets
+                };
+                let targets = snap.then_some(&all_targets);
                 let no_targets = SnapTargets::new();
                 let shared = Panes {
                     words: &words,
                     header: &header,
                     selection: &selection,
-                    targets: targets.as_ref(),
+                    targets,
+                    scrub_targets: (&scrub_targets, snap && snap_playhead),
                     tool,
                     no_modifier_trims,
                     smooth_drags,
@@ -1379,6 +1394,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                         if let Some(targets) = shared.targets {
                             ruler = ruler.snap(targets);
                         }
+                        ruler = ruler.scrub_snap(shared.scrub_targets.0, shared.scrub_targets.1);
                         if let Some(range) = work_area {
                             ruler = ruler.work_area(range);
                         }
@@ -1410,7 +1426,11 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     });
                 });
                 let mut memory = std::mem::take(cx.keep::<Memory>());
-                let rested = snap.then_some(memory.rest.as_ref()).flatten().map(targets_from);
+                let rested = snap.then_some(memory.rest.as_ref()).flatten().map(|rest| {
+                    let mut targets = targets_from(rest);
+                    targets.push(playhead);
+                    targets
+                });
                 let lane_targets = rested.as_ref().or(shared.targets);
                 let model_keeps = scrolls.each_ref().map(Option::is_some);
                 for (scroll, kept) in scrolls.iter_mut().zip(memory.pane_scrolls) {

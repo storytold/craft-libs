@@ -46,8 +46,8 @@ pub use paragraph_dialog::{
     ParagraphPreview, ParagraphPreviewStyle, ParagraphTab, SpacingKind, SpecialIndent,
 };
 use rows::{
-    LengthRow, Lengths, PlainRow, Toggle, agree, family_field_keyed, font_height_entries, hidden_side, leading_menu, mark, mixed, number_change,
-    number_presets, plain, select_row, size_menu, string_entries, toggle_row,
+    LengthRow, Lengths, PlainRow, Toggle, agree, dressed_select_row, family_field_keyed, font_height_entries, hidden_side, leading_menu, mark, mixed,
+    number_change, number_presets, plain, select_row, size_menu, string_entries, toggle_row,
 };
 pub use style_options::{
     STYLE_COLOR_KEY, StyleAttribute, StyleOptionValues, StyleOptionsChange, TextStyleOptions, TextStyleOptionsOutput, TextStyleOptionsWords,
@@ -895,9 +895,9 @@ impl Outcome for CharacterControlsOutput {
 ///   "↕T", "↔T", "Aª"); a drag on the mark scrubs the value. Size, leading, kerning and tracking have a preset menu in
 ///   the field (presets are shortcuts, not limits: any value in range can be typed). Ranges in points: size
 ///   0.1–1296, leading 0.1–5000, baseline shift −1296–1296; tracking and kerning −1000–10000; scales 0–1000 %. The
-///   leading menu starts with an Auto row ([`Leading::Auto`]); while leading is Auto the field shows the font size
-///   × 120 %. The kerning menu starts with Metrics and Optical; while either is the kerning the field shows its name,
-///   and the name typed sets it.
+///   leading menu starts with an Auto row ([`Leading::Auto`]); while leading is Auto the field reads "(Auto)", and an
+///   edit starts from the font size × 120 %. The kerning menu starts with Metrics and Optical; while either is the
+///   kerning the field shows its name, and the name typed sets it.
 /// - Family: craft-font-manager's `FontPicker` with `font-picker` and `font_picker`, else a
 ///   `Select` of `families`.
 /// - Toggles are toggle buttons in one row, pressed while on; Tab reaches each.
@@ -928,6 +928,10 @@ pub struct CharacterControls<'a> {
     /// Shows the Language select over `(tag, name)` pairs (Photoshop's bottom row).
     #[prop]
     languages: Option<&'a [(String, String)]>,
+    /// The word the Language select shows, and reads as its value, while the selected text mixes languages; the
+    /// selects' "Mixed" without it.
+    #[prop(into)]
+    language_mixed_label: Option<Label>,
     /// The family field is craft-font-manager's font picker over `source`: the catalog, the app's stars, recents and
     /// filters, the preview text and the served families.
     #[cfg(feature = "font-picker")]
@@ -973,6 +977,7 @@ impl<'a> CharacterControls<'a> {
             superscript: false,
             digits: None,
             languages: None,
+            language_mixed_label: None,
             #[cfg(feature = "font-picker")]
             picker: None,
             #[cfg(feature = "font-picker")]
@@ -1002,6 +1007,7 @@ impl<'a> CharacterControls<'a> {
     pub fn show(self, ui: &mut Ui) -> CharacterControlsOutput {
         let values = self.values;
         let (families, styles, languages) = (self.families, self.styles, self.languages);
+        let language_mixed_label = self.language_mixed_label;
         let unit = self.unit;
         let (rows, anti_alias_methods) = (self.rows, self.anti_alias_methods);
         let placeholder = self.color_placeholder;
@@ -1176,6 +1182,8 @@ impl<'a> CharacterControls<'a> {
                             None => None,
                         };
                         let value = mixed(points.map(|points| NamedOr::<AutoLeading>::Number(f64::from(points))));
+                        // Auto leading reads "(Auto)" at rest; focus still starts an edit from the worked-out number.
+                        let auto_word = (values.leading == Some(Leading::Auto)).then(|| words.auto.clone());
                         let label = words.leading.clone();
                         let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
                             let field = NumberField::named(label.clone(), Bind::given(value))
@@ -1186,6 +1194,10 @@ impl<'a> CharacterControls<'a> {
                                 .mixed_word(true)
                                 .sizing(Sizing::FillWidth)
                                 .doc_key(keys::LEADING);
+                            let field = match auto_word.clone() {
+                                Some(word) => field.derived(true).derived_word(word),
+                                None => field,
+                            };
                             match leading_lengths.target {
                                 Some(target) => field.edit_target(target),
                                 None => field,
@@ -1375,14 +1387,20 @@ impl<'a> CharacterControls<'a> {
                 ));
             }
             if let Some(entries) = &language_entries {
-                edits.extend(select_row(
+                edits.extend(dressed_select_row(
                     ui,
                     &words.language,
                     hidden_side(),
                     mixed(values.language.clone()),
                     entries,
-                    Some(Sizing::FillWidth),
                     CharacterChange::Language,
+                    |select| {
+                        let select = select.sizing(Sizing::FillWidth);
+                        match &language_mixed_label {
+                            Some(label) => select.mixed_label(label.clone()),
+                            None => select,
+                        }
+                    },
                 ));
             }
         });

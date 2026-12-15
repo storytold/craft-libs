@@ -130,7 +130,7 @@ fn character_fields_are_readable_when_the_panel_is_narrowed() {
         fixture.room(vec2(width, 500.0)).settle();
         let size = fixture.by_label("Font size").expect("the font-size field is shown").rect;
         let leading = fixture.by_label("Leading").expect("the leading field is shown").rect;
-        for value in ["144", "172.8", "Metrics"] {
+        for value in ["144", "(Auto)", "Metrics"] {
             let text = fixture
                 .texts()
                 .iter()
@@ -445,6 +445,62 @@ fn character_fields_stay_inside_the_controls_in_a_measured_container() {
     }
 }
 
+/// The text runs painted inside the field named `label`, and the field's accessible value.
+fn shown_in_field(fixture: &Fixture, label: &str) -> (Vec<String>, Option<String>) {
+    let field = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} field is shown"));
+    let texts = fixture.texts().iter().filter(|run| field.rect.contains_rect(run.rect) && !run.text.is_empty()).map(|run| run.text.clone()).collect();
+    (texts, fixture.tree().value_of(field.node).map(str::to_owned))
+}
+
+/// A layer at 48 pt with auto leading reads "(Auto)" in the leading field, not the worked-out 57.6 pt; a fixed
+/// leading still reads its number.
+#[trial]
+fn auto_leading_reads_auto_in_the_leading_field() {
+    let shown = |leading: Leading| {
+        let values = CharacterValues { size: Some(48.0), leading: Some(leading), kerning: Some(Kerning::Metrics), ..CharacterValues::default() };
+        let mut fixture = Fixture::new(move |ui| {
+            CharacterControls::new("Character", &values, &[], &[]).show(ui);
+        });
+        fixture.room(vec2(402.0, 600.0)).settle();
+        shown_in_field(&fixture, "Leading")
+    };
+
+    let (texts, value) = shown(Leading::Auto);
+    assert!(texts.iter().any(|text| text == "(Auto)"), "auto leading reads (Auto): {texts:?}");
+    assert!(!texts.iter().any(|text| text.contains("57")), "auto leading does not show the worked-out number: {texts:?}");
+    assert_eq!(value.as_deref(), Some("(Auto)"), "a screen reader reads (Auto) too");
+
+    let (texts, _) = shown(Leading::Fixed(60.0));
+    assert!(texts.iter().any(|text| text == "60"), "a fixed leading shows its number: {texts:?}");
+    assert!(!texts.iter().any(|text| text.contains("Auto")), "a fixed leading does not read Auto: {texts:?}");
+}
+
+/// Focus on the "(Auto)" field starts the edit from the worked-out number, as before, and a typed number sets a
+/// fixed leading.
+#[trial]
+fn a_number_typed_over_auto_leading_sets_a_fixed_leading() {
+    use craft_text::ui::character::CharacterChange;
+    use egui::{Key, Modifiers};
+    use std::{cell::RefCell, rc::Rc};
+
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let sink = edits.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues { size: Some(48.0), leading: Some(Leading::Auto), ..CharacterValues::default() };
+        let output = CharacterControls::new("Character", &values, &[], &[]).show(ui);
+        sink.borrow_mut().extend(output.edits.iter().filter_map(|edit| edit.value().cloned()));
+    });
+    fixture.room(vec2(402.0, 600.0)).settle();
+    let leading = fixture.by_label("Leading").expect("the leading field");
+    fixture.click(&leading).settle();
+    let (_, value) = shown_in_field(&fixture, "Leading");
+    // The decimal separator is the locale's ("57,6" in German).
+    assert_eq!(value.map(|value| value.replace(',', ".")).as_deref(), Some("57.6"), "focus edits from the worked-out number");
+
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("30").key(Key::Enter, Modifiers::NONE).settle();
+    assert!(edits.borrow().contains(&CharacterChange::Leading(Leading::Fixed(30.0))), "a typed number sets a fixed leading: {:?}", edits.borrow());
+}
+
 /// The Digits select shows only for an app that passes its digit styles, and a pick reports the app's tag.
 #[trial]
 fn the_digits_select_reports_the_picked_tag() {
@@ -499,6 +555,32 @@ fn character_scale_menus_apply_the_selected_percentage() {
         fixture.click_at(row.center()).settle();
         assert!(picked.borrow().contains(&expected), "{label} applies the selected percentage");
     }
+}
+
+/// The Language select of text that mixes languages shows the app's word for it, read as its value, and the other
+/// selects keep their own.
+#[trial]
+fn the_language_select_shows_the_apps_word_for_mixed_languages() {
+    use craft_ui::contract::Role;
+
+    let values = CharacterValues { language: None, digits: None, ..CharacterValues::default() };
+    let pairs = |list: [(&str, &str); 2]| list.map(|(t, n)| (t.to_owned(), n.to_owned())).to_vec();
+    let languages = pairs([("en-US", "English: USA"), ("de-DE", "German")]);
+    let digits = pairs([("western", "Western"), ("devanagari", "Devanagari")]);
+    let mut fixture = Fixture::new(move |ui| {
+        CharacterControls::new("Character", &values, &[], &[]).digits(&digits).languages(&languages).language_mixed_label("Several").show(ui);
+    });
+    fixture.idle(10);
+    let value = |fixture: &Fixture, label: &str| {
+        let node = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} select is shown")).node;
+        assert!(fixture.tree().role_of(node) == Some(Role::COMBO_BOX), "{label} is a select");
+        fixture.tree().value_of(node).map(str::to_owned)
+    };
+    assert_eq!(value(&fixture, "Language").as_deref(), Some("Several"), "the Language select reads the app's word");
+    let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+    assert!(texts.iter().any(|text| text == "Several"), "and shows it: {texts:?}");
+    let digits = value(&fixture, "Digits");
+    assert!(digits.is_some_and(|digits| !digits.is_empty() && digits != "Several"), "the Digits select keeps its own word");
 }
 
 /// #12081: the Character panel's colour well of a host whose target has no colour to change (a Type Mask edit in
