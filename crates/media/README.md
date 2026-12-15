@@ -26,6 +26,7 @@ that codec crates use to describe a file and configure a decoder.
 | `mpegts` | `craft_media::mpegts` | none |
 | `vmd` | `craft_media::vmd` | none |
 | (none) | `Container`, `CodecId`, `CodecParams`, `PcmFormat`, `xiph_lace`, `ByteSource`, `ReadSeekSource`, `craft_media::interleave`, `craft_media::timing`, `craft_media::dolby_vision` | none |
+| (none; collision checks native) | `craft_media::output_name` | none |
 | `serde` | `Serialize`/`Deserialize` on `Container`, `CodecId`, `CodecParams`, `PcmFormat` and `DolbyVisionSummary` | `serde` |
 
 `default = ["isobmff"]`, so `bitstream` and `isobmff` build. `matroska` is opt-in: it is about as
@@ -423,6 +424,16 @@ for b in BoxIter::new(&bytes) {
   read, and chapter-track samples are read as titles only (`styl`/`hlit` atoms and per-chapter URLs or
   images are ignored). ffprobe ends the last chapter early by the empty edit when the first chapter
   starts after zero.
+
+## Output file names
+
+`output_name::OutputNameTemplate` renders patterns like `{project}_{seq}_{res}_{fps}_{counter:03}`
+from an `OutputNameContext` (project, sequence, resolution, frame rate, codec, date, time,
+counter). Parsing validates tokens up front; rendering sanitizes the result into a single file
+name — separators and characters illegal on Windows/macOS/Linux become `_`, leading/trailing dots
+and spaces are trimmed (so `..` can never traverse out of the output directory), Windows reserved
+device names are prefixed, and the length is capped below common filesystem limits.
+`render_unique_path` additionally resolves collisions with `_1`, `_2`, … before the extension.
 
 ## `matroska`
 
