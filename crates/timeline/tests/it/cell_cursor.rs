@@ -108,7 +108,8 @@ fn cursor_rig(rtl: bool) -> Rig {
             .show(ui, |ui, _| {
                 let source = Tracks::new(&tracks);
                 let none: [ClipInfo<'_>; 0] = [];
-                TrackStack::new("Tracks", &header, &words).tracks(&tracks).cursor(Bind::bound(&mut *cursor)).show_items(
+                let spoken = |at: Tick, track: TrackId| format!("{track:?} at {at:?}");
+                TrackStack::new("Tracks", &header, &words).tracks(&tracks).cursor(Bind::bound(&mut *cursor)).cursor_words(&spoken).show_items(
                     ui,
                     &source,
                     &mut |key, icx| {
@@ -167,6 +168,22 @@ impl Rig {
         self.fixture.key(key, modifiers);
         self.at()
     }
+}
+
+/// The stack's value is the cursor's place in the host's words, and follows the cursor: a script reads where the
+/// keyboard stands (production's playlist value "track N, bar B beat b").
+#[trial]
+fn the_stacks_value_words_the_cell_cursors_place() {
+    let mut rig = cursor_rig(false);
+    let value = |rig: &Rig| {
+        let stack = rig.fixture.node_of(rig.stack.get().expect("the stack is shown")).expect("the stack's node");
+        rig.fixture.tree().value_of(stack.node).map(str::to_owned)
+    };
+    let before = value(&rig).expect("the stack words the cursor's place");
+    assert!(before.contains(&format!("{DRUMS:?}")), "the value names the cursor's track: {before}");
+    let (_, row) = rig.press(Key::ArrowDown, Modifiers::NONE);
+    let after = value(&rig).expect("the stack words the moved cursor");
+    assert!(after != before && after.contains(&format!("{row:?}")), "the value follows the cursor: {before} -> {after}");
 }
 
 /// A step at the exact start of a cell goes to the cell before, not the same one; the word step goes by bar; Up and

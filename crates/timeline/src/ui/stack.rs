@@ -770,6 +770,8 @@ pub struct TrackStack<'a> {
     shown: Option<(Tick, TrackId)>,
     /// Where Enter or Insert activated the cursor this pass.
     activated: Option<(Tick, TrackId)>,
+    /// Words the cell cursor's place for the stack's value: the host's spoken time and track.
+    cursor_words: Option<&'a dyn Fn(Tick, TrackId) -> String>,
 }
 
 impl<'a> TrackStack<'a> {
@@ -816,8 +818,17 @@ impl<'a> TrackStack<'a> {
             rows: Vec::new(),
             shown: None,
             activated: None,
+            cursor_words: None,
         }
         .label(label)
+    }
+
+    /// Words the cell cursor's place (its time and track) as the stack's value, which a screen reader and a script
+    /// read: the host's spoken place ("track 2, bar 3 beat 1"), as `PianoRoll::places` words the roll's cursor.
+    #[must_use]
+    pub fn cursor_words(mut self, words: &'a dyn Fn(Tick, TrackId) -> String) -> Self {
+        self.cursor_words = Some(words);
+        self
     }
 
     /// The stack takes the height its rows need, up to the room, instead of all the room: a pane that sits above others.
@@ -912,6 +923,12 @@ impl Component for TrackStack<'_> {
 
     fn style(_: &StyleCx<'_>, _: TrackStackStyleKey) -> TrackStackStyle {
         TrackStackStyle { metrics: Metrics::new() }
+    }
+
+    /// The cell cursor's place, in the host's `cursor_words`.
+    fn value_text(&self, _cx: &Cx<'_, Self>) -> Option<String> {
+        let (at, track) = *self.cursor.as_ref()?.value()?;
+        Some((self.cursor_words?)(at, track))
     }
 
     fn scroll(&mut self) -> Option<BindMut<'_, ScrollPos>> {
