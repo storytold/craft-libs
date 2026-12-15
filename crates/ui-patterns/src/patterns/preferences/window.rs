@@ -440,7 +440,11 @@ impl<'a> PreferencesWindow<'a> {
                 // While a nested dialog is open only the page is disabled: the nested dialog drawn after it takes input.
                 let (mut color_request, mut page, mut pages, mut escaped) = (None, None, Vec::new(), false);
                 Stack::new().fill().enabled(!nested).show(ui, |ui, _| {
-                    let shown_page = PreferencesPage::new(Bind::bound(&mut session.work)).layout(layout).search_in(search_slot);
+                    let shown_page = PreferencesPage::new(Bind::bound(&mut session.work)).layout(layout);
+                    let shown_page = match search_slot {
+                        Some(slot) => shown_page.search_in(slot),
+                        None => shown_page,
+                    };
                     let shown_page = match &automation_key {
                         Some(key) => shown_page.automation_key(key.clone()),
                         None => shown_page,

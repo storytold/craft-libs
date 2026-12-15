@@ -109,7 +109,11 @@ pub struct Dialog<'a> {
     /// A muted note after the title.
     #[prop(into)]
     title_note: Option<Label>,
-    /// The width of the room the title row keeps for the body's control ([`Dialog::title_room`]); zero keeps none.
+    /// Keeps room this many points wide in the title row, between the title and the close action, for one control
+    /// the body shows there through [`Dialog::title_slot`]. On a narrow row the title elides first. A dialog whose
+    /// title the OS title bar shows draws no title row and keeps no room: the body shows the control in its own flow
+    /// then. Zero keeps none.
+    #[prop(quantity = "points, the room's width")]
     title_room: f32,
     /// An icon of the catalog before the title, in the accent ink (a lock before "Password required").
     #[prop]
@@ -405,15 +409,6 @@ impl<'a> Dialog<'a> {
     /// [`close_unchanged`](Dialog::close_unchanged).
     pub fn report_changed(cx: &mut BodyCx<'_>, changed: bool) {
         cx.memory::<Reported>().unchanged = !changed;
-    }
-
-    /// Keeps room `width` points wide in the title row, between the title and the close action, for one control the
-    /// body shows there through [`Dialog::title_slot`]. On a narrow row the title elides first. A dialog whose title
-    /// the OS title bar shows draws no title row and keeps no room: the body shows the control in its own flow then.
-    #[must_use]
-    pub fn title_room(mut self, width: f32) -> Self {
-        self.title_room = if width.is_finite() { width.max(0.0) } else { 0.0 };
-        self
     }
 
     /// The room the title row kept in this pass ([`Dialog::title_room`]), for the body to show its control in; `None`
@@ -760,7 +755,7 @@ impl TitleSlot {
     /// Runs `add` from the body with the room's rect, clipped to the room, for it to show its control there with
     /// `show_at`, which takes no room in the body's flow. The control's focus stops take the place the title row
     /// reserved for them, before the close action.
-    pub fn show<R>(&self, ui: &mut Ui, add: impl FnOnce(&mut Ui, Rect) -> R) -> R {
+    pub fn hold<R>(&self, ui: &mut Ui, add: impl FnOnce(&mut Ui, Rect) -> R) -> R {
         let ctx = ui.ctx().clone();
         let rect = self.rect;
         let clip = ui.clip_rect();

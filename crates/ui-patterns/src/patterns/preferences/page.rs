@@ -90,7 +90,12 @@ pub struct PreferencesPage<'a> {
     /// where each card has its own, `<key>.reset.<page id>`.
     #[prop(into)]
     automation_key: Option<Arc<str>>,
-    /// The room in the window's title row the search field shows in ([`PreferencesPage::search_in`]).
+    /// Shows the search field in the room a dialog's title row keeps for it ([`Dialog::title_room`]), with the
+    /// placeholder "Search Preferences", instead of over the page list. Only [`PreferencesLayout::Paged`] and
+    /// [`PreferencesLayout::Classic`] move it.
+    ///
+    /// [`Dialog::title_room`]: crate::dialog::Dialog::title_room
+    #[prop(name = "search_in")]
     search_slot: Option<TitleSlot>,
 }
 
@@ -145,17 +150,6 @@ impl<'a> PreferencesPage<'a> {
     /// A page over the host's `state`, laid out as [`PreferencesLayout::Paged`].
     pub fn new(state: Bind<'a, PreferencesState>) -> Self {
         PreferencesPage { state, layout: PreferencesLayout::default(), automation_key: None, search_slot: None }
-    }
-
-    /// Shows the search field in `slot`, the room a dialog's title row keeps for it ([`Dialog::title_room`]), with the
-    /// placeholder "Search Preferences", instead of over the page list; `None` keeps it over the page list. Only
-    /// [`PreferencesLayout::Paged`] and [`PreferencesLayout::Classic`] move it.
-    ///
-    /// [`Dialog::title_room`]: crate::dialog::Dialog::title_room
-    #[must_use]
-    pub fn search_in(mut self, slot: Option<TitleSlot>) -> Self {
-        self.search_slot = slot;
-        self
     }
 
     /// Shows the page for this pass over `host`. The values the rows edit and Reset Section reach the host once, after
@@ -393,7 +387,7 @@ fn show_body<H: PreferencesModel + ?Sized>(
         let field = TextField::search(words.search_label.clone(), Bind::bound(&mut state.search)).keeps_on_escape().drives(driven);
         match slot {
             // In the title row's room, left of the close action, as wide as the room.
-            Some(slot) => slot.show(ui, |ui, rect| field.placeholder(words.title_search_placeholder.clone()).show_at(ui, rect).response),
+            Some(slot) => slot.hold(ui, |ui, rect| field.placeholder(words.title_search_placeholder.clone()).show_at(ui, rect).response),
             None => field.placeholder(words.search_placeholder.clone()).show(ui).response,
         }
     });
