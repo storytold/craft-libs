@@ -636,17 +636,12 @@ pub(super) fn try_wayland_write(state: &mut State, plan: &Plan<'_>, owner: &[u8]
 }
 
 /// The plan as one X11 offer ([`unix_offer`]), the index of the first flavour it holds, and the file list's paths
-/// as it holds them: made absolute once, so the offer and the fingerprint that tells our copy later hold the same
-/// ones. A file list none of whose paths can be made absolute gives no files.
+/// as it holds them, so the offer and the fingerprint that tells our copy later hold the same ones.
 pub(super) fn x11_offer<'a>(plan: &Plan<'a>) -> Result<(usize, UnixOffer<'a>, Option<Vec<PathBuf>>), ClipboardError> {
-    let published_files = plan
-        .parts
-        .iter()
-        .find_map(|part| match &part.content {
-            Content::Files(paths) => Some(paths.iter().filter_map(|path| path.canonicalize().ok()).collect::<Vec<_>>()),
-            _ => None,
-        })
-        .filter(|paths| !paths.is_empty());
+    let published_files = plan.parts.iter().find_map(|part| match &part.content {
+        Content::Files(paths) => Some(paths.clone()),
+        _ => None,
+    });
     let files = published_files.as_ref().map(|paths| vec![(URI_LIST, x11_write::serialize(paths))]);
     let (first, offer) = unix_offer(plan, files, &X11_TEXT_ALIASES)?.ok_or(ClipboardError::NoFormat)?;
     Ok((first, offer, published_files))

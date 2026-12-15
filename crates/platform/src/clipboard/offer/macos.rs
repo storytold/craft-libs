@@ -1,6 +1,6 @@
 //! The offer on macOS.
 //!
-//! A write makes one item with every type of every part ([`items`]) set on it and a file URL item for each copied
+//! A write makes one item with every type of every part ([`plan_items`]) set on it and a file URL item for each copied
 //! file, as the system's file managers write them, then clears the pasteboard and writes them all at once. The file
 //! URL items go first when the caller gave the files before every other type written, else after that item. The
 //! pasteboard's change count after the write tells a later call whether the copy is still ours, so no marker is
@@ -12,7 +12,7 @@ use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardWriting};
 use objc2_foundation::{NSArray, NSData, NSString, NSURL};
 
 use super::Plan;
-use super::pasteboard::{Item, RTF_TYPE, items, mime, pasteboard_type};
+use super::pasteboard::{Item, RTF_TYPE, mime, pasteboard_type, plan_items};
 use crate::clipboard::types::{ClipboardError, RTF};
 
 /// Most types looked at.
@@ -39,7 +39,7 @@ pub(super) fn write(state: &mut State, plan: &Plan<'_>, _owner: &[u8]) -> Result
     // leaves it as it was.
     let item = NSPasteboardItem::new();
     let mut sets = Vec::new();
-    for (index, name, value) in plan.parts.iter().flat_map(items) {
+    for (index, name, value) in plan_items(plan) {
         let set = match value {
             Item::String(text) => item.setString_forType(&NSString::from_str(&text), &NSString::from_str(name)),
             Item::Data(bytes) => item.setData_forType(&NSData::with_bytes(&bytes), &NSString::from_str(name)),

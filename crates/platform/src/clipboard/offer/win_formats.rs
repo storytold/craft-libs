@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::path::PathBuf;
 
-use super::{Content, Part, wrap_cf_html};
+use super::{Content, Part, Plan, wrap_cf_html};
 use crate::clipboard::dib::{CF_DIB, CF_DIBV5, dibv5, opaque_bmp, png as encode_png};
 use crate::clipboard::types::{HTML, MATHML, RTF, SVG, TEXT};
 
@@ -48,6 +48,14 @@ fn drop_files(paths: &[PathBuf]) -> Vec<u8> {
     names.push(0);
     let header = [super::DROPFILES_SIZE as u32, 0, 0, 0, 1].into_iter().flat_map(u32::to_le_bytes);
     header.chain(names.into_iter().flat_map(u16::to_le_bytes)).collect()
+}
+
+/// The formats of every part of a write, in the caller's order of the flavours they come from: a bitmap's formats can
+/// come from different flavours, and an app that takes the first format it knows must find the preferred one first.
+pub(super) fn plan_formats<'a>(plan: &'a Plan<'_>) -> Vec<(usize, Format<'a>, Cow<'a, [u8]>)> {
+    let mut all: Vec<_> = plan.parts.iter().flat_map(formats).collect();
+    all.sort_by_key(|&(index, ..)| index);
+    all
 }
 
 /// The formats one part of a write goes under, in the order they are set, each with its bytes and the index of the

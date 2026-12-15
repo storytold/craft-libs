@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use super::{Content, Part, Picture};
+use super::{Content, Part, Picture, Plan};
 use crate::clipboard::types::{ClipboardImage, EPS, HTML, MATHML, PDF, PNG, RTF, SVG, TEXT, URI_LIST};
 
 /// RTF's pasteboard type (`NSPasteboardTypeRTF`, whose extern static needs `unsafe` to read,
@@ -61,6 +61,14 @@ pub(super) enum Item<'a> {
     String(Cow<'a, str>),
     /// Bytes (`setData:forType:`).
     Data(Cow<'a, [u8]>),
+}
+
+/// The types of every part of a write, in the caller's order of the flavours they come from: a bitmap's PNG and TIFF
+/// can come from different flavours, and an app that takes the first type it knows must find the preferred one first.
+pub(super) fn plan_items<'a>(plan: &'a Plan<'_>) -> Vec<(usize, &'a str, Item<'a>)> {
+    let mut all: Vec<_> = plan.parts.iter().flat_map(items).collect();
+    all.sort_by_key(|&(index, ..)| index);
+    all
 }
 
 /// The pasteboard types one part of a write goes under, in the order they are set, each with its data and the index

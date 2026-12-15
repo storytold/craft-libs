@@ -69,7 +69,7 @@ fn add(name: &str, bytes: &[u8]) -> bool {
 pub(super) fn write(state: &mut State, plan: &Plan<'_>, owner: &[u8]) -> Result<usize, ClipboardError> {
     // Every format's bytes are made before the clipboard is opened, so it is held open only for the writes, and a
     // write with nothing to set leaves the clipboard as it was.
-    let formats: Vec<_> = plan.parts.iter().flat_map(win_formats::formats).collect();
+    let formats: Vec<_> = win_formats::plan_formats(plan);
     super::check_settable(formats.len())?;
     let _open = open()?;
     raw::empty().map_err(|error| ClipboardError::Other(error.to_string()))?;

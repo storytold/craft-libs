@@ -139,6 +139,17 @@ impl<'a> Picture<'a> {
     }
 }
 
+/// The paths that name an existing file or directory, made absolute, in their order. A path that can't be resolved
+/// would leave the clipboard pointing at nothing, so it is not offered. Windows keeps its ordinary `C:\` form, which
+/// `canonicalize` replaces with a `\\?\` one that `CF_HDROP` readers don't take.
+fn existing_files(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    #[cfg(windows)]
+    let resolve = |path: &PathBuf| path.exists().then(|| std::path::absolute(path).ok()).flatten();
+    #[cfg(not(windows))]
+    let resolve = |path: &PathBuf| path.canonicalize().ok();
+    paths.iter().filter_map(resolve).collect()
+}
+
 /// One part of a write, with the index in the caller's flavours of the first flavour it comes from.
 struct Part<'a> {
     index: usize,
@@ -149,7 +160,7 @@ struct Part<'a> {
 /// order (the first is the one the caller prefers). The bitmap is one part, made of the first PNG and the first
 /// pixels (an [`RGBA8`] flavour, or a PNG the app's decoder reads), at the place of the first of the two; each
 /// platform format made from it counts as written from the flavour of its own source. Only
-/// `file:` URIs become files; a list that names none is left out, as is a flavour of any other type or with no bytes
+/// `file:` URIs of existing files become files; a list that names none is left out, as is a flavour of any other type or with no bytes
 /// (empty text excepted).
 ///
 /// Each platform maps every part to its own names and bytes in one place: `pasteboard::items` (macOS),
@@ -170,7 +181,7 @@ impl<'a> Plan<'a> {
                 parts.push(Part { index, content: Content::Bytes { mime, data: &flavor.data } });
             }
         }
-        let png = offered().find(|(_, flavor)| flavor.mime == PNG).map(|(index, flavor)| (index, flavor.data.as_slice()));
+        let mut png = offered().find(|(_, flavor)| flavor.mime == PNG).map(|(index, flavor)| (index, flavor.data.as_slice()));
         let pixels = offered().find_map(|(index, flavor)| {
             let pixels = match &*flavor.mime {
                 RGBA8 => rgba8_image(&flavor.data),
@@ -179,11 +190,16 @@ impl<'a> Plan<'a> {
             }?;
             pixels.is_whole().then_some((index, pixels))
         });
+        // Pixels from a later flavour next to a PNG the decoder rejected: the PNG is not a usable bitmap, so the
+        // bitmap is made of the pixels alone.
+        if decode.is_some() && png.zip(pixels.as_ref()).is_some_and(|((png, _), &(pixels, _))| png < pixels) {
+            png = None;
+        }
         if let Some(index) = png.map(|(index, _)| index).into_iter().chain(pixels.as_ref().map(|&(index, _)| index)).min() {
             parts.push(Part { index, content: Content::Picture(Picture { pixels, png }) });
         }
         let files = offered().find_map(|(index, flavor)| {
-            let paths = (flavor.mime == URI_LIST).then(|| parse_uri_list(&flavor.data, usize::MAX))?;
+            let paths = (flavor.mime == URI_LIST).then(|| existing_files(parse_uri_list(&flavor.data, usize::MAX)))?;
             (!paths.is_empty()).then_some(Part { index, content: Content::Files(paths) })
         });
         parts.extend(files);

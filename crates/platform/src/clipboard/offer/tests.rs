@@ -29,6 +29,18 @@ fn png() -> Vec<u8> {
     crate::clipboard::dib::png(&pixels()).expect("PNG")
 }
 
+/// A directory holding an empty file of each of `names`, and the files' paths as a plan holds them.
+fn files_in(names: &[&str]) -> (crate::temp::TempDir, Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
+    let dir = crate::temp::TempDir::new("craft-clipboard-files").unwrap();
+    let paths: Vec<_> = names.iter().map(|name| dir.path().join(name)).collect();
+    for path in &paths {
+        std::fs::write(path, "x").unwrap();
+    }
+    // Windows keeps the path as given; elsewhere a plan holds the canonical one.
+    let resolved = paths.iter().map(|path| if cfg!(windows) { path.clone() } else { path.canonicalize().unwrap() }).collect();
+    (dir, paths, resolved)
+}
+
 /// The app's decoder for [`png`].
 fn decode(png: &[u8]) -> Option<ClipboardImage> {
     let image = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?.into_rgba8();
@@ -79,20 +91,31 @@ fn rtf_target_prefers_text_rtf() {
 fn a_file_list_is_written_as_files() {
     use crate::clipboard::types::{TEXT, URI_LIST};
 
-    let paths = vec![std::env::temp_dir().join("a b#1.pdf"), std::env::temp_dir().join("café 100%.png")];
+    let (_dir, paths, resolved) = files_in(&["a b#1.pdf", "café 100%.png"]);
     let flavors = [Flavor::files(&paths), Flavor::text("names")];
     let plan = Plan::new(&flavors, None);
     assert_eq!(parts(&plan), [(0, "files"), (1, TEXT)]);
-    assert!(matches!(&plan.parts[0].content, Content::Files(files) if *files == paths));
+    assert!(matches!(&plan.parts[0].content, Content::Files(files) if *files == resolved));
 
     let mut mixed = b"# copied\r\nhttps://example.com/a.pdf\r\n".to_vec();
     mixed.extend(Flavor::files(&paths[..1]).data);
     let flavors = [Flavor::new(URI_LIST, mixed)];
     let plan = Plan::new(&flavors, None);
-    assert!(matches!(&plan.parts[..], [part] if matches!(&part.content, Content::Files(files) if files[..] == paths[..1])));
+    assert!(matches!(&plan.parts[..], [part] if matches!(&part.content, Content::Files(files) if files[..] == resolved[..1])));
 
     let flavors = [Flavor::new(URI_LIST, b"https://example.com/a.pdf\r\n".to_vec()), Flavor::text("names")];
     assert_eq!(parts(&Plan::new(&flavors, None)), [(1, TEXT)]);
+
+    // A file that is gone is not offered: the other parts stay, and a copy of nothing else has no parts, so a write
+    // fails before the clipboard is emptied.
+    let missing = Flavor::files(&[paths[0].with_file_name("gone.pdf")]);
+    let flavors = [missing.clone(), Flavor::text("names")];
+    assert_eq!(parts(&Plan::new(&flavors, None)), [(1, TEXT)]);
+    assert!(Plan::new(&[missing], None).parts.is_empty());
+    let mut half = Flavor::files(&[paths[0].with_file_name("gone.pdf")]).data;
+    half.extend(Flavor::files(&paths[1..]).data);
+    let flavors = [Flavor::new(URI_LIST, half)];
+    assert!(matches!(&Plan::new(&flavors, None).parts[..], [part] if matches!(&part.content, Content::Files(files) if files[..] == resolved[1..])));
 
     // Text put first stays first, with the files beside it.
     let flavors = [Flavor::text("names"), Flavor::files(&paths)];
@@ -170,6 +193,20 @@ fn a_bitmap_keeps_the_index_of_each_of_its_sources() {
     let plan = Plan::new(&flavors, None);
     assert!(matches!(&plan.parts[..], [part] if matches!(&part.content, Content::Picture(picture) if picture.pixels.is_none())));
     assert_eq!(plan.written(0).image_signature, None);
+
+    // A PNG the app's decoder rejects gives way to pixels from a later flavour: the bitmap is the pixels, written
+    // from their flavour and reported by their signature.
+    let flavors = [Flavor::new(PNG, b"given".to_vec()), Flavor::text("x"), Flavor::rgba8(&pixels())];
+    let plan = Plan::new(&flavors, Some(&(Box::new(decode) as super::Decode)));
+    assert_eq!(parts(&plan), [(1, TEXT), (2, "picture")]);
+    assert!(matches!(&plan.parts[1].content, Content::Picture(picture) if picture.png.is_none() && picture.given_png().is_none()));
+    assert!(plan.written(2).image_signature.is_some());
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let (_, offer, _) = super::unix::x11_offer(&plan).unwrap();
+        let served = offer.iter().find(|(name, _)| *name == PNG).map(|(_, data)| data.clone());
+        assert_eq!(served.and_then(|png| decode(&png)), Some(pixels()), "the pixels, encoded");
+    }
 }
 
 // On macOS every part goes on the one pasteboard item in the caller's order: text and markup as strings, the rest as
@@ -177,9 +214,10 @@ fn a_bitmap_keeps_the_index_of_each_of_its_sources() {
 // as them, each type with its own flavour's index. Copied files go as file URL items of their own.
 #[test]
 fn the_pasteboard_gets_every_part_under_its_types() {
-    use super::pasteboard::{Item, items, tiff};
+    use super::pasteboard::{Item, plan_items, tiff};
     use crate::clipboard::types::{HTML, MATHML, PDF, PNG, RTF, SVG};
 
+    let (_dir, files, _) = files_in(&["a.txt"]);
     let flavors = [
         Flavor::text("x"),
         Flavor::new(HTML, b"<b>x</b>".to_vec()),
@@ -189,11 +227,11 @@ fn the_pasteboard_gets_every_part_under_its_types() {
         Flavor::new(PDF, b"%PDF".to_vec()),
         Flavor::new(PNG, b"given".to_vec()),
         Flavor::rgba8(&pixels()),
-        Flavor::files(&[std::env::temp_dir().join("a.txt")]),
+        Flavor::files(&files),
     ];
     let plan = Plan::new(&flavors, None);
     let types: Vec<(usize, &str, bool)> =
-        plan.parts.iter().flat_map(items).map(|(index, name, item)| (index, name, matches!(item, Item::String(_)))).collect();
+        plan_items(&plan).into_iter().map(|(index, name, item)| (index, name, matches!(item, Item::String(_)))).collect();
     assert_eq!(
         types,
         [
@@ -208,6 +246,12 @@ fn the_pasteboard_gets_every_part_under_its_types() {
             (7, "public.tiff", false),
         ]
     );
+
+    // The types follow the caller's order across parts: a TIFF from pixels after the text is set after it.
+    let flavors = [Flavor::new(PNG, b"given".to_vec()), Flavor::text("x"), Flavor::rgba8(&pixels())];
+    let plan = Plan::new(&flavors, None);
+    let order: Vec<_> = plan_items(&plan).into_iter().map(|(index, name, _)| (index, name)).collect();
+    assert_eq!(order, [(0, "public.png"), (1, "public.utf8-plain-text"), (2, "public.tiff")]);
 
     let image = pixels();
     let tiff = tiff(&image).expect("TIFF");
@@ -224,10 +268,11 @@ fn the_pasteboard_gets_every_part_under_its_types() {
 // and over white as CF_DIB, and copied files as CF_HDROP. A PDF has no Windows format.
 #[test]
 fn windows_gets_every_part_under_its_formats() {
-    use super::win_formats::{CF_HDROP, CF_UNICODETEXT, Format, formats};
+    use super::win_formats::{CF_HDROP, CF_UNICODETEXT, Format, formats, plan_formats};
     use crate::clipboard::dib::{CF_DIB, CF_DIBV5, Decoded, dib_image};
     use crate::clipboard::types::{HTML, MATHML, PDF, RTF, SVG};
 
+    let (_dir, files, _) = files_in(&["a.svg"]);
     let flavors = [
         Flavor::rgba8(&pixels()),
         Flavor::text("x"),
@@ -236,10 +281,10 @@ fn windows_gets_every_part_under_its_formats() {
         Flavor::new(MATHML, b"<math/>".to_vec()),
         Flavor::new(SVG, b"<svg/>".to_vec()),
         Flavor::new(PDF, b"%PDF".to_vec()),
-        Flavor::files(&[std::env::temp_dir().join("a.txt")]),
+        Flavor::files(&files),
     ];
     let plan = Plan::new(&flavors, None);
-    let written: Vec<(Format<'_>, Vec<u8>)> = plan.parts.iter().flat_map(formats).map(|(_, format, bytes)| (format, bytes.into_owned())).collect();
+    let written: Vec<(Format<'_>, Vec<u8>)> = plan_formats(&plan).into_iter().map(|(_, format, bytes)| (format, bytes.into_owned())).collect();
     let names: Vec<Format<'_>> = written.iter().map(|(format, _)| *format).collect();
     assert_eq!(
         names,
@@ -262,22 +307,23 @@ fn windows_gets_every_part_under_its_formats() {
     assert!(matches!(dib_image(bytes(Format::Standard(CF_DIB)), 1 << 20), Decoded::Image(image) if image.rgba.chunks(4).all(|px| px[3] == 255)));
     assert_eq!(bytes(Format::Standard(CF_UNICODETEXT)), [b'x', 0, 0, 0]);
     assert_eq!(bytes(Format::Registered("Rich Text Format")).last(), Some(&0));
-    let path = if cfg!(windows) { "C:\\art\\a.svg" } else { "/art/a.svg" };
-    let files = [Flavor::files(&[std::path::PathBuf::from(path)])];
+    let (_dir, _, resolved) = files_in(&["b.svg"]);
+    let path = resolved[0].to_string_lossy().into_owned();
+    let files = [Flavor::files(&resolved)];
     let drop = formats(&Plan::new(&files, None).parts[0]).remove(0).2.into_owned();
     assert_eq!(drop, drop_files(&[path.replace('/', "\\").as_str()], true));
     assert_eq!(super::drop_files_within(&drop, 1), Some(true));
 
     // A bitmap's formats count as written from their own flavours: a given PNG that comes first from its own, the
-    // DIBs from the pixels'. The PNG from pixels given first is theirs.
+    // DIBs from the pixels', and the formats stay in the caller's order across parts. The PNG from pixels given first is theirs.
     fn indexed<'a>(plan: &'a Plan<'_>) -> Vec<(usize, Format<'a>)> {
-        plan.parts.iter().flat_map(formats).map(|(index, format, _)| (index, format)).collect()
+        plan_formats(plan).into_iter().map(|(index, format, _)| (index, format)).collect()
     }
     let given = Flavor::new(crate::clipboard::types::PNG, png());
     let flavors = [given.clone(), Flavor::text("x"), Flavor::rgba8(&pixels())];
     assert_eq!(
         indexed(&Plan::new(&flavors, None)),
-        [(0, Format::Registered("PNG")), (2, Format::Standard(CF_DIBV5)), (2, Format::Standard(CF_DIB)), (1, Format::Standard(CF_UNICODETEXT))]
+        [(0, Format::Registered("PNG")), (1, Format::Standard(CF_UNICODETEXT)), (2, Format::Standard(CF_DIBV5)), (2, Format::Standard(CF_DIB))]
     );
     let flavors = [Flavor::rgba8(&pixels()), given];
     assert_eq!(indexed(&Plan::new(&flavors, None))[0], (0, Format::Registered("PNG")));
@@ -921,12 +967,13 @@ fn portal_key_validation_and_wayland_file_offer_and_limits() {
     assert_eq!(parse_portal_key(b"bad\x07key"), None);
     assert_eq!(parse_portal_key(&vec![b'a'; 513]), None);
 
-    let paths = vec![std::path::PathBuf::from("/tmp/example file.txt")];
+    let (_dir, paths, resolved) = files_in(&["example file.txt"]);
+    let uri = format!("file://{}", resolved[0].to_str().unwrap().replace(' ', "%20"));
     let flavors = [Flavor::files(&paths)];
     let (first, offer) = wayland_offer(&Plan::new(&flavors, None), b"owner").unwrap().expect("a Wayland offer of the file list");
     assert_eq!(first, 0);
-    assert!(offer.iter().any(|(mime, data)| *mime == URI_LIST && data == b"file:///tmp/example%20file.txt\r\n"));
-    assert!(offer.iter().any(|(mime, data)| *mime == GNOME_COPIED_FILES && data == b"copy\nfile:///tmp/example%20file.txt\r\n"));
+    assert!(offer.iter().any(|(mime, data)| *mime == URI_LIST && data == format!("{uri}\r\n").as_bytes()));
+    assert!(offer.iter().any(|(mime, data)| *mime == GNOME_COPIED_FILES && data == format!("copy\n{uri}\r\n").as_bytes()));
     assert!(offer.iter().any(|(mime, data)| *mime == "application/x-craft-clipboard-owner" && data == b"owner"));
 
     let mut long: Vec<String> = (0..200).map(|i| format!("application/x-type-{i}")).collect();
