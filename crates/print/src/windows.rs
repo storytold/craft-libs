@@ -149,10 +149,11 @@ fn driver_papers(medias: &[PageMediaSize]) -> Vec<Paper<'_>> {
         .collect()
 }
 
-/// The paper the driver's dialog opens on, as tickets for its seed: the driver's own option for
-/// the paper's size, matched as the job's sheets are when it is printed, with the paper's
-/// orientation; else a custom size with it ([`ticket::dialog_paper_xml`]).
-fn dialog_paper(device: &PrinterDevice, paper: crate::DialogPaper) -> Result<Vec<PrintTicket>, Error> {
+/// The ways to put the driver's dialog on `paper`, in the order the seed tries them, each as the
+/// tickets it merges: the driver's own option for the paper's size, matched as the job's sheets
+/// are when it is printed, with the paper's orientation, when the driver lists one; then a
+/// custom size with it ([`ticket::dialog_paper_xml`]).
+fn dialog_paper(device: &PrinterDevice, paper: crate::DialogPaper) -> Result<Vec<Vec<PrintTicket>>, Error> {
     let invalid = || spool_error(format!("the paper to open the printer driver's settings on is not a size a printer takes: {paper:?}"));
     // Checked before matching: a NaN side would otherwise match on the other side alone.
     let orientation = ticket::dialog_paper_xml(paper, false).ok_or_else(invalid)?;
@@ -166,9 +167,10 @@ fn dialog_paper(device: &PrinterDevice, paper: crate::DialogPaper) -> Result<Vec
         .map(|document| PrintCapabilities { document }.page_media_sizes().collect())
         .unwrap_or_default();
     let media = ticket::matching_paper(&driver_papers(&medias), paper.width, paper.height).and_then(|i| medias.get(i));
+    let custom = vec![PrintTicket::from_xml(ticket::dialog_paper_xml(paper, true).ok_or_else(invalid)?)];
     Ok(match media {
-        Some(media) => vec![media.clone().into(), PrintTicket::from_xml(orientation)],
-        None => vec![PrintTicket::from_xml(ticket::dialog_paper_xml(paper, true).ok_or_else(invalid)?)],
+        Some(media) => vec![vec![media.clone().into(), PrintTicket::from_xml(orientation)], custom],
+        None => vec![custom],
     })
 }
 
@@ -432,16 +434,19 @@ pub(crate) fn settings_seed(job: &Job, printer: &str, paper: Option<crate::Dialo
         })
     };
     // Earlier settings the driver reads but then refuses to merge or convert back are left out
-    // the same way, then a paper it refuses, so the dialog still opens; an error with the job's
-    // own options alone is returned.
-    let attempts = [(true, true), (false, true), (true, false), (false, false)]
-        .into_iter()
-        .filter(|&(earlier, on_paper)| (!earlier || chosen.is_some()) && (!on_paper || !paper.is_empty()));
+    // the same way, then each way to the paper the driver refuses, so the dialog still opens;
+    // an error with the job's own options alone is returned.
+    let attempts = paper
+        .iter()
+        .map(Some)
+        .chain(std::iter::once(None))
+        .flat_map(|on| [(true, on), (false, on)])
+        .filter(|&(earlier, _)| !earlier || chosen.is_some());
     let mut failed = None;
-    for (earlier, on_paper) in attempts {
-        match seed(chosen.clone().filter(|_| earlier), if on_paper { paper.clone() } else { Vec::new() }) {
+    for (earlier, on) in attempts {
+        match seed(chosen.clone().filter(|_| earlier), on.cloned().unwrap_or_default()) {
             Ok(dev_mode) => {
-                if !on_paper && !paper.is_empty() {
+                if on.is_none() && !paper.is_empty() {
                     log::warn!("the printer's driver refused the paper to open its settings on; they open on its own paper");
                 }
                 return Ok(crate::Seed { dev_mode, replaces_unreadable: replaces_unreadable || (chosen.is_some() && !earlier) });
