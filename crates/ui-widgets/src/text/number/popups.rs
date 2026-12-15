@@ -4,11 +4,10 @@ use super::value::{NumberPick, NumberValue};
 use super::{NumberField, PopupSliderEscape, PopupSliderPlace, SLIDER, round_to};
 use crate::contract::overlay::{Anchor, Dismiss, Place};
 use crate::contract::{
-    Bind, CollectionEvent, Cx, Edit as _, Entry, Overlay, OverlayUi, Overlays as _, Props as _, Remember as _, Show as _, ShowCollection as _,
+    Bind, CollectionEvent, Cx, Edit as _, Entry, Overlay, OverlayUi, Overlays as _, Pad, Props as _, Remember as _, Show as _, ShowCollection as _,
     WordSetCx as _,
 };
 use crate::list::{List, ListRow};
-use crate::popover::Popover;
 use crate::runtime::env::Label;
 use crate::runtime::overlay::CloseReason;
 use crate::value_drag::{Slider, SliderScale};
@@ -120,10 +119,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             // Convert the slider's screen-point travel to the arrow's layer before placement clamps the strip.
             let shift = (0.5 - position) * cx.style.popup_slider_travel * direction / owner_scale;
             let place = Place::anchored(Anchor::Rect(arrow.translate(vec2(shift, 0.0))), Side::Below, Align::Center);
-            let layer = Popover::new(name.clone(), Bind::given(true))
-                .content_surface()
-                .overlay(|_| overlay.place(place).min_width(MinWidth::None).body_scroll(false));
-            ui.show_container(popup, layer, slider).and_then(|shown| shown.inner)
+            // The popup's own body, with no padding around the slider: a strip as high as the slider. A `Popover`
+            // layer here never showed when the field did not hold the focus as the arrow was pressed (photocraft#19642).
+            ui.show(popup, overlay.place(place).min_width(MinWidth::None).pad(Pad::None), slider)
         } else {
             ui.show(popup, overlay, slider)
         };
