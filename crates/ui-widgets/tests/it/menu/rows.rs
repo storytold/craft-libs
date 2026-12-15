@@ -360,6 +360,28 @@ fn a_detail_shows_as_a_second_line_under_the_label() {
     assert!((detail.min.x - label.min.x).abs() < 1.0, "the detail starts where the label starts");
 }
 
+/// A detail placed after the label stands on the label's line, after the label and inside the row, and the row is no
+/// taller than a plain one: LoopCraft's Recent rows (file, then folder).
+#[trial]
+fn a_detail_after_the_label_stays_on_its_line() {
+    use craft_ui::menu::MenuDetailPlace;
+    let mut fixture = Fixture::new(|ui| {
+        Menu::inline("Recent").show(ui, |ui, _| {
+            MenuItem::new("Clear list").show(ui);
+            MenuItem::new("Drum machine.loop").detail("~/Music/Sketches").detail_place(MenuDetailPlace::After).show(ui);
+        });
+    });
+    fixture.settle();
+    let plain = fixture.by_label("Clear list").expect("the plain row").rect;
+    let row = fixture.by_label("Drum machine.loop").expect("the row with a detail").rect;
+    assert!(row.height() <= plain.height() + 0.5, "the row is one line high");
+    let text = |wanted: &str| fixture.texts().iter().find(|run| run.text == wanted).map(|run| run.rect).expect("the run is painted");
+    let (label, detail) = (text("Drum machine.loop"), text("~/Music/Sketches"));
+    assert!(detail.min.x > label.max.x, "the detail follows the label");
+    assert!(detail.center().y > label.min.y && detail.center().y < label.max.y, "on the label's line");
+    assert!(row.contains_rect(detail), "inside the row");
+}
+
 #[trial]
 fn a_row_shows_its_tooltip_when_the_pointer_rests_on_it_in_an_open_menu() {
     let mut fixture = Fixture::new(|ui| {

@@ -238,6 +238,19 @@ fn label_line(area: Rect, detail: f32) -> Rect {
     Rect::from_min_max(area.min, pos2(area.max.x, (area.max.y - detail).max(area.min.y)))
 }
 
+/// Where a menu row's detail ([`MenuItem::detail`]) stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum MenuDetailPlace {
+    /// On a second line under the label, in the caption type: the row is a line taller.
+    #[default]
+    Under,
+    /// On the label's line after it, in the label's type and the detail's muted ink, the shortcut gap apart: a
+    /// one-line row whose detail cuts first when the row is narrow. LoopCraft's Recent rows (the file, then its
+    /// folder).
+    After,
+}
+
 /// What a menu row shows as its shortcut.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
@@ -383,6 +396,9 @@ pub struct MenuItem<'a> {
     /// line. It is the row's accessible description unless the row has a tooltip.
     #[prop(into)]
     detail: Option<Label>,
+    /// Where the detail stands: under the label (the default) or after it on its line.
+    #[prop]
+    detail_place: MenuDetailPlace,
     /// A swatch of a data colour in the mark column, which a text-only menu keeps (it hides the icon column); a checked
     /// row draws its check instead, so a row shows one mark.
     #[prop]
@@ -432,6 +448,7 @@ impl<'a> MenuItem<'a> {
             radio_mark: None,
             mnemonic: None,
             detail: None,
+            detail_place: MenuDetailPlace::default(),
             swatch: None,
             tint: None,
             shortcut: MenuShortcut::default(),
@@ -632,12 +649,25 @@ impl<'a> MenuItem<'a> {
         Columns { lead, sample, trail }
     }
 
-    /// The size of the detail line; zero without one.
+    /// The type the detail reads in: the caption under the label, the label's own after it.
+    fn detail_role(&self, style: &MenuItemStyle) -> TypeRole {
+        match self.detail_place {
+            MenuDetailPlace::Under => style.detail.role,
+            MenuDetailPlace::After => self.label_look(style).role,
+        }
+    }
+
+    /// The size of the detail; zero without one.
     fn detail_size(&self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         self.detail.as_ref().map_or(Vec2::ZERO, |detail| {
             let detail = cx.env.resolve(detail);
-            cx.layout_at(&TextRun::new(detail.as_str()).role(cx.style.detail.role), f32::INFINITY).size()
+            cx.layout_at(&TextRun::new(detail.as_str()).role(self.detail_role(cx.style)), f32::INFINITY).size()
         })
+    }
+
+    /// The size of the detail line under the label; zero without one or with the detail after the label.
+    fn detail_under(&self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        if self.detail_place == MenuDetailPlace::Under { self.detail_size(cx) } else { Vec2::ZERO }
     }
 }
 
@@ -692,7 +722,7 @@ impl Component for MenuItem<'_> {
         if !self.heading {
             self.register(cx.ui.ctx(), &level, cx.resolved);
         }
-        let detail = self.detail_size(cx);
+        let detail = self.detail_under(cx);
         let text = Self::shown_label(cx.resolved, &cx.env);
         let run = TextRun::new(text.as_str()).role(self.label_look(cx.style).role);
         let label = if text.is_empty() { Vec2::ZERO } else { cx.layout_at(&run, f32::INFINITY).size() };
@@ -706,7 +736,9 @@ impl Component for MenuItem<'_> {
         let step = |width: f32, gap: f32| if width > 0.0 { width + gap } else { 0.0 };
         // A sample-only row's sample stands in the label's place: the label takes no width.
         let shown = if self.sample_replaces_label() { 0.0 } else { label.x };
-        let rest = shown.max(detail.x) + step(columns.trail, cx.style.shortcut_gap.max(gap));
+        // A detail after the label stands on its line, the shortcut gap after it.
+        let after = if self.detail_place == MenuDetailPlace::After { step(self.detail_size(cx).x, cx.style.shortcut_gap.max(gap)) } else { 0.0 };
+        let rest = (shown + after).max(detail.x) + step(columns.trail, cx.style.shortcut_gap.max(gap));
         // A row measured before the level's widest lead or sample read narrower columns: the body's group adds the
         // widest columns to what the rows reach past them.
         crate::layout::report_beyond(cx.ui.ctx(), &[LEADS, SAMPLES], padding.start + padding.end + rest);
@@ -725,7 +757,7 @@ impl Component for MenuItem<'_> {
     /// The shortcut's slot, which paints as the face of a `Kbd`.
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         let level = cx.env.get::<MenuLevel>();
-        let line = label_line(cx.content_rect, self.detail_size(cx).y);
+        let line = label_line(cx.content_rect, self.detail_under(cx).y);
         let columns = self.columns(cx, &level, line.height());
         if columns.trail == 0.0 || self.submenu || self.heading {
             return;
@@ -873,8 +905,9 @@ impl Component for MenuItem<'_> {
         let draw = ui.draw();
         let detail = self.detail.as_ref().map(|detail| cx.env.resolve(detail));
         let detail_run =
-            detail.as_ref().map(|detail| TextRun::new(detail.as_str()).role(cx.style.detail.role).color(cx.resolve(&cx.style.detail.color)));
-        let detail_height = detail_run.as_ref().map_or(0.0, |run| draw.layout(run, f32::INFINITY).size().y);
+            detail.as_ref().map(|detail| TextRun::new(detail.as_str()).role(self.detail_role(cx.style)).color(cx.resolve(&cx.style.detail.color)));
+        let detail_after = self.detail_place == MenuDetailPlace::After;
+        let detail_height = if detail_after { 0.0 } else { detail_run.as_ref().map_or(0.0, |run| draw.layout(run, f32::INFINITY).size().y) };
         let trail = if self.submenu { side } else { cx.part_if_declared(SHORTCUT).map_or(0.0, |part| part.rect.width()) };
         let line = label_line(cx.content_rect, detail_height);
         let sample_gap = cx.style.shortcut_gap.max(gap);
@@ -915,15 +948,29 @@ impl Component for MenuItem<'_> {
         let look = self.label_look(cx.style);
         let run = TextRun::mnemonic(text.as_str(), mnemonic).elide().role(look.role).color(cx.resolve(&look.color));
         // A sample-only row draws no label: the label stays its accessible name and its mnemonic source.
+        let mut label_width = 0.0;
         if !self.sample_replaces_label() {
             let layout = draw.layout(&run, placed.label.width());
             let size = layout.size();
+            label_width = size.x;
             let x = if rtl { placed.label.max.x - size.x } else { placed.label.min.x };
             let y = placed.label.center().y - size.y / 2.0;
             draw.galley(pos2(x, y), &layout);
         }
-        // The detail starts where the label starts, under the label line.
-        if let Some(run) = &detail_run {
+        // A detail after the label takes what the label leaves of its room, the shortcut gap after it, and cuts first.
+        let after_gap = cx.style.shortcut_gap.max(gap);
+        if detail_after
+            && let Some(run) = &detail_run
+            && placed.label.width() - label_width - after_gap > 0.0
+        {
+            let (room, _) = Flow::new(placed.label, rtl).take_end(placed.label.width() - label_width - after_gap);
+            let layout = draw.layout(&run.clone().elide(), room.width());
+            let size = layout.size();
+            let x = if rtl { room.max.x - size.x } else { room.min.x };
+            draw.galley(pos2(x, room.center().y - size.y / 2.0), &layout);
+        }
+        // The detail under the label starts where the label starts, under the label line.
+        if !detail_after && let Some(run) = &detail_run {
             let layout = draw.layout(&run.clone().elide(), placed.label.width());
             let size = layout.size();
             let x = if rtl { placed.label.max.x - size.x } else { placed.label.min.x };
