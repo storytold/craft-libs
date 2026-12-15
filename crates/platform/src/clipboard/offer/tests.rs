@@ -126,6 +126,24 @@ fn every_flavour_is_kept_in_the_callers_order() {
     assert!(Plan::new(&flavors, None).parts.is_empty());
 }
 
+// A flavour with no bytes is not offered, whatever its type; empty text is, and a write of nothing else is NoFormat.
+#[test]
+fn an_empty_flavour_is_not_offered() {
+    use crate::clipboard::types::{HTML, PNG, RGBA8, TEXT, URI_LIST};
+
+    let flavors = [
+        Flavor::new(HTML, Vec::new()),
+        Flavor::text("x"),
+        Flavor::new(PNG, Vec::new()),
+        Flavor::new(URI_LIST, Vec::new()),
+        Flavor::new(RGBA8, Vec::new()),
+    ];
+    assert_eq!(parts(&Plan::new(&flavors, None)), [(1, TEXT)]);
+    let flavors = [Flavor::new(HTML, Vec::new()), Flavor::new(PNG, Vec::new())];
+    assert!(Plan::new(&flavors, None).parts.is_empty());
+    assert_eq!(parts(&Plan::new(&[Flavor::text("")], None)), [(0, TEXT)]);
+}
+
 // The PNG and the pixels are one part, at the first of them, each keeping its own flavour's index; a PNG no decoder
 // reads is still offered as it is. The pixels' signature is reported only when they are the flavour written first.
 #[test]
@@ -203,7 +221,7 @@ fn the_pasteboard_gets_every_part_under_its_types() {
 
 // On Windows every part goes in the caller's order under its formats: text as UTF-16 with its NUL, HTML with its
 // CF_HTML header, a bitmap as PNG (encoded when the pixels come first), as CF_DIBV5 that reads back as its pixels,
-// and over white as CF_DIB, and copied files as CF_HDROP. A PDF has no Windows format, and empty bytes give none.
+// and over white as CF_DIB, and copied files as CF_HDROP. A PDF has no Windows format.
 #[test]
 fn windows_gets_every_part_under_its_formats() {
     use super::win_formats::{CF_HDROP, CF_UNICODETEXT, Format, formats};
@@ -264,7 +282,7 @@ fn windows_gets_every_part_under_its_formats() {
     let flavors = [Flavor::rgba8(&pixels()), given];
     assert_eq!(indexed(&Plan::new(&flavors, None))[0], (0, Format::Registered("PNG")));
 
-    // Empty bytes give no format, so an empty PNG or SVG doesn't count as written; empty text still has its NUL.
+    // An empty PNG or SVG is no part, so it doesn't count as written; empty text still has its NUL.
     let flavors = [Flavor::new(crate::clipboard::types::PNG, Vec::new()), Flavor::new(SVG, Vec::new()), Flavor::text("")];
     assert_eq!(indexed(&Plan::new(&flavors, None)), [(2, Format::Standard(CF_UNICODETEXT))]);
 }

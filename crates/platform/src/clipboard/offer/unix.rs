@@ -76,7 +76,7 @@ enum X11Content {
 
 impl X11Content {
     /// The fingerprint of the part at `index` that an X11 write served: its bytes under the first target it went
-    /// under, the bitmap's PNG bytes (its pixels when the PNG was encoded from them), or the file list's prepared
+    /// under (text under `UTF8_STRING`), the bitmap's PNG bytes (its pixels when the PNG was encoded from them), or the file list's prepared
     /// paths.
     fn written(plan: &Plan<'_>, index: usize, published_files: Option<Vec<PathBuf>>) -> Option<Self> {
         let bytes = |target: &str, data: &[u8]| Self::Bytes { target: target.to_owned(), hash: hash_bytes(data), limit: data.len() as u64 };

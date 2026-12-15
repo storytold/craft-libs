@@ -1,7 +1,8 @@
 //! The offer on Windows.
 //!
-//! A write opens the clipboard once, empties it and sets every format of every part ([`win_formats::formats`]), the
-//! file list as `CF_HDROP` among them, then the owner marker.
+//! A write opens the clipboard once, empties it (`EmptyClipboard`), sets every format of every part
+//! ([`win_formats::formats`]), the file list as `CF_HDROP` among them, and last the owner marker. Nothing else writes
+//! to the clipboard in that opening.
 //!
 //! A read checks the size the clipboard gives for a block before copying it: an enhanced metafile's
 //! records, EPS, text and the file list. Text and the file list are read here rather than through

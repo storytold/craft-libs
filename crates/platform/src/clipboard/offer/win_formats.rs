@@ -53,11 +53,10 @@ fn drop_files(paths: &[PathBuf]) -> Vec<u8> {
 /// The formats one part of a write goes under, in the order they are set, each with its bytes and the index of the
 /// flavour they come from. A PDF has no standard Windows format, so it gives none. A bitmap's `PNG` is the caller's
 /// when it is the bitmap's PNG ([`given_png`](super::Picture::given_png)), else its pixels encoded; its pixels also
-/// go as `CF_DIBV5` and, over white, as `CF_DIB`, for apps that read a bitmap's alpha as black. Empty bytes give no
-/// format: the clipboard can't hold an empty block.
+/// go as `CF_DIBV5` and, over white, as `CF_DIB`, for apps that read a bitmap's alpha as black.
 pub(super) fn formats<'a>(part: &'a Part<'_>) -> Vec<(usize, Format<'a>, Cow<'a, [u8]>)> {
     let index = part.index;
-    let formats = match &part.content {
+    match &part.content {
         Content::Bytes { mime, data } => match *mime {
             TEXT => vec![(index, Format::Standard(CF_UNICODETEXT), Cow::Owned(utf16(data)))],
             HTML => vec![(index, Format::Registered(HTML_FORMAT), Cow::Owned(wrap_cf_html(&String::from_utf8_lossy(data))))],
@@ -86,6 +85,5 @@ pub(super) fn formats<'a>(part: &'a Part<'_>) -> Vec<(usize, Format<'a>, Cow<'a,
             png.map(|(index, png)| (index, Format::Registered(PNG_FORMAT), png)).into_iter().chain(dibs.flatten()).collect()
         }
         Content::Files(paths) => vec![(index, Format::Standard(CF_HDROP), Cow::Owned(drop_files(paths)))],
-    };
-    formats.into_iter().filter(|(_, _, bytes)| !bytes.is_empty()).collect()
+    }
 }

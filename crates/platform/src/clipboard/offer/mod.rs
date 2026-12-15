@@ -17,7 +17,8 @@
 //! - X11: a native offer that serves every part, with the file list's paths prepared once; the native reader
 //!   compares copied content to tell whether the copy is still ours.
 //!
-//! On Wayland and X11 the text also goes under every plain-text name. A bitmap given as pixels only is offered as PNG
+//! On Wayland the text also goes under every plain-text name, on X11 under its UTF-8 names (`UTF8_STRING`,
+//! `text/plain` and `text/plain;charset=utf-8`). A bitmap given as pixels only is offered as PNG
 //! on Windows, Wayland and X11 (encoded here) and as TIFF on macOS. Reading another program's RTF, SVG and PDF works
 //! on all four (PDF except on Windows).
 
@@ -148,7 +149,8 @@ struct Part<'a> {
 /// order (the first is the one the caller prefers). The bitmap is one part, made of the first PNG and the first
 /// pixels (an [`RGBA8`] flavour, or a PNG the app's decoder reads), at the place of the first of the two; each
 /// platform format made from it counts as written from the flavour of its own source. Only
-/// `file:` URIs become files; a list that names none is left out, as is a flavour of any other type.
+/// `file:` URIs become files; a list that names none is left out, as is a flavour of any other type or with no bytes
+/// (empty text excepted).
 ///
 /// Each platform maps every part to its own names and bytes in one place: `pasteboard::items` (macOS),
 /// `win_formats::formats` (Windows) and `unix::offer_part` (Wayland and X11).
@@ -158,15 +160,18 @@ struct Plan<'a> {
 
 impl<'a> Plan<'a> {
     fn new(flavors: &'a [Flavor], decode: Option<&Decode>) -> Self {
+        // A flavour with no bytes is not offered (a clipboard can't hold an empty block); empty text is, as the copy of
+        // nothing.
+        let offered = || flavors.iter().enumerate().filter(|(_, flavor)| !flavor.data.is_empty() || flavor.mime == TEXT);
         let mut parts: Vec<Part<'a>> = Vec::new();
-        for (index, flavor) in flavors.iter().enumerate() {
+        for (index, flavor) in offered() {
             let mime = &*flavor.mime;
             if BYTE_TYPES.contains(&mime) && !parts.iter().any(|part| matches!(part.content, Content::Bytes { mime: held, .. } if held == mime)) {
                 parts.push(Part { index, content: Content::Bytes { mime, data: &flavor.data } });
             }
         }
-        let png = flavors.iter().enumerate().find(|(_, flavor)| flavor.mime == PNG).map(|(index, flavor)| (index, flavor.data.as_slice()));
-        let pixels = flavors.iter().enumerate().find_map(|(index, flavor)| {
+        let png = offered().find(|(_, flavor)| flavor.mime == PNG).map(|(index, flavor)| (index, flavor.data.as_slice()));
+        let pixels = offered().find_map(|(index, flavor)| {
             let pixels = match &*flavor.mime {
                 RGBA8 => rgba8_image(&flavor.data),
                 PNG => decode.and_then(|decode| decode(&flavor.data)),
@@ -177,7 +182,7 @@ impl<'a> Plan<'a> {
         if let Some(index) = png.map(|(index, _)| index).into_iter().chain(pixels.as_ref().map(|&(index, _)| index)).min() {
             parts.push(Part { index, content: Content::Picture(Picture { pixels, png }) });
         }
-        let files = flavors.iter().enumerate().find_map(|(index, flavor)| {
+        let files = offered().find_map(|(index, flavor)| {
             let paths = (flavor.mime == URI_LIST).then(|| parse_uri_list(&flavor.data, usize::MAX))?;
             (!paths.is_empty()).then_some(Part { index, content: Content::Files(paths) })
         });
@@ -217,7 +222,7 @@ impl<'a> Plan<'a> {
 /// Whether a write has anything to set, decided before the clipboard is emptied: `NoFormat` when none of its parts
 /// has a type on this platform (`settable` counts the types), so a write that can't succeed leaves the user's
 /// clipboard alone.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(any(windows, test))]
 fn check_settable(settable: usize) -> Result<(), ClipboardError> {
     if settable > 0 { Ok(()) } else { Err(ClipboardError::NoFormat) }
 }
@@ -225,7 +230,7 @@ fn check_settable(settable: usize) -> Result<(), ClipboardError> {
 /// The index of the first of the caller's flavours a write put on the clipboard on macOS or Windows: the smallest
 /// index among the `sets` that succeeded. When none did, the last set's error, or `NoFormat` when there was no set
 /// to try.
-#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn first_written(sets: &[(usize, Result<(), String>)]) -> Result<usize, ClipboardError> {
     let written = sets.iter().filter(|(_, set)| set.is_ok()).map(|&(index, _)| index).min();
     match written {

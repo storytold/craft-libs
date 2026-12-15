@@ -33,7 +33,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   offer as the rest: as file URL items beside the macOS item, as `CF_HDROP` on Windows, and on Wayland with GNOME
   Files' list and the owner marker.
 - The index a write reports is the first of the caller's flavours written, and a PNG with no decoder to read it is
-  offered as its bytes.
+  offered as its bytes. A flavour with no bytes is not offered (empty text is).
+- On Wayland and X11 a copy with HTML, RTF or MathML and no text offers that markup under the plain-text names too.
 
 ### craft-shx: the box AutoCAD lays a shape out by (breaking)
 
