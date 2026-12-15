@@ -7,3 +7,4 @@ mod egui_rules;
 mod markers;
 mod rules;
 mod structure;
+mod time_bounds;

@@ -139,13 +139,32 @@ fn absent_and_external_stores_are_not_fetched_or_written() {
 
 #[test]
 fn custom_stores_do_not_shadow_reserved_bibliography_names() {
-    let mut doc = craft_docx::read(&zip(&fixture())).unwrap();
+    let mut input = fixture();
+    let types = text(&input, "[Content_Types].xml").replace(
+        "</Types>",
+        r#"<Override PartName="/customXml/item1.xml" ContentType="application/vnd.openxmlformats-officedocument.customXml+xml"/></Types>"#,
+    );
+    input.insert("[Content_Types].xml".into(), types.into_bytes());
+    let mut doc = craft_docx::read(&zip(&input)).unwrap();
     doc.sources.push(craft_wordmodel::Source { tag: "OriginalSource".into(), title: "Original synthetic reference".into(), ..Default::default() });
-    let out = unzip(&craft_docx::write(&doc).unwrap());
-    assert_eq!(out.get("customXml/item1_2.xml").map(Vec::as_slice), Some(DATA.as_bytes()));
-    assert_eq!(out.get("customXml/itemProps1_2.xml").map(Vec::as_slice), Some(PROPS.as_bytes()));
-    assert!(text(&out, "word/_rels/document.xml.rels").contains(r#"Target="../customXml/item1_2.xml""#));
-    assert!(text(&out, "customXml/_rels/item1_2.xml.rels").contains(r#"Target="itemProps1_2.xml""#));
+    for _ in 0..2 {
+        let bytes = craft_docx::write(&doc).unwrap();
+        let out = unzip(&bytes);
+        assert_eq!(out.get("customXml/item1_2.xml").map(Vec::as_slice), Some(DATA.as_bytes()));
+        assert_eq!(out.get("customXml/itemProps1_2.xml").map(Vec::as_slice), Some(PROPS.as_bytes()));
+        assert!(text(&out, "word/_rels/document.xml.rels").contains(r#"Target="../customXml/item1_2.xml""#));
+        assert!(text(&out, "customXml/_rels/item1_2.xml.rels").contains(r#"Target="itemProps1_2.xml""#));
+        assert!(text(&out, "word/document.xml").contains(r#"w:storeItemID="{22222222-2222-2222-2222-222222222222}""#));
+        let types = text(&out, "[Content_Types].xml");
+        assert!(!types.contains(r#"PartName="/customXml/item1.xml""#), "{types}");
+        assert!(
+            types.contains(r#"PartName="/customXml/item1_2.xml" ContentType="application/vnd.openxmlformats-officedocument.customXml+xml""#),
+            "{types}"
+        );
+        doc = craft_docx::read(&bytes).unwrap();
+        assert_eq!(doc.sources.len(), 1);
+        assert_eq!(doc.sources[0].tag, "OriginalSource");
+    }
 }
 
 #[test]

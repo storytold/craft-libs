@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use craft_automation::client::ControlClient;
+use craft_automation::client::{ConnectError, ControlClient};
 use craft_automation::control::{ControlChannel, ControlRequest, ControlResponse, Reply, expired_error, result_reply, timeout_error};
 use craft_automation::protocol::{MAX_RESPONSE_BYTES, write_reply};
 use craft_automation::security::{CHALLENGE_METHOD, MAX_CONNECTIONS, MAX_REQUEST_BYTES, ProofRole, generate_nonce, handshake_proof, proof_matches};
@@ -64,6 +64,58 @@ fn a_request_without_a_deadline_is_dispatched_after_its_reply_receiver_is_droppe
     assert_eq!(next.method, "ui.key");
     assert_eq!(next.params, json!({"key": "Escape"}));
     assert!(channel.next_request().is_none(), "the request runs once");
+}
+
+/// Before the frame the app takes only the input requests at the front of the queue: a request of another method
+/// stops it there and runs first in the logic phase, so the requests keep their order. An expired input request at
+/// the front is replied with `expired_error` and skipped, and an abandoned one is not run.
+#[trial]
+fn input_requests_are_taken_before_the_frame_only_from_the_front() {
+    use craft_automation::synthetic::is_input_method;
+
+    let (tx, rx) = channel();
+    let mut channel = ControlChannel::new(rx);
+    let (mut stale, stale_reply) = ControlRequest::new("ui.wheel", json!({"dy": 1}));
+    stale.deadline = Some(motion::now() - Duration::from_secs(1));
+    let (abandoned, abandoned_reply) = ControlRequest::new("ui.wheel", json!({"dy": 2}));
+    let _ = abandoned.dispatch.give_up();
+    let (first, _first_reply) = ControlRequest::new("ui.wheel", json!({"dy": 3}));
+    let (other, _other_reply) = ControlRequest::new("ui.inspect", json!({}));
+    let (last, _last_reply) = ControlRequest::new("ui.move", json!({"x": 1, "y": 1}));
+    for request in [stale, abandoned, first, other, last] {
+        tx.send(request).expect("sent");
+    }
+
+    let taken = channel.next_request_if(is_input_method).expect("the live turn at the front is taken");
+    assert_eq!(taken.params, json!({"dy": 3}));
+    assert_eq!(stale_reply.try_recv().expect("a reply"), json!({"ok": false, "error": expired_error()}));
+    assert_eq!(abandoned_reply.try_recv().expect("a reply")["error"], json!(expired_error()));
+    assert!(channel.next_request_if(is_input_method).is_none(), "`ui.inspect` stops the early requests");
+    assert!(channel.next_request_if(is_input_method).is_none(), "and stays first");
+    assert_eq!(channel.next_request().map(|request| request.method), Some("ui.inspect".to_owned()), "it runs next");
+    assert_eq!(channel.next_request_if(is_input_method).map(|request| request.method), Some("ui.move".to_owned()));
+    assert!(channel.next_request().is_none(), "every request ran once");
+}
+
+/// An abandoned request of another method at the front does not stop the early requests: it is replied with
+/// `expired_error` and skipped, and the live input request behind it is taken before the frame.
+#[trial]
+fn an_abandoned_request_of_another_method_does_not_stop_the_early_requests() {
+    use craft_automation::synthetic::is_input_method;
+
+    let (tx, rx) = channel();
+    let mut channel = ControlChannel::new(rx);
+    let (abandoned, abandoned_reply) = ControlRequest::new("ui.inspect", json!({}));
+    let _ = abandoned.dispatch.give_up();
+    let (turn, _turn_reply) = ControlRequest::new("ui.wheel", json!({"dy": 1}));
+    for request in [abandoned, turn] {
+        tx.send(request).expect("sent");
+    }
+
+    let taken = channel.next_request_if(is_input_method).expect("the live turn behind the abandoned request is taken");
+    assert_eq!(taken.method, "ui.wheel");
+    assert_eq!(abandoned_reply.try_recv().expect("a reply")["error"], json!(expired_error()));
+    assert!(channel.next_request().is_none(), "the abandoned request does not run");
 }
 
 /// A request that arrives after the app took its requests for a frame asks for the next frame, also when the frame
@@ -248,30 +300,31 @@ fn connections_past_the_limit_are_refused_with_the_reason() {
 }
 
 /// Peers refused at the connection limit that stay connected without sending anything do not hold up the refusals after
-/// them: each drain runs to its deadline on a thread of its own, and past the cap on drains at once a refused connection
-/// closes without one.
+/// them: each drain runs on a thread of its own, and past the cap on drains at once a refused connection closes without
+/// one. The server's clock stands still, so no drain reaches the end of its linger and each one lasts until its peer
+/// closes: a refusal that waited behind a drain, or for a free drain slot, would never arrive.
 #[trial]
 fn silent_refused_peers_do_not_delay_the_next_refusal() {
-    // The server's drain deadline for a refused connection (`CLOSE_LINGER`).
-    const DRAIN: Duration = Duration::from_millis(250);
-    let (rx, server) = server::listen(0, TOKEN.into(), host()).expect("started");
+    let (rx, server, ended) = serve_counting_ends();
     let connect = || {
         let stream = TcpStream::connect(server.addr).expect("connected");
-        stream.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+        stream.set_read_timeout(Some(HANG)).expect("timeout");
         stream
     };
-    // Unauthenticated, so each holds its place until the authentication deadline.
+    // Unauthenticated, so each holds its place until it closes.
     let open: Vec<TcpStream> = (0..MAX_CONNECTIONS).map(|_| connect()).collect();
-    // More silent peers than drains may run at once; drained one after another they would take seconds.
+    // More silent peers than drains may run at once, so the later ones are refused past the cap.
     let silent: Vec<TcpStream> = (0..2 * MAX_CONNECTIONS).map(|_| connect()).collect();
-    let started = motion::now();
+    // Each reads its refusal, sending nothing, so it stays silent and its drain (if it got one) runs on.
+    for (at, peer) in silent.iter().enumerate() {
+        let refused = read_json(&mut BufReader::new(peer)).expect("a silent peer's refusal");
+        assert_eq!(refused["error"], "connection limit reached", "silent peer {at}: {refused}");
+    }
     let mut reader = BufReader::new(connect());
-    let refused = read_json(&mut reader).expect("a refusal");
-    let waited = started.elapsed();
+    let refused = read_json(&mut reader).expect("a refusal while every drain slot is held");
     assert_eq!(refused["error"], "connection limit reached", "{refused}");
-    assert!(waited < DRAIN, "the refusal waited {waited:?} behind the silent peers");
-    assert!(rx.try_recv().is_err(), "nothing was dispatched");
-    drop((open, silent));
+    drop((reader, silent, open));
+    assert!(nothing_more_dispatched(&rx, server, &ended, MAX_CONNECTIONS), "nothing was dispatched");
 }
 
 /// A first frame that is not JSON, and one with a wrong token, each get the `authentication required` refusal and the
@@ -489,6 +542,47 @@ fn a_challenge_authenticated_connection_is_served() {
     handler.join().expect("handler ran");
 }
 
+/// `ControlClient::connect_challenged` signs in with the challenge handshake and is served; a client holding
+/// another token is refused.
+#[trial]
+fn the_challenge_client_signs_in_and_another_token_is_refused() {
+    let (rx, server) = server::listen(0, TOKEN.into(), host()).expect("started");
+    let handler = answer_one_ping(rx);
+    let mut client = ControlClient::connect_challenged(server.addr, TOKEN).expect("signed in");
+    assert_eq!(client.call("test.ping", json!({})), Ok(json!("pong")));
+    handler.join().expect("handler ran");
+    let other = TOKEN.replace('0', "1");
+    assert!(matches!(ControlClient::connect_challenged(server.addr, &other), Err(ConnectError::Refused(_))));
+}
+
+/// A listener that doesn't hold the token (another program on a port an app left) gets nothing derived from it: the
+/// challenge client refuses its proof and closes the connection without sending its own.
+#[trial]
+fn the_challenge_client_sends_no_proof_to_a_listener_without_the_token() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bound");
+    let addr = listener.local_addr().expect("an address");
+    let impostor = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("a connection");
+        stream.set_read_timeout(Some(HANG)).expect("timeout");
+        let mut reader = BufReader::new(stream.try_clone().expect("cloned"));
+        let mut out = stream;
+        let first = read_json(&mut reader).expect("the challenge");
+        let fake = "ab".repeat(32);
+        let reply = json!({"id": first["id"], "ok": true, "result": {"serverNonce": fake, "serverProof": fake}});
+        out.write_all(format!("{reply}\n").as_bytes()).expect("written");
+        // What follows the challenge, read as bytes: `Ok(0)` is the client closing; a timeout or another error is not.
+        let mut rest = String::new();
+        let after = reader.read_line(&mut rest).map(|n| (n, rest)).map_err(|e| e.kind());
+        (first, after)
+    });
+    let refused = ControlClient::connect_challenged(addr, TOKEN);
+    let (first, second) = impostor.join().expect("impostor ran");
+    assert!(matches!(refused, Err(ConnectError::Refused(_))), "{:?}", refused.err());
+    assert_eq!(first["method"], CHALLENGE_METHOD);
+    assert!(!first.to_string().contains(TOKEN), "the challenge carries no token");
+    assert_eq!(second, Ok((0, String::new())), "the client closes the connection and sends nothing after the challenge");
+}
+
 /// Sends one state of a states file and saves its capture as `<label>-<id>.png`: the client sample of
 /// docs/porting.md, section 6.4.
 fn capture_state(client: &mut ControlClient, doc: &Value, state: &Value, label: &str) -> Result<Value, String> {
@@ -553,6 +647,24 @@ fn authenticated(addr: SocketAddr) -> (TcpStream, BufReader<TcpStream>) {
     writeln!(stream, "{}", json!({"id": "auth", "method": "auth", "params": {"token": TOKEN}})).expect("written");
     assert_eq!(read_json(&mut reader).expect("a reply")["ok"], true);
     (stream, reader)
+}
+
+/// A complete request at the byte limit reaches the app and receives its reply.
+#[trial]
+fn a_request_at_the_limit_is_served() {
+    let (rx, server) = server::listen(0, TOKEN.into(), host()).expect("started");
+    let handler = answer_one_ping(rx);
+    let (mut stream, mut reader) = authenticated(server.addr);
+    let prefix = r#"{"id":2,"method":"test.ping","params":{"padding":""#;
+    let suffix = "\"}}\n";
+    let padding = "x".repeat(MAX_REQUEST_BYTES - prefix.len() - suffix.len());
+    let line = format!("{prefix}{padding}{suffix}");
+    assert_eq!(line.len(), MAX_REQUEST_BYTES);
+    stream.write_all(line.as_bytes()).expect("written");
+    let reply = read_json(&mut reader).expect("reply");
+    assert_eq!(reply["id"], 2);
+    assert_eq!(reply["result"], "pong");
+    handler.join().expect("handler");
 }
 
 /// A reply over `MAX_RESPONSE_BYTES` becomes an error reply with the request's id on its own line, and the next
@@ -680,4 +792,17 @@ fn idle_unauthenticated_connections_are_limited() {
     assert_eq!(read_json(&mut reader).expect("a reply")["ok"], true, "a freed slot is admitted again");
     drop((stream, reader));
     assert!(nothing_more_dispatched(&rx, server, &ended, 1));
+}
+
+/// A request's reply is a plain `Sender<ControlResponse>`: an app may swap in its own channel (to read the answer
+/// itself and pass it on later) and send on the one it took out.
+#[trial]
+fn a_requests_reply_is_a_plain_sender_the_app_can_swap() {
+    let (mut req, original) = ControlRequest::new("ui.click", json!({}));
+    let (mine, answers): (std::sync::mpsc::Sender<ControlResponse>, Receiver<ControlResponse>) = channel();
+    let taken = std::mem::replace(&mut req.reply, mine);
+    req.reply.send(json!({"ok": true, "result": "first"})).expect("the swapped-in channel takes the reply");
+    assert_eq!(answers.recv_timeout(Duration::from_secs(1)), Ok(json!({"ok": true, "result": "first"})));
+    taken.send(json!({"ok": true, "result": "passed on"})).expect("the original sender still reaches the transport");
+    assert_eq!(original.recv_timeout(Duration::from_secs(1)), Ok(json!({"ok": true, "result": "passed on"})));
 }

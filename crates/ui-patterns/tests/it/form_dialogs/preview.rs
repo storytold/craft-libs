@@ -21,6 +21,20 @@ fn type_zoom(fixture: &mut Fixture, text: &str) {
     fixture.key(Key::Enter, Modifiers::NONE).settle();
 }
 
+// An empty preview shows its placeholder inside the well and no progress line: it is no render under way.
+#[trial]
+fn an_empty_preview_shows_its_placeholder_and_no_progress() {
+    let mut fixture = Fixture::new(|ui| {
+        let view = PreviewView::fitting();
+        let _ = PreviewPane::state("Preview", craft_ui::patterns::form_dialogs::PreviewState::Empty("No file selected".into()), &view).show(ui);
+    });
+    fixture.room(vec2(400.0, 300.0)).settle();
+    let pane = fixture.by_label("Preview").expect("the pane");
+    let placeholder = fixture.by_label("No file selected").expect("the placeholder is shown");
+    assert!(pane.rect.contains_rect(placeholder.rect), "the placeholder sits in the well");
+    assert!(fixture.by_label("Rendering preview").is_none(), "an empty preview has no progress line");
+}
+
 // A typed zoom sets the view's zoom, inside the view's zoom range.
 #[trial]
 fn a_typed_zoom_sets_the_preview_zoom_inside_its_range() {

@@ -193,25 +193,48 @@ impl ValueDrag {
     /// [`ValueDrag::value`] for a pointer that warped by `shift` in total ([`DragWarp::shift`]): the pointer
     /// counts as where it would be without the warps, so the value stays continuous across them.
     pub fn value_shifted(&self, start: f64, press: &PressState, rtl: bool, shift: Vec2) -> Option<f64> {
-        let (origin, pos) = match press.phase {
-            PressPhase::DragStart { start, pos } | PressPhase::Drag { start, pos, .. } | PressPhase::Release { start, pos, .. } => {
-                (start.origin, pos)
-            }
-            _ => return None,
+        let (travel, factor) = self.travel(press, rtl, shift)?;
+        Some(self.fit(Segment::first(self, start, factor, rtl, press).value_at(travel)))
+    }
+
+    /// [`ValueDrag::value_shifted`] where a fine or coarse modifier pressed or released mid-drag scales only the
+    /// travel made after it: travel made before keeps the value it gave, so the value does not jump.
+    /// `segments` carries the drag's segments from pass to pass; start each drag with a fresh one.
+    pub fn value_segmented(&self, start: f64, press: &PressState, rtl: bool, shift: Vec2, segments: &mut DragSegments) -> Option<f64> {
+        let (travel, factor) = self.travel(press, rtl, shift)?;
+        let segment = match segments.segment {
+            Some(segment) if segment.factor == factor => segment,
+            // The factor changed since the last pass: the travel up to that pass keeps its factor.
+            Some(segment) => Segment { factor, travel: segments.last, value: segment.value_at(segments.last) },
+            None => Segment::first(self, start, factor, rtl, press),
         };
+        *segments = DragSegments { segment: Some(segment), last: travel };
+        Some(self.fit(segment.value_at(travel)))
+    }
+
+    /// The segments a drag begins with when it starts ([`PressPhase::DragStart`]): the travel up to there at the
+    /// factor of the modifiers held then, so a modifier pressed on a later pass scales only the travel after it.
+    pub fn begin_segments(&self, start: f64, press: &PressState, rtl: bool) -> DragSegments {
+        let mut segments = DragSegments::default();
+        let _ = self.value_segmented(start, press, rtl, Vec2::ZERO, &mut segments);
+        segments
+    }
+
+    /// The travel of the press in value units before any modifier factor, and the factor the held modifiers apply.
+    /// An absolute drag measures it from the track's start, a relative drag from the press. `None` while the press
+    /// gives no value.
+    fn travel(&self, press: &PressState, rtl: bool, shift: Vec2) -> Option<(f64, f64)> {
+        let (origin, pos) = Self::points(press)?;
         let pos = pos - shift;
-        let fine = if self.modifiers.fine.is_some_and(|binding| binding.held(press)) {
+        let factor = if self.modifiers.fine.is_some_and(|binding| binding.held(press)) {
             self.fine
         } else if self.modifiers.coarse.is_some_and(|binding| binding.held(press)) {
             self.coarse.unwrap_or(1.0)
         } else {
             1.0
         };
-        let raw = match &self.mapping {
-            Mapping::Absolute { track } => {
-                let at = |point: Pos2| self.on_track(point, track, rtl);
-                if fine == 1.0 { at(pos) } else { start + (at(pos) - at(origin)) * fine }
-            }
+        let travel = match &self.mapping {
+            Mapping::Absolute { track } => self.on_track(pos, track, rtl),
             Mapping::Relative { rate } => {
                 let (from, to) = (self.along(origin), self.along(pos));
                 let travel = match self.axis {
@@ -219,11 +242,20 @@ impl ValueDrag {
                     Axis::X => to - from,
                     Axis::Y => from - to,
                 };
-                let travel = f64::from(travel);
-                start + travel * rate * fine
+                f64::from(travel) * rate
             }
         };
-        Some(self.fit(raw))
+        Some((travel, factor))
+    }
+
+    /// Where the press began and where the pointer is, `None` while the press gives no value.
+    fn points(press: &PressState) -> Option<(Pos2, Pos2)> {
+        match press.phase {
+            PressPhase::DragStart { start, pos } | PressPhase::Drag { start, pos, .. } | PressPhase::Release { start, pos, .. } => {
+                Some((start.origin, pos))
+            }
+            _ => None,
+        }
     }
 
     /// The value at `pos` on an absolute drag's track, in the range: what a press there sets. `None` for a relative
@@ -258,6 +290,39 @@ impl ValueDrag {
         let (low, high) = (self.range.start().min(*self.range.end()), self.range.start().max(*self.range.end()));
         value.clamp(low, high)
     }
+}
+
+/// One stretch of a drag under one modifier factor: the factor, the unscaled travel where it began and the value
+/// there, before the value is kept in the range.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Segment {
+    factor: f64,
+    travel: f64,
+    value: f64,
+}
+
+impl Segment {
+    /// The segment a drag begins with. An absolute drag at its plain factor follows the pointer on the track; at
+    /// another factor it moves `start` by the travel from the press, as a relative drag does.
+    fn first(drag: &ValueDrag, start: f64, factor: f64, rtl: bool, press: &PressState) -> Self {
+        match (&drag.mapping, ValueDrag::points(press)) {
+            (Mapping::Absolute { .. }, _) if factor == 1.0 => Segment { factor, travel: 0.0, value: 0.0 },
+            (Mapping::Absolute { track }, Some((origin, _))) => Segment { factor, travel: drag.on_track(origin, track, rtl), value: start },
+            _ => Segment { factor, travel: 0.0, value: start },
+        }
+    }
+
+    fn value_at(self, travel: f64) -> f64 {
+        self.value + (travel - self.travel) * self.factor
+    }
+}
+
+/// The modifier segments of one drag ([`ValueDrag::value_segmented`]): a fine or coarse modifier pressed or released
+/// mid-drag scales only the travel after it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DragSegments {
+    segment: Option<Segment>,
+    last: f64,
 }
 
 /// `value` moved by whole periods into `low..low + period`, as a wrapping slider or dial holds it. A period that is
@@ -342,6 +407,39 @@ mod tests {
     fn drag(from: Pos2, to: Pos2, mods: Mods) -> PressState {
         let start = PressStart::new(from, PointerButton::Primary, 0.0, 1);
         PressState::new(PressPhase::Drag { start, pos: to, delta: Vec2::ZERO }).mods(mods)
+    }
+
+    #[test]
+    fn a_modifier_pressed_mid_drag_scales_only_the_travel_after_it() {
+        let (coarse, fine) = (10.0, 0.1);
+        let scrub = ValueDrag::relative(1.0, 0.0..=1000.0).coarse(coarse).fine(fine);
+        let mut segments = DragSegments::default();
+        let mut at = |x: f32, mods: Mods| {
+            scrub.value_segmented(20.0, &drag(pos2(0.0, 0.0), pos2(x, 0.0), mods), false, Vec2::ZERO, &mut segments).expect("a drag")
+        };
+        let plain = at(5.0, Mods::NONE);
+        assert_eq!(at(5.0, Mods::SHIFT), plain, "pressing Shift without moving keeps the value");
+        let shifted = at(7.0, Mods::SHIFT);
+        assert_eq!(shifted - plain, 2.0 * coarse, "only the travel after Shift moves at its rate");
+        assert_eq!(at(7.0, Mods::NONE), shifted, "releasing Shift without moving keeps the value");
+        let alt = at(27.0, Mods::ALT);
+        assert!((alt - shifted - 20.0 * fine).abs() < 1e-9, "Alt slows only the travel after it");
+        assert_eq!(at(28.0, Mods::NONE) - alt, 1.0, "plain travel after Alt moves at the plain rate");
+    }
+
+    #[test]
+    fn a_modifier_held_the_whole_drag_gives_the_unsegmented_value() {
+        let scrub = ValueDrag::relative(1.0, 0.0..=1000.0).coarse(10.0);
+        let slider = ValueDrag::absolute(0.0..100.0, 0.0..=1.0);
+        for drag_of in [&scrub, &slider] {
+            for mods in [Mods::NONE, Mods::SHIFT, Mods::ALT] {
+                let mut segments = DragSegments::default();
+                for x in [30.0, 33.0, 41.0] {
+                    let press = drag(pos2(20.0, 0.0), pos2(x, 0.0), mods);
+                    assert_eq!(drag_of.value_segmented(0.5, &press, false, Vec2::ZERO, &mut segments), drag_of.value(0.5, &press, false));
+                }
+            }
+        }
     }
 
     #[test]
