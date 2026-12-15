@@ -51,6 +51,10 @@ pub struct Roving {
     /// A member stop that keeps `BlockArrows` keeps `VerticalArrows` instead, so the group takes Left and Right from
     /// it; other members keep their keys.
     pub vertical_members: bool,
+    /// The grid this group is one row of, by name: every group that names it is a row, in document order, and rows may
+    /// differ in length. Each row is a Tab entry of its own, entered at the member it last held the focus at; Up and
+    /// Down go to the same place in the row beside it.
+    pub grid: Option<&'static str>,
 }
 
 /// Which arrow keys a roving group moves its lead with.
@@ -85,6 +89,7 @@ impl Roving {
             keeps_extend_moves: false,
             row_stops: false,
             vertical_members: false,
+            grid: None,
         }
     }
 
@@ -97,6 +102,14 @@ impl Roving {
     /// Whether member stops that keep `BlockArrows` keep `VerticalArrows` instead.
     pub const fn vertical_members(mut self, on: bool) -> Self {
         self.vertical_members = on;
+        self
+    }
+
+    /// The group is one row of the grid `name` (`grid`): the group takes Left and Right, and the grid Up and Down. Rows
+    /// of two grids may stand between each other, as the controls and the steps of each channel of a step sequencer do.
+    pub const fn grid_row(mut self, name: &'static str) -> Self {
+        self.grid = Some(name);
+        self.arrows = Arrows::Horizontal;
         self
     }
 

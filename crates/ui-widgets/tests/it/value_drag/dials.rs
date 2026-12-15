@@ -286,6 +286,30 @@ fn a_relative_picker_moves_by_the_drag_and_not_to_the_press() {
     assert!(edits(&mut fixture).contains(&EditKind::Commit));
 }
 
+/// A relative dial under `DialTravel::Points` turns by a drag's share of those points: half of them is half the range.
+/// Guards the root value reaching the drag: a dial that keeps the track's length turns by another amount.
+#[trial]
+fn a_dial_turns_by_its_share_of_the_apps_travel() {
+    fn dial<const POINTS: u16>(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+        craft_ui::runtime::env::with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(craft_ui::value_drag::DialTravel::Points(POINTS));
+            },
+            |ui| relative_dial(ui, data),
+        )
+    }
+    let turned = |dial: fn(&mut Ui, &mut StoryData) -> StoryOutput| {
+        let mut fixture = shown(dial);
+        let at = fixture.by_label("Angle").expect("the dial").rect.center();
+        fixture.drag_at(at, Vec2::new(0.0, -50.0));
+        angle(&fixture)
+    };
+    let (short, long) = (turned(dial::<200>), turned(dial::<400>));
+    assert!((short - 50.0).abs() <= 1.0, "a quarter of the travel is a quarter of the 200 wide range: {short}");
+    assert!((long * 2.0 - short).abs() <= 2.0, "twice the travel turns half as far: {long}, {short}");
+}
+
 /// Under `DialSize::Small` a dial is a header action's square (`size.icon.md` with `space.pad.control` round it),
 /// smaller than the standard dial, as FilmCraft's Clip Mixer drew its pan knobs.
 #[trial]

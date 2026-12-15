@@ -121,6 +121,56 @@ fn a_value_control_in_a_grid_turns_on_up_and_down_and_the_grid_roves_on_left_and
     assert!(sideways.borrow().contains(&"c0"), "Right reaches the member of a group without the option");
 }
 
+/// Rows of two grids between each other, `c` over `s` in each channel: the controls of every row, and its steps, of which
+/// the middle row has one. Tab goes through them in document order, one entry a row, and back to the member a row was left
+/// at; Up and Down go to the same place in the row of the same grid, or to the end of a shorter one. Guards the order of
+/// the entries and the row count of uneven rows: a grid listed as a whole, or cells counted by index, lands elsewhere.
+#[trial]
+fn rows_of_two_grids_take_turns_under_tab_and_keep_to_their_own_grid_under_the_arrows() {
+    const ROWS: [(&str, &[&str]); 6] = [
+        ("controls0", &["c00", "c01"]),
+        ("steps0", &["s00", "s01", "s02"]),
+        ("controls1", &["c10", "c11"]),
+        ("steps1", &["s10"]),
+        ("controls2", &["c20", "c21"]),
+        ("steps2", &["s20", "s21", "s22"]),
+    ];
+    let focused = Cell::new(None::<&'static str>);
+    let mut show = |ui: &mut Ui| {
+        focused.set(None);
+        for (row, members) in ROWS {
+            widget(ui, id(row));
+            for member in members {
+                register_stop(ui.ctx(), Stop::new(id(member), KeyUse::of(Input::Pointer)).root(id(row)).in_group(id(row)));
+                if is_focused(ui.ctx(), id(member)) {
+                    focused.set(Some(member));
+                }
+            }
+            let grid = if row.starts_with('c') { "controls" } else { "steps" };
+            register_group(ui.ctx(), Group::new(id(row), Roving::new(NavShape::Flat).grid_row(grid)));
+        }
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    let mut press = |key: Key, modifiers: Modifiers| {
+        tap(&mut frames, key, modifiers, &mut show);
+        focused.get()
+    };
+    for first in ["c00", "s00", "c10", "s10", "c20", "s20"] {
+        assert_eq!(press(Key::Tab, Modifiers::NONE), Some(first), "Tab goes through the rows in document order");
+    }
+    press(Key::ArrowRight, Modifiers::NONE);
+    assert_eq!(press(Key::ArrowRight, Modifiers::NONE), Some("s22"));
+    assert_eq!(press(Key::ArrowDown, Modifiers::NONE), Some("s22"), "the last row keeps the focus");
+    assert_eq!(press(Key::ArrowUp, Modifiers::NONE), Some("s10"), "Up enters the shorter row of the same grid at its end");
+    assert_eq!(press(Key::ArrowUp, Modifiers::NONE), Some("s00"), "the row after a shorter one keeps its places");
+    assert_eq!(press(Key::ArrowRight, Modifiers::NONE), Some("s01"));
+    assert_eq!(press(Key::Tab, Modifiers::SHIFT), Some("c00"), "Shift+Tab goes to the row before, of the other grid");
+    press(Key::ArrowRight, Modifiers::NONE);
+    assert_eq!(press(Key::ArrowDown, Modifiers::NONE), Some("c11"), "Down goes to the same control of the next row");
+    assert_eq!(press(Key::Tab, Modifiers::SHIFT), Some("s01"), "a row is entered where it was left");
+}
+
 /// Stops around a grid of two rows of two members, `r0 r1` over `r2 r3`, with or without `row_stops`.
 fn row_grid(ui: &mut Ui, rows: bool, focused: &Cell<Option<&'static str>>) {
     let control = |ui: &mut Ui, name: &str| {
