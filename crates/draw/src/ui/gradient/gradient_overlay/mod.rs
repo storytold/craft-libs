@@ -11,7 +11,7 @@ pub(crate) mod stories;
 use std::sync::Arc;
 
 use craft_behavior::kurbo::Point;
-use craft_behavior::{EditEvent, Metrics, Mixed};
+use craft_behavior::{EditEvent, GesturePhase, Metrics, Mixed};
 use craft_keymap::{Chord, Key, Mods};
 use craft_theme::Srgba;
 use craft_ui::canvas::{canvas_snap, canvas_space};
@@ -147,6 +147,11 @@ pub struct GradientOverlay<'a> {
     /// Whether an Alt-drag on a stop drags a copy of it; off, Alt is the tool's.
     #[prop(flag)]
     alt_copies: bool,
+    /// A Shift-drag from an end, the line or a colour stop requests a fresh, unsnapped line instead of editing
+    /// this gradient. Shift may be pressed during the drag; once requested, the new line owns the gesture until
+    /// release or cancel. Off by default, preserving endpoint snapping and the existing edits.
+    #[prop(flag)]
+    shift_draws_line: bool,
     /// Whether Left and Right turn the line about its start (Shift: farther) and Up and Down do nothing, except on a
     /// picked midpoint; off, the arrows move the picked part.
     #[prop(flag)]
@@ -182,6 +187,7 @@ struct Report {
     /// An arrow turned the line this pass.
     turned: bool,
     delete_requested: bool,
+    line_draw: Option<GradientLineDraw>,
 }
 
 impl<'a> GradientOverlay<'a> {
@@ -197,6 +203,7 @@ impl<'a> GradientOverlay<'a> {
             reverse: false,
             style: GradientStyle::Linear,
             alt_copies: false,
+            shift_draws_line: false,
             arrows_turn: false,
             tear_off_distance: None,
             location_decimals: 0,
@@ -265,6 +272,16 @@ impl<'a> GradientOverlay<'a> {
 struct OwnSelection(Option<StopRef>);
 
 /// What the overlay reports.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct GradientLineDraw {
+    /// The original press and current pointer, in document units, without endpoint or canvas snapping.
+    pub line: super::GradientLine,
+    /// The request starts past click slop, updates, and ends once by commit or cancel. A click requests no line.
+    pub phase: GesturePhase,
+}
+
+/// What the overlay reports.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct GradientOverlayOutput {
@@ -287,6 +304,9 @@ pub struct GradientOverlayOutput {
     /// Delete or Backspace on an end handle with its colour stop selected. The stop at an end is not removed on the
     /// canvas: the host removes the whole gradient (a gradient fill layer, say).
     pub delete_requested: bool,
+    /// The opt-in fresh line gesture. It leaves `edit`'s original gradient unchanged, including when Shift is
+    /// pressed after an ordinary drag has already proposed an edit.
+    pub line_draw: Option<GradientLineDraw>,
 }
 
 impl Outcome for GradientOverlayOutput {
@@ -383,8 +403,18 @@ impl Component for GradientOverlay<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> GradientOverlayOutput {
-        let Report { color_requested, picked, hovered, context, selected, turned, delete_requested, .. } = self.report;
-        GradientOverlayOutput { edit: cx.edit_response(), color_requested, picked, hovered, context, selected, turned, delete_requested }
+        let Report { color_requested, picked, hovered, context, selected, turned, delete_requested, line_draw, .. } = self.report;
+        GradientOverlayOutput {
+            edit: cx.edit_response(),
+            color_requested,
+            picked,
+            hovered,
+            context,
+            selected,
+            turned,
+            delete_requested,
+            line_draw,
+        }
     }
 }
 
