@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-draw: optional free dragging for selected anchors
+
+- With `BezierOverlay::free_anchor_drag(true)`, Direct Selection drags the selected anchors freely with Shift or Alt.
+  Shift-click still toggles an anchor. The default overlay behavior is unchanged.
+
 ### craft-shx: the box AutoCAD lays a shape out by (breaking)
 
 - `Glyph::extent` is the box AutoCAD measures an SHX shape by when it wraps and justifies MTEXT, `None` for a shape that

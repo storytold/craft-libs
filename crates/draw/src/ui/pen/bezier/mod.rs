@@ -241,6 +241,8 @@ enum Target {
     Nothing,
     /// Anchors with their handles; `from` is the grabbed point.
     Anchors { path: u64, anchors: Vec<KnotRef>, from: Point },
+    /// A Shift press on a selected anchor must still be able to drag the whole selection.
+    FreeAnchors { path: u64, anchors: Vec<KnotRef>, deselect_on_click: Option<KnotRef> },
     /// A command-only press moves exactly the subpath it began on.
     Subpath { path: u64, subpath: usize, from: Point },
     Handle {
@@ -606,6 +608,12 @@ pub struct BezierOverlay<'a> {
     /// the marquee.
     #[prop]
     body_drag: bool,
+    /// Direct Selection only. Drag the picked anchors freely even with Shift or Alt held.
+    /// Shift adds a new anchor on press, but drops a selected one only on a completed click.
+    /// Alt leaves the drag local to the picked anchors. Handles and segments are unchanged.
+    /// Off by default, retaining axis constraints and Alt subpath selection.
+    #[prop]
+    free_anchor_drag: bool,
     /// The tooltip an anchor shows under the pointer: the gestures it takes, in the host's words (a mask vertex's drag,
     /// Alt-click and Ctrl-click). None by default.
     #[prop]
@@ -667,6 +675,7 @@ impl<'a> BezierOverlay<'a> {
             segment_mark: SegmentMark::default(),
             path_options: None,
             body_drag: false,
+            free_anchor_drag: false,
             anchor_tip: None,
             object: Affine::IDENTITY,
             constrain_path_dragging: false,
@@ -1044,6 +1053,19 @@ impl<'a> BezierOverlay<'a> {
             (_, BezierHit::Anchor { path, knot }) => {
                 let from = knot_at(path, knot).map_or(Point::ZERO, |k| k.anchor);
                 let selected = self.selection.has_anchor(path, knot);
+                if self.free_anchor_drag && self.tool == BezierTool::Direct {
+                    let anchors = if selected {
+                        self.selection.anchors.clone()
+                    } else if mods.shift && self.selection.path == Some(path) {
+                        self.selection.anchors.iter().copied().chain([knot]).collect()
+                    } else {
+                        vec![knot]
+                    };
+                    if !selected {
+                        self.report.select = Some(self.selecting(path, anchors.clone(), None));
+                    }
+                    return Target::FreeAnchors { path, anchors, deselect_on_click: (mods.shift && selected).then_some(knot) };
+                }
                 let anchors = if mods.alt {
                     Self::subpath_anchors(paths, path, knot.subpath)
                 } else if mods.shift && selected {
@@ -1126,6 +1148,7 @@ impl<'a> BezierOverlay<'a> {
             _ => snapped(p),
         };
         Some(match target {
+            Target::FreeAnchors { path, anchors, .. } => PathEdit::MoveAnchors { path: *path, anchors: anchors.clone(), by: delta },
             Target::Anchors { path, anchors, from } => {
                 PathEdit::MoveAnchors { path: *path, anchors: anchors.clone(), by: anchor_snapped(*from + locked(delta)) - *from }
             }
@@ -1458,6 +1481,10 @@ impl<'a> BezierOverlay<'a> {
         match held.target {
             // The flag means nothing for the click: `None` is a corner either way, today's click.
             Target::Convert { path, knot, .. } => self.set_always(cx, &held.start, PathEdit::Convert { path, knot, out: None, alone: false }),
+            Target::FreeAnchors { path, mut anchors, deselect_on_click: Some(knot) } if click => {
+                anchors.retain(|k| *k != knot);
+                self.report.select = Some(self.selecting(path, anchors, None));
+            }
             Target::Toggle { path, knot } => self.set(cx, &held.start, PathEdit::ToggleCurvature { path, knot }),
             Target::CurvatureInsert { path, segment, t, .. } => {
                 self.set(cx, &held.start, PathEdit::InsertCurvature { path, segment, t, by: Vec2::ZERO });
