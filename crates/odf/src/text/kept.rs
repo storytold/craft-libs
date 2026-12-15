@@ -46,9 +46,19 @@ pub(super) fn defs(xml: &[u8], content: bool) -> Vec<(String, Arc<str>)> {
                 }
                 return;
             }
-            // Those a part's container declares too, and in `content.xml` the text element: what is
-            // kept of it leaves the container behind.
-            if depth == 2 || (content && depth == 3 && q == "office:text") {
+            // In `content.xml`, those the text element declares: they are written on it again, so
+            // they bind what is kept inside it even where the root binds the prefix elsewhere.
+            if content && depth == 3 && q == "office:text" {
+                for (k, v) in &a {
+                    if let Some(p) = k.strip_prefix("xmlns:").filter(|p| !p.is_empty() && p.len() <= 64)
+                        && out.len() < MAX_DEFS
+                    {
+                        out.push((format!("textns:{p}"), Arc::from(v.as_str())));
+                    }
+                }
+            }
+            // Those a part's container declares too: what is kept of it leaves the container behind.
+            if depth == 2 {
                 for (k, v) in &a {
                     if let Some(p) = k.strip_prefix("xmlns:").filter(|p| !p.is_empty() && p.len() <= 64)
                         && out.len() < MAX_DEFS

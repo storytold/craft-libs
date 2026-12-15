@@ -413,8 +413,39 @@ fn a_control_kept_as_read_keeps_a_namespace_the_text_element_declares() {
         r#"<office:document-content {NS_T} {NS_F}><office:body><office:text xmlns:odd="urn:x"><office:forms><form:form form:name="Form"><form:button form:name="B" xml:id="b1" form:id="b1" form:label="Send" odd:attr="1"/></form:form></office:forms><text:p>Press <draw:control text:anchor-type="as-char" svg:width="1in" svg:height="0.3in" draw:control="b1"/></text:p></office:text></office:body></office:document-content>"#
     );
     let c = entry(&export(&import(&package(&content, None)).unwrap()).unwrap(), "content.xml");
-    if c.contains("odd:attr") {
-        assert!(c.contains(r#"xmlns:odd="urn:x""#), "the prefix is unbound: {c}");
-    }
+    assert!(c.contains(r#"odd:attr="1""#), "the attribute is kept: {c}");
+    assert!(c.contains(r#"xmlns:odd="urn:x""#), "the prefix is unbound: {c}");
     assert!(c.contains(r#"form:id="b1""#), "the button is kept: {c}");
+}
+
+#[test]
+fn a_control_kept_as_read_keeps_the_namespace_the_text_element_redeclares() {
+    // The root binds `odd` to one namespace and the text element to another: the kept button's
+    // attribute is in the inner one.
+    let content = format!(
+        r#"<office:document-content {NS_T} {NS_F} xmlns:odd="urn:outer"><office:body><office:text xmlns:odd="urn:inner"><office:forms><form:form form:name="Form"><form:button form:name="B" xml:id="b1" form:id="b1" form:label="Send" odd:attr="1"/></form:form></office:forms><text:p>Press <draw:control text:anchor-type="as-char" svg:width="1in" svg:height="0.3in" draw:control="b1"/></text:p></office:text></office:body></office:document-content>"#
+    );
+    let c = entry(&export(&import(&package(&content, None)).unwrap()).unwrap(), "content.xml");
+    assert!(c.contains(r#"form:id="b1""#), "the button is kept: {c}");
+    let at = c.find(r#"odd:attr="1""#).unwrap_or_else(|| panic!("the attribute is lost: {c}"));
+    // The binding in scope at the attribute: the nearest `xmlns:odd` before it.
+    let bound = c[..at].rfind("xmlns:odd=\"").map(|i| &c[i + 11..]).and_then(|r| r.split('"').next());
+    assert_eq!(bound, Some("urn:inner"), "{c}");
+}
+
+#[test]
+fn a_namespace_the_text_element_declares_does_not_rebind_the_styles() {
+    // `styles.xml` binds `odd` to its own namespace; the text element in `content.xml` binds it to
+    // another, which must stay out of the saved styles.
+    let styles = format!(
+        r#"<office:document-styles {NS_T} xmlns:odd="urn:styles"><office:styles><style:style style:name="Kept" style:family="paragraph" odd:attr="1"><style:text-properties fo:font-weight="bold"/></style:style></office:styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:body><office:text xmlns:odd="urn:inner"><text:p text:style-name="Kept">a</text:p></office:text></office:body></office:document-content>"#
+    );
+    let saved = export(&import(&package(&content, Some(&styles))).unwrap()).unwrap();
+    let s = entry(&saved, "styles.xml");
+    assert!(!s.contains("urn:inner"), "the text element's binding leaks into the styles: {s}");
+    assert!(s.contains(r#"odd:attr="1""#), "the attribute is kept: {s}");
+    assert!(s.contains(r#"xmlns:odd="urn:styles""#), "the styles' binding is lost: {s}");
 }
