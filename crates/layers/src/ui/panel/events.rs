@@ -116,6 +116,18 @@ pub enum LayersEvent<K> {
     /// A drop of rows or a mask thumbnail (a drag, a stacking key in the list, or a stacking command): one `Set`, one
     /// undo step.
     Drop(EditEvent<LayerDrop<K>>),
+    /// A mask thumbnail's drag released over a row with no drop: onto its own row, or onto a row that does not take
+    /// the mask. Nothing moved; the app may select `layer` and target its composite. A release outside the rows, an
+    /// Escape and a taken drop (`Drop`) report none.
+    #[non_exhaustive]
+    MaskReleased {
+        /// The layer the mask belongs to.
+        layer: K,
+        /// The mask: [`LayerPart::LayerMask`] or [`LayerPart::VectorMask`].
+        part: LayerPart,
+        /// The layer of the row it was released over.
+        over: K,
+    },
     /// A press on a footer button.
     Footer(LayersFooterAction),
     /// Rows dropped on a footer button: Delete deletes layers, clears effects, removes filters,
@@ -188,6 +200,11 @@ impl<K> LayersEvent<K> {
     /// A click on the chain before a mask thumbnail: link (`true`) or unlink the mask.
     pub fn mask_link(layer: K, part: LayerPart, linked: bool) -> Self {
         Self::MaskLink { layer, part, linked }
+    }
+
+    /// The mask `part` of `layer` released over the row of `over` with no drop.
+    pub fn mask_released(layer: K, part: LayerPart, over: K) -> Self {
+        Self::MaskReleased { layer, part, over }
     }
 
     /// A double click or Enter on `row` that isn't a rename.

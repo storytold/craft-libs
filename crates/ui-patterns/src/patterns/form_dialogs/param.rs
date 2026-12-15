@@ -614,6 +614,9 @@ pub(crate) struct RowOptions {
     /// The step of a range row's slider and field ([`Param::step`]).
     range_step: Option<f64>,
     pub(crate) popup_slider: bool,
+    pub(crate) popup_slider_under_thumb: bool,
+    pub(crate) popup_slider_close_on_enter: bool,
+    pub(crate) popup_slider_escape_undoes_step: bool,
     /// A popup-slider row's Up and Down keys step from the typed text ([`Param::step_from_typed`]).
     pub(crate) step_from_typed: bool,
     pub(crate) dialog_step_keys: bool,
@@ -656,6 +659,8 @@ pub(crate) struct RowOptions {
     lines: Option<usize>,
     /// The most characters a text row takes ([`Param::max_chars`]).
     max_chars: Option<usize>,
+    /// An optional UTF-16 insertion budget for a text row.
+    max_utf16_units: Option<usize>,
     /// Whether a text row shows its text in the monospace face ([`Param::mono`]).
     mono: bool,
     /// Whether a text row selects its text when it takes the focus ([`Param::select_on_focus`]).
@@ -1613,6 +1618,14 @@ impl Param {
         self
     }
 
+    /// The UTF-16 code-unit budget of a text row, including its editable field when it has Browse.
+    /// The field limits insertions and `accepts` refuses longer text; host picker answers are never truncated into another path.
+    #[must_use]
+    pub fn max_utf16_units(mut self, units: usize) -> Self {
+        self.options.get_or_insert_default().max_utf16_units = Some(units);
+        self
+    }
+
     /// Shows a [`ParamKind::Text`] row's text in the monospace face.
     #[must_use]
     pub fn mono(mut self) -> Self {
@@ -1699,6 +1712,31 @@ impl Param {
     #[must_use]
     pub fn popup_slider(mut self) -> Self {
         self.options.get_or_insert_default().popup_slider = true;
+        self
+    }
+
+    /// Shows the popup slider as an unframed strip, with its opening thumb under the field's chevron.
+    #[must_use]
+    pub fn popup_slider_under_thumb(mut self) -> Self {
+        let options = self.options.get_or_insert_default();
+        options.popup_slider = true;
+        options.popup_slider_under_thumb = true;
+        self
+    }
+
+    /// Makes Enter close this row's open slider popup and return to its number field.
+    /// Use with [`Self::popup_slider`]. Enter still reaches the form while the popup is closed.
+    #[must_use]
+    pub fn popup_slider_close_on_enter(mut self) -> Self {
+        self.options.get_or_insert_default().popup_slider_close_on_enter = true;
+        self
+    }
+
+    /// Makes Escape in this row's open slider popup close it and put back only the value from before the slider's
+    /// last drag or arrow step; with no step since it opened the value stays. Use with [`Self::popup_slider`].
+    #[must_use]
+    pub fn popup_slider_escape_undoes_step(mut self) -> Self {
+        self.options.get_or_insert_default().popup_slider_escape_undoes_step = true;
         self
     }
 
@@ -2021,6 +2059,20 @@ impl Param {
         }
     }
 
+    /// With a UTF-16 budget, a Browse answer may exceed typing budgets without changing its filename. Remember
+    /// the whole accepted path, but keep the type checks and automation's [`Param::accepts`] budget checks intact.
+    /// Rows without that opt-in retain their existing scalar-limit validation when remembering text.
+    pub(crate) fn accepts_remembered(&self, key: &str, value: &FieldValue) -> bool {
+        if self.key == key
+            && self.browse.is_some()
+            && self.options.as_deref().and_then(|options| options.max_utf16_units).is_some()
+            && matches!(self.kind, ParamKind::Text { .. })
+        {
+            return self.kind.fits(value);
+        }
+        self.accepts(key, value)
+    }
+
     /// The key a [`Param::files`] row stores its folder under: `"{key}.folder"`.
     pub(crate) fn folder_key(&self) -> String {
         format!("{}.folder", self.key)
@@ -2052,6 +2104,7 @@ impl Param {
         match (&self.kind, value) {
             (ParamKind::Text { .. }, FieldValue::Text(text)) => {
                 self.options.as_deref().and_then(|options| options.max_chars).is_none_or(|max| text.chars().count() <= max)
+                    && self.options.as_deref().and_then(|options| options.max_utf16_units).is_none_or(|max| text.encode_utf16().count() <= max)
             }
             (ParamKind::Radio { .. } | ParamKind::Choice { .. } | ParamKind::Blend { .. }, FieldValue::Text(id)) => self.option_enabled(id),
             _ => true,
@@ -2168,6 +2221,10 @@ impl RowOptions {
     /// The most characters a text row takes; `None` for the field's own limit.
     pub(crate) fn max_chars(&self) -> Option<usize> {
         self.max_chars
+    }
+
+    pub(crate) fn max_utf16_units(&self) -> Option<usize> {
+        self.max_utf16_units
     }
 
     /// Whether a text row shows its text in the monospace face.

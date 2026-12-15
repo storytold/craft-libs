@@ -4,7 +4,7 @@ use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use crate::ui::length::{DocUnit, length_field, shown};
-use craft_behavior::{DocKey, EditEvent, EditEvents, IconId, Mixed, NumberCodec, Preview, Value};
+use craft_behavior::{CancelReason, DocKey, EditEvent, EditEvents, IconId, Mixed, NumberCodec, Preview, Value};
 use craft_ui::buttons::ToggleButton;
 use craft_ui::contract::{Bind, Entry, FieldLayout, GlyphLabel, LabelKind, Props, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec};
 use craft_ui::form::Field;
@@ -81,6 +81,32 @@ pub(crate) fn disabled_for<P: Props>(component: P, name: &Label, reason: Option<
     }
 }
 
+/// What a length row reports to its host to word as an alert.
+#[derive(Default)]
+pub(crate) struct RowAlerts {
+    /// A typed value committed outside the range and was clamped (the field's `out_of_range`).
+    pub(crate) out_of_range: Option<RangeAlert>,
+    /// Text with the other decimal mark committed the number in front of it (the field's `invalid_entry`).
+    pub(crate) invalid_entry: Option<RangeAlert>,
+}
+
+/// How a length row's field takes typed text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RowMode {
+    /// A panel's field: the field and its label scrub, a plain number applies as it is typed, and the reader takes the
+    /// locale's group mark.
+    Panel,
+    /// A panel's field that reads the locale's decimal mark only ([`NumberField::strict_decimal`]): text with the
+    /// other mark, and Enter over text that is no number ([`NumberField::cancel_rejected_submit`]), are reported in
+    /// [`RowAlerts::invalid_entry`]. Typed text applies when it commits ([`NumberField::commit_typed`]), so no part
+    /// of an entry that turns out invalid ("12" of "12.345") has changed the value; the scrub and the steps still
+    /// apply as they move. The host decides what the entry changes.
+    StrictPanel,
+    /// An options bar's field: only its side label scrubs, the value changes when the text commits, and it reads the
+    /// locale's decimal mark only.
+    Bar,
+}
+
 impl Lengths<'_> {
     /// `field` with the rows' edit target, when one is set.
     fn targeted<'a, V: NumberValue + 'static>(&self, field: NumberField<'a, V>) -> NumberField<'a, V> {
@@ -98,32 +124,47 @@ impl Lengths<'_> {
     /// exactly that many; `None` keeps the unit's own display. The field fills its grid cell. It is an options bar's
     /// field: only its side label scrubs, and a drag on the field selects its text (photocraft#16814); typing and the
     /// step keys change only its text until the text commits ([`NumberField::applies_on_commit`], photocraft#19757).
+    /// It reads the locale's decimal mark only ([`NumberField::strict_decimal`]): text with the other mark commits the
+    /// number in front of it and is reported in the [`RowAlerts::invalid_entry`].
     pub(crate) fn row_with_alert(
         &self,
         ui: &mut Ui,
         spec: LengthRow<'_>,
         decimals: Option<usize>,
-    ) -> (EditEvents<Option<f64>>, Option<NumberPick>, Option<RangeAlert>) {
-        self.row_keyed_alert(ui, spec, None, decimals, true)
+    ) -> (EditEvents<Option<f64>>, Option<NumberPick>, RowAlerts) {
+        self.row_keyed_alert(ui, spec, None, decimals, RowMode::Bar)
     }
 
     /// As [`row`](Self::row), the field carrying the document `key` a host focuses it by.
     pub(crate) fn row_keyed(&self, ui: &mut Ui, spec: LengthRow<'_>, key: Option<DocKey>) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
-        let (events, picked, _) = self.row_keyed_alert(ui, spec, key, None, false);
+        let (events, picked, _) = self.row_keyed_alert(ui, spec, key, None, RowMode::Panel);
         (events, picked)
     }
 
+    /// A panel's length field ([`RowMode::Panel`] or [`RowMode::StrictPanel`]) carrying `key`, with its reports: as
+    /// [`row_with_alert`](Self::row_with_alert) for `decimals` and the clamped value, without the options bar's
+    /// scrub and commit rules.
+    pub(crate) fn panel_row(
+        &self,
+        ui: &mut Ui,
+        spec: LengthRow<'_>,
+        key: Option<DocKey>,
+        decimals: Option<usize>,
+        strict: bool,
+    ) -> (EditEvents<Option<f64>>, Option<NumberPick>, RowAlerts) {
+        self.row_keyed_alert(ui, spec, key, decimals, if strict { RowMode::StrictPanel } else { RowMode::Panel })
+    }
+
     /// Both knobs: the field carries `key` and, with `decimals`, writes up to that many decimals and reports the
-    /// clamped out-of-range value with its ends at exactly that many. With `bar`, only the side label scrubs and the
-    /// value changes when the text commits.
+    /// clamped out-of-range value with its ends at exactly that many. `mode` says how the field takes typed text.
     fn row_keyed_alert(
         &self,
         ui: &mut Ui,
         spec: LengthRow<'_>,
         key: Option<DocKey>,
         decimals: Option<usize>,
-        bar: bool,
-    ) -> (EditEvents<Option<f64>>, Option<NumberPick>, Option<RangeAlert>) {
+        mode: RowMode,
+    ) -> (EditEvents<Option<f64>>, Option<NumberPick>, RowAlerts) {
         let LengthRow { label, side, value, range, presets, disabled } = spec;
         let points = value.map_or(Mixed::Mixed, |value| Mixed::Same(Some(f64::from(value))));
         let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
@@ -133,7 +174,11 @@ impl Lengths<'_> {
                 .mixed_word(true)
                 .sizing(Sizing::FillWidth);
             let field = self.targeted(field);
-            let field = if bar { field.label_scrub_only().applies_on_commit() } else { field };
+            let field = match mode {
+                RowMode::Panel => field,
+                RowMode::StrictPanel => field.strict_decimal().cancel_rejected_submit().commit_typed(true),
+                RowMode::Bar => field.label_scrub_only().applies_on_commit().strict_decimal(),
+            };
             let field = match key {
                 Some(key) => field.doc_key(key),
                 None => field,
@@ -143,19 +188,20 @@ impl Lengths<'_> {
                 None => field,
             };
             let out = disabled_for(field, &label, disabled.as_ref()).show(ui);
-            let alert = out.out_of_range.map(|mut alert| {
+            let at_decimals = |mut alert: RangeAlert| {
                 if let Some(decimals) = decimals {
                     alert.decimals = decimals..=decimals;
                 }
                 alert
-            });
-            (out.edit.events, out.preset, alert)
+            };
+            let alerts = RowAlerts { out_of_range: out.out_of_range.map(at_decimals), invalid_entry: out.invalid_entry.map(at_decimals) };
+            (out.edit.events, out.preset, alerts)
         });
         field.inner.unwrap_or_default()
     }
 
     /// [`Lengths::row_with_alert`] without the out-of-range report and at the unit's own display decimals: the row
-    /// stays silent about a clamped typed value, as every caller but the type bar's size field keeps it.
+    /// stays silent about a clamped typed value, for the fields that have no measured alert.
     pub(crate) fn row(&self, ui: &mut Ui, spec: LengthRow<'_>) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
         self.row_keyed(ui, spec, None)
     }
@@ -191,11 +237,19 @@ impl Lengths<'_> {
 
     /// A field over a number that is not a length: its event and the preset row picked. The field fills its grid cell.
     pub(crate) fn plain(&self, ui: &mut Ui, spec: PlainRow<'_>) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
-        self.plain_keyed(ui, spec, None)
+        let (events, picked, _) = self.plain_keyed(ui, spec, None);
+        (events, picked)
     }
 
-    /// As [`plain`](Self::plain), the field carrying the document `key` a host focuses it by.
-    pub(crate) fn plain_keyed(&self, ui: &mut Ui, spec: PlainRow<'_>, key: Option<DocKey>) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
+    /// As [`plain`](Self::plain), the field carrying the document `key` a host focuses it by, with the report of a
+    /// typed value that committed outside the range and was clamped (the field's `out_of_range`, never for an arrow,
+    /// wheel or scrub step), in the field's own unit and decimals.
+    pub(crate) fn plain_keyed(
+        &self,
+        ui: &mut Ui,
+        spec: PlainRow<'_>,
+        key: Option<DocKey>,
+    ) -> (EditEvents<Option<f64>>, Option<NumberPick>, Option<RangeAlert>) {
         let PlainRow { label, side, value, range, percent, presets, disabled } = spec;
         let units = self.units;
         let shown = Field::new(label.clone()).side(side).show(ui, |ui, _| {
@@ -212,10 +266,21 @@ impl Lengths<'_> {
                 None => field,
             };
             let out = disabled_for(field, &label, disabled.as_ref()).show(ui);
-            (out.edit.events, out.preset)
+            (out.edit.events, out.preset, out.out_of_range)
         });
         shown.inner.unwrap_or_default()
     }
+}
+
+/// `alert`, the clamp report of a field that writes up to `decimals` decimals ([`NumberField::max_decimals`]), naming
+/// its range's ends at exactly that many; `None` keeps the field's own display decimals.
+pub(crate) fn at_decimals(alert: Option<RangeAlert>, decimals: Option<usize>) -> Option<RangeAlert> {
+    alert.map(|mut alert| {
+        if let Some(decimals) = decimals {
+            alert.decimals = decimals..=decimals;
+        }
+        alert
+    })
 }
 
 /// A label shown as a mark at `layout`, whose drag scrubs the field; `hint`, when given, is its tooltip in place of the
@@ -249,6 +314,20 @@ pub(crate) fn number_change<C>(events: EditEvents<Option<f64>>, change: impl Fn(
         .into_iter()
         .filter(|event| !matches!(event.value(), Some(None)))
         .map(|event| event.map(|value| change(value.unwrap_or_default() as f32)))
+        .collect()
+}
+
+/// `events` with what they committed refused: a gesture's `Commit` becomes a `Cancel` ([`CancelReason::Refused`])
+/// that puts back the value it began with, so a value applied as it was typed goes back too, and a one-step `Set`
+/// is dropped. For an entry the host reports as invalid, which keeps the value the field had.
+pub(crate) fn refused<T>(events: EditEvents<T>) -> EditEvents<T> {
+    events
+        .into_iter()
+        .filter_map(|event| match event {
+            EditEvent::Commit { id, before, .. } => Some(EditEvent::cancel(id, CancelReason::Refused, Some(before))),
+            EditEvent::Set { .. } => None,
+            event => Some(event),
+        })
         .collect()
 }
 
@@ -457,6 +536,8 @@ pub(crate) fn family_field_keyed(
     if let Some(source) = picker {
         let shown = Field::new(words.family.clone()).side(hidden_side()).show(ui, |ui, _| {
             let mut field = FontPicker::new(words.family.clone(), Bind::given(value.clone()), source.catalog)
+                .search_styles(source.search_styles)
+                .emoji_section(source.emoji_section)
                 .served(source.served)
                 .sets(source.sets)
                 .scripts(source.scripts)

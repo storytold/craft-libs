@@ -471,9 +471,10 @@ fn overscroll_off_keeps_today_s_clamp_at_the_image_edges() {
     }
 }
 
-/// A turned view keeps today's free pan: the issue does not measure one.
+/// A turned view stops at its own limit (photocraft#18745): 100 points of the turned document's screen-aligned bounds
+/// stay in view, where the level view's limit would not apply.
 #[trial]
-fn a_turned_view_keeps_today_s_free_pan_with_overscroll_on() {
+fn a_turned_view_stops_with_100_points_of_its_turned_bounds_in_view() {
     let mut rig = Rig::new(HandTool::new(overscroll()), overscroll(), None, DOCUMENT, 1.0);
     let mut turned = rig.view();
     turned.rotation = 30.0;
@@ -483,12 +484,10 @@ fn a_turned_view_keeps_today_s_free_pan_with_overscroll_on() {
     for _ in 0..5 {
         rig.drag(from, to, 7);
     }
-    let got = rig.view().center.x;
-    assert!(
-        got < past_start(Axis::X, 1.0) - 100.0,
-        "a turned view pans as freely as today, past the level view's limit: {got} against {}",
-        past_start(Axis::X, 1.0)
-    );
+    let view = rig.view();
+    let bounds = Rect::from_points(&view.quad(DocRect::from_origin_size(Point::ZERO, DOCUMENT)));
+    let kept = bounds.intersect(view.rect).width();
+    assert!((f64::from(kept) - LEFT_IN_VIEW).abs() <= SHOWN, "the turned bounds keep {kept} points in view");
 }
 
 /// A flick glide keeps today's run: the issue does not measure whether a glide stops at the limit, so it goes on past

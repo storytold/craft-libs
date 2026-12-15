@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a layer that resizes by its corners only
+
+- New `Resize::corners_only` field and `Overlay::resize_corners_only`, off by default, so existing layers are
+  unchanged. With it on, only the corner grips of the resize edges stand: a popover with `RIGHT` and `BOTTOM` resizes
+  by its bottom right corner and not by either edge. Keyboard Size mode still moves the edges
+  (storytold/photocraft#19786).
 ### craft-behavior, craft-ui-widgets, craft-ui-patterns, craft-layers: number fields that refuse a typed letter
 
 - `NumberCodec::refuse_letters_but_units()` refuses a typed or pasted letter as `refuse_letters()` does, but keeps the
@@ -242,6 +248,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Breaking: code that builds a `Source` with a struct literal must add the three fields (SoundCraft, about eight places,
   at its next pin). No exhaustive `match` on `FileFormat` breaks there. Part of storytold/soundcraft#1946.
 
+### craft-behavior: raw wheel resolution
+
+- Add `Wheel::scroll_fine` and its builder to retain raw-scroll fineness before events are summed. It defaults to
+  `false`, follows scroll shares and is cleared from zoom-only shares. `Wheel` remains non-exhaustive and existing
+  constructors retain their behavior. Ctrl+Shift page navigation keeps fine raw wheel input at its classified distance.
+
 ### craft-avid-media-composer: import a bin's clips
 
 - New `import` and `import_with_checkpoint` map a bin's listed master clips and subclips onto craft-timeline's shared
@@ -418,6 +430,15 @@ Breaking (migrate as shown):
 ### craft-video
 
 - Decode ProRes alpha coded only for the visible lines of a partial bottom row, preserving full-buffer terminal-difference compatibility.
+
+### craft-ui-contract: UTF-16 text insertion budgets
+
+- `TextOptions::max_utf16_units` adds an optional UTF-16 insertion budget; the default is unbounded and the existing
+  character limit keeps its meaning. Supplementary characters remain whole when an insertion is cut to the budget.
+- Source compatibility: `TextOptions` is a public exhaustive struct, so consumers constructing every field explicitly
+  must add `max_utf16_units: None` or use `..TextOptions::default()`. Default-based construction is unchanged.
+- Ordinary IME commits record their actual displayed-text splice before deferred accessibility selections replay,
+  including commits whose preedit suffix is removed by the budget.
 
 ### craft-win32: displays and their colour profiles
 

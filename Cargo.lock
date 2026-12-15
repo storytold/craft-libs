@@ -3375,6 +3375,7 @@ name = "craft-layers"
 version = "0.1.0"
 dependencies = [
  "craft-behavior",
+ "craft-host",
  "craft-i18n",
  "craft-keymap",
  "craft-theme",
@@ -4595,6 +4596,7 @@ dependencies = [
  "craft-behavior",
  "craft-font-manager",
  "craft-host",
+ "craft-i18n",
  "craft-keymap",
  "craft-theme",
  "craft-ui",

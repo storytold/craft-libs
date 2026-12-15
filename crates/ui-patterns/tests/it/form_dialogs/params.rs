@@ -2,6 +2,7 @@
 //! text and tooltips.
 
 use craft_behavior::{EditEvent, GesturePhase, IconId};
+use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, LabelScheme, Role};
 use craft_ui::dialog::DialogHost;
 use craft_ui::list::ThumbAspect;
@@ -15,9 +16,9 @@ use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::{Label, Scale, UnitKind};
 use craft_ui::runtime::memory::SaveKey;
 use craft_ui::testing::relations::{above, left_of};
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, pointer, trial};
 use craft_ui::text::NumberLook;
-use craft_ui::value_drag::SliderScale;
+use craft_ui::value_drag::{Slider, SliderScale};
 use egui::{Color32, Key, Modifiers, Rect, Shape, Vec2};
 use serde_json::json;
 use std::cell::RefCell;
@@ -490,6 +491,33 @@ fn a_popup_slider_opens_from_a_typed_range_row() {
 
     let standard = rows(params, &Rc::new(RefCell::new(DialogFields::new())));
     assert_eq!(standard.by_role(Role::SLIDER).len(), 1, "standard range uses its visible slider");
+}
+
+// A popup-slider row's tooltip shows while the pointer rests on its field or on the popup's thumb, not only over
+// the gaps the row's controls leave (photocraft#19643).
+#[trial]
+fn a_popup_slider_rows_tooltip_shows_over_its_field_and_the_popups_thumb() {
+    const TIP: &str = "Minimum: 0%, Maximum: 100%";
+    let row = Param::new("opacity", "Opacity", ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear)).popup_slider().tooltip(TIP);
+    let mut fixture = rows(vec![row], &Rc::new(RefCell::new(DialogFields::new())));
+    let shows_tip = |fixture: &Fixture| {
+        let texts = fixture.texts();
+        fixture.by_role(Role::TOOLTIP).iter().any(|tip| texts.iter().any(|run| tip.rect.contains(run.rect.center()) && run.text == TIP))
+    };
+
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the Opacity field");
+    fixture.frame(vec![pointer::moved(field.center())]);
+    fixture.advance(DELAY).settle();
+    assert!(shows_tip(&fixture), "the resting pointer on the field shows the row's tooltip");
+    fixture.frame(vec![pointer::gone()]).settle();
+
+    let chevron = fixture.by_label("Slider").expect("the slider arrow");
+    fixture.click(&chevron).settle();
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the popup slider");
+    let thumb = pointer::part_rect_of_node(fixture.ctx(), slider.node.into(), Slider::THUMB).expect("the popup's thumb");
+    fixture.frame(vec![pointer::moved(thumb.center())]);
+    fixture.advance(DELAY).settle();
+    assert!(shows_tip(&fixture), "the resting pointer on the popup's thumb shows the row's tooltip");
 }
 
 #[trial]
@@ -2475,6 +2503,79 @@ fn a_colour_options_picker_opens_at_the_colour_the_resets_leave() {
     pick_contents(&mut fixture, "Color…");
     let (_, again) = host.borrow_mut().take_color_request().expect("a repeat pick asks again");
     assert_eq!(again.color.map(|color| color.to_rgb_array()), Some([1.0, 0.0, 0.0]), "a repeat pick resets nothing");
+}
+
+/// Both text-row branches forward the insertion budget; a path answer is never cut into another filename.
+#[trial]
+fn text_row_utf16_budget_limits_ui_and_automation() {
+    for browse in [false, true] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = host.clone();
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        let id = host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "utf16", DialogFields::new(), move |fields| {
+            let mut row = Param::new("name", "Name", ParamKind::text("")).max_utf16_units(6);
+            if browse {
+                row = row.browse(craft_ui::runtime::requests::PathKind::SaveFile);
+            }
+            ParamDialog::new("utf16", "UTF-16 name", vec![row]).values(Bind::bound(fields))
+        }));
+        fixture.settle();
+        let field = fixture.by_label("Name").expect("name field");
+        fixture.click(&field).type_text("😀😀😀Z").settle();
+        let fields = host.borrow().get_by_id::<HostedParamDialog>(id).expect("open").fields().clone();
+        assert_eq!(fields.text("name"), Some("😀😀😀"), "Browse: {browse}");
+        let ctx = fixture.ctx().clone();
+        assert!(host.borrow_mut().set_json_field(&ctx, id, "name", json!("😀😀😀Z")).is_err());
+        host.borrow_mut().set_json_field(&ctx, id, "name", json!("abcdef")).expect("six UTF-16 units");
+        if browse {
+            let picked = "folder/complete-file-name.pdf";
+            host.borrow_mut().get_mut_by_id::<HostedParamDialog>(id).expect("open").answer_path("name", picked.into());
+            fixture.settle();
+            let fields = host.borrow().get_by_id::<HostedParamDialog>(id).expect("open").fields().clone();
+            assert_eq!(fields.text("name"), Some(picked), "a host path must never be silently renamed by truncation");
+        }
+    }
+}
+
+/// A full Browse answer remains a path when the remembering form is reopened.
+#[trial]
+fn remembered_browse_text_preserves_full_paths_without_relaxing_automation() {
+    let row = Param::new("path", "Path", ParamKind::text("default"))
+        .browse(craft_ui::runtime::requests::PathKind::SaveFile)
+        .remember_text()
+        .max_chars(4)
+        .max_utf16_units(4);
+    let picked = "folder/😀-complete.pdf";
+    let mut values = DialogFields::new();
+    values.set("path", picked);
+    assert!(!row.accepts("path", &FieldValue::Text(picked.into())), "automation still rejects over-budget input");
+    let mut reopened = ParamDialog::remembered(std::slice::from_ref(&row), &values);
+    open_fields(std::slice::from_ref(&row), &mut reopened);
+    assert_eq!(reopened.text("path"), Some(picked));
+    values.set("path", true);
+    let mut reopened = ParamDialog::remembered(std::slice::from_ref(&row), &values);
+    open_fields(std::slice::from_ref(&row), &mut reopened);
+    assert_eq!(reopened.text("path"), Some("default"), "wrong types still use the default");
+    values.set("path", picked);
+    assert!(ParamDialog::remembered(&[row.not_remembered()], &values).get("path").is_none());
+    let plain = Param::new("path", "Path", ParamKind::text("default")).remember_text().max_utf16_units(4);
+    assert!(ParamDialog::remembered(&[plain], &values).get("path").is_none(), "ordinary limited text keeps its validation");
+}
+
+/// Scalar-only Browse rows keep their pre-existing character validation when remembering text.
+#[trial]
+fn scalar_only_remembered_browse_rows_keep_their_character_limit() {
+    let row =
+        Param::new("path", "Path", ParamKind::text("base")).browse(craft_ui::runtime::requests::PathKind::SaveFile).remember_text().max_chars(4);
+    for (text, accepted) in [("abcd", true), ("abcde", false), ("😀😀😀😀", true), ("😀😀😀😀😀", false)] {
+        let mut values = DialogFields::new();
+        values.set("path", text);
+        assert_eq!(row.accepts("path", &FieldValue::Text(text.into())), accepted);
+        let mut reopened = ParamDialog::remembered(std::slice::from_ref(&row), &values);
+        assert_eq!(reopened.text("path"), accepted.then_some(text), "remembered input: {text}");
+        open_fields(std::slice::from_ref(&row), &mut reopened);
+        assert_eq!(reopened.text("path"), Some(if accepted { text } else { "base" }));
+    }
 }
 
 /// The display-only limit must not rewrite legacy values, even if focus visits the field without an edit.

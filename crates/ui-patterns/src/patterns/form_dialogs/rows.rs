@@ -28,7 +28,7 @@ use crate::runtime::env::{Env, Label, Message, UnitKind, Units, with_env};
 
 use crate::sections::{HeaderStrength, Section};
 use crate::style::{SurfaceKind, TypeRole};
-use crate::text::{NumberField, NumberPrecision, RangeAlert, SelectableText, TextField, UnitPlacement};
+use crate::text::{NumberField, NumberPrecision, PopupSliderPlace, RangeAlert, SelectableText, TextField, UnitPlacement};
 
 use crate::value_drag::{AngleDial, PointPicker, SliderScale};
 
@@ -1239,7 +1239,8 @@ impl<'p> Pass<'p> {
         // Match the ordinary range row's number field precision when the caller sets no step.
         let default_step = if range.end() - range.start() <= 10.0 { 0.01 } else { 1.0 };
         let step = set_step.unwrap_or(default_step);
-        let lengths = line.param.option().length();
+        let option = line.param.option();
+        let lengths = option.length();
         let kind = lengths.map(|lengths| lengths.shown).or(line.param.unit);
         let symbol: Option<Label> = line.param.unit_label_text().cloned().or_else(|| kind.map(|kind| self.units.symbol(kind).into()));
         let default = line.param.default_value().and_then(number_of).map(Some);
@@ -1260,25 +1261,30 @@ impl<'p> Pass<'p> {
                 }
                 .range(range.clone())
                 .popup_slider(range.clone())
+                .popup_slider_place(if option.popup_slider_under_thumb { PopupSliderPlace::UnderThumb } else { PopupSliderPlace::FieldAligned })
+                .popup_slider_close_on_enter(option.popup_slider_close_on_enter)
                 .snap_popup_slider(set_step.is_some())
                 .scrub_by_label();
                 if let Some(key) = &line.automation_key {
                     field = field.automation_key(key.clone());
                 }
-                if line.param.option().refuses_typed_decimal() {
+                if option.refuses_typed_decimal() {
                     field = field.refuse_typed_decimal(true);
                 }
                 if lengths.is_none() && (set_step.is_some() || default_step != 1.0) {
                     field = field.step(step).snap_typed(set_step.is_some());
                 }
-                if line.param.option().dialog_step_keys {
+                if option.dialog_step_keys {
                     field = field.dialog_step_keys();
                 }
-                if line.param.option().step_from_typed {
+                if option.step_from_typed {
                     field = field.step_from_typed();
                 }
+                if option.popup_slider_escape_undoes_step {
+                    field = field.popup_slider_escape_undoes_step();
+                }
                 // The row's codec reads typed text, as a number row's does.
-                if let Some(codec) = line.param.option().codec() {
+                if let Some(codec) = option.codec() {
                     field = field.codec(codec.clone());
                 }
                 if let Some(kind) = kind {
@@ -1286,6 +1292,10 @@ impl<'p> Pass<'p> {
                 }
                 if symbol.is_some() {
                     field = field.unit_placement(UnitPlacement::After);
+                }
+                // The field and the popup's thumb cover the row, so they carry its tooltip themselves.
+                if let Some(tip) = line.param.tooltip_text() {
+                    field = field.tooltip(tip.clone()).popup_slider_tooltip(tip.clone());
                 }
                 let shown = field.show(ui);
                 if let Some(symbol) = &symbol {
@@ -2006,6 +2016,9 @@ impl<'p> Pass<'p> {
             let typed = match &browse {
                 Some(kind) => {
                     let mut row = PathRow::new(line.name.clone(), Bind::given(value.clone()));
+                    if let Some(max) = line.param.option().max_utf16_units() {
+                        row = row.max_utf16_units(max);
+                    }
                     if let Some(key) = &line.automation_key {
                         row = row.automation_key(key.clone());
                     }
@@ -2036,6 +2049,9 @@ impl<'p> Pass<'p> {
                     }
                     if let Some(max) = options.max_chars() {
                         field = field.limit(Some(max));
+                    }
+                    if let Some(max) = options.max_utf16_units() {
+                        field = field.max_utf16_units(max);
                     }
                     if options.mono() {
                         field = field.mono();

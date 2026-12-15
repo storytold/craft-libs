@@ -232,6 +232,12 @@ pub struct Select<'a, T: Value + 'static> {
     /// focus it steps the pick as usual. The keys still step it.
     #[prop(flag)]
     no_wheel_when_focused: bool,
+    /// While the pointer gave it focus (a pick from the list, a click), the field's focus edge takes `line.focus_pick`
+    /// in place of `line.focus`, at standard contrast: the colour an app pins for its reference look. Keyboard focus
+    /// and high contrast keep `line.focus`.
+    #[style_key]
+    #[prop(flag)]
+    pick_focus_edge: bool,
     /// How the closed box looks and how wide it is.
     #[style_key]
     #[prop]
@@ -269,6 +275,7 @@ impl<'a, T: Value + 'static> Select<'a, T> {
             list_actions: None,
             number_cell: false,
             no_wheel_when_focused: false,
+            pick_focus_edge: false,
             look: SelectLook::Field,
             mark: None,
             wheeled: None,
@@ -379,6 +386,23 @@ fn borderless(cx: &StyleCx<'_>, fill: craft_theme::Rgba) -> SurfaceLook {
     SurfaceLook::new(fill).radius(cx.surface(SurfaceKind::Well).radius).border(edge, cx.tokens.stroke.thin).border_replaces_edge()
 }
 
+/// `look` with its focus edge in `line.focus_pick` while the focus is not the keyboard's (no focus ring), at standard
+/// contrast; the keyboard's focus keeps `line.focus`.
+fn pick_focus_edge(cx: &StyleCx<'_>, mut look: SurfaceLook) -> SurfaceLook {
+    if cx.contrast() != craft_theme::Contrast::Standard {
+        return look;
+    }
+    let line = &cx.tokens.color.line;
+    let (focus, pick) = (cx.color(line.focus), cx.color(line.focus_pick));
+    if let Some(edge) = &mut look.border
+        && let Some(at) = edge.when.iter().position(|(mask, _)| mask.0 == Flags::FOCUSED)
+    {
+        edge.when[at].1 = pick;
+        edge.when.insert(at, ((Flags::FOCUSED | Flags::FOCUS_VISIBLE).into(), focus));
+    }
+    look
+}
+
 /// The closed box of a [`SelectLook::Mark`] select: no fill at rest, the hover fill under the pointer, and no edge, so
 /// the framework's focus ring marks keyboard focus.
 fn label_box(cx: &StyleCx<'_>) -> SurfaceLook {
@@ -424,6 +448,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             SelectLook::Filled => (borderless(cx, cx.tokens.color.surface.control), 0.0),
             SelectLook::Mark => (label_box(cx), 0.0),
         };
+        let surface = if key.pick_focus_edge { pick_focus_edge(cx, surface) } else { surface };
         let role = key.look.role();
         SelectStyle {
             surface,
@@ -532,16 +557,18 @@ impl<T: Value + 'static> Component for Select<'_, T> {
     }
 
     /// The picked entry's place among the entries that can be picked, shown as its label, so AccessKit steps and sets it.
-    /// A value that names no entry reads as its unlisted label or placeholder, as shown on the face. Without a tooltip the
-    /// shown value is also the description, after `Common.description` when given.
+    /// A held entry that cannot be picked (a disabled one) has no place among them but still reads as its label. A value
+    /// that names no entry reads as its unlisted label or placeholder, as shown on the face. Without a tooltip the shown
+    /// value is also the description, after `Common.description` when given.
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let stops = step_stops(self.entries);
         let range = 0.0..=stops.len().saturating_sub(1) as f64;
         let held = self.position(cx.value());
         let unlisted = self.unlisted_face().0.filter(|_| held.is_none() && cx.value().is_some());
-        let numeric = match held.and_then(|held| stops.iter().position(|&stop| stop == held)) {
-            Some(at) => Numeric::new(at as f64, range).text(cx.env.resolve(self.entries[stops[at]].label()).as_str()),
-            None => match unlisted {
+        let numeric = match (held, held.and_then(|held| stops.iter().position(|&stop| stop == held))) {
+            (_, Some(at)) => Numeric::new(at as f64, range).text(cx.env.resolve(self.entries[stops[at]].label()).as_str()),
+            (Some(held), None) => Numeric::empty(range).text(cx.env.resolve(self.entries[held].label()).as_str()),
+            (None, None) => match unlisted {
                 Some(text) => Numeric::empty(range).text(cx.env.resolve(text).as_str()),
                 None => Numeric::empty(range),
             },

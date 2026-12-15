@@ -26,6 +26,8 @@ pub struct NavigationOptions {
     pub scrubby_zoom: bool,
     /// The Hand tool's Scroll All Windows option: a Hand drag scrolls every open document's view by the same amount. Off.
     pub scroll_all_windows: bool,
+    /// Rotate View, Rotate All Windows: a rotation drag turns every open document to the same absolute angle. Off.
+    pub rotate_all_windows: bool,
     /// Enhanced Controls, Zoom with Trackpad Pinch. On.
     pub pinch_zooms: bool,
     /// Enhanced Controls, Rotate View with Trackpad. Off.
@@ -37,6 +39,9 @@ pub struct NavigationOptions {
     /// Under the `Scroll` and `Zoom` schemes, a Cmd/Ctrl mouse wheel scrolls sideways by whole notches instead of
     /// zooming; a trackpad and motion finer than a notch still zoom. Off.
     pub ctrl_wheel_sideways: bool,
+    /// Under Scroll on Windows/Linux, Ctrl+Shift and a discrete vertical mouse wheel pan one view width minus
+    /// 16 screen points. Independent of `ctrl_wheel_sideways`; other gestures retain their existing behavior. Off.
+    pub ctrl_shift_wheel_pages: bool,
     /// How many points a wheel line moves the view. 16.
     pub wheel_line: f32,
     /// How many points a key move of the view steps. 10 (the number of [`PageKey::SMALL_STEP`], which the canvas's
@@ -108,11 +113,13 @@ impl Default for NavigationOptions {
             overscroll: false,
             scrubby_zoom: true,
             scroll_all_windows: false,
+            rotate_all_windows: false,
             pinch_zooms: true,
             trackpad_rotate: false,
             touch_gestures: true,
             wheel: WheelScheme::default(),
             ctrl_wheel_sideways: false,
+            ctrl_shift_wheel_pages: false,
             wheel_line: 16.0,
             key_line: PageKey::SMALL_STEP,
             eased_wheel: false,
