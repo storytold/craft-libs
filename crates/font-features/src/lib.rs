@@ -23,13 +23,18 @@ pub struct Location {
 }
 
 /// A four-character bare OpenType feature tag, with letters or digits after its initial letter.
+/// The default script and language keywords `DFLT` and `dflt` are reserved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tag([u8; 4]);
 
 impl Tag {
     pub fn new(text: &str) -> Option<Self> {
         let bytes: [u8; 4] = text.as_bytes().try_into().ok()?;
-        (bytes[0].is_ascii_alphabetic() && bytes.iter().all(u8::is_ascii_alphanumeric) && (text == "mark" || !keyword(text))).then_some(Self(bytes))
+        (bytes[0].is_ascii_alphabetic()
+            && bytes.iter().all(u8::is_ascii_alphanumeric)
+            && !matches!(text, "DFLT" | "dflt")
+            && (text == "mark" || !keyword(text)))
+        .then_some(Self(bytes))
     }
 }
 

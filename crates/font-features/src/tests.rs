@@ -134,15 +134,24 @@ fn pair_metrics_require_signed_decimal_without_leading_zeros() {
 
 #[test]
 fn bare_tags_cannot_start_with_a_digit_or_be_reserved_keywords() {
-    for invalid in ["1234", "from", "rsub"] {
+    for invalid in ["1234", "from", "rsub", "DFLT", "dflt"] {
         assert!(Tag::new(invalid).is_none(), "{invalid} must not be emitted as a bare tag");
         let error = read(&format!("feature {invalid} {{}} {invalid};")).unwrap_err();
         assert_eq!(error.location, Some(Location { line: 1, column: 9 }));
     }
-    for valid in ["liga", "ss01", "mark"] {
+    for valid in ["liga", "ss01", "mark", "flag"] {
         let features = read(&format!("feature {valid} {{}} {valid};")).unwrap();
         assert_eq!(read(&write(&features).unwrap()).unwrap(), features);
     }
+}
+
+#[test]
+fn default_script_and_language_keywords_remain_valid_glyph_names() {
+    let blocks = read("feature liga { sub DFLT by dflt; } liga;").unwrap();
+    assert!(matches!(&blocks[0].statements[0].rule, Rule::Substitute { input, output }
+        if input.iter().map(Name::as_str).eq(["DFLT"]) && output.as_str() == "dflt"));
+    assert_eq!(meanings(read(&write(&blocks).unwrap()).unwrap()), meanings(blocks));
+    assert!(read("languagesystem DFLT dflt;").unwrap().is_empty());
 }
 
 #[test]
