@@ -36,6 +36,7 @@ No codec feature is on by default.
 | `bink` | [`bink`](src/bink/README.md) | Bink video (Bink 1, revisions `f` and `i`): decoder (`bink-decode`) |
 | `dv` | [`dv`](src/dv/README.md) | DV (IEC 61834-2, SMPTE ST 314): consumer DV, DVCAM and DVCPRO at 25 Mb/s (4:1:1, 4:2:0) and DVCPRO50 (4:2:2): decoder (`dv-decode`) |
 | `threads` | — | Multi-threaded slice/row parallelism via `rayon` |
+| (none) | `scene` | Scene-cut detection on luma (histogram distance + mean absolute difference, optional adaptive threshold and minimum cut distance), over packed luma slices or whole `VideoFrame`s |
 
 ## Decoded frames
 
