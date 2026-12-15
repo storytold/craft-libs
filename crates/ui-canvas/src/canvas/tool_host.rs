@@ -65,9 +65,10 @@
 //! to a [`MomentaryCommands`](super::MomentaryCommands) command runs that momentary tool as the real key does. The window
 //! host ends such keys where it drops injected input (a withdrawal, a focus loss, a cancel, the end of the session).
 //!
-//! Readouts: a tool's [`ToolContext::readout`] rows paint only while the root env's `ShowReadouts` holds; its
-//! [`ToolContext::hud`] rows always paint. A tool's [`ToolContext::tip`] from `hover` shows at the pointer through the
-//! framework tooltip, with its look and delay, while no gesture runs; the pointer leaving or a press drops it, and
+//! Readouts: a tool's [`ToolContext::readout`] rows paint only while the root env's `ShowReadouts` holds, at the root
+//! env's [`ReadoutCorner`] of the pointer; its [`ToolContext::hud`] rows always paint, beside the pointer. A tool's
+//! [`ToolContext::tip`] from `hover` shows at the pointer through the framework tooltip, with its look and delay, while
+//! no gesture runs; the pointer leaving or a press drops it, and
 //! [`ToolHostResponse::tip`] repeats it as data. A secondary press the tool did not take is reported in
 //! [`ToolHostResponse::context`], and so are a secondary click with the momentary Hand (whose drag pans) and the Menu
 //! key.
@@ -91,12 +92,13 @@
 use super::frame_step;
 use super::momentary::{Momentary, MomentaryCommands, MomentaryTool};
 use super::navigate::{Autoscroll, NavigationOptions};
-use super::readout::shown as readouts_shown;
+use super::readout::{corner as readout_corner, shown as readouts_shown};
 use super::tool::{CanvasTool, DragRequest, March, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPointer, ToolRequests};
 use super::zoom_motion::{self, Steer};
 use super::{CanvasSpace, Snap, ToolPass, ViewTarget, context_click};
 use crate::canvas_controls::{Measure, SmartGuides, SmartLine};
 use crate::canvas_controls::{paint_lines, paint_measures};
+use crate::contract::ghost::ReadoutCorner;
 use crate::contract::{Component, Meta as _, Tooltip, tooltip};
 use crate::primitives::{ContentPainterCx, Draw, DrawEnv, PaintRecord};
 use crate::runtime::access::{self, Name, Role, SubDecl, SubNode};
@@ -1087,10 +1089,10 @@ type ReadoutRows = Vec<(Label, String)>;
 /// Paints the box of rows a tool asked for beside the pointer at `at` and returns it: its hud, which replaces a readout
 /// asked for in the same pass (one box per pass) and always paints, else its readout, which paints while readouts show.
 fn show_readout(ctx: &Context, env: &Env, at: Pos2, hud: Option<ReadoutRows>, readout: Option<ReadoutRows>) -> Option<ToolReadout> {
-    let (rows, paints) = if hud.is_some() { (hud, true) } else { (readout, readouts_shown(ctx)) };
+    let (rows, paints, corner) = if hud.is_some() { (hud, true, ReadoutCorner::Beside) } else { (readout, readouts_shown(ctx), readout_corner(ctx)) };
     let rows = rows?;
     if paints {
-        crate::contract::ghost::readout(ctx, &env.view(), at, &rows);
+        crate::contract::ghost::readout_at(ctx, &env.view(), at, &rows, corner);
     }
     Some(ToolReadout { at, rows })
 }

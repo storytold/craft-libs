@@ -177,6 +177,62 @@ fn a_mixed_swatch_shows_the_mark_it_is_given() {
     assert_eq!(question_marks(&shapes, well("Solid")), 0, "a well with a colour shows no mark");
 }
 
+/// The colours of the question marks the frame draws with their centres inside `well`.
+fn question_mark_colors(shapes: &[Shape], well: egui::Rect) -> Vec<egui::Color32> {
+    shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Text(text) if text.galley.text() == "?" && well.contains(egui::Rect::from_min_size(text.pos, text.galley.size()).center()) => {
+                text.galley.job.sections.first().map(|section| section.format.color)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The fills of the rects drawn inside `well` (to a point of slack) that cover its centre: the well's own face.
+fn well_fills(shapes: &[Shape], well: egui::Rect) -> Vec<egui::Color32> {
+    shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(rect) if rect.rect.contains(well.center()) && well.expand(1.0).contains_rect(rect.rect) => Some(rect.fill),
+            _ => None,
+        })
+        .collect()
+}
+
+/// #21480 (PhotoCraft): a mixed swatch given `QuestionOnWhite` draws a black question mark on a white well whatever the
+/// theme (the themed `Question` is a muted mark on the sunken well, neither of them in a dark theme), with at least the
+/// 3:1 a control needs, and still reads "Mixed"; a swatch with a colour of its own keeps its colour and shows no mark.
+#[trial]
+fn a_question_on_white_is_a_black_mark_on_a_white_well_in_every_theme() {
+    let (white, black) = (egui::Color32::from(Srgba::WHITE), egui::Color32::from(Srgba::BLACK));
+    for mode in [Mode::Light, Mode::Dark] {
+        let mut fixture = Fixture::new(|ui| {
+            Row::new().show(ui, |ui, _| {
+                Swatch::new("On white", Mixed::<Srgba>::Mixed).mixed_mark(MixedMark::QuestionOnWhite).show(ui);
+                Swatch::new("Solid", Srgba::rgb(0.2, 0.4, 0.8)).mixed_mark(MixedMark::QuestionOnWhite).show(ui);
+            });
+        });
+        fixture.theme(mode, Contrast::Standard);
+        fixture.room(vec2(300.0, 100.0));
+        fixture.settle();
+        let shapes = flat(fixture.frame_shapes());
+        let on_white = fixture.by_label("On white").expect("the black-on-white well");
+        let well = on_white.rect;
+        assert_eq!(fixture.tree().value_of(on_white.node), Some("Mixed"), "{mode:?}: the well still reads Mixed");
+        let marks = question_mark_colors(&shapes, well);
+        assert_eq!(marks, vec![black], "{mode:?}: one question mark, in black, inside the well");
+        let fills = well_fills(&shapes, well);
+        assert!(fills.contains(&white), "{mode:?}: the well under the mark is white: {fills:?}");
+        let ratio = craft_theme::contrast_ratio(craft_theme::Rgba::from(marks[0]), craft_theme::Rgba::from(white));
+        assert!(ratio >= 3.0, "{mode:?}: the mark has 3:1 on its well: {ratio}");
+        let solid = fixture.by_label("Solid").expect("the solid well").rect;
+        assert!(question_mark_colors(&shapes, solid).is_empty(), "{mode:?}: a well with a colour shows no mark");
+        assert!(!well_fills(&shapes, solid).contains(&white), "{mode:?}: and keeps its own colour");
+    }
+}
+
 /// A focused round member swatch draws its ring as a circle round its well, a square one round its rect: the component's
 /// declared focus shape (`Cx::focus_shape`) reaches the ring.
 #[trial]

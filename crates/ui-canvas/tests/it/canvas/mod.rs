@@ -2,6 +2,8 @@
 
 pub(crate) mod crop;
 
+pub(crate) mod ctrl_shift_wheel_page;
+
 pub(crate) mod display_part;
 
 pub(crate) mod document_origin;

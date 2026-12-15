@@ -27,6 +27,7 @@ mod tool_groups;
 mod tool_host;
 
 pub use crate::canvas_data::{Guide, GuideColor, GuideDrag, GuideKey, GuideLine, NavigatorOptions, NavigatorSettings, ProxyColor};
+pub use crate::contract::ghost::ReadoutCorner;
 pub use craft_behavior::{FRAME_STEP_MAX, frame_step};
 pub use crop::{CropApply, CropOutside, CropOverlay, CropOverlayOutput, CropScope, CropShield, CropStyle, ShieldColor, paint_outside};
 pub use display_part::CanvasBody;
@@ -858,7 +859,7 @@ impl<'a> Canvas<'a> {
         let (line, os) = (self.navigation.wheel_line, cx.env.shell().os);
         let mut read = WheelRead::default();
         motion.wheel.note_pass(wheel, now);
-        if let Some(action) = motion.wheel.read(wheel, line, os, &self.navigation) {
+        if let Some(action) = motion.wheel.read_for_view(wheel, line, os, &self.navigation, view) {
             match action {
                 // The eased wheel hands a line's pan to the wheel service, which pays it out over the passes after.
                 WheelAction::Pan(delta) if self.navigation.eased_wheel && wheel.unit == WheelUnit::Line => read.line_pan = delta,

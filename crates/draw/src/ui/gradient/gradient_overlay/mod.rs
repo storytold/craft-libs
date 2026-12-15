@@ -1,6 +1,7 @@
 //! [`GradientOverlay`]: a gradient drawn on the canvas as the live Gradient tool draws it, a line between a start and an
-//! end handle with the colour stops and midpoint diamonds on it. A canvas control (20.6): every part is in the canvas's
-//! arena, so a press on a part stays with the overlay and one elsewhere reaches the canvas's tool.
+//! end handle with the colour stops and midpoint diamonds on it (round its circle for Angle). A canvas control (20.6):
+//! every part is in the canvas's arena, so a press on a part stays with the overlay and one elsewhere reaches the
+//! canvas's tool.
 
 mod keys;
 mod parts;
@@ -113,7 +114,10 @@ const TEAR_OFF: f32 = 36.0;
 ///   `reverse`), and the selection follows a dragged stop. A click on the line does nothing;
 ///   a click in the band beside it (up to 23 points each side, and up to 22 before the start on its extension, under
 ///   every other part, with the copy cursor) adds a colour stop at its projection onto the line and selects it, while a
-///   drag from that band is the canvas tool's. A double-click on a stop, or on an end for the stop there, sets
+///   drag from that band is the canvas tool's. Angle lays the stops round its circle instead: clockwise on screen from
+///   the ray through the end, the end handle 50 points beyond the circle on that ray (a drag sets the end 50 points
+///   nearer the start than the pointer), the midpoints 20 points inside it, a filled disc at the start, and a click
+///   within 23 points of the circle adds a colour stop at the pointer's angle. A double-click on a stop, or on an end for the stop there, sets
 ///   [`color_requested`](GradientOverlayOutput::color_requested). A secondary click sets
 ///   [`context`](GradientOverlayOutput::context).
 /// - Keys (one Tab stop): Page Down and Page Up pick the next and previous part, Home and End the first and last: the
@@ -437,7 +441,48 @@ pub(super) fn screen_line(view: &craft_behavior::CanvasView, value: &LineGradien
     (view.to_screen(value.line.start), view.to_screen(value.line.end))
 }
 
+// These are interaction offsets in screen points, independent of document zoom.
+const ANGLE_END_OFFSET: f32 = 50.0;
+const ANGLE_MIDPOINT_INSET: f32 = 20.0;
+
 impl GradientOverlay<'_> {
+    pub(super) fn endpoint_at(&self, start: Pos2, end: Pos2) -> Pos2 {
+        if self.style != GradientStyle::Angle {
+            return end;
+        }
+        let ray = end - start;
+        let direction = if ray.length() > 0.0 { ray.normalized() } else { vec2(1.0, 0.0) };
+        start + direction * (ray.length() + ANGLE_END_OFFSET)
+    }
+
+    /// A stop follows its angular location clockwise; the final stop shares the outer endpoint.
+    pub(super) fn marker_at(&self, start: Pos2, end: Pos2, location: f32, midpoint: bool, style: &GradientOverlayStyle) -> Pos2 {
+        if self.style != GradientStyle::Angle {
+            return at_screen(start, end, location, self.reverse);
+        }
+        let t = if self.reverse { 1.0 - location } else { location };
+        if !midpoint && t >= 1.0 {
+            return self.endpoint_at(start, end);
+        }
+        let ray = end - start;
+        // Keep the whole diamond outside the higher-priority centre hit disk when space allows.
+        let clearance = Marker::reach(&style.marker, MarkerSize::Large) + style.diamond_radius;
+        let inset = if midpoint { ANGLE_MIDPOINT_INSET.min((ray.length() - clearance).max(0.0)) } else { 0.0 };
+        let radius = (ray.length() - inset).max(0.0);
+        let angle = ray.angle() + t * std::f32::consts::TAU;
+        start + vec2(angle.cos(), angle.sin()) * radius
+    }
+
+    /// The diamond of the midpoint at screen point `at`: centred on it inside Angle's circle, standing off the line
+    /// for the other styles.
+    pub(super) fn midpoint_shape(&self, start: Pos2, end: Pos2, at: Pos2, style: &GradientOverlayStyle) -> Vec<Pos2> {
+        if self.style != GradientStyle::Angle {
+            return midpoint_diamond(start, end, at);
+        }
+        let r = style.diamond_radius;
+        vec![at + vec2(r, 0.0), at + vec2(0.0, r), at - vec2(r, 0.0), at - vec2(0.0, r)]
+    }
+
     fn paint_gradient(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, view: &craft_behavior::CanvasView, value: &LineGradient) {
         let style = &cx.style;
         let (start, end) = screen_line(view, value);
@@ -446,7 +491,10 @@ impl GradientOverlay<'_> {
         let keyboard_part = cx.active_part().filter(|_| cx.focus_visible()).and_then(line_part);
         let selected = self.report.selected;
         let start_location = if self.reverse { 1.0 } else { 0.0 };
-        let ends = [(start, start_location, marked(START, LinePart::Start)), (end, 1.0 - start_location, marked(END, LinePart::End))];
+        let ends = [
+            (start, start_location, marked(START, LinePart::Start)),
+            (self.endpoint_at(start, end), 1.0 - start_location, marked(END, LinePart::End)),
+        ];
         let visible = |i: usize| !(self.report.torn && cx.part(STOP.at(i as u64)).press.phase.is_drag());
         // These looks are paint-only. The arena uses the original marker metrics for hit zones.
         let mut rest = style.marker;
@@ -490,8 +538,8 @@ impl GradientOverlay<'_> {
             if self.midpoints {
                 for i in 0..value.stops.color.len() {
                     let Some(t) = midpoint_location(&value.stops, i) else { continue };
-                    let at = at_screen(start, end, t, self.reverse);
-                    let diamond = PaintShape::Polygon(midpoint_diamond(start, end, at));
+                    let at = self.marker_at(start, end, t, true, style);
+                    let diamond = PaintShape::Polygon(self.midpoint_shape(start, end, at, style));
                     draw.fill(&diamond, style.line);
                     let (width, ink) = if keyboard_part == Some(LinePart::Midpoint(i)) {
                         (StrokeWidth::Medium, style.focus)
@@ -501,7 +549,14 @@ impl GradientOverlay<'_> {
                     draw.stroke(&diamond, width, ink);
                 }
             }
+            if self.style == GradientStyle::Angle {
+                let focused = marked(START, LinePart::Start);
+                draw.marker(&style.marker, &Marker::filled(start, style.line.egui()).radius(if focused { 7.5 } else { 4.5 }).selected(focused));
+            }
             for (at, location, focused) in ends {
+                if self.style == GradientStyle::Angle && at == start {
+                    continue;
+                }
                 if !value.stops.color.iter().enumerate().any(|(i, stop)| stop.location == location && visible(i)) {
                     draw.marker(&style.marker, &Marker::hollow(at).size(MarkerSize::Large).selected(focused));
                 }
@@ -510,13 +565,15 @@ impl GradientOverlay<'_> {
                 if !visible(i) {
                     continue;
                 }
-                let at = at_screen(start, end, stop.location, self.reverse);
+                let at = self.marker_at(start, end, stop.location, false, style);
                 let color = Color32::from(stop.color);
                 let color = match self.rules.rows {
                     StopRows::Combined => color,
                     _ => Color32::from_rgb(color.r(), color.g(), color.b()),
                 };
-                let focused_end = ends.iter().any(|&(_, location, focused)| stop.location == location && focused);
+                let focused_end = ends
+                    .iter()
+                    .any(|&(at, location, focused)| (self.style != GradientStyle::Angle || at != start) && stop.location == location && focused);
                 let (radius, look) = if selected == Some(StopRef::Color(i)) || focused_end { (7.5, &picked) } else { (4.5, &rest) };
                 draw.marker(look, &Marker::filled(at, color).radius(radius));
             }

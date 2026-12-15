@@ -921,3 +921,52 @@ fn the_kerning_numbers_are_disabled_only_while_the_text_is_not_edited() {
         }
     }
 }
+
+/// #21480 (PhotoCraft): the Character panel's colour well of a mixed colour, with the host's `QuestionOnWhite`, is a black
+/// question mark on white that still reads "Mixed" and files a request with no colour; a single colour keeps its colour
+/// well and shows no mark; controls that name no mark keep the shared mixed well. A dark theme, whose sunken well is not
+/// white, so the white face can only come from the mark.
+#[trial]
+fn the_panel_well_of_a_mixed_colour_named_the_question_on_white_is_black_on_white() {
+    use craft_theme::{Contrast, Mode, Rgba, Srgba};
+    use craft_ui::primitives::MixedMark;
+    use craft_ui::runtime::requests::ColorRequest;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let black = egui::Color32::from(Srgba::BLACK);
+    let cases = [(None, Some(MixedMark::QuestionOnWhite)), (Some(Rgba([51, 102, 153, 255])), Some(MixedMark::QuestionOnWhite)), (None, None)];
+    for (color, mark) in cases {
+        let asked: Rc<RefCell<Vec<ColorRequest>>> = Rc::default();
+        let sink = asked.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let values = CharacterValues { color, ..CharacterValues::default() };
+            let controls = CharacterControls::new("Character", &values, &[], &[]);
+            let controls = match mark {
+                Some(mark) => controls.mixed_mark(mark),
+                None => controls,
+            };
+            if let Some(request) = controls.show(ui).requests.take_color() {
+                sink.borrow_mut().push(request);
+            }
+        });
+        fixture.theme(Mode::Dark, Contrast::Standard);
+        fixture.room(vec2(402.0, 900.0)).settle();
+        let well = fixture.by_label("Text color").expect("the colour well is shown");
+        let value = fixture.tree().value_of(well.node).map(str::to_owned);
+        let (marks, on_white) = super::type_bar::well_face(&mut fixture, well.rect);
+        let marked_mixed = color.is_none() && mark.is_some();
+        if color.is_none() {
+            assert_eq!(value.as_deref(), Some("Mixed"), "a mixed well reads Mixed whatever its mark: {mark:?}");
+        } else {
+            assert!(value.as_deref().is_some_and(|value| value.starts_with('#')), "a single colour names its colour: {value:?}");
+        }
+        let expected = if marked_mixed { vec![black] } else { Vec::new() };
+        assert_eq!(marks, expected, "only the marked mixed well shows the question mark, in black: {color:?} {mark:?}");
+        assert_eq!(on_white, marked_mixed, "only the marked mixed well is white under the mark: {color:?} {mark:?}");
+        fixture.click(&well).idle(4);
+        let asked = asked.borrow();
+        assert_eq!(asked.len(), 1, "the click files one request: {color:?} {mark:?}");
+        assert_eq!(asked[0].color.is_some(), color.is_some(), "a mixed well's request carries no colour: {color:?} {mark:?}");
+    }
+}

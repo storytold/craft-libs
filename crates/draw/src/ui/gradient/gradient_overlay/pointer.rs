@@ -10,8 +10,8 @@ use craft_ui::contract::{Cx, Edit as _, Focus as _, Pointer as _, Remember as _}
 use egui::Pos2;
 
 use super::parts::{ADD, RADIUS, keyboard_order, part_ref};
-use super::{GradientLineDraw, GradientOverlay};
-use crate::ui::gradient::gradient_line::{MIN_MIDPOINT_GAP, project};
+use super::{ANGLE_END_OFFSET, GradientLineDraw, GradientOverlay};
+use crate::ui::gradient::gradient_line::{MIN_MIDPOINT_GAP, midpoint_location, project};
 use crate::ui::gradient::{GradientLine, GradientStyle, LineGradient, LinePart};
 use craft_color_ui::ui::gradient::stops::{self, round_location};
 use craft_color_ui::ui::gradient::{GradientStops, Sampler, StopRef, StopRow, default_sampler};
@@ -35,6 +35,8 @@ pub(super) struct Held {
     origin: Point,
     /// A request has crossed slop and emitted Begin; armed clicks have no terminal report.
     line_begun: bool,
+    /// The last unwrapped angular midpoint position, so a drag can pass the ray without jumping.
+    midpoint_t: Option<f32>,
 }
 
 /// What a pointer position makes of the held press.
@@ -55,6 +57,13 @@ fn radial_endpoint(line: GradientLine, center: Pos2, end: Pos2, origin: Pos2, po
     }
     let change = center.distance(pointer) - center.distance(origin);
     line.start + (line.end - line.start) * f64::from((radius + change).max(0.0) / radius)
+}
+
+/// Keeps the turn a drag of Angle's midpoint has reached in the press, for the next pass.
+fn keep_midpoint_turn(cx: &mut Cx<'_, GradientOverlay<'_>>, held: &Held) {
+    if let Some(current) = cx.press_slot::<Held>().as_mut() {
+        current.midpoint_t = held.midpoint_t;
+    }
 }
 
 /// `p` moved to what the canvas snaps it to.
@@ -131,13 +140,14 @@ impl GradientOverlay<'_> {
                     if matches!(press.phase, PressPhase::DragStart { .. }) {
                         cx.begin();
                     }
-                    let dragged = self.drag_to(view, snap, &held, start.origin, pos, mods, cx.style.tear_off);
+                    let dragged = self.drag_to(view, snap, &mut held, start.origin, pos, mods, cx.style.tear_off);
+                    keep_midpoint_turn(cx, &held);
                     self.report.torn = dragged.torn;
                     cx.propose(if dragged.torn { held.base.clone() } else { dragged.value });
                     self.follow(cx, dragged.selected);
                 }
                 PressPhase::Release { start, pos, click, .. } if start.button == PointerButton::Primary => {
-                    let Some(held) = cx.press_slot::<Held>().clone() else { continue };
+                    let Some(mut held) = cx.press_slot::<Held>().clone() else { continue };
                     // An owned request must end even if Cmd arrives with the button-up event. Shift first seen
                     // at release cannot take over an ordinary edit: there was no line Begin for the host.
                     if held.draw_line {
@@ -156,7 +166,7 @@ impl GradientOverlay<'_> {
                     }
                     // A click on a part only selects it (the line: nothing); the band beside the line adds stops.
                     if !click && !held.requested {
-                        let dragged = self.drag_to(view, snap, &held, start.origin, pos, mods, cx.style.tear_off);
+                        let dragged = self.drag_to(view, snap, &mut held, start.origin, pos, mods, cx.style.tear_off);
                         cx.propose(dragged.value);
                         cx.commit();
                         self.follow(cx, dragged.selected);
@@ -202,6 +212,7 @@ impl GradientOverlay<'_> {
             draw_line: self.draws_line(part, mods),
             origin,
             line_begun: false,
+            midpoint_t: None,
         }
     }
 
@@ -239,7 +250,7 @@ impl GradientOverlay<'_> {
 
     /// The held press's gradient with its part at screen point `pointer`: the whole edit of the gradient at the press.
     #[allow(clippy::too_many_arguments)]
-    fn drag_to(&self, view: &CanvasView, snap: Option<&Snap>, held: &Held, origin: Pos2, pointer: Pos2, mods: Mods, tear_off: f32) -> Dragged {
+    fn drag_to(&self, view: &CanvasView, snap: Option<&Snap>, held: &mut Held, origin: Pos2, pointer: Pos2, mods: Mods, tear_off: f32) -> Dragged {
         let base = &held.base;
         let mut out = Dragged { value: base.clone(), selected: None, torn: false };
         if held.on_radius {
@@ -266,6 +277,13 @@ impl GradientOverlay<'_> {
                     LinePart::Start => (base.line.end, &mut out.value.line.start),
                     _ => (base.line.start, &mut out.value.line.end),
                 };
+                let pointer = if self.style == GradientStyle::Angle && held.part == LinePart::End {
+                    let center = view.to_screen(base.line.start);
+                    let ray = pointer - center;
+                    center + ray.normalized() * (ray.length() - ANGLE_END_OFFSET).max(0.0)
+                } else {
+                    pointer
+                };
                 let to = view.to_doc(pointer);
                 let to = if mods.shift { turn_to_45(fixed, to) } else { to };
                 *moved = snapped(snap, to, mods);
@@ -276,7 +294,17 @@ impl GradientOverlay<'_> {
                 out.value.line = GradientLine { start: base.line.start + by, end: base.line.end + by };
             }
             LinePart::Stop(i) => {
-                let (t, off) = self.located(view, &base.line, pointer);
+                let (mut t, mut off) = self.located(view, &base.line, pointer);
+                if self.style == GradientStyle::Angle {
+                    let endpoint = self.endpoint_at(view.to_screen(base.line.start), view.to_screen(base.line.end));
+                    let distance = pointer.distance(endpoint);
+                    // The final angular stop is drawn outside the ring. Following that handle must not tear it off
+                    // or wrap its exact seam to the first stop; beyond the handle the same tear-off limit applies.
+                    if distance < off {
+                        t = if self.reverse { 0.0 } else { 1.0 };
+                        off = distance;
+                    }
+                }
                 let at = round_location(t);
                 // At the row's minimum a stop dragged off the line stays and moves. An override that is not a finite
                 // positive distance falls back to the style's distance and its strict boundary; it never disables
@@ -301,7 +329,15 @@ impl GradientOverlay<'_> {
                 }
             }
             LinePart::Midpoint(i) => {
-                let (t, _) = self.located(view, &base.line, pointer);
+                let (mut t, _) = self.located(view, &base.line, pointer);
+                if self.style == GradientStyle::Angle
+                    && let Some(reference) = held.midpoint_t.or_else(|| midpoint_location(&base.stops, i))
+                {
+                    // `located` is periodic. Keep the nearest turn to the previous pointer pass
+                    // (the base midpoint on the first pass), then let the existing segment rules clamp it.
+                    t += (reference - t).round();
+                    held.midpoint_t = Some(t);
+                }
                 if let (Some(a), Some(b)) = (base.stops.color.get(i), base.stops.color.get(i + 1))
                     && b.location - a.location > MIN_MIDPOINT_GAP
                     && let Some((stops, _)) =
@@ -317,6 +353,13 @@ impl GradientOverlay<'_> {
     /// The location on `line` nearest screen point `p`, and the screen distance from it. Measured on the screen, so a
     /// stretched view tears off at the distance it shows.
     fn located(&self, view: &CanvasView, line: &GradientLine, p: Pos2) -> (f32, f32) {
+        if self.style == GradientStyle::Angle {
+            let start = view.to_screen(line.start);
+            let ray = view.to_screen(line.end) - start;
+            let at = p - start;
+            let t = (at.angle() - ray.angle()).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
+            return (if self.reverse { 1.0 - t } else { t }, (at.length() - ray.length()).abs());
+        }
         let point = |p: Pos2| Point::new(p.x.into(), p.y.into());
         let screen = GradientLine { start: point(view.to_screen(line.start)), end: point(view.to_screen(line.end)) };
         let (t, distance) = project(&screen, point(p), self.reverse);
