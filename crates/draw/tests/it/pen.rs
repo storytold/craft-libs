@@ -1474,6 +1474,25 @@ fn a_curvature_shift_alt_click_places_the_anchor_at_the_pointer() {
     assert_near(draft.knots[1].anchor, doc(300.0, 340.0), 1e-6, "the ⇧⌥-click's anchor");
 }
 
+// The ⇧ preview takes the snapped pointer, as the press does: 2 units off a guide at y = 384, the snap turns the ray
+// from (100, 300) diagonal, so the preview ends at (184, 384), where the click puts the anchor, not at (300, 300).
+#[trial]
+fn a_curvature_shift_preview_ends_where_the_snapped_click_puts_the_anchor() {
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::X, 384.0, SnapKind::Guide));
+    let snap = Snap::new(std::sync::Arc::new(targets), SnapOptions::default());
+    let mut pen =
+        Pen { fixture: ToolFixture::with_snap("Pen", PenTool::new(), measured_view, snap, |_, _| {}), view: measured_view, log: Vec::new() };
+    pen.fixture.tool_mut().mode(PenMode::Curvature);
+    pen.click_doc(100.0, 300.0);
+    pen.move_to(pen.at(300.0, 382.0), Modifiers::SHIFT);
+    let segment = CubicBez::new(doc(100.0, 300.0), doc(100.0, 300.0), doc(184.0, 384.0), doc(184.0, 384.0));
+    assert_band_is(&band(&mut pen), segment, "⇧ 2 units off the guide");
+
+    pen.click(pen.at(300.0, 382.0), Modifiers::SHIFT);
+    assert_eq!(pen.draft().knots[1].anchor, segment.p3, "the ⇧-click puts the anchor at the preview's end");
+}
+
 // A drag from a ⇧ press moves the anchor ⇧ placed by the pointer's travel, rather than jumping it to the pointer.
 #[trial]
 fn a_curvature_shift_press_drag_moves_the_placed_anchor_without_a_jump() {
