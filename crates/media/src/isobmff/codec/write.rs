@@ -173,6 +173,23 @@ impl SampleEntry {
     pub fn pcm(cfg: PcmConfig) -> Self {
         Self::audio(FourCc(*b"lpcm"), CodecConfig::Pcm(cfg), cfg.channels, cfg.sample_rate, cfg.bits)
     }
+    /// 3GPP timed-text entry (`tx3g`) from its raw payload after the 8-byte box header: 6 reserved
+    /// bytes, the data reference index, then the TS 26.245 fields (display flags, justifications,
+    /// colours, default text box and style) and the `ftab` font table. A caller that encodes its
+    /// cues with `craft-captions` builds the payload from its `Tx3gConfig::write` behind six
+    /// reserved bytes and this entry's data reference index; a demuxed `tx3g` entry's
+    /// `CodecConfig::Unknown` raw payload is exactly this payload, so a remux feeds it straight
+    /// back. The writer gives such a track the `text` handler, so it reads back as a subtitle track.
+    pub fn tx3g_raw(raw: Vec<u8>) -> Self {
+        SampleEntry {
+            format: FourCc(*b"tx3g"),
+            data_reference_index: 1,
+            codec: CodecConfig::Unknown { fourcc: FourCc(*b"tx3g"), raw },
+            video: None,
+            audio: None,
+            bitrate: None,
+        }
+    }
 
     /// Serialize as a complete sample entry box. For PCM the format is chosen from the brand.
     pub(crate) fn write(&self, b: &mut BoxBuf, qt: bool) -> Result<()> {

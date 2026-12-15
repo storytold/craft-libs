@@ -44,6 +44,7 @@ impl<W: Write> FragmentedWriter<W> {
             tmcd_ref: None,
             tmcd_source: None,
             chap_ref: None,
+            auto_subtitles: None,
         });
         self.pending.push(Vec::new());
         self.next_dts.push(0);

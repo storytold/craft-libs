@@ -3472,6 +3472,7 @@ name = "craft-media"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "craft-captions",
  "craft-media-testkit",
  "proptest",
  "serde",

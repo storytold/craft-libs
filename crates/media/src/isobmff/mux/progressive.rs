@@ -1,5 +1,6 @@
 //! The progressive writer: [`Mp4Writer`], with optional faststart.
 
+use super::SubtitleOptions;
 use super::boxes::{movie_duration, write_ftyp, write_mvhd, write_trak, write_udta};
 use super::{
     BoxBuf, Brand, Chapter, CodecConfig, Edit, Error, Handler, Read, Result, SampleEntry, Seek, SeekFrom, Tables, TimecodeConfig, TrackConfig,
@@ -65,6 +66,7 @@ impl<W: Write + Seek> Mp4Writer<W> {
             tmcd_ref: None,
             tmcd_source: None,
             chap_ref: None,
+            auto_subtitles: None,
         });
         Ok(self.tracks.len() - 1)
     }
@@ -108,12 +110,109 @@ impl<W: Write + Seek> Mp4Writer<W> {
         Ok(idx)
     }
 
+    /// Add a subtitle track carrying already encoded timed samples (3GPP `tx3g`, say, from
+    /// `craft_captions::mov_text::write_sample` per cue), each `(start, duration, data)` in
+    /// `opts.timescale` ticks. The entry is the caller's ([`SampleEntry::tx3g_raw`]); its type is
+    /// what gives the track the `text` handler a subtitle track needs, so anything else is refused.
+    ///
+    /// Samples are sorted by start and overlaps are cut (a sample keeps what is left of it after
+    /// the previous one ends, and one left with no time is dropped). Their bytes are written at
+    /// [`finish`](Self::finish), like a chapter track's, with an empty sample (`[0, 0]`, a sample
+    /// holding no text) for each silent gap (before the first sample and between samples), so the
+    /// starts and durations given are the ones the sample table holds and the track lasts until
+    /// its last sample ends. Samples must not also be written to the returned track with
+    /// `write_sample`. An error is returned when no sample remains to write, or a sample or a
+    /// silence before it is longer than 2^32 track ticks. Deciding cue times, converting them to
+    /// the track timescale and encoding the samples are the caller's; font substitution likewise.
+    pub fn add_subtitle_track(&mut self, entry: SampleEntry, samples: Vec<(u64, u32, Vec<u8>)>, opts: SubtitleOptions) -> Result<usize> {
+        if entry.format != b"tx3g" {
+            return Err(Error::Mux("a subtitle track needs a tx3g sample entry".into()));
+        }
+        if opts.timescale == 0 {
+            return Err(Error::Mux("subtitle timescale must be non-zero".into()));
+        }
+        let mut samples = samples;
+        samples.sort_by_key(|&(start, _, _)| start);
+        let mut encoded: Vec<(u64, u32, Vec<u8>)> = Vec::with_capacity(samples.len());
+        for (mut start, duration, data) in samples {
+            if duration == 0 {
+                continue;
+            }
+            // The sample's own end: cutting its start (below) shortens it, never moves it.
+            let end = start.saturating_add(u64::from(duration));
+            if let Some(&(prev_start, prev_duration, _)) = encoded.last() {
+                let prev_end = prev_start.saturating_add(u64::from(prev_duration));
+                if start < prev_end {
+                    start = prev_end;
+                }
+            }
+            if end <= start {
+                continue;
+            }
+            let remaining = end - start;
+            let prev_end = encoded.last().map_or(0, |(s, d, _)| s.saturating_add(u64::from(*d)));
+            if remaining > u64::from(u32::MAX) || start - prev_end > u64::from(u32::MAX) {
+                return Err(Error::Mux("subtitle sample or the silence before it is longer than 2^32 track ticks".into()));
+            }
+            encoded.push((start, remaining as u32, data));
+        }
+        if encoded.is_empty() {
+            return Err(Error::Mux("subtitle track has no samples to write".into()));
+        }
+        let mut cfg = TrackConfig::new(entry, opts.timescale);
+        cfg.language = opts.language;
+        cfg.enabled = opts.enabled;
+        cfg.handler_name = opts.handler_name;
+        let idx = self.add_track(cfg)?;
+        self.tracks[idx].auto_subtitles = Some(encoded);
+        Ok(idx)
+    }
+
+    /// Write the encoded cue samples of every automatic subtitle track, with an empty sample for
+    /// each silent gap (before the first cue and between cues), as consecutive samples at the end
+    /// of `mdat` in one chunk per track. The track lasts until its last cue ends.
+    fn write_auto_subtitles(&mut self) -> Result<()> {
+        for i in 0..self.tracks.len() {
+            let Some(cues) = self.tracks[i].auto_subtitles.take() else { continue };
+            // The full sample sequence, gaps included, so the timing below is one pass.
+            let mut samples: Vec<(u32, Vec<u8>)> = Vec::with_capacity(cues.len() * 2);
+            let mut prev_end = 0u64;
+            for (start, duration, data) in cues {
+                if start > prev_end {
+                    let gap = start - prev_end;
+                    let gap = u32::try_from(gap).map_err(|_| Error::Mux("subtitle silence longer than 2^32 track ticks".into()))?;
+                    samples.push((gap, vec![0, 0])); // an empty timed-text sample: no text, no boxes
+                }
+                samples.push((duration, data));
+                prev_end = start.saturating_add(u64::from(duration));
+            }
+            let off = self.pos - self.start;
+            let t = &mut self.tracks[i].t;
+            for (duration, data) in &samples {
+                self.w.write_all(data)?;
+                self.pos = advance(self.pos, data.len())?;
+                Tables::push_run(&mut t.stts, 1, *duration);
+                Tables::push_run(&mut t.ctts, 1, 0);
+                t.sizes.push(data.len() as u32);
+                t.sample_count += 1;
+                t.sync.push(t.sample_count as u32);
+                t.media_duration += u64::from(*duration);
+            }
+            t.comp_end = t.media_duration;
+            if !samples.is_empty() {
+                t.chunks.push((off, samples.len() as u32));
+            }
+            self.last_track = None;
+        }
+        Ok(())
+    }
+
     /// Append one sample to track `track` (decode order). For PCM tracks `data` may hold any whole
     /// number of audio frames.
     pub fn write_sample(&mut self, track: usize, s: WriteSample) -> Result<()> {
         let tr = self.tracks.get(track).ok_or(Error::NoSuchTrack(track))?;
-        if tr.tmcd_source.is_some() || tr.handler == Handler::Text {
-            return Err(Error::Mux("timecode and chapter track samples are written automatically".into()));
+        if tr.tmcd_source.is_some() || tr.handler == Handler::Text || tr.auto_subtitles.is_some() {
+            return Err(Error::Mux("timecode, chapter and automatic subtitle track samples are written automatically".into()));
         }
         let (count, dur) = match tr.pcm_frame_bytes {
             Some(fb) => {
@@ -188,6 +287,7 @@ impl<W: Write + Seek> Mp4Writer<W> {
             t.media_duration = d as u64;
             t.chunks.push((off, 1));
         }
+        self.write_auto_subtitles()?;
         self.write_chapter_track()?;
         let size = self.pos - self.mdat_pos;
         if size <= u32::MAX as u64 {
@@ -252,7 +352,17 @@ impl<W: Write + Seek> Mp4Writer<W> {
         t.comp_end = t.media_duration;
         t.chunks.push((off, self.chapters.len() as u32));
         self.last_track = None;
-        self.tracks.push(WTrack { cfg, id, handler: Handler::Text, pcm_frame_bytes: None, t, tmcd_ref: None, tmcd_source: None, chap_ref: None });
+        self.tracks.push(WTrack {
+            cfg,
+            id,
+            handler: Handler::Text,
+            pcm_frame_bytes: None,
+            t,
+            tmcd_ref: None,
+            tmcd_source: None,
+            chap_ref: None,
+            auto_subtitles: None,
+        });
         if let Some(h) = self.tracks.get_mut(host) {
             h.chap_ref = Some(id);
         }

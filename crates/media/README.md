@@ -348,8 +348,8 @@ let bytes = w.finish_faststart()?.into_inner(); // or finish() for moov-at-end
 - Tables written: `stts`, `ctts` (v1 when an offset is negative), `stss` (omitted when every sample is
   sync), `stsc`, `stsz` (constant or table), `stco`/`co64`. Consecutive samples of one track share a chunk;
   a PCM chunk ends at 1 MiB.
-- Sample entries come from `SampleEntry` (`avc`, `hevc`, `prores`, `jpeg`, `aac`, `pcm`, or any demuxed
-  entry). Remuxing copies codec config, the Dolby Vision configuration, `st3d`, `colr`, `pasp`,
+- Sample entries come from `SampleEntry` (`avc`, `hevc`, `prores`, `jpeg`, `aac`, `pcm`, `tx3g_raw`
+  for a timed-text subtitle track, or any demuxed entry). Remuxing copies codec config, the Dolby Vision configuration, `st3d`, `colr`, `pasp`,
   `clap`, `fiel`, `gama` and `btrt`.
   PCM is written as `sowt`/`twos` (16-bit) or `raw ` (8-bit) or sound description v2 `lpcm` in MOV, and as
   `ipcm`/`fpcm` + `pcmC` in MP4. A PCM `write_sample` call can hold any whole number of frames, and the
@@ -361,6 +361,18 @@ let bytes = w.finish_faststart()?.into_inner(); // or finish() for moov-at-end
 - A file starts at the writer's position: chunk offsets count from there.
 - Timecode: `add_timecode_track(video, TimecodeConfig, start_frame)` adds a `tmcd` track (with `gmhd`)
   and a `tref/tmcd` link from the video track.
+- Subtitles: a 3GPP timed-text (`tx3g`) track is an ordinary track whose entry is
+  `SampleEntry::tx3g_raw(payload)` (the TS 26.245 payload, e.g. `craft-captions`' mov-text
+  `Tx3gConfig::write` behind the standard header); the writer gives it the `text` handler, so it
+  reads back as `TrackKind::Subtitle`. Feed encoded samples (with empty samples for the gaps)
+  through `write_sample` like any track, or hand them whole with their starts to
+  `add_subtitle_track(entry, samples, SubtitleOptions)`, which sorts them, cuts overlaps and writes
+  an empty sample for each silence at finish. `TrackConfig::enabled` / `SubtitleOptions::enabled`
+  is the `tkhd` enabled flag (a disabled subtitle track is in the movie but presented only when a
+  player selects it). The fragmented writer takes the same entry through `add_track` and
+  `write_sample`, gaps included. Encoding cues into samples is the caller's, with the timed-text
+  codec in `craft-captions` (`mov_text::cue_to_sample` + `write_sample`); this crate does not
+  depend on it.
 - `WriterOptions::metadata` writes `©xxx` text atoms to `udta`.
 - `WriterOptions::chapters` (`Chapter { start, title }`, starts in the movie timescale) writes a chapter
   list in both forms players read: a QuickTime chapter track (a disabled `text` track with `gmhd`,
@@ -414,7 +426,9 @@ for b in BoxIter::new(&bytes) {
   `senc`), `cmov`, and QuickTime reference movies are not supported.
 - `sidx`/`mfra` are ignored, because the demuxer scans every top-level box. `stsd` entries with a
   QuickTime color table are not decoded.
-- Subtitle and text tracks (`tx3g`, `c608`, `wvtt`) and `mp4v` show up as `Unknown`.
+- `tx3g` subtitle tracks read back as a subtitle track whose entry is `Unknown` (its raw `tx3g`
+  payload, which the mov-text codec in `craft-captions` parses); `c608` and `wvtt` tracks and
+  `mp4v` show up as `Unknown` too.
 - Muxer: one `mdat`, no chunk-size or duration limits outside PCM (the caller controls interleaving), no `sdtp`,
   `sgpd`/`sbgp` or `cslg` output, ISO-style `meta/ilst` metadata is not written, and the fragmented
   writer has no PCM, `sidx` or `mfra`.
