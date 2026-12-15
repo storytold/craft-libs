@@ -1182,7 +1182,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                     cx.tokens.size.handle.md
                 } else {
                     let mut popup_cx = *cx;
-                    if cx.env::<LayerSize>() == LayerSize::Root {
+                    if cx.core.env.get::<LayerSize>() == LayerSize::Root {
                         popup_cx.size = ControlSize::Md;
                     }
                     crate::value_drag::track::knob_size(&popup_cx, craft_behavior::Axis::X).x

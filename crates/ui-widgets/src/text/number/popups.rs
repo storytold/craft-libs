@@ -4,7 +4,7 @@ use super::value::{NumberPick, NumberValue};
 use super::{NumberField, PopupSliderEscape, PopupSliderPlace, SLIDER, round_to};
 use crate::contract::overlay::{Anchor, Dismiss, Place};
 use crate::contract::{
-    Bind, CollectionEvent, Cx, Edit as _, Entry, Overlay, OverlayUi, Overlays as _, Props as _, Show as _, ShowCollection as _, WordSetCx as _,
+    Bind, CollectionEvent, Cx, Edit as _, Entry, Overlay, OverlayUi, Overlays as _, Props as _, Remember as _, Show as _, ShowCollection as _,
 };
 use crate::list::{List, ListRow};
 use crate::pickers::hover_preview;
