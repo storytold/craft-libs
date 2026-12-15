@@ -4,7 +4,7 @@
 
 use crate::text::tests::{NS_T, package};
 use crate::text::{export, import, parse};
-use craft_flow::{Cell, FBlock};
+use craft_flow::{Cell, FBlock, Inline};
 use craft_wordmodel::props::{Border, BorderStyle, Borders, CellProps};
 use craft_wordmodel::{Block, Document, Rgb};
 
@@ -427,7 +427,7 @@ fn nested_repeats_do_not_multiply_into_millions_of_cells() {
         r#"<office:document-content {NS_T}><office:body><office:text><table:table><table:table-row table:number-rows-repeated="32767"><table:table-cell table:number-columns-repeated="63">{inner}</table:table-cell></table:table-row></table:table></office:text></office:body></office:document-content>"#
     );
     let f = parse(&package(&content, None)).unwrap();
-    assert!(all_cells(&f.blocks) <= super::super::limits::MAX_REPEAT_WEIGHT, "the repeats built {} cells", all_cells(&f.blocks));
+    assert!(all_cells(&f.blocks) <= super::super::limits::MAX_REPEAT_CELLS, "the repeats built {} cells", all_cells(&f.blocks));
     // What fits is still expanded: the innermost table, read first, has its repeats.
     let Some(FBlock::Table(t)) = f.blocks.iter().find(|b| matches!(b, FBlock::Table(_))) else { panic!("no table") };
     let Some(FBlock::Table(inner)) = t.rows[0][0].blocks.iter().find(|b| matches!(b, FBlock::Table(_))) else { panic!("no nested table") };
@@ -476,4 +476,182 @@ fn repeats_in_headers_and_footers_share_the_documents_budget() {
     // The budget plus the one copy of each row and cell that is always kept.
     let limit = super::super::limits::MAX_REPEAT_WEIGHT + 4 * d.parts.len();
     assert!(total <= limit, "the headers and footers built {total} cells (limit {limit})");
+}
+
+fn flow_text_bytes(blocks: &[FBlock]) -> usize {
+    blocks
+        .iter()
+        .map(|b| match b {
+            FBlock::Para(p) => p.inlines.iter().map(inline_text_bytes).sum::<usize>(),
+            FBlock::Table(t) => t.rows.iter().flatten().map(|c| flow_text_bytes(&c.blocks)).sum::<usize>(),
+        })
+        .sum()
+}
+
+fn inline_text_bytes(i: &Inline) -> usize {
+    match i {
+        Inline::Text(t, _) => t.len(),
+        Inline::Note { blocks, .. } => flow_text_bytes(blocks),
+        Inline::Comment { comment, .. } => flow_text_bytes(&comment.blocks),
+        Inline::Shape { blocks, .. } => flow_text_bytes(blocks),
+        Inline::Group { members, .. } => members.iter().map(|m| inline_text_bytes(&m.inline)).sum(),
+        _ => 0,
+    }
+}
+
+#[test]
+fn flat_repeats_stay_within_the_cell_budget() {
+    // The 611-byte probe: one row repeated 32767 times holding one cell repeated 63 times.
+    // Without the document-wide cell budget it built 2,064,321 cells.
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:body><office:text><table:table><table:table-row table:number-rows-repeated="32767"><table:table-cell table:number-columns-repeated="63"><text:p>x</text:p></table:table-cell></table:table-row></table:table></office:text></office:body></office:document-content>"#
+    );
+    let f = parse(&package(&content, None)).unwrap();
+    let cells = all_cells(&f.blocks);
+    let max = super::super::limits::MAX_REPEAT_CELLS;
+    assert!(cells <= max, "the repeats built {cells} cells (limit {max})");
+    // What fits is still expanded: the row and its cell repeat.
+    let Some(FBlock::Table(t)) = f.blocks.iter().find(|b| matches!(b, FBlock::Table(_))) else { panic!("no table") };
+    assert!(t.rows.len() > 1, "the rows still expand");
+    assert_eq!(t.rows[0].len(), craft_wordmodel::table::MAX_COLS, "the cells still expand");
+}
+
+#[test]
+fn a_nested_repeated_table_stays_within_the_cell_budget() {
+    // The 774-byte probe: an outer row repeated 40 times holding a cell repeated 63 times, each
+    // holding a table whose row and cell repeat the same way (6,352,920 cells uncapped).
+    let inner = r#"<table:table><table:table-row table:number-rows-repeated="40"><table:table-cell table:number-columns-repeated="63"><text:p>i</text:p></table:table-cell></table:table-row></table:table>"#;
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:body><office:text><table:table><table:table-row table:number-rows-repeated="40"><table:table-cell table:number-columns-repeated="63">{inner}</table:table-cell></table:table-row></table:table></office:text></office:body></office:document-content>"#
+    );
+    let f = parse(&package(&content, None)).unwrap();
+    let cells = all_cells(&f.blocks);
+    let max = super::super::limits::MAX_REPEAT_CELLS;
+    assert!(cells <= max, "the repeats built {cells} cells (limit {max})");
+    let Some(FBlock::Table(t)) = f.blocks.iter().find(|b| matches!(b, FBlock::Table(_))) else { panic!("no table") };
+    let Some(FBlock::Table(inner)) = t.rows[0][0].blocks.iter().find(|b| matches!(b, FBlock::Table(_))) else { panic!("no nested table") };
+    assert!(inner.rows.len() > 1 && inner.rows[0].len() > 1, "the nested repeats still expand");
+}
+
+#[test]
+fn covered_cells_in_repeated_rows_stay_within_the_cell_budget() {
+    // Covered cells are cells too: a row of one cell and 62 covered cells repeated 32767 times
+    // fills the row cap with covered copies that the document-wide budget must charge for.
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:body><office:text><table:table><table:table-row table:number-rows-repeated="32767"><table:table-cell><text:p>x</text:p></table:table-cell><table:covered-table-cell table:number-columns-repeated="63"/></table:table-row></table:table></office:text></office:body></office:document-content>"#
+    );
+    let f = parse(&package(&content, None)).unwrap();
+    let cells = all_cells(&f.blocks);
+    let max = super::super::limits::MAX_REPEAT_CELLS;
+    assert!(cells <= max, "the repeats built {cells} cells (limit {max})");
+    let Some(FBlock::Table(t)) = f.blocks.iter().find(|b| matches!(b, FBlock::Table(_))) else { panic!("no table") };
+    assert!(t.rows.len() > 1, "the rows still expand");
+    assert_eq!(t.rows[0].len(), craft_wordmodel::table::MAX_COLS, "the covered cells still expand");
+}
+
+#[test]
+fn a_two_cell_row_still_repeats_to_the_row_cap() {
+    // The cell budget leaves room for a two-cell row repeated to MAX_ROWS (65,534 cells).
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:body><office:text><table:table><table:table-row table:number-rows-repeated="32767"><table:table-cell><text:p>a</text:p></table:table-cell><table:table-cell><text:p>b</text:p></table:table-cell></table:table-row></table:table></office:text></office:body></office:document-content>"#
+    );
+    let f = parse(&package(&content, None)).unwrap();
+    let Some(FBlock::Table(t)) = f.blocks.iter().find(|b| matches!(b, FBlock::Table(_))) else { panic!("no table") };
+    assert_eq!(t.rows.len(), craft_wordmodel::table::MAX_ROWS);
+    assert_eq!(all_cells(&f.blocks), 2 * craft_wordmodel::table::MAX_ROWS);
+}
+
+/// The repeat weight's text bound in bytes: [`MAX_REPEAT_WEIGHT`] at [`REPEAT_TEXT_BYTES`] a unit.
+fn text_weight_limit() -> usize {
+    super::super::limits::MAX_REPEAT_WEIGHT * super::super::limits::REPEAT_TEXT_BYTES
+}
+
+#[test]
+fn a_repeated_row_does_not_clone_a_large_footnote_without_bound() {
+    // A 64 KiB footnote in a cell whose row repeats 32767 times: unweighted, the footnote alone
+    // would be cloned about 2 GiB worth. Its text weighs in, so only a bounded number of copies
+    // fit, while some repeats still expand.
+    let note_text = "n".repeat(64 << 10);
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:body><office:text><table:table><table:table-row table:number-rows-repeated="32767"><table:table-cell><text:p><text:note text:note-class="footnote"><text:note-citation>1</text:note-citation><text:note-body><text:p>{note_text}</text:p></text:note-body></text:note></text:p></table:table-cell></table:table-row></table:table></office:text></office:body></office:document-content>"#
+    );
+    let f = parse(&package(&content, None)).unwrap();
+    let cells = all_cells(&f.blocks);
+    let max = super::super::limits::MAX_REPEAT_CELLS;
+    assert!(cells <= max, "the repeats built {cells} cells (limit {max})");
+    let bytes = flow_text_bytes(&f.blocks);
+    let limit = text_weight_limit() + note_text.len();
+    assert!(bytes <= limit, "the repeats cloned {bytes} bytes of footnote text (limit {limit})");
+    assert!(bytes > note_text.len(), "the footnote repeats still expand");
+}
+
+#[test]
+fn a_repeated_row_does_not_clone_a_large_text_box_without_bound() {
+    // The same for an owned text box (an `Inline::Shape`): its blocks are cloned with every copy
+    // of the cell, so their text weighs in too.
+    let ns = r#"xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0""#;
+    let shape_text = "s".repeat(64 << 10);
+    let content = format!(
+        r#"<office:document-content {NS_T} {ns}><office:body><office:text><table:table><table:table-row table:number-rows-repeated="32767"><table:table-cell><text:p><draw:frame draw:name="Box" text:anchor-type="paragraph" svg:width="2in" svg:height="1in"><draw:text-box><text:p>{shape_text}</text:p></draw:text-box></draw:frame></text:p></table:table-cell></table:table-row></table:table></office:text></office:body></office:document-content>"#
+    );
+    let f = parse(&package(&content, None)).unwrap();
+    let cells = all_cells(&f.blocks);
+    let max = super::super::limits::MAX_REPEAT_CELLS;
+    assert!(cells <= max, "the repeats built {cells} cells (limit {max})");
+    let bytes = flow_text_bytes(&f.blocks);
+    let limit = text_weight_limit() + shape_text.len();
+    assert!(bytes <= limit, "the repeats cloned {bytes} bytes of text box (limit {limit})");
+    assert!(bytes > shape_text.len(), "the text box repeats still expand");
+}
+
+#[test]
+fn a_repeated_unstyled_cell_takes_each_columns_default_background() {
+    // Two columns defaulting to green and to no background under a blue row: one unstyled cell
+    // repeated twice lands in both columns, so its copies take green and blue. A cell with its
+    // own style keeps that background in every copy.
+    let styles = r##"<style:style style:name="Col" style:family="table-cell"><style:table-cell-properties fo:background-color="#00ff00"/></style:style><style:style style:name="Row" style:family="table-row"><style:table-row-properties fo:background-color="#0000ff"/></style:style><style:style style:name="Own" style:family="table-cell"><style:table-cell-properties fo:background-color="#ff0000"/></style:style>"##;
+    let content = format!(
+        r##"<office:document-content {NS_T}><office:automatic-styles>{styles}</office:automatic-styles><office:body><office:text><table:table><table:table-column table:default-cell-style-name="Col"/><table:table-column/><table:table-row table:style-name="Row"><table:table-cell table:number-columns-repeated="2"><text:p>a</text:p></table:table-cell></table:table-row><table:table-row><table:table-cell table:style-name="Own" table:number-columns-repeated="2"><text:p>b</text:p></table:table-cell></table:table-row></table:table></office:text></office:body></office:document-content>"##
+    );
+    let f = parse(&package(&content, None)).unwrap();
+    let Some(FBlock::Table(t)) = f.blocks.iter().find(|b| matches!(b, FBlock::Table(_))) else { panic!("no table") };
+    let shades = |row: &[Cell]| row.iter().map(|c| c.shading).collect::<Vec<_>>();
+    assert_eq!(shades(&t.rows[0]), [Some(Rgb(0, 255, 0)), Some(Rgb(0, 0, 255))]);
+    assert_eq!(shades(&t.rows[1]), [Some(Rgb(255, 0, 0)), Some(Rgb(255, 0, 0))]);
+}
+
+#[test]
+fn a_cell_whose_span_overruns_the_columns_keeps_its_text() {
+    // 62 occupied columns leave one. A colspan-2 cell was dropped (copies = 0) and its text lost;
+    // it is now kept once with its span clipped, and later repeated copies are still left out.
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:body><office:text><table:table><table:table-row><table:table-cell table:number-columns-repeated="62"><text:p>a</text:p></table:table-cell><table:table-cell table:number-columns-spanned="2"><text:p>wide</text:p></table:table-cell></table:table-row><table:table-row><table:table-cell table:number-columns-repeated="62"><text:p>a</text:p></table:table-cell><table:table-cell table:number-columns-spanned="2" table:number-columns-repeated="5"><text:p>repeated</text:p></table:table-cell></table:table-row></table:table></office:text></office:body></office:document-content>"#
+    );
+    let f = parse(&package(&content, None)).unwrap();
+    let Some(FBlock::Table(t)) = f.blocks.iter().find(|b| matches!(b, FBlock::Table(_))) else { panic!("no table") };
+    let cols = craft_wordmodel::table::MAX_COLS;
+    for (row, want) in t.rows.iter().zip(["wide", "repeated"]) {
+        assert_eq!(row.len(), cols, "the row keeps its columns");
+        let last = row.last().expect("a last cell");
+        assert_eq!(last.text(), want, "the clipped cell keeps its text");
+        let occupied: usize = row.iter().map(|c| c.colspan.max(1) as usize).sum();
+        assert!(occupied <= cols, "{occupied} occupied columns exceed {cols}");
+    }
+}
+
+#[test]
+fn a_discarded_empty_row_leaves_its_properties_behind() {
+    // A populated row repeated 32766 times leaves room for one more row. An empty styled row is
+    // discarded there; its height and keep flag must not attach to the populated row after it.
+    let styles = r#"<style:style style:name="Empty" style:family="table-row"><style:table-row-properties style:row-height="1in" fo:keep-together="always"/></style:style><style:style style:name="Next" style:family="table-row"><style:table-row-properties style:min-row-height="0.25in"/></style:style>"#;
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:automatic-styles>{styles}</office:automatic-styles><office:body><office:text><table:table><table:table-row table:number-rows-repeated="32766"><table:table-cell><text:p>a</text:p></table:table-cell></table:table-row><table:table-row table:style-name="Empty"/><table:table-row table:style-name="Next"><table:table-cell><text:p>b</text:p></table:table-cell></table:table-row></table:table></office:text></office:body></office:document-content>"#
+    );
+    let f = parse(&package(&content, None)).unwrap();
+    let Some(FBlock::Table(t)) = f.blocks.iter().find(|b| matches!(b, FBlock::Table(_))) else { panic!("no table") };
+    assert_eq!(t.rows.len(), craft_wordmodel::table::MAX_ROWS);
+    let extra = t.extra.as_deref().expect("the last row's height is kept");
+    let last = t.rows.len() - 1;
+    assert_eq!(extra.heights[last], Some((18.0, false)), "the last row keeps its own height");
+    assert!(!extra.keep_rows[last], "and not the discarded row's keep flag");
 }
