@@ -822,7 +822,7 @@ fn a_root_layer_popup_slider_accounts_for_the_medium_thumb() {
     use craft_ui::runtime::env::LayerSize;
     use craft_ui::testing::Fixture;
 
-    let popup_offset = |in_status_bar| {
+    let popup_observation = |in_status_bar, leading_space| {
         let mut fixture = Fixture::new(move |ui| {
             let field = |ui: &mut Ui| {
                 NumberField::new("Opacity", Bind::given(Some(75.0)))
@@ -836,7 +836,10 @@ fn a_root_layer_popup_slider_accounts_for_the_medium_thumb() {
                     .trailing(|ui, _| field(ui))
                     .show(ui, |ui, _| craft_ui::display::Text::new("Ready").show(ui));
             } else {
-                ui.horizontal(|ui| field(ui));
+                ui.horizontal(|ui| {
+                    ui.add_space(leading_space);
+                    field(ui);
+                });
             }
         });
         fixture.root_value(LayerSize::Root).room(Vec2::new(480.0, 400.0)).settle();
@@ -854,12 +857,17 @@ fn a_root_layer_popup_slider_accounts_for_the_medium_thumb() {
             .expect("the popup slider's registered thumb");
         let thumb_center = thumb.center().x;
         let diagnostic = format!(
-            "in_status_bar={in_status_bar}, opener={arrow:?}, AccessKit slider={:?}, registered track={track:?}, registered thumb={thumb:?}",
+            "in_status_bar={in_status_bar}, leading_space={leading_space}, opener={arrow:?}, AccessKit slider={:?}, registered track={track:?}, registered thumb={thumb:?}",
             slider.rect,
         );
         assert!(
             thumb.left() >= track.left() - 1.0 && thumb.right() <= track.right() + 1.0,
             "the opening thumb stays inside its registered track after viewport fitting: {diagnostic}"
+        );
+        let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(480.0, 400.0));
+        assert!(
+            slider.rect.left() >= viewport.left() && slider.rect.right() <= viewport.right(),
+            "the fitted popup stays within the viewport's horizontal bounds: {diagnostic}"
         );
         let outside = if in_status_bar { Pos2::new(10.0, 10.0) } else { Pos2::new(470.0, 390.0) };
         fixture.click_at(outside).settle();
@@ -868,12 +876,18 @@ fn a_root_layer_popup_slider_accounts_for_the_medium_thumb() {
         assert!(!fixture.by_role(Role::SLIDER).is_empty(), "the owner button opens the UnderThumb popup again");
         fixture.click(&button).settle();
         assert!(fixture.by_role(Role::SLIDER).is_empty(), "the owner button toggles the UnderThumb popup closed");
-        (arrow.x, thumb_center, diagnostic)
+        (arrow.x, thumb_center, slider.rect.left(), diagnostic)
     };
-    let plain = popup_offset(false);
-    let status_bar = popup_offset(true);
+    let plain_edge = popup_observation(false, 0.0);
+    let plain_interior = popup_observation(false, 80.0);
+    let status_bar = popup_observation(true, 0.0);
     assert!((status_bar.0 - status_bar.1).abs() < 1.0, "the status-bar opening position fits without clamping: {}", status_bar.2);
-    assert!(plain.1 > plain.0, "the plain field retains the value position when the popup is clamped: {}", plain.2);
+    assert!((plain_interior.1 - plain_interior.0).abs() < 1.0, "the plain interior opening position fits without clamping: {}", plain_interior.3);
+    assert!(
+        plain_edge.1 > plain_edge.0 && plain_edge.2 < plain_edge.0,
+        "the plain edge case fits the popup left of its opener and shifts the thumb right of the opener: {}",
+        plain_edge.3
+    );
 }
 
 /// A non-finite opening value places an under-thumb popup at the same finite midpoint as a value of 50.
