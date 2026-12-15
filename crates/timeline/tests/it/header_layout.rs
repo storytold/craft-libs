@@ -6,8 +6,13 @@ use std::rc::Rc;
 
 use craft_behavior::{ColumnKey, EditEvent, GESTURE_GAP};
 use craft_timeline::ui::stack::{self, TrackEvent, TrackSizes, Tracks};
-use craft_timeline::ui::{AltWheel, ClipLane, DragEvent, HeaderColumns, HeaderLayout, TimelineView, TimelineWords, TrackRow, TrackStack};
-use craft_timeline::{ActionId, ClipInfo, FrameRate, Tick, TimeFormat, TimeView, TrackAction, TrackId, TrackInfo, TrackKind};
+use craft_timeline::ui::{
+    AltWheel, ClipLane, ContextTarget, DragEvent, HeaderColumns, HeaderLayout, TimelineTool, TimelineView, TimelineWords, TrackRow, TrackStack,
+    ValueTool,
+};
+use craft_timeline::{
+    ActionId, ClipId, ClipInfo, FrameRate, Tick, TimeFormat, TimeRange, TimeView, TrackAction, TrackId, TrackInfo, TrackKind, ValueLineInfo,
+};
 use craft_ui::contract::{Bind, CollectionEvent, Props as _, ShowCollection as _, ShowContainer as _};
 use craft_ui::runtime::env::Env;
 use craft_ui::testing::access::is_control;
@@ -36,6 +41,8 @@ const END_SECONDS: f64 = 60.0;
 const BASS: TrackId = TrackId(1);
 const DRUMS: TrackId = TrackId(2);
 const KEYS: TrackId = TrackId(3);
+const CLIP: ClipId = ClipId(1);
+const CLIP_NAME: &str = "Riff";
 
 const MORE: ActionId = ActionId::new("more");
 const ARM: ActionId = ActionId::new("arm");
@@ -72,6 +79,8 @@ fn musical(id: TrackId, name: &'static str, height: f32, locked: bool) -> TrackI
 struct Seen {
     events: Vec<(TrackId, TrackEvent)>,
     menus: Vec<TrackId>,
+    /// The rows whose lane asked for a clip's menu.
+    clip_menus: Vec<TrackId>,
     rows: Vec<(TrackId, Rect, Vec<(ColumnKey, Rect)>)>,
     /// Where the stack sits inside the view.
     stack: Option<Rect>,
@@ -103,12 +112,23 @@ fn rows(alt_wheel: AltWheel) -> Rig {
             .alt_wheel(alt_wheel)
             .show(ui, |ui, _| {
                 let source = Tracks::new(&tracks);
-                let none: [ClipInfo<'_>; 0] = [];
+                // Bass holds one clip under a value line drawn by hand, whose surface covers the clip.
+                let clips = [ClipInfo {
+                    id: CLIP,
+                    track: BASS,
+                    range: TimeRange::from_bounds(Tick::from_seconds_f64(1.0), Tick::from_seconds_f64(5.0)),
+                    name: CLIP_NAME,
+                    enabled: true,
+                    ..Default::default()
+                }];
+                let points = [(Tick::from_seconds_f64(1.0), 0.2), (Tick::from_seconds_f64(5.0), 0.8)];
+                let line = |_: ClipId| Some(ValueLineInfo::new(&points, &[], "volume").name("Volume"));
                 TrackStack::new("Tracks", &header, &words).tracks(&tracks).show_items(ui, &source, &mut |key, icx| {
                     let at = tracks.iter().position(|track| track.id == *key).unwrap_or(0);
                     // Keyed as the panel keys its rows, so the row's parts carry `<track key>.<part>` keys.
-                    TrackRow::new(&tracks[at], icx.cells().to_vec(), ClipLane::new(&none), false, false)
-                        .automation_key(format!("track.{}", tracks[at].name))
+                    let clips = if *key == BASS { &clips[..] } else { &[] };
+                    let lane = ClipLane::new(clips).track(*key).tool(TimelineTool::Selection).line_tool(ValueTool::Draw).lines(&line, None);
+                    TrackRow::new(&tracks[at], icx.cells().to_vec(), lane, false, false).automation_key(format!("track.{}", tracks[at].name))
                 })
             });
         if let Some(out) = held.inner {
@@ -117,7 +137,12 @@ fn rows(alt_wheel: AltWheel) -> Rig {
             seen.stack = Some(out.response.rect);
             for event in out.events {
                 match event {
-                    CollectionEvent::Item(track, row) => seen.events.push((track, row)),
+                    CollectionEvent::Item(track, row) => {
+                        if matches!(row.context, Some((ContextTarget::Clip(_), ..))) {
+                            seen.clip_menus.push(track);
+                        }
+                        seen.events.push((track, row));
+                    }
                     CollectionEvent::ContextMenu(request) => seen.menus.push(request.key),
                     _ => {}
                 }
@@ -136,6 +161,7 @@ impl Rig {
         let mut seen = self.seen.borrow_mut();
         seen.events.clear();
         seen.menus.clear();
+        seen.clip_menus.clear();
     }
 
     fn stack(&self) -> Rect {
@@ -252,6 +278,18 @@ fn a_row_below_two_lines_keeps_its_name_and_mute_only() {
     rig.clear();
     rig.secondary_click(title.center());
     assert_eq!(rig.seen.borrow().menus, vec![KEYS], "a secondary click on the short row's header asks for its menu");
+}
+
+/// One secondary click asks for one menu: over a clip's body under its value line's surface, which leaves the secondary
+/// click to the clip, it is the clip's and not the row's.
+#[trial]
+fn a_secondary_click_through_a_clips_value_line_asks_for_the_clips_menu_only() {
+    let mut rig = rows(AltWheel::Zoom);
+    let clip = rig.fixture.by_label(CLIP_NAME).expect("the clip").rect;
+    rig.clear();
+    rig.secondary_click(clip.center());
+    let asked = (rig.seen.borrow().clip_menus.clone(), rig.seen.borrow().menus.clone());
+    assert_eq!(asked, (vec![BASS], Vec::new()), "the rows asked for a clip's menu, then for their own");
 }
 
 /// A click on a row's colour strip asks for the label menu with the strip's rect, for the host to hang the menu from:
