@@ -49,6 +49,13 @@ enum Members<'a> {
     Hand {
         options: &'a mut NavigationOptions,
     },
+    /// A full-window workspace's Zoom: its one canvas has no Zoom field and no window-wide options.
+    WorkspaceZoom {
+        out: Bind<'a, bool>,
+        scrubby: Bind<'a, bool>,
+    },
+    /// A full-window workspace's Hand: the view buttons only.
+    WorkspaceHand,
 }
 
 /// The options of a navigation tool (Zoom, Rotate View, Hand), shown as children of the app's options bar, as in
@@ -60,6 +67,9 @@ enum Members<'a> {
 ///   Fit, an optional app-bound Zoom All Windows, and Scrubby Zoom, then 100%, Fit Screen and Fill Screen.
 /// - **Rotate View:** the Angle field, then Reset View.
 /// - **Hand:** Scroll All Windows, then 100%, Fit Screen and Fill Screen.
+/// - **A workspace's Zoom** ([`workspace_zoom`](Self::workspace_zoom)): Zoom In and Zoom Out, Scrubby Zoom, then 100%,
+///   Fit Screen and Fill Screen.
+/// - **A workspace's Hand** ([`workspace_hand`](Self::workspace_hand)): 100%, Fit Screen and Fill Screen.
 ///
 /// The fields edit the bound view: Zoom is the canvas view's zoom field (percent, the document's range widened to the
 /// current zoom, ladder steps, the centre kept); Angle is in degrees from -180 to 180. The buttons are the
@@ -99,6 +109,18 @@ impl<'a> NavigateBar<'a> {
         NavigateBar { members: Members::Hand { options } }
     }
 
+    /// The Zoom tool's options in a full-window workspace, whose one canvas has no Zoom field and no window-wide
+    /// options: the tool's direction `out` (Zoom Out picked) and its Scrubby Zoom option `scrubby`. The buttons act on
+    /// the workspace's view through its [`ViewCommands`] scope.
+    pub fn workspace_zoom(out: Bind<'a, bool>, scrubby: Bind<'a, bool>) -> Self {
+        NavigateBar { members: Members::WorkspaceZoom { out, scrubby } }
+    }
+
+    /// The Hand tool's options in a full-window workspace: the view buttons, without Scroll All Windows.
+    pub fn workspace_hand() -> Self {
+        NavigateBar { members: Members::WorkspaceHand }
+    }
+
     /// Shows the bar's children.
     pub fn show(self, ui: &mut Ui) -> NavigateBarOutput {
         let NavigateBar { members } = self;
@@ -109,11 +131,7 @@ impl<'a> NavigateBar<'a> {
         let row = Row::new().gap(Gap::Item);
         let shown = match members {
             Members::Zoom { mut view, target, options, mut out, mut all_windows } => row.show(ui, |ui, cx| {
-                let directions = [
-                    Entry::new(false, words.navigate_zoom_in.clone()).icon(IconId::new("zoom_in")),
-                    Entry::new(true, words.navigate_zoom_out.clone()).icon(IconId::new("zoom_out")),
-                ];
-                Segmented::new(words.navigate_direction.clone(), out.reborrowed(), &directions).show(ui);
+                zoom_directions(ui, &words, out.reborrowed());
                 if let Some(Mixed::Same(current)) = view.reborrow().read(cx) {
                     let field = ZoomField::new(words.navigate_zoom.clone(), Some(current), target.document).stepper(true).show(ui);
                     invalid_zoom = field.invalid_zoom;
@@ -173,6 +191,14 @@ impl<'a> NavigateBar<'a> {
                 Divider::vertical().show(ui);
                 view_buttons(ui, &words);
             }),
+            Members::WorkspaceZoom { mut out, mut scrubby } => row.show(ui, |ui, _| {
+                zoom_directions(ui, &words, out.reborrowed());
+                Divider::vertical().show(ui);
+                Checkbox::new(scrubby.reborrowed()).label(words.navigate_scrubby_zoom.clone()).show(ui);
+                Divider::vertical().show(ui);
+                view_buttons(ui, &words);
+            }),
+            Members::WorkspaceHand => row.show(ui, |ui, _| view_buttons(ui, &words)),
         };
         NavigateBarOutput { response: shown.output, view: events, invalid_zoom }
     }
@@ -184,6 +210,15 @@ fn write(view: &mut Bind<'_, CanvasView>, cx: &mut BodyCx<'_>, edits: EditEvents
         view.reborrow().write(cx, edit);
     }
     edits
+}
+
+/// Zoom In and Zoom Out as icon segments over the Zoom tool's direction `out`.
+fn zoom_directions(ui: &mut Ui, words: &CanvasWords, out: Bind<'_, bool>) {
+    let directions = [
+        Entry::new(false, words.navigate_zoom_in.clone()).icon(IconId::new("zoom_in")),
+        Entry::new(true, words.navigate_zoom_out.clone()).icon(IconId::new("zoom_out")),
+    ];
+    Segmented::new(words.navigate_direction.clone(), out, &directions).show(ui);
 }
 
 /// 100%, Fit Screen and Fill Screen: the view commands the Zoom and Hand bars share.

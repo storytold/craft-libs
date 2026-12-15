@@ -5,7 +5,7 @@ use craft_behavior::geometry::selection_op::SelectionOperation;
 use craft_behavior::kurbo::Point;
 use craft_behavior::{CancelReason, Cursor, CursorIcon, PaintedCursor, PointerButton};
 use craft_keymap::Mods;
-use craft_ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
+use craft_ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer, ZoomTool};
 use craft_ui::canvas_controls::CanvasControlWords;
 use craft_ui::canvas_controls::brush::{BrushCursor, BrushCursorOptions, BrushDimensions, BrushResize, BrushResizeOptions, BrushTip, PaintingCursor};
 use craft_ui::primitives::Draw;
@@ -62,6 +62,12 @@ pub struct FillToolOptions {
     pub lasso: SelectionOperation,
     /// Expand and Contract's amount, 1..=100 px ([`GROW_BY`](Self::GROW_BY) when the workspace opens).
     pub grow_by: f64,
+    /// The Zoom tool's click direction in the bar: Zoom Out (true) or Zoom In (false, when the workspace opens); a
+    /// held Alt reverses it.
+    pub zoom_out: bool,
+    /// The Zoom tool's Scrubby Zoom in the bar: a drag zooms continuously instead of drawing a rectangle. On when the
+    /// workspace opens.
+    pub scrubby_zoom: bool,
 }
 
 impl FillToolOptions {
@@ -70,6 +76,12 @@ impl FillToolOptions {
 
     /// Expand and Contract's amount when the workspace opens, in pixels (PhotoCraft `caf_ui/lifecycle.rs:30`).
     pub const GROW_BY: f64 = 3.0;
+
+    /// Gives the Zoom tool the bar's click direction and Scrubby Zoom.
+    pub(super) fn steer(&self, zoom: &mut ZoomTool) {
+        zoom.out = self.zoom_out;
+        zoom.options.scrubby_zoom = self.scrubby_zoom;
+    }
 
     /// Advances the current tool's options without changing the workspace history.
     pub(super) fn cycle_mode(&mut self, tool: FillTool) {
