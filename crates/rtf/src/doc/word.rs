@@ -148,18 +148,20 @@ impl Reader {
             }
             "ulnone" => self.st.fmt.underline = false,
             "strike" | "striked" => self.st.fmt.strike = on,
-            "super" | "up" => {
+            "super" => {
                 self.st.fmt.sup = on;
                 self.st.fmt.sub = false;
             }
-            "sub" | "dn" => {
+            "sub" => {
                 self.st.fmt.sub = on;
                 self.st.fmt.sup = false;
             }
-            "nosupersub" => {
-                self.st.fmt.sup = false;
-                self.st.fmt.sub = false;
-            }
+            // Exact raises and lowers are half-point positions, not superscript/subscript:
+            // the amount is the run's `w:position`, which superscript would lose (#7132).
+            // An omitted parameter defaults to six half-points for both controls.
+            "up" => self.baseline_shift(true, p),
+            "dn" => self.baseline_shift(false, p),
+            "nosupersub" => self.clear_script(),
             "fs" => self.st.fmt.size = if pv > 0 { Some((pv as f32 / 2.0).clamp(1.0, 1638.0)) } else { None },
             "ansicpg" => {
                 if let Some(cp) = u16::try_from(pv).ok().filter(|cp| crate::codepage::is_text_code_page(*cp)) {
@@ -316,6 +318,31 @@ impl Reader {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// `\nosupersub`: turn off superscript/subscript and the exact `\up`/`\dn` position shift,
+    /// which is part of the script state the word turns off.
+    fn clear_script(&mut self) {
+        self.st.fmt.sup = false;
+        self.st.fmt.sub = false;
+        if let Some(extra) = self.st.fmt.extra.as_mut() {
+            extra.position = None;
+        }
+    }
+
+    /// `\up` and `\dn`: the parameter is a half-point amount of baseline shift, which the run
+    /// carries as `w:position`. A missing or non-positive amount is the reset.
+    fn baseline_shift(&mut self, up: bool, p: Option<i32>) {
+        let x = self.st.fmt.extra.get_or_insert_with(Default::default);
+        let half = p.unwrap_or(6);
+        if half > 0 {
+            let points = half as f32 / 2.0;
+            x.position = Some(if up { points } else { -points }.clamp(-1584.0, 1584.0));
+            self.st.fmt.sup = false;
+            self.st.fmt.sub = false;
+        } else {
+            x.position = None;
         }
     }
 
