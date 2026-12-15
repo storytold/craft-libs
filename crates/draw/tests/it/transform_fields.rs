@@ -3,7 +3,7 @@
 
 use craft_behavior::geometry::quad::BoxState;
 use craft_behavior::kurbo::{Point, Rect, Size};
-use craft_behavior::{CancelReason, EditEvent, Mixed, RulerUnits};
+use craft_behavior::{CancelReason, EditEvent, Mixed, RulerUnits, Ticks};
 use craft_draw::ui::transform::{FieldArrangement, SizeUnit, TransformField, TransformFields, TransformGroups, TransformRow, TransformSource};
 use craft_ui::canvas::{CanvasRulers, RulerText};
 use craft_ui::contract::Bind;
@@ -33,6 +33,7 @@ struct Config {
     groups: TransformGroups,
     document: Option<Size>,
     relative: bool,
+    length_decimals: Option<fn(UnitKind) -> usize>,
 }
 
 struct Harness {
@@ -41,7 +42,15 @@ struct Harness {
 }
 
 fn plain() -> Config {
-    Config { bar: false, size_unit: SizeUnit::default(), rulers: None, groups: TransformGroups::ALL, document: None, relative: false }
+    Config {
+        bar: false,
+        size_unit: SizeUnit::default(),
+        rulers: None,
+        groups: TransformGroups::ALL,
+        document: None,
+        relative: false,
+        length_decimals: None,
+    }
 }
 
 fn harness_of(row: TransformRow, config: Config) -> Harness {
@@ -71,6 +80,9 @@ fn harness_of(row: TransformRow, config: Config) -> Harness {
         }
         if config.relative {
             fields = fields.relative(Bind::bound(relative));
+        }
+        if let Some(rule) = config.length_decimals {
+            fields = fields.length_decimals(rule);
         }
         let output = fields.show(ui);
         events.extend(output.events);
@@ -325,6 +337,91 @@ fn the_position_first_link_stands_between_the_width_and_height_rows() {
         assert!(h.top() >= w.bottom(), "H is under W: {dump}");
         let middle = (w.top() + h.bottom()) / 2.0;
         assert!((link.center().y - middle).abs() <= 1.0, "the link is centred across the two rows: {dump}");
+    }
+}
+
+#[trial]
+fn column_order_tabs_through_position_then_size_without_moving_rows() {
+    use craft_ui::testing::{access::focused_key, focus::AccessActionKind};
+    let labels = ["X position", "Y position", "Width", "Height", "Maintain aspect ratio", "Reference point"];
+    let mut baseline_row = TransformRow::new(BoxState::from_rect(START), 0.0);
+    let mut baseline_linked = true;
+    let mut baseline = Fixture::new(move |ui| {
+        TransformFields::new("Transform", Bind::bound(&mut baseline_row), START, Bind::bound(&mut baseline_linked))
+            .arrangement(FieldArrangement::PositionFirst)
+            .show(ui);
+    });
+    baseline.room(egui::vec2(400.0, 400.0)).settle();
+    let baseline_rects = labels.map(|name| baseline.by_label(name).unwrap_or_else(|| panic!("missing baseline {name}")).rect);
+    let mut row = TransformRow::new(BoxState::from_rect(START), 0.0);
+    let mut linked = true;
+    let mut fixture = Fixture::new(move |ui| {
+        TransformFields::new("Transform", Bind::bound(&mut row), START, Bind::bound(&mut linked))
+            .arrangement(FieldArrangement::PositionFirstColumnOrder)
+            .show(ui);
+    });
+    fixture.room(egui::vec2(400.0, 400.0)).settle();
+    let fields = ["X position", "Y position", "Width", "Height"].map(|name| fixture.by_label(name).unwrap_or_else(|| panic!("missing {name}")));
+    let [x, y, w, h] = fields;
+    for (name, expected) in labels.into_iter().zip(baseline_rects) {
+        let actual = fixture.by_label(name).unwrap_or_else(|| panic!("missing {name}")).rect;
+        assert!(
+            (actual.min - expected.min).length() <= 0.5 && (actual.max - expected.max).length() <= 0.5,
+            "{name} moved: baseline {expected:?}, column order {actual:?}"
+        );
+    }
+    fixture.access(AccessActionKind::Focus, &x).settle();
+    assert_eq!(focused_key(fixture.tree()), x.node);
+    for field in [y, w, h] {
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(focused_key(fixture.tree()), field.node);
+    }
+    for field in [w, y, x] {
+        fixture.key(Key::Tab, Modifiers::SHIFT).settle();
+        assert_eq!(focused_key(fixture.tree()), field.node);
+    }
+}
+
+#[trial]
+fn column_order_reference_only_keeps_the_existing_layout() {
+    let bounds = |arrangement| {
+        let mut row = TransformRow::new(BoxState::from_rect(START), 0.0);
+        let mut linked = true;
+        let mut groups = TransformGroups::NONE;
+        groups.reference = true;
+        let mut fixture = Fixture::new(move |ui| {
+            TransformFields::new("Transform", Bind::bound(&mut row), START, Bind::bound(&mut linked))
+                .arrangement(arrangement)
+                .groups(groups)
+                .show(ui);
+        });
+        fixture.room(egui::vec2(400.0, 400.0)).settle();
+        fixture.by_label("Reference point").expect("reference shows").rect
+    };
+    assert_eq!(bounds(FieldArrangement::PositionFirstColumnOrder), bounds(FieldArrangement::PositionFirst));
+}
+
+#[trial]
+fn column_order_skips_hidden_groups() {
+    use craft_ui::testing::{access::focused_key, focus::AccessActionKind};
+    for (position, first, second) in [(true, "X position", "Y position"), (false, "Width", "Height")] {
+        let mut row = TransformRow::new(BoxState::from_rect(START), 0.0);
+        let mut linked = true;
+        let mut groups = TransformGroups::NONE;
+        groups.position = position;
+        groups.size = !position;
+        let mut fixture = Fixture::new(move |ui| {
+            TransformFields::new("Transform", Bind::bound(&mut row), START, Bind::bound(&mut linked))
+                .arrangement(FieldArrangement::PositionFirstColumnOrder)
+                .groups(groups)
+                .show(ui);
+        });
+        fixture.settle();
+        let first = fixture.by_label(first).expect("first field shows");
+        let second = fixture.by_label(second).expect("second field shows");
+        fixture.access(AccessActionKind::Focus, &first).settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(focused_key(fixture.tree()), second.node);
     }
 }
 
@@ -664,4 +761,35 @@ fn a_scrub_ended_by_an_undo_keeps_the_undone_box() {
     fixture.release_at(glyph + egui::vec2(40.0, 0.0)).settle();
     assert_eq!(*row.borrow(), undone, "the release after the Undo commits nothing");
     assert!(!events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "the release emits no commit: {:?}", events.borrow());
+}
+
+/// Four decimals for millimetres and one for everything else, as a host might ask.
+fn four_for_millimetres(kind: UnitKind) -> usize {
+    if kind == UnitKind::Millimetres { 4 } else { 1 }
+}
+
+/// The fields of the start box measured in millimetres (a document unit is a point), with `length_decimals`.
+fn millimetres(length_decimals: Option<fn(UnitKind) -> usize>) -> Harness {
+    let mm = RulerText::new(RulerUnits::new(25.4 / 72.0, Ticks::decimal(false)), UnitKind::Millimetres);
+    let config = Config { rulers: Some(CanvasRulers::new(mm, mm, Point::ZERO)), size_unit: SizeUnit::length(mm, mm), length_decimals, ..plain() };
+    harness_of(TransformRow::new(BoxState::from_rect(START), 0.0), config)
+}
+
+/// A host's length decimals set what X, Y, W and H show: with four for millimetres the 100 pt side reads 35.2778 and a
+/// typed change of 0.001 mm sets that height; without the rule the unit's own two decimals show 35.28.
+#[trial]
+fn a_hosts_length_decimals_show_finer_millimetres() {
+    let texts = |h: &Harness| h.fixture.texts().iter().map(|painted| painted.text.clone()).collect::<Vec<_>>();
+    let start = BoxState::from_rect(START);
+
+    let mut h = millimetres(Some(four_for_millimetres));
+    let shown = texts(&h);
+    assert!(shown.iter().any(|text| text.contains("35.2778")), "H shows four decimals: {shown:?}");
+    assert!(shown.iter().any(|text| text.contains("70.5556")), "W shows four decimals: {shown:?}");
+    h.type_into("Height", "35.2788");
+    let height = h.row().state.quad[0].distance(h.row().state.quad[3]);
+    assert!(h.row().state != start && (height * 25.4 / 72.0 - 35.2788).abs() < 1e-9, "a 0.001 mm change applies: {:?}", h.row());
+
+    let shown = texts(&millimetres(None));
+    assert!(shown.iter().any(|text| text.contains("35.28")) && !shown.iter().any(|text| text.contains("35.2778")), "{shown:?}");
 }

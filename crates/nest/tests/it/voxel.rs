@@ -177,3 +177,74 @@ fn parts_are_placed_in_the_callers_order_not_largest_first() {
     assert_eq!(out.placed.iter().map(|p| p.index).collect::<Vec<_>>(), [0]);
     assert_eq!(out.unplaced, [1]);
 }
+
+#[test]
+fn a_thin_arm_keeps_its_cells() {
+    // A 0.1-high arm along the top of a 10 × 10 body, then a 10 × 10 square, on 1 mm cells: the
+    // arm is a tenth of a cell, so a mask that counts covered area loses it and the square lands
+    // across it. Every cell a part touches must count.
+    let mut arm = BezPath::new();
+    for (i, p) in [(0.0, 10.0), (30.0, 10.0), (30.0, 10.1), (10.0, 10.1), (10.0, 20.0), (0.0, 20.0)].into_iter().enumerate() {
+        if i == 0 { arm.move_to(p) } else { arm.line_to(p) }
+    }
+    arm.close_path();
+    let arm = [arm];
+    let square = [Rect::new(0.0, 0.0, 10.0, 10.0).to_path(0.1)];
+    let parts = [Part::new(&arm, arm[0].bounding_box()), Part::new(&square, square[0].bounding_box())];
+    let out = pack(&parts, Rect::new(0.0, 0.0, 30.0, 30.0), &Options::new(1.0)).expect("within the limits");
+    let at = |i: usize| out.placed.iter().find(|p| p.index == i).map(|p| p.affine);
+    let (Some(a), Some(s)) = (at(0), at(1)) else { panic!("both placed: unplaced {:?}", out.unplaced) };
+    let arm_box = (a * Rect::new(10.0, 10.0, 30.0, 10.1).to_path(0.1)).bounding_box();
+    let square_box = (s * square[0].clone()).bounding_box();
+    let cross = arm_box.intersect(square_box);
+    assert!(cross.width() <= 1e-9 || cross.height() <= 1e-9, "the square {square_box:?} is across the arm {arm_box:?}");
+}
+
+#[test]
+fn a_curve_with_a_huge_control_point_does_not_panic() {
+    // The control points are far outside the part, or not finite: the outline marking leaves such
+    // a path to the fill instead of flattening it.
+    for far in [1e300, f64::INFINITY, f64::NAN] {
+        let mut curve = BezPath::new();
+        curve.move_to((0.0, 0.0));
+        curve.curve_to((far, 0.0), (10.0, far), (10.0, 10.0));
+        curve.close_path();
+        let paths = [curve];
+        let parts = [Part::new(&paths, Rect::new(0.0, 0.0, 10.0, 10.0))];
+        let _ = pack(&parts, Rect::new(0.0, 0.0, 30.0, 30.0), &Options::new(1.0));
+    }
+}
+
+#[test]
+fn outline_marking_is_bounded_by_the_preparation_budget() {
+    // A zig-zag of many segments across a very wide, half-cell-high part: each segment walks every
+    // column it crosses, so the work is declined instead of taking minutes.
+    let mut zig = BezPath::new();
+    zig.move_to((0.0, 0.0));
+    for i in 0..400 {
+        zig.line_to(((i + 1) as f64 * 250.0, if i % 2 == 0 { 0.5 } else { 0.0 }));
+        zig.line_to((0.0, 0.25));
+    }
+    let paths = [zig];
+    let parts = [Part::new(&paths, paths[0].bounding_box())];
+    assert!(pack(&parts, Rect::new(0.0, 0.0, 100_000.0, 4.0), &Options::new(1.0)).is_none());
+}
+
+#[test]
+fn a_curve_after_a_close_is_kept() {
+    // A triangle, closed, then a thin curve from its start down to (0, 30) with no new MoveTo: the
+    // curve is a hundredth of a cell wide, so only the outline marking keeps its cells.
+    let mut tail = BezPath::new();
+    tail.move_to((0.0, 0.0));
+    tail.line_to((10.0, 0.0));
+    tail.line_to((10.0, 10.0));
+    tail.close_path();
+    tail.curve_to((0.01, 10.0), (0.01, 20.0), (0.0, 30.0));
+    let paths = [tail];
+    let bounds = paths[0].bounding_box();
+    let parts = [Part::new(&paths, bounds), Part::new(&paths, bounds)];
+    let out = pack(&parts, Rect::new(0.0, 0.0, 10.0, 80.0), &Options::new(1.0)).expect("within the limits");
+    assert_eq!(out.placed.len(), 2);
+    let (a, b) = (&out.placed[0], &out.placed[1]);
+    assert!((b.y - a.y).abs() >= 29.0, "the second part overlaps the first's curve: {} and {}", a.y, b.y);
+}

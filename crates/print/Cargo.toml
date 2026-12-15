@@ -34,10 +34,12 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 egui = { workspace = true, optional = true }
 # Safe API; Win32 calls are isolated in this maintained MIT OR Apache-2.0 dependency.
-# Keep the public rgb re-export at main's GDI revision: a different Git rev gives
+# Pinned to winprint.rs main at the #37 merge: `DevMode::from_bytes` accepts a DEVMODE from
+# 76 bytes, the same minimum as `PrintTicket::from_dev_mode` (winprint.rs#24).
+# Keep the public rgb re-export at a revision on main: a different Git rev gives
 # downstream GDI values a different Rust type identity even when the code is unchanged.
 # PDF loader updates below are independent of this public transport API.
-craft-winprint-gdi = { git = "https://github.com/storytold/winprint.rs", rev = "64e7afd4d1483512385012c340ecaaaf0f3beb7f" }
+craft-winprint-gdi = { git = "https://github.com/storytold/winprint.rs", rev = "74f630be45b711594abf990c76f9c5fac0d61b00" }
 # Says why the printer list is empty when lpstat can't run (e.g. a Flatpak without CUPS tools),
 # and why a job went on with the paper the request names while the driver reported only one side
 # of it (storytold/craft-libs#7230).
@@ -68,7 +70,9 @@ craft-jpeg = { workspace = true }
 # The consolidated backend (winprint.rs#34) preserves driver-default ticket fields and reports
 # a native XPS job receipt. Drivers that cannot render XPS get per-page font subsets and a
 # 300 dpi raster limit by default; the rendering options can override those defaults.
-winprint = { git = "https://github.com/storytold/winprint.rs", rev = "96e4a323c54622a05e907c27cb90feb36fb380c7", default-features = false }
+# `GdiPdfPrinter` (winprint.rs#36) prints a PDF as bitmaps on a GDI printer DC and follows the
+# job to its final status in the spooler.
+winprint = { git = "https://github.com/storytold/winprint.rs", rev = "ec99944368d268c88e65fa9372312e7d89b3db2a", default-features = false }
 # GetDefaultPrinter (MIT).
 winsafe = { version = "0.0.29", default-features = false, features = ["winspool"] }
 # The job file's private folder.

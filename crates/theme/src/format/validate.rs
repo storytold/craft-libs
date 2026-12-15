@@ -137,7 +137,9 @@ impl Check {
         let apps = std::iter::once(None).chain(t.apps.keys().map(Some));
         for app in apps {
             for mode in [Mode::Light, Mode::Dark] {
-                if t.variants.mode_for(mode) != mode { continue; }
+                if t.variants.mode_for(mode) != mode {
+                    continue;
+                }
                 for contrast in [Contrast::Standard, Contrast::High] {
                     let appearance = Appearance { mode, contrast, size: Size::Compact, text_size: TextSize::Small, reduced_motion: false };
                     let resolved = resolve::resolve(t, appearance, app);
