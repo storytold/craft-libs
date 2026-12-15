@@ -279,6 +279,34 @@ fn built_composites_and_layers_match_the_reference_in_every_mode_depth_and_compr
 }
 
 #[test]
+fn a_clipped_32_bit_layer_matches_the_reference_and_keeps_hdr_highlights() {
+    use crate::file::LayerInfoPlacement;
+    use crate::pixels::f32_to_bytes;
+
+    let mut file = merged_only(Version::Psd, ColorMode::Rgb, 32, Compression::Raw, 2, 2);
+    file.resources.clear();
+    file.color_mode_data = crate::hdr::default_toning_data();
+    file.layer_info_placement = LayerInfoPlacement::GlobalBlock { index: 0, signature: *b"8BIM", key: *b"Lr32", padding: None };
+
+    // The top row and left column fall outside the canvas. Each visible row has a highlight.
+    let mut layer = LayerRecord { rect: Rect::from_xywh(-1, -1, 3, 3), name: b"Highlights".to_vec(), ..Default::default() };
+    let mut merged = Vec::new();
+    for (id, visible) in [(0, [2.0, 0.25, 0.5, 0.75]), (1, [0.5, 0.75, 0.25, 4.0]), (2, [0.125; 4])] {
+        let [a, b, c, d] = visible;
+        let samples = [0.0, 0.0, 0.0, 0.0, a, b, 0.0, c, d];
+        layer.channels.push(ChannelData::encode(id, Compression::Raw, &f32_to_bytes(&samples), 3, 3, 32, Version::Psd).unwrap());
+        merged.extend(f32_to_bytes(&visible));
+    }
+    file.layers_mut().push(layer);
+    file.image_data = ImageData::encode(Compression::Raw, &merged, &file.header).unwrap();
+
+    let reopened = PsdFile::from_bytes(&file.to_bytes().unwrap()).unwrap();
+    let clipped = reopened.layer_f32(0, true).unwrap();
+    assert_eq!(clipped, reopened.ref_layer_f32(0, true).unwrap());
+    assert!(clipped.data[0][0] > 1.0 && clipped.data[3][1] > 1.0);
+}
+
+#[test]
 fn an_uncompressed_mask_reads_like_a_decoded_one() {
     let raw = document(ColorMode::Rgb, 8, Compression::Raw);
     let packed = document(ColorMode::Rgb, 8, Compression::Rle);
