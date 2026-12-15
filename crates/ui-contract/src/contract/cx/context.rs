@@ -164,7 +164,7 @@ pub struct CxCore<'a> {
     pub(crate) part_cursors: Vec<Cursor>,
     pub(crate) claims: Vec<Chord>,
     /// The enclosing fitting member of a scroll-strip viewport, as a reveal target.
-    pub(crate) strip_row: Option<Rect>,
+    pub(crate) strip_row: Option<(Rect, egui::LayerId)>,
     pub(crate) reveal: Option<Rect>,
     /// The tooltip of the collection member the pointer rests on, which the item step leaves for step 16.
     pub(crate) member_tip: Option<crate::contract::tooltip::MemberTip>,

@@ -330,8 +330,8 @@ impl PaintUi<'_> {
         let Some(view) = env.lazy.filter(|view| view.whole_rows) else {
             return self.child_with(id, control, child, None, inside);
         };
-        let clipped = !self.ui.is_sizing_pass() && run::cut_by_scroll_view(env, row);
-        let child_env = Env::of(self.ui).derive_local(|scoped| scoped.hold_strip_row(view, row));
+        let clipped = !self.ui.is_sizing_pass() && run::cut_by_scroll_view(self.ui, env, row);
+        let child_env = Env::of(self.ui).derive_local(|scoped| scoped.hold_strip_row(view, view.rect_from(self.ui, row)));
         let installed = Env::install_for(self.ui, child_env);
         let clip = if clipped { Rect::NOTHING } else { self.ui.clip_rect() };
         let output = self.clipped(clip, |paint| paint.child_with(id, control, child, None, inside));

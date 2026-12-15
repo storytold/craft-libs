@@ -962,6 +962,7 @@ fn run_in_host(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, host_at: Option<ShowAt>, h
     let env = host_env.unwrap_or(p.env);
     // A host that runs the pass in a `Ui` of its own installs the env it gives for it; else the pass runs in the parent.
     let place = host_env.unwrap_or(p.place);
+    let shown_clip = ui.clip_rect();
     if let Some(mut h) = sense_steps(p, ui, (host_at, place), env) {
         let strip_env = h.strip_row.map(|(view, row)| env.derive_local(|scoped| scoped.hold_strip_row(view, row)));
         let installed = strip_env.clone().map(|env| Env::install_for(ui, env));
@@ -977,6 +978,10 @@ fn run_in_host(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, host_at: Option<ShowAt>, h
         if let Some(installed) = installed {
             Env::restore(ui.ctx(), installed);
         }
+    }
+    // Inert members can be clipped too, and they return before the reporting step.
+    if ui.clip_rect() != shown_clip {
+        ui.set_clip_rect(shown_clip);
     }
     if let Some(ctx) = scope {
         focus::pop_scope(&ctx);
@@ -1016,7 +1021,6 @@ struct HostStep {
     cut: bool,
     /// The fitting scroll member a descendant must reveal as a unit.
     strip_row: Option<(crate::runtime::lazy::View, Rect)>,
-    shown_clip: Rect,
     inspected: bool,
     /// The values `content_env` gave the content at step 13.
     values: AppValues,
@@ -1214,11 +1218,13 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     let hit = label.map_or(rect, |label| rect.union(label));
     // Only a member in flow is judged: a part shown at a rect, and a control in a label scope, belong to the member
     // around them (a labelled control's pair is judged by the label step).
-    let shown_clip = ui.clip_rect();
     let judged = !p.dropped && e.member() && matches!(at, ShowAt::Flow) && !scope::in_label(&ctx);
-    let cut = judged && scroll_member(&ctx, env, hit, facts.rule);
+    let cut = judged && scroll_member(ui, env, hit, facts.rule);
     let enclosing_row = env.view().scroll_reveal_row();
-    let strip_row = env.lazy.filter(|view| judged && enclosing_row.is_none() && view.fits_strip_row(hit)).map(|view| (view, hit));
+    let strip_row = env.lazy.filter(|view| judged && enclosing_row.is_none() && view.whole_rows).and_then(|view| {
+        let row = view.rect_from(ui, hit);
+        view.fits_strip_row(row).then_some((view, row))
+    });
     // A bar's line takes its rules only in the run that paints.
     let line = bar_line(env).filter(|_| judged && !crate::runtime::measure::active(&ctx));
     if cut {
@@ -1259,7 +1265,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     core.part_cursors =
         sensing::hovered_cursor(decls, &results).or_else(|| facts.role.hover_cursor().filter(|_| own_hovered).map(Into::into)).into_iter().collect();
     core.rect = rect;
-    core.strip_row = enclosing_row.or(strip_row.map(|(_, row)| row));
+    core.strip_row = enclosing_row.or(strip_row.map(|(view, row)| (row, view.layer)));
     core.content_rect = content_rect;
     core.flow = flow;
     // A component shows, and takes drops, as far as it paints: a node's port centred on its edge takes a wire on both
@@ -1351,7 +1357,6 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
         line,
         cut,
         strip_row,
-        shown_clip,
         inspected,
         values: AppValues::default(),
         outer_clip: Rect::NOTHING,
@@ -1470,7 +1475,7 @@ fn paint_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &mut HostStep
             let rect = e.core_ref().rect;
             let axis = e.fills().unwrap_or(craft_behavior::Axis::Y);
             let look = crate::style::rule_look(&env.tokens, crate::primitives::RuleKind::Divider);
-            let item = LineItem::Rule { rect, clip: crate::runtime::Clip::new(h.inside), axis, look };
+            let item = LineItem::Rule { layer: ui.layer_id(), rect, clip: crate::runtime::Clip::new(h.inside), axis, look };
             crate::runtime::lazy::note_line(&h.ctx, line, item);
         }
         None => {
@@ -1607,9 +1612,6 @@ fn report_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) 
         let core = e.core_ref();
         inspect::close_element(ctx, id, core.rect, core.content_rect);
     }
-    if h.cut {
-        ui.set_clip_rect(h.shown_clip);
-    }
 }
 
 /// The bar line a component in `env` sits in: the scrolling body of a bar, by its id.
@@ -1624,8 +1626,9 @@ fn bar_line(env: &Env) -> Option<Id> {
 /// shows it only in part. Such a member is not shown until a scroll brings it in whole; it keeps its stop, so Tab
 /// reaches it and the reveal scrolls it in. In the run that paints, a member that is not itself a `rule` is noted to
 /// the line, so the rules before it show with it or not (`draw_bar_rules`).
-pub(crate) fn scroll_member(ctx: &Context, env: &Env, hit: Rect, rule: bool) -> bool {
-    let cut = cut_by_scroll_view(env, hit);
+pub(crate) fn scroll_member(ui: &Ui, env: &Env, hit: Rect, rule: bool) -> bool {
+    let ctx = ui.ctx();
+    let cut = cut_by_scroll_view(ui, env, hit);
     if !rule
         && !crate::runtime::measure::active(ctx)
         && let Some(line) = bar_line(env)
@@ -1667,27 +1670,34 @@ pub(crate) fn draw_bar_rules(ui: &Ui, line: &[LineItem]) {
     }
 }
 
-/// Draws the rule `rule` of a bar's line in `ui`.
+/// Draws a deferred rule in its own layer, inside the bar's clip.
 fn draw_bar_rule(ui: &Ui, rule: &LineItem) {
-    let LineItem::Rule { rect, clip, axis, look } = rule else { return };
+    let LineItem::Rule { layer, rect, clip, axis, look } = rule else { return };
     let (from, to) = match axis {
         craft_behavior::Axis::X => (rect.left_center(), rect.right_center()),
         _ => (rect.center_top(), rect.center_bottom()),
     };
-    let painter = ui.painter().with_clip_rect(clip.rect());
+    let mut painter = ui.painter().clone().with_layer_id(*layer);
+    let bar_clip = ui.clip_rect();
+    let bar_clip =
+        if *layer == ui.layer_id() { bar_clip } else { crate::runtime::egui::areas::between_layers(ui.ctx(), ui.layer_id(), *layer, bar_clip) };
+    painter.set_clip_rect(bar_clip.intersect(clip.rect()));
     painter.extend(crate::primitives::Rule::shapes(look, from, to, painter.pixels_per_point()));
 }
 
 /// Bars show whole members horizontally. A strip-scrolled view shows whole rows vertically. A member larger
 /// than the view still shows in part so that it can be reached by scrolling.
-pub(crate) fn cut_by_scroll_view(env: &Env, rect: Rect) -> bool {
+pub(crate) fn cut_by_scroll_view(ui: &Ui, env: &Env, rect: Rect) -> bool {
     let Some(view) = env.lazy else { return false };
+    let bar = view.axes.0 && env.values.get::<crate::contract::InBar>().0;
+    if !view.whole_rows && !bar {
+        return false;
+    }
+    crate::runtime::replay::note_whole_scroll_clipping(ui.ctx());
+    let rect = view.rect_from(ui, rect);
     let room = view.rect.expand(0.5);
     (view.fits_strip_row(rect) && (rect.top() < room.top() || rect.bottom() > room.bottom()))
-        || (view.axes.0
-            && env.values.get::<crate::contract::InBar>().0
-            && rect.width() <= view.rect.width() + 0.5
-            && (rect.left() < room.left() || rect.right() > room.right()))
+        || (bar && rect.width() <= view.rect.width() + 0.5 && (rect.left() < room.left() || rect.right() > room.right()))
 }
 
 /// Step 5's size for `input`: what the component measures plus `extent`, padded and bounded by its style.

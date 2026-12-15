@@ -1529,8 +1529,8 @@ struct ScrollRegion {
 }
 
 /// The `Ui` a measuring run lays a transformed body out in: on the body layer the real run shows it on.
-fn measure_layer_ui(ui: &mut Ui, id: Id, body_rect: Rect) -> Box<Ui> {
-    Box::new(alloc::child(ui, UiBuilder::new().layer_id(areas::body_layer(ui.layer_id(), id)).max_rect(body_rect)))
+fn measure_layer_ui(ui: &mut Ui, layer: areas::Layer, body_rect: Rect) -> Box<Ui> {
+    Box::new(alloc::child(ui, UiBuilder::new().layer_id(layer).max_rect(body_rect)))
 }
 
 /// The body region's `Ui` at `at` in `parent`, with the gap between its children and the clip of an opening body. It
@@ -1936,10 +1936,9 @@ impl BodyHooks<'_> {
             self.scope_body(scoped, props, id, BodyScope { room, real, content_column, scroll, label_width, beside, layout: layout_id });
             scoped.inside_label = inside.map(|inside| inside as crate::runtime::env::Held);
             if props.label.is_some()
-                && props.transform.is_none()
                 && let Some(view) = env.lazy.filter(|view| view.whole_rows)
             {
-                scoped.hold_strip_row(view, plan.rect);
+                scoped.hold_strip_row(view, view.rect_from(ui, plan.rect));
             }
             scoped.cell_fills = cell_fills;
             if footer_slot.is_some() {
@@ -2002,12 +2001,18 @@ impl BodyHooks<'_> {
         bars: &mut Vec2,
         end: &mut dyn FnMut(&mut Ui, &mut BodyCx<'_>),
     ) -> Option<Vec2> {
-        if !run.real {
-            return self.run_body(run, &mut measure_layer_ui(ui, run.id, body_rect), body_rect, bcx, bars, end);
-        }
         let parent = ui.layer_id();
         let layer = areas::body_layer(parent, run.id);
         let tf = areas::body_transform(body_rect.min, transform.scale, transform.offset);
+        if !run.real {
+            // Coordinate reads during sizing need the current mapping. Restore it afterward because egui keeps
+            // layer transforms across frames, and a sizing run may never show the layer.
+            let previous = areas::layer_to_screen(run.ctx, layer);
+            run.ctx.set_transform_layer(layer, tf);
+            let took = self.run_body(run, &mut measure_layer_ui(ui, layer, body_rect), body_rect, bcx, bars, end);
+            run.ctx.set_transform_layer(layer, previous);
+            return took;
+        }
         if self.props.arena {
             crate::primitives::sensing::set_layer(run.ctx, ArenaId::new(run.id), layer);
         }
@@ -2144,6 +2149,7 @@ impl BodyHooks<'_> {
             owner: id,
             rect: seen.translate(shift),
             content: max,
+            layer: region_ui.layer_id(),
             axes: (scroll.horizontal_on(), scroll.vertical_on()),
             whole_rows: shows != at,
             rtl,

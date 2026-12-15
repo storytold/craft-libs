@@ -11,6 +11,7 @@ use crate::runtime::pass_state;
 /// Step 15, settle: child edits adopted with `cx.adopt` join the pass's events and are applied, and the open state of the
 /// component's popups is written. A reveal request goes to the scroll owner around the component, from a component
 /// `in_flow` (one that takes room in its parent's flow); anything queued for the next pass requests a repaint.
+/// Focus on a descendant placed at a rect can also reveal the enclosing strip row in that row's layer.
 pub(crate) fn settle<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>, in_flow: bool) -> ValueEdit {
     settle_in(&mut cx.steps(comp), in_flow, C::OVERLAYS)
 }
@@ -24,26 +25,26 @@ fn settle_in(v: &mut dyn ValueSteps<'_>, in_flow: bool, overlays: bool) -> Value
     if overlays {
         crate::contract::overlay::write_open(&mut *core.memory, id);
     }
-    let mut reveal_row = false;
+    let mut strip_row = None;
     if let Some(part) = focus::take_reveal_of(&core.ctx, id)
         && core.env.scroll_owner().is_none_or(|owner| !reset_in_pass(&core.ctx, owner))
     {
         // Focus reveals a strip row as a unit, or the focused part of a control such as a canvas overlay.
-        let row = core.strip_row;
-        reveal_row = row.is_some();
-        let rect = row.or_else(|| part.and_then(|part| core.results.get(&(part.key, part.index))).map(|result| result.rect)).unwrap_or(core.rect);
-        core.reveal.get_or_insert(rect);
+        strip_row = core.strip_row;
+        if strip_row.is_none() {
+            let rect = part.and_then(|part| core.results.get(&(part.key, part.index))).map_or(core.rect, |result| result.rect);
+            core.reveal.get_or_insert(rect);
+        }
     }
     // The owner is the innermost scrolling body or collection the component is shown in, as its scope names it: a
     // region beside it on screen holds none of it, and with no owner around it nothing scrolls. A component on its own
     // layer or window starts a scope with no owner, so its reveals end at it.
-    if let Some(rect) = core.reveal.take()
-        && (in_flow || reveal_row)
+    // An explicit reveal keeps its priority and the component's layer.
+    let reveal = core.reveal.take().filter(|_| in_flow || strip_row.is_some()).map(|rect| (rect, core.response.layer_id)).or(strip_row);
+    if let Some((rect, layer)) = reveal
         && let Some(owner) = core.env.scroll_owner()
     {
-        pass_state::with::<Reveals, _>(&core.ctx, |reveals| {
-            reveals.0.push(Reveal { owner, to: RevealTo::Rect(rect), from: Some(core.response.layer_id) })
-        });
+        pass_state::with::<Reveals, _>(&core.ctx, |reveals| reveals.0.push(Reveal { owner, to: RevealTo::Rect(rect), from: Some(layer) }));
         repaint::request(&core.ctx);
     }
     edit

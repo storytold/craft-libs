@@ -51,10 +51,8 @@ pub(super) fn route_to_scroll_owner(core: &mut CxCore<'_>) {
     let Some(owner) = core.env.scroll_owner().filter(|owner| !reset_in_pass(&core.ctx, *owner)) else { return };
     pass_state::with::<ScrollMoves, _>(&core.ctx, |queue| queue.0.extend(moves.into_iter().map(|(mv, mods)| (owner, mv, mods, false))));
     if let Some(rect) = reveal {
-        let rect = core.strip_row.unwrap_or(rect);
-        pass_state::with::<Reveals, _>(&core.ctx, |reveals| {
-            reveals.0.push(Reveal { owner, to: RevealTo::Rect(rect), from: Some(core.response.layer_id) })
-        });
+        let (rect, layer) = core.strip_row.unwrap_or((rect, core.response.layer_id));
+        pass_state::with::<Reveals, _>(&core.ctx, |reveals| reveals.0.push(Reveal { owner, to: RevealTo::Rect(rect), from: Some(layer) }));
     }
     repaint::request(&core.ctx);
 }

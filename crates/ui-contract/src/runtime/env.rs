@@ -375,8 +375,8 @@ pub struct Scoped {
     /// The innermost scrolling body that encloses the scope: a collection under it owns no scroll of its own, and
     /// page and end moves a component leaves untaken go to it.
     pub(crate) scroll_owner: Option<ScrollOwner>,
-    /// The enclosing labelled row and its scroll owner, so keyboard focus can reveal the whole row.
-    pub(crate) scroll_reveal_row: Option<(Id, egui::Rect)>,
+    /// The enclosing fitting row, its scroll owner and its layer.
+    pub(crate) scroll_reveal_row: Option<(Id, egui::Rect, egui::LayerId)>,
     /// The enclosing region's fallback collection for unused moves.
     pub(crate) fallback_collection: Option<Id>,
     /// The axes (horizontal, vertical) the innermost scrolling body scrolls on: the room along them is unbounded, so
@@ -686,10 +686,10 @@ impl Scoped {
         self.inherited_mut().values.set(windows::OnMoveBand(false));
     }
 
-    /// Keep the outermost fitting row in this strip view as the focus reveal target.
+    /// Keep the outermost fitting row in this strip view as the reveal target, in the view's layer.
     pub(crate) fn hold_strip_row(&mut self, view: crate::runtime::lazy::View, row: egui::Rect) {
-        if view.fits_strip_row(row) && self.scroll_reveal_row.is_none_or(|(owner, _)| owner != view.owner) {
-            self.scroll_reveal_row = Some((view.owner, row));
+        if view.fits_strip_row(row) && self.scroll_reveal_row.is_none_or(|(owner, ..)| owner != view.owner) {
+            self.scroll_reveal_row = Some((view.owner, row, view.layer));
         }
     }
 

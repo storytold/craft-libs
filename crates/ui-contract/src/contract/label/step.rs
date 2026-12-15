@@ -324,7 +324,7 @@ fn show(ui: &mut Ui, env: &Env, input: &LabelIn<'_>, decided: Decided, trailing:
     // A label and its control show together when the scroll view has room for the whole row or bar member.
     let strip_view = env.lazy.filter(|view| view.whole_rows);
     let row = scroll_row(placed.label, placed.control, placed.trailing, strip_view.is_some());
-    let cut = crate::contract::run::cut_by_scroll_view(env, row);
+    let cut = crate::contract::run::cut_by_scroll_view(&kids, env, row);
     if cut {
         kids.set_clip_rect(Rect::NOTHING);
     }
@@ -359,7 +359,7 @@ fn show(ui: &mut Ui, env: &Env, input: &LabelIn<'_>, decided: Decided, trailing:
 /// Lets a caption or its trailing content ask to reveal the same strip row as the control.
 fn show_strip_row<R>(ui: &mut Ui, view: Option<crate::runtime::lazy::View>, row: Rect, show: impl FnOnce(&mut Ui) -> R) -> R {
     let Some(view) = view else { return show(ui) };
-    let env = Env::of(ui).derive_local(|scoped| scoped.hold_strip_row(view, row));
+    let env = Env::of(ui).derive_local(|scoped| scoped.hold_strip_row(view, view.rect_from(ui, row)));
     Env::run_in(ui, env, show)
 }
 
@@ -488,14 +488,14 @@ fn flow_leaf_row<C: Show>(
                 scoped.inside_label = Some(inside as crate::runtime::env::Held);
             }
             if let Some(view) = strip_view {
-                scoped.hold_strip_row(view, row);
+                scoped.hold_strip_row(view, view.rect_from(ui, row));
             }
         })
     });
     let installed = inside.clone().map(|inside| Env::install_for(ui, inside));
     // Judge the control and its label as one scroll member, as the label step did.
     let shown_clip = ui.clip_rect();
-    let cut = !ui.is_sizing_pass() && crate::contract::run::scroll_member(ui.ctx(), &env, row, false);
+    let cut = !ui.is_sizing_pass() && crate::contract::run::scroll_member(ui, &env, row, false);
     if cut {
         ui.set_clip_rect(Rect::NOTHING);
     }

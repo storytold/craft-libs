@@ -1,18 +1,22 @@
 //! A screen reader's Scroll Into View shows its node and leaves keyboard focus where it was; a Focus request moves it.
 
-use craft_behavior::{DisplayOrder, ItemSource, Selection};
+use craft_behavior::{CanvasTransform, DisplayOrder, ItemSource, Selection};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{
-    Bind, FieldLayout, Props as _, Role, STRIP_BACK, STRIP_FORWARD, Scroll, Show as _, ShowCollection as _, ShowContainer as _, SideLabel,
+    Bind, Common, Component, ContainerProps, Cx, FieldLayout, MeasureCx, Props as _, Role, STRIP_BACK, STRIP_FORWARD, Scroll, Show as _,
+    ShowCollection as _, ShowContainer as _, SideLabel,
 };
 use craft_ui::form::SliderField;
 use craft_ui::layout_components::Stack;
 use craft_ui::list::{List, ListRow};
+use craft_ui::style::StyleCx;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::layout::Block;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::NumberField;
-use egui::{Id, Key, Modifiers, Rect, Vec2};
+use craft_ui_test_kit::body::Slab;
+use craft_ui_test_kit::contract::PlainStyle;
+use egui::{Id, Key, Modifiers, Rect, Response, Vec2};
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -190,9 +194,390 @@ fn strip_field() -> Fixture {
 }
 
 fn paints_caption(fixture: &mut Fixture) -> bool {
+    paints_text(fixture, CAPTION)
+}
+
+fn paints_text(fixture: &mut Fixture, text: &str) -> bool {
     fixture.frame_clipped_shapes().iter().any(|(clip, shape)| {
         clip.is_positive()
             && clip.intersects(shape.visual_bounding_rect())
-            && matches!(shape, egui::Shape::Text(text) if text.galley.job.text.starts_with(CAPTION))
+            && matches!(shape, egui::Shape::Text(shape) if shape.galley.job.text.starts_with(text))
     })
+}
+
+#[trial]
+fn an_inert_strip_row_does_not_clip_the_next_button() {
+    let mut fixture = Fixture::new(|ui| {
+        Stack::new().fill_width().room_height(120.0).show(ui, |ui, _| {
+            Stack::new().fill_width().scroll(Scroll::vertical().strips()).show(ui, |ui, _| {
+                Block::new(Vec2::new(100.0, 200.0)).show(ui);
+                Block::new(Vec2::new(0.0, 60.0)).show(ui);
+                Button::new("After inert row").show(ui);
+                Block::new(Vec2::new(100.0, 200.0)).show(ui);
+            });
+        });
+    });
+    fixture.room(Vec2::new(300.0, 220.0)).settle();
+    assert!(!paints_text(&mut fixture, "After inert row"));
+    let button = fixture.by_label("After inert row").expect("the button's node");
+    fixture.access(AccessActionKind::ScrollIntoView, &button).settle();
+    assert!(paints_text(&mut fixture, "After inert row"), "the preceding row must leave the button's clip intact");
+}
+
+#[trial]
+fn an_ordinary_strip_row_is_cut_where_its_body_paints_it() {
+    transformed_strip_rows(false);
+}
+
+#[trial]
+fn a_labelled_strip_row_is_cut_where_its_body_paints_it() {
+    transformed_strip_rows(true);
+}
+
+#[trial]
+fn a_panned_strip_row_is_cut_during_measurement_and_layout() {
+    use craft_ui::contract::Sizing;
+    use craft_ui::testing::layout::in_region;
+
+    let id = Id::NULL.with("strip view");
+    let pan = Rc::new(Cell::new(Vec2::ZERO));
+    let offset = Rc::clone(&pan);
+    let clips = Rc::new(Cell::new((None, None)));
+    let observed = Rc::clone(&clips);
+    let mut fixture = Fixture::new(move |ui| {
+        // Change the room with the pan to force a new measurement of the body.
+        let width = if offset.get() == Vec2::ZERO { 240.0 } else { 220.0 };
+        let area = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(width, 140.0));
+        in_region(ui, area, |ui| {
+            let props = ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical().strips());
+            Slab::new(props).id(id).show(ui, |ui, _| {
+                let body = ContainerProps::new().transform(CanvasTransform::new(1.0, offset.get()));
+                Slab::new(body).show(ui, |ui, cx| {
+                    Block::new(Vec2::new(10.0, 60.0)).show(ui);
+                    cx.labelled_with(
+                        ui,
+                        "field",
+                        "Panning caption".into(),
+                        SideLabel::new().layout(FieldLayout::Beside),
+                        Button::new("Panning control"),
+                        StripLabelSample { common: Common::new(), clips: &observed },
+                    );
+                    Block::new(Vec2::new(10.0, 300.0)).show(ui);
+                });
+            });
+        });
+    });
+    fixture.room(Vec2::new(300.0, 220.0)).settle();
+    assert!(paints_text(&mut fixture, "Panning caption"));
+    let row = fixture.by_label("Panning caption").expect("the labeled row's node");
+    let edge = fixture.part_rect(id, STRIP_BACK).expect("the upper strip").bottom();
+    pan.set(Vec2::new(0.0, edge - row.rect.center().y));
+    clips.set((None, None));
+    assert!(!paints_text(&mut fixture, "Panning caption"), "the upper strip crosses the row");
+    let (measured_cut, laid_out_cut) = clips.get();
+    assert_eq!(laid_out_cut, Some(true), "layout cuts the row on the first pass after the pan");
+    assert_eq!(measured_cut, laid_out_cut, "measurement should make the same cut decision as layout on that pass");
+}
+
+#[derive(Component)]
+struct StripLabelSample<'a> {
+    #[common]
+    common: Common,
+    clips: &'a Cell<(Option<bool>, Option<bool>)>,
+}
+
+impl Component for StripLabelSample<'_> {
+    const ROLE: Role = Role::None;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: StripLabelSampleStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        if cx.ui.ctx().current_pass_index() == 0 {
+            // The label sizes its sample again under the clip it chose for the whole row.
+            let cut = Some(cx.ui.clip_rect() == Rect::NOTHING);
+            let (measured, laid_out) = self.clips.get();
+            self.clips.set(if cx.ui.is_sizing_pass() { (cut, laid_out) } else { (measured, cut) });
+        }
+        Vec2::splat(12.0)
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+fn transformed_strip_rows(labelled: bool) {
+    for (scale, offset) in [(1.0, 0.0), (1.0, -116.0), (0.75, -86.0)] {
+        let mut fixture = Fixture::new(move |ui| {
+            Stack::new().fill_width().room_height(120.0).show(ui, |ui, _| {
+                Stack::new().fill_width().scroll(Scroll::vertical().strips()).show(ui, |ui, _| {
+                    let body = ContainerProps::new();
+                    let body = if offset == 0.0 { body } else { body.transform(CanvasTransform::new(scale, Vec2::new(0.0, offset))) };
+                    Slab::new(body).show(ui, |ui, cx| {
+                        if offset != 0.0 {
+                            Block::new(Vec2::new(10.0, 120.0)).show(ui);
+                        }
+                        if labelled {
+                            cx.labelled(
+                                ui,
+                                "field",
+                                "Visible caption".into(),
+                                SideLabel::new().layout(FieldLayout::Beside),
+                                Button::new("Visible button"),
+                            );
+                        } else {
+                            Button::new("Visible button").show(ui);
+                        }
+                        Block::new(Vec2::new(10.0, 100.0)).show(ui);
+                        Button::new("Outside button").show(ui);
+                        Block::new(Vec2::new(10.0, 100.0)).show(ui);
+                    });
+                });
+            });
+        });
+        fixture.room(Vec2::new(300.0, 220.0)).settle();
+        assert!(paints_text(&mut fixture, "Visible button"), "control at scale {scale}, offset {offset}");
+        if labelled {
+            assert!(paints_text(&mut fixture, "Visible caption"), "caption at scale {scale}, offset {offset}");
+        }
+        assert!(!paints_text(&mut fixture, "Outside button"), "row beyond the view at scale {scale}, offset {offset}");
+    }
+}
+
+#[trial]
+fn scroll_into_view_on_a_transformed_descendant_reveals_its_enclosing_strip_row() {
+    reveal_transformed_descendant(AccessActionKind::ScrollIntoView);
+}
+
+#[trial]
+fn focusing_a_transformed_descendant_reveals_its_enclosing_strip_row() {
+    reveal_transformed_descendant(AccessActionKind::Focus);
+}
+
+fn reveal_transformed_descendant(action: AccessActionKind) {
+    for (scale, offset) in [(1.0, 0.0), (1.0, -8.0), (0.75, -8.0)] {
+        let mut fixture = Fixture::new(move |ui| {
+            Stack::new().fill_width().room_height(140.0).show(ui, |ui, _| {
+                Stack::new().fill_width().scroll(Scroll::vertical().strips()).show(ui, |ui, _| {
+                    Block::new(Vec2::new(80.0, 200.0)).show(ui);
+                    let labelled = ContainerProps::new().label(SideLabel::new().layout(FieldLayout::Above));
+                    Slab::new(labelled).label(CAPTION).show(ui, |ui, _| {
+                        let body = ContainerProps::new();
+                        let body = if offset == 0.0 { body } else { body.transform(CanvasTransform::new(scale, Vec2::new(0.0, offset))) };
+                        Slab::new(body).show(ui, |ui, _| {
+                            Block::new(Vec2::new(80.0, 12.0)).show(ui);
+                            Button::new("Nested button").show(ui);
+                        });
+                    });
+                    Block::new(Vec2::new(80.0, 200.0)).show(ui);
+                });
+            });
+        });
+        fixture.room(Vec2::new(300.0, 220.0)).settle();
+        let button = fixture.by_label("Nested button").expect("the descendant's node");
+        assert!(!paints_caption(&mut fixture));
+        fixture.access(action, &button).settle();
+        assert!(paints_caption(&mut fixture), "{action:?} reveals the caption at scale {scale}, offset {offset}");
+        assert!(paints_text(&mut fixture, "Nested button"), "{action:?} reveals the button at scale {scale}, offset {offset}");
+    }
+}
+
+#[trial]
+fn a_retained_strip_row_rechecks_visibility_when_the_view_moves() {
+    use craft_ui::contract::{MemoView, Sizing};
+    use craft_ui::testing::layout::in_region;
+
+    let id = Id::NULL.with("moving strip view");
+    let top = Rc::new(Cell::new(0.0));
+    let offset = Rc::clone(&top);
+    let fixed = Rect::from_min_size(egui::pos2(20.0, 70.0), Vec2::new(180.0, 50.0));
+    let mut fixture = Fixture::new(move |ui| {
+        let area = Rect::from_min_size(egui::pos2(0.0, offset.get()), Vec2::new(240.0, 140.0));
+        in_region(ui, area, |ui| {
+            let props = ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical().strips());
+            Slab::new(props).id(id).show(ui, |ui, _| {
+                in_region(ui, fixed, |ui| {
+                    ui.set_clip_rect(fixed);
+                    MemoView::new("fixed row", (), |_: &mut (), ui: &mut egui::Ui| {
+                        Button::new("Retained row").show(ui);
+                    })
+                    .show(ui);
+                });
+                Block::new(Vec2::new(100.0, 300.0)).show(ui);
+            });
+        });
+    });
+    fixture.room(Vec2::new(300.0, 260.0)).settle();
+    assert!(paints_text(&mut fixture, "Retained row"));
+    let row = fixture.by_label("Retained row").expect("the row's node");
+    let back = fixture.part_rect(id, STRIP_BACK).expect("the upper strip");
+    top.set((row.rect.center().y - back.bottom()).round());
+    fixture.settle();
+    assert!(!paints_text(&mut fixture, "Retained row"), "the upper strip now crosses the retained row");
+    top.set(0.0);
+    fixture.settle();
+    assert!(paints_text(&mut fixture, "Retained row"), "the row returns when the view includes it again");
+}
+
+#[trial]
+fn a_retained_strip_row_rechecks_visibility_when_its_layer_pans() {
+    retained_member_after_pan(false, false);
+}
+
+#[trial]
+fn a_retained_bar_member_rechecks_visibility_when_its_layer_pans() {
+    retained_member_after_pan(true, true);
+}
+
+#[trial]
+fn an_ordinary_horizontal_memo_replays_when_its_layer_pans() {
+    retained_member_after_pan(true, false);
+}
+
+fn retained_member_after_pan(horizontal: bool, bar: bool) {
+    use craft_ui::contract::{InBar, MemoView, Sizing};
+    use craft_ui::runtime::env::with_env;
+    use craft_ui::testing::layout::in_region;
+    use craft_ui::testing::{MemoRun, last_pass_memo_runs};
+
+    let id = Id::NULL.with("fixed scroll view");
+    let pan = Rc::new(Cell::new(1.0));
+    let offset = Rc::clone(&pan);
+    let width = Rc::new(Cell::new(240.0));
+    let view_width = Rc::clone(&width);
+    let axis = if horizontal { Vec2::X } else { Vec2::Y };
+    let scroll = if horizontal { Scroll::horizontal() } else { Scroll::vertical().strips() };
+    let fixed = Rect::from_min_size(egui::pos2(20.0, 70.0), Vec2::new(180.0, 50.0));
+    let mut fixture = Fixture::new(move |ui| {
+        let area = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(view_width.get(), 140.0));
+        in_region(ui, area, |ui| {
+            let props = ContainerProps::new().sizing(Sizing::Fill).scroll(scroll);
+            Slab::new(props).id(id).show(ui, |ui, _| {
+                let body = ContainerProps::new().transform(CanvasTransform::new(1.0, axis * offset.get()));
+                Slab::new(body).show(ui, |ui, _| {
+                    in_region(ui, fixed, |ui| {
+                        // Hold the local room and clip steady while the layer or view edge moves.
+                        ui.set_clip_rect(fixed);
+                        MemoView::new("panning member", bar, |bar: &mut bool, ui: &mut egui::Ui| {
+                            // The bar scope can start inside the recording.
+                            with_env(
+                                ui,
+                                |overrides| {
+                                    overrides.values.set(InBar(*bar));
+                                },
+                                |ui| {
+                                    Button::new("Panning member").show(ui);
+                                },
+                            );
+                        })
+                        .show(ui);
+                    });
+                    Block::new(Vec2::splat(100.0) + axis * 200.0).show(ui);
+                });
+            });
+        });
+    });
+    fixture.room(Vec2::new(300.0, 260.0)).settle();
+    let member = fixture.by_label("Panning member").expect("the member's node");
+    let cut = if horizontal {
+        -member.rect.center().x
+    } else {
+        fixture.part_rect(id, STRIP_BACK).expect("the upper strip").bottom() - member.rect.center().y
+    };
+    fixture.ctx().disable_accesskit();
+    fixture.settle();
+    assert!(paints_text(&mut fixture, "Panning member"));
+    let expected = if horizontal && !bar { MemoRun::Replayed } else { MemoRun::Ran };
+    assert!(last_pass_memo_runs(fixture.ctx()).iter().any(|(_, _, run)| *run == expected), "the unchanged member is {expected:?}");
+
+    if horizontal && !bar {
+        pan.set(pan.get() + 8.0);
+        assert!(paints_text(&mut fixture, "Panning member"), "the panned member is still visible");
+        assert!(
+            last_pass_memo_runs(fixture.ctx()).iter().any(|(_, _, run)| *run == MemoRun::Replayed),
+            "an ordinary horizontal member replays after its layer pans"
+        );
+        width.set(width.get() - 8.0);
+        assert!(paints_text(&mut fixture, "Panning member"), "the ordinary member is still visible after resizing");
+        assert!(
+            last_pass_memo_runs(fixture.ctx()).iter().any(|(_, _, run)| *run == MemoRun::Replayed),
+            "an ordinary horizontal member replays after the viewport resizes"
+        );
+        return;
+    }
+
+    pan.set(pan.get() + cut.round());
+    fixture.settle();
+    assert!(!paints_text(&mut fixture, "Panning member"), "the view edge now crosses the retained member");
+
+    pan.set(1.0);
+    fixture.settle();
+    assert!(paints_text(&mut fixture, "Panning member"), "the whole member returns when its layer pans back");
+
+    if bar {
+        pan.set(pan.get() + (width.get() - member.rect.center().x).round());
+        fixture.settle();
+        assert!(!paints_text(&mut fixture, "Panning member"), "the right edge now crosses the retained member");
+
+        let narrow = width.get();
+        width.set(narrow + member.rect.width());
+        fixture.settle();
+        assert!(paints_text(&mut fixture, "Panning member"), "widening the viewport reveals the whole member without panning");
+
+        width.set(narrow);
+        fixture.settle();
+        assert!(!paints_text(&mut fixture, "Panning member"), "narrowing the viewport hides the partial member again");
+    }
+}
+
+#[trial]
+fn a_moved_memo_reruns_to_clip_a_member_in_a_scaled_viewport() {
+    use craft_ui::contract::{InBar, MemoView, Sizing};
+    use craft_ui::runtime::env::with_env;
+    use craft_ui::testing::{MemoRun, last_pass_memo_runs};
+    use egui::{LayerId, UiBuilder, emath::TSTransform, pos2};
+
+    let offset = Rc::new(Cell::new(0.0));
+    let moved = Rc::clone(&offset);
+    let mut fixture = Fixture::new(move |ui| {
+        let offset = moved.get();
+        let member_layer = ui.layer_id();
+        let view_layer = LayerId::new(member_layer.order, ui.scope_id().with("scaled viewport"));
+        ui.ctx().set_transform_layer(view_layer, TSTransform::from_scaling(2.0));
+        let view_room = Rect::from_min_size(pos2(40.0 + offset, 0.0), Vec2::new(160.0, 100.0));
+        let mut view = ui.new_child(UiBuilder::new().id_salt("viewport").layer_id(view_layer).max_rect(view_room));
+        view.set_clip_rect(view_room);
+        let props = ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::horizontal());
+        Slab::new(props).show(&mut view, |ui, _| {
+            // The viewport moves twice as far on screen as the memo, though both move by the same local offset.
+            let room = Rect::from_min_size(pos2(84.0 + offset, 70.0), Vec2::new(180.0, 50.0));
+            let mut member = ui.new_child(UiBuilder::new().id_salt("member").layer_id(member_layer).max_rect(room));
+            member.set_clip_rect(room);
+            with_env(
+                &mut member,
+                |overrides| {
+                    overrides.values.set(InBar(true));
+                },
+                |ui| {
+                    MemoView::new("scaled viewport member", (), |_, ui| {
+                        Button::new("Scaled viewport member").show(ui);
+                    })
+                    .show(ui);
+                },
+            );
+            Block::new(Vec2::new(300.0, 40.0)).show(ui);
+        });
+    });
+    fixture.room(Vec2::new(500.0, 240.0));
+    fixture.ctx().disable_accesskit();
+    fixture.settle();
+    assert!(paints_text(&mut fixture, "Scaled viewport member"), "the whole member paints before the move");
+
+    offset.set(10.0);
+    assert!(!paints_text(&mut fixture, "Scaled viewport member"), "the viewport edge clips the member after the move");
+    assert!(last_pass_memo_runs(fixture.ctx()).iter().any(|(_, _, run)| *run == MemoRun::Ran), "the moved memo reruns");
 }

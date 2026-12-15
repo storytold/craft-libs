@@ -218,6 +218,9 @@ pub(crate) fn show_body_layer<R>(ctx: &Context, body_layer: BodyLayer, body: imp
     ctx.set_sublayer(parent, layer);
     crate::runtime::overlay::note_sublayer(ctx, layer, parent);
     let shown = transform.inverse() * clip;
+    let visible = shown.is_positive();
+    // A clipped-out body still registers its descendants for reveal. Keep the area finite even when its clip is empty.
+    let area = if visible { shown } else { Rect::from_min_size(at, Vec2::ZERO) };
     // The area sits where the body shows (its clip, anywhere in the layer's space for a view far from the document's
     // origin): egui senses an area's background over its rect, and that widget, topmost under the pointer, hides every
     // widget of the layers below. The body itself starts at its own top left.
@@ -225,12 +228,13 @@ pub(crate) fn show_body_layer<R>(ctx: &Context, body_layer: BodyLayer, body: imp
         .fade_in(false)
         .order(layer.order)
         .pivot(egui::Align2::LEFT_TOP)
-        .fixed_pos(shown.min)
+        .fixed_pos(area.min)
         .constrain(false)
+        .interactable(visible)
         .sense(egui::Sense::hover())
         .show(ctx, |ui| {
-            ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(at, shown.size())), |ui| {
-                if let Some(forward) = forward {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(at, area.size())), |ui| {
+                if let Some(forward) = forward.filter(|forward| forward.rect.is_positive()) {
                     let id = crate::runtime::memory::sub(forward.root, "transform");
                     ui.interact(transform.inverse() * forward.rect, id, forward.sense);
                     super::access::hide(ctx, id);
@@ -245,10 +249,39 @@ pub(crate) fn show_body_layer<R>(ctx: &Context, body_layer: BodyLayer, body: imp
     // egui finds a layer under the pointer by its area's rect, which it sizes from the content: the area takes the
     // clip as its rect, so the layer is found exactly where it shows.
     if let Some(state) = egui::AreaState::load(ctx, layer.id) {
-        let state = egui::AreaState { pivot_pos: Some(shown.min), pivot: egui::Align2::LEFT_TOP, size: Some(shown.size()), ..state };
+        let state = egui::AreaState { pivot_pos: Some(area.min), pivot: egui::Align2::LEFT_TOP, size: Some(area.size()), ..state };
         ctx.memory_mut(|memory| memory.areas_mut().set_state(layer, state));
     }
     inner
+}
+
+#[cfg(feature = "suite")]
+#[crate::testing::trial]
+fn a_fully_clipped_transformed_body_lets_the_layer_below_take_the_pointer() {
+    let ctx = super::fixture::bare_context();
+    let parent = LayerId::new(Order::Middle, crate::runtime::egui::memory::unique("under the body"));
+    let layer = body_layer(parent, crate::runtime::egui::memory::unique("clipped body"));
+    let at = Pos2::new(20.0, 30.0);
+    let transform = TSTransform::new(Vec2::new(30.0, 40.0), 2.0);
+    let point = transform * at;
+    let visible = Rect::from_center_size(point, Vec2::splat(40.0));
+    for (clip, expected) in [(visible, layer), (Rect::NOTHING, parent), (visible, layer)] {
+        for _ in 0..2 {
+            let mut ran = false;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |_| {
+                egui::Area::new(parent.id).order(parent.order).fixed_pos(visible.min).show(&ctx, |ui| {
+                    ui.set_min_size(visible.size());
+                });
+                show_body_layer(&ctx, BodyLayer { parent, layer, transform, at, clip, forward: None }, |_| {
+                    ran = true;
+                });
+            });
+            output.textures_delta.clear();
+            assert!(ran, "the body's descendants can still register reveal targets");
+        }
+        assert_eq!(ctx.layer_id_at(point), Some(expected), "hit testing at the transformed body origin with clip {clip:?}");
+        assert_eq!(layers_under(&ctx, point, None).first(), Some(&expected), "the runtime's layer lookup agrees");
+    }
 }
 
 /// Runs `body` once: in the body layer `layer` when there is one (`show_body_layer`), else in `ui`.
