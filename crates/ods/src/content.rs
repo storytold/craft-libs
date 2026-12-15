@@ -457,8 +457,12 @@ impl Import<'_> {
 }
 
 /// Bytes of text a kept cell is charged: every string it holds (displayed text, value, formula,
-/// style and currency), since each repeat of the cell is a copy of all of them.
+/// style and currency), since each repeat of the cell is a copy of all of them. A blank cell is
+/// not stored (a merged one keeps only its range), so it costs nothing.
 fn charged(cell: &Cell) -> u64 {
+    if cell.is_blank() {
+        return 0;
+    }
     let strings = [&cell.raw, &cell.formula, &cell.style, &cell.currency];
     strings.iter().map(|s| s.as_ref().map_or(0, String::len)).fold(cell.text.len(), usize::saturating_add) as u64
 }
