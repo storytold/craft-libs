@@ -512,8 +512,12 @@ impl<'a> ValueLine<'a> {
             && start.button == PointerButton::Primary
         {
             let at = axis.format.rate.snap_nearest(axis.tick_at(start.origin.x, self.band.left()));
-            let position = self.position_of(start.origin.y);
-            events.edit = Some(EditEvent::set(Mixed::Same(ValueLineEdit::DeleteKey { at }), ValueLineEdit::AddKey { at, position }, label(), None));
+            // A click near a key can snap to its frame. DeleteKey is only a valid inverse if this edit creates a new key.
+            if keys.binary_search_by_key(&at, |key| key.at).is_err() {
+                let position = self.position_of(start.origin.y);
+                events.edit =
+                    Some(EditEvent::set(Mixed::Same(ValueLineEdit::DeleteKey { at }), ValueLineEdit::AddKey { at, position }, label(), None));
+            }
         }
         if let Some(press) = cx.part_if_declared(self.line_part()).map(|result| result.press)
             && press.phase.start().is_some_and(|start| start.button == PointerButton::Primary)

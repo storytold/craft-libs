@@ -553,3 +553,22 @@ fn a_click_beside_a_key_does_not_add_a_second_key_on_the_same_frame() {
     let edits = sets(&seen.borrow());
     assert!(matches!(edits.as_slice(), [ValueLineEdit::AddKey { at, .. }] if *at == seconds(3.0) + FrameRate::FPS_24.tick_of(1)), "{edits:?}");
 }
+
+#[trial]
+fn a_pen_click_beside_a_track_key_does_not_add_a_second_key_on_the_same_frame() {
+    let (mut fixture, model, seen) = panel_at(TimeView::new(seconds(6.9), 2400.0));
+    // Past the clip, where the track's band takes the click.
+    model.borrow_mut().keys.push(ValueKey::new(seconds(7.0), LEVEL));
+    model.borrow_mut().redraw();
+    model.borrow_mut().on_track = true;
+    seen.borrow_mut().tool = TimelineTool::Pen;
+    fixture.settle();
+    let key = fixture.by_label("Track volume 00:00:07:00").expect("the track key in view").rect.center();
+    // At 24 fps a frame spans 100 points. Miss the key handle and the line but snap back to the key's frame.
+    fixture.click_at(key + vec2(24.0, -8.0));
+    assert!(sets(&seen.borrow()).is_empty(), "occupied frame: {:?}", sets(&seen.borrow()));
+    fixture.click_at(key + vec2(100.0, -8.0));
+    let edits = sets(&seen.borrow());
+    assert!(matches!(edits.as_slice(), [ValueLineEdit::AddKey { at, .. }] if *at == seconds(7.0) + FrameRate::FPS_24.tick_of(1)), "{edits:?}");
+    assert_eq!(model.borrow().keys.len(), 4);
+}
