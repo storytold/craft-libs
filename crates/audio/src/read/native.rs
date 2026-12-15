@@ -1601,16 +1601,16 @@ mod stream_end_tests {
         [part(0xA000_0000), item, part(0x8000_0000)].concat()
     }
 
-    /// The decoded audio, and how the stream ends.
-    fn read(file: &[u8]) -> (usize, u64, crate::StreamEnd) {
-        let (info, buf) = decode(file, None).unwrap();
-        (buf.frames(), info.damaged, info.stream_end.unwrap())
+    /// The decoded audio, and how the stream ends; `None` when it does not decode or say.
+    fn read(file: &[u8]) -> Option<(usize, u64, crate::StreamEnd)> {
+        let (info, buf) = decode(file, None).ok()?;
+        Some((buf.frames(), info.damaged, info.stream_end?))
     }
 
     #[test]
     fn an_intact_stream_ends_with_its_last_frame() {
         let file = stream();
-        let (_, damaged, end) = read(&file);
+        let (_, damaged, end) = read(&file).unwrap();
         assert_eq!((end.tail, end.frames_end, end.tags_start, damaged), (StreamTail::Empty, file.len() as u64, file.len() as u64, 0));
     }
 
@@ -1619,9 +1619,9 @@ mod stream_end_tests {
     #[test]
     fn a_stream_cut_inside_its_last_frame_reports_the_cut_frame() {
         let whole = stream();
-        let (whole_frames, ..) = read(&whole);
+        let (whole_frames, ..) = read(&whole).unwrap();
         for file in [whole[..whole.len() - 160].to_vec(), [&whole[..whole.len() - 160], &id3v1()[..]].concat()] {
-            let (frames, damaged, end) = read(&file);
+            let (frames, damaged, end) = read(&file).unwrap();
             assert!(frames < whole_frames && damaged == 0);
             let StreamTail::CutShortFrame { declared, available } = end.tail else { panic!("{:?}", end.tail) };
             assert!(available < declared, "{declared} {available}");
@@ -1635,7 +1635,7 @@ mod stream_end_tests {
     #[test]
     fn bytes_after_the_last_frame_are_told_apart() {
         let audio = stream();
-        let (audio_frames, ..) = read(&audio);
+        let (audio_frames, ..) = read(&audio).unwrap();
         let cases = [
             (vec![0; 4096], vec![], StreamTail::Zeros),
             (vec![], id3v1(), StreamTail::Empty),
@@ -1646,7 +1646,7 @@ mod stream_end_tests {
         ];
         for (gap, tags, tail) in cases {
             let file = [&audio[..], &gap, &tags].concat();
-            let (frames, damaged, end) = read(&file);
+            let (frames, damaged, end) = read(&file).unwrap();
             assert_eq!((frames, damaged), (audio_frames, 0), "{tail:?}, {} tag bytes", tags.len());
             assert_eq!(end.tail, tail, "{} gap bytes, {} tag bytes", gap.len(), tags.len());
             assert_eq!(
