@@ -1818,6 +1818,7 @@ dependencies = [
  "craft-image-codecs",
  "craft-imaging",
  "craft-indd",
+ "craft-ink",
  "craft-ipc",
  "craft-ipp",
  "craft-java-class",
@@ -3250,6 +3251,15 @@ name = "craft-indd"
 version = "0.1.0"
 dependencies = [
  "indd",
+]
+
+[[package]]
+name = "craft-ink"
+version = "0.1.0"
+dependencies = [
+ "craft-xml",
+ "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
