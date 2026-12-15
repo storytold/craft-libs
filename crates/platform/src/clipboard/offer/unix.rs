@@ -24,6 +24,7 @@ use super::{Plan, Primary, arboard_write};
 use crate::clipboard::convert::{FILE_LIST_BYTES, uri_list};
 use crate::clipboard::facade::hash_bytes;
 use crate::clipboard::reopen::{Asker, Reopen};
+use crate::clipboard::types::is_custom;
 use crate::clipboard::types::{
     BITMAP, ClipboardError, ClipboardImage, EMF, EPS, GNOME_COPIED_FILES, HTML, MATHML, PDF, PNG, PORTAL_FILE_TRANSFER, RGBA8, RTF, SVG, TEXT,
     URI_LIST,
@@ -155,7 +156,7 @@ pub(super) struct State {
     x11: Reopen<x11::Targets>,
     content: Reopen<x11::Reader>,
     comparison: Reopen<x11::Reader>,
-    alternatives: std::collections::HashMap<String, Reopen<x11::Reader>>,
+    alternatives: std::collections::VecDeque<(String, Reopen<x11::Reader>)>,
     read_end: Option<Instant>,
     first_target: Option<String>,
     mark: Mark,
@@ -172,7 +173,7 @@ impl State {
             x11: Reopen::new(&X11_LOGGED).named("the X11 connection for the clipboard's formats"),
             content: Reopen::new(&X11_CONTENT_LOGGED).named("the X11 connection for clipboard content"),
             comparison: Reopen::new(&X11_COMPARE_LOGGED).named("the X11 connection for clipboard comparison"),
-            alternatives: std::collections::HashMap::new(),
+            alternatives: std::collections::VecDeque::new(),
             read_end: None,
             first_target: None,
             mark: Mark::Nothing,
@@ -196,12 +197,24 @@ impl State {
         if self.first_target.is_none() {
             self.first_target = Some(target.to_owned());
         }
+        const MAX_ALTERNATIVE_READERS: usize = 16;
         let cache = if self.first_target.as_deref() == Some(target) {
             &mut self.content
+        } else if let Some(idx) = self.alternatives.iter().position(|(key, _)| key == target) {
+            if idx + 1 < self.alternatives.len()
+                && let Some(entry) = self.alternatives.remove(idx)
+            {
+                self.alternatives.push_back(entry);
+            }
+            let last = self.alternatives.len().saturating_sub(1);
+            &mut self.alternatives[last].1
         } else {
-            self.alternatives
-                .entry(target.to_owned())
-                .or_insert_with(|| Reopen::new(&X11_CONTENT_LOGGED).named("the X11 connection for clipboard content"))
+            if self.alternatives.len() >= MAX_ALTERNATIVE_READERS {
+                self.alternatives.pop_front();
+            }
+            self.alternatives.push_back((target.to_owned(), Reopen::new(&X11_CONTENT_LOGGED).named("the X11 connection for clipboard content")));
+            let last = self.alternatives.len().saturating_sub(1);
+            &mut self.alternatives[last].1
         };
         x11::read_until(cache, target, limit, end)
     }
@@ -319,7 +332,8 @@ pub(super) fn offered_has(offered: &[String], mime: &str, data_device: bool) -> 
         BITMAP | RGBA8 | PNG => any(&[PNG]),
         // GNOME Files' own list and Flatpak FileTransfer portal keys read as copied files too.
         URI_LIST => any(&[URI_LIST, GNOME_COPIED_FILES, PORTAL_FILE_TRANSFER]),
-        _ => false,
+        // An app's own type is on offer under its own name.
+        _ => is_custom(mime) && any(&[mime]),
     }
 }
 
@@ -379,6 +393,10 @@ pub(in crate::clipboard) struct Offered {
 }
 
 fn data_control_types(state: &mut State) -> Option<Vec<String>> {
+    data_control_types_with_limit(state, true)
+}
+
+fn data_control_types_with_limit(state: &mut State, truncate: bool) -> Option<Vec<String>> {
     std::env::var_os("WAYLAND_DISPLAY")?;
     if state.data_control == Some(false) {
         return None;
@@ -386,7 +404,7 @@ fn data_control_types(state: &mut State) -> Option<Vec<String>> {
     match get_mime_types_ordered(ClipboardType::Regular, Seat::Unspecified) {
         Ok(types) => {
             state.data_control = Some(true);
-            Some(limit_types(types))
+            Some(if truncate { limit_types(types) } else { types })
         }
         // Nothing is copied.
         Err(paste::Error::NoSeats | paste::Error::ClipboardEmpty | paste::Error::NoMimeType) => {
@@ -406,13 +424,17 @@ fn data_control_types(state: &mut State) -> Option<Vec<String>> {
 }
 
 fn resolve_wayland(state: &mut State) -> Option<(WaylandBackend, Vec<String>)> {
-    if let Some(types) = data_control_types(state) {
+    resolve_wayland_with_limit(state, true)
+}
+
+fn resolve_wayland_with_limit(state: &mut State, truncate: bool) -> Option<(WaylandBackend, Vec<String>)> {
+    if let Some(types) = data_control_types_with_limit(state, truncate) {
         return Some((WaylandBackend::DataControl, types));
     }
     #[cfg(target_os = "linux")]
     if let Some(wl) = state.wayland_clipboard() {
         return match wl.formats() {
-            Ok(types) => Some((WaylandBackend::DataDevice(wl), limit_types(types))),
+            Ok(types) => Some((WaylandBackend::DataDevice(wl), if truncate { limit_types(types) } else { types })),
             Err(error) => {
                 log::debug!("Wayland wl_data_device formats failed: {error}");
                 None
@@ -438,6 +460,11 @@ pub(super) fn uses_data_device(state: &mut State) -> bool {
 /// or `wl_data_device` backend, where X11 answers.
 fn wayland_types(state: &mut State) -> Option<Vec<String>> {
     resolve_wayland(state).map(|(_, types)| types)
+}
+
+/// Unbounded Wayland offer MIME types for looking up an explicitly requested format.
+fn wayland_types_unbounded(state: &mut State) -> Option<Vec<String>> {
+    resolve_wayland_with_limit(state, false).map(|(_, types)| types)
 }
 
 /// The first [`MAX_TYPES`] of a Wayland offer's `types`, followed by the file-list and owner
@@ -494,7 +521,7 @@ fn encode_png(pixels: &ClipboardImage) -> Result<Vec<u8>, ClipboardError> {
 }
 
 /// A Wayland offer's MIME types with their bytes, in the order offered.
-type WaylandOffer = Vec<(&'static str, Vec<u8>)>;
+type WaylandOffer<'a> = Vec<(&'a str, Vec<u8>)>;
 
 /// The plan as one Wayland offer with the owner marker, and the index of the first flavour
 /// written. A bitmap given as pixels only is encoded as PNG here, and a failed encoding is the
@@ -502,13 +529,17 @@ type WaylandOffer = Vec<(&'static str, Vec<u8>)>;
 /// the first of the text-like parts the offer holds (HTML, or for a non-picture copy RTF or
 /// MathML); a copy with none of these offers no plain text. `None` when the plan needs arboard
 /// (a file list) or offers nothing.
-pub(super) fn wayland_offer(plan: &Plan<'_>, owner: &[u8]) -> Result<Option<(usize, WaylandOffer)>, ClipboardError> {
+pub(super) fn wayland_offer<'a>(plan: &Plan<'a>, owner: &[u8]) -> Result<Option<(usize, WaylandOffer<'a>)>, ClipboardError> {
     build_wayland_offer(plan, owner, false)
 }
 
-pub(super) fn build_wayland_offer(plan: &Plan<'_>, owner: &[u8], include_files: bool) -> Result<Option<(usize, WaylandOffer)>, ClipboardError> {
+pub(super) fn build_wayland_offer<'a>(
+    plan: &Plan<'a>,
+    owner: &[u8],
+    include_files: bool,
+) -> Result<Option<(usize, WaylandOffer<'a>)>, ClipboardError> {
     let text = |part: &Option<super::Part<'_>>, mime: &'static str| part.as_ref().map(|part| (part.index, mime, part.text.as_bytes().to_vec()));
-    let parts: Vec<(usize, &'static str, Vec<u8>)> = match plan.primary() {
+    let parts: Vec<(usize, &str, Vec<u8>)> = match plan.primary() {
         Some(Primary::Picture) => {
             let Some(picture) = plan.picture.as_ref() else { return Ok(None) };
             let png = match picture.png {
@@ -530,7 +561,7 @@ pub(super) fn build_wayland_offer(plan: &Plan<'_>, owner: &[u8], include_files: 
     let Some(first) = parts.iter().map(|&(index, _, _)| index).min() else { return Ok(None) };
     let plain =
         [UTF8_TEXT, HTML, RTF, MATHML].iter().find_map(|&wanted| parts.iter().find(|&&(_, mime, _)| mime == wanted).map(|(_, _, data)| data.clone()));
-    let mut offer: WaylandOffer = parts.into_iter().map(|(_, mime, data)| (mime, data)).collect();
+    let mut offer: WaylandOffer<'a> = parts.into_iter().map(|(_, mime, data)| (mime, data)).collect();
     if let Some(plain) = plain {
         for alias in TEXT_ALIASES {
             if !offer.iter().any(|&(mime, _)| mime == alias) {
@@ -540,6 +571,14 @@ pub(super) fn build_wayland_offer(plan: &Plan<'_>, owner: &[u8], include_files: 
     }
     // SVG and PDF go beside the bitmap or the text, after them.
     offer.extend(plan.encoded.iter().map(|encoded| (encoded.mime, encoded.data.to_vec())));
+    // An app's own types go beside the rest, under their own names, before the marker.
+    let custom: WaylandOffer<'a> = plan
+        .custom
+        .iter()
+        .filter(|custom| !custom.mime.eq_ignore_ascii_case(OWNER_MIME) && !offer.iter().any(|&(mime, _)| mime.eq_ignore_ascii_case(custom.mime)))
+        .map(|custom| (custom.mime, custom.data.to_vec()))
+        .collect();
+    offer.extend(custom);
     offer.push((OWNER_MIME, owner.to_vec()));
     Ok(Some((first, offer)))
 }
@@ -885,9 +924,11 @@ pub(super) fn offered(state: &mut State) -> Offered {
 }
 
 /// [`offered`] for a content read: on X11 the targets are listed within the read's remaining
-/// budget, and not at all once its deadline has passed.
+/// budget, and not at all once its deadline has passed. On Wayland the whole list is kept, not
+/// the first [`MAX_TYPES`]: a read looks for one named type, and an app's own type may be offered
+/// past the cap.
 fn content_offered(state: &mut State) -> Offered {
-    if let Some((backend, formats)) = resolve_wayland(state) {
+    if let Some((backend, formats)) = resolve_wayland_with_limit(state, false) {
         return Offered { formats, data_device: backend.is_data_device(), wayland: true };
     }
     Offered { formats: state.content_targets().0, data_device: false, wayland: false }
@@ -900,6 +941,11 @@ pub(super) fn probe_offered(state: &mut State) -> Offered {
 
 pub(super) fn formats(state: &mut State) -> Vec<String> {
     offered_for(state, Asker::User).formats
+}
+
+/// The bytes of the custom type `mime`, read by the name the source offers it under, as [`encoded`] reads any type.
+pub(super) fn custom(state: &mut State, mime: &str, limit: u64, offered: &mut Option<Offered>) -> Result<Option<Vec<u8>>, ClipboardError> {
+    encoded(state, mime, limit, offered)
 }
 
 /// `None` for every type but [`URI_LIST`] on X11: [`encoded`] reads only a type that [`formats`]
@@ -915,6 +961,12 @@ pub(super) fn probe_holds_encoded(state: &mut State, mime: &str) -> Option<bool>
 }
 
 fn holds_encoded_for(state: &mut State, mime: &str, asker: Asker) -> Option<bool> {
+    // The cached offer keeps only the first types, but a direct read of a custom type searches them all.
+    if is_custom(mime)
+        && let Some(types) = wayland_types_unbounded(state)
+    {
+        return Some(offered_name(&types, mime).is_some());
+    }
     if mime != URI_LIST || wayland_types(state).is_some() {
         return None;
     }

@@ -19,7 +19,7 @@ use super::{
     wrap_cf_html,
 };
 use crate::clipboard::dib::{Copied, Decoded, opaque_bmp, png_image, read_dibs, read_result};
-use crate::clipboard::types::{ClipboardError, ClipboardImage, EMF, EPS, HTML, MATHML, PNG, RTF, SVG, TEXT, URI_LIST};
+use crate::clipboard::types::{ClipboardError, ClipboardImage, EMF, EPS, HTML, MATHML, PNG, RTF, SVG, TEXT, URI_LIST, is_custom};
 
 /// The registered format the owner marker goes under.
 const OWNER_FORMAT: &str = "Craft Clipboard Owner";
@@ -42,11 +42,29 @@ const MAX_FORMATS: usize = 64;
 /// The owner marker is on the clipboard itself; only a write that couldn't add it is recorded.
 pub(super) struct State {
     unmarked: bool,
+    /// The registered format names custom types go under, as `(MIME type, name)`; a type not listed goes under its MIME type.
+    names: Vec<(String, String)>,
 }
 
 impl State {
     pub(super) fn new() -> Self {
-        Self { unmarked: false }
+        Self { unmarked: false, names: Vec::new() }
+    }
+
+    /// Puts the custom type `mime` under the registered format `name`.
+    pub(super) fn name_custom(&mut self, mime: &str, name: &str) {
+        self.names.retain(|(known, _)| !known.eq_ignore_ascii_case(mime));
+        self.names.push((mime.to_owned(), name.to_owned()));
+    }
+
+    /// The registered format names of custom types, as `(MIME type, name)`.
+    pub(super) fn custom_names(&self) -> Vec<(String, String)> {
+        self.names.clone()
+    }
+
+    /// The registered format name of the custom type `mime`.
+    fn custom_name<'a>(&'a self, mime: &'a str) -> &'a str {
+        self.names.iter().find(|(known, _)| known.eq_ignore_ascii_case(mime)).map_or(mime, |(_, name)| name.as_str())
     }
 
     /// Emptying the clipboard removes the marker with everything else.
@@ -141,8 +159,17 @@ pub(super) fn write(handle: &mut arboard::Clipboard, state: &mut State, plan: &P
     {
         add(SVG_FORMAT, svg.data);
     }
+    // An app's own types, each under its registered format, beside everything else.
+    for custom in &plan.custom {
+        add(state.custom_name(custom.mime), custom.data);
+    }
     state.unmarked = !add(OWNER_FORMAT, owner);
     Ok(index)
+}
+
+/// The bytes of the custom type `mime` under its registered format, at most `limit` of them and as the block holds them.
+pub(super) fn custom(state: &mut State, mime: &str, limit: u64, _offered: &mut Option<super::Offered>) -> Result<Option<Vec<u8>>, ClipboardError> {
+    read_registered(state.custom_name(mime), limit)
 }
 
 pub(super) fn rtf(_state: &mut State, limit: u64, _offered: &mut Option<super::Offered>) -> Result<Option<Vec<u8>>, ClipboardError> {
@@ -339,12 +366,21 @@ fn mime(format: u32, name: Option<&str>) -> Option<&'static str> {
 
 /// The registered and standard names of the formats on offer, and the MIME type of each format
 /// a read takes. No content is read.
-pub(super) fn formats(_state: &mut State) -> Vec<String> {
+///
+/// A format registered under a name given with [`State::name_custom`] (matched ignoring ASCII case, as
+/// [`State::custom_name`] matches) also reports its custom MIME type, so `formats` agrees with
+/// [`holds_encoded`]. Any other registered name is listed as it is: a custom type nobody named goes under its MIME
+/// type, so that name already is the type a read of it asks for.
+pub(super) fn formats(state: &mut State) -> Vec<String> {
     let Ok(_open) = open() else { return Vec::new() };
     let mut names = Vec::new();
     for format in EnumFormats::new().take(MAX_FORMATS) {
         let name = raw::format_name_big(format);
-        let mime = mime(format, name.as_deref());
+        let custom = name
+            .as_deref()
+            .and_then(|name| state.names.iter().find(|(_, registered)| registered.eq_ignore_ascii_case(name)))
+            .map(|(mime, _)| mime.as_str());
+        let mime = custom.or_else(|| mime(format, name.as_deref()));
         names.extend(name);
         if let Some(mime) = mime
             && !names.iter().any(|offered| offered == mime)
@@ -357,13 +393,14 @@ pub(super) fn formats(_state: &mut State) -> Vec<String> {
 
 /// Whether the clipboard holds the registered format [`encoded`] (or [`rtf`]) reads `mime` from, asked of that format
 /// alone, so a format past the first [`MAX_FORMATS`] that [`formats`] lists is still found. `None` for any other type.
-pub(super) fn holds_encoded(_state: &mut State, mime: &str) -> Option<bool> {
+pub(super) fn holds_encoded(state: &mut State, mime: &str) -> Option<bool> {
     let name = match mime {
         SVG => SVG_FORMAT,
         PNG => PNG_FORMAT,
         RTF => RTF_FORMAT,
         EMF => return Some(raw::is_format_avail(cf::CF_ENHMETAFILE)),
         EPS => return Some(EPS_FORMATS.into_iter().any(|name| register(name).is_some_and(raw::is_format_avail))),
+        mime if is_custom(mime) => state.custom_name(mime),
         _ => return None,
     };
     let Some(format) = register(name) else { return Some(false) };

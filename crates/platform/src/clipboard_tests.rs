@@ -690,3 +690,129 @@ mod reopen {
         assert!(!LOGGED.load(Ordering::Relaxed));
     }
 }
+
+const FRAGMENT: &str = "application/x-wordcraft-fragment";
+
+// An app's own type is written with the other flavours of the copy and read back by its MIME type; the copy's text
+// stays readable.
+#[test]
+fn a_custom_flavour_round_trips_beside_the_text() {
+    let mut clipboard = Clipboard::new(MemoryClipboard::default());
+    let written = clipboard.write(&[Flavor::text("hi"), Flavor::new(FRAGMENT, b"{\"v\":1}".to_vec())]).unwrap();
+    assert_eq!(written, Written::Written);
+    assert_eq!(clipboard.read(&[FRAGMENT]).unwrap().map(|flavor| flavor.data), Some(b"{\"v\":1}".to_vec()));
+    assert_eq!(clipboard.read_text().unwrap().as_deref(), Some("hi"));
+    assert!(clipboard.has(&[FRAGMENT]));
+}
+
+// A custom flavour over the custom limit is refused on a write, so no reader of this crate meets it, and on a read, so a
+// hostile owner's block is never handed on; the limit is its own, not the text or image one.
+#[test]
+fn a_custom_flavour_over_its_limit_is_refused() {
+    let mut clipboard = Clipboard::new(MemoryClipboard::default()).custom_limit(8);
+    assert!(matches!(clipboard.write(&[Flavor::text("hi"), Flavor::new(FRAGMENT, vec![b'x'; 9])]), Err(ClipboardError::TooLarge { limit: 8 })));
+    assert!(clipboard.read(&[FRAGMENT]).unwrap().is_none(), "a refused write put nothing on the clipboard");
+    assert_eq!(clipboard.write(&[Flavor::new(FRAGMENT, vec![b'x'; 8])]).unwrap(), Written::Written);
+    assert_eq!(clipboard.read(&[FRAGMENT]).unwrap().map(|flavor| flavor.data.len()), Some(8));
+
+    // Another app's copy, past the backend: the read still stops it.
+    clipboard.backend_mut().write(&[Flavor::new(FRAGMENT, vec![b'x'; 9])]).unwrap();
+    assert!(matches!(clipboard.read(&[FRAGMENT]), Err(ClipboardError::TooLarge { limit: 8 })));
+    let make = clipboard.try_read_later(&[FRAGMENT]).unwrap().unwrap();
+    assert!(matches!(make(), Err(ClipboardError::TooLarge { limit: 8 })));
+}
+
+// A custom type read beside an image type is transferred under the custom limit, not the larger image one: the
+// backend must be asked for it with a limit no larger than the custom limit.
+#[test]
+fn a_custom_type_beside_an_image_type_is_read_under_the_custom_limit() {
+    #[derive(Default)]
+    struct Recording {
+        asked: Arc<std::sync::Mutex<Vec<(String, u64)>>>,
+    }
+    impl ClipboardBackend for Recording {
+        fn write(&mut self, _flavors: &[Flavor]) -> Result<usize, ClipboardError> {
+            Ok(0)
+        }
+        fn read(&mut self, mimes: &[&str], limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+            self.asked.lock().unwrap().extend(mimes.iter().map(|mime| (mime.to_string(), limit)));
+            Ok(None)
+        }
+        fn read_image(&mut self, _limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+            Ok(None)
+        }
+        fn read_files(&mut self, _limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+            Ok(None)
+        }
+        fn has(&mut self, _mimes: &[&str]) -> bool {
+            false
+        }
+    }
+    let backend = Recording::default();
+    let asked = backend.asked.clone();
+    let mut clipboard = Clipboard::new(backend).limits(ClipboardLimits { image_bytes: 1 << 20, ..ClipboardLimits::DEFAULT }).custom_limit(8);
+    assert!(clipboard.read(&[FRAGMENT, PNG]).unwrap().is_none());
+    assert!(clipboard.try_read_later(&[PNG, FRAGMENT]).unwrap().is_none());
+    let asked = asked.lock().unwrap();
+    for mime in [FRAGMENT, PNG] {
+        assert!(asked.iter().any(|(asked, _)| asked == mime), "{mime} was asked for");
+    }
+    assert!(asked.iter().filter(|(mime, _)| mime == FRAGMENT).all(|&(_, limit)| limit <= 8), "{asked:?}");
+}
+
+// A deferred read of a custom run that reads nothing goes on to the runs after it, each under its own limit.
+#[test]
+fn a_deferred_custom_read_that_reads_nothing_falls_back_to_the_next_run() {
+    struct Vanishing;
+    impl ClipboardBackend for Vanishing {
+        fn write(&mut self, _flavors: &[Flavor]) -> Result<usize, ClipboardError> {
+            Ok(0)
+        }
+        fn read(&mut self, mimes: &[&str], _limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+            Ok(mimes.contains(&TEXT).then(|| Flavor::text("hi")))
+        }
+        fn read_image(&mut self, _limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+            Ok(None)
+        }
+        fn read_files(&mut self, _limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+            Ok(None)
+        }
+        fn has(&mut self, _mimes: &[&str]) -> bool {
+            true
+        }
+        // The offer lists the custom type, but its owner sends nothing once the closure asks.
+        fn try_read_later(&mut self, mimes: &[&str], limit: u64) -> Result<Option<TryLaterRead>, ClipboardError> {
+            if mimes.contains(&FRAGMENT) {
+                return Ok(Some(Box::new(|| Ok(None))));
+            }
+            Ok(self.read(mimes, limit)?.map(|flavor| Box::new(move || Ok(Some(flavor))) as TryLaterRead))
+        }
+        fn read_later(&mut self, mimes: &[&str], limit: u64) -> Result<Option<LaterRead>, ClipboardError> {
+            let Some(make) = self.try_read_later(mimes, limit)? else { return Ok(None) };
+            Ok(Some(Box::new(move || make().ok().flatten())))
+        }
+    }
+    let mut clipboard = Clipboard::new(Vanishing);
+    let text = |flavor: Option<Flavor>| flavor.map(|flavor| flavor.data);
+    assert_eq!(text(clipboard.read_later(&[FRAGMENT, TEXT]).unwrap().unwrap()()), Some(b"hi".to_vec()));
+    assert_eq!(text(clipboard.try_read_later(&[FRAGMENT, TEXT]).unwrap().unwrap()().unwrap()), Some(b"hi".to_vec()));
+    let read = clipboard.try_read_later_with_text(&[FRAGMENT, TEXT]).unwrap().unwrap()().unwrap();
+    assert_eq!(text(read.map(|read| read.flavor)), Some(b"hi".to_vec()));
+}
+
+// What counts as custom: no type the crate reads itself, and no name a platform could not carry. A custom flavour has
+// its own limit, apart from the text and image ones.
+#[test]
+fn only_an_unknown_well_formed_name_is_custom() {
+    for known in [TEXT, HTML, RTF, MATHML, PNG, SVG, PDF, EMF, EPS, URI_LIST, BITMAP, RGBA8] {
+        assert!(!is_custom(known), "{known}");
+    }
+    assert!(is_custom(FRAGMENT));
+    assert!(!is_custom(""), "an empty name is no type");
+    assert!(!is_custom("bad\nname"), "a control character is no type");
+
+    let limits = ClipboardLimits { text_bytes: 4, image_bytes: 4, ..ClipboardLimits::DEFAULT };
+    let mut clipboard = Clipboard::new(MemoryClipboard::default()).limits(limits);
+    assert_eq!(clipboard.write(&[Flavor::new(FRAGMENT, vec![b'x'; 64])]).unwrap(), Written::Written);
+    assert_eq!(clipboard.read(&[FRAGMENT]).unwrap().map(|flavor| flavor.data.len()), Some(64), "the text and image limits don't apply");
+}

@@ -4,7 +4,7 @@ use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 
 use super::backend::{ClipboardBackend, LaterRead, TryLaterRead, TryLaterReadWithText, Written};
-use super::types::{ClipboardError, ClipboardImage, ClipboardLimits, Flavor, SVG, TEXT};
+use super::types::{CUSTOM_BYTES, ClipboardError, ClipboardImage, ClipboardLimits, Flavor, SVG, TEXT, is_custom};
 
 /// The app's clipboard: one per window, on the UI thread.
 ///
@@ -20,6 +20,7 @@ use super::types::{ClipboardError, ClipboardImage, ClipboardLimits, Flavor, SVG,
 pub struct Clipboard {
     backend: Box<dyn ClipboardBackend>,
     limits: ClipboardLimits,
+    custom_bytes: u64,
     synthetic: bool,
     ours: Option<Ours>,
 }
@@ -35,12 +36,19 @@ pub(super) enum Ours {
 impl Clipboard {
     /// A clipboard over `backend` with [`ClipboardLimits::DEFAULT`] and the synthetic fence off.
     pub fn new(backend: impl ClipboardBackend + 'static) -> Self {
-        Self { backend: Box::new(backend), limits: ClipboardLimits::DEFAULT, synthetic: false, ours: None }
+        Self { backend: Box::new(backend), limits: ClipboardLimits::DEFAULT, custom_bytes: CUSTOM_BYTES, synthetic: false, ours: None }
     }
 
     /// Sets the size limits that writes are checked against.
     pub fn limits(mut self, limits: ClipboardLimits) -> Self {
         self.limits = limits;
+        self
+    }
+
+    /// Sets the most bytes one custom flavour (a type this crate has no name for, such as an app's own fragment format)
+    /// may hold, on a read and on a write. The default is [`CUSTOM_BYTES`], 128 MiB.
+    pub fn custom_limit(mut self, bytes: u64) -> Self {
+        self.custom_bytes = bytes;
         self
     }
 
@@ -81,6 +89,10 @@ impl Clipboard {
         if self.synthetic {
             return Ok(Written::Fenced);
         }
+        // A custom flavour over its limit would be refused by the next reader of this crate, so it is not offered.
+        if flavors.iter().any(|flavor| is_custom(&flavor.mime) && flavor.data.len() as u64 > self.custom_bytes) {
+            return Err(ClipboardError::TooLarge { limit: self.custom_bytes });
+        }
         let wrote = self.backend.write(flavors)?;
         self.ours = self.backend.written_image_signature().map(Ours::Image).or_else(|| match image {
             Some(image) => Some(Ours::Image(image_signature(image.width, image.height, &image.rgba))),
@@ -96,7 +108,7 @@ impl Clipboard {
     }
 
     /// The first of `mimes` the clipboard holds, within [`ClipboardLimits::text_bytes`] for text
-    /// types and [`ClipboardLimits::image_bytes`] for the rest.
+    /// types, [`Clipboard::custom_limit`] for custom ones and [`ClipboardLimits::image_bytes`] for the rest.
     ///
     /// Runs synchronously on the calling thread. Prefer [`try_read_later`](Self::try_read_later)
     /// on the UI thread for large or encoded formats. With `SystemClipboard` on X11, RTF, encoded
@@ -107,8 +119,15 @@ impl Clipboard {
     /// Arboard reads can still run after it expires. The wait does not bound the filesystem checks
     /// made after a file list arrives.
     pub fn read(&mut self, mimes: &[&str]) -> Result<Option<Flavor>, ClipboardError> {
-        let Some(flavor) = self.backend.read(mimes, read_limit(&self.limits, mimes))? else { return Ok(None) };
-        let cap = read_limit(&self.limits, &[&*flavor.mime]);
+        let mut found = None;
+        for run in runs(mimes) {
+            if let Some(flavor) = self.backend.read(run, read_limit(&self.limits, self.custom_bytes, run))? {
+                found = Some(flavor);
+                break;
+            }
+        }
+        let Some(flavor) = found else { return Ok(None) };
+        let cap = read_limit(&self.limits, self.custom_bytes, &[&*flavor.mime]);
         if flavor.data.len() as u64 > cap {
             return Err(ClipboardError::TooLarge { limit: cap });
         }
@@ -117,10 +136,28 @@ impl Clipboard {
 
     /// As [`read`](Self::read), with its limits and gates, but the slow part of the read is the returned closure,
     /// which runs off the UI thread. A flavour over its limit, found only once the closure has made it, is `None`.
+    /// When a run's closure reads nothing, the closure goes on to the closures of the runs after it.
     pub fn read_later(&mut self, mimes: &[&str]) -> Result<Option<LaterRead>, ClipboardError> {
-        let Some(make) = self.backend.read_later(mimes, read_limit(&self.limits, mimes))? else { return Ok(None) };
-        let limits = self.limits;
-        Ok(Some(Box::new(move || make().filter(|flavor| flavor.data.len() as u64 <= read_limit(&limits, &[&*flavor.mime])))))
+        let makes = self.acquire(mimes, |backend, run, limit| backend.read_later(run, limit))?;
+        if makes.is_empty() {
+            return Ok(None);
+        }
+        let (limits, custom) = (self.limits, self.custom_bytes);
+        Ok(Some(Box::new(move || {
+            for make in makes {
+                let make = match make {
+                    Ok(make) => make,
+                    Err(error) => {
+                        log::warn!("clipboard read failed: {error}");
+                        continue;
+                    }
+                };
+                if let Some(flavor) = make() {
+                    return (flavor.data.len() as u64 <= read_limit(&limits, custom, &[&*flavor.mime])).then_some(flavor);
+                }
+            }
+            None
+        })))
     }
 
     /// As [`read_later`](Self::read_later), but the closure returns the read's error (a busy clipboard, an OS
@@ -128,32 +165,65 @@ impl Clipboard {
     /// [`ClipboardError::TooLarge`], as in [`read`](Self::read). On the system clipboard a bitmap the offer lists is
     /// decoded in the closure.
     pub fn try_read_later(&mut self, mimes: &[&str]) -> Result<Option<TryLaterRead>, ClipboardError> {
-        let Some(make) = self.backend.try_read_later(mimes, read_limit(&self.limits, mimes))? else { return Ok(None) };
-        let limits = self.limits;
+        let makes = self.acquire(mimes, |backend, run, limit| backend.try_read_later(run, limit))?;
+        if makes.is_empty() {
+            return Ok(None);
+        }
+        let (limits, custom) = (self.limits, self.custom_bytes);
         Ok(Some(Box::new(move || {
-            let Some(flavor) = make()? else { return Ok(None) };
-            let cap = read_limit(&limits, &[&*flavor.mime]);
-            if flavor.data.len() as u64 > cap {
-                return Err(ClipboardError::TooLarge { limit: cap });
+            for make in makes {
+                let Some(flavor) = make?()? else { continue };
+                let cap = read_limit(&limits, custom, &[&*flavor.mime]);
+                if flavor.data.len() as u64 > cap {
+                    return Err(ClipboardError::TooLarge { limit: cap });
+                }
+                return Ok(Some(flavor));
             }
-            Ok(Some(flavor))
+            Ok(None)
         })))
     }
 
     /// As [`try_read_later`](Self::try_read_later), with optional text observed alongside the requested flavor.
     /// An observation larger than [`ClipboardLimits::text_bytes`] is unavailable.
     pub fn try_read_later_with_text(&mut self, mimes: &[&str]) -> Result<Option<TryLaterReadWithText>, ClipboardError> {
-        let limits = self.limits;
-        let Some(make) = self.backend.try_read_later_with_text(mimes, read_limit(&limits, mimes), limits.text_bytes)? else { return Ok(None) };
+        let (limits, custom) = (self.limits, self.custom_bytes);
+        let makes = self.acquire(mimes, |backend, run, limit| backend.try_read_later_with_text(run, limit, limits.text_bytes))?;
+        if makes.is_empty() {
+            return Ok(None);
+        }
         Ok(Some(Box::new(move || {
-            let Some(mut read) = make()? else { return Ok(None) };
-            let cap = read_limit(&limits, &[&*read.flavor.mime]);
-            if read.flavor.data.len() as u64 > cap {
-                return Err(ClipboardError::TooLarge { limit: cap });
+            for make in makes {
+                let Some(mut read) = make?()? else { continue };
+                let cap = read_limit(&limits, custom, &[&*read.flavor.mime]);
+                if read.flavor.data.len() as u64 > cap {
+                    return Err(ClipboardError::TooLarge { limit: cap });
+                }
+                read.text = read.text.filter(|text| text.len() as u64 <= limits.text_bytes);
+                return Ok(Some(read));
             }
-            read.text = read.text.filter(|text| text.len() as u64 <= limits.text_bytes);
-            Ok(Some(read))
+            Ok(None)
         })))
+    }
+
+    /// The deferred reads of `mimes`, one per run ([`runs`]) the backend gave one for, each acquired under its run's
+    /// own limit, in order. A deferred read may still read nothing, so the runs after the first that gives one are
+    /// acquired too, for the closure to fall back on. An acquisition error before any run gives a read is the
+    /// call's error; one after it is kept in its place, for the closure to return if it gets that far.
+    fn acquire<T>(
+        &mut self,
+        mimes: &[&str],
+        mut get: impl FnMut(&mut dyn ClipboardBackend, &[&str], u64) -> Result<Option<T>, ClipboardError>,
+    ) -> Result<Vec<Result<T, ClipboardError>>, ClipboardError> {
+        let mut makes = Vec::new();
+        for run in runs(mimes) {
+            match get(&mut *self.backend, run, read_limit(&self.limits, self.custom_bytes, run)) {
+                Ok(Some(make)) => makes.push(Ok(make)),
+                Ok(None) => {}
+                Err(error) if makes.is_empty() => return Err(error),
+                Err(error) => makes.push(Err(error)),
+            }
+        }
+        Ok(makes)
     }
 
     /// Whether the clipboard can be read at any time; `false` where it can be read only inside a paste event (the
@@ -227,7 +297,7 @@ impl Clipboard {
             }
             Some(Ours::Flavor { mime, hash }) => {
                 let (mime, hash) = (mime.clone(), *hash);
-                let limit = if is_text(&mime) { self.limits.text_bytes } else { self.limits.image_bytes };
+                let limit = read_limit(&self.limits, self.custom_bytes, &[mime.as_str()]);
                 matches!(self.backend.read(&[mime.as_str()], limit), Ok(Some(flavor)) if hash_bytes(&flavor.data) == hash)
             }
         }
@@ -276,9 +346,28 @@ pub(super) fn is_text(mime: &str) -> bool {
     mime.starts_with("text/") || mime == SVG
 }
 
-/// The byte limit a read of `mimes` runs under: text's when every type is text, else the image limit.
-fn read_limit(limits: &ClipboardLimits, mimes: &[&str]) -> u64 {
-    if mimes.iter().all(|mime| is_text(mime)) { limits.text_bytes } else { limits.image_bytes }
+/// `mimes` split into consecutive runs of custom and non-custom types, so each run is read under its own limit and a
+/// custom type is never transferred under the image limit.
+fn runs<'a, 'b>(mimes: &'a [&'b str]) -> impl Iterator<Item = &'a [&'b str]> {
+    mimes.chunk_by(|a, b| is_custom(a) == is_custom(b))
+}
+
+/// The byte limit a read of `mimes` runs under: the largest of each type's, which is text's for a text type, the
+/// custom limit for a custom type ([`is_custom`]) and the image limit for the rest.
+fn read_limit(limits: &ClipboardLimits, custom: u64, mimes: &[&str]) -> u64 {
+    mimes
+        .iter()
+        .map(|mime| {
+            if is_custom(mime) {
+                custom
+            } else if is_text(mime) {
+                limits.text_bytes
+            } else {
+                limits.image_bytes
+            }
+        })
+        .max()
+        .unwrap_or(limits.text_bytes)
 }
 
 pub(super) fn hash_bytes(bytes: &[u8]) -> u64 {

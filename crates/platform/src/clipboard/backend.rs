@@ -17,7 +17,7 @@ use super::offer;
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 use super::reopen::{Asker, Reopen};
 #[cfg(any(test, all(feature = "clipboard-system", not(target_arch = "wasm32"))))]
-use super::types::{BITMAP, EMF, EPS, PDF, PNG, RGBA8, RTF, SVG, URI_LIST};
+use super::types::{BITMAP, EMF, EPS, PDF, PNG, RGBA8, RTF, SVG, URI_LIST, is_custom};
 use super::types::{ClipboardError, ClipboardImage, Flavor};
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 use super::types::{ClipboardLimits, HTML, TEXT};
@@ -62,7 +62,9 @@ pub(crate) fn read_later_deferring_bitmaps<B: ClipboardBackend + 'static>(
     loop {
         let rest = &mimes[start..];
         let Some(at) = rest.iter().position(|&mime| {
-            matches!(mime, BITMAP | RGBA8 | RTF | SVG | PDF | PNG | EMF | EPS) || (cfg!(all(unix, not(target_os = "macos"))) && mime == URI_LIST)
+            matches!(mime, BITMAP | RGBA8 | RTF | SVG | PDF | PNG | EMF | EPS)
+                || (cfg!(all(unix, not(target_os = "macos"))) && mime == URI_LIST)
+                || is_custom(mime)
         }) else {
             return Ok(read_now(backend.read(rest, limit)?));
         };
@@ -275,6 +277,21 @@ impl SystemClipboard {
         self
     }
 
+    /// Puts the custom type `mime` (an app's own format, such as `application/x-wordcraft-fragment`) under the registered
+    /// clipboard format `windows_name` on Windows. Without it a custom type goes under its MIME type as the format
+    /// name. Elsewhere the MIME type is the name (an X11 target, a Wayland MIME type, a macOS pasteboard type) and this
+    /// changes nothing.
+    ///
+    /// Reads and writes of custom types: see [`is_custom`] and [`ClipboardBackend::write`]. A write carries a custom
+    /// flavour beside a text, HTML or bitmap flavour on every platform but X11, where the native offer serves only
+    /// text, HTML, PNG and file-list targets, so a custom flavour is not offered (it is still read from another app's copy).
+    /// Beside a copied-file list it is carried on Windows, macOS and Wayland `wl_data_device`, not on Wayland `data-control`.
+    /// A write of custom flavours alone is [`ClipboardError::NoFormat`].
+    pub fn custom_format(mut self, mime: &str, windows_name: &str) -> Self {
+        self.offer.custom_format(mime, windows_name);
+        self
+    }
+
     /// Attaches the app's window or display handle so the Wayland `wl_data_device` fallback can
     /// read and write the clipboard on compositors without `data-control` (GNOME, KDE KWin,
     /// Niri, Flatpak sandboxes). Does nothing when `display` is not a Wayland display handle.
@@ -474,6 +491,10 @@ impl ClipboardBackend for SystemClipboard {
                         }
                         files.map(|files| Flavor::new(URI_LIST, uri_list(&files, cfg!(windows)).into_bytes()))
                     }
+                    // An app's own type, by the name it is on the clipboard under; the caller's `limit` caps it.
+                    custom if is_custom(custom) => {
+                        offer::read_custom(&mut self.offer, custom, limit, &mut offered)?.map(|data| Flavor::new(custom.to_owned(), data))
+                    }
                     _ => None,
                 };
                 if let Some(flavor) = found {
@@ -535,6 +556,7 @@ impl ClipboardBackend for SystemClipboard {
         // The list of formats on offer, asked for once per call: an X11 owner that doesn't answer costs one wait.
         let mut offered = None;
         let wayland_client = self.offer.wayland_client();
+        let custom_formats = self.offer.custom_formats();
         read_later_deferring_bitmaps(
             self,
             mimes,
@@ -553,6 +575,9 @@ impl ClipboardBackend for SystemClipboard {
             move || {
                 let mut clipboard = SystemClipboard::new();
                 clipboard.offer.set_deferred(true);
+                for (mime, name) in &custom_formats {
+                    clipboard.offer.custom_format(mime, name);
+                }
                 if let Some(client) = wayland_client {
                     clipboard.offer.attach_wayland_client(client);
                 }
