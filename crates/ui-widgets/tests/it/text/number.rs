@@ -738,7 +738,7 @@ fn a_root_layer_popup_slider_accounts_for_the_medium_thumb() {
                     .trailing(|ui, _| field(ui))
                     .show(ui, |ui, _| craft_ui::display::Text::new("Ready").show(ui));
             } else {
-                field(ui);
+                ui.horizontal(|ui| field(ui));
             }
         });
         fixture.root_value(LayerSize::Root).room(Vec2::new(480.0, 400.0)).settle();
@@ -765,12 +765,14 @@ fn a_non_finite_popup_slider_opening_uses_the_finite_midpoint() {
 
     let popup_center = |value| {
         let mut fixture = Fixture::new(move |ui| {
-            ui.add_space(200.0);
-            NumberField::new("Opacity", Bind::given(Some(value)))
-                .range(0.0..=100.0)
-                .popup_slider(0.0..=100.0)
-                .popup_slider_place(craft_ui::text::PopupSliderPlace::UnderThumb)
-                .show(ui);
+            ui.horizontal(|ui| {
+                ui.add_space(200.0);
+                NumberField::new("Opacity", Bind::given(Some(value)))
+                    .range(0.0..=100.0)
+                    .popup_slider(0.0..=100.0)
+                    .popup_slider_place(craft_ui::text::PopupSliderPlace::UnderThumb)
+                    .show(ui);
+            });
         });
         fixture.room(Vec2::new(480.0, 180.0)).settle();
         let button = *fixture.by_role(Role::BUTTON).first().expect("the number field's slider button");
@@ -779,7 +781,11 @@ fn a_non_finite_popup_slider_opening_uses_the_finite_midpoint() {
     };
     let finite_midpoint = popup_center(50.0);
     let non_finite = popup_center(f64::NAN);
+    let infinite = popup_center(f64::INFINITY);
+    let finite_upper = popup_center(75.0);
     assert!((non_finite - finite_midpoint).abs() < 1.0, "non-finite opening uses midpoint placement: {non_finite} vs {finite_midpoint}");
+    assert!((infinite - finite_midpoint).abs() < 1.0, "infinite opening uses midpoint placement: {infinite} vs {finite_midpoint}");
+    assert!((finite_upper - finite_midpoint).abs() > 1.0, "the finite 75% control is not clamped to midpoint: {finite_upper} vs {finite_midpoint}");
 }
 
 /// Switching an open popup to UnderThumb recomputes its anchor from the current placement.
@@ -794,12 +800,14 @@ fn changing_popup_slider_placement_while_open_repositions_the_track() {
     let place = Rc::new(Cell::new(PopupSliderPlace::FieldAligned));
     let shown_place = Rc::clone(&place);
     let mut fixture = Fixture::new(move |ui| {
-        ui.add_space(200.0);
-        NumberField::new("Opacity", Bind::given(Some(75.0)))
-            .range(0.0..=100.0)
-            .popup_slider(0.0..=100.0)
-            .popup_slider_place(shown_place.get())
-            .show(ui);
+        ui.horizontal(|ui| {
+            ui.add_space(200.0);
+            NumberField::new("Opacity", Bind::given(Some(75.0)))
+                .range(0.0..=100.0)
+                .popup_slider(0.0..=100.0)
+                .popup_slider_place(shown_place.get())
+                .show(ui);
+        });
     });
     fixture.room(Vec2::new(480.0, 180.0)).settle();
     let button = *fixture.by_role(Role::BUTTON).first().expect("the number field's slider button");
