@@ -513,6 +513,12 @@ impl<'a> StyleCx<'a> {
         super::text_measure::line_width(self.ctx, self.tokens, stack_facts(self.ctx), self.direction, role, text)
     }
 
+    /// The height of a line of `text` set in the face of `role`, as the live fonts lay it out: the sizes that follow
+    /// the text's height read it here, as they read [`text_width`](Self::text_width).
+    pub fn text_height(&self, role: craft_theme::TypeRole, text: &str) -> f32 {
+        super::text_measure::line_height(self.ctx, self.tokens, stack_facts(self.ctx), self.direction, role, text)
+    }
+
     /// What a surface of `kind` draws.
     pub fn surface(&self, kind: SurfaceKind) -> SurfaceStyle {
         surface_style(self.tokens, kind)

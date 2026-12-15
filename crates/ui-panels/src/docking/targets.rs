@@ -52,7 +52,8 @@ pub struct DockSizes {
     pub strip_reach: f32,
     /// The least extent of a pane along a split, and of a dock (the pane's least size).
     pub least_pane: f32,
-    /// The height of a group's tab strip or section title row (the panel header height), which every group height includes.
+    /// The height of a group's tab strip (the panel header height; with compact panel tabs fitted to their labels,
+    /// [`PanelTabSizing::fitted_height`](crate::tabs::PanelTabSizing::fitted_height)), which every group height includes.
     pub strip: f32,
     /// The height of a column bar (`size.bar.column`).
     pub bar: f32,
@@ -163,7 +164,7 @@ impl DockSizes {
             dock_gap: size.pane.gap,
             strip_reach: size.hit.target,
             least_pane: size.pane.least,
-            strip: size.panel_header,
+            strip: crate::tabs::PanelTabSizing::fitted_height(cx).unwrap_or(size.panel_header),
             bar: size.bar.column,
             title_row: super::floating::title_row(cx.tokens),
             title_rule: cx.rule(RuleKind::Divider).width,

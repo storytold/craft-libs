@@ -192,7 +192,9 @@ impl Component for StackSections {
     type Output = StackSectionsOutput;
 
     fn style(cx: &StyleCx<'_>, _: StackSectionsStyleKey) -> StackSectionsStyle {
-        StackSectionsStyle { metrics: Metrics::new(), focus: cx.focus_look(), sizes: DockSizes::style(cx) }
+        // Its sections' title rows are a panel header high whether or not group tabs fit their labels.
+        let sizes = DockSizes { strip: cx.tokens.size.panel_header, ..DockSizes::style(cx) };
+        StackSectionsStyle { metrics: Metrics::new(), focus: cx.focus_look(), sizes }
     }
 
     fn sense(&self) -> Sense {

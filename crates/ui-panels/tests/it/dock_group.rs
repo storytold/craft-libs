@@ -138,17 +138,19 @@ fn a_fitted_tab_sets_the_height_of_the_groups_header() {
         fixture.settle();
         let Some(tab) = fixture.by_label("Layers") else { panic!("the tab shows") };
         let Some(body) = fixture.by_label("Body button") else { panic!("the body shows") };
-        (tab.rect, body.rect.top() - 10.0)
+        (tab.rect, body.rect.top() - 10.0, craft_ui::docking::DockSizes::of(fixture.ctx()).strip)
     };
     for look in [PanelTabLook::Plain, PanelTabLook::Underline, PanelTabLook::Pill, PanelTabLook::Block] {
-        let (fixed_tab, fixed_body) = start(look, false, TextSize::Small);
-        let (tab, body) = start(look, true, TextSize::Small);
+        let (fixed_tab, fixed_body, fixed_strip) = start(look, false, TextSize::Small);
+        let (tab, body, strip) = start(look, true, TextSize::Small);
+        assert!((fixed_strip - fixed_body).abs() <= 0.5, "{look:?}: the dock's strip height is the header's: {fixed_strip} against {fixed_body}");
+        assert!((strip - body).abs() <= 0.5, "{look:?}: the dock lays out by the fitted header: {strip} against {body}");
         assert!(tab.height() < fixed_tab.height(), "{look:?}: the fitted tab is lower: {tab:?} against {fixed_tab:?}");
         assert!(body < fixed_body, "{look:?}: the body starts higher under the fitted tab: {body} against {fixed_body}");
         let band = body - (tab.bottom() - 10.0);
         assert!(band <= 0.5, "{look:?}: no empty band under the fitted tab: {band}");
-        let (large_tab, large_body) = start(look, true, TextSize::Large);
-        assert!(large_tab.height() > tab.height() && large_body > body, "{look:?}: larger text gives the header more room");
+        let (large_tab, large_body, large_strip) = start(look, true, TextSize::Large);
+        assert!(large_tab.height() > tab.height() && large_body > body && large_strip > strip, "{look:?}: larger text gives the header more room");
     }
 }
 
