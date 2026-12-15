@@ -1,4 +1,4 @@
-//! `BlendRows`: a percent field keeps its side label while the field's tooltip shows.
+//! Layout, focus and editing trials for the Layers panel's blend and lock rows.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -6,7 +6,7 @@ use std::rc::Rc;
 use craft_behavior::EditEvent;
 use craft_layers::ui::mock::FakeLayers;
 use craft_layers::ui::rows::{BlendRows, LayerPropertyEdit};
-use craft_layers::ui::tree::{LayerProperties, LayerTree as _};
+use craft_layers::ui::tree::{LayerProperties, LayerTree as _, LockKind};
 use craft_ui::contract::Role;
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::testing::pointer::moved;
@@ -16,6 +16,60 @@ use egui::{Key, Modifiers, Rect, vec2};
 /// The rect of the run whose text starts with `start`, if the last frame painted one.
 fn run(fixture: &Fixture, start: &str) -> Option<Rect> {
     fixture.texts().iter().find(|run| run.text.starts_with(start)).map(|run| run.rect)
+}
+
+#[trial]
+fn opacity_and_fill_remain_visible_in_a_narrow_dock() {
+    for width in [190.0, 320.0] {
+        let modes = FakeLayers::sample().blend_modes(false, "normal");
+        let mut properties = LayerProperties::new("normal");
+        properties.opacity = 73.0;
+        properties.fill = 56.0;
+        properties.editable = true;
+        let mut fixture = Fixture::new(move |ui| {
+            ui.set_width(width);
+            let mut clip = ui.clip_rect();
+            clip.max.x = ui.cursor().left() + width;
+            ui.set_clip_rect(clip);
+            let _ = BlendRows::new(Some(&properties), &modes).show(ui);
+        });
+        fixture.settle();
+
+        for value in ["73", "56"] {
+            let text = fixture.texts().iter().find(|run| run.text.starts_with(value)).expect(value);
+            assert!(!text.elided && text.clip.contains_rect(text.rect), "{width} pt dock clips {value}: {text:?}");
+        }
+        let opacity = fixture.by_label("Opacity").expect("Opacity spin button").rect;
+        let fill = fixture.by_label("Fill").expect("Fill spin button").rect;
+        assert!(opacity.bottom() <= fill.top(), "{width} pt dock overlaps the percentage fields");
+        assert!((opacity.left() - fill.left()).abs() <= 1.0, "{width} pt dock misaligns the percentage fields");
+    }
+}
+
+/// The blend select's and Opacity's rects in a dock `width` wide at `density` and `text`.
+fn rects_in(width: f32, density: craft_theme::Size, text: craft_theme::TextSize) -> (Rect, Rect) {
+    let modes = FakeLayers::sample().blend_modes(false, "normal");
+    let mut properties = LayerProperties::new("normal");
+    properties.editable = true;
+    let mut fixture = Fixture::new(move |ui| {
+        ui.set_width(width);
+        let _ = BlendRows::new(Some(&properties), &modes).show(ui);
+    });
+    fixture.density(density).text_size(text).settle();
+    let select = fixture.by_role(Role::COMBO_BOX).first().expect("the blend select").rect;
+    let opacity = fixture.by_label("Opacity").expect("Opacity spin button").rect;
+    (select, opacity)
+}
+
+#[trial]
+fn opacity_stands_beside_the_blend_select_where_both_fit() {
+    use craft_theme::{Size, TextSize};
+    // The blend select gives way to the lock strip, so the grid stacks only when the lock strip and the percentage
+    // column do not fit beside each other, not when the select asks for a whole field.
+    for (width, density, text) in [(300.0, Size::Compact, TextSize::Small), (400.0, Size::Comfortable, TextSize::Medium)] {
+        let (select, opacity) = rects_in(width, density, text);
+        assert!(opacity.left() >= select.right(), "{width} pt dock: Opacity {opacity:?} stands beside the blend select {select:?}");
+    }
 }
 
 #[trial]
@@ -215,18 +269,21 @@ fn tab_with_a_held_button_over_fill_still_selects_its_value() {
 }
 
 /// The lock row's edits after one click on Lock all, with the document taking locks or not.
-fn lock_all_click(locks_enabled: bool) -> (Vec<craft_layers::ui::rows::LayerPropertyEdit>, bool) {
+fn lock_all_click(width: f32, locks_enabled: bool) -> (Vec<LayerPropertyEdit>, bool) {
     let modes = FakeLayers::sample().blend_modes(false, "normal");
     let mut properties = LayerProperties::new("normal");
     properties.locks_enabled = locks_enabled;
     let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let seen = std::rc::Rc::clone(&events);
     let mut fixture = Fixture::new(move |ui| {
-        ui.set_width(320.0);
+        ui.set_width(width);
         seen.borrow_mut().extend(BlendRows::new(Some(&properties), &modes).show(ui).events);
     });
     fixture.settle();
     let lock_all = fixture.by_label("Lock all").expect("the Lock all button");
+    let fill = fixture.by_label("Fill").expect("the Fill field");
+    assert!(lock_all.rect.is_positive(), "{width} pt dock has an empty Lock all hit target: {:?}", lock_all.rect);
+    assert!(!lock_all.rect.intersects(fill.rect), "{width} pt dock overlaps Lock all {:?} and Fill {:?}", lock_all.rect, fill.rect);
     let described = fixture.tree().description_of(lock_all.node).is_some_and(|text| text.contains("not available in this color mode"));
     let disabled = fixture.tree().is_disabled_key(lock_all.node) && described;
     fixture.click(&lock_all).settle();
@@ -236,9 +293,37 @@ fn lock_all_click(locks_enabled: bool) -> (Vec<craft_layers::ui::rows::LayerProp
 
 #[trial]
 fn locks_grey_out_and_send_nothing_where_the_document_takes_none() {
-    let (edits, disabled) = lock_all_click(true);
-    assert!(!disabled && !edits.is_empty(), "with locks enabled a click on Lock all asks for it: {edits:?}");
-    let (edits, disabled) = lock_all_click(false);
-    assert!(disabled, "Lock all is reported disabled, its description saying why");
-    assert!(edits.is_empty(), "a click on a disabled lock sends nothing: {edits:?}");
+    for width in [320.0, 190.0] {
+        let (edits, disabled) = lock_all_click(width, true);
+        assert!(
+            !disabled && matches!(edits.as_slice(), [LayerPropertyEdit::Lock { kind: LockKind::All, on: true, .. }]),
+            "{width} pt dock: clicking enabled Lock all sends exactly one Lock all request: {edits:?}"
+        );
+        let (edits, disabled) = lock_all_click(width, false);
+        assert!(disabled, "{width} pt dock reports Lock all disabled and describes why");
+        assert!(edits.is_empty(), "{width} pt dock sends nothing on a disabled lock: {edits:?}");
+    }
+}
+
+/// A group, or a layer with a lock on, keeps the panel's Tab order: Tab in Opacity does not jump to Fill
+/// (photocraft#19889).
+#[trial]
+fn tab_in_opacity_keeps_the_panels_order_for_a_group_or_a_locked_layer() {
+    for locked in [false, true] {
+        let modes = FakeLayers::sample().blend_modes(locked, "normal");
+        let mut properties = LayerProperties::new("normal");
+        properties.editable = true;
+        properties.group = !locked;
+        properties.locks.position = locked;
+        let mut fixture = Fixture::new(move |ui| {
+            ui.set_width(320.0);
+            let _ = BlendRows::new(Some(&properties), &modes).show(ui);
+        });
+        fixture.settle();
+        let opacity = fixture.by_label("Opacity").expect("the Opacity field shows");
+        fixture.click(&opacity).settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        let fill = fixture.by_label("Fill").expect("the Fill field shows").node;
+        assert!(fixture.tree().focused_key() != fill, "Tab in Opacity keeps the panel's order (locked: {locked})");
+    }
 }

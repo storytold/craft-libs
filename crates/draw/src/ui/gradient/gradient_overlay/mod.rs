@@ -4,7 +4,7 @@
 
 mod keys;
 mod parts;
-mod pointer;
+pub(crate) mod pointer;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 

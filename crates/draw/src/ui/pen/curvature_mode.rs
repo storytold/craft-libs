@@ -21,8 +21,8 @@ impl PenTool {
     /// A press in Curvature mode against the draft now:
     ///
     /// - with no draft, on the end point of an open path ([`ends`](PenTool::ends)): [`PenEvent::Resumed`], as the Pen;
-    /// - on the first anchor of a draft with enough anchors to close: closes at once (`closed` set, `Commit`, `Finished`);
-    ///   the Pen closes on release instead;
+    /// - on the first anchor of a draft with enough anchors to close, unless Alt alone selects a corner edit: closes at
+    ///   once (`closed` set, `Commit`, `Finished`); the Pen closes on release instead;
     /// - on another anchor: grabs it; past the click slop it follows the pointer and the draft reflows on every
     ///   move. The first [`kept`](PenTool::kept) anchors are not grabbed: a press on one adds an anchor, and a double
     ///   click on one does nothing, except on the last of them, the end the draft carries on from;
@@ -141,20 +141,41 @@ impl PenTool {
         self.events.push(PenEvent::Resumed(path, knot));
     }
 
+    /// Whether a single click at `pointer` only grabs an anchor of the draft, as [`press_curve`](Self::press_curve)
+    /// decides: the nearest anchor within `reach` that is not one of the [`kept`](PenTool::kept) ones. The first
+    /// anchor of a draft with enough anchors to close is left out: the click closes the path there.
+    fn grabs_anchor(&self, draft: &EditSubpath, pointer: Pos2, view: &CanvasView, reach: f32) -> bool {
+        let under = draft
+            .knots
+            .iter()
+            .enumerate()
+            .map(|(i, k)| (i, view.to_screen(k.anchor).distance(pointer)))
+            .filter(|&(_, d)| d <= reach)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i);
+        match under {
+            Some(0) if draft.knots.len() >= self.close_count() => false,
+            Some(i) => i >= self.kept,
+            None => false,
+        }
+    }
+
     /// The draft line, the hover preview, the square anchors (the last filled) and the close cue.
     pub(super) fn paint_curve(&self, draw: &Draw<'_>, cx: &ToolContext<'_>, look: &PenStyle, view: &CanvasView) {
         let draft = &self.shown;
         paint_path(draw, look, view, draft);
         let pointer = cx.pointer.filter(|_| self.sensing);
-        let alt_corner = self.alt_corner(draft, cx.mods);
+        let alt_corner = pointer.is_some_and(|pointer| self.alt_corner(draft, pointer.mods));
         if let Some(pointer) = pointer
             && self.drag.is_none()
             && !draft.closed
+            && self.rubber_band()
+            && (alt_corner || !self.grabs_anchor(draft, pointer.pos, view, super::tool::reach(cx)))
         {
             if let Some(preview) = self.alt_preview(draft, &pointer, view, super::tool::reach(cx)) {
                 dashed_draft(draw, look, &preview, view);
             } else {
-                let line = next_segment(draft, self.kept, view, pointer.pos, !alt_corner);
+                let line = preview_curve(draft, self.kept, view, cx.snap(view.to_doc(pointer.pos)), !alt_corner);
                 draw.dashed(&line, Dashes::new(look.dash, look.gap), StrokeWidth::Thin, look.line);
             }
         }
@@ -202,14 +223,19 @@ fn dashed_draft(draw: &Draw<'_>, look: &PenStyle, draft: &EditSubpath, view: &Ca
     }
 }
 
-/// The screen line of the segment the next click would add: the curve through the anchors and the pointer, from the
-/// last anchor to the pointer.
-fn next_segment(draft: &EditSubpath, kept: usize, view: &CanvasView, pointer: Pos2, smooth: bool) -> Vec<Pos2> {
+/// The screen line of the curve the next click would draw: the draft with a smooth anchor at `at`, the document
+/// point the click puts it (snapped), and its handles reflowed, over every segment that click changes. The first
+/// `kept` anchors keep their handles, so the line starts at the last of them, where a resumed draft carries on from,
+/// and at the first anchor with none kept.
+fn preview_curve(draft: &EditSubpath, kept: usize, view: &CanvasView, at: Point, smooth: bool) -> Vec<Pos2> {
     let mut next = draft.clone();
-    next.knots.push(Knot { smooth, ..Knot::corner(view.to_doc(pointer)) });
+    next.knots.push(Knot { smooth, ..Knot::corner(at) });
     next.reflow_kept(kept);
+    // `kept` counts anchors of `draft`, and `next` has one more than `draft`, so the start is within range.
+    let from = kept.saturating_sub(1).min(next.knots.len() - 1);
     let mut line = Vec::new();
-    if let [.., a, b] = next.knots.as_slice() {
+    for pair in next.knots[from..].windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
         let mut segment = BezPath::new();
         segment.move_to(a.anchor);
         segment.curve_to(a.out_ctrl, b.in_ctrl, b.anchor);

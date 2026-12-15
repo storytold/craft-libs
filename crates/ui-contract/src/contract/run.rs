@@ -409,6 +409,7 @@ fn blank_core<'a>(
         member_of: None,
         lent: Default::default(),
         activation: None,
+        selection_activation: None,
         pointer_group: None,
         injected: None,
         keep_open: false,
@@ -540,6 +541,8 @@ pub(crate) trait Erased {
     fn peek_value(&mut self, ctx: &Context, id: Id, command: Option<&ResolvedCommand>) -> bool;
     fn bind_key(&mut self, id: Id) -> Option<BindKey>;
     fn fills(&self) -> Option<craft_behavior::Axis>;
+    /// `Component::fill_most` under the component's style.
+    fn fill_most(&self) -> Option<f32>;
     fn height_follows_width(&self) -> bool;
     fn cut_first(&self) -> bool;
     /// What `C::measure` gives for the shown value.
@@ -675,11 +678,13 @@ pub(super) fn paint_ui<'a>(ui: &'a mut Ui, env: &'a Env, core: &'a CxCore<'_>, s
         muted: if core.results.is_empty() { None } else { style.texts().get(1).map(|text| &text.color) },
         flags: core.state.flags & HOST_FLAGS,
         enabled: core.resolved.enabled,
+        read_only: core.resolved.read_only,
         size: core.resolved.size,
         selections: &core.selections,
         fade: core.fade,
         node: core.node,
         kids: None,
+        shown: None,
     }
 }
 
@@ -1192,6 +1197,9 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     p.trace.mark(Step::Sense);
     let decls = parts.decls.parts();
     let enabled = resolved.enabled && !inert;
+    if !inert && !own.takes_press() && e.sense().intersects(Sense::PRESS.union(Sense::FOCUS)) {
+        crate::runtime::pointer::record_idle_control(&ctx, id);
+    }
     // A control that draws only its mark senses over its own label too: indicator, gap and label are one target.
     let label = if facts.labelled_after && !inert { scope::claim(&ctx) } else { None };
     let hit = label.map_or(rect, |label| rect.union(label));
@@ -1952,10 +1960,21 @@ fn measure_step(
         && [craft_behavior::Axis::X, craft_behavior::Axis::Y]
             .into_iter()
             .any(|axis| fills(axis) && crate::layout::counting_fills(ctx, &begun.place, axis));
-    let min = (in_label || tells_least).then(|| {
+    let needs_least = (!sizing && shape == ShapeKind::Leaf && matches!(at, ShowAt::Flow))
+        .then(|| {
+            [craft_behavior::Axis::X, craft_behavior::Axis::Y]
+                .into_iter()
+                .find(|&axis| fills(axis) && crate::layout::needs_fill_least(ctx, &begun.place, axis))
+        })
+        .flatten();
+    let min = (in_label || tells_least || needs_least.is_some()).then(|| {
         let (took, inputs) = ask(&mut *t, Proposal::Min, None, Vec2::ZERO);
         Call { proposal: Proposal::Min, room: None, inputs, took }
     });
+    if let (Some(axis), Some(min)) = (needs_least, &min) {
+        let least = if axis == craft_behavior::Axis::X { min.took.x } else { min.took.y };
+        crate::layout::note_leaf_least(ctx, id, axis, least);
+    }
     let min_took = min.as_ref().filter(|_| in_label).map(|min| min.took);
     // A leaf's measure calls are what its body's layout takes from it: a measuring run keeps them in the body's
     // transcript, and a real run its kept transcript serves checks them against this run's. A leaf shown at a rect
@@ -2025,6 +2044,10 @@ fn measure_step(
     // A component on a layer or in a window of its own takes no room in the parent's flow: the parent neither sizes it
     // nor counts it among the children that share its room. Its host sizes it in its own `Ui`.
     let size = if t.in_flow() { t.sized(ui, &begun.place, id, size) } else { size };
+    let size = match t.fill_most().filter(|most| placed && fills_height && size.y > *most) {
+        Some(most) => Vec2::new(size.x, most.max(measured.y)),
+        None => size,
+    };
     // A leaf whose height follows its width and that fills the width its body gives it is as tall as its content at
     // that width (a square well), not at the width it measured at before the body knew its share. One that fills both
     // axes takes its height from the fill.
@@ -2060,7 +2083,7 @@ fn measure_step(
     // the units narrow to leave it, and it takes what they leave.
     if let Some(crate::layout::Shrink::Count(row)) = env.shrink.filter(|_| fill_body) {
         let content = measured.x + t.overflow();
-        crate::layout::report_shrink(ctx, row, id, size.x.min(content), content, Some((content, content)), (false, t.fit_rank()));
+        crate::layout::report_shrink_floor(ctx, row, id, size.x.min(content), content, t.fit_rank());
     }
     // A component shown at a rect fills it: the rect is its size, and a leaf that measures nothing (a content
     // painter) still shows there.

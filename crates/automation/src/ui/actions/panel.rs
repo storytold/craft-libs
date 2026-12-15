@@ -49,6 +49,13 @@ pub trait ActionsHost {
     fn playing(&self) -> bool {
         false
     }
+
+    /// Delete takes no row while a recording runs: the footer's Delete, the Delete key, a row dropped on Delete and the
+    /// panel menu's Delete (with [`ActionsMenuFacts::locks_delete_while_recording`](super::ActionsMenuFacts::locks_delete_while_recording))
+    /// are off, steps included. False by default, when a step can still be deleted while recording.
+    fn locks_delete_while_recording(&self) -> bool {
+        false
+    }
 }
 
 impl ActionsSettings {
@@ -385,7 +392,8 @@ impl Default for Session {
 ///   Duplicate Set, Delete Set, Set Options… and Save Set….
 /// - **Keys**: the rows are one Tab stop: arrows move, Left and Right close and open, Enter plays
 ///   an action or toggles a set, Space toggles the include cell, F2 renames, Delete deletes the
-///   selection (not an action while recording), Cmd/Ctrl+] and [ move the row, Shift to the ends. The footer
+///   selection (while recording only a step, and nothing when the host
+///   [locks Delete while recording](ActionsHost::locks_delete_while_recording)), Cmd/Ctrl+] and [ move the row, Shift to the ends. The footer
 ///   buttons are Tab stops after the list. Edits are refused while [`ActionsHost::playing`].
 /// - **Button Mode**: each action is a full-width button in its colour with its name at the reading start, set names
 ///   between; a click plays it once. Button Mode is off while recording.

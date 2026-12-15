@@ -87,6 +87,10 @@ pub struct GridCursor {
     /// it took.
     alone: bool,
     last_rows: Vec<f32>,
+    /// Heights from the ordinary sweep, used only for visibility during a width probe.
+    cull_rows: Vec<f32>,
+    /// The heights and gaps of completed rows that had no previous measurement.
+    new_row_offset: f32,
     next: usize,
     measured: GridMeasure,
 }
@@ -116,6 +120,8 @@ impl GridCursor {
             unbounded: false,
             alone: false,
             last_rows: last.rows.clone(),
+            cull_rows: Vec::new(),
+            new_row_offset: 0.0,
             next: 0,
             measured: GridMeasure::default(),
         }
@@ -138,6 +144,14 @@ impl GridCursor {
         let mut cursor = Self::new(flow, columns, gap, &GridMeasure::default());
         cursor.unbounded = true;
         cursor
+    }
+
+    /// Use the ordinary row heights for visibility while measuring minimum widths. The width
+    /// probe still measures its own cells without borrowing heights for their layout.
+    #[must_use]
+    pub fn with_cull_rows(mut self, heights: &[f32]) -> Self {
+        self.cull_rows.extend_from_slice(heights);
+        self
     }
 
     /// The cursor with each `Content` column measuring in the room the other columns leave at their least, whatever
@@ -181,6 +195,10 @@ impl GridCursor {
             self.measured.rows.resize(row + 1, 0.0);
         }
         self.measured.rows[row] = self.measured.rows[row].max(size.y);
+        if row >= self.last_rows.len() && column + 1 == count {
+            let height = self.cull_rows.get(row).copied().unwrap_or(self.measured.rows[row]);
+            self.new_row_offset += height + self.gap.y;
+        }
         // A `Content` column is at least as wide as the cell placed in it, so a column no pass has measured yet takes its
         // first cell's width and the cells after it are placed past it.
         if let (Some(ColumnWidth::Content), Some(width)) = (self.columns.get(column), self.widths.get_mut(column)) {
@@ -242,6 +260,19 @@ impl GridCursor {
         Rect::from_min_size(Pos2::new(span.min.x, self.flow.rect().top() + top), room)
     }
 
+    /// How far below its provisional region the next cell is for scroll visibility. Sizing uses
+    /// the original room, while visibility also counts rows already measured in the new sweep.
+    pub fn next_cull_offset(&self) -> f32 {
+        self.new_row_offset
+    }
+
+    /// The next column and column count in either of a flexible Grid's width sweeps. The final
+    /// layout can use a single stacked column, which must not replace a width for the original columns.
+    pub fn intrinsic_width_cell(&self) -> Option<(usize, usize)> {
+        let columns = self.columns.len();
+        (columns > 1 && (self.alone || !self.cull_rows.is_empty())).then(|| (self.next % columns, columns))
+    }
+
     /// The column and row of the next cell, how far its column starts from the start edge and how far its row
     /// starts below the grid's top.
     fn next_place(&self) -> (usize, usize, f32, f32) {
@@ -280,7 +311,11 @@ impl GridCursor {
         let count = self.columns.len().max(1);
         let (column, row) = (placed % count, placed / count);
         self.measured.columns[column] = self.measured.columns[column].max(size.x);
-        self.measured.rows[row] = self.measured.rows[row].max(size.y);
+        let previous = self.measured.rows[row];
+        self.measured.rows[row] = previous.max(size.y);
+        if row >= self.last_rows.len() && row >= self.cull_rows.len() && column + 1 == count {
+            self.new_row_offset += self.measured.rows[row] - previous;
+        }
         if let (Some(ColumnWidth::Content), Some(width)) = (self.columns.get(column), self.widths.get_mut(column)) {
             *width = width.max(size.x);
         }
@@ -351,6 +386,25 @@ mod tests {
         assert_eq!(cursor.room(), Vec2::new(150.0, 100.0), "the fill cell measures in its own column");
         cursor.cell(Vec2::new(150.0, 100.0));
         assert_eq!(cursor.room(), Vec2::new(200.0, 100.0), "the content cell may take what the fill column holds");
+    }
+
+    #[test]
+    fn the_width_probe_uses_ordinary_row_heights_only_for_culling() {
+        let columns = [ColumnWidth::Content; 2];
+        let mut cursor = GridCursor::unbounded(flow(false), &columns, Vec2::new(0.0, 6.0)).with_cull_rows(&[24.0]);
+        cursor.cell(Vec2::new(35.0, 300.0));
+        cursor.cell(Vec2::new(120.0, 20.0));
+        assert_eq!(cursor.next_cull_offset(), 30.0, "the next row remains in view during the width probe");
+
+        cursor.widen(Vec2::new(130.0, 480.0));
+        assert_eq!(cursor.next_cull_offset(), 30.0, "further measuring cannot move it out of view");
+        assert_eq!(cursor.region().top(), 0.0, "the width probe retains its own provisional region");
+        assert_eq!(cursor.measured().rows, [480.0]);
+        assert_eq!(cursor.measured().columns, [35.0, 130.0]);
+
+        cursor.cell(Vec2::new(10.0, 50.0));
+        cursor.cell(Vec2::new(20.0, 40.0));
+        assert_eq!(cursor.next_cull_offset(), 86.0, "new rows use their own measured height");
     }
 
     /// The widths of one row of `columns` placed by `last`, read from the cells.

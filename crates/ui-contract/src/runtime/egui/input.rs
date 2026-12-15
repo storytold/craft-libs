@@ -8,7 +8,7 @@ use craft_behavior::one_press::split_after_first_press;
 use craft_behavior::{Buttons, PointerButton, PointerEvent, PointerKind, PointerSample, WheelPhase, WheelSource, WheelUnit};
 use craft_host::target::Os;
 use craft_keymap::{KeyInput, Mods};
-use egui::{Context, Event, Id, ImeEvent, Key, MouseWheelSource, MouseWheelUnit, Pos2, TouchPhase, Vec2, ViewportId};
+use egui::{Context, Event, Id, ImeEvent, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, TouchPhase, Vec2, ViewportId};
 use std::sync::Arc;
 
 pub use egui::RawInput;
@@ -71,6 +71,11 @@ impl HeldInput {
         self.events = events;
     }
 
+    /// The modal holds the interactions a preceding frame deferred, but the app must still see releases.
+    pub(crate) fn keep_under_external_modal(&mut self) {
+        self.events.retain(|event| kept_under_external_modal(&event.event));
+    }
+
     /// Gives the events this frame's input hook held the frame's input time `now`, which the begin hook reads.
     pub(crate) fn stamp(&mut self, now: f64) {
         for arrived in &mut self.events {
@@ -81,7 +86,6 @@ impl HeldInput {
     }
 
     /// Whether events wait for the next frame.
-    #[cfg(feature = "testing")]
     pub(crate) fn holds(&self) -> bool {
         !self.events.is_empty()
     }
@@ -115,6 +119,22 @@ impl HeldInput {
             })
             .collect()
     }
+}
+
+/// A system modal consumes interactions. Position updates and releases keep the old input state from getting stuck.
+pub(crate) fn kept_under_external_modal(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::PointerMoved(_)
+            | Event::PointerGone
+            | Event::PointerButton { pressed: false, .. }
+            | Event::Touch { phase: TouchPhase::End | TouchPhase::Cancel, .. }
+            | Event::Key { pressed: false, .. }
+            | Event::ModifiersChanged(_)
+            | Event::WindowFocused(_)
+            | Event::ImeResetCompleted { .. }
+            | Event::ImeResetRetired { .. }
+    )
 }
 
 /// H0: this pass carries at most one pointer press, as its last pointer event. Events after the first press
@@ -171,6 +191,24 @@ pub(crate) fn withdraw(ctx: &Context, places: &[usize], texts: &[usize]) -> Vec<
     })
 }
 
+/// `event`, reported by a window that shows a layer of another one, as that one's: at the same place, `by` away in its
+/// points after dividing positions by `ratio`. The keys go only with `keys`, while the reporting window has the focus;
+/// what is about the reporting window itself gives `None`.
+pub(crate) fn for_owner(event: Event, by: egui::Vec2, ratio: f32, keys: bool) -> Option<Event> {
+    Some(match event {
+        Event::PointerMoved(pos) => Event::PointerMoved(pos / ratio + by),
+        Event::MiddleClickPaste { pos, text } => Event::MiddleClickPaste { pos: pos / ratio + by, text },
+        Event::PointerButton { pos, button, pressed, modifiers } => Event::PointerButton { pos: pos / ratio + by, button, pressed, modifiers },
+        Event::Touch { device_id, id, phase, pos, force } => Event::Touch { device_id, id, phase, pos: pos / ratio + by, force },
+        Event::MouseWheel { unit: MouseWheelUnit::Point, delta, modifiers, phase, source } => {
+            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: delta / ratio, modifiers, phase, source }
+        }
+        Event::PointerGone | Event::MouseMoved(_) | Event::MouseWheel { .. } | Event::Zoom(_) | Event::Rotate(_) => event,
+        Event::Key { .. } | Event::Text(_) | Event::Ime(_) | Event::Copy | Event::Cut | Event::Paste(_) | Event::ModifiersChanged(_) if keys => event,
+        _ => return None,
+    })
+}
+
 /// Asks for an immediate repaint of `viewport`, from the input hook where the viewport is not yet current.
 pub(crate) fn request_repaint_of(ctx: &Context, viewport: ViewportId) {
     ctx.request_repaint_of(viewport);
@@ -193,6 +231,17 @@ pub(crate) fn set_wheel_modifiers(ctx: &Context, zoom: egui::Modifiers, sideways
     });
 }
 
+/// The farthest a press may move and still be a click by egui's options (`InputOptions::max_click_dist`): egui's text
+/// widgets start selecting by drag past it.
+pub(crate) fn max_click_dist(ctx: &Context) -> f32 {
+    ctx.options(|options| options.input_options.max_click_dist)
+}
+
+/// Whether text widgets extend the existing selection on press, including word and line selection presses.
+pub(crate) fn extends_selection_on_press(ctx: &Context) -> bool {
+    ctx.input(|input| input.modifiers.shift)
+}
+
 /// Stops the pass's egui drag, so hover reaches other widgets again.
 pub(crate) fn stop_dragging(ctx: &Context) {
     ctx.stop_dragging();
@@ -201,7 +250,7 @@ pub(crate) fn stop_dragging(ctx: &Context) {
 /// One key event as the key stage reads it.
 pub(crate) enum KeyEvent {
     /// A key press, repeats included: the key as typed and everything the layout matcher reads.
-    Press { key: craft_keymap::Key, input: KeyInput, repeat: bool },
+    Press { key: craft_keymap::Key, input: KeyInput, repeat: bool, keypad_enter: bool },
     /// A key release.
     Release { input: KeyInput },
     /// Typed text.
@@ -254,8 +303,14 @@ pub(crate) fn key_event(event: &Event, os: Os, latin: &[(egui::Key, char)], held
     match event {
         Event::Key { physical_key: Some(egui::Key::AltRight), pressed, .. } => KeyEvent::RightAlt(*pressed),
         Event::WindowFocused(false) => KeyEvent::RightAlt(false),
-        Event::Key { pressed: true, repeat, .. } => match read(event) {
-            Some(input) => input.typed.map_or(KeyEvent::Other, |key| KeyEvent::Press { key, input, repeat: *repeat }),
+        Event::Key { key: logical, physical_key, pressed: true, repeat, .. } => match read(event) {
+            Some(input) => input.typed.map_or(KeyEvent::Other, |key| KeyEvent::Press {
+                key,
+                input,
+                repeat: *repeat,
+                // Backends that alias both positions to Enter do not distinguish the keypad.
+                keypad_enter: *logical == egui::Key::Enter && physical_key.is_some_and(|p| p.name() == "NumpadEnter"),
+            }),
             None => KeyEvent::Other,
         },
         Event::Key { pressed: false, .. } => read(event).map_or(KeyEvent::Other, |input| KeyEvent::Release { input }),
@@ -1031,6 +1086,18 @@ pub(crate) fn push_release(input: &mut RawInput, button: egui::PointerButton, po
     input.events.push(Event::PointerButton { pos, button, pressed: false, modifiers: egui::Modifiers::NONE });
 }
 
+/// Whether `event` changes which keys the window holds: a key event or a focus change.
+pub(crate) fn moves_keys(event: &Event) -> bool {
+    matches!(event, Event::Key { .. } | Event::WindowFocused(_))
+}
+
+/// The release of the key held as `physical` that types `typed`, with the modifiers held in `viewport`.
+pub(crate) fn key_release(ctx: &Context, viewport: ViewportId, physical: Key, typed: Option<Key>) -> Arrived {
+    let modifiers = ctx.input_for(viewport, |state| state.modifiers);
+    let event = Event::Key { key: typed.unwrap_or(physical), physical_key: Some(physical), pressed: false, repeat: false, modifiers };
+    Arrived { event, at: None, reported: None }
+}
+
 /// Follows the buttons and the pointer through `events`: `down` ends as the buttons held and `last` as the last
 /// position any pointer event named.
 pub(crate) fn follow_buttons(events: &[Event], down: &mut Vec<egui::PointerButton>, last: &mut Option<Pos2>) {
@@ -1088,11 +1155,11 @@ pub(crate) fn take_refused(ctx: &Context, keeps: &dyn Fn(char) -> bool) -> bool 
     })
 }
 
-/// The most characters one text, paste or IME event carries into a component.
+/// The most characters one text input or accessibility replacement carries into a component.
 pub const INPUT_TEXT_LIMIT: usize = 1 << 20;
 
-/// Cuts every `Event::Text`, `Event::Paste`, IME commit and preedit at `INPUT_TEXT_LIMIT` characters, at a character
-/// boundary, before any component sees it; a preedit range past the cut is dropped.
+/// Cuts text, paste, IME text and accessibility replacements at a character boundary before components see them.
+/// A preedit range past the cut is dropped.
 pub(crate) fn cap_text(events: &mut [Event]) {
     for event in events {
         match event {
@@ -1104,6 +1171,13 @@ pub(crate) fn cap_text(events: &mut [Event]) {
                     *active_range_chars = None;
                 }
             }
+            Event::AccessKitActionRequest(request) if request.action == egui::accesskit::Action::ReplaceSelectedText => {
+                if let Some(egui::accesskit::ActionData::Value(text)) = &mut request.data
+                    && let Some(at) = text_cap_boundary(text)
+                {
+                    *text = text[..at].into();
+                }
+            }
             _ => {}
         }
     }
@@ -1111,13 +1185,17 @@ pub(crate) fn cap_text(events: &mut [Event]) {
 
 /// Truncates `text` after `INPUT_TEXT_LIMIT` characters; returns whether it was longer.
 fn cut_text(text: &mut String) -> bool {
-    match text.char_indices().nth(INPUT_TEXT_LIMIT) {
-        Some((at, _)) => {
+    match text_cap_boundary(text) {
+        Some(at) => {
             text.truncate(at);
             true
         }
         None => false,
     }
+}
+
+fn text_cap_boundary(text: &str) -> Option<usize> {
+    text.char_indices().nth(INPUT_TEXT_LIMIT).map(|(at, _)| at)
 }
 
 /// How long after a pinch step a whole Ctrl+wheel notch still belongs to the pinch, in seconds: touchpad drivers
@@ -1206,9 +1284,15 @@ pub(crate) struct RawState {
 pub(crate) fn prepare(ctx: &Context, input: &mut RawInput) {
     // This frame's `RootEnv`, which `set_input` stored before egui ran the input hook.
     let root = crate::runtime::frame::root_input(ctx);
+    let external_modal = crate::runtime::frame::external_modal_open(ctx);
     // Each pass's input folds its own steps: a later pass of the frame, whose input holds no events, reads none.
-    PerViewport::<RawState>::with(ctx, input.viewport_id, |state| state.folded.clear());
-    if root.ctrl_wheel_pinch {
+    PerViewport::<RawState>::with(ctx, input.viewport_id, |state| {
+        state.folded.clear();
+        if external_modal {
+            state.last_pinch = None;
+        }
+    });
+    if root.ctrl_wheel_pinch && !external_modal {
         fold_legacy_pinch(ctx, input);
     }
     let (pages, keys) = (root.alt_codes, root.alt_code_keys);
@@ -1281,9 +1365,34 @@ pub(crate) fn held_press_read(ctx: &Context) -> (bool, Option<Pos2>) {
     ctx.input(|input| (input.pointer.any_pressed(), if input.pointer.any_down() { input.pointer.press_origin() } else { None }))
 }
 
+/// A point far enough from the held native press to end it without a click.
+pub(crate) fn cancelled_click_position(ctx: &Context, viewport: ViewportId) -> Option<Pos2> {
+    let distance = ctx.options(|options| options.input_options.max_click_dist) + 1.0;
+    ctx.input_for(viewport, |input| input.pointer.press_origin()).map(|origin| origin + egui::vec2(distance, 0.0))
+}
+
 /// A plain Left or Right arrow press reached egui this pass, with no modifier held.
 pub(crate) fn plain_horizontal_arrow_pressed(ctx: &Context) -> bool {
     ctx.input(|input| input.modifiers.is_none() && (input.key_pressed(Key::ArrowLeft) || input.key_pressed(Key::ArrowRight)))
+}
+
+/// Rewrites this pass's plain Page Up and Page Down presses as Command+Up and Command+Down. egui's text widget moves
+/// the caret to the text's start or end for those chords on every platform (Ctrl+Home/End is not handled on macOS),
+/// so a Page keeps its place among the pass's other caret keys and the last Page in a pass wins. A Page whose own
+/// event carries a modifier is left for the app or framework: the frame's modifiers can disagree with the Page when
+/// the modifier's press or release is in the same pass.
+pub(crate) fn translate_plain_pages_to_text_bounds(ctx: &Context) {
+    ctx.input_mut(|input| {
+        for event in &mut input.events {
+            if let Event::Key { key, pressed: true, modifiers, .. } = event
+                && modifiers.is_none()
+                && matches!(*key, Key::PageUp | Key::PageDown)
+            {
+                *key = if *key == Key::PageUp { Key::ArrowUp } else { Key::ArrowDown };
+                *modifiers = Modifiers { command: true, ctrl: false, ..Modifiers::NONE };
+            }
+        }
+    });
 }
 
 /// An Up, Down, Page Up or Page Down press reached egui this pass.

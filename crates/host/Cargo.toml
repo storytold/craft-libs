@@ -29,3 +29,6 @@ winit = { version = "0.30", default-features = false, optional = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))'.dependencies]
 winit = { version = "0.30", default-features = false, features = ["x11"], optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+craft-testkit = { workspace = true }
