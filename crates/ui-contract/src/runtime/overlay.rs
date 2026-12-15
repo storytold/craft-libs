@@ -491,6 +491,13 @@ pub(crate) fn take_close(ctx: &Context, id: Id) -> Option<CloseReason> {
     })
 }
 
+/// Forgets the closes of `id` queued before the root frame `frame`: the layer opened anew in `frame`, and a close is
+/// for the showing it was queued against. A carried close of a layer whose owner did not run until the layer opened
+/// again would otherwise close the new showing in the pass it opens.
+pub(crate) fn forget_closes_before(ctx: &Context, id: Id, frame: u64) {
+    pass_state::with::<Closes, _>(ctx, |closes| closes.0.retain(|(closed, _, queued, _)| *closed != id || *queued >= frame));
+}
+
 /// The queued close of `id`, left queued.
 pub(crate) fn peek_close(ctx: &Context, id: Id) -> Option<CloseReason> {
     pass_state::with::<Closes, _>(ctx, |closes| closes.0.iter().find(|(closed, ..)| *closed == id).map(|entry| entry.1))

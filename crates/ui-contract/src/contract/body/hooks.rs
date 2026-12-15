@@ -328,6 +328,8 @@ impl BodyHooks<'_> {
         self.open_bound = comp.open_binding().is_some();
         let props = Arc::clone(&self.props);
         self.open = open_now(comp, stage, id, &props);
+        let ctx = stage.ctx().clone();
+        self.read_close(&ctx, id, quiet);
         // The caller's scroll offset: the position it holds, the default when it is mixed or unset.
         let bound_scroll = comp.scroll_binding().map(|bind| match bind.get() {
             Some(Mixed::Same(pos)) => pos,
@@ -992,14 +994,18 @@ impl BodyHooks<'_> {
         self.rules = RuleBands::of(props, env, crate::runtime::egui::scale::pixels_per_point(&ctx), start);
         self.least_width = least_of(&env.tokens, props.least_width);
         self.most_width = most_of(&env.tokens, props.most_width);
-        let quiet = stage.is_peek() || crate::runtime::measure::active(&ctx);
-        if !matches!(props.mount, Mount::Inline | Mount::Pane(_))
-            && let Some(why) = if quiet { crate::runtime::overlay::peek_close(&ctx, id) } else { crate::runtime::overlay::take_close(&ctx, id) }
+        stage.is_peek() || crate::runtime::measure::active(&ctx)
+    }
+
+    /// The close queued for the container, read after its open state: an opener that opened it anew drops the closes
+    /// queued for its last showing (`opener_open`). A `quiet` stage leaves the close queued.
+    fn read_close(&mut self, ctx: &egui::Context, id: Id, quiet: bool) {
+        if !matches!(self.props.mount, Mount::Inline | Mount::Pane(_))
+            && let Some(why) = if quiet { crate::runtime::overlay::peek_close(ctx, id) } else { crate::runtime::overlay::take_close(ctx, id) }
         {
             self.close = true;
             self.reason = Some(why);
         }
-        quiet
     }
 
     /// The read step from the open state on, given the caller's bound scroll offset: the same for every container type.

@@ -65,9 +65,13 @@ fn right_click(fixture: &mut Fixture, at: egui::Pos2) {
 }
 
 /// A row whose run also closes the popover its menu was opened from leaves no close behind: when the popover opens
-/// again, a right-click opens the menu and it stays open.
+/// again, a right-click opens the menu and it stays open. The menu runs only while its list reports a request, as a
+/// collection's menu does, so its owner does not run between the close and the next opening.
 #[trial]
 fn a_context_menu_opens_again_after_its_row_closed_the_popover_it_hangs_in() {
+    use craft_behavior::keyed;
+    use craft_ui::contract::ShowCollection as _;
+    use craft_ui::list::{List, ListRow};
     let open = Rc::new(Cell::new(false));
     let shared = open.clone();
     let mut fixture = Fixture::new(move |ui| {
@@ -76,13 +80,17 @@ fn a_context_menu_opens_again_after_its_row_closed_the_popover_it_hangs_in() {
         }
         let mut is_open = shared.get();
         Popover::new("Pattern list", Bind::bound(&mut is_open)).show(ui, |ui, _| {
-            let row = Button::new("Pattern 1").show(ui);
-            Menu::context("Pattern menu", &row).show(ui, |ui, _| {
-                // The pick closes the list in the pass it runs, as an app that closes its picker on a choice does.
-                if MenuItem::new("Rename").show(ui).ran {
-                    shared.set(false);
-                }
-            });
+            let keys = [0_usize, 1];
+            let source = keyed(&keys, |key: &usize| *key);
+            let out = List::new("Patterns").show_items(ui, &source, &mut |key, _| ListRow::new(format!("Pattern {}", key + 1)));
+            if out.menu.is_some() {
+                Menu::context("Pattern menu", &out.response).show(ui, |ui, _| {
+                    // The pick closes the list in the pass it runs, as an app that closes its picker on a choice does.
+                    if MenuItem::new("Rename").show(ui).ran {
+                        shared.set(false);
+                    }
+                });
+            }
         });
         if !is_open {
             shared.set(false);
