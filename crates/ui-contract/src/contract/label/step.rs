@@ -61,10 +61,10 @@ pub(crate) struct LabelIn<'a> {
     pub trailing: Vec2,
 }
 
-/// The label fact the scope records: the name's text, and the detail and the help line (resolved) as the control's
-/// description.
+/// The label the scope records, with its link state and any detail and help text for the control's description.
 fn field_label(env: &Env, input: &LabelIn<'_>, id: Id, rect: Rect) -> FieldLabel {
-    let label = FieldLabel::new(id, rect, input.text.as_str()).role(input.side.role).status(input.status);
+    let mut label = FieldLabel::new(id, rect, input.text.as_str()).role(input.side.role).status(input.status);
+    label.is_link = input.side.press == super::props::LabelPress::Link;
     let described: Vec<String> =
         [input.side.detail.as_ref(), input.help].into_iter().flatten().map(|text| env.view().resolve(text).as_str().to_owned()).collect();
     if described.is_empty() { label } else { label.detail(described.join(". ")) }
@@ -324,12 +324,9 @@ fn show(ui: &mut Ui, env: &Env, input: &LabelIn<'_>, decided: Decided, trailing:
     if let Some(trailing) = trailing {
         (trailing.show)(ui, placed.trailing);
     }
-    let linked = input.side.press == super::props::LabelPress::Link;
-    let label = field_label(env, input, label_id, placed.label)
-        .with_press(shown.press)
-        .with_hover(shown.hovered)
-        .activated(shown.activated && !linked)
-        .linked(shown.activated && linked);
+    let label = field_label(env, input, label_id, placed.label);
+    let linked = label.is_link;
+    let label = label.with_press(shown.press).with_hover(shown.hovered).activated(shown.activated && !linked).linked(shown.activated && linked);
     scope::begin(&ctx, input.scope, input.owner, scope::Kind::Label(label));
     scope::place_controls(&ctx, input.scope, placed.control.top(), input.size);
     if input.claims {

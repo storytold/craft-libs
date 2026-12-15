@@ -6,6 +6,7 @@
 use super::emit;
 use crate::runtime::egui::{access as adapter, memory as store};
 use crate::runtime::env::Message;
+use crate::runtime::focus::{self, FocusTarget};
 use crate::runtime::inspect::Finding;
 use crate::runtime::layout_memory;
 use crate::runtime::memory::{self, sub};
@@ -43,10 +44,12 @@ pub struct FieldLabel {
     pub role: FieldLabelRole,
     /// A line that joins the controls' description, not their name.
     pub detail: Option<String>,
-    /// The label was clicked or activated this pass: focus goes to its control.
+    /// The label was clicked or activated this pass to focus its control, if there is one.
     pub activated: bool,
     /// The label is a link and was clicked this pass: the control's host is told (`Cx::link_activated`), focus stays.
     pub link: bool,
+    /// Whether the label is a link.
+    pub(crate) is_link: bool,
     /// The container shows its control's validity message as its status line (`FooterRegion::status`).
     pub status: bool,
     /// The label shows as a node of its own. A hidden label and one drawn inside its control have none: they name
@@ -67,6 +70,7 @@ impl FieldLabel {
             detail: None,
             activated: false,
             link: false,
+            is_link: false,
             status: false,
             shown: true,
         }
@@ -199,7 +203,7 @@ pub(crate) struct ScopeNode {
     pub unnamed: Option<Finding>,
     /// The first focus stop inside a control that has none of its own, or the stop of the child it named
     /// (`label_target`): where a click on its label moves focus.
-    pub inner_stop: Option<crate::runtime::focus::FocusTarget>,
+    pub inner_stop: Option<FocusTarget>,
     /// The control takes key focus, at its own stop or at a part's (a segmented control's segments).
     pub focusable: bool,
     /// The control is disabled: a label that names only disabled controls is disabled too.
@@ -558,6 +562,8 @@ pub(crate) enum LabelPatch {
     /// The label's own node, which its leaf wrote: made with the role `Label` and the label's text where the leaf wrote
     /// none this pass, and disabled when every control it labels is.
     Label { id: Id, text: String, disabled: bool },
+    /// Removes the Click action from the label node `id` when it exists in this pass.
+    RemoveClick { id: Id },
     /// `node` keeps its name and is described by `label`.
     DescribedBy { node: Id, label: Id },
     /// `node` is named `text`, the label's text, and keeps `label` as the node that labels it; `None` for a label with
@@ -661,6 +667,17 @@ pub(crate) fn discard(ctx: &Context, container: Id) {
     }
 }
 
+/// Where a click on the label over `nodes` moves focus, as on any form label: to its one control, when that control is
+/// enabled. A node that takes no focus beside it (the unit text after a number field) is not a control the click could
+/// mean.
+fn label_focus_target(nodes: &[ScopeNode]) -> Option<FocusTarget> {
+    let mut controls = nodes.iter().filter(|node| node.focusable || node.inner_stop.is_some());
+    match (controls.next(), controls.next()) {
+        (Some(only), None) if !only.disabled => Some(only.inner_stop.unwrap_or(FocusTarget::Id(only.id))),
+        _ => None,
+    }
+}
+
 /// Closes the scope of `container`, if it opened one, and patches the nodes registered in it. `merged` is the
 /// container's own facts, read by a merge scope.
 pub(crate) fn finish(ctx: &Context, container: Id, merged: Option<Merged>) {
@@ -679,6 +696,13 @@ pub(crate) fn finish(ctx: &Context, container: Id, merged: Option<Merged>) {
     }
     match scope.kind {
         Kind::Label(label) => {
+            let target = label_focus_target(&scope.nodes);
+            if label.shown && !label.is_link && target.is_none() {
+                adapter::write_label_patch(ctx, &LabelPatch::RemoveClick { id: label.id });
+                if crate::runtime::inspect::recording(ctx) {
+                    crate::runtime::inspect::remove_click(ctx, label.id);
+                }
+            }
             let patches = label_patches(scope.container, &label, &scope.nodes);
             let slot = carried_slot(scope.container);
             if patches.iter().any(|patch| matches!(patch, LabelPatch::LabelledBy { .. })) {
@@ -699,13 +723,8 @@ pub(crate) fn finish(ctx: &Context, container: Id, merged: Option<Merged>) {
                 let named = patches.iter().any(|patch| matches!(patch, LabelPatch::LabelledBy { node: id, .. } if *id == node.id));
                 report_unnamed(ctx, node.unnamed.clone().filter(|_| !named));
             }
-            // A click on a label, as on any form label, moves focus to its one control. A node that takes no focus
-            // beside it (the unit text after a number field) is not a control the click could mean.
-            let mut controls = scope.nodes.iter().filter(|node| node.focusable || node.inner_stop.is_some());
-            if let (true, Some(only), None) = (label.activated, controls.next(), controls.next())
-                && !only.disabled
-            {
-                crate::runtime::focus::request(ctx, only.inner_stop.unwrap_or(crate::runtime::focus::FocusTarget::Id(only.id)));
+            if let (true, Some(target)) = (label.activated, target) {
+                focus::request(ctx, target);
             }
             if let Some(baseline) = scope.baseline {
                 layout_memory::record_control_baseline(ctx, scope.container, scope.control_size, baseline - scope.control_top);

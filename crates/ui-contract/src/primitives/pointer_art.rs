@@ -56,7 +56,10 @@ pub(crate) fn is_compact(env: &Env, cursor: &PaintedCursor) -> bool {
 pub(crate) fn sized_art(env: &Env, cursor: &PaintedCursor, closed: bool, factor: f32, scale: f32) -> Art {
     let fit = if is_compact(env, cursor) { Fit::of(cursor, scale * factor, env.tokens.stroke.thin) } else { None };
     match fit {
-        Some(fit) => art_of(env, cursor, closed, false, Some(fit)).moved(fit.shift()).scaled(fit.factor(scale)),
+        Some(fit) => art_of(env, cursor, closed, false, Some(fit), None).moved(fit.shift()).scaled(fit.factor(scale)),
+        None if matches!(cursor, PaintedCursor::AnchorSelection { .. }) => {
+            art_of(env, cursor, closed, false, None, Fit::standard_edges(scale * factor)).scaled(factor)
+        }
         None => pointer_art(env, cursor, closed, false).scaled(factor),
     }
 }
@@ -65,11 +68,11 @@ pub(crate) fn sized_art(env: &Env, cursor: &PaintedCursor, closed: bool, factor:
 /// and badge without its ring. The ghost paints it and the window's cursor image is rasterised from it, so both look the
 /// same.
 pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool) -> Art {
-    art_of(env, cursor, closed, marks_only, None)
+    art_of(env, cursor, closed, marks_only, None, None)
 }
 
 /// [`pointer_art`], its hairlines and straight edges on the pixels of `fit` when there is one.
-fn art_of(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool, fit: Option<Fit>) -> Art {
+fn art_of(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool, fit: Option<Fit>, badge_fit: Option<Fit>) -> Art {
     let overlay = &env.tokens.color.overlay;
     let monochrome = env.values.get::<DrawingCursorLook>() == DrawingCursorLook::Monochrome;
     let cross = matches!(cursor, PaintedCursor::Crosshair | PaintedCursor::PointerTool { pointer: PointerGlyph::Crosshair, .. });
@@ -174,6 +177,7 @@ fn art_of(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool, fit
         PaintedCursor::IBeam => i_beam_pointer(&pen),
         PaintedCursor::Locator => locator(&pen),
         PaintedCursor::Arrow { hollow, toward, .. } => arrow(&pen, *hollow, *toward),
+        PaintedCursor::AnchorSelection { selected, .. } => anchor_selection(&pen, *selected, fit.or(badge_fit)),
         PaintedCursor::BlackArrow => arrow(&pen, false, None),
         PaintedCursor::PathText { start, end, .. } => path_text(&pen, *start, *end),
         PaintedCursor::PointerTool { pointer, icon, badge, .. } => {
@@ -239,6 +243,8 @@ const ARROW_TRIANGLES: [[usize; 3]; 5] = [[0, 1, 2], [0, 2, 5], [0, 5, 6], [2, 3
 /// The direction the base arrow's tip points in, in radians with y down: opposite the bisector of its two edges (67.5
 /// degrees).
 const ARROW_TIP_ANGLE: f32 = 11.0 * PI / 8.0;
+/// The side of the selection square in cursor-art points, before fitting it to device pixels.
+const ANCHOR_SELECTION_SIDE: f32 = 5.0;
 /// The path-text pointer's triangle toward a grabbable start; the end's is its mirror.
 const GRAB_TRIANGLE: [[f32; 2]; 3] = [[3.0, -4.0], [8.0, 0.0], [3.0, 4.0]];
 /// The precise crosshair: its arms run from the first to the second distance from the hotspot, and its centre dot is
@@ -782,6 +788,12 @@ pub(crate) fn locator(pen: &Pen) {
 /// `hollow`. With `toward`, the art turns about the tip so the tip points along that direction (a zero or non-finite
 /// one leaves the art unturned); `None` is the base art.
 pub(crate) fn arrow(pen: &Pen, hollow: bool, toward: Option<Vec2>) {
+    for mark in arrow_marks(pen, hollow, toward) {
+        pen.push(mark);
+    }
+}
+
+fn arrow_marks(pen: &Pen, hollow: bool, toward: Option<Vec2>) -> [Mark; 2] {
     let (fill, edge) = if hollow { (pen.fill, pen.halo) } else { (pen.halo, pen.fill) };
     let points: Vec<Vec2> = ARROW.iter().map(|&p| v(p)).collect();
     let turned: Vec<Vec2> = match toward {
@@ -794,8 +806,39 @@ pub(crate) fn arrow(pen: &Pen, hollow: bool, toward: Option<Vec2>) {
             points.into_iter().map(|p| Vec2::new(cos * p.x - sin * p.y, sin * p.x + cos * p.y)).collect()
         }
     };
-    pen.push(Mark::Fill(turned.clone(), &ARROW_TRIANGLES, fill));
-    pen.push(Mark::Path(turned, true, Stroke::new(pen.thin, edge)));
+    [Mark::Fill(turned.clone(), &ARROW_TRIANGLES, fill), Mark::Path(turned, true, Stroke::new(pen.thin, edge))]
+}
+
+/// The anchor badge keeps its own fill while the arrow uses the hollow pointer's colors.
+fn anchor_selection(pen: &Pen, selected: bool, badge_fit: Option<Fit>) {
+    let square = Rect::from_min_size(Pos2::new(11.0, 13.0), Vec2::splat(ANCHOR_SELECTION_SIDE));
+    let border = pen.thin.min(square.width() * 0.25);
+    // Fit the square and border together so an unselected badge keeps at least one
+    // interior pixel when the cursor follows a small interface zoom.
+    let (square, border) = if let Some(fit) = badge_fit {
+        let pixel = fit.pixel();
+        let side = (square.width() / pixel).round().max(3.0);
+        let border = (border / pixel).round().clamp(1.0, ((side - 1.0) * 0.5).floor()) * pixel;
+        let min = fit.filled(square.min.to_vec2()).to_pos2();
+        (Rect::from_min_size(min, Vec2::splat(side * pixel)), border)
+    } else {
+        (square, border)
+    };
+    // Empty the arrow where the badge will go, including its rim, so a thick arrow stroke cannot darken translucent ink.
+    let rim = square.expand(border);
+    pen.push(Mark::Cutout(Art::from(arrow_marks(pen, true, None)), rim));
+    // The three regions meet without stacking their theme colors. A translucent
+    // border or interior should keep its own opacity.
+    let outline = |rect: Rect| [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()].map(|point| point.to_vec2()).to_vec();
+    let ring = |outer: Rect, inner: Rect, color| pen.push(Mark::Solid(vec![outline(outer)], vec![outline(inner)], color));
+    ring(rim, square, pen.fill);
+    if selected {
+        pen.push(Mark::Block(square, pen.halo));
+    } else {
+        let inside = square.shrink(border);
+        ring(square, inside, pen.halo);
+        pen.push(Mark::Block(inside, pen.fill));
+    }
 }
 
 /// The I-beam across a path with a filled triangle toward each grabbable end: right for `start`, left for `end`.

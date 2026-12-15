@@ -326,10 +326,10 @@ impl Writer<'_> {
 
     /// `w:id`, `w:author`, `w:date` and `w16du:dateUtc` of a tracked change by revision `idx`.
     pub(crate) fn change_attrs(&mut self, idx: u32) -> ChangeAttrs {
-        self.next_rev_id += 1;
+        let id = self.ids.fresh();
         let r = self.doc.revisions.get(idx as usize);
         let author = crate::write::annotation_author(self.doc, r.map_or("", |r| r.author.as_str())).to_string();
-        let mut a = vec![("w:id", self.next_rev_id.to_string()), ("w:author", author)];
+        let mut a = vec![("w:id", id.to_string()), ("w:author", author)];
         // Remove date and time (§17.15.1.69): tracked changes are saved without their dates.
         if let Some(r) = r.filter(|_| !self.doc.settings.remove_date_time) {
             if !r.date.is_empty() {

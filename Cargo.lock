@@ -1787,6 +1787,7 @@ dependencies = [
  "craft-flags",
  "craft-flow",
  "craft-font-catalog",
+ "craft-font-features",
  "craft-font-manager",
  "craft-font-os-windows",
  "craft-font-store",
@@ -2838,6 +2839,10 @@ dependencies = [
  "windows-registry",
  "write-fonts 0.54.1",
 ]
+
+[[package]]
+name = "craft-font-features"
+version = "0.1.0"
 
 [[package]]
 name = "craft-font-manager"
