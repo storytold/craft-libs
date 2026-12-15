@@ -1560,6 +1560,22 @@ fn free_anchor_drags_preserve_the_selection_but_shift_click_still_toggles() {
 }
 
 #[trial]
+fn shift_release_keeps_anchors_added_during_the_press() {
+    let mut h = two_paths();
+    h.update(|st| {
+        st.free_anchor_drag = true;
+        st.selection = sel(1, &[(0, 1), (0, 2)]);
+    });
+    let anchor = h.screen(p(160.0, 60.0));
+    h.fixture.hold(egui::Modifiers::SHIFT);
+    h.press_at(anchor);
+    h.update(|st| st.selection = sel(1, &[(0, 0), (0, 1), (0, 2)]));
+    h.release_at(anchor);
+    assert_eq!(h.state.borrow().selection.anchors, [kr(0), kr(2)]);
+    assert!(h.state.borrow().changes.is_empty());
+}
+
+#[trial]
 fn shift_keeps_an_anchor_drag_on_the_axis_or_the_diagonal() {
     let cases =
         [((60.0, -25.0), p(220.0, 60.0)), ((60.0, -25.00005), p(220.0, 60.0)), ((25.0, 60.0), p(160.0, 120.0)), ((50.0, -50.0), p(210.0, 10.0))];

@@ -1481,8 +1481,9 @@ impl<'a> BezierOverlay<'a> {
         match held.target {
             // The flag means nothing for the click: `None` is a corner either way, today's click.
             Target::Convert { path, knot, .. } => self.set_always(cx, &held.start, PathEdit::Convert { path, knot, out: None, alone: false }),
-            Target::FreeAnchors { path, mut anchors, deselect_on_click: Some(knot) } if click => {
-                anchors.retain(|k| *k != knot);
+            Target::FreeAnchors { path, deselect_on_click: Some(knot), .. } if click && self.selection.has_anchor(path, knot) => {
+                // The host can change the selection while Shift is held. Only the drag uses the press-time anchors.
+                let anchors = self.selection.anchors.iter().copied().filter(|&k| k != knot).collect();
                 self.report.select = Some(self.selecting(path, anchors, None));
             }
             Target::Toggle { path, knot } => self.set(cx, &held.start, PathEdit::ToggleCurvature { path, knot }),

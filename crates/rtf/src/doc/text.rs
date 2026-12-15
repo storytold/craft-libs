@@ -346,12 +346,17 @@ impl Reader {
     /// `\oldcprops` words applied (a `\plain` among them starts from none).
     fn old_fmt(&mut self, words: &[(String, Option<i32>)]) -> Fmt {
         let fmt = Fmt { link: None, ins: None, del: None, fmt_change: None, ..self.st.fmt.clone() };
-        let saved = std::mem::replace(&mut self.st, St { dest: Dest::OldProps(false), fmt, ..Default::default() });
+        let hidden = self.st.hidden;
+        let saved = std::mem::replace(&mut self.st, St { dest: Dest::OldProps(false), fmt, hidden, ..Default::default() });
         for (w, p) in words {
             self.word(w, *p, false, false);
         }
-        let old = std::mem::replace(&mut self.st, saved).fmt;
-        Fmt { link: None, ..old }
+        let old = std::mem::replace(&mut self.st, saved);
+        let mut fmt = Fmt { link: None, ..old.fmt };
+        if old.hidden {
+            fmt.extra.get_or_insert_with(Default::default).hidden = Some(true);
+        }
+        fmt
     }
 
     pub(super) fn ch(&mut self, c: char) {
