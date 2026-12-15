@@ -589,6 +589,23 @@ impl Reader {
                 && let Some(prev) = out.last_mut()
             {
                 prev.colspan = (prev.colspan + 1).min(63);
+                // The dropped cell's bookmark ends move to the end of the cell it joins.
+                let ends: Vec<Inline> = c
+                    .blocks
+                    .iter_mut()
+                    .filter_map(|b| if let FBlock::Para(p) = b { Some(p) } else { None })
+                    .flat_map(|p| {
+                        let (ends, rest) = std::mem::take(&mut p.inlines).into_iter().partition(|i| matches!(i, Inline::AnchorEnd(_)));
+                        p.inlines = rest;
+                        ends
+                    })
+                    .collect::<Vec<_>>();
+                if !ends.is_empty() {
+                    match prev.blocks.last_mut() {
+                        Some(FBlock::Para(p)) => p.inlines.extend(ends),
+                        _ => prev.blocks.push(FBlock::Para(Para { inlines: ends, ..Default::default() })),
+                    }
+                }
                 continue;
             }
             out.push(c);

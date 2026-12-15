@@ -1015,6 +1015,22 @@ fn rtf_import_bookmark_end_after_the_last_cell_adds_no_cell() {
 }
 
 #[test]
+fn rtf_import_bookmark_end_in_a_merged_in_cell_moves_to_the_cell_it_joins() {
+    // The end follows the last \cell (before \row), or sits inside the merged-in cell.
+    let head = r"{\rtf1\ansi \trowd\clmgf\cellx1000\clmrg\cellx2000 \pard\intbl {\*\bkmkstart X}a\cell";
+    let without = parse(format!(r"{head}\cell\row}}").as_bytes()).unwrap();
+    for tail in [r"\cell {\*\bkmkend X}\row}", r"{\*\bkmkend X}\cell\row}"] {
+        let with = parse(format!("{head}{tail}").as_bytes()).unwrap();
+        let (FBlock::Table(t), FBlock::Table(u)) = (&with.blocks[0], &without.blocks[0]) else { panic!("no table") };
+        assert_eq!(t.rows[0].len(), 1, "{tail}");
+        assert_eq!(t.rows[0][0].colspan, u.rows[0][0].colspan, "{tail}");
+        assert_eq!(t.widths, u.widths, "{tail}");
+        assert_eq!(texts(&with), texts(&without), "{tail}");
+        assert_eq!(flow_ends(&t.rows[0][0].blocks), ["X"], "{tail}");
+    }
+}
+
+#[test]
 fn rtf_import_bookmark_end_after_the_last_par_or_sect_adds_no_block() {
     for (with, without) in [
         (r"{\rtf1\ansi {\*\bkmkstart X}one\par two\par {\*\bkmkend X}}", r"{\rtf1\ansi {\*\bkmkstart X}one\par two\par }"),
