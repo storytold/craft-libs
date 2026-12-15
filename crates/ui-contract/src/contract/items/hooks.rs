@@ -1886,7 +1886,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // was given, and the lane keeps them clear of the bar that shows it.
         // A bar whose ends zoom the rows always shows: a zoom bar that is zoomed out to fit must
         // stay, or there is no way to zoom back in.
-        self.lane = if lane > 0.0 && estimate(&layout) { lane.min(room.x) } else { 0.0 };
+        // A bar whose ends zoom the rows always shows: a zoom bar that is zoomed out to fit must
+        // stay, or there is no way to zoom back in.
+        self.lane = if lane > 0.0 && (estimate(&layout) || self.bar_zooms) { lane.min(room.x) } else { 0.0 };
         let width = rows_width_for(self.lane);
         if width != plain {
             layout = comp.item_layout_in_room(Some(layout), &*self.source, Vec2::new(width, room.y), item, scx);
