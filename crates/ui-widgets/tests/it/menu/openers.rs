@@ -136,6 +136,50 @@ fn a_press_menu_ignores_the_previous_release_in_its_opening_pass() {
     assert_eq!(ran.get(), 1, "the release that belongs to the opening press picks the row");
 }
 
+#[trial]
+fn a_press_menu_does_not_pick_a_row_on_synthesized_release() {
+    use craft_host::target::ShellInfo;
+    use craft_ui::runtime::InstallSpec;
+    use craft_ui::testing::Frames;
+    use craft_ui::testing::windows::{FakeSystem, HeldButtons};
+    use std::sync::Arc;
+
+    for cancelled in [false, true] {
+        let system = Arc::new(FakeSystem::new());
+        let mut frames = Frames::uninstalled();
+        craft_ui::install(&frames.ctx, InstallSpec::new(ShellInfo::default(), system.clone())).unwrap();
+        let opener_at = Cell::new(None);
+        let item_at = Cell::new(None);
+        let ran = Cell::new(0);
+        let mut show = |ui: &mut egui::Ui| {
+            let opener = Button::new("Layers").show(ui);
+            opener_at.set(Some(opener.response.rect.center()));
+            Menu::new("Layers menu").opened_by(&opener, Trigger::Press).show(ui, |ui, _| {
+                let item = MenuItem::new("New layer").show(ui);
+                item_at.set(Some(item.response.rect.center()));
+                ran.set(ran.get() + usize::from(item.ran));
+            });
+        };
+        frames.idle(3, &mut show);
+        let opener = opener_at.get().expect("the opener is shown");
+        system.set_buttons_held(Some(HeldButtons::PRIMARY));
+        frames.frame(vec![pointer::moved(opener), pointer::press(opener)], &mut show);
+        let row = item_at.get().expect("the held press opened the menu");
+        frames.frame(vec![pointer::moved(row)], &mut show);
+        assert_eq!(ran.get(), 0, "moving onto a row never runs it");
+
+        let events = if cancelled {
+            // The host knows the button is up, but delivered no release to this window.
+            system.set_buttons_held(Some(HeldButtons::NONE));
+            vec![]
+        } else {
+            vec![pointer::release(row)]
+        };
+        frames.frame(events, &mut show);
+        assert_eq!(ran.get(), usize::from(!cancelled), "only a real release picks the row");
+    }
+}
+
 /// A right-click elsewhere on the widget while its context menu is open moves the menu to the new point.
 #[trial]
 fn a_new_right_click_moves_an_open_context_menu_to_the_pointer() {

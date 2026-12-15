@@ -717,7 +717,9 @@ pub(crate) fn begin_layer(ctx: &Context, id: Id, tier: Tier, exiting: bool, side
     });
     let (down, released, at, slop) = pointer::with_pass_raw(ctx, |read| {
         let frame = read.frame.as_ref();
-        let released = frame.and_then(|frame| frame.releases.iter().find(|release| release.button == craft_behavior::PointerButton::Primary));
+        // Host recovery may end the press without delivering a click.
+        let released = frame
+            .and_then(|frame| frame.releases.iter().find(|release| release.button == craft_behavior::PointerButton::Primary && !release.synthesized));
         (read.primary_down, released.map(|release| release.pos), frame.and_then(|frame| frame.pos), frame.map(|frame| frame.slop))
     });
     let opening_press = new && down;
