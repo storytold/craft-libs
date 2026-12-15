@@ -1,6 +1,6 @@
 //! Reader and writer for the Word 97-2003 binary file format (`.doc`, [MS-DOC]), WordCraft's.
 //!
-//! [`read`] turns the bytes of a `.doc` file into a [`craft_wordmodel::Document`], and [`write`]
+//! [`read`] turns the bytes of a `.doc` file into a [`craft_wordmodel::Document`], and [`write()`]
 //! turns a document into a Word 97-2003 `.doc` file (the `write` module lists what it keeps).
 //! Both follow the public specification ([MS-DOC], Word (.doc) Binary File Format, Microsoft Open
 //! Specifications). The reader, like the other Craft parsers, is lenient by design (unknown
@@ -75,9 +75,10 @@ const MAX_TOTAL_CHARS: u64 = 64 << 20;
 const MAX_PARAGRAPHS: usize = 2_000_000;
 /// Bytes of repeated work per document beyond the text itself: piece Prm grpprls (Prcs, up
 /// to 64 KB each) interpreted (#3692), hyperlink targets (#3708), picture alt text (#3709)
-/// and floating objects (#3710) copied into every run or anchor. Past it Prms are skipped,
-/// copied strings left empty and floating objects dropped, each kind logged once a document
-/// ([`Work::log`]).
+/// and floating objects (#3710) copied into every run or anchor, and bookmarks copied into
+/// every walk of their story (#1818; a header is walked once per section). Past it Prms are
+/// skipped, copied strings left empty and floating objects and bookmarks dropped, each kind
+/// logged once a document ([`Work::log`]).
 const MAX_WORK: u64 = 64 << 20;
 
 /// What the [`MAX_WORK`] budget pays for, and leaves out once it is spent.
@@ -91,10 +92,13 @@ enum Cost {
     AltText,
     /// A floating object copied into its anchor: past it the object is left out.
     FloatingObject,
+    /// A bookmark's start and end copied into a story walk: past it the bookmark is left out
+    /// and its text kept.
+    Bookmark,
 }
 
 impl Cost {
-    const ALL: [Cost; 4] = [Cost::Formatting, Cost::LinkTarget, Cost::AltText, Cost::FloatingObject];
+    const ALL: [Cost; 5] = [Cost::Formatting, Cost::LinkTarget, Cost::AltText, Cost::FloatingObject, Cost::Bookmark];
 
     /// What is left out, for the log.
     fn left_out(self) -> &'static str {
@@ -103,6 +107,7 @@ impl Cost {
             Cost::LinkTarget => "some hyperlinks' text is kept without its link",
             Cost::AltText => "some pictures are left without their alt text",
             Cost::FloatingObject => "some floating shapes and pictures are left out",
+            Cost::Bookmark => "some bookmarks are left out",
         }
     }
 }
@@ -111,12 +116,12 @@ impl Cost {
 /// the document has been read, [`Work::log`]).
 struct Work {
     left: std::cell::Cell<u64>,
-    dropped: std::cell::Cell<[bool; 4]>,
+    dropped: std::cell::Cell<[bool; Cost::ALL.len()]>,
 }
 
 impl Work {
     fn new(budget: u64) -> Self {
-        Work { left: std::cell::Cell::new(budget), dropped: std::cell::Cell::new([false; 4]) }
+        Work { left: std::cell::Cell::new(budget), dropped: std::cell::Cell::new([false; Cost::ALL.len()]) }
     }
 
     /// Spends `cost` bytes on `what`: false (and `what` noted as left out) when they aren't left.
@@ -283,7 +288,7 @@ fn read_limited(bytes: &[u8], password: Option<&str>, max_paragraphs: usize) -> 
     let mut doc = Document::new();
     // Word opens Word 97-2003 files in compatibility mode 11 (Word 2003); the model's default
     // 15 would apply Word 2013+ justification and line-breaking rules to them.
-    doc.settings.compat_mode = 11;
+    doc.settings.compat_mode = Some(11);
     if let Some(core) = metadata::read(&comp) {
         doc.core = core;
     }
@@ -291,7 +296,8 @@ fn read_limited(bytes: &[u8], password: Option<&str>, max_paragraphs: usize) -> 
     doc.styles = Arc::new(fmt::stylesheet(&raw_styles, &fonts, standard_fonts));
     doc.numbering = Arc::new(list::parse(&table, &fib, &fonts));
     let sheet: StyleSheet = StyleSheet::clone(&doc.styles);
-    let sects = sections::parse(&word, &table, &fib);
+    let revs = rmark::Revisions::new(&table, &fib);
+    let sects = sections::parse(&word, &table, &fib, &revs);
     let stories = sections::header_stories(&table, &fib);
     // Subdocument layout in the CP space: main document, footnotes, headers, comments,
     // endnotes, text boxes, header text boxes.
@@ -308,8 +314,10 @@ fn read_limited(bytes: &[u8], password: Option<&str>, max_paragraphs: usize) -> 
     // tight against aliasing — and never past the absolute ceiling.
     let budget = std::cell::Cell::new((word.len() as u64).saturating_mul(2).min(MAX_TOTAL_CHARS));
     let work = Work::new(MAX_WORK);
-    let revs = rmark::Revisions::new(&table, &fib);
     let paragraphs = ParaBudget { left: std::cell::Cell::new(max_paragraphs), exceeded: std::cell::Cell::new(false) };
+    // Bookmark CPs are in the whole document's CP space, so every story walk gets them and
+    // emits those in its own range: a header's bookmarks lie in the header subdocument.
+    let marks = notes::parse_bookmarks(&table, &fib);
 
     let ctx = WalkCtx {
         word: &word,
@@ -321,7 +329,7 @@ fn read_limited(bytes: &[u8], password: Option<&str>, max_paragraphs: usize) -> 
         raw_styles: &raw_styles,
         sheet: &sheet,
         notes: &[],
-        marks: &[],
+        marks: &marks,
         drawn: &[],
         sect_ends: &[],
         budget: &budget,
@@ -400,10 +408,9 @@ fn read_limited(bytes: &[u8], password: Option<&str>, max_paragraphs: usize) -> 
     }
     // Sorted so the main walk finds each reference by binary search.
     note_links.sort_by_key(|(cp, _, _)| *cp);
-    let marks = notes::parse_bookmarks(&table, &fib);
     let mut sect_ends: Vec<u32> = sects.iter().map(|s| s.end_cp).collect();
     sect_ends.sort_unstable();
-    let ctx = WalkCtx { notes: &note_links, marks: &marks, sect_ends: &sect_ends, ..ctx };
+    let ctx = WalkCtx { notes: &note_links, sect_ends: &sect_ends, ..ctx };
 
     // Sections: each section's properties attach to the paragraph that ends it (its story of
     // header/footer parts included); the section reaching the end of the text is the final one.
@@ -455,7 +462,7 @@ fn read_word6(comp: &craft_cfb::CompoundFile<'_>, word: &[u8], max_paragraphs: u
     let content = word6::content(word, &fib)?;
     let mut doc = Document::new();
     // Word opens these files in compatibility mode 11 too.
-    doc.settings.compat_mode = 11;
+    doc.settings.compat_mode = Some(11);
     if let Some(core) = metadata::read(comp) {
         doc.core = core;
     }
@@ -538,10 +545,28 @@ fn header_story_blocks(
         return Err(paragraph_limit(max_paragraphs));
     }
     let outside_table = |p: &table::ParaOut| p.row.as_ref().is_none_or(|r| !r.in_table && !r.ttp && !r.cell_mark);
+    // Bookmark boundaries at the guard's CP sit in the guard paragraph as U+FFFC objects. They
+    // do not make it content: they move to the previous paragraph, so the bookmark keeps its
+    // range, and the guard goes.
+    let is_mark = |o: &InlineObject| matches!(o, InlineObject::BookmarkStart { .. } | InlineObject::BookmarkEnd { .. });
     if let [.., prev, last] = paras.as_slice() {
-        let guard = outside_table(last) && last.para.text.is_empty() && last.para.objects.is_empty() && last.para.section.is_none();
-        if guard && outside_table(prev) {
-            paras.pop();
+        let only_marks = last.para.objects.iter().all(is_mark)
+            && last.para.text.chars().count() == last.para.objects.len()
+            && last.para.text.chars().all(|c| c == '\u{FFFC}');
+        let guard = outside_table(last) && only_marks && last.para.section.is_none();
+        if guard
+            && outside_table(prev)
+            && let Some(last) = paras.pop()
+            && let Some(prev) = paras.last_mut()
+        {
+            for run in last.para.runs {
+                match prev.para.runs.last_mut() {
+                    Some(r) if r.props == run.props => r.len += run.len,
+                    _ => prev.para.runs.push(run),
+                }
+            }
+            prev.para.text.push_str(&last.para.text);
+            prev.para.objects.extend(last.para.objects);
         }
     }
     Ok(table::assemble(paras))
@@ -569,7 +594,7 @@ struct WalkCtx<'a> {
     sheet: &'a StyleSheet,
     /// (reference CP in the main document, kind, part id) for notes.
     notes: &'a [(u32, NoteKind, u32)],
-    /// Bookmark boundaries (main-document CPs), sorted for a sequential walk.
+    /// Bookmark boundaries (CPs in the whole document, every story), sorted for a sequential walk.
     marks: &'a [(u32, notes::Mark)],
     /// Floating shapes and pictures by anchor CP (absolute), sorted.
     drawn: &'a [(u32, InlineObject)],
@@ -658,6 +683,80 @@ impl ParaBuild {
     }
 }
 
+/// One story walk's bookmark boundaries: only those in its own range, since the CPs are in the
+/// whole document's CP space and those before the range belong to earlier stories.
+struct MarkWalk<'a> {
+    marks: std::iter::Peekable<std::slice::Iter<'a, (u32, notes::Mark)>>,
+    /// Bookmarks this walk started and has not ended, by name. A story's last CP is the next
+    /// one's first, so an end found there closes a bookmark of the story before and is left out;
+    /// what is still open when the walk stops is closed at its end ([`MarkWalk::close_open`]).
+    open: std::collections::BTreeMap<&'a str, usize>,
+    /// Pays for each bookmark copied ([`Cost::Bookmark`]).
+    work: &'a Work,
+}
+
+impl<'a> MarkWalk<'a> {
+    fn new(marks: &'a [(u32, notes::Mark)], cp_start: u32, work: &'a Work) -> Self {
+        let first = marks.partition_point(|(mcp, _)| *mcp < cp_start);
+        MarkWalk { marks: marks[first..].iter().peekable(), open: std::collections::BTreeMap::new(), work }
+    }
+
+    /// Emit the boundaries up to `cp` as inline objects. `<=` so a boundary inside a skipped
+    /// stretch is still emitted (late) rather than blocking every later one.
+    ///
+    /// A start is charged for itself and its end together, so a start emitted always has its
+    /// end paid for; a start the budget refuses is not opened, and its end is then left out too.
+    fn emit_through(&mut self, cp: u32, pb: &mut ParaBuild) {
+        while let Some((_, m)) = self.marks.next_if(|(mcp, _)| *mcp <= cp) {
+            let obj = match m {
+                notes::Mark::Start(name) => {
+                    let pair = 2 * (std::mem::size_of::<InlineObject>() + name.len()) as u64;
+                    if !self.work.charge(pair, Cost::Bookmark) {
+                        continue;
+                    }
+                    *self.open.entry(name.as_str()).or_default() += 1;
+                    InlineObject::BookmarkStart { name: name.clone() }
+                }
+                notes::Mark::End(name) => match self.open.get_mut(name.as_str()) {
+                    Some(n) if *n > 0 => {
+                        *n -= 1;
+                        InlineObject::BookmarkEnd { name: name.clone() }
+                    }
+                    _ => continue,
+                },
+            };
+            pb.push('\u{FFFC}', CharProps::default());
+            pb.objects.push(obj);
+        }
+    }
+
+    /// Ends every bookmark this walk started and did not end, at the end of the walk's text:
+    /// in `pb` when it holds text, else in the last paragraph that is not an empty row-end
+    /// mark. A walk can stop before an end: at the story's last CP (an end there is the next
+    /// story's first), or early when the character budget is spent. The ends were paid for
+    /// with their starts.
+    ///
+    /// An empty row-end (TTP) mark only terminates its row; text in it would make
+    /// [`table::assemble`] read it as one more cell, so the ends go into the cell before it.
+    fn close_open(self, pb: &mut ParaBuild, out: &mut [ParaOut]) {
+        let ends = self.open.into_iter().flat_map(|(name, n)| std::iter::repeat_n(name, n));
+        let row_end = |p: &ParaOut| p.para.text.is_empty() && p.row.as_ref().is_some_and(|r| r.ttp);
+        let last = out.iter_mut().rev().find(|p| !row_end(p)).filter(|_| pb.text.is_empty());
+        let (text, runs, objects) = match last {
+            Some(p) => (&mut p.para.text, &mut p.para.runs, &mut p.para.objects),
+            None => (&mut pb.text, &mut pb.runs, &mut pb.objects),
+        };
+        for name in ends {
+            match runs.last_mut() {
+                Some(r) if r.props == CharProps::default() => r.len += '\u{FFFC}'.len_utf8(),
+                _ => runs.push(Run { len: '\u{FFFC}'.len_utf8(), props: CharProps::default() }),
+            }
+            text.push('\u{FFFC}');
+            objects.push(InlineObject::BookmarkEnd { name: name.to_string() });
+        }
+    }
+}
+
 /// Walk a CP range, splitting paragraphs at 0x0D/0x07 marks, applying the direct character
 /// formatting of each CP and the paragraph formatting of each mark. Works for the main
 /// document and for any subdocument range (headers, footers, notes…). Field characters,
@@ -672,26 +771,13 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
     let mut out = Vec::new();
     let mut pb = ParaBuild::default();
     let mut cp = cp_start;
-    let mut marks = ctx.marks.iter().peekable();
+    let mut marks = MarkWalk::new(ctx.marks, cp_start, ctx.work);
     // Field assembly state: instruction characters are swallowed, the result is kept until
     // the end character, then emitted as one object (hyperlinks keep their result text).
     let mut field: Option<FieldBuild> = None;
     let mut fmt = FmtState::default();
     while cp < cp_end {
-        // Bookmark boundaries at this CP (main-document walks only; subdocument walks get
-        // an empty table and `cp` never matches the main-document CPs).
-        // `<=` so a boundary inside a skipped stretch is still emitted (late) rather than
-        // blocking every later one.
-        while marks.peek().is_some_and(|&(mcp, _)| *mcp <= cp) {
-            if let Some((_, m)) = marks.next() {
-                let obj = match m {
-                    notes::Mark::Start(name) => InlineObject::BookmarkStart { name: name.clone() },
-                    notes::Mark::End(name) => InlineObject::BookmarkEnd { name: name.clone() },
-                };
-                pb.push('\u{FFFC}', CharProps::default());
-                pb.objects.push(obj);
-            }
-        }
+        marks.emit_through(cp, &mut pb);
         let (c, units) = match ctx.pieces.char_at(ctx.word, cp) {
             Ok(found) => found,
             Err(next) => {
@@ -733,37 +819,15 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                 if let Some(st) = ctx.raw_styles.get(istd as usize).filter(|s| !s.name.is_empty()) {
                     pb.props.style = Some(fmt::style_id(&st.name));
                 }
-                let mut row = table::decode(papx);
+                let mut row = table::decode_with_revs(papx, Some(ctx.revs));
                 row.cell_mark = c == '\u{7}';
                 // Only table marks keep their table context; a plain paragraph would carry
                 // a `RowInfo` (about 300 bytes) it never uses.
                 let row = row.is_table().then(|| Box::new(row));
-                let mut ilvl = 0u8;
-                let mut ilfo = 0i32;
-                for prl in sprm::iter(papx) {
-                    if prl.op == P_ILVL {
-                        ilvl = prl.operand.first().copied().unwrap_or(0).min(8);
-                        continue;
-                    }
-                    if prl.op == P_ILFO {
-                        ilfo = match prl.operand {
-                            [b0, b1, ..] => i16::from_le_bytes([*b0, *b1]) as i32,
-                            _ => 0,
-                        };
-                        continue;
-                    }
-                    if prl.sgc() == 1 {
-                        fmt::apply_para(&mut pb.props, &prl);
-                    }
-                }
-                if let Some(num) = num_of(ilfo) {
-                    pb.props.numbering = Some(NumRef { num, level: ilvl });
-                }
+                apply_para_sprms(&mut pb.props, papx, ctx.revs);
                 let fc = ctx.pieces.fc_of_cp(cp).unwrap_or(0);
                 let chpx = ctx.chpx_bins.chpx(ctx.word, fc);
-                pb.mark = char_props(chpx, ctx.fonts, &CharProps::default());
-                // A tracked paragraph mark: an inserted or deleted paragraph break.
-                ctx.revs.mark(&mut pb.mark, chpx, ctx.pieces.piece_prm(cp));
+                pb.mark = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, &CharProps::default(), ctx.work, ctx.revs);
                 let done = std::mem::take(&mut pb);
                 out.push(ParaOut {
                     para: Paragraph {
@@ -821,8 +885,7 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                         // Every anchor of a picture gets its own copy of the alt text; the
                         // copies are charged to the work budget (#3709).
                         let alt = if ctx.work.charge(p.alt.len() as u64, Cost::AltText) { p.alt.clone() } else { String::new() };
-                        let mut props = CharProps::default();
-                        ctx.revs.mark(&mut props, chpx, ctx.pieces.piece_prm(cp));
+                        let props = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, &CharProps::default(), ctx.work, ctx.revs);
                         pb.push('\u{FFFC}', props);
                         pb.objects.push(InlineObject::Image {
                             media: p.key.clone(),
@@ -872,6 +935,7 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
         }
         cp = cp.saturating_add(units);
     }
+    marks.close_open(&mut pb, &mut out);
     if !pb.text.is_empty() {
         let done = pb;
         out.push(ParaOut {
@@ -1040,10 +1104,8 @@ fn push_formatted<'a>(pb: &mut ParaBuild, cp: u32, c: char, ctx: &WalkCtx<'a>, f
                 &default
             }
         };
-        let mut props = char_props(grpprl, ctx.fonts, base);
         let piece_prm = ctx.pieces.piece_prm(cp);
-        apply_prm(&mut props, piece_prm, ctx.fonts, base, ctx.work);
-        ctx.revs.mark(&mut props, grpprl, piece_prm);
+        let props = char_props_with_revs(grpprl, piece_prm, ctx.fonts, base, ctx.work, ctx.revs);
         st.memo = Some(FmtMemo { chpx: grpprl, prm, style: style.map(str::to_owned), props });
         st.generation += 1;
     }
@@ -1128,41 +1190,94 @@ fn prm_paragraph_sprms(prm: PrmRef<'_>, work: &Work) -> Vec<u8> {
     out
 }
 
-/// Apply a piece's Prm (Prm0 short sprm or Prm1 grpprl) to character properties. A Prm1
-/// grpprl is charged to `work`; once that is spent the grpprl is skipped.
-fn apply_prm(props: &mut CharProps, prm: PrmRef<'_>, fonts: &[String], base: &CharProps, work: &Work) {
-    match prm {
-        PrmRef::None => {}
-        PrmRef::Sprm0 { isprm, val } => {
-            if let Some(op) = sprm::from_prm0(isprm) {
-                let operand = [val];
-                let prl = Prl { op, operand: &operand };
-                if prl.sgc() == 2 {
-                    fmt::apply_char(props, &prl, base, fonts);
-                }
+/// Apply paragraph sprms from `papx`, including numbering and tracked formatting revisions
+/// (`sprmPWall` + `sprmPPropRMark`).
+fn apply_para_sprms(props: &mut craft_wordmodel::props::ParaProps, papx: &[u8], revs: &rmark::Revisions) {
+    let mut ilvl = 0u8;
+    let mut ilfo = 0i32;
+    let mut old_para: Option<craft_wordmodel::props::ParaProps> = None;
+    let mut para_rmark = rmark::PropRMark::default();
+    for prl in sprm::iter(papx) {
+        match prl.op {
+            P_ILVL => ilvl = prl.operand.first().copied().unwrap_or(0).min(8),
+            P_ILFO => {
+                ilfo = match prl.operand {
+                    [b0, b1, ..] => i16::from_le_bytes([*b0, *b1]) as i32,
+                    _ => 0,
+                };
             }
+            rmark::P_WALL => {
+                old_para = if rmark::wall_on(prl.operand) {
+                    let mut snap = props.clone();
+                    if let Some(num) = num_of(ilfo) {
+                        snap.numbering = Some(NumRef { num, level: ilvl });
+                    }
+                    Some(snap)
+                } else {
+                    None
+                };
+            }
+            rmark::P_PROP_RMARK | rmark::P_PROP_RMARK_90 => para_rmark.apply(prl.operand),
+            _ if prl.sgc() == 1 => fmt::apply_para(props, &prl),
+            _ => {}
         }
-        PrmRef::Grpprl { grpprl: Some(g), .. } => {
-            if !work.charge(g.len() as u64, Cost::Formatting) {
-                return;
-            }
-            for prl in sprm::iter(g) {
-                if prl.sgc() == 2 {
-                    fmt::apply_char(props, &prl, base, fonts);
-                }
-            }
-        }
-        PrmRef::Grpprl { grpprl: None, .. } => {}
+    }
+    if let Some(num) = num_of(ilfo) {
+        props.numbering = Some(NumRef { num, level: ilvl });
+    }
+    if let Some(mut prev) = old_para
+        && let Some(rev) = para_rmark.revision(revs)
+    {
+        prev.num_change = None;
+        prev.fmt_change = None;
+        props.fmt_change = craft_wordmodel::props::PropChange::boxed(rev, prev);
     }
 }
 
-/// Character props from a CHPX grpprl applied over `base`.
-fn char_props(grpprl: &[u8], fonts: &[String], base: &CharProps) -> CharProps {
+/// Character props from a CHPX grpprl and a piece's Prm, including tracked insertions,
+/// deletions, and formatting revisions (`sprmCWall` + `sprmCPropRMark`).
+fn char_props_with_revs(grpprl: &[u8], prm: PrmRef<'_>, fonts: &[String], base: &CharProps, work: &Work, revs: &rmark::Revisions) -> CharProps {
     let mut p = base.clone();
-    for prl in sprm::iter(grpprl) {
-        if prl.sgc() == 2 {
-            fmt::apply_char(&mut p, &prl, base, fonts);
+    let mut old: Option<CharProps> = None;
+    let mut prop_rmark = rmark::PropRMark::default();
+    let mut apply = |prl: &Prl<'_>| {
+        if prl.sgc() != 2 {
+            return;
         }
+        match prl.op {
+            rmark::C_WALL => old = if rmark::wall_on(prl.operand) { Some(p.clone()) } else { None },
+            rmark::C_PROP_RMARK90 | rmark::C_PROP_RMARK => prop_rmark.apply(prl.operand),
+            _ => fmt::apply_char(&mut p, prl, base, fonts),
+        }
+    };
+    for prl in sprm::iter(grpprl) {
+        apply(&prl);
+    }
+    match prm {
+        PrmRef::None | PrmRef::Grpprl { grpprl: None, .. } => {}
+        PrmRef::Sprm0 { isprm, val } => {
+            if let Some(op) = sprm::from_prm0(isprm) {
+                let operand = [val];
+                apply(&Prl { op, operand: &operand });
+            }
+        }
+        PrmRef::Grpprl { grpprl: Some(g), .. } => {
+            if work.charge(g.len() as u64, Cost::Formatting) {
+                for prl in sprm::iter(g) {
+                    apply(&prl);
+                }
+            }
+        }
+    }
+    revs.mark(&mut p, grpprl, prm);
+    if let Some(mut prev) = old
+        && let Some(rev) = prop_rmark.revision(revs)
+    {
+        prev.ins = None;
+        prev.del = None;
+        prev.link = None;
+        prev.fmt_change = None;
+        p.fmt_change = craft_wordmodel::props::PropChange::boxed(rev, prev);
     }
     p
 }

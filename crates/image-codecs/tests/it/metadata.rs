@@ -126,7 +126,7 @@ fn hdr_metadata() {
 
 #[test]
 fn metadata_on_16bit_png_and_tiff() {
-    for f in [Format::Png, Format::Tiff] {
+    for f in [Format::Png, Format::Tiff].into_iter().filter(|f| caps(*f).write) {
         let mut img = test_image(ChannelLayout::Rgba, SampleType::U16);
         img.icc = Some(sample_icc(512));
         img.meta.dpi = Some((72.0, 72.0));
@@ -138,7 +138,7 @@ fn metadata_on_16bit_png_and_tiff() {
 
 #[test]
 fn icc_on_cmyk_tiff_and_jpeg() {
-    for f in [Format::Tiff, Format::Jpeg] {
+    for f in [Format::Tiff, Format::Jpeg].into_iter().filter(|f| caps(*f).write) {
         let img = test_image(ChannelLayout::Cmyk, SampleType::U8).with_icc(Some(sample_icc(900)));
         let back = decode(&encode(&img, f, &EncodeOptions::default()).unwrap()).unwrap();
         assert_eq!(back.layout(), ChannelLayout::Cmyk, "{f:?}");
@@ -217,7 +217,14 @@ fn jpeg_with_oversized_metadata_still_encodes() {
 fn embed_flags_disable_metadata() {
     let img = rich_image(ChannelLayout::Rgb);
     let opts = EncodeOptions { embed_icc: false, embed_metadata: false, ..Default::default() };
-    for f in [Format::Png, Format::Jpeg, Format::Tiff, Format::WebP] {
+    for f in [
+        Format::Png,
+        Format::Jpeg,
+        #[cfg(feature = "tiff")]
+        Format::Tiff,
+        #[cfg(feature = "webp")]
+        Format::WebP,
+    ] {
         let back = decode(&encode(&img, f, &opts).unwrap()).unwrap();
         assert!(back.icc.is_none(), "{f:?}");
         assert!(back.meta.exif.is_none() && back.meta.xmp.is_none(), "{f:?}");
@@ -282,6 +289,7 @@ fn jpeg_dpi_in_jfif() {
 }
 
 #[test]
+#[cfg(feature = "tiff")]
 fn tiff_icc_readable_by_oracle() {
     let img = test_image(ChannelLayout::Rgb, SampleType::U16).with_icc(Some(sample_icc(1234)));
     let bytes = encode(&img, Format::Tiff, &EncodeOptions::default()).unwrap();
@@ -308,6 +316,7 @@ fn metadata_survives_depth_conversion() {
     assert_eq!(back.meta.xmp, img.meta.xmp);
 }
 
+#[cfg(feature = "webp")]
 /// #2399: a WebP export keeps the resolution even when the image has no EXIF (WebP has no
 /// resolution field of its own, so a minimal EXIF block carries it), lossless and lossy alike,
 /// and no longer warns that it is dropped.

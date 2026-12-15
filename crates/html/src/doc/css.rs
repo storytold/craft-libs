@@ -2,6 +2,8 @@ use super::builder::decls;
 use super::import::PAGE_FONT;
 use super::{Align, Fmt, Rgb, model, parse_color};
 
+const DEFAULT_FONT_SIZE_PT: f32 = 12.0;
+
 /// A font-size keyword in points ([CSS Fonts 4] absolute- and relative-size keywords); `None`
 /// when it is not one.
 fn font_size_keyword_pt(v: &str) -> Option<f32> {
@@ -20,14 +22,20 @@ fn font_size_keyword_pt(v: &str) -> Option<f32> {
 
 /// A CSS length (or font-size keyword) in points; `None` when it is not one.
 pub fn css_len_pt(v: &str) -> Option<f32> {
+    css_len_pt_with_base(v, DEFAULT_FONT_SIZE_PT)
+}
+
+fn css_len_pt_with_base(v: &str, em_pt: f32) -> Option<f32> {
     let v = v.trim().to_ascii_lowercase();
     let num = |s: &str| s.trim().parse::<f32>().ok().filter(|x| x.is_finite());
     if let Some(x) = v.strip_suffix("pt") {
         num(x)
     } else if let Some(x) = v.strip_suffix("px") {
         num(x).map(|p| p * 0.75)
-    } else if let Some(x) = v.strip_suffix("rem").or_else(|| v.strip_suffix("em")) {
-        num(x).map(|p| p * 12.0)
+    } else if let Some(x) = v.strip_suffix("rem") {
+        num(x).map(|p| p * DEFAULT_FONT_SIZE_PT)
+    } else if let Some(x) = v.strip_suffix("em") {
+        num(x).map(|p| p * em_pt)
     } else if let Some(x) = v.strip_suffix("in") {
         num(x).map(|p| p * 72.0)
     } else if let Some(x) = v.strip_suffix("cm") {
@@ -35,7 +43,7 @@ pub fn css_len_pt(v: &str) -> Option<f32> {
     } else if let Some(x) = v.strip_suffix("mm") {
         num(x).map(|p| p * 72.0 / 25.4)
     } else if let Some(x) = v.strip_suffix('%') {
-        num(x).map(|p| p * 0.12)
+        num(x).map(|p| p * (em_pt / 100.0))
     } else {
         font_size_keyword_pt(&v).or_else(|| num(&v).map(|p| p * 0.75))
     }
@@ -492,24 +500,40 @@ fn is_valid_bg_layer(layer: &BgLayer<'_>) -> bool {
     remaining_after.iter().all(|t| is_valid_non_slash_bg_token(t))
 }
 
-/// Apply CSS `style` declarations to formatting and block properties, updating character and block attributes.
-/// A relative length (`em`, `rem` or `%`) at the font size it resolves against: `em` and `%`
-/// are relative to the element's computed font size ([CSS Values 3]).
-fn relative_len_pt(v: &str, size: Option<f32>) -> Option<f32> {
+pub(super) struct ParentStyle {
+    pub(super) font_size: Option<f32>,
+    pub(super) background: Option<Rgb>,
+}
+
+/// A relative length's numeric factor and unit (`em`, `rem` or `%`); `None` when the value is not
+/// a valid relative length.
+fn relative_len(v: &str) -> Option<(f32, &'static str)> {
     let v = v.trim().to_ascii_lowercase();
-    let num = |s: &str| s.trim().parse::<f32>().ok().filter(|x| x.is_finite());
-    if let Some(x) = v.strip_suffix("rem").or_else(|| v.strip_suffix("em")) {
-        Some(num(x)? * size.unwrap_or(12.0))
-    } else if let Some(x) = v.strip_suffix('%') {
-        Some(num(x)? * size.unwrap_or(12.0) / 100.0)
+    let (number, unit) = if let Some(x) = v.strip_suffix("rem") {
+        (x, "rem")
+    } else if let Some(x) = v.strip_suffix("em") {
+        (x, "em")
     } else {
-        None
-    }
+        (v.strip_suffix('%')?, "%")
+    };
+    let n = number.trim().parse::<f32>().ok().filter(|x| x.is_finite())?;
+    Some((n, unit))
+}
+
+/// A relative length at the font size it resolves against: `em` and `%` are relative to the
+/// element's computed font size, `rem` to the root font size ([CSS Values 3]). The importer's
+/// root font size is the initial medium size that [`css_len_pt`] also uses for `rem`.
+fn relative_len_pt(v: &str, size: Option<f32>) -> Option<f32> {
+    let (n, unit) = relative_len(v)?;
+    Some(match unit {
+        "rem" => n * DEFAULT_FONT_SIZE_PT,
+        "%" => n * size.unwrap_or(DEFAULT_FONT_SIZE_PT) / 100.0,
+        _ => n * size.unwrap_or(DEFAULT_FONT_SIZE_PT),
+    })
 }
 
 fn is_relative_len(v: &str) -> bool {
-    let v = v.trim();
-    v.ends_with("em") || v.ends_with("rem") || v.ends_with('%')
+    relative_len(v).is_some()
 }
 
 /// The `background` shorthand ([CSS Backgrounds 3]): every layer must satisfy the grammar, only
@@ -602,13 +626,30 @@ enum SmallCaps {
     Set(bool),
 }
 
+/// `v` without its CSS comments; a comment separates tokens like whitespace and an unterminated
+/// one runs to the end ([CSS Syntax 3] §4.3.2).
+fn without_comments(v: &str) -> String {
+    let mut text = String::with_capacity(v.len());
+    let mut rest = v;
+    while let Some(i) = rest.find("/*") {
+        text.push_str(rest.get(..i).unwrap_or(""));
+        text.push(' ');
+        rest = rest.get(i + 2..).and_then(|r| r.find("*/").and_then(|j| r.get(j + 2..))).unwrap_or("");
+    }
+    text.push_str(rest);
+    text
+}
+
 /// Split a `font-variant` value into its whitespace-separated tokens, keeping a functional
-/// notation such as `styleset(a, b)` together. `None` when parentheses do not balance.
+/// notation such as `styleset(a, b)` together and consuming CSS comments. `None` when
+/// parentheses do not balance.
 fn font_variant_tokens(v: &str) -> Option<Vec<String>> {
+    // Comments may hold parentheses or commas, so consume them before tokenizing.
+    let text = without_comments(v);
     let mut tokens = Vec::new();
     let mut token = String::new();
     let mut depth = 0usize;
-    for c in v.chars() {
+    for c in text.chars() {
         match c {
             '(' => {
                 depth += 1;
@@ -723,6 +764,7 @@ fn apply_font_variant(v: &str, f: &mut Fmt) {
     }
 }
 
+/// Apply CSS `style` declarations to formatting and block properties, updating character and block attributes.
 pub(super) fn apply_style(
     css: &str,
     f: &mut Fmt,
@@ -730,7 +772,7 @@ pub(super) fn apply_style(
     preserve: &mut bool,
     page_break: &mut bool,
     page_break_after: &mut bool,
-    parent_bg: Option<Rgb>,
+    parent: ParentStyle,
 ) {
     // Relative `letter-spacing` and `vertical-align` lengths resolve against the element's
     // final font size, so their winning declaration is converted after the loop; a numeric
@@ -767,14 +809,15 @@ pub(super) fn apply_style(
                 if lv == "transparent" || lv == "none" || lv == "initial" || lv == "unset" || is_zero_alpha_color(trimmed) {
                     f.background = None;
                 } else if lv == "inherit" {
-                    f.background = parent_bg;
+                    f.background = parent.background;
                 } else if let Some(c) = parse_color(trimmed) {
                     f.background = Some(c);
                 }
             }
-            "background" => apply_background(v, &mut f.background, parent_bg),
+            "background" => apply_background(v, &mut f.background, parent.background),
             "font-size" => {
-                if let Some(p) = css_len_pt(v).filter(|p| *p >= 1.0 && *p <= 1638.0) {
+                let inherited_size = parent.font_size.unwrap_or(DEFAULT_FONT_SIZE_PT);
+                if let Some(p) = css_len_pt_with_base(v, inherited_size).filter(|p| *p >= 1.0 && *p <= 1638.0) {
                     f.size = Some(p);
                 }
             }

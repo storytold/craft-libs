@@ -154,7 +154,9 @@ fn channels_reach_their_speakers() {
 /// MP3, AC-3 and E-AC-3 are raw streams: the audio comes back behind the codec's delay.
 #[test]
 fn raw_streams_decode_behind_the_codec_delay() {
-    let buf = tones(48_000, 2, 48_000);
+    // Keep MP3's two-frame flush and AC-3's partial final packet without a full second of audio.
+    let frames = 12_000;
+    let buf = tones(48_000, 2, frames);
     for (format, codec, container, delay, floor) in [
         (EncodeFormat::Mp3, CodecId::Mp3, Container::MpegAudio, craft_audio::mp3::DELAY as usize, 25.0),
         (EncodeFormat::Ac3, CodecId::Ac3, Container::Ac3, 256, 15.0),
@@ -164,14 +166,14 @@ fn raw_streams_decode_behind_the_codec_delay() {
         let (info, out) = decode(&file, Some(format.extension())).unwrap();
         assert_eq!((info.codec, info.container, info.sample_rate, info.layout, info.damaged), (codec, container, 48_000, ChannelLayout::STEREO, 0));
         assert_eq!((format.codec(), format.container()), (codec, container));
-        assert!(out.frames() >= 48_000 + delay, "{format:?}: {} frames", out.frames());
+        assert!(out.frames() >= frames + delay, "{format:?}: {} frames", out.frames());
         for (want, got) in buf.channels.iter().zip(&out.channels) {
             let db = snr(want, &got[delay..]);
             assert!(db > floor, "{format:?}: {db} dB");
         }
     }
     // 5.1 with back surrounds is AC-3's 3/2 mode with an LFE, channel for channel.
-    let buf = tones(48_000, 6, 48_000);
+    let buf = tones(48_000, 6, frames);
     let (info, out) = decode(&encode(&buf, &EncodeOptions::new(EncodeFormat::Ac3)).unwrap(), Some("ac3")).unwrap();
     assert_eq!(info.layout, ChannelLayout::SURROUND_5_1_SIDE);
     for (c, (want, got)) in buf.channels.iter().zip(&out.channels).enumerate() {
@@ -249,18 +251,20 @@ fn no_audio_gives_an_empty_file() {
 /// The bit rate asked for is the one written, moved to the nearest the format has.
 #[test]
 fn the_bit_rate_is_followed() {
+    let buf = tones(48_000, 2, 12_000);
+    let size = |opts: &EncodeOptions| encode(&buf, opts).unwrap().len();
+    // MP3 at 48 kHz: 24 bytes per frame and kbit/s; ten input frames plus the two-frame flush.
+    assert_eq!(size(&EncodeOptions::new(EncodeFormat::Mp3)), 12 * 192 * 3);
+    assert_eq!(size(&EncodeOptions::new(EncodeFormat::Mp3).with_bitrate(130_000)), 12 * 128 * 3);
+    assert_eq!(size(&EncodeOptions::new(EncodeFormat::Mp3).with_bitrate(1)), 12 * 32 * 3);
+    assert_eq!(size(&EncodeOptions::new(EncodeFormat::Mp3).with_bitrate(u32::MAX)), 12 * 320 * 3);
+    // AC-3: seven complete packets plus a partial tail, 4 bytes per packet and kbit/s.
+    assert_eq!(size(&EncodeOptions::new(EncodeFormat::Ac3)), 8 * 192 * 4);
+    assert_eq!(size(&EncodeOptions::new(EncodeFormat::Ac3).with_bitrate(100_000)), 8 * 96 * 4);
+    assert_eq!(size(&EncodeOptions::new(EncodeFormat::Eac3).with_bitrate(100_000)), 8 * 100 * 4);
+    // AAC: a second of audio at about the rate asked for, around the 128 kbit/s default.
     let buf = tones(48_000, 2, 48_000);
     let size = |opts: &EncodeOptions| encode(&buf, opts).unwrap().len();
-    // MP3 at 48 kHz: 24 bytes per frame and kbit/s, 43 frames for a second and the delay.
-    assert_eq!(size(&EncodeOptions::new(EncodeFormat::Mp3)), 43 * 192 * 3);
-    assert_eq!(size(&EncodeOptions::new(EncodeFormat::Mp3).with_bitrate(130_000)), 43 * 128 * 3);
-    assert_eq!(size(&EncodeOptions::new(EncodeFormat::Mp3).with_bitrate(1)), 43 * 32 * 3);
-    assert_eq!(size(&EncodeOptions::new(EncodeFormat::Mp3).with_bitrate(u32::MAX)), 43 * 320 * 3);
-    // AC-3: 32 packets of 1536 frames, 4 bytes per packet and kbit/s.
-    assert_eq!(size(&EncodeOptions::new(EncodeFormat::Ac3)), 32 * 192 * 4);
-    assert_eq!(size(&EncodeOptions::new(EncodeFormat::Ac3).with_bitrate(100_000)), 32 * 96 * 4);
-    assert_eq!(size(&EncodeOptions::new(EncodeFormat::Eac3).with_bitrate(100_000)), 32 * 100 * 4);
-    // AAC: a second of audio at about the rate asked for, around the 128 kbit/s default.
     let (low, default, high) = (
         size(&EncodeOptions::new(EncodeFormat::Aac).with_bitrate(64_000)),
         size(&EncodeOptions::new(EncodeFormat::Aac)),
@@ -410,7 +414,7 @@ fn the_formats_are_named() {
 
 /// ffmpeg's decode of `file` as interleaved `f32`, split into `channels` channels.
 fn ffmpeg_decode(ff: &std::path::Path, file: &[u8], name: &str, channels: usize) -> Vec<Vec<f32>> {
-    let path = crate::testkit::fixtures_dir("file_formats").join(name);
+    let path = crate::integration::codecs::testkit::fixtures_dir("file_formats").join(name);
     std::fs::write(&path, file).unwrap();
     let out = Command::new(ff).args(["-v", "error", "-i"]).arg(&path).args(["-f", "f32le", "-"]).output().unwrap();
     assert!(out.status.success() && out.stderr.is_empty(), "{name}: {}", String::from_utf8_lossy(&out.stderr));
@@ -473,9 +477,9 @@ fn ffmpeg_reads_the_files() {
 /// file from the edit list, which it does only for a track with a `roll` sample group.
 #[test]
 fn apple_reads_the_aac_priming_and_length() {
-    let Some(afinfo) = crate::testkit::oracle::find_tool("afinfo") else { return };
+    let Some(afinfo) = crate::integration::codecs::testkit::oracle::find_tool("afinfo") else { return };
     for (frames, remainder) in [(20_000, 480), (1, 1023), (4096, 0)] {
-        let path = crate::testkit::fixtures_dir("file_formats").join(format!("apple_{frames}.m4a"));
+        let path = crate::integration::codecs::testkit::fixtures_dir("file_formats").join(format!("apple_{frames}.m4a"));
         std::fs::write(&path, encode(&tones(48_000, 2, frames), &EncodeOptions::new(EncodeFormat::Aac)).unwrap()).unwrap();
         let out = Command::new(&afinfo).arg(&path).output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
