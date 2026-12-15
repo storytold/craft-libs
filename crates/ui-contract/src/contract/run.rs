@@ -950,7 +950,7 @@ fn create_node(ctx: &Context, ui: &Ui, id: Id, member: bool, role: Role, inert: 
     }
     // Inside an inspected region the node is reported whether or not AccessKit runs, so its facts are recorded.
     let created = access::create_node(ctx, id) || inspect::records_nodes(ui);
-    (created, (created || !inert) && scope::enter(ctx, id, created))
+    (created, (created || (!inert && ui.is_visible())) && scope::enter(ctx, id, created))
 }
 
 /// Steps 6 to 16, in the `Ui` the host gives, inside the component's focus scope. Children run inside the overlay

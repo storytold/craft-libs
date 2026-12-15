@@ -42,8 +42,9 @@ pub(crate) struct Own<'a> {
     /// `Common.selected`: the component's chosen state outside a collection; for a button, else its two-state value.
     pub selected: Option<bool>,
     pub enabled: bool,
-    /// The inner component whose focus the node stands for is disabled (`Folded::disabled`).
-    pub folded_disabled: bool,
+    /// The node's control takes no input: the inner component it stands for is disabled, or the component's own
+    /// text part is declared disabled.
+    pub input_disabled: bool,
     pub read_only: bool,
     pub focusable: bool,
     pub clickable: bool,
@@ -398,7 +399,7 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
             unnamed,
             inner_stop: None,
             focusable: scope::is_focusable(ctx, own.id, own.focusable),
-            disabled: !own.enabled || own.folded_disabled,
+            disabled: !own.enabled || own.input_disabled,
             arranged: false,
             display: own.display,
         },

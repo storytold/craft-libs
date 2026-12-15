@@ -243,7 +243,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         flags,
         selected: resolved.selected.or(two_state),
         enabled: resolved.enabled,
-        folded_disabled: folded.as_ref().is_some_and(|folded| folded.disabled),
+        input_disabled: !input.text_enabled || folded.as_ref().is_some_and(|folded| folded.disabled),
         read_only: resolved.read_only,
         focusable,
         // A component kept enabled for another action (a split button's independent menu) offers no Click while its
@@ -268,8 +268,10 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         access::hide(ctx, id);
         scope::leave(ctx, id);
         // Disabled with its own inner component as well, so the state reaches every owner of a nested `inner`.
-        let disabled =
-            !resolved.enabled || folded.as_ref().is_some_and(|folded| folded.disabled) || text_facts.as_ref().is_some_and(|facts| facts.disabled);
+        let disabled = !resolved.enabled
+            || !input.text_enabled
+            || folded.as_ref().is_some_and(|folded| folded.disabled)
+            || text_facts.as_ref().is_some_and(|facts| facts.disabled);
         access::fold::offer(ctx, owner, access::fold::Folded { inner: id, value: access.value.clone(), disabled });
         if flags.contains(Flags::FOCUSED) {
             access::set_focus(ctx, owner);
@@ -483,7 +485,7 @@ pub(crate) fn report_inert(core: &CxCore<'_>, facts: &TypeFacts) {
             flags: Flags::empty(),
             selected: None,
             enabled: core.resolved.enabled,
-            folded_disabled: false,
+            input_disabled: false,
             read_only: core.resolved.read_only,
             focusable: false,
             clickable: false,

@@ -3,9 +3,10 @@
 //! its key focus is the owner's node; the owner's node takes the inner value text when it has none, and sends the
 //! requests it receives to the inner component. The inner component's sub-nodes attach to the owner's node.
 
-use crate::runtime::egui::memory as store;
+use crate::runtime::egui::{memory as store, pass};
+use crate::runtime::frame::{PerViewport, Stamped, Stored};
 use crate::runtime::memory::sub;
-use egui::{Context, Id};
+use egui::{Context, Id, IdMap};
 
 /// The owner the inner component `inner` folds into.
 #[derive(Clone, Copy)]
@@ -23,11 +24,16 @@ pub(crate) struct Folded {
     pub disabled: bool,
 }
 
-/// What an inner component offered its owner, and the pass it did so in.
-#[derive(Clone)]
-struct Offer {
-    pass: u64,
-    folded: Folded,
+/// The offers awaiting their owners' reports in one viewport's pass.
+#[derive(Default)]
+struct Offers(IdMap<Folded>);
+
+impl Stored for Offers {}
+
+/// Runs `f` on the current viewport's offers, clearing any left from an earlier pass.
+fn with_offers<R>(ctx: &Context, f: impl FnOnce(&mut Offers) -> R) -> R {
+    let viewport = pass::current_viewport(ctx);
+    PerViewport::<Stamped<Offers>>::with_pass(ctx, viewport, pass::pass_nr(ctx, viewport), |offers, _| offers.0.clear(), f)
 }
 
 fn owner_slot(inner: Id) -> Id {
@@ -36,10 +42,6 @@ fn owner_slot(inner: Id) -> Id {
 
 fn text_slot(widget: Id) -> Id {
     sub(widget, "fold_text")
-}
-
-fn folded_slot(owner: Id) -> Id {
-    sub(owner, "folded_inner")
 }
 
 /// Shows the component `inner` as a control of `owner`.
@@ -64,14 +66,47 @@ pub(crate) fn owner_of(ctx: &Context, inner: Id) -> Option<Id> {
     store::peek_clone::<Owner>(ctx, owner_slot(inner)).map(|owner| owner.0)
 }
 
-/// The inner component's facts for `owner`'s report this pass.
+/// Offers the inner component's facts to `owner` for the current viewport's pass.
 pub(crate) fn offer(ctx: &Context, owner: Id, folded: Folded) {
-    store::put(ctx, folded_slot(owner), Offer { pass: ctx.cumulative_pass_nr(), folded });
+    with_offers(ctx, |offers| {
+        offers.0.insert(owner, folded);
+    });
 }
 
-/// The facts the inner component offered `owner` this pass. An owner that reports no node leaves its offer; a later
-/// pass drops it.
+/// Removes and returns the facts offered to `owner` in the current viewport's pass.
 pub(crate) fn take(ctx: &Context, owner: Id) -> Option<Folded> {
-    let offer = store::take::<Offer>(ctx, folded_slot(owner))?;
-    (offer.pass == ctx.cumulative_pass_nr()).then_some(offer.folded)
+    with_offers(ctx, |offers| offers.0.remove(&owner))
+}
+
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod tests {
+    use super::{Folded, offer, take};
+    use crate::testing::{Frames, trial};
+    use egui::{Id, ViewportId};
+
+    /// An owner shown in another viewport cannot take an offer its previous viewport left behind.
+    #[trial]
+    fn an_offer_stays_in_its_viewports_pass() {
+        let mut frames = Frames::new();
+        frames.ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
+        let child = ViewportId::from_hash_of("fold child window");
+        let owner = Id::unique("fold owner");
+        let folded = Folded { inner: owner.with("inner"), value: None, disabled: false };
+        let mut offered_at = None;
+        frames.frame(Vec::new(), |ui| {
+            offered_at = Some(ui.ctx().cumulative_pass_nr());
+            offer(ui.ctx(), owner, folded.clone());
+        });
+        frames.frame_in_viewport(child, Vec::new(), |ui| {
+            let ctx = ui.ctx();
+            assert_eq!(ctx.viewport_id(), child);
+            assert_eq!(Some(ctx.cumulative_pass_nr()), offered_at, "both viewports are on the same pass number");
+            assert!(take(ctx, owner).is_none(), "the root viewport's offer is unavailable here");
+            offer(ctx, owner, folded.clone());
+            assert_eq!(take(ctx, owner), Some(folded.clone()), "the owner takes its own viewport's offer");
+        });
+        frames.frame(Vec::new(), |ui| {
+            assert!(take(ui.ctx(), owner).is_none(), "the root viewport's earlier offer has expired");
+        });
+    }
 }

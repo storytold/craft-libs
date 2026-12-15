@@ -325,7 +325,7 @@ pub(crate) fn is_focusable(ctx: &Context, id: Id, root: bool) -> bool {
 pub(crate) struct PointerControl {
     pub id: Id,
     pub enabled: bool,
-    /// The component's text part takes input while the component is enabled, or there is none.
+    /// The component's text part is declared enabled, or it has none.
     pub text_enabled: bool,
     /// As `ScopeNode::display`.
     pub display: bool,
@@ -337,10 +337,10 @@ pub(crate) struct PointerControl {
 pub(crate) fn register_pointer_focus(ctx: &Context, control: &PointerControl, root_focusable: impl FnOnce(bool) -> bool) {
     let PointerControl { id, enabled, text_enabled, display } = *control;
     let folded = super::fold::take(ctx, id);
-    let disabled = !enabled || folded.as_ref().is_some_and(|folded| folded.disabled);
+    let disabled = !enabled || !text_enabled || folded.as_ref().is_some_and(|folded| folded.disabled);
     if let Some(owner) = super::fold::owner_of(ctx, id) {
         leave(ctx, id);
-        super::fold::offer(ctx, owner, super::fold::Folded { inner: id, value: None, disabled: disabled || !text_enabled });
+        super::fold::offer(ctx, owner, super::fold::Folded { inner: id, value: None, disabled });
         return;
     }
     register(
