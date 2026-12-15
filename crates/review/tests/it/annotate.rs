@@ -763,7 +763,7 @@ fn place_and_erase_drags_paint_their_preview_while_held() {
     {
         let radius = 36.0_f32;
         let options = DrawOptions { erase: EraseMode::Path, eraser_radius: radius, ..DrawOptions::default() };
-        let mut rig = rig(AnnotateTool::new(AnnotationTool::Eraser, 0).draw_options(options));
+        let mut rev_rig = rig(AnnotateTool::new(AnnotationTool::Eraser, 0).draw_options(options));
         let dist_to_segment = |at: egui::Pos2, a: egui::Pos2, b: egui::Pos2| -> f32 {
             let ab = b - a;
             let t = if ab.length_sq() == 0.0 { 0.0 } else { ((at - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) };
@@ -778,9 +778,14 @@ fn place_and_erase_drags_paint_their_preview_while_held() {
         };
         let covered = |shapes: &[Shape], at: egui::Pos2| -> bool {
             shapes.iter().any(|shape| match shape {
-                Shape::Path(path) if (path.stroke.width - 2.0 * radius).abs() < 0.1 => {
-                    path.points.windows(2).any(|w| dist_to_segment(at, w[0], w[1]) <= radius + 0.6)
-                }
+                // A segment band is butt-ended: it covers only beside the segment itself
+                // (projection inside it), never past its ends — those are the fans'/disc's job.
+                Shape::Path(path) if (path.stroke.width - 2.0 * radius).abs() < 0.1 => path.points.windows(2).any(|w| {
+                    let ab = w[1] - w[0];
+                    ab.length_sq() > 0.0
+                        && (0.0..=1.0).contains(&((at - w[0]).dot(ab) / ab.length_sq()))
+                        && dist_to_segment(at, w[0], w[1]) <= radius + 0.6
+                }),
                 Shape::Circle(circle) if (circle.radius - radius).abs() < 0.1 => (circle.center - at).length() <= radius + 0.6,
                 Shape::Mesh(mesh) => mesh.indices.chunks(3).any(|tri| {
                     tri.len() == 3
@@ -790,8 +795,8 @@ fn place_and_erase_drags_paint_their_preview_while_held() {
             })
         };
         let (a, b) = (Point::new(60.0, 100.0), Point::new(220.0, 100.0));
-        let (sa, sb) = (on_screen(&rig, a), on_screen(&rig, b));
-        let fixture = rig.fixture();
+        let (sa, sb) = (on_screen(&rev_rig, a), on_screen(&rev_rig, b));
+        let fixture = rev_rig.fixture();
         fixture.hold(Modifiers::NONE);
         fixture.frame(vec![pointer::moved(sa)]);
         fixture.frame(vec![button(sa, true, Modifiers::NONE)]);
@@ -801,12 +806,32 @@ fn place_and_erase_drags_paint_their_preview_while_held() {
         for step in 1..=3 {
             fixture.frame(vec![pointer::moved(sb + (sa - sb) * (step as f32 / 3.0))]);
         }
-        let held = rig.fixture().frame_shapes();
-        assert!(covered(&held, on_screen(&rig, Point::new(248.0, 100.0))), "the reversal disc covers past B");
-        assert!(covered(&held, on_screen(&rig, Point::new(32.0, 100.0))), "the end fan covers past A");
-        assert!(covered(&held, on_screen(&rig, Point::new(140.0, 72.0))), "the band covers beside the path");
-        assert!(!covered(&held, on_screen(&rig, Point::new(140.0, 40.0))), "nothing past the radius is covered");
-        release_drag(&mut rig, a, Modifiers::NONE);
+        let held = rev_rig.fixture().frame_shapes();
+        assert!(covered(&held, on_screen(&rev_rig, Point::new(248.0, 100.0))), "the reversal disc covers past B");
+        assert!(covered(&held, on_screen(&rev_rig, Point::new(32.0, 100.0))), "the end fan covers past A");
+        assert!(covered(&held, on_screen(&rev_rig, Point::new(32.0, 120.0))), "the end fan is centred on outward, covering its whole half-disc");
+        assert!(covered(&held, on_screen(&rev_rig, Point::new(140.0, 72.0))), "the band covers beside the path");
+        assert!(!covered(&held, on_screen(&rev_rig, Point::new(140.0, 40.0))), "nothing past the radius is covered");
+        release_drag(&mut rev_rig, a, Modifiers::NONE);
+
+        // A right-angle turn (east, then south): the wedge covers the outside corner, which
+        // neither segment band reaches (both projections fall outside their segments there).
+        let mut turn_rig = rig(AnnotateTool::new(AnnotationTool::Eraser, 0).draw_options(options));
+        let (sa, sb, sc) = (on_screen(&turn_rig, a), on_screen(&turn_rig, b), on_screen(&turn_rig, Point::new(220.0, 220.0)));
+        let fixture = turn_rig.fixture();
+        fixture.hold(Modifiers::NONE);
+        fixture.frame(vec![pointer::moved(sa)]);
+        fixture.frame(vec![button(sa, true, Modifiers::NONE)]);
+        for step in 1..=3 {
+            fixture.frame(vec![pointer::moved(sa + (sb - sa) * (step as f32 / 3.0))]);
+        }
+        for step in 1..=3 {
+            fixture.frame(vec![pointer::moved(sb + (sc - sb) * (step as f32 / 3.0))]);
+        }
+        let held = turn_rig.fixture().frame_shapes();
+        assert!(covered(&held, sb + egui::vec2(10.0, -10.0)), "the turn wedge covers the outside corner");
+        assert!(!covered(&held, sb + egui::vec2(40.0, -40.0)), "nothing past the radius at the turn either");
+        release_drag(&mut turn_rig, Point::new(220.0, 220.0), Modifiers::NONE);
     }
 
     // Strokes eraser: marching ants while held, gone on release.

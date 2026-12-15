@@ -369,19 +369,20 @@ fn packed_if_evicts_unused_entries_past_capacity_and_reloads_evicted_keys() {
     let ctx = frames.ctx.clone();
     let unit = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
 
-    // Insert key 0 in frame 0, then 512 more entries (1..513) in frame 1 so the store holds 513 entries.
+    // Insert key 0 in frame 0, then 4097 more entries (1..4098) in frame 1 so the store holds
+    // 4098 entries — past the packed cache's 4096-entry budget.
     frame(&mut frames, || {
         let tex = craft_ui::primitives::TextureCache::packed_if(&ctx, 0u32, || Some(square(16, shade(100)))).unwrap();
         assert_eq!(tex.size, PixelSize::new(16, 16));
     });
     frame(&mut frames, || {
-        for key in 1u32..513 {
+        for key in 1u32..4098 {
             let tex = craft_ui::primitives::TextureCache::packed_if(&ctx, key, || Some(square(16, shade(100)))).unwrap();
             assert_eq!(tex.size, PixelSize::new(16, 16));
         }
     });
 
-    // Advance one frame so key 0 is older than the 1-frame grace period while keys 1..513 are still protected,
+    // Advance one frame so key 0 is older than the 1-frame grace period while keys 1..4098 are still protected,
     // then perform a cache-hit-only lookup on key 1. Key 0 must be evicted.
     next_frame(&mut frames);
     frame(&mut frames, || {

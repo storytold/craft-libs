@@ -1269,7 +1269,8 @@ impl CanvasTool for AnnotateTool {
                     draw.stroke(&PaintShape::Path(vec![pair[0], pair[1]]), DataWidth::points(2.0 * radius), color);
                 }
                 // The outward semicircle closing an end of the band at `center`, in the direction
-                // `outward` the path leaves it: a fan disjoint from the end segment's butt edge.
+                // `outward` the path leaves it: a fan centred on `outward` (angles around it from
+                // -90° to +90°), disjoint from the end segment's butt edge.
                 let fan = |draw: &Draw<'_>, center: Pos2, outward: egui::Vec2| {
                     if outward.length_sq() == 0.0 {
                         return;
@@ -1278,7 +1279,7 @@ impl CanvasTool for AnnotateTool {
                     let side = egui::vec2(-dir.y, dir.x);
                     let mut polygon = vec![center];
                     for step in 0..=8 {
-                        let angle = step as f32 / 8.0 * std::f32::consts::PI;
+                        let angle = (step as f32 / 8.0 - 0.5) * std::f32::consts::PI;
                         polygon.push(center + (dir * angle.cos() + side * angle.sin()) * radius);
                     }
                     draw.data_fill(&PaintShape::Polygon(polygon), color);
@@ -1303,7 +1304,14 @@ impl CanvasTool for AnnotateTool {
                         if v1.dot(v2) < 0.0 {
                             draw.data_fill(&PaintShape::Circle(b, radius), color);
                         } else {
-                            let wedge = vec![b, b + egui::vec2(-v1.y, v1.x) * radius, b + egui::vec2(-v2.y, v2.x) * radius];
+                            // The outside of the turn: which side that is flips with the turn's
+                            // direction (the signed cross product), so the normals follow it.
+                            let (n1, n2) = if v1.x * v2.y - v1.y * v2.x > 0.0 {
+                                (egui::vec2(v1.y, -v1.x), egui::vec2(v2.y, -v2.x))
+                            } else {
+                                (egui::vec2(-v1.y, v1.x), egui::vec2(-v2.y, v2.x))
+                            };
+                            let wedge = vec![b, b + n1 * radius, b + n2 * radius];
                             draw.data_fill(&PaintShape::Polygon(wedge), color);
                         }
                     }
