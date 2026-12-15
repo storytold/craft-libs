@@ -1510,9 +1510,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         }
         // A derived value shows in parentheses until the field is edited; the text part keeps the plain number for the
         // edit to start from.
-        self.options.resting = self.floor_value_text(shown, &cx.env).or_else(|| {
-            shown.filter(|value| self.derives(Some(*value))).map(|value| self.derived_reading(&ruled.format(value), value, &cx.env))
-        });
+        self.options.resting = self
+            .floor_value_text(shown, &cx.env)
+            .or_else(|| shown.filter(|value| self.derives(Some(*value))).map(|value| self.derived_reading(&ruled.format(value), value, &cx.env)));
         let mut options = self.options.clone();
         if options.placeholder.is_none() {
             if self.mixed_word && shown.is_none() {
