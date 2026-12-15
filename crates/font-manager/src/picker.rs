@@ -779,7 +779,10 @@ pub enum HostFontKind {
 pub struct FontPickerOutput {
     /// The field's edit: a pick commits the family.
     pub edit: EditResponse<String>,
-    /// The style picked in an expanded family's style rows.
+    /// The style a row pick picked: a style row's own style, or for a family row the family's first listed style
+    /// (the first style row under its chevron). `None` for a family picked any other way (a typed name, also when
+    /// Enter or Tab commits it on the list's lead row; the wheel or arrows on the closed field) and for a family the
+    /// catalog has no faces of.
     pub picked_style: Option<String>,
     /// The family the pointer or the keyboard has rested on, for the host to fetch it when it is served.
     pub rested: Option<String>,
