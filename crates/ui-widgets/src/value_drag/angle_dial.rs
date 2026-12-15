@@ -158,6 +158,10 @@ pub struct AngleDial<'a> {
     /// by the drag's travel.
     #[prop]
     drag: DialDrag,
+    /// Whether Shift while pointing snaps the direction to 45 degrees; on by default. A dial that follows the pointer
+    /// freely under Shift, as the reference application's Rotate View dial does, turns it off.
+    #[prop]
+    shift_snap: bool,
     /// The range drawn as an arc of this sweep, in degrees, clockwise from 12 o’clock.
     /// The sweep uses clockwise orientation; pointing still follows `orientation`.
     #[prop(quantity = "degrees")]
@@ -189,6 +193,7 @@ impl<'a> AngleDial<'a> {
             orientation: AngleOrientation::default(),
             wrap: None,
             drag: DialDrag::default(),
+            shift_snap: true,
             sweep: None,
             value_text: None,
         }
@@ -390,7 +395,7 @@ impl Component for AngleDial<'_> {
         let pointing = self.pointing(cx.rect, cx.style.dead_zone);
         let press = cx.part(FACE).press;
         let shown = cx.value().copied();
-        let at = |pos: Pos2| pointing.at(pos, shown, press.mods.shift).map(|value| self.snap(value, self.step_size()));
+        let at = |pos: Pos2| pointing.at(pos, shown, self.shift_snap && press.mods.shift).map(|value| self.snap(value, self.step_size()));
         if self.drag == DialDrag::Relative {
             if let PressPhase::DragStart { .. } = press.phase {
                 *cx.memory::<f64>() = shown.unwrap_or(self.bounds().0);

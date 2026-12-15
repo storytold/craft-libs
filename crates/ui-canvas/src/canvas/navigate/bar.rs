@@ -59,7 +59,7 @@ enum Members<'a> {
 ///
 /// - **Zoom:** Zoom In and Zoom Out as icon segments over the tool's direction, the Zoom field, then Resize Windows to
 ///   Fit, an optional app-bound Zoom All Windows, and Scrubby Zoom, then 100%, Fit Screen and Fill Screen.
-/// - **Rotate View:** the Rotation Angle field and its read-only dial, then Reset View and, with
+/// - **Rotate View:** the Rotation Angle field and its dial, then Reset View and, with
 ///   [`rotation_options`](Self::rotation_options), Rotate All Windows.
 /// - **Hand:** Scroll All Windows, then 100%, Fit Screen and Fill Screen.
 ///
@@ -163,22 +163,26 @@ impl<'a> NavigateBar<'a> {
                             .scrub_step(f64::from(ui.ctx().pixels_per_point()))
                             .show(ui)
                     });
+                    let at = |angle: Option<f64>| {
+                        let mut turned = current;
+                        // The field and the dial already bound their values. Normalizing would fold the clamped -180
+                        // endpoint to +180.
+                        turned.rotation = angle.unwrap_or(current.rotation);
+                        turned
+                    };
                     if let Some(field) = angle.inner {
-                        let at = |angle: Option<f64>| {
-                            let mut turned = current;
-                            // The field already bounds its values. Normalizing would fold the clamped -180 endpoint to +180.
-                            turned.rotation = angle.unwrap_or(current.rotation);
-                            turned
-                        };
                         events = write(&mut view, cx, field.edit.events.clone().map(at));
                     }
-                    // Pointer behavior is unmeasured, so this dial reports the view as a read-only indicator.
-                    crate::value_drag::AngleDial::new(Bind::given(current.rotation))
+                    // The needle points to the image's top: up at 0 degrees, clockwise for positive angles. A press
+                    // sets the angle to the pointer's direction and a drag follows it in whole degrees, also outside
+                    // the dial; Shift does not snap here (it does on the canvas), as in the reference application.
+                    let dial = crate::value_drag::AngleDial::new(Bind::given(current.rotation))
                         .range(current.rotation.min(-180.0)..=current.rotation.max(180.0))
-                        .orientation(crate::value_drag::AngleOrientation::ClockwiseFromDown)
+                        .orientation(crate::value_drag::AngleOrientation::Clockwise)
+                        .shift_snap(false)
                         .label(words.navigate_rotation_dial.clone())
-                        .read_only(true)
                         .show(ui);
+                    events.extend(write(&mut view, cx, dial.events.map(|angle| at(Some(angle)))));
                 }
                 Button::command(ViewCommands::ResetRotation).label(words.navigate_reset_view.clone()).show(ui);
                 if let Some(options) = options.as_deref_mut() {
