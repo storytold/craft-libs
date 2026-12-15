@@ -505,3 +505,31 @@ fn a_key_at_a_covered_clips_end_shows_over_the_next_clip() {
     assert!(key.is_some() && face.is_some(), "premise: the key and the next clip are painted: {key:?} {face:?}");
     assert!(key > face, "the key is painted after the clip it reaches over: {key:?} {face:?}");
 }
+
+#[trial]
+fn alt_click_on_a_clip_line_adds_one_key_without_selecting_the_clip() {
+    let (mut fixture, model, seen) = panel();
+    let place = Place::of(&fixture);
+    seen.borrow_mut().twice = true;
+    fixture.hold(Modifiers::ALT).click_at(place.at(4.0) + vec2(3.0, 0.0));
+    let edits = sets(&seen.borrow());
+    match edits.as_slice() {
+        [ValueLineEdit::AddKey { at, position, .. }] => {
+            assert!(*at > seconds(3.0) && *at < seconds(5.0));
+            assert_eq!(FrameRate::FPS_24.snap_nearest(*at), *at);
+            assert!((*position - LEVEL).abs() < 0.001);
+        }
+        other => panic!("Alt-click adds one key: {other:?}"),
+    }
+    assert!(model.borrow().selection.is_empty());
+    assert_eq!(model.borrow().keys.len(), 3);
+}
+
+#[trial]
+fn alt_drag_on_a_clip_line_still_moves_the_level() {
+    let (mut fixture, model, seen) = panel();
+    let place = Place::of(&fixture);
+    fixture.hold(Modifiers::ALT).drag_at(place.at(4.0), vec2(0.0, -10.0));
+    assert!(matches!(committed(&seen.borrow()), Some(ValueLineEdit::Level { position, .. }) if position > LEVEL));
+    assert_eq!(model.borrow().keys.len(), 2);
+}
