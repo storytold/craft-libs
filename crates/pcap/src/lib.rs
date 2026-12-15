@@ -940,6 +940,35 @@ fn escaped_text(bytes: &[u8]) -> String {
     bytes.iter().flat_map(|b| std::ascii::escape_default(*b)).map(char::from).collect()
 }
 
+/// Invisible format characters (Unicode category Cf) and the line and paragraph separators, which
+/// can reorder or hide text where a value is shown (bidi overrides, zero-width characters). The
+/// zero-width joiner and non-joiner stay readable: emoji sequences and several scripts need them.
+fn is_invisible_format(c: char) -> bool {
+    matches!(c,
+        '\u{00AD}'
+        | '\u{0600}'..='\u{0605}'
+        | '\u{061C}'
+        | '\u{06DD}'
+        | '\u{070F}'
+        | '\u{0890}'..='\u{0891}'
+        | '\u{08E2}'
+        | '\u{180E}'
+        | '\u{200B}'
+        | '\u{200E}'..='\u{200F}'
+        | '\u{2028}'..='\u{202E}'
+        | '\u{2060}'..='\u{2064}'
+        | '\u{2066}'..='\u{206F}'
+        | '\u{FEFF}'
+        | '\u{FFF9}'..='\u{FFFB}'
+        | '\u{110BD}'
+        | '\u{110CD}'
+        | '\u{13430}'..='\u{1343F}'
+        | '\u{1BCA0}'..='\u{1BCA3}'
+        | '\u{1D173}'..='\u{1D17A}'
+        | '\u{E0001}'
+        | '\u{E0020}'..='\u{E007F}')
+}
+
 /// Like `escaped_text`, but `'` and `"` stay as themselves and valid UTF-8 text stays readable
 /// (RFC 6763 §6.5): TXT values are not quoted in the output, so only `\` and bytes that are not
 /// part of valid UTF-8 need escaping to keep distinct records distinct. Control characters stay
@@ -950,7 +979,7 @@ fn escaped_txt(bytes: &[u8]) -> String {
         for c in chunk.valid().chars() {
             if c == '\\' {
                 out.push_str("\\\\");
-            } else if c.is_control() {
+            } else if c.is_control() || is_invisible_format(c) {
                 let mut utf8 = [0; 4];
                 for &b in c.encode_utf8(&mut utf8).as_bytes() {
                     out.extend(std::ascii::escape_default(b).map(char::from));
