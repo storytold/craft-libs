@@ -204,6 +204,18 @@ pub fn tabs_from_indent(doc: &Document) -> bool {
     doc.settings.odf.is_some_and(|o| o.tabs_from_indent)
 }
 
+/// [`Para::extra`] of a paragraph for `opts`: all of [`para_extra`] with [`FlowOpts::paras`]; a
+/// tracked flow (RTF's writer) holds the one thing of it that it needs, widow control off.
+fn flow_para_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps, opts: FlowOpts) -> Option<Box<craft_wordmodel::props::ParaProps>> {
+    if opts.paras {
+        para_extra(doc, p)
+    } else if opts.tracked && !doc.styles.resolve_para(p).widow_control {
+        Some(Box::new(craft_wordmodel::props::ParaProps { widow_control: Some(false), ..Default::default() }))
+    } else {
+        None
+    }
+}
+
 /// The paragraph formatting only [`Para::extra`] holds that `p` sets itself; `None` when none.
 fn para_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps) -> Option<Box<craft_wordmodel::props::ParaProps>> {
     let tabs = p.tabs.clone().filter(|t| !t.is_empty()).map(|mut tabs| {
@@ -570,9 +582,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
         group: None,
         item: p.props.list_item.filter(|_| list.is_none()).map(|l| l.min(8)),
     };
-    if opts.paras {
-        out.extra = para_extra(doc, &p.props);
-    }
+    out.extra = flow_para_extra(doc, &p.props, opts);
     let in_code = kind == Kind::Code;
     let mut k = 0usize;
     let mut control = OpenControl::default();
@@ -735,7 +745,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
                 (li.list, li.label) = (0, None);
             }
             // Direction resolved like the current paragraph's: the old properties' own `w:bidi`, else
-            // the style's.
+            // the style's. Widow control is carried the same way, so a rejected change restores it.
             let rtl = doc.styles.resolve_para(&c.old).bidi;
             let old = Para {
                 kind,
@@ -745,6 +755,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
                 page_break: c.old.page_break_before.unwrap_or(false),
                 spacing: direct_spacing(&c.old),
                 borders: c.old.borders,
+                extra: flow_para_extra(doc, &c.old, opts),
                 ..Default::default()
             };
             Box::new(FmtChange { mark: rev_mark(doc, c.rev), old })
