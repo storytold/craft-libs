@@ -219,12 +219,62 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   stored and ByteRun1 compression, a `CMAP` palette (grey ramp when absent, black for missing
   entries), and transparent-color masking. ILBM also supports a separate mask plane and
   24-bitplane RGB ("deep" ILBM: 8 planes each of red, green and blue, least significant bit
-  first, no palette). HAM/EHB viewport modes, PBM mask planes, a transparent color in a
+  first, no palette). Six-plane EHB (CAMG bit 0x80) uses the first 32 CMAP colours for
+  indices 0–31 and halves each 8-bit component (rounding down) for indices 32–63;
+  additional CMAP entries are ignored in this mode. Missing entries retain the reader's
+  black default; an absent palette uses a 32-colour gray ramp before halving. EHB supports
+  either mask type. This preserves CMAP precision rather than emulating
+  four-bit OCS/ECS colour registers. Six-plane HAM (CAMG bit 0x800) uses the first
+  16 CMAP colours: each pixel either selects a palette entry or modifies the held
+  blue, red or green component. Each scanline starts from palette entry 0.
+  Modified four-bit components are scaled to 8 bits; stored CMAP bytes retain
+  their precision. Eight-plane HAM uses 64 CMAP colours and six-bit modifications,
+  replacing the high six component bits while retaining the low two (AGA semantics).
+  This differs from readers that expand six bits to the full 0–255 range.
+  Masks affect alpha without interrupting the color sequence.
+  An absent/empty HAM palette uses a 16/64-colour gray ramp; missing entries in a
+  nonempty palette are black. HAM + EHB, either mode combined with dual-playfield
+  or per-scanline palettes (`PCHG`, `CTBL`, `SHAM`, `DYCP`), HAM/EHB on other plane
+  counts or PBM (including five/seven-plane HAM), PBM mask planes, a transparent color in a
   24-bitplane file, other bit depths and compressions return `CodecError::Unsupported`.
   Writing produces a 24-bitplane ILBM, ByteRun1 compressed one plane row at a time, at most
   65535 × 65535 pixels. An image with alpha gets a mask plane (masking 1): alpha of 128 or more
   is opaque, and `AlphaBinarized` is raised when any pixel is not fully opaque. Gray is
   expanded to RGB, and 16-bit and float images are reduced to 8 bits.
+
+  `decode_iff_indexed` separately recovers ordinary 1–8-plane ILBM source indices,
+  the effective palette, exact source `CMAP`, initial RGB/RGBA image and every
+  eight-byte `CRNG` record before `BODY`, in file order. Duplicate palette colors
+  retain distinct source indices. Mask-plane and transparent-index alpha survive
+  in the initial image; the original BMHD masking/transparent-color fields are
+  available. Reserved words/flag bits, inactive ranges, signed rates (including
+  the historical rate-36 inactive sentinel), and out-of-palette ranges are retained.
+  The signed rate unit is 60/16384 steps per second, as specified by EA's
+  [ILBM CRNG section (October 1988 update)](https://wiki.amigaos.net/wiki/ILBM_IFF_Interleaved_Bitmap#CRNG).
+  The combined image, index, palette, range and temporary planar buffers share
+  `DecodeOptions::limits.max_alloc`. This API refuses HAM/EHB, deep ILBM, PBM,
+  dual playfields, per-scanline palettes, `DEST`/`CLUT` mappings,
+  `DCOL`/`XBMI` pixel models and `DRNG`/`CCRT`;
+  malformed CRNG lengths return `Malformed`. It does not play cycles or write
+  indexed/cycling ILBM.
+  Generic `decode` still returns only the initial image and discards CRNG.
+
+  `IffPaletteCycle::new(palette, raw_records)` separately validates a playback
+  plan from 1–256 RGB entries and persisted eight-byte CRNG records.
+  `palette_at(Duration)` returns only the palette at accumulated active playback
+  time; it never copies pixels. It uses exact integer rate arithmetic, starting
+  at the original palette and applying only completed steps. Query order and
+  skipped frames do not alter phase. Normal cycles move colors toward higher
+  registers; the reverse flag moves them lower. Inactive, zero-rate, rate-36 and
+  singleton records are no-ops, and reserved first words are ignored. Moving
+  ranges with negative rates, unknown flag bits, reversed/out-of-palette bounds
+  or overlaps return an explicit `Unsupported` error. The specification leaves
+  overlap order and clock phase undefined; these are deliberate API boundaries,
+  not claims about a historic application's timer. Callers retain source indices
+  and per-pixel alpha, pause by freezing elapsed time, resume from that duration,
+  and reset to zero. `iff_has_color_cycling` detects pre-BODY CRNG/DRNG/CCRT
+  declarations without decoding pixels, so an unsupported-playback still fallback
+  can report its limitation. Presence alone does not establish active playback.
 
 * **Camera raw files** (DNG, CR2, NEF, ARW… which are TIFF-structured) are recognised and refused
   with `CodecError::Unsupported`: they are sensor data, not flat images. `photocraft-raw` decodes
