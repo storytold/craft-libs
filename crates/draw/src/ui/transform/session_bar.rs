@@ -2,6 +2,9 @@
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
+#[cfg(all(test, feature = "screen-testing"))]
+#[path = "warp_toggle_greyed_tests.rs"]
+pub(crate) mod warp_toggle_greyed_tests;
 
 use super::session::{Interpolation, TransformEdit, TransformPhase, TransformSession, TransformSettings, TransformWarp};
 use super::transform_fields::{TransformFields, TransformGroups, TransformRow, size_unit_of};
@@ -10,7 +13,7 @@ use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::IconButton;
 use craft_ui::canvas::RulerText;
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, BodyCx, Entry, Outcome, Props as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, Entry, Outcome, Props as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::display::Divider;
 use craft_ui::runtime::env::{Env, Label, UnitKind};
 use egui::{Response, Ui};
@@ -78,13 +81,14 @@ impl<W> Outcome for TransformBarOutput<W> {
 /// phase.
 ///
 /// - Box phase, in Tab order: the [`TransformFields`] strip (reference point, X, Y, W, link, H, angle, H and V skew,
-///   interpolation), the optional [`after_fields`](Self::after_fields) slot, the Show Reference Point check and the app's [`extra`](Self::extra) group; then, pinned at the
-///   reading end, cancel, commit, a rule and the Free Transform / Warp switch (an icon button, pressed in the Warp
-///   phase).
-/// - Warp phase: the app's [`warp_fields`](Self::warp_fields) group in place of the fields; then cancel, commit, Reset
-///   warp, a rule and the switch.
+///   interpolation), the optional [`after_fields`](Self::after_fields) slot, the Show Reference Point check, the app's
+///   [`extra`](Self::extra) group, a rule and the Free Transform / Warp switch (an icon button, pressed in the Warp
+///   phase); then, pinned at the reading end, cancel and commit.
+/// - Warp phase: the app's [`warp_fields`](Self::warp_fields) group in place of the fields, a rule, the switch and
+///   Reset warp; then cancel and commit.
 /// - [`groups`](Self::groups) narrows the strip. The switch is hidden for content that cannot warp (Content-Aware
-///   Scale, masks, channels, Quick Mask): the session's `BoxAllow::warp`.
+///   Scale, masks, channels, Quick Mask): the session's `BoxAllow::warp`. With
+///   [`warp_switch_greyed`](Self::warp_switch_greyed) it stays in its place greyed instead (several layers, a group).
 /// - Every control is an ordinary focusable control. The bar never changes the session: it reports
 ///   [`TransformEdit`]s, and writes the persisted choices (Show Reference Point, the aspect link, the interpolation,
 ///   the W and H unit, the relative position) to its settings binding as well.
@@ -102,6 +106,7 @@ pub struct TransformBar<'a, W> {
     units: (RulerText, RulerText),
     size_units: Option<&'a [Entry<UnitKind>]>,
     unavailable: &'a [Interpolation],
+    warp_greyed: bool,
 }
 
 impl<'a, W: TransformWarp> TransformBar<'a, W> {
@@ -119,6 +124,7 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
             units: (pixels, pixels),
             size_units: None,
             unavailable: &[],
+            warp_greyed: false,
         }
     }
 
@@ -167,10 +173,30 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
         self
     }
 
+    /// Whether the Free Transform / Warp switch stays in its place greyed, a disabled control a click does not change,
+    /// when the session allows no warp: the reference application greys it for several layers and a group. Off by
+    /// default, so the switch is hidden for content that cannot warp at all (Content-Aware Scale, masks, channels,
+    /// Quick Mask). A session that allows warp keeps an enabled switch either way.
+    pub fn warp_switch_greyed(mut self, greyed: bool) -> Self {
+        self.warp_greyed = greyed;
+        self
+    }
+
     /// Shows the bar.
     pub fn show(self, ui: &mut Ui) -> TransformBarOutput<W> {
-        let TransformBar { label, session, mut settings, groups, mut warp_fields, mut after_fields, mut extra, units, size_units, unavailable } =
-            self;
+        let TransformBar {
+            label,
+            session,
+            mut settings,
+            groups,
+            mut warp_fields,
+            mut after_fields,
+            mut extra,
+            units,
+            size_units,
+            unavailable,
+            warp_greyed,
+        } = self;
         let env = Env::of(ui);
         let words = env.words::<TransformBarWords>();
         let points = env.units().points_per_inch();
@@ -182,19 +208,7 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
         let mut unit_picked = None;
         let mut switched = false;
         let warp_allowed = session.allows().warp;
-        // Reset warp and the mode switch stay in view after commit and cancel while the fields scroll.
-        let trailing = |ui: &mut Ui, _: &mut BodyCx<'_>| {
-            if warping {
-                let reset = IconButton::new(IconId::new("undo")).label(words.reset_warp.clone()).show(ui);
-                reset_warp = clicked(&reset);
-            }
-            if warp_allowed {
-                Divider::vertical().show(ui);
-                let switch = IconButton::new(IconId::new("grid")).label(words.switch_warp.clone()).selected(warping).show(ui);
-                switched = clicked(&switch);
-            }
-        };
-        let shown = Bar::new(label.clone(), BarKind::Options).commit_cancel(commit.clone(), cancel.clone()).trailing(trailing).show(ui, |ui, cx| {
+        let shown = Bar::new(label.clone(), BarKind::Options).commit_cancel(commit.clone(), cancel.clone()).show(ui, |ui, cx| {
             let current = match settings.reborrow().read(cx) {
                 Some(Mixed::Same(held)) => held,
                 _ => TransformSettings::default(),
@@ -235,6 +249,16 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
                 if let Some(slot) = extra.as_mut() {
                     slot.show(ui);
                 }
+            }
+            // The mode switch, then Reset warp in the Warp phase, sit last before cancel and commit.
+            if warp_allowed || warp_greyed {
+                Divider::vertical().show(ui);
+                let switch = IconButton::new(IconId::new("grid")).label(words.switch_warp.clone()).selected(warping).enabled(warp_allowed).show(ui);
+                switched = warp_allowed && clicked(&switch);
+            }
+            if warping {
+                let reset = IconButton::new(IconId::new("undo")).label(words.reset_warp.clone()).show(ui);
+                reset_warp = clicked(&reset);
             }
             if next != current {
                 let _ = settings.reborrow().write(cx, &EditEvent::set(Mixed::Same(current), next, name.clone(), None));
