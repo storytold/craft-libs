@@ -41,6 +41,7 @@
 pub mod budget;
 mod error;
 pub mod frame;
+pub mod thumbnail;
 
 pub use error::VideoError;
 
