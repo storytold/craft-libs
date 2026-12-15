@@ -8,7 +8,7 @@ use craft_ui::primitives::{Marker, MarkerSize};
 use egui::{Pos2, Vec2, vec2};
 
 use super::{GradientOverlay, screen_line};
-use crate::ui::gradient::gradient_line::{at_screen, midpoint_location};
+use crate::ui::gradient::gradient_line::midpoint_location;
 use crate::ui::gradient::{GradientStyle, LineGradient, LinePart};
 use craft_color_ui::ui::gradient::{StopRef, StopRow};
 
@@ -53,6 +53,13 @@ fn add_band(start: Pos2, end: Pos2) -> Vec<Pos2> {
     let (dir, up) = axes(start, end);
     let before = start - dir * ADD_BEFORE;
     vec![before + up * ADD_REACH, end + up * ADD_REACH, end - up * ADD_REACH, before - up * ADD_REACH]
+}
+
+/// Angle's add band: [`ADD_REACH`] inside and outside the circle round `start` through `end`.
+fn add_ring(start: Pos2, end: Pos2) -> HitShape {
+    let radius = start.distance(end);
+    let outer = HitShape::circle(start, radius + ADD_REACH);
+    if radius > ADD_REACH { HitShape::excluding(outer, vec![(start, radius - ADD_REACH)]) } else { outer }
 }
 
 /// The line's unit direction and the unit normal of the side that faces the top of the screen: up for a horizontal
@@ -156,8 +163,8 @@ impl GradientOverlay<'_> {
                 // The measured 22 px stop zone is for a stop not at an end: a stop that sits on the start or the end
                 // point keeps its old theme marker reach, so the end and start zones stay the only wider thing near
                 // an end.
-                let at = at_screen(start, end, value.stops.color[i].location, self.reverse);
-                if at == start || at == end { Marker::reach(&style.marker, MarkerSize::Regular) } else { STOP_REACH }
+                let at = self.marker_at(start, end, value.stops.color[i].location, false, style);
+                if at == start || at == self.endpoint_at(start, end) { Marker::reach(&style.marker, MarkerSize::Regular) } else { STOP_REACH }
             }
             LinePart::AspectRatio => Marker::reach(&style.marker, MarkerSize::Regular),
             LinePart::Line | LinePart::Midpoint(_) => 0.0,
@@ -165,10 +172,10 @@ impl GradientOverlay<'_> {
         let at = |part: LinePart| -> Pos2 {
             match part {
                 LinePart::Start => start,
-                LinePart::End => end,
+                LinePart::End => self.endpoint_at(start, end),
                 LinePart::AspectRatio => space.view.to_screen(super::ratio_handle(value)),
-                LinePart::Stop(i) => at_screen(start, end, value.stops.color[i].location, self.reverse),
-                LinePart::Midpoint(i) => at_screen(start, end, midpoint_location(&value.stops, i).unwrap_or(0.0), self.reverse),
+                LinePart::Stop(i) => self.marker_at(start, end, value.stops.color[i].location, false, style),
+                LinePart::Midpoint(i) => self.marker_at(start, end, midpoint_location(&value.stops, i).unwrap_or(0.0), true, style),
                 LinePart::Line => start,
             }
         };
@@ -179,7 +186,7 @@ impl GradientOverlay<'_> {
                 LinePart::Start => (HitShape::circle(at(part), radius(part)), HitLevel::Handle, 3, CursorIcon::Move),
                 LinePart::AspectRatio => (HitShape::circle(at(part), radius(part)), HitLevel::Handle, 3, CursorIcon::Grab),
                 LinePart::Stop(_) => (HitShape::circle(at(part), radius(part)), HitLevel::Handle, 2, CursorIcon::Grab),
-                LinePart::Midpoint(_) => (HitShape::Polygon(midpoint_diamond(start, end, at(part))), HitLevel::Handle, 1, CursorIcon::Grab),
+                LinePart::Midpoint(_) => (HitShape::Polygon(self.midpoint_shape(start, end, at(part), style)), HitLevel::Handle, 1, CursorIcon::Grab),
             };
             let builder =
                 cx.part(part_ref(part), shape).sense(sense).priority(HitPriority::new(level, sub)).cursor(cursor).drag_cursor(CursorIcon::Grabbing);
@@ -210,7 +217,11 @@ impl GradientOverlay<'_> {
             // canvas tool's, as one that starts away from the line.
             if start != end {
                 let band = Sense::CLICK | Sense::PASSES_DRAG | Sense::TAKE_FOCUS;
-                cx.part(ADD, HitShape::Polygon(add_band(start, end)))
+                let shape = match self.style {
+                    GradientStyle::Angle => add_ring(start, end),
+                    _ => HitShape::Polygon(add_band(start, end)),
+                };
+                cx.part(ADD, shape)
                     .sense(band)
                     .priority(HitPriority::new(HitLevel::Body, 0))
                     // An arrow with a plus, drawn the same on every system (a system copy cursor is a plain arrow on
