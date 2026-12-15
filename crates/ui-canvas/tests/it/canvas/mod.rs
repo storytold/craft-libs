@@ -51,6 +51,8 @@ pub(crate) mod scrollbars;
 
 pub(crate) mod scroll_limit_keys_wheel;
 
+pub(crate) mod shift_page_step;
+
 pub(crate) mod snap;
 
 pub(crate) mod split;

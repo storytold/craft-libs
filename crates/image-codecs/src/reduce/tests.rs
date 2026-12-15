@@ -242,6 +242,19 @@ fn a_cut_jpeg_is_refused_or_says_it_was_cut() {
     let r = decode_reduced(&fake_end, 16, 8, &opts(Limits::default())).unwrap().unwrap();
     assert!(r.image.warnings.iter().any(|w| matches!(w, DecodeWarning::Truncated { .. })), "{:?}", r.image.warnings);
 
+    // A complete file whose frame is far too large for its scan is refused too, also when it is
+    // turned, which the bands don't take.
+    let mut oversized = turned_jpeg(&picture(64, 32, false));
+    let sof = oversized.windows(2).position(|m| m == [0xFF, 0xC0]).unwrap();
+    for at in [sof + 5, sof + 7] {
+        oversized[at..at + 2].copy_from_slice(&8000u16.to_be_bytes());
+    }
+    for result in
+        [decode_reduced(&oversized, 1000, 1000, &opts(Limits::default())).map(|_| ()), decode_with(&oversized, &opts(Limits::default())).map(|_| ())]
+    {
+        assert!(matches!(&result, Err(CodecError::Malformed { message, .. }) if message.contains("too short")), "{result:?}");
+    }
+
     let baseline = encoded(&picture(300, 200, false), Format::Jpeg, |_| {});
     let cut = &baseline[..baseline.len() * 7 / 10];
     let r = decode_reduced(cut, 150, 100, &opts(Limits::default())).unwrap().unwrap();

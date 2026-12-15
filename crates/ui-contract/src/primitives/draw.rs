@@ -477,7 +477,7 @@ impl<'a> Draw<'a> {
 
     /// The width of `run` at its readable least ([`TextRun::READABLE_CHARACTERS`]).
     pub(crate) fn least_width(&self, run: &TextRun<'_>) -> f32 {
-        run.least_width(self.painter.ctx(), &self.text_env())
+        run.least(self.painter.ctx(), &self.text_env()).width
     }
 
     /// Records that the face dropped its label, so the component's tooltip text does not count it.
@@ -494,7 +494,7 @@ impl<'a> Draw<'a> {
             record.elided = Some(layout.full().to_owned());
         }
         drop(record);
-        super::text::note_painted(self.painter.ctx(), layout);
+        super::text::note_painted(self.painter.ctx(), self.painter.layer_id(), layout);
         // A run cut to nothing (an elided label in no room) has no glyphs, and egui gives it NaN bounds.
         if !layout.galley.mesh_bounds.is_finite() {
             return;

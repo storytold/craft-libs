@@ -94,7 +94,7 @@ pub(super) fn reduced(bytes: &[u8], target: (u32, u32), opts: &DecodeOptions) ->
     let (tw, th) = stored(target, o);
     let fits = |s: u8| width.div_ceil(1 << s) >= tw && height.div_ceil(1 << s) >= th;
     let Some(shrink) = (1..=craft_jpeg::MAX_SHRINK).rev().find(|&s| fits(s)) else { return Ok(None) };
-    // Refused as the whole decoder refuses it: no scan data, or a cut scan too short for its frame;
+    // Refused as the whole decoder refuses it: no scan data, or too little for its frame;
     // and cut where it would say so.
     let cut = check_scan_data(bytes, width, height)?;
     // craft-jpeg checks its limits as if it decoded the whole picture, and allocates every

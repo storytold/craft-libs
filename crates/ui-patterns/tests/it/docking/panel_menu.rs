@@ -401,23 +401,33 @@ fn float_second_group(fixture: &mut Fixture) {
 /// window had: the area remembers the ids it has shown.
 #[trial]
 fn a_window_floated_after_an_undo_takes_a_new_id() {
-    let root = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![0, 1], 0), Node::tabs(vec![2, 3], 0));
-    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
-    let (held, specs) = (Rc::clone(&workspace), Tracked::new(Specs));
-    let mut fixture = Fixture::new(move |ui| {
-        DockArea::new("Dock", Bind::bound(&mut *held.borrow_mut()), &specs, &mut Panels, DockConfig::default()).show(ui);
-    });
-    fixture.room(Vec2::new(1200.0, 600.0)).settle();
-    let older = Arc::clone(&workspace.borrow());
-    float_second_group(&mut fixture);
-    let undone: Vec<u64> = workspace.borrow().layout().floating.iter().map(|window| window.id).collect();
-    assert_eq!(undone.len(), 1, "Float made a window");
-    *workspace.borrow_mut() = older;
-    fixture.settle();
-    float_second_group(&mut fixture);
-    let ids: Vec<u64> = workspace.borrow().layout().floating.iter().map(|window| window.id).collect();
-    assert_eq!(ids.len(), 1, "Float made a window again");
-    assert_ne!(ids, undone, "the window after the undo does not take the undone window's id");
+    for given in [true, false] {
+        let root = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![0, 1], 0), Node::tabs(vec![2, 3], 0));
+        let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+        let (held, specs) = (Rc::clone(&workspace), Tracked::new(Specs));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut live = held.borrow_mut();
+            if given {
+                let output = DockArea::new("Dock", Bind::given(Arc::clone(&live)), &specs, &mut Panels, DockConfig::default()).show(ui);
+                if let Some(candidate) = output.edit.landed() {
+                    Workspace::install(&mut live, Arc::clone(candidate));
+                }
+            } else {
+                DockArea::new("Dock", Bind::bound(&mut *live), &specs, &mut Panels, DockConfig::default()).show(ui);
+            }
+        });
+        fixture.room(Vec2::new(1200.0, 600.0)).settle();
+        let older = Arc::clone(&workspace.borrow());
+        float_second_group(&mut fixture);
+        let undone: Vec<u64> = workspace.borrow().layout().floating.iter().map(|window| window.id).collect();
+        assert_eq!(undone.len(), 1, "Float made a window");
+        *workspace.borrow_mut() = older;
+        fixture.settle();
+        float_second_group(&mut fixture);
+        let ids: Vec<u64> = workspace.borrow().layout().floating.iter().map(|window| window.id).collect();
+        assert_eq!(ids.len(), 1, "Float made a window again");
+        assert_ne!(ids, undone, "the window after the undo does not take the undone window's id");
+    }
 }
 
 /// A host that names each group's panel-menu button after its panel.
