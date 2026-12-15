@@ -89,9 +89,8 @@ fn the_open_list_sets_the_emoji_section_apart_from_the_recents_and_the_families(
 
     // Zapfino is listed twice (recent and among all families), so the rows are told apart by the unique names.
     let tops = row_tops(&fixture, &["Noto Color Emoji", "Segoe UI Emoji", "Arial", "Times"]);
-    let [Some(noto), Some(segoe), Some(arial), Some(times)] = tops[..] else {
-        panic!("the open list shows every family: {tops:?}");
-    };
+    assert!(tops.iter().all(Option::is_some), "the open list shows every family: {tops:?}");
+    let [Some(noto), Some(segoe), Some(arial), Some(times)] = tops[..] else { return };
     let step = segoe - noto;
     assert!(step > 0.0 && (times - arial - step).abs() < 0.5, "rows inside a section are evenly spaced: {tops:?}");
     assert!(arial - segoe > step + 0.5, "a gap sets the emoji section apart from all families below it: {tops:?}");
