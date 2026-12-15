@@ -91,6 +91,91 @@ fn seconds(s: f64) -> Tick {
     Tick::from_seconds_f64(s)
 }
 
+/// A meter that numbers its bars from 1, every bar while a number has its label room before the next numbered one.
+struct Numbered(Meter);
+
+impl TimeDivisions for Numbered {
+    fn lines(&self, range: TimeRange, points_per_second: f64, min_gap: f32, label_room: f32) -> Vec<Division> {
+        let bar_width = Tick(self.0.bar()).seconds() * points_per_second;
+        let every = (f64::from(label_room) / bar_width).ceil().max(1.0) as i64;
+        let mut lines = self.0.lines(range, points_per_second, min_gap, label_room);
+        for line in lines.iter_mut().filter(|line| line.level == 0) {
+            let bar = line.at.0.div_euclid(self.0.bar());
+            if bar % every == 0 {
+                line.label = Some((bar + 1).to_string());
+            }
+        }
+        lines
+    }
+
+    fn cell_at(&self, t: Tick) -> TimeRange {
+        self.0.cell_at(t)
+    }
+
+    fn major_at(&self, t: Tick) -> TimeRange {
+        self.0.major_at(t)
+    }
+}
+
+/// Two-second bars at 30 points a second: 60 points a bar.
+const BAR_ZOOM: f64 = 30.0;
+
+/// A strip over [`Numbered`] bars with a ruler in `look`, the loop from 4 s to 12 s its work area and a band of the
+/// view: the ruler's rect, the bar numbers it paints and the frame's shapes.
+fn music_strip(look: craft_timeline::ui::RulerLook) -> (egui::Rect, usize, Vec<egui::Shape>) {
+    use craft_timeline::ui::{TimeBand, TimeBandLook, TimelineRuler, TimelineView};
+    use craft_timeline::{FrameRate, TimeFormat};
+    use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+    let divisions: Arc<dyn TimeDivisions> = Arc::new(Numbered(Meter::new(Tick(TICKS_PER_SECOND / 2), 4)));
+    let looped = TimeRange::from_bounds(seconds(4.0), seconds(12.0));
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut playhead = Tick::ZERO;
+        let bands = [TimeBand::new(looped, TimeBandLook::Loop)];
+        TimelineView::new("Time", Bind::given(TimeView::new(Tick::ZERO, BAR_ZOOM)), TimeFormat::timecode(FrameRate::FPS_24), seconds(60.0))
+            .divisions(Arc::clone(&divisions))
+            .bands(&bands)
+            .show(ui, |ui, _| TimelineRuler::new("Ruler", Bind::bound(&mut playhead)).look(look).work_area(looped).show(ui));
+    });
+    fixture.room(egui::vec2(600.0, 200.0)).settle();
+    let ruler = fixture.by_label("Ruler").expect("the ruler").rect;
+    let shapes = fixture.frame_shapes();
+    let numbers = fixture.texts().iter().filter(|run| run.text.parse::<u32>().is_ok() && ruler.expand(0.5).contains_rect(run.rect)).count();
+    (ruler, numbers, shapes)
+}
+
+/// Regression (K10): a music editor's ruler was the timeline's: a label line over a split-mark row under a work band,
+/// numbering every second bar. The music look is one row, shorter than the timeline's, that numbers more of the same
+/// bars.
+#[trial]
+fn a_music_ruler_is_one_shorter_row_that_numbers_more_bars() {
+    use craft_timeline::ui::RulerLook;
+    let (timeline, timeline_numbers, _) = music_strip(RulerLook::Timeline);
+    let (music, music_numbers, _) = music_strip(RulerLook::Music);
+    assert!(timeline_numbers > 0, "premise: the timeline ruler numbers some bars");
+    assert!(music.height() < timeline.height(), "the music ruler {music:?} is shorter than the timeline's {timeline:?}");
+    assert!(music_numbers > timeline_numbers, "it numbers more bars: {music_numbers} against {timeline_numbers}");
+}
+
+/// Regression (K10): the loop showed only in the ruler. A view's loop band runs down the time area under the ruler,
+/// across the loop's span.
+#[trial]
+fn a_loop_band_runs_down_the_time_area_across_the_loops_span() {
+    let (ruler, _, shapes) = music_strip(craft_timeline::ui::RulerLook::Music);
+    let (from, to) = (ruler.left() + (4.0 * BAR_ZOOM) as f32, ruler.left() + (12.0 * BAR_ZOOM) as f32);
+    let filled = |shape: &egui::Shape| match shape {
+        egui::Shape::Rect(rect) if rect.fill.a() > 0 => Some(rect.rect),
+        egui::Shape::Mesh(mesh) if mesh.texture_id == egui::TextureId::default() && mesh.vertices.len() >= 3 => {
+            Some(egui::Rect::from_points(&mesh.vertices.iter().map(|vertex| vertex.pos).collect::<Vec<_>>()))
+        }
+        _ => None,
+    };
+    let band = shapes
+        .iter()
+        .filter_map(filled)
+        .find(|rect| (rect.left() - from).abs() < 1.5 && (rect.right() - to).abs() < 1.5 && rect.bottom() > ruler.bottom() + ruler.height());
+    assert!(band.is_some(), "a fill spans the loop {from}..{to} down the time area below the ruler {ruler:?}");
+}
+
 /// Whether `t` is the start or the end of the cell `around` lies in.
 fn on_edge_of_cell(grid: &dyn TimeDivisions, around: Tick, t: Tick) -> bool {
     let cell = grid.cell_at(around);

@@ -65,6 +65,9 @@ const LABEL_GAP_LINES: f32 = 7.0;
 /// Under [`TimelineLook::Video`]: room for a timecode label and the gap that keeps it apart from the next, as video
 /// editors space their rulers.
 const VIDEO_LABEL_GAP_LINES: f32 = 8.0;
+/// Under [`RulerLook::Music`]: room for a bar number and the gap after it, so every bar is numbered until bars stand
+/// closer than that, as music editors number their bars.
+const MUSIC_LABEL_GAP_LINES: f32 = 3.0;
 /// Under [`TimelineLook::Video`]: a minor tick's length as a share of a major one's.
 const VIDEO_MINOR_SHARE: f32 = 0.4;
 /// Ticks are at least this many label heights apart.
@@ -339,6 +342,8 @@ pub struct TimelineRulerStyle {
     shade: StyleColor,
     bar: StyleColor,
     cap: StyleColor,
+    /// Under [`RulerLook::Music`], the loop region's fill across the row.
+    loop_fill: StyleColor,
     bracket: StyleColor,
     head: StyleColor,
     rendered: StyleColor,
@@ -371,6 +376,8 @@ pub struct TimelineRulerStyle {
     reach: f32,
     /// The label row's height.
     line: f32,
+    /// The [`RulerLook::Music`] row's height: the label line, no thinner than a small icon.
+    music: f32,
     /// The height of a split-edit bracket.
     bracket_height: f32,
     /// The marker row along the top under [`MarkerPlacement::InRuler`], as high as the marker strip; none beside.
@@ -405,8 +412,12 @@ fn under_markers(rect: Rect, row: f32) -> Rect {
 /// The tick body: the label line, as thick as its labels need and no thinner than a small icon, over the split-mark
 /// row, one label line so a tag fits in it.
 fn body_height(tokens: &UiTokens) -> f32 {
-    let line = tokens.typography.get(LABEL_ROLE).line_height;
-    tokens.size.icon.sm.max(line) + line
+    label_line(tokens) + tokens.typography.get(LABEL_ROLE).line_height
+}
+
+/// The label line: as thick as its labels need and no thinner than a small icon.
+fn label_line(tokens: &UiTokens) -> f32 {
+    tokens.size.icon.sm.max(tokens.typography.get(LABEL_ROLE).line_height)
 }
 
 /// The split-mark row along the bottom of the tick body: video brackets hang from its top, audio brackets stand on its
@@ -795,8 +806,9 @@ impl TimelineRuler<'_> {
         let set = time_divisions(&cx.env);
         let timecode = TimecodeDivisions { format: axis.format };
         let divisions: &dyn TimeDivisions = set.as_deref().unwrap_or(&timecode);
+        let label_gap = if self.look == RulerLook::Music { MUSIC_LABEL_GAP_LINES } else { style.label_gap };
         let ticks = divisions
-            .lines(visible, axis.view.points_per_second, tick_gap(style.line), style.line * style.label_gap)
+            .lines(visible, axis.view.points_per_second, tick_gap(style.line), style.line * label_gap)
             .into_iter()
             .map(|line| TimeTick { at: line.at, label: line.label.filter(|_| line.level == 0), rank: rank_of(line.level) })
             .collect();
@@ -823,7 +835,45 @@ impl TimelineRuler<'_> {
         match self.look {
             RulerLook::Timeline if style.video && row > 0.0 => row + style.marker_inset,
             RulerLook::Timeline | RulerLook::Monitor => (row - style.band).max(0.0),
-            RulerLook::Lane => row,
+            RulerLook::Lane | RulerLook::Music => row,
+        }
+    }
+
+    /// The [`RulerLook::Music`] row: the loop region and the marked range shaded across it, each loop end an accent
+    /// cap, and a bar number a pad after each labelled line, centred in the row. Its labels are its only marks.
+    fn paint_music(&self, ui: &PaintUi<'_>, cx: &Cx<'_, Self>, axis: &TimeAxis, rect: Rect) {
+        let style = cx.style;
+        let draw = ui.draw();
+        let left = rect.left();
+        let span = |range: TimeRange| {
+            Rect::from_min_max(Pos2::new(axis.x_of(range.start, left), rect.top()), Pos2::new(axis.x_of(range.end(), left), rect.bottom()))
+        };
+        if let Some(range) = self.marked(axis) {
+            draw.fill(&PaintShape::Rect(span(range).intersect(rect), CornerRadius::ZERO), style.shade);
+        }
+        if let Some(area) = self.shown_work_area().filter(|area| !area.is_empty()) {
+            let bar = span(area);
+            draw.fill(&PaintShape::Rect(bar.intersect(rect), CornerRadius::ZERO), style.loop_fill);
+            for x in [bar.left(), bar.right()] {
+                let cap = Rect::from_center_size(Pos2::new(x, rect.center().y), Vec2::new(style.cap_width, rect.height())).intersect(rect);
+                draw.fill(&PaintShape::Rect(cap, CornerRadius::ZERO), style.cap);
+            }
+        }
+        let shown = self.ticks(cx, axis);
+        for (tick, text) in shown.ticks.iter().filter_map(|tick| tick.label.as_ref().map(|text| (tick, text))) {
+            let layout = draw.layout(&label_run(cx, tick, text, &shown.phrases), f32::INFINITY);
+            let at = Pos2::new(axis.x_of(tick.at, left) + style.pad, rect.center().y - layout.size().y / 2.0);
+            if rect.contains_rect(Rect::from_min_size(at, layout.size())) {
+                draw.galley(at, &layout);
+            }
+        }
+    }
+
+    /// The work area as shown: as a drag of it gives it while the drag runs, else as the host set it.
+    fn shown_work_area(&self) -> Option<TimeRange> {
+        match self.work {
+            Some(DragEvent::Begin(range) | DragEvent::Update(range) | DragEvent::Commit(range) | DragEvent::Set(range)) => Some(range),
+            _ => self.work_area,
         }
     }
 
@@ -995,8 +1045,9 @@ impl Component for TimelineRuler<'_> {
             // a video editor's work-area bar is a quiet grey with brighter ends (its dim text over its text)
             bar: cx.color(if video { c.text.faint } else { c.text.muted }),
             cap: cx.color(if video { c.text.normal } else { c.accent.solid }),
+            loop_fill: cx.color(c.accent.soft),
             bracket: cx.color(c.text.muted),
-            head: cx.color(if video { c.line.focus } else { c.accent.solid }),
+            head: super::view::playhead_color(cx),
             rendered: cx.color(c.data.green),
             real_time: cx.color(c.data.yellow),
             needs_render: cx.color(c.data.red),
@@ -1016,6 +1067,7 @@ impl Component for TimelineRuler<'_> {
             // a video editor's scrub snaps within the clips' snap reach, as a click's slop is too short to find a cut
             reach: if video { cx.tokens.size.hit.target } else { cx.tokens.size.hit.slop },
             line: cx.tokens.typography.get(LABEL_ROLE).line_height,
+            music: label_line(cx.tokens),
             bracket_height: handle,
             markers: match cx.env::<MarkerPlacement>() {
                 MarkerPlacement::Beside => 0.0,
@@ -1042,6 +1094,7 @@ impl Component for TimelineRuler<'_> {
             RulerLook::Timeline => cx.style.height(),
             RulerLook::Monitor => cx.style.band + cx.style.line,
             RulerLook::Lane => cx.style.line + cx.style.band,
+            RulerLook::Music => cx.style.music,
         } + self.rows_top(cx.style);
         Vec2::new(0.0, height)
     }
@@ -1075,7 +1128,7 @@ impl Component for TimelineRuler<'_> {
             }
             return;
         }
-        if self.look == RulerLook::Lane {
+        if matches!(self.look, RulerLook::Lane | RulerLook::Music) {
             return;
         }
         if let Some(area) = self.work_area.filter(|area| !area.is_empty()) {
@@ -1284,6 +1337,13 @@ impl Component for TimelineRuler<'_> {
             let _ = paint_head(ui, cx, &axis, shown, rect, true);
             return;
         }
+        if self.look == RulerLook::Music {
+            self.paint_music(ui, cx, &axis, rect);
+            if !self.hide_playhead {
+                let _ = paint_head(ui, cx, &axis, shown, rect, false);
+            }
+            return;
+        }
         let color = cx.resolve(&style.label.color);
         if let Some(range) = self.marked(&axis) {
             // A video editor's range shades the tick row under the labels, not the labels; the standard one the whole
@@ -1308,11 +1368,7 @@ impl Component for TimelineRuler<'_> {
             .intersect(rect);
             draw.fill(&shape(bar), fill);
         }
-        let area = match self.work {
-            Some(DragEvent::Begin(range) | DragEvent::Update(range) | DragEvent::Commit(range) | DragEvent::Set(range)) => Some(range),
-            _ => self.work_area,
-        };
-        if let Some(area) = area.filter(|area| !lane && !area.is_empty()) {
+        if let Some(area) = self.shown_work_area().filter(|area| !lane && !area.is_empty()) {
             let bar = Rect::from_min_max(Pos2::new(axis.x_of(area.start, left), band.top()), Pos2::new(axis.x_of(area.end(), left), band.bottom()));
             draw.fill(&shape(bar.intersect(rect)), style.bar);
             for x in [bar.left(), bar.right()] {
@@ -1529,6 +1585,12 @@ pub enum RulerLook {
     /// An inspector's lane header (over keyframe lanes): the label line over a tick row as tall as the work band, with
     /// no work, render or split rows; In and Out shade it as the timeline's does.
     Lane,
+    /// A music editor's (a playlist's, a piano roll's): one row of bar numbers, one for each bar while they fit, with
+    /// no ticks and no work, render or split rows. The work area (the loop region) shades the whole row in the soft
+    /// accent between accent ends, and In and Out shade it as the timeline's does; neither has a drag part here, as
+    /// the [`sweeps`](TimelineRuler::sweeps) set them. Pair it with [`TimelineView::bands`](super::TimelineView::bands)
+    /// to carry the same spans down the lanes.
+    Music,
 }
 
 /// What an In/Out drag grabbed.

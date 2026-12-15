@@ -261,10 +261,7 @@ impl Component for TimelineOverview<'_> {
             outline: Stateful::new(Opacity::SECONDARY).off(States::new(Opacity::SECONDARY, 1.0, 1.0, Opacity::SECONDARY)),
             track: cx.color(tokens.color.surface.sunken),
             // the playhead's colour of the app's timeline look
-            playhead: cx.color(match cx.env::<super::view::TimelineLook>() {
-                super::view::TimelineLook::Video => tokens.color.line.focus,
-                _ => tokens.color.accent.solid,
-            }),
+            playhead: super::view::playhead_color(cx),
             radius: cx.field().radius,
             overhang: tokens.space.gap.tight,
             height: cx.control().height * HEIGHT_IN_CONTROLS,

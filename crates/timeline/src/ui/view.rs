@@ -12,6 +12,7 @@ use crate::timecode::TimeFormat;
 use craft_behavior::kurbo;
 use craft_behavior::scroll::ScrollSpan;
 use craft_behavior::{Axis, EditEvent, Granularity, Intent, Metrics, Mixed, MoveMods, NavMove, PartKey, Sense, Wheel};
+use craft_theme::Opacity;
 use craft_ui::contract::tooltip::TipStyle;
 use craft_ui::contract::{
     Access, Bind, BindMut, CommandSet, Commands as _, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, Focus as _,
@@ -244,7 +245,7 @@ const AUTO_SCROLL_REACHES_PER_SECOND: f32 = 10.0;
 #[env(style)]
 #[non_exhaustive]
 pub enum TimelineLook {
-    /// The accent playhead (a triangle at the ruler's top over a line through it), the work-area bar in muted text
+    /// The playhead in `data.playhead` (a triangle at the ruler's top over a line through it), the work-area bar in muted text
     /// with accent ends, ruler labels seven label heights apart, a fit that leaves 2% of the width past the end, a
     /// floating zoom bar over the time area's bottom edge, a filled accent marquee, a plain snap line, a selected clip
     /// outlined in the accent with its name a pad in from its top, a locked track striped over its clips, the video
@@ -348,10 +349,23 @@ pub struct TimelineViewStyle {
     marquee_edge: StyleColor,
     /// The fill of a shaded phrase under [`DivisionLook::Phrases`]: the alternate band of striped lists.
     stripe: StyleColor,
+    /// The inks of a [`TimeBandLook::Loop`] and a [`TimeBandLook::Selection`] band.
+    loop_band: StyleColor,
+    selection_band: StyleColor,
     /// The least room between two grid lines of the divisions; a finer level that would stand closer is not drawn.
     grid_gap: f32,
     /// Between a level scale's names and its gutter's edges ([`TimelineView::level_scale`]).
     scale_pad: f32,
+}
+
+/// The playhead's ink under the app's [`TimelineLook`], for its line, its ruler head and its overview mark: a video
+/// editor's in `line.focus`, else `data.playhead`.
+pub(crate) fn playhead_color(cx: &StyleCx<'_>) -> StyleColor {
+    let c = &cx.tokens.color;
+    cx.color(match cx.env::<TimelineLook>() {
+        TimelineLook::Video => c.line.focus,
+        _ => c.data.playhead,
+    })
 }
 
 /// The room a fitted strip leaves before its origin and past its end: half the ruler's playhead head (`head_width`),
@@ -535,6 +549,9 @@ pub struct TimelineView<'a> {
     /// draws nothing. They take no presses: the panes under them keep theirs.
     #[prop]
     marks: &'a [TimeMark],
+    /// The host's spans shaded down the time area over the divisions, under the panes' content.
+    #[prop]
+    bands: &'a [TimeBand],
     /// A level scale for the content (an automation editor's curve): the time area starts after a gutter at the start
     /// edge as wide as the widest of the levels' names with a pad each side, and the view publishes that gutter as the
     /// axis's [`inset`](TimeAxis::inset), so a [`TimelineRuler`](super::TimelineRuler) and a
@@ -614,6 +631,36 @@ pub enum TimeMarkLook {
     Line,
     /// The same line with a flag at the ruler's top edge.
     Flag,
+}
+
+/// A span the host shades down the time area, over the grid and under the clips ([`TimelineView::bands`]): a music
+/// editor's loop region or its time selection. A ruler with [`RulerLook::Music`](super::RulerLook::Music) shades its
+/// loop and its marked range over itself in the same inks.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TimeBand {
+    /// The span shaded.
+    pub range: TimeRange,
+    /// Its ink.
+    pub look: TimeBandLook,
+}
+
+impl TimeBand {
+    /// A band over `range` in `look`'s ink.
+    pub fn new(range: TimeRange, look: TimeBandLook) -> Self {
+        TimeBand { range, look }
+    }
+}
+
+/// The ink of a [`TimeBand`]: a faint wash of it down the time area and a line of it at each end.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TimeBandLook {
+    /// The loop region, in the accent.
+    #[default]
+    Loop,
+    /// A time selection, in the text ink.
+    Selection,
 }
 
 /// The env value that carries the divisions of the innermost [`TimelineView`] and how they are drawn.
@@ -764,6 +811,7 @@ impl<'a> TimelineView<'a> {
             time_keys: TimeKeys::Playhead,
             show_range: None,
             marks: &[],
+            bands: &[],
             level_scale: &[],
             gutter: 0.0,
         }
@@ -1057,6 +1105,30 @@ impl<'a> TimelineView<'a> {
         ui.content_painter(cx).grid_lines(&grid, &GridInk::new());
     }
 
+    /// The host's [`bands`](Self::bands) over the time area `area`: each a wash of its ink across its span, and a line
+    /// of its ink at each end in view.
+    fn paint_bands(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, area: Rect) {
+        let axis = self.axis(cx);
+        let left = area.left();
+        let draw = ui.draw();
+        for band in self.bands.iter().filter(|band| !band.range.is_empty()) {
+            let ink = match band.look {
+                TimeBandLook::Loop => cx.style.loop_band,
+                TimeBandLook::Selection => cx.style.selection_band,
+            };
+            let (a, b) = (axis.x_of(band.range.start, left), axis.x_of(band.range.end(), left));
+            let (from, to) = (a.max(area.left()), b.min(area.right()));
+            if to > from {
+                let span = Rect::from_x_y_ranges(from..=to, area.y_range());
+                draw.faded(Opacity::WASH, |draw| draw.fill(&PaintShape::Rect(span, CornerRadius::ZERO), ink));
+            }
+            for x in [a, b].into_iter().filter(|x| (area.left()..=area.right()).contains(x)) {
+                let edge = PaintShape::Path(vec![Pos2::new(x, area.top()), Pos2::new(x, area.bottom())]);
+                draw.faded(Opacity::DERIVED, |draw| draw.stroke(&edge, StrokeWidth::Thin, ink));
+            }
+        }
+    }
+
     /// Runs the time area's keys and zoom commands on `next`.
     fn keys(&mut self, cx: &mut Cx<'_, Self>, next: &mut TimeView, width: f32) {
         let rate = self.format.rate;
@@ -1126,13 +1198,12 @@ impl Component for TimelineView<'_> {
         let video = cx.env::<TimelineLook>() == TimelineLook::Video;
         // A video editor's zoom bar is docked in its own row; the standard one floats over the time area's bottom.
         let bar = if video { cx.scroll_bar_of(ScrollBarKind::Docked) } else { cx.scroll_bar() };
-        let playhead = if video { cx.tokens.color.line.focus } else { cx.tokens.color.accent.solid };
         let fit_gutter = if video { bar.thickness } else { 0.0 };
         TimelineViewStyle {
             metrics: Metrics::new(),
             // The bar's thumb ends zoom; the app's root look says whether they show grips.
             look: bar.zoom_ends(cx.tokens, cx.env::<craft_ui::style::ZoomEnds>()),
-            playhead: cx.color(playhead),
+            playhead: playhead_color(cx),
             snap: cx.color(cx.tokens.color.overlay.line),
             mark: cx.color(cx.tokens.color.accent.solid),
             mark_flag: cx.tokens.size.icon.glyph_sm,
@@ -1152,6 +1223,8 @@ impl Component for TimelineView<'_> {
             marquee_fill: cx.color(cx.tokens.color.accent.soft),
             marquee_edge: cx.color(cx.tokens.color.accent.border),
             stripe: cx.color(cx.tokens.color.state.stripe),
+            loop_band: cx.color(cx.tokens.color.accent.solid),
+            selection_band: cx.color(cx.tokens.color.text.normal),
             grid_gap: cx.tokens.space.gap.inline,
             scale_pad: cx.control().pad_x,
         }
@@ -1311,6 +1384,7 @@ impl Component for TimelineView<'_> {
             let area = Rect::from_min_max(Pos2::new(span.left(), cx.rect.top()), Pos2::new(span.right(), cx.rect.bottom()));
             ui.draw().fill(&PaintShape::Rect(area, CornerRadius::ZERO), cx.style.well);
             self.paint_divisions(ui, cx, area);
+            self.paint_bands(ui, cx, area);
         }
         self.paint_bar(ui, cx);
     }
