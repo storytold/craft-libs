@@ -514,6 +514,40 @@ fn an_alt_letter_the_app_runs_itself_comes_before_the_mnemonic() {
     assert!(fixture.by_label("New").is_some(), "with the app's command disabled, Alt+F opens File");
 }
 
+/// A greyed row's letter is the open menu's too: it runs nothing, leaves the menu open and runs no shortcut the app binds
+/// to the plain letter behind the menu (storytold/photocraft#20022). An enabled row's letter runs its row.
+#[trial]
+fn a_greyed_rows_letter_does_nothing_and_runs_no_shortcut_behind_the_menu() {
+    use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
+    use craft_ui::runtime::frame::take_output;
+    const BRUSH: &str = "barTrial.brush";
+    let ran = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&ran);
+    let mut fixture = Fixture::new(move |ui| {
+        let seen = Rc::clone(&seen);
+        let titles = vec![MenuTitle::new("&File", move |ui| {
+            MenuItem::new("&Background").enabled(false).show(ui);
+            if MenuItem::new("&Close").show(ui).ran {
+                seen.set(true);
+            }
+        })];
+        MenuBar::new("Main menu", titles).show(ui);
+    });
+    fixture.os(Os::Linux).settle();
+    let def = CommandDef::new(BRUSH, "Brush", Scope::app()).with_default(Binding::parse("B").expect("the trial's chord parses"));
+    let catalog = AppCatalog::new(vec![def], 1).expect("the trial's catalog");
+    fixture.commands(CommandInput::new().catalog(catalog)).settle();
+    fixture.key(Key::F, Modifiers::ALT).settle();
+    assert!(fixture.by_label("Background").is_some(), "Alt+F opens File");
+    take_output(fixture.ctx());
+    fixture.key(Key::B, Modifiers::NONE).settle();
+    let fired: Vec<String> = take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.command.id).collect();
+    assert!(fired.is_empty(), "the greyed row's B runs no shortcut: {fired:?}");
+    assert!(fixture.by_label("Background").is_some(), "and leaves File open");
+    fixture.key(Key::C, Modifiers::NONE).settle();
+    assert!(ran.get(), "the enabled row's C runs it");
+}
+
 /// A menu bar with File, and below it panel A (with a panel inside it) and the unrelated panel B, each holding one button.
 /// Panel A binds an app-run Alt+F. Returns the fixture and the ids of the buttons in A, inside A and in B, once shown.
 fn panel_rig() -> (Fixture, Rc<[Cell<Option<Id>>; 3]>) {
