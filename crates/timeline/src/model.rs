@@ -232,12 +232,31 @@ pub struct ValueLineInfo<'a> {
     pub selected: &'a [usize],
     /// The bends of the segments between points, each with its handle; none by default.
     pub bends: &'a [ValueBend],
+    /// The ink of the line when it is a track's (it spans its lane); a clip's line keeps the clip line ink.
+    pub ink: LineInk,
+}
+
+/// The ink of a track's [`ValueLineInfo`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum LineInk {
+    /// A data mark apart from the clips' lines (`data.yellow`), as an automation lane draws its line.
+    #[default]
+    Data,
+    /// The accent, as a music editor draws its tempo line.
+    Accent,
 }
 
 impl<'a> ValueLineInfo<'a> {
     /// A line through `points` with `keys`, automation key `key`.
     pub const fn new(points: &'a [(Tick, f32)], keys: &'a [ValueKey], key: &'a str) -> Self {
-        ValueLineInfo { points, keys, name: None, key, trace: None, heard: None, selected: &[], bends: &[] }
+        ValueLineInfo { points, keys, name: None, key, trace: None, heard: None, selected: &[], bends: &[], ink: LineInk::Data }
+    }
+
+    /// The ink of a track's line.
+    pub const fn ink(mut self, ink: LineInk) -> Self {
+        self.ink = ink;
+        self
     }
 
     /// The curve drawn in place of the straight segments.

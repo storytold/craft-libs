@@ -260,3 +260,41 @@ fn page_follow_lands_on_the_bar_that_holds_the_playhead() {
     assert!(!shows(wide.major_at(left).start, left), "the premise: the bar's start would lose the playhead");
     assert_eq!(turned, left, "a bar wider than the view gives the page to the playhead");
 }
+
+/// The colours of the strokes a lane with no clips paints for a track line in `ink`.
+fn track_line_inks(ink: craft_timeline::LineInk) -> Vec<egui::Color32> {
+    use craft_timeline::ui::{ClipLane, TimelineView};
+    use craft_timeline::{FrameRate, TimeFormat, TrackId, ValueLineInfo};
+    use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let points = [(Tick::ZERO, 0.2), (seconds(4.0), 0.8)];
+        let line = ValueLineInfo::new(&points, &[], "tempo.line").ink(ink);
+        let mut view = TimeView::new(Tick::ZERO, 40.0);
+        TimelineView::new("Tempo", Bind::bound(&mut view), TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0))
+            .plain()
+            .show(ui, |ui, _| ClipLane::new(&[]).track(TrackId(1)).tool(None).lines(&|_| None, Some(line.clone())).show(ui));
+    });
+    fixture.room(egui::vec2(400.0, 80.0)).settle();
+    fixture
+        .frame_shapes()
+        .into_iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Path(path) if path.points.len() >= 2 => match path.stroke.color {
+                egui::epaint::ColorMode::Solid(color) => Some(color),
+                _ => None,
+            },
+            egui::Shape::LineSegment { stroke, .. } => Some(stroke.color),
+            _ => None,
+        })
+        .collect()
+}
+
+/// K11: a music editor's tempo line is in the accent, not the data ink an automation lane's line takes: under
+/// `LineInk::Accent` the track line paints in a colour the default ink's line does not.
+#[trial]
+fn an_accent_track_line_paints_in_another_ink_than_the_data_line() {
+    let data = track_line_inks(craft_timeline::LineInk::Data);
+    let accent = track_line_inks(craft_timeline::LineInk::Accent);
+    assert!(!data.is_empty() && !accent.is_empty(), "premise: both lines paint strokes: {data:?} {accent:?}");
+    assert!(accent.iter().any(|color| !data.contains(color)), "the accent line takes an ink the data line has not: {accent:?} against {data:?}");
+}
