@@ -97,6 +97,51 @@ pub fn language_code(code: &str) -> &'static str {
     LANGUAGE_CODES.iter().find(|(k, _)| *k == c).map(|(_, v)| *v).unwrap_or("eng")
 }
 
+/// Whether Tesseract reads every code of a settings language as it is named: each code, of a
+/// set or alone, is allow-listed, none falling back to English.
+#[must_use]
+pub fn reads_language(language: &str) -> bool {
+    if crate::languages::is_set(language) {
+        return language_arg(language).is_ok();
+    }
+    let c = language.trim().to_ascii_lowercase();
+    LANGUAGE_CODES.iter().any(|(k, _)| *k == c)
+}
+
+/// Map a settings language (one code or a `+` set) to Tesseract's `-l` argument.
+///
+/// # Errors
+///
+/// [`OcrError::Recognize`] for a malformed set or a code not in [`LANGUAGE_CODES`].
+pub fn language_arg(language: &str) -> Result<String, OcrError> {
+    if !crate::languages::is_set(language) {
+        return Ok(language_code(language).to_string());
+    }
+    let mut out: Vec<&str> = Vec::new();
+    for code in crate::languages::parse_set(language).map_err(OcrError::Recognize)? {
+        let Some((_, tess)) = LANGUAGE_CODES.iter().find(|(k, _)| *k == code) else {
+            let known: Vec<&str> = LANGUAGE_CODES.iter().map(|(k, _)| *k).collect();
+            return Err(OcrError::Recognize(format!("Tesseract does not read language {code:?} here (it reads {})", known.join(", "))));
+        };
+        if !out.contains(tess) {
+            out.push(tess);
+        }
+    }
+    Ok(out.join("+"))
+}
+
+/// The packs in a `-l` value that are not in `installed`.
+pub fn missing_packs(arg: &str, installed: &[(String, String)]) -> Vec<String> {
+    let has = |pack: &str| installed.iter().any(|(have, _)| have == pack || LANGUAGE_CODES.iter().any(|(k, v)| k == have && *v == pack));
+    arg.split('+').filter(|pack| !has(pack)).map(str::to_string).collect()
+}
+
+/// The packs in a `-l` value that a run's `stderr` says did not load.
+fn unloaded_packs(arg: &str, stderr: &str) -> Vec<String> {
+    let failed = |pack: &str| stderr.lines().any(|l| l.contains("Failed loading language") && l.contains(&format!("'{pack}'")));
+    arg.split('+').filter(|pack| failed(pack)).map(str::to_string).collect()
+}
+
 /// The user-configured program location, when valid: `$PDFCRAFT_TESSERACT` (a user
 /// preference, never taken from document data). An invalid value — relative, missing, a
 /// directory, not executable — means unavailable: an explicit setting is never silently
@@ -370,6 +415,7 @@ impl TesseractCli {
 
     /// Run the program with fixed argv, its stdout in a private temp file, under `timeout`
     /// seconds and an output cap of `max_output` bytes. Returns the (capped) stdout.
+    #[cfg(test)]
     fn run(&self, args: &[&str], timeout: Duration, max_output: u64) -> Result<String, OcrError> {
         self.run_capture(args, timeout, max_output).map(|(out, _)| out)
     }
@@ -523,7 +569,20 @@ impl Recognizer for TesseractCli {
 
     /// Write the page as a PNG and read it back as TSV.
     fn recognize(&self, image: &OcrImage, options: &RecognizeOptions) -> Result<Vec<Line>, OcrError> {
-        let lang = language_code(&options.language);
+        let lang = language_arg(&options.language)?;
+        if crate::languages::is_set(&lang) {
+            let mut missing = missing_packs(&lang, &self.languages());
+            // A pack may have been installed since the list was read.
+            if !missing.is_empty() && self.refresh().is_ok() {
+                missing = missing_packs(&lang, &self.languages());
+            }
+            if !missing.is_empty() {
+                return Err(OcrError::Recognize(format!(
+                    "the Tesseract language pack {} is not installed; a set of languages is read only when every pack is",
+                    missing.join(", ")
+                )));
+            }
+        }
         let png = encode_png(image)?;
         let dir = TempDir::create()?;
         let png_path = dir.path.join("page.png");
@@ -533,7 +592,16 @@ impl Recognizer for TesseractCli {
             f.write_all(&png).map_err(|e| OcrError::Process(format!("writing the image failed: {e}")))?;
         }
         // Fixed argv, no shell: tesseract <png> stdout -l <lang> tsv.
-        let tsv = self.run(&[&png_path.to_string_lossy(), "stdout", "-l", lang, "tsv"], self.timeout, self.max_output)?;
+        let (tsv, stderr) = self.run_capture(&[&png_path.to_string_lossy(), "stdout", "-l", &lang, "tsv"], self.timeout, self.max_output)?;
+        if crate::languages::is_set(&lang) {
+            let unloaded = unloaded_packs(&lang, &stderr);
+            if !unloaded.is_empty() {
+                return Err(OcrError::Recognize(format!(
+                    "the Tesseract language pack {} failed to load; a set of languages is read only when every pack is",
+                    unloaded.join(", ")
+                )));
+            }
+        }
         let (lines, truncated) = parse_tsv_bounded(&tsv);
         if truncated {
             return Err(OcrError::Recognize(format!("the {MAX_WORDS}-word limit was exceeded; the incomplete reading was rejected")));

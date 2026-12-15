@@ -31,6 +31,10 @@ fn checked_len(width: u32, height: u32) -> Result<usize, OcrError> {
 /// The languages the models read (ISO 639-1); all use the Latin alphabet without accents.
 pub const LANGUAGES: &[(&str, &str)] = &[("en", "English")];
 
+/// The (detection, recognition) file pairs a model folder may hold, preferred first: the current
+/// ONNX files, then the legacy RTEN files.
+pub const MODEL_PAIRS: [(&str, &str); 2] = [(DETECTION_MODEL, RECOGNITION_MODEL), ("text-detection.rten", "text-recognition.rten")];
+
 /// The bundled ocrs ONNX model files.
 pub const DETECTION_MODEL: &str = "text-detection.onnx";
 pub const RECOGNITION_MODEL: &str = "text-recognition.onnx";
@@ -62,7 +66,7 @@ impl Models {
     /// The models in `dir`, preferring current ONNX files over legacy RTEN files. An incomplete
     /// update never mixes formats or hides an intact legacy pair.
     pub fn in_dir(dir: &Path) -> Option<Models> {
-        [(DETECTION_MODEL, RECOGNITION_MODEL), ("text-detection.rten", "text-recognition.rten")].into_iter().find_map(|(detection, recognition)| {
+        MODEL_PAIRS.into_iter().find_map(|(detection, recognition)| {
             let m = Models { detection: dir.join(detection), recognition: dir.join(recognition) };
             (m.detection.is_file() && m.recognition.is_file()).then_some(m)
         })
@@ -177,6 +181,12 @@ impl Ocr {
         Self::with_models(load(DETECTION_MODEL, DETECTION_MODEL_SHA256, detection)?, load(RECOGNITION_MODEL, RECOGNITION_MODEL_SHA256, recognition)?)
     }
 
+    /// Load an OCR add-on's models from bytes already verified by the caller against its manifest.
+    pub fn from_installed_bytes(name: &str, detection: Vec<u8>, recognition: Vec<u8>) -> Result<Ocr, OcrError> {
+        let load = |data: Vec<u8>| rten::Model::load(data).map_err(|e| OcrError::Load(name.into(), e.to_string()));
+        Self::with_models(load(detection)?, load(recognition)?)
+    }
+
     fn with_models(detection: rten::Model, recognition: rten::Model) -> Result<Ocr, OcrError> {
         let detector_input = detector_input(&detection);
         let params = ocrs::OcrEngineParams {
@@ -281,18 +291,25 @@ fn detector_input(model: &rten::Model) -> Option<(u32, u32)> {
 /// The ocrs engine as a [`Recognizer`] (the default engine).
 pub struct OcrsRecognizer {
     engine: Ocr,
+    languages: Vec<(String, String)>,
 }
 
 impl OcrsRecognizer {
     /// Load the models from `models`.
     pub fn load(models: &Models) -> Result<OcrsRecognizer, OcrError> {
-        Ok(OcrsRecognizer { engine: Ocr::load(models)? })
+        Ok(Self::from_ocr(Ocr::load(models)?))
     }
 
     /// A recogniser loaded some other way than from model files: the web build downloads the
     /// models and loads them with [`Ocr::from_bytes`].
     pub fn from_ocr(engine: Ocr) -> OcrsRecognizer {
-        OcrsRecognizer { engine }
+        OcrsRecognizer { engine, languages: LANGUAGES.iter().map(|(c, n)| ((*c).to_string(), (*n).to_string())).collect() }
+    }
+
+    /// An add-on's models, read with [`Ocr::from_installed_bytes`], reading the `languages` its
+    /// manifest states (codes, each its own name).
+    pub fn from_addon(engine: Ocr, languages: &[String]) -> OcrsRecognizer {
+        OcrsRecognizer { engine, languages: languages.iter().map(|l| (l.clone(), l.clone())).collect() }
     }
 
     /// Load the models found by [`Models::find`].
@@ -311,7 +328,7 @@ impl Recognizer for OcrsRecognizer {
     }
 
     fn languages(&self) -> Vec<(String, String)> {
-        LANGUAGES.iter().map(|(c, n)| ((*c).to_string(), (*n).to_string())).collect()
+        self.languages.clone()
     }
 
     fn recognize(&self, image: &OcrImage, _options: &RecognizeOptions) -> Result<Vec<Line>, OcrError> {

@@ -9,6 +9,7 @@
 //!   between rendering and recognition.
 
 pub mod confidence;
+pub mod languages;
 pub mod merge;
 mod ocrs;
 mod pitch;
@@ -22,7 +23,8 @@ pub mod windows_ocr;
 pub use confidence::{ConfidenceBand, band_for, is_suspect, low_confidence};
 pub use merge::{MergeStrategy, StrategyOutcome, mean_confidence, recognize_with_strategy, rover_merge};
 pub use ocrs::{
-    ALPHABET, DETECTION_MODEL, DETECTION_MODEL_SHA256, LANGUAGES, Models, Ocr, OcrsRecognizer, RECOGNITION_MODEL, RECOGNITION_MODEL_SHA256,
+    ALPHABET, DETECTION_MODEL, DETECTION_MODEL_SHA256, LANGUAGES, MODEL_PAIRS, Models, Ocr, OcrsRecognizer, RECOGNITION_MODEL,
+    RECOGNITION_MODEL_SHA256,
 };
 
 /// Hard cap on either side of an image any code in this crate will touch, in pixels; larger
