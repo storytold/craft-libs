@@ -57,10 +57,7 @@ fn opted_in_commands_keep_the_cascade_open_for_pointer_and_keyboard_picks() {
 
 #[trial]
 fn keep_open_does_not_apply_to_local_minimize() {
-    let bar = Tracked::new(MenuBar::new(vec![Menu::new(
-        "Window",
-        vec![Item::new(Builtin::Minimize.command(), "Minimize").keep_open(true).into()],
-    )]));
+    let bar = Tracked::new(MenuBar::new(vec![Menu::new("Window", vec![Item::new(Builtin::Minimize.command(), "Minimize").keep_open(true).into()])]));
     let mut fixture = Fixture::new(move |ui| {
         MenuBarUi::new(&bar).show(ui);
     });
@@ -69,10 +66,7 @@ fn keep_open_does_not_apply_to_local_minimize() {
     fixture.click(&window).settle();
     let minimize = fixture.by_label("Minimize").expect("local Minimize action");
     fixture.click(&minimize).settle();
-    assert!(
-        fixture.by_label("Minimize").is_none(),
-        "local window actions dismiss the menu even when keep_open is set"
-    );
+    assert!(fixture.by_label("Minimize").is_none(), "local window actions dismiss the menu even when keep_open is set");
 }
 
 #[trial]
