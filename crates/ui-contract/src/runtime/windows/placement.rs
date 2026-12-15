@@ -98,6 +98,8 @@ pub(super) fn observe_root_standard(ctx: &Context) {
 
 /// Keeps the pre-transition geometry before the accepted root OS action is processed.
 pub(super) fn note_root_fullscreen_action(ctx: &Context, enter: bool) {
+    // The exit hook is in place before there is a capture for it to make available.
+    crate::runtime::egui::graceful_exit::ensure_plugin(ctx);
     let Some((fullscreen, maximized, normal)) = root_standard_facts(ctx) else { return };
     shared(ctx, |shared| {
         let restart = &mut shared.standard_restart;
