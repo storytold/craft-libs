@@ -1358,10 +1358,13 @@ fn curvature_first_anchor_alt_preview_and_dispatch_follow_modifier_changes() {
     pen.move_to(first, Modifiers::NONE);
     pen.fixture.fixture().frame(Vec::new());
     let close_mark = colours_at(&pen.fixture.fixture().frame_shapes(), first);
-    assert!(matches!(
-        craft_ui::runtime::cursor::current(pen.fixture.fixture().ctx()),
-        Some(Cursor::Painted(PaintedCursor::Tool { badge: Some(CursorBadge::Close), .. }))
-    ), "without Alt, the first anchor previews closure");
+    assert!(
+        matches!(
+            craft_ui::runtime::cursor::current(pen.fixture.fixture().ctx()),
+            Some(Cursor::Painted(PaintedCursor::Tool { badge: Some(CursorBadge::Close), .. }))
+        ),
+        "without Alt, the first anchor previews closure"
+    );
 
     pen.move_to(first, Modifiers::ALT);
     let preview = band(&mut pen);
@@ -1376,10 +1379,13 @@ fn curvature_first_anchor_alt_preview_and_dispatch_follow_modifier_changes() {
 
     pen.move_to(first, Modifiers::NONE);
     pen.fixture.fixture().frame(Vec::new());
-    assert!(matches!(
-        craft_ui::runtime::cursor::current(pen.fixture.fixture().ctx()),
-        Some(Cursor::Painted(PaintedCursor::Tool { badge: Some(CursorBadge::Close), .. }))
-    ), "releasing Alt restores the close badge");
+    assert!(
+        matches!(
+            craft_ui::runtime::cursor::current(pen.fixture.fixture().ctx()),
+            Some(Cursor::Painted(PaintedCursor::Tool { badge: Some(CursorBadge::Close), .. }))
+        ),
+        "releasing Alt restores the close badge"
+    );
     pen.click(first, Modifiers::NONE);
     assert_eq!(pen.log.last(), Some(&PenEvent::Finished(PenEnd::Closed)), "a plain first-anchor press still closes");
 }
