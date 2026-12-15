@@ -800,7 +800,7 @@ impl Component for Slider<'_> {
         let skin_state = || SkinState {
             enabled: cx.resolved.enabled,
             hovered: [Self::THUMB, TRACK].into_iter().any(|part| cx.hover_pos(part).is_some()),
-            held: SkinState::running(cx.gesture()),
+            held: SkinState::running(cx.gesture(), cx.in_wheel_run()),
         };
         if let Some(painter) = skin.as_deref().filter(|_| !faced) {
             let span = along.span();

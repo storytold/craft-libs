@@ -126,7 +126,9 @@ pub trait SkinPainter: Send + Sync + 'static {
 
     /// The size of the thumb this painter draws on a slider with `thumb` running along `axis`, or `None` when it
     /// leaves that slider to the built-in look. `standard` is the thumb's built-in size. The slider sizes its thumb's
-    /// hit area and its travel by the size returned, so the thumb painted is the thumb pressed.
+    /// hit area and its travel by the size returned, so the thumb painted is the thumb pressed. On a short track a
+    /// thumb longer than `standard` is shortened along the track, to half the track but never below `standard`, so it
+    /// keeps room to move; paint the rect [`SliderHandle::rect`] gives, not the size returned here.
     fn slider(&self, _thumb: SliderThumb, _axis: Axis, _standard: Vec2, _tokens: &UiTokens) -> Option<Vec2> {
         None
     }
@@ -147,14 +149,16 @@ pub struct SkinState {
     /// The pointer is over the part a press would move.
     pub hovered: bool,
     /// A drag is running: from the pass it begins in through each pass it moves in. It is false on the pass that
-    /// commits or cancels the drag, so the first paint after a release or a cancel is already the resting look.
+    /// commits or cancels the drag, so the first paint after a release or a cancel is already the resting look, and
+    /// false while the wheel steps the value, which is no drag.
     pub held: bool,
 }
 
 impl SkinState {
-    /// Whether a drag in `phase` is still running: begun or moving, not committed or cancelled in this pass.
-    pub(crate) fn running(phase: Option<GesturePhase>) -> bool {
-        matches!(phase, Some(GesturePhase::Begin | GesturePhase::Update))
+    /// Whether a drag in `phase` is still running: begun or moving, not committed or cancelled in this pass, and not
+    /// a wheel run (`wheel`).
+    pub(crate) fn running(phase: Option<GesturePhase>, wheel: bool) -> bool {
+        !wheel && matches!(phase, Some(GesturePhase::Begin | GesturePhase::Update))
     }
 }
 
@@ -198,7 +202,9 @@ pub struct SliderTrack {
 pub struct SliderHandle {
     /// The axis the track runs along.
     pub axis: Axis,
-    /// The thumb's rect: the size [`SkinPainter::slider`] returned, centred on the value.
+    /// The thumb's rect, centred on the value: the size [`SkinPainter::slider`] returned, except that on a short track
+    /// a thumb longer than the built-in one is shortened along the track (to half the track, never below the built-in
+    /// length). It is the thumb's hit area too, so paint this rect.
     pub rect: Rect,
     /// The control's state.
     pub state: SkinState,

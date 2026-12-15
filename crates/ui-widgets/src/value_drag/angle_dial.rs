@@ -509,7 +509,11 @@ impl Component for AngleDial<'_> {
                 direction: cx.value().map(|value| self.direction(*value)),
                 share,
                 sweep: self.sweep.map(|sweep| sweep as f32),
-                state: SkinState { enabled: cx.resolved.enabled, hovered: cx.hover_pos(FACE).is_some(), held: SkinState::running(cx.gesture()) },
+                state: SkinState {
+                    enabled: cx.resolved.enabled,
+                    hovered: cx.hover_pos(FACE).is_some(),
+                    held: SkinState::running(cx.gesture(), cx.in_wheel_run()),
+                },
             };
             painter.paint_dial(&SkinCx::new(ui.content_painter(cx), &ui.env.tokens), &face);
             return;

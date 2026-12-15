@@ -481,3 +481,40 @@ fn a_painter_is_told_a_drag_runs_until_the_pass_that_commits_or_cancels_it() {
         }
     }
 }
+
+#[trial]
+fn a_painter_is_not_told_a_wheel_run_is_a_drag() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    type Shown = fn(&mut Ui, &mut f64, Rect);
+    let fader: Shown = |ui, value, rect| {
+        Slider::new(craft_ui::contract::Bind::bound(value), -12.0..=12.0).axis(Axis::Y).thumb(SliderThumb::Cap).label("Volume").show_at(ui, rect);
+    };
+    let pan: Shown = |ui, value, rect| {
+        AngleDial::new(craft_ui::contract::Bind::bound(value))
+            .label("Pan")
+            .range(-100.0..=100.0)
+            .drag(DialDrag::Relative)
+            .sweep(135.0)
+            .show_at(ui, rect);
+    };
+    for (show, label, rect) in [
+        (fader, "Volume", Rect::from_min_size(egui::Pos2::new(20.0, 20.0), Vec2::new(40.0, 200.0))),
+        (pan, "Pan", Rect::from_min_size(egui::Pos2::new(20.0, 20.0), Vec2::new(48.0, 48.0))),
+    ] {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let value = Rc::new(RefCell::new(0.0));
+        let held = Rc::clone(&value);
+        let mut fixture = Fixture::new(move |ui| show(ui, &mut held.borrow_mut(), rect));
+        fixture.root_value(ControlSkin::painted(Held { seen: Arc::clone(&seen) }));
+        fixture.motion(craft_behavior::MotionMode::Off).settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        let at = rect.center();
+        seen.lock().expect("the states").clear();
+        fixture.frame(vec![craft_ui::testing::pointer::moved(at)]).frame(vec![craft_ui::testing::pointer::wheel_lines(1.0)]).advance(1.0).settle();
+        assert_ne!(*value.borrow(), 0.0, "{label}: the wheel moves the control");
+        let seen = seen.lock().expect("the states");
+        assert!(!seen.is_empty(), "{label}: the painter painted the wheel's passes");
+        assert!(seen.iter().all(|held| !held), "{label}: a wheel run is no drag, so the control is never shown held: {seen:?}");
+    }
+}
