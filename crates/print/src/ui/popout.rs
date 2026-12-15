@@ -3,7 +3,7 @@
 
 use craft_host::target::WindowChrome;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, Politeness, Props as _, SaveKey, Scroll, Show as _, ShowContainer as _, announce, clicked};
+use craft_ui::contract::{Bind, Politeness, SaveKey, Scroll, Show as _, ShowContainer as _, announce, clicked};
 use craft_ui::dialog::Dialog;
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
@@ -192,7 +192,8 @@ impl PreviewWindow {
         self.layout = None;
     }
 
-    /// Drops a finer picture drawn for pages that have since moved or changed: it would show old content as current.
+    /// Drops a finer picture drawn for pages that have since moved: it would show them where they no longer are. An app
+    /// whose page content changes in place clears the picture itself with `set_detail(None)`.
     fn follow(&mut self, shown: &WindowSheet<'_>) {
         let layout = Some((shown.index, layout_of(shown.sheet)));
         if self.layout != layout {
@@ -220,14 +221,15 @@ impl PreviewWindow {
         let mut open = true;
         let out = window.opened(Bind::bound(&mut open)).show(ui, |ui, _| {
             let before = self.zoom;
+            // The zoom buttons stay enabled at their limits, where a press does nothing, so a press never drops focus.
             Row::new().show(ui, |ui, _| {
-                if clicked(&Button::new(words.zoom_out.clone()).enabled(self.zoom > 1.0).show(ui)) {
+                if clicked(&Button::new(words.zoom_out.clone()).show(ui)) {
                     self.zoom = (self.zoom / ZOOM_STEP).max(1.0);
                 }
-                if clicked(&Button::new(words.zoom_in.clone()).enabled(self.zoom < MOST_ZOOM).show(ui)) {
+                if clicked(&Button::new(words.zoom_in.clone()).show(ui)) {
                     self.zoom = (self.zoom * ZOOM_STEP).min(MOST_ZOOM);
                 }
-                if clicked(&Button::new(words.fit.clone()).enabled(self.zoom > 1.0).show(ui)) {
+                if clicked(&Button::new(words.fit.clone()).show(ui)) {
                     self.zoom = 1.0;
                 }
             });
