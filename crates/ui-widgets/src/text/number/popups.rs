@@ -118,9 +118,11 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 .unwrap_or(1.0);
             // Convert the slider's screen-point travel to the arrow's layer before placement clamps the strip.
             let shift = (0.5 - position) * cx.style.popup_slider_travel * direction / owner_scale;
-            let place = Place::anchored(Anchor::Rect(arrow.translate(vec2(shift, 0.0))), Side::Below, Align::Center);
-            // The popup's own body, with no padding around the slider: a strip as high as the slider. A `Popover`
-            // layer here never showed when the field did not hold the focus as the arrow was pressed (photocraft#19642).
+            // The strip hangs from the arrow itself, shifted by an offset: an anchor moved off the arrow made the
+            // arrow's own press a press outside the strip, which closed it at once (photocraft#19642). Placement
+            // clamps the shifted strip inside the room again, so it stays on screen.
+            let place = Place::anchored(Anchor::Rect(arrow), Side::Below, Align::Center).offset(vec2(shift, 0.0));
+            // The popup's own body, with no padding around the slider: a strip as high as the slider.
             ui.show(popup, overlay.place(place).min_width(MinWidth::None).pad(Pad::None), slider)
         } else {
             ui.show(popup, overlay, slider)

@@ -43,6 +43,9 @@ pub(super) struct SizeLimits {
     /// Whether a right click on W or H opens its units menu (and the fields take Columns when the document has a
     /// column size).
     pub unit_menu: bool,
+    /// Whether W and H read the locale's decimal mark only (`NumberField::strict_decimal`): the other mark is an
+    /// invalid entry that keeps the number in front of it. The resolution field reads the other mark as a group mark.
+    pub strict_lengths: bool,
 }
 
 /// What the cells reported this pass.
@@ -51,6 +54,8 @@ pub(super) struct SizeCells {
     pub changed: bool,
     /// A typed value was out of range.
     pub out_of_range: Option<RangeAlert>,
+    /// W or H took text with the other decimal mark and kept the number in front of it.
+    pub invalid_entry: Option<RangeAlert>,
 }
 
 impl SizeLimits {
@@ -63,6 +68,7 @@ impl SizeLimits {
         length_in_inches: true,
         resolution_decimals: 2,
         unit_menu: true,
+        strict_lengths: true,
     };
     /// The perspective bar's ranges: 1 to 300 000 px and 1 to 29 999.999 px/in.
     pub(super) const PERSPECTIVE: Self = Self {
@@ -72,6 +78,7 @@ impl SizeLimits {
         length_in_inches: false,
         resolution_decimals: 3,
         unit_menu: false,
+        strict_lengths: false,
     };
 
     /// The length range in `unit`, at `pixels_per_inch` and `points_per_inch`.
@@ -150,6 +157,7 @@ pub(super) fn show(
 ) -> SizeCells {
     let mut changed = false;
     let mut out_of_range = None;
+    let mut invalid_entry = None;
     let points_per_inch = units.points_per_inch();
     let pixels_per_inch = size.resolution_ppi().unwrap_or(document.resolution);
     let columns = document.columns.filter(|_| limits.unit_menu);
@@ -160,13 +168,13 @@ pub(super) fn show(
     });
     let menu = menu.as_deref();
     let width = LengthCell { salt: "size-width", caption: &words.width, menu };
-    changed |= width.show(ui, &mut size.width, &mut size.width_unit, lengths, &limits, units, &mut out_of_range);
+    changed |= width.show(ui, &mut size.width, &mut size.width_unit, lengths, &limits, units, (&mut out_of_range, &mut invalid_entry));
     if clicked(&IconButton::new(IconId::new("swap_horizontal")).label(words.swap.clone()).show(ui)) {
         size.swap();
         changed = true;
     }
     let height = LengthCell { salt: "size-height", caption: &words.height, menu };
-    changed |= height.show(ui, &mut size.height, &mut size.height_unit, lengths, &limits, units, &mut out_of_range);
+    changed |= height.show(ui, &mut size.height, &mut size.height_unit, lengths, &limits, units, (&mut out_of_range, &mut invalid_entry));
 
     let unit = size.resolution_unit;
     let (low, high) = limits.resolution_bounds(unit);
@@ -213,7 +221,7 @@ pub(super) fn show(
         size.resolution_unit = next;
         changed = true;
     }
-    SizeCells { changed, out_of_range }
+    SizeCells { changed, out_of_range, invalid_entry }
 }
 
 /// One of W and H: a length field over a length kept in its own unit.
@@ -229,7 +237,8 @@ impl LengthCell<'_> {
     /// typed unit is converted into it and becomes the field's unit, and a cleared field is unset. A typed count of
     /// columns (`2 col`) is kept in Columns. A unit picked from the menu converts the length into that unit, or becomes
     /// `empty_unit` of an empty field. Returns whether `value` or `empty_unit` changed; a typed value outside the
-    /// range of `limits` is clamped and reported in `out_of_range`.
+    /// range of `limits` is clamped and reported in the first of `alerts`; with `limits.strict_lengths`, text with the
+    /// other decimal mark keeps the number in front of it and is reported in the second.
     #[expect(clippy::too_many_arguments, reason = "the cell's inputs")]
     fn show(
         &self,
@@ -239,8 +248,9 @@ impl LengthCell<'_> {
         lengths: Lengths,
         limits: &SizeLimits,
         units: &Units,
-        out_of_range: &mut Option<RangeAlert>,
+        alerts: (&mut Option<RangeAlert>, &mut Option<RangeAlert>),
     ) -> bool {
+        let (out_of_range, invalid_entry) = alerts;
         let unit = value.map_or(empty_unit.unwrap_or(UnitKind::Pixels), |length| length.unit);
         // The unit a typed length is read in: the field's, or inches for a Columns field, whose bare numbers count
         // columns.
@@ -256,6 +266,9 @@ impl LengthCell<'_> {
             let mut field = NumberField::length(self.caption.clone(), Bind::given(value.map(|length| length.value)), shown)
                 .range(range.clone())
                 .label_scrub_only();
+            if limits.strict_lengths {
+                field = field.strict_decimal();
+            }
             if self.menu.is_some() {
                 // Columns are no factor of a length: a typed `2 col` is read as a count, beside the lengths in `base`.
                 // The right click is the units menu, so the field opens no edit menu of its own.
@@ -267,6 +280,9 @@ impl LengthCell<'_> {
             typed = field.value().copied();
             typed_unit = field.typed_unit;
             alert = field.out_of_range;
+            if field.invalid_entry.is_some() {
+                *invalid_entry = field.invalid_entry;
+            }
             if let Some(entries) = self.menu {
                 let entries: Vec<Entry<UnitKind>> = entries.iter().map(|entry| entry.clone().checked(entry.value() == Some(&unit))).collect();
                 picked = Menu::context(self.caption.clone(), &field.edit.response).values().pick(ui, &entries).picked;
