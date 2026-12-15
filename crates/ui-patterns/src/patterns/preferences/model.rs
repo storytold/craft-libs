@@ -105,7 +105,17 @@ impl<'a> PageSpec<'a> {
     /// A page the host draws ([`PreferencesModel::custom_page`]). Its [`group`](PageSpec::group)s follow the host's
     /// part, drawn and searched as a plain page's groups are.
     pub fn custom(id: &'a str, title: &'a str) -> Self {
-        Self { id, title, groups: Vec::new(), footnote: None, keywords: "", custom: true, resettable: true, arrangement: PageArrangement::Stacked, hint: None }
+        Self {
+            id,
+            title,
+            groups: Vec::new(),
+            footnote: None,
+            keywords: "",
+            custom: true,
+            resettable: true,
+            arrangement: PageArrangement::Stacked,
+            hint: None,
+        }
     }
 
     /// Adds `group` under a custom page's own part, where the search sees its rows.

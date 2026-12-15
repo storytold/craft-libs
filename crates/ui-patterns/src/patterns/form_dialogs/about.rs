@@ -480,9 +480,7 @@ impl Shown<'_> {
             tabs.push((AboutTab::Licenses, words.licenses_tab.clone(), Some(words.licenses_hint.clone())));
         }
         tabs.extend(
-            app.iter()
-                .enumerate()
-                .filter_map(|(at, (title, hint))| u8::try_from(at).ok().map(|at| (AboutTab::App(at), title.clone(), hint.clone()))),
+            app.iter().enumerate().filter_map(|(at, (title, hint))| u8::try_from(at).ok().map(|at| (AboutTab::App(at), title.clone(), hint.clone()))),
         );
         let source = keyed(&tabs[..], |tab: &(AboutTab, Label, Option<Label>)| tab.0).with_text(|tab| Cow::Borrowed(tab.1.as_str()));
         let shown = view.borrow().tab;
