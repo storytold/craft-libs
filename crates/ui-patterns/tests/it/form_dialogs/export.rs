@@ -365,9 +365,12 @@ fn actual_pixels_requires_full_output_for_the_current_request() {
     fixture.click_at(preview.center()).click_at(preview.center()).settle();
     assert_whole_picture(&mut fixture);
     let fitted_width = painted(&mut fixture).0.width();
-    fixture.window(Vec2::new(1440.0, 1000.0)).settle();
+    fixture.window(Vec2::new(1700.0, 1200.0)).settle();
     let available_well = fixture.by_label("Preview").expect("the preview well before room growth").rect;
     let dialog = fixture.by_role(Role::DIALOG).first().expect("the dialog to resize after room growth").rect;
+    let viewport = fixture.ctx().viewport_rect();
+    assert!(viewport.max.x - dialog.max.x > 180.0, "the enlarged viewport leaves right-edge resize room: {dialog:?} in {viewport:?}");
+    assert!(viewport.max.y - dialog.max.y > 100.0, "the enlarged viewport leaves bottom-edge resize room: {dialog:?} in {viewport:?}");
     fixture.drag_at(dialog.right_bottom() - Vec2::splat(1.0), Vec2::new(180.0, 100.0)).idle(4);
     let grown_well = fixture.by_label("Preview").expect("the enlarged preview well").rect;
     assert!(

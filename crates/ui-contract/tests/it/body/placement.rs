@@ -521,8 +521,10 @@ fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
     log.borrow_mut().clear();
     focus_press.borrow_mut().clear();
     pointer::click(&mut frames, probe_center(fitted), &mut show);
-    let settled = *focus_press.borrow().last().expect("the settled click reports focus and pointer state");
-    assert_keyboard_size_focus_and_press(settled, "after the settled probe click");
+    frames.frame(vec![key_press(Key::Tab, Modifiers::NONE)], &mut show);
+    frames.idle(1, &mut show);
+    let focused = *focus_press.borrow().last().expect("the Tab focus step reports focus and pointer state");
+    assert_keyboard_size_focus_and_press(focused, "after the settled Tab focus step");
     assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "the floating layer accepts keyboard Size");
     frames.idle(1, &mut show);
     let dispatched = *focus_press.borrow().last().expect("the command-consumption pass reports focus and pointer state");
