@@ -1,6 +1,133 @@
 use super::*;
 use crate::descriptor::UnicodeString;
 
+fn visit_into_file(source: &crate::source::Source) -> (AbrFile, AbrVisitSummary) {
+    let mut file = AbrFile::default();
+    let summary = visit_source(
+        source,
+        AbrVisitLimits { max_metadata_bytes: 4096, max_encoded_sample_bytes: 1 << 20 },
+        || false,
+        |event| {
+            match event {
+                AbrVisitEvent::LegacyBrush(brush) => file.legacy.push(brush),
+                AbrVisitEvent::Sample(sample) => file.samples.push(sample),
+                AbrVisitEvent::Presets(presets) => file.presets.extend(presets),
+                AbrVisitEvent::Patterns(patterns) => file.patterns.extend(patterns),
+                AbrVisitEvent::Folders(folders) => file.folders = folders,
+                AbrVisitEvent::Warning(warning) => file.warnings.push(warning),
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    file.version = summary.version;
+    file.subversion = summary.subversion;
+    (file, summary)
+}
+
+#[derive(Debug)]
+struct CountedRead {
+    bytes: Vec<u8>,
+    max_read: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl crate::source::ReadAt for CountedRead {
+    fn len(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        use std::sync::atomic::Ordering;
+        self.max_read.fetch_max(buf.len(), Ordering::Relaxed);
+        let start = usize::try_from(offset).map_err(|_| PsdError::LimitExceeded("test offset"))?;
+        let end = start.checked_add(buf.len()).ok_or(PsdError::LimitExceeded("test offset"))?;
+        let source = self.bytes.get(start..end).ok_or(PsdError::UnexpectedEof { offset: start, needed: 1 })?;
+        buf.copy_from_slice(source);
+        Ok(())
+    }
+}
+
+#[test]
+fn source_visitor_matches_v6_with_late_descriptors_and_hierarchy_without_whole_file_reads() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let samples = vec![sample("$abc", 20, 11, 8), sample("$def", 5, 5, 16)];
+    let presets = vec![
+        Descriptor::new("brushPreset")
+            .with("Nm  ", Value::Text(UnicodeString::new_nul("Grass")))
+            .with("Brsh", Value::Descriptor(Descriptor::new("sampledBrush").with("sampledData", Value::Text(UnicodeString::new_nul("$abc"))))),
+        Descriptor::new("brushPreset")
+            .with("Nm  ", Value::Text(UnicodeString::new_nul("Pencil")))
+            .with("Brsh", Value::Descriptor(Descriptor::new("sampledBrush").with("sampledData", Value::Text(UnicodeString::new_nul("$def"))))),
+    ];
+    let folders = vec![path(&["Media"]), path(&["Media", "Dry"])];
+    let bytes = write_v6_folders(2, &samples, &[], &presets, &folders, true).unwrap();
+    let expected = parse(&bytes).unwrap();
+    let max_read = std::sync::Arc::new(AtomicUsize::new(0));
+    let counted = CountedRead { bytes: bytes.clone(), max_read: max_read.clone() };
+    let source = crate::source::Source::new(counted);
+    let (actual, summary) = visit_into_file(&source);
+    assert_eq!(actual, expected);
+    assert_eq!((summary.version, summary.subversion, summary.samples, summary.presets), (6, 2, 2, 2));
+    assert!(max_read.load(Ordering::Relaxed) < bytes.len());
+}
+
+#[test]
+fn source_visitor_matches_legacy_computed_and_sampled_brushes() {
+    for version in [1u16, 2] {
+        let brushes = vec![
+            LegacyBrush {
+                name: String::new(),
+                spacing: 25,
+                anti_alias: true,
+                tip: LegacyTip::Computed { diameter: 19, hardness: 80, angle: -30, roundness: 50 },
+            },
+            LegacyBrush {
+                name: if version == 2 { "Leaf ✓".into() } else { String::new() },
+                spacing: 40,
+                anti_alias: false,
+                tip: LegacyTip::Sampled(sample("", 13, 9, 8)),
+            },
+        ];
+        let bytes = write_v12(version, &brushes, true).unwrap();
+        let expected = parse(&bytes).unwrap();
+        let source = crate::source::Source::new(bytes);
+        let (actual, summary) = visit_into_file(&source);
+        assert_eq!(actual, expected);
+        assert_eq!((summary.version, summary.legacy_brushes), (version, 2));
+    }
+}
+
+#[test]
+fn source_visitor_reports_metadata_budget_and_cancellation() {
+    let bytes = write_v6(2, &[], &[], &[named("one")], false).unwrap();
+    let source = crate::source::Source::new(bytes);
+    let budget = visit_source(&source, AbrVisitLimits { max_metadata_bytes: 1, max_encoded_sample_bytes: 1024 }, || false, |_| Ok(()));
+    assert!(matches!(budget, Err(PsdError::LimitExceeded("ABR metadata exceeds caller-supplied budget"))));
+
+    let checks = std::cell::Cell::new(0usize);
+    let cancelled = visit_source(
+        &source,
+        AbrVisitLimits { max_metadata_bytes: 1024, max_encoded_sample_bytes: 1024 },
+        || {
+            let n = checks.get() + 1;
+            checks.set(n);
+            n >= 3
+        },
+        |_| Ok(()),
+    );
+    assert!(matches!(cancelled, Err(PsdError::Cancelled)));
+}
+
+#[test]
+fn source_visitor_keeps_unknown_legacy_warning_in_empty_file_error() {
+    let bytes = [0, 1, 0, 1, 0, 9, 0, 0, 0, 0];
+    let expected = parse(&bytes).unwrap_err();
+    let source = crate::source::Source::new(bytes.to_vec());
+    let actual =
+        visit_source(&source, AbrVisitLimits { max_metadata_bytes: 1024, max_encoded_sample_bytes: 1024 }, || false, |_| Ok(())).unwrap_err();
+    assert_eq!(actual, expected);
+}
+
 fn sample(id: &str, w: u32, h: u32, depth: u16) -> AbrSample {
     let bpp = usize::from(depth / 8);
     let data = (0..w as usize * h as usize * bpp).map(|i| if (i / bpp) % 3 == 0 { 255 } else { (i % 7) as u8 * 30 }).collect();
