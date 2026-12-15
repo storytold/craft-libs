@@ -51,7 +51,8 @@ craft_ui::words! {
         resample_method: "sizing.resampleMethod" = "Resample method";
         image_size_options: "sizing.imageSizeOptions" = "Image Size options";
         scale_styles: "sizing.scaleStyles" = "Scale Styles";
-        relative: "sizing.relative" = "Relative";
+        /// Canvas Size's checkbox that makes Width and Height the change in size.
+        relative: "sizing.relativeToCurrent" = "Relative to current dimension";
         anchor: "sizing.anchor" = "Anchor";
         extension: "sizing.extension" = "Canvas extension color";
         /// Why a number of pixels cannot be typed while Resample is off.
