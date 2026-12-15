@@ -64,6 +64,50 @@ fn a_length_field_types_and_steps_in_the_shown_unit() {
     assert!((stepped - tenth_up).abs() < SAME, "an arrow moves a tenth of an inch: {stepped} against {tenth_up}");
 }
 
+/// Left and Right, with or without Shift, move the caret in a length field and leave the length alone.
+#[trial]
+fn horizontal_arrows_leave_a_length() {
+    let points = LengthUnits::new(UnitKind::Points, UnitKind::Points, START);
+    let kept = in_lengths(points, 2360.0, |frames, show| {
+        // Presses that stepped the value would leave it eleven steps down and one up.
+        for (key, modifiers) in [(Key::ArrowLeft, Modifiers::NONE), (Key::ArrowLeft, Modifiers::SHIFT), (Key::ArrowRight, Modifiers::NONE)] {
+            frames.frame(vec![key_press(key, modifiers)], &mut *show);
+        }
+    });
+    assert_eq!(kept, 2360.0, "the arrows moved the caret only");
+}
+
+/// A Feet & Inches length is written, typed and stepped as feet, as a Feet length is, and only its name tells the two
+/// apart.
+#[trial]
+fn a_feet_and_inches_length_counts_feet() {
+    let feet = LengthUnits::new(UnitKind::Points, UnitKind::Feet, START);
+    let feet_inches = LengthUnits::new(UnitKind::Points, UnitKind::FeetInches, START);
+    for text in ["1.5", "18 in", "1.5 ft"] {
+        let plain = in_lengths(feet, START, type_and_commit(text));
+        let both = in_lengths(feet_inches, START, type_and_commit(text));
+        assert!((both - plain).abs() < SAME && both != START, "{text} reads as feet: {both} against {plain}");
+    }
+    let stepped = |lengths: LengthUnits| {
+        in_lengths(lengths, START, |frames, show| {
+            frames.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE)], show);
+        })
+    };
+    assert!((stepped(feet_inches) - stepped(feet)).abs() < SAME, "an arrow steps both by the same tenth of a foot");
+
+    let mut frames = Frames::new();
+    frames.frame(vec![], |ui| {
+        let units = Env::of(ui).units();
+        assert_eq!(units.show(UnitKind::FeetInches, 1.5), units.show(UnitKind::Feet, 1.5), "both write feet");
+        assert_ne!(units.name(UnitKind::FeetInches), units.name(UnitKind::Feet), "a list of units tells them apart");
+        for kind in [UnitKind::Feet, UnitKind::FeetInches] {
+            let reader = units.length_reader(LengthUnits::new(UnitKind::Points, kind, START));
+            let named = reader.read_tagged("1.5 ft", None).ok().and_then(|(_, tag)| tag).and_then(UnitKind::from_tag);
+            assert_eq!(named, Some(kind), "a typed ft names the field's own unit");
+        }
+    });
+}
+
 /// With bare numbers in points, a bare number in a picas field reads as points; a spelled unit still reads as written.
 #[trial]
 fn a_bare_number_reads_in_the_lengths_bare_unit() {
@@ -120,4 +164,71 @@ fn a_lone_percentage_is_that_share_of_the_length_the_edit_began_on() {
     frames.idle(3, &mut show);
     let committed = value.into_inner();
     assert!(half(committed), "50% is half the length the edit began on: {committed:?}");
+}
+
+/// A unit written in the text remains explicit when bare numbers use another unit, in every look.
+#[trial]
+fn length_suffixes_survive_a_different_bare_unit_in_every_look() {
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::NumberLook;
+    use std::rc::Rc;
+
+    for look in [NumberLook::Centred, NumberLook::Inline, NumberLook::Plain] {
+        for (bare, text, expected) in [
+            (Some(UnitKind::Points), "1 pica", 12.0),
+            (Some(UnitKind::Points), "1pica", 12.0),
+            (Some(UnitKind::Points), "1", 1.0),
+            (None, "1", 12.0),
+            (Some(UnitKind::Points), "1 in", 72.0),
+            (Some(UnitKind::Points), "1 pt + 1 pica", 13.0),
+            (Some(UnitKind::Points), "1 bogus pica", START),
+            (Some(UnitKind::Points), "1 pica pica", START),
+            (Some(UnitKind::Pixels), "12", 6.0),
+        ] {
+            let value = Rc::new(Cell::new(Some(START)));
+            let v = value.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let mut now = v.get();
+                let picas = LengthUnits::new(UnitKind::Points, UnitKind::Picas, 144.0);
+                let lengths = bare.map_or(picas, |unit| picas.bare_in(unit));
+                NumberField::length("Width", Bind::bound(&mut now), lengths).show(ui);
+                v.set(now);
+            });
+            fixture.root_value(look);
+            fixture.settle();
+            fixture.key(Key::Tab, Modifiers::NONE).key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Enter, Modifiers::NONE).settle();
+            assert!((value.get().unwrap_or_default() - expected).abs() < SAME, "{look:?}, {bare:?}, {text}: {:?}", value.get());
+        }
+    }
+}
+
+/// Deleting the number from a length field's typed text puts back the length from before the typing, in every look,
+/// though the unit left in the text is one the field reads.
+#[trial]
+fn deleting_the_number_beside_a_read_unit_puts_the_length_back() {
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::NumberLook;
+    use std::rc::Rc;
+
+    for look in [NumberLook::Centred, NumberLook::Inline, NumberLook::Plain] {
+        let value = Rc::new(Cell::new(Some(START)));
+        let v = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = v.get();
+            let picas = LengthUnits::new(UnitKind::Points, UnitKind::Picas, 144.0);
+            NumberField::length("Width", Bind::bound(&mut now), picas).show(ui);
+            v.set(now);
+        });
+        fixture.root_value(look);
+        fixture.settle();
+        let field = fixture.by_label("Width").expect("the field");
+        fixture.click(&field).settle();
+        // Over the number "6" (72 pt in picas); any unit after it stays.
+        fixture.key(Key::Home, Modifiers::NONE).settle();
+        fixture.key(Key::ArrowRight, Modifiers::SHIFT).settle();
+        fixture.type_text("7").settle();
+        assert!((value.get().unwrap_or_default() - 84.0).abs() < SAME, "{look:?}: 7 picas applies as typed: {:?}", value.get());
+        fixture.key(Key::Backspace, Modifiers::NONE).settle();
+        assert_eq!(value.get(), Some(START), "{look:?}: the unit alone puts the length back");
+    }
 }

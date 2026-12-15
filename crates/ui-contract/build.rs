@@ -26,6 +26,8 @@ struct Entry {
     directional: bool,
     /// One file stem per set, in set order; `None` where a non-base set has no file.
     files: Vec<Option<String>>,
+    /// The drawing's working point (a pen's nib) in the 24-unit icon box, per set in set order; only where the set has a file.
+    tips: Vec<Option<[f64; 2]>>,
 }
 
 fn main() {
@@ -42,9 +44,9 @@ fn main() {
     deflate_egui_fonts(Path::new(&out));
 }
 
-/// Deflate egui's default fonts and the suite's interface face into `OUT_DIR/egui_fonts/` for `fonts::deflated_default_definitions`:
-/// egui's `default_fonts` feature embeds the same files uncompressed (1.4 MB), more than a web
-/// build's size budget allows.
+/// Write egui's default fonts and the suite's interface face into `OUT_DIR/egui_fonts/` for `fonts::deflated_default_definitions`,
+/// both as they are (for desktop builds) and deflated (for the web build): egui's `default_fonts` feature embeds the same
+/// files uncompressed (1.4 MB), more than a web build's size budget allows.
 fn deflate_egui_fonts(out: &Path) {
     use std::io::Write as _;
     let dir = out.join("egui_fonts");
@@ -64,6 +66,8 @@ fn deflate_egui_fonts(out: &Path) {
         .collect();
     std::fs::create_dir_all(&dir).expect("create egui_fonts");
     for (name, bytes) in fonts.into_iter().chain(inter.iter().map(|(name, bytes)| (*name, bytes.as_slice()))) {
+        // Desktop builds embed this uncompressed copy, which the OS maps from the binary instead of the heap.
+        std::fs::write(dir.join(format!("{name}.ttf")), bytes).expect("write egui font");
         let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
         z.write_all(bytes).expect("deflate");
         std::fs::write(dir.join(format!("{name}.ttf.deflate")), z.finish().expect("deflate")).expect("write egui font");
@@ -150,8 +154,33 @@ fn icons(manifest: &Table, sets: &[Set]) -> Vec<Entry> {
                     }
                     file.map(str::to_owned)
                 })
+                .collect::<Vec<_>>();
+            let tip_table =
+                table.get("tip").map(|v| v.as_table().unwrap_or_else(|| panic!("icons/icons.toml: icon `{name}`'s `tip` is not a table")));
+            if let Some(tip_table) = tip_table {
+                for key in tip_table.keys() {
+                    assert!(sets.iter().any(|s| &s.id == key), "icons/icons.toml: icon `{name}` has a tip for `{key}`, which is not a set");
+                }
+            }
+            let tips = sets
+                .iter()
+                .zip(&files)
+                .map(|(set, file)| {
+                    let point = tip_table?.get(&set.id)?;
+                    assert!(file.is_some(), "icons/icons.toml: icon `{name}` has a tip for `{}`, which has no file for it", set.id);
+                    let xy: Vec<f64> = point
+                        .as_array()
+                        .and_then(|a| a.iter().map(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64))).collect::<Option<Vec<_>>>())
+                        .unwrap_or_default();
+                    assert!(
+                        xy.len() == 2 && xy.iter().all(|c| (0.0..=24.0).contains(c)),
+                        "icons/icons.toml: icon `{name}`'s tip for `{}` is not [x, y] inside the 24-unit box",
+                        set.id
+                    );
+                    Some([xy[0], xy[1]])
+                })
                 .collect();
-            Entry { name, directional, files }
+            Entry { name, directional, files, tips }
         })
         .collect();
     entries.sort_by(|a, b| a.name.cmp(&b.name));
@@ -271,6 +300,24 @@ fn generate(root: &str, sets: &[Set], icons: &[Entry]) -> String {
             );
         }
     }
+    out.push_str("    }\n}\n\n");
+
+    out.push_str(
+        "/// The working point (a pen's nib), in the 24-unit icon box, of the document `svg` gives for the same icon and set; `None` where the manifest names none.\n",
+    );
+    out.push_str("pub(super) const fn tip(index: usize, set: IconSet) -> Option<[f32; 2]> {\n    match set {\n");
+    for set in sets {
+        let upper = set.id.to_ascii_uppercase();
+        if set.base {
+            let _ = writeln!(out, "        IconSet::{} => {upper}_TIPS[index],", camel(&set.id));
+        } else {
+            let _ = writeln!(
+                out,
+                "        IconSet::{} => match {upper}[index] {{\n            Some(_) => {upper}_TIPS[index],\n            None => {base_upper}_TIPS[index],\n        }},",
+                camel(&set.id)
+            );
+        }
+    }
     out.push_str("    }\n}\n");
 
     for (index, set) in sets.iter().enumerate() {
@@ -297,6 +344,12 @@ fn generate(root: &str, sets: &[Set], icons: &[Entry]) -> String {
                 .as_ref()
                 .and_then(|file| set.stroke_width.or_else(|| set.drawings.contains(file).then_some(set.drawing_stroke_width).flatten()));
             let _ = writeln!(out, "    {},", width.map_or("None".to_owned(), |w| format!("Some({:?})", w as f32)));
+        }
+        out.push_str("];\n");
+        let _ = writeln!(out, "\nconst {}_TIPS: [Option<[f32; 2]>; {n}] = [", set.id.to_ascii_uppercase());
+        for icon in icons {
+            let tip = icon.tips[index].map_or("None".to_owned(), |[x, y]| format!("Some([{:?}, {:?}])", x as f32, y as f32));
+            let _ = writeln!(out, "    {tip},");
         }
         out.push_str("];\n");
     }

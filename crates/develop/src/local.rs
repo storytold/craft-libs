@@ -410,6 +410,22 @@ pub fn base_detail_radius(px_per_long: f64) -> usize {
     ((BASE_DETAIL * px_per_long).round().max(0.0) as usize).min(BASE_DETAIL_MAX)
 }
 
+/// Longest long edge, in short edges, that [`base_detail_radius_capped`] scales with (3:2).
+pub const BASE_DETAIL_ASPECT_MAX: f64 = 1.5;
+
+/// [`base_detail_radius`] for a source whose short edge is `short_over_long` of its long edge (the
+/// edge `px_per_long` counts), with the long edge counted at most [`BASE_DETAIL_ASPECT_MAX`] short
+/// edges: the detail scale follows the scene's pixel scale, so a panorama's median is as wide as a
+/// 3:2 frame's at the same pixel scale, not up to 3× wider (sky in narrow dips of a dark ridge then
+/// took the rock's base, and Highlights left light notches there). 3:2, 4:3 and square sources get
+/// [`base_detail_radius`]. Opt-in: a consumer takes it under a new rendering process, since it
+/// changes how existing wide edits render.
+pub fn base_detail_radius_capped(px_per_long: f64, short_over_long: f64) -> usize {
+    // a NaN ratio counts the whole long edge, as base_detail_radius does
+    let k = if short_over_long.is_nan() { 1.0 } else { (BASE_DETAIL_ASPECT_MAX * short_over_long).clamp(0.0, 1.0) };
+    base_detail_radius(px_per_long * k)
+}
+
 /// Median radius (px) of the highlights/shadows base of `s`'s rendering process at `px_per_long`:
 /// 0 (no median) under V1, [`base_detail_radius`] from V2 (later processes keep V2's base).
 pub fn tone_base_detail(s: &DevelopSettings, px_per_long: f64) -> usize {
@@ -1172,8 +1188,8 @@ mod tests {
 
     #[test]
     fn a_hidden_or_empty_mask_does_not_request_the_tone_base() {
+        use craft_crop_geom::Point;
         use craft_develop_model::{Mask, MaskComponent, MaskOp, MaskShape};
-        use craft_geom::Point;
         let shape = MaskShape::Linear { start: Point::new(0.0, 0.0), end: Point::new(1.0, 0.0) };
         let component = MaskComponent { name: None, op: MaskOp::Add, invert: false, shape };
         let mut s = DevelopSettings::default();
@@ -1288,6 +1304,42 @@ mod fast_tests {
                 let want: Vec<u32> = (0..w * h).map(|i| clamp_between(p.data[i], fine.data[i], coarse.data[i]).to_bits()).collect();
                 let got: Vec<u32> = detail_free(&p, r).data.iter().map(|v| v.to_bits()).collect();
                 assert_eq!(got, want, "{w}×{h} r={r}");
+            }
+        }
+    }
+
+    /// A panorama's Highlights/Shadows base keeps the sky in V-shaped dips of a dark ridge, as a
+    /// 4:3 frame at the same pixel scale does: with the median radius at 0.15 % of the
+    /// panorama's long edge, dips narrower than about 45 px took the rock's base and Highlights
+    /// left light notches in the sky.
+    #[test]
+    fn a_panorama_keeps_sky_dips_in_its_tone_base() {
+        let (sky, rock) = (log_lum([0.8; 3]), log_lum([0.08; 3]));
+        let (w, h, top, depth) = (400usize, 160usize, 80usize, 15.0f64);
+        let dips = [(60.0, 20.0), (140.0, 24.0), (220.0, 28.0), (300.0, 30.0)];
+        let ridge = |x: usize| {
+            let dip = dips.iter().map(|&(c, dw)| depth * (1.0 - (x as f64 - c).abs() / (dw / 2.0))).fold(0.0, f64::max);
+            // jagged: a step of a pixel or two along the ridge
+            top as f64 + dip + ((x * 7) % 5) as f64 * 0.5
+        };
+        let l = Plane::from_fn(w, h, |x, y| if (y as f64) < ridge(x) { sky } else { rock });
+        let mut s = DevelopSettings::default();
+        s.light.highlights = -66.0;
+        // a full-size render of each source: the same scene pixels, one 3× wider frame
+        let base = |long: f64, short: f64, keeps_gaps: bool| {
+            let sigma = plane_sigmas(&s, long, long, Quality::Full).base.unwrap_or(1.0);
+            tone_base(&l, sigma, base_detail_radius_capped(long, short / long), keeps_gaps)
+        };
+        for keeps_gaps in [false, true] {
+            let (pano, frame) = (base(14400.0, 3600.0, keeps_gaps), base(4800.0, 3600.0, keeps_gaps));
+            for &(c, _) in &dips {
+                let x = c as usize;
+                let open = pano.data[40 * w + x];
+                for y in top + 1..=top + 5 {
+                    let (p, f) = (pano.data[y * w + x], frame.data[y * w + x]);
+                    assert!((p - open).abs() < 0.2, "gaps {keeps_gaps}: dip at {x},{y}: {p} EV, open sky {open} EV (rock {rock})");
+                    assert!((p - f).abs() < 0.2, "gaps {keeps_gaps}: dip at {x},{y}: panorama {p} EV, 4:3 frame {f} EV");
+                }
             }
         }
     }

@@ -22,15 +22,16 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
         let Some(layout) = self.layout.clone() else { return };
         let view = self.below_header(pcx.content_rect);
-        // The band lies at the line nearest the pointer, which the rows then follow.
+        // The band lies at the line nearest the pointer, which the rows then follow. A pen or finger lifting off the
+        // band is gone in its release's pass: the band stays at the release for the click.
         let screen = crate::runtime::egui::areas::layer_to_screen(&ctx, pcx.measure.ui.layer_id()) * view;
-        let Some(pos) = crate::runtime::pointer::hover_point_in(&ctx, screen) else { return };
+        let Some(pos) = crate::runtime::pointer::hover_or_release_point_in(&ctx, screen) else { return };
         let rtl = pcx.flow.is_rtl();
         let at = self.xf.map_or(pos, |map| map.to_layer(pos));
         if !view.contains(at) {
             return;
         }
-        let offset = ScrollPos { x: self.offset_x, y: self.offset.clamp(0.0, self.max_offset(view.height())) };
+        let offset = ScrollPos { x: self.offset_x, y: self.in_range(self.offset, view.height()) };
         let local = Self::logical(&layout, view, rtl, at);
         let Some(row) = layout.hit(local, offset) else { return };
         if self.toggle_cell(comp.items(), &layout, row, offset, local).is_some() {

@@ -1,7 +1,7 @@
 //! Stories of the curve editor, the preview and the tone ramp.
 
-use super::graph::{CurveGraph, PLOT};
-use super::{Curve, CurveChannel, CurveEditor, CurvePreview, ToneRamp};
+use super::graph::{CurveGraph, CurvePlot, PLOT};
+use super::{Curve, CurveChannel, CurveDomain, CurveEditor, CurvePreview, PointHandles, ToneRamp};
 use crate::ui::histogram::{ChannelColor, HistogramData};
 use craft_behavior::Mixed;
 use craft_ui::contract::{Show as _, Validity};
@@ -69,6 +69,20 @@ fn curve_editor_corners(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     CurveEditor::new("Contour", curve_at.bind(curve)).corners().percent().show(ui).into()
 }
 
+/// A value curve: one channel in the accent colour (`ChannelColor::Accent`), round handles (`PointHandles::Round`),
+/// no tone bars and no fields, as a node parameter shows it.
+#[story(CurveEditor<'static>, covers = [], drive = Drive::Drag(Grip::new(PLOT)), title = "Value curve")]
+fn curve_editor_value(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let (curve, curve_at) = data.value_at("value", bent());
+    CurveEditor::new("Curve", curve_at.bind(curve))
+        .channels(&[CurveChannel::new("Value", ChannelColor::Accent)])
+        .handles(PointHandles::Round)
+        .bars(false)
+        .fields(false)
+        .show(ui)
+        .into()
+}
+
 /// Fields in percent of the levels, with the selection kept by the host.
 #[story(CurveEditor<'static>, covers = [], drive = Drive::Never)]
 fn curve_editor_percent(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
@@ -83,6 +97,41 @@ fn curve_editor_percent(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(CurveGraph<'static>, covers = [Default], drive = Drive::Drag(Grip::new(PLOT)))]
 fn curve_graph(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     CurveGraph::new("Curve", data.bind("curve", bent())).show(ui).into()
+}
+
+/// A periodic hue curve with its spectrum.
+#[story(CurveGraph<'static>, covers = [], drive = Drive::Drag(Grip::new(PLOT)))]
+fn curve_graph_hue(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    CurveGraph::new("Hue curve", data.bind("hue", Curve::smooth(vec![[32.0, 96.0], [192.0, 160.0]]))).domain(CurveDomain::Hue).show(ui).into()
+}
+
+/// A free curve with a middle guide.
+#[story(CurveGraph<'static>, covers = [], drive = Drive::Drag(Grip::new(PLOT)))]
+fn curve_graph_free(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    CurveGraph::new("Free curve", data.bind("free", Curve::smooth(vec![[32.0, 96.0], [192.0, 160.0]]))).domain(CurveDomain::Free).show(ui).into()
+}
+
+/// A graph as wide as the room it is given, as tall as it is wide up to its greatest height.
+#[story(CurveGraph<'static>, covers = [], drive = Drive::Drag(Grip::new(PLOT)))]
+fn curve_graph_that_fills_its_width(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    CurveGraph::new("Curve", data.bind("wide", bent())).fill_width().show(ui).into()
+}
+
+/// The bare plot of a grading panel: a well with its grid, the points as dots in the curve's colour.
+#[story(CurveGraph<'static>, covers = [], drive = Drive::Drag(Grip::new(PLOT)))]
+fn curve_graph_bare(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    CurveGraph::new("Curve", data.bind("bare", bent())).plot(CurvePlot::Bare).fill_width().show(ui).into()
+}
+
+/// A bare hue curve as wide as its room: a strip with its spectrum under it.
+#[story(CurveGraph<'static>, covers = [], drive = Drive::Drag(Grip::new(PLOT)))]
+fn curve_graph_bare_hue(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    CurveGraph::new("Hue curve", data.bind("bare-hue", Curve::smooth(vec![[32.0, 96.0], [192.0, 160.0]])))
+        .domain(CurveDomain::Hue)
+        .plot(CurvePlot::Bare)
+        .fill_width()
+        .show(ui)
+        .into()
 }
 
 #[story(CurveGraph<'static>, covers = [Mixed], drive = Drive::Never)]
