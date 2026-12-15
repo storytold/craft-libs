@@ -10,17 +10,38 @@ use crate::source::{ReadAt, Source};
 
 /// Memory limits for [`visit_source`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AbrVisitLimits {
     /// Maximum total encoded bytes staged from `desc`, `patt` and `phry` sections.
     /// This cumulative ceiling must be positive. Exceeding it returns a limit error without
     /// silently dropping metadata. Format-specific descriptor, pattern and folder limits also
     /// apply.
-    pub max_metadata_bytes: usize,
-    /// Maximum encoded bytes staged for one sampled brush body, excluding its outer u32 length
-    /// field and including its ABR-local ID and sample header. The value must be positive.
-    /// Oversized sampled records are skipped with a warning. This bounds temporary input
-    /// allocation for one decode.
-    pub max_encoded_sample_bytes: usize,
+    max_metadata_bytes: usize,
+    /// Maximum bytes read into the temporary buffer for one sampled record. This counts the
+    /// complete v1/v2 record body or the complete padded v6 entry body, including ABR-local
+    /// headers and padding. The outer v6 u32 length is read separately into a fixed stack array.
+    /// Oversized sampled records are skipped with a warning.
+    max_sample_staging_bytes: usize,
+}
+
+impl AbrVisitLimits {
+    /// Sets the cumulative metadata and per-record staging ceilings. Both must be positive.
+    pub fn new(max_metadata_bytes: usize, max_sample_staging_bytes: usize) -> Result<Self> {
+        if max_metadata_bytes == 0 || max_sample_staging_bytes == 0 {
+            return Err(PsdError::LimitExceeded("ABR visitor limits must be positive"));
+        }
+        Ok(Self { max_metadata_bytes, max_sample_staging_bytes })
+    }
+
+    /// Returns the cumulative metadata-section ceiling.
+    pub const fn max_metadata_bytes(&self) -> usize {
+        self.max_metadata_bytes
+    }
+
+    /// Returns the maximum staged sampled-record body size.
+    pub const fn max_sample_staging_bytes(&self) -> usize {
+        self.max_sample_staging_bytes
+    }
 }
 
 /// One item produced by [`visit_source`]. Sample events own one decoded sample and are emitted
@@ -28,6 +49,7 @@ pub struct AbrVisitLimits {
 /// callback and retain only their bounded result, keyed by its stable ID for v6 descriptors that
 /// follow the sample section.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum AbrVisitEvent {
     /// One v1/v2 brush, including its sampled tip when present.
     LegacyBrush(LegacyBrush),
@@ -45,6 +67,7 @@ pub enum AbrVisitEvent {
 
 /// Counts of readable records emitted by [`visit_source`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AbrVisitSummary {
     /// File version (1, 2, 6…10).
     pub version: u16,
@@ -63,12 +86,15 @@ pub struct AbrVisitSummary {
 /// Unlike [`super::parse`], this API does not retain all encoded file bytes or all decoded samples.
 /// Metadata sections are staged one at a time, under the caller-supplied cumulative metadata
 /// ceiling. One encoded sample record is staged and decoded at a time, under
-/// `limits.max_encoded_sample_bytes`. The existing decoded-sample and dimension limits apply.
+/// `limits.max_sample_staging_bytes()`. The existing decoded-sample and dimension limits apply.
 ///
 /// The visitor is called in file order. For v6 files, sample events can precede their `desc` and
 /// `phry` metadata. A consumer that joins by sample ID may retain bounded mapped tips until the
 /// later descriptors arrive. Callback errors stop the read immediately. Cancellation is checked
 /// before each section or record and after each bounded read, before parsing or emitting it.
+/// Events are provisional until this function returns a successful summary. A consumer should
+/// stage mapped results and apply them only after success, because cancellation or a later parse
+/// error can occur after earlier events have been delivered.
 ///
 /// The old slice parser remains available for browser and byte-buffer callers.
 pub fn visit_source(
@@ -77,28 +103,29 @@ pub fn visit_source(
     mut cancelled: impl FnMut() -> bool,
     mut visit: impl FnMut(AbrVisitEvent) -> Result<()>,
 ) -> Result<AbrVisitSummary> {
-    if limits.max_metadata_bytes == 0 || limits.max_encoded_sample_bytes == 0 {
-        return Err(PsdError::LimitExceeded("ABR visitor limits must be positive"));
-    }
     let mut r = Cursor::new(source, 0, source.len())?;
     check_cancelled(&mut cancelled)?;
     let version = r.u16()?;
     check_cancelled(&mut cancelled)?;
-    let mut first_warning = None;
-    let mut emit_event = |event: AbrVisitEvent| {
-        if let AbrVisitEvent::Warning(text) = &event {
-            if first_warning.is_none() {
-                first_warning = Some(text.clone());
-            }
-        }
-        visit(event)
+    let (summary, first_warning) = {
+        let mut first_warning = None;
+        let summary = {
+            let mut emit_event = |event: AbrVisitEvent| {
+                if let AbrVisitEvent::Warning(text) = &event
+                    && first_warning.is_none()
+                {
+                    first_warning = Some(text.clone());
+                }
+                visit(event)
+            };
+            match version {
+                1 | 2 => visit_v12(source, r, version, limits, &mut cancelled, &mut emit_event),
+                6..=10 => visit_v6(source, r, version, limits, &mut cancelled, &mut emit_event),
+                v => Err(PsdError::Unsupported(format!("brush file version {v}"))),
+            }?
+        };
+        (summary, first_warning)
     };
-    let summary = match version {
-        1 | 2 => visit_v12(source, r, version, limits, &mut cancelled, &mut emit_event),
-        6..=10 => visit_v6(source, r, version, limits, &mut cancelled, &mut emit_event),
-        v => Err(PsdError::Unsupported(format!("brush file version {v}"))),
-    }?;
-    drop(emit_event);
     if summary.legacy_brushes == 0 && summary.samples == 0 && summary.presets == 0 {
         let why = first_warning.map(|text| format!(" ({text})")).unwrap_or_default();
         return Err(PsdError::invalid(format!("the brush file holds no readable brushes{why}")));
@@ -154,10 +181,8 @@ fn visit_v12(
                 parse_legacy_brush(ty, version, &bytes, &mut budget)
             }
             2 => {
-                let prefix_limit = if version == 2 { 8_230u64 } else { 34u64 };
-                let max_record = u64::try_from(limits.max_encoded_sample_bytes).unwrap_or(u64::MAX).saturating_add(prefix_limit);
-                if len > max_record {
-                    Err(PsdError::LimitExceeded("ABR sampled brush exceeds the caller's encoded sample limit"))
+                if len > u64::try_from(limits.max_sample_staging_bytes).unwrap_or(u64::MAX) {
+                    Err(PsdError::LimitExceeded("ABR sampled brush exceeds the caller's staging limit"))
                 } else {
                     let bytes = source.read_vec(record_start, len)?;
                     check_cancelled(cancelled)?;
@@ -326,12 +351,11 @@ fn visit_samp(
             warning(cancelled, visit, format!("sampled tip {}: truncated", summary.samples + 1))?;
             break;
         }
-        let max_record = u64::try_from(limits.max_encoded_sample_bytes).unwrap_or(u64::MAX).saturating_add(539);
-        if body_len > max_record {
+        if actual > u64::try_from(limits.max_sample_staging_bytes).unwrap_or(u64::MAX) {
             warning(
                 cancelled,
                 visit,
-                format!("sampled tip {}: limit exceeded: ABR sampled tip exceeds the caller's encoded sample limit; skipped", summary.samples + 1),
+                format!("sampled tip {}: limit exceeded: ABR sampled tip exceeds the caller's staging limit; skipped", summary.samples + 1),
             )?;
             r.skip(actual)?;
             continue;
@@ -391,9 +415,16 @@ impl<'a> Cursor<'a> {
     }
 
     fn arr<const N: usize>(&mut self) -> Result<[u8; N]> {
-        let bytes = self.read_vec(N as u64)?;
         let mut out = [0; N];
-        out.copy_from_slice(&bytes);
+        let len = N as u64;
+        if len > self.left() {
+            return Err(PsdError::UnexpectedEof {
+                offset: usize::try_from(self.offset()).unwrap_or(usize::MAX),
+                needed: usize::try_from(len - self.left()).unwrap_or(usize::MAX),
+            });
+        }
+        ReadAt::read_at(self.source.get(), self.offset(), &mut out)?;
+        self.pos = self.pos.checked_add(len).ok_or(PsdError::LimitExceeded("abr offset overflow"))?;
         Ok(out)
     }
 
@@ -431,7 +462,7 @@ impl<'a> Cursor<'a> {
             return Ok(None);
         }
         let mut bytes = [0; N];
-        self.source.get().read_at(at, &mut bytes)?;
+        ReadAt::read_at(self.source.get(), at, &mut bytes)?;
         Ok(Some(bytes))
     }
 }

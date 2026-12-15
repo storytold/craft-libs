@@ -1,11 +1,15 @@
 use super::*;
 use crate::descriptor::UnicodeString;
 
+fn visit_limits(max_metadata_bytes: usize, max_sample_staging_bytes: usize) -> AbrVisitLimits {
+    AbrVisitLimits::new(max_metadata_bytes, max_sample_staging_bytes).unwrap()
+}
+
 fn visit_into_file(source: &crate::source::Source) -> (AbrFile, AbrVisitSummary) {
     let mut file = AbrFile::default();
     let summary = visit_source(
         source,
-        AbrVisitLimits { max_metadata_bytes: 4096, max_encoded_sample_bytes: 1 << 20 },
+        visit_limits(4096, 1 << 20),
         || false,
         |event| {
             match event {
@@ -101,13 +105,13 @@ fn source_visitor_matches_legacy_computed_and_sampled_brushes() {
 fn source_visitor_reports_metadata_budget_and_cancellation() {
     let bytes = write_v6(2, &[], &[], &[named("one")], false).unwrap();
     let source = crate::source::Source::new(bytes);
-    let budget = visit_source(&source, AbrVisitLimits { max_metadata_bytes: 1, max_encoded_sample_bytes: 1024 }, || false, |_| Ok(()));
+    let budget = visit_source(&source, visit_limits(1, 1024), || false, |_| Ok(()));
     assert!(matches!(budget, Err(PsdError::LimitExceeded("ABR metadata exceeds caller-supplied budget"))));
 
     let checks = std::cell::Cell::new(0usize);
     let cancelled = visit_source(
         &source,
-        AbrVisitLimits { max_metadata_bytes: 1024, max_encoded_sample_bytes: 1024 },
+        visit_limits(1024, 1024),
         || {
             let n = checks.get() + 1;
             checks.set(n);
@@ -123,9 +127,83 @@ fn source_visitor_keeps_unknown_legacy_warning_in_empty_file_error() {
     let bytes = [0, 1, 0, 1, 0, 9, 0, 0, 0, 0];
     let expected = parse(&bytes).unwrap_err();
     let source = crate::source::Source::new(bytes.to_vec());
-    let actual =
-        visit_source(&source, AbrVisitLimits { max_metadata_bytes: 1024, max_encoded_sample_bytes: 1024 }, || false, |_| Ok(())).unwrap_err();
+    let actual = visit_source(&source, visit_limits(1024, 1024), || false, |_| Ok(())).unwrap_err();
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn source_visitor_staging_ceiling_includes_complete_legacy_record_body() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let brushes = vec![
+        LegacyBrush { name: String::new(), spacing: 1, anti_alias: true, tip: LegacyTip::Sampled(sample("", 1, 1, 8)) },
+        LegacyBrush { name: String::new(), spacing: 1, anti_alias: true, tip: LegacyTip::Sampled(sample("", 1, 2, 8)) },
+    ];
+    let bytes = write_v12(1, &brushes, false).unwrap();
+    let max_read = std::sync::Arc::new(AtomicUsize::new(0));
+    let source = crate::source::Source::new(CountedRead { bytes, max_read: max_read.clone() });
+    let mut legacy = 0;
+    let mut warnings = Vec::new();
+    let summary = visit_source(
+        &source,
+        visit_limits(1024, 35),
+        || false,
+        |event| {
+            match event {
+                AbrVisitEvent::LegacyBrush(_) => legacy += 1,
+                AbrVisitEvent::Warning(warning) => warnings.push(warning),
+                _ => {}
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!((summary.legacy_brushes, legacy), (1, 1));
+    assert!(warnings.iter().any(|warning| warning.contains("caller's staging limit")), "{warnings:?}");
+    assert_eq!(max_read.load(Ordering::Relaxed), 35, "the accepted 35-byte body is the largest staged read");
+}
+
+#[test]
+fn source_visitor_staging_ceiling_counts_v6_padding_and_rejects_one_byte_over() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let bytes = write_v6(2, &[sample("$x", 1, 1, 8)], &[], &[], false).unwrap();
+    let truncated = bytes[..bytes.len() - 1].to_vec();
+
+    let exact_max_read = std::sync::Arc::new(AtomicUsize::new(0));
+    let exact_source = crate::source::Source::new(CountedRead { bytes: truncated.clone(), max_read: exact_max_read.clone() });
+    let mut warnings = Vec::new();
+    let exact = visit_source(
+        &exact_source,
+        visit_limits(1024, 287),
+        || false,
+        |event| {
+            if let AbrVisitEvent::Warning(warning) = event {
+                warnings.push(warning);
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(exact.samples, 1);
+    assert!(warnings.iter().any(|warning| warning == "section samp truncated"), "{warnings:?}");
+    assert_eq!(exact_max_read.load(Ordering::Relaxed), 287);
+
+    let over_max_read = std::sync::Arc::new(AtomicUsize::new(0));
+    let over_source = crate::source::Source::new(CountedRead { bytes: truncated, max_read: over_max_read.clone() });
+    let mut over_warnings = Vec::new();
+    let over = visit_source(
+        &over_source,
+        visit_limits(1024, 286),
+        || false,
+        |event| {
+            if let AbrVisitEvent::Warning(warning) = event {
+                over_warnings.push(warning);
+            }
+            Ok(())
+        },
+    );
+    assert!(over.is_err());
+    assert!(over_warnings.iter().any(|warning| warning.contains("caller's staging limit")), "{over_warnings:?}");
+    assert!(over_max_read.load(Ordering::Relaxed) <= 286, "oversized entry must be skipped before staging");
 }
 
 fn sample(id: &str, w: u32, h: u32, depth: u16) -> AbrSample {
