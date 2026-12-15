@@ -258,6 +258,30 @@ fn a_triangle_fills_its_box_and_shift_makes_it_equilateral() {
     assert!((centre.to_point() - PRESS).hypot() < 1e-9, "⇧⌥ puts the centre on the press, got {centre:?}");
 }
 
+/// A box drag lands on whole pixels by default; with `whole_pixels` off (Photoshop's Align Edges off) the box keeps
+/// the drag's fractions, the preview the same as the commit, and a side under a pixel still draws nothing.
+#[trial]
+fn whole_pixels_off_keeps_the_drags_fractions() {
+    let (from, to) = (PRESS + Vec2::new(0.25, 0.75), PRESS + Vec2::new(30.5, 20.25));
+    let mut shapes = Shapes::new(ShapeDragOptions::new(ShapeKind::Rectangle));
+    shapes.drag(from, to, Modifiers::NONE);
+    assert_eq!(shapes.committed_box(), Some(Rect::new(100.0, 101.0, 130.0, 121.0)), "whole pixels by default");
+
+    for kind in [ShapeKind::Rectangle, ShapeKind::Ellipse, ShapeKind::Triangle, ShapeKind::Custom] {
+        let mut shapes = Shapes::new(ShapeDragOptions::new(kind).whole_pixels(false));
+        shapes.drag(from, to, Modifiers::NONE);
+        assert_eq!(shapes.committed_box(), Some(Rect::new(100.25, 100.75, 130.5, 120.25)), "{kind:?} keeps the fractions");
+        assert_eq!(shapes.proposed(), shapes.committed(), "{kind:?}: the preview is the commit");
+        shapes.forget();
+        shapes.drag(from, from + Vec2::new(0.75, 20.0), Modifiers::NONE);
+        assert_eq!(shapes.committed(), None, "{kind:?}: a side under a pixel draws nothing");
+    }
+
+    let mut shapes = Shapes::new(ShapeDragOptions::new(ShapeKind::Rectangle).whole_pixels(false));
+    shapes.drag(from, to, Modifiers::SHIFT | Modifiers::ALT);
+    assert_eq!(shapes.committed_box(), Some(Rect::new(80.75, 81.25, 119.75, 120.25)), "⇧⌥ squares and centres before keeping the fractions");
+}
+
 /// A press moved 2 × 1 points and released: a Rectangle in Shape mode draws it, in Path mode it is a click, and an
 /// Ellipse in Shape mode keeps the press slop.
 #[trial]
@@ -296,6 +320,45 @@ fn space_moves_the_box_by_the_full_motion() {
     shapes.move_to(end, Modifiers::NONE);
     shapes.release(end, Modifiers::NONE);
     assert_eq!(shapes.committed_box(), Some(Rect::new(110.0, 105.0, 170.0, 155.0)), "without Space the drag resizes from the moved press");
+}
+
+/// The modifiers held at the press stay with the gesture: [`press_mods`](ShapeDragTool::press_mods) reads them back
+/// after the commit, while the shape goes on following the modifiers held during the drag.
+#[trial]
+fn the_press_modifiers_stay_with_the_drag_while_the_shape_follows_the_ones_held_now() {
+    let mut shapes = Shapes::new(ShapeDragOptions::new(ShapeKind::Rectangle));
+    let to = PRESS + Vec2::new(60.0, 20.0);
+
+    // Shift only at the press: the gesture keeps it, and the box is not squared.
+    shapes.press(PRESS, Modifiers::SHIFT);
+    shapes.move_to(PRESS + Vec2::new(40.0, 30.0), Modifiers::NONE);
+    shapes.move_to(to, Modifiers::NONE);
+    shapes.release(to, Modifiers::NONE);
+    assert!(shapes.fixture.tool().press_mods().shift, "the press held Shift");
+    assert_eq!(shapes.committed_box(), Some(Rect::new(100.0, 100.0, 160.0, 120.0)), "the shape follows the modifiers held now, not the press's");
+
+    // The other way round: nothing at the press, Shift held for the drag: the box squares as it always did.
+    shapes.forget();
+    shapes.press(PRESS, Modifiers::NONE);
+    shapes.move_to(PRESS + Vec2::new(40.0, 30.0), Modifiers::SHIFT);
+    shapes.move_to(to, Modifiers::SHIFT);
+    shapes.release(to, Modifiers::SHIFT);
+    assert!(!shapes.fixture.tool().press_mods().shift, "the press held nothing");
+    assert_eq!(shapes.committed_box(), Some(Rect::new(100.0, 100.0, 120.0, 120.0)), "Shift held during the drag squares the box");
+
+    // Alt at the press and held on: Alt shows in the press, and the drag draws from the centre.
+    shapes.forget();
+    shapes.press(PRESS, Modifiers::ALT);
+    shapes.move_to(PRESS + Vec2::new(40.0, 30.0), Modifiers::ALT);
+    shapes.move_to(to, Modifiers::ALT);
+    shapes.release(to, Modifiers::ALT);
+    let mods = shapes.fixture.tool().press_mods();
+    assert!(mods.alt && !mods.shift, "the press held Alt alone");
+    assert_eq!(shapes.committed_box(), Some(Rect::new(40.0, 80.0, 160.0, 120.0)), "Alt draws from the press as the centre");
+
+    // A tool that has seen no press holds nothing.
+    let fresh = tool(ShapeKind::Rectangle);
+    assert!(!(fresh.press_mods().shift || fresh.press_mods().alt), "before the first press nothing is held");
 }
 
 #[trial]
