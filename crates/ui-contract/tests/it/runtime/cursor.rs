@@ -209,13 +209,14 @@ fn compact_anchor_selection_badges_keep_their_hole_and_crisp_edge() {
     use craft_ui::primitives::DrawingCursorLook;
     use craft_ui::runtime::cursor::ToolCursorSize;
 
-    for thin in [1.0, 8.0] {
+    for (thin, zoom) in [(1.0, 1.0), (8.0, 1.0), (1.0, 0.5), (1.0, 0.25)] {
         let mut frames = frames(linux(), 1.0);
-        let mut root = RootEnv::new();
+        let mut root = RootEnv::new().scale(Scale::new(zoom)).cursor_follows_zoom(true);
         Arc::make_mut(&mut root.sizes).all.insert("stroke.thin".into(), SizeValue::Number(thin));
         root.values.set(DrawingCursorLook::Monochrome);
         root.values.set(ToolCursorSize::Compact);
         frames.root(root);
+        frames.frame(Vec::new(), |_| {});
         let unselected = painted(&mut frames, PaintedCursor::anchor_selection(false)).image.unwrap();
         let selected = painted(&mut frames, PaintedCursor::anchor_selection(true)).image.unwrap();
         let mut interior = 0;
@@ -228,12 +229,15 @@ fn compact_anchor_selection_badges_keep_their_hole_and_crisp_edge() {
                 }
             }
         }
-        assert!(interior > 0, "stroke {thin}: selection fills the square");
+        assert!(interior > 0, "stroke {thin}, zoom {zoom}: selection fills the square");
 
         // The default-size arrow stops well left of the outer edge of the badge.
         if thin == 1.0 {
             let edge = (0..selected.size[0]).rev().find(|&x| (0..selected.size[1]).any(|y| alpha(&selected, x, y) > 0)).unwrap();
-            assert!((0..selected.size[1]).all(|y| matches!(alpha(&selected, edge, y), 0 | 255)), "the right badge edge lies between pixels");
+            assert!(
+                (0..selected.size[1]).all(|y| matches!(alpha(&selected, edge, y), 0 | 255)),
+                "zoom {zoom}: the right badge edge lies between pixels"
+            );
         }
     }
 }

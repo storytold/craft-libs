@@ -53,6 +53,11 @@ impl Fit {
         self.pixels / scale
     }
 
+    /// One fitted device pixel in art points.
+    pub(super) fn pixel(self) -> f32 {
+        self.pixels.recip()
+    }
+
     /// The hairline in art points.
     pub(crate) fn thin(self) -> f32 {
         self.hairline / self.pixels

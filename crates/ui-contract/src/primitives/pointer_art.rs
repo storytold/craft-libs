@@ -804,15 +804,21 @@ fn anchor_selection(pen: &Pen, selected: bool) {
     arrow(pen, true, None);
     let square = Rect::from_min_size(Pos2::new(11.0, 13.0), Vec2::splat(5.0));
     let border = pen.thin.min(square.width() * 0.25);
-    // Put filled edges between pixels in the compact image. A thick theme outline
-    // must still leave an interior in the unselected square.
-    let fill = |rect: Rect| {
-        pen.fit.map_or(rect, |fit| Rect::from_min_max(fit.filled(rect.min.to_vec2()).to_pos2(), fit.filled(rect.max.to_vec2()).to_pos2()))
+    // Fit the square and border together so an unselected badge keeps at least one
+    // interior pixel when the cursor follows a small interface zoom.
+    let (square, border) = if let Some(fit) = pen.fit {
+        let pixel = fit.pixel();
+        let side = (square.width() / pixel).round().max(3.0);
+        let border = (border / pixel).round().clamp(1.0, ((side - 1.0) * 0.5).floor()) * pixel;
+        let min = fit.filled(square.min.to_vec2()).to_pos2();
+        (Rect::from_min_size(min, Vec2::splat(side * pixel)), border)
+    } else {
+        (square, border)
     };
-    pen.push(Mark::Block(fill(square.expand(border)), pen.fill));
-    pen.push(Mark::Block(fill(square), pen.halo));
+    pen.push(Mark::Block(square.expand(border), pen.fill));
+    pen.push(Mark::Block(square, pen.halo));
     if !selected {
-        pen.push(Mark::Block(fill(square.shrink(border)), pen.fill));
+        pen.push(Mark::Block(square.shrink(border), pen.fill));
     }
 }
 
