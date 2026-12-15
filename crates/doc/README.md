@@ -69,12 +69,15 @@ let outline = craft_doc::outline(&bytes, &limits)?;
   after the cooperative document-read APIs in [#571](https://github.com/storytold/craft-libs/pull/571)
   merge.
 - `Error` is `Unrecognized`, `Malformed`, `TooNew`, `Unsupported`, `LimitExceeded` or `Cancelled`. A file
-  whose version is newer than the crate reads gives `TooNew` from `renditions` and `outline`. A
-  ZIP archive whose `manifest.json` has no `format_version` gives `Unrecognized`.
+  whose version is newer than the crate reads gives `TooNew` from `outline`, and from
+  `pcraft_document` for a `.pcraft` bundle. `renditions` and `rendition` still return its
+  previews and PDF, and give `TooNew` only when the part of the file that names them does not read: a `.vectorcraft`
+  file's top-level members, or a `.pcraft` manifest's envelope. A newer `.ecproj` gives no
+  renditions, as any `.ecproj` does. A ZIP archive whose `manifest.json` has no `format_version` gives `Unrecognized`.
 
 ### Cooperative cancellation
 
-`info_with_cancel`, `renditions_with_cancel` and `outline_with_cancel` take the same bytes and
+`info_with_cancel`, `renditions_with_cancel`, `rendition_with_cancel` and `outline_with_cancel` take the same bytes and
 limits plus `&dyn Fn() -> bool`. The callback runs on the calling thread. Once it returns true,
 that call stops with `Error::Cancelled`, even if a later callback result would be false.
 
@@ -82,7 +85,12 @@ that call stops with `Error::Cancelled`, even if a later callback result would b
 use std::sync::atomic::{AtomicBool, Ordering};
 
 let stopped = AtomicBool::new(false);
-let renditions = craft_doc::renditions_with_cancel(&bytes, &limits, &|| stopped.load(Ordering::Relaxed))?;
+let pdf = craft_doc::rendition_with_cancel(
+    &bytes,
+    craft_doc::RenditionKind::Pdf,
+    &limits,
+    &|| stopped.load(Ordering::Relaxed),
+)?;
 ```
 
 Checks occur during format detection, JSON scans and parsing, gzip input and output, rendition
@@ -96,7 +104,7 @@ PhotoCraft layer pixel decoding are separate operations.
 | | `.vectorcraft` | `.pcraft` | `.ecproj` |
 |---|---|---|---|
 | Container | JSON, plain or gzip; since version 4, large members after the JSON (`\n\0VCBLOBS\0`) | ZIP of STORE or DEFLATE entries | JSON |
-| Version read | `version` up to 4 (`"format": "vectorcraft"` or `"drawcraft"`) | `format_version` 1 | `schema` up to 2 |
+| Version read | `version` up to 5 (`"format": "vectorcraft"` or `"drawcraft"`) | `format_version` 1 | `schema` up to 2 |
 | Writer | `generator` | `generator` | `savedBy` |
 | Renditions | `preview` (Thumbnail) and `pdf` (Pdf), when the file was saved with them | the `thumbnail` and flattened composite the manifest names | none |
 | Pages | artboards, in points | none | compositions by item id, in pixels, with frame rate and duration |

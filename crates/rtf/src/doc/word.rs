@@ -1,4 +1,4 @@
-use super::state::{CellDef, Dest, FmtRevSt, HeaderFooter, HfPages, MAX_OLD_WORDS, RevSt, St};
+use super::state::{CellDef, Dest, FmtRevSt, HeaderFooter, HfPages, ListLevel, MAX_OLD_WORDS, RevSt, St};
 use super::styles::{StyleDef, is_char_format_word, is_format_word};
 use super::{Align, Fmt, Reader, VAlign, model};
 
@@ -192,11 +192,13 @@ impl Reader {
             "pard" => {
                 let field = self.st.field;
                 // Revision marks and character borders are character formatting, which `\pard`
-                // leaves alone.
+                // leaves alone. The document-level `\widowctrl` is a default like the code page:
+                // it survives.
                 let (dest, fmt, rev, uc, hidden, ch_brdr) =
                     (self.st.dest, self.st.fmt.clone(), self.st.rev, self.st.uc, self.st.hidden, self.st.ch_brdr);
+                let widow_doc = self.st.widow_doc;
                 let chg_c = std::mem::take(&mut self.st.chg_c);
-                self.st = St { dest, fmt, rev, chg_c, uc, hidden, ch_brdr, field, ..Default::default() };
+                self.st = St { dest, fmt, rev, chg_c, uc, hidden, ch_brdr, field, widow_doc, ..Default::default() };
             }
             "revised" => self.st.rev.ins = on,
             "deleted" => self.st.rev.del = on,
@@ -278,6 +280,9 @@ impl Reader {
             "s" => self.st.style = pv,
             "outlinelevel" => self.st.outline = Some(pv.clamp(0, 9) as u8),
             "pagebb" => self.st.pagebb = on,
+            "widowctrl" => self.st.widow_doc = on,
+            "widctlpar" => self.st.widctlpar = Some(on),
+            "nowidctlpar" => self.st.widctlpar = Some(false),
             "intbl" => self.st.intbl = true,
             "ls" => self.st.ls = Some(pv),
             "ilvl" => self.st.ilvl = pv.clamp(0, 8) as u8,
@@ -294,8 +299,13 @@ impl Reader {
                 self.defs.clear();
                 self.def_cur = CellDef::default();
                 self.row_header = false;
+                self.row_rtl = false;
             }
             "trhdr" => self.row_header = true,
+            // RTF 1.9.1: `\taprtl`, the table's direction, and `\rtlrow`, the cells' right-to-left
+            // precedence. `\ltrrow` is the default, which `\trowd` already set: it doesn't
+            // undo a `\taprtl` in the same row.
+            "taprtl" | "rtlrow" => self.row_rtl = true,
             "clvmgf" => self.def_cur.vmerge = 1,
             "clvmrg" => self.def_cur.vmerge = 2,
             "clmgf" => self.def_cur.hmerge = 1,
@@ -354,6 +364,7 @@ impl Reader {
             "stylesheet" => Some(Dest::StyleSheet),
             "info" => Some(Dest::InfoRoot),
             "listtable" => Some(Dest::ListTable),
+            "leveltext" if self.st.dest == Dest::ListTable => Some(Dest::LevelText),
             "revtbl" => Some(Dest::RevTbl),
             "oldcprops" => Some(Dest::OldProps(false)),
             "oldpprops" => Some(Dest::OldProps(true)),
@@ -414,9 +425,13 @@ impl Reader {
         true
     }
 
+    /// The words that open a header or footer story. Inside a note or comment one is skipped, as
+    /// a note inside a header is: it belongs to a section, and starting it there would take the
+    /// body read so far with it when the note's group closes (storytold/wordcraft#6304).
     fn start_header_footer_word(&mut self, word: &str) -> bool {
         if !matches!(word, "header" | "footer" | "headerl" | "headerr" | "headerf" | "footerl" | "footerr" | "footerf")
             || self.hf.is_some()
+            || self.sub.is_some()
             || self.st.dest != Dest::Body
             || self.st.intbl
         {
@@ -474,6 +489,8 @@ impl Reader {
                     "f" => def.font = Some(value),
                     "rtlpar" | "rtldir" => def.rtl = Some(true),
                     "ltrpar" | "ltrdir" => def.rtl = Some(false),
+                    "widctlpar" => def.widow = Some(true),
+                    "nowidctlpar" => def.widow = Some(false),
                     _ => {}
                 }
                 true
@@ -497,7 +514,9 @@ impl Reader {
                 true
             }
             Dest::RevTbl if !matches!(word, "u" | "uc") => true,
-            Dest::RevTbl => false,
+            // A level text's characters: `\u` goes on to be read as one, other words are ignored.
+            Dest::LevelText if !matches!(word, "u" | "uc") => true,
+            Dest::RevTbl | Dest::LevelText => false,
             // Read by `shape_word`, which takes every word there.
             Dest::ShpInst | Dest::ShpSn | Dest::ShpSv => true,
             Dest::Pict => {
@@ -570,10 +589,17 @@ impl Reader {
                 self.list_cur.clear();
                 self.list_cur_id = 0;
             }
-            "listlevel" if self.list_cur.len() < 9 => self.list_cur.push(true),
+            "listlevel" if self.list_cur.len() < 9 => self.list_cur.push(ListLevel::default()),
             "levelnfc" | "levelnfcn" => {
                 if let Some(level) = self.list_cur.last_mut() {
-                    *level = !matches!(value, 23 | 255);
+                    level.ordered = !matches!(value, 23 | 255);
+                    level.format = ListLevel::format_of(value);
+                }
+            }
+            "levelstartat" => {
+                if let Some(level) = self.list_cur.last_mut() {
+                    // Word keeps a level's start number to 0..=32767.
+                    level.start = value.clamp(0, 32_767) as u32;
                 }
             }
             "listid" => {
