@@ -776,6 +776,22 @@ fn feature_option(document: &roxmltree::Document<'_>, feature: &str) -> Option<F
     Some(FeatureOption { name: option.attribute("name").map(|value| expanded(option, value)), scored })
 }
 
+/// The dots per inch across and down of the ticket's page resolution option, from its
+/// `ResolutionX` and `ResolutionY`; `None` when the ticket has no page resolution or either axis
+/// is not a whole number.
+pub(crate) fn page_resolution(xml: &str) -> Option<(u32, u32)> {
+    let document = crate::xml::parse(xml).ok()?;
+    let option = feature_option(&document, "PageResolution")?;
+    let axis = |local: &str| {
+        option
+            .scored
+            .iter()
+            .find(|((namespace, name), _)| namespace.as_deref() == Some(NS_PSK) && name == local)
+            .and_then(|(_, (_, value))| value.parse::<u32>().ok())
+    };
+    Some((axis("ResolutionX")?, axis("ResolutionY")?))
+}
+
 /// Whether `validated` is the option `chosen` names: the same name when `chosen` has one, and
 /// the same value for each of `chosen`'s scored properties.
 fn keeps_option(chosen: &FeatureOption, validated: Option<&FeatureOption>) -> bool {

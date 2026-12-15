@@ -38,6 +38,7 @@ use egui::load::SizedTexture;
 use egui::{Color32, Mesh, Pos2, Rect, Response, Shape, TextureId, Ui, Vec2, pos2, vec2};
 
 use super::panel::{Destinations, DriverControls, MOST_COPIES, PrintPanel, PrintPanelLayout, PrintWords};
+use super::popout::{DetailPicture, HostedPreview, PreviewWindowWords};
 use super::{Destination, Duplex, Printer, Settings, State};
 
 craft_ui::words! {
@@ -499,6 +500,13 @@ fn paint_page(painter: &ContentPainterCx<'_>, style: &PrintPreviewStyle, place: 
     }
 }
 
+/// Paints `detail` over the part of the paper it shows.
+fn paint_detail(painter: &ContentPainterCx<'_>, place: Placement, detail: &DetailPicture, tint: Color32) {
+    let rect = place.rect(detail.region);
+    let corners = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()];
+    painter.data_shapes([Shape::mesh(page_quad(detail.texture, corners, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), tint))]);
+}
+
 /// The paper, its printable area, the picture in its box and the marks. The value is where the image box's top-left
 /// corner stands on the paper, in paper points; a drag of the image box reports the positions it moves the box to as
 /// one gesture, and a host check can refuse a position.
@@ -517,11 +525,18 @@ pub(super) struct PrintPreview<'a> {
     /// width, so the paper stands about as tall as the settings beside it.
     #[prop(vis = "pub(super)")]
     wide: bool,
+    /// The width the preview takes as a multiple of the room it is given, for a preview that is zoomed and scrolled;
+    /// `None` keeps the dialog's width.
+    #[prop(vis = "pub(super)", quantity = "a multiple of the room's width")]
+    zoom: Option<f32>,
+    /// A finer picture of part of the paper, drawn over the pages.
+    #[prop(vis = "pub(super)")]
+    detail: Option<&'a DetailPicture>,
 }
 
 impl<'a> PrintPreview<'a> {
     pub(super) fn new(label: impl Into<Label>, sheet: &'a PrintSheet, position: Bind<'a, Pos2>) -> Self {
-        PrintPreview { common: Common::new(), sheet, position, grayscale: false, wide: false }.label(label)
+        PrintPreview { common: Common::new(), sheet, position, grayscale: false, wide: false, zoom: None, detail: None }.label(label)
     }
 
     /// The colour the pictures are multiplied by.
@@ -563,9 +578,14 @@ impl Component for PrintPreview<'_> {
         let plot = cx.tokens.size.plot.width;
         let paper = self.sheet.paper;
         let aspect = if paper.x > 0.0 && paper.y > 0.0 { paper.y / paper.x } else { 1.0 };
-        let width =
-            if self.wide { cx.tokens.size.dialog.wrap.min(cx.room.unwrap_or(f32::INFINITY)).max(plot) } else { cx.room.unwrap_or(plot).min(plot) }
-                .max(1.0);
+        let width = if let Some(zoom) = self.zoom.filter(|zoom| zoom.is_finite() && *zoom > 0.0) {
+            cx.room.unwrap_or(plot) * zoom
+        } else if self.wide {
+            cx.tokens.size.dialog.wrap.min(cx.room.unwrap_or(f32::INFINITY)).max(plot)
+        } else {
+            cx.room.unwrap_or(plot).min(plot)
+        }
+        .max(1.0);
         // A message takes the lines it wraps to at this width, so a larger text size grows the part instead of
         // overflowing it.
         let message = match &self.sheet.content {
@@ -685,6 +705,9 @@ impl Component for PrintPreview<'_> {
                         paint_page(&painter, style, place, page, tint);
                     }
                 });
+                if let Some(detail) = self.detail {
+                    ui.clipped(paper, |ui| paint_detail(&ui.content_painter(cx), place, detail, tint));
+                }
                 let corners = pages.iter().flat_map(|page| page.corners.map(|corner| place.point(corner)));
                 Some(Rect::from_points(&corners.collect::<Vec<_>>()).intersect(paper)).filter(|extent| extent.is_positive())
             }
@@ -767,7 +790,8 @@ impl Component for PrintPreview<'_> {
                 [(size.x * scale).round() as u32, (size.y * scale).round() as u32]
             }),
         };
-        PrintPreviewOutput { edit: cx.edit_response(), paper_px }
+        let paper = self.place(cx.rect).map(|place| place.rect(Rect::from_min_size(Pos2::ZERO, self.sheet.paper)));
+        PrintPreviewOutput { edit: cx.edit_response(), paper_px, paper }
     }
 }
 
@@ -780,6 +804,8 @@ pub(super) struct PrintPreviewOutput {
     /// The page box as drawn this pass, in physical pixels (its rect times `pixels_per_point`, rounded, saturating).
     /// `None` before the preview is drawn, while the paper has no area, and for a message in place of a sheet.
     paper_px: Option<[u32; 2]>,
+    /// The paper as drawn this pass, in screen points; `None` while the paper has no area.
+    pub(super) paper: Option<Rect>,
 }
 
 impl Outcome for PrintPreviewOutput {
@@ -1027,6 +1053,9 @@ pub struct PrintDialog<'a> {
     /// Makes Print keep the dialog open and report its press in `PrintDialogOutput::held`.
     #[prop(vis = "pub(crate)")]
     hold_ok: bool,
+    /// Offers Open Preview Window under the preview, off while the window is open (`Some(true)`).
+    #[prop(vis = "pub(crate)")]
+    preview_window: Option<bool>,
     /// Disables Done while a held answer waits for the app.
     #[prop(vis = "pub(crate)")]
     ok_waits: bool,
@@ -1055,6 +1084,8 @@ pub struct PrintDialogOutput {
     pub refresh: bool,
     /// The panel's Properties… was pressed.
     pub(crate) settings_clicked: bool,
+    /// Open Preview Window was pressed.
+    pub(crate) open_preview_window: bool,
     /// The dialog's requests of the host.
     pub requests: HostRequests,
     /// What the user did to the print presets this pass (Create, Rename, Delete).
@@ -1115,6 +1146,7 @@ impl<'a> PrintDialog<'a> {
             preview_pager: None,
             printer_search: false,
             hold_ok: false,
+            preview_window: None,
             ok_waits: false,
             finish_held: false,
             refusal: None,
@@ -1152,6 +1184,7 @@ impl<'a> PrintDialog<'a> {
             preview_pager,
             printer_search,
             hold_ok,
+            preview_window,
             ok_waits,
             finish_held,
             refusal,
@@ -1185,6 +1218,7 @@ impl<'a> PrintDialog<'a> {
         let mut preset_events: Vec<NamedPresetEvent<String>> = Vec::new();
         let mut stepped = None;
         let mut settings_clicked = false;
+        let mut open_preview_window = false;
         let mut paper_px = None;
         let mut preview_step = None;
         let mut printer_chosen = None;
@@ -1196,6 +1230,7 @@ impl<'a> PrintDialog<'a> {
             preset_events.clear();
             stepped = None;
             settings_clicked = false;
+            open_preview_window = false;
             paper_px = None;
             preview_step = None;
             printer_chosen = None;
@@ -1277,6 +1312,10 @@ impl<'a> PrintDialog<'a> {
                             Row::new().align(RowAlign::Center).fill_width().show(ui, |ui, _| step = pager.clone().show(ui));
                         }
                         Text::new(sheet.readout.clone()).show(ui);
+                        if let Some(open) = preview_window {
+                            let label = Env::of(ui).words::<PreviewWindowWords>().open.clone();
+                            open_preview_window |= clicked(&Button::new(label).enabled(!open).show(ui));
+                        }
                         for note in &sheet.notes {
                             Text::new(note.clone()).shade(Shade::Muted).show(ui);
                         }
@@ -1456,6 +1495,7 @@ impl<'a> PrintDialog<'a> {
             moved,
             refresh,
             settings_clicked,
+            open_preview_window,
             requests: shown.requests,
             presets: preset_events,
             sheet: stepped,
@@ -1546,6 +1586,8 @@ pub struct HostedPrint {
     /// The app's say on whether the settings can print (a page range that names no page cannot): Print is disabled while
     /// it is false, on top of the state's own readiness.
     settings_valid: bool,
+    /// The preview window and what it draws with.
+    pub(super) preview: HostedPreview,
 }
 
 /// Adds the app's own keys to the automation listing of the sections' values.
@@ -1589,6 +1631,7 @@ impl HostedPrint {
             hold: false,
             held: HeldAnswer::new(),
             settings_valid: true,
+            preview: HostedPreview::default(),
         }
     }
 
@@ -1640,6 +1683,14 @@ impl HostedPrint {
     /// A line of the host's under the preview.
     pub fn set_message(&mut self, message: Option<Label>) {
         self.message = message;
+    }
+
+    /// Shows the preview window over the sheet the preview shows, while it is open.
+    fn show_preview_window(&mut self, ui: &mut Ui) {
+        let index = self.preview_pager.as_ref().map_or(self.sheet_index, |pager| pager.shown);
+        let preview = &mut self.preview;
+        let shown = self.sheet.as_ref().map(|sheet| preview.window_sheet(sheet, index, self.state.settings.grayscale));
+        preview.window.show(ui, shown);
     }
 
     /// The number of the sheet the preview shows.
@@ -1965,6 +2016,7 @@ impl StackDialog for HostedPrint {
         if let Some(check) = &self.check_name {
             dialog = dialog.check_name(move |name| check(name));
         }
+        dialog = dialog.preview_window(self.preview.window.open);
         let shown = dialog.show(ui);
         let PrintDialogOutput {
             closed,
@@ -1972,6 +2024,7 @@ impl StackDialog for HostedPrint {
             moved,
             refresh,
             settings_clicked,
+            open_preview_window,
             paper_px,
             requests,
             presets,
@@ -1984,7 +2037,10 @@ impl StackDialog for HostedPrint {
         self.moves.extend(moved);
         if paper_px.is_some() {
             self.paper_px = paper_px;
+            self.preview.base_px = paper_px;
         }
+        self.preview.window.open |= open_preview_window;
+        self.show_preview_window(ui);
         self.refresh |= refresh;
         self.setup |= setup;
         self.preset_events.extend(presets);
@@ -2070,6 +2126,8 @@ impl StackDialog for HostedPrint {
             }
         }
         map.insert("section".to_owned(), self.shown_section().map_or(serde_json::Value::Null, Into::into));
+        map.insert("preview_window".to_owned(), self.preview.window.open.into());
+        map.insert("preview_zoom".to_owned(), self.preview_zoom().into());
         if let Some(pager) = &self.preview_pager {
             map.insert("sheet".to_owned(), pager.shown.into());
             map.insert("sheets".to_owned(), pager.count.into());
@@ -2140,6 +2198,14 @@ impl StackDialog for HostedPrint {
                 let count = count.ok_or_else(|| FieldRefusal::Inactive.message(field))?;
                 let index = value.as_u64().and_then(|index| usize::try_from(index).ok());
                 self.sheet_index = index.ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?.min(count - 1);
+            }
+            "preview_window" => {
+                let open = value.as_bool().ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
+                self.set_preview_window(open);
+            }
+            "preview_zoom" => {
+                let zoom = value.as_f64().ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
+                self.set_preview_zoom(zoom).ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
             }
             "name" => {
                 if self.mode != PrintMode::PresetEditor {

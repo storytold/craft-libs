@@ -3,6 +3,7 @@
 
 pub(crate) mod dialog;
 pub(crate) mod panel;
+pub(crate) mod popout;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
@@ -11,6 +12,7 @@ pub use dialog::{
     PrintSection, PrintSheet, SheetContent, SheetPage,
 };
 pub use panel::{Destinations, DriverControls, PrintPanel, PrintPanelLayout, PrintPanelOutput, PrintWords};
+pub use popout::{DetailAsk, DetailPicture, DetailRequest, PreviewWindowWords};
 
 use craft_ui::contract::Bind;
 use craft_ui::runtime::frame::request_repaint_after;
