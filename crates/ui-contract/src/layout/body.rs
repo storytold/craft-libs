@@ -1467,6 +1467,13 @@ fn shrink_in_turns(units: &[ShrinkUnit], whole: &[f32], first: &[bool], fixed: f
     shrink_widths_in_turn(&cut, first, fixed, room, order)
 }
 
+/// What `shrink_or_drop` reads of each unit: whether its content is made to be cut, its rank, the units of the rows
+/// nested in it, and whether an outer row dropped it.
+type UnitMarks<'a> = (&'a [bool], &'a [Option<u8>], &'a [&'a [NestedUnit]], &'a [bool]);
+
+/// A row's sweep: runs the body through one shrink step and returns what the body returned.
+type ShrinkSweep<'a, R> = dyn FnMut(&mut Ui, Shrink, &mut dyn FnMut(&mut Ui) -> R) -> R + 'a;
+
 /// The widths of the units of a row too long for its room, as `shrink_in_turns` gives them, in a row that `drops`
 /// (one whose body does not scroll): when the units do not fit even at their least, the units whose content is made
 /// to be cut (`first`) drop out from the end, each with one `gap`, until the rest fits at their least. A unit that
@@ -1480,7 +1487,7 @@ fn shrink_in_turns(units: &[ShrinkUnit], whole: &[f32], first: &[bool], fixed: f
 fn shrink_or_drop(
     asked: &[ShrinkUnit],
     whole: &[f32],
-    (first, ranks, nested, gone): (&[bool], &[Option<u8>], &[&[NestedUnit]], &[bool]),
+    (first, ranks, nested, gone): UnitMarks<'_>,
     (fixed, gap): (f32, f32),
     (room, rank_room): (f32, f32),
     order: ShrinkOrder,
@@ -1707,13 +1714,7 @@ fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut 
 /// given, each run through `sweep` with the shrink step it takes.
 // The measuring run's locals, which opt-level 2 would merge into `run_shrinking`, on the stack of the real run's children.
 #[inline(never)]
-fn measure_shrinking<R>(
-    ui: &mut Ui,
-    place: &Env,
-    id: Id,
-    sweep: &mut dyn FnMut(&mut Ui, Shrink, &mut dyn FnMut(&mut Ui) -> R) -> R,
-    body: &mut dyn FnMut(&mut Ui) -> R,
-) -> R {
+fn measure_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, sweep: &mut ShrinkSweep<'_, R>, body: &mut dyn FnMut(&mut Ui) -> R) -> R {
     let ctx = ui.ctx().clone();
     let layout = *ui.layout();
     let rank_short = place.rank_short;
