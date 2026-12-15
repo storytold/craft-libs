@@ -1043,7 +1043,14 @@ impl Driven {
     fn of(ctx: &Context, opener: &StopRec) -> Option<Driven> {
         let (layer, list, policy) = focus::registration::dropdown_target(ctx, opener.stop.key())?;
         let text = matches!(opener.stop.keys.owner, OwnerClass::Text);
-        Some(Driven { layer: Some(layer), list, text, ends: !text, tree: false, enter: !text || policy.list_enter })
+        Some(Driven {
+            layer: Some(layer),
+            list,
+            text,
+            ends: !text,
+            tree: false,
+            enter: !text || (policy.list_enter && !focus::registration::lacks_lead(ctx, list)),
+        })
     }
 
     /// The intent a claimed chord of the opener becomes for the list.

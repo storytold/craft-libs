@@ -119,6 +119,46 @@ fn keys_in_the_open_list_put_the_option_in_and_escape_puts_the_typed_text_back()
     assert_eq!(font(&mut fixture), "G", "and puts back the typed text");
 }
 
+/// Typing a prefix that matches a listed option and pressing Enter commits the typed text rather than the first
+/// filtered row; moving with Down selects a row for Enter to pick, and clicking a filtered row picks it too.
+#[trial]
+fn enter_commits_typed_text_even_when_filtered_list_matches() {
+    use craft_behavior::{EditEvent, EditPolicy};
+    use craft_ui::contract::Bind;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let committed = Rc::new(RefCell::new("12".to_owned()));
+    let shown_committed = committed.clone();
+    let options: Vec<Entry<String>> = ["48", "12", "10.5", "10"].into_iter().map(|s| Entry::new(s.to_owned(), s)).collect();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut text = shown_committed.borrow().clone();
+        let out = ComboBox::new("Font Size", Bind::bound(&mut text).policy(EditPolicy::OnCommit), &options).show(ui);
+        if out.edit.submitted || out.edit.events.iter().any(|e| matches!(e, EditEvent::Set { .. })) {
+            *shown_committed.borrow_mut() = text;
+        }
+    });
+    fixture.settle();
+    let field = fixture.by_label("Font Size").expect("the combo field");
+    fixture.click(&field);
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("4").settle();
+    assert!(list_open(&mut fixture), "typing '4' opens the filtered list");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(!list_open(&mut fixture), "Enter closes the list");
+    assert_eq!(&*committed.borrow(), "4", "Enter commits the typed '4', not '48'");
+
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("1").settle();
+    assert!(list_open(&mut fixture), "typing '1' opens the filtered list");
+    fixture.key(Key::ArrowDown, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(&*committed.borrow(), "12", "Down + Enter picks the first matching row");
+
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("4").settle();
+    let row = fixture.by_label("48").expect("the filtered 48 row");
+    fixture.click(&row);
+    fixture.settle();
+    assert_eq!(&*committed.borrow(), "48", "clicking a filtered row picks it");
+}
+
 /// A combo reused for a second object with the same text drops the first object's typed draft, or the option its
 /// keys put in, when its edit target changes: the list closes and Enter commits nothing. Without an edit target the
 /// draft and its list stay.
