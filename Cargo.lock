@@ -3127,6 +3127,7 @@ dependencies = [
  "brotli 9.1.1",
  "brotli-decompressor 6.3.1",
  "chrono",
+ "craft-testkit",
  "fixed_decimal",
  "icu_calendar",
  "icu_collator",
@@ -3145,6 +3146,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "sys-locale",
  "unicode-bidi",
+ "wasmi",
  "windows-registry",
  "writeable",
 ]

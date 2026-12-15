@@ -42,6 +42,11 @@ brotli = { version = "9", default-features = false, features = ["std"] }
 [dev-dependencies]
 brotli-decompressor = { version = "6", default-features = false, features = ["std"] }
 
+# Build and run the standalone locale example in a fresh directory without a JavaScript host.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+craft-testkit = { workspace = true }
+wasmi = { version = "2", default-features = false, features = ["std", "validate", "portable-dispatch"] }
+
 # The regional format (Region::system); safe registry reads, MIT OR Apache-2.0.
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.6"
