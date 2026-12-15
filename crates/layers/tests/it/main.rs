@@ -2,6 +2,8 @@
 
 pub(crate) mod blend_rows;
 pub(crate) mod comps;
+#[path = "../../src/ui/filter/dropdown_focus_colour_tests.rs"]
+mod dropdown_focus_colour_tests;
 pub(crate) mod inherited_lock;
 #[path = "../../src/ui/filter/kind_button_look_tests.rs"]
 mod kind_button_look_tests;
