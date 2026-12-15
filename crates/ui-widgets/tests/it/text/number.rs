@@ -2463,8 +2463,9 @@ fn floor_text_keeps_the_underlying_number_editable() {
 }
 
 /// How many times Enter in a focused number field, after a typed 12, reached the scope's default action, and the value
-/// it committed, under the root's `NumberEnter`; and how many times Enter in a plain text field beside it did.
-fn enter_reaches_the_default(enter: craft_ui::text::NumberEnter) -> (u32, Option<f64>, u32) {
+/// it committed, under the root's `NumberEnter`; how many times a second Enter there, with no edit under way, did; and
+/// how many times Enter in a plain text field beside it did.
+fn enter_reaches_the_default(enter: craft_ui::text::NumberEnter) -> (u32, Option<f64>, u32, u32) {
     use craft_ui::text::TextField;
     let value = std::rc::Rc::new(RefCell::new(Some(START)));
     let defaults = std::rc::Rc::new(Cell::new(0u32));
@@ -2486,25 +2487,32 @@ fn enter_reaches_the_default(enter: craft_ui::text::NumberEnter) -> (u32, Option
     fixture.click(&number).settle();
     fixture.key(Key::A, Modifiers::COMMAND).type_text("12").key(Key::Enter, Modifiers::NONE).settle();
     let from_number = defaults.get();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let again = defaults.get() - from_number;
     let name = fixture.by_label("Name").expect("the text field");
     fixture.click(&name).settle();
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     let committed = *value.borrow();
-    (from_number, committed, defaults.get() - from_number)
+    (from_number, committed, again, defaults.get() - from_number - again)
 }
 
 /// board-q151: with the root's `NumberEnter::Commits` (an app whose windows never close on Enter), Enter in a focused
 /// number field commits the typed value and never reaches the scope's default action; by default it goes on to it.
-/// Enter in a plain text field reaches it either way.
+/// Under `NumberEnter::EndsEdit` (LoopCraft q238: production's fields gave up their edit on Enter) the Enter that
+/// commits is the field's and the next one reaches the default action. Enter in a plain text field reaches it always.
 #[trial]
 fn the_roots_number_enter_decides_whether_a_number_fields_enter_reaches_the_default_action() {
     use craft_ui::text::NumberEnter;
-    let (number, committed, text) = enter_reaches_the_default(NumberEnter::Commits);
-    assert_eq!((number, committed), (0, Some(12.0)), "Commits: Enter commits 12 and leaves the default action alone");
+    let (number, committed, again, text) = enter_reaches_the_default(NumberEnter::Commits);
+    assert_eq!((number, committed, again), (0, Some(12.0), 0), "Commits: Enter commits 12 and leaves the default action alone");
     assert!(text > 0, "Commits: Enter in a plain text field still reaches the default action");
-    let (number, committed, text) = enter_reaches_the_default(NumberEnter::DefaultAction);
+    let (number, committed, again, text) = enter_reaches_the_default(NumberEnter::DefaultAction);
     assert!(number > 0 && committed == Some(12.0), "by default Enter commits and goes on to the default action: {number} {committed:?}");
-    assert!(text > 0, "by default Enter in a plain text field reaches the default action");
+    assert!(again > 0 && text > 0, "by default every Enter reaches the default action");
+    let (number, committed, again, text) = enter_reaches_the_default(NumberEnter::EndsEdit);
+    assert_eq!((number, committed), (0, Some(12.0)), "EndsEdit: the Enter that commits 12 is the field's");
+    assert!(again > 0, "EndsEdit: an Enter with no edit under way reaches the default action");
+    assert!(text > 0, "EndsEdit: Enter in a plain text field reaches the default action");
 }
 
 #[trial]

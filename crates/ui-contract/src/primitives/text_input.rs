@@ -151,6 +151,10 @@ pub struct TextOptions {
     /// Enter does something in the field itself (it saves or runs a search): the field takes the `Submit` intent, so the
     /// enclosing dialog's default button does not act on it.
     pub submits: bool,
+    /// The Enter that ends an edit (it commits a typed value) is the field's, so the enclosing dialog's default button
+    /// does not act on it; an Enter with no edit under way goes on to that button. A field the user types a value
+    /// into, then presses Enter again to accept the dialog.
+    pub submits_edit: bool,
     /// An Enter that commits, and Escape, end the edit and give up the focus, as leaving the field does: a field the
     /// user types one value into and goes back to what they were doing (a timecode). An Enter whose text is no value
     /// keeps the draft and the focus, and Escape then puts the value back. A dialog's own Escape keeps its rule.
@@ -297,6 +301,7 @@ impl Default for TextOptions {
             open_at_start: false,
             select_all: false,
             submits: false,
+            submits_edit: false,
             enter_leaves: false,
             keeps_rejected: false,
             mixed: false,

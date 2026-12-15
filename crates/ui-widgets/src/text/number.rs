@@ -243,6 +243,9 @@ pub enum NumberEnter {
     DefaultAction,
     /// Enter commits the typed value and is the field's alone: a dialog around it stays open.
     Commits,
+    /// The Enter that ends an edit commits the typed value and is the field's alone; an Enter with no edit under way
+    /// goes on to the scope's default action. Typing a value, Enter, Enter commits it, then presses a dialog's OK.
+    EndsEdit,
 }
 
 /// A number field: a text part over [`NumberCodec`]; empty text is `None`.
@@ -1418,7 +1421,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         self.options.commit_before_arrow_step = self.step_from_typed;
         self.options.step_parts = STEP_HALVES;
         self.options.refuse_keys = self.whole_percent_typing || self.refuse_typed_decimal;
-        self.options.submits |= cx.env.get::<NumberEnter>() == NumberEnter::Commits;
+        let enter = cx.env.get::<NumberEnter>();
+        self.options.submits |= enter == NumberEnter::Commits;
+        self.options.submits_edit |= enter == NumberEnter::EndsEdit;
         let shown = cx.value();
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));
         let blank = V::blank().unwrap_or_else(|| V::of_number(self.rule().blank()));
