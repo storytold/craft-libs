@@ -207,11 +207,12 @@ fn the_cell_cursor_steps_by_cell_and_by_bar_and_stays_inside_its_rows() {
 
     let (at, _) = rig.press(Key::ArrowRight, Modifiers::NONE);
     assert_eq!(at, Meter.cell_at(first).end(), "Right goes to the next cell");
-    let bar = Meter.major_at(at);
+    // LoopCraft's Ctrl+arrows move by a bar's length, keeping the cursor's place in its bar.
+    let (from, bar) = (at, Meter.major_at(at).duration);
     let (at, _) = rig.press(Key::ArrowRight, Modifiers::CTRL);
-    assert_eq!(at, bar.end(), "the word step goes to the next bar");
+    assert_eq!(at, Tick(from.0 + bar.0), "the word step goes on by a bar");
     let (at, _) = rig.press(Key::ArrowLeft, Modifiers::CTRL);
-    assert_eq!(at, bar.start, "from a bar's start, the word step back goes to the bar before");
+    assert_eq!(at, from, "the word step back goes back by a bar");
 
     assert_eq!(rig.press(Key::ArrowUp, Modifiers::NONE).1, BASS, "Up goes to the row above");
     assert_eq!(rig.press(Key::ArrowUp, Modifiers::NONE).1, BASS, "Up stops at the first row");

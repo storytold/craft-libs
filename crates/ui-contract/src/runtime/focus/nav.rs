@@ -1030,8 +1030,20 @@ fn cycle(entries: &[Entry], current: Option<&StopRec>, top: Option<Id>, forward:
 pub(super) fn order_regions(state: &mut State) -> Option<usize> {
     let (scope, first) = state.open.last().copied()?;
     let body_end = state.body_end.remove(&scope);
-    let (body, _) = state.body_from.remove(&scope)?;
+    let (body, owner) = state.body_from.remove(&scope)?;
     if state.scopes.get(&scope).is_some_and(|rec| rec.policy.kind == ScopeKind::Pane && rec.entering.is_none()) {
+        // A pane a popup or a dialog shows (a dock group in an iconic column's flyout) is that layer's body where the
+        // layer passed its body on and marked none: the layer opens on the pane's body, not on its header.
+        let around = state.open.iter().rev().nth(1).map(|(around, _)| *around);
+        if let Some(around) = around
+            && !state.body_from.contains_key(&around)
+            && state.scopes.get(&around).is_some_and(|rec| matches!(rec.policy.kind, ScopeKind::Popup | ScopeKind::Dialog))
+        {
+            state.body_from.insert(around, (body, owner));
+            if let Some(end) = body_end {
+                state.body_end.insert(around, end);
+            }
+        }
         return None;
     }
     let end = state.stops.len();

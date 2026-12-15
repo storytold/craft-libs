@@ -259,6 +259,19 @@ impl Request {
             self.step(Modifiers::NONE, []);
         }
     }
+
+    /// Returns the modifiers to none in the last step, after its events, when the request leaves nothing held.
+    fn release_mods_with_last_step(&mut self) {
+        if self.held.holds() || self.held.mods == Modifiers::NONE {
+            return;
+        }
+        let released = modifiers_changed(Modifiers::NONE);
+        self.held.mods = Modifiers::NONE;
+        match self.steps.last_mut() {
+            Some(step) => step.events.push(released),
+            None => self.steps.push(Step::from(vec![released])),
+        }
+    }
 }
 
 /// The egui button for `button`; none for a button egui has no counterpart for.
@@ -567,15 +580,16 @@ pub(crate) fn inject_click(ctx: &Context, viewport: ViewportId, at: Pos2, button
     });
 }
 
-/// Queues `key` pressed with `mods` held. Without `hold` it is released in the next step and the modifiers with
-/// it; with `hold` both stay down until a release.
+/// Queues `key` pressed with `mods` held. Without `hold` it is released in the next step, and the modifiers in that
+/// same step after it when nothing else stays down, as a quick chord lets go of them: a chord takes two passes, so
+/// chords sent one after another each arrive in their own pair of frames. With `hold` both stay down until a release.
 pub(crate) fn inject_key(ctx: &Context, viewport: ViewportId, key: Key, mods: Mods, hold: bool) {
     let (key, mods) = Chord::new(mods, key).to_egui_input(craft_keymap::egui::platform(ctx));
     queue(ctx, viewport, |request| {
         request.step(mods, [key_press(key, mods)]);
         if !hold {
             request.step(mods, [key_release(key, mods)]);
-            request.release_mods_unless_holding();
+            request.release_mods_with_last_step();
         }
     });
 }

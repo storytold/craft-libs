@@ -1471,7 +1471,12 @@ impl<'a> ClipLane<'a> {
         }
         if self.tool.works_lines() {
             for (owner, info, band) in self.value_lines(&geometry) {
-                ValueLine::new(owner, info, band).tool(self.line_tool).parts(axis, &look.lines, self.tool.adds_keys(), cx);
+                // A clip's line shows the clip's hint, as production's hint showed anywhere over the clip.
+                let hint = match owner {
+                    LineOwner::Clip(clip) => self.hints.and_then(|hints| hints(clip)),
+                    LineOwner::Track(_) | LineOwner::Strip => None,
+                };
+                ValueLine::new(owner, info, band).tool(self.line_tool).hint(hint).parts(axis, &look.lines, self.tool.adds_keys(), cx);
             }
         }
         if !self.transitions.is_empty() {
@@ -1758,9 +1763,22 @@ impl<'a> ClipLane<'a> {
             return;
         }
         for (owner, info, band) in self.value_lines(geometry) {
-            let line = ValueLine::new(owner, info, band).tool(self.line_tool).update(axis, &look.lines, self.tool.adds_keys(), cx);
+            let mut value_line = ValueLine::new(owner, info, band).tool(self.line_tool);
+            let line = value_line.update(axis, &look.lines, self.tool.adds_keys(), cx);
             if events.line.is_none() {
                 events.line = line.edit.map(|edit| (owner, edit));
+            }
+            // An adding tool's click on a clip's body that its line's parts left to the clip adds a key there, at the
+            // top level on the name band above the line, as production's click anywhere on an automation clip did.
+            if events.line.is_none()
+                && self.tool.adds_keys()
+                && let LineOwner::Clip(clip) = owner
+                && let Some(press) = cx.part_if_declared(CLIP.at(clip.0)).map(|result| result.press)
+                && let PressPhase::Release { start, click: true, .. } = press.phase
+                && start.button == PointerButton::Primary
+                && start.clicks < 2
+            {
+                events.line = Some((owner, value_line.add_at(axis, start.origin)));
             }
             if events.line_select.is_none() {
                 events.line_select = line.select.map(|change| (owner, change));
@@ -1779,6 +1797,16 @@ impl<'a> ClipLane<'a> {
                 let (change, unlinked) = geometry.pick(clip, mods);
                 events.select = change;
                 events.unlinked = unlinked;
+            }
+            // A double press on a clip's line opens the clip, as one on its body does; on a track's line, the clip under it.
+            if events.open.is_none()
+                && let Some(at) = line.opened
+            {
+                events.open = match owner {
+                    LineOwner::Clip(clip) => Some(clip),
+                    LineOwner::Track(_) => geometry.clip_at(at.x),
+                    LineOwner::Strip => None,
+                };
             }
             if events.context.is_none()
                 && let Some((at, rect, pointer)) = line.context
