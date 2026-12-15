@@ -36,7 +36,7 @@ mod rule;
 mod value;
 
 pub use rule::NumberStepper;
-pub(crate) use rule::{MOST_WHEEL_NOTCHES, walk_notches};
+pub(crate) use rule::{MOST_WHEEL_NOTCHES, ladder_steps, walk_notches};
 use rule::{Rule, Ruled, in_f32_range, key_scale, round_to, truncate_toward};
 pub use value::{NamedOr, NumberName, NumberOutput, NumberPick, NumberValue, RangeAlert};
 
@@ -417,6 +417,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// The most decimals shown without trailing zeroes when the field has no codec or fixed precision, capped at 12.
     #[prop]
     max_decimals: Option<usize>,
+    /// The most decimals shown without trailing zeros, capped at 12. Steps keep using the field's regular precision.
+    #[prop]
+    display_max_decimals: Option<usize>,
     /// The lengths a length field keeps and shows (`NumberField::length`).
     lengths: Option<LengthUnits>,
     /// How many shown units make one stored unit, read from the env in measure and parts; 1 for a plain field.
@@ -534,6 +537,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             whole_percent_typing: false,
             name_number: None,
             max_decimals: None,
+            display_max_decimals: None,
             lengths: None,
             scale: 1.0,
             look: NumberLook::Centred,
@@ -812,8 +816,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// The decimals a percent field writes in full when the caller sets none of its own: one at the standard precision
     /// ("100.0%"), none at the measured and hundredths precisions ("100%") or for a field whose committed values carry
     /// none (`commit_decimals(0)`).
-    fn percent_decimals(&self) -> Option<usize> {
-        (self.is_percent() && self.fixed_decimals.is_none() && self.max_decimals.is_none()).then(|| match self.precision {
+    fn percent_decimals(&self, max_decimals: Option<usize>) -> Option<usize> {
+        (self.is_percent() && self.fixed_decimals.is_none() && max_decimals.is_none()).then(|| match self.precision {
             NumberPrecision::Standard | NumberPrecision::Stepped => self.commit_places().unwrap_or(1).min(1),
             NumberPrecision::Measured | NumberPrecision::Hundredths => 0,
         })
@@ -821,8 +825,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     /// The decimals a field writes in full at the stepped precision: its step's, when it has a step and no codec, fixed
     /// or maximum decimals of its own.
-    fn step_decimals(&self) -> Option<usize> {
-        let own = self.codec.is_some() || self.fixed_decimals.is_some() || self.max_decimals.is_some();
+    fn step_decimals(&self, max_decimals: Option<usize>) -> Option<usize> {
+        let own = self.codec.is_some() || self.fixed_decimals.is_some() || max_decimals.is_some();
         match (self.precision, self.step) {
             (NumberPrecision::Stepped, Some(step)) if !own => Some(decimals_for_step(step).min(12)),
             _ => None,
@@ -857,21 +861,26 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 Some(lengths) => units.length_reader(lengths),
                 None => units.reader(self.unit_kind),
             };
-            let codec = NumberCodec::new(reader, self.decimals());
-            if self.fixed_decimals.is_some() || self.step_decimals().is_some() || self.percent_decimals().is_some() { codec.fixed() } else { codec }
+            let max_decimals = self.display_max_decimals.or(self.max_decimals);
+            let codec = NumberCodec::new(reader, *self.shown_decimals(max_decimals).end());
+            if self.fixed_decimals.is_some() || self.step_decimals(max_decimals).is_some() || self.percent_decimals(max_decimals).is_some() {
+                codec.fixed()
+            } else {
+                codec
+            }
         })
     }
 
     /// The decimals the field shows: its codec's (all of them at the stepped precision), fixed or maximum precision,
     /// its step's at the stepped precision, a percent field's own, else its unit kind's.
-    fn shown_decimals(&self) -> RangeInclusive<usize> {
-        if let Some(step) = self.step_decimals() {
+    fn shown_decimals(&self, max_decimals: Option<usize>) -> RangeInclusive<usize> {
+        if let Some(step) = self.step_decimals(max_decimals) {
             return step..=step;
         }
-        if let Some(percent) = self.percent_decimals() {
+        if let Some(percent) = self.percent_decimals(max_decimals) {
             return percent..=percent;
         }
-        match (&self.codec, self.fixed_decimals, self.max_decimals, self.unit_kind) {
+        match (&self.codec, self.fixed_decimals, max_decimals, self.unit_kind) {
             (Some(codec), _, _, _) if self.precision == NumberPrecision::Stepped => codec.least().unwrap_or(codec.decimals())..=codec.decimals(),
             (Some(codec), _, _, _) => 0..=codec.decimals(),
             (None, Some(fixed), _, _) => fixed..=fixed,
@@ -887,9 +896,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         }
     }
 
-    /// The most decimals the field writes.
+    /// The field's precision for steps, scrubs and write-back comparisons.
     fn decimals(&self) -> usize {
-        *self.shown_decimals().end()
+        *self.shown_decimals(self.max_decimals).end()
     }
 
     /// The names the presets list holds that a value of this type can be: the labels of its `Choice` rows.
@@ -1128,14 +1137,17 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// value, in shown units too.
     fn range_alert(&self, typed: f64, kept: Option<f64>) -> RangeAlert {
         let rule = self.rule();
+        let decimals = self.shown_decimals(self.display_max_decimals.or(self.max_decimals));
         RangeAlert {
             typed,
             kept: kept.unwrap_or_else(|| rule.settle(typed)),
             range: rule.bounds(),
-            whole: self.commit_places() == Some(0) || self.decimals() == 0,
+            // A whole number is asked for only when the field neither keeps nor shows a fraction: a display cap of
+            // its own (`display_max_decimals`) changes what the field shows, not the values it takes.
+            whole: self.commit_places() == Some(0) || (self.decimals() == 0 && *decimals.end() == 0),
             unit: self.unit.clone(),
             unit_kind: self.unit_kind,
-            decimals: self.shown_decimals(),
+            decimals,
         }
     }
 }
