@@ -185,9 +185,8 @@ pub struct TabStyle {
     /// of the surface.
     pill: Option<Pill>,
     close_side: CloseSide,
-    /// The close glyph's side and its ink at rest and under the pointer under [`TabCloseLook::Glyph`]; none for the icon
-    /// button.
-    close_glyph: Option<(f32, StyleColor, StyleColor)>,
+    /// The close glyph's side and its ink at rest, under the pointer and disabled; none for the icon button.
+    close_glyph: Option<(f32, StyleColor, StyleColor, StyleColor)>,
     sizes: Sizes,
     /// Document tabs in [`DocumentTabLook::Shrinking`](super::DocumentTabLook::Shrinking): a name capped at
     /// `MAX_NAME_DIGITS` digits' width, a readable prefix at their least, and the marker dot for a modified tab.
@@ -615,7 +614,8 @@ impl Component for Tab<'_> {
             divider: key.kind.trailing_divider() && !bare_underlined,
             pill,
             close_side: close_side(cx.os, cx.direction.is_rtl()),
-            close_glyph: (cx.env::<TabCloseLook>() == TabCloseLook::Glyph).then(|| (size.icon.sm, c(colors.text.muted), c(colors.text.normal))),
+            close_glyph: (cx.env::<TabCloseLook>() == TabCloseLook::Glyph)
+                .then(|| (size.icon.sm, c(colors.text.muted), c(colors.text.normal), disabled)),
             sizes,
             shrinking,
             clips: key.kind == TabKind::Panel && key.panel_look.clips_label(),
@@ -792,9 +792,18 @@ impl Component for Tab<'_> {
             }
             ui.draw().icon(at, icon);
         }
-        if let (Some(at), Some((side, rest, hover))) = (placed.close, style.close_glyph) {
+        if let (Some(at), Some((side, rest, hover, disabled))) = (placed.close, style.close_glyph) {
             let mut glyph = IconSpec::from(IconId::new("close"));
-            glyph.color = Some(if cx.part_if_declared(CLOSE).is_some_and(|result| result.hovered) { hover } else { rest });
+            let part = cx.part_if_declared(CLOSE);
+            let hovered = part.as_ref().is_some_and(|result| result.hovered);
+            let inactive = part.as_ref().is_some_and(|result| result.inactive);
+            glyph.color = Some(if inactive {
+                disabled
+            } else if hovered {
+                hover
+            } else {
+                rest
+            });
             ui.draw().icon(Rect::from_center_size(at.center(), Vec2::splat(side)), &glyph);
         } else if placed.close.is_some() {
             let words = cx.words::<TabWords>();
