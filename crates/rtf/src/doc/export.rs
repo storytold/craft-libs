@@ -173,8 +173,8 @@ impl Marker<'_> {
                         |(table, row, cell)| model::flow_paras_in_table_cell(self.doc, &q, opts, table, row, cell),
                     );
                     out.extend(paragraphs.into_iter().map(|mut fp| {
-                        if widow_off && fp.extra.is_none() {
-                            fp.extra = Some(Box::new(craft_wordmodel::props::ParaProps { widow_control: Some(false), ..Default::default() }));
+                        if widow_off {
+                            fp.extra.get_or_insert_with(Default::default).widow_control = Some(false);
                         }
                         FBlock::Para(fp)
                     }));
@@ -797,6 +797,11 @@ impl Writer {
         // The paragraph's own spacing and indents (as it resolves in its document) win over the
         // kind's: a later control word replaces an earlier one.
         out.push_str(&spacing_words(&p.spacing, p.rtl));
+        // No space between paragraphs of one style, which the style gives (a list item, a title):
+        // without it a reader shows the space after the writer's `\sa` between them.
+        if p.extra.as_ref().is_some_and(|x| x.contextual_spacing == Some(true)) {
+            out.push_str("\\contextualspace");
+        }
         out
     }
 

@@ -3155,3 +3155,16 @@ fn note_and_comment_table_cells_keep_table_spacing() {
     }
     assert!(paragraph_controls("Outside table").contains("\\sa160"), "{rtf}");
 }
+
+#[test]
+fn contextual_spacing_a_style_gives_is_saved() {
+    use craft_wordmodel::{CharProps, Paragraph, para_block};
+    let mut d = Document::new();
+    let mut item = Paragraph::with_text("item", CharProps::default());
+    item.props.style = Some("ListParagraph".into());
+    d.body = vec![para_block(item), para_block(Paragraph::with_text("other", CharProps::default()))];
+    let rtf = export(&d);
+    let line = |text: &str| rtf.lines().find(|l| l.contains(text)).unwrap_or_default().to_string();
+    assert!(line("item").contains("\\contextualspace"), "{rtf}");
+    assert!(!line("other").contains("\\contextualspace"), "{rtf}");
+}

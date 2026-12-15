@@ -771,6 +771,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, table: TableCtx<
     let (kind, list) = para_kind(doc, p);
     let list = flow_list(doc, kind, list, p, opts);
     let spacing = para_spacing(doc, p, list.is_some(), table, opts);
+    let contextual = opts.spacing && doc.styles.resolve_para_in(&p.props, table.para).contextual_spacing;
     let mut done: Vec<Para> = Vec::new();
     // A side of width 0 (a DOCX border without `w:sz`) is drawn at the thinnest line here: no
     // format below has a border that is drawn and still takes no room (storytold/wordcraft#5065).
@@ -799,6 +800,11 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, table: TableCtx<
         item: p.props.list_item.filter(|_| list.is_none()).map(|l| l.min(8)),
     };
     out.extra = flow_para_extra(doc, &p.props, opts);
+    // Contextual spacing the style gives is kept too: a format without the styles must say it, or
+    // its reader shows the space between items that the style hides.
+    if contextual {
+        out.extra.get_or_insert_with(Default::default).contextual_spacing = Some(true);
+    }
     let in_code = kind == Kind::Code;
     let mut k = 0usize;
     let mut control = OpenControl::default();
