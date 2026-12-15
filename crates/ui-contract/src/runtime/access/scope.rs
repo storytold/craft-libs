@@ -1,7 +1,7 @@
 //! The label scope (12.4): a container with a side label records the label's node, and the node-emitting
 //! components inside register with it. At the container's report step the runtime patches the nodes in the same
-//! frame. The merge rule uses the same path: a `Role::Merged` container's name, description and states go into the
-//! one child's node.
+//! frame. The merge rule uses the same path: a `Role::Merged` container's name, description and states go into its
+//! child's node when one is reported.
 
 use super::emit;
 use crate::runtime::egui::{access as adapter, memory as store};
@@ -804,7 +804,8 @@ pub(crate) fn finish(ctx: &Context, container: Id, merged: Option<Merged>) {
             }
         }
         Kind::Merge => {
-            debug_assert_eq!(scope.nodes.len(), 1, "a merged container shows exactly one component");
+            // The one child can be invisible and report no node.
+            debug_assert!(scope.nodes.len() <= 1, "a merged container can report at most one child node");
             if let (Some(merged), Some(child)) = (merged, scope.nodes.first()) {
                 let patch = merge_patch(child, &merged);
                 adapter::write_merge_patch(ctx, &patch);

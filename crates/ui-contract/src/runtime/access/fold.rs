@@ -80,30 +80,30 @@ pub(crate) fn take(ctx: &Context, owner: Id) -> Option<Folded> {
 
 #[cfg(all(feature = "testing", any(test, feature = "suite")))]
 pub(crate) mod tests {
-    use super::{Folded, offer, take};
+    use super::{Folded, offer, pass, store, sub, take};
     use crate::testing::{Frames, trial};
-    use egui::{Id, ViewportId};
+    use egui::ViewportId;
 
     /// An owner shown in another viewport cannot take an offer its previous viewport left behind.
     #[trial]
     fn an_offer_stays_in_its_viewports_pass() {
         let mut frames = Frames::new();
-        frames.ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
         let child = ViewportId::from_hash_of("fold child window");
-        let owner = Id::unique("fold owner");
-        let folded = Folded { inner: owner.with("inner"), value: None, disabled: false };
+        let owner = store::unique("fold owner");
+        let folded = Folded { inner: sub(owner, "inner"), value: None, disabled: false };
         let mut offered_at = None;
         frames.frame(Vec::new(), |ui| {
-            offered_at = Some(ui.ctx().cumulative_pass_nr());
+            offered_at = Some(pass::pass_nr(ui.ctx(), ViewportId::ROOT));
             offer(ui.ctx(), owner, folded.clone());
         });
         frames.frame_in_viewport(child, Vec::new(), |ui| {
             let ctx = ui.ctx();
-            assert_eq!(ctx.viewport_id(), child);
-            assert_eq!(Some(ctx.cumulative_pass_nr()), offered_at, "both viewports are on the same pass number");
+            assert_eq!(pass::current_viewport(ctx), child);
+            assert_eq!(Some(pass::pass_nr(ctx, child)), offered_at, "both viewports are on the same pass number");
             assert!(take(ctx, owner).is_none(), "the root viewport's offer is unavailable here");
             offer(ctx, owner, folded.clone());
             assert_eq!(take(ctx, owner), Some(folded.clone()), "the owner takes its own viewport's offer");
+            assert!(take(ctx, owner).is_none(), "an offer can only be taken once");
         });
         frames.frame(Vec::new(), |ui| {
             assert!(take(ui.ctx(), owner).is_none(), "the root viewport's earlier offer has expired");

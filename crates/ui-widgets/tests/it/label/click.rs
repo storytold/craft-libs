@@ -39,7 +39,7 @@ enum Body {
     ReadOnly,
     /// An editable number field, then a read-only one.
     EditableAndReadOnly,
-    /// An editable number field, then an invisible one with a disabled-reason tooltip that keeps its Tab stop.
+    /// An editable number field, then an invisible one with a disabled-reason tooltip.
     EditableAndInvisible,
     /// An enabled field whose text part is disabled.
     DisabledText,
@@ -309,6 +309,7 @@ fn a_pointer_click_on_a_label_focuses_one_enabled_control_with_or_without_access
                 trial.fixture.ctx().disable_accesskit();
             }
             trial.fixture.settle();
+            assert_eq!(trial.fixture.focused_stop(), None, "{body:?} leaves focus alone before a click with AccessKit {accesskit}");
             let pos = trial.painted_label();
             trial.fixture.click_at(pos).settle();
             let focused = trial.fixture.focused_stop().map(|(id, _)| id);
@@ -322,16 +323,27 @@ fn a_pointer_click_on_a_label_focuses_one_enabled_control_with_or_without_access
     }
 }
 
+#[trial]
+fn an_inspected_label_counts_only_its_visible_controls() {
+    for (body, offers_click) in [(Body::One { enabled: true }, true), (Body::EditableAndInvisible, true), (Body::Value, false)] {
+        assert_eq!(inspected_label_offers_click(body), Some(offers_click), "the inspected label's Click action for {body:?}");
+    }
+}
+
 /// With AccessKit off, an inspected label still excludes a folded control with a disabled text part.
 #[trial]
 fn an_inspected_label_has_no_target_for_a_folded_disabled_text_part() {
+    assert_eq!(inspected_label_offers_click(Body::Wrapper(Shown::DisabledText)), Some(false));
+}
+
+fn inspected_label_offers_click(body: Body) -> Option<bool> {
     let click = Rc::new(Cell::new(None));
     let seen = Rc::clone(&click);
     let mut fixture = Fixture::new(move |ui| {
-        let (field, recorded) = inspect::record(ui, Id::NULL.with("trial.inspect.disabled_text_label"), |ui| {
+        let (field, recorded) = inspect::record(ui, Id::NULL.with("trial.inspect.field_label"), |ui| {
             Field::new("Slides")
                 .show(ui, |ui, _| {
-                    Body::Wrapper(Shown::DisabledText).show(ui, &mut Some(INITIAL_VALUE));
+                    body.show(ui, &mut Some(INITIAL_VALUE));
                 })
                 .id
         });
@@ -344,7 +356,7 @@ fn an_inspected_label_has_no_target_for_a_folded_disabled_text_part() {
     });
     fixture.ctx().disable_accesskit();
     fixture.settle();
-    assert_eq!(click.get(), Some(false), "the inspected label records no Click for the disabled text part");
+    click.get()
 }
 
 #[trial]

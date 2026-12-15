@@ -939,7 +939,7 @@ fn place_root(p: &Pass<'_, '_, '_>, ui: &mut Ui, (at, place): (ShowAt, &Env), en
     (rect, held)
 }
 
-/// Creates the component's accessibility node and enters its enclosing label scope before any child `Ui` runs. Returns
+/// Creates the component's accessibility node and enters its enclosing scope before any child `Ui` runs. Returns
 /// whether it created the node and whether it entered a scope.
 fn create_node(ctx: &Context, ui: &Ui, id: Id, member: bool, role: Role, inert: bool) -> (bool, bool) {
     if !matches!(role, Role::Node(_)) {
@@ -948,8 +948,8 @@ fn create_node(ctx: &Context, ui: &Ui, id: Id, member: bool, role: Role, inert: 
     if member {
         access::register_parent(ctx, id, ui.unique_id());
     }
-    // Inside an inspected region the node is reported whether or not AccessKit runs, so its facts are recorded.
-    let created = access::create_node(ctx, id) || inspect::records_nodes(ui);
+    // An inspected region also records visible nodes when AccessKit is off.
+    let created = access::create_node(ctx, id) || (ui.is_visible() && inspect::records_nodes(ui));
     (created, (created || (!inert && ui.is_visible())) && scope::enter(ctx, id, created))
 }
 
