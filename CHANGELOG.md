@@ -16,6 +16,37 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Breaking: code that builds a `FlowOpts` with a struct literal that lists every field must add `spacing` or end the
   literal with `..Default::default()`. The ODT writer in `craft-odf` did the second.
 
+### craft-i18n: upper case that keeps Georgian as written
+
+- New `to_display_upper`, `str::to_uppercase` with Georgian left as written, and `Folder::to_upper` uses it. Unicode maps
+  Georgian Mkhedruli to Mtavruli, a display style that many Georgian fonts lack and draw as boxes. Section captions
+  (`TypeRole::SectionCaption`), overline and band section headings (`craft-ui-panels`, `craft-ui-contract`) and the
+  dock switcher's capitals use it, so a Georgian heading stays as written while other scripts become capitals.
+
+### craft-ui-contract: a layer that resizes by its corners only
+
+- New `Resize::corners_only` field and `Overlay::resize_corners_only`, off by default, so existing layers are
+  unchanged. With it on, only the corner grips of the resize edges stand: a popover with `RIGHT` and `BOTTOM` resizes
+  by its bottom right corner and not by either edge. Keyboard Size mode still moves the edges
+  (storytold/photocraft#19786).
+
+### craft-ui-widgets: semibold document tab titles can use the regular-width face
+
+- `TabTitleWidth`, an env value an app sets at its root, picks the face of a standard-size document tab's title under
+  `DocumentTabLook::Semibold`. The default, `Condensed`, keeps the tab-title family's condensed face where the font
+  stack has it. `Regular` draws the title and its `*` in the label's semibold face at the label's size, and the strip
+  widens the tabs to fit. An app can offer it as a preference. Large tabs and the other document tab looks are
+  unaffected.
+
+### A floating window answers a screenshot request
+
+- Repinned egui at `2bb73d8a200c75634e547460124e6ed1b280547f`, matching
+  `craft::egui_fork::REV`. With the wgpu renderer, a `ViewportCommand::Screenshot` sent to an immediate viewport is
+  answered, also when its window is minimized or covered, and a request that no paint could answer stays queued for the
+  next one (storytold/egui#121). Before, such a request could go unanswered, and a screenshot of a floating panel
+  waited until it timed out. The glow renderer is unchanged, and `ui.screenshot` in craft-automation still reports a
+  minimized window as an error. The winit pin does not change.
+
 ### craft-ui-widgets, craft-color-ui: a stroke ring's color stays outside its open middle
 
 - A ring well (a `Swatch` with `stroke()`, a `PaintChip` or a `SwatchPair` well with `ring(true)`) is drawn on whole
@@ -95,6 +126,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
   was left out. A number too long for its step stacks its characters closer, down to 0.8 of their size, and is left out
   only where it still does not fit. The top ruler shortens the tick that a long number reaches in the same way.
 - `TickRank::length` gives the length of a tick of a rank in a strip of a given depth.
+
+### craft-ui-contract, craft-window: a menu over a floating panel shows above it
+
+- A menu, list, flyout or other popup of the main window or a document window that a palette-level window (a floating
+  panel) would cover is also shown in an OS window above the palettes, at the same place. The palettes under it stay
+  shown: they no longer hide while the popup is open. The popup's input, focus and keys stay in its own window, which
+  gets the pointer events of the one above the palettes. A tooltip of such a popup shows above it too. Where the app
+  cannot place a window (Wayland), or the window does not open, the palettes under a popup of the main window hide
+  as before. They still hide under a modal layer of the main window. While the app does not have the focus, the popup
+  shows in its own window alone. On Windows it also does while it fades.
+- A dialog in a window of its own opens hidden while a palette stands above the ordinary windows, and shows once the
+  palettes are lowered. Its window also comes in front of a palette that opens or is lowered after it.
+- `craft_window::native::Hits::activates` says whether a press activates the window (`WM_MOUSEACTIVATE`). It answers
+  `true` unless an implementation overrides it.
 
 ### craft-ui-contract: redrawn Zoom, rotate and Hand pointers
 

@@ -3,8 +3,8 @@
 
 use super::kit::{Count, Dismissed, List, ROW_H, RowOut, Words};
 use craft_behavior::{
-    CancelReason, CellAt, CellRange, CellSelection, ColumnKey, EditEvent, EditEvents, GestureId, ItemSource, Mixed, PartKey, PressPhase, ScrollPos,
-    Selection, SelectionModel as _, Sense, SheetLayout, SpanLayout, keyed,
+    CancelReason, CellAt, CellRange, CellSelection, ColumnKey, DisplayOrder, EditEvent, EditEvents, GestureId, ItemSource, Mixed, PartKey,
+    PressPhase, ScrollPos, Selection, SelectionModel as _, Sense, SheetLayout, SizeHint, SpanLayout, keyed,
 };
 use craft_keymap::Mods;
 use craft_ui::contract::{
@@ -18,6 +18,7 @@ use craft_ui::testing::{Frames, input, pointer, trial};
 use craft_ui_test_kit::contract::PlainStyle;
 use egui::{Id, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 
 /// Places that differ by less are the same place: the rounding of the layout.
 const SAME: f32 = 0.5;
@@ -631,6 +632,81 @@ fn rows_of_different_measured_heights_place_and_hit_correctly() {
     assert_eq!(log.leads().last(), Some(&1), "the lower part of the tall row is the tall row");
     pointer::click(&mut frames, inside(2, 0.5), &mut show);
     assert_eq!(log.leads().last(), Some(&2));
+}
+
+#[trial]
+fn indexed_auto_rows_keep_their_heights_through_reordering_without_scanning_the_list() {
+    struct IndexedRows<'a> {
+        keys: &'a [usize],
+        positions: HashMap<usize, usize>,
+        key_reads: &'a Cell<usize>,
+        size_reads: &'a Cell<usize>,
+        revision: u64,
+    }
+
+    impl DisplayOrder<usize> for IndexedRows<'_> {
+        fn len(&self) -> usize {
+            self.keys.len()
+        }
+
+        fn key(&self, at: usize) -> usize {
+            self.key_reads.set(self.key_reads.get() + 1);
+            self.keys[at]
+        }
+
+        fn index_of(&self, key: &usize) -> Option<usize> {
+            self.positions.get(key).copied()
+        }
+
+        fn revision(&self) -> Option<u64> {
+            Some(self.revision)
+        }
+    }
+
+    impl ItemSource<usize> for IndexedRows<'_> {
+        fn indexed_auto_rows(&self) -> bool {
+            true
+        }
+
+        fn size_hint(&self, _: usize) -> SizeHint {
+            self.size_reads.set(self.size_reads.get() + 1);
+            SizeHint::Auto
+        }
+    }
+
+    let (key_reads, size_reads) = (Cell::new(0), Cell::new(0));
+    let revision = Cell::new(0);
+    let keys = RefCell::new((0..2_000).collect::<Vec<_>>());
+    let log = Log::new();
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let keys = keys.borrow();
+        let positions = keys.iter().copied().enumerate().map(|(at, key)| (key, at)).collect();
+        let source = IndexedRows { keys: &keys, positions, key_reads: &key_reads, size_reads: &size_reads, revision: revision.get() };
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let list = Probe::new(SelectMode::Single).auto().id_salt("indexed-rows");
+            log.take(list.show_items(ui, &source, &mut |key, _| ProbeRow::new(*key, log).tall_when(*key == 1)));
+        });
+    };
+    frames.idle(4, &mut show);
+    assert_eq!(log.rect(1).height(), ROW_H * TALL);
+    assert_eq!(log.rect(2).min.y, log.rect(1).max.y);
+    assert_eq!(size_reads.get(), 0, "indexed rows already declare that their heights are measured");
+    key_reads.set(0);
+    frames.idle(2, &mut show);
+    assert!(key_reads.get() < keys.borrow().len(), "measuring the viewport does not walk the full source");
+
+    keys.borrow_mut().swap(1, 2);
+    revision.set(1);
+    frames.idle(2, &mut show);
+    assert_eq!(log.rect(2).min.y, log.rect(0).max.y);
+    assert_eq!(log.rect(1).min.y, log.rect(2).max.y);
+    assert_eq!(log.rect(1).height(), ROW_H * TALL);
+
+    keys.borrow_mut().remove(2);
+    revision.set(2);
+    frames.idle(2, &mut show);
+    assert_eq!(log.rect(3).min.y, log.rect(2).max.y, "the removed height no longer affects the following row");
 }
 
 /// 17.3 step 9: when the lead's key leaves the source (deleted, or hidden by a filter), the lead moves to the key now

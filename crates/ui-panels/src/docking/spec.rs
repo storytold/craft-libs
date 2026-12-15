@@ -76,6 +76,7 @@ pub enum FlyoutHeight {
 #[non_exhaustive]
 pub struct DockGrid {
     widths: GridWidths,
+    rail: bool,
     /// The most columns the content fills, its cell count: more steps show it no wider.
     pub most: u16,
 }
@@ -93,17 +94,23 @@ enum GridWidths {
 impl DockGrid {
     /// A grid `first` wide at one column, `step` wider for each further column, up to `most` columns.
     pub const fn new(first: f32, step: f32, most: u16) -> Self {
-        DockGrid { widths: GridWidths::Content { first, step }, most }
+        DockGrid { widths: GridWidths::Content { first, step }, rail: false, most }
     }
 
     /// The grid of a tool rail of `cells` cells: a rail button and the control padding on both sides at one column,
     /// a button and the tight gap for each further column, in the style the dock shows it in.
     pub fn rail(cells: usize) -> Self {
-        DockGrid { widths: GridWidths::Rail(RailDensity::Regular), most: u16::try_from(cells).unwrap_or(u16::MAX).max(1) }
+        DockGrid { widths: GridWidths::Rail(RailDensity::Regular), rail: true, most: u16::try_from(cells).unwrap_or(u16::MAX).max(1) }
+    }
+
+    /// Whether the grid lays out a tool rail's icons, including after its widths are resolved.
+    pub(crate) fn is_rail(self) -> bool {
+        self.rail
     }
 
     /// A [`rail`](Self::rail) grid whose cells are the buttons of a rail at `density`, as the rail shows them
-    /// ([`ToolRail::density`](crate::rails::ToolRail::density)); a content grid is left as it is.
+    /// ([`ToolRail::density`](crate::rails::ToolRail::density)); a content grid or an already resolved rail is left as
+    /// it is. The grid keeps its rail identity.
     #[must_use]
     pub fn density(mut self, density: RailDensity) -> Self {
         if let GridWidths::Rail(at) = &mut self.widths {
@@ -112,13 +119,15 @@ impl DockGrid {
         self
     }
 
-    /// The grid with its widths in points: a [`rail`](Self::rail) grid takes the rail widths of `sizes`.
-    pub fn resolved(self, sizes: &DockSizes) -> Self {
-        match self.widths {
-            GridWidths::Content { .. } => self,
-            GridWidths::Rail(RailDensity::Regular) => DockGrid::new(sizes.rail_first, sizes.rail_step, self.most),
-            GridWidths::Rail(RailDensity::Dense) => DockGrid::new(sizes.dense_rail_first, sizes.dense_rail_step, self.most),
-        }
+    /// The grid with its widths in points: an unresolved [`rail`](Self::rail) grid takes the rail widths of `sizes`.
+    /// It keeps its rail identity, so the dock keeps a dragged panel's name off its icons.
+    pub fn resolved(mut self, sizes: &DockSizes) -> Self {
+        self.widths = match self.widths {
+            GridWidths::Content { .. } => self.widths,
+            GridWidths::Rail(RailDensity::Regular) => GridWidths::Content { first: sizes.rail_first, step: sizes.rail_step },
+            GridWidths::Rail(RailDensity::Dense) => GridWidths::Content { first: sizes.dense_rail_first, step: sizes.dense_rail_step },
+        };
+        self
     }
 
     /// The content's width at one column and the width each further column adds; zero for a rail grid not yet
@@ -333,6 +342,11 @@ impl PanelSpec {
             host_body: false,
             command_scope: None,
         }
+    }
+
+    /// The icon the panel shows in a collapsed column: its own, or the first letter of its name in a box.
+    pub(crate) fn column_icon(&self) -> IconSpec<'static> {
+        self.icon.clone().unwrap_or_else(|| IconSpec::initial(self.label.as_str()))
     }
 
     /// The command scope the panel's body is an instance of.

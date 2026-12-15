@@ -266,13 +266,9 @@ impl<V: NumberValue> Ruled<V> {
     pub(super) fn samples(&self, current: &V, fit: super::NumberFit) -> impl Iterator<Item = String> {
         let ranged = fit == super::NumberFit::Range && self.rule.low.is_finite() && self.rule.high.is_finite();
         let samples: Vec<String> = if current.named().is_none() && ranged {
-            // A field that rounds what it commits shows no more places than that.
+            // Cap ordinary samples at the commit precision. A display override keeps its own precision.
             let codec = self.decimals.map_or_else(|| self.inner.clone(), |places| self.inner.clone().at_most(places));
-            let (low, high) = (self.rule.low, self.rule.high);
-            let place = 10f64.powi(-i32::try_from(codec.decimals()).unwrap_or(i32::MAX));
-            let inside = |end: f64, other: f64| (codec.decimals() > 0 && (other - end).abs() >= place).then(|| end + place.copysign(other - end));
-            let written = |number: f64| self.written(codec.format(&Some(number)));
-            [Some(low), Some(high), inside(low, high), inside(high, low)].into_iter().flatten().map(written).collect()
+            codec.range_samples(&(self.rule.low..=self.rule.high)).map(|text| self.written(text)).collect()
         } else {
             vec![self.format(current)]
         };
@@ -322,12 +318,19 @@ impl<V: NumberValue> Ruled<V> {
             && matches!(self.inner.parse(self.unwritten(text), &None), Ok(Some(number)) if !(self.rule.low..=self.rule.high).contains(&number))
     }
 
-    /// `text` without the unit written around it, where it is there. A suffix that is only the end of a longer unit
-    /// stays ("30mm" in a field written "30 m" keeps its millimetres).
+    /// `text` without display-only affixes. Keep a suffix registered with the reader: removing it would turn an
+    /// explicit unit into the bare-number unit. A suffix that only ends a longer unit stays too ("30mm" keeps mm).
+    /// The affixes with no number between them are empty text.
     fn unwritten<'a>(&self, text: &'a str) -> &'a str {
         let Some((before, after)) = &self.affixes else { return text };
         let text = text.trim();
         let text = text.strip_prefix(before.trim()).unwrap_or(text);
+        if text.trim() == after.trim() {
+            return "";
+        }
+        if matches!(self.inner.reader().read_tagged(&format!("1 {}", after.trim()), None), Ok((_, Some(_)))) {
+            return text;
+        }
         match text.strip_suffix(after.trim()) {
             Some(rest) if !rest.ends_with(char::is_alphabetic) => rest,
             _ => text,
@@ -408,7 +411,13 @@ impl<V: NumberValue> Codec for Ruled<V> {
             Some(rest) if self.inner.writes_sign() || self.inner.reader().leading_plus_is_absolute() => rest,
             _ => text,
         };
-        !self.snap && !self.defer_plain && !self.mixed && is_plain(plain) && matches!(self.inner.parse(text, &None), Ok(Some(_)))
+        // Cleared text waits for the commit, also where the codec reads it as a number (`NumberCodec::empty_as`).
+        !self.snap
+            && !self.defer_plain
+            && !self.mixed
+            && !text.trim().is_empty()
+            && is_plain(plain)
+            && matches!(self.inner.parse(text, &None), Ok(Some(_)))
     }
 
     fn is_blank(&self, text: &str) -> bool {

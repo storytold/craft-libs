@@ -60,8 +60,8 @@ pub enum RowPreview {
     /// The text in a badge by the pointer.
     #[default]
     Badge,
-    /// The text inside the region a drop would take, where the target marks one ([`DragPreview::Named`]); nothing
-    /// by the pointer.
+    /// The text on a chip inside the region a drop would take, or beside it, where the target marks one
+    /// ([`DragPreview::Named`]); nothing without a mark.
     ///
     /// [`DragPreview::Named`]: crate::runtime::drag::DragPreview::Named
     Named,
@@ -373,6 +373,8 @@ pub struct CollectionProps {
     /// The docked scroll bar always shows, and dragging an end of its thumb zooms the rows: the collection reports
     /// [`CollectionEvent::BarZoom`](super::CollectionEvent::BarZoom), and the app makes its rows taller or shorter by it.
     pub bar_zooms: bool,
+    /// Reset the collection's unbound scroll when its containing overlay opens.
+    pub reset_scroll_on_open: bool,
 }
 
 type Payload = Arc<dyn Any + Send + Sync>;
@@ -493,6 +495,7 @@ impl CollectionProps {
             lead_room: false,
             docked_bar: false,
             bar_zooms: false,
+            reset_scroll_on_open: false,
         }
     }
 

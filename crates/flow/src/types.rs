@@ -491,6 +491,8 @@ pub struct FlowOpts {
     /// paragraph leaves its indents to the list), for a format that doesn't carry the document's
     /// styles. Otherwise it holds only what the paragraph sets itself.
     pub spacing: bool,
+    /// Resolve table-cell paragraphs' vertical margins when keeping cell formatting.
+    pub cell_paragraph_margins: bool,
     /// Lists with their identity and labels ([`ListInfo::list`], [`ListInfo::label`]; otherwise
     /// consecutive items form one list in the default look of its kind).
     pub lists: bool,

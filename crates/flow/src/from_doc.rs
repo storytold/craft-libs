@@ -1244,13 +1244,15 @@ fn styled_cell(t: &Table, style: Option<&craft_wordmodel::styles::TableStyleProp
 
 /// `blocks` with what a table style's character and paragraph formatting changes (see
 /// [`craft_wordmodel::styles::StyleSheet::table_para_patch`]) stated on each paragraph and run.
-fn with_cell_text(doc: &Document, blocks: &Blocks, chr: &CharProps, align: Option<craft_wordmodel::Align>, para: &ParaProps) -> Blocks {
-    if chr.is_empty() && align.is_none() && para.is_empty() {
+fn with_cell_text(doc: &Document, blocks: &Blocks, styled: &StyledCell, margins: bool) -> Blocks {
+    let StyledCell { chr, align, para, .. } = styled;
+    if chr.is_empty() && align.is_none() && para.is_empty() && !margins {
         return blocks.clone();
     }
     blocks
         .iter()
-        .map(|b| match &**b {
+        .enumerate()
+        .map(|(index, b)| match &**b {
             Block::Para(p) => {
                 let mut p = p.clone();
                 let pstyle = p.props.style.clone();
@@ -1273,6 +1275,14 @@ fn with_cell_text(doc: &Document, blocks: &Blocks, chr: &CharProps, align: Optio
                     props.list_item = p.props.list_item;
                     p.props = props;
                 }
+                if margins {
+                    let resolved = doc.styles.resolve_para(&p.props);
+                    // Word suppresses automatic spacing at the first and last blocks of each cell.
+                    p.props.space_before = Some(if resolved.before_auto && index == 0 { 0.0 } else { resolved.space_before });
+                    p.props.space_after = Some(if resolved.after_auto && index + 1 == blocks.len() { 0.0 } else { resolved.space_after });
+                    // The style's or the document default's line spacing, as the margins are.
+                    p.props.line_spacing = Some(resolved.line_spacing);
+                }
                 Arc::new(Block::Para(p))
             }
             _ => b.clone(),
@@ -1285,7 +1295,7 @@ fn flow_table(doc: &Document, t: &Table, depth: usize, tracked: FlowOpts, links:
     // Formats that keep cell formatting get the table style's and the table's borders cell by cell.
     let style = t.props.style.as_deref().and_then(|id| doc.styles.table_style(id));
     let table_para = style.as_ref().map(|s| s.para.clone());
-    let bake = tracked.paras;
+    let bake = tracked.paras || tracked.cell_paragraph_margins;
     let ncols =
         t.rows.iter().map(|r| r.first_grid() + r.cells.iter().map(|c| c.span()).sum::<usize>() + r.grid_after()).max().unwrap_or(0).max(t.grid.len());
     for (ri, r) in t.rows.iter().enumerate() {
@@ -1313,7 +1323,7 @@ fn flow_table(doc: &Document, t: &Table, depth: usize, tracked: FlowOpts, links:
             let blocks = match &styled {
                 Some(st) => {
                     let ctx = TableCtx { para: table_para.as_ref(), chr: (!st.chr.is_empty()).then_some(&st.chr) };
-                    flow_blocks(doc, &with_cell_text(doc, &c.blocks, &st.chr, st.align, &st.para), depth + 1, tracked, ctx, links)
+                    flow_blocks(doc, &with_cell_text(doc, &c.blocks, st, tracked.cell_paragraph_margins), depth + 1, tracked, ctx, links)
                 }
                 None => {
                     let cell_chr = tracked.spacing.then(|| cell_table_chr(t, style.as_ref(), (ri, ci), ncols)).flatten();

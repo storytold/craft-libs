@@ -272,7 +272,8 @@ impl Pointer for CxCore<'_> {
         let op = drag::current_operation(&self.ctx, craft_behavior::CopyKeys::Alt);
         let drop = target.accept(&payload, op)?;
         let reach = drag::TargetReach { window: true, under_modal: target.under_modal() };
-        drag::register(&self.ctx, (self.id, ordinal), self.response.layer_id, target.mark(&drop), op, self.env.shared_tokens(), reach);
+        let shown = drag::Marked { mark: target.mark(&drop), beside: None };
+        drag::register(&self.ctx, (self.id, ordinal), self.response.layer_id, shown, op, self.env.shared_tokens(), reach);
         drag::take_drop(&self.ctx, self.id, ordinal, op, TypeId::of::<P>()).then_some(drop)
     }
 
@@ -289,6 +290,12 @@ impl Pointer for CxCore<'_> {
 }
 
 impl CxCore<'_> {
+    /// Whether the held press that opened this component's popup is over the visible part of the component.
+    pub fn opening_drag_over(&self) -> bool {
+        let screen = areas::layer_to_screen(&self.ctx, self.response.layer_id) * self.visible;
+        crate::contract::steps::takes_activation(self.resolved) && crate::runtime::overlay::opening_drag_inside(&self.ctx, screen)
+    }
+
     /// The active drag payload whose type is `payload` and the pointer in this component's egui layer space.
     pub(crate) fn dragging_of(&self, payload: TypeId) -> Option<(Arc<dyn Any + Send + Sync>, Pos2)> {
         let (payload, at) = drag::dragging_of(&self.ctx, payload)?;

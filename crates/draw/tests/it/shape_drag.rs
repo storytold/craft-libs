@@ -156,6 +156,23 @@ fn a_shift_line_snaps_to_the_axis_or_the_diagonal_and_commits_what_it_proposed()
     assert_eq!(shapes.proposed(), shapes.committed());
 }
 
+/// The Line takes the options' weight as it is, down to 0 (a line only its stroke shows); a negative weight is 0.
+#[trial]
+fn a_line_drag_keeps_a_weight_below_one_and_a_weight_of_zero() {
+    let weight_of = |weight: f64| {
+        let mut shapes = Shapes::new(ShapeDragOptions::new(ShapeKind::Line).line_weight(weight));
+        shapes.drag(PRESS, PRESS + Vec2::new(60.0, 0.0), Modifiers::NONE);
+        match shapes.committed() {
+            Some(ShapeGeometry::Line { weight, .. }) => weight,
+            other => panic!("a line: {other:?}"),
+        }
+    };
+    assert_eq!(weight_of(0.0), 0.0, "a weight of 0 draws no bar");
+    assert_eq!(weight_of(0.5), 0.5);
+    assert_eq!(weight_of(-3.0), 0.0);
+    assert_eq!(weight_of(12.0), 12.0);
+}
+
 /// ⇧ squares the box from the drag's shorter side, ⇧⌥ from the press as the centre; an Ellipse becomes a circle.
 #[trial]
 fn shift_squares_the_box_from_the_shorter_side() {
@@ -385,6 +402,31 @@ fn create_shape_alerts_once_for_a_size_typed_past_its_range() {
         assert_eq!(width_now(&host), Some(500.0));
         assert!(take(&host).is_none(), "{kind:?}: a width in range raises no alert");
     }
+}
+
+/// A width typed past its range and committed with Enter, which also accepts the dialog in that pass, keeps the
+/// dialog open with the clamped width and its range alert, as Tab before OK does (#4162); the next Enter answers
+/// the clamped width.
+#[trial]
+fn create_shape_enter_on_a_size_past_its_range_keeps_the_dialog_open_with_its_alert() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(egui::Vec2::new(1200.0, 900.0));
+    let options = CreateShapeOptions::initial(ShapeKind::Rectangle, Point::new(10.0, 20.0)).recalled();
+    host.borrow_mut().open(CreateShapeDialog::new(options).alert_title("PhotoCraft"));
+    fixture.settle();
+    let width =
+        fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|field| fixture.tree().name_of(field.node) == Some("Width")).expect("the Width field");
+    fixture.click(&width).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("400000");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(host.borrow_mut().take::<CreateShapeDialog>().is_none(), "the dialog gives no answer while its alert is pending");
+    let open = host.borrow_mut().get_mut::<CreateShapeDialog>().map(|dialog| (dialog.options().size.0, dialog.take_range_alert().is_some()));
+    assert_eq!(open, Some((300_000.0, true)), "the open dialog keeps the end of the range and its range alert");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let Some(DialogResult::Ok(shape)) = host.borrow_mut().take::<CreateShapeDialog>() else { panic!("the next Enter answers the shape") };
+    assert!(shape.geometry.bounds().width() > 400.0, "the answer carries the clamped width");
 }
 
 /// The dialog of `kind` at (10, 20) whose Width takes 0.
