@@ -705,8 +705,18 @@ impl Component for ListRow<'_> {
             if let Some(slot) = placed.marker {
                 draw_clip_arrow(&draw, slot, rtl, ink);
             }
-            if let (Some(slot), Some(true)) = (placed.check, self.check) {
-                draw.stroke(&glyph::check(Rect::from_center_size(slot.center(), Vec2::splat(sizes.icon))), StrokeWidth::Medium, ink);
+            if let (Some(slot), Some(on)) = (placed.check, self.check) {
+                let square = Rect::from_center_size(slot.center(), Vec2::splat(sizes.icon));
+                // A radio list (`ChosenOption::Radio`) marks every option, the chosen one's ring filled, as a menu's
+                // radio rows do; else the chosen option alone shows the check.
+                if cx.env.get::<super::ChosenOption>() == super::ChosenOption::Radio {
+                    if on {
+                        draw.fill(&glyph::ring(square.center(), sizes.icon), ink);
+                    }
+                    draw.stroke(&glyph::ring(square.center(), sizes.icon), StrokeWidth::Thin, ink);
+                } else if on {
+                    draw.stroke(&glyph::check(square), StrokeWidth::Medium, ink);
+                }
             }
             if let Some(slot) = placed.icon
                 && let Some(icon) = self.icon.as_mut()
