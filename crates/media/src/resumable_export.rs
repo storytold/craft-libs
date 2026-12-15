@@ -17,11 +17,15 @@
 use std::fmt;
 use std::fs;
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Checkpoint file name inside the session directory.
 pub const CHECKPOINT_FILE_NAME: &str = "checkpoint.json";
-/// Directory holding the committed segment files, inside the session directory.
+/// Directory holding the committed segment files for a [`CHECKPOINT_FILE_NAME`] checkpoint,
+/// inside the session directory. A checkpoint at any other path gets a directory bound to its
+/// file name, so sessions sharing a directory cannot clear each other's segments.
 pub const SEGMENTS_DIR_NAME: &str = "segments";
 /// The checkpoint schema version this build writes and reads.
 pub const CHECKPOINT_VERSION: u32 = 1;
@@ -139,9 +143,10 @@ impl ExportCheckpoint {
     }
 
     /// The index the next committed segment must carry, or `None` before the first segment (whose
-    /// index establishes the base of the sequence).
+    /// index establishes the base of the sequence) and after a segment at `u64::MAX` (which has no
+    /// successor and must never be reused).
     pub fn next_segment_index(&self) -> Option<u64> {
-        self.segments.last().map(|s| s.index.saturating_add(1))
+        self.segments.last().and_then(|s| s.index.checked_add(1))
     }
 
     /// The presentation time the next segment must start at, or `None` before the first segment.
@@ -190,7 +195,7 @@ impl ExportCheckpoint {
         }
         for w in self.segments.windows(2) {
             let (a, b) = (w[0], w[1]);
-            if b.index != a.index.saturating_add(1) {
+            if a.index.checked_add(1) != Some(b.index) {
                 return Err(Error::Invalid("segment indices are not consecutive".into()));
             }
             if b.pts.start != a.pts.end {
@@ -295,11 +300,6 @@ impl<'a> Parser<'a> {
             return Err(Error::Invalid("empty checkpoint object".into()));
         }
         loop {
-            if version.is_some() && segments.is_some() {
-                // Both fields read; only the closing brace may follow.
-                self.eat(b'}')?;
-                break;
-            }
             if self.eat_str("\"version\"").is_ok() {
                 if version.is_some() {
                     return Err(Error::Invalid("duplicate version".into()));
@@ -359,18 +359,33 @@ impl<'a> Parser<'a> {
         self.eat(b'{')?;
         loop {
             if self.eat_str("\"index\"").is_ok() {
+                if index.is_some() {
+                    return Err(Error::Invalid("duplicate segment index".into()));
+                }
                 self.eat(b':')?;
                 index = Some(self.u64_field()?);
             } else if self.eat_str("\"pts_start\"").is_ok() {
+                if pts_start.is_some() {
+                    return Err(Error::Invalid("duplicate segment pts_start".into()));
+                }
                 self.eat(b':')?;
                 pts_start = Some(self.i64_field()?);
             } else if self.eat_str("\"pts_end\"").is_ok() {
+                if pts_end.is_some() {
+                    return Err(Error::Invalid("duplicate segment pts_end".into()));
+                }
                 self.eat(b':')?;
                 pts_end = Some(self.i64_field()?);
             } else if self.eat_str("\"byte_len\"").is_ok() {
+                if byte_len.is_some() {
+                    return Err(Error::Invalid("duplicate segment byte_len".into()));
+                }
                 self.eat(b':')?;
                 byte_len = Some(self.u64_field()?);
             } else if self.eat_str("\"checksum\"").is_ok() {
+                if checksum.is_some() {
+                    return Err(Error::Invalid("duplicate segment checksum".into()));
+                }
                 self.eat(b':')?;
                 checksum = Some(self.u64_field()?);
             } else {
@@ -414,13 +429,39 @@ fn segment_file_name(index: u64) -> String {
     format!("seg-{index:020}.bin")
 }
 
-fn tmp_sibling(path: &Path) -> PathBuf {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    path.with_file_name(format!("{name}.tmp"))
+/// A failed atomic write, keeping whether the rename had already published the new bytes: after
+/// publication the on-disk state is the new one even when the directory sync that follows fails,
+/// so callers must not go on writing from the old in-memory state.
+struct AtomicWriteError {
+    error: Error,
+    published: bool,
 }
 
-/// Sync a directory so a rename inside it survives a crash (best effort off Unix).
+static STAGING_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Create a uniquely named staging file beside `dest` exclusively, so a pre-existing file at a
+/// predictable temporary name is never truncated. The caller owns the returned path and removes
+/// it (only that path) when the operation fails before the rename.
+fn create_staging_file(dest: &Path) -> Result<(PathBuf, fs::File)> {
+    let dir = dest.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+    let base: String = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".to_string()).chars().take(48).collect();
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    for _ in 0..128 {
+        let n = STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = dir.join(format!(".{base}.tmp-{}-{n}-{}-{}", std::process::id(), stamp.as_secs(), stamp.subsec_nanos()));
+        match fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
+            Ok(f) => return Ok((candidate, f)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(Error::Io(io::Error::new(io::ErrorKind::AlreadyExists, "could not create a unique staging file")))
+}
+
+/// Sync a directory so a rename inside it survives a crash (best effort off Unix). A bare file
+/// name has an empty parent, which means the current directory.
 fn sync_dir(dir: &Path) -> Result<()> {
+    let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
     #[cfg(unix)]
     {
         fs::File::open(dir)?.sync_all()?;
@@ -432,35 +473,131 @@ fn sync_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Write `bytes` to `path` through a temporary sibling, sync, and rename over `path`.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let tmp = tmp_sibling(path);
-    {
-        let mut f = fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
+/// Create `path` and any missing ancestors, syncing each newly created directory's parent entry:
+/// syncing a directory does not persist the entry that names it in its parent.
+fn ensure_dir_synced(path: &Path) -> Result<()> {
+    if path.as_os_str().is_empty() || path.is_dir() {
+        return Ok(());
     }
-    rename_over(&tmp, path)?;
-    if let Some(parent) = path.parent() {
-        sync_dir(parent)?;
+    let mut missing: Vec<PathBuf> = Vec::new();
+    let mut cur = Some(path);
+    while let Some(p) = cur {
+        if p.as_os_str().is_empty() || p.exists() {
+            break;
+        }
+        missing.push(p.to_path_buf());
+        cur = p.parent();
+    }
+    fs::create_dir_all(path)?;
+    for dir in missing.iter().rev() {
+        if let Some(parent) = dir.parent() {
+            sync_dir(parent)?;
+        }
     }
     Ok(())
 }
 
+/// Write `bytes` to `path` through an exclusive staging file, sync, and rename over `path`. A
+/// failed rename leaves the previous file at `path` untouched. A failed directory sync after the
+/// rename is reported with `published`, because the new bytes are already in place.
+fn write_atomic_inner(path: &Path, bytes: &[u8]) -> std::result::Result<(), AtomicWriteError> {
+    let (tmp, mut f) = create_staging_file(path).map_err(|error| AtomicWriteError { error, published: false })?;
+    let staged = (|| -> Result<()> {
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    drop(f);
+    if let Err(error) = staged {
+        let _ = fs::remove_file(&tmp);
+        return Err(AtomicWriteError { error, published: false });
+    }
+    if let Err(error) = rename_over(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(AtomicWriteError { error, published: false });
+    }
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    sync_dir(parent).map_err(|error| AtomicWriteError { error, published: true })?;
+    Ok(())
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_atomic_inner(path, bytes).map_err(|e| e.error)
+}
+
 fn rename_over(tmp: &Path, path: &Path) -> Result<()> {
-    match fs::rename(tmp, path) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            // Windows cannot rename over an existing file; fall back to remove + rename there.
-            if path.exists() {
-                let _ = fs::remove_file(path);
-                fs::rename(tmp, path)?;
-                Ok(())
-            } else {
-                Err(e.into())
+    // One rename: it replaces the destination where the platform allows it, and where it does
+    // not, the previous destination stays in place instead of being deleted ahead of a retry.
+    fs::rename(tmp, path)?;
+    Ok(())
+}
+
+/// The parent directory of a checkpoint path, `.` for a bare file name.
+fn checkpoint_parent(path: &Path) -> PathBuf {
+    path.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Lexically normalized absolute form of `path` (`.` and `..` resolved without touching disk).
+fn absolute_normalized_path(path: &Path) -> PathBuf {
+    let joined = if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join(path) };
+    let mut out = PathBuf::new();
+    for component in joined.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
             }
+            other => out.push(other.as_os_str()),
         }
     }
+    if out.as_os_str().is_empty() {
+        out.push(".");
+    }
+    out
+}
+
+/// `path` resolved through its longest existing ancestor, so aliases of a not-yet-created path
+/// still compare equal to the things they would name.
+fn resolved_path(path: &Path) -> PathBuf {
+    let absolute = absolute_normalized_path(path);
+    for ancestor in absolute.ancestors() {
+        if ancestor.exists() {
+            if let Ok(canonical) = fs::canonicalize(ancestor) {
+                return match absolute.strip_prefix(ancestor) {
+                    Ok(rest) => absolute_normalized_path(&canonical.join(rest)),
+                    Err(_) => absolute.clone(),
+                };
+            }
+            break;
+        }
+    }
+    absolute
+}
+
+/// The segments directory name bound to a checkpoint file: the ordinary `checkpoint.json` keeps
+/// [`SEGMENTS_DIR_NAME`], any other checkpoint name gets its own directory, so one session can
+/// never clear segments owned by a paused checkpoint at a different path.
+fn segments_dir_name_for(checkpoint_path: &Path) -> String {
+    let file_name = checkpoint_path.file_name();
+    if file_name.is_some_and(|n| n == CHECKPOINT_FILE_NAME) {
+        return SEGMENTS_DIR_NAME.to_string();
+    }
+    let raw = file_name.map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| checkpoint_path.to_string_lossy().into_owned());
+    let sanitized: String = raw.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '-' }).take(32).collect();
+    format!("segments-{sanitized}-{:016x}", segment_checksum(raw.as_bytes()))
+}
+
+fn segments_dir_for(work_dir: &Path, checkpoint_path: &Path) -> PathBuf {
+    work_dir.join(segments_dir_name_for(checkpoint_path))
+}
+
+/// Refuse a checkpoint this build would write but [`ExportCheckpoint::from_json`] would refuse
+/// as too large, before anything is written.
+fn ensure_checkpoint_within_limit(checkpoint: &ExportCheckpoint, limit: u64) -> Result<()> {
+    if checkpoint.to_json().len() as u64 > limit {
+        return Err(Error::Invalid("checkpoint would exceed the largest journal a resume can reopen".into()));
+    }
+    Ok(())
 }
 
 fn file_checksum(path: &Path) -> Result<(u64, u64)> {
@@ -492,6 +629,10 @@ pub struct ResumableExportSession {
     work_dir: PathBuf,
     checkpoint_path: PathBuf,
     checkpoint: ExportCheckpoint,
+    /// A checkpoint rename published new bytes but its directory sync failed, so the on-disk
+    /// journal and this in-memory one may disagree; the session must not write again. Dropping
+    /// it and resuming reconciles from whatever the checkpoint file now holds.
+    durability_uncertain: bool,
 }
 
 impl ResumableExportSession {
@@ -503,19 +644,27 @@ impl ResumableExportSession {
         Self::create_at(work_dir.clone(), work_dir.join(CHECKPOINT_FILE_NAME))
     }
 
-    /// Like [`create`](Self::create), with an explicit checkpoint path (its parent is the session
-    /// directory the segment files live in).
+    /// Like [`create`](Self::create), with an explicit checkpoint path. The checkpoint's parent
+    /// is the authoritative session directory (it is what [`resume`](Self::resume) derives), so
+    /// `work_dir` must be that same directory; a different one is refused before anything is
+    /// created or deleted.
     pub fn create_at(work_dir: impl AsRef<Path>, checkpoint_path: impl AsRef<Path>) -> Result<Self> {
         let work_dir = work_dir.as_ref().to_path_buf();
         let checkpoint_path = checkpoint_path.as_ref().to_path_buf();
+        if resolved_path(&work_dir) != resolved_path(&checkpoint_parent(&checkpoint_path)) {
+            return invalid("the checkpoint parent must be the session directory; resume derives it from the checkpoint path".to_string());
+        }
         if checkpoint_path.exists() {
             return invalid("a checkpoint already exists there; resume it instead of creating over it".to_string());
         }
-        fs::create_dir_all(work_dir.join(SEGMENTS_DIR_NAME))?;
+        let segments_dir = segments_dir_for(&work_dir, &checkpoint_path);
+        ensure_dir_synced(&segments_dir)?;
         // Orphan segment files from a crash before the first checkpoint were never committed;
-        // start from an empty segments directory.
-        clear_segment_files(&work_dir.join(SEGMENTS_DIR_NAME))?;
-        let session = Self { work_dir, checkpoint_path, checkpoint: ExportCheckpoint::empty() };
+        // start from an empty segments directory. The directory is bound to this checkpoint
+        // path, and that checkpoint does not exist yet, so these files cannot belong to a
+        // paused session at another checkpoint path.
+        clear_segment_files(&segments_dir)?;
+        let session = Self { work_dir, checkpoint_path, checkpoint: ExportCheckpoint::empty(), durability_uncertain: false };
         session.write_checkpoint(&session.checkpoint)?;
         Ok(session)
     }
@@ -530,19 +679,21 @@ impl ResumableExportSession {
     /// silent reset to zero.
     pub fn resume(checkpoint_path: impl AsRef<Path>) -> Result<Self> {
         let checkpoint_path = checkpoint_path.as_ref().to_path_buf();
-        let work_dir = checkpoint_path.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+        let work_dir = checkpoint_parent(&checkpoint_path);
         let text = read_checkpoint(&checkpoint_path)?;
         let mut checkpoint = ExportCheckpoint::from_json(&text)?;
-        let segments_dir = work_dir.join(SEGMENTS_DIR_NAME);
-        clear_tmp_files(&segments_dir);
-        // Longest valid prefix: segment files are only trusted while they match the journal.
+        let segments_dir = segments_dir_for(&work_dir, &checkpoint_path);
+        // Longest valid prefix: segment files are only trusted while they match the journal. A
+        // read failure other than a missing file is not proof of damage: it propagates before
+        // anything is pruned, so a later retry can still recover the intact segments.
         let mut valid = checkpoint.segments.len();
         for (i, s) in checkpoint.segments.iter().enumerate() {
-            if !segment_intact(&segments_dir.join(segment_file_name(s.index)), s) {
+            if !segment_intact(&segments_dir.join(segment_file_name(s.index)), s)? {
                 valid = i;
                 break;
             }
         }
+        clear_tmp_files(&segments_dir);
         if valid < checkpoint.segments.len() {
             for s in checkpoint.segments.drain(valid..) {
                 let _ = fs::remove_file(segments_dir.join(segment_file_name(s.index)));
@@ -551,11 +702,11 @@ impl ResumableExportSession {
             if let Some(next) = checkpoint.next_segment_index() {
                 let _ = fs::remove_file(segments_dir.join(segment_file_name(next)));
             }
-            let session = Self { work_dir, checkpoint_path, checkpoint };
+            let session = Self { work_dir, checkpoint_path, checkpoint, durability_uncertain: false };
             session.write_checkpoint(&session.checkpoint)?;
             Ok(session)
         } else {
-            Ok(Self { work_dir, checkpoint_path, checkpoint })
+            Ok(Self { work_dir, checkpoint_path, checkpoint, durability_uncertain: false })
         }
     }
 
@@ -565,6 +716,9 @@ impl ResumableExportSession {
     /// [`next_pts`](Self::next_pts); the first segment establishes both. Returns the updated
     /// checkpoint.
     pub fn commit_segment(&mut self, index: u64, pts: PtsRange, bytes: &[u8]) -> Result<ExportCheckpoint> {
+        if self.durability_uncertain {
+            return invalid("the checkpoint on disk may be newer than this session; drop it and resume instead of writing".to_string());
+        }
         if bytes.is_empty() {
             return invalid("a segment with no bytes cannot be committed".to_string());
         }
@@ -575,24 +729,47 @@ impl ResumableExportSession {
             return invalid("the segment limit for one export is reached".to_string());
         }
         if let Some(last) = self.checkpoint.segments.last() {
-            if index != last.index.saturating_add(1) {
-                return invalid(format!("expected segment index {}, got {index}", last.index.saturating_add(1)));
+            let expected = match last.index.checked_add(1) {
+                Some(expected) => expected,
+                None => return invalid("the previous segment is u64::MAX, which has no successor index".to_string()),
+            };
+            if index != expected {
+                return invalid(format!("expected segment index {expected}, got {index}"));
             }
             if pts.start != last.pts.end {
                 return invalid(format!("expected segment range to start at {}, got {}", last.pts.end, pts.start));
             }
         }
         let record = SegmentRecord { index, pts, byte_len: bytes.len() as u64, checksum: segment_checksum(bytes) };
-        let segments_dir = self.work_dir.join(SEGMENTS_DIR_NAME);
-        fs::create_dir_all(&segments_dir)?;
-        write_atomic(&segments_dir.join(segment_file_name(index)), bytes)?;
         let mut next = self.checkpoint.clone();
         next.segments.push(record);
-        // The segment is durable; now make the journal name it. If this fails the session is
-        // unchanged and the segment file is an orphan the next commit (or a resume) discards.
-        self.write_checkpoint(&next)?;
-        self.checkpoint = next;
-        Ok(self.checkpoint.clone())
+        // Refuse a journal a resume could not reopen before the segment file is touched, so the
+        // last resumable checkpoint stays the one on disk.
+        ensure_checkpoint_within_limit(&next, MAX_CHECKPOINT_BYTES)?;
+        let segments_dir = self.segments_dir();
+        ensure_dir_synced(&segments_dir)?;
+        write_atomic(&segments_dir.join(segment_file_name(index)), bytes)?;
+        // The segment is durable; now make the journal name it. A failure before the checkpoint
+        // rename leaves this session unchanged and the segment file an orphan the next commit
+        // (or a resume) discards. A failure after it (the directory sync) means the disk journal
+        // already names the segment while this session does not: mark the session uncertain so
+        // no later write can silently undo the published record.
+        match self.write_checkpoint_inner(&next) {
+            Ok(()) => {
+                self.checkpoint = next;
+                Ok(self.checkpoint.clone())
+            }
+            Err(e) => {
+                if e.published {
+                    self.durability_uncertain = true;
+                }
+                Err(e.error)
+            }
+        }
+    }
+
+    fn segments_dir(&self) -> PathBuf {
+        segments_dir_for(&self.work_dir, &self.checkpoint_path)
     }
 
     /// The current journal.
@@ -624,6 +801,9 @@ impl ResumableExportSession {
     /// and returned, and the session is consumed. Dropping the session without pausing is equally
     /// resumable; pause exists so callers have an explicit, checked handoff point.
     pub fn pause(self) -> Result<ExportCheckpoint> {
+        if self.durability_uncertain {
+            return invalid("the checkpoint on disk may be newer than this session; resume it instead of pausing".to_string());
+        }
         self.write_checkpoint(&self.checkpoint)?;
         Ok(self.checkpoint)
     }
@@ -634,48 +814,78 @@ impl ResumableExportSession {
     /// The output is written to a temporary sibling and renamed into place.
     pub fn finalize(self, output_path: impl AsRef<Path>) -> Result<PathBuf> {
         let output_path = output_path.as_ref().to_path_buf();
+        if self.durability_uncertain {
+            return invalid("the checkpoint on disk may be newer than this session; resume it instead of finalizing".to_string());
+        }
         if self.checkpoint.segments.is_empty() {
             return invalid("cannot finalize an export with no committed segments".to_string());
         }
-        let segments_dir = self.work_dir.join(SEGMENTS_DIR_NAME);
+        // Cleanup removes the checkpoint and the segments directory; an output at either place
+        // would be published and then deleted, returning a path that does not exist. Output
+        // directly in the work directory (not the checkpoint) stays allowed.
+        let resolved_output = resolved_path(&output_path);
+        let segments_dir = self.segments_dir();
+        if resolved_output == resolved_path(&self.checkpoint_path)
+            || resolved_output == resolved_path(&segments_dir)
+            || resolved_output.starts_with(resolved_path(&segments_dir))
+        {
+            return invalid("the output path is inside the session storage that finalize cleans up".to_string());
+        }
         for s in &self.checkpoint.segments {
-            if !segment_intact(&segments_dir.join(segment_file_name(s.index)), s) {
+            if !segment_intact(&segments_dir.join(segment_file_name(s.index)), s)? {
                 return Err(Error::SegmentMismatch(format!("segment {} does not match the checkpoint", s.index)));
             }
         }
-        if let Some(parent) = output_path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent)?;
+        if let Some(parent) = output_path.parent() {
+            ensure_dir_synced(parent)?;
         }
-        let tmp = tmp_sibling(&output_path);
-        {
-            let mut out = fs::File::create(&tmp)?;
+        let (tmp, mut out) = create_staging_file(&output_path)?;
+        let staged = (|| -> Result<()> {
             for s in &self.checkpoint.segments {
                 let mut f = fs::File::open(segments_dir.join(segment_file_name(s.index)))?;
                 io::copy(&mut f, &mut out)?;
             }
             out.sync_all()?;
+            Ok(())
+        })();
+        drop(out);
+        if let Err(error) = staged {
+            let _ = fs::remove_file(&tmp);
+            return Err(error);
         }
-        rename_over(&tmp, &output_path)?;
-        if let Some(parent) = output_path.parent() {
-            sync_dir(parent)?;
+        if let Err(error) = rename_over(&tmp, &output_path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(error);
         }
+        sync_dir(&checkpoint_parent(&output_path))?;
         self.cleanup()?;
         Ok(output_path)
     }
 
     fn write_checkpoint(&self, checkpoint: &ExportCheckpoint) -> Result<()> {
-        if let Some(parent) = self.checkpoint_path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent)?;
+        self.write_checkpoint_inner(checkpoint).map_err(|e| e.error)
+    }
+
+    fn write_checkpoint_inner(&self, checkpoint: &ExportCheckpoint) -> std::result::Result<(), AtomicWriteError> {
+        if self.durability_uncertain {
+            return Err(AtomicWriteError {
+                error: Error::Invalid("the checkpoint on disk may be newer than this session; resume it instead of writing".into()),
+                published: false,
+            });
         }
-        write_atomic(&self.checkpoint_path, checkpoint.to_json().as_bytes())
+        let bytes = checkpoint.to_json().into_bytes();
+        if bytes.len() as u64 > MAX_CHECKPOINT_BYTES {
+            return Err(AtomicWriteError {
+                error: Error::Invalid("checkpoint would exceed the largest journal a resume can reopen".into()),
+                published: false,
+            });
+        }
+        ensure_dir_synced(&checkpoint_parent(&self.checkpoint_path)).map_err(|error| AtomicWriteError { error, published: false })?;
+        write_atomic_inner(&self.checkpoint_path, &bytes)
     }
 
     fn cleanup(self) -> Result<()> {
-        let segments_dir = self.work_dir.join(SEGMENTS_DIR_NAME);
+        let segments_dir = self.segments_dir();
         if let Ok(entries) = fs::read_dir(&segments_dir) {
             for e in entries.flatten() {
                 let _ = fs::remove_file(e.path());
@@ -699,10 +909,14 @@ fn read_checkpoint(path: &Path) -> Result<String> {
     String::from_utf8(bytes).map_err(|_| Error::Invalid("checkpoint is not UTF-8 text".into()))
 }
 
-fn segment_intact(path: &Path, record: &SegmentRecord) -> bool {
+/// Whether the segment at `path` still matches `record`. A missing file is `Ok(false)` (the
+/// segment is gone and the tail can be recommitted); any other read failure propagates, because
+/// an unreadable segment is not a damaged one and must not be pruned on suspicion.
+fn segment_intact(path: &Path, record: &SegmentRecord) -> Result<bool> {
     match file_checksum(path) {
-        Ok((len, sum)) => len == record.byte_len && sum == record.checksum,
-        Err(_) => false,
+        Ok((len, sum)) => Ok(len == record.byte_len && sum == record.checksum),
+        Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
     }
 }
 
@@ -721,7 +935,8 @@ fn clear_segment_files(dir: &Path) -> Result<()> {
 fn clear_tmp_files(dir: &Path) {
     if let Ok(entries) = fs::read_dir(dir) {
         for e in entries.flatten() {
-            if e.file_name().to_string_lossy().ends_with(".tmp") {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".tmp") || name.contains(".tmp-") {
                 let _ = fs::remove_file(e.path());
             }
         }
@@ -915,6 +1130,9 @@ mod tests {
             "{\"version\":1,\"segments\":[{\"index\":0,\"pts_start\":0,\"pts_end\":1,\"byte_len\":1}]}",
             "{\"version\":99999999999999999999999,\"segments\":[]}",
             "{\"version\":-1,\"segments\":[]}",
+            "{\"version\":1,\"segments\":[],}",
+            "{\"version\":1,\"segments\":[{\"index\":0,\"index\":1,\"pts_start\":0,\"pts_end\":1,\"byte_len\":1,\"checksum\":1}]}",
+            "{\"version\":1,\"segments\":[{\"index\":18446744073709551615,\"pts_start\":0,\"pts_end\":1,\"byte_len\":1,\"checksum\":1},{\"index\":18446744073709551615,\"pts_start\":1,\"pts_end\":2,\"byte_len\":1,\"checksum\":1}]}",
         ];
         for text in cases {
             assert!(ExportCheckpoint::from_json(text).is_err(), "accepted hostile checkpoint: {text:?}");
@@ -945,6 +1163,120 @@ mod tests {
         assert_eq!(ExportCheckpoint::from_json(shuffled).unwrap(), ck);
         assert_eq!(segment_checksum(b""), 0xcbf2_9ce4_8422_2325);
         assert_ne!(segment_checksum(&opaque("a")), segment_checksum(&opaque("b")));
+    }
+
+    #[test]
+    fn max_segment_index_has_no_successor_and_is_never_reused() {
+        let valid = "{\"version\":1,\"segments\":[{\"index\":18446744073709551614,\"pts_start\":0,\"pts_end\":1,\"byte_len\":1,\"checksum\":1},{\"index\":18446744073709551615,\"pts_start\":1,\"pts_end\":2,\"byte_len\":1,\"checksum\":1}]}";
+        let ck = ExportCheckpoint::from_json(valid).unwrap();
+        assert_eq!(ck.next_segment_index(), None, "u64::MAX has no successor");
+
+        let dir = craft_media_testkit::private_dir("resumable-max-index");
+        let work = dir.join("session");
+        let mut s = ResumableExportSession::create(&work).unwrap();
+        s.commit_segment(u64::MAX - 1, PtsRange::new(0, 1), b"a").unwrap();
+        s.commit_segment(u64::MAX, PtsRange::new(1, 2), b"b").unwrap();
+        assert!(s.commit_segment(u64::MAX, PtsRange::new(2, 3), b"c").is_err(), "no commit after u64::MAX");
+        let seg_max = work.join(SEGMENTS_DIR_NAME).join(segment_file_name(u64::MAX));
+        assert_eq!(fs::read(&seg_max).unwrap(), b"b", "the u64::MAX segment file was not overwritten");
+        let out = s.finalize(dir.join("out.bin")).unwrap();
+        assert_eq!(fs::read(&out).unwrap(), b"ab");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn create_at_refuses_a_work_dir_that_is_not_the_checkpoint_parent() {
+        let dir = craft_media_testkit::private_dir("resumable-mismatch");
+        let work = dir.join("a");
+        let checkpoint = dir.join("b").join("checkpoint.json");
+        assert!(matches!(ResumableExportSession::create_at(&work, &checkpoint), Err(Error::Invalid(_))));
+        assert!(!work.exists() && !dir.join("b").exists(), "nothing was created or deleted");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_session_never_clears_segments_owned_by_a_paused_custom_checkpoint() {
+        let dir = craft_media_testkit::private_dir("resumable-custom-owner");
+        let work = dir.join("session");
+        let custom = work.join("custom.json");
+        {
+            let mut s = ResumableExportSession::create_at(&work, &custom).unwrap();
+            s.commit_segment(0, PtsRange::new(0, 10), b"owned").unwrap();
+            s.pause().unwrap();
+        }
+        // The ordinary checkpoint path is free, but creating there must not touch the paused
+        // custom checkpoint's segments.
+        let other = ResumableExportSession::create(&work).unwrap();
+        drop(other);
+        let s = ResumableExportSession::resume(&custom).unwrap();
+        assert_eq!(s.next_segment_index(), Some(1));
+        assert_eq!(s.next_pts(), Some(10));
+        let out = s.finalize(dir.join("out.bin")).unwrap();
+        assert_eq!(fs::read(&out).unwrap(), b"owned");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finalize_refuses_output_paths_that_cleanup_would_remove_and_stays_resumable() {
+        let dir = craft_media_testkit::private_dir("resumable-overlap");
+        let work = dir.join("session");
+        let ck_path = work.join(CHECKPOINT_FILE_NAME);
+        let mut s = ResumableExportSession::create(&work).unwrap();
+        s.commit_segment(0, PtsRange::new(0, 5), b"inner").unwrap();
+        assert!(matches!(s.finalize(&ck_path), Err(Error::Invalid(_))), "the checkpoint path itself");
+        let s = ResumableExportSession::resume(&ck_path).unwrap();
+        let in_segments = work.join(SEGMENTS_DIR_NAME).join("out.bin");
+        assert!(matches!(s.finalize(&in_segments), Err(Error::Invalid(_))), "inside the segments directory");
+        let s = ResumableExportSession::resume(&ck_path).unwrap();
+        assert_eq!(s.next_pts(), Some(5), "rejections left the session resumable");
+        let out = s.finalize(work.join("out.bin")).unwrap();
+        assert_eq!(fs::read(&out).unwrap(), b"inner", "output directly in the work directory is allowed");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resume_propagates_a_segment_read_failure_without_pruning() {
+        let dir = craft_media_testkit::private_dir("resumable-unreadable");
+        let work = dir.join("session");
+        let ck_path = work.join(CHECKPOINT_FILE_NAME);
+        let mut s = ResumableExportSession::create(&work).unwrap();
+        s.commit_segment(0, PtsRange::new(0, 5), b"first").unwrap();
+        s.commit_segment(1, PtsRange::new(5, 10), b"second").unwrap();
+        let seg1 = work.join(SEGMENTS_DIR_NAME).join(segment_file_name(1));
+        fs::remove_file(&seg1).unwrap();
+        fs::create_dir(&seg1).unwrap();
+        assert!(matches!(ResumableExportSession::resume(&ck_path), Err(Error::Io(_))), "a read failure is not corruption");
+        let text = fs::read_to_string(&ck_path).unwrap();
+        assert_eq!(ExportCheckpoint::from_json(&text).unwrap().segments.len(), 2, "nothing was pruned");
+        fs::remove_dir(&seg1).unwrap();
+        fs::write(&seg1, b"second").unwrap();
+        let s = ResumableExportSession::resume(&ck_path).unwrap();
+        assert_eq!(s.checkpoint().segments.len(), 2, "the intact segments recover on retry");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn staging_files_are_created_exclusively_and_never_truncate_existing_files() {
+        let dir = craft_media_testkit::private_dir("resumable-staging");
+        let work = dir.join("session");
+        let mut s = ResumableExportSession::create(&work).unwrap();
+        let checkpoint_tmp = work.join("checkpoint.json.tmp");
+        fs::write(&checkpoint_tmp, b"keep-me").unwrap();
+        s.commit_segment(0, PtsRange::new(0, 5), b"data!").unwrap();
+        assert_eq!(fs::read(&checkpoint_tmp).unwrap(), b"keep-me", "checkpoint staging did not truncate the existing file");
+        let out_tmp = dir.join("out.bin.tmp");
+        fs::write(&out_tmp, b"keep-me-too").unwrap();
+        let out = s.finalize(dir.join("out.bin")).unwrap();
+        assert_eq!(fs::read(&out).unwrap(), b"data!");
+        assert_eq!(fs::read(&out_tmp).unwrap(), b"keep-me-too", "output staging did not truncate the existing file");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checkpoint_size_guard_refuses_journals_a_resume_cannot_reopen() {
+        let ck = ExportCheckpoint { version: 1, segments: vec![SegmentRecord { index: 0, pts: PtsRange::new(0, 1), byte_len: 1, checksum: 1 }] };
+        assert!(ensure_checkpoint_within_limit(&ck, 10).is_err());
+        assert!(ensure_checkpoint_within_limit(&ck, 1_000_000).is_ok());
     }
 
     /// Six fragmented-MP4 fragments: commit half, "crash" (with a torn tail segment), resume,
