@@ -345,6 +345,11 @@ fn unbound_running(ctx: &Context) -> Option<PassFacts> {
     HELD.with(|held| held.borrow().get(ctx).and_then(|entry| entry.pass.get()))
 }
 
+/// The passes running on this thread for `ctx`, including suspended parent viewport passes.
+pub(crate) fn active_passes(ctx: &Context) -> smallvec::SmallVec<[PassFacts; 2]> {
+    with_entry(ctx, |entry| entry.outer_passes.borrow().iter().copied().chain(entry.pass.get()).collect()).unwrap_or_default()
+}
+
 /// Whether a pass of `viewport` is on the running stack of `ctx` under the innermost one: an outer pass waiting for
 /// the immediate child viewport it opened.
 pub(crate) fn outer_running(ctx: &Context, viewport: egui::ViewportId) -> bool {

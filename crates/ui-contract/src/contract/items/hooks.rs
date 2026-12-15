@@ -142,7 +142,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.drags = stage.session::<Drags<C::Key>>(sub(id, "drags")).clone();
         self.lead = stage.session::<Lead<C::Key>>(sub(id, "lead")).clone();
         // A collection in a layer starts from `lead_on_open` at every opening of the layer, not only the first.
-        if overlay::drawing_parent(&ctx).is_some_and(|layer| overlay::opening(&ctx, layer)) {
+        let opening = overlay::drawing_parent(&ctx).is_some_and(|layer| overlay::opening(&ctx, layer));
+        if opening {
             self.lead = Lead::default();
         }
         let stamp = comp.items().rows_stamp;
@@ -169,6 +170,10 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         // A collection in a view's body (a canvas's node graph) never scrolls: the view pans what it shows, and the
         // body it paints at its own origin (wires, captions) could not follow an offset.
         let scrolls = self.scrolls && !self.in_view;
+        let reset_scroll_on_open = scrolls && opening && comp.items().reset_scroll_on_open && bound.is_none();
+        if reset_scroll_on_open {
+            *stage.session::<Scrolled>(sub(id, "scroll")) = Scrolled::default();
+        }
         self.end_anchor = scrolls && comp.items().scroll_anchor == crate::contract::ScrollAnchor::End;
         self.end_align = scrolls && comp.items().content_align == crate::contract::ContentAlign::End;
         let end = stage.session::<LeftEnd>(sub(id, "left_end")).clone();
@@ -184,7 +189,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         (self.offset, self.offset_x, self.anchor) = (read.offset.y, read.offset.x, read.anchor);
         (self.offset_at_read, self.offset_x_at_read, self.anchor_at_read) = (read.at_read.y, read.at_read.x, read.anchor);
         // A bound distance from the end follows the end at 0; otherwise the end is followed until the user leaves it.
-        self.follows_end = self.end_anchor && self.from_end.map_or(!end.left, |distance| distance <= AT_END);
+        self.follows_end = should_follow_end(self.end_anchor, reset_scroll_on_open, self.from_end, end.left);
         // The wheel's share along y moves the rows off the end, and away from it by as much.
         let wheeled = read.at_read.y - read.offset.y;
         if let Some(distance) = self.from_end.as_mut() {
@@ -954,6 +959,12 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
     }
 }
 
+/// A reset-on-open starts an unbound list at its leading origin, even if its previous opening left it following the
+/// end. The regular settlement path records that it left the end; later scrolling back to the end resumes following.
+fn should_follow_end(end_anchor: bool, reset_scroll_on_open: bool, from_end: Option<f64>, left: bool) -> bool {
+    end_anchor && !reset_scroll_on_open && from_end.map_or(!left, |distance| distance <= AT_END)
+}
+
 impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// A drag of an end of the scroll bar's thumb zooms the rows (`CollectionProps::bar_zooms`): reports how much taller
     /// than at the press they are to be, and gives the offset that keeps the edge of the view at the thumb's other end
@@ -1694,19 +1705,19 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // Under a body that does not give the width, the measuring run lays the rows out at the width the collection
         // asks for, so the height it reports is the one it has at that width (a grid's rows at its columns).
         let from_content = self.from_content.0 && !self.content_sized(comp);
-        let asked = (from_content && !self.source.is_empty()).then(|| self.width_from_content(comp, (ui, env), id, room, item, scx));
+        let asked = from_content.then(|| self.width_from_content(comp, (ui, env), id, room, item, scx));
         let width = match (bounded, self.content_sized(comp)) {
             (true, false) => asked.unwrap_or(room.x),
             // No rows: a collection that takes its width from its content, or is measured for a body sized from its
             // content, takes its header's and empty text's width, so an empty list leaves a dialog its rows' width;
-            // otherwise the empty state takes the room, or none where the room is unbounded.
+            // otherwise the empty state takes the room, or its message's width where the room is unbounded.
             (_, _) if self.source.is_empty() => {
                 if self.from_content.0 || self.content_sized(comp) {
                     self.width_from_content(comp, (ui, env), id, room, item, scx)
                 } else if bounded {
                     room.x
                 } else {
-                    0.0
+                    comp.empty_width(ui, scx)
                 }
             }
             // An unbounded room (a horizontally scrolling body) takes the widest row, as a content-sized collection does.
@@ -1776,6 +1787,14 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let empty = if self.source.is_empty() { comp.empty_height(width, ui, scx) } else { 0.0 };
         let rows = (self.content.y + self.lead_room).max(empty).max(floor);
         let height = cap.map_or(rows, |cap| rows.min(cap)) + self.header.height;
+        // In a room with no bound a collection that scrolls its rows, with no `max_rows` of its own, takes at most an
+        // eighth of `MAX_EXTENT`, taller than a window, or its `min_rows`: past `MAX_EXTENT` it, or a body that stacks
+        // it with others, would show nothing (`steps::guard`).
+        let height = if self.scrolls && !self.in_view && cap.is_none() && !room.y.is_finite() {
+            height.min((crate::contract::MAX_EXTENT / 8.0).max(floor + self.header.height))
+        } else {
+            height
+        };
         if !(self.scrolls && room.y.is_finite()) {
             let wide =
                 if from_content { asked.unwrap_or_else(|| self.width_from_content(comp, (ui, env), id, room, item, scx)) } else { self.content.x };

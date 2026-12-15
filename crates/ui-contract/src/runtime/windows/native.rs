@@ -138,21 +138,27 @@ pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool {
         }
         WindowAction::SetOuterPosition(pos) => {
             viewports::command(ctx, viewport, egui::ViewportCommand::OuterPosition(pos));
-            PerViewport::<Record>::with(ctx, viewport, |record| record.known = record.known.map(|known| Rect::from_min_size(pos, known.size())));
+            PerViewport::<Record>::with(ctx, viewport, |record| {
+                record.known = record.known.map(|known| Rect::from_min_size(pos, known.size()));
+                record.queued_place.0 = Some(pos);
+                record.commanded_outer = Some(pos);
+            });
         }
         WindowAction::SetInnerSize(size) => {
             viewports::command(ctx, viewport, egui::ViewportCommand::InnerSize(size));
-            let known = PerViewport::<Record>::with(ctx, viewport, |record| {
+            let pos = PerViewport::<Record>::with(ctx, viewport, |record| {
                 record.known = record.known.map(|known| Rect::from_min_size(known.min, size));
-                record.known
+                record.queued_place.1 = Some(size);
+                record.queued_place.0.or(record.commanded_outer).or_else(|| record.known.filter(|_| record.seen_outer).map(|known| known.min))
             });
             // AppKit keeps a window's bottom-left corner when its size changes (`setContentSize`), so a new height
             // moves its top edge: the window goes back to the top-left corner its caller knows it at, which a position
-            // sent before the size has already set.
+            // sent before the size has already set. An inner rect alone cannot tell where to put the outer corner.
             if base.os == Os::Mac
-                && let Some(known) = known
+                && let Some(pos) = pos
             {
-                viewports::command(ctx, viewport, egui::ViewportCommand::OuterPosition(known.min));
+                viewports::command(ctx, viewport, egui::ViewportCommand::OuterPosition(pos));
+                PerViewport::<Record>::with(ctx, viewport, |record| record.queued_place.0 = Some(pos));
             }
         }
         WindowAction::Restore => viewports::command(ctx, viewport, egui::ViewportCommand::Minimized(false)),

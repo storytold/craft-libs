@@ -305,6 +305,9 @@ fn is_arrow(key: Key) -> bool {
     matches!(key, Key::Up | Key::Down | Key::Left | Key::Right)
 }
 
+/// The collection toggle uses the physical Control key. On macOS, Command+Space belongs to the system.
+pub const COLLECTION_TOGGLE_CHORD: Chord = Chord::new(Mods::CTRL, Key::Space);
+
 /// The intent a key press has for a stop of `role`, if any. `Enter` and `Space` as activation are not rows:
 /// they follow the focused component's `KeyUse`.
 pub fn intent(os: Os, key: Key, mods: Mods, role: KeyRole) -> Option<Intent> {
@@ -331,7 +334,7 @@ pub fn intent(os: Os, key: Key, mods: Mods, role: KeyRole) -> Option<Intent> {
     match key {
         Key::Delete | Key::Backspace if plain && role.resettable => return Some(Intent::Reset),
         Key::Space if plain && role.space => return Some(Intent::Space),
-        Key::Space if role.multi_select && only(if mac { Mods::CTRL } else { Mods::CMD }) => return Some(Intent::TogglePick),
+        _ if role.multi_select && Chord::new(mods, key) == COLLECTION_TOGGLE_CHORD.effective(os) => return Some(Intent::TogglePick),
         Key::Menu if plain && !mac => return Some(Intent::ContextMenu),
         Key::F10 if only(Mods::SHIFT) => return Some(Intent::ContextMenu),
         Key::F2 if plain && role.rename => return Some(Intent::Rename),
@@ -343,7 +346,7 @@ pub fn intent(os: Os, key: Key, mods: Mods, role: KeyRole) -> Option<Intent> {
         Key::OpenBracket | Key::OpenCurlyBracket if mac && shifted(Mods::CMD) => return Some(Intent::switch_page(false)),
         Key::CloseBracket | Key::CloseCurlyBracket if mac && shifted(Mods::CMD) => return Some(Intent::switch_page(true)),
         Key::Tab if role.pages => {
-            let ctrl = if mac { Mods::CTRL } else { Mods::CMD };
+            let ctrl = Mods::CTRL.effective(os);
             if only(ctrl) {
                 return Some(Intent::switch_page(true));
             }

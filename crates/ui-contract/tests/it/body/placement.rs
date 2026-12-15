@@ -5,21 +5,23 @@
 use craft_behavior::overlay::{Align, Side};
 use craft_behavior::{GesturePhase, Sense};
 use craft_theme::{Contrast, Mode};
-use craft_ui::contract::overlay::{Anchor, DragBounds, FloatPlace, OverlayFit, Place, PlacementChange, PlacementKind};
+use craft_ui::contract::overlay::{Anchor, DragBounds, FloatPlace, OverlayFit, Place, PlacementChange, PlacementKind, ResizeEdges};
 use craft_ui::contract::{
     BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, HeaderRegion, MemoProps, MemoView, Mount, Overlay, Props as _, Role, Scroll,
-    Show as _, ShowContainer as _, Sizing,
+    Show as _, ShowCollection as _, ShowContainer as _, Sizing,
 };
 use craft_ui::layout::BodyLayout;
 use craft_ui::runtime::commands::{self, CommandSet, FireSource, WindowCommand};
 use craft_ui::runtime::env::{Direction, with_env};
 use craft_ui::style::StyleCx;
 use craft_ui::testing::input::key_press;
-use craft_ui::testing::layout::allocate;
+use craft_ui::testing::layout::{allocate, in_region};
 use craft_ui::testing::{Frames, MemoRun, audit_replays, last_frame_memo_runs, pointer, trial};
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
 use egui::{Align2, Key, Modifiers, Pos2, Rect, Response, Ui, Vec2};
 use std::cell::{Cell, RefCell};
+
+use super::super::collection::kit::{Count, List, Row};
 
 const SLACK: f32 = 1.5;
 const MOVE: Vec2 = Vec2::new(40.0, 30.0);
@@ -61,6 +63,63 @@ impl Container for Pane<'_> {
     fn placement_changed(&mut self, change: &PlacementChange) {
         self.log.borrow_mut().push(*change);
     }
+}
+
+/// Resetting an unbound end-anchored list on layer open starts at its leading row; after the user returns to the end,
+/// ordinary end-follow resumes as new rows arrive.
+#[trial]
+fn a_reset_end_anchored_list_opens_at_its_start_and_follows_again_at_its_end() {
+    use craft_ui::contract::{ContentAlign, ScrollAnchor, SelectMode};
+
+    let open = Cell::new(true);
+    let count = Cell::new(40);
+    let shown = RefCell::new(Vec::<(usize, Rect)>::new());
+    let rect = Cell::new(Rect::NOTHING);
+    let log = RefCell::new(Vec::new());
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        if !open.get() {
+            return;
+        }
+        let props = ContainerProps::new().mount(Mount::Layer(Overlay::floating().placed_at(START.min))).sizing(Sizing::Content);
+        Pane { common: Common::new(), props, log: &log }.id_salt("reset end list").show(ui, |ui, _| {
+            in_region(ui, Rect::from_min_size(START.min, Vec2::new(200.0, 120.0)), |ui| {
+                let list = List::new(SelectMode::None)
+                    .placed(ScrollAnchor::End, ContentAlign::Start, false)
+                    .rows(0, Some(4))
+                    .reset_scroll_on_open(true)
+                    .id_salt("rows");
+                let out = list.show_items(ui, &Count(count.get()), &mut |_, _| Row::new());
+                rect.set(out.response.rect);
+                *shown.borrow_mut() = out.shown.iter().map(|row| (row.key, row.rect)).collect();
+            });
+        });
+    };
+    let contains = |key| shown.borrow().iter().any(|(shown, _)| *shown == key);
+
+    frames.idle(3, &mut show);
+    assert!(contains(0), "reset-on-open shows the leading row instead of following the inherited end");
+
+    frames.frame(vec![pointer::moved(rect.get().center())], &mut show);
+    for _ in 0..3 {
+        frames.frame(vec![pointer::wheel(-100_000.0)], &mut show);
+    }
+    assert!(contains(39), "the unbound list still scrolls to its end");
+
+    open.set(false);
+    frames.idle(2, &mut show);
+    open.set(true);
+    frames.idle(3, &mut show);
+    assert!(contains(0), "reopening resets the list to its leading row");
+
+    frames.frame(vec![pointer::moved(rect.get().center())], &mut show);
+    for _ in 0..3 {
+        frames.frame(vec![pointer::wheel(-100_000.0)], &mut show);
+    }
+    assert!(contains(39), "the user can return to the end after the reset");
+    count.set(44);
+    frames.idle(2, &mut show);
+    assert!(contains(43), "the list follows newly added rows after the user returns to its end");
 }
 
 /// The caller of a `Pane`: it places the layer at the rect of the last change it was told of.
@@ -304,6 +363,57 @@ fn keyboard_size_mode_moves_the_free_edges() {
         frames.idle(3, &mut show);
         assert!(near(shown.get(), start), "rtl={rtl}: Escape puts the layer back: {start:?} -> {:?}", shown.get());
         assert_eq!(log.borrow().last().map(|change| change.phase), Some(GesturePhase::Cancel), "rtl={rtl}: Escape cancels the mode");
+    }
+}
+
+/// A layer hung below its anchor that grows by its right and bottom edges: by default a drag on either edge resizes
+/// it, as the corner between them does; with `resize_corners_only` the edges keep the size and only the corner resizes.
+#[trial]
+fn a_corners_only_layer_resizes_by_its_corner_and_not_its_edges() {
+    for corners_only in [false, true] {
+        let (shown, log, seen) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()));
+        let mut show = |ui: &mut Ui| {
+            let overlay = Overlay::popover()
+                .place(Place::anchored(Anchor::Rect(ANCHOR), Side::Below, Align::Start))
+                .resize_edges(ResizeEdges::RIGHT.union(ResizeEdges::BOTTOM));
+            let overlay = if corners_only { overlay.resize_corners_only() } else { overlay };
+            let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content);
+            let out = Pane { common: Common::new(), props, log: &log }.id_salt("corner").show(ui, |ui, _| {
+                Probe::new(&seen).size(BODY).show(ui);
+            });
+            shown.set(out.output.rect);
+        };
+        let mut frames = Frames::new();
+        frames.idle(4, &mut show);
+        let start = shown.get();
+        assert!(start.is_positive(), "corners_only={corners_only}: the layer shows: {start:?}");
+
+        pointer::drag(&mut frames, start.right_center() - Vec2::new(1.0, 0.0), Vec2::new(60.0, 0.0), &mut show);
+        frames.idle(3, &mut show);
+        let by_side = shown.get();
+        assert_eq!(
+            by_side.width() > start.width() + SLACK,
+            !corners_only,
+            "corners_only={corners_only}: the right edge resizes only without the option: {start:?} -> {by_side:?}"
+        );
+
+        pointer::drag(&mut frames, by_side.center_bottom() - Vec2::new(0.0, 1.0), Vec2::new(0.0, 60.0), &mut show);
+        frames.idle(3, &mut show);
+        let by_end = shown.get();
+        assert_eq!(
+            by_end.height() > by_side.height() + SLACK,
+            !corners_only,
+            "corners_only={corners_only}: the bottom edge resizes only without the option: {by_side:?} -> {by_end:?}"
+        );
+
+        pointer::drag(&mut frames, by_end.right_bottom() - Vec2::splat(3.0), Vec2::new(50.0, 40.0), &mut show);
+        frames.idle(3, &mut show);
+        let by_corner = shown.get();
+        assert!(
+            by_corner.width() > by_end.width() + SLACK && by_corner.height() > by_end.height() + SLACK,
+            "corners_only={corners_only}: the corner resizes: {by_end:?} -> {by_corner:?}"
+        );
+        assert!((by_corner.min - start.min).abs().max_elem() < SLACK, "corners_only={corners_only}: the top left stays: {start:?} -> {by_corner:?}");
     }
 }
 

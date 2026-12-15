@@ -654,6 +654,11 @@ pub(crate) fn owner_pass(ctx: &Context, owner: Id) -> Option<u64> {
     pass_state::with::<Registry, _>(ctx, |reg| reg.owners.get(&owner).map(|record| owner_stamp(reg, record).pass))
 }
 
+/// The viewport that last registered `owner`, until eviction.
+pub(crate) fn owner_viewport(ctx: &Context, owner: Id) -> Option<ViewportId> {
+    pass_state::with::<Registry, _>(ctx, |reg| reg.owners.get(&owner).map(|record| owner_stamp(reg, record).viewport))
+}
+
 /// Drops the evicted slots, outside every lock and hook, so a slot's `Drop` may touch the `Context`.
 pub(crate) fn dispose_evicted(ctx: &Context) {
     if QUEUED.load(Ordering::Acquire) == 0 {
@@ -987,6 +992,48 @@ pub trait StageAccess: sealed::Sealed {
     fn key_base(&self) -> Id {
         self.base()
     }
+}
+
+type ShownWrite = Box<dyn FnOnce(&Context) + Send>;
+
+#[derive(Default)]
+struct ShownWrites(Vec<ShownWrite>);
+
+impl Stored for ShownWrites {}
+
+pub(crate) fn apply_shown_writes(ctx: &Context, viewport: ViewportId, restarted: bool) {
+    if let Some(ShownWrites(writes)) = PerViewport::<ShownWrites>::with_existing(ctx, viewport, std::mem::take)
+        && !restarted
+        && pass::first_of_frame(ctx)
+    {
+        for write in writes {
+            write(ctx);
+        }
+    }
+}
+
+pub(crate) fn remember_when_shown<T: Slot + PartialEq>(
+    access: &mut impl StageAccess,
+    part: impl Hash + Debug,
+    value: T,
+    on_change: impl FnOnce(&Context) + Send + 'static,
+) {
+    face_guard(access.stage());
+    let id = sub(access.base(), ("mem", part));
+    if access.stage().is_peek() || *access.stage_mut().shown::<T>(id) == value {
+        return;
+    }
+    let stage = access.stage();
+    let owner = stage.owner();
+    let ctx = stage.ctx();
+    crate::runtime::replay::block(ctx);
+    let write = move |ctx: &Context| {
+        let mut stage = MemoryStage::open_after(ctx, id, owner);
+        *stage.shown::<T>(id) = value;
+        stage.write_back();
+        on_change(ctx);
+    };
+    PerViewport::<ShownWrites>::with(ctx, pass::current_viewport(ctx), |writes| writes.0.push(Box::new(write)));
 }
 
 impl<X: StageAccess> Remember for X {

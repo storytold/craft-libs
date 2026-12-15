@@ -28,6 +28,12 @@ craft_ui::words! {
 }
 
 craft_ui::words! {
+    pub(crate) struct PreferencesCaptionWords {
+        label: "preferences.captionLabel" = "Setting description";
+    }
+}
+
+craft_ui::words! {
     /// The words of a settings document: the note under a setting read at launch and the refusal of Apply.
     /// `{error}` is why Apply refused the values.
     pub struct SettingsDocumentWords {
