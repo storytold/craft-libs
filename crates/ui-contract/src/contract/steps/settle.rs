@@ -2,7 +2,7 @@
 
 use super::apply::ValueEdit;
 use super::erased::ValueSteps;
-use super::scroll_owner::{Reveal, RevealTo, Reveals};
+use super::scroll_owner::{Reveal, RevealTo, Reveals, reset_in_pass};
 use crate::contract::{Component, Cx};
 use crate::runtime::egui::repaint;
 use crate::runtime::focus::{self};
@@ -24,7 +24,9 @@ fn settle_in(v: &mut dyn ValueSteps<'_>, in_flow: bool, overlays: bool) -> Value
     if overlays {
         crate::contract::overlay::write_open(&mut *core.memory, id);
     }
-    if let Some(part) = focus::take_reveal_of(&core.ctx, id) {
+    if let Some(part) = focus::take_reveal_of(&core.ctx, id)
+        && core.env.scroll_owner().is_none_or(|owner| !reset_in_pass(&core.ctx, owner))
+    {
         // Focus on a part reveals the part, as a pin of a canvas overlay that spans the canvas.
         let rect = part.and_then(|part| core.results.get(&(part.key, part.index))).map_or(core.rect, |result| result.rect);
         core.reveal.get_or_insert(rect);

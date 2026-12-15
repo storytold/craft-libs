@@ -233,8 +233,9 @@ pub enum FontPreviewSize {
 }
 
 impl FontPreviewSize {
-    /// The height of the sample's thumbnail in a row; `ThumbSize::None` for no sample. The three largest sizes
-    /// share the largest thumbnail.
+    /// The thumbnail setting of a row holding the sample; `ThumbSize::None` for no sample. The three largest sizes
+    /// share the large setting, but the picker draws each of them larger than the size before it: Extra Large and
+    /// Huge grow the large thumbnail's side ([`FontPicker`]'s style).
     pub fn thumb(self) -> ThumbSize {
         match self {
             FontPreviewSize::None => ThumbSize::None,
@@ -825,6 +826,10 @@ const POPUP: &str = "list";
 const SIMILAR: TrailingPart = TrailingPart::new(0);
 /// The share of a sample band's height the sample's em takes, in the list's rows and the preview banner.
 const SAMPLE_EM: f32 = 0.7;
+/// The side of an Extra Large sample, in large thumbnail sides (`size.thumb.lg`).
+const EXTRA_LARGE_SAMPLE: f32 = 1.5;
+/// The side of a Huge sample, in large thumbnail sides (`size.thumb.lg`).
+const HUGE_SAMPLE: f32 = 2.0;
 /// The widest family names in common use, which the field's width is sized by.
 const NAME_SAMPLE: &str = "Source Sans Pro Semibold Condensed";
 
@@ -1438,11 +1443,22 @@ pub struct FontPickerStyle {
     field: FieldStyle,
     /// The ink of the missing-font warning icon (`status.warn.solid`, darkened or lightened to 3:1 on the field where it is paler), dimmed to `text.disabled` while disabled.
     warning: Stateful<StyleColor>,
-    /// The list's sample height and family row height at each preview size, none first: the thumbnail sides
-    /// (`size.thumb.*`) and the height of a list row holding one.
-    pub(crate) samples: [Sample; 4],
-    /// The least width of the list's name column: [`NAME_SAMPLE`] in a row's text, the names the field holds.
+    /// The list's sample height and family row height at each preview size, in the order of [`FontPreviewSize`], none
+    /// first: the thumbnail sides (`size.thumb.*`, Extra Large and Huge in steps of the large one) and the height of a
+    /// list row holding one.
+    pub(crate) samples: [Sample; 6],
+    /// The width of the list's name column: [`NAME_SAMPLE`] in a row's text, the names the field holds, with the
+    /// disclosure, the check and the format badge around it.
     pub(crate) name_column: f32,
+    /// The least the name column narrows to in a small window: `size.length.short` in place of the name.
+    pub(crate) least_name_column: f32,
+    /// The width of the list's star column: a toggle cell, a control and the inline gap.
+    pub(crate) star_column: f32,
+    /// The line the filter area keeps for what only an active filter shows, the toolbar's summary or the chip of Show
+    /// Similar Fonts: a control's height, which holds a line of text in every face and size.
+    pub(crate) kept_line: f32,
+    /// The gap between the menu's stacked rows: `space.gap.row`.
+    pub(crate) row_gap: f32,
 }
 
 /// The sample of a family row at one preview size: how high its band is, and how high the row holding it is.
@@ -1453,14 +1469,17 @@ pub(crate) struct Sample {
 }
 
 impl FontPickerStyle {
-    /// The sample at `size`.
-    pub(crate) fn sample(&self, size: ThumbSize) -> Sample {
-        match size {
-            ThumbSize::Small => self.samples[1],
-            ThumbSize::Medium => self.samples[2],
-            ThumbSize::Large => self.samples[3],
-            _ => self.samples[0],
-        }
+    /// The sample at the preview size `preview`.
+    pub(crate) fn sample(&self, preview: FontPreviewSize) -> Sample {
+        let at = match preview {
+            FontPreviewSize::None => 0,
+            FontPreviewSize::Small => 1,
+            FontPreviewSize::Medium => 2,
+            FontPreviewSize::Large => 3,
+            FontPreviewSize::ExtraLarge => 4,
+            FontPreviewSize::Huge => 5,
+        };
+        self.samples[at]
     }
 }
 
@@ -1491,15 +1510,40 @@ impl Component for FontPicker<'_> {
         let off = cx.color(cx.tokens.color.text.disabled);
         let thumb = &cx.tokens.size.thumb;
         let sample = |size: ThumbSize, side: f32| Sample { side, row: ListRow::row_height(cx, size, false) };
+        let large = sample(ThumbSize::Large, thumb.lg);
+        // Past Large, the sample is `steps` large sides, in a row grown by as much as the sample.
+        let past_large = |steps: f32| {
+            let side = large.side * steps;
+            Sample { side, row: large.row + (side - large.side) }
+        };
         let samples = [
             sample(ThumbSize::None, 0.0),
             sample(ThumbSize::Small, thumb.sm),
             sample(ThumbSize::Medium, thumb.md),
-            sample(ThumbSize::Large, thumb.lg),
+            large,
+            past_large(EXTRA_LARGE_SAMPLE),
+            past_large(HUGE_SAMPLE),
         ];
         let warning = Stateful::new(warn).off(States::new(warn, warn, warn, off));
-        let name_column = cx.text_width(craft_theme::TypeRole::Body, NAME_SAMPLE);
-        FontPickerStyle { surface: cx.field(), metrics: field.metrics(), field, warning, samples, name_column }
+        let control = cx.control();
+        // Around the name: the row's padding, the disclosure and the check before it, and the format badge after it.
+        let badge = cx.text_width(craft_theme::TypeRole::Body, FontFormat::Variable.badge());
+        let around = 2.0 * (control.pad_x + control.icon + control.gap) + control.gap + badge;
+        let name_column = around + cx.text_width(craft_theme::TypeRole::Body, NAME_SAMPLE);
+        let least_name_column = around + cx.tokens.size.length.short;
+        let star_column = control.height + control.gap;
+        FontPickerStyle {
+            surface: cx.field(),
+            metrics: field.metrics(),
+            field,
+            warning,
+            samples,
+            name_column,
+            least_name_column,
+            star_column,
+            kept_line: control.height,
+            row_gap: cx.tokens.space.gap.row,
+        }
     }
 
     /// The wheel steps the family through the list.

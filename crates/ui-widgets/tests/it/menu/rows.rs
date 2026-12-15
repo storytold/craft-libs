@@ -7,7 +7,10 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{CommandSet, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft_ui::list::{CommandHighlight, ThumbAspect};
-use craft_ui::menu::{ContextMenuShortcuts, Menu, MenuIcon, MenuIconRow, MenuIcons, MenuItem, MenuRow, MenuShortcutType, ValueMark, menu_rows};
+use craft_ui::menu::{
+    ContextMenuShortcuts, GroupItem, Menu, MenuIcon, MenuIconRow, MenuIcons, MenuItem, MenuRow, MenuShortcutType, PanelMenu, PanelRow, ValueMark,
+    menu_rows,
+};
 use craft_ui::primitives::FacePaint;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, Scope};
 use craft_ui::runtime::env::{Scale, with_env};
@@ -17,6 +20,42 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+
+#[trial]
+fn panel_row_groups_show_one_separator_with_no_empty_edge_groups() {
+    let host = || PanelRow::Item(Entry::new(GroupItem::ClosePanel, "Host action"));
+    let dock = || PanelRow::Item(Entry::new(GroupItem::Maximize, "Dock action"));
+    let spacing = |host: Vec<PanelRow>, group: Vec<PanelRow>| {
+        let height = Rc::new(Cell::new(0.0));
+        let seen = height.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let menu = Menu::inline("Panel options").show(ui, |ui, _| PanelMenu::new(host.clone(), group.clone()).show(ui));
+            seen.set(menu.output.response.rect.height());
+        });
+        fixture.settle();
+        let first = fixture.by_label("Host action").expect("the host row").rect;
+        let second = fixture.by_label("Dock action").expect("the dock row").rect;
+        (second.top() - first.bottom(), height.get())
+    };
+    let single = spacing(vec![host()], vec![dock()]);
+    assert!(single.0 > 0.0, "the group break has a divider");
+    assert_eq!(spacing(vec![host(), PanelRow::Separator], vec![dock()]), single, "the host and dock share a divider");
+    assert_eq!(
+        spacing(
+            vec![],
+            vec![
+                PanelRow::Separator,
+                host(),
+                PanelRow::keyed("group", PanelRow::Separator),
+                PanelRow::Item(Entry::separator()),
+                dock(),
+                PanelRow::Separator,
+            ],
+        ),
+        single,
+        "precomposed dock menus keep the spacing of one group break",
+    );
+}
 
 /// The rect each sample was painted in, by the face's key.
 type Cells = Arc<Mutex<HashMap<u64, Rect>>>;
@@ -69,6 +108,28 @@ fn a_value_menu_shortcut_is_announced_and_selects_the_original_value() {
     let merge = fixture.by_label("Merge Down").expect("the menu stays open");
     fixture.click(&merge).settle();
     assert_eq!(picked.get(), Some(7));
+}
+
+#[trial]
+fn emphasized_separator_stays_out_of_the_menu_keyboard_order() {
+    let picked = Rc::new(Cell::new(None));
+    let seen = picked.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Open preset actions").show(ui);
+        let entries = [Entry::new(1, "First action"), Entry::emphasized_separator(), Entry::new(2, "Second action")];
+        if let Some(value) = Menu::new("Preset actions").opened_by(&opener, Trigger::Click).pick(ui, &entries).picked {
+            seen.set(Some(value));
+        }
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Open preset actions").unwrap();
+    fixture.click(&opener).settle();
+    assert!(fixture.by_label("First action").is_some());
+    assert!(fixture.by_label("Second action").is_some());
+    fixture.key(egui::Key::Home, egui::Modifiers::NONE).settle();
+    fixture.key(egui::Key::ArrowDown, egui::Modifiers::NONE).settle();
+    fixture.key(egui::Key::Enter, egui::Modifiers::NONE).settle();
+    assert_eq!(picked.get(), Some(2));
 }
 
 /// Where the label, the sample and the shortcut of a row with all three lie under `direction`, and, for a

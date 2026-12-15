@@ -185,7 +185,8 @@ pub fn entry_rows<T>(ui: &mut Ui, entries: &[Entry<T>]) -> Option<usize> {
 /// One entry's row. `owner` is the menu level's automation key, which an entry's own key is a part of.
 fn entry_row<T>(ui: &mut Ui, entry: &Entry<T>, (values, owner): (bool, Option<&str>), shortcut: Option<&Label>) -> bool {
     if entry.is_separator() {
-        Divider::horizontal().show(ui);
+        let divider = if entry.is_emphasized_separator() { Divider::horizontal_emphasized() } else { Divider::horizontal() };
+        divider.show(ui);
         return false;
     }
     if entry.is_heading() {
@@ -467,7 +468,6 @@ impl<'a> Menu<'a> {
         mnemonic: Option<char>,
         body: impl FnMut(&mut Ui, &mut BodyCx<'_>),
     ) -> MenuItemOutput {
-        let wraps = Env::of(ui).get::<MenuWraps>().0;
         let mut head = MenuItem::submenu(label.clone()).enabled(enabled);
         if let Some(key) = key {
             head = head.automation_key(key);
@@ -476,6 +476,17 @@ impl<'a> Menu<'a> {
             head = head.mnemonic(letter);
         }
         let head = head.show(ui);
+        Self::show_submenu_for(ui, label, head, body)
+    }
+
+    /// Opens a submenu from its drawn head, retaining that row's sizing, bindings and keyboard behavior.
+    pub fn show_submenu_for(
+        ui: &mut Ui,
+        label: impl Into<Label>,
+        head: MenuItemOutput,
+        body: impl FnMut(&mut Ui, &mut BodyCx<'_>),
+    ) -> MenuItemOutput {
+        let wraps = Env::of(ui).get::<MenuWraps>().0;
         let mut open = head.submenu_open;
         let show = |ui: &mut Ui| {
             Menu::submenu(label, &head.response)
@@ -542,7 +553,7 @@ impl Component for Menu<'_> {
         let level = MenuLevel::of(cx.memory::<LevelMemory>());
         // A menu in a layer opens when its layer shows first; an inline menu never closes.
         let opening = matches!(self.props.mount, Mount::Layer(_)) && crate::runtime::overlay::opening(&cx.core.ctx, cx.core.id);
-        level.resume(cx.core.ctx.cumulative_pass_nr(), opening);
+        level.resume(opening);
         while let Some((mv, _)) = cx.intents().take_move() {
             if level.step_active(mv) {
                 frame::request_repaint(&cx.core.ctx);
@@ -557,9 +568,8 @@ impl Component for Menu<'_> {
             level.run(row);
             frame::request_repaint(&cx.core.ctx);
         }
-        // The rows run after this, so the pass that moved the pointer onto a row paints it, and the row it left, as the
-        // level now has them.
-        if crate::runtime::pointer::frame(&cx.core.ctx).delta != egui::Vec2::ZERO {
+        // The rows run after this. Follow entry and changed positions, preserving keyboard selection on repeated moves.
+        if crate::runtime::pointer::position_changed(&cx.core.ctx) {
             let ctx = cx.core.ctx.clone();
             level.follow_pointer(|row| crate::runtime::pointer::hovers(&ctx, row));
         }

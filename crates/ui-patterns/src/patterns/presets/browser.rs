@@ -373,7 +373,8 @@ impl<'a, K> BrowserBand<'a, K> {
 ///   Shift ranges and Cmd/Ctrl toggles. `PresetEvent::Select` reports a plain pick only.
 /// - **Marks.** A list view can show a toggle for each marked row; pressing it reports `PresetEvent::Mark` without selecting.
 /// - **Row menu.** Rename, Move to, Delete and the host's `row_items` (`row_menu`) act on the row the menu was asked
-///   for, which the browser keeps until the menu closes, else on the selection's lead.
+///   for, which the browser keeps until the menu closes, else on the selection's lead (none with
+///   `row_menu_needs_row`).
 /// - **Actions.** Rows after the presets, below a divider (`actions`): Down from the last preset reaches them, and a
 ///   click or Enter reports `PresetEvent::Action`. They are never selected, dragged or renamed.
 ///
@@ -442,8 +443,9 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// The host's controls at the reading end of the toolbar.
     #[prop(func = "FnMut(&mut Ui)")]
     tools: Option<BrowserTools<'a>>,
-    /// Places the host's tools at the reading start, with the search and view controls at the end.
-    /// Off by default, preserving the existing toolbar order.
+    /// Places the host's tools at the reading start, the search field after them and the view buttons at the end.
+    /// Where the browser is narrow the field gets shorter first; tools that still do not fit scroll, and the view
+    /// buttons stay in view. Off by default, preserving the existing toolbar order.
     #[prop]
     tools_at_start: bool,
     /// The host's content between the toolbar and the presets, whose events join the browser's.
@@ -453,9 +455,14 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// nothing.
     #[prop]
     row_menu: PresetRowMenu,
+    /// A secondary click that lands on no row opens no row menu, even while a preset is selected. Off by default: the
+    /// menu then acts on the selection's lead.
+    #[prop]
+    row_menu_needs_row: bool,
     /// Accepts an exactly empty inline name for preset items. Off by default; groups and whitespace-only input
     /// still keep their old names. The host remains responsible for identity uniqueness and a meaningful
-    /// accessible name on rows whose visible label is empty.
+    /// accessible name on rows whose visible label is empty. `PresetLibrary` refuses an empty name
+    /// (`PresetError::EmptyName`), so a host that turns this on keeps its presets in its own storage.
     #[prop]
     allow_empty_inline_rename: bool,
     /// Delete and Backspace on the presets report `PresetEvent::Delete` (on by default). Off, the keys go on to the
@@ -570,6 +577,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             tools_at_start: false,
             band: None,
             row_menu: PresetRowMenu::Standard,
+            row_menu_needs_row: false,
             allow_empty_inline_rename: false,
             delete_keys: true,
             label_double_click_rename: false,
@@ -956,6 +964,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             tools_at_start,
             mut band,
             row_menu,
+            row_menu_needs_row,
             allow_empty_inline_rename,
             delete_keys,
             label_double_click_rename,
@@ -1015,7 +1024,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 ];
                 let locked = view_lock.is_some();
                 let bar = Bar::new(Label::Empty, BarKind::Tool);
-                let mut controls = |ui: &mut Ui| {
+                let mut search_field = |ui: &mut Ui| {
                     if search {
                         let field = TextField::search(words.search.clone(), Bind::bound(&mut local.filter))
                             .placeholder(search_hint.clone().unwrap_or_else(|| words.search.clone()));
@@ -1027,18 +1036,31 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                         };
                         field.show(ui);
                     }
+                };
+                let mut view_buttons = |ui: &mut Ui| {
                     if !locked {
                         Segmented::new(words.view.clone(), Bind::bound(&mut local.view), &modes).show(ui);
                     }
                 };
-                if let Some(tools) = tools.as_mut() {
-                    if tools_at_start {
-                        let _ = bar.trailing(|ui, _| controls(ui)).show(ui, |ui, _| tools.show(ui));
-                    } else {
-                        let _ = bar.trailing(|ui, _| tools.show(ui)).show(ui, |ui, _| controls(ui));
+                match tools.as_mut() {
+                    // The search field is in the body with the host's tools, so a narrow browser shortens the field
+                    // before anything scrolls, and the view buttons stay at the end.
+                    Some(tools) if tools_at_start => {
+                        let _ = bar.trailing(|ui, _| view_buttons(ui)).show(ui, |ui, _| {
+                            tools.show(ui);
+                            search_field(ui);
+                        });
                     }
-                } else {
-                    let _ = bar.show(ui, |ui, _| controls(ui));
+                    tools => {
+                        let bar = match tools {
+                            Some(tools) => bar.trailing(|ui, _| tools.show(ui)),
+                            None => bar,
+                        };
+                        let _ = bar.show(ui, |ui, _| {
+                            search_field(ui);
+                            view_buttons(ui);
+                        });
+                    }
                 }
             }
             let search_edited = toolbar && search && local.filter != cx.keep::<BrowserMemory<K>>().before.filter;
@@ -1096,6 +1118,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 drop_zone,
                 actions: &actions,
                 row_menu,
+                row_menu_needs_row,
                 allow_empty_inline_rename,
                 delete_keys,
                 label_double_click_rename,
@@ -1233,6 +1256,7 @@ struct ListProps<'p, 'a, K: 'static> {
     drop_zone: Option<DropZone>,
     actions: &'p [Label],
     row_menu: PresetRowMenu,
+    row_menu_needs_row: bool,
     allow_empty_inline_rename: bool,
     delete_keys: bool,
     label_double_click_rename: bool,
@@ -1314,6 +1338,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
     let reveal = props.reveal.clone();
     let mut held = props.selection.clone();
     let mut menu_target = props.menu_target.clone();
+    let row_menu_needs_row = props.row_menu_needs_row;
     let mut open_flags = props.open.clone();
     open_flags.resize(rows.len(), false);
     if names {
@@ -1742,8 +1767,9 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         }
     }
 
-    let target =
-        (row_menu != PresetRowMenu::Off).then(|| menu_target.clone().or_else(|| held.lead.clone()).filter(|key| row_of(key).is_some())).flatten();
+    let target = (row_menu != PresetRowMenu::Off)
+        .then(|| menu_target.clone().or_else(|| held.lead.clone().filter(|_| !row_menu_needs_row)).filter(|key| row_of(key).is_some()))
+        .flatten();
     // The host's rows show only when one of them is an item: separators and headings alone draw no row to pick. A
     // host-only menu with no item for its target does not open, since it would show as an empty popup strip.
     let host_rows = target

@@ -1,4 +1,4 @@
-use super::{Align, Document, FBlock, FTable, Flow, Fmt, Inline, Kind, Para, Spacing, VAlign, base64_encode, mime_of, model};
+use super::{Align, Document, FBlock, FTable, Flow, Fmt, Inline, Kind, LineSpacing, Para, Spacing, VAlign, base64_encode, mime_of, model};
 
 // ---------------------------------------------------------------------------------------------
 // Export
@@ -287,9 +287,9 @@ fn trim_num(v: f32) -> String {
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
-/// A paragraph's spacing and indents as CSS declarations in points: margins for the space before
-/// and after and the left and right indents, and `text-indent` for a first-line indent (negative:
-/// hanging). Values that aren't finite are left out, and so is a first-line indent that prints as 0.
+/// A paragraph's spacing and indents as CSS declarations: margins for spacing and indents,
+/// `text-indent` for a first-line indent (negative: hanging), and `line-height` for exact or
+/// multiple line spacing. Values that aren't finite are left out.
 fn spacing_css(s: &Spacing) -> Vec<String> {
     // Rounded to the hundredths `trim_num` prints, so a value that prints as 0 compares as 0.
     // `+ 0.0` turns -0.0 into 0.0, which would otherwise print as "-0". A value too large to
@@ -308,6 +308,11 @@ fn spacing_css(s: &Spacing) -> Vec<String> {
     }
     if let Some(v) = pt(s.first).filter(|v| *v != 0.0) {
         css.push(format!("text-indent:{}pt", trim_num(v)));
+    }
+    match s.line {
+        Some(LineSpacing::Exactly(v)) if v.is_finite() && v > 0.0 => css.push(format!("line-height:{v}pt")),
+        Some(LineSpacing::Multiple(v)) if v.is_finite() && v > 0.0 => css.push(format!("line-height:{v}")),
+        _ => {}
     }
     css
 }
@@ -345,7 +350,7 @@ fn para_html(p: &Para, spaced: bool) -> String {
 }
 
 /// Render an HTML table element, emitting `<colgroup>` column widths and cell attributes.
-fn table_html(t: &FTable, out: &mut String, depth: usize) {
+fn table_html(t: &FTable, out: &mut String, depth: usize, spaced: bool) {
     out.push_str("<table style=\"border-collapse:collapse\">\n");
     if !t.widths.is_empty() {
         out.push_str("<colgroup>\n");
@@ -443,7 +448,11 @@ fn table_html(t: &FTable, out: &mut String, depth: usize) {
             }
             let single = match c.blocks.as_slice() {
                 [FBlock::Para(p)]
-                    if p.kind == Kind::Normal && p.list.is_none() && !p.page_break && p.extra.as_ref().and_then(|x| x.shading).is_none() =>
+                    if p.kind == Kind::Normal
+                        && p.list.is_none()
+                        && !p.page_break
+                        && (!spaced || spacing_css(&p.spacing).is_empty())
+                        && p.extra.as_ref().and_then(|x| x.shading).is_none() =>
                 {
                     Some(p)
                 }
@@ -457,7 +466,7 @@ fn table_html(t: &FTable, out: &mut String, depth: usize) {
                 Some(p) => out.push_str(&inlines_html(&p.inlines)),
                 None => {
                     out.push('\n');
-                    blocks_html(&c.blocks, out, depth + 1, false);
+                    blocks_html(&c.blocks, out, depth + 1, spaced);
                 }
             }
             out.push_str(&format!("</{tag}>"));
@@ -475,13 +484,15 @@ fn blocks_html(blocks: &[FBlock], out: &mut String, depth: usize, spaced: bool) 
         match b {
             FBlock::Table(t) => {
                 if depth < model::MAX_DEPTH {
-                    table_html(t, out, depth);
+                    table_html(t, out, depth, spaced);
                 }
                 i += 1;
             }
             FBlock::Para(p) if p.list.is_some() => {
-                // Nested lists from consecutive list paragraphs.
-                let mut stack: Vec<(bool, bool)> = Vec::new(); // (ordered, li open)
+                // Nested lists from consecutive list paragraphs. The list id keeps adjacent
+                // independent lists (a changed numbering id in the source) from merging: even at
+                // the same level and of the same kind, a different id starts a new `<ol>`/`<ul>`.
+                let mut stack: Vec<(bool, u32, bool)> = Vec::new(); // (ordered, list id, li open)
                 while let Some(FBlock::Para(q)) = blocks.get(i) {
                     let Some(li) = q.list else {
                         // A list item's further paragraph, in its item (its sublists end first).
@@ -489,7 +500,7 @@ fn blocks_html(blocks: &[FBlock], out: &mut String, depth: usize, spaced: bool) 
                         while stack.len() > lv + 1 {
                             close_list(&mut stack, out);
                         }
-                        if stack.len() != lv + 1 || !stack.last().is_some_and(|s| s.1) {
+                        if stack.len() != lv + 1 || !stack.last().is_some_and(|s| s.2) {
                             break;
                         }
                         out.push_str(&para_html(q, false));
@@ -500,24 +511,28 @@ fn blocks_html(blocks: &[FBlock], out: &mut String, depth: usize, spaced: bool) 
                     while stack.len() > lv + 1 {
                         close_list(&mut stack, out);
                     }
-                    if stack.len() == lv + 1 && stack.last().is_some_and(|s| s.0 != li.ordered) {
+                    if stack.len() == lv + 1 && stack.last().is_some_and(|s| s.0 != li.ordered || s.1 != li.list) {
                         close_list(&mut stack, out);
                     }
                     while stack.len() < lv + 1 {
                         if let Some(top) = stack.last_mut()
-                            && !top.1
+                            && !top.2
                         {
                             out.push_str("<li>");
-                            top.1 = true;
+                            top.2 = true;
                         }
-                        out.push_str(if li.ordered { "<ol>" } else { "<ul>" });
-                        stack.push((li.ordered, false));
+                        out.push_str(&match li.ordered {
+                            true if li.start > 1 => format!("<ol start=\"{}\">", li.start),
+                            true => "<ol>".into(),
+                            false => "<ul>".into(),
+                        });
+                        stack.push((li.ordered, li.list, false));
                     }
                     if let Some(top) = stack.last_mut() {
-                        if top.1 {
+                        if top.2 {
                             out.push_str("</li>\n");
                         }
-                        top.1 = true;
+                        top.2 = true;
                     }
                     let body = inlines_html(&q.inlines);
                     let attrs = para_attrs(q, false);
@@ -569,8 +584,8 @@ fn blocks_html(blocks: &[FBlock], out: &mut String, depth: usize, spaced: bool) 
     }
 }
 
-fn close_list(stack: &mut Vec<(bool, bool)>, out: &mut String) {
-    if let Some((ordered, li_open)) = stack.pop() {
+fn close_list(stack: &mut Vec<(bool, u32, bool)>, out: &mut String) {
+    if let Some((ordered, _, li_open)) = stack.pop() {
         if li_open {
             out.push_str("</li>");
         }
@@ -580,7 +595,7 @@ fn close_list(stack: &mut Vec<(bool, bool)>, out: &mut String) {
 
 /// A complete HTML document.
 pub fn export(doc: &Document) -> String {
-    let flow = model::from_doc_with(doc, model::FlowOpts { paras: true, ..Default::default() });
+    let flow = model::from_doc_with(doc, model::FlowOpts { paras: true, lists: true, numbered_headings: true, ..Default::default() });
     export_flow(&flow, doc.styles.default_chr.lang.as_deref().unwrap_or("en"))
 }
 
@@ -588,7 +603,10 @@ pub fn export(doc: &Document) -> String {
 /// clipboard beside its text, equations as MathML (#816). With no style sheet to give them, its
 /// plain paragraphs and headings carry their own spacing and indents.
 pub fn export_fragment(doc: &Document) -> String {
-    let flow = model::from_doc_with(doc, model::FlowOpts { paras: true, ..Default::default() });
+    let flow = model::from_doc_with(
+        doc,
+        model::FlowOpts { paras: true, cell_paragraph_margins: true, lists: true, numbered_headings: true, ..Default::default() },
+    );
     let mut out = String::from("<meta charset=\"utf-8\">");
     blocks_html(&flow.blocks, &mut out, 0, true);
     out

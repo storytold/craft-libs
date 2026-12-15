@@ -3,6 +3,8 @@
 
 use craft_layers::ui::comps::{LayerCompRow, LayerCompsEvent, LayerCompsPanel};
 use craft_ui::contract::Bind;
+use craft_ui::contract::tooltip::DELAY;
+use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Rect, Shape, Vec2};
 use std::cell::{Cell, RefCell};
@@ -152,4 +154,20 @@ fn a_comp_row_paints_its_cells_in_their_columns() {
         })
         .expect("the name paints");
     assert!(name.left() >= apply.right() && name.right() <= options[0].left(), "the name paints between the Apply and option columns: {name:?}");
+}
+
+/// Layer Comps shows stock option glyphs in the narrow headers, while keeping the full names available to accessibility and hover.
+#[trial]
+fn option_headers_use_glyphs_and_keep_their_full_accessible_names() {
+    let mut rig = rig();
+    let heading = rig.fixture.by_label("Visibility").expect("the full ColumnHeader name remains accessible").rect;
+    assert!(rig.fixture.texts().iter().any(|run| run.text == "Name"), "an ordinary text header remains visible");
+    assert!(
+        rig.fixture.texts().iter().all(|run| !run.text.starts_with("Visibility")),
+        "the option header does not paint its clipped text in place of the glyph",
+    );
+    rig.fixture.frame(vec![moved(heading.center())]);
+    rig.fixture.advance(DELAY);
+    rig.fixture.settle();
+    assert!(rig.fixture.texts().iter().any(|run| run.text == "Visibility"), "the header tooltip exposes the full translated name");
 }

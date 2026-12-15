@@ -486,6 +486,8 @@ pub struct FlowOpts {
     pub chars: bool,
     /// Paragraph formatting beyond the [`Para`] fields ([`Para::extra`]).
     pub paras: bool,
+    /// Resolve table-cell paragraphs' vertical margins when keeping cell formatting.
+    pub cell_paragraph_margins: bool,
     /// Lists with their identity and labels ([`ListInfo::list`], [`ListInfo::label`]; otherwise
     /// consecutive items form one list in the default look of its kind).
     pub lists: bool,
@@ -493,6 +495,9 @@ pub struct FlowOpts {
     /// [`ListLabels`](crate::ListLabels) needs to write the labels as the document's numbering
     /// shows them.
     pub numbering: bool,
+    /// A heading numbered through its style stays a list paragraph, for a format without
+    /// heading numbering of its own (HTML: the browser numbers the list).
+    pub numbered_headings: bool,
 }
 
 /// Base text size (points) a phonetic guide falls back to when the source states none: the

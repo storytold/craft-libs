@@ -43,7 +43,7 @@ pub fn bounds(ctx: &Context, id: Id) -> Option<egui::Rect> {
 /// that pass, so automation never gets a rect the tree hides. That order puts a transformed body's sublayer directly
 /// above the layer it is a sublayer of, so the body is judged as that layer, as [`hide_behind_modal`] judges it.
 fn behind_modal(ctx: &Context, viewport: ViewportId, layer: egui::LayerId) -> bool {
-    modal_open(ctx, viewport) && !ctx.memory(|memory| memory.is_above_modal_layer(layer))
+    crate::runtime::frame::external_modal_open(ctx) || (modal_open(ctx, viewport) && !ctx.memory(|memory| memory.is_above_modal_layer(layer)))
 }
 
 /// Whether a modal is open in `viewport`, the running one: a framework modal layer, or a modal egui alone shows. The
@@ -444,6 +444,12 @@ pub(crate) fn order_children(ctx: &Context) -> IdSet {
 /// after the overlay's pass end, so a layer is judged against the pass's own top modal and layer order: a dialog that
 /// first shows over a modal, or as the modal under it finishes, is in the tree in its first frame.
 pub(crate) fn hide_behind_modal(ctx: &Context, written: &IdSet) {
+    if crate::runtime::frame::external_modal_open(ctx) {
+        for id in written {
+            hide(ctx, *id);
+        }
+        return;
+    }
     let viewport = pass::current_viewport(ctx);
     // Without a modal nothing is behind one; this spares reading every written node's response.
     if !modal_open(ctx, viewport) {
