@@ -298,6 +298,10 @@ pub struct DataColors {
     /// The bar between two stacked panes of a timeline that parts them as a video editor does (its video and audio
     /// tracks): black unless pinned.
     pub pane_gap: Rgba,
+    /// A piano's white keys: light in every theme and mode, as a piano's are, whatever the theme's knobs and panels.
+    pub key_white: Rgba,
+    /// A piano's black keys: dark in every theme and mode, standing over `key_white`.
+    pub key_black: Rgba,
 }
 
 /// Custom window caption (title bar) colours.
@@ -452,6 +456,8 @@ impl ColorTokens {
                 clip_caption_selected: c,
                 clip_neutral: c,
                 pane_gap: c,
+                key_white: c,
+                key_black: c,
             },
             caption: CaptionColors {
                 close_hover: c,
@@ -749,6 +755,10 @@ color_tokens! {
     DataClipNeutral = "data.clip_neutral" => data.clip_neutral;
     /// `data.pane_gap`
     DataPaneGap = "data.pane_gap" => data.pane_gap;
+    /// `data.key_white`
+    DataKeyWhite = "data.key_white" => data.key_white;
+    /// `data.key_black`
+    DataKeyBlack = "data.key_black" => data.key_black;
     /// `caption.close_hover`
     CaptionCloseHover = "caption.close_hover" => caption.close_hover;
     /// `caption.close_pressed`

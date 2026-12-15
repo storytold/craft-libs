@@ -45,6 +45,8 @@ pub struct LevelMeterStyle {
     look: MeterLook,
     /// The video and desk looks' shaded good tone at the floor, checked against the same well.
     floor: Stateful<StyleColor>,
+    /// The peak line below the danger peak: the warning tone, or under the desk look the normal ink.
+    peak: Stateful<StyleColor>,
 }
 
 /// How meters and meter bridges draw, app-wide. An app sets it once at its root (`RootEnv::values`).
@@ -119,8 +121,20 @@ impl Component for LevelMeter<'_> {
             fill.off.pressed = fill.off.rest;
             fill
         };
-        let good = fill(Tone::Good);
         let look = cx.env::<MeterLook>();
+        // The desk meter is the accent's: its low zone in the accent, its warning zone up to the accent's light text
+        // tone, as production's desk drew it; its peak line in the normal ink.
+        let desk = look == MeterLook::Desk;
+        let good = fill(if desk { Tone::Accent } else { Tone::Good });
+        let warn = if desk {
+            let mut light = fill(Tone::Accent);
+            let ink = cx.color(cx.tokens.color.accent.text);
+            (light.off.rest, light.off.hover, light.off.pressed) = (ink, ink, ink);
+            light
+        } else {
+            fill(Tone::Warn)
+        };
+        let peak = if desk { Stateful::new(cx.color(cx.tokens.color.text.normal)) } else { warn.clone() };
         let mut floor = good.clone();
         if matches!(look, MeterLook::Video | MeterLook::Desk) {
             // On a dark well the usual shadow can hide the bottom of the bar. Back off in the same
@@ -144,11 +158,12 @@ impl Component for LevelMeter<'_> {
             metrics: Metrics::new(),
             track: craft_ui::display::bar_track(cx),
             good,
-            warn: fill(Tone::Warn),
+            warn,
             bad: fill(Tone::Bad),
             thin: cx.tokens.stroke.thin,
             look,
             floor,
+            peak,
         }
     }
 
@@ -298,7 +313,7 @@ impl Component for LevelMeter<'_> {
             if length > 0.0 {
                 let at = share(peak).max((cx.style.thin / length).min(1.0));
                 let width = (cx.style.thin / length).min(at);
-                let color = if peak > self.peak_danger { &cx.style.bad } else { &cx.style.warn };
+                let color = if peak > self.peak_danger { &cx.style.bad } else { &cx.style.peak };
                 draw.fill(&PaintShape::Rect(span(at - width, at), CornerRadius::ZERO), cx.resolve(color));
             }
         }

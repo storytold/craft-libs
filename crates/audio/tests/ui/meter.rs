@@ -529,7 +529,7 @@ fn a_desk_bridge_is_one_well_of_bars_with_no_scale_or_names() {
         let scale = !tree.find_key("meters.scale").is_empty();
         (left, right, scale, texts, painted)
     };
-    let (standard_left, standard_right, standard_scale, standard_texts, _) = shown(MeterLook::Standard);
+    let (standard_left, standard_right, standard_scale, standard_texts, standard_painted) = shown(MeterLook::Standard);
     assert!(standard_scale && !standard_texts.is_empty(), "the standard bridge shows the scale and names it is given");
     let (left, right, scale, texts, painted) = shown(MeterLook::Desk);
     assert!(!scale, "the desk bridge has no scale node");
@@ -547,6 +547,17 @@ fn a_desk_bridge_is_one_well_of_bars_with_no_scale_or_names() {
         .map(|(_, color)| *color)
         .collect();
     assert!(warning.len() > 1 && warning.windows(2).any(|pair| pair[0] != pair[1]), "the warning zone shades in steps: {warning:?}");
+    // LoopCraft's K35: the desk meter is the accent's, not the status tones a standard meter fills in.
+    let zone_fills = |painted: &[(Rect, Color32)], bar: Rect| -> Vec<Color32> {
+        painted
+            .iter()
+            .filter(|(rect, _)| bar.contains_rect(*rect) && (rect.width() - bar.width()).abs() < 0.5 && rect.height() < bar.height() - 0.5)
+            .map(|(_, color)| *color)
+            .collect()
+    };
+    let (desk, standard) = (zone_fills(&painted, left), zone_fills(&standard_painted, standard_left));
+    assert!(!standard.is_empty() && !desk.is_empty(), "both bars fill zones");
+    assert!(desk.iter().all(|color| !standard.contains(color)), "the desk zones {desk:?} take none of the standard tones {standard:?}");
 }
 
 /// Every painted zone, including the shaded floor, must stand out from the empty track.
