@@ -276,12 +276,14 @@ pub(crate) fn field_label(ctx: &Context) -> Option<FieldLabel> {
     })
 }
 
-/// Notes that the node component `id` created its node at step 8: the node components that run inside it are
-/// not direct controls of the scope.
-pub(crate) fn enter(ctx: &Context, id: Id) {
+/// Starts the component's scope entry before its children run. An enclosing label click also needs the grouping
+/// of controls when the pass isn't building accessibility nodes.
+pub(crate) fn enter(ctx: &Context, id: Id, node: bool) {
     pass_state::with::<Stack, _>(ctx, |stack| {
-        if let Some(scope) = stack.0.last_mut() {
-            scope.open.push(Open { id, stops: crate::runtime::focus::stop_count(ctx), held: Vec::new(), label_target: None });
+        if (node || stack.0.iter().rev().any(|scope| matches!(&scope.kind, Kind::Label(label) if label.activated)))
+            && let Some(scope) = stack.0.last_mut()
+        {
+            scope.open.push(Open { id, stops: focus::stop_count(ctx), held: Vec::new(), label_target: None });
         }
     });
 }
@@ -312,6 +314,33 @@ pub(crate) fn register(ctx: &Context, mut node: ScopeNode) {
         unnamed
     });
     unnamed.into_iter().for_each(|finding| report_unnamed(ctx, Some(finding)));
+}
+
+/// Registers the control of a clicked label without building its accessibility report.
+pub(crate) fn register_pointer_focus(ctx: &Context, id: Id, enabled: bool, display: bool) {
+    let tracked = pass_state::with::<Stack, _>(ctx, |stack| stack.0.last().is_some_and(|scope| scope.open.iter().any(|open| open.id == id)));
+    if !tracked {
+        return;
+    }
+    if super::fold::owner_of(ctx, id).is_some() {
+        leave(ctx, id);
+        return;
+    }
+    register(
+        ctx,
+        ScopeNode {
+            id,
+            keeps_name: false,
+            name: None,
+            description: None,
+            unnamed: None,
+            inner_stop: None,
+            focusable: focus::has_reachable_stop(ctx, id),
+            disabled: !enabled,
+            arranged: false,
+            display,
+        },
+    );
 }
 
 /// Closes the node component `id` that created its node at step 8 but reports none at step 16 (a layout container

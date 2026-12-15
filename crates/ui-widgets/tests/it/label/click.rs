@@ -9,7 +9,7 @@ use craft_ui::testing::access::{Declared, NodeKey};
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::NumberField;
-use egui::{Id, Ui};
+use egui::{Id, Pos2, Ui};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -86,6 +86,10 @@ impl Trial {
     fn offers_click(&self) -> bool {
         self.fixture.tree().declares_key(self.label(), Declared::Click)
     }
+
+    fn painted_label(&self) -> Pos2 {
+        self.fixture.texts().iter().find(|run| run.text == "Slides").expect("the field's label is painted").rect.center()
+    }
 }
 
 #[trial]
@@ -118,13 +122,42 @@ fn a_link_over_a_static_value_offers_click() {
 }
 
 #[trial]
+fn a_pointer_click_on_a_label_focuses_one_enabled_control_with_or_without_accesskit() {
+    for accesskit in [true, false] {
+        for body in [Body::One { enabled: true }, Body::One { enabled: false }, Body::Two, Body::Value] {
+            let mut trial = Trial::new(SideLabel::new(), body);
+            if !accesskit {
+                trial.fixture.ctx().disable_accesskit();
+            }
+            trial.fixture.settle();
+            let pos = trial.painted_label();
+            trial.fixture.click_at(pos).settle();
+            let focused = trial.fixture.focused_stop().map(|(id, _)| id);
+            if matches!(body, Body::One { enabled: true }) {
+                let control = trial.control.get().expect("the enabled number field was shown");
+                assert_eq!(focused, Some(control), "the pointer click focuses the number field with AccessKit {accesskit}");
+            } else {
+                assert_eq!(focused, None, "{body:?} has no single enabled target with AccessKit {accesskit}");
+            }
+        }
+    }
+}
+
+#[trial]
 fn a_label_over_two_controls_resets_on_pointer_double_click() {
-    let mut pair = Trial::new(SideLabel::new(), Body::Two);
-    pair.fixture.settle();
-    assert!(!pair.offers_click(), "the reset value adds no accessible Click");
-    let label = pair.fixture.target(pair.label()).expect("the label's node has a place");
-    pair.fixture.click(&label);
-    assert_eq!(pair.value.get(), Some(INITIAL_VALUE), "one pointer click leaves the value alone");
-    pair.fixture.click(&label);
-    assert_eq!(pair.value.get(), Some(RESET_VALUE), "the pointer double-click resets the first control");
+    for accesskit in [true, false] {
+        let mut pair = Trial::new(SideLabel::new(), Body::Two);
+        if !accesskit {
+            pair.fixture.ctx().disable_accesskit();
+        }
+        pair.fixture.settle();
+        if accesskit {
+            assert!(!pair.offers_click(), "the reset value adds no accessible Click");
+        }
+        let pos = pair.painted_label();
+        pair.fixture.click_at(pos);
+        assert_eq!(pair.value.get(), Some(INITIAL_VALUE), "one pointer click leaves the value alone with AccessKit {accesskit}");
+        pair.fixture.click_at(pos);
+        assert_eq!(pair.value.get(), Some(RESET_VALUE), "the pointer double-click resets the first control with AccessKit {accesskit}");
+    }
 }

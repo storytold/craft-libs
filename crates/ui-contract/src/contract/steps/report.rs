@@ -177,6 +177,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         return;
     };
     if !core.node {
+        scope::register_pointer_focus(ctx, id, resolved.enabled, facts.input == craft_behavior::Input::Display);
         return;
     }
     // Facts that only a node shows are built after the node check.
