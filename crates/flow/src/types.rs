@@ -486,9 +486,18 @@ pub struct FlowOpts {
     pub chars: bool,
     /// Paragraph formatting beyond the [`Para`] fields ([`Para::extra`]).
     pub paras: bool,
+    /// Resolve table-cell paragraphs' vertical margins when keeping cell formatting.
+    pub cell_paragraph_margins: bool,
     /// Lists with their identity and labels ([`ListInfo::list`], [`ListInfo::label`]; otherwise
     /// consecutive items form one list in the default look of its kind).
     pub lists: bool,
+    /// The numbering instance of each list paragraph ([`ListInfo::num`]), which
+    /// [`ListLabels`](crate::ListLabels) needs to write the labels as the document's numbering
+    /// shows them.
+    pub numbering: bool,
+    /// A heading numbered through its style stays a list paragraph, for a format without
+    /// heading numbering of its own (HTML: the browser numbers the list).
+    pub numbered_headings: bool,
 }
 
 /// Base text size (points) a phonetic guide falls back to when the source states none: the
@@ -536,13 +545,18 @@ pub struct ListInfo {
     /// of one list share its number, wherever they are, and a different number starts another
     /// list. 0: not stated (consecutive items form one list).
     pub list: u32,
+    /// The numbering instance (`w:num`) the paragraph's list belongs to, when
+    /// [`FlowOpts::numbering`] asks for it: [`ListLabels`](crate::ListLabels) counts the labels
+    /// as the document's numbering does by it. 0: not kept, or a source that states none (a
+    /// format with no numbering instances, such as ODT).
+    pub num: u32,
     /// How the paragraph's level shows its number or bullet, when the source says.
     pub label: Option<Label>,
 }
 
 impl Default for ListInfo {
     fn default() -> Self {
-        ListInfo { ordered: false, level: 0, start: 1, list: 0, label: None }
+        ListInfo { ordered: false, level: 0, start: 1, list: 0, num: 0, label: None }
     }
 }
 

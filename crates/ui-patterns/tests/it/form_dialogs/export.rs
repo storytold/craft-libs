@@ -4,8 +4,8 @@ use craft_behavior::PixelSize;
 use craft_ui::contract::{Bind, Role, SaveKey};
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::patterns::form_dialogs::{
-    ExportAsDialog, ExportAsResult, ExportFormat, ExportOptions, ExportOptionsKind, ExportSize, FormatOptions, FormatOptionsDialog, HostedExportAs,
-    HostedFormatOptions, JpegOptions, OutputPathRow, Resample, ScaleRow, ScaleSize, SizeEstimate,
+    ExportAsDialog, ExportAsResult, ExportFormat, ExportMetadata, ExportOptions, ExportOptionsKind, ExportPreview, ExportSize, FormatOptions,
+    FormatOptionsDialog, HostedExportAs, HostedFormatOptions, JpegOptions, OutputPathRow, PreviewState, Resample, ScaleRow, ScaleSize, SizeEstimate,
 };
 use craft_ui::runtime::requests::PathRequest;
 use craft_ui::testing::focus::AccessActionKind;
@@ -449,4 +449,145 @@ fn export_as_offers_only_the_apps_resample_methods() {
     assert!(dialog.set_json_field(fixture.ctx(), "resample", "lanczos".into()).is_err(), "an unlisted method is refused");
     dialog.set_json_field(fixture.ctx(), "resample", "bicubic".into()).expect("a listed method is taken");
     assert_eq!(dialog.options().resample, Resample::Bicubic);
+}
+
+/// Whether `shapes` paint the transparency checkerboard: a rect filled with a texture that repeats across it.
+fn checkered(shapes: &[egui::Shape]) -> bool {
+    shapes.iter().any(|shape| match shape {
+        egui::Shape::Rect(rect) => rect.brush.as_ref().is_some_and(|brush| brush.uv.width() > 1.0 || brush.uv.height() > 1.0),
+        egui::Shape::Vec(inner) => checkered(inner),
+        _ => false,
+    })
+}
+
+/// Whether Export As over `start` paints a checkerboard in its preview, while the preview renders and, with `ready`,
+/// once a wide opaque picture is shown.
+fn previews_over_a_checkerboard(start: ExportOptions, ready: bool) -> bool {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    host.borrow_mut().open(HostedExportAs::new("Poster", document(), start));
+    fixture.idle(10);
+    let size = [300, 100];
+    let image = egui::ColorImage::new(size, vec![egui::Color32::WHITE; size[0] * size[1]]);
+    let texture = fixture.ctx().load_texture("wide-opaque", image, egui::TextureOptions::default());
+    if ready {
+        let picture = egui::load::SizedTexture::new(texture.id(), Vec2::new(size[0] as f32, size[1] as f32));
+        if let Some(dialog) = host.borrow_mut().get_mut::<HostedExportAs>() {
+            let wanted = dialog.wanted_preview().expect("the dialog asks for a preview of its opening values");
+            dialog.set_preview(ExportPreview::new(wanted.revision, PreviewState::Ready(picture)));
+        }
+        fixture.idle(4);
+    }
+    checkered(&fixture.frame_shapes())
+}
+
+/// A file that keeps transparency previews over a checkerboard; one without it (JPG, or transparency unchecked) shows
+/// none, under the picture or in the empty well while it renders, as it has no transparent parts to show.
+#[trial]
+fn only_a_file_that_keeps_transparency_previews_over_a_checkerboard() {
+    let mut flat = ExportOptions::default();
+    flat.transparency = false;
+    for ready in [false, true] {
+        assert!(previews_over_a_checkerboard(ExportOptions::default(), ready), "PNG keeps transparency (ready: {ready})");
+        assert!(!previews_over_a_checkerboard(options("jpg", 85), ready), "JPG has none (ready: {ready})");
+        assert!(!previews_over_a_checkerboard(flat.clone(), ready), "PNG with transparency off has none (ready: {ready})");
+    }
+}
+
+/// Export As over `options` for a `source`-sized document.
+fn export_as(source: PixelSize, options: &Rc<RefCell<ExportOptions>>) -> Fixture {
+    let shared = Rc::clone(options);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = shared.borrow_mut();
+        let _ = ExportAsDialog::new("Poster", source, Bind::bound(&mut *current)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    fixture.settle();
+    fixture
+}
+
+/// Types `text` into the field named `label` and commits it.
+fn type_into(fixture: &mut Fixture, label: &str, text: &str) {
+    let field = fixture.by_label(label).expect("the field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.type_text(text);
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+}
+
+/// The warning under the size while it was rounded or held to the limits.
+const INEXACT: &str = "The size could not be met exactly as typed and was rounded or limited. For an exact size, use Canvas Size or scale the layer.";
+
+/// storytold/photocraft#13729: Metadata is None or Copyright and Contact Info, two radio buttons; settings saved with
+/// the earlier EXIF or All open on Copyright and Contact Info, so they never write the whole packet.
+#[trial]
+fn metadata_is_none_or_copyright_and_the_earlier_choices_load_as_copyright() {
+    for earlier in [ExportMetadata::Exif, ExportMetadata::All] {
+        let mut options = ExportOptions::default();
+        options.metadata = earlier;
+        assert_eq!(options.fitted(&ExportFormat::standard(), &[], document()).metadata, ExportMetadata::Copyright, "{earlier:?}");
+    }
+    let options = Rc::new(RefCell::new(ExportOptions::default()));
+    let mut fixture = export_as(document(), &options);
+    assert!(fixture.by_label("EXIF").is_none(), "no EXIF choice");
+    let copyright = fixture.by_label("Copyright and Contact Info").expect("the second radio button");
+    let none = fixture.by_label("None").expect("the first radio button");
+    assert!(none.center().y < copyright.center().y, "None comes first");
+    fixture.click(&copyright).settle();
+    assert_eq!(options.borrow().metadata, ExportMetadata::Copyright);
+}
+
+/// storytold/photocraft#13738: Scale takes decimals and stops at 7500 percent; a size rounded to whole pixels or held
+/// to the limit shows the warning, an exact one does not.
+#[trial]
+fn scale_takes_decimals_up_to_7500_percent_and_warns_when_it_rounds_or_clamps() {
+    let options = Rc::new(RefCell::new(ExportOptions::default()));
+    let mut fixture = export_as(document(), &options);
+    type_into(&mut fixture, "Scale", "33.3");
+    let ExportSize::Scale(scale) = options.borrow().size else { panic!("a scale") };
+    assert!(scale > 33.0 && scale < 34.0, "decimals kept: {scale}");
+    assert!(fixture.by_label(INEXACT).is_some(), "1200 × 33.3 % is not whole: the warning");
+    type_into(&mut fixture, "Scale", "250");
+    assert_eq!(options.borrow().size, ExportSize::Scale(250.0));
+    assert!(fixture.by_label(INEXACT).is_none(), "an exact size clears it");
+    type_into(&mut fixture, "Scale", "9000");
+    assert_eq!(options.borrow().size, ExportSize::Scale(7500.0), "held to 7500 percent");
+    assert!(fixture.by_label(INEXACT).is_some(), "and says so");
+    let mut over = ExportOptions::default();
+    over.size = ExportSize::Scale(7500.0);
+    assert_eq!(over.fitted(&ExportFormat::standard(), &[], document()).size, ExportSize::Scale(7500.0), "a remembered 7500 percent loads");
+}
+
+/// storytold/photocraft#13738: on a source whose 7500 percent passes the pixel limit, a preset from Scale's list past
+/// it applies held to the limit, with the warning; with Constrain Proportions a typed side is held so the linked side
+/// stays inside the limit too.
+#[trial]
+fn a_scale_preset_and_a_linked_side_past_the_pixel_limit_are_held_to_it() {
+    let options = Rc::new(RefCell::new(ExportOptions::default()));
+    let mut fixture = export_as(PixelSize::new(100_000, 100_000), &options);
+    let scale = fixture.by_label("Scale").expect("the scale field");
+    fixture.click(&scale).settle();
+    fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+    let preset = fixture.by_label("500%").expect("the preset list");
+    fixture.click(&preset).settle();
+    assert_eq!(options.borrow().size, ExportSize::Scale(300.0), "300000 pixels is the limit");
+    assert!(fixture.by_label(INEXACT).is_some());
+
+    let options = Rc::new(RefCell::new(ExportOptions::default()));
+    let mut fixture = export_as(PixelSize::new(100, 10_000), &options);
+    type_into(&mut fixture, "Width", "4000");
+    assert_eq!(options.borrow().size, ExportSize::pixels(3000, 300_000), "the linked height stops at the pixel limit");
+    assert!(fixture.by_label(INEXACT).is_some());
+
+    // A valid Scale result one pixel past the linked limit (7498 % of 1 × 4001 is 75 × 299995) is left alone; an edit
+    // of the side is held to the limit, 74 pixels.
+    let options = Rc::new(RefCell::new(ExportOptions::default()));
+    let mut fixture = export_as(PixelSize::new(1, 4001), &options);
+    type_into(&mut fixture, "Scale", "7498");
+    fixture.idle(4);
+    assert_eq!(options.borrow().size, ExportSize::Scale(7498.0), "left alone");
+    type_into(&mut fixture, "Width", "200");
+    assert_eq!(options.borrow().size, ExportSize::pixels(74, 296_074), "held to the linked limit");
 }

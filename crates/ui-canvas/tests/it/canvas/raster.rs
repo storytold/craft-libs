@@ -376,6 +376,45 @@ fn overlapping_wrapped_details_blend_once() {
     }
 }
 
+#[trial]
+fn wrapped_detail_stripes_sample_only_their_own_cropped_edges() {
+    const PERIOD: usize = 16;
+    const LONG: usize = 8192;
+    for cropped in 0..2 {
+        let mut dims = [PERIOD; 2];
+        dims[cropped] = LONG;
+        let document = Document::new(dims[0] as u32, dims[1] as u32);
+        let center = Point::new(dims[0] as f64 * 0.5, dims[1] as f64 * 0.5);
+        let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), center, 1.1);
+        let mut fixture = Fixture::new(move |ui| {
+            Canvas::new("Document").view(view).show(ui, |ui, body| {
+                RasterDisplay::new("Picture", &*document).extent(Extent::Tiled).uncapped(true).show_at(ui, body.rect);
+            });
+        });
+        fixture.room(CANVAS).settle();
+        let shapes = fixture.frame_shapes();
+        let manager = fixture.ctx().tex_manager();
+        let textures = manager.read();
+        let repeated = 1 - cropped;
+        let (stripe, texels) = textured(&shapes)
+            .into_iter()
+            .find_map(|mesh| {
+                let meta = textures.meta(mesh.texture_id)?;
+                (meta.options.wrap_mode == egui::TextureWrapMode::Repeat && meta.size[repeated] == PERIOD && meta.size[cropped] < LONG)
+                    .then_some((mesh, meta.size[cropped]))
+            })
+            .expect("the canvas draws a repeating detail stripe");
+        let half_texel = 0.5 / texels as f32;
+        let texel_centers = (half_texel - 1e-6)..=(1.0 - half_texel + 1e-6);
+        let axis = |uv: Pos2, at| if at == 0 { uv.x } else { uv.y };
+        for vertex in &stripe.vertices {
+            let value = axis(vertex.uv, cropped);
+            assert!(texel_centers.contains(&value), "cropped axis {cropped} samples across its edge at {value}");
+        }
+        assert!(stripe.vertices.iter().any(|vertex| axis(vertex.uv, repeated) > 2.0), "the full-period axis still repeats");
+    }
+}
+
 /// Moving across the copy-count threshold keeps a full-period detail texture in the same
 /// sampling store, instead of doing another full-source reduction on the UI thread.
 #[trial]

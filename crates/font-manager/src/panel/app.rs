@@ -298,7 +298,6 @@ pub struct FontsPanel {
     /// Families per category (all first) and per install state, for the other filters as set.
     pub(crate) category_counts: [usize; 6],
     pub(crate) show_counts: [usize; 3],
-    pub(crate) language_text: String,
     pub(crate) installed: Vec<InstalledFamily>,
     /// Installed faces by lower-case family name, every source together.
     pub(crate) installed_by_name: HashMap<String, Vec<FaceInfo>>,
@@ -412,7 +411,6 @@ impl FontsPanel {
             source_message: None,
             category_counts: [0; 6],
             show_counts: [0; 3],
-            language_text: String::new(),
             installed: Vec::new(),
             installed_by_name: HashMap::new(),
             installed_generation: None,

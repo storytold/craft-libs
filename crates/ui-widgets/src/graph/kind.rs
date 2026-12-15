@@ -5,6 +5,7 @@ use crate::contract::{DropOperation, MeasureCx, PaintUi};
 use crate::primitives::{Draw, IconSpec};
 use crate::style::{DataColor, StyleCx};
 use craft_keymap::Mods;
+use craft_theme::ColorToken;
 use egui::{Pos2, Rect, Vec2};
 
 /// The key of a node.
@@ -46,13 +47,74 @@ pub struct Wire {
     pub from: PortRef,
     /// Where it ends.
     pub to: PortRef,
+    /// How this wire looks beside the graph's own states; the default is the graph's look.
+    pub look: WireLook,
 }
 
 impl Wire {
-    /// The wire `id` from `from` to `to`.
+    /// The wire `id` from `from` to `to`, in the graph's look.
     pub const fn new(id: u64, from: PortRef, to: PortRef) -> Self {
-        Wire { id, from, to }
+        Wire { id, from, to, look: WireLook::new() }
     }
+
+    /// The wire drawn with `look`.
+    #[must_use]
+    pub const fn look(self, look: WireLook) -> Self {
+        Wire { look, ..self }
+    }
+}
+
+/// How one wire looks, set by the app: an ink of its own, dashes, or a dimmed tone. The default draws the wire as the
+/// graph draws every wire. The graph's states come first: a selected or hovered wire shows that look whatever its own.
+/// After them a dimmed wire takes the graph's dimmed tone, then an ink of its own wins over the tone of a wire that
+/// touches a selected node. Dashes apply in every state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct WireLook {
+    /// The theme colour the wire is drawn in at rest, instead of the graph's wire colour.
+    pub ink: Option<ColorToken>,
+    /// The wire is drawn as dashes in the theme's dash pattern; it still takes presses along its whole length.
+    pub dashed: bool,
+    /// The wire is drawn in the graph's muted tone, so the wires the app highlights stand out; it stays interactive.
+    pub dimmed: bool,
+}
+
+impl WireLook {
+    /// The graph's look: no ink of its own, solid, not dimmed.
+    pub const fn new() -> Self {
+        WireLook { ink: None, dashed: false, dimmed: false }
+    }
+
+    /// The wire is drawn in the theme colour `ink` at rest.
+    #[must_use]
+    pub const fn ink(self, ink: ColorToken) -> Self {
+        WireLook { ink: Some(ink), ..self }
+    }
+
+    /// The wire is drawn as dashes when `dashed`.
+    #[must_use]
+    pub const fn dashed(self, dashed: bool) -> Self {
+        WireLook { dashed, ..self }
+    }
+
+    /// The wire is drawn in the graph's muted tone when `dimmed`.
+    #[must_use]
+    pub const fn dimmed(self, dimmed: bool) -> Self {
+        WireLook { dimmed, ..self }
+    }
+}
+
+/// The path every wire of a graph takes between its ports.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WireRoute {
+    /// A cubic curve that leaves and enters each port along its side's normal.
+    #[default]
+    Curve,
+    /// Straight runs at right angles: from a port on the left or right, a horizontal run out of the output, a vertical
+    /// run at the middle between the ports, and a horizontal run into the input (from ports on the top or bottom, the
+    /// same turned a quarter). A wire whose input lies behind its output detours around both ends.
+    Orthogonal,
 }
 
 /// Which way a wire may run through a port.
@@ -206,11 +268,13 @@ pub struct NodeTextBounds {
     pub title: (f32, f32),
     /// The least and most size of the footer's caption.
     pub footer: (f32, f32),
+    /// Optional shaping limit in graph units for an overview with a fixed glyph-atlas budget.
+    pub max_local_size: Option<f32>,
 }
 
 impl Default for NodeTextBounds {
     fn default() -> Self {
-        NodeTextBounds { title: (0.0, f32::INFINITY), footer: (0.0, f32::INFINITY) }
+        NodeTextBounds { title: (0.0, f32::INFINITY), footer: (0.0, f32::INFINITY), max_local_size: None }
     }
 }
 
@@ -227,10 +291,20 @@ impl NodeTextBounds {
         NodeTextBounds { footer: (least, most), ..self }
     }
 
+    /// Limit the local font size, allowing labels to shrink below their screen minimum at distant zoom.
+    #[must_use]
+    pub fn max_local_size(self, points: f32) -> Self {
+        Self { max_local_size: (points.is_finite() && points > 0.0).then_some(points), ..self }
+    }
+
     /// The factor on a text's size of `size` points that keeps it within `(least, most)` on screen at `zoom`.
-    pub(super) fn scale((least, most): (f32, f32), size: f32, zoom: f32) -> f32 {
+    pub(super) fn scale(self, (least, most): (f32, f32), size: f32, zoom: f32) -> f32 {
         let shown = size * zoom;
-        if shown <= 0.0 { 1.0 } else { shown.clamp(least, most.max(least)) / shown }
+        if !shown.is_finite() || shown <= 0.0 || size <= 0.0 {
+            return 1.0;
+        }
+        let scale = shown.clamp(least, most.max(least)) / shown;
+        self.max_local_size.map_or(scale, |limit| scale.min(limit / size))
     }
 }
 
@@ -308,10 +382,16 @@ pub trait NodeKind<E: 'static = ()> {
     }
 
     /// Where port `port` sits, from the node's top left, a pure function of the kind and the node's size. `Node`
-    /// and `NodeGraph` (its wires) call this one function, so wires read no item part. The default spaces the
-    /// ports evenly down the left edge.
+    /// and `NodeGraph` (its wires) call this one function, so wires read no item part. The default places the port
+    /// on the edge `port_side` gives it, using its position in the port list to space it along that edge.
     fn port_offset(&self, port: usize, node_size: Vec2) -> Vec2 {
-        Vec2::new(0.0, node_size.y * (port as f32 + 1.0) / (self.port_count() as f32 + 1.0))
+        let along = |span| span * (port as f32 + 1.0) / (self.port_count() as f32 + 1.0);
+        match self.port_side(port) {
+            PortSide::Left => Vec2::new(0.0, along(node_size.y)),
+            PortSide::Right => Vec2::new(node_size.x, along(node_size.y)),
+            PortSide::Top => Vec2::new(along(node_size.x), 0.0),
+            PortSide::Bottom => Vec2::new(along(node_size.x), node_size.y),
+        }
     }
 
     /// The size of the kind's inline controls; `Vec2::ZERO` when it has none.

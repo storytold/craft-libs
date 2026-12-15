@@ -174,7 +174,7 @@ fn selected_text(frames: &mut Frames) -> impl FnMut(&mut egui::Ui) + use<> {
 
 /// ⌘ on a Mac keyboard, with ⇧ when `shift`: the modifiers egui reports for a key equivalent.
 fn mac_cmd(shift: bool) -> Modifiers {
-    Modifiers { shift, mac_cmd: true, command: true, ..Modifiers::NONE }
+    Mods { shift, ..Mods::CMD }.to_egui(craft_keymap::Platform::Mac)
 }
 
 fn key(key: Key, pressed: bool, modifiers: Modifiers) -> egui::Event {
@@ -344,6 +344,32 @@ fn a_key_equivalent_pressed_twice_fires_twice() {
         let mut held = Vec::new();
         through_in(&mut menu, &mut frames, vec![egui::Event::ModifiersChanged(Modifiers::NONE)], |ui| held = craft_ui::runtime::keys::held(ui.ctx()));
         assert!(!held.contains(&craft_keymap::Key::Z), "Z is not held after ⌘Z number {n}");
+    }
+}
+
+#[trial]
+fn a_repeated_key_equivalent_reaches_egui_with_one_release() {
+    let mut frames = Frames::new();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let mut menu = NativeMenu::new(Box::new(Fake { events: events.clone(), ..Default::default() }));
+    let cmd = mac_cmd(false);
+    let undo = chord("Cmd+Z");
+
+    for delivered in [false, true] {
+        // egui reads a press as a repeat only while it holds the key, so Z is held before the repeat arrives.
+        through(&mut menu, &mut frames, vec![key(Key::Z, true, cmd)]);
+        let release = key(Key::Z, false, if delivered { Modifiers::COMMAND } else { cmd });
+        let input = if delivered { vec![release.clone()] } else { vec![] };
+        events.borrow_mut().push(Event::Repeat(undo));
+        let seen = through(&mut menu, &mut frames, input);
+        assert!(
+            matches!(
+                seen.as_slice(),
+                [egui::Event::Key { key: Key::Z, pressed: true, repeat: true, modifiers, .. }, up]
+                    if *modifiers == cmd && up == &release
+            ),
+            "expected one repeat press and one release (delivered: {delivered}), saw {seen:?}"
+        );
     }
 }
 
