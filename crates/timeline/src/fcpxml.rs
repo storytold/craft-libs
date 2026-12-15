@@ -1633,7 +1633,10 @@ impl Exp<'_, '_> {
                 (ParamValue::Choice(i), Some(ParamValue::Choice(_))) => i.to_string(),
                 (ParamValue::Bool(b), Some(ParamValue::Bool(_))) => u8::from(*b).to_string(),
                 (ParamValue::Text(t), Some(ParamValue::Text(_))) => escape_attr(t),
-                (ParamValue::Color([r, g, b, a]), Some(ParamValue::Color(_))) => format!("{r} {g} {b} {a}"),
+                (ParamValue::Color([r, g, b, a]), Some(ParamValue::Color(_))) => {
+                    let [r, g, b, a] = [r, g, b, a].map(|c| c.clamp(0.0, 1.0));
+                    format!("{r} {g} {b} {a}")
+                }
                 _ => continue,
             };
             if !has_params {
