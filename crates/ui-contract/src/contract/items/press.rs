@@ -2,8 +2,9 @@
 
 use super::drag::{LabelPress, SlowClick};
 use super::lead::PickBy;
-use super::{ItemsHooks, Placement, RowPress, SECTION, section_part};
+use super::{EDGE, ItemsHooks, Placement, RowPress, SCROLL, SECTION, section_part};
 use crate::contract::collection::{ActivateOn, CollectionEvent, CollectionProps, ContextMenuRequest, LeadSource, OpenChange, RowPressed, SelectMode};
+use crate::contract::cx::Pointer as _;
 use crate::contract::{Collection, Cx, ItemOpener, ItemOutput};
 use crate::runtime::egui::response;
 use crate::runtime::env::ArenaId;
@@ -72,7 +73,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             .is_none_or(|(_, name, painted)| name.contains(painted.map_or(screen, |map| map.to_layer(screen))))
     }
 
-    /// A press on a row selects it; a double press activates it; a right press asks for its menu.
+    /// A press on a row selects it; a double press activates it; a right press asks for its menu. The release of a
+    /// press that began outside the collection and ended over a row picks that row too: the press that opened the
+    /// popup the rows sit in, which this collection never saw, so a list held open by a field's button is chosen
+    /// without a second press.
     #[expect(
         clippy::cognitive_complexity,
         reason = "one match over the press kinds (select, activate, menu), each arm short; splitting it only moves the match"
@@ -95,15 +99,45 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // same frame.
         let click_mods = crate::runtime::pointer::frame_raw(&ctx).pick_mods;
         // A click on a row the collection does not take (a caption, a disabled row) is no pick: the layers around the
-        // collection (a dropdown's list) stay open.
+        // collection (a dropdown's list) stay open. The same for a click on the scroll bar laid over the rows' end edge
+        // and on the edge band at a row's boundary: `hit` finds the row behind them, but none of them picks it, so the
+        // activation they route to the collection must not close the layers around it either.
         if cx.core.activation.as_ref().is_some_and(|activation| !activation.by_key)
             && let Some(pos) = crate::runtime::pointer::frame_raw(&ctx).pos
             && in_rows(pos)
-            && layout
-                .hit(local(pos), offset)
-                .is_some_and(|at| !self.source.enabled(at) || (self.source.is_section(at) && !self.source.section_stop(at)))
+            && (cx.part_if_declared(SCROLL).is_some_and(|bar| bar.rect.contains(pos))
+                || cx.part_if_declared(EDGE).is_some_and(|band| band.rect.contains(pos))
+                || layout
+                    .hit(local(pos), offset)
+                    .is_some_and(|at| !self.source.enabled(at) || (self.source.is_section(at) && !self.source.section_stop(at))))
         {
             cx.keep_open();
+        }
+        // The release of a press that began outside the collection and ended over a row: the press that opened the
+        // popup the collection sits in (a dropdown's field holds it; the list under it only ever reads it). The
+        // collection's own press machine never saw that press, so none of the click paths below run for it here —
+        // the row under the release takes the pick and the activation a click on it would make, and the layer it is
+        // in closes on that activation. A press that began on the collection reports a phase of its own, and a
+        // normal click takes the paths below; an `ActivateOn::DoubleClick` collection still needs its two clicks.
+        // The release must land on the rows' own area: the header above them, the scroll bar laid over their end edge
+        // and the edge band at a row's boundary all sit where `hit` still finds a row, and none of them picks it.
+        if matches!(props.activate, ActivateOn::Click)
+            && cx.core.activation.as_ref().is_some_and(|activation| !activation.by_key)
+            // Only the release that opened the popup comes here.
+            && crate::runtime::overlay::released_inside(&ctx, Rect::EVERYTHING)
+            && !cx.core.press.phase.is_press()
+            && let Some(pos) = crate::runtime::pointer::frame_raw(&ctx).pos
+            && in_rows(pos)
+            && cx.part_if_declared(SCROLL).is_none_or(|bar| !bar.rect.contains(pos))
+            && cx.part_if_declared(EDGE).is_none_or(|band| !band.rect.contains(pos))
+            && let Some(at) = layout
+                .hit(local(pos), offset)
+                .filter(|&at| self.source.enabled(at) && layout.shown(at) && !(self.source.is_section(at) && !self.source.section_stop(at)))
+        {
+            self.click_pick(comp, at, click_mods.shift, click_mods.cmd, click_mods);
+            self.move_lead(at, LeadSource::Pointer);
+            self.activation_clicks = 1;
+            self.events.push(CollectionEvent::Activate(self.source.key(at)));
         }
         self.pressed = match cx.core.press.phase {
             PressPhase::Down { start, .. } | PressPhase::Held { start, .. }
