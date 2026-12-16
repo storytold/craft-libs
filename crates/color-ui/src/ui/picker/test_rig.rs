@@ -25,13 +25,18 @@ pub(super) struct Rig {
 impl Rig {
     /// The foreground Color Picker opened on `start` (`#rrggbb`), its hex field focused.
     pub fn open(start: &str) -> Rig {
+        let colour = Srgba::from_hex(start).expect("a colour");
+        Rig::open_dialog(ColorPickerDialog::new("foreground", "Color Picker (Foreground Color)", colour).web_colors_remembered(false))
+    }
+
+    /// A picker dialog opened on the same host and fixture used by the colour-field behaviour tests.
+    pub fn open_dialog(dialog: ColorPickerDialog) -> Rig {
         let dialogs = Rc::new(RefCell::new(DialogHost::new()));
         let shown = Rc::clone(&dialogs);
         let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
         fixture.room(ROOM);
         fixture.host(std::sync::Arc::new(Host::builder(AppInfo { id: "picker-test", name: "Picker test", version: "0" }).build()));
-        let colour = Srgba::from_hex(start).expect("a colour");
-        dialogs.borrow_mut().open(ColorPickerDialog::new("foreground", "Color Picker (Foreground Color)", colour).web_colors_remembered(false));
+        dialogs.borrow_mut().open(dialog);
         fixture.idle(6);
         Rig { fixture, dialogs }
     }
