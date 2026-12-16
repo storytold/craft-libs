@@ -311,6 +311,25 @@ fn a_dialog_that_closed_itself_shows_when_opened_again() {
     }
 }
 
+/// Automation cannot change the unsaved question's choice or its "Apply to All" box while an answer waits, as a
+/// programmatic OK cannot: the fields keep reporting the answer that waits.
+#[trial]
+fn the_unsaved_questions_fields_refuse_changes_while_an_answer_waits() {
+    let (host, mut fixture) = held_question();
+    let ctx = fixture.ctx().clone();
+    let before = with_question(&host, |question| question.json_fields());
+    with_question(&host, |question| question.hold(true));
+    fixture.idle(2);
+    for (field, value) in [("choice", json!("dontSave")), ("applyToAll", json!(true))] {
+        let refused = with_question(&host, |question| question.set_json_field(&ctx, field, value));
+        assert!(refused.is_err(), "{field} takes no change while the app saves");
+    }
+    assert_eq!(with_question(&host, |question| question.json_fields()), before, "the fields still report the waiting answer");
+    with_question(&host, |question| question.hold(false));
+    fixture.idle(2);
+    assert_eq!(with_question(&host, |question| question.set_json_field(&ctx, "choice", json!("dontSave"))), Ok(()), "the choice takes changes again");
+}
+
 /// Automation answers the recovery prompt through its `choice` field: Discard is reachable, Recover is refused while
 /// the document is blocked, and a value that is no answer is refused.
 #[trial]

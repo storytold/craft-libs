@@ -525,6 +525,11 @@ impl StackDialog for HostedUnsavedChangesDialog {
     }
 
     fn set_json_field(&mut self, _: &Context, field: &str, value: Value) -> Result<(), String> {
+        // While a held answer or a busy app waits, every answer and the box are disabled, as `confirm` refuses: the
+        // choice filed stays the one `json_fields` reports.
+        if self.waiting() && matches!(field, "choice" | "applyToAll") {
+            return Err(FieldRefusal::Inactive.message(field));
+        }
         match field {
             "choice" => {
                 let answer = self.question.offered().iter().copied().find(|answer| value.as_str() == Some(answer_name(*answer)));
