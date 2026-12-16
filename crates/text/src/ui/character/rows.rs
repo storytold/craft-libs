@@ -4,7 +4,7 @@ use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use crate::ui::length::{DocUnit, length_field, shown};
-use craft_behavior::{DocKey, EditEvent, EditEvents, IconId, Mixed, NumberCodec, Preview, Value};
+use craft_behavior::{CancelReason, DocKey, EditEvent, EditEvents, GestureId, IconId, Mixed, NumberCodec, Preview, Value};
 use craft_ui::buttons::ToggleButton;
 use craft_ui::contract::{Bind, Entry, FieldLayout, GlyphLabel, LabelKind, Props, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec};
 use craft_ui::form::Field;
@@ -12,9 +12,10 @@ use craft_ui::layout_components::Row;
 use craft_ui::pickers::Select;
 use craft_ui::primitives::{Glyph, IconSpec};
 use craft_ui::runtime::env::{Label, UnitKind, Units};
+use craft_ui::runtime::memory;
 use craft_ui::style::UiTokens;
 use craft_ui::text::{NamedOr, NumberField, NumberOutput, NumberPick, NumberValue, RangeAlert};
-use egui::{Color32, IdSalt, Painter, Rect, Shape, Stroke, Ui, vec2};
+use egui::{Color32, Id, IdSalt, Painter, Rect, Shape, Stroke, Ui, vec2};
 
 #[cfg(feature = "font-picker")]
 use super::FontPickerSource;
@@ -102,25 +103,33 @@ impl Lengths<'_> {
         spec: LengthRow<'_>,
         decimals: Option<usize>,
     ) -> (EditEvents<Option<f64>>, Option<NumberPick>, Option<RangeAlert>) {
-        self.row_keyed_alert(ui, spec, None, decimals)
+        self.row_keyed_alert(ui, spec, None, decimals, None)
     }
 
     /// As [`row`](Self::row), the field carrying the document `key` a host focuses it by.
     pub(crate) fn row_keyed(&self, ui: &mut Ui, spec: LengthRow<'_>, key: Option<DocKey>) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
-        let (events, picked, _) = self.row_keyed_alert(ui, spec, key, None);
+        self.row_shown(ui, spec, key, None)
+    }
+
+    /// As [`row_keyed`](Self::row_keyed); with an `auto` word the field holds no number and reads that word in
+    /// parentheses, "(Auto)", in place of the value (an automatic leading over several font sizes). A number typed or
+    /// stepped still reports as usual.
+    fn row_shown(&self, ui: &mut Ui, spec: LengthRow<'_>, key: Option<DocKey>, auto: Option<Label>) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
+        let (events, picked, _) = self.row_keyed_alert(ui, spec, key, None, auto);
         (events, picked)
     }
 
-    /// Both knobs: the field carries `key` and, with `decimals`, writes up to that many decimals and reports the
-    /// clamped out-of-range value with its ends at exactly that many.
+    /// Every knob: the field carries `key`; with `decimals` it writes up to that many decimals and reports the
+    /// clamped out-of-range value with its ends at exactly that many; with `auto` it reads as [`row_shown`](Self::row_shown).
     fn row_keyed_alert(
         &self,
         ui: &mut Ui,
         spec: LengthRow<'_>,
         key: Option<DocKey>,
         decimals: Option<usize>,
+        auto: Option<Label>,
     ) -> (EditEvents<Option<f64>>, Option<NumberPick>, Option<RangeAlert>) {
-        let Some(out) = self.row_output(ui, spec, key, decimals, false) else { return Default::default() };
+        let Some(out) = self.row_output(ui, spec, key, decimals, false, auto) else { return Default::default() };
         let alert = out.out_of_range.map(|mut alert| {
             if let Some(decimals) = decimals {
                 alert.decimals = decimals..=decimals;
@@ -130,7 +139,8 @@ impl Lengths<'_> {
         (out.edit.events, out.preset, alert)
     }
 
-    /// Shows a length field whose host also needs its preview and identity, besides the edit.
+    /// Shows a length field whose host also needs its preview and identity, besides the edit; with an `auto` word it
+    /// reads as [`row_shown`](Self::row_shown).
     pub(super) fn row_output(
         &self,
         ui: &mut Ui,
@@ -138,9 +148,10 @@ impl Lengths<'_> {
         key: Option<DocKey>,
         decimals: Option<usize>,
         preview: bool,
+        auto: Option<Label>,
     ) -> Option<NumberOutput> {
         let LengthRow { label, side, value, range, presets, disabled } = spec;
-        let points = value.map_or(Mixed::Mixed, |value| Mixed::Same(Some(f64::from(value))));
+        let points = if auto.is_some() { Mixed::Same(None) } else { value.map_or(Mixed::Mixed, |value| Mixed::Same(Some(f64::from(value)))) };
         let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
             let field = length_field(self.unit, label.clone(), points, range.clone())
                 .presets(presets)
@@ -148,6 +159,10 @@ impl Lengths<'_> {
                 .scrub_by_label()
                 .mixed_word(true)
                 .sizing(Sizing::FillWidth);
+            let field = match auto.clone() {
+                Some(word) => field.derived(true).derived_word(word),
+                None => field,
+            };
             let field = self.targeted(field);
             let field = match key {
                 Some(key) => field.doc_key(key),
@@ -260,6 +275,92 @@ pub(crate) fn number_change<C>(events: EditEvents<Option<f64>>, change: impl Fn(
         .collect()
 }
 
+/// The befores of the leading gestures under way, oldest first: one session slot for every leading row, as gesture
+/// ids are unique. A gesture that never ends drops out once [`LEADING_BEFORES_KEPT`] newer ones began.
+#[derive(Clone, Default)]
+struct LeadingBefores(Vec<(GestureId, Mixed<Leading>)>);
+
+/// How many unfinished leading gestures keep their before.
+const LEADING_BEFORES_KEPT: usize = 8;
+
+impl LeadingBefores {
+    fn keep(&mut self, id: GestureId, before: Mixed<Leading>) {
+        self.0.retain(|(gesture, _)| *gesture != id);
+        if self.0.len() >= LEADING_BEFORES_KEPT {
+            self.0.remove(0);
+        }
+        self.0.push((id, before));
+    }
+}
+
+/// The session slot of [`LeadingBefores`].
+fn leading_befores() -> Id {
+    memory::global("craft_text.leading_before", ())
+}
+
+/// A leading field's events as changes; `leading` reads a value of the field, `None` for a field left blank. An edit's
+/// before is the leading the row `holds` when the edit begins: over Auto that is Auto, not the size × 120 % the field
+/// shows for it, so a cancelled edit restores Auto. The gesture keeps that before to its end, as a live update changes
+/// what the row holds on the way (a Fixed 30 a caller applied is no before for Escape). A field cleared by the edit is
+/// no change: its gesture ends as a cancel, which takes back the numbers it proposed on the way.
+pub(crate) fn leading_events<T>(
+    ui: &Ui,
+    events: EditEvents<T>,
+    holds: Option<Leading>,
+    leading: impl Fn(T) -> Option<Leading>,
+) -> Vec<EditEvent<CharacterChange>> {
+    let take = |id: GestureId| {
+        memory::with_session(ui.ctx(), leading_befores(), |kept: &mut LeadingBefores| {
+            let at = kept.0.iter().position(|(gesture, _)| *gesture == id)?;
+            Some(kept.0.remove(at).1)
+        })
+    };
+    let at_rest = |shown: Mixed<T>| match (holds, shown) {
+        (Some(Leading::Auto), _) => Mixed::Same(Leading::Auto),
+        (_, Mixed::Same(value)) => mixed(leading(value)),
+        (_, Mixed::Mixed) => Mixed::Mixed,
+    };
+    // The before the gesture began with, else (a gesture this row did not see begin) the one it reports.
+    let began = |id: GestureId, shown: Mixed<T>| take(id).unwrap_or_else(|| at_rest(shown));
+    let change = |before: Mixed<Leading>| match before {
+        Mixed::Same(leading) => Mixed::Same(CharacterChange::Leading(leading)),
+        Mixed::Mixed => Mixed::Mixed,
+    };
+    events
+        .into_iter()
+        .filter_map(|event| match event {
+            EditEvent::Begin { id, before, label, doc_key, .. } => {
+                let before = at_rest(before);
+                memory::with_session(ui.ctx(), leading_befores(), |kept: &mut LeadingBefores| kept.keep(id, before));
+                Some(EditEvent::begin(id, change(before), label, doc_key))
+            }
+            EditEvent::Commit { id, before, after, .. } => {
+                let before = change(began(id, before));
+                Some(match leading(after) {
+                    Some(after) => EditEvent::commit(id, before, CharacterChange::Leading(after)),
+                    None => EditEvent::cancel(id, CancelReason::Unchanged, Some(before)),
+                })
+            }
+            EditEvent::Cancel { id, reason, before, .. } => {
+                // A cancel without a before (the document changed under the gesture) has nothing to restore: it
+                // stays without one, and only the stored entry goes.
+                let before = match before {
+                    Some(before) => Some(began(id, before)),
+                    None => {
+                        take(id);
+                        None
+                    }
+                };
+                Some(EditEvent::cancel(id, reason, before.map(change)))
+            }
+            EditEvent::Set { before, after, label, doc_key, .. } => {
+                leading(after).map(|after| EditEvent::set(change(at_rest(before)), CharacterChange::Leading(after), label, doc_key))
+            }
+            event => event.filter_map(|value| leading(value).map(CharacterChange::Leading)),
+        })
+        .collect()
+}
+
 /// A menu row that is not a number, as the one-step change it makes.
 pub(crate) fn picked_event<C>(change: C, name: &str) -> EditEvent<C> {
     EditEvent::set(Mixed::Mixed, change, Arc::from(name), None)
@@ -299,7 +400,8 @@ pub(crate) fn leading_menu(words: &CharacterWords, leading: Option<Leading>, siz
     [auto, Entry::separator()].into_iter().chain(sizes.iter().cloned()).collect()
 }
 
-/// The leading field: a number in points, or Auto, which shows the font size times the auto-leading.
+/// The leading field: a number in points, or Auto, which shows the font size times the auto-leading; Auto over a
+/// mixed size has no one number to show and reads "(Auto)" (the leading itself is not mixed).
 pub(crate) fn leading_row(
     lengths: &Lengths<'_>,
     ui: &mut Ui,
@@ -329,9 +431,10 @@ pub(crate) fn leading_row_keyed(
         Some(Leading::Auto) => size.map(|size| size * AUTO_LEADING),
         None => None,
     };
+    let auto_over_mixed_size = (leading == Some(Leading::Auto) && size.is_none()).then(|| words.auto.clone());
     let row = LengthRow { label: words.leading.clone(), side, value, range: LEADING_RANGE, presets, disabled: None };
-    let (event, picked) = lengths.row_keyed(ui, row, key);
-    let mut edits: Vec<_> = number_change(event, |points| CharacterChange::Leading(Leading::Fixed(points))).into_iter().collect();
+    let (event, picked) = lengths.row_shown(ui, row, key, auto_over_mixed_size);
+    let mut edits = leading_events(ui, event, leading, |value| value.map(|points| Leading::Fixed(points as f32)));
     if picked == Some(NumberPick::Choice(AUTO_ROW)) {
         edits.push(picked_event(CharacterChange::Leading(Leading::Auto), words.leading.as_str()));
     }
@@ -353,9 +456,22 @@ pub(crate) fn select_row<V: Value + 'static, C>(
     sizing: Option<Sizing>,
     change: impl Fn(V) -> C,
 ) -> EditEvents<C> {
+    dressed_select_row(ui, label, side, value, entries, change, |select| sized(select, sizing))
+}
+
+/// A row with a select over `entries`, which `dress` sets up further (its sizing, its mixed word); its pick as a change.
+pub(crate) fn dressed_select_row<V: Value + 'static, C>(
+    ui: &mut Ui,
+    label: &Label,
+    side: SideLabel,
+    value: Mixed<V>,
+    entries: &[Entry<V>],
+    change: impl Fn(V) -> C,
+    dress: impl for<'s> Fn(Select<'s, V>) -> Select<'s, V>,
+) -> EditEvents<C> {
     let shown = Field::new(label.clone())
         .side(side)
-        .show(ui, |ui, _| sized(Select::new(label.clone(), Bind::given(value.clone()), entries).placeholder("—"), sizing).show(ui).events);
+        .show(ui, |ui, _| dress(Select::new(label.clone(), Bind::given(value.clone()), entries).placeholder("—")).show(ui).events);
     shown.inner.unwrap_or_default().map(&change)
 }
 

@@ -42,6 +42,8 @@ craft_ui::words! {
         new_style: "layerStyle.newStyle" = "New Style…";
         make_default: "layerStyle.makeDefault" = "Make Default";
         reset_to_default: "layerStyle.resetToDefault" = "Reset to Default";
+        /// The button right of Gradient Overlay's Angle that puts a gradient dragged on the image back in the centre.
+        reset_alignment: "layerStyle.resetAlignment" = "Reset Alignment";
         /// The colour picker's title for an effect colour.
         color_picker_title: "layerStyle.colorPickerTitle" = "Color Picker (Layer Style Color)";
         /// One line over a page whose host values have the wrong type; `{field}` names the first.
@@ -86,6 +88,7 @@ craft_ui::words! {
         structure: "layerStyle.groupStructure" = "Structure";
         elements: "layerStyle.groupElements" = "Elements";
         quality: "layerStyle.groupQuality" = "Quality";
+        group_gradient: "layerStyle.groupGradient" = "Gradient";
         softer: "layerStyle.choiceSofter" = "Softer";
         precise: "layerStyle.choicePrecise" = "Precise";
         edge: "layerStyle.choiceEdge" = "Edge";
@@ -150,8 +153,8 @@ impl LayerStyleWords {
     /// The label of a built-in field key (`"distance"` → "Distance"); `None` for a key the
     /// built-in tables don't have, so the page shows the spec's own label. Bevel & Emboss's
     /// `contour` check is "Contour", its `contourName` row has no label, `contourRange` is
-    /// "Range". The group headings `structure`, `elements` and `quality` are "Structure",
-    /// "Elements" and "Quality".
+    /// "Range". The group headings `structure`, `elements`, `quality` and `gradient` are
+    /// "Structure", "Elements", "Quality" and "Gradient".
     pub fn field(&self, key: &str) -> Option<&Label> {
         let label = match key {
             "blend" => &self.blend_mode,
@@ -194,6 +197,7 @@ impl LayerStyleWords {
             "structure" => &self.structure,
             "elements" => &self.elements,
             "quality" => &self.quality,
+            "gradient" => &self.group_gradient,
             _ => return None,
         };
         Some(label)

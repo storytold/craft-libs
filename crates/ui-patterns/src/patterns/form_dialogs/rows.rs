@@ -8,7 +8,7 @@ use crate::patterns::presets::{PresetFns, PresetKind, PresetPicker, PresetSource
 use crate::runtime::commands::{CommandState, Commands as _};
 use crate::runtime::requests::{ColorRequest, EyedropperRequest, ListingRequest, PathRequest};
 
-use super::param::{CustomContext, Head, Lifted, Param, ParamKind, edited_rows, fill_defaults, path_list, rounded};
+use super::param::{CustomContext, Head, Lifted, Param, ParamKind, RowOptions, edited_rows, fill_defaults, path_list};
 use super::path_row::PathRow;
 use super::words::ParamWords;
 use crate::buttons::{Button, IconButton, ToggleButton};
@@ -18,7 +18,7 @@ use crate::contract::{
     Remember as _, Sampler as _, Scroll, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec, Validity, WrapWidth, clicked,
 };
 use crate::display::{Divider, Shade, Text};
-use crate::form::{Field, FieldGroup, Help, SliderField, SliderFieldLayout};
+use crate::form::{Field, FieldDecimals, FieldGroup, Help, SliderField, SliderFieldLayout};
 
 use crate::layout_components::{Row, Stack};
 
@@ -1084,6 +1084,8 @@ impl<'p> Pass<'p> {
             let mut slider = SliderField::new(line.name.clone(), line.bind(value, default), range.clone()).scale(scale).layout(layout);
             if let Some(places) = option.truncated_range_display {
                 slider = slider.truncate_display(places);
+            } else if let Some(places) = row_places(ui, places, line.param.unit, step).filter(|_| option.length().is_none()) {
+                slider = slider.field_decimals(FieldDecimals::AtMost(places));
             }
             if let Some(key) = &line.automation_key {
                 slider = slider.automation_key(key.clone());
@@ -1093,6 +1095,10 @@ impl<'p> Pass<'p> {
             }
             if let Some(step) = step {
                 slider = slider.step(step);
+            }
+            // An arrow step leaves typed values at the row's decimals; they commit when the field does, as snapped ones do.
+            if let Some(typed) = typed_places(&option, places, step) {
+                slider = slider.typed_decimals(typed).commit_typed(true).stored_offsets(places.map(|places| places as usize));
             }
             if !option.marks().is_empty() {
                 slider = slider.marks_labelled(option.marks().iter().cloned());
@@ -1115,10 +1121,10 @@ impl<'p> Pass<'p> {
             let shown = slider.show(ui);
             let value = shown.edit.events.landed().copied();
             self.unparsed |= shown.edit.unparsed;
-            self.note(&shown.edit.events, |v| Some(rounded(v, places)));
+            self.note(&shown.edit.events, |v| Some(line.param.range_value(v)));
             self.alert(shown.out_of_range);
             if let Some(v) = value {
-                self.work.set(line.key, rounded(v, places));
+                self.work.set(line.key, line.param.range_value(v));
             }
         };
         match layout {
@@ -1146,46 +1152,62 @@ impl<'p> Pass<'p> {
         // Match the ordinary range row's number field precision when the caller sets no step.
         let default_step = if range.end() - range.start() <= 10.0 { 0.01 } else { 1.0 };
         let step = set_step.unwrap_or(default_step);
-        let lengths = line.param.option().length();
-        let kind = lengths.map(|lengths| lengths.shown).or(line.param.unit);
-        let symbol: Option<Label> = line.param.unit_label_text().cloned().or_else(|| kind.map(|kind| self.units.symbol(kind).into()));
+        let option = line.param.option();
+        let lengths = option.length();
+        let length_scale = lengths.and_then(|lengths| self.units.length_scale(lengths));
+        let fallback = lengths.is_some() && length_scale.is_none();
+        let kind = lengths.map(|lengths| if fallback { lengths.stored } else { lengths.shown }).or(line.param.unit);
+        let symbol: Option<Label> =
+            line.param.unit_label_text().filter(|_| !fallback).cloned().or_else(|| kind.map(|kind| self.units.symbol(kind).into()));
         let default = line.param.default_value().and_then(number_of).map(Some);
+        // An arrow step leaves typed values at the row's decimals instead of snapping them to it.
+        let typed = typed_places(&option, places, set_step);
+        let typed_display = typed.map(|places| places.min(12));
         line.show(ui, |ui| {
             Row::new().show(ui, |ui, _| {
                 let bind = line.bind(Some(value), default);
                 let mut field = match lengths {
                     // A length field keeps the shown unit's decimals and, without a set step, its step; a set step is
-                    // in the stored unit, so the field steps by it in the shown unit and snaps typed values to it.
+                    // in the stored unit and is converted for the field. Only a regular step snaps typed values.
                     Some(lengths) => {
                         let field = NumberField::length(line.name.clone(), bind, lengths);
-                        match (set_step, self.units.length_scale(lengths)) {
-                            (Some(step), Some(scale)) => field.step(step * scale).snap_typed(true),
-                            _ => field,
+                        match set_step {
+                            Some(step) => field.step(step * length_scale.unwrap_or(1.0)).snap_typed(typed.is_none()),
+                            None => field,
                         }
                     }
-                    None => NumberField::new(line.name.clone(), bind).commit_decimals(decimals_for_step(step)),
+                    None => NumberField::new(line.name.clone(), bind).commit_decimals(typed.unwrap_or_else(|| decimals_for_step(step))),
                 }
                 .range(range.clone())
                 .popup_slider(range.clone())
                 .snap_popup_slider(set_step.is_some())
                 .scrub_by_label();
-                if let Some(places) = line.param.option().truncated_range_display {
+                if let Some(places) = option.truncated_range_display {
                     field = field.truncate_display(places);
+                } else if let Some(places) = row_places(ui, places, kind, Some(step)).or(typed_display).filter(|_| lengths.is_none()) {
+                    field = field.display_max_decimals(places);
                 }
                 if let Some(key) = &line.automation_key {
                     field = field.automation_key(key.clone());
                 }
-                if line.param.option().refuses_typed_decimal() {
+                if option.refuses_typed_decimal() {
                     field = field.refuse_typed_decimal(true);
                 }
                 if lengths.is_none() && (set_step.is_some() || default_step != 1.0) {
-                    field = field.step(step).snap_typed(set_step.is_some());
+                    field = field.step(step).snap_typed(set_step.is_some() && typed.is_none());
                 }
-                if line.param.option().step_from_typed {
+                // Typed values commit when the field does. The field caps the displayed precision at 12 places.
+                if let Some(typed) = typed_display {
+                    field = field.commit_typed(true).stored_offsets(places.map(|places| places as usize));
+                    if lengths.is_none() {
+                        field = field.max_decimals(typed);
+                    }
+                }
+                if option.step_from_typed {
                     field = field.step_from_typed();
                 }
                 // The row's codec reads typed text, as a number row's does.
-                if let Some(codec) = line.param.option().codec() {
+                if let Some(codec) = option.codec() {
                     field = field.codec(codec.clone());
                 }
                 if let Some(kind) = kind {
@@ -1204,9 +1226,9 @@ impl<'p> Pass<'p> {
                 }
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
-                self.note(&shown.edit.events, |v| v.map(|v| rounded(v, places)));
+                self.note(&shown.edit.events, |v| v.map(|v| line.param.range_value(v)));
                 if let Some(value) = shown.edit.value().copied().flatten() {
-                    self.work.set(line.key, rounded(value, places));
+                    self.work.set(line.key, line.param.range_value(value));
                 }
             });
         });
@@ -1341,6 +1363,10 @@ impl<'p> Pass<'p> {
         let value = self.work.int(line.key).unwrap_or(0);
         let range = bounds(min.map(|m| m as f64), max.map(|m| m as f64));
         let random = line.param.option().randomize();
+        // Emptied text takes the row's empty value, when it has one ([`Param::empty_value`]), held to the row's range
+        // as a typed value is; else it keeps the value. The empty value stays an i64, so a large one is not rounded.
+        let empty = line.param.option().empty_value().map(|v| max.map_or(v, |m| v.min(m))).map(|v| min.map_or(v, |m| v.max(m)));
+        let whole = move |v: Option<f64>| v.map(|v| v.round() as i64).or(empty);
         let default = line.param.default_value().and_then(number_of).map(Some);
         line.show(ui, |ui| {
             beside(ui, |ui| {
@@ -1354,9 +1380,9 @@ impl<'p> Pass<'p> {
                 let shown = field.show(ui);
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
-                self.note(&shown.edit.events, |v| v.map(|v| FieldValue::Int(v.round() as i64)));
-                if let Some(v) = shown.edit.value().cloned().flatten() {
-                    self.work.set(line.key, FieldValue::Int(v.round() as i64));
+                self.note(&shown.edit.events, |v| whole(v).map(FieldValue::Int));
+                if let Some(v) = shown.edit.value().cloned().and_then(whole) {
+                    self.work.set(line.key, FieldValue::Int(v));
                 }
                 if random && clicked(&Button::new(self.words.randomize.clone()).id_salt("random").show(ui)) {
                     let mut state = self.seed.unwrap_or(self.start);
@@ -2152,6 +2178,35 @@ enum Unit<'a> {
     One(&'a Param),
     WithNested(&'a Param, &'a [Param]),
     Pair(&'a Param, &'a Param),
+}
+
+/// The most decimals a range row's field moving by `step` shows when the row keeps `places` and the field's own look
+/// for its `unit` shows fewer at the app's precision ("35.26°" over 35.26 where degrees show one, "12.5%" where a
+/// percent shows none). Only the display changes: typing, keys and the wheel keep the field's own precision. `None`
+/// leaves the field's own look.
+fn row_places(ui: &Ui, places: Option<u32>, unit: Option<UnitKind>, step: Option<f64>) -> Option<usize> {
+    let (unit, step) = (unit?, step?);
+    let step_places = decimals_for_step(step).min(12);
+    // The field's look ([`NumberField`]): its step's decimals in full at the stepped precision, a percent's own (one
+    // at most, none for a whole step), two at the hundredths precision, else the unit's.
+    let shown = match Env::of(ui).get::<NumberPrecision>() {
+        NumberPrecision::Stepped => step_places,
+        NumberPrecision::Measured | NumberPrecision::Hundredths if unit == UnitKind::Percent => 0,
+        _ if unit == UnitKind::Percent => step_places.min(1),
+        NumberPrecision::Hundredths => 2,
+        _ => *unit.decimals().end(),
+    };
+    let places = usize::try_from(places?).ok()?.min(12);
+    (places > shown).then_some(places)
+}
+
+/// The decimals a range row with an [`arrow_step`](Param::arrow_step) keeps typed values at: its own `places`, else its
+/// `step`'s. Rows without an arrow step use the controls' existing typing rules.
+fn typed_places(option: &RowOptions, places: Option<u32>, step: Option<f64>) -> Option<usize> {
+    if !option.arrow_step {
+        return None;
+    }
+    places.and_then(|places| usize::try_from(places).ok()).or_else(|| step.map(|step| decimals_for_step(step).min(12)))
 }
 
 /// A number field named `name` that reads and writes `decimals` digits and the spellings of `unit`.
