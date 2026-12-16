@@ -3,7 +3,7 @@
 
 use craft_host::target::WindowChrome;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, Politeness, SaveKey, Scroll, Show as _, ShowContainer as _, announce, clicked};
+use craft_ui::contract::{Bind, Overlay, Politeness, SaveKey, Scroll, Show as _, ShowContainer as _, announce, clicked};
 use craft_ui::dialog::Dialog;
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
@@ -238,7 +238,8 @@ impl PreviewWindow {
         let words = env.words::<PreviewWindowWords>();
         let mut want = None;
         // A modeless window of its own where the platform has windows, as an app window is; else a layer over the app.
-        let window = Dialog::new(words.title.clone()).resizable(true).modeless().fills_os_window();
+        // It belongs to the Print dialog that opens it, so it takes input while that dialog is open.
+        let window = Dialog::new(words.title.clone()).resizable(true).modeless().overlay(Overlay::beside_modal).fills_os_window();
         let window = window.viewport_with(WindowSpec::document().chrome(WindowChrome::Native)).remember(WINDOW_KEY);
         let mut open = true;
         let out = window.opened(Bind::bound(&mut open)).show(ui, |ui, _| {
