@@ -758,6 +758,9 @@ impl TrackEncoder {
                 if frame.color.full_range != enc.config().full_range {
                     return Err(FrameError::Shape("frame colour range does not match encoder configuration").into());
                 }
+                if !matches!(frame.color.primaries, 0..=2) || !matches!(frame.color.transfer, 0..=2) || !matches!(frame.color.matrix, 0..=2) {
+                    return Err(FrameError::Shape("VP9: frame colour description must be BT.709 or unspecified").into());
+                }
                 let planar = Planar8::try_from(frame)?;
                 let (y, u, v) = planar.vp9()?;
                 let pkt = enc.encode_frame(y, u, v, false);
@@ -1320,6 +1323,26 @@ mod tests {
         let mut cfg = TrackEncoderConfig::new(CodecId::Vp9, 64, 64, 25, 1);
         cfg.color.matrix = 6;
         assert!(matches!(TrackEncoder::new(cfg), Err(VideoError::Unsupported(_))));
+    }
+
+    #[cfg(feature = "vp9-encode")]
+    #[test]
+    fn vp9_rejects_mismatched_input_colour_matrix_with_matching_range() {
+        let cfg = TrackEncoderConfig::new(CodecId::Vp9, 64, 64, 25, 1);
+
+        let mut bt601 = test_ycbcr_420_frame(64, 64);
+        bt601.color = ColorTags { primaries: 6, transfer: 6, matrix: 6, full_range: false };
+        let mut enc = TrackEncoder::new(cfg.clone()).unwrap();
+        assert!(matches!(enc.encode(&bt601, 0), Err(VideoError::Frame(_))));
+
+        let mut bt709 = test_ycbcr_420_frame(64, 64);
+        bt709.color = ColorTags { primaries: 1, transfer: 1, matrix: 1, full_range: false };
+        let mut enc = TrackEncoder::new(cfg.clone()).unwrap();
+        assert!(!enc.encode(&bt709, 0).unwrap().is_empty());
+
+        let unspecified = test_ycbcr_420_frame(64, 64);
+        let mut enc = TrackEncoder::new(cfg).unwrap();
+        assert!(!enc.encode(&unspecified, 0).unwrap().is_empty());
     }
 
     #[cfg(feature = "vp9-encode")]
