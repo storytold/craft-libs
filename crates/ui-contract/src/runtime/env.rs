@@ -219,6 +219,7 @@ impl Flow {
 /// The control size a layer's content starts at (a menu, a pick list, a popover or a dialog). An app sets it once at
 /// its root (`RootEnv::values`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, crate::contract::MemoProps)]
+#[env(style)]
 #[non_exhaustive]
 pub enum LayerSize {
     /// The size of the control that opened it: a pick list opened from a status bar's small select has small rows.

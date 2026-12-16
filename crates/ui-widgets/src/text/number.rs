@@ -18,7 +18,7 @@ use crate::contract::{
 };
 use crate::primitives::{TextOptions, TextRun};
 use crate::runtime::env::WheelScope;
-use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind, Units};
+use crate::runtime::env::{EnvView, Label, LayerSize, LengthUnits, UnitKind, Units};
 use crate::runtime::focus::FocusRequest;
 use crate::runtime::frame;
 use crate::style::{ComponentStyle, Ink, Span, StyleColor, StyleCx, SurfaceLook, TextInk, TextLook, TypeRole};
@@ -27,7 +27,7 @@ use craft_behavior::{
     Codec, ColumnKey, EditEvent, Granularity, HitLevel, HitPriority, HoldRepeat, Intent, Metrics, MoveMods, NavMove, NumberCodec, PartKey,
     PressPhase, Preview, Sense, ValueDrag, decimals_for_step,
 };
-use craft_theme::{Flags, Rgba, Stateful, States};
+use craft_theme::{ControlSize, Flags, Rgba, Stateful, States};
 use egui::{CornerRadius, Rect, Vec2};
 use std::marker::PhantomData;
 use std::ops::RangeInclusive;
@@ -1479,7 +1479,11 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 let thumb_width = if cx.env::<crate::buttons::ControlPlace>() == crate::buttons::ControlPlace::OverPicture {
                     cx.tokens.size.handle.md
                 } else {
-                    crate::value_drag::track::knob_size(cx, craft_behavior::Axis::X).x
+                    let mut popup_cx = *cx;
+                    if cx.env::<LayerSize>() == LayerSize::Root {
+                        popup_cx.size = ControlSize::Md;
+                    }
+                    crate::value_drag::track::knob_size(&popup_cx, craft_behavior::Axis::X).x
                 };
                 (cx.tokens.size.length.track - thumb_width).max(0.0)
             },
