@@ -1088,7 +1088,12 @@ impl Mapping<'_> {
                 TrackSwitch::Solo => track.solo,
                 TrackSwitch::SourcePatch => None,
             };
-            memory.before_all = Some((switch, self.pane.iter().filter_map(|track| Some((track.id, state(track)?))).collect()));
+            // Shift reaches the tracks of the pressed track's kind only, so only those go back; an app row shares the
+            // audio pane.
+            let kind = self.pane.iter().find(|track| track.id == toggled.key).map(|track| track.kind);
+            let reached = |track: &&TrackInfo<'_>| !every || Some(track.kind) == kind;
+            let before = self.pane.iter().filter(reached).filter_map(|track| Some((track.id, state(track)?))).collect();
+            memory.before_all = Some((switch, before));
         }
         edits.push(TimelineEdit::Switch { track: toggled.key, switch, value: toggled.on, exclusive, every });
     }

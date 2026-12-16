@@ -902,11 +902,19 @@ fn a_hovering_transition_span_is_a_keyed_node_named_by_its_label() {
 type Reported = Vec<(TrackId, bool, bool, bool)>;
 
 /// A press on the switch `name` of the track `row`, then Escape before the release, with V2 locked and the other tracks
-/// not, so a pane's tracks do not all start alike. Also gives each track of the pressed pane with its value before.
+/// not, so a pane's tracks do not all start alike. An app row (`Other`) shares the audio pane and has a lock. Also gives
+/// each track of the pressed track's kind with its value before.
 fn pressed_then_escaped(name: &str, row: &str, held: Modifiers) -> (Reported, Reported, Vec<(TrackId, bool)>) {
     const V2: TrackId = TrackId(40);
     const A2: TrackId = TrackId(41);
-    let tracks = [(V2, TrackKind::Video, "V2"), (V1, TrackKind::Video, "V1"), (A1, TrackKind::Audio, "A1"), (A2, TrackKind::Audio, "A2")];
+    const ROW: TrackId = TrackId(42);
+    let tracks = [
+        (V2, TrackKind::Video, "V2"),
+        (V1, TrackKind::Video, "V1"),
+        (A1, TrackKind::Audio, "A1"),
+        (A2, TrackKind::Audio, "A2"),
+        (ROW, TrackKind::Other, "Row"),
+    ];
     let mut panel = panel_with(named(&tracks), None);
     panel.set(|sequence| sequence.locked = vec![V2]);
     let kind = tracks.iter().find(|(_, _, label)| *label == row).map(|(_, kind, _)| *kind).expect("the row is a track");
@@ -946,14 +954,16 @@ fn pressed_then_escaped(name: &str, row: &str, held: Modifiers) -> (Reported, Re
     (pressed, escaped, before)
 }
 
-/// A press with Shift asks for every track of the pane and one with Alt on an eye for only its own, once; Escape
+/// A press with Shift asks for every track of its kind and one with Alt on an eye for only its own, once; Escape
 /// before the release puts each track back by itself, to its own value before the press (V2 is locked and V1 not), so
-/// the host never reads the keys that are still held.
+/// the host never reads the keys that are still held. A Shift press on an audio track's lock puts back no app row of
+/// the same pane, which it did not ask for.
 #[trial]
 fn escape_after_a_shift_or_alt_press_on_a_switch_puts_every_track_back() {
     for (name, row, held) in [
         ("Toggle Track Output", "V1", Modifiers::SHIFT),
         ("Toggle Track Lock", "V1", Modifiers::SHIFT),
+        ("Toggle Track Lock", "A1", Modifiers::SHIFT),
         ("Mute Track", "A1", Modifiers::SHIFT),
         ("Toggle Track Output", "V1", Modifiers::ALT),
         ("Mute Track", "A1", Modifiers::ALT),
