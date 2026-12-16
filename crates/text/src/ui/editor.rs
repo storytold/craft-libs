@@ -863,9 +863,12 @@ impl Component for TextEditor<'_> {
         if self.returns_focus { Self::FOCUS_SCOPE } else { FocusPolicy::NONE }
     }
 
-    /// The canvas editor of a host without Tab keys types Tab, and Shift+Tab moves the focus out of it.
+    /// The canvas editor of a host without Tab keys types Tab, and Shift+Tab moves the focus out of it. A lone Alt in the
+    /// canvas editor does nothing (`KeyUse::quiet_alt`): Alt is a modifier of its own keys, so a tap of it refuses
+    /// nothing and plays no alert. A form field's lone Alt still alerts, as in the other fields that hold drafts.
     fn keys(&self) -> KeyUse {
-        if self.mode.takes_tab() && !self.host_tabs { Self::KEYS.with_shift_tab_leaves() } else { Self::KEYS }
+        let keys = if self.mode == EditorMode::Canvas { Self::KEYS.with_quiet_alt() } else { Self::KEYS };
+        if self.mode.takes_tab() && !self.host_tabs { keys.with_shift_tab_leaves() } else { keys }
     }
 
     fn style(cx: &StyleCx<'_>, _: TextEditorStyleKey) -> TextEditorStyle {

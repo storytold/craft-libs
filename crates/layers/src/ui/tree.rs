@@ -140,6 +140,13 @@ pub trait LayerTree: PlainData {
         !self.info(to).masks.iter().any(|mask| mask.part == part)
     }
 
+    /// Whether the row of layer `to` takes Smart Filter rows dragged from another layer. A row that refuses shows no
+    /// marker and takes nothing. By default only a smart object takes them; an app that converts a layer to a smart
+    /// object as the filters land on it (PhotoCraft: the layers its Convert to Smart Object takes) takes those too.
+    fn takes_smart_filters(&self, to: &Self::Id) -> bool {
+        self.info(to).kind == LayerKind::SmartObject
+    }
+
     /// Whether the row menu opened at `target`, a layer row, ends with the Label Color submenu (the eye menu's
     /// colours). By default the row's own menu has it and a thumbnail's menu, which is the host's own, has none;
     /// PhotoCraft keeps it on the thumbnails of layers whose thumbnail opens the layer menu (type, shape, fill).
@@ -210,6 +217,10 @@ pub struct LayerInfo {
     /// The blend label at the row's trailing end: `Some` when the mode is neither Normal nor Pass
     /// Through. Dropped first when the name would get narrower than `list.min_label`.
     pub blend_label: Option<String>,
+    /// A glyph just before the blend label, and its name for a screen reader and its tooltip (the mode's group, such
+    /// as "Darken modes"): `None` for none. Unlike the label it always shows, so a narrow panel keeps the mark of a
+    /// blended layer; the name joins the row's description.
+    pub blend_icon: Option<BlendIcon>,
     /// The kinds of the layer's effects that are on, for the Effect filter.
     pub effect_kinds: Vec<EffectKind>,
     /// Whether an Advanced Blending option is away from its default (a channel left out,
@@ -284,6 +295,7 @@ impl LayerInfo {
             linked: false,
             blend_key: String::from("normal"),
             blend_label: None,
+            blend_icon: None,
             effect_kinds: Vec::new(),
             advanced_blending: false,
             smart: None,
@@ -346,6 +358,9 @@ pub enum ThumbBadge {
     /// A video layer: a film strip, so a blank video layer is told from an empty pixel layer
     /// (photocraft#20359). The row's description names the layer a video layer.
     Video,
+    /// A type layer set in a font that is not installed: a warning triangle in the theme's warning colour
+    /// (photocraft#18326). The row's description says the font is missing, so the badge is not colour alone.
+    MissingFont,
 }
 
 /// What a layer is.
@@ -434,6 +449,24 @@ pub struct LayerLocks {
     pub artboard: bool,
     /// Lock all.
     pub all: bool,
+}
+
+/// The glyph a layer row shows just before its blend label ([`LayerInfo::blend_icon`]). Build it with
+/// [`BlendIcon::new`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PlainData)]
+#[non_exhaustive]
+pub struct BlendIcon {
+    /// The glyph.
+    pub icon: IconId,
+    /// Its name for a screen reader and its tooltip, such as "Darken modes".
+    pub name: String,
+}
+
+impl BlendIcon {
+    /// A glyph `icon` named `name`.
+    pub fn new(icon: IconId, name: impl Into<String>) -> Self {
+        Self { icon, name: name.into() }
+    }
 }
 
 impl MaskInfo {

@@ -1208,7 +1208,7 @@ fn register_wheel(core: &CxCore<'_>, sense: Sense, rows: &RowsWheel) {
         if core.resolved.enabled
             && let Some(taker) = WheelTaker::for_sense(core.id, core.rect, sense)
         {
-            wheel::register(&core.ctx, taker.notch(rows.notch).gated(taker.gated || core.env.wheel() == WheelScope::Gated));
+            wheel::register(&core.ctx, taker.notch(rows.notch).gated(taker.gated || core.env.wheel() == WheelScope::Gated), Some(core.clip));
         }
     } else if rows.scrolls {
         // The wheel over the header scrolls the rows (Shift sideways).
@@ -1226,6 +1226,7 @@ fn register_wheel(core: &CxCore<'_>, sense: Sense, rows: &RowsWheel) {
                 .gated(core.env.wheel() == WheelScope::Gated)
                 .room(WheelRoom::new(offset, max - offset))
                 .zoom(rows.zooms),
+            Some(core.clip),
         );
     }
 }

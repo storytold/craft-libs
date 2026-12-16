@@ -196,6 +196,27 @@ fn fontconfig_dirs_follow_includes_prefixes_and_skip_the_rest() {
     );
 }
 
+// Uses Unix paths, which Windows doesn't treat as absolute (#619).
+#[cfg(unix)]
+#[test]
+fn a_parent_step_in_an_absolute_fontconfig_path_leaves_the_folder_before_it() {
+    let root = temp("conf-parent");
+    let _remove = RemoveOnDrop(root.clone());
+    let etc = root.join("etc/fonts");
+    write(
+        &etc.join("fonts.conf"),
+        "<fontconfig><dir>/opt/vendor/cache/../fonts</dir><include>/opt/conf/cache/../more.conf</include><dir>/../../above/fonts</dir></fontconfig>",
+    );
+    // The folder a dropped `..` would name exists, with a configuration of its own.
+    write(&root.join("opt/conf/cache/more.conf"), "<fontconfig><dir>/wrong/fonts</dir></fontconfig>");
+    write(&root.join("opt/conf/more.conf"), "<fontconfig><dir>/more/fonts</dir></fontconfig>");
+    let mut env = linux_env(&root);
+    assert_eq!(fontconfig_dirs(&env), [root.join("opt/vendor/fonts"), root.join("more/fonts"), root.join("above/fonts")]);
+    // `XDG_DATA_DIRS` entries are under the root the same way.
+    env.xdg_data_dirs = Some("/opt/data/lib/../share".into());
+    assert!(font_dirs(&env).contains(&root.join("opt/data/share/fonts")), "{:?}", font_dirs(&env));
+}
+
 // The fontconfig search tests use Unix paths, which Windows doesn't treat as absolute (#619).
 #[cfg(unix)]
 #[test]
@@ -1345,6 +1366,160 @@ fn a_language_without_a_typographic_family_name_keeps_its_legacy_name() {
     let both = Spec { ja: Some("テスト明朝 Pro"), legacy_ja: Some("テスト明朝"), ..typographic_english.clone() };
     assert_eq!(localized(&both), ["テスト明朝 Pro"], "the typographic record of a language wins over its legacy one");
     assert!(localized(&typographic_english).is_empty());
+}
+
+/// A font whose `name` table holds `records` as given: platform, encoding and language IDs, name ID and the stored
+/// bytes. write-fonts writes only Unicode strings, so the table is written by hand.
+fn raw_name_font(records: &[(u16, u16, u16, u16, Vec<u8>)]) -> Vec<u8> {
+    let mut directory = Vec::new();
+    let mut strings = Vec::new();
+    for (platform, encoding, language, id, bytes) in records {
+        for v in [*platform, *encoding, *language, *id, bytes.len() as u16, strings.len() as u16] {
+            directory.extend_from_slice(&v.to_be_bytes());
+        }
+        strings.extend_from_slice(bytes);
+    }
+    let mut name = Vec::new();
+    for v in [0u16, records.len() as u16, (6 + directory.len()) as u16] {
+        name.extend_from_slice(&v.to_be_bytes());
+    }
+    name.extend(directory);
+    name.extend(strings);
+    let mut builder = FontBuilder::new();
+    builder.add_raw(Tag::new(b"name"), name);
+    builder.add_raw(Tag::new(b"glyf"), vec![0u8; 4]);
+    builder.build()
+}
+
+/// A Windows name record's bytes for its 16-bit character codes: a double-byte character is one code, a single-byte
+/// one has a zero high byte.
+fn windows_codes(codes: &[u16]) -> Vec<u8> {
+    codes.iter().flat_map(|c| c.to_be_bytes()).collect()
+}
+
+fn utf16(text: &str) -> Vec<u8> {
+    text.encode_utf16().flat_map(u16::to_be_bytes).collect()
+}
+
+/// A family named in a legacy Chinese, Japanese or Korean encoding (a Windows record of 16-bit codes, or a Macintosh
+/// record's plain bytes) is one of the face's localized families and finds its family, like a Unicode record would.
+/// storytold/photocraft#13425: a Chinese font named its Chinese family only in a GBK record and could not be found by it.
+#[test]
+fn a_family_name_in_a_legacy_cjk_encoding_names_the_family() {
+    // The expected text, and its record: platform, encoding and language IDs, and the bytes as the font stores them.
+    let cases: [(&str, u16, u16, u16, Vec<u8>); 6] = [
+        ("测试宋体_GBK", 3, 3, 0x0804, windows_codes(&[0xB2E2, 0xCAD4, 0xCBCE, 0xCCE5, 0x5F, 0x47, 0x42, 0x4B])),
+        ("测试宋体_GBK", 1, 25, 33, vec![0xB2, 0xE2, 0xCA, 0xD4, 0xCB, 0xCE, 0xCC, 0xE5, 0x5F, 0x47, 0x42, 0x4B]),
+        ("測試宋體", 3, 4, 0x0404, windows_codes(&[0xB4FA, 0xB8D5, 0xA7BA, 0xC5E9])),
+        ("テスト明朝", 3, 2, 0x0411, windows_codes(&[0x8365, 0x8358, 0x8367, 0x96BE, 0x92A9])),
+        ("テスト明朝", 1, 1, 11, vec![0x83, 0x65, 0x83, 0x58, 0x83, 0x67, 0x96, 0xBE, 0x92, 0xA9]),
+        ("테스트바탕", 3, 5, 0x0412, windows_codes(&[0xC5D7, 0xBDBA, 0xC6AE, 0xB9D9, 0xC5C1])),
+    ];
+    let root = temp("legacy-cjk-names");
+    for (i, (expected, platform, encoding, language, bytes)) in cases.into_iter().enumerate() {
+        let family = format!("Test Song {i}");
+        let font = raw_name_font(&[
+            (platform, encoding, language, 1, bytes),
+            (3, 1, 0x409, 1, utf16(&family)),
+            (3, 1, 0x409, 2, utf16("Regular")),
+            (3, 1, 0x409, 6, utf16(&format!("TestSong{i}-Regular"))),
+        ]);
+        let catalog = Catalog::new(linux_env(&root.join(i.to_string()))).with_font_service(false);
+        let faces = catalog.add_bytes(font, Source::User, &Limits::default()).unwrap();
+        let localized: Vec<&str> = faces.iter().flat_map(|f| f.localized_families.iter().map(|l| l.name.as_str())).collect();
+        assert_eq!(localized, [expected], "platform {platform}, encoding {encoding}");
+        assert_eq!(faces[0].family, family, "the English name stays the family");
+        assert_eq!(catalog.family(expected), Some(family.clone()), "platform {platform}, encoding {encoding}");
+        assert_eq!(catalog.resolve(expected, "Regular").map(|(f, _)| f.family), Some(family));
+    }
+}
+
+/// A font whose every Windows record is in the Chinese PRC encoding, English ones included (16-bit codes with a zero
+/// high byte), keeps its names instead of being dropped for having no family name. A record whose bytes are not valid
+/// in its encoding adds no name rather than a garbled one.
+#[test]
+fn a_font_named_only_in_a_legacy_encoding_keeps_its_names() {
+    let ascii = |text: &str| windows_codes(&text.bytes().map(u16::from).collect::<Vec<_>>());
+    let font = raw_name_font(&[
+        (3, 3, 0x0409, 1, ascii("Test Song")),
+        (3, 3, 0x0409, 2, ascii("Regular")),
+        (3, 3, 0x0409, 6, ascii("TestSong-Regular")),
+        (3, 3, 0x0804, 1, windows_codes(&[0xB2E2, 0xCAD4, 0xCBCE, 0xCCE5])),
+        // A lone lead byte: no GBK character.
+        (3, 3, 0x0C04, 1, vec![0x00, 0x81]),
+    ]);
+    let catalog = Catalog::new(linux_env(&temp("legacy-only-names"))).with_font_service(false);
+    let faces = catalog.add_bytes(font, Source::User, &Limits::default()).expect("a face named in the PRC encoding");
+    assert_eq!(faces[0].family, "Test Song");
+    assert_eq!(faces[0].postscript_name.as_deref(), Some("TestSong-Regular"));
+    let localized: Vec<&str> = faces[0].localized_families.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(localized, ["测试宋体"]);
+    assert_eq!(catalog.by_postscript_name("TestSong-Regular").map(|f| f.family), Some("Test Song".into()));
+    assert_eq!(catalog.family("测试宋体"), Some("Test Song".into()));
+}
+
+/// Family records with no bytes, each at its own offset, read as empty without being decoded, so however many come
+/// first they do not use up the lookup's record budget and the English record after them still names the face.
+#[test]
+fn empty_name_records_do_not_hide_a_later_family_name() {
+    let mut records: Vec<(u16, u16, u16, u16, Vec<u8>)> = Vec::new();
+    for _ in 0..600 {
+        records.push((3, 1, 0x0409, 1, vec![]));
+        // A record of another name ID between them moves each empty record to an offset of its own.
+        records.push((3, 1, 0x0409, 256, utf16("x")));
+    }
+    records.push((3, 1, 0x0409, 1, utf16("Test Song")));
+    records.push((3, 1, 0x0409, 2, utf16("Regular")));
+    let catalog = Catalog::new(linux_env(&temp("empty-name-records"))).with_font_service(false);
+    let faces = catalog.add_bytes(raw_name_font(&records), Source::User, &Limits::default()).expect("a face named after its empty records");
+    assert_eq!(faces[0].family, "Test Song");
+}
+
+/// Records that read as empty use up the lookup's record budget when each has bytes of its own, but the English record
+/// after them still names the face.
+#[test]
+fn undecodable_name_records_do_not_hide_a_later_english_family_name() {
+    // A lone lead byte: no GBK character.
+    let mut records: Vec<(u16, u16, u16, u16, Vec<u8>)> = vec![(3, 3, 0x0804, 1, vec![0x81]); 600];
+    records.push((3, 1, 0x0409, 1, utf16("Test Song")));
+    records.push((3, 1, 0x0409, 2, utf16("Regular")));
+    let catalog = Catalog::new(linux_env(&temp("undecodable-name-records"))).with_font_service(false);
+    let faces = catalog.add_bytes(raw_name_font(&records), Source::User, &Limits::default()).expect("a face named after its undecodable records");
+    assert_eq!(faces[0].family, "Test Song");
+}
+
+/// A Windows record holding zero bytes is read as 16-bit codes: a code with a zero low byte is no character, so the
+/// record adds no name instead of joining the bytes around the zeros into one. Zero codes after the text still read.
+#[test]
+fn a_malformed_code_in_a_windows_legacy_record_gives_no_name() {
+    let names = |bytes: Vec<u8>, dir: &str| {
+        let font = raw_name_font(&[(3, 3, 0x0804, 1, bytes), (3, 1, 0x0409, 1, utf16("Test Song")), (3, 1, 0x0409, 2, utf16("Regular"))]);
+        let catalog = Catalog::new(linux_env(&temp(dir))).with_font_service(false);
+        let faces = catalog.add_bytes(font, Source::User, &Limits::default()).expect("a face named in English");
+        faces[0].localized_families.iter().map(|l| l.name.clone()).collect::<Vec<_>>()
+    };
+    // 81 41 is a GBK character; the codes 8100 and 0041 are not that character.
+    assert_eq!(names(windows_codes(&[0x8100, 0x0041]), "windows-split-code"), Vec::<String>::new());
+    // 0081 is a lead byte stored as a one-byte code: it is half a character, not joined with the next code.
+    assert_eq!(names(windows_codes(&[0x0081, 0x0041]), "windows-lone-lead-byte"), Vec::<String>::new());
+    assert_eq!(names(windows_codes(&[0x8141, 0x0041]), "windows-mixed-codes"), ["\u{4e04}A"]);
+    assert_eq!(names(windows_codes(&[0x8141, 0]), "windows-trailing-zero"), ["\u{4e04}"]);
+    assert_eq!(names(vec![0x81, 0x41], "windows-plain-bytes"), ["\u{4e04}"]);
+}
+
+/// A Macintosh record stores its legacy-encoded bytes as they are: a zero byte inside them is no character, so the
+/// record adds no name instead of joining the bytes around it into one. Zero padding after the text still reads.
+#[test]
+fn a_zero_byte_inside_a_macintosh_legacy_record_gives_no_name() {
+    let names = |bytes: Vec<u8>, dir: &str| {
+        let font = raw_name_font(&[(1, 1, 11, 1, bytes), (3, 1, 0x0409, 1, utf16("Test Mincho")), (3, 1, 0x0409, 2, utf16("Regular"))]);
+        let catalog = Catalog::new(linux_env(&temp(dir))).with_font_service(false);
+        let faces = catalog.add_bytes(font, Source::User, &Limits::default()).expect("a face named in English");
+        faces[0].localized_families.iter().map(|l| l.name.clone()).collect::<Vec<_>>()
+    };
+    // 82 A0 is a Shift JIS character; 82 00 is a lead byte followed by no trail byte.
+    assert_eq!(names(vec![0x82, 0x00, 0xA0], "mac-inner-zero"), Vec::<String>::new());
+    assert_eq!(names(vec![0x82, 0xA0, 0x00, 0x00], "mac-trailing-zero"), ["\u{3042}"]);
 }
 
 /// A face installed from two files is listed once, and each file's version is found from either, as rescans add and
