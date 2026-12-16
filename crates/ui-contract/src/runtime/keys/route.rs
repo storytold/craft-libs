@@ -374,7 +374,6 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         stage.shortcuts = shortcuts;
         stage.left_clips = batch.left_clips;
         stage.passed = batch.passed;
-        stage.access_places = batch.access.iter().map(|(_, place)| *place).collect();
         if !stage.shortcuts.keys.is_empty() {
             stage.shortcuts.layout = stage.layout.clone();
         }

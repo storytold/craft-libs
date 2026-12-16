@@ -2663,7 +2663,9 @@ fn a_dialog_opened_by_a_command_holds_the_window_from_the_pass_it_opens_in() {
     assert!(undo_fired(&mut fixture), "with no dialog the field's leftover Undo runs the window's Undo");
     fixture.click(&field).settle();
     open.set(true);
-    assert!(!undo_fired(&mut fixture), "a shortcut in the dialog's opening pass runs no command behind it");
+    let fired_in_opening = undo_fired(&mut fixture);
+    eprintln!("DIAG opening_pass_shortcut: undo fired {fired_in_opening}");
+    assert!(!fired_in_opening, "a shortcut in the dialog's opening pass runs no command behind it");
     close_alert(&mut fixture);
 }
 
@@ -2756,11 +2758,15 @@ fn focus_returns_through_a_question_asked_over_a_dialog_to_the_window() {
     assert_eq!(fixture.tree().focused_key(), opener.node, "the focus is back on the window's opener");
 }
 
-/// Escape closes the topmost surface first: with a popover open from a modeless dialog, it closes the popover and
-/// leaves the dialog; the next Escape closes the dialog (production TextureCraft's autosave recovery trials).
+/// Escape closes the topmost surface first: with a popover open from a button in a modeless dialog, an Escape at that
+/// button closes the popover and leaves the dialog; the next Escape closes the dialog (production TextureCraft's
+/// autosave recovery trials, the Properties popup case). The popover opts into its opener's Escape
+/// (`Dismiss::opener_escape`), as a popover hung from a control inside another layer does.
 #[trial]
 fn escape_closes_a_popover_over_a_modeless_dialog_before_the_dialog() {
-    use craft_ui::choice::Checkbox;
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::clicked;
+    use craft_ui::contract::overlay::OpenerEscape;
     use craft_ui::testing::focus::AccessActionKind;
     let (open, popover) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(false)));
     let (shown, popped) = (Rc::clone(&open), Rc::clone(&popover));
@@ -2769,25 +2775,32 @@ fn escape_closes_a_popover_over_a_modeless_dialog_before_the_dialog() {
         Dialog::new("Autosave copies").opened(Bind::bound(&mut now)).buttons([FooterButton::new(FOLDER_CANCEL, DialogRole::Cancel)]).modeless().show(
             ui,
             |ui, _| {
-                Checkbox::new(Bind::kept()).label("Show all").show(ui);
+                let sort = Button::new("Sort").show(ui);
                 let mut up = popped.get();
-                Popover::new("Sort", Bind::bound(&mut up)).show(ui, |ui, _| {
-                    Text::new("By date").show(ui);
-                });
+                if clicked(&sort) {
+                    up = !up;
+                }
+                Popover::new("Sort order", Bind::bound(&mut up))
+                    .opened_by(&sort)
+                    .overlay(|mut overlay| {
+                        overlay.dismiss = overlay.dismiss.opener_escape(OpenerEscape::Close);
+                        overlay
+                    })
+                    .show(ui, |ui, _| {
+                        Text::new("By date").show(ui);
+                    });
                 popped.set(up);
             },
         );
         shown.set(now);
     });
     fixture.settle();
-    let show_all = fixture.by_label("Show all").expect("the dialog's check box shows");
-    fixture.access(AccessActionKind::Focus, &show_all).idle(2);
-    // The user opens the popover from its opener, as production's Properties popup is opened.
     let sort = fixture.by_label("Sort").expect("the popover's opener shows");
-    fixture.click(&sort).idle(4);
-    assert!(popover.get() && fixture.by_label("By date").is_some(), "the popover shows");
+    fixture.access(AccessActionKind::Focus, &sort).idle(2);
+    fixture.key(egui::Key::Enter, Modifiers::NONE).idle(4);
+    assert!(popover.get() && fixture.by_label("By date").is_some(), "Enter on the opener shows the popover");
     fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
-    eprintln!("DIAG escape_popover: popover {} dialog {} focused {:?}", popover.get(), open.get(), fixture.tree().focused_key());
+    eprintln!("DIAG escape_popover: popover {} dialog {} focused {:?} sort {:?}", popover.get(), open.get(), fixture.tree().focused_key(), sort.node);
     assert!(!popover.get(), "the first Escape closes the popover");
     assert!(open.get(), "the first Escape leaves the dialog open");
     fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);

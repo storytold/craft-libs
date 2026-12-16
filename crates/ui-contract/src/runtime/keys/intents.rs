@@ -701,23 +701,19 @@ pub(crate) fn take_every_escape(ctx: &Context) -> bool {
     })
 }
 
-/// A modal opened in this pass, after the key stage routed its AccessKit requests: those requests reach nothing beneath
-/// it. Their intents, Click and SetValue are taken from every component that has not read them yet; the focus a Focus
-/// request moved goes into the modal when it first shows.
-pub(crate) fn take_every_access(ctx: &Context) {
+/// A modal opened in this pass, after the key stage routed the pass's input: that input reaches nothing beneath it.
+/// The keys, edits, pastes, claimed chords and AccessKit requests routed to components that have not read them yet
+/// are taken; the focus a Focus request moved goes into the modal when it first shows.
+pub(crate) fn take_routed_input(ctx: &Context) {
     if crate::runtime::measure::active(ctx) {
         return;
     }
     current(ctx, |stage| {
-        let places = std::mem::take(&mut stage.access_places);
-        if places.is_empty() {
-            return;
-        }
-        for routed in stage.routed.values_mut() {
-            routed.items.retain(|item| item.source.is_none_or(|source| !places.contains(&source.place)));
-            routed.access_click = None;
-            routed.set_value = None;
-        }
+        stage.routed.clear();
+        stage.claimed.clear();
+        stage.activated.clear();
+        stage.pasted = None;
+        stage.queued_edits.clear();
     });
 }
 
