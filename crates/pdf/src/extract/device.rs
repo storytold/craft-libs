@@ -4,8 +4,15 @@ use super::text::{FontTable, Lines, TextGlyph};
 use super::{Dropped, ImageItem, Item, Limits, Paint, PathItem, Stroke, Used};
 use hayro_interpret::font::Glyph;
 use hayro_interpret::pattern::Pattern;
-use hayro_interpret::{BlendMode, ClipPath, Device, FillRule, GlyphDrawMode, Image, ImageData, LumaData, PathDrawMode, SoftMask, StrokeProps};
-use kurbo::{Affine, BezPath, Join, PathEl, Point, Rect, Shape};
+use hayro_interpret::{
+    BlendMode, CacheKey, ClipPath, Device, FillRule, GlyphDrawMode, Image, ImageData, LumaData, PathDrawMode, SoftMask, StrokeProps,
+};
+use kurbo::{Affine, BezPath, Cap, Join, PathEl, Point, Rect, Shape};
+use std::collections::HashSet;
+
+/// Most open clips tracked at once, and most soft masks remembered; the clips past the cap are
+/// counted when they are pushed, so each item is checked against a bounded number of clips.
+const MAX_TRACKED: usize = 256;
 
 pub(super) struct Collector<'f> {
     fonts: &'f mut FontTable,
@@ -16,22 +23,31 @@ pub(super) struct Collector<'f> {
     lines: Lines,
     /// Opacity of the enclosing transparency groups, multiplied; one entry per open group.
     opacity: Vec<f32>,
-    soft_mask_set: bool,
+    /// The cache keys of the soft masks counted (at most [`MAX_TRACKED`]), so a mask the
+    /// interpreter sets and unsets around each paint is counted once.
+    soft_masks: HashSet<u128>,
     /// The fill just pushed, which a stroke of the same path joins (`B`).
     last_fill: Option<usize>,
     /// In the stroke pass of a text operator that fills and strokes (`2 Tr`): its glyphs were
     /// read in the fill pass.
     text_stroke_pass: bool,
-    /// The open clip paths, innermost last.
+    /// Where the runs begin that glyphs with a transparent fill went into, as (item, run), when
+    /// nothing else has been read since: the stroke pass gives them the stroke paint.
+    hidden_fill: Option<(usize, usize)>,
+    /// How many clip paths are open.
+    clip_depth: usize,
+    /// The open clips that no item has been cut by yet, innermost last, with their depth.
     clips: Vec<Clip>,
     exceeded: bool,
 }
 
-/// An open clip path, counted once the first item drawn under it may be cut by it.
+/// An open clip path not counted yet: it is counted once the first item drawn under it may be
+/// cut by it.
 struct Clip {
+    /// How many clips were open outside it.
+    depth: usize,
     /// The clip's area when it is an axis-aligned rectangle, which an item inside it isn't cut by.
     rect: Option<Rect>,
-    counted: bool,
 }
 
 impl<'f> Collector<'f> {
@@ -44,9 +60,11 @@ impl<'f> Collector<'f> {
             dropped: Dropped::default(),
             lines: Lines::default(),
             opacity: Vec::new(),
-            soft_mask_set: false,
+            soft_masks: HashSet::new(),
             last_fill: None,
             text_stroke_pass: false,
+            hidden_fill: None,
+            clip_depth: 0,
             clips: Vec::new(),
             exceeded: false,
         }
@@ -81,11 +99,33 @@ impl<'f> Collector<'f> {
     /// Count each open clip that an item with `bounds` may be cut by; a rectangle containing
     /// the item (a form's `/BBox`, a page-sized clip) cuts nothing.
     fn clipped(&mut self, bounds: Rect) {
-        for clip in self.clips.iter_mut().filter(|clip| !clip.counted) {
-            if clip.rect.is_none_or(|rect| rect.union(bounds) != rect) {
-                clip.counted = true;
-                self.dropped.clips += 1;
+        let counted = &mut self.dropped.clips;
+        self.clips.retain(|clip| {
+            let cuts = clip.rect.is_none_or(|rect| rect.union(bounds) != rect);
+            if cuts {
+                *counted += 1;
             }
+            !cuts
+        });
+    }
+
+    /// Count a soft mask the first time it is seen.
+    fn soft_mask(&mut self, mask: &SoftMask<'_>) {
+        let key = mask.cache_key();
+        if self.soft_masks.contains(&key) {
+            return;
+        }
+        self.dropped.soft_masks += 1;
+        if self.soft_masks.len() < MAX_TRACKED {
+            self.soft_masks.insert(key);
+        }
+    }
+
+    /// The paint of a glyph: a solid colour, or black for a pattern, with the group opacity.
+    fn text_paint(&self, paint: &hayro_interpret::Paint<'_>) -> Paint {
+        match paint {
+            hayro_interpret::Paint::Color(color) => with_opacity(color.to_rgba().to_rgba8(), self.group_opacity()),
+            hayro_interpret::Paint::Pattern(_) => with_opacity([0, 0, 0, 255], self.group_opacity()),
         }
     }
 
@@ -117,6 +157,7 @@ impl<'f> Collector<'f> {
             return None;
         }
         self.used.elements += elements;
+        self.hidden_fill = None;
         self.clipped(painted_bounds(&path, stroke.as_ref().map(|(_, stroke)| stroke)));
         // Glyphs drawn after this item go in front of it, so they start a new line.
         self.lines.close();
@@ -141,37 +182,48 @@ impl<'f> Collector<'f> {
         joined
     }
 
-    fn glyph(&mut self, glyph: &Glyph<'_>, full: Affine, paint: &hayro_interpret::Paint<'_>, invisible: bool) {
-        let fill = match paint {
-            hayro_interpret::Paint::Color(color) => with_opacity(color.to_rgba().to_rgba8(), self.group_opacity()),
-            hayro_interpret::Paint::Pattern(_) => {
-                self.dropped.text_paints += 1;
-                with_opacity([0, 0, 0, 255], self.group_opacity())
-            }
-        };
-        let Some(glyph) = TextGlyph::new(glyph, full, fill, invisible, self.fonts) else { return };
+    /// Read one glyph; the position of the run it went into, as (item, run).
+    fn glyph(&mut self, glyph: &Glyph<'_>, full: Affine, paint: &hayro_interpret::Paint<'_>, invisible: bool) -> Option<(usize, usize)> {
+        let fill = self.text_paint(paint);
+        let glyph = TextGlyph::new(glyph, full, fill, invisible, self.fonts)?;
+        if matches!(paint, hayro_interpret::Paint::Pattern(_)) {
+            self.dropped.text_paints += 1;
+        }
         if glyph.unmapped {
             self.dropped.unmapped_glyphs += 1;
         }
         if self.used.glyphs >= self.limits.max_glyphs {
             self.exceeded = true;
-            return;
+            return None;
         }
         self.used.glyphs += 1;
         self.clipped(glyph.bounds());
-        let (line, space) = self.lines.append(&glyph, &mut self.items);
-        // The text bytes bound the output too: one glyph's Unicode mapping can be any length.
-        let bytes = glyph.text.len().saturating_add(usize::from(space));
-        if self.used.text_bytes.saturating_add(bytes) > self.limits.max_text_bytes {
+        let (line, added) = self.lines.append(&glyph, &mut self.items);
+        // The text bytes bound the output too: one glyph's Unicode mapping can be any length,
+        // and so can a font's name, which each new run holds.
+        if self.used.text_bytes.saturating_add(added) > self.limits.max_text_bytes {
             self.exceeded = true;
-            return;
+            return None;
         }
-        self.used.text_bytes += bytes;
+        self.used.text_bytes += added;
         if let Some(line) = line
             && self.take_item()
         {
             self.items.push(Item::Text(line));
             self.lines.opened(self.items.len() - 1, &glyph);
+        }
+        self.lines.position(&self.items)
+    }
+
+    /// Give the runs read with a transparent fill the paint of the stroke that follows.
+    fn stroke_hidden_fill(&mut self, paint: &hayro_interpret::Paint<'_>) {
+        let Some((first, from)) = self.hidden_fill.take() else { return };
+        let stroke = self.text_paint(paint);
+        for (index, item) in self.items.iter_mut().enumerate().skip(first) {
+            if let Item::Text(line) = item {
+                let skip = if index == first { from } else { 0 };
+                line.runs.iter_mut().skip(skip).for_each(|run| run.fill = stroke);
+            }
         }
     }
 
@@ -183,7 +235,18 @@ impl<'f> Collector<'f> {
         }
         let mut decoded = None;
         let budget = self.pixels_left();
-        image.with_rgba(|data, alpha| decoded = rgba_of(&data, alpha.as_ref(), budget).map(|rgba| (rgba, data.scale_factors())), None);
+        image.with_rgba(
+            |data, alpha| {
+                let (sx, sy) = data.scale_factors();
+                decoded = rgba_of(&data, alpha.as_ref(), budget).map(|(width, height, rgba)| {
+                    // Pixels of a larger size than the decoded image's cover the same area.
+                    let scale =
+                        (f64::from(sx) * f64::from(data.width()) / f64::from(width), f64::from(sy) * f64::from(data.height()) / f64::from(height));
+                    ((width, height, rgba), scale)
+                });
+            },
+            None,
+        );
         let Some(((width, height, rgba), scale)) = decoded else {
             self.dropped.images += 1;
             return;
@@ -203,7 +266,8 @@ impl<'f> Collector<'f> {
         image.with_stencil(
             |mask, paint| match paint {
                 hayro_interpret::Paint::Color(color) => {
-                    decoded = stencil_rgba(&mask, color.to_rgba().to_rgba8(), budget).map(|pixels| (pixels, mask.scale_factors));
+                    decoded = stencil_rgba(&mask, color.to_rgba().to_rgba8(), budget)
+                        .map(|pixels| (pixels, (f64::from(mask.scale_factors.0), f64::from(mask.scale_factors.1))));
                 }
                 hayro_interpret::Paint::Pattern(kind) => pattern = Some(matches!(kind.as_ref(), Pattern::Shading(_))),
             },
@@ -228,7 +292,7 @@ impl<'f> Collector<'f> {
         self.limits.max_image_pixels.saturating_sub(self.used.pixels)
     }
 
-    fn push_image(&mut self, width: u32, height: u32, mut rgba: Vec<u8>, transform: Affine, (sx, sy): (f32, f32)) {
+    fn push_image(&mut self, width: u32, height: u32, mut rgba: Vec<u8>, transform: Affine, (sx, sy): (f64, f64)) {
         let pixels = u64::from(width).saturating_mul(u64::from(height));
         if self.used.pixels.saturating_add(pixels) > self.limits.max_image_pixels {
             self.dropped.images += 1;
@@ -244,7 +308,8 @@ impl<'f> Collector<'f> {
             }
         }
         self.used.pixels += pixels;
-        let xf = transform * Affine::scale_non_uniform(f64::from(sx), f64::from(sy));
+        self.hidden_fill = None;
+        let xf = transform * Affine::scale_non_uniform(sx, sy);
         self.clipped(xf.transform_rect_bbox(Rect::new(0.0, 0.0, f64::from(width), f64::from(height))));
         self.lines.close();
         self.items.push(Item::Image(ImageItem { width, height, rgba, xf }));
@@ -253,10 +318,9 @@ impl<'f> Collector<'f> {
 
 impl<'a> Device<'a> for Collector<'_> {
     fn set_soft_mask(&mut self, mask: Option<SoftMask<'a>>) {
-        if mask.is_some() && !self.soft_mask_set {
-            self.dropped.soft_masks += 1;
+        if let Some(mask) = &mask {
+            self.soft_mask(mask);
         }
-        self.soft_mask_set = mask.is_some();
     }
 
     fn set_blend_mode(&mut self, _: BlendMode) {}
@@ -288,12 +352,18 @@ impl<'a> Device<'a> for Collector<'_> {
     }
 
     fn push_clip_path(&mut self, clip: &ClipPath) {
-        self.clips.push(Clip { rect: rectangle(&clip.path), counted: false });
+        if self.clips.len() >= MAX_TRACKED {
+            // Not tracked: counted now, as one that may cut something.
+            self.dropped.clips += 1;
+        } else {
+            self.clips.push(Clip { depth: self.clip_depth, rect: rectangle(&clip.path) });
+        }
+        self.clip_depth = self.clip_depth.saturating_add(1);
     }
 
     fn push_transparency_group(&mut self, opacity: f32, mask: Option<SoftMask<'a>>, _: BlendMode) {
-        if mask.is_some() {
-            self.dropped.soft_masks += 1;
+        if let Some(mask) = &mask {
+            self.soft_mask(mask);
         }
         let opacity = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 1.0 };
         self.opacity.push(self.group_opacity() * opacity);
@@ -313,12 +383,25 @@ impl<'a> Device<'a> for Collector<'_> {
         }
         let full = transform * glyph_transform;
         match mode {
-            // Text that only clips paints nothing itself; the clip is counted where it is pushed.
-            GlyphDrawMode::Clip => {}
-            GlyphDrawMode::Invisible => self.glyph(glyph, full, paint, true),
-            GlyphDrawMode::Fill => self.glyph(glyph, full, paint, false),
-            GlyphDrawMode::Stroke(_) if self.text_stroke_pass => {}
-            GlyphDrawMode::Stroke(_) => self.glyph(glyph, full, paint, false),
+            // Text that only clips paints nothing itself, but what is painted through its clip
+            // shows it: its characters are kept, as invisible text. The clip is counted where it
+            // is pushed.
+            GlyphDrawMode::Clip | GlyphDrawMode::Invisible => {
+                self.hidden_fill = None;
+                self.glyph(glyph, full, paint, true);
+            }
+            GlyphDrawMode::Fill => {
+                let position = self.glyph(glyph, full, paint, false);
+                // Text that is also stroked (Type 3 glyphs never are) takes the stroke paint when
+                // its fill paints nothing: the stroke pass sets it on these runs.
+                let hidden = matches!(glyph, Glyph::Outline(_)) && self.text_paint(paint).rgba[3] == 0;
+                self.hidden_fill = if hidden { self.hidden_fill.or(position) } else { None };
+            }
+            GlyphDrawMode::Stroke(_) if self.text_stroke_pass => self.stroke_hidden_fill(paint),
+            GlyphDrawMode::Stroke(_) => {
+                self.hidden_fill = None;
+                self.glyph(glyph, full, paint, false);
+            }
         }
     }
 
@@ -338,7 +421,10 @@ impl<'a> Device<'a> for Collector<'_> {
     }
 
     fn pop_clip_path(&mut self) {
-        self.clips.pop();
+        self.clip_depth = self.clip_depth.saturating_sub(1);
+        if self.clips.last().is_some_and(|clip| clip.depth >= self.clip_depth) {
+            self.clips.pop();
+        }
     }
 
     fn pop_transparency_group(&mut self) {
@@ -368,35 +454,46 @@ fn stroke_style(props: &StrokeProps, transform: Affine) -> Stroke {
     }
 }
 
-/// The image as straight-alpha RGBA8, with its width and height. A mask of another size than the
-/// image is sampled at the nearest pixel.
+/// The image as straight-alpha RGBA8, with its width and height. A mask larger than the image
+/// gives the image the mask's size (each pixel of the image repeated), so the mask keeps its
+/// shape; a smaller mask is sampled at the nearest pixel.
 fn rgba_of(data: &ImageData, alpha: Option<&LumaData>, budget: u64) -> Option<(u32, u32, Vec<u8>)> {
     let (width, height) = (data.width(), data.height());
-    let pixels = usize::try_from(width).ok()?.checked_mul(usize::try_from(height).ok()?)?;
+    let mask = alpha.filter(|mask| mask.width > 0 && mask.height > 0);
+    let (out_width, out_height) = mask.map_or((width, height), |mask| (width.max(mask.width), height.max(mask.height)));
+    let pixels = usize::try_from(out_width).ok()?.checked_mul(usize::try_from(out_height).ok()?)?;
     if pixels == 0 || u64::try_from(pixels).ok()? > budget {
         return None;
     }
-    let mut out = Vec::with_capacity(pixels.checked_mul(4)?);
-    match data {
-        ImageData::Rgb(rgb) => {
-            for pixel in rgb.data.as_chunks::<3>().0.iter().take(pixels) {
-                out.extend_from_slice(pixel);
-                out.push(255);
-            }
-        }
-        ImageData::Luma(luma) => {
-            for &value in luma.data.iter().take(pixels) {
-                out.extend_from_slice(&[value, value, value, 255]);
-            }
-        }
-    }
-    if out.len() != pixels * 4 {
+    let source = usize::try_from(width).ok()?.checked_mul(usize::try_from(height).ok()?)?;
+    let source_len = match data {
+        ImageData::Rgb(rgb) => rgb.data.len() / 3,
+        ImageData::Luma(luma) => luma.data.len(),
+    };
+    if source == 0 || source_len < source {
         return None;
     }
-    if let Some(mask) = alpha {
-        apply_mask(&mut out, width, height, mask);
+    let mut out = Vec::with_capacity(pixels.checked_mul(4)?);
+    for y in 0..u64::from(out_height) {
+        let row = y * u64::from(height) / u64::from(out_height) * u64::from(width);
+        for x in 0..u64::from(out_width) {
+            let at = usize::try_from(row + x * u64::from(width) / u64::from(out_width)).ok()?;
+            match data {
+                ImageData::Rgb(rgb) => {
+                    out.extend_from_slice(rgb.data.get(at * 3..at * 3 + 3)?);
+                    out.push(255);
+                }
+                ImageData::Luma(luma) => {
+                    let value = *luma.data.get(at)?;
+                    out.extend_from_slice(&[value, value, value, 255]);
+                }
+            }
+        }
     }
-    Some((width, height, out))
+    if let Some(mask) = mask {
+        apply_mask(&mut out, out_width, out_height, mask);
+    }
+    Some((out_width, out_height, out))
 }
 
 fn apply_mask(rgba: &mut [u8], width: u32, height: u32, mask: &LumaData) {
@@ -464,6 +561,7 @@ fn painted_bounds(path: &BezPath, stroke: Option<&Stroke>) -> Rect {
     let bounds = path.bounding_box();
     let Some(stroke) = stroke else { return bounds };
     let reach = if stroke.join == Join::Miter { stroke.miter_limit.max(1.0) } else { 1.0 };
-    let out = stroke.width / 2.0 * reach.max(std::f64::consts::SQRT_2);
+    let reach = if stroke.cap == Cap::Square { reach.max(std::f64::consts::SQRT_2) } else { reach };
+    let out = stroke.width / 2.0 * reach;
     if out.is_finite() { bounds.inflate(out, out) } else { Rect::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::INFINITY) }
 }

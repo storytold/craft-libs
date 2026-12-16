@@ -167,3 +167,11 @@ impl OutlineFont {
         }
     }
 }
+
+impl crate::font::Type3Glyph<'_> {
+    /// Craft patch (extract): the cache key of the glyph's font (its dictionary's), the same for
+    /// all glyphs of the font, as `OutlineGlyph::font_cache_key` is for outline glyphs.
+    pub fn font_cache_key(&self) -> u128 {
+        self.font.cache_key()
+    }
+}

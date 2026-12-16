@@ -19,7 +19,9 @@ BT /F1 12 Tf 20 180 Td (Hello) Tj [-300 (w) 30 (orld)] TJ /F2 9 Tf 0 -20 Td (Sec
 
 /// A one-page file with `page` added to the page dictionary. Fonts: `/F1` Helvetica-Bold, `/F2`
 /// a Helvetica subset, `/F3` Helvetica whose `ToUnicode` maps `H` to 100 letters. `/Im1` is a
-/// 2×1 RGB image, `/Half` sets fill alpha 0.5.
+/// 2×1 RGB image, `/Half` sets fill alpha 0.5. `/F4` is a font named `BlackadderITC`, `/Fm1` a
+/// form that paints a square, `/Im2` a 1×1 image with a 2×2 soft mask, `/Clear` sets fill alpha 0
+/// and `/Mask` a soft mask.
 fn pdf(page: &str, content: &[u8]) -> Vec<u8> {
     let long = "0041".repeat(100);
     let cmap = format!(
@@ -32,7 +34,8 @@ fn pdf(page: &str, content: &[u8]) -> Vec<u8> {
         .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
         .obj(format!(
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] {page} /Contents 4 0 R /Resources << \
-             /Font << /F1 5 0 R /F2 6 0 R /F3 8 0 R >> /XObject << /Im1 7 0 R >> /ExtGState << /Half << /ca 0.5 >> >> >> >>"
+             /Font << /F1 5 0 R /F2 6 0 R /F3 8 0 R /F4 10 0 R >> /XObject << /Im1 7 0 R /Fm1 11 0 R /Im2 14 0 R >> \
+             /ExtGState << /Half << /ca 0.5 >> /Clear << /ca 0 >> /Mask << /SMask << /Type /Mask /S /Luminosity /G 12 0 R >> >> >> >> >>"
         ))
         .stream("", content)
         .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>")
@@ -40,6 +43,11 @@ fn pdf(page: &str, content: &[u8]) -> Vec<u8> {
         .stream("/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8", [255, 0, 0, 0, 0, 255])
         .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 9 0 R >>")
         .stream("", cmap)
+        .obj("<< /Type /Font /Subtype /Type1 /BaseFont /BlackadderITC >>")
+        .stream("/Type /XObject /Subtype /Form /BBox [0 0 300 200]", "0 0 1 rg 100 50 50 50 re f")
+        .stream("/Type /XObject /Subtype /Form /BBox [0 0 300 200] /Group << /S /Transparency /CS /DeviceGray >>", "1 g 0 0 300 200 re f")
+        .stream("/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8", [255, 0, 0, 255])
+        .stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 13 0 R", [255, 0, 0])
         .build()
 }
 
@@ -138,7 +146,8 @@ fn damaged_or_oversized_input_is_refused_without_panicking() -> TestResult {
         return Err("one line expected".into());
     };
     assert_eq!(text(line).len(), 100);
-    let exact = Limits { max_text_bytes: 100, ..Limits::default() };
+    // The font's name ("Helvetica") is held by the run too.
+    let exact = Limits { max_text_bytes: 100 + "Helvetica".len(), ..Limits::default() };
     assert!(extract::extract(&long, exact).is_ok(), "text that fits the budget exactly is kept");
     let short = Limits { max_text_bytes: 50, ..Limits::default() };
     assert!(matches!(extract::extract(&long, short), Err(Error::OutputLimit)));
@@ -171,5 +180,99 @@ fn clips_count_only_where_they_may_cut() -> TestResult {
     assert_eq!(clips(b"q 0 0 3 2 re 1 1 3 2 re W n 3.2 0.2 0.5 0.5 re f Q")?, 1, "two overlapping rectangles are not one");
     assert_eq!(clips(b"q 0 0 m 10 0 l 0 0 l 0 10 l h W n 2 2 1 1 re f Q")?, 1, "a contour that retraces its edges is not a rectangle");
     assert_eq!(clips(b"20 20 50 50 re f 30 30 10 10 re W n 20 20 50 50 re S")?, 1, "the stroke joined to the fill is clipped");
+    Ok(())
+}
+
+fn extract_one(page: &str, content: &[u8]) -> Result<extract::Page, Box<dyn std::error::Error>> {
+    let document = extract::extract(&pdf(page, content), Limits::default())?;
+    document.pages.into_iter().next().ok_or_else(|| "no page".into())
+}
+
+fn lines(page: &extract::Page) -> Vec<&TextLine> {
+    page.items.iter().filter_map(|item| if let Item::Text(line) = item { Some(line) } else { None }).collect()
+}
+
+/// A clip in the page's own coordinates must not hide a form drawn under it when the crop box
+/// is away from the origin.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_form_under_a_clip_survives_an_offset_crop_box() -> TestResult {
+    let page = extract_one("/CropBox [100 50 250 150]", b"q 100 50 150 100 re W n /Fm1 Do Q")?;
+    assert!(page.items.iter().any(|item| matches!(item, Item::Path(_))), "{:?}", page.items);
+    Ok(())
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn letter_spaced_text_has_no_word_spaces() -> TestResult {
+    let page = extract_one("", b"BT /F1 12 Tf 4 Tc 20 100 Td (Heading) Tj ET")?;
+    let [line] = lines(&page).as_slice().try_into().map_err(|_| "one line expected")?;
+    assert_eq!(text(line), "Heading");
+    Ok(())
+}
+
+/// Text only the stroke paints takes the stroke paint; text clipped into by `7 Tr` is kept, as
+/// invisible text.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn filled_and_stroked_text_with_a_transparent_fill_takes_the_stroke_paint() -> TestResult {
+    let page = extract_one("", b"BT /F1 12 Tf /Clear gs 1 0 0 RG 2 Tr 20 100 Td (Hi) Tj ET")?;
+    let [line] = lines(&page).as_slice().try_into().map_err(|_| "one line expected")?;
+    let run = line.runs.first().ok_or("a run")?;
+    assert_eq!(text(line), "Hi");
+    assert!(run.fill.rgba[3] > 0 && !run.invisible, "{run:?}");
+
+    let page = extract_one("", b"BT /F1 40 Tf 7 Tr 20 100 Td (Title) Tj ET")?;
+    let [line] = lines(&page).as_slice().try_into().map_err(|_| "one line expected")?;
+    assert_eq!(text(line), "Title");
+    assert!(line.runs.iter().all(|run| run.invisible));
+    Ok(())
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn one_soft_mask_is_counted_once_and_a_larger_mask_keeps_its_shape() -> TestResult {
+    let page = extract_one("", b"/Mask gs 0 0 1 rg 1 0 0 RG 10 10 50 50 re B 80 10 50 50 re f")?;
+    assert_eq!(page.dropped.soft_masks, 1);
+    let page = extract_one("", b"q 40 0 0 40 20 20 cm /Im2 Do Q")?;
+    let Some(Item::Image(image)) = page.items.first() else { return Err(format!("items: {:?}", page.items).into()) };
+    assert!(image.width >= 2 && image.height >= 2, "the 1×1 image takes its 2×2 mask's size: {}×{}", image.width, image.height);
+    let alphas: Vec<u8> = image.rgba.iter().skip(3).step_by(4).copied().collect();
+    assert!(alphas.contains(&0) && alphas.contains(&255), "{alphas:?}");
+    Ok(())
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn font_names_count_against_the_text_budget_and_names_without_a_separator_keep_a_plain_face() -> TestResult {
+    // Two runs (the colour changes), each holding the 14 bytes of "Helvetica-Bold".
+    let two_runs = pdf("", b"BT /F1 12 Tf 20 100 Td (A) Tj 1 0 0 rg (B) Tj ET");
+    assert!(extract::extract(&two_runs, Limits { max_text_bytes: 30, ..Limits::default() }).is_ok());
+    assert!(matches!(extract::extract(&two_runs, Limits { max_text_bytes: 29, ..Limits::default() }), Err(Error::OutputLimit)));
+
+    let page = extract_one("", b"BT /F4 12 Tf 20 100 Td (A) Tj ET")?;
+    let [line] = lines(&page).as_slice().try_into().map_err(|_| "one line expected")?;
+    assert!(line.runs.iter().all(|run| !run.bold), "{:?}", line.runs);
+    Ok(())
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn extract_page_limits_the_page_not_the_page_count() -> TestResult {
+    let bytes = pdf("", CONTENT);
+    let none = Limits { max_pages: 0, ..Limits::default() };
+    assert!(matches!(extract::extract(&bytes, none), Err(Error::Pages { .. })));
+    assert!(extract::extract_page(&bytes, 0, none).is_ok());
+    Ok(())
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn clips_past_the_tracked_depth_are_counted_when_pushed() -> TestResult {
+    // Each clip is a little smaller than the one outside it, and all contain the fill.
+    let mut content: Vec<u8> = (0..300).flat_map(|i| format!("q {0} {0} 250 150 re W n ", f64::from(i) * 0.01).into_bytes()).collect();
+    content.extend_from_slice(b"20 20 50 50 re f");
+    let page = extract_one("", &content)?;
+    assert!(page.dropped.clips > 0 && page.dropped.clips < 300, "{}", page.dropped.clips);
     Ok(())
 }

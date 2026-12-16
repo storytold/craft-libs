@@ -9,8 +9,6 @@ use hayro_syntax::page::Resources;
 use kurbo::{Affine, Point, Rect, Vec2};
 use std::collections::{HashMap, HashSet};
 
-/// The font key given to glyphs of Type 3 fonts, whose font the glyph API doesn't identify.
-const TYPE3_FONT: u128 = u128::MAX;
 /// How deep form XObjects are searched for fonts, and how many are searched per document.
 const MAX_FORM_DEPTH: usize = 16;
 const MAX_FORMS: usize = 4096;
@@ -70,7 +68,11 @@ impl FontTable {
     /// The facts for `glyph`'s font: from its dictionary when a scanned resource names it, else
     /// from the font program.
     fn info(&mut self, glyph: &Glyph<'_>) -> FontInfo {
-        let Glyph::Outline(outline) = glyph else { return FontInfo::default() };
+        let outline = match glyph {
+            Glyph::Outline(outline) => outline,
+            // A Type 3 font has no font program: only a dictionary a scanned resource names.
+            Glyph::Type3(type3) => return self.fonts.get(&type3.font_cache_key()).cloned().unwrap_or_default(),
+        };
         self.fonts
             .entry(outline.font_cache_key())
             .or_insert_with(|| {
@@ -89,12 +91,13 @@ impl FontTable {
 
 impl FontInfo {
     fn of(font: &Dict<'_>) -> Self {
-        let name = font.get::<Name<'_>>(b"BaseFont").map(|name| String::from_utf8_lossy(name.as_ref()).into_owned()).unwrap_or_default();
+        let base_font = |dict: &Dict<'_>| dict.get::<Name<'_>>(b"BaseFont").map(|name| String::from_utf8_lossy(name.as_ref()).into_owned());
+        // A Type 0 font's own `BaseFont` ends in its CMap's name (`MinionPro-Bold-Identity-H`),
+        // which its descendant's doesn't.
+        let descendant = font.get::<Array<'_>>(b"DescendantFonts").and_then(|fonts| fonts.iter::<Dict<'_>>().next());
+        let name = descendant.as_ref().and_then(base_font).or_else(|| base_font(font)).unwrap_or_default();
         let name = strip_subset(&name).to_owned();
-        let descriptor = font.get::<Dict<'_>>(b"FontDescriptor").or_else(|| {
-            let descendant = font.get::<Array<'_>>(b"DescendantFonts")?.iter::<Dict<'_>>().next()?;
-            descendant.get::<Dict<'_>>(b"FontDescriptor")
-        });
+        let descriptor = font.get::<Dict<'_>>(b"FontDescriptor").or_else(|| descendant.as_ref()?.get::<Dict<'_>>(b"FontDescriptor"));
         let descriptor = descriptor.unwrap_or_default();
         let flags = descriptor.get::<i64>(b"Flags").unwrap_or(0);
         let weight = descriptor.get::<f64>(b"FontWeight").unwrap_or(0.0);
@@ -114,14 +117,29 @@ fn strip_subset(name: &str) -> &str {
 }
 
 /// Bold and italic hints from a font name's style part (`Arial-BoldItalicMT`, `Arial,Bold`,
-/// `MinionPro-It`).
+/// `MinionPro-It`). A name with no separator (`ArialBold`) has its style at its end: the style
+/// words are taken off the end one by one, so `BlackadderITC` isn't read as black.
 fn name_style(name: &str) -> (bool, bool) {
-    let (style, separated) = name.rsplit_once(['-', ',']).map_or((name, false), |(_, style)| (style, true));
-    let style = style.to_ascii_lowercase();
-    let style = style.strip_suffix("mt").unwrap_or(&style);
-    let bold = ["bold", "black", "heavy", "demi"].iter().any(|word| style.contains(word));
-    let italic = style.contains("italic") || style.contains("oblique") || (separated && style.ends_with("it"));
-    (bold, italic)
+    const BOLD: [&str; 4] = ["bold", "black", "heavy", "demi"];
+    const ITALIC: [&str; 2] = ["italic", "oblique"];
+    let lower = name.to_ascii_lowercase();
+    if let Some((_, style)) = lower.rsplit_once(['-', ',']) {
+        let style = style.strip_suffix("mt").unwrap_or(style);
+        let bold = BOLD.iter().any(|word| style.contains(word));
+        let italic = ITALIC.iter().any(|word| style.contains(word)) || style.ends_with("it");
+        return (bold, italic);
+    }
+    let mut rest = lower.strip_suffix("mt").unwrap_or(&lower);
+    let (mut bold, mut italic) = (false, false);
+    loop {
+        if let Some(shorter) = ITALIC.iter().find_map(|word| rest.strip_suffix(word)) {
+            (rest, italic) = (shorter, true);
+        } else if let Some(shorter) = BOLD.iter().find_map(|word| rest.strip_suffix(word)) {
+            (rest, bold) = (shorter, true);
+        } else {
+            return (bold, italic);
+        }
+    }
 }
 
 /// One glyph as text, in page space.
@@ -146,7 +164,7 @@ impl TextGlyph {
     fn font_key(glyph: &Glyph<'_>) -> u128 {
         match glyph {
             Glyph::Outline(outline) => outline.font_cache_key(),
-            Glyph::Type3(_) => TYPE3_FONT,
+            Glyph::Type3(type3) => type3.font_cache_key(),
         }
     }
 
@@ -223,6 +241,17 @@ struct OpenLine {
     size: f64,
     run_key: u128,
     ends_with_space: bool,
+    /// The last space inserted for a wide gap, while the glyphs since had no narrow gap.
+    last_space: Option<InsertedSpace>,
+    /// The gap that letter spacing (`Tc`) leaves between the glyphs of this line, in points.
+    tracking: Option<f64>,
+}
+
+/// A space inserted for a gap of `gap` points, at byte `at` of the text of run `run`.
+struct InsertedSpace {
+    run: usize,
+    at: usize,
+    gap: f64,
 }
 
 impl OpenLine {
@@ -249,10 +278,11 @@ pub(super) struct Lines {
 }
 
 impl Lines {
-    /// Add `glyph` to the open line in `items`, or return the new line it starts, and whether a
-    /// space was inserted before it. The caller pushes a new line and reports its index with
+    /// Add `glyph` to the open line in `items`, or return the new line it starts, and how many
+    /// bytes of text the glyph adds: its text, a space inserted before it, and the font name of
+    /// each run it starts. The caller pushes a new line and reports its index with
     /// [`Lines::opened`].
-    pub(super) fn append(&mut self, glyph: &TextGlyph, items: &mut [Item]) -> (Option<TextLine>, bool) {
+    pub(super) fn append(&mut self, glyph: &TextGlyph, items: &mut [Item]) -> (Option<TextLine>, usize) {
         if let Some(open) = &mut self.open
             && open.continues(glyph)
             && let Some(Item::Text(line)) = items.get_mut(open.index)
@@ -260,28 +290,52 @@ impl Lines {
             let em = open.size.max(glyph.size);
             let rise = open.rise(glyph);
             let gap = (glyph.origin - open.end).dot(open.dir);
-            let mut space = false;
-            if gap > 0.2 * em
+            let mut bytes = glyph.text.len();
+            // Letter spacing leaves the same gap between glyphs, which isn't a word space: two
+            // equal wide gaps in a row (and later gaps like them) are letter spacing.
+            let alike = |other: f64| (gap - other).abs() <= 0.05 * em;
+            let mut wide = gap > 0.2 * em;
+            if wide && open.tracking.is_some_and(alike) {
+                wide = false;
+            } else if wide && let Some(previous) = open.last_space.take_if(|previous| alike(previous.gap)) {
+                if let Some(run) = line.runs.get_mut(previous.run)
+                    && run.text.get(previous.at..).is_some_and(|rest| rest.starts_with(' '))
+                {
+                    run.text.remove(previous.at);
+                }
+                open.tracking = Some(gap);
+                wide = false;
+            }
+            if !wide {
+                open.last_space = None;
+            }
+            let last_run = line.runs.len().saturating_sub(1);
+            if wide
                 && !open.ends_with_space
                 && !glyph.text.starts_with(char::is_whitespace)
                 && let Some(run) = line.runs.last_mut()
             {
+                open.last_space = Some(InsertedSpace { run: last_run, at: run.text.len(), gap });
                 run.text.push(' ');
-                space = true;
+                bytes += 1;
             }
             match line.runs.last_mut() {
                 Some(run) if glyph.joins(run, open.run_key, rise) => run.text.push_str(&glyph.text),
-                _ => line.runs.push(glyph.run(rise)),
+                _ => {
+                    bytes = bytes.saturating_add(glyph.font.name.len());
+                    line.runs.push(glyph.run(rise));
+                }
             }
             line.bounds = line.bounds.union(glyph.bounds);
             open.end = glyph.end;
             open.size = glyph.size;
             open.run_key = glyph.key;
             open.ends_with_space = glyph.text.ends_with(char::is_whitespace);
-            return (None, space);
+            return (None, bytes);
         }
         self.open = None;
-        (Some(TextLine { runs: vec![glyph.run(0.0)], origin: glyph.origin, rotation: glyph.dir.atan2(), bounds: glyph.bounds }), false)
+        let line = TextLine { runs: vec![glyph.run(0.0)], origin: glyph.origin, rotation: glyph.dir.atan2(), bounds: glyph.bounds };
+        (Some(line), glyph.text.len().saturating_add(glyph.font.name.len()))
     }
 
     /// End the open line: what is drawn next goes in front of it.
@@ -299,6 +353,15 @@ impl Lines {
             size: glyph.size,
             run_key: glyph.key,
             ends_with_space: glyph.text.ends_with(char::is_whitespace),
+            last_space: None,
+            tracking: None,
         });
+    }
+
+    /// Where the open line's last run is, as (item index, run index).
+    pub(super) fn position(&self, items: &[Item]) -> Option<(usize, usize)> {
+        let open = self.open.as_ref()?;
+        let Some(Item::Text(line)) = items.get(open.index) else { return None };
+        Some((open.index, line.runs.len().checked_sub(1)?))
     }
 }

@@ -3,7 +3,7 @@
 //! characters.
 //!
 //! Coordinates are page-oriented points with the y axis pointing down, `/UserUnit`, rotation and
-//! the crop origin applied (as in [`crate::paths`]). Items come in paint order, back to front.
+//! the crop origin applied (as in the `paths` module). Items come in paint order, back to front.
 //!
 //! Left out, counted per page in [`Dropped`] and named once in [`Document::warnings`]: shadings,
 //! pattern paints, soft masks, clip paths (geometry is returned unclipped), images over the pixel
@@ -12,7 +12,7 @@
 mod device;
 mod text;
 
-use hayro_interpret::{InterpreterCache, InterpreterSettings, RectExt, TransformExt};
+use hayro_interpret::{InterpreterCache, InterpreterSettings, TransformExt};
 use kurbo::{Affine, BezPath, Cap, Join, Point, Rect, Size};
 use std::sync::{
     Arc,
@@ -21,12 +21,14 @@ use std::sync::{
 
 /// Limits for extraction. They bound the output model, not interpreter peak memory.
 ///
-/// [`extract`] applies them to the whole document; [`extract_page`] to the one page.
+/// [`extract`] applies them to the whole document. [`extract_page`] applies the output limits
+/// to the one page, but [`Limits::max_input_bytes`] to the whole file and [`Limits::max_pages`]
+/// not at all.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
     /// Largest input file accepted.
     pub max_input_bytes: usize,
-    /// Most pages a document may have.
+    /// Most pages [`extract`] accepts a document with.
     pub max_pages: usize,
     /// Most items (paths, images and text lines) returned.
     pub max_items: usize,
@@ -64,7 +66,7 @@ pub enum Error {
     /// The interpreter failed on a page.
     #[error(transparent)]
     Interpret(#[from] crate::read::ExecutionError),
-    /// The document has more pages than [`Limits::max_pages`].
+    /// The document has more pages than [`Limits::max_pages`] ([`extract`] only).
     #[error("PDF contains more than {limit} pages")]
     Pages {
         /// The limit that was exceeded.
@@ -84,6 +86,7 @@ pub enum Error {
 
 /// The pages extracted from one PDF.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Document {
     /// The pages, in document order (one page for [`extract_page`]).
     pub pages: Vec<Page>,
@@ -93,6 +96,7 @@ pub struct Document {
 
 /// One page's content.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Page {
     /// The page size in points: the crop box with `/UserUnit` and rotation applied. The page
     /// spans `(0, 0)` to `(width, height)`.
@@ -105,6 +109,7 @@ pub struct Page {
 
 /// Counts of the content left out of a page, or changed to fit the model.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Dropped {
     /// Paints with a shading (shading patterns and the `sh` operator).
     pub shadings: usize,
@@ -113,7 +118,8 @@ pub struct Dropped {
     /// Soft masks, ignored: what they mask is returned unmasked.
     pub soft_masks: usize,
     /// Clip paths that may cut something drawn under them, not applied: what they clip is
-    /// returned whole. A rectangle containing everything drawn under it isn't counted.
+    /// returned whole. A rectangle containing everything drawn under it isn't counted, but clips
+    /// open at once past the 256th are counted when they are pushed.
     pub clips: usize,
     /// Images over the pixel budget or that don't decode.
     pub images: usize,
@@ -145,6 +151,7 @@ pub struct Paint {
 
 /// A stroke style in page space.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Stroke {
     /// Line width in points, scaled by the transform (by the square root of its determinant
     /// when the scale isn't uniform). 0 is the PDF hairline: the thinnest line a device draws.
@@ -163,6 +170,7 @@ pub struct Stroke {
 
 /// A path in page space. A path the PDF fills and then strokes (`B`, `b`) is one item.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct PathItem {
     /// The geometry, in page space.
     pub path: BezPath,
@@ -176,6 +184,7 @@ pub struct PathItem {
 
 /// A raster image.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ImageItem {
     /// Width in pixels.
     pub width: u32,
@@ -191,6 +200,7 @@ pub struct ImageItem {
 
 /// A line of text: glyphs on one baseline, in the order the PDF draws them.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct TextLine {
     /// The runs, in order along the baseline.
     pub runs: Vec<TextRun>,
@@ -205,22 +215,25 @@ pub struct TextLine {
 
 /// Adjacent glyphs of one line with the same font, size, paint and visibility.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct TextRun {
     /// The characters, from the font's `ToUnicode` map or its encoding. A space is inserted
     /// where the PDF leaves a gap between words without drawing a space.
     pub text: String,
-    /// The font's `BaseFont` without a subset prefix (`ABCDEF+`); empty when unknown (Type 3
-    /// fonts, fonts the page's resources don't name).
+    /// The font's `BaseFont` without a subset prefix (`ABCDEF+`); for a font the page's
+    /// resources don't name, the name in its font program. Empty when neither is known (a Type 3
+    /// font has no `BaseFont` as a rule).
     pub font_name: String,
-    /// The font name or descriptor marks the font bold.
+    /// The font name, descriptor or font program marks the font bold.
     pub bold: bool,
-    /// The font name or descriptor marks the font italic.
+    /// The font name, descriptor or font program marks the font italic.
     pub italic: bool,
     /// The effective size in points: the font size scaled by the text matrix and the transform.
     pub size: f64,
     /// The paint the glyphs are drawn with (the stroke paint for text that is only stroked).
     pub fill: Paint,
-    /// The text is drawn invisibly (rendering mode 3), as over a scanned page.
+    /// The text paints nothing itself: rendering mode 3 (as over a scanned page) or 7 (it only
+    /// clips what is painted after it).
     pub invisible: bool,
     /// How far the run's baseline lies above the line's (the first glyph's), in points: positive
     /// for a superscript, negative for a subscript.
@@ -232,7 +245,8 @@ pub fn extract(bytes: &[u8], limits: Limits) -> Result<Document, Error> {
     extract_selected(bytes, limits, None)
 }
 
-/// Open a PDF and extract the page at `index` (0-based); the limits apply to that page alone.
+/// Open a PDF and extract the page at `index` (0-based). The output limits apply to that page
+/// alone and the page count isn't limited; [`Limits::max_input_bytes`] applies to the whole file.
 pub fn extract_page(bytes: &[u8], index: usize, limits: Limits) -> Result<Document, Error> {
     extract_selected(bytes, limits, Some(index))
 }
@@ -251,7 +265,7 @@ fn extract_selected(bytes: &[u8], limits: Limits, selected: Option<usize>) -> Re
     let options = crate::read::OpenOptions { max_input_bytes: limits.max_input_bytes, ..Default::default() };
     let pdf = crate::read::open_slice_with_options(bytes, None, &options)?;
     let page_count = pdf.pages().len();
-    if page_count > limits.max_pages {
+    if selected.is_none() && page_count > limits.max_pages {
         return Err(Error::Pages { limit: limits.max_pages });
     }
     if let Some(index) = selected
@@ -262,11 +276,20 @@ fn extract_selected(bytes: &[u8], limits: Limits, selected: Option<usize>) -> Re
     let cache = InterpreterCache::new();
     let truncated = Arc::new(AtomicBool::new(false));
     let truncation_flag = truncated.clone();
+    let color_fallback = Arc::new(AtomicBool::new(false));
+    let color_fallback_flag = color_fallback.clone();
+    let malformed_indexed = Arc::new(AtomicBool::new(false));
+    let malformed_indexed_flag = malformed_indexed.clone();
     let settings = InterpreterSettings {
         warning_sink: Arc::new(move |warning| {
             if matches!(warning, hayro_interpret::InterpreterWarning::ContentTruncated) {
                 truncation_flag.store(true, Ordering::Relaxed);
             }
+        }),
+        extended_warning_sink: Arc::new(move |warning| match warning {
+            hayro_interpret::ExtendedWarning::ColorFallback => color_fallback_flag.store(true, Ordering::Relaxed),
+            hayro_interpret::ExtendedWarning::MalformedIndexedImage => malformed_indexed_flag.store(true, Ordering::Relaxed),
+            _ => {}
         }),
         // Annotations (comments, form fields, links) aren't page content.
         render_annotations: false,
@@ -282,8 +305,10 @@ fn extract_selected(bytes: &[u8], limits: Limits, selected: Option<usize>) -> Re
         fonts.scan(page.resources());
         let (width, height) = page.render_dimensions();
         let initial_transform = page.initial_transform(true).to_kurbo();
-        let mut context =
-            hayro_interpret::Context::new(initial_transform, page.intersected_crop_box().to_kurbo(), &cache, pdf.xref(), settings.clone());
+        // Clips are in device space (the page's size, origin at its top left), as the interpreter
+        // intersects them with this box.
+        let device_box = Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
+        let mut context = hayro_interpret::Context::new(initial_transform, device_box, &cache, pdf.xref(), settings.clone());
         let mut device = device::Collector::new(&mut fonts, limits, used);
         crate::read::interpret_page(page, &mut context, &mut device)?;
         if device.exceeded() {
@@ -296,6 +321,12 @@ fn extract_selected(bytes: &[u8], limits: Limits, selected: Option<usize>) -> Re
     let mut warnings = warnings(&pages);
     if truncated.load(Ordering::Relaxed) {
         warnings.push("PDF content was truncated by the interpreter".into());
+    }
+    if color_fallback.load(Ordering::Relaxed) {
+        warnings.push("a colour that could not be computed was painted in a fallback colour".into());
+    }
+    if malformed_indexed.load(Ordering::Relaxed) {
+        warnings.push("an image with a malformed Indexed colour space was recovered or left out".into());
     }
     Ok(Document { pages, warnings })
 }
