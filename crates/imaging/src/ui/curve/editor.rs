@@ -103,7 +103,7 @@ struct Memory {
 /// curve's output there.
 ///
 /// Scale: the fields, the points' accessible values and the readout show levels as they are, in percent of the levels
-/// with [`percent`](CurveEditor::percent), or in `0..=n` with [`field_levels`](CurveEditor::field_levels) (0..32768 for
+/// with [`percent`](CurveEditor::percent), or in `0..=n` with [`field_levels`](CurveEditor::field_levels) (`0..=32768` for
 /// a 16-bit document over a curve of 255 levels). A typed value goes to the nearest level of the curve, and an arrow
 /// press on a field moves the point at least one level.
 #[must_use = "show the editor with `show`"]
@@ -421,7 +421,10 @@ impl FieldsRow<'_> {
                 // A shown value sits off the multiples of a coarser step, and the next multiple can round back to the
                 // same level: the press adds the step to the value as it is.
                 if step > 1.0 {
-                    field = field.step_keeps_decimals();
+                    // The field's scale is finer than the levels: a typed number applies once, on commit, where `make`
+                    // snaps it to a level. Applied as typed, the next pass would show the level's own value, which
+                    // differs from the typed one and cancels the gesture.
+                    field = field.step_keeps_decimals().commit_typed(true);
                 }
                 if self.percent {
                     field = field.unit(self.words.percent_unit.clone());
