@@ -154,14 +154,17 @@ impl Doc {
         {
             note.muted = !note.muted;
         }
-        if let Some((id, at)) = out.slice
-            && let Some(index) = self.notes.iter().position(|note| note.id == id && note.start < at && at < note.start + note.len)
-        {
-            let next = self.next_id();
-            let note = &mut self.notes[index];
-            let tail = PianoNote::new(next, at, note.start + note.len - at, note.key).level(note.level).muted(note.muted);
-            note.len = at - note.start;
-            self.notes.push(tail);
+        if let Some((ids, at)) = &out.slice {
+            for id in ids {
+                let Some(index) = self.notes.iter().position(|note| note.id == *id && note.start < *at && *at < note.start + note.len) else {
+                    continue;
+                };
+                let next = self.next_id();
+                let note = &mut self.notes[index];
+                let tail = PianoNote::new(next, *at, note.start + note.len - *at, note.key).level(note.level).muted(note.muted);
+                note.len = *at - note.start;
+                self.notes.push(tail);
+            }
         }
         match &out.select {
             Some(SelectionChange::Set(ids)) => self.selection = ids.clone(),
@@ -369,7 +372,8 @@ fn piano_roll_select(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     shown(ui, data, "select", Look { tool: NoteTool::Select, ..Look::default() })
 }
 
-/// A press on a note cuts it at the snapped time.
+/// A click on a note cuts it at the snapped time; a drag up or down cuts every note of the rows it spans at the time it
+/// is let go, its cut line following the pointer until then.
 #[story(PianoRoll<'static>, covers = [], drive = Drive::Never, title = "Slice")]
 fn piano_roll_slice(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     shown(ui, data, "slice", Look { tool: NoteTool::Slice, ..Look::default() })

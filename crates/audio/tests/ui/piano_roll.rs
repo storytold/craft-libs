@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use craft_audio::ui::piano_keys::PianoKeys;
-use craft_audio::ui::piano_roll::{EditKeys, NoteEdit, NoteLevels, PianoNote, PianoRoll};
+use craft_audio::ui::piano_roll::{EditKeys, NoteEdit, NoteLevels, NoteTool, PianoNote, PianoRoll};
 use craft_behavior::{EditEvent, GestureId, GesturePhase, Mixed, PartKey, PartRef, SelectionChange};
 use craft_timeline::ui::{TimeKeys, TimelineView};
 use craft_timeline::{Division, FrameRate, SnapTargets, TICKS_PER_SECOND, Tick, TimeDivisions, TimeFormat, TimeRange, TimeView};
@@ -70,6 +70,8 @@ struct Setup {
     edit_keys: EditKeys,
     /// The roll takes its own row height: the host gives none.
     own_rows: bool,
+    /// The tool a press on the grid uses.
+    tool: NoteTool,
 }
 
 /// What the host keeps and what the roll reported, pass by pass.
@@ -93,6 +95,8 @@ struct Host {
     /// The cells Enter or Insert reported on an empty cell.
     activated: Vec<(Tick, u8)>,
     erased: Vec<u64>,
+    /// The cuts the Slice tool reported.
+    slices: Vec<(Vec<u64>, Tick)>,
     /// The notes whose properties the roll asked to open.
     opened: Vec<u64>,
     /// The app's list row (`size.row.item`) and plot (`size.plot.height`) heights, as the roll's pass saw them.
@@ -169,6 +173,7 @@ fn show_roll(ui: &mut egui::Ui, setup: &Setup, held: &Rc<RefCell<Host>>, divisio
                             .ghosts_pickable(setup.ghosts_pickable)
                             .selection(&selection[..])
                             .snap(&targets)
+                            .tool(setup.tool)
                             .edit_keys(setup.edit_keys);
                         let roll = if setup.own_rows { roll } else { roll.key_height(0.0) };
                         let roll = match &setup.gutter {
@@ -203,6 +208,7 @@ fn show_roll(ui: &mut egui::Ui, setup: &Setup, held: &Rc<RefCell<Host>>, divisio
                 host.levels.extend(out.level.clone());
                 host.activated.extend(out.activate);
                 host.erased.extend(out.erase.iter().copied());
+                host.slices.extend(out.slice.clone());
                 host.opened.extend(out.open);
                 if let Some(change) = out.select.clone() {
                     match &change {
@@ -660,4 +666,79 @@ fn shift_arrows_select_the_notes_in_the_box_from_the_anchor_and_a_plain_move_cle
     assert_eq!(host.cursor, (beats(2), 61), "a plain move steps the cursor");
     assert_eq!(host.anchor, None, "a plain move clears the anchor");
     assert_eq!(host.selects.last(), Some(&SelectionChange::Clear), "a plain move clears the box");
+}
+
+/// The cuts the Slice tool reported since the last call, each with its notes sorted.
+fn take_slices(roll: &Roll) -> Vec<(Vec<u64>, Tick)> {
+    let mut slices = std::mem::take(&mut roll.host.borrow_mut().slices);
+    for (notes, _) in &mut slices {
+        notes.sort_unstable();
+    }
+    slices
+}
+
+/// Production 5c4766b, 2288750 (LoopCraft piano.rs `a_slice_dragged_across_a_chord_cuts_every_note_of_the_pitches_it_spans_in_one_step`):
+/// a Slice drag down across a chord reports, once and only on its release, every note of the rows it spans that the
+/// snapped time falls inside (a note that ends there and one above the span are left); the first move and the release
+/// in one frame still cut; Escape before the release cuts nothing; a click cuts the one note it lands on.
+#[trial]
+fn a_slice_dragged_across_a_chord_cuts_every_note_of_the_rows_it_spans_once_on_release() {
+    let chord = [(1, 60), (2, 64), (3, 67)].map(|(id, key)| PianoNote::new(id, beats(0), beats(4), key));
+    let (short, above) = (PianoNote::new(4, beats(0), beats(2), 62), PianoNote::new(5, beats(0), beats(4), 72));
+    let notes = [chord.to_vec(), vec![short, above]].concat();
+    let mut roll = Roll::new(Setup { notes, tool: NoteTool::Slice, top: 74.0, ..Setup::default() });
+    let low = roll.note(0);
+    let (beat, row) = (low.width() / 4.0, low.height());
+    // The centre of `key`'s row at `at` beats.
+    let at = |at: f32, key: u8| pos2(low.left() + beat * at, low.center().y - row * (f32::from(key) - 60.0));
+    let (from, to) = (at(2.3, 68), at(2.04, 59));
+
+    roll.fixture.drag_hold_at(from, to - from);
+    assert!(take_slices(&roll).is_empty(), "a held slice cuts nothing yet");
+    roll.fixture.release_at(to);
+    assert_eq!(take_slices(&roll), [(vec![1, 2, 3], beats(2))], "the release cuts the chord's notes once, on the beat nearest");
+
+    // The first move and the release in one frame.
+    roll.fixture.idle(4);
+    roll.fixture.frame(vec![craft_ui::testing::pointer::moved(from)]);
+    roll.fixture.frame(vec![craft_ui::testing::pointer::press(from)]);
+    roll.fixture.frame(vec![craft_ui::testing::pointer::moved(to), craft_ui::testing::pointer::release(to)]);
+    roll.fixture.idle(4);
+    assert_eq!(take_slices(&roll), [(vec![1, 2, 3], beats(2))], "a move and release in one frame still cut");
+
+    // Escape before the release.
+    roll.fixture.drag_hold_at(from, to - from);
+    roll.fixture.key(Key::Escape, Modifiers::NONE);
+    roll.fixture.release_at(to);
+    roll.fixture.idle(4);
+    assert!(take_slices(&roll).is_empty(), "Escape cancels the slice");
+
+    // A click on the note above the chord.
+    roll.fixture.click_at(at(1.0, 72));
+    roll.fixture.idle(4);
+    assert_eq!(take_slices(&roll), [(vec![5], beats(1))], "a click cuts the one note under it");
+}
+
+/// Production e059b4d (LoopCraft piano.rs `a_slice_released_in_the_lane_cuts_only_visible_pitch_rows`): a Slice drag
+/// from the top row released in the level lane under the grid cuts the notes of the rows the grid shows, and none of
+/// the rows scrolled out of view below it.
+#[trial]
+fn a_slice_released_in_the_lane_cuts_only_the_rows_shown_in_the_grid() {
+    let notes: Vec<PianoNote> = (0..=72u8).map(|key| PianoNote::new(u64::from(key) + 1, beats(0), beats(4), key)).collect();
+    let mut roll = Roll::new(Setup { notes, tool: NoteTool::Slice, levels: true, top: 72.0, ..Setup::default() });
+    // The notes with a part are those the grid shows.
+    let shown: Vec<u64> =
+        (0..=72u64).filter(|index| roll.fixture.part_rect(roll.id(), PartKey::new("note").at(*index)).is_some()).map(|index| index + 1).collect();
+    assert!(!shown.is_empty() && shown.len() < 73, "some rows show and some are scrolled out below: {shown:?}");
+    let top = roll.note(72);
+    let lane = roll.part(PartKey::new("lane"));
+    let from = pos2(top.left() + top.width() / 2.0, top.center().y);
+    let to = pos2(from.x, lane.center().y);
+    roll.fixture.drag_at(from, to - from);
+    roll.fixture.idle(4);
+    let slices = take_slices(&roll);
+    assert_eq!(slices.len(), 1, "one cut: {slices:?}");
+    let mut wanted = shown;
+    wanted.sort_unstable();
+    assert_eq!(slices[0].0, wanted, "the cut takes the rows the grid shows and no hidden one");
 }
