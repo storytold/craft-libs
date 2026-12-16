@@ -288,8 +288,8 @@ fn a_level_stands_at_one_height_on_a_tracks_line_and_a_clips() {
 }
 
 /// Regression: a flat line's node was its points' bounds, 0 tall, so a press aimed at its rect (an assistive press, a
-/// script) had no place to land. The node spans the band a press takes the line in: it has a height, and a press inside
-/// it, near its top or near its bottom, drags the level.
+/// script) had no place to land. The node spans the band a press takes the line in: it has a height, a press inside it,
+/// near its top or near its bottom, drags the level, and a press just outside it does not.
 #[trial]
 fn a_flat_value_line_has_bounds_as_tall_as_its_hit_band() {
     let (mut fixture, _, seen) = panel();
@@ -301,6 +301,12 @@ fn a_flat_value_line_has_bounds_as_tall_as_its_hit_band() {
         let from = pos2(place.at(4.0).x, y);
         fixture.drag_at(from, vec2(0.0, -10.0));
         assert!(committed(&seen.borrow()).is_some(), "a press at {from:?}, inside the line's node {line:?}, drags its level");
+    }
+    for y in [line.top() - 1.5, line.bottom() + 1.5] {
+        seen.borrow_mut().edits.clear();
+        let from = pos2(place.at(4.0).x, y);
+        fixture.drag_at(from, vec2(0.0, -10.0));
+        assert!(committed(&seen.borrow()).is_none(), "a press at {from:?}, outside the line's node {line:?}, leaves its level");
     }
 }
 
