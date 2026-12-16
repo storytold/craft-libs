@@ -30,7 +30,8 @@
 //!   `barnehage`): only when the joined word is one the dictionary lists itself (a lexicalized
 //!   compound or a form of one; never one it would only build by compounding) and the second
 //!   word is known. Function words, adjectives that also make a phrase with the noun (`en stor
-//!   mann`, `fri tid`), an infinitive after `å` or a modal verb (`skal lese bok`) and names stay
+//!   mann`, `fri tid`), an infinitive after `å` or a modal verb (`skal lese bok`), a bare verb before a noun (`gå tur`,
+//!   `lese bok`) and names stay
 //!   quiet. Without a dictionary the rule is off.
 //! - **Spacing**: a space before `,` `.` `;` `:` `!` `?`, inside parentheses, or doubled.
 //! - **Repeated word** (`er er`), except repetitions Norwegian makes on purpose (`ja ja`,

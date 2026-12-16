@@ -561,8 +561,16 @@ fn possessives(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, d
         if before.is_some_and(|b| AUXILIARIES.contains(&b.to_lowercase().as_str())) {
             continue;
         }
-        // A past tense that is also a definite form (`kastet min`) is a verb with an object.
-        if w0.to_lowercase().strip_suffix("et").is_some_and(|b| d.check(&format!("{b}e")) && d.check(b)) {
+        // A past tense that is also a definite form, after a subject (`Han kastet min i søpla`, `Ola
+        // kastet min`), is a verb with an object. After anything else (`elsker huset min`) the noun
+        // stays, though `huset` is also the past tense of `huse`.
+        let subject = before.is_some_and(|b| {
+            matches!(
+                b.to_lowercase().as_str(),
+                "jeg" | "eg" | "du" | "han" | "hun" | "ho" | "vi" | "me" | "dere" | "de" | "dei" | "man" | "den" | "det"
+            ) || b.chars().next().is_some_and(char::is_uppercase)
+        });
+        if subject && w0.to_lowercase().strip_suffix("et").is_some_and(|b| d.check(&format!("{b}e")) && d.check(b)) {
             continue;
         }
         // `Huset min` at the start of a sentence.

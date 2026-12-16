@@ -185,7 +185,7 @@ even when the embedding binary disables defaults.
   packs.
 - Norwegian særskriving: two words that the `nb` or `nn` dictionary lists as one compound are flagged with the joined
   word (`fot ball` → `fotball`, `barne hage` → `barnehage`). A compound the dictionary only builds from parts, a phrase
-  with a function word or a common adjective (`en stor mann`), an infinitive after `å` or a modal verb and names stay
+  with a function word or a common adjective (`en stor mann`), an infinitive after `å` or a modal verb, a bare verb before a noun (`gå tur`) and names stay
   quiet. `no::grammar::check_in_with` takes the dictionary to use.
 - Norwegian `å` and `og`: `og` before an infinitive after a verb that takes one, an adjective, `for` or `uten` is flagged
   as `å` (`liker og danse`, `for og se`; after an adjective, `lett og lage`, only with a dictionary that lists the word as a verb; a short infinitive such as `gå` in `lett og gå` needs no dictionary); a finite verb after `å` gets its infinitive when the

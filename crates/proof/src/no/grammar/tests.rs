@@ -1251,3 +1251,16 @@ fn a_past_tense_before_a_possessive_is_a_verb_with_an_object() {
         assert!(agreement(text, nb()).is_empty(), "{text:?}: {:?}", agreement(text, nb()));
     }
 }
+
+#[test]
+fn a_verb_before_a_noun_stays_apart_whatever_precedes_it() {
+    assert!(marks_with_dict("Jeg liker lese bok.", nb()).iter().all(|(_, f)| f != "lesebok"));
+    assert!(marks_with_dict("Jeg liker lesebok.", nb()).is_empty());
+}
+
+#[test]
+fn a_neuter_noun_that_is_also_a_past_tense_still_agrees_with_its_possessive() {
+    // `kast` has the past tense `kastet`; after a subject `kastet min` is a verb, after a verb or preposition a noun.
+    assert!(agreement("Jeg elsker kastet min.", nb()).iter().any(|(c, f)| c == "min" && f.first().map(String::as_str) == Some("mitt")));
+    assert!(agreement("Han kastet min i søpla.", nb()).is_empty());
+}
