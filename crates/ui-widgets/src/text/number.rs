@@ -822,7 +822,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// well keeps its own look.
     fn settle(&mut self, env: &EnvView<'_>) {
         if let Some(lengths) = self.lengths {
-            let scale = env.units().length_scale(lengths);
+            // A field shown in its stored unit asks for no conversion: it keeps its unit and codec, also in a unit
+            // with no length per inch (Columns).
+            let scale = env.units().length_scale(lengths).or_else(|| (lengths.shown == lengths.stored).then_some(1.0));
             self.scale = scale.unwrap_or(1.0);
             self.fallback_length_unit = scale.is_none().then_some(lengths.stored);
         }
