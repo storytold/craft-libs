@@ -1,0 +1,275 @@
+//! The fallback rule, applied to every decoded payload so apps never see an unknown value or name.
+//!
+//! A node that lists a requirement this crate does not know, or holds an unknown value in its own
+//! fields (for a text node, in its story too), or is an image whose asset is neither PNG nor JPEG,
+//! is replaced by its fallback: the node keeps its id, name, transform, opacity, blend, visibility
+//! and lock, and its kind becomes a group of the fallback nodes or an image of the rendered PNG.
+//! Without a fallback, unknown values take their documented defaults, and a node of an unknown kind,
+//! an unknown requirement or an unknown image format is left out. Text nodes that are replaced or
+//! left out leave their story's frames; a story left with no frames is dropped. Each replaced or
+//! defaulted feature goes in the report.
+
+use std::collections::HashMap;
+
+use kurbo::{Affine, Point};
+
+use crate::model::{
+    Align, Assets, BlendMode, Cap, Caps, CharAttrs, ClipMode, ClipPath, Colour, ColourSpace, Direction, Fallback, Feature, FillRule, FirstBaseline,
+    Frame, GradientShape, Group, Image, Join, KNOWN_REQUIREMENTS, Kerning, Leading, Node, NodeId, NodeKind, Paint, ParaAttrs, Path, Payload,
+    Position, Report, Slope, Story, StoryId, Stroke, TabAlign, Text, TextAlign, VerticalAlign,
+};
+
+/// Apply the fallback rule to `payload`, whose references have been checked, and report what it
+/// replaced or defaulted.
+pub(crate) fn resolve(payload: &mut Payload) -> Report {
+    let mut report = Report::default();
+    for swatch in &mut payload.swatches {
+        paint(&mut swatch.paint, &mut report);
+    }
+    for font in &mut payload.fonts {
+        default(&mut font.slope, Slope::Unknown, Slope::Upright, Feature::Font, &mut report);
+    }
+    for style in &mut payload.char_styles {
+        char_attrs(&mut style.attrs, &mut report);
+    }
+    for style in &mut payload.para_styles {
+        para_attrs(&mut style.attrs, &mut report);
+    }
+    let stories: Vec<Report> = payload.stories.iter_mut().map(story).collect();
+    let nodes = std::mem::take(&mut payload.nodes);
+    payload.nodes = Resolver { assets: &payload.assets, stories: &stories }.nodes(nodes, &mut report);
+    prune_stories(payload);
+    report
+}
+
+struct Resolver<'a> {
+    assets: &'a Assets,
+    /// The unknown values of each story, already set to their defaults.
+    stories: &'a [Report],
+}
+
+impl Resolver<'_> {
+    fn nodes(&self, nodes: Vec<Node>, report: &mut Report) -> Vec<Node> {
+        nodes.into_iter().filter_map(|node| self.node(node, report)).collect()
+    }
+
+    fn node(&self, mut node: Node, report: &mut Report) -> Option<Node> {
+        let mut unknown = Report::default();
+        let undrawable = self.own_values(&mut node, &mut unknown);
+        if !unknown.is_empty() {
+            report.merge(&unknown);
+            if self.replace(&mut node, report) {
+                return Some(node);
+            }
+            if undrawable {
+                return None;
+            }
+        }
+        if let NodeKind::Group(group) = &mut node.kind {
+            let first = group.children.first().map(|child| child.id);
+            group.children = self.nodes(std::mem::take(&mut group.children), report);
+            // The clip region was the child that was left out; the next child must not take its place.
+            if group.clip != ClipMode::None && group.children.first().map(|child| child.id) != first {
+                group.clip = ClipMode::None;
+                report.drop_feature(Feature::ClipGroup);
+            }
+        }
+        if let Some(Fallback::Nodes(nodes)) = &mut node.fallback {
+            *nodes = self.nodes(std::mem::take(nodes), report);
+        }
+        Some(node)
+    }
+
+    /// Set the unknown values in the node's own fields (and a text node's story) to their defaults
+    /// and note them in `unknown`. Returns whether the node has something with no default (an
+    /// unknown requirement, kind or image format), so that without a fallback it is left out.
+    fn own_values(&self, node: &mut Node, unknown: &mut Report) -> bool {
+        let mut undrawable = false;
+        for name in node.requires.iter().filter(|name| !KNOWN_REQUIREMENTS.contains(&name.as_str())) {
+            unknown.drop_feature(Feature::from_name(name));
+            undrawable = true;
+        }
+        default(&mut node.blend, BlendMode::Unknown, BlendMode::Normal, Feature::BlendMode, unknown);
+        match &mut node.kind {
+            NodeKind::Group(group) => default(&mut group.clip, ClipMode::Unknown, ClipMode::None, Feature::ClipGroup, unknown),
+            NodeKind::Path(path) => path_values(path, unknown),
+            NodeKind::Image(image) => {
+                if !self.image_format_known(image) {
+                    unknown.drop_feature(Feature::ImageFormat);
+                    undrawable = true;
+                }
+                if let Some(clip) = &mut image.clip {
+                    clip_path(clip, unknown);
+                }
+            }
+            NodeKind::Text(text) => {
+                text_values(text, unknown);
+                if let Some(story) = usize::try_from(text.story.0).ok().and_then(|i| self.stories.get(i)) {
+                    unknown.merge(story);
+                }
+            }
+            NodeKind::Unknown { kind } => {
+                unknown.drop_feature(Feature::from_name(kind));
+                undrawable = true;
+            }
+        }
+        undrawable
+    }
+
+    /// Replace the node's kind by its fallback, if it has one this crate can draw.
+    fn replace(&self, node: &mut Node, report: &mut Report) -> bool {
+        let kind = match node.fallback.take() {
+            None => return false,
+            Some(Fallback::Nodes(nodes)) => NodeKind::Group(Group { children: self.nodes(nodes, report), ..Group::default() }),
+            Some(Fallback::Image { asset, transform }) => {
+                let Some((width, height)) = self.assets.get(asset).filter(|a| a.mime == "image/png").and_then(|a| png_size(&a.bytes)) else {
+                    node.fallback = Some(Fallback::Image { asset, transform });
+                    return false;
+                };
+                node.transform = Some(node.transform.unwrap_or(Affine::IDENTITY) * transform);
+                NodeKind::Image(Image { asset, width, height, clip: None, link: None })
+            }
+        };
+        node.kind = kind;
+        node.requires.clear();
+        true
+    }
+
+    fn image_format_known(&self, image: &Image) -> bool {
+        self.assets.get(image.asset).is_some_and(|a| a.mime == "image/png" || a.mime == "image/jpeg")
+    }
+}
+
+/// A PNG's width and height in pixels, from its header.
+fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+    let header = bytes.get(..24)?;
+    if header.get(..8)? != SIGNATURE || header.get(12..16)? != b"IHDR" {
+        return None;
+    }
+    let number = |at: usize| header.get(at..at + 4).and_then(|b| <[u8; 4]>::try_from(b).ok()).map(u32::from_be_bytes);
+    Some((number(16)?, number(20)?))
+}
+
+/// Take each story's frames that are no longer text nodes of it out of its list, drop the stories
+/// that lost every frame, and renumber the text nodes' stories.
+fn prune_stories(payload: &mut Payload) {
+    let mut texts = HashMap::new();
+    for_each_text(&mut payload.nodes, &mut |id, text| {
+        texts.insert(id, text.story);
+    });
+    let mut renumber = Vec::with_capacity(payload.stories.len());
+    let mut kept = Vec::with_capacity(payload.stories.len());
+    for (i, mut story) in std::mem::take(&mut payload.stories).into_iter().enumerate() {
+        let id = StoryId(u32::try_from(i).unwrap_or(u32::MAX));
+        let had_frames = !story.frames.is_empty();
+        story.frames.retain(|node| texts.get(node) == Some(&id));
+        if had_frames && story.frames.is_empty() {
+            renumber.push(id);
+        } else {
+            renumber.push(StoryId(u32::try_from(kept.len()).unwrap_or(u32::MAX)));
+            kept.push(story);
+        }
+    }
+    payload.stories = kept;
+    for_each_text(&mut payload.nodes, &mut |_, text| {
+        if let Some(id) = usize::try_from(text.story.0).ok().and_then(|i| renumber.get(i)) {
+            text.story = *id;
+        }
+    });
+}
+
+/// Visit every text node outside fallbacks, which hold no text.
+fn for_each_text(nodes: &mut [Node], visit: &mut impl FnMut(NodeId, &mut Text)) {
+    for node in nodes {
+        match &mut node.kind {
+            NodeKind::Text(text) => visit(node.id, text),
+            NodeKind::Group(group) => for_each_text(&mut group.children, visit),
+            _ => {}
+        }
+    }
+}
+
+/// Set `value` to `default` and note `feature` when it is `unknown`.
+fn default<T: PartialEq>(value: &mut T, unknown: T, default: T, feature: Feature, report: &mut Report) {
+    if *value == unknown {
+        *value = default;
+        report.drop_feature(feature);
+    }
+}
+
+fn colour(colour: &mut Colour, report: &mut Report) {
+    if colour.space == ColourSpace::Unknown {
+        *colour = Colour { space: ColourSpace::Rgb, components: vec![0.0; 3], profile: None, spot: None };
+        report.drop_feature(Feature::ColourSpace);
+    }
+}
+
+fn paint(paint: &mut Paint, report: &mut Report) {
+    match paint {
+        Paint::Unknown => {
+            *paint = Paint::None;
+            report.drop_feature(Feature::UnknownPaint);
+        }
+        Paint::Solid(solid) => colour(&mut solid.colour, report),
+        Paint::Gradient(gradient) => {
+            default(&mut gradient.shape, GradientShape::Unknown, GradientShape::Linear, Feature::GradientShape, report);
+            gradient.stops.iter_mut().for_each(|stop| colour(&mut stop.colour, report));
+        }
+        Paint::None => {}
+    }
+}
+
+fn stroke(stroke: &mut Stroke, report: &mut Report) {
+    paint(&mut stroke.paint, report);
+    default(&mut stroke.cap, Cap::Unknown, Cap::Butt, Feature::StrokeCap, report);
+    default(&mut stroke.join, Join::Unknown, Join::Miter, Feature::StrokeJoin, report);
+    default(&mut stroke.align, Align::Unknown, Align::Centre, Feature::StrokeAlign, report);
+    for end in [&mut stroke.arrowheads.start, &mut stroke.arrowheads.end] {
+        if end.is_some_and(|head| head.shape == crate::model::ArrowheadShape::Unknown) {
+            *end = None;
+            report.drop_feature(Feature::Arrowheads);
+        }
+    }
+}
+
+fn path_values(path: &mut Path, report: &mut Report) {
+    default(&mut path.fill_rule, FillRule::Unknown, FillRule::NonZero, Feature::FillRule, report);
+    path.fills.iter_mut().for_each(|fill| paint(fill, report));
+    path.strokes.iter_mut().for_each(|s| stroke(s, report));
+}
+
+fn clip_path(clip: &mut ClipPath, report: &mut Report) {
+    default(&mut clip.fill_rule, FillRule::Unknown, FillRule::NonZero, Feature::FillRule, report);
+}
+
+fn text_values(text: &mut Text, report: &mut Report) {
+    default(&mut text.frame, Frame::Unknown, Frame::Point { origin: Point::ZERO }, Feature::UnknownTextFrame, report);
+    default(&mut text.vertical_align, VerticalAlign::Unknown, VerticalAlign::Top, Feature::VerticalAlign, report);
+    default(&mut text.first_baseline, FirstBaseline::Unknown, FirstBaseline::Ascent, Feature::FirstBaseline, report);
+}
+
+/// Set the story's unknown values to their defaults and report them.
+fn story(story: &mut Story) -> Report {
+    let mut report = Report::default();
+    story.runs.iter_mut().for_each(|run| char_attrs(&mut run.attrs, &mut report));
+    story.paragraphs.iter_mut().for_each(|p| para_attrs(&mut p.attrs, &mut report));
+    report
+}
+
+fn char_attrs(attrs: &mut CharAttrs, report: &mut Report) {
+    default(&mut attrs.leading, Leading::Unknown, Leading::Auto, Feature::Leading, report);
+    default(&mut attrs.kerning, Kerning::Unknown, Kerning::Metrics, Feature::Kerning, report);
+    default(&mut attrs.caps, Caps::Unknown, Caps::Normal, Feature::Caps, report);
+    default(&mut attrs.position, Position::Unknown, Position::Normal, Feature::CharPosition, report);
+    paint(&mut attrs.fill, report);
+    paint(&mut attrs.stroke, report);
+}
+
+fn para_attrs(attrs: &mut ParaAttrs, report: &mut Report) {
+    default(&mut attrs.align, TextAlign::Unknown, TextAlign::Start, Feature::TextAlign, report);
+    default(&mut attrs.direction, Direction::Unknown, Direction::Ltr, Feature::TextDirection, report);
+    for tab in &mut attrs.tabs {
+        default(&mut tab.align, TabAlign::Unknown, TabAlign::Start, Feature::TabStops, report);
+    }
+}

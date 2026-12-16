@@ -8,12 +8,12 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
-use craft_geom::SubPath;
 use kurbo::Point;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
 
-use super::{CharStyleId, Colour, ColourSpace, FontId, NodeId, Paint, ParaStyleId, Solid, StoryId};
-use crate::wire::{is_default, is_zero, point};
+use super::{CharStyleId, Colour, ColourSpace, FontId, NodeId, Paint, ParaStyleId, Solid, StoryId, SubPath};
+use crate::wire::{is_default, is_false, is_zero, point};
 
 /// A run of text and the frames that show it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -72,7 +72,8 @@ pub struct ParaStyle {
     pub attrs: ParaAttrs,
 }
 
-/// A text node: one frame of a story. The node's transform places the frame.
+/// A text node: one frame of a story. The node's transform places the frame, and the text's sizes,
+/// leading, indents, insets and gutter scale with it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Text {
     /// The story the frame shows.
@@ -133,7 +134,7 @@ pub enum Frame {
     },
     /// Area text: the text wraps inside the shape.
     Area {
-        /// The shape's subpaths, in craft-geom's wire form.
+        /// The shape's subpaths.
         path: Vec<SubPath>,
     },
     /// Text along a path, from `start` to `end`.
@@ -144,8 +145,12 @@ pub enum Frame {
         start: f64,
         /// Where the text ends, as a fraction of the path's length, 0 to 1.
         end: f64,
+        /// The text sits on the other side of the path, running the other way.
+        #[serde(default, skip_serializing_if = "is_false")]
+        flip: bool,
     },
-    /// A frame a later minor version added; readers use the node's fallback.
+    /// A frame a later minor version added. Decoding replaces the node by its fallback, or else
+    /// reads it as point text with its origin at (0, 0).
     #[serde(other)]
     Unknown,
 }
@@ -176,7 +181,8 @@ pub enum VerticalAlign {
     Bottom,
     /// Spread to fill the frame's height.
     Justify,
-    /// An alignment a later minor version added; readers use [`VerticalAlign::Top`].
+    /// An alignment a later minor version added. Decoding replaces the node by its fallback, or else
+    /// reads it as [`VerticalAlign::Top`].
     #[serde(other)]
     Unknown,
 }
@@ -199,7 +205,8 @@ pub enum FirstBaseline {
         /// The distance in points.
         offset: f64,
     },
-    /// A rule a later minor version added; readers use [`FirstBaseline::Ascent`].
+    /// A rule a later minor version added. Decoding replaces the node by its fallback, or else reads
+    /// it as [`FirstBaseline::Ascent`].
     #[serde(other)]
     Unknown,
 }
@@ -209,7 +216,7 @@ pub enum FirstBaseline {
 pub struct CharAttrs {
     /// The face, an index into [`crate::Payload::fonts`].
     pub font: FontId,
-    /// The size in points.
+    /// The size in points, in the text node's space.
     pub size: f64,
     /// The distance between baselines.
     pub leading: Leading,
@@ -276,12 +283,13 @@ impl CharAttrs {
 /// The distance between baselines. Written as a number of points or the string `auto`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Leading {
-    /// The font's own line spacing for the size.
+    /// 120 % of the size.
     #[default]
     Auto,
     /// A distance in points.
     Points(f64),
-    /// A leading a later minor version added; readers use [`Leading::Auto`]. Written as `unknown`.
+    /// Any other JSON value, which a later minor version may add. Decoding replaces the text nodes
+    /// of the story by their fallbacks, or else reads it as [`Leading::Auto`]. Written as `unknown`.
     Unknown,
 }
 
@@ -297,16 +305,10 @@ impl Serialize for Leading {
 
 impl<'de> Deserialize<'de> for Leading {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Wire {
-            Points(f64),
-            Name(String),
-        }
-        Ok(match Wire::deserialize(d)? {
-            Wire::Points(pt) => Self::Points(pt),
-            Wire::Name(name) if name == "auto" => Self::Auto,
-            Wire::Name(_) => Self::Unknown,
+        Ok(match Value::deserialize(d)? {
+            Value::Number(n) => n.as_f64().map_or(Self::Unknown, Self::Points),
+            Value::String(name) if name == "auto" => Self::Auto,
+            _ => Self::Unknown,
         })
     }
 }
@@ -322,7 +324,8 @@ pub enum Kerning {
     Optical,
     /// No kerning.
     None,
-    /// A method a later minor version added; readers use [`Kerning::Metrics`].
+    /// A method a later minor version added. Decoding replaces the text nodes of the story by
+    /// their fallbacks, or else reads it as [`Kerning::Metrics`].
     #[serde(other)]
     Unknown,
 }
@@ -338,7 +341,8 @@ pub enum Caps {
     Small,
     /// Every letter as a capital.
     All,
-    /// A setting a later minor version added; readers use [`Caps::Normal`].
+    /// A setting a later minor version added. Decoding replaces the text nodes of the story by
+    /// their fallbacks, or else reads it as [`Caps::Normal`].
     #[serde(other)]
     Unknown,
 }
@@ -354,7 +358,8 @@ pub enum Position {
     Superscript,
     /// Lowered and smaller.
     Subscript,
-    /// A position a later minor version added; readers use [`Position::Normal`].
+    /// A position a later minor version added. Decoding replaces the text nodes of the story by
+    /// their fallbacks, or else reads it as [`Position::Normal`].
     #[serde(other)]
     Unknown,
 }
@@ -437,7 +442,8 @@ pub enum TextAlign {
     JustifyEnd,
     /// Justified, the last line too.
     JustifyAll,
-    /// An alignment a later minor version added; readers use [`TextAlign::Start`].
+    /// An alignment a later minor version added. Decoding replaces the text nodes of the story by
+    /// their fallbacks, or else reads it as [`TextAlign::Start`].
     #[serde(other)]
     Unknown,
 }
@@ -470,7 +476,8 @@ pub enum TabAlign {
     End,
     /// The text's decimal character sits at the stop.
     Decimal,
-    /// An alignment a later minor version added; readers use [`TabAlign::Start`].
+    /// An alignment a later minor version added. Decoding replaces the text nodes of the story by
+    /// their fallbacks, or else reads it as [`TabAlign::Start`].
     #[serde(other)]
     Unknown,
 }
@@ -484,7 +491,8 @@ pub enum Direction {
     Ltr,
     /// Right to left.
     Rtl,
-    /// A direction a later minor version added; readers use [`Direction::Ltr`].
+    /// A direction a later minor version added. Decoding replaces the text nodes of the story by
+    /// their fallbacks, or else reads it as [`Direction::Ltr`].
     #[serde(other)]
     Unknown,
 }

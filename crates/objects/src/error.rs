@@ -29,6 +29,16 @@ pub enum Error {
     NodeListedTwice(NodeId),
     /// A node inside a fallback has a fallback of its own.
     NestedFallback(NodeId),
+    /// A node inside a fallback has requirements.
+    FallbackRequires(NodeId),
+    /// A node inside a fallback is a text node.
+    FallbackText(NodeId),
+    /// A node has requirements and no fallback; encoding refuses it.
+    RequiresWithoutFallback(NodeId),
+    /// The payload requires a feature this crate does not know.
+    UnknownRequirement(String),
+    /// A gradient's stops are in more than one colour space or profile.
+    MixedGradientSpaces,
     /// A reference to an asset that is not in the payload.
     MissingAsset(AssetId),
     /// An asset with no bytes, which a bundle cannot hold.
@@ -101,6 +111,11 @@ impl std::fmt::Display for Error {
             Self::MissingNode(id) => write!(f, "no node has the id {id}"),
             Self::NodeListedTwice(id) => write!(f, "node {id} is listed more than once"),
             Self::NestedFallback(id) => write!(f, "node {id} is in a fallback and has a fallback of its own"),
+            Self::FallbackRequires(id) => write!(f, "node {id} is in a fallback and has requirements"),
+            Self::FallbackText(id) => write!(f, "node {id} is in a fallback and is a text node"),
+            Self::RequiresWithoutFallback(id) => write!(f, "node {id} has requirements and no fallback"),
+            Self::UnknownRequirement(name) => write!(f, "the payload requires {name:?}, which this reader does not know"),
+            Self::MixedGradientSpaces => f.write_str("a gradient's stops are in more than one colour space"),
             Self::MissingAsset(id) => write!(f, "no asset has the id {id}"),
             Self::EmptyAsset(id) => write!(f, "asset {id} has no bytes"),
             Self::MissingSwatch(id) => write!(f, "no swatch has the index {id}"),

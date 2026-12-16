@@ -2,9 +2,19 @@
 //!
 //! Geometry is in points, `f64`, with y pointing down. Every node's geometry is in its own space;
 //! its [`Node::transform`] maps that space into its parent's (the page for a top-level node).
-//! Text nodes, stories and their attributes start at [`Story`].
+//! Lengths (stroke widths, dashes, arrowheads, text sizes, leading, indents, insets, gutters) are
+//! in the node's own space too, so they scale with its transform and its ancestors'.
+//! Text nodes, stories and their attributes start at [`Story`]; the path wire form is [`SubPath`].
+//!
+//! A decoded payload holds no `Unknown` enum value, unknown node kind or unknown requirement:
+//! [`crate::bundle::decode`] replaces each node that has one by its fallback, or else uses the
+//! value's documented default, and lists what it replaced in its report. The `Unknown` variants
+//! exist so a later minor version's values parse; encoding one writes `unknown`.
 
+mod path;
 mod text;
+
+pub use path::{Anchor, AnchorKind, FillRule, SubPath};
 
 pub use text::{
     Caps, CharAttrs, CharStyle, Direction, FirstBaseline, Frame, Insets, Kerning, Leading, ParaAttrs, ParaStyle, Paragraph, Position, Run, Story,
@@ -15,7 +25,6 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 
-use craft_geom::{FillRule, SubPath};
 use kurbo::{Affine, Point, Rect, Size};
 use serde::{Deserialize, Serialize};
 
@@ -82,6 +91,10 @@ pub struct Version {
 /// The version this crate writes.
 pub const VERSION: Version = Version { major: 1, minor: 0 };
 
+/// The requirement names this crate understands, in [`Payload::requires`] and [`Node::requires`].
+/// Version 1.0 defines none: every 1.0 feature is understood without being listed.
+pub const KNOWN_REQUIREMENTS: &[&str] = &[];
+
 /// The app that wrote a payload.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Generator {
@@ -100,14 +113,18 @@ pub struct Source {
     pub page_id: String,
 }
 
-/// A colour profile that colours refer to.
+/// A colour profile that colours refer to. sRGB and Display P3 are built into every reader; any
+/// other profile carries its bytes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
     /// The profile's description, such as `Coated FOGRA39`.
     pub name: String,
-    /// The ICC header's profile ID as 32 lowercase hex digits. Readers find built-in profiles by it.
+    /// The profile's ID as 32 lowercase hex digits: the ICC header's profile ID, or, when the
+    /// header leaves it zero, the MD5 the ICC specification defines for it (over the whole profile
+    /// with the header's flags, rendering intent and profile ID fields set to zero). Readers find
+    /// the built-in profiles by it.
     pub icc_hash: String,
-    /// The asset holding the ICC bytes, when the profile is not one readers have built in.
+    /// The asset holding the ICC bytes; `None` only for sRGB and Display P3.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bytes: Option<AssetId>,
 }
@@ -198,13 +215,18 @@ impl Assets {
 pub struct Payload {
     /// The version the payload was read as. [`crate::bundle::encode`] always writes [`VERSION`].
     pub version: Version,
+    /// Features a reader must understand to draw the payload correctly, for rules outside nodes
+    /// (tables, profiles, stories). A reader that does not know a name refuses the payload, so the
+    /// paste falls through to the next clipboard flavour. Names are snake_case.
+    pub requires: Vec<String>,
     /// The app that wrote the payload.
     pub generator: Generator,
     /// The document the objects came from.
     pub source: Option<Source>,
     /// The source page's size in points, for Paste in Place.
     pub page: Option<Size>,
-    /// The bounds of the copied objects in source page points, for Paste in Place.
+    /// The geometric bounds of the copied objects in source page points, without strokes or
+    /// effects, for Paste in Place.
     pub bounds: Option<Rect>,
     /// Colour profiles, referred to by [`ProfileId`].
     pub profiles: Vec<Profile>,
@@ -229,6 +251,7 @@ impl Payload {
     pub fn new(generator: Generator) -> Self {
         Self {
             version: VERSION,
+            requires: Vec::new(),
             generator,
             source: None,
             page: None,
@@ -261,12 +284,18 @@ pub struct Node {
     pub visible: bool,
     /// Whether the object is locked against editing.
     pub locked: bool,
-    /// The object's opacity, 0 to 1.
+    /// The object's opacity, 0 to 1. It applies to the node's rendered result as one layer (as SVG
+    /// `opacity` does) and multiplies with paint and stop opacity.
     pub opacity: f64,
-    /// How the object composites onto what is below it.
+    /// How the object composites onto what is below it. A group's blend applies to its composite.
     pub blend: BlendMode,
-    /// Maps the node's space into its parent's; `None` is the identity.
+    /// Maps the node's space into its parent's; `None` is the identity. Lengths in the node scale
+    /// with it.
     pub transform: Option<Affine>,
+    /// Features a reader must understand to draw this node and its subtree correctly. A reader
+    /// that does not know a name draws the node's fallback, so a node with requirements must have
+    /// one. Names are snake_case.
+    pub requires: Vec<String>,
     /// What a reader uses when it cannot show the node as written.
     pub fallback: Option<Fallback>,
     /// The kind of object and its own fields.
@@ -274,9 +303,20 @@ pub struct Node {
 }
 
 impl Node {
-    /// A visible, unlocked, opaque, unnamed node with no transform or fallback.
+    /// A visible, unlocked, opaque, unnamed node with no transform, requirements or fallback.
     pub fn new(id: NodeId, kind: NodeKind) -> Self {
-        Self { id, name: String::new(), visible: true, locked: false, opacity: 1.0, blend: BlendMode::Normal, transform: None, fallback: None, kind }
+        Self {
+            id,
+            name: String::new(),
+            visible: true,
+            locked: false,
+            opacity: 1.0,
+            blend: BlendMode::Normal,
+            transform: None,
+            requires: Vec::new(),
+            fallback: None,
+            kind,
+        }
     }
 }
 
@@ -291,8 +331,9 @@ pub enum NodeKind {
     Image(Image),
     /// A frame of a story.
     Text(Text),
-    /// A kind a later minor version added. Its common fields and fallback are read; the
-    /// rest is skipped. It is written back with the type `unknown` and its name in `kind`.
+    /// A kind a later minor version added. Decoding replaces the node by its fallback, or else
+    /// leaves it out (of its parent and of any story's frames). Encoding writes it with the type
+    /// `unknown` and its name in `kind`.
     Unknown {
         /// The kind's name as the payload gave it.
         kind: String,
@@ -304,18 +345,37 @@ pub enum NodeKind {
 pub struct Group {
     /// The members, bottom first.
     pub children: Vec<Node>,
-    /// The first child is a clipping path for the rest and is not drawn itself.
-    pub clip: bool,
-    /// The group composites as one layer before blending with what is below it.
+    /// How the first child clips the rest.
+    pub clip: ClipMode,
+    /// The group composites as one layer before blending with what is below it: its children do
+    /// not see the backdrop.
     pub isolate: bool,
     /// The members knock out each other instead of compositing onto each other.
     pub knockout: bool,
 }
 
+/// How a group's first child clips the rest.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClipMode {
+    /// No clipping: every child is drawn.
+    #[default]
+    None,
+    /// The first child is not drawn; the rest are drawn only inside its region. The region is the
+    /// union of the filled areas of the first child (paths by their fill rule, images by their
+    /// rectangle and own clip, text by its glyph outlines, groups by their members), ignoring
+    /// paint, strokes and opacity.
+    Outline,
+    /// A mode a later minor version added. Decoding replaces the group by its fallback, or else
+    /// reads it as [`ClipMode::None`].
+    #[serde(other)]
+    Unknown,
+}
+
 /// A vector path: one or more subpaths, painted by fills and then strokes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Path {
-    /// The subpaths, in craft-geom's wire form.
+    /// The subpaths.
     pub subpaths: Vec<SubPath>,
     /// How overlapping subpaths fill.
     #[serde(default, skip_serializing_if = "is_default")]
@@ -330,6 +390,10 @@ pub struct Path {
 
 /// An embedded raster image. The node's space has one unit per pixel, with the origin at the
 /// image's top-left corner; the node's transform places the image.
+///
+/// The asset is a PNG or JPEG file, its pixels as stored: a writer bakes EXIF orientation in. An
+/// embedded ICC profile applies, and an untagged image is sRGB. An asset of any other format is an
+/// implicit requirement: decoding replaces the node by its fallback, or else leaves it out.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Image {
     /// The encoded image file.
@@ -349,7 +413,7 @@ pub struct Image {
 /// A clipping path.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ClipPath {
-    /// The subpaths, in craft-geom's wire form.
+    /// The subpaths.
     pub subpaths: Vec<SubPath>,
     /// How overlapping subpaths fill.
     #[serde(default, skip_serializing_if = "is_default")]
@@ -364,12 +428,18 @@ pub struct ImageLink {
 }
 
 /// What a reader uses in place of a node it cannot show as written.
+///
+/// A fallback sits in the node's own space and replaces the node's kind only: the node's transform,
+/// opacity, blend, visibility and name apply to it as to a group. A writer adds one wherever it
+/// knows the core loses something. A fallback of a form a reader does not know counts as none.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Fallback {
-    /// Nodes of the version 1.0 kinds that draw the same result. They have no fallback of their own.
+    /// Nodes of the version 1.0 kinds and fields that draw the same result: no text, no
+    /// requirements and no fallback of their own. Decoding draws them as a group.
     Nodes(Vec<Node>),
     /// A rendered PNG. `transform` maps its pixel space (one unit per pixel, origin at the top-left)
-    /// into the node's space.
+    /// into the node's space. Decoding draws it as an image node whose transform is the node's
+    /// transform times this one.
     Image {
         /// The PNG asset.
         asset: AssetId,
@@ -378,7 +448,8 @@ pub enum Fallback {
     },
 }
 
-/// The 16 PDF blend modes.
+/// The 16 PDF blend modes. `blend` always holds the nearest of them; an exact mode from a later
+/// version goes in a field added beside it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BlendMode {
@@ -415,25 +486,28 @@ pub enum BlendMode {
     Color,
     /// PDF Luminosity.
     Luminosity,
-    /// A mode a later minor version added; readers draw it as [`BlendMode::Normal`].
+    /// A mode a later minor version added. Decoding replaces the node by its fallback, or else reads
+    /// it as [`BlendMode::Normal`].
     #[serde(other)]
     Unknown,
 }
 
-/// A colour space.
+/// A colour space. A colour's space is always one of the version 1.0 spaces; an exact colour in a
+/// space a later version adds goes in a field added beside it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ColourSpace {
     /// Red, green, blue, each 0 to 1. Without a profile it is sRGB.
     #[default]
     Rgb,
-    /// Cyan, magenta, yellow, black, each 0 to 1.
+    /// Cyan, magenta, yellow, black, each 0 to 1. Without a profile it is the reader's working CMYK.
     Cmyk,
-    /// Gray, 0 (black) to 1 (white).
+    /// Gray, 0 (black) to 1 (white). Without a profile it has sRGB's tone curve.
     Gray,
     /// CIE L*a*b* (D50): L 0 to 100, a and b about -128 to 127.
     Lab,
-    /// A space a later minor version added; its components are not checked.
+    /// A space no 1.x writer writes. Its components are not checked, and decoding replaces the node
+    /// by its fallback, or else reads the colour as sRGB black.
     #[serde(other)]
     Unknown,
 }
@@ -478,7 +552,8 @@ pub enum Paint {
     Solid(Solid),
     /// A linear or radial gradient.
     Gradient(Gradient),
-    /// A paint a later minor version added; readers paint nothing for it.
+    /// A paint a later minor version added. Decoding replaces the node by its fallback, or else reads
+    /// it as [`Paint::None`].
     #[serde(other)]
     Unknown,
 }
@@ -488,7 +563,7 @@ pub enum Paint {
 pub struct Solid {
     /// The colour, with any tint already applied.
     pub colour: Colour,
-    /// The paint's opacity, 0 to 1.
+    /// The paint's opacity, 0 to 1. It multiplies with the node's opacity.
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub opacity: f64,
     /// The swatch the colour came from, a hint for linking it on paste.
@@ -508,17 +583,20 @@ pub enum GradientShape {
     Linear,
     /// Colour changes from the centre `start` out to the circle through `end`.
     Radial,
-    /// A shape a later minor version added; readers draw it as [`GradientShape::Linear`].
+    /// A shape a later minor version added. Decoding replaces the node by its fallback, or else reads
+    /// it as [`GradientShape::Linear`].
     #[serde(other)]
     Unknown,
 }
 
-/// A gradient paint, in the node's space.
+/// A gradient paint. Its coordinates are in the gradient's own space, which [`Gradient::transform`]
+/// maps into the node's space (for a text run's fill, the text node's space). Every stop uses the
+/// same colour space and profile, and colours interpolate in it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Gradient {
     /// Linear or radial.
     pub shape: GradientShape,
-    /// The colour stops, in offset order.
+    /// The colour stops, in offset order, all in one colour space with one profile.
     pub stops: Vec<Stop>,
     /// A linear gradient's start, or a radial gradient's centre.
     #[serde(with = "point")]
@@ -532,6 +610,9 @@ pub struct Gradient {
     /// The swatch the gradient came from, a hint for linking it on paste.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swatch: Option<SwatchId>,
+    /// Maps the gradient's own space into the node's; `None` is the identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform: Option<Affine>,
 }
 
 /// One colour stop of a gradient.
@@ -541,7 +622,7 @@ pub struct Stop {
     pub offset: f64,
     /// The stop's colour.
     pub colour: Colour,
-    /// The stop's opacity, 0 to 1.
+    /// The stop's opacity, 0 to 1. It multiplies with the node's opacity.
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub opacity: f64,
     /// Where between this stop and the next the colours mix half and half, 0 to 1.
@@ -572,7 +653,8 @@ pub enum Cap {
     Round,
     /// A half square past the end point.
     Square,
-    /// A cap a later minor version added; readers draw it as [`Cap::Butt`].
+    /// A cap a later minor version added. Decoding replaces the node by its fallback, or else reads
+    /// it as [`Cap::Butt`].
     #[serde(other)]
     Unknown,
 }
@@ -588,12 +670,14 @@ pub enum Join {
     Round,
     /// A cut-off corner.
     Bevel,
-    /// A join a later minor version added; readers draw it as [`Join::Miter`].
+    /// A join a later minor version added. Decoding replaces the node by its fallback, or else reads
+    /// it as [`Join::Miter`].
     #[serde(other)]
     Unknown,
 }
 
-/// Where a stroke lies relative to its path.
+/// Where a stroke lies relative to its path. Inside and outside apply to closed subpaths; on an
+/// open subpath they draw as centre.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Align {
@@ -604,7 +688,8 @@ pub enum Align {
     Inside,
     /// Outside a closed path.
     Outside,
-    /// An alignment a later minor version added; readers draw it as [`Align::Centre`].
+    /// An alignment a later minor version added. Decoding replaces the node by its fallback, or else
+    /// reads it as [`Align::Centre`].
     #[serde(other)]
     Unknown,
 }
@@ -612,11 +697,9 @@ pub enum Align {
 /// The shared list of arrowhead shapes. A shape enters it when two apps draw it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Arrowhead {
-    /// No arrowhead.
-    #[default]
-    None,
+pub enum ArrowheadShape {
     /// Two lines meeting at the tip, not filled.
+    #[default]
     OpenArrow,
     /// A filled triangle.
     Triangle,
@@ -632,20 +715,38 @@ pub enum Arrowhead {
     SquareOpen,
     /// A line across the end.
     Bar,
-    /// A shape a later minor version added; readers draw no arrowhead for it.
+    /// A shape a later minor version added. Decoding replaces the node by its fallback, or else
+    /// removes the arrowhead.
     #[serde(other)]
     Unknown,
 }
 
+/// An arrowhead at one end of a stroke.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Arrowhead {
+    /// The shape.
+    pub shape: ArrowheadShape,
+    /// The size as a multiple of the stroke width: the shape at scale 1 is as wide as the stroke.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub scale: f64,
+}
+
+impl Arrowhead {
+    /// `shape` at scale 1.
+    pub fn new(shape: ArrowheadShape) -> Self {
+        Self { shape, scale: 1.0 }
+    }
+}
+
 /// The arrowheads at the two ends of an open path's stroke.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Arrowheads {
     /// At the first anchor.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub start: Arrowhead,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<Arrowhead>,
     /// At the last anchor.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub end: Arrowhead,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<Arrowhead>,
 }
 
 /// One stroke of a path.
@@ -653,7 +754,7 @@ pub struct Arrowheads {
 pub struct Stroke {
     /// How the stroke is painted.
     pub paint: Paint,
-    /// The width in points.
+    /// The width in points, in the node's space.
     pub width: f64,
     /// The shape at open ends.
     #[serde(default, skip_serializing_if = "is_default")]
@@ -667,7 +768,7 @@ pub struct Stroke {
     /// Where the stroke lies relative to the path.
     #[serde(default, skip_serializing_if = "is_default")]
     pub align: Align,
-    /// Dash and gap lengths in points, alternating; empty for a solid stroke.
+    /// Dash and gap lengths in points, in the node's space, alternating; empty for a solid stroke.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dash: Vec<f64>,
     /// How far into the dash pattern the stroke starts, in points.
@@ -722,7 +823,7 @@ pub enum Slope {
     Italic,
     /// A slanted upright.
     Oblique,
-    /// A slope a later minor version added; readers treat it as [`Slope::Upright`].
+    /// A slope a later minor version added. Decoding reads it as [`Slope::Upright`].
     #[serde(other)]
     Unknown,
 }
@@ -860,11 +961,27 @@ pub enum Feature {
     UnknownPaint,
     /// A text frame the reader does not know, with no fallback it could use.
     UnknownTextFrame,
+    /// A gradient shape the reader does not know.
+    GradientShape,
+    /// A colour space the reader does not know.
+    ColourSpace,
+    /// A fill rule the reader does not know.
+    FillRule,
+    /// A stroke cap the reader does not know.
+    StrokeCap,
+    /// A stroke join the reader does not know.
+    StrokeJoin,
+    /// Leading the reader does not know.
+    Leading,
+    /// A writing direction the reader does not know.
+    TextDirection,
+    /// An image format other than PNG and JPEG.
+    ImageFormat,
     /// Anything else, named by the reader, or a feature a later version added.
     Other(String),
 }
 
-const FEATURE_NAMES: [(Feature, &str); 50] = [
+const FEATURE_NAMES: [(Feature, &str); 58] = [
     (Feature::BlendMode, "blend_mode"),
     (Feature::Opacity, "opacity"),
     (Feature::Isolate, "isolate"),
@@ -915,6 +1032,14 @@ const FEATURE_NAMES: [(Feature, &str); 50] = [
     (Feature::UnknownNodeKind, "unknown_node_kind"),
     (Feature::UnknownPaint, "unknown_paint"),
     (Feature::UnknownTextFrame, "unknown_text_frame"),
+    (Feature::GradientShape, "gradient_shape"),
+    (Feature::ColourSpace, "colour_space"),
+    (Feature::FillRule, "fill_rule"),
+    (Feature::StrokeCap, "stroke_cap"),
+    (Feature::StrokeJoin, "stroke_join"),
+    (Feature::Leading, "leading"),
+    (Feature::TextDirection, "text_direction"),
+    (Feature::ImageFormat, "image_format"),
 ];
 
 impl Feature {
@@ -944,8 +1069,9 @@ impl<'de> Deserialize<'de> for Feature {
     }
 }
 
-/// What a paste could not keep. Apps fill it while they convert a payload and show it as a short
-/// notice.
+/// What a paste could not keep. [`crate::bundle::decode`] starts it with the nodes it replaced by
+/// their fallbacks and the values it read as their defaults; apps add to it while they convert the
+/// payload, and show it as a short notice.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Report {
     /// The features dropped, each once, in the order first met.
@@ -957,6 +1083,13 @@ impl Report {
     pub fn drop_feature(&mut self, feature: Feature) {
         if !self.dropped.contains(&feature) {
             self.dropped.push(feature);
+        }
+    }
+
+    /// Note every feature of `other`, as [`Report::drop_feature`] does.
+    pub fn merge(&mut self, other: &Report) {
+        for feature in &other.dropped {
+            self.drop_feature(feature.clone());
         }
     }
 

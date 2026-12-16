@@ -16,8 +16,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `bundle::decode` reads one within `Limits` (nodes, nesting depth, anchors, assets, text bytes, text runs and
   paragraphs, and the bundle's size limits) and refuses unresolved references, duplicate node ids, colours with the
   wrong component count, and stories whose runs, paragraphs or frames do not match their text and nodes.
-- A later minor version decodes: unknown fields are skipped, and unknown node kinds and enum values land in their
-  `Unknown` variants. `Report` lists the features a paste dropped.
+- A later minor version decodes: unknown fields are skipped, and `decode` applies the fallback rule, so apps never see an
+  unknown value. A node with a requirement the crate doesn't know (`requires` on the node), an unknown value in its own
+  fields or its story, or an image that is neither PNG nor JPEG is replaced by its fallback (a group of its nodes, or an
+  image of the rendered PNG); without one, unknown values take their documented defaults and unknown kinds are left out.
+  An unknown requirement in the header refuses the payload. `decode` returns `Decoded { payload, report }`, and the
+  `Report` lists each replaced or defaulted feature; apps add what their conversion drops.
+- `encode` refuses a node with requirements and no fallback, a fallback node with requirements, a fallback or text, and
+  a gradient whose stops mix colour spaces. `KNOWN_REQUIREMENTS` lists the requirement names the crate understands
+  (none in 1.0).
+- Paths use the crate's own subpath, anchor and fill-rule types, with the JSON craft-geom's `PathData` writes and `From`
+  conversions to and from craft-geom's types. Group `clip` is a mode (`none`, `outline`), arrowheads have a `scale`,
+  gradients an optional `transform`, and on-path text a `flip`. The meanings fixed for every 1.x version are documented
+  on the types they concern.
 - `fixtures` has sample payloads, and `fixtures/v1.0-sample.craftobjects` is the version 1.0 sample a test decodes.
 
 ### craft-develop: a Highlights/Shadows detail radius that follows a wide source's pixel scale

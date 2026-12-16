@@ -1,13 +1,13 @@
 use craft_document_bundle::{Asset, Spec};
-use craft_geom::{Anchor, Point, SubPath};
+use craft_geom::{Affine, Point};
 use craft_objects::bundle::{decode, encode};
 use craft_objects::fixtures;
 use craft_objects::model::{
-    Arrowhead, AssetId, BlendMode, Cap, Caps, CharStyleId, ColourSpace, Direction, Fallback, Feature, FirstBaseline, FontId, Frame, GradientShape,
-    Group, Image, Kerning, Leading, Node, NodeId, NodeKind, Paint, ParaStyleId, Path, Position, Slope, StoryId, SwatchId, TabAlign, TextAlign,
-    Version, VerticalAlign,
+    Anchor, AnchorKind, Arrowheads, AssetId, BlendMode, Cap, Caps, CharStyleId, ClipMode, Colour, ColourSpace, Direction, Fallback, Feature,
+    FillRule, FirstBaseline, FontId, Frame, Gradient, GradientShape, Group, Image, Kerning, Leading, Node, NodeId, NodeKind, Paint, ParaStyleId,
+    Path, Position, ProfileId, Slope, Stop, StoryId, SubPath, SwatchId, TabAlign, Text, TextAlign, Version, VerticalAlign,
 };
-use craft_objects::{Error, Limit, Limits, Payload, Report};
+use craft_objects::{Decoded, Error, Limit, Limits, Payload, Report};
 use serde_json::{Value, json};
 
 const SPEC: Spec<'static> = Spec {
@@ -27,7 +27,7 @@ fn bundle_bytes(document: &[u8], bundle_version: u32, assets: &[(&str, &[u8])]) 
     craft_document_bundle::write(document, bundle_version, "test", None, &assets, &[], SPEC).unwrap()
 }
 
-fn decode_json(document: &Value) -> Result<Payload, Error> {
+fn decode_json(document: &Value) -> Result<Decoded, Error> {
     decode(&bundle_bytes(&serde_json::to_vec(document).unwrap(), 1, &[("0", fixtures::PNG_1X1)]), &Limits::DEFAULT)
 }
 
@@ -50,13 +50,25 @@ fn path_node(id: u32) -> Value {
     json!({"id": id, "kind": {"type": "path", "subpaths": square()}})
 }
 
+fn report(features: &[Feature]) -> Report {
+    Report { dropped: features.to_vec() }
+}
+
+/// The sample as decoding returns it: its node with an unknown requirement drawn as its fallback.
+fn sample_decoded() -> Decoded {
+    Decoded { payload: fixtures::vector_decoded(), report: report(&[Feature::Other(fixtures::SAMPLE_REQUIREMENT.into())]) }
+}
+
 #[test]
 fn every_fixture_round_trips_deterministically() {
     for (name, payload) in fixtures::all() {
-        let bytes = encode(&payload).unwrap();
-        assert_eq!(decode(&bytes, &Limits::DEFAULT).unwrap(), payload, "{name}");
-        assert_eq!(encode(&payload).unwrap(), bytes, "{name} encodes to the same bytes each time");
+        assert_eq!(encode(&payload).unwrap(), encode(&payload).unwrap(), "{name} encodes to the same bytes each time");
     }
+    let minimal = fixtures::minimal();
+    assert_eq!(decode(&encode(&minimal).unwrap(), &Limits::DEFAULT).unwrap(), Decoded { payload: minimal, report: Report::default() });
+    assert_eq!(decode(&encode(&fixtures::vector()).unwrap(), &Limits::DEFAULT).unwrap(), sample_decoded());
+    let decoded = fixtures::vector_decoded();
+    assert_eq!(decode(&encode(&decoded).unwrap(), &Limits::DEFAULT).unwrap(), Decoded { payload: decoded, report: Report::default() });
 }
 
 /// The checked-in version 1.0 bundle keeps decoding to the sample. `CRAFT_BLESS=1` rewrites it.
@@ -67,7 +79,7 @@ fn version_1_0_file_decodes_to_the_sample() {
         std::fs::write(path, encode(&fixtures::vector()).unwrap()).unwrap();
         return;
     }
-    assert_eq!(decode(fixtures::VECTOR_V1_0, &Limits::DEFAULT).unwrap(), fixtures::vector());
+    assert_eq!(decode(fixtures::VECTOR_V1_0, &Limits::DEFAULT).unwrap(), sample_decoded());
 }
 
 #[test]
@@ -116,7 +128,7 @@ fn nested_groups(depth: u32) -> Payload {
 #[test]
 fn nesting_decodes_to_the_depth_limit_and_no_deeper() {
     let deepest = nested_groups(64);
-    assert_eq!(decode(&encode(&deepest).unwrap(), &Limits::DEFAULT).unwrap(), deepest);
+    assert_eq!(decode(&encode(&deepest).unwrap(), &Limits::DEFAULT).unwrap().payload, deepest);
     let over = encode(&nested_groups(65)).unwrap();
     assert_eq!(decode(&over, &Limits::DEFAULT), Err(Error::Limit { limit: Limit::Depth, max: 64 }));
 }
@@ -138,7 +150,7 @@ fn hostile_nesting_is_refused_without_overflowing_the_stack() {
 }
 
 #[test]
-fn a_later_minor_version_decodes_and_unknown_parts_land_in_catch_alls() {
+fn a_later_minor_version_decodes_with_unknown_parts_replaced_or_defaulted() {
     let mut doc = document(
         json!([1, 2]),
         json!([
@@ -154,7 +166,7 @@ fn a_later_minor_version_decodes_and_unknown_parts_land_in_catch_alls() {
                     "fills": [{"type": "pattern", "tile": 9}, {"type": "solid", "colour": {"space": "hsb", "components": [1, 2, 3, 4, 5]}}],
                     "strokes": [{
                         "paint": {"type": "gradient", "shape": "conic", "stops": [], "start": [0, 0], "end": [1, 0]},
-                        "width": 1, "cap": "triangle", "arrowheads": {"start": "feather"},
+                        "width": 1, "cap": "triangle", "arrowheads": {"start": {"shape": "feather"}},
                     }],
                 },
             },
@@ -165,26 +177,219 @@ fn a_later_minor_version_decodes_and_unknown_parts_land_in_catch_alls() {
     doc["version"]["minor"] = json!(7);
     doc["fonts"] = json!([{"family": "Example", "style": "Back Slant", "slope": "back_slant", "optical_size": 12}]);
     doc["styles"] = json!({"paragraph": []});
-    let payload = decode_json(&doc).unwrap();
+    let Decoded { payload, report: dropped } = decode_json(&doc).unwrap();
 
     assert_eq!(payload.version, Version { major: 1, minor: 7 });
-    let text = &payload.nodes[0];
-    assert_eq!(text.kind, NodeKind::Unknown { kind: "table".into() });
-    assert_eq!((text.name.as_str(), text.opacity, text.blend), ("Caption", 0.5, BlendMode::Unknown));
-    assert!(matches!(&text.fallback, Some(Fallback::Nodes(nodes)) if nodes[0].id == NodeId(3)));
+    let table = &payload.nodes[0];
+    assert!(matches!(&table.kind, NodeKind::Group(g) if g.children.len() == 1 && g.children[0].id == NodeId(3)), "the table is its fallback");
+    assert_eq!((table.name.as_str(), table.opacity, table.blend, &table.fallback), ("Caption", 0.5, BlendMode::Normal, &None));
     let NodeKind::Path(path) = &payload.nodes[1].kind else { panic!("node 2 is a path") };
-    assert_eq!(path.fills[0], Paint::Unknown);
-    assert!(matches!(&path.fills[1], Paint::Solid(s) if s.colour.space == ColourSpace::Unknown));
+    assert_eq!(path.fills[0], Paint::None);
+    assert!(
+        matches!(&path.fills[1], Paint::Solid(s) if s.colour == Colour { space: ColourSpace::Rgb, components: vec![0.0; 3], profile: None, spot: None })
+    );
     let stroke = &path.strokes[0];
-    assert!(matches!(&stroke.paint, Paint::Gradient(g) if g.shape == GradientShape::Unknown));
-    assert_eq!((stroke.cap, stroke.arrowheads.start), (Cap::Unknown, Arrowhead::Unknown));
-    assert_eq!(payload.fonts[0].slope, Slope::Unknown);
+    assert!(matches!(&stroke.paint, Paint::Gradient(g) if g.shape == GradientShape::Linear));
+    assert_eq!((stroke.cap, stroke.arrowheads), (Cap::Butt, Arrowheads::default()));
+    assert_eq!(payload.fonts[0].slope, Slope::Upright);
+    let features = [
+        Feature::Font,
+        Feature::BlendMode,
+        Feature::Other("table".into()),
+        Feature::UnknownPaint,
+        Feature::ColourSpace,
+        Feature::GradientShape,
+        Feature::StrokeCap,
+        Feature::Arrowheads,
+    ];
+    assert_eq!(dropped, report(&features));
 
-    // Written back as version 1.0, the unknown node keeps its kind's name, common fields and fallback.
+    // Written back as version 1.0, it reads back the same, with nothing left to replace.
     let mut again = decode(&encode(&payload).unwrap(), &Limits::DEFAULT).unwrap();
-    assert_eq!(again.version, craft_objects::VERSION);
-    again.version = payload.version;
-    assert_eq!(again, payload);
+    assert_eq!(again.payload.version, craft_objects::VERSION);
+    again.payload.version = payload.version;
+    assert_eq!(again, Decoded { payload, report: Report::default() });
+}
+
+/// A document of node 1, changed by `change`, with path node 2 as its fallback when `fallback`.
+fn changed_node(change: fn(&mut Value), fallback: bool) -> Value {
+    let mut node = path_node(1);
+    if fallback {
+        node["fallback"] = json!({"nodes": [2]});
+    }
+    change(&mut node);
+    document(json!([1]), json!([node, path_node(2)]))
+}
+
+/// Changes that give a node an unknown requirement, kind or value, and the feature each reports.
+fn unknowns() -> [(fn(&mut Value), Feature); 6] {
+    [
+        (|n| n["requires"] = json!(["mesh_warp"]), Feature::Other("mesh_warp".into())),
+        (|n| n["kind"] = json!({"type": "table"}), Feature::Other("table".into())),
+        (|n| n["kind"]["fills"] = json!([{"type": "pattern"}]), Feature::UnknownPaint),
+        (|n| n["blend"] = json!("plus_darker"), Feature::BlendMode),
+        (|n| n["kind"] = json!({"type": "group", "clip": "alpha_mask"}), Feature::ClipGroup),
+        (|n| n["kind"]["fill_rule"] = json!("Spiral"), Feature::FillRule),
+    ]
+}
+
+#[test]
+fn a_node_with_an_unknown_name_or_value_decodes_as_its_fallback() {
+    for (i, (change, feature)) in unknowns().into_iter().enumerate() {
+        let Decoded { payload, report: dropped } = decode_json(&changed_node(change, true)).unwrap();
+        let node = &payload.nodes[0];
+        assert!(matches!(&node.kind, NodeKind::Group(g) if g.children.len() == 1 && g.children[0].id == NodeId(2)), "case {i}: {:?}", node.kind);
+        assert_eq!((node.id, &node.fallback, node.requires.is_empty()), (NodeId(1), &None, true), "case {i}");
+        assert_eq!(dropped, report(&[feature]), "case {i}");
+    }
+    // A rendered PNG fallback becomes an image node, placed by the node's transform times the fallback's.
+    let mut doc = changed_node(|n| n["kind"] = json!({"type": "table"}), false);
+    doc["nodes"][0]["transform"] = json!([2.0, 0.0, 0.0, 2.0, 10.0, 0.0]);
+    doc["nodes"][0]["fallback"] = json!({"asset": 0, "transform": [4.0, 0.0, 0.0, 4.0, 0.0, 1.0]});
+    let node = &decode_json(&doc).unwrap().payload.nodes[0];
+    assert_eq!(node.kind, NodeKind::Image(Image { asset: AssetId(0), width: 1, height: 1, clip: None, link: None }));
+    assert_eq!(node.transform, Some(Affine::new([8.0, 0.0, 0.0, 8.0, 10.0, 2.0])));
+}
+
+#[test]
+fn without_a_fallback_unknown_values_take_their_defaults_and_unknown_kinds_are_left_out() {
+    for (i, (change, feature)) in unknowns().into_iter().enumerate() {
+        let Decoded { payload, report: dropped } = decode_json(&changed_node(change, false)).unwrap();
+        assert_eq!(dropped, report(&[feature]), "case {i}");
+        if i < 2 {
+            assert!(payload.nodes.is_empty(), "case {i}: an unknown requirement or kind without a fallback is left out");
+            continue;
+        }
+        let node = &payload.nodes[0];
+        assert_eq!(node.blend, BlendMode::Normal, "case {i}");
+        match &node.kind {
+            NodeKind::Path(path) => assert!(path.fill_rule == FillRule::NonZero && path.fills.iter().all(|f| *f == Paint::None), "case {i}"),
+            NodeKind::Group(group) => assert_eq!(group.clip, ClipMode::None, "case {i}"),
+            kind => panic!("case {i}: {kind:?}"),
+        }
+    }
+    // An unknown kind inside a clip group: left out of its parent, and the clip goes with it.
+    let doc = document(
+        json!([1]),
+        json!([{"id": 1, "kind": {"type": "group", "clip": "outline", "children": [2, 3]}}, {"id": 2, "kind": {"type": "mask"}}, path_node(3)]),
+    );
+    let decoded = decode_json(&doc).unwrap();
+    assert!(matches!(&decoded.payload.nodes[0].kind, NodeKind::Group(g) if g.clip == ClipMode::None && g.children.len() == 1));
+    assert_eq!(decoded.report, report(&[Feature::Other("mask".into()), Feature::ClipGroup]));
+}
+
+#[test]
+fn unknown_frames_leave_their_stories_and_empty_stories_are_dropped() {
+    // Story 0 is shown by text node 1 and node 2 of a later text kind; story 1 only by node 3, of a later kind.
+    let mut doc = text_document();
+    doc["roots"] = json!([1, 2, 3, 4]);
+    doc["nodes"][1]["kind"] = json!({"type": "vertical_text", "story": 0});
+    doc["nodes"] = json!([doc["nodes"][0], doc["nodes"][1], {"id": 3, "kind": {"type": "vertical_text"}}, text_node(4, 2)]);
+    let story = doc["stories"][0].clone();
+    doc["stories"] = json!([story, {"text": "x", "paragraphs": [para()], "runs": [{"len": 1, "attrs": char_attrs()}], "frames": [3]}, {"text": "y", "paragraphs": [para()], "runs": [{"len": 1, "attrs": char_attrs()}], "frames": [4]}]);
+    let payload = decode_json(&doc).unwrap().payload;
+    assert_eq!(payload.nodes.iter().map(|n| n.id).collect::<Vec<_>>(), [NodeId(1), NodeId(4)]);
+    assert_eq!(payload.stories.len(), 2);
+    assert_eq!(payload.stories[0].frames, [NodeId(1)]);
+    assert_eq!((payload.stories[1].text.as_str(), &payload.stories[1].frames), ("y", &vec![NodeId(4)]));
+    assert!(matches!(&payload.nodes[1].kind, NodeKind::Text(t) if t.story == StoryId(1)), "node 4 follows its story to its index");
+}
+
+#[test]
+fn an_unknown_header_requirement_refuses_the_payload() {
+    let mut doc = document(json!([1]), json!([path_node(1)]));
+    doc["requires"] = json!(["page_effects"]);
+    assert_eq!(decode_json(&doc), Err(Error::UnknownRequirement("page_effects".into())));
+    let mut payload = fixtures::minimal();
+    payload.requires = vec!["page_effects".into()];
+    assert_eq!(encode(&payload), Err(Error::UnknownRequirement("page_effects".into())));
+}
+
+#[test]
+fn a_fallback_of_an_unknown_form_counts_as_none() {
+    let mut doc = document(json!([1, 2]), json!([path_node(1), {"id": 2, "kind": {"type": "table"}, "fallback": {"svg": "<svg/>"}}]));
+    doc["nodes"][0]["fallback"] = json!({"svg": "<svg/>"});
+    let payload = decode_json(&doc).unwrap().payload;
+    assert_eq!(payload.nodes.len(), 1, "the unknown kind has no fallback, so it is left out");
+    assert_eq!(payload.nodes[0].fallback, None);
+}
+
+#[test]
+fn encode_refuses_requirements_without_a_fallback_and_fallback_nodes_that_break_its_rules() {
+    let path = || Node::new(NodeId(2), NodeKind::Path(Path::default()));
+    let with_fallback = |inner: Node| {
+        let mut payload = fixtures::minimal();
+        payload.nodes[0].fallback = Some(Fallback::Nodes(vec![inner]));
+        payload
+    };
+    let mut payload = fixtures::minimal();
+    payload.nodes[0].requires = vec!["mesh_warp".into()];
+    assert_eq!(encode(&payload), Err(Error::RequiresWithoutFallback(NodeId(1))));
+    payload.nodes[0].fallback = Some(Fallback::Nodes(vec![path()]));
+    assert!(encode(&payload).is_ok());
+
+    let cases = [
+        (Node { requires: vec!["mesh_warp".into()], ..path() }, Error::FallbackRequires(NodeId(2))),
+        (Node { fallback: Some(Fallback::Nodes(vec![])), ..path() }, Error::NestedFallback(NodeId(2))),
+        (Node::new(NodeId(2), NodeKind::Text(Text::new(StoryId(0), Frame::Point { origin: Point::ZERO }))), Error::FallbackText(NodeId(2))),
+    ];
+    for (inner, error) in cases {
+        assert_eq!(encode(&with_fallback(inner)), Err(error));
+    }
+}
+
+#[test]
+fn a_gradient_mixing_colour_spaces_is_refused() {
+    let stop = |colour: Colour| Stop { offset: 0.0, colour, opacity: 1.0, midpoint: 0.5 };
+    let rgb = Colour { space: ColourSpace::Rgb, components: vec![0.0; 3], profile: None, spot: None };
+    let gray = Colour { space: ColourSpace::Gray, components: vec![0.0], profile: None, spot: None };
+    let mut payload = fixtures::minimal();
+    payload.profiles.push(craft_objects::model::Profile { name: "P3".into(), icc_hash: "00".repeat(16), bytes: None });
+    for second in [gray, Colour { profile: Some(ProfileId(0)), ..rgb.clone() }] {
+        let gradient = Gradient { stops: vec![stop(rgb.clone()), stop(second)], ..Gradient::default() };
+        let NodeKind::Path(path) = &mut payload.nodes[0].kind else { panic!("the minimal node is a path") };
+        path.fills = vec![Paint::Gradient(gradient)];
+        assert_eq!(encode(&payload), Err(Error::MixedGradientSpaces));
+    }
+}
+
+#[test]
+fn an_image_of_another_format_falls_back_or_is_left_out() {
+    let image = json!({"id": 1, "kind": {"type": "image", "asset": 0, "width": 1, "height": 1}, "fallback": {"nodes": [2]}});
+    let mut doc = document(json!([1]), json!([image, path_node(2)]));
+    doc["assets"]["0"]["mime"] = json!("image/webp");
+    let decoded = decode_json(&doc).unwrap();
+    assert!(matches!(&decoded.payload.nodes[0].kind, NodeKind::Group(_)));
+    assert_eq!(decoded.report, report(&[Feature::ImageFormat]));
+    doc["nodes"][0].as_object_mut().unwrap().remove("fallback");
+    assert!(decode_json(&doc).unwrap().payload.nodes.is_empty());
+    doc["assets"]["0"]["mime"] = json!("image/jpeg");
+    assert!(matches!(&decode_json(&doc).unwrap().payload.nodes[0].kind, NodeKind::Image(_)));
+}
+
+#[test]
+fn the_path_wire_form_round_trips_and_converts_to_and_from_craft_geom() {
+    let json = json!({
+        "anchors": [{"p": [0.0, 0.0]}, {"p": [10.0, 0.0], "in": [5.0, 5.0], "out": [15.0, -5.0], "kind": "Smooth"}, {"p": [20.0, 0.0], "kind": "Cusp"}],
+        "closed": true,
+    });
+    let subpath: SubPath = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(subpath.anchors[2], Anchor::corner(Point::new(20.0, 0.0)), "an unknown anchor kind reads as corner");
+    assert_eq!(subpath.anchors[1].kind, AnchorKind::Smooth);
+    let mut written = json;
+    written["anchors"][2].as_object_mut().unwrap().remove("kind");
+    assert_eq!(serde_json::to_value(&subpath).unwrap(), written);
+
+    let geom = craft_geom::SubPath::from(&subpath);
+    assert_eq!(serde_json::to_value(&geom).unwrap(), written, "the same JSON as craft-geom writes");
+    assert_eq!(SubPath::from(&geom), subpath);
+    let path = SubPath::to_geom(std::slice::from_ref(&subpath));
+    assert_eq!(SubPath::from_geom(&path), vec![subpath]);
+
+    assert_eq!(serde_json::from_value::<FillRule>(json!("EvenOdd")).unwrap(), FillRule::EvenOdd);
+    assert_eq!(serde_json::from_value::<FillRule>(json!("Spiral")).unwrap(), FillRule::Unknown);
+    assert_eq!(craft_geom::FillRule::from(FillRule::Unknown), craft_geom::FillRule::NonZero);
+    assert_eq!(FillRule::from(craft_geom::FillRule::EvenOdd), FillRule::EvenOdd);
 }
 
 #[test]
@@ -257,7 +462,7 @@ fn profile_bytes_must_name_an_asset() {
     assert_eq!(encode(&payload), Err(Error::MissingAsset(AssetId(4))));
     let icc = payload.add_asset("application/vnd.iccprofile", b"not a real profile".to_vec());
     payload.profiles[0].bytes = Some(icc);
-    assert_eq!(decode(&encode(&payload).unwrap(), &Limits::DEFAULT).unwrap(), payload);
+    assert_eq!(decode(&encode(&payload).unwrap(), &Limits::DEFAULT).unwrap().payload, payload);
 }
 
 #[test]
@@ -312,7 +517,7 @@ fn text_document() -> Value {
 
 #[test]
 fn text_that_does_not_hold_together_is_refused() {
-    assert_eq!(decode_json(&text_document()).unwrap().stories[0].text, "é\nb");
+    assert_eq!(decode_json(&text_document()).unwrap().payload.stories[0].text, "é\nb");
     let story = StoryId(0);
     let cases: [(fn(&mut Value), Error); 13] = [
         (|d| d["stories"][0]["runs"][1]["len"] = json!(1), Error::RunLengths(story)),
@@ -343,30 +548,38 @@ fn text_that_does_not_hold_together_is_refused() {
 }
 
 #[test]
-fn unknown_text_values_land_in_catch_alls() {
+fn unknown_text_values_take_their_defaults_without_a_fallback() {
     let mut doc = text_document();
     doc["nodes"][0]["kind"] = json!({
         "type": "text", "story": 0, "frame": {"type": "spiral", "turns": 3},
         "vertical_align": "baseline_grid", "first_baseline": {"type": "em_box"},
     });
     let run = &mut doc["stories"][0]["runs"][0]["attrs"];
-    for (key, value) in [("leading", "proportional"), ("kerning", "contextual"), ("caps", "petite"), ("position", "ordinal")] {
+    for (key, value) in [("kerning", "contextual"), ("caps", "petite"), ("position", "ordinal")] {
         run[key] = json!(value);
     }
+    run["leading"] = json!({"percent": 120});
     run["ruby"] = json!({"text": "e"});
     let para = &mut doc["stories"][0]["paragraphs"][0]["attrs"];
     para["align"] = json!("distributed");
     para["direction"] = json!("ttb");
     para["tabs"] = json!([{"position": 10, "align": "bar"}]);
-    let payload = decode_json(&doc).unwrap();
+    let Decoded { payload, report: dropped } = decode_json(&doc).unwrap();
 
     let NodeKind::Text(text) = &payload.nodes[0].kind else { panic!("node 1 is text") };
-    assert_eq!((&text.frame, text.vertical_align, text.first_baseline), (&Frame::Unknown, VerticalAlign::Unknown, FirstBaseline::Unknown));
+    let point = Frame::Point { origin: Point::ZERO };
+    assert_eq!((&text.frame, text.vertical_align, text.first_baseline), (&point, VerticalAlign::Top, FirstBaseline::Ascent));
     let attrs = &payload.stories[0].runs[0].attrs;
-    assert_eq!((attrs.leading, attrs.kerning, attrs.caps, attrs.position), (Leading::Unknown, Kerning::Unknown, Caps::Unknown, Position::Unknown));
+    assert_eq!((attrs.leading, attrs.kerning, attrs.caps, attrs.position), (Leading::Auto, Kerning::Metrics, Caps::Normal, Position::Normal));
     let para = &payload.stories[0].paragraphs[0].attrs;
-    assert_eq!((para.align, para.direction, para.tabs[0].align), (TextAlign::Unknown, Direction::Unknown, TabAlign::Unknown));
-    assert_eq!(decode(&encode(&payload).unwrap(), &Limits::DEFAULT).unwrap(), payload);
+    assert_eq!((para.align, para.direction, para.tabs[0].align), (TextAlign::Start, Direction::Ltr, TabAlign::Start));
+    for feature in
+        [Feature::UnknownTextFrame, Feature::VerticalAlign, Feature::Leading, Feature::TextAlign, Feature::TextDirection, Feature::TabStops]
+    {
+        assert!(dropped.dropped.contains(&feature), "{feature:?}");
+    }
+    assert_eq!(payload.stories[0].frames, [NodeId(1), NodeId(2)]);
+    assert_eq!(decode(&encode(&payload).unwrap(), &Limits::DEFAULT).unwrap(), Decoded { payload, report: Report::default() });
 }
 
 #[test]

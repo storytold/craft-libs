@@ -8,6 +8,9 @@
 //! fallbacks list their members by id, and `roots` lists the top-level nodes. Its JSON nesting
 //! stays the same however deeply groups nest, so nesting depth is a property of the node graph,
 //! which [`decode`] checks against [`Limits::depth`] without recursion.
+//!
+//! [`decode`] applies the fallback rule, so a decoded payload holds no unknown value, node kind or
+//! requirement; [`Decoded::report`] lists what it replaced or read as a default.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -19,9 +22,9 @@ use serde_json::Value;
 use crate::error::Error;
 use crate::limits::{Limit, Limits};
 use crate::model::{
-    Asset, AssetId, Assets, BlendMode, CharAttrs, CharStyle, CharStyleId, Colour, Fallback, FirstBaseline, Font, FontId, Frame, Generator, Group,
-    Image, Leading, Node, NodeId, NodeKind, Paint, ParaAttrs, ParaStyle, ParaStyleId, Path, Payload, Profile, Source, Story, StoryId, Swatch,
-    SwatchId, Text, VERSION, Version,
+    Asset, AssetId, Assets, BlendMode, CharAttrs, CharStyle, CharStyleId, ClipMode, Colour, Fallback, FirstBaseline, Font, FontId, Frame, Generator,
+    Group, Image, KNOWN_REQUIREMENTS, Leading, Node, NodeId, NodeKind, Paint, ParaAttrs, ParaStyle, ParaStyleId, Path, Payload, Profile, Report,
+    Source, Story, StoryId, Stroke, SubPath, Swatch, SwatchId, Text, VERSION, Version,
 };
 use crate::wire::{is_default, is_false, is_one, is_true, one, yes};
 
@@ -39,12 +42,20 @@ const SPEC: Spec<'static> = Spec {
 
 /// Encode `payload` as a bundle. The same payload always gives the same bytes.
 ///
-/// The payload is checked as [`decode`] checks it (references, node ids, colour components,
-/// fallbacks, stories and their frames), and every number must be finite, so what encodes also decodes; the decode limits
-/// are not applied.
+/// The payload is checked as [`decode`] checks it (references, node ids, colour components and
+/// gradient colour spaces, fallbacks, stories and their frames), and every number must be finite, so
+/// what encodes also decodes; the decode limits are not applied. On top of that, a node with
+/// requirements must have a fallback, and the header may list only [`KNOWN_REQUIREMENTS`].
 pub fn encode(payload: &Payload) -> Result<Vec<u8>, Error> {
-    validate(payload)?;
+    validate(payload, &HashSet::new())?;
     finite(payload)?;
+    if let Some(name) = unknown_requirement(&payload.requires) {
+        return Err(Error::UnknownRequirement(name.to_owned()));
+    }
+    walk(&payload.nodes, |node, _| match node.fallback {
+        None if !node.requires.is_empty() => Err(Error::RequiresWithoutFallback(node.id)),
+        _ => Ok(()),
+    })?;
     if let Some((id, _)) = payload.assets.iter().find(|(_, asset)| asset.bytes.is_empty()) {
         return Err(Error::EmptyAsset(id));
     }
@@ -55,6 +66,7 @@ pub fn encode(payload: &Payload) -> Result<Vec<u8>, Error> {
     })?;
     let document = DocumentOut {
         version: VERSION,
+        requires: &payload.requires,
         generator: &payload.generator,
         source: payload.source.as_ref(),
         page: payload.page,
@@ -77,14 +89,35 @@ pub fn encode(payload: &Payload) -> Result<Vec<u8>, Error> {
     craft_document_bundle::write(&json, VERSION.major, generator.trim(), None, &assets, &[], SPEC).map_err(Error::Bundle)
 }
 
+/// A decoded payload and what decoding replaced or read as a default.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Decoded {
+    /// The payload, with no unknown value, node kind or requirement left in it.
+    pub payload: Payload,
+    /// The features decoding replaced by fallbacks or read as defaults, each once. An app adds
+    /// what its own conversion drops and shows the whole list.
+    pub report: Report,
+}
+
 /// Decode a bundle within `limits`.
 ///
-/// A payload of a later minor version decodes: unknown fields are skipped, and unknown enum
-/// values and node kinds become their `Unknown` variants. Another major version, bytes that are
+/// A payload of a later minor version decodes: unknown fields are skipped, and the fallback rule
+/// applies. A node that lists a requirement this crate does not know, holds an unknown value in its
+/// own fields (for a text node, in its story too) or is an image of a format other than PNG and
+/// JPEG is replaced by its fallback: the node keeps its id, name, transform, opacity, blend,
+/// visibility and lock, and its kind becomes a group of the fallback nodes, or an image of the
+/// rendered PNG whose transform is the node's times the fallback's. Without a fallback, unknown
+/// values take their documented defaults, and a node of an unknown kind, requirement or image
+/// format is left out. Text nodes replaced or left out leave their story's frames, and a story
+/// left with no frames is dropped. Unknown values in the tables take their defaults. A fallback of
+/// a form this crate does not know counts as none. Each replaced or defaulted feature goes in
+/// [`Decoded::report`].
+///
+/// Refused: another major version, a header requirement this crate does not know, bytes that are
 /// not a craft-objects bundle, a payload over a limit, a payload whose references do not resolve,
-/// a story whose runs, paragraphs or frames do not match its text and nodes, and a number too large
-/// for its type are refused.
-pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Payload, Error> {
+/// a story whose runs, paragraphs or frames do not match its text and nodes, a gradient whose stops
+/// mix colour spaces, and a number too large for its type.
+pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Decoded, Error> {
     if !craft_document_bundle::starts_with_mimetype(bytes, SPEC) {
         return Err(Error::NotObjects);
     }
@@ -97,6 +130,10 @@ pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Payload, Error> {
     let version: Version = serde_json::from_value(object.remove("version").unwrap_or_default())?;
     if version.major != VERSION.major {
         return Err(Error::Major(version.major.into()));
+    }
+    let requires: Vec<String> = serde_json::from_value(object.remove("requires").unwrap_or_else(|| Value::Array(Vec::new())))?;
+    if let Some(name) = unknown_requirement(&requires) {
+        return Err(Error::UnknownRequirement(name.to_owned()));
     }
     let nodes = match object.remove("nodes") {
         Some(Value::Array(nodes)) => nodes,
@@ -114,9 +151,10 @@ pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Payload, Error> {
     let stories = parse_stories(stories, limits)?;
     let table = parse_nodes(nodes, limits.anchors)?;
     let assets = collect_assets(header.assets, package.assets)?;
-    let nodes = build_tree(table, &header.roots, limits.depth)?;
-    let payload = Payload {
+    let (nodes, unreached) = build_tree(table, &header.roots, limits.depth)?;
+    let mut payload = Payload {
         version,
+        requires,
         generator: header.generator,
         source: header.source,
         page: header.page,
@@ -130,9 +168,14 @@ pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Payload, Error> {
         nodes,
         assets,
     };
-    validate(&payload)?;
+    validate(&payload, &unreached)?;
     finite(&payload)?;
-    Ok(payload)
+    let report = crate::resolve::resolve(&mut payload);
+    Ok(Decoded { payload, report })
+}
+
+fn unknown_requirement(names: &[String]) -> Option<&str> {
+    names.iter().map(String::as_str).find(|name| !KNOWN_REQUIREMENTS.contains(name))
 }
 
 fn within(limit: Limit, count: usize, max: usize) -> Result<(), Error> {
@@ -150,6 +193,8 @@ fn none_in<T>(list: &&[T]) -> bool {
 #[derive(Serialize)]
 struct DocumentOut<'a> {
     version: Version,
+    #[serde(skip_serializing_if = "none_in")]
+    requires: &'a [String],
     generator: &'a Generator,
     #[serde(skip_serializing_if = "Option::is_none")]
     source: Option<&'a Source>,
@@ -195,6 +240,8 @@ struct NodeOut<'a> {
     blend: BlendMode,
     #[serde(skip_serializing_if = "Option::is_none")]
     transform: Option<Affine>,
+    #[serde(skip_serializing_if = "none_in")]
+    requires: &'a [String],
     #[serde(skip_serializing_if = "Option::is_none")]
     fallback: Option<FallbackOut>,
     kind: KindOut<'a>,
@@ -222,6 +269,7 @@ impl<'a> NodeOut<'a> {
             opacity: node.opacity,
             blend: node.blend,
             transform: node.transform,
+            requires: &node.requires,
             fallback,
             kind,
         }
@@ -244,8 +292,8 @@ enum KindOut<'a> {
     Group {
         #[serde(skip_serializing_if = "Vec::is_empty")]
         children: Vec<NodeId>,
-        #[serde(skip_serializing_if = "is_false")]
-        clip: bool,
+        #[serde(skip_serializing_if = "is_default")]
+        clip: ClipMode,
         #[serde(skip_serializing_if = "is_false")]
         isolate: bool,
         #[serde(skip_serializing_if = "is_false")]
@@ -305,16 +353,20 @@ struct NodeIn {
     #[serde(default)]
     transform: Option<Affine>,
     #[serde(default)]
-    fallback: Option<FallbackIn>,
+    requires: Vec<String>,
+    #[serde(default)]
+    fallback: Option<Value>,
     kind: Value,
 }
 
 #[derive(Deserialize)]
-struct FallbackIn {
-    #[serde(default)]
-    nodes: Option<Vec<NodeId>>,
-    #[serde(default)]
-    asset: Option<AssetId>,
+struct NodesFallbackIn {
+    nodes: Vec<NodeId>,
+}
+
+#[derive(Deserialize)]
+struct ImageFallbackIn {
+    asset: AssetId,
     #[serde(default)]
     transform: Option<Affine>,
 }
@@ -324,7 +376,7 @@ struct GroupIn {
     #[serde(default)]
     children: Vec<NodeId>,
     #[serde(default)]
-    clip: bool,
+    clip: ClipMode,
     #[serde(default)]
     isolate: bool,
     #[serde(default)]
@@ -365,13 +417,14 @@ impl Entry {
             "unknown" => KindIn::Unknown(kind.get("kind").and_then(Value::as_str).unwrap_or("unknown").to_owned()),
             _ => KindIn::Unknown(name),
         };
+        // A fallback is known by its key; any other form is one this crate does not know, and counts as none.
         let fallback = match head.fallback.take() {
-            None => None,
-            Some(FallbackIn { nodes: Some(nodes), .. }) => Some(FallbackRef::Nodes(nodes)),
-            Some(FallbackIn { asset: Some(asset), transform, .. }) => {
-                Some(FallbackRef::Image { asset, transform: transform.unwrap_or(Affine::IDENTITY) })
+            Some(value) if value.get("nodes").is_some() => Some(FallbackRef::Nodes(serde_json::from_value::<NodesFallbackIn>(value)?.nodes)),
+            Some(value) if value.get("asset").is_some() => {
+                let image: ImageFallbackIn = serde_json::from_value(value)?;
+                Some(FallbackRef::Image { asset: image.asset, transform: image.transform.unwrap_or(Affine::IDENTITY) })
             }
-            Some(_) => return Err(Error::Json(format!("node {}'s fallback has neither nodes nor an asset", head.id))),
+            _ => None,
         };
         Ok(Self { head, kind, fallback })
     }
@@ -427,6 +480,7 @@ impl Entry {
             opacity: h.opacity,
             blend: h.blend,
             transform: h.transform,
+            requires: h.requires,
             fallback,
             kind,
         })
@@ -474,9 +528,10 @@ fn collect_assets(declared: BTreeMap<AssetId, AssetIn>, read: Vec<(String, Vec<u
 }
 
 /// Turn the flat list into the tree under `roots`. Every listed id must name a node and be listed
-/// once, so the nodes reached form a tree; nodes nothing lists (members of an unknown kind) are
-/// left out. Depth is checked while walking, before any node is built.
-fn build_tree(table: Vec<Entry>, roots: &[NodeId], max_depth: usize) -> Result<Vec<Node>, Error> {
+/// once, so the nodes reached form a tree; nodes nothing lists (members of an unknown kind or of a
+/// fallback of an unknown form) are left out, and their ids returned. Depth is checked while
+/// walking, before any node is built.
+fn build_tree(table: Vec<Entry>, roots: &[NodeId], max_depth: usize) -> Result<(Vec<Node>, HashSet<NodeId>), Error> {
     let mut index = HashMap::with_capacity(table.len());
     for (i, entry) in table.iter().enumerate() {
         if index.insert(entry.head.id, i).is_some() {
@@ -504,6 +559,7 @@ fn build_tree(table: Vec<Entry>, roots: &[NodeId], max_depth: usize) -> Result<V
             stack.push((claim(id)?, depth + 1));
         }
     }
+    let unreached = table.iter().zip(&listed).filter(|(_, seen)| !**seen).map(|(entry, _)| entry.head.id).collect();
     // Members come after their owner in `order`, so building it backwards builds them first.
     let mut entries: Vec<Option<Entry>> = table.into_iter().map(Some).collect();
     let mut built: Vec<Option<Node>> = std::iter::repeat_with(|| None).take(entries.len()).collect();
@@ -517,7 +573,8 @@ fn build_tree(table: Vec<Entry>, roots: &[NodeId], max_depth: usize) -> Result<V
             *slot = Some(node);
         }
     }
-    roots.iter().map(|id| take(&mut built, *id)).collect()
+    let nodes = roots.iter().map(|id| take(&mut built, *id)).collect::<Result<_, _>>()?;
+    Ok((nodes, unreached))
 }
 
 /// Visit every node under `roots` before its members: group children, then fallback nodes. The
@@ -537,9 +594,11 @@ fn walk<'a>(roots: &'a [Node], mut visit: impl FnMut(&'a Node, bool) -> Result<(
 }
 
 /// Check the references and rules that serde cannot: ids resolve, node ids are unique, colours
-/// have their space's component count, fallback nodes have no fallback, stories' runs and
-/// paragraphs match their text, and stories and text nodes list each other.
-fn validate(payload: &Payload) -> Result<(), Error> {
+/// have their space's component count, a gradient's stops share one colour space, fallback nodes
+/// have no fallback, requirements or text, stories' runs and paragraphs match their text, and
+/// stories and text nodes list each other. A story may also list nodes of unknown kinds and the
+/// ids in `unreached`, which decoding takes out of its frames.
+fn validate(payload: &Payload, unreached: &HashSet<NodeId>) -> Result<(), Error> {
     let refs = Refs(payload);
     for profile in &payload.profiles {
         if let Some(asset) = profile.bytes {
@@ -557,14 +616,16 @@ fn validate(payload: &Payload) -> Result<(), Error> {
     }
     let mut ids = HashSet::new();
     let mut texts = Vec::new();
+    let mut unknown = unreached.clone();
     walk(&payload.nodes, |node, in_fallback| {
         if !ids.insert(node.id) {
             return Err(Error::DuplicateNode(node.id));
         }
-        match &node.fallback {
-            Some(_) if in_fallback => return Err(Error::NestedFallback(node.id)),
-            Some(Fallback::Image { asset, .. }) => refs.asset(*asset)?,
-            _ => {}
+        if in_fallback {
+            fallback_node(node)?;
+        }
+        if let Some(Fallback::Image { asset, .. }) = &node.fallback {
+            refs.asset(*asset)?;
         }
         match &node.kind {
             NodeKind::Path(path) => {
@@ -576,11 +637,27 @@ fn validate(payload: &Payload) -> Result<(), Error> {
                 refs.story(text.story)?;
                 texts.push((node.id, text.story));
             }
-            NodeKind::Group(_) | NodeKind::Unknown { .. } => {}
+            NodeKind::Unknown { .. } => {
+                unknown.insert(node.id);
+            }
+            NodeKind::Group(_) => {}
         }
         Ok(())
     })?;
-    check_frames(&payload.stories, &texts)
+    check_frames(&payload.stories, &texts, &unknown)
+}
+
+/// A node inside a fallback has no fallback, requirements or text.
+fn fallback_node(node: &Node) -> Result<(), Error> {
+    if node.fallback.is_some() {
+        Err(Error::NestedFallback(node.id))
+    } else if !node.requires.is_empty() {
+        Err(Error::FallbackRequires(node.id))
+    } else if matches!(node.kind, NodeKind::Text(_)) {
+        Err(Error::FallbackText(node.id))
+    } else {
+        Ok(())
+    }
 }
 
 fn table_id(index: usize) -> u32 {
@@ -613,9 +690,10 @@ fn check_story(id: u32, story: &Story, refs: &Refs<'_>) -> Result<(), Error> {
     story.paragraphs.iter().try_for_each(|p| refs.para_style(p.style))
 }
 
-/// Every frame a story lists is a text node naming that story, listed once, and every text node
-/// (`texts`, in walk order) is listed.
-fn check_frames(stories: &[Story], texts: &[(NodeId, StoryId)]) -> Result<(), Error> {
+/// Every frame a story lists is a text node naming that story, listed once, or one of `unknown`
+/// (nodes of unknown kinds, and nodes the tree does not reach), and every text node (`texts`, in
+/// walk order) is listed.
+fn check_frames(stories: &[Story], texts: &[(NodeId, StoryId)], unknown: &HashSet<NodeId>) -> Result<(), Error> {
     let mut listed: HashMap<NodeId, (StoryId, bool)> = texts.iter().map(|(node, story)| (*node, (*story, false))).collect();
     for (i, story) in stories.iter().enumerate() {
         let id = StoryId(table_id(i));
@@ -626,6 +704,7 @@ fn check_frames(stories: &[Story], texts: &[(NodeId, StoryId)]) -> Result<(), Er
                         return Err(Error::FrameListedTwice { story: id, node: *node });
                     }
                 }
+                None if unknown.contains(node) => {}
                 _ => return Err(Error::StoryFrame { story: id, node: *node }),
             }
         }
@@ -656,17 +735,7 @@ fn finite(payload: &Payload) -> Result<(), Error> {
 
 fn node_finite(node: &Node) -> bool {
     let own = match &node.kind {
-        NodeKind::Path(path) => {
-            subpaths_finite(&path.subpaths)
-                && path.fills.iter().all(paint_finite)
-                && path.strokes.iter().all(|s| {
-                    paint_finite(&s.paint)
-                        && s.width.is_finite()
-                        && s.miter.is_finite()
-                        && s.dash_offset.is_finite()
-                        && s.dash.iter().all(|d| d.is_finite())
-                })
-        }
+        NodeKind::Path(path) => subpaths_finite(&path.subpaths) && path.fills.iter().all(paint_finite) && path.strokes.iter().all(stroke_finite),
         NodeKind::Image(image) => image.clip.as_ref().is_none_or(|clip| subpaths_finite(&clip.subpaths)),
         NodeKind::Text(text) => text_finite(text),
         NodeKind::Group(_) | NodeKind::Unknown { .. } => true,
@@ -678,11 +747,16 @@ fn node_finite(node: &Node) -> bool {
     own && fallback && node.opacity.is_finite() && node.transform.is_none_or(|t| t.is_finite())
 }
 
+fn stroke_finite(s: &Stroke) -> bool {
+    let heads = [s.arrowheads.start, s.arrowheads.end].iter().flatten().all(|head| head.scale.is_finite());
+    heads && paint_finite(&s.paint) && s.width.is_finite() && s.miter.is_finite() && s.dash_offset.is_finite() && s.dash.iter().all(|d| d.is_finite())
+}
+
 fn text_finite(text: &Text) -> bool {
     let frame = match &text.frame {
         Frame::Point { origin } => origin.is_finite(),
         Frame::Area { path } => subpaths_finite(path),
-        Frame::OnPath { path, start, end } => subpaths_finite(std::slice::from_ref(path)) && start.is_finite() && end.is_finite(),
+        Frame::OnPath { path, start, end, .. } => subpaths_finite(std::slice::from_ref(path)) && start.is_finite() && end.is_finite(),
         Frame::Unknown => true,
     };
     let i = &text.insets;
@@ -710,7 +784,7 @@ fn para_attrs_finite(a: &ParaAttrs) -> bool {
         && a.tabs.iter().all(|t| t.position.is_finite())
 }
 
-fn subpaths_finite(subpaths: &[craft_geom::SubPath]) -> bool {
+fn subpaths_finite(subpaths: &[SubPath]) -> bool {
     subpaths.iter().flat_map(|s| s.anchors.iter()).all(|a| a.p.is_finite() && a.h_in.is_finite() && a.h_out.is_finite())
 }
 
@@ -725,6 +799,7 @@ fn paint_finite(paint: &Paint) -> bool {
             g.start.is_finite()
                 && g.end.is_finite()
                 && g.focal.is_none_or(|p| p.is_finite())
+                && g.transform.is_none_or(|t| t.is_finite())
                 && g.stops.iter().all(|s| colour_finite(&s.colour) && s.offset.is_finite() && s.opacity.is_finite() && s.midpoint.is_finite())
         }
         Paint::None | Paint::Unknown => true,
@@ -793,6 +868,12 @@ impl Refs<'_> {
             }
             Paint::Gradient(gradient) => {
                 self.swatch(gradient.swatch)?;
+                let space = |c: &Colour| (c.space, c.profile);
+                if let Some(first) = gradient.stops.first()
+                    && gradient.stops.iter().any(|stop| space(&stop.colour) != space(&first.colour))
+                {
+                    return Err(Error::MixedGradientSpaces);
+                }
                 gradient.stops.iter().try_for_each(|stop| self.colour(&stop.colour))
             }
             Paint::None | Paint::Unknown => Ok(()),

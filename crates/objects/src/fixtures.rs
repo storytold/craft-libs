@@ -1,20 +1,21 @@
 //! Sample payloads for tests, here and in the apps.
 //!
 //! [`vector`] covers every version 1.0 feature; [`VECTOR_V1_0`] is it encoded by version 1.0.
-//! A reader that decodes [`VECTOR_V1_0`] to [`vector`] reads version 1.0. Every number in the
-//! samples is exact in binary, so they compare equal after a round trip through JSON.
+//! One of its nodes lists a requirement no reader knows, so decoding draws that node as its
+//! fallback: a reader that decodes [`VECTOR_V1_0`] to [`vector_decoded`] reads version 1.0. Every
+//! number in the samples is exact in binary, so they compare equal after a round trip through JSON.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
-use craft_geom::{Anchor, AnchorKind, FillRule, SubPath};
 use kurbo::{Affine, Point, Rect, Size};
 
 use crate::model::{
-    Align, Arrowhead, Arrowheads, BlendMode, Cap, Caps, CharAttrs, CharStyle, CharStyleId, ClipPath, Colour, ColourSpace, Direction, Fallback,
-    FirstBaseline, Font, FontId, Frame, Generator, Gradient, GradientShape, Group, Image, ImageLink, Insets, Join, Kerning, Leading, Node, NodeId,
-    NodeKind, Paint, ParaAttrs, ParaStyle, ParaStyleId, Paragraph, Path, Payload, Position, Profile, ProfileId, Run, Slope, Solid, Source, Stop,
-    Story, StoryId, Stroke, Swatch, SwatchId, TabAlign, TabStop, Tag, Text, TextAlign, VerticalAlign,
+    Align, Anchor, AnchorKind, Arrowhead, ArrowheadShape, Arrowheads, BlendMode, Cap, Caps, CharAttrs, CharStyle, CharStyleId, ClipMode, ClipPath,
+    Colour, ColourSpace, Direction, Fallback, FillRule, FirstBaseline, Font, FontId, Frame, Generator, Gradient, GradientShape, Group, Image,
+    ImageLink, Insets, Join, Kerning, Leading, Node, NodeId, NodeKind, Paint, ParaAttrs, ParaStyle, ParaStyleId, Paragraph, Path, Payload, Position,
+    Profile, ProfileId, Run, Slope, Solid, Source, Stop, Story, StoryId, Stroke, SubPath, Swatch, SwatchId, TabAlign, TabStop, Tag, Text, TextAlign,
+    VerticalAlign,
 };
 
 /// [`vector`] encoded by craft-objects version 1.0 (`fixtures/v1.0-sample.craftobjects`).
@@ -102,6 +103,7 @@ fn sunset() -> Gradient {
         end: Point::new(80.0, 0.0),
         focal: None,
         swatch: Some(SwatchId(2)),
+        transform: None,
     }
 }
 
@@ -162,14 +164,15 @@ fn clip_group() -> Node {
     let fills = vec![Paint::Gradient(sunset()), Paint::Solid(Solid { colour: spot, opacity: 0.5, swatch: Some(SwatchId(1)), tint: Some(0.5) })];
     let mut group = group(3, vec![path(4, vec![blob(40.0, 40.0, 32.0)], vec![], vec![]), path(5, vec![rect(0.0, 0.0, 80.0, 80.0)], fills, vec![])]);
     if let NodeKind::Group(g) = &mut group.kind {
-        g.clip = true;
+        g.clip = ClipMode::Outline;
     }
     group.name = "Clip group".into();
     group.transform = Some(Affine::translate((150.0, 10.0)));
     group
 }
 
-/// An open path with a radial gradient stroke and arrowheads, scaled by its transform.
+/// An open path with an elliptical radial gradient stroke (a gradient transform) and arrowheads of
+/// two scales, scaled by its transform.
 fn arrow() -> Node {
     let gradient = Gradient {
         shape: GradientShape::Radial,
@@ -181,11 +184,15 @@ fn arrow() -> Node {
         end: Point::new(100.0, 0.0),
         focal: Some(Point::new(40.0, 4.0)),
         swatch: None,
+        transform: Some(Affine::new([1.0, 0.0, 0.0, 0.5, 0.0, 0.0])),
     };
     let stroke = Stroke {
         join: Join::Round,
         miter: 10.0,
-        arrowheads: Arrowheads { start: Arrowhead::OpenArrow, end: Arrowhead::Triangle },
+        arrowheads: Arrowheads {
+            start: Some(Arrowhead::new(ArrowheadShape::OpenArrow)),
+            end: Some(Arrowhead { shape: ArrowheadShape::Triangle, scale: 1.5 }),
+        },
         ..Stroke::new(Paint::Gradient(gradient), 4.0)
     };
     let line = SubPath::new(vec![Anchor::corner(Point::new(0.0, 0.0)), Anchor::corner(Point::new(100.0, 0.0))], false);
@@ -261,7 +268,7 @@ fn body() -> ParaAttrs {
 }
 
 /// Text: a point text with an outline fallback; a three-paragraph story threaded through two area
-/// frames, the first with two columns and insets; and an on-path text. The threaded story's runs
+/// frames, the first with two columns and insets; and an on-path text on the other side of its path. The threaded story's runs
 /// differ in font, size, fill, stroke, tracking, kerning, baseline shift, scaling, decorations,
 /// caps, position, OpenType features, variation axes and language, and its paragraphs in
 /// alignment, indents, spacing, tab stops, direction and hyphenation. One character style and one
@@ -348,20 +355,25 @@ fn text(payload: &mut Payload) -> Vec<Node> {
         ],
         false,
     );
-    let along = text_node(17, 2, Frame::OnPath { path: curve, start: 0.125, end: 0.875 }, (300.0, 600.0));
+    let along = text_node(17, 2, Frame::OnPath { path: curve, start: 0.125, end: 0.875, flip: true }, (300.0, 600.0));
     vec![point, first, second, along]
 }
 
+/// The requirement the sample's effect node lists, which no reader knows.
+pub const SAMPLE_REQUIREMENT: &str = "sample_requirement";
+
 /// Every version 1.0 feature: nested and clip groups, compound paths with both fill rules, solid
-/// and gradient fills with swatches, dashed strokes with arrowheads, CMYK, spot, gray and Lab
-/// colours, a profile, an image with an asset, a fallback of each form, the fonts table, and text
-/// with stories, frames of each kind and character and paragraph styles.
+/// and gradient fills with swatches, a gradient transform, dashed strokes with arrowheads of two
+/// scales, CMYK, spot, gray and Lab colours, a profile with its bytes, an image with an asset, a
+/// fallback of each form, a node with a requirement, the fonts table, and text with stories, frames
+/// of each kind and character and paragraph styles.
 pub fn vector() -> Payload {
     let mut payload = Payload::new(generator());
     payload.source = Some(Source { document_uid: "sample-document".into(), page_id: "page-1".into() });
     payload.page = Some(Size::new(612.0, 792.0));
     payload.bounds = Some(Rect::new(36.0, 36.0, 400.0, 300.0));
-    payload.profiles = vec![Profile { name: "Sample CMYK".into(), icc_hash: "00112233445566778899aabbccddeeff".into(), bytes: None }];
+    let icc = payload.add_asset("application/vnd.iccprofile", b"sample profile bytes, not a real ICC profile".to_vec());
+    payload.profiles = vec![Profile { name: "Sample CMYK".into(), icc_hash: "00112233445566778899aabbccddeeff".into(), bytes: Some(icc) }];
     payload.swatches = swatches();
     payload.fonts = fonts();
     let image = image(&mut payload);
@@ -373,6 +385,7 @@ pub fn vector() -> Payload {
 
     let mut with_nodes = path(9, vec![blob(60.0, 400.0, 20.0)], vec![solid(rgb(0.0, 0.5, 0.25))], vec![]);
     with_nodes.name = "Effect with vector fallback".into();
+    with_nodes.requires = vec![SAMPLE_REQUIREMENT.into()];
     with_nodes.fallback = Some(Fallback::Nodes(vec![path(10, vec![blob(60.0, 400.0, 22.0)], vec![solid(lab(50.0, -20.5, 30.0))], vec![])]));
 
     let rendered = payload.add_asset("image/png", PNG_1X1.to_vec());
@@ -383,5 +396,20 @@ pub fn vector() -> Payload {
     payload.nodes = vec![artwork, with_nodes, with_image];
     let text = text(&mut payload);
     payload.nodes.extend(text);
+    payload
+}
+
+/// [`vector`] as [`crate::bundle::decode`] returns it: the node that lists
+/// [`SAMPLE_REQUIREMENT`] is a group of its fallback nodes, with no requirement or fallback left.
+pub fn vector_decoded() -> Payload {
+    let mut payload = vector();
+    for node in &mut payload.nodes {
+        if !node.requires.is_empty()
+            && let Some(Fallback::Nodes(nodes)) = node.fallback.take()
+        {
+            node.kind = NodeKind::Group(Group { children: nodes, ..Group::default() });
+            node.requires.clear();
+        }
+    }
     payload
 }
