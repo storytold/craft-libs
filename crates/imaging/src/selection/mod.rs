@@ -112,12 +112,38 @@ impl QuickMaskLook {
     /// [`ColorIndicates::SelectedAreas`], rounded as `(a · 255 + 0.5) as u8`; unmultiplied. The
     /// Type Mask tools use it with `c` the glyph's coverage.
     pub fn pixel(&self, coverage: f32) -> Rgba {
+        let alpha = self.alpha(coverage);
+        Rgba([byte(self.color.r), byte(self.color.g), byte(self.color.b), byte(alpha)])
+    }
+
+    /// The tint of coverage `c` (as [`pixel`](Self::pixel)) over the opaque pixel `under`
+    /// (encoded sRGB), blended in linear light: each channel is
+    /// `encode(a · linear(tint) + (1 − a) · linear(under))` with `a` the tint's alpha, and the
+    /// result is opaque. Where the tint is clear (alpha 0) it is transparent, so `under` shows as
+    /// it is. Red at 50 % over white gives 255, 188, 188, where [`pixel`](Self::pixel) blended
+    /// over it by a painter that blends encoded values gives about 255, 127, 127. The Type Mask tools
+    /// show their tint this way (photocraft#12083).
+    pub fn over_linear(&self, coverage: f32, under: [u8; 3]) -> Rgba {
+        let a = self.alpha(coverage);
+        if byte(a) == 0 {
+            return Rgba([0, 0, 0, 0]);
+        }
+        let tint = [self.color.r, self.color.g, self.color.b];
+        let mix = |i: usize| {
+            let below = craft_color::srgb_to_linear(f32::from(under[i]) / 255.0);
+            let over = craft_color::srgb_to_linear(tint[i].clamp(0.0, 1.0));
+            byte(craft_color::linear_to_srgb(a * over + (1.0 - a) * below))
+        };
+        Rgba([mix(0), mix(1), mix(2), 255])
+    }
+
+    /// The tint's alpha at coverage `c` (clamped to 0..=1), unrounded.
+    fn alpha(&self, coverage: f32) -> f32 {
         let c = coverage.clamp(0.0, 1.0);
         let covered = match self.indicates {
             ColorIndicates::MaskedAreas => 1.0 - c,
             ColorIndicates::SelectedAreas => c,
         };
-        let alpha = (covered * self.opacity).clamp(0.0, 1.0);
-        Rgba([byte(self.color.r), byte(self.color.g), byte(self.color.b), byte(alpha)])
+        (covered * self.opacity).clamp(0.0, 1.0)
     }
 }

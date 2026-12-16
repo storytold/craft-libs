@@ -229,7 +229,9 @@ pub enum CellEdit {
     /// free one), and the bars offer Accept. Pressing another chord replaces it. Accept, Enter, OK, or moving to
     /// another row or cell commits it, taking it from its holders (or keeping both with [`ConflictMode::Keep`]);
     /// Escape and Undo Changes drop it. Enter and Escape are never recorded into the cell, and a chord the command
-    /// can never take (reserved, or refused by [`Options::accept`]) is refused at once.
+    /// can never take (reserved, or refused by [`Options::accept`]) is refused at once. Use Default on a command with
+    /// one default chord puts that chord into the cell the same way: Accept gives the command its defaults, taking the
+    /// chord from its holders.
     Pending,
 }
 
@@ -349,6 +351,10 @@ pub enum DialogFit {
 /// A rule an app adds for which bindings a command may get; `Err` carries the message shown.
 pub type Accept = Box<dyn Fn(&CommandDef, &Binding) -> Result<(), String> + Send + Sync>;
 
+/// The app's rule for the binding a chord pressed or typed for a command is stored as: the command's catalog entry
+/// and the binding as given.
+pub type StoredKey = Box<dyn Fn(&CommandDef, Binding) -> Binding + Send + Sync>;
+
 /// A rule an app applies after an edit of one command: `keymap` as the edit left it, the command, and the keymap from
 /// before the edit. It runs inside the edit, so Undo takes both back.
 pub type AfterEdit = Box<dyn Fn(&mut Keymap, &CommandRef, &Keymap) + Send + Sync>;
@@ -390,8 +396,16 @@ pub struct Options {
     pub sort_by_label: bool,
     /// false: Show as tabs instead of a dropdown.
     pub area_tabs: bool,
+    /// The label of the Show dropdown, or of the tab strip of [`area_tabs`](Self::area_tabs), already translated.
+    /// `None`: the dialog's own "Show:".
+    pub area_label: Option<String>,
     /// The app's own Show entries.
     pub areas: Vec<Area>,
+    /// false: an app's own [`areas`](Self::areas) entry that lists no catalog entry is left out of Show. true: it
+    /// stays in Show, and the table says that category has no commands yet. "No catalog entry" is read through
+    /// [`visible`](Self::visible), so an app that hides every command of an area sees that line for a category that
+    /// does have commands.
+    pub keep_empty_areas: bool,
     /// false: Show lists All Commands, each menu, Tools, each panel and Other before the app's own
     /// [`areas`](Self::areas); true: it lists only the app's own entries (and Fixed Keys), and the
     /// dialog opens on the first of them.
@@ -430,6 +444,10 @@ pub struct Options {
     pub summary: bool,
     /// The app's extra rule for which bindings a command may get.
     pub accept: Option<Accept>,
+    /// `None`: a chord pressed or typed for a command is stored as given. Otherwise the binding it is stored as, read
+    /// before the reserved-chord check, [`accept`](Self::accept) and the conflict check, which all see the stored
+    /// binding (an app whose tools take single letters stores Shift+B as B). A refusal names the stored binding.
+    pub stored_key: Option<StoredKey>,
     /// The app's rule after each edit of one command (a recorded or typed key, Remove, Clear, Use Default): a command
     /// that shares a shortcut with its twin takes the twin's along.
     pub after_edit: Option<AfterEdit>,
@@ -461,7 +479,9 @@ impl Default for Options {
             enter_is_ok: false,
             sort_by_label: false,
             area_tabs: false,
+            area_label: None,
             areas: Vec::new(),
+            keep_empty_areas: false,
             own_areas: false,
             scope_areas: false,
             visible: None,
@@ -476,6 +496,7 @@ impl Default for Options {
             export_formats: Vec::new(),
             summary: true,
             accept: None,
+            stored_key: None,
             after_edit: None,
             layout: Layout::Table,
             undo: UndoButtons::History,

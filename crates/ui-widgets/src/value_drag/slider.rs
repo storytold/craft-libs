@@ -144,6 +144,9 @@ pub struct Slider<'a> {
     /// Optional independent vertical-key and accessibility nudges. None keeps the existing key behavior.
     #[prop]
     key_policy: Option<ScalarKeyPolicy>,
+    /// Whether Page Up/Down step this slider. Numeric popup hosts may keep them inert.
+    #[prop(vis = "pub(crate)")]
+    page_keys: bool,
     /// A SliderField declares the full real row; its child must not register a competing track-only row.
     scalar_delegate: bool,
     /// What the value belongs to, from a SliderField's edit target. When the target changes during a drag, the drag
@@ -240,6 +243,7 @@ impl<'a> Slider<'a> {
             wheel_step: None,
             track_press: TrackPress::OnRelease,
             key_policy: None,
+            page_keys: true,
             scalar_delegate: false,
             edit_target: None,
             pointer_modifiers: craft_behavior::DragModifiers::default(),
@@ -332,6 +336,9 @@ impl<'a> Slider<'a> {
     }
 
     fn key_value(&self, from: Option<f64>, scale: &Scale, movement: NavMove, mods: MoveMods) -> Option<f64> {
+        if !self.page_keys && matches!(movement, NavMove::PageUp | NavMove::PageDown) {
+            return None;
+        }
         let Some(stepper) = self.stepper.as_ref() else {
             return scale.stepped(from.unwrap_or_else(|| scale.middle()), (scale.min, scale.max), movement, mods);
         };

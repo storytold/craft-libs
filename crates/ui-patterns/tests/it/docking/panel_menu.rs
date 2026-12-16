@@ -2,6 +2,7 @@
 //! that group's command scope.
 
 use craft_behavior::Axis;
+use craft_behavior::Mixed;
 use craft_behavior::PartKey;
 use craft_behavior::dock::{Action, Column, DockEdge, Group, Layout, Node, SplitSize, Workspace};
 use craft_ui::contract::{Bind, BodyCx, PlainData, Role, ShowContainer as _, Tracked};
@@ -657,4 +658,113 @@ fn a_dock_can_draw_its_panel_menu_glyph_at_the_icon_size() {
         size(DockConfig::default().panel_menu_glyphs(craft_ui::style::GlyphRole::Tool)),
         "the button keeps its size"
     );
+}
+
+/// The menu row named `name`, plain or checkable (the tabs of a group carry the same names).
+fn menu_row(fixture: &Fixture, name: &str) -> Option<Target> {
+    [Role::MENU_ITEM, Role::MENU_ITEM_CHECK_BOX, Role::MENU_ITEM_RADIO]
+        .into_iter()
+        .flat_map(|role| fixture.by_role(role))
+        .find(|row| fixture.tree().name_of(row.node) == Some(name))
+}
+
+/// With the Tab Group item on, the panel menu starts with the Tab Group submenu: it lists the group's tabs in tab
+/// order with only the active one checked, and picking a tab makes it the group's active panel (photocraft#19814).
+#[trial]
+fn the_tab_group_submenu_lists_the_groups_tabs_and_picking_one_shows_it() {
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![0, 1, 2], 1)), Vec::new())))));
+    let (held, specs) = (Rc::clone(&workspace), Tracked::new(Specs));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut shown = held.borrow().clone();
+        DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut Panels, DockConfig::default().tab_group_item(true)).show(ui);
+        *held.borrow_mut() = shown;
+    });
+    fixture.room(Vec2::new(800.0, 600.0)).settle();
+    let button = fixture.by_role(Role::BUTTON).into_iter().find(|button| fixture.tree().name_of(button.node) == Some("Panel Menu"));
+    fixture.click(&button.expect("the group's panel menu button")).idle(2);
+    let tab_group = menu_row(&fixture, "Tab Group").expect("the menu's Tab Group row");
+    let float = menu_row(&fixture, "Float").expect("the menu's Float row");
+    assert!(tab_group.rect.center().y < float.rect.center().y, "Tab Group comes before the dock's rows");
+    fixture.frame(vec![craft_ui::testing::pointer::moved(tab_group.rect.center())]).idle(2);
+    let rows: Vec<Target> = (0..3).map(|panel| menu_row(&fixture, &format!("Panel {panel}")).expect("a tab's submenu row")).collect();
+    assert!(rows.windows(2).all(|pair| pair[0].rect.center().y < pair[1].rect.center().y), "the rows follow the tab order");
+    let checked: Vec<bool> = rows.iter().map(|row| fixture.tree().toggled_of(row.node) == Some(Mixed::Same(true))).collect();
+    assert_eq!(checked, vec![false, true, false], "only the active tab is checked");
+    fixture.click(&rows[2]).idle(2);
+    let shown = workspace.borrow();
+    assert!(matches!(shown.layout().root, Some(Node::Tabs { active: 2, .. })), "the picked tab is the active one");
+}
+
+/// A host whose panel menu holds a plain row, a row the user hid and a row the user coloured.
+struct Customized;
+
+impl DockPanels<usize> for Customized {
+    fn body(&mut self, _: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+    fn panel_rows(&mut self, _: &usize) -> Vec<PanelRow> {
+        vec![
+            PanelRow::Command("Plain Row".into()),
+            PanelRow::Separator,
+            PanelRow::hidden(PanelRow::Command("Secret Row".into())),
+            PanelRow::Separator,
+            PanelRow::tinted(craft_theme::Rgba::rgb(190, 60, 60), PanelRow::Command("Coloured Row".into())),
+        ]
+    }
+}
+
+/// The fills painted as rects that span most of `row`'s height inside it: a row's highlight or tint.
+fn row_fills(fixture: &mut Fixture, row: egui::Rect) -> Vec<egui::Color32> {
+    let mut stack: Vec<egui::Shape> = fixture.frame_shapes();
+    let mut fills = Vec::new();
+    while let Some(shape) = stack.pop() {
+        match shape {
+            egui::Shape::Vec(nested) => stack.extend(nested),
+            egui::Shape::Rect(rect) if rect.fill.a() > 0 && row.expand(0.5).contains_rect(rect.rect) && rect.rect.height() > row.height() / 2.0 => {
+                fills.push(rect.fill);
+            }
+            _ => {}
+        }
+    }
+    fills
+}
+
+/// A row the host hid is left out of its panel menu, which then ends with Show All Menu Items after the dock's rows; a
+/// row it coloured is filled. Show All Menu Items keeps the menu open and shows the hidden row in its place, without
+/// itself, and the menu's next opening hides the row again (photocraft#14447).
+#[trial]
+fn a_hidden_row_leaves_the_panel_menu_until_show_all_menu_items_runs() {
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![0usize, 1], 0)), Vec::new())));
+    let specs = Tracked::new(Specs);
+    let mut fixture = Fixture::new(move |ui| {
+        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut Customized, DockConfig::default()).show(ui);
+    });
+    fixture.room(Vec2::new(800.0, 600.0)).settle();
+    let button = fixture.by_label("Panel Menu").expect("the panel menu button");
+    fixture.click(&button).idle(2);
+    assert!(menu_row(&fixture, "Secret Row").is_none(), "the hidden row is left out");
+    let show_all = menu_row(&fixture, "Show All Menu Items").expect("a menu with a hidden row ends with Show All Menu Items");
+    let last = [Role::MENU_ITEM, Role::MENU_ITEM_CHECK_BOX, Role::MENU_ITEM_RADIO]
+        .into_iter()
+        .flat_map(|role| fixture.by_role(role))
+        .map(|row| row.rect.center().y)
+        .fold(f32::MIN, f32::max);
+    assert!(show_all.rect.center().y >= last, "Show All Menu Items is the menu's last row, after the dock's");
+    let float = menu_row(&fixture, "Float").expect("the dock's Float row");
+    assert!(float.rect.center().y < show_all.rect.center().y, "the dock's rows come before Show All Menu Items");
+    let plain = menu_row(&fixture, "Plain Row").expect("the plain row").rect;
+    let coloured = menu_row(&fixture, "Coloured Row").expect("the coloured row").rect;
+    assert!(row_fills(&mut fixture, plain).is_empty(), "the plain row has no fill");
+    assert!(!row_fills(&mut fixture, coloured).is_empty(), "the coloured row is filled with its colour");
+
+    fixture.click(&show_all).idle(2);
+    let secret = menu_row(&fixture, "Secret Row").expect("Show All Menu Items shows the hidden row in the open menu");
+    assert!(plain.center().y < secret.rect.center().y, "the hidden row shows in its place");
+    assert!(menu_row(&fixture, "Show All Menu Items").is_none(), "with every row shown, Show All Menu Items goes");
+
+    fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+    assert!(menu_row(&fixture, "Plain Row").is_none(), "Escape closed the menu");
+    let button = fixture.by_label("Panel Menu").expect("the panel menu button");
+    fixture.click(&button).idle(2);
+    assert!(menu_row(&fixture, "Secret Row").is_none(), "the next opening hides the row again");
+    assert!(menu_row(&fixture, "Show All Menu Items").is_some(), "and ends with Show All Menu Items again");
 }
