@@ -100,6 +100,21 @@ impl Placement {
             _ => self.position_px.map(OuterPosition::Pixels),
         }
     }
+
+    /// The record as if it was saved on a display of `scale`: the desktop point the saved position is at stays, so
+    /// the pixel position and the scale change. For macOS, where a listing of monitors that all have one scale holds
+    /// their positions in pixels at that scale, while a position saved on a display of another scale is in pixels at
+    /// that one. A `scale` or a saved scale that is no scale (as [`repaired`](Self::repaired) reads it) leaves the record
+    /// as it is.
+    pub fn at_scale(&self, scale: f32) -> Placement {
+        let valid = |scale: f32| scale.is_finite() && scale > 0.0 && scale <= 16.0;
+        if !(valid(scale) && valid(self.scale)) {
+            return self.clone();
+        }
+        let factor = f64::from(scale) / f64::from(self.scale);
+        let position_px = self.position_px.map(|p| p.map(|v| (f64::from(v) * factor).round() as i32));
+        Placement { position_px, scale, ..self.clone() }
+    }
 }
 
 /// A window's outer top-left corner in the space the platform moves windows in ([`Placement::outer_position`]).
@@ -451,6 +466,21 @@ mod tests {
             let end = i64::from(at[i]) + (f64::from(p.normal.size[i]) * f64::from(p.scale)).round() as i64;
             at[i] >= pos[i] && end <= i64::from(pos[i]) + i64::from(size[i])
         })
+    }
+
+    #[test]
+    fn a_window_saved_at_scale_1_beside_a_scale_2_display_stays_on_the_one_left_when_taken_to_its_scale() {
+        let built_in = mon("B", [0, 0], [3024, 1964], 2.0);
+        let gone = mon("G", [1512, 0], [1920, 1080], 1.0);
+        for at in [1700, 2800] {
+            let s = saved([at, 100], [1200.0, 800.0], 1.0, &gone);
+            let p = place(Some(&s.at_scale(2.0)), std::slice::from_ref(&built_in), None, &defaults());
+            let Some(OuterPosition::Points([x, y])) = p.outer_position(Os::Mac) else { panic!("no position: {p:?}") };
+            assert!(x >= 0.0 && x + 1200.0 <= 1512.0 && y >= 0.0 && y + 800.0 <= 982.0, "from {at}: {p:?}");
+        }
+        let same = saved([300, 100], [800.0, 600.0], 2.0, &built_in);
+        assert_eq!(same.at_scale(2.0).position_px, same.position_px);
+        assert_eq!(saved([1700, 0], [800.0, 600.0], 1.0, &gone).at_scale(2.0).position(), Some([1700.0, 0.0]));
     }
 
     #[test]
