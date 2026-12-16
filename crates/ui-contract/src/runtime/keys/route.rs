@@ -1,7 +1,9 @@
 //! The begin hook's routing: key presses, shortcuts and AccessKit requests to the intents of their owners.
 
 use super::input::chrome_toggle_of;
-use super::{Batch, EscapePress, Item, LeftClip, MenuKey, Node, Nudge, Press, Released, Routed, Shortcuts, Source, Taken, current, scalar, with};
+use super::{
+    Batch, EscapePress, Item, LeftClip, MenuKey, Node, Nudge, Press, Released, Routed, Shortcut, Shortcuts, Source, Taken, current, scalar, with,
+};
 use crate::runtime::commands::{self, ClipContent, FirePhase};
 use crate::runtime::egui::input::{Action, ActionKind, Leftover, leftover};
 use crate::runtime::focus::{self, StopRec};
@@ -771,7 +773,9 @@ pub(crate) fn layout_of(ctx: &Context) -> Layout {
 ///
 /// A press of a chord a chrome command is rebound to fires that command here: it toggles the running viewport's panels
 /// and goes no further. A bare Tab never does: the panels' Tab is the nav leg's, behind `tab_toggles_now`, and a bare Tab
-/// reaches this list only when the focused stop kept it, so the press is the stop's.
+/// reaches this list only when the focused stop kept it, so the press is the stop's. Nor does a press a text component
+/// that has the keys keeps from the app's commands under the app's typing rule (`waits_for_text`): it stays in the list,
+/// where the dispatcher holds it for the text as it holds every other command's chord.
 pub(crate) fn take_shortcuts(ctx: &Context) -> Shortcuts {
     let mut shortcuts = current(ctx, |stage| std::mem::take(&mut stage.shortcuts));
     let viewport = crate::runtime::egui::pass::current_viewport(ctx);
@@ -779,7 +783,7 @@ pub(crate) fn take_shortcuts(ctx: &Context) -> Shortcuts {
         .keys
         .iter()
         .map(|shortcut| {
-            let fires = shortcut.phase == FirePhase::Press && !bare_tab(&shortcut.input);
+            let fires = shortcut.phase == FirePhase::Press && !bare_tab(&shortcut.input) && !waits_for_text(ctx, &shortcuts, shortcut);
             let toggle = fires.then(|| chrome_toggle_of(ctx, &shortcut.input)).flatten();
             toggle.inspect(|toggle| request_chrome_toggle(ctx, viewport, *toggle)).is_none()
         })
@@ -788,6 +792,15 @@ pub(crate) fn take_shortcuts(ctx: &Context) -> Shortcuts {
     let mut stays = kept.iter().copied();
     shortcuts.keys.retain(|_| stays.next().unwrap_or(true));
     shortcuts
+}
+
+/// Whether a text component that has the keys keeps `shortcut`'s press from the app's commands, as the dispatcher's
+/// `typing_at` reads it: a press the window's canvas took is the canvas's, and the press's first chord candidate is the
+/// one the typing rule is asked about.
+fn waits_for_text(ctx: &Context, shortcuts: &Shortcuts, shortcut: &Shortcut) -> bool {
+    shortcuts.typing
+        && !shortcut.canvas
+        && shortcuts.layout.candidates(&shortcut.input).first().is_some_and(|chord| commands::typing_keeps(ctx, chord, shortcuts.command_keys))
 }
 
 /// Tab with no modifier but Shift.

@@ -1342,6 +1342,19 @@ pub(crate) fn runs_now(ctx: &Context, viewport: ViewportId, chord: &Chord) -> bo
     binds_where(ctx, viewport, chord, &|command| resolve_from(ctx, command, None).0.enabled)
 }
 
+/// Whether a text component that has the keys keeps a press of `chord` from the app's commands, as the dispatcher
+/// decides it for a shortcut while typing: the component does not leave command keys to the app
+/// (`KeyUse::command_keys`, `command_keys`) or `chord` is none, and the app's typing rule on the keymap's platform
+/// (`AppCatalog::typing_rule`) does not let `chord` fire. `false` before the board has a keymap, which binds nothing.
+pub(crate) fn typing_keeps(ctx: &Context, chord: &Chord, command_keys: bool) -> bool {
+    with(ctx, |board| {
+        board.keymap.as_ref().is_some_and(|cache| {
+            let platform = cache.keymap.platform();
+            !(command_keys && TypingRule::CommandKeysOnly.fires(chord, platform)) && !cache.keymap.typing_rule().fires(chord, platform)
+        })
+    })
+}
+
 /// Whether the window's keymap binds `chord` in `viewport` to a command in a scope around the focus of the viewport's
 /// last pass, matched as [`runs_now`] matches it, whether or not that command is enabled. Notes no reader.
 pub(crate) fn binds_now(ctx: &Context, viewport: ViewportId, chord: &Chord) -> bool {
