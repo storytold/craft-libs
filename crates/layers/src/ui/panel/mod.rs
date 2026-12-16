@@ -132,6 +132,8 @@ pub(super) struct Session<Id> {
     no_matches: bool,
     /// The layer of each row shown, at its visible rect, in the last pass of the panel's own mask thumbnail drag.
     mask_rows: Vec<(Id, egui::Rect)>,
+    /// Whether the pointer was in the window in the previous pass of that drag.
+    mask_pointer_in: bool,
 }
 
 impl<Id> Default for Session<Id> {
@@ -144,6 +146,7 @@ impl<Id> Default for Session<Id> {
             filter: LayerFilter::default(),
             no_matches: false,
             mask_rows: Vec::new(),
+            mask_pointer_in: false,
         }
     }
 }
@@ -191,7 +194,8 @@ type FooterFn<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
 ///   and lock columns sweep, Alt-click on an eye shows only that layer, the eye's right-click opens
 ///   its menu (show or hide the row, show or hide the others, the label colours), a modified thumbnail click is a [`LayersEvent::ThumbClick`], double clicks
 ///   rename or activate, rows drag to reorder (Alt copies) and onto the footer, a mask thumbnail drags onto
-///   another layer's row to move the mask there and the `fx` badge to move every effect (Alt copies). The empty space's
+///   another layer's row to move the mask there and the `fx` badge to move every effect (Alt copies); a mask released
+///   on its own row, or on a row that refuses it, moves nothing and reports [`LayersEvent::MaskReleased`] for that row. The empty space's
 ///   right-click opens the host's menu for no row ([`MenuTarget::row`] `None`). With Cmd/Ctrl held over a thumbnail
 ///   that loads a selection, the cursor is the pointing hand with the operation's mark.
 /// - **Right to left**: the list and the footer mirror.
