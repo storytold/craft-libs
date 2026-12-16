@@ -1,5 +1,5 @@
 //! The line under the Layers panel's filter row: one physical pixel across the panel, in `surface.background`, which
-//! the default theme makes darker than the panel.
+//! the default theme makes darker than the panel. Not every theme does: see `FilterRule::style`.
 
 use craft_behavior::{Metrics, Sense};
 use craft_ui::contract::{Common, Component, Cx, MeasureCx, PaintUi, Role};
@@ -41,8 +41,9 @@ impl Component for FilterRule {
 
     fn style(cx: &StyleCx<'_>, _: FilterRuleStyleKey) -> FilterRuleStyle {
         // The window background behind the panels: darker than the panel in the default theme, light and dark, where
-        // `line.divider` is lighter than a dark panel. Themes whose background matches the panel (Classic, the quiet
-        // palettes) show no line; the filter row ends as the panel's surface would.
+        // `line.divider` is lighter than a dark panel. It is not darker in every theme: where it equals the panel
+        // (Classic, the quiet palettes) the line does not show, and in artcraft's deckcraft dark override the panel
+        // is darker than the background, so the line is lighter than the panel.
         FilterRuleStyle {
             metrics: Metrics::new(),
             rule: RuleLook { color: cx.color(cx.tokens.color.surface.background).egui(), width: RuleWidth::Hairline },
