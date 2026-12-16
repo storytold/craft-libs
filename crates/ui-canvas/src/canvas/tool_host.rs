@@ -678,6 +678,7 @@ impl<'m> ToolHost<'m> {
             smart_guide_color,
         } = self;
         let env = Env::of(ui);
+        let platform = craft_keymap::egui::platform(&ctx);
         let key = state_id(pass.id);
         let mut state = with_session(&ctx, key, |slot: &mut HostState| slot.clone());
         let cancelled_view = state.cancelled_view.take();
@@ -782,7 +783,7 @@ impl<'m> ToolHost<'m> {
             }
             run.phase(&pass.press, &input);
             run.hover_outside(pass.id, &pass.press, &input);
-            run.keys(&ctx, pass.id, env.direction.is_rtl(), excluded_key_claims);
+            run.keys(&ctx, pass.id, env.direction.is_rtl(), excluded_key_claims, platform);
             run.menu_key();
         }
         let Run {
@@ -889,7 +890,7 @@ impl<'m> ToolHost<'m> {
         }
         // Requests belong to this run; a rerun starts with an empty queue and receives no frame events.
         response.urls = requests.urls;
-        for chord in claimed_chords(state.claims, excluded_key_claims) {
+        for chord in claimed_chords(state.claims, excluded_key_claims, platform) {
             keys::claim(&ctx, pass.id, chord);
         }
         if state.claims.alt_tap {
@@ -1213,11 +1214,30 @@ fn delete_chords(claims: ToolClaims) -> impl Iterator<Item = Chord> {
 }
 
 /// Every chord `claims` holds from the app's shortcuts.
-fn claimed_chords(claims: ToolClaims, excluded: &[Chord]) -> impl Iterator<Item = Chord> + '_ {
+fn excluded_key_claim(chord: Chord, excluded: &[Chord], platform: craft_keymap::Platform) -> bool {
+    let chord = chord.effective(platform);
+    excluded.iter().any(|excluded| excluded.effective(platform) == chord)
+}
+
+fn claimed_chords(claims: ToolClaims, excluded: &[Chord], platform: craft_keymap::Platform) -> impl Iterator<Item = Chord> + '_ {
     kept_chords()
         .filter(move |_| claims.keyboard)
         .chain(delete_chords(claims))
-        .chain(claims.keys.iter().copied().filter(move |chord| !excluded.contains(chord)))
+        .chain(claims.keys.iter().copied().filter(move |chord| !excluded_key_claim(*chord, excluded, platform)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_claim_exclusions_follow_platform_shortcut_equivalence() {
+        let control = Chord::new(Mods::CTRL, Key::Num2);
+        let command = Chord::new(Mods::CMD, Key::Num2);
+        assert!(excluded_key_claim(control, &[command], craft_keymap::Platform::Windows));
+        assert!(excluded_key_claim(control, &[command], craft_keymap::Platform::Linux));
+        assert!(!excluded_key_claim(control, &[command], craft_keymap::Platform::Mac));
+    }
 }
 
 /// The sample of a press at `pos` taken at `time`: the button the press runs with, and its sample.
@@ -1902,7 +1922,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
     /// canvas body (`KeyUse::session`) has taken the arrows, Enter and Escape it acts on before this runs. The Escape
     /// of the focused canvas reaches the tool once, through the window's intents (`with_canvas_window_intents` offers the
     /// focused document canvas's Escape); one the tool leaves stays the canvas's, for the scopes around it.
-    fn keys(&mut self, ctx: &Context, canvas: Id, rtl: bool, excluded: &[Chord]) {
+    fn keys(&mut self, ctx: &Context, canvas: Id, rtl: bool, excluded: &[Chord], platform: craft_keymap::Platform) {
         keys::with_canvas_window_intents(ctx, rtl, |window| {
             let mut taken = self.offer(window, take_nudge);
             taken |= self.offer(window, |intents| intents.take(Intent::Submit).then_some(ToolKey::Submit));
@@ -1942,7 +1962,13 @@ impl<'a, 't: 'a> Run<'a, 't> {
                 }
             }
         }
-        for chord in claims.keys.iter().copied().filter(|chord| !excluded.contains(chord)).filter(|chord| keys::take_claimed(ctx, canvas, *chord)) {
+        for chord in claims
+            .keys
+            .iter()
+            .copied()
+            .filter(|chord| !excluded_key_claim(*chord, excluded, platform))
+            .filter(|chord| keys::take_claimed(ctx, canvas, *chord))
+        {
             let kept = ToolKey::Kept(chord);
             if self.call(None, |tool, cx| tool.key(&kept, cx)) {
                 self.response.took_key = Some(kept);
