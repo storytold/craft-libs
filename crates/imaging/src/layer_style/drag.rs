@@ -1,4 +1,5 @@
-//! The drags on the image: moving a Drop Shadow or Inner Shadow (#5701), and a Gradient Overlay's offset.
+//! The drags on the image: moving a Drop Shadow or Inner Shadow (#5701), a Gradient Overlay's offset and a Pattern
+//! Overlay's phase.
 
 use super::model::{EffectId, StyleValue};
 
@@ -104,6 +105,45 @@ impl GradientOffsetDrag {
     }
 
     /// The offset the drag started from.
+    pub(super) fn origin(&self) -> [f64; 2] {
+        self.origin
+    }
+
+    /// The effect instance the drag moves.
+    pub fn instance(&self) -> EffectId {
+        self.instance
+    }
+}
+
+/// A Pattern Overlay phase drag in progress: the effect instance, the phase it started from and the
+/// pointer's travel when it started.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PatternPhaseDrag {
+    instance: EffectId,
+    origin: [f64; 2],
+    base: [f64; 2],
+}
+
+impl PatternPhaseDrag {
+    /// A drag on `instance` from the shown phase `origin`, begun when the pointer's travel since the
+    /// press was `base` (zero at the press; the travel so far when the drag moves to another instance
+    /// mid-press, so the phase does not jump).
+    pub fn begin(instance: EffectId, origin: [f64; 2], base: [f64; 2]) -> Self {
+        PatternPhaseDrag { instance, origin, base }
+    }
+
+    /// The phase after the pointer travelled `total` document pixels: the origin plus the travel
+    /// since `base`, pixel for pixel, whether or not the pattern is linked with the layer. A part
+    /// that is not finite is the origin's.
+    pub fn moved(&self, total: [f64; 2]) -> [f64; 2] {
+        let axis = |i: usize| {
+            let v = self.origin[i] + (total[i] - self.base[i]);
+            if v.is_finite() { v } else { self.origin[i] }
+        };
+        [axis(0), axis(1)]
+    }
+
+    /// The phase the drag started from.
     pub(super) fn origin(&self) -> [f64; 2] {
         self.origin
     }
