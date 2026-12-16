@@ -1276,11 +1276,11 @@ impl StackDialog for ColorPickerDialog {
                 }
             });
         let after = held.same().copied();
-        if after != self.current && after.is_some_and(|picked| picked.model.as_ref().is_some_and(|model| model.model == "cmyk")) {
-            self.cmyk_edited = true;
-        }
         let constrained = after.and_then(|picked| self.constrain_color(picked));
         if after.is_none() || constrained.is_some() {
+            if constrained != self.current && constrained.is_some_and(|picked| picked.model.as_ref().is_some_and(|model| model.model == "cmyk")) {
+                self.cmyk_edited = true;
+            }
             // A swatch click names the swatch; any other change to the colour leaves it picked from no swatch.
             if clicked.is_some() {
                 self.picked_swatch = clicked;
