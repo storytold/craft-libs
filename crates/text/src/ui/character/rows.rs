@@ -108,6 +108,16 @@ pub(crate) enum RowMode {
     Bar,
 }
 
+/// How [`Lengths::row_output`] shows a length field besides its row, key, decimals and mode.
+#[derive(Default)]
+pub(super) struct RowLook {
+    /// The presets preview on hover.
+    pub(super) preview: bool,
+    /// The field holds no number and reads this word in parentheses, "(Auto)" (an automatic leading over several font
+    /// sizes), as [`Lengths::row_shown`] shows it.
+    pub(super) auto: Option<Label>,
+}
+
 impl Lengths<'_> {
     /// `field` with the rows' edit target, when one is set.
     fn targeted<'a, V: NumberValue + 'static>(&self, field: NumberField<'a, V>) -> NumberField<'a, V> {
@@ -175,15 +185,15 @@ impl Lengths<'_> {
         mode: RowMode,
         auto: Option<Label>,
     ) -> (EditEvents<Option<f64>>, Option<NumberPick>, RowAlerts) {
-        let Some(out) = self.row_output(ui, spec, key, decimals, mode, false, auto) else { return Default::default() };
+        let Some(out) = self.row_output(ui, spec, key, decimals, mode, RowLook { preview: false, auto }) else { return Default::default() };
         let alerts = RowAlerts { out_of_range: at_decimals(out.out_of_range, decimals), invalid_entry: at_decimals(out.invalid_entry, decimals) };
         (out.edit.events, out.preset, alerts)
     }
 
     /// Shows a length field whose host also needs its preview and identity, besides the edit: the field as
     /// [`row_keyed_alert`](Self::row_keyed_alert) draws it for `key`, `decimals` and `mode`, its presets previewing
-    /// on hover with `preview`; with an `auto` word it reads as [`row_shown`](Self::row_shown). Its reports keep the
-    /// unit's ends; [`at_decimals`] words them at `decimals`.
+    /// on hover with `look.preview`; with a `look.auto` word it reads as [`row_shown`](Self::row_shown). Its reports
+    /// keep the unit's ends; [`at_decimals`] words them at `decimals`.
     pub(super) fn row_output(
         &self,
         ui: &mut Ui,
@@ -191,9 +201,9 @@ impl Lengths<'_> {
         key: Option<DocKey>,
         decimals: Option<usize>,
         mode: RowMode,
-        preview: bool,
-        auto: Option<Label>,
+        look: RowLook,
     ) -> Option<NumberOutput> {
+        let RowLook { preview, auto } = look;
         let LengthRow { label, side, value, range, presets, disabled } = spec;
         let points = if auto.is_some() { Mixed::Same(None) } else { value.map_or(Mixed::Mixed, |value| Mixed::Same(Some(f64::from(value)))) };
         let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {

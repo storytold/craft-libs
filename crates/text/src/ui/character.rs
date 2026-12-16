@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use crate::ui::length::{DocUnit, fraction_decimals};
 use crate::ui::type_options::{TextAntiAlias, TypeOptionWords};
-use craft_behavior::{ColumnWidth, EditEvent, IconId, Mixed, Preview};
+use craft_behavior::{ColumnWidth, EditEvent, IconId, Preview};
 use craft_theme::{Rgba, Srgba};
 use craft_ui::choice::Swatch;
 use craft_ui::contract::Bind;
@@ -47,8 +47,9 @@ pub use paragraph_dialog::{
     ParagraphPreview, ParagraphPreviewStyle, ParagraphTab, SpacingKind, SpecialIndent,
 };
 use rows::{
-    LengthRow, Lengths, PlainRow, RowMode, Toggle, agree, at_decimals, dressed_select_row, family_field_keyed, font_height_entries, hidden_side,
-    leading_events, leading_menu, mark, mixed, number_change, number_presets, plain, refused, select_row, size_menu, string_entries, toggle_row,
+    LengthRow, Lengths, PlainRow, RowLook, RowMode, Toggle, agree, at_decimals, dressed_select_row, family_field_keyed, font_height_entries,
+    hidden_side, leading_events, leading_menu, mark, mixed, number_change, number_presets, plain, refused, select_row, size_menu, string_entries,
+    toggle_row,
 };
 pub use style_options::{
     STYLE_COLOR_KEY, StyleAttribute, StyleOptionValues, StyleOptionsChange, TextStyleOptions, TextStyleOptionsOutput, TextStyleOptionsWords,
@@ -1336,7 +1337,14 @@ impl<'a> CharacterControls<'a> {
                             disabled: None,
                         };
                         let mode = if strict_size { RowMode::StrictPanel } else { RowMode::Panel };
-                        if let Some(out) = lengths.row_output(ui, size, Some(keys::SIZE), size_decimals, mode, self.preview_font_choices, None) {
+                        if let Some(out) = lengths.row_output(
+                            ui,
+                            size,
+                            Some(keys::SIZE),
+                            size_decimals,
+                            mode,
+                            RowLook { preview: self.preview_font_choices, auto: None },
+                        ) {
                             size_picker = Some(out.edit.response.id);
                             preview_size = match out.preset_preview {
                                 Preview::Shows(NumberPick::Number(points)) => Preview::Shows(points as f32),
