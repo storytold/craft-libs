@@ -197,6 +197,70 @@ fn track_stack_name_above(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     )
 }
 
+/// The members of the groups story's open and folded groups.
+const OPEN_GROUP: [TrackId; 2] = [TrackId(2), TrackId(3)];
+const FOLDED_GROUP: [TrackId; 2] = [TrackId(4), TrackId(5)];
+
+/// Track groups (`TrackGroup`): an open group, its header row (fold disclosure, name, mute) in the group's colour
+/// before its two tracks, and a folded group whose tracks have no row, its header row's lane showing where their clips
+/// lie. A press on a disclosure folds or opens its group.
+#[story(TrackStack<'static>, covers = [], drive = Drive::Never, title = "Track groups")]
+fn track_stack_groups(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let folded = data.value("groupsFolded", [false, true]);
+    let tracks: Vec<TrackInfo<'_>> = ["Lead", "Kick", "Snare", "Pad", "Strings", "Bass"]
+        .into_iter()
+        .enumerate()
+        .map(|(at, name)| TrackInfo {
+            kind: TrackKind::Audio,
+            targeted: None,
+            sync_lock: None,
+            locked: None,
+            muted: Some(false),
+            ..track(at as u64 + 1, name)
+        })
+        .collect();
+    let spans = [
+        crate::time::TimeRange::new(Tick::ZERO, Tick::from_seconds_f64(4.0)),
+        crate::time::TimeRange::new(Tick::from_seconds_f64(6.0), Tick::from_seconds_f64(3.0)),
+    ];
+    let groups = [
+        super::TrackGroup::new(TrackId(100), "Drums", &OPEN_GROUP).custom([214, 96, 64]).muted(false).folded(folded[0]),
+        super::TrackGroup::new(TrackId(101), "Keys", &FOLDED_GROUP).custom([96, 140, 214]).muted(true).folded(folded[1]).overview(&spans),
+    ];
+    let header = HeaderColumns::measure(ui, &tracks, None, 0.0);
+    let words = Env::of(ui).words::<crate::ui::view::TimelineWords>();
+    let source = Tracks::new(&tracks).groups(&groups);
+    let none: [crate::model::ClipInfo<'_>; 0] = [];
+    let mut view = TimeView::new(Tick::ZERO, CURSOR_POINTS_PER_SECOND);
+    let shown =
+        TimelineView::new("Time", Bind::bound(&mut view), TimeFormat::timecode(FrameRate::FPS_29_97), Tick::from_seconds_f64(CURSOR_END_SECONDS))
+            .header_extent(header.extent())
+            .show(ui, |ui, _| {
+                TrackStack::new("Tracks", &header, &words).tracks(&tracks).groups(&groups).show_items(ui, &source, &mut |key, icx| {
+                    if let Some(group) = super::TrackGroup::find(&groups, *key) {
+                        return TrackRow::group(group, icx.cells().to_vec());
+                    }
+                    let at = tracks.iter().position(|t| t.id == *key).unwrap_or(0);
+                    TrackRow::new(&tracks[at], icx.cells().to_vec(), crate::ui::clips::ClipLane::new(&none), false, false)
+                })
+            });
+    let Some(out) = shown.inner else { return shown.output.into() };
+    let mut fold = None;
+    for event in &out.events {
+        if let CollectionEvent::Item(key, row) = event
+            && row.group == Some(super::GroupAction::Fold)
+        {
+            fold = groups.iter().position(|group| group.key() == *key);
+        }
+    }
+    if let Some(at) = fold {
+        folded[at] = !folded[at];
+    }
+    let mut facts = StoryOutput::from(out);
+    facts.clicked |= fold.is_some();
+    facts
+}
+
 /// The view's zoom for the cursor story: a beat of the stories' meter is a cell wide enough to ring.
 const CURSOR_POINTS_PER_SECOND: f64 = 96.0;
 /// The cursor story's sequence end, in seconds.

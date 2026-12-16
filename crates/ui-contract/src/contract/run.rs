@@ -1148,6 +1148,28 @@ fn refresh_text_target(
     changed_target
 }
 
+/// Registers the wheel taker of a component that is not inert. Body and collection hooks register their scroll takers
+/// with the final clip. A body root that senses the wheel itself (a canvas) also registers here. A collection that
+/// senses the wheel itself registers with its own notch in the item hook.
+fn register_own_wheel(e: &mut dyn ErasedPass<'_>, ui: &mut Ui, env: &Env, facts: &TypeFacts, (id, rect): (Id, Rect), own: Sense) {
+    let registers = match e.shape() {
+        ShapeKind::Leaf => true,
+        ShapeKind::Body => own.intersects(Sense::WHEEL | Sense::WHEEL_X),
+        ShapeKind::Item => !own.intersects(Sense::WHEELS),
+    };
+    if !registers {
+        return;
+    }
+    // A component gated on modifiers (`Component::wheel_gate`) registers a taker the service passes over without them.
+    let gate = e.wheel_gate();
+    let sensed = craft_behavior::WheelTaker::for_sense(id, rect, own).map(|taker| taker.notch(e.wheel_notch())).map(|taker| match gate {
+        Some((mods, shares)) if shares.is_empty() => taker.only_with(mods),
+        Some((mods, shares)) => taker.only_with_on(mods, shares),
+        None => taker,
+    });
+    steps::register_wheel(ui, sensed, e.bound().0 && !facts.binds_view, facts.text(), env.wheel, env.wheel_area);
+}
+
 /// Steps 6 to 8b: place, parts, sense and the text part. `None` when the pass stops before 8b: a sizing pass, or an
 /// inert component.
 // Kept out of the recursive frame above it: opt-level 2 inlines it there, so its locals stay on the stack while children run.
@@ -1331,23 +1353,8 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     if !p.explicitly_inert {
         e.sensed();
     }
-    // Body and collection hooks register their scroll takers with the final clip. A body root that senses the wheel
-    // itself (a canvas) also registers here. A collection that senses the wheel itself registers with its own notch
-    // in the item hook.
-    let registers = match e.shape() {
-        ShapeKind::Leaf => true,
-        ShapeKind::Body => own.intersects(Sense::WHEEL | Sense::WHEEL_X),
-        ShapeKind::Item => !own.intersects(Sense::WHEELS),
-    };
-    if !inert && registers {
-        // A component gated on modifiers (`Component::wheel_gate`) registers a taker the service passes over without them.
-        let gate = e.wheel_gate();
-        let sensed = craft_behavior::WheelTaker::for_sense(id, rect, own).map(|taker| taker.notch(e.wheel_notch())).map(|taker| match gate {
-            Some((mods, shares)) if shares.is_empty() => taker.only_with(mods),
-            Some((mods, shares)) => taker.only_with_on(mods, shares),
-            None => taker,
-        });
-        steps::register_wheel(ui, sensed, e.bound().0 && !facts.binds_view, facts.text(), env.wheel, env.wheel_area);
+    if !inert {
+        register_own_wheel(e, ui, env, facts, (id, rect), own);
     }
     if inert {
         if node {

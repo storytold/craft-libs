@@ -18,7 +18,7 @@ use super::{DragEvent, LabelPalette, label_palette};
 use crate::clips::ClipEdit;
 use crate::markers::Srgb8;
 use crate::model::{ActionId, ActionKind, ClipId, EditPointInfo, TrackAction, TrackId, TrackInfo, TrackKind};
-use crate::time::Tick;
+use crate::time::{Tick, TimeRange};
 use craft_behavior::{
     CancelReason, ColumnKey, ColumnWidth, CursorIcon, DisplayOrder, EditEvent, EditEvents, GestureId, Granularity, HitLevel, HitPriority, IconId,
     Intent, ItemSource, MarqueeSelect, Metrics, Mixed, NavMove, PartKey, PressPhase, Proposal, ScrollPos, Selection, SelectionChange, Sense,
@@ -32,8 +32,10 @@ use craft_ui::contract::{
     ContainerProps, ContentAlign, Cx, Edit as _, Focus as _, ItemKeys, ItemOutput, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _, Props,
     Remember as _, Role, RowToggle, Scroll, ScrollAnchor, SelectMode, Show as _, Sizing, SpaceAction, ToggleColumn, WordSetCx as _, put_toggle_names,
 };
+use craft_ui::controls::disclosure::Disclosure;
 use craft_ui::display::Text;
 use craft_ui::primitives::{IconSpec, PaintShape, RectSide, RuleKind, TextRun};
+use craft_ui::runtime::access::PopupKind;
 use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::{Env, Label};
@@ -79,6 +81,10 @@ const SWITCH: PartKey = PartKey::new("switch");
 /// A host header button, at its place in the track's own `actions`: the row's parts, events, faces and nodes all
 /// number them so, through [`TrackRow::action_cells`].
 const ACTION: PartKey = PartKey::new("action");
+/// A group header row's fold disclosure.
+const GROUP_FOLD: PartKey = PartKey::new("groupFold");
+/// A group header row's name: a click opens the group's menu.
+const GROUP_NAME: PartKey = PartKey::new("groupName");
 
 /// How a switch's face shows.
 #[derive(Clone, Copy)]
@@ -595,42 +601,182 @@ fn switch_of(track: &TrackInfo<'_>, column: &ColumnKey) -> Option<bool> {
     }
 }
 
-/// The tracks of a pane as a collection source: keyed by track.
+/// A run of tracks under a header row: a fold disclosure, the group's name (its menu) and, in a stack with a `MUTE`
+/// column, its mute switch, in the group's colour. Folded, its tracks are not laid out and the header row's lane shows
+/// where their clips lie.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct TrackGroup<'a> {
+    tracks: &'a [TrackId],
+    folded: bool,
+    overview: &'a [TimeRange],
+    /// The header row as a track: its key, its name, its mute switch and its colour, so the row reads them as a
+    /// track row reads its own.
+    info: TrackInfo<'a>,
+}
+
+impl<'a> TrackGroup<'a> {
+    /// A group named `name` of `tracks`; its header row is the stack row `key`, a [`TrackId`] no track of the stack
+    /// uses. The header row stands before the first of `tracks` in the stack's order.
+    pub fn new(key: TrackId, name: &'a str, tracks: &'a [TrackId]) -> Self {
+        let info = TrackInfo {
+            id: key,
+            kind: TrackKind::Other,
+            name,
+            height: None,
+            depth: 0,
+            label: None,
+            locked: None,
+            targeted: None,
+            sync_lock: None,
+            enabled: None,
+            muted: None,
+            solo: None,
+            source_patch: None,
+            actions: &[],
+            detail: None,
+            custom: None,
+        };
+        TrackGroup { tracks, folded: false, overview: &[], info }
+    }
+
+    /// Folded, the group's tracks are not laid out: no row, no cell cursor, no drop.
+    #[must_use]
+    pub fn folded(mut self, folded: bool) -> Self {
+        self.folded = folded;
+        self
+    }
+
+    /// The state of the header row's mute switch, shown in a stack with a `MUTE` column. A click on it arrives as the
+    /// collection's `Toggle` on the header row's key, as a track's does.
+    #[must_use]
+    pub fn muted(mut self, muted: bool) -> Self {
+        self.info.muted = Some(muted);
+        self
+    }
+
+    /// The group's colour: the header row's strip and tint, and its overview while folded.
+    #[must_use]
+    pub fn custom(mut self, colour: Srgb8) -> Self {
+        self.info.custom = Some(colour);
+        self
+    }
+
+    /// Where the clips of the group's tracks lie, which the header row's lane shows while the group is folded.
+    #[must_use]
+    pub fn overview(mut self, spans: &'a [TimeRange]) -> Self {
+        self.overview = spans;
+        self
+    }
+
+    /// The header row's key.
+    pub fn key(&self) -> TrackId {
+        self.info.id
+    }
+
+    /// Whether the group is folded.
+    pub fn is_folded(&self) -> bool {
+        self.folded
+    }
+
+    /// The group of `groups` whose header row is `key`: a host's row closure builds [`TrackRow::group`] for it.
+    pub fn find<'g>(groups: &'g [TrackGroup<'a>], key: TrackId) -> Option<&'g TrackGroup<'a>> {
+        groups.iter().find(|group| group.info.id == key)
+    }
+}
+
+/// A row of a [`Tracks`] source: a track or a group's header row, by its place in its slice.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Entry {
+    Track(usize),
+    Group(usize),
+}
+
+/// The rows of `tracks` under `groups`, top to bottom: a group's header row before the first of its tracks, and no
+/// row for a folded group's tracks.
+fn entries(tracks: &[TrackInfo<'_>], groups: &[TrackGroup<'_>]) -> Vec<Entry> {
+    let mut entries = Vec::with_capacity(tracks.len() + groups.len());
+    let mut headed = vec![false; groups.len()];
+    for (at, track) in tracks.iter().enumerate() {
+        if let Some(group) = groups.iter().position(|group| group.tracks.contains(&track.id)) {
+            if !headed[group] {
+                headed[group] = true;
+                entries.push(Entry::Group(group));
+            }
+            if groups[group].folded {
+                continue;
+            }
+        }
+        entries.push(Entry::Track(at));
+    }
+    entries
+}
+
+/// The tracks of a pane as a collection source: keyed by track, and by each group's header key.
 #[non_exhaustive]
 pub struct Tracks<'a> {
     /// The tracks, top to bottom.
     pub tracks: &'a [TrackInfo<'a>],
+    groups: &'a [TrackGroup<'a>],
+    entries: Vec<Entry>,
 }
 
 impl<'a> Tracks<'a> {
     /// The source over `tracks`.
     pub fn new(tracks: &'a [TrackInfo<'a>]) -> Self {
-        Tracks { tracks }
+        Tracks { tracks, groups: &[], entries: (0..tracks.len()).map(Entry::Track).collect() }
+    }
+
+    /// The tracks under `groups`: a header row before each group's first track, and no row for a folded group's
+    /// tracks. The stack takes the same groups ([`TrackStack::groups`]).
+    #[must_use]
+    pub fn groups(mut self, groups: &'a [TrackGroup<'a>]) -> Self {
+        self.groups = groups;
+        self.entries = entries(self.tracks, groups);
+        self
+    }
+
+    /// The track or header row at `at`, as a track.
+    fn info(&self, at: usize) -> &TrackInfo<'a> {
+        match self.entries[at] {
+            Entry::Track(track) => &self.tracks[track],
+            Entry::Group(group) => &self.groups[group].info,
+        }
     }
 }
 
 impl DisplayOrder<TrackId> for Tracks<'_> {
     fn len(&self) -> usize {
-        self.tracks.len()
+        self.entries.len()
     }
 
     fn key(&self, at: usize) -> TrackId {
-        self.tracks[at].id
+        self.info(at).id
     }
 
     fn text(&self, at: usize) -> Option<std::borrow::Cow<'_, str>> {
-        Some(std::borrow::Cow::Borrowed(self.tracks[at].name))
+        Some(std::borrow::Cow::Borrowed(self.info(at).name))
     }
 }
 
 impl ItemSource<TrackId> for Tracks<'_> {
     fn toggled(&self, at: usize, column: &ColumnKey) -> bool {
-        switch_of(&self.tracks[at], column).unwrap_or(false)
+        switch_of(self.info(at), column).unwrap_or(false)
     }
 
     fn toggle_enabled(&self, at: usize, column: &ColumnKey) -> bool {
-        switch_of(&self.tracks[at], column).is_some()
+        switch_of(self.info(at), column).is_some()
     }
+}
+
+/// What a group's header row reported, in [`TrackEvent::group`] on the header row's key.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum GroupAction {
+    /// The fold disclosure was pressed (a click, or Enter or Space on it).
+    Fold,
+    /// The name was clicked (or Enter, the Menu key or Shift+F10 on it): the host opens the group's menu from this rect.
+    Menu(Rect),
 }
 
 impl TrackEvent {
@@ -717,6 +863,8 @@ pub struct TrackEvent {
     pub marquee: Option<MarqueeSelect<ClipId>>,
     /// The marquee was released in this pass.
     pub marquee_ended: bool,
+    /// What a group's header row ([`TrackRow::group`]) reported, on the header row's key.
+    pub group: Option<GroupAction>,
 }
 
 /// The pointer of a clip move drag over the row that holds the dragged clips: the panel works the track change out
@@ -747,8 +895,10 @@ pub struct TrackStack<'a> {
     #[container]
     props: ContainerProps,
     items: CollectionProps,
-    /// The kind and own height of each track, in order.
-    heights: Vec<(TrackKind, Option<f32>)>,
+    /// The id, kind and own height of each track, in order.
+    tracks: Vec<(TrackId, TrackKind, Option<f32>)>,
+    /// Each group's header key, its tracks and whether it is folded.
+    groups: Vec<(TrackId, Vec<TrackId>, bool)>,
     /// The vertical scroll the host binds.
     #[prop]
     scroll: Option<Bind<'a, ScrollPos>>,
@@ -762,8 +912,6 @@ pub struct TrackStack<'a> {
     /// `AltWheel::Pane` each row takes the Alt wheel as its height steps (`TrackEvent::height_steps`); under
     /// `AltWheel::Zoom`, also outside a view, the rows leave it to the view's zoom.
     alt_wheel: AltWheel,
-    /// The tracks' ids, top to bottom: the rows the cursor steps through.
-    rows: Vec<TrackId>,
     /// Where the cursor stands after this pass's keys, for the rows to paint; `None` while it is off.
     shown: Option<(Tick, TrackId)>,
     /// The stack shows its focus ring: the rows ring the cursor's cell only then, as every component's ring shows.
@@ -813,11 +961,11 @@ impl<'a> TrackStack<'a> {
             // Space is the app's (a transport's play), as it is on a timeline's lanes: the stack picks and activates
             // nothing with it.
             items: CollectionProps::new().select(SelectMode::None).columns(columns).header(false).item_keys(ItemKeys::Owner).space(SpaceAction::None),
-            heights: Vec::new(),
+            tracks: Vec::new(),
+            groups: Vec::new(),
             scroll: None,
             cursor: None,
             alt_wheel: AltWheel::Zoom,
-            rows: Vec::new(),
             shown: None,
             ringed: false,
             activated: None,
@@ -875,14 +1023,28 @@ impl<'a> TrackStack<'a> {
     /// The tracks the rows show: their heights follow the kind and the own height of each.
     #[must_use]
     pub fn tracks(mut self, tracks: &[TrackInfo<'_>]) -> Self {
-        self.heights = tracks.iter().map(|track| (track.kind, track.height)).collect();
-        self.rows = tracks.iter().map(|track| track.id).collect();
+        self.tracks = tracks.iter().map(|track| (track.id, track.kind, track.height)).collect();
         self
+    }
+
+    /// The groups of the tracks, as the source has them ([`Tracks::groups`]): each header row stands one track's least
+    /// height, and the cell cursor steps over the header rows and the folded groups' tracks.
+    #[must_use]
+    pub fn groups(mut self, groups: &[TrackGroup<'_>]) -> Self {
+        self.groups = groups.iter().map(|group| (group.key(), group.tracks.to_vec(), group.folded)).collect();
+        self
+    }
+
+    /// The rows the cell cursor steps through, top to bottom: the tracks not in a folded group.
+    fn cursor_rows(&self) -> Vec<TrackId> {
+        let folded = |id: &TrackId| self.groups.iter().any(|(_, tracks, folded)| *folded && tracks.contains(id));
+        self.tracks.iter().map(|(id, _, _)| *id).filter(|id| !folded(id)).collect()
     }
 
     /// Moves the cell cursor by this pass's keys and notes an Enter or Insert on it. Only this pass's intents are read,
     /// so a second pass of one frame, which gets no key input, moves nothing.
     fn run_cursor(&mut self, cx: &mut Cx<'_, Self>) {
+        let rows = self.cursor_rows();
         let Some(cursor) = self.cursor.as_mut() else { return };
         let Some(divisions) = time_divisions(&cx.env).filter(|_| time_keys(&cx.env) == TimeKeys::Cells) else { return };
         let Some(Mixed::Same(start)) = cursor.reborrow().read(cx) else { return };
@@ -902,7 +1064,7 @@ impl<'a> TrackStack<'a> {
                 (NavMove::Up, _) => CellMove::Up,
                 _ => CellMove::Down,
             };
-            (at, row) = cell_cursor::step(at, row, step, &*divisions, &self.rows);
+            (at, row) = cell_cursor::step(at, row, step, &*divisions, &rows);
         }
         let entered = cx.activation().is_some_and(|activation| activation.by_key) || cx.intents().take(Intent::Activate);
         let inserted = cx.intents().take_release(Key::Insert).is_some();
@@ -913,7 +1075,8 @@ impl<'a> TrackStack<'a> {
         }
         self.shown = Some((at, row));
         self.ringed = cx.focus_visible();
-        if entered || inserted {
+        // A cursor the host left on a folded group's track activates nothing there.
+        if (entered || inserted) && rows.contains(&row) {
             self.activated = Some((at, row));
         }
     }
@@ -970,7 +1133,8 @@ impl Component for TrackStack<'_> {
 /// The tracks' source with the heights the tokens resolve.
 struct Heights<'s> {
     source: &'s dyn ItemSource<TrackId>,
-    heights: Vec<f32>,
+    /// By row; `None` for a key the stack was not given.
+    heights: Vec<Option<f32>>,
 }
 
 impl DisplayOrder<TrackId> for Heights<'_> {
@@ -985,7 +1149,7 @@ impl DisplayOrder<TrackId> for Heights<'_> {
 
 impl ItemSource<TrackId> for Heights<'_> {
     fn size_hint(&self, at: usize) -> SizeHint {
-        self.heights.get(at).map_or(SizeHint::Auto, |height| SizeHint::Height(*height))
+        self.heights.get(at).copied().flatten().map_or(SizeHint::Auto, SizeHint::Height)
     }
 }
 
@@ -1001,9 +1165,16 @@ impl Collection for TrackStack<'_> {
     }
 
     /// The column widths come from the specs; a row is as tall as its track says.
+    /// A group's header row is one track's least height.
     fn item_layout(&self, source: &dyn ItemSource<TrackId>, width: f32, cx: &StyleCx<'_>) -> SpanLayout {
         let sizes = TrackSizes::of(cx.tokens);
-        let heights = self.heights.iter().map(|(kind, own)| sizes.height(*kind, *own)).collect();
+        let by_key: std::collections::HashMap<TrackId, f32> = self
+            .tracks
+            .iter()
+            .map(|(id, kind, own)| (*id, sizes.height(*kind, *own)))
+            .chain(self.groups.iter().map(|(key, _, _)| (*key, sizes.least)))
+            .collect();
+        let heights = (0..source.len()).map(|at| by_key.get(&source.key(at)).copied()).collect();
         SpanLayout::sized(&Heights { source, heights }, width, cx.control().height)
     }
 
@@ -1087,6 +1258,8 @@ pub struct TrackRow<'r> {
     alt_pane: bool,
     /// The time of the cell cursor when it stands on this row; the stack sets it (`dress`).
     cursor: Option<Tick>,
+    /// The group whose header row this is ([`TrackRow::group`]); `track` is then its header as a track.
+    group: Option<&'r TrackGroup<'r>>,
     event: TrackEvent,
 }
 
@@ -1106,10 +1279,19 @@ impl<'r> TrackRow<'r> {
             name_above: None,
             alt_pane: false,
             cursor: None,
+            group: None,
             event: TrackEvent::default(),
         }
         .label(track.name.to_owned())
         .ltr_axis()
+    }
+
+    /// The header row of `group` in `cells`, the rects the item context lists: the row the host's row closure returns
+    /// for a key [`TrackGroup::find`] knows. Its fold disclosure (`<row key>.fold`) and name (`<row key>.name`) are
+    /// focusable parts of the row, as a track's name and buttons are, and report in [`TrackEvent::group`]; its mute
+    /// is the `MUTE` column's toggle cell; folded, its lane shows the group's overview.
+    pub fn group(group: &'r TrackGroup<'r>, cells: Vec<(ColumnKey, Rect)>) -> Self {
+        TrackRow { group: Some(group), ..TrackRow::new(&group.info, cells, ClipLane::new(&[]), false, false) }
     }
 
     /// The row next to the divider between the panes. Its bottom edge sits in the row just above the divider's hit
@@ -1304,9 +1486,6 @@ impl Component for TrackRow<'_> {
             words.track_expand.fill(&[("track", self.track.name)]),
             words.track_rename.fill(&[("track", self.track.name)]),
         );
-        if let Some(strip) = self.cell(&STRIP) {
-            cx.part(LABEL, strip).sense(Sense::CLICK).pointer_only("the track's context menu sets its colour label").tooltip(color_hint);
-        }
         // The detail line shows when the row holds two header lines, each a short track high; a one-line row keeps the
         // name alone, centred. The name, the switches and the buttons share the first line; under the labelled layout
         // the switches up to the targeting one stand the row's height instead.
@@ -1317,6 +1496,14 @@ impl Component for TrackRow<'_> {
         self.name_above = (layout == HeaderLayout::NameAbove).then(|| self.row().height() >= 2.0 * line);
         self.two_lines = self.name_above.is_none() && self.track.detail.is_some() && self.cell(&NAME).is_some_and(|name| name.height() >= 2.0 * line);
         let labelled = layout == HeaderLayout::LabelTarget;
+        if let Some(group) = self.group {
+            self.group_parts(group, cx);
+            self.switch_parts(cx, labelled, line);
+            return;
+        }
+        if let Some(strip) = self.cell(&STRIP) {
+            cx.part(LABEL, strip).sense(Sense::CLICK).pointer_only("the track's context menu sets its colour label").tooltip(color_hint);
+        }
         if let Some(name) = self.cell(&NAME) {
             // Under the labelled layout the detail line under the switches is the header's too.
             let detail = self.label_detail(line, cx.style.pad, cx.flow.is_rtl()).filter(|_| labelled);
@@ -1336,58 +1523,8 @@ impl Component for TrackRow<'_> {
                 .priority(HitPriority::new(HitLevel::Body, 1))
                 .tooltip(rename_hint);
         }
-        let faces = HeaderFaces::of(cx.tokens, cx.env.get::<TimelineLook>());
-        let side = faces.side;
-        let lettered = cx.env.get::<SwitchFaces>() == SwitchFaces::Letters;
-        let target_at = SWITCHES.iter().position(|(column, _)| *column == TARGET);
-        // Each shown switch says what it does (L-196); the collection's node for its cell is hinted by that tooltip.
-        let words = cx.words::<TimelineWords>();
-        let hints: Vec<String> = SWITCHES
-            .iter()
-            .map(|(key, _)| words.track_switch_hint.fill(&[("switch", switch_name(&words, key).as_str()), ("track", self.track.name)]))
-            .collect();
-        let item = cx.resolved.id;
-        let toggles = SWITCHES
-            .iter()
-            .filter(|(key, _)| self.cell(key).is_some())
-            .map(|(key, _)| RowToggle {
-                column: key.clone(),
-                name: String::new(),
-                mixed: false,
-                check_box: false,
-                cell: item,
-                key: None,
-                tipped: self.switch(key).is_some(),
-            })
-            .collect();
-        put_toggle_names(cx.ui.ctx(), item, toggles);
-        for ((at, (key, look)), hint) in SWITCHES.iter().enumerate().zip(hints) {
-            let (Some(cell), Some(on)) = (self.cell(key), self.switch(key)) else { continue };
-            let cell = if labelled && Some(at) <= target_at { cell } else { self.button_line(cell, line) };
-            // A switch without a face (an open lock on a short row) still takes the cell's clicks, so it still says
-            // what a click there does.
-            if !self.shows_switch(key) {
-                let _ = cx.part(SWITCH.at(at as u64), cell).tooltip(hint);
-                continue;
-            }
-            let text = matches!(look, SwitchFace::Text) || (lettered && switch_meaning(key).is_some());
-            // The source's name and a lettered switch need the cell's width (measured for them); an icon sits in a
-            // square. The labelled targeting switch and source patch are tiles the row's height, clear of the row's rule.
-            let face = if labelled && (*key == TARGET || *key == SOURCE_PATCH) {
-                cell.shrink2(Vec2::new(0.0, cx.tokens.space.gap.tight))
-            } else if text && faces.video && switch_meaning(key).is_some() {
-                // A video editor's lettered Mute and Solo stand at the glyph faces' pitch, their tiles as wide as the
-                // cell leaves with the tight gap each side, so the letter shows whole and the tiles stand apart.
-                let width = (cell.width() - 2.0 * cx.tokens.space.gap.tight).max(side);
-                Rect::from_center_size(cell.center(), Vec2::new(width, side)).intersect(cell)
-            } else if text {
-                Rect::from_center_size(cell.center(), Vec2::new(cell.width(), side)).intersect(cell)
-            } else {
-                Self::face_in(cell, side)
-            };
-            let flags = if on { Flags::CHECKED } else { Flags::empty() };
-            let _ = cx.part(SWITCH.at(at as u64), face).flags(flags).tooltip(hint);
-        }
+        self.switch_parts(cx, labelled, line);
+        let side = HeaderFaces::of(cx.tokens, cx.env.get::<TimelineLook>()).side;
         for (at, action, cell) in self.action_cells() {
             let flags = if action.on == Some(true) { Flags::CHECKED } else { Flags::empty() };
             cx.part(ACTION.at(at), Self::face_in(self.button_line(cell, line), side))
@@ -1421,6 +1558,10 @@ impl Component for TrackRow<'_> {
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        if let Some(group) = self.group {
+            self.group_access(group, access, cx);
+            return;
+        }
         let words = cx.words::<TimelineWords>();
         for (part, template) in [(EDGE_BOTTOM, &words.track_height), (EDGE_TOP, &words.track_height_top)] {
             if part == EDGE_TOP && !self.top_edge {
@@ -1465,6 +1606,10 @@ impl Component for TrackRow<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if self.group.is_some() {
+            self.group_update(cx);
+            return;
+        }
         let sizes = cx.style.sizes;
         let height = sizes.height_of(self.track);
         let sign = if self.above_divider { -1.0 } else { 1.0 };
@@ -1573,6 +1718,10 @@ impl Component for TrackRow<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        if let Some(group) = self.group {
+            self.paint_group(group, ui, cx);
+            return;
+        }
         let style = cx.style;
         let draw = ui.draw();
         let headers = self.headers();
@@ -1644,6 +1793,169 @@ impl TrackRow<'_> {
     /// Whether the track's switch in `column` is on; `None` when the track has no such switch.
     fn switch(&self, column: &ColumnKey) -> Option<bool> {
         switch_of(self.track, column)
+    }
+
+    /// Declares the face part of each switch the track has, and names the row's toggle cells for the collection, in
+    /// the look of the header's layout (`labelled`: [`HeaderLayout::LabelTarget`]); `line` is one header line's height.
+    fn switch_parts(&self, cx: &mut PartsCx<'_, Self>, labelled: bool, line: f32) {
+        let faces = HeaderFaces::of(cx.tokens, cx.env.get::<TimelineLook>());
+        let side = faces.side;
+        let lettered = cx.env.get::<SwitchFaces>() == SwitchFaces::Letters;
+        let target_at = SWITCHES.iter().position(|(column, _)| *column == TARGET);
+        // Each shown switch says what it does (L-196); the collection's node for its cell is hinted by that tooltip.
+        let words = cx.words::<TimelineWords>();
+        let hints: Vec<String> = SWITCHES
+            .iter()
+            .map(|(key, _)| words.track_switch_hint.fill(&[("switch", switch_name(&words, key).as_str()), ("track", self.track.name)]))
+            .collect();
+        let item = cx.resolved.id;
+        let toggles = SWITCHES
+            .iter()
+            .filter(|(key, _)| self.cell(key).is_some())
+            .map(|(key, _)| RowToggle {
+                column: key.clone(),
+                name: String::new(),
+                mixed: false,
+                check_box: false,
+                cell: item,
+                key: None,
+                tipped: self.switch(key).is_some(),
+            })
+            .collect();
+        put_toggle_names(cx.ui.ctx(), item, toggles);
+        for ((at, (key, look)), hint) in SWITCHES.iter().enumerate().zip(hints) {
+            let (Some(cell), Some(on)) = (self.cell(key), self.switch(key)) else { continue };
+            let cell = if labelled && Some(at) <= target_at { cell } else { self.button_line(cell, line) };
+            // A switch without a face (an open lock on a short row) still takes the cell's clicks, so it still says
+            // what a click there does.
+            if !self.shows_switch(key) {
+                let _ = cx.part(SWITCH.at(at as u64), cell).tooltip(hint);
+                continue;
+            }
+            let text = matches!(look, SwitchFace::Text) || (lettered && switch_meaning(key).is_some());
+            // The source's name and a lettered switch need the cell's width (measured for them); an icon sits in a
+            // square. The labelled targeting switch and source patch are tiles the row's height, clear of the row's rule.
+            let face = if labelled && (*key == TARGET || *key == SOURCE_PATCH) {
+                cell.shrink2(Vec2::new(0.0, cx.tokens.space.gap.tight))
+            } else if text && faces.video && switch_meaning(key).is_some() {
+                // A video editor's lettered Mute and Solo stand at the glyph faces' pitch, their tiles as wide as the
+                // cell leaves with the tight gap each side, so the letter shows whole and the tiles stand apart.
+                let width = (cell.width() - 2.0 * cx.tokens.space.gap.tight).max(side);
+                Rect::from_center_size(cell.center(), Vec2::new(width, side)).intersect(cell)
+            } else if text {
+                Rect::from_center_size(cell.center(), Vec2::new(cell.width(), side)).intersect(cell)
+            } else {
+                Self::face_in(cell, side)
+            };
+            let flags = if on { Flags::CHECKED } else { Flags::empty() };
+            let _ = cx.part(SWITCH.at(at as u64), face).flags(flags).tooltip(hint);
+        }
+    }
+
+    /// A group header row's fold disclosure and name: the header cells between the colour strip and the mute switch,
+    /// the disclosure one control wide at their start, the name after it. `None` while the row has no such cells.
+    fn group_places(&self, unit: f32, rtl: bool) -> Option<(Rect, Rect)> {
+        let band = self
+            .cells
+            .iter()
+            .filter(|(key, _)| *key != LANE && *key != STRIP && *key != MUTE && *key != SOLO)
+            .fold(Rect::NOTHING, |all, (_, rect)| all.union(*rect));
+        // A band that runs past the mute switch (a column after it) stops at it.
+        let band = match self.cell(&MUTE) {
+            Some(mute) if !rtl && band.right() > mute.left() && band.left() < mute.left() => band.with_max_x(mute.left()),
+            Some(mute) if rtl && band.left() < mute.right() && band.right() > mute.right() => band.with_min_x(mute.right()),
+            _ => band,
+        };
+        if !band.is_positive() {
+            return None;
+        }
+        let width = unit.min(band.width());
+        Some(if rtl {
+            (band.with_min_x(band.right() - width), band.with_max_x(band.right() - width))
+        } else {
+            (band.with_max_x(band.left() + width), band.with_min_x(band.left() + width))
+        })
+    }
+
+    /// Declares a group header row's fold disclosure and name: focusable parts of the row, as a track's name and
+    /// buttons are, so the keyboard walks them in the row.
+    fn group_parts(&self, group: &TrackGroup<'_>, cx: &mut PartsCx<'_, Self>) {
+        let Some((fold, name)) = self.group_places(cx.style.sizes.unit, cx.flow.is_rtl()) else { return };
+        let words = cx.words::<TimelineWords>();
+        let fold_name = words.group_fold.fill(&[("group", group.info.name)]);
+        let menu_hint = words.group_menu.fill(&[("group", group.info.name)]);
+        cx.part(GROUP_FOLD, fold).sense(Sense::CLICK | Sense::TAKE_FOCUS).focusable().tooltip(fold_name);
+        cx.part(GROUP_NAME, name).sense(Sense::CLICK | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS).focusable().tooltip(menu_hint);
+    }
+
+    /// The nodes of a group header row's fold disclosure (`<row key>.fold`, expanded while open) and name
+    /// (`<row key>.name`, which opens the group's menu).
+    fn group_access(&self, group: &TrackGroup<'_>, access: &mut Access, cx: &Cx<'_, Self>) {
+        if self.group_places(cx.style.sizes.unit, cx.flow.is_rtl()).is_none() {
+            return;
+        }
+        let words = cx.words::<TimelineWords>();
+        let node = access.node(GROUP_FOLD, Role::BUTTON);
+        node.name = Name::Text(words.group_fold.fill(&[("group", group.info.name)]));
+        node.expanded(!group.folded).automation_key("fold");
+        let node = access.node(GROUP_NAME, Role::BUTTON);
+        node.name = Name::Text(group.info.name.to_owned());
+        node.has_popup(PopupKind::Menu).automation_key("name");
+        for (at, (key, _)) in SWITCHES.iter().enumerate() {
+            if self.cell(key).is_some() && self.switch(key).is_some() && self.shows_switch(key) {
+                access.node(SWITCH.at(at as u64), Role::None);
+            }
+        }
+    }
+
+    /// What a group header row's parts reported: a press on the disclosure folds or opens the group, a click or the
+    /// menu key on the name asks for the group's menu.
+    fn group_update(&mut self, cx: &mut Cx<'_, Self>) {
+        if cx.part_activated(GROUP_FOLD).is_some() {
+            self.event.group = Some(GroupAction::Fold);
+        }
+        let Some(rect) = cx.part_if_declared(GROUP_NAME).map(|result| result.rect) else { return };
+        if context_menu(cx, GROUP_NAME).is_some() || cx.part_activated(GROUP_NAME).is_some() {
+            self.event.group = Some(GroupAction::Menu(rect));
+        }
+    }
+
+    /// Paints a group header row: the header in the group's colour with its strip, the disclosure, the name and the
+    /// mute switch; folded, the lane shows where the group's clips lie, in the group's colour.
+    fn paint_group(&self, group: &TrackGroup<'_>, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let style = cx.style;
+        let draw = ui.draw();
+        let headers = self.headers();
+        draw.fill(&PaintShape::Rect(headers, CornerRadius::ZERO), style.header_fill);
+        let tint = track_tint(self.track, &label_palette(&cx.env));
+        if let Some(tint) = tint {
+            draw.data_fill(&PaintShape::Rect(headers, CornerRadius::ZERO), DataColor::new(tint.gamma_multiply(Opacity::TINT)));
+            if let Some(strip) = self.colour_strip(cx) {
+                draw.data_fill(&PaintShape::Rect(strip, CornerRadius::ZERO), DataColor::new(tint));
+            }
+        }
+        draw.edge_rule(RuleKind::Divider, headers, RectSide::Bottom);
+        if let Some((_, name)) = self.group_places(style.sizes.unit, cx.flow.is_rtl()) {
+            let flow = craft_behavior::Flow::new(name, cx.flow.is_rtl());
+            let text = flow.inset(craft_behavior::Insets::horizontal(style.pad));
+            draw.text(text, &TextRun::new(group.info.name).role(NAME_ROLE).elide());
+        }
+        if let (Some(lane), Some(axis), true) = (self.cell(&LANE), time_axis(&cx.env), group.folded) {
+            let fill = DataColor::new(tint.unwrap_or_else(|| style.clip.neutral.egui()));
+            let band = lane.shrink2(Vec2::new(0.0, style.pad / 2.0));
+            for span in group.overview {
+                let (x0, x1) = (axis.x_of(span.start, lane.left()), axis.x_of(span.end(), lane.left()));
+                let rect = Rect::from_x_y_ranges(x0.min(x1)..=x0.max(x1), band.y_range()).intersect(lane);
+                if rect.is_positive() {
+                    draw.data_fill(&PaintShape::Rect(rect, CornerRadius::ZERO), fill);
+                }
+            }
+        }
+        let labelled = cx.env.get::<HeaderLayout>() == HeaderLayout::LabelTarget;
+        self.paint_switches(ui, cx, labelled);
+        if self.group_places(style.sizes.unit, cx.flow.is_rtl()).is_some() {
+            ui.face(GROUP_FOLD, Disclosure::new(Bind::given(!group.folded)).node(false));
+        }
     }
 
     /// Paints the track's name, and its detail where the layout shows one: under [`HeaderLayout::LabelTarget`]

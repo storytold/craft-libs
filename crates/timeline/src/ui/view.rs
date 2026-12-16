@@ -64,6 +64,10 @@ craft_ui::words! {
         track_expand: template "timeline.trackExpand" = "Toggle the height of {track}";
         track_rename: template "timeline.trackRename" = "Double-click to rename {track}";
         track_color_hint: "timeline.trackColorHint" = "Click to pick the track's colour";
+        /// The name of a track group's fold disclosure; `{group}` is the group's name.
+        group_fold: template "timeline.groupFold" = "Fold {group}";
+        /// The tooltip of a track group's name on its header row.
+        group_menu: template "timeline.groupMenu" = "{group}: click for the group's menu";
         /// The tooltip of a track's header switch: `{switch}` is the switch's name (Mute, Lock, ...).
         track_switch_hint: template "timeline.trackSwitchHint" = "{switch} {track}: click to switch, or drag across tracks to set them all";
         header_width: "timeline.headerWidth" = "Drag to change the width of the track headers";
