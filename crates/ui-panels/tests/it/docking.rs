@@ -79,6 +79,64 @@ fn a_divider_drag_in_a_first_body_shown_alone_keeps_the_second_body() {
     assert!(layout.contains(&0) && layout.contains(&1) && layout.contains(&2), "every body stays in the layout: {:?}", layout.root);
 }
 
+/// A folded pair whose first body is split itself: the first body keeps its own divider, which a drag and the arrow
+/// keys still move, while the pair's handle has no travel.
+#[trial]
+fn a_folded_pair_keeps_the_dividers_inside_its_first_body_and_they_still_move() {
+    use craft_ui::contract::Bind;
+
+    let first = Node::split(Axis::Y, SplitSize::Ratio(0.5), Node::tabs(vec![0usize], 0), Node::tabs(vec![1usize], 0));
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.5), first, Node::tabs(vec![2usize], 0));
+    let start = Layout::new(Some(root), Vec::new());
+    let layout = Rc::new(RefCell::new(start.clone()));
+    let rects = Rc::new(RefCell::new(Vec::<(usize, Rect)>::new()));
+    let (bound, revision, seen) = (layout.clone(), Rc::new(Cell::new(0u128)), rects.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let limits = |_: &usize| SizeLimits::default();
+        let mut layout = bound.borrow_mut();
+        let before = layout.clone();
+        SplitArea::new("Panels", Bind::bound(&mut *layout), FrameRules::new(&limits), revision.get())
+            .fold_second(true, "Console")
+            .show(ui, |_, body| *seen.borrow_mut() = body.group_frames::<usize>());
+        if *layout != before {
+            revision.set(revision.get() + 1);
+        }
+    });
+    fixture.room(vec2(600.0, 300.0)).settle();
+    let rect_of = |panel: usize| rects.borrow().iter().find(|(key, _)| *key == panel).map(|(_, rect)| *rect);
+    let (top, bottom) = (rect_of(0).expect("the top pane is shown"), rect_of(1).expect("the bottom pane is shown"));
+    assert!(bottom.top() >= top.bottom(), "the first body keeps its own split: {top:?} {bottom:?}");
+    let inner = |fixture: &Fixture| {
+        fixture
+            .by_role(Role::SPLITTER)
+            .into_iter()
+            .find(|node| node.rect.width() > node.rect.height())
+            .expect("the first body's own divider is exposed")
+    };
+    let pair = fixture.by_role(Role::SPLITTER).into_iter().find(|node| node.rect.height() > node.rect.width()).expect("the pair's handle stays");
+
+    fixture.drag_at(pair.rect.center() + vec2(0.0, pair.rect.height() / 4.0), vec2(-100.0, 0.0)).settle();
+    assert_eq!(*layout.borrow(), start, "the folded pair's handle has no travel");
+
+    fixture.drag_at(inner(&fixture).rect.center(), vec2(0.0, 40.0)).settle();
+    let dragged = layout.borrow().clone();
+    assert_ne!(dragged, start, "a drag on the first body's divider moves it");
+    assert!(rect_of(0).expect("the top pane is shown").height() > top.height(), "the drag grows the top pane");
+    let second_kept = |layout: &Layout<usize>, from: &Layout<usize>| match (&layout.root, &from.root) {
+        (Some(Node::Split { size, second, .. }), Some(Node::Split { size: was, second: had, .. })) => size == was && second == had,
+        _ => false,
+    };
+    assert!(second_kept(&dragged, &start), "the edit stays inside the first body: {:?}", dragged.root);
+
+    let handle = inner(&fixture);
+    fixture.access(AccessActionKind::Focus, &handle);
+    fixture.idle(2);
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    let keyed = layout.borrow().clone();
+    assert_ne!(keyed, dragged, "the arrow keys move the first body's divider");
+    assert!(second_kept(&keyed, &start), "the key edit stays inside the first body: {:?}", keyed.root);
+}
+
 /// `SplitterRest::Clear`: the splitter between two panes paints nothing at rest, so the gap's own fill shows, and its
 /// accent line under the pointer as every splitter does. The default `Line` paints its line at rest.
 #[trial]

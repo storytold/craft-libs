@@ -473,6 +473,8 @@ struct SplitFrames<P: Send + Sync> {
     groups: SplitGroups<P>,
     docks: SplitDocks,
     handles: Vec<(SplitHandle, (f32, f32))>,
+    /// The rect the first body of a folded pair lays out in; its dividers move within it. `None` unless folded.
+    folded_body: Option<Rect>,
 }
 
 impl<P: Clone + Send + Sync> SplitFrames<P> {
@@ -508,9 +510,46 @@ impl<P: Clone + Send + Sync> SplitFrames<P> {
         };
         // `body` and `strip` are in reading order; the frames and the handle are mirrored for right-to-left.
         let flow = Flow::new(rect, rtl);
-        let frames = tree::frames(first, flow.to_physical(body), sizes, rules, rtl);
+        let body = flow.to_physical(body);
+        let mut frames = tree::frames(first, body, sizes, rules, rtl);
         let handle = SplitHandle { path: Vec::new(), axis, divider: flow.to_physical(strip), split: rect };
-        Self::with_handles(&frames, vec![(handle, (0.0, 0.0))])
+        // The pair's handle first, so the fold button stays on it; the first body's own dividers after it, each with its
+        // path from the root (through the pair's first child) and its travel within the body.
+        let inner = std::mem::take(&mut frames.handles).into_iter().map(|mut inner| {
+            let range = tree::drag_range(first, body, sizes, rules, &inner.path);
+            inner.path.insert(0, false);
+            (inner, range)
+        });
+        let handles = std::iter::once((handle, (0.0, 0.0))).chain(inner).collect();
+        Self { folded_body: Some(body), ..Self::with_handles(&frames, handles) }
+    }
+
+    /// The layout with the divider of `handle` moved by `delta` points in reading order, as these frames show `layout`:
+    /// a divider inside a folded pair's first body moves within that body; the pair's own handle has no travel there.
+    fn moved(
+        &self,
+        layout: &Layout<P>,
+        rect: Rect,
+        sizes: &DockSizes,
+        rules: &FrameRules<'_, P>,
+        handle: &SplitHandle,
+        delta: f32,
+    ) -> Option<Layout<P>> {
+        let Some(body) = self.folded_body else { return moved(layout, rect, sizes, rules, handle, delta) };
+        let (Some(Node::Split { first, .. }), [false, inner @ ..]) = (layout.root.as_ref(), handle.path.as_slice()) else { return None };
+        let edits: Vec<_> = tree::drag_sizes(first, body, sizes, rules, inner, delta)
+            .into_iter()
+            .map(|(mut path, size)| {
+                path.insert(0, false);
+                (path, size)
+            })
+            .collect();
+        if edits.is_empty() {
+            return None;
+        }
+        let mut next = layout.clone();
+        tree::apply_sizes(next.root.as_mut()?, &edits);
+        Some(next)
     }
 
     /// The groups and docks of `frames`, with `handles`.
@@ -528,11 +567,12 @@ impl<P: Clone + Send + Sync> SplitFrames<P> {
             groups: SplitGroups { anchors: Arc::from(anchors), rects: Arc::from(rects) },
             docks: SplitDocks { edges: Arc::from(edges), rects: Arc::from(dock_rects) },
             handles,
+            folded_body: None,
         }
     }
 
     fn none() -> Self {
-        SplitFrames { groups: SplitGroups::empty(), docks: SplitDocks::root(), handles: Vec::new() }
+        SplitFrames { groups: SplitGroups::empty(), docks: SplitDocks::root(), handles: Vec::new(), folded_body: None }
     }
 }
 
@@ -705,15 +745,16 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
                 self.reset = Some(handle.path.clone());
             }
             let divider = divider_of(handle, (0.0, 0.0), rect, &sizes, rtl);
-            // Folded, the handle has no travel: the folded body has no size to give.
-            let dragged = divider::pointer(cx, HANDLE, at as u64, &divider).filter(|_| !folded);
+            // Folded, the pair's handle has no travel: the folded body has no size to give. The first body's own dividers
+            // still move.
+            let dragged = divider::pointer(cx, HANDLE, at as u64, &divider).filter(|_| !(folded && handle.path.is_empty()));
             if let Some(Drag::Start(_)) = dragged {
                 cx.begin();
             }
             // The drag's start moves the handle as each later move does, in the same pass.
             match dragged {
                 Some(Drag::Start(coord) | Drag::To(coord)) => {
-                    if let Some(next) = moved(shown, rect, &sizes, &rules, handle, coord - divider.at) {
+                    if let Some(next) = frames.moved(shown, rect, &sizes, &rules, handle, coord - divider.at) {
                         cx.propose(whole(next));
                         edited = true;
                     }
@@ -723,13 +764,13 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
             }
         }
         let focused = cx.active_part().filter(|part| part.key == HANDLE).and_then(|part| part.index);
-        if !folded
-            && let Some(index) = focused
+        if let Some(index) = focused
             && let Some((handle, range)) = frames.handles.get(index as usize)
+            && !(folded && handle.path.is_empty())
         {
             let divider = divider_of(handle, *range, rect, &sizes, rtl);
             if let Some((_, coord)) = divider::keys(cx, HANDLE, &[(index, divider)], sizes.step, sizes.jump)
-                && let Some(next) = moved(shown, rect, &sizes, &rules, handle, coord - divider.at)
+                && let Some(next) = frames.moved(shown, rect, &sizes, &rules, handle, coord - divider.at)
             {
                 cx.set(whole(next));
                 edited = true;
