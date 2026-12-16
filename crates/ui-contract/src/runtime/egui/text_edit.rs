@@ -6,6 +6,7 @@ use craft_behavior::CursorPriority;
 use craft_theme::TypeRole;
 use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
 use egui::text_edit::TextEditState;
+use egui::text_selection::TextCursorState;
 use egui::{Color32, Context, EventFilter, FontId, Id, Rect, Ui};
 use std::ops::Range;
 
@@ -607,8 +608,62 @@ pub(crate) fn selection(ctx: &Context, id: Id) -> Option<(usize, usize)> {
 
 /// Sets the selection: `anchor` and `caret` are character indices.
 pub(crate) fn select(ctx: &Context, id: Id, anchor: usize, caret: usize) {
+    discard_display_cursor(ctx, id);
     let mut state = TextEditState::load(ctx, id).unwrap_or_default();
     state.cursor.set_char_range(Some(CCursorRange { primary: CCursor::new(caret), secondary: CCursor::new(anchor), h_pos: None }));
+    state.store(ctx, id);
+}
+
+#[derive(Clone)]
+struct DisplayCursor {
+    cursor: TextCursorState,
+    text: String,
+}
+
+pub(crate) fn discard_display_cursor(ctx: &Context, id: Id) {
+    let _ = super::memory::take::<DisplayCursor>(ctx, id);
+}
+
+/// Exposes draft offsets to edit commands. If the displayed text is still the draft plus preedit,
+/// keep the matching display cursor for the next pass.
+pub(crate) fn project_draft_selection(ctx: &Context, id: Id, text: Option<String>, map: impl FnOnce((usize, usize)) -> (usize, usize)) {
+    let Some(mut state) = TextEditState::load(ctx, id) else { return };
+    let Some(mut range) = state.cursor.char_range() else { return };
+    let before = (range.primary.index.0, range.secondary.index.0);
+    let (caret, anchor) = map(before);
+    if (caret, anchor) != before {
+        // Changing either endpoint through egui's setter clears its private word/line drag anchor.
+        if let Some(text) = text {
+            super::memory::put(ctx, id, DisplayCursor { cursor: state.cursor, text });
+        }
+        range.primary.index.0 = caret;
+        range.secondary.index.0 = anchor;
+        state.cursor.set_char_range(Some(range));
+        state.store(ctx, id);
+    }
+}
+
+/// Places the selection in the composing layout. The mapping flags endpoints reused from the same composition.
+pub(crate) fn place_display_selection(ctx: &Context, id: Id, text: &str, map: impl FnOnce((usize, usize)) -> ((usize, usize), bool)) {
+    let saved = super::memory::take::<DisplayCursor>(ctx, id);
+    let Some(mut state) = TextEditState::load(ctx, id) else { return };
+    let Some(mut range) = state.cursor.char_range() else { return };
+    let before = (range.primary.index.0, range.secondary.index.0);
+    let ((caret, anchor), reused) = map(before);
+    let saved = saved.filter(|saved| {
+        reused
+            && saved.text == text
+            && saved.cursor.char_range().is_some_and(|range| (range.primary.index.0, range.secondary.index.0) == (caret, anchor))
+    });
+    if let Some(saved) = saved {
+        state.cursor = saved.cursor;
+    } else if (caret, anchor) != before {
+        range.primary.index.0 = caret;
+        range.secondary.index.0 = anchor;
+        state.cursor.set_char_range(Some(range));
+    } else {
+        return;
+    }
     state.store(ctx, id);
 }
 
@@ -633,6 +688,7 @@ pub(crate) fn seed_history(ctx: &Context, id: Id, text: &str) {
         None => CCursorRange::one(CCursor::new(len)),
     };
     if held != Some(range) {
+        discard_display_cursor(ctx, id);
         state.cursor.set_char_range(Some(range));
     }
     state.set_undoer(Default::default());
@@ -666,6 +722,7 @@ pub(crate) fn undo(ctx: &Context, id: Id, current: &str, redo: bool) -> Option<S
     let now = (range, current.to_owned());
     let mut undoer = state.undoer();
     let (range, text) = text_step(&mut undoer, &now, redo)?;
+    discard_display_cursor(ctx, id);
     state.set_undoer(undoer);
     state.cursor.set_char_range(Some(range));
     state.store(ctx, id);
