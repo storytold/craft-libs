@@ -2782,10 +2782,12 @@ fn escape_closes_a_popover_over_a_modeless_dialog_before_the_dialog() {
     fixture.settle();
     let show_all = fixture.by_label("Show all").expect("the dialog's check box shows");
     fixture.access(AccessActionKind::Focus, &show_all).idle(2);
-    popover.set(true);
-    fixture.idle(4);
-    assert!(fixture.by_label("By date").is_some(), "the popover shows");
+    // The user opens the popover from its opener, as production's Properties popup is opened.
+    let sort = fixture.by_label("Sort").expect("the popover's opener shows");
+    fixture.click(&sort).idle(4);
+    assert!(popover.get() && fixture.by_label("By date").is_some(), "the popover shows");
     fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
+    eprintln!("DIAG escape_popover: popover {} dialog {} focused {:?}", popover.get(), open.get(), fixture.tree().focused_key());
     assert!(!popover.get(), "the first Escape closes the popover");
     assert!(open.get(), "the first Escape leaves the dialog open");
     fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
@@ -2893,6 +2895,12 @@ fn focus_return_skips_a_parent_dialog_that_closed_under_its_question() {
     assert!(!host.borrow().is_open::<Parent>(), "the parent dialog closed under the question");
     fixture.key(egui::Key::Enter, Modifiers::NONE).settle();
     assert!(host.borrow_mut().take::<HostedAlert>().is_some(), "Enter answers the question");
+    eprintln!(
+        "DIAG focus_return_skips: focused {:?} name {:?} opener {:?}",
+        fixture.tree().focused_key(),
+        fixture.tree().name_of(fixture.tree().focused_key()),
+        opener.node
+    );
     assert_ne!(fixture.tree().focused_key(), ask_button.node, "the focus does not go back to the closed dialog's control");
     assert_eq!(fixture.tree().focused_key(), opener.node, "the focus goes back to the window's opener of the closed dialog");
 }

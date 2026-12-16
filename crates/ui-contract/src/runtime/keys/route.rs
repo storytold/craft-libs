@@ -374,6 +374,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         stage.shortcuts = shortcuts;
         stage.left_clips = batch.left_clips;
         stage.passed = batch.passed;
+        stage.access_places = batch.access.iter().map(|(_, place)| *place).collect();
         if !stage.shortcuts.keys.is_empty() {
             stage.shortcuts.layout = stage.layout.clone();
         }
@@ -1300,7 +1301,8 @@ fn route_access(
         }
     });
     let Some(node) = node.copied() else { return };
-    if !node.enabled && request.acts() {
+    // A node behind a modal layer is inert: no request on it focuses, acts or reaches its owner.
+    if node.inert || (!node.enabled && request.acts()) {
         return;
     }
     let owner = Some(node.owner);

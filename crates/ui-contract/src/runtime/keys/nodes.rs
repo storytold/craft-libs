@@ -5,6 +5,16 @@ use crate::runtime::egui::access::node_key;
 use craft_behavior::PartRef;
 use egui::{Context, Id};
 
+/// Marks the node of `node`, registered in the running pass, inert: it sits behind the pass's modal layer, so the
+/// requests of the next pass that name it reach no one.
+pub(crate) fn mark_inert(ctx: &Context, node: Id) {
+    current(ctx, |stage| {
+        if let Some(entry) = stage.nodes.get_mut(&node_key(node)) {
+            entry.inert = true;
+        }
+    });
+}
+
 /// Makes `owner` the receiver of the requests that target the node of `node` (registered by `register_node`) and names
 /// `part` as the target: the row of a collection is a node of the row's component, and the collection acts on it.
 pub(crate) fn redirect_node(ctx: &Context, node: Id, owner: Id, part: PartRef) {
@@ -58,6 +68,8 @@ pub(crate) fn register_node(ctx: &Context, node: Id, owner: Id, part: Option<Par
     );
     crate::runtime::replay::note_node_owner(ctx, owner);
     current(ctx, |stage| {
-        stage.nodes.insert(node_key(node), Node { owner, part, focusable, numeric, enabled: true, expanded: None, toggle: None, item: None });
+        stage
+            .nodes
+            .insert(node_key(node), Node { owner, part, focusable, numeric, enabled: true, expanded: None, toggle: None, item: None, inert: false });
     });
 }
