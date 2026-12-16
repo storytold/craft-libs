@@ -725,8 +725,13 @@ impl<'r> Builder<'r> {
             } else {
                 self.para_cont = false;
             }
-            let pb_before = self.stack.iter_mut().rev().take_while(|e| e.kind != ElKind::Cell).any(|e| std::mem::take(&mut e.page_break));
-            p.page_break = pb_before || std::mem::take(&mut self.pending_page_break);
+            // A caption held back until after its table leaves the breaks before the table
+            // to the table's first cell paragraph (see `open`).
+            let deferred = self.stack.iter().rev().take_while(|e| e.kind != ElKind::Cell).any(|e| e.caption_deferred);
+            if !deferred {
+                let pb_before = self.stack.iter_mut().rev().take_while(|e| e.kind != ElKind::Cell).any(|e| std::mem::take(&mut e.page_break));
+                p.page_break = pb_before || std::mem::take(&mut self.pending_page_break);
+            }
             let block_shading = self
                 .stack
                 .iter()
@@ -1456,6 +1461,11 @@ impl<'r> Builder<'r> {
         let caption_bottom = caption_bottom(parent.is_some_and(|e| e.caption_bottom), hint, &css);
         let caption_deferred = name == "caption" && caption_bottom && parent.is_some_and(|e| e.kind == ElKind::Table);
         if caption_deferred {
+            // The caption moves behind its table, so a break before the table (its own or a
+            // block's around it) waits for the table's first cell paragraph instead.
+            let before =
+                self.stack.iter_mut().rev().take_while(|e| e.kind != ElKind::Cell).fold(false, |any, e| std::mem::take(&mut e.page_break) | any);
+            self.pending_page_break |= before;
             self.containers.push(Vec::new());
         }
         // The page's own margins (`body`, `html`) aren't its paragraphs'.

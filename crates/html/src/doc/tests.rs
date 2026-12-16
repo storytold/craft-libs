@@ -2791,3 +2791,24 @@ fn a_start_override_sets_the_ol_start() {
     assert_eq!(html.matches("<ol").count(), 2, "{html}");
     assert!(html.contains("<ol start=\"5\">"), "{html}");
 }
+
+#[test]
+fn a_page_break_before_a_bottom_captioned_table_goes_to_the_table() {
+    let cell_break = |html: &str| {
+        let f = parse(html);
+        let breaks: Vec<(String, bool)> =
+            f.blocks.iter().filter_map(|b| if let FBlock::Para(p) = b { Some((p.text(), p.page_break)) } else { None }).collect();
+        let Some(FBlock::Table(t)) = f.blocks.iter().find(|b| matches!(b, FBlock::Table(_))) else { panic!("{html}: table") };
+        let FBlock::Para(cell) = &t.rows[0][0].blocks[0] else { panic!("{html}: cell paragraph") };
+        (cell.page_break, breaks)
+    };
+    for html in [
+        "<p style='page-break-after:always'>Before</p><table><caption style='caption-side:bottom'>Caption</caption><tr><td>Cell</td></tr></table>",
+        "<table style='page-break-before:always'><caption style='caption-side:bottom'>Caption</caption><tr><td>Cell</td></tr></table>",
+        "<div style='page-break-before:always'><table><caption style='caption-side:bottom'>Caption</caption><tr><td>Cell</td></tr></table></div>",
+    ] {
+        let (cell, paras) = cell_break(html);
+        assert!(cell, "{html}: the table's first cell starts the page");
+        assert!(paras.iter().all(|(text, brk)| text != "Caption" || !brk), "{html}: {paras:?}");
+    }
+}
