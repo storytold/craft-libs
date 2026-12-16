@@ -299,7 +299,7 @@ impl<'a> Slider<'a> {
 
     /// [`Slider::marks`] at the values, each with a caption centred under its mark and kept inside the slider. The
     /// slider is taller by one caption line, and at least as wide as the captions need to sit apart with a gap between
-    /// them. Where the room still leaves captions overlapping (a vertical track shorter than its scale), a mark whose
+    /// them; captions that would overlap there move apart. Down a vertical track shorter than its scale, a mark whose
     /// caption would overlap one kept before it is left out, as a printed scale's is ([`Self::fallback_marks_labelled`]
     /// names the ones kept first). The captions are drawing only: assistive technology gets the value.
     pub fn marks_labelled<L: Into<Label>>(mut self, marks: impl IntoIterator<Item = (f64, L)>) -> Self {
@@ -463,7 +463,10 @@ impl Component for Slider<'_> {
         self.thinned = None;
         let scale = self.track_scale();
         let along = self.along(rect, cx.style, cx.flow);
-        if self.marks.overlaps(&scale, along, rect) {
+        // A horizontal track without a fallback list moves its captions apart instead (`paint_marks`), as wide as its
+        // least width keeps them; a vertical track has no room to move them, so it leaves captions out.
+        let thins = self.fallback_marks.is_some() || self.axis == Axis::Y;
+        if thins && self.marks.overlaps(&scale, along, rect) {
             let none = Marks::default();
             self.thinned = Some(self.marks.thinned(self.fallback_marks.as_ref().unwrap_or(&none), &scale, along, rect));
         }
