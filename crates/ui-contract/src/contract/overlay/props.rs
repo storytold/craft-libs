@@ -56,6 +56,24 @@ pub enum OpenerEscape {
     CloseAndBlur,
 }
 
+/// Whose an Escape is that arrives while no component has the focus and a layer that takes keys is on top: the
+/// window's (its canvas session, the readers of its intents) or the layer's. A modal or popup layer owns such an Escape
+/// whatever this says; the option is for a modeless layer, a dialog on top of the window that the window's Escape
+/// answers, as a recovery dialog that offers itself at start-up and closes on Escape before the user has clicked into it.
+/// A focused component's Escape is unchanged: it stays the focused component's, and one pressed on a stop of the window
+/// below stays the window's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UnfocusedEscape {
+    /// The window's: the layer closes on Escape only while the focus is inside it.
+    #[default]
+    Window,
+    /// The layer's, while it is the top layer that takes keys: it reaches the layer's dismissal ahead of every reader of
+    /// the window's intents, whatever runs first in the pass, and a window command bound to Escape does not see it.
+    /// The focus policy's `CancelRule::Ignore` still wins.
+    Layer,
+}
+
 /// When a layer closes by itself. Escape goes through the focus policy's `CancelRule`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -68,6 +86,8 @@ pub struct Dismiss {
     pub focus_left: bool,
     /// Additional Escape eligibility at the exact registered opener of a popup; unchanged by default.
     pub opener_escape: OpenerEscape,
+    /// Whose an Escape pressed while nothing has the focus is, while the layer is on top ([`UnfocusedEscape`]).
+    pub unfocused_escape: UnfocusedEscape,
     /// A component inside was activated. An opener whose activation toggled its popup (a trigger, `Popup::toggle`) and
     /// a row that keeps the chain open (`Cx::keep_open`) do not count.
     pub on_activate: bool,
@@ -91,6 +111,7 @@ impl Dismiss {
             enter: false,
             focus_left: false,
             opener_escape: OpenerEscape::Default,
+            unfocused_escape: UnfocusedEscape::Window,
             on_activate: false,
             anchor_gone: true,
             commands: true,
@@ -121,6 +142,13 @@ impl Dismiss {
     /// and the usual restoration policy. Only that exact root stop qualifies, never another stop of its parent.
     pub const fn opener_escape(mut self, policy: OpenerEscape) -> Self {
         self.opener_escape = policy;
+        self
+    }
+
+    /// Chooses whose an Escape pressed while nothing has the focus is while the layer is on top: the window's (the
+    /// default) or the layer's ([`UnfocusedEscape`]).
+    pub const fn unfocused_escape(mut self, escape: UnfocusedEscape) -> Self {
+        self.unfocused_escape = escape;
         self
     }
 

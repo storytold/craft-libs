@@ -2,7 +2,7 @@
 
 use craft_behavior::{Metrics, MotionMode, PartKey, Sense};
 use craft_host::target::{Os, WindowChrome};
-use craft_ui::contract::overlay::{Dismiss, OpenFilter, Outside, any_open};
+use craft_ui::contract::overlay::{Dismiss, OpenFilter, Outside, UnfocusedEscape, any_open};
 use craft_ui::contract::{Bind, Common, Component, Cx, MeasureCx, PartsCx, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::dialog::stories::hosted;
 use craft_ui::dialog::{
@@ -2127,6 +2127,50 @@ fn escape_closes_a_modeless_dialog_only_while_the_focus_is_in_it() {
     fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
     assert!(!open.get(), "Escape in the dialog closes it");
     assert_eq!(window_cancels.get(), 0, "the dialog takes the Escape that closes it");
+}
+
+/// What an Escape pressed while nothing has the focus does under a modeless dialog with a footer whose unfocused Escape
+/// is `escape`, in a window whose command bound to Escape reads the window's Escape before the dialog runs in the pass,
+/// as an app's own UI runs before its framework dialogs: whether the dialog is still open, and how often the command ran.
+fn unfocused_escape_under_a_modeless_dialog(escape: UnfocusedEscape) -> (bool, usize) {
+    use craft_ui::runtime::keys::{Intent, with_window_intents};
+    let open = Rc::new(Cell::new(true));
+    let commands = Rc::new(Cell::new(0_usize));
+    let (shown, ran) = (Rc::clone(&open), Rc::clone(&commands));
+    let mut fixture = Fixture::new(move |ui| {
+        if with_window_intents(ui.ctx(), false, |intents| intents.take(Intent::Cancel)) {
+            ran.set(ran.get() + 1);
+        }
+        let mut now = shown.get();
+        Dialog::new("Autosave copies")
+            .opened(Bind::bound(&mut now))
+            .buttons([FooterButton::new(FOLDER_CANCEL, DialogRole::Cancel)])
+            .modeless()
+            .unfocused_escape(escape)
+            .show(ui, |ui, _| {
+                Text::new("A copy of the last session's work was kept.").show(ui);
+            });
+        shown.set(now);
+    });
+    fixture.settle();
+    assert!(fixture.focused().is_none(), "nothing has the focus");
+    commands.set(0);
+    fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
+    (open.get(), commands.get())
+}
+
+/// With nothing focused, a modeless dialog on top that takes the window's Escape (`UnfocusedEscape::Layer`) closes on
+/// it, and the window's command bound to Escape does not run, though it reads the Escape earlier in the pass; by
+/// default the command takes it and the dialog stays open (production TextureCraft's
+/// an_interrupted_runs_copies_are_offered_until_answered).
+#[trial]
+fn a_modeless_dialog_that_takes_the_unfocused_escape_closes_before_a_window_command() {
+    let (open, ran) = unfocused_escape_under_a_modeless_dialog(UnfocusedEscape::Window);
+    assert!(open, "by default the dialog leaves the unfocused Escape to the window");
+    assert!(ran > 0, "by default the window's command takes it");
+    let (open, ran) = unfocused_escape_under_a_modeless_dialog(UnfocusedEscape::Layer);
+    assert!(!open, "the dialog takes the Escape and closes");
+    assert_eq!(ran, 0, "the window's command bound to Escape does not run");
 }
 
 /// What Escape in a modeless dialog's name field, clicked into, does with the dialog's `escape_leaves_fields` on or

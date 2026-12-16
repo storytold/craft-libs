@@ -5,7 +5,7 @@ use super::opener::{Opening, Trigger};
 use super::place::{OverlayFit, Place};
 use super::placement::{anchor_rect, layer_covers_anchor, opened_overlay, placement};
 use super::popups;
-use super::props::{Outside, Overlay};
+use super::props::{Outside, Overlay, UnfocusedEscape};
 use crate::runtime::access::{self};
 use crate::runtime::egui::areas::{self, LayerSpec};
 use crate::runtime::env::Env;
@@ -329,6 +329,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     entry.asks = overlay.dismiss.outside == Outside::Ask;
     entry.closes_on_commands = overlay.dismiss.commands;
     entry.closes_under_modal = overlay.dismiss.modal;
+    entry.takes_unfocused_escape = overlay.dismiss.unfocused_escape == UnfocusedEscape::Layer;
     overlay::record(ctx, entry);
     let dismissed = if layer.exiting { None } else { dismissal(ctx, layer, shown.rect, anchor, scope, &mut memory) };
     // The layer closes after its body ran: the run shows it open, so a record of the run is not replayed.
@@ -417,6 +418,7 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     entry.asks = overlay.dismiss.outside == Outside::Ask;
     entry.closes_on_commands = overlay.dismiss.commands;
     entry.closes_under_modal = overlay.dismiss.modal;
+    entry.takes_unfocused_escape = overlay.dismiss.unfocused_escape == UnfocusedEscape::Layer;
     entry.window = true;
     entry.popup = true;
     overlay::record(ctx, entry);
@@ -534,6 +536,7 @@ fn show_in_popup(
     entry.exiting = layer.exiting;
     entry.cover = cover;
     entry.scoped = scope.is_some();
+    entry.takes_unfocused_escape = overlay.dismiss.unfocused_escape == UnfocusedEscape::Layer;
     overlay::record(&ctx, entry);
     let dismissed = if layer.exiting { None } else { dismissal(&ctx, layer, shown.rect, Rect::NOTHING, scope, memory) };
     (shown.rect.size(), dismissed)
@@ -648,6 +651,7 @@ pub(crate) fn host_window(ctx: &Context, layer: &Layer<'_>, rect: Rect) -> Layer
     entry.role = overlay.role;
     entry.opened = overlay.opener.is_some();
     entry.scoped = scope.is_some();
+    entry.takes_unfocused_escape = overlay.dismiss.unfocused_escape == UnfocusedEscape::Layer;
     entry.window = true;
     overlay::record(ctx, entry);
     let dismissed = dismissal(ctx, layer, rect, Rect::ZERO, scope, &mut memory);

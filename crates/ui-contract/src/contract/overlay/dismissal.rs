@@ -3,7 +3,7 @@
 use super::host::{Layer, LayerMemory};
 use super::opener::{Opener, Opening, opener_anchor};
 use super::place::{Anchor, Place};
-use super::props::{OpenerEscape, Outside};
+use super::props::{OpenerEscape, Outside, UnfocusedEscape};
 use crate::contract::{Component, Cx};
 use crate::runtime::commands::FireSource;
 use crate::runtime::egui::{pass, viewports};
@@ -176,6 +176,8 @@ fn focus_in_no_layer(ctx: &Context) -> bool {
 /// A dialog whose fields Escape leaves first (`FocusPolicy::escape_leaves_fields`) also owns Escape while no stop is
 /// focused and the focus was last inside it (`was_inside`): the field an Escape left gave the focus up, and the next
 /// Escape closes the dialog.
+/// A layer that takes the window's Escape (`UnfocusedEscape::Layer`) owns it while nothing is focused; the window's
+/// intents hold it back from their readers meanwhile (`overlay::top_takes_unfocused_escape`).
 fn escape(ctx: &Context, layer: &Layer<'_>, scope: Option<FocusPolicy>, inside: Option<bool>, was_inside: bool) -> Option<CloseReason> {
     let policy = scope?;
     if policy.cancel == CancelRule::Ignore || !overlay::escape_reaches(ctx, layer.id) {
@@ -187,7 +189,8 @@ fn escape(ctx: &Context, layer: &Layer<'_>, scope: Option<FocusPolicy>, inside: 
     let owns_loose = layer.overlay.rank.is_modal()
         || layer.overlay.rank == Rank::Popup
         || policy.initial == Initial::KeepAnchor
-        || (policy.escape_leaves_fields && was_inside && focus::focused_rec(ctx).is_none());
+        || (policy.escape_leaves_fields && was_inside && focus::focused_rec(ctx).is_none())
+        || (layer.overlay.dismiss.unfocused_escape == UnfocusedEscape::Layer && focus::focused_rec(ctx).is_none());
     // An opt-in opener rule is an Escape eligibility decision, not focus-scope membership. Match only the
     // actual registered root of the explicit active opener, not a mutable scope-restoration opener or parent.
     let opener = if layer.overlay.rank == Rank::Popup && layer.overlay.dismiss.opener_escape != OpenerEscape::Default {

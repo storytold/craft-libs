@@ -185,6 +185,8 @@ pub struct OpenEntry {
     pub(crate) closes_on_commands: bool,
     /// A modal opened above it closes it (`Dismiss::modal`).
     pub(crate) closes_under_modal: bool,
+    /// An Escape pressed while nothing has the focus is the layer's while it is on top (`UnfocusedEscape::Layer`).
+    pub(crate) takes_unfocused_escape: bool,
     /// The entry is an OS window of the integration: it takes its place in the stack's order and facts, and no egui
     /// layer is shown for it.
     pub(crate) window: bool,
@@ -250,6 +252,7 @@ impl OpenEntry {
             asks: false,
             closes_on_commands: true,
             closes_under_modal: true,
+            takes_unfocused_escape: false,
             window: false,
             popup: false,
             region: None,
@@ -573,6 +576,13 @@ pub fn top(ctx: &Context) -> Option<Id> {
         let families = families(&live, &raised);
         families.iter().rev().find_map(|members| members.iter().rev().find(|entry| entry.takes_keys()).map(|entry| entry.id))
     })
+}
+
+/// Whether an Escape pressed while nothing has the focus is the top layer's: the top layer that takes keys asked for it
+/// (`UnfocusedEscape::Layer`). The window's intents hold it back from their readers then, so the layer's dismissal
+/// takes it whatever ran first in the pass.
+pub(crate) fn top_takes_unfocused_escape(ctx: &Context) -> bool {
+    top(ctx).and_then(|id| entry(ctx, id)).is_some_and(|entry| entry.takes_unfocused_escape)
 }
 
 /// Whether an Escape reaches the layer `layer`: it is the top layer that takes keys, or every layer that takes keys
