@@ -438,11 +438,12 @@ fn pb_string(buf: &[u8]) -> Option<String> {
 
 /// The first-part path lives in a submessage (field 3 of field 26).
 fn pb_sub_string(buf: &[u8], want: u32) -> (Option<String>, bool) {
-    let (fields, complete) = pb_fields(buf, &[want]);
-    let Some((_, body)) = fields.first() else { return (None, complete) };
-    let value = pb_string(body);
-    let readable = complete && value.is_some();
-    (value, readable)
+    let (fields, mut complete) = pb_fields(buf, &[want]);
+    let mut value = None;
+    for (_, body) in fields {
+        complete &= keep_readable(&mut value, pb_string(&body));
+    }
+    (value, complete)
 }
 
 /// `OffsetV3` (field 54): `2_` then 19 tokens per lens — xi, fx, fy, cx, cy,
@@ -677,6 +678,18 @@ mod tests {
         assert_eq!(meta.model.as_deref(), Some("Readable camera"));
         assert_eq!(meta.firmware.as_deref(), Some("Readable firmware"));
         assert_eq!(meta.serial, None);
+    }
+
+    #[test]
+    fn a_readable_first_part_path_survives_an_unreadable_neighbor() {
+        let first = "/DCIM/Camera01/VID_00_054.insv";
+        let mut sub = vec![0x1a, 0x01, 0xff]; // unreadable path first
+        sub.extend(pb_str(3, first));
+        let mut info = varint_bytes((26 << 3) | 2);
+        info.extend(varint_bytes(sub.len() as u64));
+        info.extend(sub);
+        let meta = parse(&file_with(&info)).expect("read").expect("usable path");
+        assert_eq!(meta.first_part.as_deref(), Some(first));
     }
 
     #[test]
