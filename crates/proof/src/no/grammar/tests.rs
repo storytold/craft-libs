@@ -1276,3 +1276,11 @@ fn a_neuter_noun_that_is_also_a_past_tense_still_agrees_with_its_possessive() {
 fn a_capitalised_word_ending_the_last_sentence_is_no_subject() {
     assert!(agreement("Jeg bor i Oslo. Huset min er stort.", nb()).iter().any(|(c, f)| c == "min" && f.first().map(String::as_str) == Some("mitt")));
 }
+
+#[test]
+fn interjections_and_sounds_repeated_on_purpose_are_left_alone() {
+    for text in ["Ho ho ho, god jul!", "Hm hm, det kan stemme.", "Uff uff, så ille.", "Mjau mjau sa katten.", "Han sa vov vov.", "Fint fint."] {
+        quiet(text, nb());
+    }
+    assert!(fixes("Jeg liker liker kaffe.", nb(), "liker liker", "liker"));
+}

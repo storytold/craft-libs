@@ -1092,13 +1092,14 @@ fn spaces(text: &str, v: Variety, lang: ProofLang, out: &mut Vec<Issue>) {
     }
 }
 
-/// Words Norwegian repeats on purpose: answers and interjections (`ja ja`, `nei nei`), and
+/// Words Norwegian repeats on purpose: answers, interjections and sounds (`ja ja`, `ho ho ho`, `mjau mjau`) and doubled colloquial words (`fint fint`), and
 /// pronouns and adverbs that meet themselves in correct sentences (`det det handler om`, `den
 /// den gjelder`, `der der`).
 const ALLOWED_REPEATS: &[&str] = &[
     "ja", "nei", "jo", "så", "nå", "no", "ha", "he", "hei", "hå", "tja", "vel", "fort", "mer", "meir", "langt", "det", "den", "de", "dei", "der",
     "da", "bla", "stopp", "hallo", "hurra", "veldig", "mange", "lenge", "han", "hun", "vi", "du", "jeg", "eg", "me", "hipp", "takk", "ok", "okei",
-    "oi", "bra", "greit", "men", "fy", "hopp", "joda", "bye", "som", "tusen", "lang", "sakte", "stor", "små",
+    "oi", "bra", "greit", "men", "fy", "hopp", "joda", "bye", "som", "tusen", "lang", "sakte", "stor", "små", "ho", "hm", "hi", "uff", "au", "ta",
+    "pip", "mjau", "vov", "nam", "fint", "litt", "kjære", "snill", "pen",
 ];
 
 /// A subordinating word that opens a clause: with one a few words back, a repeated verb is the end
