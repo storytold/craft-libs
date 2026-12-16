@@ -423,16 +423,7 @@ impl Mode {
         // A driver without cropping offers Full only. It receives no geometry arguments.
         let (min, max) = area.map_or(((0, 0), (0, 0)), |[w, h]| ((units(w.0), units(h.0)), (units(w.1), units(h.1))));
         Some(Self {
-            profile: Profile {
-                mode: source,
-                min,
-                max,
-                colours: vec![colour],
-                resolutions: resolutions.into(),
-                ranges: ranges.into(),
-                twain: false,
-                escl: None,
-            },
+            profile: Profile { mode: source, min, max, colours: vec![colour], resolutions: resolutions.into(), ranges: ranges.into(), escl: None },
             args,
             dpi_flags,
             dpi_readback: opts.dpi_keys().iter().copied().filter(|key| opts.value(key).is_some()).collect(),

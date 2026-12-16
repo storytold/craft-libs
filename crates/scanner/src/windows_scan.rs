@@ -8,6 +8,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+use michiu_window::{MichiuComContext, MichiuError};
 use windows::Devices::Enumeration::DeviceInformation;
 use windows::Devices::Scanners::{
     IImageScannerSourceConfiguration, ImageScanner, ImageScannerAutoCroppingMode, ImageScannerColorMode, ImageScannerFormat, ImageScannerResolution,
@@ -24,6 +25,20 @@ use crate::{Capabilities, Colour, Deskew, ErrorKind, ScanError, ScanEvent, Setti
 
 /// How long an operation may stay unstarted before it counts as refused.
 const START_WAIT: Duration = Duration::from_secs(10);
+
+/// Join the caller's apartment for this operation. Only a mode conflict warrants trying STA.
+/// Each successful constructor owns one matching cleanup on this thread. Never clone a guard.
+fn apartment() -> windows::core::Result<MichiuComContext> {
+    use windows::Win32::Foundation::{E_FAIL, RPC_E_CHANGED_MODE};
+    let failure = |error| match error {
+        MichiuError::ComInitializationFailed { source, .. } => source,
+        _ => windows::core::Error::from(E_FAIL),
+    };
+    match MichiuComContext::new_ro_multi().map_err(failure) {
+        Err(error) if error.code() == RPC_E_CHANGED_MODE => MichiuComContext::new_ro_single().map_err(failure),
+        result => result,
+    }
+}
 
 /// An operation's status `since` it was requested. Windows can return an operation before starting it; until it
 /// starts, `Status` fails with E_ASYNC_OPERATION_NOT_STARTED. That operation is pending, not failed: the device
@@ -90,6 +105,7 @@ pub fn installed() -> windows::core::Result<Vec<(String, String)>> {
 }
 
 pub fn installed_until(cancelled: impl Fn() -> bool) -> windows::core::Result<Vec<(String, String)>> {
+    let _apartment = apartment()?;
     let query = DeviceInformation::FindAllAsyncAqsFilter(&ImageScanner::GetDeviceSelector()?)?;
     let requested = Instant::now();
     let deadline = requested + Duration::from_secs(10);
@@ -172,16 +188,7 @@ fn area_profiles(mode: Source, min: (u32, u32), areas: &[Size], colour: Colour, 
     let mut profiles = Vec::new();
     let resolutions: Arc<[u32]> = resolutions.into();
     for max in areas.iter().copied().map(extent).filter(|&(w, h)| w > 0 && h > 0) {
-        profiles.push(Profile {
-            mode,
-            min,
-            max,
-            colours: vec![colour],
-            resolutions: resolutions.clone(),
-            ranges: Arc::default(),
-            twain: false,
-            escl: None,
-        });
+        profiles.push(Profile { mode, min, max, colours: vec![colour], resolutions: resolutions.clone(), ranges: Arc::default(), escl: None });
     }
     profiles
 }
@@ -278,12 +285,18 @@ fn set_format_and_colour(cfg: &IImageScannerSourceConfiguration, colour: Colour)
 
 #[derive(Clone, Debug)]
 pub struct WindowsScanner {
-    device: ImageScanner,
-    /// The device a job leases: the WIA handle's own key, or the physical device named by `with_device_id`.
+    id: String,
+    /// The device a job leases, optionally shared with eSCL through `with_device_id`.
     key: String,
-    /// The WIA handle's own key, which never changes, so jobs prepared before and after `with_device_id` exclude each
-    /// other on the one handle they share.
+    /// The stable WIA device key, shared by every open of this ID even after `with_device_id`.
     handle: String,
+}
+
+/// Only the scanner id crosses threads between inspection, preparation and acquisition.
+/// The device is released before the apartment in which we opened it.
+struct OpenDevice {
+    device: ImageScanner,
+    _apartment: MichiuComContext,
 }
 
 #[non_exhaustive]
@@ -318,6 +331,33 @@ impl WindowsScanner {
     }
 
     pub fn open_until(id: &str, name: &str, cancelled: impl Fn() -> bool) -> Result<(Self, Capabilities), ScanError> {
+        let scanner = Self { id: id.to_owned(), key: format!("windows:{id}"), handle: format!("windows:{id}") };
+        let device = OpenDevice::open(id, &cancelled)?;
+        let mut caps = Capabilities { model: name.to_owned(), profiles: Vec::new() };
+        for mode in [Source::Glass, Source::Feeder, Source::Duplex] {
+            if cancelled() {
+                break;
+            }
+            if let Ok(profiles) = device.profiles(mode, &cancelled) {
+                caps.profiles.extend(profiles);
+            }
+        }
+        if cancelled() {
+            return Err(ScanError::cancelled());
+        }
+        if caps.profiles.is_empty() {
+            return Err(ScanError::new(ErrorKind::Unsupported, "The Windows scanner driver did not offer a supported image format and scan area."));
+        }
+        Ok((scanner, caps))
+    }
+}
+
+impl OpenDevice {
+    fn open(id: &str, cancelled: &impl Fn() -> bool) -> Result<Self, ScanError> {
+        if cancelled() {
+            return Err(ScanError::cancelled());
+        }
+        let runtime = apartment().map_err(|e| e.to_string())?;
         let op = ImageScanner::FromIdAsync(&HSTRING::from(id)).map_err(|e| e.to_string())?;
         let requested = Instant::now();
         let deadline = requested + Duration::from_secs(10);
@@ -330,24 +370,7 @@ impl WindowsScanner {
             Duration::from_millis(40),
         )?;
         let device = op.GetResults().map_err(|e| e.to_string())?;
-        let scanner = Self { device, key: format!("windows:{id}"), handle: format!("windows:{id}") };
-        let mut caps = Capabilities { model: name.to_owned(), profiles: Vec::new() };
-        for mode in [Source::Glass, Source::Feeder, Source::Duplex] {
-            if cancelled() {
-                break;
-            }
-            if let Ok(profiles) = scanner.profiles(mode, &cancelled) {
-                caps.profiles.extend(profiles);
-            }
-        }
-        // A cancel while the sources are read is the caller's, not a driver that offers nothing.
-        if cancelled() {
-            return Err(ScanError::cancelled());
-        }
-        if caps.profiles.is_empty() {
-            return Err(ScanError::new(ErrorKind::Unsupported, "The Windows scanner driver did not offer a supported image format and scan area."));
-        }
-        Ok((scanner, caps))
+        Ok(Self { device, _apartment: runtime })
     }
 
     fn config(&self, source: Source) -> windows::core::Result<IImageScannerSourceConfiguration> {
@@ -482,8 +505,9 @@ impl WindowsScanner {
         }
         Ok((source, fmt, actual.DpiX as f64))
     }
+}
 
-    /// Configure before submitting, so another transport can safely supply a setting the driver refuses.
+impl WindowsScanner {
     /// Name the physical device this driver belongs to, such as a [`crate::discovery::Device`]'s `id`, so that it
     /// shares a lease and cooldown with the device's other routes in this process only. Without it the
     /// driver's device id names the device.
@@ -492,17 +516,19 @@ impl WindowsScanner {
         self
     }
 
+    /// Configure before submitting, so another transport can supply a setting the driver refuses.
     pub fn prepare(&self, settings: Settings) -> Result<WindowsJob, ScanError> {
-        // A job configures and submits under the device's lease; trying these settings changes the same driver
-        // object, so it is refused while a job holds the device. The hold ends here, not with the job returned.
+        // Settings can affect the same physical scanner through a new handle. Exclude running jobs
+        // while probing the driver. The hold ends here, not with the job returned.
         let _hold = settings_hold(&self.key, &self.handle)?;
+        let device = OpenDevice::open(&self.id, &|| false)?;
         // Either source may scan an automatic job, so the driver must take these settings on both.
         let sources = match settings.source.feeder_part() {
             Some(feeder) => vec![feeder, Source::Glass],
             None => vec![settings.source],
         };
         for source in sources {
-            self.configure(settings.with_source(source))?;
+            device.configure(settings.with_source(source))?;
         }
         Ok(WindowsJob { scanner: self.clone(), settings })
     }
@@ -568,8 +594,8 @@ fn matches_dpi(actual: ImageScannerResolution, dpi: u32) -> bool {
     (actual.DpiX - dpi as f32).abs() <= 0.5 && (actual.DpiY - dpi as f32).abs() <= 0.5
 }
 
-/// A prepared job. The driver keeps one configuration per scanner, so `acquire` applies this job's settings
-/// again just before it scans: a later `prepare` on the same scanner cannot change what this job scans.
+/// A prepared job. Acquisition reopens the scanner by ID and applies the validated settings
+/// under the lease before submitting the job.
 pub struct WindowsJob {
     scanner: WindowsScanner,
     settings: Settings,
@@ -1163,18 +1189,21 @@ static UNWATCHED: std::sync::Mutex<Vec<Unwatched>> = std::sync::Mutex::new(Vec::
 
 /// Watch `pending`'s job on a thread `builder` makes, releasing it once `status` reports the job ended. If the system
 /// will not start the thread, the job is kept for [`look_in_on_unwatched`] instead, and the error says why.
-/// A watch thread's work. The thread reads the job's status, so `init` makes the Windows Runtime ready on it first.
-/// If it cannot, the job is not polled from this thread at all: it joins the unwatched jobs, for a later scan to look
-/// in on from its own thread.
-fn watch_with_runtime(
-    init: impl FnOnce() -> windows::core::Result<()>,
+/// A watch thread's work. The thread reads the job's status, so `init` initializes the Windows Runtime first, for as
+/// long as it watches. If it cannot, the job is not polled from this thread at all: it joins the unwatched jobs, for a
+/// later scan to look in on from its own thread.
+fn watch_with_runtime<G>(
+    init: impl FnOnce() -> windows::core::Result<G>,
     pending: Arc<std::sync::Mutex<Outstanding>>,
     status: JobStatus,
     deadline: Instant,
     interval: Duration,
 ) {
     match init() {
-        Ok(()) => watch_until_done(pending, || status(), interval, deadline),
+        Ok(runtime) => {
+            watch_until_done(pending, move || status(), interval, deadline);
+            drop(runtime);
+        }
         Err(_) => UNWATCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(Unwatched { pending, status, deadline }),
     }
 }
@@ -1187,7 +1216,7 @@ fn watch_on(
 ) -> std::io::Result<()> {
     let deadline = Instant::now() + WATCH_LIMIT;
     let (watched, read) = (pending.clone(), status.clone());
-    match builder.spawn(move || watch_with_runtime(crate::winrt::ready, watched, read, deadline, interval)) {
+    match builder.spawn(move || watch_with_runtime(apartment, watched, read, deadline, interval)) {
         Ok(_) => Ok(()),
         Err(e) => {
             UNWATCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(Unwatched { pending, status, deadline });
@@ -1196,14 +1225,11 @@ fn watch_on(
     }
 }
 
-/// A job's hold on its device: the lease, and a lease on the WIA handle's own key while the scanner names another
-/// device.
+/// A job holds the physical device and, if different, its stable WIA key.
 type JobHold = (guard::Lease, Option<guard::Lease>);
 
-/// Take the device `key` for one job, and, when the WIA handle has another key, the handle `handle` with it, each as
-/// a job: jobs prepared before and after `with_device_id` then never use the one handle at once, and a rest under
-/// either key holds a retry through the other. Both start unsent ([`guard::Lease::before_sending`]); the handle is
-/// taken first, so a lease refused gives it back without starting a rest.
+/// Jobs prepared before and after `with_device_id` must exclude one another, including during
+/// cooldown. Take the WIA key first. Both leases start unsent so a refused lease starts no rest.
 fn job_hold(key: &str, handle: &str) -> Result<JobHold, ScanError> {
     let handle = (key != handle).then(|| guard::lease(handle).map(guard::Lease::before_sending)).transpose()?;
     Ok((guard::lease(key)?.before_sending(), handle))
@@ -1235,6 +1261,11 @@ fn settings_hold(key: &str, handle: &str) -> Result<(guard::Hold, Option<guard::
 /// Release each unwatched job that has ended ([`job_ended`]); the rest keep the device. Every route looks in before it
 /// takes a device ([`guard::lease`], [`guard::hold`]), so a job ended is released whichever route retries.
 pub(crate) fn look_in_on_unwatched() {
+    if UNWATCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty() {
+        return;
+    }
+    // A retry can arrive from a network client on a fresh thread. Keep the lease if it cannot poll.
+    let Ok(_apartment) = apartment() else { return };
     let mut jobs = UNWATCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     jobs.retain(|job| {
         let ended = job_ended((job.status)(), Instant::now() >= job.deadline);
@@ -1342,9 +1373,10 @@ impl WindowsJob {
         // Until a job is submitted, the lease ends without starting the device's rest. A feeder job's submission is
         // kept when an automatic scan goes on to the glass.
         let mut lease = Some(job_hold(&self.scanner.key, &self.scanner.handle)?);
+        let device = OpenDevice::open(&self.scanner.id, &cancelled)?;
         // Windows says the feeder is empty only once asked to scan it.
         let result = crate::capabilities::feeder_then_glass(self.settings.source, |source| {
-            self.scan(self.settings.with_source(source), &cancelled, &report, &mut lease)
+            device.scan(self.settings.with_source(source), &cancelled, &report, &mut lease)
         });
         // A job Windows did not confirm as stopped took the lease with it, to end when Windows reports it done.
         if let Some(hold) = lease {
@@ -1352,7 +1384,9 @@ impl WindowsJob {
         }
         result
     }
+}
 
+impl OpenDevice {
     fn scan(
         &self,
         settings: Settings,
@@ -1366,7 +1400,7 @@ impl WindowsJob {
             return Err(ScanError::cancelled());
         }
         let root = folder.path().canonicalize().map_err(|e| e.to_string())?;
-        let (source, format, dpi) = self.scanner.configure(settings)?;
+        let (source, format, dpi) = self.configure(settings)?;
         let deskew = Deskew::unavailable_for(source == ImageScannerScanSource::Feeder);
         let mut scan = WindowsScan {
             files: Vec::new(),
@@ -1377,8 +1411,7 @@ impl WindowsJob {
             warning: None,
             failure: None,
         };
-        let job =
-            submit(cancelled, lease, || self.scanner.device.ScanFilesToFolderAsync(source, &storage).map_err(|e| ScanError::from(e.to_string())))?;
+        let job = submit(cancelled, lease, || self.device.ScanFilesToFolderAsync(source, &storage).map_err(|e| ScanError::from(e.to_string())))?;
         let requested = Instant::now();
         // This callback counts completed files, not percent. Some drivers only produce one multipage file.
         let files = Arc::new(AtomicU32::new(0));
@@ -1543,6 +1576,42 @@ impl WindowsJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // On a controlled worker, an implicit MTA still permits an STA initialization.
+    fn rejects_sta() -> bool {
+        MichiuComContext::new_ro_single()
+            .is_err_and(|e| e.sys_error_info().is_some_and(|info| info.hresult == windows::Win32::Foundation::RPC_E_CHANGED_MODE))
+    }
+
+    #[test]
+    fn a_thread_joins_the_runtime_only_while_its_guard_lives() {
+        std::thread::spawn(|| {
+            let outer = apartment().unwrap();
+            assert!(rejects_sta());
+            drop(apartment().unwrap());
+            assert!(rejects_sta(), "nested cleanup ended the caller's apartment");
+            drop(outer);
+            drop(MichiuComContext::new_ro_single().unwrap());
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn a_driver_query_respects_a_callers_single_threaded_apartment() {
+        std::thread::spawn(|| {
+            let caller = MichiuComContext::new_ro_single().unwrap();
+            drop(apartment().unwrap());
+            assert!(
+                MichiuComContext::new_ro_multi()
+                    .is_err_and(|e| { e.sys_error_info().is_some_and(|info| info.hresult == windows::Win32::Foundation::RPC_E_CHANGED_MODE) })
+            );
+            drop(caller);
+            drop(MichiuComContext::new_ro_multi().unwrap());
+        })
+        .join()
+        .unwrap();
+    }
     #[test]
     fn only_a_cancel_can_be_cleared_by_a_final_list_of_the_files_already_delivered() {
         let (cancel, undoable) = stop_reason(false, false, true);
@@ -1696,7 +1765,7 @@ mod tests {
         });
         let (job, read) = (pending.clone(), status.clone());
         let watcher = std::thread::spawn(move || {
-            let refused = || Err(windows::core::Error::from(windows::Win32::Foundation::E_OUTOFMEMORY));
+            let refused = || Err::<(), _>(windows::core::Error::from(windows::Win32::Foundation::E_OUTOFMEMORY));
             watch_with_runtime(refused, job, read, Instant::now() + WATCH_LIMIT, Duration::ZERO);
             std::thread::current().id()
         });
@@ -1875,29 +1944,22 @@ mod tests {
     }
 
     #[test]
-    fn the_watch_makes_the_windows_runtime_ready_before_it_reads_the_job_status() {
+    fn the_watch_reads_the_job_status_on_a_thread_that_initialized_the_windows_runtime() {
         let key = format!("windows-test-{}", line!());
         let pending = Arc::new(std::sync::Mutex::new(Outstanding { folder: None, lease: Some((guard::lease(&key).unwrap(), None)) }));
-        let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (made_ready, was_ready) = (ready.clone(), ready.clone());
-        let reads = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let seen = reads.clone();
+        let (seen, reads) = std::sync::mpsc::channel();
         let status: JobStatus = Arc::new(move || {
-            seen.lock().unwrap().push(was_ready.load(Ordering::Acquire));
+            let _ = seen.send(rejects_sta());
             Ok(AsyncStatus::Completed)
         });
-        let init = move || {
-            made_ready.store(true, Ordering::Release);
-            Ok(())
-        };
-        watch_with_runtime(init, pending, status, Instant::now() + WATCH_LIMIT, Duration::ZERO);
-        let reads = reads.lock().unwrap();
-        assert!(!reads.is_empty(), "the watch never read the job's status");
-        assert!(reads.iter().all(|ready| *ready), "the watcher read the job's status before the Windows Runtime was ready");
+        watch_on(std::thread::Builder::new(), pending, status, Duration::ZERO).unwrap();
+        let initialized = reads.recv_timeout(Duration::from_secs(10)).expect("the watch read the status");
+        assert!(initialized, "the watcher called the Windows Runtime without initializing it");
     }
 
     #[test]
     fn the_scan_folder_lookup_does_not_start_after_a_cancel_and_finds_the_folder_otherwise() {
+        let _apartment = apartment().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let refused = storage_folder(dir.path(), &|| true).expect_err("a cancelled scan looked up its folder");
         assert_eq!(refused.kind(), ErrorKind::Cancelled);
@@ -2088,7 +2150,7 @@ mod tests {
 
     #[test]
     fn a_retry_through_another_route_releases_an_unwatched_job_that_has_ended() {
-        // A WIA job no watcher could take holds the device; the retry comes through another route, which takes only the lease.
+        // A WIA job no watcher could take holds the device; the retry comes through eSCL, which takes only the lease.
         let key = format!("windows-test-{}", line!());
         let pending = Arc::new(std::sync::Mutex::new(Outstanding { folder: None, lease: Some((guard::lease(&key).unwrap(), None)) }));
         let done = Arc::new(std::sync::atomic::AtomicBool::new(false));

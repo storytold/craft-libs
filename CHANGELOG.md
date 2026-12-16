@@ -742,134 +742,16 @@ Breaking (migrate as shown):
   `wasm32` a range whose sum overflows `usize` is reported as out of range instead of
   overflowing. The remaps rely on this check.
 
-### craft-scanner: scanner acquisition (new crate)
+### craft-scanner: document acquisition
 
-- PdfCraft's scanner layer, moved here from its `crates/network-scan` (storytold/pdfcraft#9274) with the same
-  behaviour, limits and tests: mDNS discovery of scanners and printers, an eSCL client limited to local-network
-  addresses, installed Windows scanners (`Windows.Devices.Scanners`) and Linux SANE drivers (`scanimage`).
-- Public types are `#[non_exhaustive]`, with `Settings::new` and `Device::new` to build them. A private CA
-  certificate for an `https` scanner comes through `ScannerOptions` and `Scanner::with_options`; the crate no
-  longer reads PdfCraft's `PDFCRAFT_SCANNER_CA_PEM`. Temporary scan folders are named `craft-scan-*`.
-- Every route fails with `ScanError` instead of a `String`. `ScanError::kind` names a cause the app can act on:
-  an empty feeder, a jam, a double feed, an open cover, a busy or resting scanner, an offline or missing driver,
-  an unsupported setting, a refused address or a reached limit. Its text is `ScanError::message`.
-- `Source::Auto` scans the feeder when it holds paper and the glass otherwise, on every route. It is listed in
-  `Capabilities::sources` when one route has both. Each route contributes only colours and resolutions both sources take.
-  `Source::AutoDuplex` is the same choice with a two-sided feeder scan, listed when the feeder scans both sides.
-- On Windows, mDNS discovery runs in Rust on WinRT datagram sockets that share UDP port 5353 with the Windows
-  DNS Client, one per network adapter. It no longer starts PowerShell, so a PowerShell policy no longer stops it.
-- SANE feeder scans turn on the driver's own deskew option when it lists one; glass scans ask to turn it off.
-  Every scan result has `deskew`
-  (`Deskew::NotAsked`, `Accepted`, `Unavailable` or `StillOn`), so an app can say when a feeder's pages are as fed.
-  `Settings::with_straightening(false)` (field `straighten`, on by default) requests the same for a feeder scan.
-  A SANE driver that keeps it on anyway reports `Deskew::StillOn`.
-- An automatic eSCL scan whose feeder is emptied after the status read scans the glass with fresh connections under the same job lease.
-  This covers both a feeder job the scanner refuses and one it takes and then finds empty before a first page,
-  once that job's release is confirmed. A resting or busy scanner is not asked its status first, and a scan
-  cancelled before it starts asks nothing. A cancel heard once, by any check of the scan, the release monitor's
-  and the background status reads' included, counts for the rest of it: after a feeder refusal or an empty feeder's
-  release it both keeps the glass job from starting and is reported. A document request that fails after documents
-  arrived names the scanner's answer in `warning`. A feeder job that counted scanned images but sent none, or that fails
-  while still processing, is an error, not an empty feeder, so no glass job follows it; an image only the background
-  status read heard counts too, and a scan that kept a PDF before a later page failed is not said to have sent no
-  document. Neither is a job creation the scanner did not confirm, such as a redirect. A SANE
-  scan cancelled while its pages are collected is a cancellation, not an empty feeder. An eSCL cancel that arrives
-  while a finished job is being released keeps the pages, says so in `warning`, and rests the scanner, also after a
-  failed transfer, whose error stays in the message. A retry window's last status read that confirms the feeder
-  empty, with nothing scanned or sent, also lets an automatic scan take the glass, unless the read is ready only
-  after the window ends.
-- A setting a driver accepts but changes is refused: a SANE resolution that reads back different, a SANE
-  scan size the driver rounds below the paper, a Windows driver that crops pages automatically and cannot stop.
-- An eSCL job whose release after a complete transfer is not confirmed says so in `warning`.
-- `ScannerOptions::image_count` (`ImageCount::Unknown`, `Pages` or `Documents`) says what a model's finished-job
-  image count counts. With it unknown, a count that may mean every page or one document missing keeps the PDFs and
-  says in `warning` that the scan could not be confirmed complete; a cancel at the end adds to that warning
-  rather than replacing it. A count of documents is checked with or without a PDF inspector. Only the finished job's
-  own count confirms what arrived; a count read while the job was still processing does not. A count heard while
-  the job ran, by the background status reads too, that is larger than what arrived and than the finished job's own
-  count says that pages may be missing, however the transfer ended, and with a failed transfer's error or a cancel
-  rather than in place of it. Only a job reported complete gives that finished count. More PDFs than it counted is no
-  shortfall; with the unit unknown, a count that only one reading leaves short, or that is above the documents
-  received when no PDF inspector counted their pages, is a warning. A count heard is kept however it was read: with
-  a feeder fault, by a final status read that confirms nothing, to explain a failed request, and when a cancel leaves
-  no PDF. A page counts only once its PDF is kept, and a finished count no inspector checked cannot account for
-  itself. A cancel heard while the tray is read wins over its fault, and a failed transfer's error stays with a
-  cancel heard after it. A refused connection during `Scanner::capabilities()` reports `Offline`.
-  Each address in a retry gets only the remaining connection budget. TLS measures elapsed time from
-  the start of that address attempt. Cancellation is checked before the glass job is sent, and cleanup
-  preserves PDF inspection errors.
-- Automatic resolution offers use first-profile order when the shared comparison budget runs out.
-  `Capabilities::resolutions_complete` says whether `resolutions` is the whole offer. An automatic source compares
-  every resolution range of the glass with the feeder's, within a bounded amount of work. Past that bound the list
-  may be missing values, and this returns `false` instead of the list silently coming back short. A resolution list
-  that many profiles share is looked through once, so repeating a reference to it does not spend that bound. A reply
-  whose profiles would pass 4,096 is refused as `Limit`, and a nested source block owns its scan bounds. Nested setting profiles are refused.
-  `Source::Auto` needs its glass and its feeder on one route.
-- `WindowsScanner::prepare` is refused as `Busy` while a job holds the same device. A Windows job whose stop
-  Windows does not confirm keeps the device until Windows reports the job done. If Windows cannot report that, the
-  job is watched on a thread that makes the Windows Runtime ready first, for as long as Windows says it runs; one
-  whose status can no longer be read is let go after ten minutes. If no such thread can start, the scan still returns
-  its pages, and the next scan through any route checks whether the job has stopped. A `report` that
-  panics once a job is submitted stops the job and leaves the device reserved until Windows reports its end. A
-  spool folder that cannot be removed when a scan or job ends is removed by a later scan. A started Windows scan
-  that sends nothing for two minutes is stopped, keeping the pages it sent with that warning, even when Windows then
-  lists only those pages. A scan cancelled before Windows was asked to scan, configuration included, sends nothing
-  and starts no rest. A driver fault while choosing the scan format, a failed format or colour query included, keeps
-  the driver's reason instead of reading as an unsupported format or colour. The last transfer report counts the
-  bytes of a job that finished before its first progress sample. A job Windows loses track of on a volume without
-  hard links has its completed pages read before it is stopped, and the pages finished during a stop are counted
-  against the completed total, so an unfinished file is not taken for one. They are kept even when a page could not
-  be read before the stop, whose reason stays in `warning`; a completed file that cannot be read no longer keeps the
-  files after it from being read, and still counts when the files the stop completed are chosen. One the driver held
-  through the stop is read after it, in its place. Recovery keeps no more than the document limit across its passes,
-  a held file that cannot be read does not keep the ones after it from being recovered, and the spool is listed once
-  for each choice, so a file removed meanwhile does not let an unfinished one in. A host callback that unwinds while
-  the job runs stops it and keeps the device reserved until it ends, and a rest after a failed job holds the device
-  whichever name it is asked by. A feeder offers the largest page size it takes, not only the selected one, and a
-  fixed paper selects its page size before the scan area is checked. Full selects the largest available area.
-  Fixed paper choices use each supported area, so Letter and A4 can both be offered without Legal.
-  Cancellation recovers files completed during the stop wait when the earlier files can be identified.
-  A file over the limit leaves room for later files within the scan limits. A warning that joins two messages, on Windows
-  or Linux, shows one period between them.
-- A SANE driver that cannot open a device another program took fails as `Busy`, when scanning or inspecting it.
-  Resolution axes that share a
-  grid but none of its offered values still offer resolutions both accept. A read-only deskew option is never sent,
-  but is read back, so a driver that keeps straightening on reports `Deskew::StillOn`, and one that reads on when
-  straightening was asked reports `Deskew::Accepted`; a deskew switch that may also be left on automatic
-  (`auto|yes|no`) is used too. An option the device sets in hardware is never set and offers only its current
-  value; a resolution set so is still read back, so one the device changed since it was listed is refused, and one
-  the driver lists without a number too. After the scan, such a resolution is read again, from PNG density for a shared
-  resolution or from the driver for independent axes. An omitted straightening switch is also checked. A change since preparation is what
-  `dpi` and `deskew` report, with a warning that says so. A page
-  already in place when a scan is cancelled is kept, and none past the driver's count is read after a cancel. A
-  helper a failed or stopped driver started is stopped with it, also when the scan is cancelled while its pages are
-  collected, or when it reached the page limit. A driver's process group is led by a small process the crate holds
-  until the group's last signal, so a signal never reaches a group that reused its number, even when the host
-  ignores SIGCHLD. A query whose driver the system reaped first is an error, as whether it succeeded is lost. A scan
-  cancelled before its driver started leaves the device free, with no rest. A denied stop signal is reported
-  without waiting on the caller thread for a running driver. The cleanup worker starts before the driver,
-  keeps the scanner busy until it exits and preserves the original stop warning alongside cleanup errors.
-  An unconstrained resolution retains its current DPI.
-- Discovery offers a scanner only once its TXT record was read or asked for without an answer, so no scan path is
-  guessed for one never asked. It accepts names of up to 255 bytes before the terminating zero (RFC 6762), keeps a
-  reply's other records when one record's target cannot be read, and takes only the first occurrence of a TXT key
-  even when its value is not text. A network interface that cannot join the mDNS group is still asked, by unicast.
-  An IPv4 address is offered only when routing reaches it through the interface that heard it, and a unicast reply,
-  from a link-local address too, only when it comes from a subnet of the interface that received it. Each address
-  family has its own quota per host, and a withdrawn address heard again counts against it. A scanner service known
-  only by name still keeps a printer's guessed scan path from standing in for it, but a scanner on another host with
-  the same name does not. A TXT question counts as unanswered only on the links it was sent on, and each exchange's
-  own subnets judge its replies, so a link that comes up during a browse is used. A name compressed through earlier
-  names is read up to the same 255 bytes. Replies to the unicast queries are read in short passes that stop at a
-  cancel or the browse's deadline. On a system whose sockets cannot say which interface a reply arrived on and where
-  it was sent, discovery fails as `Unsupported` instead of trusting private source addresses. A network interface
-  that is down has no subnet, and an address the scan client would refuse is not offered. A link that missed
-  service questions is asked again only when eligible for discovery. Windows keeps eligible adapters in the
-  retry set even when their sockets fail to open or setup uses the whole exchange before a query can be sent.
-  Discovery reports failure if all attempts expire during setup. Each Windows question has its own response window.
-  A withdrawn last address also withdraws the hostname. A TXT question sent with only part of its window does not settle the
-  scan path, and a printer's scan path does not go to a scanner whose UUID names another device. On Windows, a
-  socket operation still pending when the browse ends is cancelled, not waited for.
+- Move the reusable part of PdfCraft's scanner work (storytold/pdfcraft#9274) into a shared crate.
+  Query capabilities before submitting a job. Acquire from a local eSCL address, an installed Windows
+  scanner or a Linux SANE driver. Apps choose the scanner, confirm the scan and build the document.
+- Automatic network discovery requires a transport that can verify the receiving link and destination.
+  On Windows, use an installed scanner or a known local address. Automatic network discovery and
+  TWAIN are outside this extraction.
+- Retain completed transfers on cancellation and report partial results. Jobs sharing a device ID
+  share a lease and cooldown within one process. A separate app can still submit a job.
 
 ## v0.1.0 — 2026-10-12
 

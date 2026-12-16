@@ -616,10 +616,10 @@ fn on_link_checked(checks_on_link: bool) -> Result<(), crate::ScanError> {
 }
 
 /// Publish resolved devices as replies arrive, including details sent in separate datagrams.
+/// On Windows this returns [`crate::ErrorKind::Unsupported`]. Installed scanners and direct
+/// eSCL addresses remain available without multicast discovery.
 pub fn browse(cancelled: impl Fn() -> bool, changed: impl FnMut(Vec<Device>)) -> Result<(), crate::ScanError> {
     on_link_checked(transport::CHECKS_ON_LINK)?;
-    #[cfg(windows)]
-    crate::winrt::ready().map_err(|error| crate::ScanError::from(format!("Windows could not initialize scanner discovery: {error}")))?;
     if cancelled() {
         return Ok(());
     }

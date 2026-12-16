@@ -1,6 +1,3 @@
-#[cfg(windows)]
-mod winrt;
-
 /// Each question an exchange sent: the link it went out on and its place among the questions, with whether it had
 /// a full response window after the send. A repeat alone never qualifies.
 pub(super) type Sent = std::collections::BTreeMap<(u32, usize), bool>;
@@ -36,7 +33,6 @@ pub(super) fn record(sent: &mut Sent, posted: Posted, full: bool) {
 /// Whether this system's transport can tell each reply's receiving link and destination, which the on-link check of
 /// RFC 6762 §11 needs. Where it cannot, discovery is not offered.
 pub(super) const CHECKS_ON_LINK: bool = cfg!(any(
-    windows,
     target_os = "linux",
     target_os = "android",
     target_vendor = "apple",
@@ -46,12 +42,8 @@ pub(super) const CHECKS_ON_LINK: bool = cfg!(any(
     target_os = "dragonfly"
 ));
 
-#[cfg(windows)]
-pub(super) use winrt::{exchange, subnets_by_link};
-
 /// No links are read where no transport can check replies.
 #[cfg(not(any(
-    windows,
     target_os = "linux",
     target_os = "android",
     target_vendor = "apple",
@@ -68,7 +60,6 @@ pub(super) fn subnets_by_link() -> Vec<super::Subnet> {
 /// its destination, and a private source address is no proof that a reply came from the local link. The browse
 /// refuses first ([`CHECKS_ON_LINK`]); this answers the same if it is ever asked.
 #[cfg(not(any(
-    windows,
     target_os = "linux",
     target_os = "android",
     target_vendor = "apple",
@@ -98,7 +89,7 @@ pub(super) fn exchange(
 mod interfaces;
 
 #[cfg(any(
-    windows,
+    test,
     target_os = "linux",
     target_os = "android",
     target_vendor = "apple",

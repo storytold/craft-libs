@@ -114,7 +114,6 @@ impl Paper {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Profile {
-    pub(crate) twain: bool,
     pub(crate) mode: Source,
     pub(crate) min: (u32, u32),
     pub(crate) max: (u32, u32),
@@ -222,7 +221,7 @@ impl Profile {
 
 #[derive(Eq, PartialEq, Hash)]
 enum Route<'a> {
-    Native { twain: bool },
+    Native,
     Service(&'a str),
     Reply(*const Escl),
 }
@@ -230,7 +229,7 @@ enum Route<'a> {
 impl Profile {
     fn route(&self) -> Route<'_> {
         match &self.escl {
-            None => Route::Native { twain: self.twain },
+            None => Route::Native,
             Some(e) => e.service.as_deref().map_or_else(|| Route::Reply(Arc::as_ptr(e)), Route::Service),
         }
     }
@@ -494,7 +493,6 @@ impl Capabilities {
                             colours: vec![*colour],
                             resolutions: dpi.clone(),
                             ranges: ranges.clone(),
-                            twain: false,
                             escl: Some(escl.clone()),
                         });
                     }

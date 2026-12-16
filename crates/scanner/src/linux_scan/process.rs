@@ -17,9 +17,33 @@ struct Cleanup {
     lease: Option<Lease>,
 }
 
-fn waiter() -> io::Result<std::sync::mpsc::Sender<Cleanup>> {
+/// Only the cleanup thread blocks these signals. Its child inherits the mask across exec,
+/// so even a stop sent immediately after spawn leaves the group leader alive. The driver
+/// is launched on the caller's thread and can still receive the graceful interrupt.
+fn start_anchor() -> io::Result<Child> {
+    use nix::sys::signal::{SigSet, Signal as Sig};
+
+    let mut blocked = SigSet::empty();
+    for signal in [Sig::SIGHUP, Sig::SIGINT, Sig::SIGQUIT, Sig::SIGTERM] {
+        blocked.add(signal);
+    }
+    blocked.thread_block()?;
+    Command::new("/bin/cat").process_group(0).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+}
+
+type Supervisor = (Child, std::sync::mpsc::Sender<Cleanup>);
+
+fn waiter() -> io::Result<Supervisor> {
     let (send, receive) = std::sync::mpsc::channel::<Cleanup>();
+    let (ready, started) = std::sync::mpsc::sync_channel(0);
     std::thread::Builder::new().name("scanner-reap".into()).spawn(move || {
+        if let Err(undelivered) = ready.send(start_anchor()) {
+            if let Ok(mut anchor) = undelivered.0 {
+                // wait closes the input pipe before reaping the child.
+                let _ = anchor.wait();
+            }
+            return;
+        }
         if let Ok(job) = receive.recv() {
             let wait = |id| while matches!(waitid(WaitId::Pid(id), WaitIdOptions::EXITED), Err(rustix::io::Errno::INTR)) {};
             if !job.reaped {
@@ -30,7 +54,8 @@ fn waiter() -> io::Result<std::sync::mpsc::Sender<Cleanup>> {
             drop(job.lease);
         }
     })?;
-    Ok(send)
+    let anchor = started.recv().map_err(|_| io::Error::other("The scanner cleanup worker stopped during startup."))??;
+    Ok((anchor, send))
 }
 
 pub(super) fn command() -> Command {
@@ -65,8 +90,8 @@ pub(super) fn chunk(pipe: &mut impl Read, buf: &mut [u8]) -> io::Result<Option<u
 /// operation finished cleanly, its pipes at their end and the driver successful; a failed or stopped one has it
 /// killed too.
 ///
-/// The group is led by an anchor of its own, not by the driver: a shell that ignores the stop signals and waits on a
-/// pipe only this holds. A group's number cannot be given to another process while one of its members lives, and the
+/// A separate group leader blocks stop signals and waits for the end of a private pipe.
+/// A group's number cannot be given to another process while one of its members lives, and the
 /// anchor lives until the last signal to the group, a kill, ends it, or until this closes its pipe once no signal is
 /// left to send. So a signal never reaches a group that reused the number, even on a host that ignores SIGCHLD, where
 /// the system reaps the driver the moment it exits. The driver's exit is seen without reaping it.
@@ -85,25 +110,14 @@ pub(super) struct Driver<'a> {
     ended: bool,
 }
 
-/// The anchor's script: stop signals leave it running, and it ends at the end of its input.
-const ANCHOR: &str = "trap '' HUP INT QUIT TERM; read -r line";
-
 impl Driver<'_> {
     /// Start `cmd` in a new process group that its anchor leads.
     pub(super) fn spawn(cmd: &mut Command) -> Result<Self, ScanError> {
         Self::spawn_with(cmd, waiter)
     }
 
-    fn spawn_with(cmd: &mut Command, reserve: impl FnOnce() -> io::Result<std::sync::mpsc::Sender<Cleanup>>) -> Result<Self, ScanError> {
-        let cleanup = reserve().map_err(|e| format!("Could not start scanner cleanup: {e}"))?;
-        let mut anchor = Command::new("/bin/sh")
-            .args(["-c", ANCHOR])
-            .process_group(0)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("Could not start the scan supervisor: {e}"))?;
+    fn spawn_with(cmd: &mut Command, reserve: impl FnOnce() -> io::Result<Supervisor>) -> Result<Self, ScanError> {
+        let (mut anchor, cleanup) = reserve().map_err(|e| format!("Could not start the scan supervisor: {e}"))?;
         let group = Pid::from_child(&anchor);
         let child = match cmd.process_group(group.as_raw_nonzero().get()).spawn() {
             Ok(child) => child,
@@ -398,6 +412,16 @@ pub(super) mod tests {
         let result = Driver::spawn_with(&mut command, || Err(io::Error::other("no thread")));
         assert!(result.is_err_and(|e| e.message().contains("no thread")));
         assert!(!marker.exists());
+    }
+
+    #[test]
+    fn a_graceful_stop_leaves_the_group_leader_waiting_for_its_pipe() {
+        let (mut anchor, _cleanup) = waiter().unwrap();
+        let interrupted = kill_process_group(Pid::from_child(&anchor), Signal::INT);
+        drop(anchor.stdin.take());
+        let status = anchor.wait().unwrap();
+        interrupted.unwrap();
+        assert!(status.success(), "the interrupt ended the supervisor before its pipe closed: {status}");
     }
 
     #[test]

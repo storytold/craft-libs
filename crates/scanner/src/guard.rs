@@ -126,7 +126,7 @@ pub(crate) fn hold(key: &str) -> Result<Hold, ScanError> {
 }
 
 /// Before any route takes a device: a Windows scan job no thread could watch keeps its device until someone sees it
-/// end, and a retry may come through another route, so every route looks first.
+/// end, and a retry may come through another route (eSCL for a device WIA scanned), so every route looks first.
 fn look_in() {
     #[cfg(windows)]
     crate::windows_scan::look_in_on_unwatched();

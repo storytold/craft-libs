@@ -5,6 +5,14 @@ Licensed under the MIT License or the Apache License, Version 2.0, at your optio
 
 Third-party material
 
+Windows scanner apartment management
+
+craft-scanner uses the unmodified michiu_window and michiu_guard 0.2.3 crates from
+https://github.com/eto0202/michiu. The dependency graph also includes parking_lot 0.13.0,
+parking_lot_core 0.10.0 and lock_api 0.5.0 from https://github.com/Amanieu/parking_lot
+and libc 0.2.191 from https://github.com/rust-lang/libc. These packages are available
+from crates.io under MIT OR Apache-2.0.
+
 Windows oracle process cleanup
 
 `craft-testkit` uses the unmodified `process-wrap` 11.0.0 dependency by Félix Saparelli

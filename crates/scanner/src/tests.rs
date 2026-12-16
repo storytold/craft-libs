@@ -6,6 +6,14 @@ use std::time::{Duration, Instant};
 use super::*;
 use crate::client::XML_LIMIT;
 
+// The OS can reuse a listener's port while a previous device is still cooling down.
+// Each simulated device gets its own identity, shared by all jobs against that fixture.
+fn fixture_scanner(listener: &TcpListener) -> Scanner {
+    static NEXT_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap().with_device_id(&format!("fixture-{id}"))
+}
+
 fn caps() -> String {
     let mut result = String::from(
         r#"<s:ScannerCapabilities xmlns:s="http://schemas.hp.com/imaging/escl/2011/05/03" xmlns:p="http://www.pwg.org/schemas/2010/12/sm"><p:Version>2.62</p:Version><p:MakeAndModel>Office scanner</p:MakeAndModel>"#,
@@ -80,7 +88,7 @@ fn check_ticket(ticket: &[u8], glass: bool) {
 
 fn serve_with_cancel(replies: Vec<Reply>, cancel_on_transfer: Option<std::sync::Arc<AtomicBool>>) -> (Scanner, Server) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap();
+    let scanner = fixture_scanner(&listener);
     listener.set_nonblocking(true).unwrap();
     let (stop, stopped) = std::sync::mpsc::channel();
     let server = std::thread::spawn(move || {
@@ -227,7 +235,6 @@ fn merged_capabilities_build_escl_tickets_only_from_escl_profiles() {
             colours: vec![Colour::Gray],
             resolutions: [600].into(),
             ranges: std::sync::Arc::default(),
-            twain: false,
             escl: None,
         }],
     };
@@ -357,8 +364,7 @@ fn automatic_needs_its_glass_and_its_feeder_on_one_route() {
     assert!(!merged.sources().contains(&Source::Auto), "automatic was offered though no route has both");
     let mut split = merged.clone();
     split.profiles[0].escl = None;
-    split.profiles[0].twain = true;
-    split.profiles[1].escl = None;
+    // A native feeder and a network glass also belong to separate routes.
     assert!(!split.supports(settings(Source::Auto)));
     // A third service with both sources cannot join the first two services' settings.
     let mut extra = merged.clone().served_by("http://192.168.1.21/eSCL/");
@@ -559,7 +565,7 @@ fn a_long_range_accepts_every_advertised_value_not_only_the_offered_samples() {
 /// order and as often as asked.
 pub(crate) fn answering(respond: impl Fn(&str) -> Vec<u8> + Send + 'static, serving: Duration) -> (Scanner, std::thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap();
+    let scanner = fixture_scanner(&listener);
     listener.set_nonblocking(true).unwrap();
     let server = std::thread::spawn(move || {
         let deadline = Instant::now() + serving;
@@ -601,7 +607,7 @@ fn answer_one(stream: std::net::TcpStream, respond: &dyn Fn(&str) -> Vec<u8>) {
 /// requests after it waiting.
 fn answering_concurrently(respond: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static, serving: Duration) -> (Scanner, std::thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap();
+    let scanner = fixture_scanner(&listener);
     listener.set_nonblocking(true).unwrap();
     let respond = std::sync::Arc::new(respond);
     let server = std::thread::spawn(move || {
@@ -1397,7 +1403,6 @@ fn a_range_list_profiles_share_is_expanded_once_and_equal_ranges_in_other_lists_
         colours: vec![colour],
         resolutions: [100, 1200].into(),
         ranges: ranges.clone(),
-        twain: false,
         escl: None,
     };
     let shared: std::sync::Arc<[crate::capabilities::DpiRange]> = [range].into();
@@ -1425,7 +1430,6 @@ fn a_resolution_domain_referenced_many_times_is_looked_through_once() {
         colours: vec![Colour::Gray],
         resolutions: resolutions.clone(),
         ranges: std::sync::Arc::default(),
-        twain: false,
         escl: None,
     };
     // The glass takes 100 and 300; the feeder 1,024 values from 300, in one list that 1,024 of its profiles share.
@@ -1473,14 +1477,14 @@ fn finding_which_offered_resolutions_both_sources_take_stops_within_its_budget()
         colours: vec![Colour::Gray],
         resolutions: [100, 300].into(),
         ranges: std::sync::Arc::default(),
-        twain: false,
         escl: None,
     };
     let mut caps = Capabilities { model: "Office scanner".into(), profiles: vec![profile(Source::Glass), profile(Source::Duplex)] };
     assert_eq!(caps.common_resolutions_within(Source::Duplex, Colour::Gray, 2), (vec![100], false), "the budget was renewed for each value");
     let mut other = caps.clone();
+    let network = std::sync::Arc::new(crate::capabilities::Escl { version: "2.62".into(), service: Some("http://192.168.1.20/eSCL/".into()) });
     for p in &mut other.profiles {
-        p.twain = true;
+        p.escl = Some(network.clone());
         p.resolutions = [600, 900].into();
     }
     caps.include(&other);
@@ -1571,7 +1575,7 @@ fn an_automatic_scan_whose_settings_only_one_source_takes_is_refused_before_cont
     // feeder holds paper, so an automatic scan with it is refused whatever the tray holds.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
-    let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap();
+    let scanner = fixture_scanner(&listener);
     let auto = Settings { source: Source::AutoDuplex, ..duplex() };
     let refused = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), auto, || false, |_| {}).unwrap_err();
     assert_eq!(refused.kind(), ErrorKind::Unsupported, "{refused}");
@@ -1590,7 +1594,7 @@ fn a_redirected_job_creation_is_unconfirmed_and_does_not_turn_to_the_glass() {
     // The feeder POST is answered 303, which may mean the scanner took the job, and the tray then reads empty. No
     // glass job may join one that may be feeding paper.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap();
+    let scanner = fixture_scanner(&listener);
     listener.set_nonblocking(true).unwrap();
     let (stop, stopped) = std::sync::mpsc::channel::<()>();
     let server = std::thread::spawn(move || {
@@ -1771,7 +1775,7 @@ fn an_error_while_the_feeder_job_still_runs_is_not_an_empty_feeder() {
 fn a_cancel_check_that_panics_before_any_job_starts_no_rest() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
-    let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap();
+    let scanner = fixture_scanner(&listener);
     let caps = Capabilities::parse(&caps()).unwrap();
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         scanner.acquire(&caps, duplex(), || panic!("the host's cancel check failed"), |_| {})
@@ -1854,7 +1858,7 @@ fn an_automatic_scans_cancel_check_that_panics_once_the_job_is_confirmed_still_r
 fn an_automatic_scan_cancelled_before_it_starts_does_not_ask_the_status() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
-    let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap();
+    let scanner = fixture_scanner(&listener);
     let auto = Settings { source: Source::AutoDuplex, ..duplex() };
     let cancelled = scanner.acquire(&Capabilities::parse(&shared_caps()).unwrap(), auto, || true, |_| {}).unwrap_err();
     assert_eq!(cancelled.kind(), ErrorKind::Cancelled, "{cancelled}");
@@ -2055,7 +2059,7 @@ fn an_accepted_but_unfinished_release_is_not_confirmed() {
 #[test]
 fn a_cancel_once_the_job_is_confirmed_releases_it() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap();
+    let scanner = fixture_scanner(&listener);
     let cancel = AtomicBool::new(false);
     listener.set_nonblocking(true).unwrap();
     // The scanner takes the job (201 with its location); the user cancels once the client has confirmed it. The
