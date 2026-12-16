@@ -595,9 +595,10 @@ impl<'m> ToolHost<'m> {
         self
     }
 
-    /// Leaves these explicit tool-key claims to the app's shortcuts for this run. Supply the app's current bindings
-    /// on each run: the exclusion applies to claims carried from the preceding pass and claims registered at the end
-    /// of this pass. Other claim kinds are unchanged. By default, every claim behaves as before.
+    /// Leaves these explicit tool-key claims to the app's shortcuts. Supply the app's current bindings on each run:
+    /// claims registered at the end of this pass omit the excluded chords, so a binding change made during this pass
+    /// applies to input routed on the next pass. Excluding a chord does not undo ownership already routed at the
+    /// beginning of the current pass. Other claim kinds are unchanged. By default, every claim behaves as before.
     #[must_use]
     pub fn exclude_key_claims(mut self, chords: &'m [Chord]) -> Self {
         self.excluded_key_claims = chords;
