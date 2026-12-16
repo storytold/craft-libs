@@ -398,14 +398,12 @@ fn a_locked_thumb_takes_no_drag_or_keys() {
 fn enter_on_a_thumb_that_does_not_open_reaches_the_default_action_beside_an_opening_thumb() {
     use egui::Key;
     let values = Rc::new(RefCell::new(Mixed::each([100.0, 150.0])));
-    let travel = Rc::new(Cell::new(Rangef::NOTHING));
     let opened = Rc::new(Cell::new(None));
     let defaults = Rc::new(Cell::new(0u32));
-    let (held, span, seen, submits) = (Rc::clone(&values), Rc::clone(&travel), Rc::clone(&opened), Rc::clone(&defaults));
+    let (held, seen, submits) = (Rc::clone(&values), Rc::clone(&opened), Rc::clone(&defaults));
     let mut fixture = Fixture::new(move |ui| {
         let thumbs = [Thumb::new("low"), Thumb::new("high").opens()];
         let out = ThumbRow::new(Bind::bound(&mut *held.borrow_mut()), 0.0..=255.0).step(1.0).thumbs(thumbs).label("Blend").show_at(ui, FIELD);
-        span.set(out.travel);
         if let Some(thumb) = out.opened {
             seen.set(Some(thumb));
         }
@@ -414,17 +412,16 @@ fn enter_on_a_thumb_that_does_not_open_reaches_the_default_action_beside_an_open
         }
     });
     fixture.motion(MotionMode::Off).settle();
-    let at = |value: f32| Pos2::new(travel.get().min + travel.get().span() * (value / 255.0), FIELD.top() + 2.0);
-
-    fixture.click_at(at(100.0)).settle();
-    assert_eq!(focused(&fixture), Some(0), "the click did not focus the low thumb");
+    // The keyboard reaches the thumbs by Tab: a thumb senses drags, so a click without one focuses nothing.
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(focused(&fixture), Some(0), "Tab did not focus the low thumb");
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(opened.get(), None, "Enter opened a thumb that does not open");
     assert!(defaults.get() > 0, "Enter on a thumb that does not open was taken before the default action");
 
     let before = defaults.get();
-    fixture.click_at(at(150.0)).settle();
-    assert_eq!(focused(&fixture), Some(1), "the click did not focus the high thumb");
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(focused(&fixture), Some(1), "Tab did not focus the high thumb");
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(opened.get(), Some(1), "Enter did not open the opening thumb");
     assert_eq!(defaults.get(), before, "Enter on the opening thumb also reached the default action");
