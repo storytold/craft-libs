@@ -1239,6 +1239,13 @@ fn a_file_name_path_or_hashtag_is_left_alone() {
         "Det ble sagt at idag.no er ledig.",
         "Se vedlegg Mandag.pdf.",
         "Last ned Januar.xlsx i dag.",
+        "Filen heter i mot.txt og er stor.",
+        "Bruk #i mot som emneknagg.",
+        "Se notater_i mot.docx.",
+        "Filen idag_notater.txt er borte.",
+        "Gå til C:\\idag\\x nå.",
+        "Se www.idag for mer.",
+        "Skriv til ola@idag.no nå.",
     ] {
         quiet(text, nb());
     }
@@ -1263,4 +1270,9 @@ fn a_neuter_noun_that_is_also_a_past_tense_still_agrees_with_its_possessive() {
     // `kast` has the past tense `kastet`; after a subject `kastet min` is a verb, after a verb or preposition a noun.
     assert!(agreement("Jeg elsker kastet min.", nb()).iter().any(|(c, f)| c == "min" && f.first().map(String::as_str) == Some("mitt")));
     assert!(agreement("Han kastet min i søpla.", nb()).is_empty());
+}
+
+#[test]
+fn a_capitalised_word_ending_the_last_sentence_is_no_subject() {
+    assert!(agreement("Jeg bor i Oslo. Huset min er stort.", nb()).iter().any(|(c, f)| c == "min" && f.first().map(String::as_str) == Some("mitt")));
 }

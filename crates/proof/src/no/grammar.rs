@@ -167,13 +167,12 @@ fn lower_case_names(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLa
 /// `notater_idag.docx`, `/home/ola/idag/`, `#idag`, `idag.no`)? A separator joins it, with no
 /// space, to what stands before or after it; a sentence-final `idag.` before a space is no name.
 fn in_name(text: &str, a: usize, b: usize) -> bool {
-    let joiner = |c: char| matches!(c, '_' | '/' | '\\' | '#' | '@');
+    let joiner = |c: char| matches!(c, '_' | '/' | '\\' | '#');
     let before = text.get(..a).and_then(|t| t.chars().next_back());
     let mut after = text.get(b..).unwrap_or("").chars();
     let first_after = after.next();
     let dot_after = first_after == Some('.') && after.next().is_some_and(char::is_alphanumeric);
-    let dot_before = before == Some('.') && text.get(..a.saturating_sub(1)).and_then(|t| t.chars().next_back()).is_some_and(char::is_alphanumeric);
-    before.is_some_and(joiner) || first_after.is_some_and(joiner) || dot_after || dot_before
+    before.is_some_and(joiner) || first_after.is_some_and(joiner) || dot_after
 }
 
 /// `17 mai` without the period after the day.

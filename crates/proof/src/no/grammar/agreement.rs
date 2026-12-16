@@ -564,11 +564,12 @@ fn possessives(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, d
         // A past tense that is also a definite form, after a subject (`Han kastet min i søpla`, `Ola
         // kastet min`), is a verb with an object. After anything else (`elsker huset min`) the noun
         // stays, though `huset` is also the past tense of `huse`.
+        let b_end = k.checked_sub(1).and_then(|p| ws.get(p)).map_or(0, |(_, e)| *e);
         let subject = before.is_some_and(|b| {
             matches!(
                 b.to_lowercase().as_str(),
                 "jeg" | "eg" | "du" | "han" | "hun" | "ho" | "vi" | "me" | "dere" | "de" | "dei" | "man" | "den" | "det"
-            ) || b.chars().next().is_some_and(char::is_uppercase)
+            ) || (b.chars().next().is_some_and(char::is_uppercase) && text.get(b_end..*a0) == Some(" "))
         });
         if subject && w0.to_lowercase().strip_suffix("et").is_some_and(|b| d.check(&format!("{b}e")) && d.check(b)) {
             continue;
