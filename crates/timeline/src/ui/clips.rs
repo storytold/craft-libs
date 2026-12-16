@@ -1270,10 +1270,7 @@ impl<'a> ClipLane<'a> {
             let from = geometry.axis.tick_at(start.origin.x, geometry.lane.left());
             if self.tool == TimelineTool::Razor {
                 let Some(clip) = clip else { return };
-                // Shift cuts every track at one time: a frame, which every track can be cut at, whatever grid this
-                // lane's own drags land on.
-                let raw = if mods.shift { geometry.axis.format.rate.snap_nearest(from) } else { geometry.rate_snap(from) };
-                let (at, snapped) = geometry.snapped(raw, &[]);
+                let (at, snapped) = geometry.snapped(geometry.razor_snap(from, mods.shift), &[]);
                 events.snapped_at = snapped;
                 events.step = Some(LaneStep::Set(ClipEdit::Cut { clip, at, all_tracks: mods.shift }));
                 return;
@@ -1597,7 +1594,7 @@ impl<'a> ClipLane<'a> {
                 }
                 let Some(pos) = cx.hover_pos(key.at(clip.id.0)) else { continue };
                 let left = geometry.lane.left();
-                let (at, _) = geometry.snapped(geometry.rate_snap(geometry.axis.tick_at(pos.x, left)), &[]);
+                let (at, _) = geometry.snapped(geometry.razor_snap(geometry.axis.tick_at(pos.x, left), result.press.mods.shift), &[]);
                 let x = geometry.axis.x_of(at, left);
                 let line = PaintShape::Path(vec![pos2(x, geometry.lane.top()), pos2(x, geometry.lane.bottom())]);
                 draw.stroke(&line, StrokeWidth::Hairline, look.cut);
@@ -1898,6 +1895,12 @@ impl Lane<'_> {
 
     fn rate_snap(&self, t: Tick) -> Tick {
         self.grid.unwrap_or(self.axis.format.rate).snap_nearest(t)
+    }
+
+    /// Where the Razor cuts for the pointer at `t`, and where its line shows before the press: with Shift, which cuts
+    /// every track at one time, a frame of the view, which every track can be cut at; else the lane's own grid.
+    fn razor_snap(&self, t: Tick, shift: bool) -> Tick {
+        if shift { self.axis.format.rate.snap_nearest(t) } else { self.rate_snap(t) }
     }
 
     /// A clip's block over the lane's full height, whole.
