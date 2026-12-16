@@ -13,6 +13,9 @@ use std::collections::{HashMap, HashSet};
 const MAX_FORM_DEPTH: usize = 16;
 const MAX_FORMS: usize = 4096;
 
+/// How many equal wide gaps in a row make letter spacing rather than word spaces.
+const TRACKING_GAPS: usize = 3;
+
 /// Font facts for a run, keyed by the interpreter's font cache key (a hash of the font
 /// dictionary), so a glyph finds the dictionary it was drawn with.
 #[derive(Default)]
@@ -241,8 +244,9 @@ struct OpenLine {
     size: f64,
     run_key: u128,
     ends_with_space: bool,
-    /// The last space inserted for a wide gap, while the glyphs since had no narrow gap.
-    last_space: Option<InsertedSpace>,
+    /// The spaces inserted for a chain of equal wide gaps, while the glyphs since had no narrow
+    /// gap.
+    spaces: Vec<InsertedSpace>,
     /// The gap that letter spacing (`Tc`) leaves between the glyphs of this line, in points.
     tracking: Option<f64>,
 }
@@ -291,23 +295,30 @@ impl Lines {
             let rise = open.rise(glyph);
             let gap = (glyph.origin - open.end).dot(open.dir);
             let mut bytes = glyph.text.len();
-            // Letter spacing leaves the same gap between glyphs, which isn't a word space: two
-            // equal wide gaps in a row (and later gaps like them) are letter spacing.
+            // Letter spacing leaves the same gap between glyphs, which isn't a word space. Equal
+            // word gaps also come from justified `TJ` text, where a one-letter word makes two
+            // equal gaps in a row, so only three equal wide gaps in a row (and later gaps like
+            // them) count as letter spacing.
             let alike = |other: f64| (gap - other).abs() <= 0.05 * em;
             let mut wide = gap > 0.2 * em;
             if wide && open.tracking.is_some_and(alike) {
                 wide = false;
-            } else if wide && let Some(previous) = open.last_space.take_if(|previous| alike(previous.gap)) {
-                if let Some(run) = line.runs.get_mut(previous.run)
-                    && run.text.get(previous.at..).is_some_and(|rest| rest.starts_with(' '))
-                {
-                    run.text.remove(previous.at);
+            } else if wide && !open.spaces.last().is_none_or(|previous| alike(previous.gap)) {
+                // A different gap starts a new chain.
+                open.spaces.clear();
+            } else if wide && open.spaces.len() + 1 >= TRACKING_GAPS {
+                for space in open.spaces.drain(..).rev() {
+                    if let Some(run) = line.runs.get_mut(space.run)
+                        && run.text.get(space.at..).is_some_and(|rest| rest.starts_with(' '))
+                    {
+                        run.text.remove(space.at);
+                    }
                 }
                 open.tracking = Some(gap);
                 wide = false;
             }
             if !wide {
-                open.last_space = None;
+                open.spaces.clear();
             }
             let last_run = line.runs.len().saturating_sub(1);
             if wide
@@ -315,7 +326,7 @@ impl Lines {
                 && !glyph.text.starts_with(char::is_whitespace)
                 && let Some(run) = line.runs.last_mut()
             {
-                open.last_space = Some(InsertedSpace { run: last_run, at: run.text.len(), gap });
+                open.spaces.push(InsertedSpace { run: last_run, at: run.text.len(), gap });
                 run.text.push(' ');
                 bytes += 1;
             }
@@ -353,7 +364,7 @@ impl Lines {
             size: glyph.size,
             run_key: glyph.key,
             ends_with_space: glyph.text.ends_with(char::is_whitespace),
-            last_space: None,
+            spaces: Vec::new(),
             tracking: None,
         });
     }

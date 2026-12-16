@@ -211,6 +211,17 @@ fn letter_spaced_text_has_no_word_spaces() -> TestResult {
     Ok(())
 }
 
+/// Justified `TJ` text has the same gap at every word, so a one-letter word gives two equal
+/// gaps in a row: they are word spaces, not letter spacing.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn equal_word_gaps_around_a_one_letter_word_keep_their_spaces() -> TestResult {
+    let page = extract_one("", b"BT /F1 12 Tf 20 100 Td [(This)-333(is)-333(a)-333(test)-333(of)-333(it)] TJ ET")?;
+    let [line] = lines(&page).as_slice().try_into().map_err(|_| "one line expected")?;
+    assert_eq!(text(line), "This is a test of it");
+    Ok(())
+}
+
 /// Text only the stroke paints takes the stroke paint; text clipped into by `7 Tr` is kept, as
 /// invisible text.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
