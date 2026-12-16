@@ -244,10 +244,13 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
     }
 
     fn parts(&mut self, _comp: &mut C, rect: Rect, pcx: &mut PartsCx<'_, C>) {
-        self.parts_in(rect, pcx);
+        self.scroll_wheel = self.parts_in(rect, pcx);
     }
 
     fn sensed(&mut self, comp: &mut C, cx: &mut Cx<'_, C>) {
+        if let Some((taker, reset_room)) = self.scroll_wheel.take() {
+            wheel::register_scroll_body(&cx.core.ctx, taker, reset_room, cx.core.clip);
+        }
         self.reorder_keys(comp.props(Internal::new()), cx.core);
     }
 
@@ -660,7 +663,7 @@ impl BodyHooks<'_> {
         Some(std::rc::Rc::new(slots))
     }
 
-    fn parts_in(&mut self, rect: Rect, pcx: &mut dyn BodyParts<'_>) {
+    fn parts_in(&mut self, rect: Rect, pcx: &mut dyn BodyParts<'_>) -> Option<(WheelTaker<Id>, WheelRoom)> {
         let props = Arc::clone(&self.props);
         let here = pcx.at();
         let ctx = here.ui.ctx().clone();
@@ -675,6 +678,7 @@ impl BodyHooks<'_> {
             here.content_rect.min.y,
             band,
         );
+        let mut scroll_wheel = None;
         let scroll = scroll_of(&props);
         if self.open && scroll.is_some() {
             let at = regions.body;
@@ -705,8 +709,7 @@ impl BodyHooks<'_> {
                 if vertical || horizontal {
                     let reset_extent = Vec2::new(max.x as f32, max.y as f32);
                     let reset_positive = if rtl { Vec2::new(reset_extent.x, 0.0) } else { Vec2::ZERO };
-                    wheel::register_scroll_body(
-                        &ctx,
+                    scroll_wheel = Some((
                         WheelTaker::new(here.id, at)
                             .vertical(vertical)
                             .horizontal(horizontal)
@@ -715,7 +718,7 @@ impl BodyHooks<'_> {
                             .notch(notch)
                             .room(WheelRoom::new(positive, negative)),
                         WheelRoom::new(reset_positive, reset_extent - reset_positive),
-                    );
+                    ));
                 }
             }
         }
@@ -731,6 +734,7 @@ impl BodyHooks<'_> {
         }
         Self::move_parts(&props, &regions, rect, self.mode.held(), pcx);
         self.pane_grip = Self::pane_grip(&props, rect, pcx);
+        scroll_wheel
     }
 
     fn updated_in(&mut self, pass: &mut dyn ContainerPass<'_>) {
@@ -2012,11 +2016,9 @@ impl BodyHooks<'_> {
         if !run.real {
             // Coordinate reads during sizing need the current mapping. Restore it afterward because egui keeps
             // layer transforms across frames, and a sizing run may never show the layer.
-            let previous = areas::layer_to_screen(run.ctx, layer);
-            areas::set_layer_to_screen(run.ctx, layer, tf);
-            let took = self.run_body(run, &mut measure_layer_ui(ui, layer, body_rect), body_rect, bcx, bars, end);
-            areas::set_layer_to_screen(run.ctx, layer, previous);
-            return took;
+            return areas::with_layer_transform(run.ctx, layer, tf, || {
+                self.run_body(run, &mut measure_layer_ui(ui, layer, body_rect), body_rect, bcx, bars, end)
+            });
         }
         if self.props.arena {
             crate::primitives::sensing::set_layer(run.ctx, ArenaId::new(run.id), layer);
@@ -2128,9 +2130,12 @@ impl BodyHooks<'_> {
         let last = Vec2::new(self.last_extent.0, self.last_extent.1);
         let inset = overflow_inset(scroll, last, at.size(), bar);
         let shows = view_within(scroll, last, at, self.strip);
+        let whole_rows = shows != at;
+        // The strips already set the visible bottom edge used for whole-row clipping and reveal.
+        let bottom = if whole_rows { shows.max.y } else { shows.max.y - inset.y };
         let seen = Rect::from_min_max(
             Pos2::new(if rtl { shows.min.x + inset.x } else { shows.min.x }, shows.min.y),
-            Pos2::new(if rtl { shows.max.x } else { shows.max.x - inset.x }, shows.max.y - inset.y),
+            Pos2::new(if rtl { shows.max.x } else { shows.max.x - inset.x }, bottom),
         );
         let (width, height) = (if scroll.horizontal_on() { big } else { seen.width() }, if scroll.vertical_on() { big } else { seen.height() });
         // The content moves by whole physical pixels on steps of egui's UI rounding, the grids widget rects and paint
@@ -2156,7 +2161,7 @@ impl BodyHooks<'_> {
             content: max,
             layer: region_ui.layer_id(),
             axes: (scroll.horizontal_on(), scroll.vertical_on()),
-            whole_rows: shows != at,
+            whole_rows,
             rtl,
             no_room_x: false,
         };

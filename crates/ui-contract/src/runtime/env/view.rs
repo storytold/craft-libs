@@ -60,9 +60,9 @@ impl<'a> EnvView<'a> {
         self.scoped.scroll_owner.map(|owner| owner.id)
     }
 
-    /// The whole strip row and its layer, for focus and accessibility reveals.
-    pub(crate) fn scroll_reveal_row(&self) -> Option<(egui::Rect, crate::runtime::egui::LayerId)> {
-        self.scoped.scroll_reveal_row.filter(|(owner, ..)| Some(*owner) == self.scroll_owner()).map(|(_, row, layer)| (row, layer))
+    /// The enclosing strip row, for focus and accessibility reveals within its scroll owner.
+    pub(crate) fn scroll_reveal_row(&self) -> Option<crate::runtime::lazy::StripRow> {
+        self.scoped.scroll_reveal_row.filter(|row| Some(row.owner) == self.scroll_owner())
     }
 
     pub(crate) fn fallback_collection(&self) -> Option<Id> {

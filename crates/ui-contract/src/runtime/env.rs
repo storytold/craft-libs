@@ -375,8 +375,8 @@ pub struct Scoped {
     /// The innermost scrolling body that encloses the scope: a collection under it owns no scroll of its own, and
     /// page and end moves a component leaves untaken go to it.
     pub(crate) scroll_owner: Option<ScrollOwner>,
-    /// The enclosing fitting row, its scroll owner and its layer.
-    pub(crate) scroll_reveal_row: Option<(Id, egui::Rect, crate::runtime::egui::LayerId)>,
+    /// The enclosing strip row's reveal geometry.
+    pub(crate) scroll_reveal_row: Option<crate::runtime::lazy::StripRow>,
     /// The enclosing region's fallback collection for unused moves.
     pub(crate) fallback_collection: Option<Id>,
     /// The axes (horizontal, vertical) the innermost scrolling body scrolls on: the room along them is unbounded, so
@@ -688,8 +688,10 @@ impl Scoped {
 
     /// Keep the outermost fitting row in this strip view as the reveal target, in the view's layer.
     pub(crate) fn hold_strip_row(&mut self, view: crate::runtime::lazy::View, row: egui::Rect) {
-        if view.fits_strip_row(row) && self.scroll_reveal_row.is_none_or(|(owner, ..)| owner != view.owner) {
-            self.scroll_reveal_row = Some((view.owner, row, view.layer));
+        if self.scroll_reveal_row.is_none_or(|held| held.owner != view.owner)
+            && let Some(row) = view.reveal_row(row)
+        {
+            self.scroll_reveal_row = Some(row);
         }
     }
 

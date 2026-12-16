@@ -641,3 +641,102 @@ fn a_moved_memo_reruns_to_clip_a_member_in_a_scaled_viewport() {
     assert!(!paints_text(&mut fixture, "Scaled viewport member"), "the viewport edge clips the member after the move");
     assert!(last_pass_memo_runs(fixture.ctx()).iter().any(|(_, _, run)| *run == MemoRun::Ran), "the moved memo reruns");
 }
+
+#[trial]
+fn access_reveals_a_target_at_the_far_end_of_a_wide_strip_row() {
+    reveal_wide_strip_row(AccessActionKind::ScrollIntoView);
+}
+
+#[trial]
+fn focus_reveals_the_strip_row_of_a_control_in_a_nested_room() {
+    reveal_nested_strip_row(AccessActionKind::Focus);
+}
+
+#[trial]
+fn access_reveals_the_strip_row_of_a_control_in_a_nested_room() {
+    reveal_nested_strip_row(AccessActionKind::ScrollIntoView);
+}
+
+fn reveal_nested_strip_row(action: AccessActionKind) {
+    use craft_ui::runtime::env::in_room;
+
+    let control = Id::unique("nested strip control");
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().fill_width().room_height(180.0).show(ui, |ui, _| {
+            Stack::new().fill_width().scroll(Scroll::vertical().strips()).show(ui, |ui, _| {
+                Block::new(Vec2::new(80.0, 200.0)).show(ui);
+                let labelled = ContainerProps::new().label(SideLabel::new().layout(FieldLayout::Above));
+                Slab::new(labelled).label(CAPTION).show(ui, |ui, _| {
+                    let room = Rect::from_min_size(ui.next_widget_position(), Vec2::new(130.0, 40.0));
+                    in_room(ui, room, |ui| Button::new("Nested control").id(control).show(ui));
+                    Block::new(Vec2::new(80.0, 30.0)).show(ui);
+                });
+                Block::new(Vec2::new(80.0, 200.0)).show(ui);
+            });
+        });
+    });
+    fixture.room(Vec2::new(300.0, 240.0)).settle();
+    let target = fixture.node_of(control).expect("the nested control's access node");
+    assert!(!paints_text(&mut fixture, "Nested control"), "the control starts below the view");
+    let focus = fixture.focused_stop();
+    fixture.access(action, &target).settle();
+    assert!(paints_text(&mut fixture, "Nested control"), "{action:?} shows the control in the nested room");
+    assert!(paints_caption(&mut fixture), "{action:?} shows the surrounding strip row");
+    match action {
+        AccessActionKind::Focus => assert_eq!(fixture.focused_stop().map(|(owner, _)| owner), Some(control)),
+        _ => assert_eq!(fixture.focused_stop(), focus),
+    }
+}
+
+#[trial]
+fn focus_reveals_a_target_at_the_far_end_of_a_wide_strip_row() {
+    reveal_wide_strip_row(AccessActionKind::Focus);
+}
+
+fn reveal_wide_strip_row(action: AccessActionKind) {
+    use craft_ui::layout_components::Row;
+    use craft_ui::runtime::env::in_room;
+
+    for (transformed, nested) in [(false, false), (true, false), (false, true)] {
+        let panel = Id::unique("wide strip row panel");
+        let mut fixture = Fixture::new(move |ui| {
+            Stack::new().fill_width().room_height(140.0).show(ui, |ui, _| {
+                Stack::new().fill_width().scroll(Scroll::both().strips()).id(panel).show(ui, |ui, _| {
+                    Block::new(Vec2::new(80.0, 200.0)).show(ui);
+                    let labelled = ContainerProps::new().label(SideLabel::new().layout(FieldLayout::Above));
+                    Slab::new(labelled).label(CAPTION).show(ui, |ui, _| {
+                        Row::new().show(ui, |ui, _| {
+                            Block::new(Vec2::new(400.0, 12.0)).show(ui);
+                            if transformed {
+                                let transform = CanvasTransform::new(0.6, Vec2::new(4.0, 0.0));
+                                Slab::new(ContainerProps::new().transform(transform)).show(ui, |ui, _| {
+                                    Button::new("Far end").show(ui);
+                                });
+                            } else if nested {
+                                let room = Rect::from_min_size(ui.next_widget_position(), Vec2::new(130.0, 40.0));
+                                in_room(ui, room, |ui| Button::new("Far end").show(ui));
+                            } else {
+                                Button::new("Far end").show(ui);
+                            }
+                            Block::new(Vec2::new(80.0, 12.0)).show(ui);
+                        });
+                    });
+                    Block::new(Vec2::new(80.0, 200.0)).show(ui);
+                });
+            });
+        });
+        fixture.room(Vec2::new(300.0, 220.0)).settle();
+        let button = fixture.by_label("Far end").expect("the far button has an access node");
+        let edge = fixture.part_rect(panel, STRIP_FORWARD).expect("the lower strip").right();
+        assert!(button.rect.left() > edge && !paints_text(&mut fixture, "Far"));
+        fixture.access(action, &button).settle();
+        let shown = fixture.by_label("Far end").expect("the revealed button");
+        assert!((shown.rect.right() - edge).abs() <= 1.0, "reveal moves just far enough along x: {:?}, edge {edge}", shown.rect);
+        let platform = fixture.platform_tree().bounds_of(shown.node).expect("the platform gets the revealed button's bounds");
+        assert!(
+            shows(platform, shown.rect),
+            "{action:?} reveals the whole button (transformed = {transformed}, nested = {nested}): {platform:?}, {shown:?}"
+        );
+        assert!(paints_text(&mut fixture, "Far"), "{action:?} paints the revealed button (transformed = {transformed}, nested = {nested})");
+    }
+}

@@ -25,22 +25,24 @@ fn settle_in(v: &mut dyn ValueSteps<'_>, in_flow: bool, overlays: bool) -> Value
     if overlays {
         crate::contract::overlay::write_open(&mut *core.memory, id);
     }
-    let mut strip_row = None;
+    let mut focus_target = None;
     if let Some(part) = focus::take_reveal_of(&core.ctx, id)
         && core.env.scroll_owner().is_none_or(|owner| !reset_in_pass(&core.ctx, owner))
     {
-        // Focus reveals a strip row as a unit, or the focused part of a control such as a canvas overlay.
-        strip_row = core.strip_row;
-        if strip_row.is_none() {
-            let rect = part.and_then(|part| core.results.get(&(part.key, part.index))).map_or(core.rect, |result| result.rect);
-            core.reveal.get_or_insert(rect);
-        }
+        // If a part took focus, keep its bounds on axes where the strip row cannot fit.
+        let rect = part.and_then(|part| core.results.get(&(part.key, part.index))).map_or(core.rect, |result| result.rect);
+        focus_target = Some(super::scroll_owner::strip_reveal_target(core, rect));
     }
     // The owner is the innermost scrolling body or collection the component is shown in, as its scope names it: a
     // region beside it on screen holds none of it, and with no owner around it nothing scrolls. A component on its own
     // layer or window starts a scope with no owner, so its reveals end at it.
     // An explicit reveal keeps its priority and the component's layer.
-    let reveal = core.reveal.take().filter(|_| in_flow || strip_row.is_some()).map(|rect| (rect, core.response.layer_id)).or(strip_row);
+    let reveal = core
+        .reveal
+        .take()
+        .map(|rect| (rect, core.response.layer_id))
+        .or(focus_target)
+        .filter(|_| in_flow || (focus_target.is_some() && core.strip_row.is_some()));
     if let Some((rect, layer)) = reveal
         && let Some(owner) = core.env.scroll_owner()
     {
