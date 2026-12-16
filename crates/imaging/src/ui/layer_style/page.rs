@@ -108,7 +108,8 @@ pub(super) struct PageOutput {
 }
 
 /// Draws the page body: each field of `input.spec` in order, showing the spec's defaults under the instance's values
-/// ([`StyleParams::over`]), so only real edits reach the instance. By [`FieldKind`]:
+/// ([`StyleParams::over`]), so only real edits reach the instance. A field whose [`EffectSpec::show_when`] rules fail
+/// for the shown values is left out, checked on every pass. By [`FieldKind`]:
 ///
 /// - `Slider`: a `SliderField` over the range with the unit, whole numbers; a drag is a gesture, a typed value or an
 ///   arrow a `Set`.
@@ -151,12 +152,12 @@ pub(super) fn effect_page(ui: &mut Ui, input: &PageInput<'_>) -> PageOutput {
         let shown = input.instance.params.over(&input.spec.defaults);
         let is_heading = |field: &EffectField| matches!(field.kind, FieldKind::Heading);
         let mut runs = input.spec.fields.split(is_heading);
-        for field in runs.next().unwrap_or_default() {
+        for field in runs.next().unwrap_or_default().iter().filter(|field| input.spec.shows(&field.key, &shown)) {
             field_row(ui, input, field, &shown, &mut out);
         }
         for (heading, rows) in input.spec.fields.iter().filter(|field| is_heading(field)).zip(runs) {
             Section::fixed(field_label(input, heading)).strength(HeaderStrength::Caption).id_salt(heading.key.as_ref()).show(ui, |ui, _| {
-                for field in rows {
+                for field in rows.iter().filter(|field| input.spec.shows(&field.key, &shown)) {
                     field_row(ui, input, field, &shown, &mut out);
                 }
             });
@@ -461,10 +462,11 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
 
 /// The first field of `spec` whose value in `params` has the wrong type: a slider or angle not a number, a check not a
 /// bool, a colour not a colour, a contour not a contour, a choice, blend or pattern not text. Missing keys are fine
-/// (the defaults show). A contour's Anti-aliased key is held to a bool as well.
+/// (the defaults show), and so are rows the page hides ([`EffectSpec::shows`]). A contour's Anti-aliased key is held
+/// to a bool as well.
 fn first_invalid<'s>(spec: &'s EffectSpec, params: &StyleParams) -> Option<&'s EffectField> {
     let wrong = |key: &str, ok: fn(&StyleValue) -> bool| params.get(key).is_some_and(|v| !ok(v));
-    spec.fields.iter().find(|field| match &field.kind {
+    spec.fields.iter().filter(|field| spec.shows(&field.key, params)).find(|field| match &field.kind {
         FieldKind::Slider { .. } | FieldKind::Angle | FieldKind::GradientAngle { .. } => wrong(&field.key, |v| matches!(v, StyleValue::Number(_))),
         FieldKind::Check => wrong(&field.key, |v| matches!(v, StyleValue::Bool(_))),
         FieldKind::Color => wrong(&field.key, |v| matches!(v, StyleValue::Color(_))),
