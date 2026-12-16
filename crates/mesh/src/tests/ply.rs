@@ -134,6 +134,29 @@ fn written_polygons_round_trip_uv_seams_and_mirrored_normals() {
 }
 
 #[test]
+fn written_normals_keep_the_rotated_direction_across_magnitudes() {
+    use crate::{IDENTITY, Mesh};
+
+    // Original synthetic points with normals whose squared lengths can underflow or overflow.
+    let mesh = Mesh {
+        positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
+        normals: vec![[1.0, 0.0, 0.0], [1e-200, 0.0, 0.0], [1e200, 0.0, 0.0]],
+        ..Mesh::default()
+    };
+    let mut scene = Scene::from_meshes(vec![mesh], Vec::new());
+    let mut quarter_turn = IDENTITY;
+    quarter_turn[0] = 0.0;
+    quarter_turn[1] = 1.0;
+    quarter_turn[4] = -1.0;
+    quarter_turn[5] = 0.0;
+    scene.nodes[0].transform = quarter_turn;
+
+    let bytes = write_binary(&scene, None, &Limits::default()).unwrap();
+    let restored = parse(&bytes).unwrap();
+    assert_eq!(restored.meshes[0].normals, [[0.0, 1.0, 0.0]; 3]);
+}
+
+#[test]
 fn write_keeps_point_clouds_and_checks_output_limits() {
     use crate::Mesh;
 
