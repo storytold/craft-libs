@@ -2,6 +2,7 @@
 
 use crate::columns::ColumnWidth;
 use crate::flow::Flow;
+use emath::GuiRounding as _;
 use emath::{Pos2, Rect, Vec2};
 
 /// The width of each column in `room`: `Fixed` is the app's width, `Content` the widest child of last pass
@@ -109,6 +110,7 @@ impl GridCursor {
         let content: Vec<f32> = (0..columns.len()).map(|i| last.columns.get(i).copied().unwrap_or(0.0).max(least(i))).collect();
         let mut widths = resolve_columns(columns, &content, flow.rect().width(), gap.x);
         keep_fill_least(columns, &mut widths, least);
+        on_ui_grid(&mut widths);
         let fills = columns.iter().map(|kind| matches!(kind, ColumnWidth::Fill { .. })).collect();
         GridCursor {
             flow,
@@ -365,6 +367,21 @@ fn keep_fill_least(columns: &[ColumnWidth], widths: &mut [f32], least: impl Fn(u
     }
 }
 
+/// Puts the edges of the columns `widths` give on egui's 1/32-point grid, counted from the grid's start edge (the
+/// gaps between them are whole points, as the spacing tokens are). egui
+/// rounds every rect it lays out to that grid, and a fill column's share by weight rarely lies on it: a child laid out
+/// across the column would end past the column's clip by a fraction of a point. Each edge rounds where it falls, so the
+/// columns together keep the room they had and no rounding gathers along the row.
+fn on_ui_grid(widths: &mut [f32]) {
+    let (mut edge, mut rounded) = (0.0_f32, 0.0_f32);
+    for width in widths.iter_mut().take_while(|width| width.is_finite()) {
+        edge += *width;
+        let next = edge.round_ui();
+        *width = (next - rounded).max(0.0);
+        rounded = next;
+    }
+}
+
 /// `columns` with each `Fill` column as a `Content` column.
 fn as_content(columns: &[ColumnWidth]) -> Vec<ColumnWidth> {
     columns.iter().map(|kind| if matches!(kind, ColumnWidth::Fill { .. }) { ColumnWidth::Content } else { *kind }).collect()
@@ -473,6 +490,20 @@ mod tests {
         assert!(widths[0] >= 200.0 && widths[1] >= 70.0, "each fill column keeps its least");
         assert_eq!(widths[2], 0.0, "the fill column with no least gives up its room");
         assert_eq!(widths.iter().sum::<f32>(), 330.0, "the row is as wide as the least widths and no wider");
+    }
+
+    /// A child egui lays out across a fill column ends on egui's 1/32-point grid; a column edge off it clipped the child
+    /// by a fraction of a point (the Welcome screen's lists).
+    #[test]
+    fn fractional_fill_shares_end_on_the_ui_grid_and_keep_the_row() {
+        let columns = [ColumnWidth::fill(0.26), ColumnWidth::fill(0.5), ColumnWidth::fill(0.24)];
+        let flow = Flow::new(Rect::from_min_size(Pos2::new(104.0, 0.0), Vec2::new(728.0, 100.0)), false);
+        let mut cursor = GridCursor::new(flow, &columns, Vec2::new(16.0, 0.0), &GridMeasure::default());
+        let cells: Vec<Rect> = columns.iter().map(|_| cursor.cell(Vec2::new(10.0, 10.0))).collect();
+        for cell in &cells {
+            assert!(cell.right() == cell.right().round_ui() && cell.left() == cell.left().round_ui(), "{cell:?} is off the grid");
+        }
+        assert!((cells[2].right() - flow.rect().right()).abs() < 0.05, "the row still ends at the grid's end: {cells:?}");
     }
 
     #[test]
