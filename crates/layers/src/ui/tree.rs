@@ -646,6 +646,10 @@ pub struct LayersFooterState {
     pub delete_label: String,
     /// The Delete button is enabled.
     pub delete_enabled: bool,
+    /// The New Layer button is enabled; `false` greys it where the document takes no new layer
+    /// (PhotoCraft's Indexed Color, Bitmap and Multichannel, photocraft#24475). Rows dropped on it
+    /// are still reported, as before.
+    pub new_layer_enabled: bool,
     /// The fill or adjustment menu: one item per adjustment, a separator, Solid Color…,
     /// Gradient…; a pick comes back as
     /// [`LayersFooterAction::Adjustment`](super::panel::LayersFooterAction::Adjustment).
@@ -656,14 +660,15 @@ pub struct LayersFooterState {
 }
 
 impl LayersFooterState {
-    /// A footer whose Delete button reads `delete_label`: Link Layers disabled, the mask button
-    /// greyed, Delete disabled, both menus empty.
+    /// A footer whose Delete button reads `delete_label`: New Layer enabled, Link Layers disabled,
+    /// the mask button greyed, Delete disabled, both menus empty.
     pub fn new(delete_label: impl Into<String>) -> Self {
         Self {
             link_enabled: false,
             mask_label: None,
             delete_label: delete_label.into(),
             delete_enabled: false,
+            new_layer_enabled: true,
             adjustment_menu: Vec::new(),
             style_menu: Vec::new(),
         }
