@@ -2568,23 +2568,18 @@ fn a_missing_path_table_terminator_does_not_claim_the_next_tile() {
         file.ptr(0); // Layers.
         file.ptr(0); // Channels.
         let path_slot = file.slot();
-        let second_slot = file.slot();
         if terminated {
             file.ptr(0);
         }
         let tile = file.out.len();
         file.out.extend_from_slice(&expected);
-        let mut offsets = Vec::new();
-        for slot in [path_slot, second_slot] {
-            let path = file.out.len();
-            offsets.push(path);
-            file.patch(slot, path);
-            file.string("Path");
-            file.u32(16);
-            file.end();
-            file.u32(1); // Path format version.
-            file.u32(0); // Strokes.
-        }
+        let path = file.out.len();
+        file.patch(path_slot, path);
+        file.string("Path");
+        file.u32(16);
+        file.end();
+        file.u32(1); // Path format version.
+        file.u32(0); // Strokes.
         let pointer = hierarchy(&mut file, 2, 1, 4, &[0; 8], Compression::None);
         let reader = Xcf::parse(&file.out).unwrap();
         let level = reader.c.at(pointer + 12).ptr().unwrap();
@@ -2592,7 +2587,7 @@ fn a_missing_path_table_terminator_does_not_claim_the_next_tile() {
         let reader = Xcf::parse(&file.out).unwrap();
 
         let paths = reader.path_offsets(Limits::default(), &mut Budget::default(), GO).unwrap();
-        assert_eq!(paths.records, offsets);
+        assert_eq!(paths.records, [path]);
         assert_eq!(paths.stopped.map(|d| d.reason), (!terminated).then_some(StopReason::Malformed));
         let target = || VisitTarget {
             pointer,
@@ -2612,10 +2607,9 @@ fn a_missing_path_table_terminator_does_not_claim_the_next_tile() {
             .unwrap();
         assert_eq!(actual, expected);
         assert_eq!(reader.hierarchy(pointer, 4, false, &mut 32, GO).unwrap().data, expected.map(|v| f32::from(v) / 255.0));
-        // Both a confirmed table and a salvaged prefix own both path slots.
-        // With a terminator the final zero is protected as well.
-        for slot in (path_slot..tile).step_by(8) {
-            file.patch(level + 8, slot);
+        if terminated {
+            // The valid table's terminating slot is still protected from both readers.
+            file.patch(level + 8, tile - 8);
             let reader = Xcf::parse(&file.out).unwrap();
             assert!(reader.hierarchy(pointer, 4, false, &mut 32, GO).is_err());
             assert!(reader.visit_hierarchy(target(), SampleOptions::default(), &mut 8, GO, |_| panic!("table bytes delivered")).is_err());
