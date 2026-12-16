@@ -164,6 +164,8 @@ pub(crate) fn scrub_by_label<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>) {
 /// Blocks a carried press after sensing, leaving a fresh press and keyboard typing available.
 pub(crate) fn block_edit_target_scrub<C: Component>(_comp: &mut C, cx: &mut Cx<'_, C>) {
     block_held_scrub(cx.core);
+    let slot = crate::contract::cx::gesture_key(cx.core.id);
+    cx.core.memory.shown::<Gesture<ValueOf<C>>>(slot).dead = false;
 }
 
 /// Blocks the currently carried pointer scrub while leaving keyboard edits available.
@@ -192,10 +194,6 @@ pub(crate) fn block_held_scrub(core: &mut CxCore<'_>) {
     if !carried.is_empty() || !core.memory.recall::<ScrubBlocked>(blocked_id).0.is_empty() {
         core.memory.shown::<ScrubBlocked>(blocked_id).0 = carried;
     }
-    // The old target's cancellation must not suppress keyboard previews or fresh presses on the new target.
-    // ScrubBlocked alone prevents the carried press from starting or continuing a scrub, through release.
-    let slot = crate::contract::cx::gesture_key(core.id);
-    core.memory.shown::<Gesture<ValueOf<C>>>(slot).dead = false;
 }
 
 /// Tracks sensed parts without allocating a scrub slot or keeping an idle press slot.
