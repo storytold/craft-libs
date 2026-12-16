@@ -11,6 +11,7 @@ pub(crate) mod custom_row_list;
 pub(crate) mod dialog;
 pub(crate) mod document_layout;
 pub(crate) mod export;
+pub(crate) mod export_assets;
 pub(crate) mod files;
 pub(crate) mod hosted;
 pub(crate) mod image_size_letters;
