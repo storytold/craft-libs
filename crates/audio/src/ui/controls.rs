@@ -201,7 +201,7 @@ impl<'a> ParamCell<'a> {
             }
             let edit = centred(ui, |ui| match &mut control {
                 ParamControl::Dial(value, range) => dial(ui, &label, (value, &*range), key.as_ref(), value_text.as_ref(), tooltip.as_ref()),
-                ParamControl::Steps(index, choices) => steps(ui, &label, key.as_ref(), tooltip.as_ref(), index, *choices),
+                ParamControl::Steps(index, choices) => steps(ui, &label, key.as_ref(), tooltip.as_ref(), index, choices),
             });
             if layout == ParamLayout::CaptionBelow {
                 caption(ui);

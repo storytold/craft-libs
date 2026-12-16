@@ -402,7 +402,8 @@ impl BodyHooks<'_> {
             // is laid out as given the room, at the footer and header this run measured, so the children that fill share
             // it; its record of the content height lets later runs of the pass and kept transcripts lay it out the same.
             None if self.capped(&self.props, at.env, at.at) => self.measure_capped(pass, at, &plan),
-            None if self.footed() => self.measure_footed(pass, at, &plan),
+            None if self.footed() => self.measure_footed(pass, at, &plan, false),
+            None if self.footed_ranks() => self.measure_footed(pass, at, &plan, true),
             None => self.measure_run(pass, at, plan.key, None),
         };
         self.measured_took(took, pad, vertical)
@@ -2696,17 +2697,28 @@ impl BodyHooks<'_> {
         (overlay_of(&self.props).is_some() || fills_scroll_share) && self.props.footer.is_some() && self.room.y.is_finite()
     }
 
+    /// Whether the container has a footer under a body that fills a bounded height, where a `Stack` body may leave
+    /// ranked children out (`ContainerProps::fit_rank`): the body decides that from the room it is measured in, so it
+    /// must be measured beside the footer (`measure_footed` with `ranks`). A body with no ranked child keeps its one run.
+    fn footed_ranks(&self) -> bool {
+        self.props.footer.is_some() && self.room.y.is_finite() && self.sizing(&self.props).fills_height()
+    }
+
     /// The measuring run of a container with a footer under a body that may fill its height (`footed`, photocraft#16326):
     /// while what the regions took fits the room it stands; taller (a body that fills, such as a scrolling list, took
     /// the room the footer needs), the run is taken back and the body is laid out again beside the footer this run
     /// measured, so the container keeps to its room with the footer as its last row. An end-region footer in a row also
     /// reserves its width before the body is measured again.
+    ///
+    /// With `ranks` (`footed_ranks`) only a body that holds ranked children is laid out again: it decides which leave
+    /// from the room it is measured in, which then is what the footer leaves.
     #[inline(never)]
-    fn measure_footed(&mut self, pass: &mut dyn ContainerPass<'_>, at: &Measuring<'_, '_>, plan: &MeasurePlan) -> Vec2 {
+    fn measure_footed(&mut self, pass: &mut dyn ContainerPass<'_>, at: &Measuring<'_, '_>, plan: &MeasurePlan, ranks: bool) -> Vec2 {
         let fits = self.room.y + plan.tolerance;
         let reserve = self.squeezed && footer_in_end(&self.props);
-        let (took, kept) =
-            crate::contract::draft(&plan.ctx, || self.measure_run(pass, at, plan.key.clone(), None), |took| took.y <= fits && !reserve);
+        let body = sub(pass.core().id, "layout");
+        let keep = |took: &Vec2| (took.y <= fits && !reserve) || (ranks && !layout::stack_ranked(&plan.ctx, body));
+        let (took, kept) = crate::contract::draft(&plan.ctx, || self.measure_run(pass, at, plan.key.clone(), None), keep);
         if kept {
             return took;
         }

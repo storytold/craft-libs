@@ -151,6 +151,20 @@ pub(crate) struct Cursors(IdMap<Cursor>);
 #[derive(Default)]
 pub(crate) struct FillCounts(pub(crate) IdMap<(f32, u32)>);
 
+/// The children that carry a rank (`ContainerProps::fit_rank`) of each `Stack` body in the first sweep of its measuring
+/// run, in order, by body id: an entry is open only while that sweep runs (`report_stack_rank`).
+#[derive(Default)]
+pub(crate) struct StackRanks(IdMap<Vec<StackRanked>>);
+
+/// A child of a `Stack` that carries a rank, as the stack's first sweep found it.
+#[derive(Clone, Copy)]
+struct StackRanked {
+    id: Id,
+    /// Its extent down the stack.
+    extent: f32,
+    rank: u8,
+}
+
 /// The axis and the number of children that fill it of each `Stack` or `Row` body in the first sweep of its measuring
 /// run, counted at any room, by body id (`content_fills`).
 #[derive(Default)]
@@ -1983,6 +1997,67 @@ fn share_room(ui: &Ui, env: &Env, axis: Axis) -> f32 {
     })
 }
 
+/// The `Stack` body that places a child under `place` and shares its height, when the child carries `rank`.
+fn ranking_stack(place: &Env, rank: Option<u8>) -> Option<Id> {
+    rank.and(place.fill_body).filter(|(_, along)| *along == Axis::Y).map(|(body, _)| body)
+}
+
+/// Notes the child `id` placed under `place`, with `rank` and its `extent` down the stack, for the `Stack` body that
+/// places it while that body counts its children (the first sweep of its measuring run).
+pub(crate) fn report_stack_rank(ctx: &egui::Context, place: &Env, id: Id, extent: f32, rank: Option<u8>) {
+    let (Some(body), Some(rank)) = (ranking_stack(place, rank), rank) else { return };
+    pass_state::with::<StackRanks, _>(ctx, |ranks| {
+        if let Some(children) = ranks.0.get_mut(&body) {
+            children.push(StackRanked { id, extent, rank });
+        }
+    });
+}
+
+/// Whether the `Stack` body that places the child `id` under `place` left it out by its `rank` this pass
+/// (`stack_rank_drops`): never while that body counts its children, which measures every child whole.
+pub(crate) fn stack_dropped(ctx: &egui::Context, place: &Env, id: Id, rank: Option<u8>) -> bool {
+    let Some(body) = ranking_stack(place, rank) else { return false };
+    let counting = pass_state::with::<StackRanks, _>(ctx, |ranks| ranks.0.contains_key(&body));
+    !counting && layout_memory::measured(ctx, stack_drop_key(body, id)).is_some_and(|found| found.took.x > 0.0)
+}
+
+/// Whether the `Stack` body `body` held a child that carries a rank in its measuring run of this pass.
+pub(crate) fn stack_ranked(ctx: &egui::Context, body: Id) -> bool {
+    layout_memory::measured(ctx, sub(body, "ranked")).is_some()
+}
+
+fn stack_drop_key(body: Id, child: Id) -> Id {
+    sub(body, ("rank drop", child))
+}
+
+/// Records, for each ranked child of the stack `body`, whether it leaves the stack (`dropped`, indexes into `ranked`),
+/// so that every later sweep and the real run of this pass read the same.
+fn mark_stack_drops(ctx: &egui::Context, body: Id, ranked: &[StackRanked], dropped: &[usize]) {
+    for (at, child) in ranked.iter().enumerate() {
+        let gone = if dropped.contains(&at) { 1.0 } else { 0.0 };
+        layout_memory::emit_record(ctx, stack_drop_key(body, child.id), layout_memory::Measured::new(Vec2::ZERO, Vec2::new(gone, 0.0)));
+    }
+}
+
+/// The ranked children (indexes into `ranked`) that leave a stack `short` too long for its room, its children `gap`
+/// apart: the lowest rank first and, of one rank, the last first, until what they free (each its extent and a gap)
+/// covers the shortfall, or every ranked child is gone.
+fn stack_rank_drops(ranked: &[StackRanked], gap: f32, short: f32) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..ranked.len()).collect();
+    order.sort_by_key(|at| (ranked[*at].rank, std::cmp::Reverse(*at)));
+    let mut freed = 0.0;
+    let mut dropped = Vec::new();
+    for at in order {
+        // Half a point: less than a pixel shows at any scale the box runs.
+        if short - freed < 0.5 {
+            break;
+        }
+        freed += ranked[at].extent + gap;
+        dropped.push(at);
+    }
+    dropped
+}
+
 /// One sweep of the children of the sharing body `id` in `ui`, each child that fills `axis` given `share`.
 fn share_sweep<R>(ui: &mut Ui, env: &mut Env, id: Id, axis: Axis, share: Option<f32>, body: &mut dyn FnMut(&mut Ui, &Env) -> R) -> R {
     let scoped = env.local_mut();
@@ -2001,6 +2076,10 @@ fn share_sweep<R>(ui: &mut Ui, env: &mut Env, id: Id, axis: Axis, share: Option<
 /// sum of the weights of those that fill. With a child that fills, a second sweep replaces it under the same ids: the
 /// others reuse what the first recorded, and each child that fills is measured once, at the rest divided by that sum
 /// times its own weight.
+///
+/// A `Stack` whose children that carry a rank (`ContainerProps::fit_rank`) came out longer than its room, its children
+/// that fill at their least, leaves ranked children out (`stack_rank_drops`) and sweeps once more without them, the
+/// children that fill sharing the room they freed. The first sweep always measures every child whole.
 fn measure_sharing<R>(ui: &mut Ui, env: &Env, id: Id, axis: Axis, layout: egui::Layout, body: &mut dyn FnMut(&mut Ui, &Env) -> R) -> (R, Rect) {
     let ctx = ui.ctx().clone();
     let in_child = |ui: &mut Ui, body: &mut dyn FnMut(&mut Ui, &Env) -> R| {
@@ -2014,6 +2093,9 @@ fn measure_sharing<R>(ui: &mut Ui, env: &Env, id: Id, axis: Axis, layout: egui::
     let key = sub(id, "share");
     let along = |size: Vec2| if axis == Axis::Y { size.y } else { size.x };
     let mut sweep_env = env.clone();
+    if axis == Axis::Y {
+        pass_state::with::<StackRanks, _>(&ctx, |ranks| ranks.0.insert(id, Vec::new()));
+    }
     let first = crate::contract::keeping_ids(&ctx, || {
         let (inner, rect, room) = counting_content_fills(&ctx, id, axis, || {
             let mut first = laid_out_child(ui, layout);
@@ -2027,18 +2109,45 @@ fn measure_sharing<R>(ui: &mut Ui, env: &Env, id: Id, axis: Axis, layout: egui::
         layout_memory::emit_record(&ctx, key, layout_memory::Measured::new(Vec2::ZERO, Vec2::new(fixed, fills)));
         layout_memory::emit_record(&ctx, sub(id, "share_hits"), layout_memory::Measured::new(Vec2::ZERO, Vec2::new(hits as f32, 0.0)));
         let share = (fills > 0.0 && room.is_finite()).then(|| ((room - fixed) / fills).max(0.0));
-        ((inner, rect, share), share.is_some())
+        // The ranked children leave in a sweep that replaces this one, under its ids, when it is the last and too long.
+        let ranked = pass_state::with::<StackRanks, _>(&ctx, |ranks| ranks.0.remove(&id)).unwrap_or_default();
+        let dropping = share.is_none() && !stack_rank_drops(&ranked, 0.0, fixed - room).is_empty();
+        ((inner, rect, share, (fixed, fills, room), ranked), share.is_some() || dropping)
     });
-    match first {
-        (_, _, Some(share)) => {
-            pass_state::with::<FillCounts, _>(&ctx, |counts| counts.0.insert(sub(id, "least"), (0.0, 0)));
-            let out = in_child(ui, &mut |ui, _| share_sweep(ui, &mut sweep_env, id, axis, Some(share), body));
-            let least = pass_state::with::<FillCounts, _>(&ctx, |counts| counts.0.remove(&sub(id, "least"))).map_or(0.0, |(l, _)| l);
-            layout_memory::emit_record(&ctx, sub(id, "share_least"), layout_memory::Measured::new(Vec2::ZERO, Vec2::new(least, 0.0)));
-            out
-        }
-        (inner, rect, None) => (inner, rect),
+    let (first_inner, first_rect, share, (fixed, fills, room), ranked) = first;
+    if !ranked.is_empty() {
+        layout_memory::emit_record(&ctx, sub(id, "ranked"), layout_memory::Measured::new(Vec2::ZERO, Vec2::new(ranked.len() as f32, 0.0)));
     }
+    mark_stack_drops(&ctx, id, &ranked, &[]);
+    let mut shared = |ui: &mut Ui, share: Option<f32>| {
+        pass_state::with::<FillCounts, _>(&ctx, |counts| counts.0.insert(sub(id, "least"), (0.0, 0)));
+        let out = in_child(ui, &mut |ui, _| share_sweep(ui, &mut sweep_env, id, axis, share, body));
+        let least = pass_state::with::<FillCounts, _>(&ctx, |counts| counts.0.remove(&sub(id, "least"))).map_or(0.0, |(l, _)| l);
+        layout_memory::emit_record(&ctx, sub(id, "share_least"), layout_memory::Measured::new(Vec2::ZERO, Vec2::new(least, 0.0)));
+        out
+    };
+    let gap = env.stack_gap.filter(|(body, _)| *body == id).map_or(0.0, |(_, gap)| gap);
+    // A room offered no bound (a content-sized stack's) never drops: its stack is as long as its children.
+    let drops = |rect: Rect| if room.is_finite() { stack_rank_drops(&ranked, gap, along(rect.size()) - room) } else { Vec::new() };
+    let ((inner, rect), dropped) = match share {
+        Some(share) => crate::contract::keeping_ids(&ctx, || {
+            let out = shared(ui, Some(share));
+            let dropped = drops(out.1);
+            let again = !dropped.is_empty();
+            ((out, dropped), again)
+        }),
+        None => {
+            let dropped = drops(first_rect);
+            ((first_inner, first_rect), dropped)
+        }
+    };
+    if dropped.is_empty() {
+        return (inner, rect);
+    }
+    mark_stack_drops(&ctx, id, &ranked, &dropped);
+    let fixed = fixed - dropped.iter().map(|at| ranked[*at].extent + gap).sum::<f32>();
+    layout_memory::emit_record(&ctx, key, layout_memory::Measured::new(Vec2::ZERO, Vec2::new(fixed, fills)));
+    shared(ui, (fills > 0.0).then(|| ((room - fixed) / fills).max(0.0)))
 }
 
 /// Runs `sweep`, the first sweep of a measuring run of the body `id`, counting the children that fill `axis` there

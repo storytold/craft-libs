@@ -1961,7 +1961,9 @@ fn room_step(t: &mut dyn Erased, ui: &Ui, at: ShowAt, begun: &Begun) -> Room {
     // A rule at the start of a bar's line has no member before it to separate: it takes no place, as the bar draws no
     // rule with no member after it (`draw_bar_rules`).
     let leading_rule = begun.facts.rule && matches!(at, ShowAt::Flow) && leads_bar_line(ui, env);
-    let dropped = begun.inert || given.is_some_and(|given| given.dropped) || leading_rule;
+    // A ranked child of a stack too short for it leaves the stack as a row's ranked unit leaves the row.
+    let stack_dropped = matches!(at, ShowAt::Flow) && t.in_flow() && crate::layout::stack_dropped(ctx, &begun.place, id, t.fit_rank());
+    let dropped = begun.inert || given.is_some_and(|given| given.dropped) || leading_rule || stack_dropped;
     // A body takes its width from its own size step; the cap only tells it whether it was dropped.
     let cap = given.filter(|_| shape == ShapeKind::Leaf).map(|given| given.width);
     let room = match cap {
@@ -2149,6 +2151,9 @@ fn measure_step(
         Some(crate::layout::Shrink::Count(row)) => crate::layout::report_shrink(ctx, row, id, size.x, size.x, None, (false, t.fit_rank())),
         Some(crate::layout::Shrink::Least(row)) if shape == ShapeKind::Body => crate::layout::report_least(ctx, row, id, size.x),
         _ => {}
+    }
+    if matches!(at, ShowAt::Flow) && t.in_flow() {
+        crate::layout::report_stack_rank(ctx, &begun.place, id, size.y, t.fit_rank());
     }
     // A leaf that fills a shrinking row is no unit of it, but a row under a label counts its least among the controls'.
     let fills_row = t.fills() == Some(craft_behavior::Axis::X) || begun.common.sizing == Some(super::Sizing::Fill);

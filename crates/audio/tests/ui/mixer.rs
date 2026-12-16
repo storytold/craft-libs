@@ -1035,3 +1035,93 @@ fn left_and_right_move_between_the_faders_of_a_strip_row_and_up_and_down_step_th
     fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
     assert_eq!(fixture.tree().focused_key(), second, "Right comes back to the second fader");
 }
+
+/// What a docked desk's strip 1 showed in the last real run: its fader region with the fader's least length, and the
+/// stack that holds the row.
+struct DockedDesk {
+    fader: Cell<(Rect, f32)>,
+    body: Cell<Rect>,
+}
+
+impl Default for DockedDesk {
+    fn default() -> Self {
+        DockedDesk { fader: Cell::new((Rect::NOTHING, 0.0)), body: Cell::new(Rect::NOTHING) }
+    }
+}
+
+/// A docked mixer that does not scroll along y (LoopCraft's): the master and one strip, each with a pan dial, a width
+/// dial under it, a peak button, a fader region and a send button as its routing.
+fn docked_desk(seen: &Rc<DockedDesk>, layout: StripLayout) -> Fixture {
+    let seen = Rc::clone(seen);
+    Fixture::new(move |ui| {
+        let shown = Stack::new().fill().show(ui, |ui, _| {
+            StripRow::new("Mixer").fixed(1).show(ui, &[0, 1], |ui, index| {
+                let seen = Rc::clone(&seen);
+                let width = if index == 0 { StripWidth::MasterNarrow } else { StripWidth::Narrow };
+                ChannelStrip::new(["M", "1"][index], ["Master", "Drums"][index])
+                    .layout(layout)
+                    .width(width)
+                    .pan(move |ui, _| {
+                        AngleDial::new(Bind::given(0.0)).range(-1.0..=1.0).label(["Pan M", "Pan 1"][index]).show(ui);
+                    })
+                    .under_pan(move |ui, _| {
+                        AngleDial::new(Bind::given(0.0)).range(-1.0..=1.0).label(["Width M", "Width 1"][index]).show(ui);
+                    })
+                    .value(move |ui, _| {
+                        Button::new(["Peak M", "Peak 1"][index]).tight().show(ui);
+                    })
+                    .fader_meter(move |ui, _| {
+                        let response = Stack::new().fill().show(ui, |ui, _| Text::new("Fader").show(ui));
+                        if index == 1 && !is_measuring(ui.ctx()) {
+                            seen.fader.set((response.output.rect, Env::of(ui).tokens.size.fader.least));
+                        }
+                    })
+                    .routing(move |ui, _| {
+                        Button::new(["Send M", "Send 1"][index]).show(ui);
+                    })
+                    .show(ui);
+            });
+        });
+        if !is_measuring(ui.ctx()) {
+            seen.body.set(shown.output.rect);
+        }
+    })
+}
+
+/// Production's docked mixer, short, left its stereo width knob out first, so the fader kept its travel and the peak
+/// and the send stayed whole (`short_docked_strips_keep_the_fader_and_send_usable`): a dial under the pan that kept
+/// its place pushed the fader under its least length and the send past the strip's foot. With room the dial stands
+/// under the pan, over the fader, and it comes back when the room does. Both layouts.
+#[trial]
+fn a_short_docked_strip_leaves_its_dial_under_the_pan_out_and_keeps_its_fader_peak_and_send() {
+    for layout in [StripLayout::Desk, StripLayout::Console] {
+        let seen = Rc::new(DockedDesk::default());
+        let mut fixture = docked_desk(&seen, layout);
+        let rect = |fixture: &Fixture, label: &str| fixture.by_label(label).map(|node| node.rect);
+        fixture.room(Vec2::new(400.0, 900.0)).settle();
+        let (fader, least) = seen.fader.get();
+        let pan = rect(&fixture, "Pan 1").expect("the pan shows");
+        let dial = rect(&fixture, "Width 1").expect("with room the dial under the pan shows");
+        assert!(dial.min.y >= pan.max.y - 0.5 && dial.max.y <= fader.min.y + 0.5, "{layout:?}: the dial stands under the pan, over the fader");
+        // The strips' height with the fader at its least, less half the dial: too short to keep the dial.
+        let peak = rect(&fixture, "Peak 1").expect("the peak shows");
+        let foot = rect(&fixture, "Send 1").expect("the send shows").max.y.max(peak.max.y);
+        let short = foot - seen.body.get().min.y - (fader.height() - least) - dial.height() / 2.0;
+        fixture.room(Vec2::new(400.0, short)).settle();
+        assert!(rect(&fixture, "Width 1").is_none(), "{layout:?}: a short strip leaves its dial under the pan out");
+        let (fader, least) = seen.fader.get();
+        assert!(fader.height() + 0.5 >= least, "{layout:?}: the fader keeps its least length: {fader:?} against {least}");
+        let (peak, send) = (rect(&fixture, "Peak 1").expect("the peak shows"), rect(&fixture, "Send 1").expect("the send shows"));
+        let room = seen.body.get();
+        for (part, at) in [("peak", peak), ("send", send), ("fader", fader)] {
+            assert!(
+                at.min.y >= room.min.y - 0.5 && at.max.y <= room.max.y + 0.5,
+                "{layout:?}: the {part} stands whole in the room: {at:?} in {room:?}"
+            );
+        }
+        let inner = fader.shrink(0.5);
+        assert!(!peak.intersects(inner) && !send.intersects(inner), "{layout:?}: the peak and the send keep clear of the fader");
+        fixture.room(Vec2::new(400.0, 900.0)).settle();
+        assert!(rect(&fixture, "Width 1").is_some(), "{layout:?}: with room again the dial comes back");
+    }
+}

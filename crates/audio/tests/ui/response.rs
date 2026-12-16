@@ -12,6 +12,9 @@ use egui::{Key, Modifiers, Shape, vec2};
 
 type Point = [Mixed<f64>; 2];
 
+/// What one node's point and width edits reported, in order.
+type PointAndWidthEdits = (Vec<EditEvent<Point>>, Vec<EditEvent<f64>>);
+
 /// The two nodes of the drag trial: a peak that moves freely and a high pass that keeps its level.
 const PEAK: [f64; 2] = [1_000.0, 0.0];
 const HIGH_PASS: [f64; 2] = [100.0, 12.0];
@@ -295,7 +298,7 @@ fn a_double_click_toggles_a_node_without_moving_it_and_the_wheel_over_it_counts_
 fn a_shift_drag_scrubs_the_width_and_leaves_the_point() {
     let point = Rc::new(Cell::new(Mixed::each(PEAK)));
     let width = Rc::new(Cell::new(1.0_f64));
-    let events: Rc<RefCell<(Vec<EditEvent<Point>>, Vec<EditEvent<f64>>)>> = Rc::default();
+    let events: Rc<RefCell<PointAndWidthEdits>> = Rc::default();
     let (held, wide, seen) = (point.clone(), width.clone(), events.clone());
     let mut fixture = Fixture::new(move |ui| {
         let (mut now, mut q) = (held.get(), wide.get());

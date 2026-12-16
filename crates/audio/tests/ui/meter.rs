@@ -448,7 +448,7 @@ fn a_short_video_bridge_keeps_a_denser_scale_than_the_standard_one() {
 fn fill_at(fixture: &mut Fixture, cell: Rect) -> Option<Color32> {
     let mut painted = Vec::new();
     fills(&fixture.frame_shapes(), &mut painted);
-    painted.into_iter().filter(|(rect, _)| rect.min.distance(cell.min) < 0.5 && rect.max.distance(cell.max) < 0.5).map(|(_, color)| color).last()
+    painted.into_iter().filter(|(rect, _)| rect.min.distance(cell.min) < 0.5 && rect.max.distance(cell.max) < 0.5).map(|(_, color)| color).next_back()
 }
 
 /// A click on the clip cell of a meter with a bound latch clears the latch, once, in the pass that took the click: the
