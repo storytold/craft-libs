@@ -30,6 +30,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   and when the Windows update helper starts the updated app, so an app can strip its own one-run environment variables
   (storytold/craft-libs#9100). An app sets it once at startup; later calls are ignored, and apps that never call it see
   no change.
+  On Flatpak the filter applies to the `flatpak-spawn` restart helper only: the relaunched app gets its environment
+  from `flatpak run`, so a variable set by a persistent Flatpak override still reaches it.
 
 ### craft-shx: the box AutoCAD lays a shape out by (breaking)
 
