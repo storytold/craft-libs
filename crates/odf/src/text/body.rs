@@ -1178,8 +1178,10 @@ impl Body<'_> {
         // restart on each page (it would then start there on every page, not only the first).
         // Paragraphs left out of the numbering before it don't count: its first line is the
         // first numbered one. Nor do a table's, a note's or a comment's, whose lines aren't
-        // numbered. The start is the first section's, wherever the paragraph is.
+        // numbered, or a deleted one's, read from the tracked changes before the text. The start
+        // is the first section's, wherever the paragraph is.
         if self.note.is_none()
+            && self.del.is_none()
             && self.tables.is_empty()
             && self.cells.is_empty()
             && !look.unnumbered

@@ -802,9 +802,12 @@ impl Writer {
         // The first numbered paragraph takes the line numbering start, written from the model or
         // as read while its markup gives it. One left out of the numbering (by the model, or by
         // its markup written as read) passes it on.
-        let unnumbered = p.extra.as_ref().and_then(|x| x.suppress_line_numbers) == Some(true)
-            || p.kept.as_deref().is_some_and(|x| super::kept::line_restart(x, &self.kept_defs).is_none());
-        let first = self.first_para && !unnumbered && self.outside_numbering == 0;
+        // (Read only while the start is still to come.)
+        let unnumbered = || {
+            p.extra.as_ref().and_then(|x| x.suppress_line_numbers) == Some(true)
+                || p.kept.as_deref().is_some_and(|x| super::kept::line_restart(x, &self.kept_defs).is_none())
+        };
+        let first = self.first_para && self.outside_numbering == 0 && !unnumbered();
         let line_number = if first { self.line_number_start.take() } else { None };
         self.first_para &= !first;
         let start_as_read = !first || self.start_as_read(p.kept.as_deref(), line_number);

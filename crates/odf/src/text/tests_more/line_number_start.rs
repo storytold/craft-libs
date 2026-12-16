@@ -296,3 +296,61 @@ fn a_changed_start_keeps_a_kept_indexs_templates() {
     assert!(c.contains("<text:index-entry-span>~</text:index-entry-span>"), "{c}");
     assert_eq!(start(&import(&bytes).unwrap()), Some(57));
 }
+
+#[test]
+fn a_deleted_paragraph_gives_no_start() {
+    // The tracked changes come before the text: their deleted paragraphs, restarting or not,
+    // aren't the first numbered paragraph.
+    let auto = format!(
+        r#"{RESTART_41}<style:style style:name="R99" style:family="paragraph"><style:paragraph-properties text:line-number="99"/></style:style>"#
+    );
+    for deleted in ["R99", "Standard"] {
+        let body = format!(
+            r#"<text:tracked-changes><text:changed-region xml:id="ct1" text:id="ct1"><text:deletion><office:change-info><dc:creator>Ada</dc:creator><dc:date>2026-10-30T10:00:00</dc:date></office:change-info><text:p text:style-name="{deleted}">Gone</text:p></text:deletion></text:changed-region></text:tracked-changes><text:p text:style-name="R41">First<text:change text:change-id="ct1"/></text:p><text:p>Second</text:p>"#
+        );
+        assert_eq!(start(&open_body("", &auto, &body)), Some(41), "{deleted}");
+    }
+}
+
+#[test]
+fn a_start_reset_to_one_rewrites_a_first_paragraph_with_a_quoted_angle_bracket() {
+    // The kept first paragraph's start tag holds a `>` in a quoted value before its style.
+    let mut d = open_body("", RESTART_41, r#"<text:p xml:id="a>b" text:style-name="R41">First</text:p><text:p>Second</text:p>"#);
+    assert_eq!(start(&d), Some(41));
+    d.last_section.line_numbers.as_mut().unwrap().start = 1;
+    let bytes = export(&d).unwrap();
+    assert_eq!(start(&import(&bytes).unwrap()), Some(1), "{}", content_of(&bytes));
+}
+
+#[test]
+fn a_changed_start_keeps_a_kept_index_source_holding_a_comment_whole() {
+    let toc = r#"<text:table-of-content text:name="T"><text:table-of-content-source text:outline-level="1"><!-- </text:table-of-content-source> --><text:table-of-content-entry-template text:outline-level="1" text:style-name="Contents_20_1"><text:index-entry-text/><text:index-entry-span>~</text:index-entry-span><text:index-entry-page-number/></text:table-of-content-entry-template></text:table-of-content-source><text:index-body><text:p text:style-name="R41">One<text:tab/>1</text:p></text:index-body></text:table-of-content><text:h text:outline-level="1">One</text:h>"#;
+    let mut d = open_body("", RESTART_41, toc);
+    d.last_section.line_numbers.as_mut().unwrap().start = 57;
+    let bytes = export(&d).unwrap();
+    let c = content_of(&bytes);
+    assert!(c.contains("<text:index-entry-span>~</text:index-entry-span>"), "{c}");
+    assert_eq!(start(&import(&bytes).unwrap()), Some(57));
+}
+
+#[test]
+fn an_excluded_first_paragraph_written_anew_for_its_page_passes_the_start_on() {
+    // The first paragraph is left out by an automatic style that also starts page style
+    // "Other"; a changed start writes it from the model, and it stays out.
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles><text:linenumbering-configuration text:number-lines="true" text:increment="1" style:num-format="1" text:number-position="left" text:restart-on-page="false"/></office:styles><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in"/></style:page-layout><style:page-layout style:name="pm2"><style:page-layout-properties fo:page-width="11in" fo:page-height="8.5in" style:print-orientation="landscape"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/><style:master-page style:name="Other" style:page-layout-name="pm2"/></office:master-styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="P1" style:family="paragraph" style:parent-style-name="Standard" style:master-page-name="Other"><style:paragraph-properties text:number-lines="false"/></style:style>{RESTART_41}</office:automatic-styles><office:body><office:text><text:p text:style-name="P1">First</text:p><text:p text:style-name="R41">Second</text:p></office:text></office:body></office:document-content>"#
+    );
+    let mut d = import(&package(&content, Some(&styles))).unwrap();
+    assert_eq!(start(&d), Some(41));
+    for s in [57, 1] {
+        d.last_section.line_numbers.as_mut().unwrap().start = s;
+        let bytes = export(&d).unwrap();
+        let back = import(&bytes).unwrap();
+        assert_eq!(start(&back), Some(s), "{}", content_of(&bytes));
+        let first = back.body.first().and_then(|b| b.as_para()).map(|p| back.styles.resolve_para(&p.props).suppress_line_numbers);
+        assert_eq!(first, Some(true), "the first paragraph stays out");
+    }
+}
