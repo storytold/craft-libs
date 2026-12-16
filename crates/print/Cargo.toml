@@ -71,8 +71,10 @@ craft-jpeg = { workspace = true }
 # a native XPS job receipt. Drivers that cannot render XPS get per-page font subsets and a
 # 300 dpi raster limit by default; the rendering options can override those defaults.
 # `GdiPdfPrinter` (winprint.rs#36) prints a PDF as bitmaps on a GDI printer DC and follows the
-# job to its final status in the spooler.
-winprint = { git = "https://github.com/storytold/winprint.rs", rev = "ec99944368d268c88e65fa9372312e7d89b3db2a", default-features = false }
+# job to its final status in the spooler. On the XPS route, `WinPdfPrinter` draws a page larger
+# than the Direct2D device's largest bitmap at the job's resolution at the highest resolution
+# that fits (winprint.rs#41, storytold/vectorcraft#12362).
+winprint = { git = "https://github.com/storytold/winprint.rs", rev = "953f1ae5e4316d864585b89f69fbf0fab57db7c5", default-features = false }
 # GetDefaultPrinter (MIT).
 winsafe = { version = "0.0.29", default-features = false, features = ["winspool"] }
 # The job file's private folder.
