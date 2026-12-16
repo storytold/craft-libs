@@ -2,17 +2,20 @@ use std::fmt::{Display, Write as _};
 
 use craft_xml::Writer;
 
-use crate::{Limits, Material, Mesh, NONE, Part, Result, Scene, TextureRef, malformed, too_large};
+use crate::{AlphaMode, Corner, Limits, Material, Mesh, NONE, Part, Result, Scene, TextureRef, Wrap, malformed, too_large};
 
 use super::{KIND, MAX_XML_DEPTH};
+
+// XML levels from the document root through an instance_material at scene depth zero.
+const MATERIAL_BINDING_DEPTH: usize = 8;
 
 /// Write static geometry in [COLLADA 1.4.1](https://www.khronos.org/files/collada_spec_1_4.pdf).
 ///
 /// The output preserves the node hierarchy, matrices, polygons, normals, aligned UV sets,
 /// and material assignments. The common material profile carries base colour or its named
-/// texture, and emissive colour. An image used by a base-colour texture must have a URI;
-/// the caller supplies those files. Skinning, animation, cameras, lights and other material
-/// channels are outside this static mesh writer. Input is in Y-up metres.
+/// texture and wrap modes, emissive colour, and blended opacity. An image used by a base-colour
+/// texture must have a URI; the caller supplies those files. Alpha cutoffs, skinning, animation,
+/// cameras, lights and other material channels are outside this writer. Input is in Y-up metres.
 pub fn write(scene: &Scene, limits: &Limits) -> Result<Vec<u8>> {
     scene.validate()?;
     if scene.meshes.len() > limits.max_meshes || scene.materials.len() > limits.max_materials {
@@ -106,6 +109,18 @@ fn base_texture(scene: &Scene, material: &Material) -> Result<Option<TextureRef>
     Ok(Some(texture))
 }
 
+fn wrap_mode(wrap: Wrap) -> &'static str {
+    match wrap {
+        Wrap::Repeat => "WRAP",
+        Wrap::Clamp => "CLAMP",
+        Wrap::Mirror => "MIRROR",
+    }
+}
+
+fn texture_input(xml: &mut Writer) {
+    xml.tag("texture").attrs(&[("texture", "image-sampler"), ("texcoord", "BASE_UV")]).empty();
+}
+
 fn materials(out: &mut Output, scene: &Scene) -> Result<()> {
     if scene.materials.is_empty() {
         return Ok(());
@@ -137,6 +152,8 @@ fn materials(out: &mut Output, scene: &Scene) -> Result<()> {
             out.xml.tag("newparam").attr("sid", "image-sampler").open();
             out.xml.tag("sampler2D").open();
             out.xml.tag("source").text("image-surface");
+            out.xml.tag("wrap_s").text(wrap_mode(texture.wrap[0]));
+            out.xml.tag("wrap_t").text(wrap_mode(texture.wrap[1]));
             out.xml.close();
             out.xml.close();
         }
@@ -144,25 +161,32 @@ fn materials(out: &mut Output, scene: &Scene) -> Result<()> {
         out.xml.tag("lambert").open();
         let [r, g, b] = material.emissive;
         colour(out, "emission", [r, g, b, 1.0])?;
-        if texture.is_some() {
-            out.xml.tag("diffuse").open();
-            out.xml.tag("texture").attrs(&[("texture", "image-sampler"), ("texcoord", "BASE_UV")]).empty();
-            out.xml.close();
-        } else {
-            colour(out, "diffuse", material.base_color)?;
-        }
-        let alpha = material.base_color[3];
+        let [r, g, b, alpha] = material.base_color;
         if !alpha.is_finite() {
             return Err(malformed(KIND, "material opacity is not finite"));
         }
-        if alpha < 1.0 {
+        let opaque = material.alpha_mode == AlphaMode::Opaque;
+        if texture.is_some() {
+            out.xml.tag("diffuse").open();
+            texture_input(&mut out.xml);
+            out.xml.close();
+        } else {
+            colour(out, "diffuse", [r, g, b, if opaque { 1.0 } else { alpha }])?;
+        }
+        let texture_alpha = material.alpha_mode == AlphaMode::Blend && texture.is_some();
+        if texture_alpha || (!opaque && alpha < 1.0) {
             out.xml.tag("transparent").attr("opaque", "A_ONE").open();
-            out.xml.tag("color").open();
-            out.numbers([1.0, 1.0, 1.0, alpha.clamp(0.0, 1.0)])?;
+            if texture_alpha {
+                texture_input(&mut out.xml);
+            } else {
+                out.xml.tag("color").open();
+                out.numbers([1.0, 1.0, 1.0, alpha.clamp(0.0, 1.0)])?;
+                out.xml.close();
+            }
             out.xml.close();
-            out.xml.close();
+            let multiplier = if texture_alpha { alpha.clamp(0.0, 1.0) } else { 1.0 };
             out.xml.tag("transparency").open();
-            out.xml.tag("float").text("1");
+            out.xml.tag("float").text(&multiplier.to_string());
             out.xml.close();
         }
         out.xml.close();
@@ -226,15 +250,14 @@ fn geometries(out: &mut Output, scene: &Scene, limits: &Limits) -> Result<()> {
         out.xml.close();
 
         for part in mesh.parts.iter().filter(|p| !p.corners.is_empty()) {
-            parts = parts.saturating_add(1);
             triangles = triangles.saturating_add(part.triangle_count());
-            if parts > limits.max_parts || triangles > limits.max_triangles {
+            if triangles > limits.max_triangles {
                 return Err(too_large(KIND, "too many parts or triangles"));
             }
             if part.faces().any(|face| face.len() > limits.max_face_corners) {
                 return Err(too_large(KIND, "face exceeds the corner limit"));
             }
-            primitive(out, scene, mesh, part, &id, &vertices, &normals)?;
+            primitives(out, scene, mesh, part, &id, limits, &mut parts)?;
         }
         out.xml.close();
         out.xml.close();
@@ -283,21 +306,49 @@ fn source<const N: usize>(
     out.check()
 }
 
-fn primitive(out: &mut Output, scene: &Scene, mesh: &Mesh, part: &Part, id: &str, vertices: &str, normals: &str) -> Result<()> {
-    let has_normals = part.corners.iter().all(|c| c.normal != NONE);
-    let has_uvs = part.corners.iter().all(|c| c.uv != NONE);
-    if let Some(mat) = part.material.and_then(|index| scene.materials[index].base_color_texture)
-        && (!has_uvs || mat.uv_set as usize >= mesh.uv_sets.len())
-    {
-        return Err(malformed(KIND, "base-colour texture names a UV set the geometry does not have"));
+fn primitives(out: &mut Output, scene: &Scene, mesh: &Mesh, part: &Part, id: &str, limits: &Limits, parts: &mut usize) -> Result<()> {
+    let texture = part.material.and_then(|index| scene.materials[index].base_color_texture);
+    // COLLADA inputs apply to every corner of a primitive. Keep adjacent faces with
+    // matching inputs together, and let a face lacking an input start a separate primitive.
+    let inputs = |face: &[Corner]| (face.iter().all(|c| c.normal != NONE), face.iter().all(|c| c.uv != NONE));
+    let mut faces = part.faces().peekable();
+    let (mut first_face, mut first_corner) = (0, 0);
+    while let Some(face) = faces.next() {
+        let attributes @ (_, has_uvs) = inputs(face);
+        if let Some(texture) = texture
+            && (!has_uvs || texture.uv_set as usize >= mesh.uv_sets.len())
+        {
+            return Err(malformed(KIND, "base-colour texture names a UV set the geometry does not have"));
+        }
+        *parts = parts.saturating_add(1);
+        if *parts > limits.max_parts {
+            return Err(too_large(KIND, "too many parts or triangles"));
+        }
+        let (mut end_face, mut end_corner) = (first_face + 1, first_corner + face.len());
+        while let Some(next) = faces.next_if(|next| inputs(next) == attributes) {
+            end_face += 1;
+            end_corner += next.len();
+        }
+        primitive(out, mesh, part, id, first_face..end_face, &part.corners[first_corner..end_corner], attributes)?;
+        (first_face, first_corner) = (end_face, end_corner);
     }
+    Ok(())
+}
 
-    let face_count = part.faces().count();
+fn primitive(
+    out: &mut Output,
+    mesh: &Mesh,
+    part: &Part,
+    id: &str,
+    faces: std::ops::Range<usize>,
+    corners: &[Corner],
+    (has_normals, has_uvs): (bool, bool),
+) -> Result<()> {
     let tag = if part.face_sizes.is_empty() { "triangles" } else { "polylist" };
-    out.xml.tag(tag).attr("count", face_count).attr_opt("material", part.material.map(|m| format!("slot-{m}"))).open();
-    out.xml.tag("input").attr("semantic", "VERTEX").attr("source", format_args!("#{vertices}")).attr("offset", 0).empty();
+    out.xml.tag(tag).attr("count", faces.len()).attr_opt("material", part.material.map(|m| format!("slot-{m}"))).open();
+    out.xml.tag("input").attr("semantic", "VERTEX").attr("source", format_args!("#{id}-vertices")).attr("offset", 0).empty();
     if has_normals {
-        out.xml.tag("input").attr("semantic", "NORMAL").attr("source", format_args!("#{normals}")).attr("offset", 1).empty();
+        out.xml.tag("input").attr("semantic", "NORMAL").attr("source", format_args!("#{id}-normals")).attr("offset", 1).empty();
     }
     let uv_offset = 1 + u8::from(has_normals);
     if has_uvs {
@@ -313,11 +364,11 @@ fn primitive(out: &mut Output, scene: &Scene, mesh: &Mesh, part: &Part, id: &str
     }
     if tag == "polylist" {
         out.xml.tag("vcount").open();
-        out.numbers(&part.face_sizes)?;
+        out.numbers(&part.face_sizes[faces])?;
         out.xml.close();
     }
     out.xml.tag("p").open();
-    for corners in part.corners.chunks(256) {
+    for corners in corners.chunks(256) {
         let words = corners
             .iter()
             .flat_map(|corner| std::iter::once(corner.position).chain(has_normals.then_some(corner.normal)).chain(has_uvs.then_some(corner.uv)));
@@ -329,7 +380,7 @@ fn primitive(out: &mut Output, scene: &Scene, mesh: &Mesh, part: &Part, id: &str
 }
 
 fn node(out: &mut Output, scene: &Scene, limits: &Limits, index: usize, depth: usize, visits: &mut usize) -> Result<()> {
-    if depth > limits.max_depth.min(MAX_XML_DEPTH - 8) || *visits >= limits.max_nodes {
+    if depth > limits.max_depth.min(MAX_XML_DEPTH - MATERIAL_BINDING_DEPTH) || *visits >= limits.max_nodes {
         return Err(too_large(KIND, "scene graph exceeds the output depth or node limit"));
     }
     *visits += 1;
@@ -344,7 +395,7 @@ fn node(out: &mut Output, scene: &Scene, limits: &Limits, index: usize, depth: u
     out.xml.close();
     if let Some(mesh) = node.mesh {
         out.xml.tag("instance_geometry").attr("url", format_args!("#geometry-{mesh}")).open();
-        bindings(out, scene, &scene.meshes[mesh])?;
+        bindings(out, scene, &scene.meshes[mesh], depth)?;
         out.xml.close();
     }
     for &child in &node.children {
@@ -354,7 +405,7 @@ fn node(out: &mut Output, scene: &Scene, limits: &Limits, index: usize, depth: u
     out.check()
 }
 
-fn bindings(out: &mut Output, scene: &Scene, mesh: &Mesh) -> Result<()> {
+fn bindings(out: &mut Output, scene: &Scene, mesh: &Mesh, depth: usize) -> Result<()> {
     let used: std::collections::BTreeSet<_> = mesh.parts.iter().filter_map(|p| p.material).collect();
     if used.is_empty() {
         return Ok(());
@@ -365,6 +416,9 @@ fn bindings(out: &mut Output, scene: &Scene, mesh: &Mesh) -> Result<()> {
         let material =
             out.xml.tag("instance_material").attr("symbol", format_args!("slot-{index}")).attr("target", format_args!("#material-{index}"));
         if let Some(texture) = scene.materials[index].base_color_texture {
+            if depth >= MAX_XML_DEPTH - MATERIAL_BINDING_DEPTH {
+                return Err(too_large(KIND, "textured material binding exceeds the output depth limit"));
+            }
             material.open();
             out.xml.tag("bind_vertex_input").attr("semantic", "BASE_UV").attr("input_semantic", "TEXCOORD").attr("input_set", texture.uv_set).empty();
             out.xml.close();
