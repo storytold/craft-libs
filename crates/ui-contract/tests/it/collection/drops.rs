@@ -333,7 +333,7 @@ fn the_line_mark_stops_short_of_the_scroll_bar() {
     let Some(DropMark::Into(outline)) = drag::mark(&frames.ctx) else { panic!("the middle of the row is outlined") };
     let gap = Pos2::new(row.center().x, row.min.y);
     hold_at(&mut frames, gap, &mut show);
-    let Some(DropMark::Line { from, to }) = drag::mark(&frames.ctx) else { panic!("the gap between rows is marked") };
+    let Some(DropMark::Line { from, to, .. }) = drag::mark(&frames.ctx) else { panic!("the gap between rows is marked") };
     assert!(from.x.max(to.x) < outline.max.x, "the line ends short of the bar: {from:?}-{to:?}, outline {outline:?}");
     release_at(&mut frames, gap, &mut show);
 }
@@ -355,7 +355,7 @@ fn a_drop_over_rows_narrower_than_the_bar_marks_nothing_past_them() {
     frames.idle(3, &mut show);
     let at = target.row(1).center();
     drag_to(&mut frames, source.row(0).center(), at, &mut show);
-    let Some(DropMark::Line { from, to }) = drag::mark(&frames.ctx) else { panic!("the gap is marked") };
+    let Some(DropMark::Line { from, to, .. }) = drag::mark(&frames.ctx) else { panic!("the gap is marked") };
     assert!(region.x_range().contains(from.x) && from.x == to.x, "the line is empty across the rows: {from:?}-{to:?} in {region:?}");
     release_at(&mut frames, at, &mut show);
 }
