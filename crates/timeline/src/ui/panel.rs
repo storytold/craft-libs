@@ -87,8 +87,8 @@ pub enum TimelineEdit {
     /// A marker gesture.
     Marker(MarkerEdit),
     /// A header switch was clicked; `value` is the new state. Alt-click on Solo, Mute or the output switch arrives with
-    /// `exclusive`, Shift-click on any switch but the source patch with `every`. What puts a cancelled click back has
-    /// neither: one edit for each track.
+    /// `exclusive`, Shift-click on any switch but the source patch with `every`, Cmd-click on those with `range`. What
+    /// puts a cancelled click back has none of them: one edit for each track.
     #[non_exhaustive]
     Switch {
         /// The track whose switch was clicked.
@@ -101,6 +101,9 @@ pub enum TimelineEdit {
         exclusive: bool,
         /// Shift was held: every track of this kind takes `value`.
         every: bool,
+        /// Cmd was held: the host switches the tracks from the one an earlier Cmd-click named to this one (it keeps
+        /// that track; with none, this click names it).
+        range: bool,
     },
     /// The colour strip's menu.
     #[non_exhaustive]
@@ -1027,8 +1030,8 @@ impl Mapping<'_> {
             Some(column) => {
                 let at = memory.sweeps.iter().position(|(key, _)| key == column).unwrap_or_else(|| {
                     let sweep = if [MUTE, SOLO, OUTPUT].contains(column) { SweepApply::show_only() } else { SweepApply::new() };
-                    // A source goes to one track only.
-                    let sweep = if *column == SOURCE_PATCH { sweep } else { sweep.claims(Mods::SHIFT) };
+                    // A source goes to one track only. Shift asks for every track, Cmd for a range of them.
+                    let sweep = if *column == SOURCE_PATCH { sweep } else { sweep.claims(Mods::SHIFT).claims(Mods::CMD) };
                     memory.sweeps.push((column.clone(), sweep));
                     memory.sweeps.len() - 1
                 });
@@ -1041,7 +1044,7 @@ impl Mapping<'_> {
             }
         };
         match edit {
-            // Every track a click with Alt or Shift changed goes back, not only the one it started on.
+            // Every track a click with Alt, Shift or Cmd changed goes back, not only the one it started on.
             EditEvent::Cancel { .. } => {
                 if let Some((switch, before)) = memory.before_all.take() {
                     edits.extend(before.into_iter().map(|(track, value)| TimelineEdit::Switch {
@@ -1050,6 +1053,7 @@ impl Mapping<'_> {
                         value,
                         exclusive: false,
                         every: false,
+                        range: false,
                     }));
                     return;
                 }
@@ -1061,10 +1065,13 @@ impl Mapping<'_> {
             memory.switching = Some(self.side);
         }
         let Some(step) = step else { return };
-        let (toggled, exclusive, every) = match step {
-            SweepStep::Flip(cell) | SweepStep::Restore(cell) => (cell, false, false),
-            SweepStep::ShowOnly(cell) => (cell, true, false),
-            SweepStep::Claimed(cell) => (cell, false, true),
+        let (toggled, exclusive, every, range) = match step {
+            SweepStep::Flip(cell) | SweepStep::Restore(cell) => (cell, false, false, false),
+            SweepStep::ShowOnly(cell) => (cell, true, false, false),
+            SweepStep::Claimed(cell) => {
+                let cmd = cell.mods.cmd;
+                (cell, false, !cmd, cmd)
+            }
             _ => return,
         };
         let switch = match &toggled.column {
@@ -1078,7 +1085,7 @@ impl Mapping<'_> {
             _ => return,
         };
         // a one-step click (a key, an assistive press) has no release to wait for
-        if (exclusive || every) && !matches!(edit, EditEvent::Set { .. }) {
+        if (exclusive || every || range) && !matches!(edit, EditEvent::Set { .. }) {
             let state = |track: &TrackInfo<'_>| match switch {
                 TrackSwitch::Locked => track.locked,
                 TrackSwitch::Targeted => track.targeted,
@@ -1090,7 +1097,7 @@ impl Mapping<'_> {
             };
             memory.before_all = Some((switch, self.pane.iter().filter_map(|track| Some((track.id, state(track)?))).collect()));
         }
-        edits.push(TimelineEdit::Switch { track: toggled.key, switch, value: toggled.on, exclusive, every });
+        edits.push(TimelineEdit::Switch { track: toggled.key, switch, value: toggled.on, exclusive, every, range });
     }
 
     /// A click on a header button: a secondary click on a button with entries opens them, anchored at the click's

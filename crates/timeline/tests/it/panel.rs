@@ -897,9 +897,9 @@ fn a_hovering_transition_span_is_a_keyed_node_named_by_its_label() {
     assert!(panel.fixture.tree().find_key("timeline.transitionDropPreview").is_empty(), "the span goes with the drop");
 }
 
-/// What a press on a switch reports while it is down, and what Escape reports then: the track, the value, `exclusive`
-/// and `every`.
-type Reported = Vec<(TrackId, bool, bool, bool)>;
+/// What a press on a switch reports while it is down, and what Escape reports then: the track, the value, `exclusive`,
+/// `every` and `range`.
+type Reported = Vec<(TrackId, bool, bool, bool, bool)>;
 
 fn pressed_then_escaped(name: &str, row: &str, held: Modifiers) -> (Reported, Reported) {
     const V2: TrackId = TrackId(40);
@@ -910,7 +910,7 @@ fn pressed_then_escaped(name: &str, row: &str, held: Modifiers) -> (Reported, Re
     let switch = panel.in_row(name, row);
     let reported = |panel: &Panel| -> Reported {
         let switches = panel.edits().into_iter().filter_map(|edit| match edit {
-            TimelineEdit::Switch { track, value, exclusive, every, .. } => Some((track, value, exclusive, every)),
+            TimelineEdit::Switch { track, value, exclusive, every, range, .. } => Some((track, value, exclusive, every, range)),
             _ => None,
         });
         switches.collect()
@@ -940,9 +940,23 @@ fn escape_after_a_shift_or_alt_press_on_a_switch_puts_every_track_back() {
     ] {
         let (pressed, escaped) = pressed_then_escaped(name, row, held);
         assert_eq!(pressed.len(), 1, "{name} with {held:?}: {pressed:?}");
-        assert_eq!((pressed[0].2, pressed[0].3), (held.alt, held.shift), "{name} with {held:?}: {pressed:?}");
+        assert_eq!((pressed[0].2, pressed[0].3, pressed[0].4), (held.alt, held.shift, false), "{name} with {held:?}: {pressed:?}");
         assert_eq!(escaped.len(), 2, "both tracks of the pane go back: {escaped:?}");
-        assert!(escaped.iter().all(|(_, value, exclusive, every)| *value != pressed[0].1 && !exclusive && !every), "{escaped:?}");
+        assert!(escaped.iter().all(|(_, value, exclusive, every, range)| *value != pressed[0].1 && !exclusive && !every && !range), "{escaped:?}");
+    }
+}
+
+/// A press with Cmd on any switch but the source patch asks once for a range, so the host can switch the tracks from
+/// the one an earlier Cmd press named to this one; Escape before the release puts each track back by itself.
+#[trial]
+fn a_cmd_press_on_a_switch_asks_for_a_range() {
+    for (name, row) in [("Mute Track", "A1"), ("Solo Track", "A1"), ("Toggle Track Output", "V1"), ("Toggle Track Lock", "V1")] {
+        let (pressed, escaped) = pressed_then_escaped(name, row, Modifiers::COMMAND);
+        assert_eq!(pressed.len(), 1, "{name}: {pressed:?}");
+        let (_, value, exclusive, every, range) = pressed[0];
+        assert!(range && !exclusive && !every, "{name} with Cmd asks for a range: {pressed:?}");
+        assert_eq!(escaped.len(), 2, "both tracks of the pane go back: {escaped:?}");
+        assert!(escaped.iter().all(|(_, back, exclusive, every, range)| *back != value && !exclusive && !every && !range), "{escaped:?}");
     }
 }
 
@@ -978,8 +992,8 @@ fn a_shift_press_whose_pane_goes_leaves_nothing_for_the_next_press() {
 #[trial]
 fn a_plain_press_reaches_one_track() {
     let (pressed, escaped) = pressed_then_escaped("Toggle Track Output", "V1", Modifiers::NONE);
-    assert_eq!(pressed, vec![(V1, false, false, false)]);
-    assert_eq!(escaped, vec![(V1, true, false, false)]);
+    assert_eq!(pressed, vec![(V1, false, false, false, false)]);
+    assert_eq!(escaped, vec![(V1, true, false, false, false)]);
 }
 
 /// A drop over the tracks reports the row under the pointer and a frame-snapped time; above the top video row (the
