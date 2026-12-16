@@ -514,8 +514,8 @@ fn an_app_shortcut_can_exclude_one_tool_claim_without_changing_the_other_or_the_
     assert_eq!(defaults.tool.borrow().seen.as_slice(), alt_digit_claims(), "without opt-in, static key claims keep their existing behavior");
 }
 
-/// A binding changed during the mounted app pass removes the old canvas claim before the immediately following
-/// input pass routes the new app shortcut.
+/// A settings update carried through one mounted host pass removes the old canvas claim before the immediately
+/// following input pass routes the new app shortcut. The no-focus witness ensures focus transfer is not what releases it.
 #[trial]
 fn a_mounted_binding_change_releases_a_tool_claim_for_the_immediate_next_app_shortcut() {
     const APP_COMMAND: &str = "canvasTrial.mixerClaim";
@@ -525,9 +525,6 @@ fn a_mounted_binding_change_releases_a_tool_claim_for_the_immediate_next_app_sho
     let shown_tool = Rc::clone(&tool);
     let mut fixture = Fixture::new(move |ui| {
         let _ = Canvas::new("Document").id(Id::new("dynamic claim canvas")).document(Size::new(1200.0, 900.0)).show(ui, |ui, body| {
-            if Button::new("Mixer settings").show(ui).clicked() {
-                shown_excluded.set(true);
-            }
             let Some(pass) = tool_pass(&body.env) else { return };
             let excluded_keys = if shown_excluded.get() { alt_two() } else { &[] };
             ToolHost::new().exclude_key_claims(excluded_keys).run(ui, &pass, &mut *shown_tool.borrow_mut());
@@ -538,17 +535,27 @@ fn a_mounted_binding_change_releases_a_tool_claim_for_the_immediate_next_app_sho
         AppCatalog::new(vec![CommandDef::new(APP_COMMAND, "Mixer claim", Scope::app()).with_default(binding)], 1).expect("the app catalog is valid");
     fixture.commands(CommandInput::new().catalog(catalog));
     fixture.settle();
+    let initial_focus = fixture.focused();
+    assert_eq!(initial_focus, None, "the baseline canvas test begins without focus");
 
-    let settings = fixture.by_label("Mixer settings").expect("the settings control");
-    fixture.click(&settings);
-    assert!(excluded.get(), "the mounted settings action changed the binding exclusion");
+    take_output(fixture.ctx());
+    fixture.key(Key::Num2, Modifiers::ALT).settle();
+    let baseline = take_output(fixture.ctx());
+    assert!(tool.borrow().seen.contains(&alt_digit_claims()[1]), "the baseline Alt+2 is actually claimed by the canvas");
+    assert!(baseline.fired.iter().all(|fired| fired.command.id != APP_COMMAND), "the baseline claim withholds Alt+2 from the app");
+
+    tool.borrow_mut().seen.clear();
+    excluded.set(true); // The app's settings state changed; the next mounted host pass registers it.
+    fixture.frame(Vec::new());
+    assert_eq!(fixture.focused(), initial_focus, "updating the exclusion did not move keyboard focus");
     take_output(fixture.ctx());
     fixture.key(Key::Num2, Modifiers::ALT).settle();
 
     let fired: Vec<String> = take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.command.id).collect();
-    assert_eq!(fired, [APP_COMMAND], "the app receives Alt+2 on the pass immediately after its binding change");
+    assert_eq!(fired, [APP_COMMAND], "the app receives Alt+2 on the pass immediately after the exclusion was registered");
     assert!(!tool.borrow().seen.contains(&alt_digit_claims()[1]), "the canvas no longer claims the app's chord");
-    assert!(tool.borrow().seen.contains(&alt_digit_claims()[0]), "unrelated claims remain available to the tool");
+    fixture.key(Key::Num1, Modifiers::ALT).settle();
+    assert!(tool.borrow().seen.contains(&alt_digit_claims()[0]), "the unrelated Alt+1 remains claimed by the tool");
 }
 
 #[trial]
