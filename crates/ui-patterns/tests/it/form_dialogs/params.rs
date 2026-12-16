@@ -5,6 +5,7 @@ use craft_behavior::{EditEvent, GesturePhase, IconId};
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, LabelScheme, Role};
 use craft_ui::dialog::DialogHost;
+use craft_ui::form::AfterSlider;
 use craft_ui::list::ThumbAspect;
 use craft_ui::patterns::blend_keys::{BlendKeyEntry, BlendShortcut};
 use craft_ui::patterns::form_dialogs::{
@@ -493,6 +494,24 @@ fn a_popup_slider_opens_from_a_typed_range_row() {
     assert_eq!(standard.by_role(Role::SLIDER).len(), 1, "standard range uses its visible slider");
 }
 
+/// A popup slider row's slider reports the decimals its field shows where its unit shows fewer (vectorcraft#12264).
+#[trial]
+fn a_popup_slider_reports_the_decimals_its_field_shows() {
+    let angle = Param::new("angle", "Angle", ParamKind::range(-180.0, 180.0, 10.04, SliderScale::Linear))
+        .unit(UnitKind::Degrees)
+        .decimals(2)
+        .step(0.1)
+        .popup_slider();
+    let mut fixture = rows(vec![angle], &Rc::new(RefCell::new(DialogFields::new())));
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the angle field");
+    assert!(fixture.tree().value_of(field.node).is_some_and(|text| text.starts_with("10.04")), "the field shows 10.04");
+
+    let chevron = fixture.by_label("Slider").expect("the slider arrow");
+    fixture.click(&chevron).settle();
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the popup slider");
+    assert_eq!(fixture.tree().value_of(slider.node), Some("10.04"), "the popup slider reports what its field shows");
+}
+
 // A popup-slider row's tooltip shows while the pointer rests on its field or on the popup's thumb, not only over
 // the gaps the row's controls leave (photocraft#19643).
 #[trial]
@@ -568,6 +587,23 @@ fn truncated_range_readouts_keep_seeded_values_and_typed_rounding() {
     }
 }
 
+/// A percent range row with a truncated readout keeps its trailing zero, in a slider row and in a popup slider row.
+#[trial]
+fn a_truncated_percent_range_keeps_its_trailing_zero() {
+    for popup in [false, true] {
+        let percent = Param::new("opacity", "Opacity", ParamKind::range(0.0, 100.0, 66.7, SliderScale::Linear))
+            .unit(UnitKind::Percent)
+            .decimals(2)
+            .step(0.1)
+            .truncated_range_display(2);
+        let percent = if popup { percent.popup_slider() } else { percent };
+        let fixture = rows(vec![percent], &Rc::new(RefCell::new(DialogFields::new())));
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the opacity field");
+        let shown = fixture.tree().value_of(field.node).expect("the opacity field's value");
+        assert_eq!(shown.trim_end_matches('%').trim_end(), "66.70", "popup slider: {popup}");
+    }
+}
+
 /// A popup's shortened readout keeps the same fine wheel step as an ordinary readout.
 #[trial]
 fn a_truncated_popup_range_keeps_its_fine_wheel_step() {
@@ -626,6 +662,30 @@ fn a_range_row_moves_and_snaps_by_its_step() {
     assert_eq!(gain().step(0.0), gain(), "a zero step is ignored");
     assert_eq!(gain().step(f64::NAN), gain(), "a step that is no number is ignored");
     assert_eq!(Param::new("on", "On", ParamKind::bool(false)).step(0.5), Param::new("on", "On", ParamKind::bool(false)), "other kinds are unchanged");
+}
+
+/// A range row's slider keeps focus after a click unless the rows opt in with `after_slider`, which hands it to the row's
+/// number field.
+#[trial]
+fn a_range_row_hands_focus_to_its_number_field_only_when_the_rows_opt_in() {
+    for opt_in in [false, true] {
+        let params = vec![Param::new("gain", "Gain", ParamKind::range(-30.0, 30.0, 0.0, SliderScale::Linear))];
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let shown = values.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut fields = shown.borrow_mut();
+            let rows = ParamRows::new("Form", &params, Bind::bound(&mut *fields));
+            let rows = if opt_in { rows.after_slider(AfterSlider::FocusNumber) } else { rows };
+            let _ = rows.show(ui);
+        });
+        fixture.settle();
+        let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider");
+        fixture.click_at(slider.center()).settle();
+        let tree = fixture.tree();
+        let focused = tree.role_of(tree.focused_key());
+        let expected = if opt_in { Role::SPIN_BUTTON } else { Role::SLIDER };
+        assert_eq!(focused, Some(expected), "focus after a click on the track (opted in: {opt_in})");
+    }
 }
 
 /// A whole-percent popup-slider row that steps from typed text (`step_from_typed`, photocraft#19641): Up over a typed,
@@ -2570,6 +2630,79 @@ fn a_colour_options_picker_opens_at_the_colour_the_resets_leave() {
     assert_eq!(again.color.map(|color| color.to_rgb_array()), Some([1.0, 0.0, 0.0]), "a repeat pick resets nothing");
 }
 
+/// Both text-row branches forward the insertion budget; a path answer is never cut into another filename.
+#[trial]
+fn text_row_utf16_budget_limits_ui_and_automation() {
+    for browse in [false, true] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = host.clone();
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        let id = host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "utf16", DialogFields::new(), move |fields| {
+            let mut row = Param::new("name", "Name", ParamKind::text("")).max_utf16_units(6);
+            if browse {
+                row = row.browse(craft_ui::runtime::requests::PathKind::SaveFile);
+            }
+            ParamDialog::new("utf16", "UTF-16 name", vec![row]).values(Bind::bound(fields))
+        }));
+        fixture.settle();
+        let field = fixture.by_label("Name").expect("name field");
+        fixture.click(&field).type_text("😀😀😀Z").settle();
+        let fields = host.borrow().get_by_id::<HostedParamDialog>(id).expect("open").fields().clone();
+        assert_eq!(fields.text("name"), Some("😀😀😀"), "Browse: {browse}");
+        let ctx = fixture.ctx().clone();
+        assert!(host.borrow_mut().set_json_field(&ctx, id, "name", json!("😀😀😀Z")).is_err());
+        host.borrow_mut().set_json_field(&ctx, id, "name", json!("abcdef")).expect("six UTF-16 units");
+        if browse {
+            let picked = "folder/complete-file-name.pdf";
+            host.borrow_mut().get_mut_by_id::<HostedParamDialog>(id).expect("open").answer_path("name", picked.into());
+            fixture.settle();
+            let fields = host.borrow().get_by_id::<HostedParamDialog>(id).expect("open").fields().clone();
+            assert_eq!(fields.text("name"), Some(picked), "a host path must never be silently renamed by truncation");
+        }
+    }
+}
+
+/// A full Browse answer remains a path when the remembering form is reopened.
+#[trial]
+fn remembered_browse_text_preserves_full_paths_without_relaxing_automation() {
+    let row = Param::new("path", "Path", ParamKind::text("default"))
+        .browse(craft_ui::runtime::requests::PathKind::SaveFile)
+        .remember_text()
+        .max_chars(4)
+        .max_utf16_units(4);
+    let picked = "folder/😀-complete.pdf";
+    let mut values = DialogFields::new();
+    values.set("path", picked);
+    assert!(!row.accepts("path", &FieldValue::Text(picked.into())), "automation still rejects over-budget input");
+    let mut reopened = ParamDialog::remembered(std::slice::from_ref(&row), &values);
+    open_fields(std::slice::from_ref(&row), &mut reopened);
+    assert_eq!(reopened.text("path"), Some(picked));
+    values.set("path", true);
+    let mut reopened = ParamDialog::remembered(std::slice::from_ref(&row), &values);
+    open_fields(std::slice::from_ref(&row), &mut reopened);
+    assert_eq!(reopened.text("path"), Some("default"), "wrong types still use the default");
+    values.set("path", picked);
+    assert!(ParamDialog::remembered(&[row.not_remembered()], &values).get("path").is_none());
+    let plain = Param::new("path", "Path", ParamKind::text("default")).remember_text().max_utf16_units(4);
+    assert!(ParamDialog::remembered(&[plain], &values).get("path").is_none(), "ordinary limited text keeps its validation");
+}
+
+/// Scalar-only Browse rows keep their pre-existing character validation when remembering text.
+#[trial]
+fn scalar_only_remembered_browse_rows_keep_their_character_limit() {
+    let row =
+        Param::new("path", "Path", ParamKind::text("base")).browse(craft_ui::runtime::requests::PathKind::SaveFile).remember_text().max_chars(4);
+    for (text, accepted) in [("abcd", true), ("abcde", false), ("😀😀😀😀", true), ("😀😀😀😀😀", false)] {
+        let mut values = DialogFields::new();
+        values.set("path", text);
+        assert_eq!(row.accepts("path", &FieldValue::Text(text.into())), accepted);
+        let mut reopened = ParamDialog::remembered(std::slice::from_ref(&row), &values);
+        assert_eq!(reopened.text("path"), accepted.then_some(text), "remembered input: {text}");
+        open_fields(std::slice::from_ref(&row), &mut reopened);
+        assert_eq!(reopened.text("path"), Some(if accepted { text } else { "base" }));
+    }
+}
+
 /// The display-only limit must not rewrite legacy values, even if focus visits the field without an edit.
 #[trial]
 fn number_row_display_clamp_and_numeric_filter_are_opt_in() {
@@ -2593,6 +2726,32 @@ fn number_row_display_clamp_and_numeric_filter_are_opt_in() {
             assert_eq!(values.borrow().number("pixels"), Some(13.0));
         } else {
             assert_ne!(values.borrow().number("pixels"), Some(13.0), "ordinary number fields retain expression typing");
+        }
+    }
+}
+
+/// A letter-refusing number row keeps typed arithmetic and drops letters; a plain row keeps every character.
+#[trial]
+fn number_row_refuse_letters_keeps_arithmetic_operators() {
+    for opt_in in [false, true] {
+        for (typed, draft, expected) in [("100/2", "100/2", 50.0), ("10+5", "10+5", 15.0), ("3*4", "3*4", 12.0), ("1q0a0/2", "100/2", 50.0)] {
+            let values = Rc::new(RefCell::new(DialogFields::new()));
+            values.borrow_mut().set("opacity", 7.0);
+            let mut row = Param::new("opacity", "Opacity", ParamKind::number(Some(0.0), Some(1000.0), 1.0, 1.0, 0));
+            if opt_in {
+                row = row.refuse_letters();
+            }
+            let mut fixture = rows(vec![row, Param::new("next", "Next", ParamKind::bool(false))], &values);
+            let field = fixture.by_label("Opacity").expect("number field");
+            fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+            let shown = fixture.tree().value_of(field.node).map(str::to_owned);
+            fixture.key(Key::Tab, Modifiers::NONE).settle();
+            if opt_in {
+                assert_eq!(shown.as_deref(), Some(draft), "letters are refused, operators kept: {typed:?}");
+                assert_eq!(values.borrow().number("opacity"), Some(expected), "{typed:?}");
+            } else {
+                assert_eq!(shown.as_deref(), Some(typed), "a plain row keeps every character: {typed:?}");
+            }
         }
     }
 }
@@ -2804,4 +2963,64 @@ fn choice_enter_policy_preserves_popup_escape_and_defers_closed_enter() {
     }
     // The new activation policy must preserve the form row's existing Escape writeback semantics.
     assert_eq!(cancelled[0], cancelled[1]);
+}
+
+/// The actual hosted range row forwards the dialog-only keyboard choice without changing sibling rows.
+#[trial]
+fn a_hosted_popup_range_forwards_dialog_step_keys() {
+    for opted_in in [false, true] {
+        let opacity = Param::new("opacity", "Opacity", ParamKind::range(0.0, 100.0, 51.0, SliderScale::Linear)).step(1.0).decimals(0).popup_slider();
+        let opacity = if opted_in { opacity.dialog_step_keys() } else { opacity };
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = host.clone();
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        let ctx = fixture.ctx().clone();
+        let id = host.borrow_mut().open(HostedParamDialog::new(&ctx, "dialog-step-keys", DialogFields::new(), move |fields| {
+            ParamDialog::new("dialog-step-keys", "Layer", vec![opacity.clone()]).values(Bind::bound(fields))
+        }));
+        fixture.settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the actual hosted field");
+        fixture.click(&field).key(Key::ArrowUp, Modifiers::SHIFT).settle();
+        let number = || host.borrow().get_by_id::<HostedParamDialog>(id).expect("the form remains open").fields().number("opacity");
+        assert_eq!(number(), Some(if opted_in { 61.0 } else { 60.0 }));
+        fixture.key(Key::PageUp, Modifiers::NONE).settle();
+        assert_eq!(number(), Some(if opted_in { 61.0 } else { 70.0 }));
+    }
+}
+
+/// Raw Page presses must not finalize snap-typed text before the opted-in field ignores the move.
+#[trial]
+fn dialog_step_pages_leave_the_hosted_snap_typed_draft_pending() {
+    for opted_in in [false, true] {
+        let opacity = Param::new("opacity", "Opacity", ParamKind::range(0.0, 100.0, 51.0, SliderScale::Linear)).step(1.0).decimals(0).popup_slider();
+        let opacity = if opted_in { opacity.dialog_step_keys() } else { opacity };
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = host.clone();
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        let ctx = fixture.ctx().clone();
+        let id = host.borrow_mut().open(HostedParamDialog::new(&ctx, "pending-dialog-steps", DialogFields::new(), move |fields| {
+            ParamDialog::new("pending-dialog-steps", "Layer", vec![opacity.clone()])
+                .values(Bind::bound(fields))
+                .shaped(|dialog| dialog.close_on_enter(false))
+        }));
+        fixture.settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the hosted snap-typed field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("63.4").settle();
+        let number = || host.borrow().get_by_id::<HostedParamDialog>(id).expect("the form remains open").fields().number("opacity");
+        assert_eq!(number(), Some(51.0), "the initial draft is pending");
+        fixture.key(Key::PageUp, Modifiers::NONE).settle();
+        assert_eq!(number(), Some(if opted_in { 51.0 } else { 60.0 }));
+        if opted_in {
+            assert!(fixture.texts().iter().any(|text| text.text == "63.4"), "Page Up keeps the actual pending draft");
+        }
+        fixture.key(Key::PageDown, Modifiers::NONE).settle();
+        assert_eq!(number(), Some(if opted_in { 51.0 } else { 50.0 }));
+        if opted_in {
+            assert!(fixture.texts().iter().any(|text| text.text == "63.4"), "Page Down keeps the actual pending draft");
+            fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+            assert_eq!(number(), Some(64.0), "the intended arrow commits the rounded draft then steps");
+            fixture.key(Key::A, Modifiers::COMMAND).type_text("63.4").key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(number(), Some(63.0), "Enter still commits the snap-typed draft");
+        }
+    }
 }

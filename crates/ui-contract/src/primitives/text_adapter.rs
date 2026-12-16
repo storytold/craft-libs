@@ -8,6 +8,7 @@ use crate::runtime::access::text::{Line, Run, Splice};
 use crate::runtime::egui::{clipboard, focus as egui_focus, input as egui_input, memory as egui_memory, repaint, text_edit};
 use crate::runtime::focus::{EditSet, KeepKeys, KeyUse};
 use crate::runtime::keys::{self, Intents};
+use crate::runtime::text_budget::utf16_insert;
 use crate::runtime::{commands, ime, wheel};
 use craft_behavior::{EditCommand, EditorInput, EscapeRule, Intent, NavMove, PartKey, TextPos};
 use craft_keymap::Mods;
@@ -140,6 +141,13 @@ pub(crate) struct TextState {
     /// The pass time the caret last moved or text was typed, for the blink.
     pub caret_moved: f64,
     pub focused: bool,
+    /// The component's value when the part took the focus (a `K::Value`), kept while it has the focus for
+    /// `TextOptions::restore_on_escape`: `None` until it is recorded, `Some(None)` when the part took the focus while
+    /// mixed (a value typed since is not one to put back).
+    pub at_focus: Option<Option<Arc<dyn Any + Send + Sync>>>,
+    /// Whether an Escape the adapter ended the edit with this pass puts back `at_focus`: off in a dialog that Escape
+    /// closes, on a disabled or read-only part, with `EscapeRule::Clear` or `EscapeRule::Keep`, and with `keep_on_escape`.
+    pub escape_restores: bool,
     pub completions: completion::Completions,
     /// The draft change `Cx::set_draft` asked for, applied at the start of the next pass.
     pub change: Option<DraftChange>,
@@ -241,6 +249,7 @@ pub(crate) struct AdapterIn<'a> {
     pub rect: Rect,
     pub shown: &'a str,
     pub options: &'a TextOptions,
+    pub arrow_only_step_separator: bool,
     pub filter_draft: &'a dyn Fn(&str) -> String,
     /// Whether a typed key reaches the text (`Codec::takes_key`), for `TextOptions::refuse_keys`.
     pub takes_key: &'a dyn Fn(char) -> bool,
@@ -457,31 +466,34 @@ fn scroll_after(ui: &Ui, widget: Id, view: Rect, shown: &text_edit::Shown, ran: 
                 .gated(gated)
                 .notch(craft_behavior::WheelNotch::Points(line))
                 .room(craft_behavior::WheelRoom::new(egui::vec2(0.0, next), egui::vec2(0.0, max - next))),
+            Some(ui.clip_rect()),
         );
     }
 }
 
-/// Inserts `insert` over the selection `(a, b)` (characters) of `text`; returns the caret after it.
-fn replace(text: &mut String, selection: (usize, usize), insert: &str) -> usize {
+/// Inserts `insert` over the selection `(a, b)` (characters); returns the caret and accepted character count.
+fn replace(text: &mut String, selection: (usize, usize), insert: &str, max_utf16_units: Option<usize>) -> (usize, usize) {
     let len = text.chars().count();
     let (lo, hi) = (selection.0.min(selection.1).min(len), selection.0.max(selection.1).min(len));
     let (start, end) = (byte_of(text, lo), byte_of(text, hi));
+    let insert = utf16_insert(text, lo..hi, insert, max_utf16_units);
+    let inserted = insert.chars().count();
     text.replace_range(start..end, insert);
-    lo + insert.chars().count()
+    (lo + inserted, inserted)
 }
 
-/// Replaces `selection` (characters) of `text` with `insert` and puts the caret after it, in the widget as well.
-fn replace_selection(ctx: &Context, widget: Id, text: &mut String, selection: (usize, usize), insert: &str) {
-    let caret = replace(text, selection, insert);
+/// Replaces `selection` and moves the widget's caret after the accepted text; returns the accepted character count.
+fn replace_selection(ctx: &Context, widget: Id, text: &mut String, selection: (usize, usize), insert: &str, max_utf16_units: Option<usize>) -> usize {
+    let (caret, inserted) = replace(text, selection, insert, max_utf16_units);
     text_edit::select(ctx, widget, caret, caret);
+    inserted
 }
 
-/// `text` with the selection of the text widget `widget` replaced by `insert` as typed text replaces it, the caret put
-/// after it. A widget with no selection takes `insert` at the end of the text.
-pub(crate) fn replace_selected(ctx: &Context, widget: Id, text: &str, insert: &str) -> String {
+/// Replaces the widget's selection (or inserts at the end) with the accepted prefix of `insert`.
+pub(crate) fn replace_selected(ctx: &Context, widget: Id, text: &str, insert: &str, max_utf16_units: Option<usize>) -> String {
     let end = text.chars().count();
     let mut text = text.to_owned();
-    replace_selection(ctx, widget, &mut text, text_edit::selection(ctx, widget).unwrap_or((end, end)), insert);
+    replace_selection(ctx, widget, &mut text, text_edit::selection(ctx, widget).unwrap_or((end, end)), insert, max_utf16_units);
     text
 }
 
@@ -490,9 +502,11 @@ fn paste(input: &AdapterIn<'_>, state: &mut TextState, text: &mut String, widget
     let before = text.clone();
     let end = before.chars().count();
     let (lo, hi) = (a.min(b).min(end), a.max(b).min(end));
+    // A UTF-16 budget cuts the clipboard text first; the filter below only drops characters, so it stays within it.
+    let pasted = utf16_insert(&before, lo..hi, pasted, input.options.max_utf16_units);
     let inserted = pasted.chars().count();
     let Some(limit) = input.options.limit.filter(|&limit| end - (hi - lo) + inserted > limit) else {
-        replace_selection(input.ctx, widget, text, (lo, hi), pasted);
+        replace_selection(input.ctx, widget, text, (lo, hi), pasted, input.options.max_utf16_units);
         record_access_edits(input.ctx, input.id, state, &before, text, &[(lo, hi - lo, inserted)]);
         return;
     };
@@ -539,13 +553,15 @@ fn paste(input: &AdapterIn<'_>, state: &mut TextState, text: &mut String, widget
     record_access_edits(input.ctx, input.id, state, &before, text, &changes);
 }
 
-/// Applies the IME engine's edits to the draft, recording changes in displayed-text coordinates.
+/// Applies the IME engine's edits to the draft, recording changes in displayed-text coordinates. Committed text
+/// takes only what the UTF-16 budget `max_utf16_units` leaves room for, and its change records that much.
 pub(crate) fn apply_ime(
     ctx: &Context,
     state: &mut TextState,
     text: &mut String,
     widget: Id,
     edits: Vec<EditorInput>,
+    max_utf16_units: Option<usize>,
     changes: &mut Vec<Splice>,
 ) -> bool {
     let mut changed = false;
@@ -574,13 +590,20 @@ pub(crate) fn apply_ime(
             EditorInput::Text(typed) => {
                 let preedit = state.preedit.take();
                 let at = preedit.as_ref().map_or_else(|| selection(text), |p| (p.at, p.at));
-                if preedit.as_ref().is_none_or(|p| p.text != typed.as_ref()) {
-                    let end = text.chars().count();
-                    let (lo, hi) = (at.0.min(at.1).min(end), at.0.max(at.1).min(end));
-                    let removed = preedit.as_ref().map_or(hi - lo, |p| p.text.chars().count());
-                    changes.push(Splice::replacement(lo, removed, typed.chars().count()));
+                let end = text.chars().count();
+                let (lo, hi) = (at.0.min(at.1).min(end), at.0.max(at.1).min(end));
+                let accepted = utf16_insert(text, lo..hi, &typed, max_utf16_units);
+                let inserted = accepted.chars().count();
+                let removed = preedit.as_ref().map_or(hi - lo, |p| p.text.chars().count());
+                match preedit.as_ref().map(|p| p.text.as_str()) {
+                    // The composing text shown is committed as it stands.
+                    Some(marked) if marked == accepted => {}
+                    // An identical commit cut by the budget keeps its displayed prefix. Only the removed suffix shifts
+                    // reported selections, including selections inside that retained prefix.
+                    Some(marked) if marked == &*typed => changes.push(Splice::replacement(lo + inserted, removed.saturating_sub(inserted), 0)),
+                    _ => changes.push(Splice::replacement(lo, removed, inserted)),
                 }
-                replace_selection(ctx, widget, text, at, &typed);
+                replace_selection(ctx, widget, text, at, &typed, max_utf16_units);
                 changed = true;
             }
             // The input method deletes around the caret, or around the marked text while it composes: the characters the
@@ -658,11 +681,11 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
     let selection = |text: &str| text_edit::selection(ctx, widget).unwrap_or((text.chars().count(), text.chars().count()));
     if let Some(preedit) = ime::take_leaving(ctx, widget).filter(|preedit| !preedit.is_empty()) {
         let at = state.preedit.take().map_or_else(|| text.chars().count(), |p| p.at);
-        replace_selection(ctx, widget, text, (at, at), &preedit);
+        replace_selection(ctx, widget, text, (at, at), &preedit, input.options.max_utf16_units);
         changed = true;
     }
     if let Some(insert) = &input.options.replace_selection {
-        replace_selection(ctx, widget, text, selection(text), insert);
+        replace_selection(ctx, widget, text, selection(text), insert, input.options.max_utf16_units);
         changed = true;
     }
     let edits = ime::take(ctx, widget, input.read_only);
@@ -673,7 +696,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
     let report = (!edits.is_empty()).then(|| crate::runtime::access::text::reported(ctx, crate::runtime::egui::access::node_key(input.id))).flatten();
     let before = report.as_ref().map(|_| displayed_text(text, state.preedit.as_ref()));
     let mut splices = Vec::new();
-    changed |= apply_ime(ctx, state, text, widget, edits, &mut splices);
+    changed |= apply_ime(ctx, state, text, widget, edits, input.options.max_utf16_units, &mut splices);
     if let (Some(report), Some(before)) = (report, before)
         && !splices.is_empty()
     {
@@ -692,7 +715,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
                     let (lo, hi) = (a.min(b), a.max(b));
                     clipboard::copy_text(ctx, text[byte_of(text, lo)..byte_of(text, hi)].to_owned());
                     let before = text.clone();
-                    replace_selection(ctx, widget, text, (lo, hi), "");
+                    replace_selection(ctx, widget, text, (lo, hi), "", input.options.max_utf16_units);
                     record_access_edits(ctx, input.id, state, &before, text, &[(lo, hi - lo, 0)]);
                     changed = true;
                 }
@@ -700,7 +723,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
             EditCommand::Delete => {
                 let (a, b) = selection(text);
                 if a != b {
-                    replace_selection(ctx, widget, text, (a.min(b), a.max(b)), "");
+                    replace_selection(ctx, widget, text, (a.min(b), a.max(b)), "", input.options.max_utf16_units);
                     changed = true;
                 }
             }
@@ -912,6 +935,10 @@ fn handle_escape(state: &mut TextState, input: &mut AdapterIn<'_>, base: &str, w
     // A dialog reached by Escape keeps the field's focus, whether modal or modeless.
     let in_closing_dialog = focused_before && crate::runtime::focus::escape_reaches_dialog(ctx);
     let leaves = !clear && !in_closing_dialog && (keep || input.options.enter_leaves || crate::runtime::env::Env::of(input.ui).escape_leaves_fields);
+    // A part that restores its value on Escape takes Escape with nothing typed too (after steps), and leaves.
+    let restores = input.options.restore_on_escape && !clear && !keep && !keep_on_escape && !in_closing_dialog && input.enabled && !input.read_only;
+    state.escape_restores = restores;
+    let leaves = leaves || restores;
     let takes_escape =
         keep_on_escape || if clear { !base.is_empty() || state.preedit.is_some() } else { draft_takes || state.preedit.is_some() || leaves };
     let list_first = input.list_open && !clear;
@@ -951,13 +978,13 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     if let Some((range, insert)) = state.completions.take(&base) {
         let chars = |byte: usize| base.get(..byte).map_or_else(|| base.chars().count(), |head| head.chars().count());
         let selection = (chars(range.start), chars(range.end));
-        replace_selection(ctx, widget, &mut base, selection, &insert);
+        replace_selection(ctx, widget, &mut base, selection, &insert, input.options.max_utf16_units);
         edited = true;
     }
     match state.change.take() {
         Some(DraftChange::Text(text)) => {
             let all = (0, base.chars().count());
-            replace_selection(ctx, widget, &mut base, all, &text);
+            replace_selection(ctx, widget, &mut base, all, &text, input.options.max_utf16_units);
             edited = true;
         }
         Some(DraftChange::Revert) => state.end = Some(End::Revert),
@@ -1060,6 +1087,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         ink: input.ink,
         filter,
         char_limit: input.options.limit,
+        max_utf16_units: input.options.max_utf16_units,
         preedit: preedit.clone(),
         rtl: input.rtl,
         centred: input.options.centred,
@@ -1129,6 +1157,8 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     // Alt+Down arrives as Open, so it does not count as a value step.
     let key_steps = || {
         egui_input::step_key_pressed(ctx)
+            && (!input.arrow_only_step_separator
+                || input.intents.clone().take_move_where(|mv, _| matches!(mv, NavMove::Up | NavMove::Down)).is_some())
             && (input.options.steps_value
                 || (input.options.commit_before_step
                     && input
@@ -1155,8 +1185,10 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
                 std::iter::from_fn(|| intents.take_keyed_move()).any(|(mv, _, keyed)| !keyed && matches!(mv, NavMove::Forward | NavMove::Back))
             })
     };
+    // A field that steps its draft itself (`steps_draft`) keeps the draft unapplied under every step source.
     let stepped = shown.focused
         && !input.read_only
+        && !input.options.steps_draft
         && !input.options.multiline()
         && state.preedit.is_none()
         && state.draft.is_some()
@@ -1249,6 +1281,7 @@ pub(crate) fn show_selectable(ui: &mut Ui, text: Selectable<'_>) -> Option<crate
             ink,
             filter: egui_focus::event_filter(keep, false),
             char_limit: None,
+            max_utf16_units: None,
             preedit: None,
             rtl: false,
             centred: false,

@@ -266,16 +266,18 @@ pub struct PickAnswer {
     pub picked: Picked,
 }
 
-/// Why a file is written: a Save to the document's own place, or a Save As to a new one. A
-/// service that hands the bytes to an embedding page passes it on, so the page can tell the two
-/// apart.
+/// Why a file is written: a Save to the document's own place, a Save As to a new one, or a copy
+/// elsewhere. A service that hands the bytes to an embedding page passes it on, so the page can
+/// tell them apart: after a Save As the document is the new file, after a Copy it keeps its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum WriteIntent {
     /// Save to the place the document already has.
     Save,
-    /// Save to a new place.
+    /// Save to a new place; the document is that file from now on.
     SaveAs,
+    /// Write a copy elsewhere; the document keeps its own place.
+    Copy,
 }
 
 /// Why a read or write failed. The message reads the same in every app (F15.06).
