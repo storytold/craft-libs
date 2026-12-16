@@ -323,6 +323,19 @@ derived any implementation from libbzip2. No such derivation audit was performed
 in this follow-up, and no absence-of-derivation claim is made. Maintainer
 admission of this pinned decoder remains a separate decision.
 
+### Decoder admission evidence
+
+The [wrapper assessment](https://github.com/storytold/craft-libs/blob/f1e2ab6640dd3679c7e3fd31ca15f983a6b34c97/crates/xcf/PROVENANCE.md#wrapper-provenance-assessment)
+identifies the dependencies and records a complete corpus decode. For
+crabz2 0.7.0 the published package's `.cargo_vcs_info.json` identifies
+`4293f7c99750fba9b2306343e0548a08721d15f2`. Its
+[README history](https://github.com/jwmurray/crabz2/blob/4293f7c99750fba9b2306343e0548a08721d15f2/README.md#L44)
+attributes the streaming decoder to an original implementation beginning
+in 0.2 and describes comparison with bzip2. The [benchmark discussion](https://github.com/jwmurray/crabz2/blob/4293f7c99750fba9b2306343e0548a08721d15f2/README.md#L342)
+repeats the origin claim. This is a publisher statement, separate from the
+MIT notice and our own behavioral checks. It supports submitting the pinned
+decoder for admission. It does not independently establish source isolation.
+
 ## Graph text
 
 The [GEGL chain guide](https://gegl.org/gegl-chain.html) and
