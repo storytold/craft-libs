@@ -151,7 +151,7 @@ pub(super) fn effect_page(ui: &mut Ui, input: &PageInput<'_>) -> PageOutput {
         }
         while let Some((title, rest)) = groups.split_first() {
             let (members, next) = rest.split_at(rest.iter().position(is_group).unwrap_or(rest.len()));
-            let name = field_label(input, title);
+            let name = input.words.group(&title.key).cloned().unwrap_or_else(|| Label::from(title.label.to_string()));
             Section::fixed(name.clone()).strength(HeaderStrength::Caption).id_salt(title.key.as_ref()).show(ui, |ui, _| {
                 FieldGroup::new(name.clone()).show(ui, |ui, _| {
                     for field in members {

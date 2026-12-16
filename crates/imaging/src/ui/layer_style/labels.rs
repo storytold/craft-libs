@@ -150,7 +150,7 @@ impl LayerStyleWords {
     /// The label of a built-in field key (`"distance"` → "Distance"); `None` for a key the
     /// built-in tables don't have, so the page shows the spec's own label. Bevel & Emboss's
     /// `contour` check is "Contour", its `contourName` row has no label, `contourRange` is
-    /// "Range". The group titles `structure`, `elements` and `quality` are rows too.
+    /// "Range". The group titles are not here; see [`Self::group`].
     pub fn field(&self, key: &str) -> Option<&Label> {
         let label = match key {
             "blend" => &self.blend_mode,
@@ -190,6 +190,16 @@ impl LayerStyleWords {
             "shadowColor" => &self.shadow_color,
             "shadowOpacity" => &self.shadow_opacity,
             "invert" => &self.invert,
+            _ => return None,
+        };
+        Some(label)
+    }
+
+    /// The title of a built-in group key (`"structure"` → "Structure"); `None` for another key,
+    /// so the page shows the group row's own label. Only `Group` rows look this up, so a field
+    /// that happens to use one of these keys keeps its own label.
+    pub fn group(&self, key: &str) -> Option<&Label> {
+        let label = match key {
             "structure" => &self.structure,
             "elements" => &self.elements,
             "quality" => &self.quality,
