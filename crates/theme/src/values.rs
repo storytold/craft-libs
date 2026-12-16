@@ -395,6 +395,7 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         // end of the ramp in either mode, so the two read apart on any lane.
         T::DataKeyWhite => Neutral(pick(12, 1)),
         T::DataKeyBlack => Neutral(pick(3, 12)),
+        T::DataPlayhead => Same(T::AccentSolid),
         T::CaptionCloseHover => Fixed(Rgba::rgb(0xc4, 0x2b, 0x1c)),
         T::CaptionClosePressed => Faded(T::CaptionCloseHover, CAPTION_CLOSE_PRESSED_ALPHA),
         T::CaptionCloseText => Fixed(Rgba::WHITE),

@@ -176,6 +176,8 @@ pub struct ValueLineLook {
     /// A track's line, its keys at rest and its name over the lane's end: apart from the clips' white lines, as
     /// production drew a track's automation lane in gold.
     track: StyleColor,
+    /// A track's line under [`LineInk::Accent`](crate::LineInk::Accent).
+    track_accent: StyleColor,
     /// A track line's key; hovered or pressed in the accent.
     track_key: Stateful<StyleColor>,
     /// A selected key's glyph and ring, and a select box's edge.
@@ -211,6 +213,7 @@ impl ValueLineLook {
             shadow: cx.color(tokens.color.surface.canvas),
             key: Stateful::new(rest).off(States::new(rest, hot, hot, rest)),
             track,
+            track_accent: hot,
             track_key: Stateful::new(track).off(States::new(track, hot, hot, track)),
             selection: hot,
             pad: tokens.space.gap.tight,
@@ -1049,7 +1052,11 @@ impl<'a> ValueLine<'a> {
         }
         let draw = ui.draw();
         let track = self.spans_band();
-        let (line, key_look) = if track { (look.track, &look.track_key) } else { (look.line, &look.key) };
+        let (line, key_look) = match (track, self.info.ink) {
+            (true, crate::LineInk::Accent) => (look.track_accent, &look.track_key),
+            (true, _) => (look.track, &look.track_key),
+            (false, _) => (look.line, &look.key),
+        };
         let pixels_per_point = cx.response.ctx.pixels_per_point();
         let painted = |mut points: Vec<Pos2>| {
             if !track && points.len() >= 16 {

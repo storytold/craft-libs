@@ -519,6 +519,14 @@ pub struct PlotSizes {
     pub editor: f32,
     /// The greatest height of a plot that grows with the width it is given (a curve as wide as its panel).
     pub grown: f32,
+    /// The height of a level lane docked under a note grid (a piano roll's velocity lane).
+    pub lane: f32,
+    /// The height of a note grid's key row (a piano roll's) unless its host zooms the rows.
+    pub key_row: f32,
+    /// The least height a note grid's zoom gives its key rows.
+    pub key_row_least: f32,
+    /// The greatest height a note grid's zoom gives its key rows.
+    pub key_row_most: f32,
 }
 
 /// How tall a plot is, in control heights: the one plot-height measure, so a histogram and a property row's graph

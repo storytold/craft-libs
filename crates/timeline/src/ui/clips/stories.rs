@@ -147,6 +147,24 @@ fn clip_lane_level_scale(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .unwrap_or_default()
 }
 
+/// A music editor's tempo lane: a lane with no clips whose track line, the tempo, is drawn in the accent
+/// (`LineInk::Accent`) rather than an automation lane's data ink.
+#[story(ClipLane<'static>, covers = [], title = "Track line in the accent")]
+fn clip_lane_accent_line(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let seconds = Tick::from_seconds_f64;
+    let points = [(Tick::ZERO, 0.5), (seconds(4.0), 0.5), (seconds(6.0), 0.8), (seconds(10.0), 0.8)];
+    let view = data.value("accentView", TimeView::new(Tick::ZERO, 40.0));
+    TimelineView::new("Tempo", Bind::bound(view), TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0))
+        .plain()
+        .show(ui, |ui, _| {
+            let line = ValueLineInfo::new(&points, &[], "tempo.line").name("Tempo").ink(crate::LineInk::Accent);
+            ClipLane::new(&[]).track(TrackId(1)).tool(None).lines(&|_| None, Some(line)).sizing(Sizing::Fill).show(ui)
+        })
+        .inner
+        .map(StoryOutput::from)
+        .unwrap_or_default()
+}
+
 /// A lane whose clips carry the host's hints: resting on a clip shows its hint as the clip's tooltip and in the hint
 /// well; the second clip has none.
 #[story(ClipLane<'static>, covers = [], title = "Clip hints")]

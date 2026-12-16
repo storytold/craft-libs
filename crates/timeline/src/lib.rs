@@ -65,8 +65,8 @@ pub use grid::{Division, Phrase, TimeDivisions};
 pub use interchange::{Error, ExportOptions, FcpxmlVersion, Format, ImportOptions, Result, decode_text, detect_text};
 pub use markers::{Marker, MarkerColor, MarkerId, Srgb8};
 pub use model::{
-    ActionId, ActionKind, ClipHandles, ClipId, ClipInfo, EditPointInfo, MasterVolume, SourcePatch, TimelineModel, TrackAction, TrackId, TrackInfo,
-    TrackKind, TrackPane, ValueBend, ValueKey, ValueLineInfo,
+    ActionId, ActionKind, ClipHandles, ClipId, ClipInfo, EditPointInfo, LineInk, MasterVolume, SourcePatch, TimelineModel, TrackAction, TrackId,
+    TrackInfo, TrackKind, TrackPane, ValueBend, ValueKey, ValueLineInfo,
 };
 pub use rates::{FrameRate, PixelAspect, SampleRate};
 pub use report::{Level, Report, ReportEntry};

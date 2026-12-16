@@ -1,8 +1,8 @@
 //! Stories of `TimelineView`: the time area over a 30 s sequence with its bar, the strip chromes, the wheel that
-//! scrolls time, musical divisions and their phrase bands, the Alt wheel and the arrows left to the hosted rows, a
+//! scrolls time, musical divisions and their phrase bands, a loop and a selection band, the Alt wheel and the arrows left to the hosted rows, a
 //! range fitted on request, the host's marks, and the drop layer over the panes.
 
-use super::{AltWheel, DivisionLook, Overlay, PressView, TimeKeys, TimeMark, TimeMarkLook, TimelineView, WheelScroll};
+use super::{AltWheel, DivisionLook, Overlay, PressView, TimeBand, TimeBandLook, TimeKeys, TimeMark, TimeMarkLook, TimelineView, WheelScroll};
 use crate::clips::SnapTargets;
 use crate::clock::FollowMode;
 use crate::grid::{Division, Phrase, TimeDivisions};
@@ -13,7 +13,7 @@ use crate::timecode::TimeFormat;
 use crate::ui::clips::ClipLane;
 use crate::ui::drops::{DropBand, DropHover, DropPreview, TimelineDropLayer};
 use crate::ui::panel::TimelineRow;
-use crate::ui::ruler::TimelineRuler;
+use crate::ui::ruler::{RulerLook, TimelineRuler};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _, Validity, clicked};
 use craft_ui::contract::{Props as _, Sizing};
@@ -323,6 +323,30 @@ fn phrase_bands(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     }
     let look = if *lines { DivisionLook::Lines } else { DivisionLook::Phrases };
     musical(ui, data, "phrases", look, |view| view)
+}
+
+/// A music editor's time area: a [`RulerLook::Music`] ruler numbering every bar over four-bar phrases, a loop region
+/// from 4 s to 12 s shaded across the ruler and carried down the time area as an accent band, and a time selection from
+/// 16 s to 20 s as a band in the text ink.
+#[story(TimelineView<'static>, covers = [], title = "Loop and selection bands", drive = Drive::Never)]
+fn loop_and_selection_bands(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let meter = data.value("bands", (Arc::new(FixedMeter::story()), TimeView::new(Tick::ZERO, POINTS_PER_SECOND * 2.0)));
+    let (meter, view) = (Arc::clone(&meter.0) as Arc<dyn TimeDivisions>, &mut meter.1);
+    let seconds = |from: f64, to: f64| TimeRange::from_bounds(Tick::from_seconds_f64(from), Tick::from_seconds_f64(to));
+    let (looped, selected) = (seconds(4.0, 12.0), seconds(16.0, 20.0));
+    let bands = [TimeBand::new(looped, TimeBandLook::Loop), TimeBand::new(selected, TimeBandLook::Selection)];
+    let area = TimelineView::new("Time", Bind::bound(view), format(), Tick::from_seconds_f64(END_SECONDS))
+        .divisions(meter)
+        .division_look(DivisionLook::Phrases)
+        .bands(&bands);
+    let out = area.show(ui, |ui, _| {
+        TimelineRuler::new("Time ruler", Bind::given(Tick::ZERO))
+            .look(RulerLook::Music)
+            .work_area(looped)
+            .in_out((Some(selected.start), Some(selected.end())))
+            .show(ui);
+    });
+    out.output.into()
 }
 
 /// Under [`AltWheel::Pane`] the Alt wheel over the time area is left to the rows under the pointer: the drive's Alt

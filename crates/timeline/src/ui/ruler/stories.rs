@@ -210,6 +210,14 @@ fn lane_header(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     in_view(ui, view, |ui| Some(ruler(Bind::bound(&mut *playhead), *work_area, render).look(RulerLook::Lane).show(ui)))
 }
 
+/// A music editor's ruler: one row of labels, the work area (a loop region) shaded across it between accent ends, and
+/// no ticks, render bar or split marks, though the ruler is given them.
+#[story(TimelineRuler<'static>, covers = [], group = "Ruler", title = "Music")]
+fn music(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let Demo { view, playhead, work_area, render } = data.value("music", Demo::at(secs(4.0), SECOND_ZOOM));
+    in_view(ui, view, |ui| Some(ruler(Bind::bound(&mut *playhead), *work_area, render).look(RulerLook::Music).show(ui)))
+}
+
 #[story(TimelineRuler<'static>, covers = [], group = "Ruler", title = "Monitor, no marks")]
 fn monitor_without_marks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     monitor(ui, data, whole_sequence(), (None, None), false, false)

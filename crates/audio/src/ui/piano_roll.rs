@@ -63,6 +63,8 @@ pub struct PianoRollStyle {
     zones: EdgeZones,
     /// How near a snap target a dragged time must be to snap, and a press to a stem to edit its note.
     reach: f32,
+    /// A row's height unless the host gives one.
+    row_height: f32,
     /// The least row height.
     row_least: f32,
     /// The greatest row height.
@@ -453,7 +455,8 @@ pub struct PianoRoll<'a> {
     /// Who runs the cell cursor's editing keys.
     #[prop]
     edit_keys: EditKeys,
-    /// A row's height, clamped to the row tokens; the default takes the tallest.
+    /// A row's height, held to the key row's zoom range (`size.plot.key_row_least` to `key_row_most`); the default is
+    /// `size.plot.key_row`.
     #[prop]
     key_height: f32,
     /// The keys of the scale, from C, shaded in the rows.
@@ -523,7 +526,7 @@ impl<'a> PianoRoll<'a> {
             selection: &[],
             tool: NoteTool::Draw,
             edit_keys: EditKeys::Own,
-            key_height: f32::MAX,
+            key_height: f32::NAN,
             scale: None,
             range: None,
             snap: None,
@@ -597,9 +600,10 @@ impl<'a> PianoRoll<'a> {
         self.top.or_else(|| self.top_key.value().copied()).unwrap_or_else(|| f32::from(*self.key_range().end()))
     }
 
-    /// A row's height: the prop held to the row tokens.
+    /// A row's height: the prop held to the key row's zoom range (`size.plot.key_row_least` to `key_row_most`), or with
+    /// none given `size.plot.key_row`.
     fn row_height(&self, style: &PianoRollStyle) -> f32 {
-        if self.key_height.is_nan() { style.row_most } else { self.key_height.clamp(style.row_least, style.row_most) }
+        if self.key_height.is_nan() { style.row_height } else { self.key_height.clamp(style.row_least, style.row_most.max(style.row_least)) }
     }
 
     fn layout(&self, rect: Rect, style: &PianoRollStyle) -> Layout {
@@ -1297,7 +1301,7 @@ pub struct PianoRollOutput {
     pub context: Option<(Option<u64>, Pos2)>,
     /// Enter or Insert on an empty cell: the time and key.
     pub activate: Option<(Tick, u8)>,
-    /// The row height the Alt zoom wheel asks for, clamped to the row tokens.
+    /// The row height the Alt zoom wheel asks for, held to the key row's zoom range.
     pub key_height: Option<f32>,
     /// What the ruler over the grid reported, when the roll shows one.
     pub ruler: Option<TimelineRulerResponse>,
@@ -1329,19 +1333,17 @@ impl Component for PianoRoll<'_> {
 
     fn style(cx: &StyleCx<'_>, _: PianoRollStyleKey) -> PianoRollStyle {
         let tokens = cx.tokens;
-        let row = tokens.size.row;
-        let heights = [row.text, row.menu, row.item, row.tree];
-        let row_least = heights.iter().copied().fold(f32::INFINITY, f32::min);
-        let row_most = heights.iter().copied().fold(row_least, f32::max);
+        let plot = &tokens.size.plot;
         let grab = tokens.size.hit.grab;
         PianoRollStyle {
             metrics: Metrics::new(),
             zones: EdgeZones { edge: grab, roll: 0.0 },
             reach: tokens.size.hit.target,
-            row_least,
-            row_most,
-            // The lane is a plot's height token: it has no content of its own to take a height from.
-            lane: tokens.size.plot.height,
+            row_height: plot.key_row,
+            row_least: plot.key_row_least,
+            row_most: plot.key_row_most,
+            // The lane has no content of its own to take a height from.
+            lane: plot.lane,
             room: Vec2::new(tokens.size.plot.width, tokens.size.plot.editor),
             stem_radius: tokens.size.handle.sm / 2.0,
             dim: Opacity::DISABLED,

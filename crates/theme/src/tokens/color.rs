@@ -302,6 +302,8 @@ pub struct DataColors {
     pub key_white: Rgba,
     /// A piano's black keys: dark in every theme and mode, standing over `key_white`.
     pub key_black: Rgba,
+    /// A timeline's playhead: its line, its head and its mark in an overview. Follows `accent.solid` unless pinned.
+    pub playhead: Rgba,
 }
 
 /// Custom window caption (title bar) colours.
@@ -458,6 +460,7 @@ impl ColorTokens {
                 pane_gap: c,
                 key_white: c,
                 key_black: c,
+                playhead: c,
             },
             caption: CaptionColors {
                 close_hover: c,
@@ -759,6 +762,8 @@ color_tokens! {
     DataKeyWhite = "data.key_white" => data.key_white;
     /// `data.key_black`
     DataKeyBlack = "data.key_black" => data.key_black;
+    /// `data.playhead`
+    DataPlayhead = "data.playhead" => data.playhead;
     /// `caption.close_hover`
     CaptionCloseHover = "caption.close_hover" => caption.close_hover;
     /// `caption.close_pressed`
