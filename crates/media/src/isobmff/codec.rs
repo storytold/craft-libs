@@ -61,6 +61,11 @@ pub enum CodecConfig {
     },
     /// Advanced Professional Video (`apv1` + `apvC`).
     Apv(ApvConfig),
+    /// MPEG-4 Part 2 Visual (`mp4v` + `esds` with objectTypeIndication `0x20`).
+    Mpeg4Video {
+        /// `DecoderSpecificInfo` bytes from `esds` (VOS/VOL headers, may be empty if in-band).
+        config: Vec<u8>,
+    },
     #[allow(missing_docs)]
     Aac(AacConfig),
     /// MPEG-1/2 audio (esds object type 0x69/0x6B, or QuickTime `.mp3` / `.mp2`). Usually layer
@@ -121,6 +126,7 @@ impl CodecConfig {
             CodecConfig::Eac3 { .. } => CodecId::Eac3,
             CodecConfig::Dnx { .. } => CodecId::Dnxhd,
             CodecConfig::Apv(_) => CodecId::Apv,
+            CodecConfig::Mpeg4Video { .. } => CodecId::Mpeg4Video,
             CodecConfig::Timecode(_) | CodecConfig::Unknown { .. } => CodecId::Unknown,
         }
     }
@@ -135,6 +141,7 @@ impl CodecConfig {
             CodecConfig::Av1(c) => c.to_bytes(),
             CodecConfig::Vp9(c) => c.to_bytes(),
             CodecConfig::Apv(c) => c.record_bytes(),
+            CodecConfig::Mpeg4Video { config } => config.clone(),
             CodecConfig::Aac(a) => a.asc.clone(),
             CodecConfig::Alac { cookie } => cookie.clone(),
             CodecConfig::Opus(o) => o.opus_head(),
@@ -156,6 +163,7 @@ impl CodecConfig {
             CodecConfig::Jpeg { .. } => "mjpeg",
             CodecConfig::Dnx { .. } => "dnxhd",
             CodecConfig::Apv(_) => "apv",
+            CodecConfig::Mpeg4Video { .. } => "mpeg4",
             CodecConfig::Aac(_) => "aac",
             CodecConfig::Mp3 => "mp3",
             CodecConfig::Pcm(_) => "pcm",
@@ -513,5 +521,18 @@ mod tests {
         assert_eq!(read(&[b"nul\0inside"]), None);
         assert_eq!(read(&[b"vendor.curve", b"vendor.curve"]), None);
         assert_eq!(read(&[b"vendor.curve", b""]), None);
+    }
+
+    #[test]
+    fn mp4v_esds_round_trips_and_exposes_mpeg4_extradata() {
+        let vol = vec![0x00, 0x00, 0x01, 0xB0, 0x01, 0x00, 0x00, 0x01, 0x20, 0x00];
+        let entry = SampleEntry::video(FourCc(*b"mp4v"), CodecConfig::Mpeg4Video { config: vol.clone() }, 320, 240);
+        let mut b = BoxBuf::new();
+        entry.write(&mut b, false).unwrap();
+        let bx = crate::isobmff::bytes::boxes(&b.buf).next().unwrap().unwrap();
+        let parsed = parse_sample_entry(bx.kind, bx.payload, FourCc(*b"vide"), false).unwrap();
+        assert_eq!(parsed.codec, CodecConfig::Mpeg4Video { config: vol.clone() });
+        assert_eq!(parsed.codec.codec_id(), CodecId::Mpeg4Video);
+        assert_eq!(parsed.codec.extradata(), vol);
     }
 }

@@ -97,6 +97,7 @@ impl Picture {
 
 struct Anchor {
     frame: RefFrame,
+    info: Arc<SequenceInfo>,
     shown: bool,
 }
 
@@ -220,11 +221,11 @@ impl Decoder {
                 self.check_budget(old_vol)?;
             }
             // A delayed picture still waiting for display keeps its own size and metadata.
-            if let (Some(fut), Some(old_info)) = (self.future_ref.as_mut(), self.info.as_ref())
+            if let Some(fut) = self.future_ref.as_mut()
                 && !fut.shown
             {
                 fut.shown = true;
-                self.held.push(Self::to_picture(&fut.frame, old_info));
+                self.held.push(Self::to_picture(&fut.frame, &fut.info));
             }
             self.past_ref = None;
             self.future_ref = None;
@@ -312,7 +313,7 @@ impl Decoder {
                 )?;
                 let pic = Self::to_picture(&frame, &info);
                 self.past_ref = self.future_ref.take();
-                self.future_ref = Some(Anchor { frame, shown: true });
+                self.future_ref = Some(Anchor { frame, info, shown: true });
                 out.push(pic);
                 return Ok(());
             }
@@ -384,7 +385,9 @@ impl Decoder {
                                 && !fut.shown
                             {
                                 fut.shown = true;
-                                out.push(Self::to_picture(&fut.frame, &info));
+                                let mut pic = Self::to_picture(&fut.frame, &fut.info);
+                                pic.pts = pts;
+                                out.push(pic);
                                 continue;
                             }
                         }
@@ -392,7 +395,7 @@ impl Decoder {
                             && !fut.shown
                         {
                             fut.shown = true;
-                            out.push(Self::to_picture(&fut.frame, &info));
+                            out.push(Self::to_picture(&fut.frame, &fut.info));
                         }
                         let ticks = self.anchor_seconds * res + i64::from(vop.time_increment);
                         let frame = decode_vop(
@@ -421,7 +424,7 @@ impl Decoder {
                             if let Some(mut prev) = self.future_ref.take() {
                                 if !prev.shown {
                                     prev.shown = true;
-                                    out.push(Self::to_picture(&prev.frame, &info));
+                                    out.push(Self::to_picture(&prev.frame, &prev.info));
                                 }
                                 self.past_ref = Some(prev);
                             }
@@ -429,7 +432,7 @@ impl Decoder {
                             if show_now {
                                 out.push(Self::to_picture(&frame, &info));
                             }
-                            self.future_ref = Some(Anchor { frame, shown: show_now });
+                            self.future_ref = Some(Anchor { frame, info, shown: show_now });
                         }
                         VopType::B => {
                             let b_sec = self.prev_anchor_seconds + i64::from(vop.modulo_time_base);
@@ -460,11 +463,11 @@ impl Decoder {
     pub fn flush(&mut self) -> Vec<Picture> {
         self.packed_b_pending = false;
         let mut out = std::mem::take(&mut self.held);
-        if let (Some(fut), Some(info)) = (self.future_ref.as_mut(), self.info.as_ref())
+        if let Some(fut) = self.future_ref.as_mut()
             && !fut.shown
         {
             fut.shown = true;
-            out.push(Self::to_picture(&fut.frame, info));
+            out.push(Self::to_picture(&fut.frame, &fut.info));
         }
         out
     }

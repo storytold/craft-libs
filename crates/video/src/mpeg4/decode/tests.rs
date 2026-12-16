@@ -143,8 +143,8 @@ fn chroma_4mv_and_spatial_predictor_respect_slices() {
     assert_eq!(chroma_mv_1mv((4, -2), true), (1, -1));
 
     let mut mbs = vec![MbMeta::default(); 4];
-    mbs[0] = MbMeta { not_coded: false, intra: false, mvs: [(6, -4); 4], slice_id: 0 };
-    mbs[1] = MbMeta { not_coded: false, intra: false, mvs: [(10, 2); 4], slice_id: 1 };
+    mbs[0] = MbMeta { not_coded: false, intra: false, is_4mv: false, mvs: [(6, -4); 4], slice_id: 0 };
+    mbs[1] = MbMeta { not_coded: false, intra: false, is_4mv: false, mvs: [(10, 2); 4], slice_id: 1 };
     // Macroblock 1 is in slice_id 1, so left neighbour (mb 0 in slice_id 0) is excluded -> (0, 0).
     assert_eq!(mv_predictor(&mbs, (2, 2), (1, 0), 0, 1), (0, 0));
     // If in slice_id 0, only left neighbour (mb 0) is inside VOP -> predictor is single valid neighbour (6, -4).
@@ -460,4 +460,177 @@ fn reset_discards_pictures_held_for_delivery() {
     dec.reset();
     assert!(dec.held.is_empty());
     assert!(dec.flush().is_empty());
+}
+
+fn minimal_vol_packet(width: u32, height: u32, aspect_ratio_info: u8, low_delay: bool) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.write_bit(false); // random_accessible_vol
+    w.write_bits(1, 8); // video_object_type_indication (Simple)
+    w.write_bit(false); // is_object_layer_identifier
+    w.write_bits(u32::from(aspect_ratio_info), 4);
+    w.write_bit(true); // vol_control_parameters
+    w.write_bits(1, 2); // chroma_format = 4:2:0
+    w.write_bit(low_delay);
+    w.write_bit(false); // vbv_parameters
+    w.write_bits(0, 2); // rectangular video
+    w.write_bit(true); // marker
+    w.write_bits(30, 16); // vop_time_increment_resolution (5 bits)
+    w.write_bit(true); // marker
+    w.write_bit(false); // fixed_vop_rate
+    w.write_bit(true); // marker
+    w.write_bits(width, 13);
+    w.write_bit(true); // marker
+    w.write_bits(height, 13);
+    w.write_bit(true); // marker
+    w.write_bit(false); // interlaced
+    w.write_bit(true); // obmc_disable
+    w.write_bit(false); // sprite_enable (1 bit for verid=1)
+    w.write_bit(false); // not_8_bit
+    w.write_bit(false); // quant_type = H.263
+    w.write_bit(true); // complexity_estimation_disable
+    w.write_bit(true); // resync_marker_disable
+    w.write_bit(false); // data_partitioned
+    w.write_bit(false); // scalability
+    let mut out = vec![0, 0, 1, 0x20];
+    out.extend_from_slice(&w.finish());
+    out
+}
+
+fn minimal_16x16_i_vop(time_increment: u32) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.write_bits(0, 2); // I-VOP
+    w.write_bit(false); // modulo_time_base
+    w.write_bit(true); // marker
+    w.write_bits(time_increment, 5);
+    w.write_bit(true); // marker
+    w.write_bit(true); // vop_coded
+    w.write_bits(0, 3); // intra_dc_vlc_thr
+    w.write_bits(4, 5); // vop_quant
+    // Single 16x16 intra MB: MCBPC intra with cbpc=0 ("1"), ac_pred_flag=0, CBPY all zero ("0011"),
+    // and DC diff = 0 for 4 luma blocks ("011") + 2 chroma blocks ("00").
+    w.write_bit(true); // MCBPC intra, cbpc=0
+    w.write_bit(false); // ac_pred_flag
+    w.write_bits(0b0011, 4); // CBPY = 0
+    for _ in 0..4 {
+        w.write_bits(0b011, 3); // luma DC size 0
+    }
+    for _ in 0..2 {
+        w.write_bits(0b11, 2); // chroma DC size 0
+    }
+    let mut out = vec![0, 0, 1, 0xB6];
+    out.extend_from_slice(&w.finish());
+    out
+}
+
+fn minimal_16x16_skipped_p_vop(time_increment: u32) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.write_bits(1, 2); // P-VOP
+    w.write_bit(false); // modulo_time_base
+    w.write_bit(true); // marker
+    w.write_bits(time_increment, 5);
+    w.write_bit(true); // marker
+    w.write_bit(true); // vop_coded
+    w.write_bit(false); // rounding
+    w.write_bits(0, 3); // intra_dc_vlc_thr
+    w.write_bits(4, 5); // vop_quant
+    w.write_bits(1, 3); // fcode_forward
+    w.write_bit(true); // not_coded = 1 (single skipped MB)
+    let mut out = vec![0, 0, 1, 0xB6];
+    out.extend_from_slice(&w.finish());
+    out
+}
+
+fn minimal_16x16_skipped_b_vop(time_increment: u32) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.write_bits(2, 2); // B-VOP
+    w.write_bit(false); // modulo_time_base
+    w.write_bit(true); // marker
+    w.write_bits(time_increment, 5);
+    w.write_bit(true); // marker
+    w.write_bit(true); // vop_coded
+    w.write_bits(0, 3); // intra_dc_vlc_thr
+    w.write_bits(4, 5); // vop_quant
+    w.write_bits(1, 3); // fcode_forward
+    w.write_bits(1, 3); // fcode_backward
+    w.write_bit(true); // modb_1 = 1 (skipped direct MB)
+    let mut out = vec![0, 0, 1, 0xB6];
+    out.extend_from_slice(&w.finish());
+    out
+}
+
+fn minimal_uncoded_nvop(time_increment: u32) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.write_bits(1, 2); // P-VOP (uncoded N-VOP placeholder)
+    w.write_bit(false); // modulo_time_base
+    w.write_bit(true); // marker
+    w.write_bits(time_increment, 5);
+    w.write_bit(true); // marker
+    w.write_bit(false); // vop_coded = 0
+    let mut out = vec![0, 0, 1, 0xB6];
+    out.extend_from_slice(&w.finish());
+    out
+}
+
+fn minimal_visual_object_with_color(primaries: u8, transfer: u8, matrix: u8) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.write_bit(false); // is_visual_object_identifier
+    w.write_bits(1, 4); // visual_object_type = video ID
+    w.write_bit(true); // video_signal_type
+    w.write_bits(5, 3); // video_format = unspecified
+    w.write_bit(false); // video_range = limited
+    w.write_bit(true); // colour_description
+    w.write_bits(u32::from(primaries), 8);
+    w.write_bits(u32::from(transfer), 8);
+    w.write_bits(u32::from(matrix), 8);
+    let mut out = vec![0, 0, 1, 0xB5];
+    out.extend_from_slice(&w.finish());
+    out
+}
+
+#[test]
+fn delayed_anchor_keeps_its_original_sar_and_colour_metadata() {
+    let mut dec = Decoder::new();
+    let mut first_pkt = minimal_vol_packet(16, 16, 1, false); // SAR 1:1, no colour tags
+    first_pkt.extend_from_slice(&minimal_16x16_i_vop(0));
+    assert!(dec.decode(&first_pkt, 0).expect("decode I-VOP").is_empty(), "non-low-delay anchor is held");
+
+    // Same-size VOL changes SAR to 16:11 (code 3) and VisualObject adds BT.709 colour tags
+    // before the next anchor releases the held I-VOP.
+    let mut second_pkt = minimal_visual_object_with_color(1, 1, 1);
+    second_pkt.extend_from_slice(&minimal_vol_packet(16, 16, 3, false));
+    second_pkt.extend_from_slice(&minimal_16x16_skipped_p_vop(2));
+    let out = dec.decode(&second_pkt, 2).expect("decode P-VOP");
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].pts, 0);
+    assert_eq!(out[0].info.sar, (1, 1));
+    assert_eq!(out[0].info.color, None);
+
+    let flushed = dec.flush();
+    assert_eq!(flushed.len(), 1);
+    assert_eq!(flushed[0].pts, 2);
+    assert_eq!(flushed[0].info.sar, (10, 11));
+    assert_eq!(flushed[0].info.color, Some(super::ColorDescription { full_range: false, primaries: 1, transfer: 1, matrix: 1 }));
+}
+
+#[test]
+fn packed_nvop_placeholder_publishes_held_anchor_with_placeholder_pts() {
+    let mut dec = Decoder::new();
+    let mut init = minimal_vol_packet(16, 16, 1, false);
+    init.extend_from_slice(&minimal_16x16_i_vop(0));
+    assert!(dec.decode(&init, 0).expect("decode I-VOP").is_empty());
+
+    // Packed [P, B] packet at pts=10 releases I-VOP (pts=0) and B-VOP (pts=10), holding P-VOP.
+    let mut packed = minimal_16x16_skipped_p_vop(2);
+    packed.extend_from_slice(&minimal_16x16_skipped_b_vop(1));
+    let out = dec.decode(&packed, 10).expect("decode packed [P, B]");
+    assert_eq!(out.len(), 2);
+    assert_eq!((out[0].vop_type, out[0].pts), (VopType::I, 0));
+    assert_eq!((out[1].vop_type, out[1].pts), (VopType::B, 10));
+
+    // Uncoded N-VOP placeholder at pts=20 releases the held P-VOP with the placeholder's pts.
+    let placeholder = minimal_uncoded_nvop(2);
+    let released = dec.decode(&placeholder, 20).expect("decode N-VOP placeholder");
+    assert_eq!(released.len(), 1);
+    assert_eq!((released[0].vop_type, released[0].pts), (VopType::P, 20));
+    assert_ne!(released[0].pts, out[1].pts);
 }

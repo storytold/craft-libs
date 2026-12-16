@@ -429,7 +429,7 @@ impl VopCtx<'_> {
             }
             let field_dct = if self.vol.interlaced { r.read_bit()? } else { false };
             self.decode_intra_mb(r, (mx, my), cbp, ac_pred_flag, field_dct)?;
-            self.out.mbs[idx] = MbMeta { not_coded: false, intra: true, mvs: [(0, 0); 4], slice_id: self.slice_id };
+            self.out.mbs[idx] = MbMeta { not_coded: false, intra: true, is_4mv: false, mvs: [(0, 0); 4], slice_id: self.slice_id };
         }
         Ok(())
     }
@@ -445,7 +445,7 @@ impl VopCtx<'_> {
                     let gmc_used = is_svop;
                     self.dc_store.set_non_intra(mx, my, self.slice_id);
                     let mv = if gmc_used { self.vop.gmc_mv } else { (0, 0) };
-                    self.out.mbs[idx] = MbMeta { not_coded: !gmc_used, intra: false, mvs: [mv; 4], slice_id: self.slice_id };
+                    self.out.mbs[idx] = MbMeta { not_coded: !gmc_used, intra: false, is_4mv: false, mvs: [mv; 4], slice_id: self.slice_id };
                     if let Some(ref_frame) = reference {
                         if mv == (0, 0) {
                             copy_macroblock(ref_frame, &mut self.out, mx, my);
@@ -482,7 +482,7 @@ impl VopCtx<'_> {
 
             if intra {
                 self.decode_intra_mb(r, (mx, my), cbp, ac_pred_flag, field_dct)?;
-                self.out.mbs[idx] = MbMeta { not_coded: false, intra: true, mvs: [(0, 0); 4], slice_id: self.slice_id };
+                self.out.mbs[idx] = MbMeta { not_coded: false, intra: true, is_4mv: false, mvs: [(0, 0); 4], slice_id: self.slice_id };
                 continue;
             }
 
@@ -493,6 +493,7 @@ impl VopCtx<'_> {
             self.out.mbs[idx].slice_id = self.slice_id;
 
             let is_4mv = mb_type == 2;
+            self.out.mbs[idx].is_4mv = is_4mv && !mcsel;
             let grid = (self.mb_w, self.mb_h);
             let mut mvs = [(0, 0); 4];
             if mcsel {
@@ -545,7 +546,7 @@ impl VopCtx<'_> {
             let col = bwd_ref.mbs.get(idx).copied().unwrap_or_default();
             if col.not_coded && self.vol.gmc.is_none() {
                 copy_macroblock(fwd_ref, &mut self.out, mx, my);
-                self.out.mbs[idx] = MbMeta { not_coded: true, intra: false, mvs: [(0, 0); 4], slice_id: self.slice_id };
+                self.out.mbs[idx] = MbMeta { not_coded: true, intra: false, is_4mv: false, mvs: [(0, 0); 4], slice_id: self.slice_id };
                 continue;
             }
 
@@ -582,7 +583,7 @@ impl VopCtx<'_> {
                         mvs_f[b] = (fx, fy);
                         mvs_b[b] = (bx, by);
                     }
-                    let is_4mv = mvs_f.iter().any(|m| *m != mvs_f[0]) || mvs_b.iter().any(|m| *m != mvs_b[0]);
+                    let is_4mv = (!col.intra && col.is_4mv) || mvs_f.iter().any(|m| *m != mvs_f[0]) || mvs_b.iter().any(|m| *m != mvs_b[0]);
                     let mut fwd_p = MbPred::default();
                     let mut bwd_p = MbPred::default();
                     predict_macroblock(fwd_ref, self.vol, false, (mx, my), is_4mv, &mvs_f, &mut fwd_p);
@@ -621,7 +622,7 @@ impl VopCtx<'_> {
             }
 
             self.decode_inter_residual(r, (mx, my), cbpb, field_dct, &pred)?;
-            self.out.mbs[idx] = MbMeta { not_coded: false, intra: false, mvs: [(0, 0); 4], slice_id: self.slice_id };
+            self.out.mbs[idx] = MbMeta { not_coded: false, intra: false, is_4mv: false, mvs: [(0, 0); 4], slice_id: self.slice_id };
         }
         Ok(())
     }

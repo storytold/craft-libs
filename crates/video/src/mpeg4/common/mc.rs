@@ -50,6 +50,8 @@ pub(crate) struct MbMeta {
     pub not_coded: bool,
     /// True if the macroblock was intra-coded.
     pub intra: bool,
+    /// True if the macroblock was coded in 4MV (`INTER4V`) mode.
+    pub is_4mv: bool,
     /// Motion vectors of the 4 8×8 luminance blocks (in half-pel units, or quarter-pel when `quarter_sample` is on).
     /// For 1MV macroblocks, all four entries hold the same vector; for intra/skipped, `(0, 0)`.
     pub mvs: [(i32, i32); 4],
@@ -60,7 +62,7 @@ pub(crate) struct MbMeta {
 #[cfg(feature = "mpeg4-decode")]
 impl Default for MbMeta {
     fn default() -> Self {
-        Self { not_coded: true, intra: false, mvs: [(0, 0); 4], slice_id: 0 }
+        Self { not_coded: true, intra: false, is_4mv: false, mvs: [(0, 0); 4], slice_id: 0 }
     }
 }
 
