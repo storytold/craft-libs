@@ -360,7 +360,9 @@ impl ScreenPick {
 
     /// [`tick`](Self::tick) with the capture `start` makes, for stories and tests.
     pub fn tick_with(&mut self, ctx: &Context, target: u64, start: &dyn Fn() -> Box<dyn CaptureSource>) {
-        if self.completed.is_some() && self.target != Some(target) {
+        // A pick answered before its first tick (an armed pick the host answered at once) has no target yet and keeps
+        // its colour.
+        if self.completed.is_some() && self.target.is_some_and(|completed_for| completed_for != target) {
             self.completed = None;
         }
         if std::mem::take(&mut self.drop_captures) {
@@ -457,9 +459,9 @@ impl ScreenPick {
         true
     }
 
-    /// Whether a pick runs or waits for its capture; the picker's button is disabled meanwhile.
+    /// Whether a pick is armed, runs or waits for its capture; the picker's button is disabled meanwhile.
     pub fn busy(&self) -> bool {
-        self.owner.is_some() || self.request.is_some()
+        self.armed.is_some() || self.owner.is_some() || self.request.is_some()
     }
 
     /// Whether the platform can capture the screen (`caps` are the shell's) and has not said it cannot.

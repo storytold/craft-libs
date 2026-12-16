@@ -315,7 +315,12 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
         .map(str::trim)
         .filter(|cut| !cut.is_empty() && ![name.text.as_deref(), described].into_iter().flatten().any(|read| read.contains(cut)));
     let description = match (described, cut) {
-        (Some(described), Some(cut)) => Some(format!("{described}. {cut}")),
+        // A description that ends its own sentence is not given a second full stop.
+        (Some(described), Some(cut)) => {
+            let described = described.trim_end();
+            let described = described.strip_suffix('.').unwrap_or(described);
+            Some(format!("{described}. {cut}"))
+        }
         (described, cut) => described.or(cut).map(str::to_owned),
     };
     let popup = own.popups.first();

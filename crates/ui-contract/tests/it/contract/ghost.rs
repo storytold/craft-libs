@@ -43,6 +43,7 @@ fn the_readout_stays_inside_the_window_at_its_edges_and_corners() {
 
     let open = Pos2::new(100.0, 100.0);
     let texts = readout_texts(&mut frames, open);
+    assert!(!texts.is_empty(), "the readout paints its rows in open room");
     assert!(
         texts.iter().all(|text| text.min.x > open.x && text.min.y > open.y),
         "in open room the readout sits below and right of the pointer: {texts:?}"
@@ -50,5 +51,6 @@ fn the_readout_stays_inside_the_window_at_its_edges_and_corners() {
 
     let end = Pos2::new(size.x - 5.0, size.y / 2.0);
     let texts = readout_texts(&mut frames, end);
+    assert!(!texts.is_empty(), "the readout paints its rows at the end edge");
     assert!(texts.iter().all(|text| text.max.x < end.x), "at the end edge the readout flips to the start side of the pointer: {texts:?}");
 }

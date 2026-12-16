@@ -4427,3 +4427,49 @@ fn a_tool_announces_through_the_host_and_keeps_a_waker() {
     let said = tree.with_role(Role::STATUS).into_iter().filter_map(|status| tree.name_of(status)).any(|name| name.starts_with(REFUSED));
     assert!(said, "the tool's announcement reaches the window's status");
 }
+
+/// What a tool says when the app cancels its gesture.
+const DROPPED: &str = "The stroke was dropped";
+
+/// A tool that holds a gesture from its press and, cancelled, announces and keeps the waker the host lends.
+#[derive(Default)]
+struct CancelAnnouncer {
+    waker: Option<craft_ui::runtime::egui::repaint::Waker>,
+}
+
+impl CanvasTool for CancelAnnouncer {
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, cx: &mut ToolContext<'_>) {
+        cx.announce(DROPPED, craft_ui::contract::Politeness::Polite);
+        self.waker = cx.waker();
+    }
+
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the cancel announcer's form")
+    }
+}
+
+/// Guards the app's cancel of a gesture dropping what the tool says and the waker it keeps: the cancel lends a waker
+/// and says the tool's announcement through the window's status, as the canvas's own run does.
+#[trial]
+fn a_tool_cancelled_by_the_app_announces_and_keeps_a_waker() {
+    let mut fixture = ToolFixture::new("Document", CancelAnnouncer::default());
+    let from = fixture.canvas().center();
+    fixture.press_at(from);
+    let (ctx, id) = (fixture.fixture().ctx().clone(), fixture.canvas_id());
+    assert!(ToolHost::new().cancel(&ctx, id, &mut *fixture.tool_mut(), CancelReason::Dismissed).cancelled, "a gesture was running");
+    fixture.release_at(from);
+    assert!(fixture.tool().waker.is_some(), "the cancel lends the tool a waker");
+    let tree = fixture.fixture().tree();
+    let said = tree.with_role(Role::STATUS).into_iter().filter_map(|status| tree.name_of(status)).any(|name| name.contains(DROPPED));
+    assert!(said, "the tool's announcement in its cancel reaches the window's status");
+}

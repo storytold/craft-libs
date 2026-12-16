@@ -15,7 +15,7 @@ use std::cell::Cell;
 fn sections() -> Vec<JumpSection<u8>> {
     [(0, "Layout", "settings"), (1, "Fill", "open"), (2, "Stroke", "undo"), (3, "Effects", "more")]
         .into_iter()
-        .map(|(key, title, icon)| JumpSection { key, title: title.into(), icon: IconSpec::svg(IconId::new(icon)) })
+        .map(|(key, title, icon)| JumpSection::new(key, title, IconSpec::svg(IconId::new(icon))))
         .collect()
 }
 

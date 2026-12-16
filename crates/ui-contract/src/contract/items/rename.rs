@@ -67,6 +67,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
             self.renaming = Renaming::default();
             self.ended_rename = true;
+            // The field that held the focus goes: the focus comes back to the collection, as on a cancel or Enter.
+            self.refocus = true;
         }
         let Some(key) = request::take_rename::<C::Key>(&cx.core.ctx, cx.core.id) else { return };
         // An item in a closed group has no editor, so the request opens no rename and leaves the lead where it is.

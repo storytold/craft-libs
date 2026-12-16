@@ -459,7 +459,7 @@ fn a_panels_strip_stays_put_while_its_jump_tab_scrolls_the_body() {
     let specs = Tracked::new(Paged);
     let sections = [(0, "First"), (1, "Second"), (2, "Third")]
         .into_iter()
-        .map(|(key, title)| JumpSection { key, title: title.into(), icon: IconSpec::svg(IconId::new("settings")) })
+        .map(|(key, title)| JumpSection::new(key, title, IconSpec::svg(IconId::new("settings"))))
         .collect();
     let mut panels = PagedPanels { sections, jumped: None };
     let mut fixture = Fixture::new(move |ui| {

@@ -19,6 +19,7 @@ pub(crate) mod stories;
 
 /// One section a [`JumpTabs`] strip names: the key the host knows it by, its tab's title and icon.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct JumpSection<K> {
     /// The key of the section.
     pub key: K,
@@ -26,6 +27,13 @@ pub struct JumpSection<K> {
     pub title: Label,
     /// The icon of the section's tab.
     pub icon: IconSpec<'static>,
+}
+
+impl<K> JumpSection<K> {
+    /// The section `key`, whose tab shows `title` after `icon`.
+    pub fn new(key: K, title: impl Into<Label>, icon: IconSpec<'static>) -> Self {
+        JumpSection { key, title: title.into(), icon }
+    }
 }
 
 /// The style of a jump-tab strip.

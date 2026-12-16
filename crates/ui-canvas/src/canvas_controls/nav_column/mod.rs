@@ -23,10 +23,12 @@ const COLUMN: PartKey = PartKey::new("column");
 /// The part of one button: `BUTTON.at(index)`, the button's index in the column.
 pub(crate) const BUTTON: PartKey = PartKey::new("button");
 
-/// Why the column has no focus stop: its drags repeat what the view's own pointer, wheel and commands do.
+/// Why the column has no focus stop. This departs from the keyboard rule on purpose: the column has no keyboard path
+/// of its own because each button's drag repeats what the view's own pointer, wheel and commands already do from the
+/// keyboard.
 const POINTER_ONLY: &str = "the view's own pointer, wheel and commands move it as a button's drag does";
 
-/// The press slot of a drag on a button: the dragged button's index, so its part is declared with the on look.
+/// The press slot of a drag on a button: the dragged button's index, so it paints with the on look.
 #[derive(Clone, Copy, Default)]
 struct DraggedButton(usize);
 
@@ -46,11 +48,12 @@ impl NavColumnButton {
 
 /// A drag on one button of a [`NavColumn`] in a pass.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct NavDrag {
     /// The index of the pressed button.
     pub button: usize,
     /// `Begin` where the press passes slop, `Update` with the pass delta, `Commit` at the release, `Cancel` on Escape,
-    /// blur or removal.
+    /// blur, or the dragged button leaving the column's buttons.
     pub phase: GesturePhase,
     /// How far the pointer moved in this pass, in screen points; a `Begin` carries the movement since the press.
     pub delta: Vec2,
@@ -91,15 +94,18 @@ pub struct NavColumnStyle {
 }
 
 /// A token-sized column of press-and-drag buttons: Begin past slop with the movement since the press, Update with the
-/// pass delta, Commit at the release, and Cancel on Escape, blur or removal. The pressed button takes the accent plate. The buttons are a `Cow`
-/// because the furniture builds translated buttons each pass and hands the column to `Placed`, which boxes its child:
-/// a borrow of a local would not outlive it, so the host passes an owned `Vec`. The output comes back through
-/// `Placed::with_output`.
+/// pass delta, Commit at the release, and Cancel on Escape, blur or the dragged button leaving the list. The dragged
+/// button paints the accent plate; its node reports no checked or pressed state, as a drag is no value. The buttons
+/// are a `Cow` because the furniture builds translated buttons each pass and hands the column to `Placed`, which boxes
+/// its child: a borrow of a local would not outlive it, so the host passes an owned `Vec`. The output comes back
+/// through `Placed::with_output`.
 ///
 /// - Only the primary button drags a button; a secondary or middle press on the column does nothing, and reaches no
 ///   tool either.
 /// - A press that never passes the drag slop reports nothing: a click with no drag changes nothing.
 /// - Each pass reports only what its own input did: a held button with no movement reports no `Update`.
+/// - The column has no keyboard path and no focus stop, a deliberate departure from the keyboard rule: each
+///   button's drag repeats what the view's own pointer, wheel and commands already do from the keyboard.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(canvas_control, content_painter)]
 pub struct NavColumn<'a> {
@@ -108,12 +114,14 @@ pub struct NavColumn<'a> {
     buttons: Cow<'a, [NavColumnButton]>,
     /// What this pass's input did to a button, for the output.
     drag: Option<NavDrag>,
+    /// The index of the button a drag holds, from the press slot, for the paint.
+    dragged: Option<usize>,
 }
 
 impl<'a> NavColumn<'a> {
     /// A column named `label` of `buttons`, top to bottom.
     pub fn new(label: impl Into<Label>, buttons: impl Into<Cow<'a, [NavColumnButton]>>) -> Self {
-        NavColumn { common: Common::new(), buttons: buttons.into(), drag: None }.label(label)
+        NavColumn { common: Common::new(), buttons: buttons.into(), drag: None, dragged: None }.label(label)
     }
 }
 
@@ -194,11 +202,9 @@ impl Component for NavColumn<'_> {
             .priority(HitPriority::new(HitLevel::Edge, 0))
             .pointer_only(POINTER_ONLY);
         let side = button_side(content, self.buttons.len(), style);
-        let dragged = cx.press_slot::<DraggedButton>();
         for (index, button) in self.buttons.iter().enumerate() {
             let name = cx.env.resolve(&button.label);
-            let part = cx
-                .part(BUTTON.at(index as u64), button_rect(content, side, style.metrics.gap, index))
+            cx.part(BUTTON.at(index as u64), button_rect(content, side, style.metrics.gap, index))
                 .sense(Sense::DRAG | Sense::CONTEXT_CLICK)
                 .priority(HitPriority::new(HitLevel::Edge, 1))
                 .cursor(CursorIcon::Grab)
@@ -206,10 +212,6 @@ impl Component for NavColumn<'_> {
                 .tooltip(name.clone())
                 .node(Role::BUTTON, name.as_str())
                 .pointer_only(POINTER_ONLY);
-            // The dragged button shows the on look, as a toggle button that is on: the accent plate.
-            if dragged.is_some_and(|dragged| dragged.0 == index) {
-                part.flags(Flags::CHECKED);
-            }
         }
     }
 
@@ -226,6 +228,14 @@ impl Component for NavColumn<'_> {
                 self.drag = Some(NavDrag { button: index, phase, delta });
             }
         }
+        // A button whose drag runs left the list (the host rebuilt the column with fewer buttons): its part is gone, so
+        // no press phase will end the drag; it ends here.
+        let held = *cx.press_slot::<DraggedButton>();
+        if let Some(DraggedButton(index)) = held.filter(|held| held.0 >= self.buttons.len()) {
+            *cx.press_slot::<DraggedButton>() = None;
+            self.drag = Some(NavDrag { button: index, phase: GesturePhase::Cancel, delta: Vec2::ZERO });
+        }
+        self.dragged = cx.press_slot::<DraggedButton>().map(|dragged| dragged.0);
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -237,7 +247,13 @@ impl Component for NavColumn<'_> {
             if cx.part_if_declared(part).is_none() {
                 continue;
             }
-            let state = cx.part_state(part);
+            let mut state = cx.part_state(part);
+            // The dragged button shows the on look, the accent plate, as a toggle button that is on. The look is the
+            // paint's alone: a drag is no checked value, so the part declares no value flag for its node.
+            if self.dragged == Some(index) {
+                state.flags |= Flags::CHECKED;
+                state.t.on = 1.0;
+            }
             let rect = button_rect(cx.content_rect, side, style.metrics.gap, index);
             draw.surface_look(rect, &style.surface, &state);
             let glyph = Rect::from_center_size(rect.center(), Vec2::splat(style.glyph.side.min(side)));
