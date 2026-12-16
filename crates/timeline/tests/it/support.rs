@@ -353,3 +353,27 @@ pub fn roundtrip(p: &Project, seq: ItemId, format: Format, opts: &ExportOptions)
     let (imp, rep) = import(&bytes, format, None).unwrap_or_else(|e| panic!("import failed: {e}\n{text}"));
     (imp, text, rep)
 }
+
+/// [`TestCatalog`] plus a transition and a video effect that share the name "Swirl". `effect_by_name`
+/// answers with the transition, as an application that registers it first would.
+pub struct CollidingCatalog;
+
+fn swirls() -> [EffectDef; 2] {
+    let def = |id: &str, kind| EffectDef { id: id.into(), name: "Swirl".into(), kind, category: "Test".into(), intrinsic: false, params: vec![] };
+    [def("swirl_transition", EffectKind::VideoTransition), def("swirl_effect", EffectKind::Video)]
+}
+
+impl Catalog for CollidingCatalog {
+    fn effect(&self, id: &str) -> Option<EffectDef> {
+        swirls().into_iter().find(|d| d.id == id).or_else(|| TestCatalog.effect(id))
+    }
+    fn effect_by_name(&self, name: &str) -> Option<EffectDef> {
+        swirls().into_iter().find(|d| d.name.eq_ignore_ascii_case(name)).or_else(|| TestCatalog.effect_by_name(name))
+    }
+    fn effect_by_name_of_kind(&self, name: &str, kind: EffectKind) -> Option<EffectDef> {
+        swirls().into_iter().find(|d| d.kind == kind && d.name.eq_ignore_ascii_case(name)).or_else(|| TestCatalog.effect_by_name_of_kind(name, kind))
+    }
+    fn intrinsic(&self, kind: TrackKind) -> Vec<EffectInstance> {
+        TestCatalog.intrinsic(kind)
+    }
+}
