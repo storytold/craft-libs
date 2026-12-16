@@ -860,7 +860,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             _ => true,
         };
         if changed {
-            cx.core.ctx.request_repaint();
+            crate::runtime::frame::request_repaint(&cx.core.ctx);
         }
         let grip = cx.part_if_declared(GRIP).map(|grip| (grip.rect, crate::runtime::access::sub_node_id(cx.core.id, GRIP.into())));
         let Reported {
