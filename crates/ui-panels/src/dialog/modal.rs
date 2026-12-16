@@ -3,7 +3,7 @@
 
 use super::frame::{self, DialogOutput, FOOTER, FooterCx, FooterFn, FooterHooks, HEADER, REGION_GAP, SIDE_BUTTONS};
 use crate::contract::Remember as _;
-use crate::contract::overlay::{DragBounds, FloatPlace, OverlayFit, Place};
+use crate::contract::overlay::{DragBounds, FloatPlace, OverlayFit, Place, UnfocusedEscape};
 use crate::contract::{
     Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, FooterPlace, FooterRegion, Gap, HeaderRegion, Mount, Overlay,
     Pad, Props as _, Role, SaveKey, Show as _, ShowContainer as _,
@@ -67,6 +67,8 @@ pub enum ButtonPlace {
 ///   accent edge flashes under reduced motion) and changes nothing else.
 /// - A refusal ([`refusal`](Dialog::refusal)) shows as a bad-tone notice under the body, above the footer.
 /// - Escape closes a modal dialog, and a modeless one with a footer; a modeless tool window without one ignores it.
+///   A modeless dialog closes on Escape while the focus is inside it; with [`unfocused_escape`](Dialog::unfocused_escape)
+///   also while nothing has the focus, ahead of the window's commands bound to Escape.
 /// - Focus starts on the body's first text or number field, else on the default button, else nowhere.
 /// - A [`title_note`](Dialog::title_note) runs on after the title in muted text ("· 3 comments selected"), and is
 ///   dropped before the title elides.
@@ -220,6 +222,20 @@ impl<'a> Dialog<'a> {
     #[must_use]
     pub fn modeless(self) -> Self {
         self.overlay(Overlay::modeless)
+    }
+
+    /// Whose an Escape pressed while nothing has the focus is while the dialog is on top: the window's
+    /// ([`UnfocusedEscape::Window`], the default), so a modeless dialog closes on Escape only while the focus is inside
+    /// it, or the dialog's ([`UnfocusedEscape::Layer`]), so it closes ahead of the window's commands bound to Escape
+    /// and of every other reader of the window's Escape. For a modeless dialog on top of the window that the window's
+    /// Escape answers, as one that offers itself at start-up before the user clicked into it. A modal dialog owns that
+    /// Escape either way; a modeless tool window without a footer ignores Escape either way.
+    #[must_use]
+    pub fn unfocused_escape(self, escape: UnfocusedEscape) -> Self {
+        self.overlay(|mut overlay| {
+            overlay.dismiss = overlay.dismiss.unfocused_escape(escape);
+            overlay
+        })
     }
 
     /// How much of the dialog stays inside the window when the user moves it by its title band: the whole dialog
