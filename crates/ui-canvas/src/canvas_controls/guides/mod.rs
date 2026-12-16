@@ -737,6 +737,10 @@ pub(crate) mod trials {
     use super::{Color32, Pos2, Rect, pixel_dashes};
     use crate::testing::trial;
 
+    /// Two probe colours the trial tells apart: the dash ink and the pasteboard gap. Any two distinct colours do.
+    const INK: Color32 = Color32::from_rgb(0, 255, 0);
+    const GAP: Color32 = Color32::from_rgb(0, 0, 0);
+
     #[trial]
     fn pixel_guides_leave_image_gaps_clear_and_paint_pasteboard_gaps() {
         assert_eq!(check_pixel_guide_dashes(), Ok(()));
@@ -747,7 +751,7 @@ pub(crate) mod trials {
             for vertical in [false, true] {
                 let point = |along, across| if vertical { Pos2::new(across, along) } else { Pos2::new(along, across) };
                 let image = Rect::from_two_pos(point(2.0, 0.0) / ppp, point(6.0, 4.0) / ppp);
-                let mesh = pixel_dashes([point(8.0, 2.0) / ppp, point(0.0, 2.0) / ppp], image, Color32::GREEN, Color32::BLACK, ppp)
+                let mesh = pixel_dashes([point(8.0, 2.0) / ppp, point(0.0, 2.0) / ppp], image, INK, GAP, ppp)
                     .ok_or_else(|| format!("No guide mesh at {ppp} pixels per point with vertical={vertical}"))?;
                 let (quads, _) = mesh.vertices.as_chunks::<4>();
                 let drawn: Vec<_> = quads
@@ -757,13 +761,13 @@ pub(crate) mod trials {
                         (rect.min, rect.max, quad[0].color)
                     })
                     .collect();
-                let (ink, gap) = (Color32::GREEN, Color32::BLACK);
+                let (ink, gap) = (INK, GAP);
                 let expected = [(0, ink), (1, gap), (2, ink), (4, ink), (6, ink), (7, gap)]
                     .map(|(at, fill)| (point(at as f32, 2.0) / ppp, point((at + 1) as f32, 3.0) / ppp, fill));
                 assert_eq!(drawn, expected);
             }
         }
-        assert!(pixel_dashes([Pos2::ZERO, Pos2::new(6.0, 4.0)], Rect::NOTHING, Color32::GREEN, Color32::BLACK, 1.0).is_none());
+        assert!(pixel_dashes([Pos2::ZERO, Pos2::new(6.0, 4.0)], Rect::NOTHING, INK, GAP, 1.0).is_none());
         Ok(())
     }
 }

@@ -628,8 +628,8 @@ Breaking (migrate as shown):
 
 ### Lists that flow into columns
 
-- `List::flow_columns(cell, gap)` and `PresetBrowser::list_columns(cell, gap)`: once a list is as wide as two cells,
-  its rows keep the cell width and fill a column as tall as the list shows before the next one to the right; Left and
+- `List::flow_columns(aspect)` and `PresetBrowser::list_columns(aspect)`: once a list is as wide as two cells,
+  `aspect` times as wide as a row is high and `space.gap.tight` apart, its rows keep the cell width and fill a column as tall as the list shows before the next one to the right; Left and
   Right go across a column (`NavShape::ColumnFlow`, `SpanLayout::flow`). Narrower lists, unbounded heights and trees
   with groups keep one column across the width.
 

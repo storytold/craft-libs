@@ -165,7 +165,12 @@ pub struct SelectionOverlay<'a> {
     /// The unit the accessible value's numbers are written in (the rulers' unit).
     #[prop]
     unit: UnitKind,
-    /// What the canvas shows under the overlay, set by [`backdrop`](Self::backdrop).
+    /// Blends the Quick Mask tint in linear light over `backdrop`, the picture the canvas shows under the overlay (a
+    /// source of the preview's size, in the same document pixels): where the backdrop is opaque the preview is
+    /// [`QuickMaskLook::over_linear`] of it, drawn opaque; where it is not, or with a backdrop of another size, the
+    /// tint is drawn as without one, for the painter to blend. Only [`PreviewMode::QuickMask`] uses it. The Type Mask
+    /// tools set it (photocraft#12083); Quick Mask itself and the other previews keep the painter's blend.
+    #[prop]
     backdrop: Option<&'a dyn RasterSource>,
 }
 
@@ -185,16 +190,6 @@ impl<'a> SelectionOverlay<'a> {
             unit: UnitKind::Pixels,
             backdrop: None,
         }
-    }
-
-    /// Blends the Quick Mask tint in linear light over `backdrop`, the picture the canvas shows under the overlay (a
-    /// source of the preview's size, in the same document pixels): where the backdrop is opaque the preview is
-    /// [`QuickMaskLook::over_linear`] of it, drawn opaque; where it is not, or with a backdrop of another size, the
-    /// tint is drawn as without one, for the painter to blend. Only [`PreviewMode::QuickMask`] uses it. The Type Mask
-    /// tools set it (photocraft#12083); Quick Mask itself and the other previews keep the painter's blend.
-    pub fn backdrop(mut self, backdrop: &'a dyn RasterSource) -> Self {
-        self.backdrop = Some(backdrop);
-        self
     }
 
     /// Shows the overlay over `canvas`, the rect of the canvas it is shown in.

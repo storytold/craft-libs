@@ -4109,7 +4109,11 @@ fn a_long_label_is_cut_in_the_middle_under_elide_middle_and_at_the_end_otherwise
     assert!(end.starts_with("Start") && end.ends_with('\u{2026}'), "a row cuts its label at the end by default: {end:?}");
 }
 
-/// The rects of the 21 rows of a list whose rows flow into columns of 191-point cells, in `room`, and the rig.
+/// How many row heights wide the cells of `flowing_rows` are.
+const FLOW_ASPECT: f32 = 8.0;
+
+/// The rects of the 21 rows of a list whose rows flow into columns of cells `FLOW_ASPECT` rows wide, in `room`, and
+/// the rig.
 fn flowing_rows(room: Vec2) -> (Fixture, Vec<egui::Rect>) {
     let (fixture, rects) = flowing_rows_of(room, None, &[]);
     (fixture, rects.into_iter().map(|rect| rect.expect("every row has a node")).collect())
@@ -4138,7 +4142,7 @@ fn flowing_rows_of(room: Vec2, max_rows: Option<u16>, sections: &'static [usize]
     }
     impl ItemSource<usize> for Rows {}
     let mut fixture = Fixture::new(move |ui| {
-        let list = List::new("Presets").flow_columns(191.0, 1.0);
+        let list = List::new("Presets").flow_columns(FLOW_ASPECT);
         let list = match max_rows {
             Some(rows) => list.max_rows(rows),
             None => list,
@@ -4156,7 +4160,11 @@ fn flowing_rows_of(room: Vec2, max_rows: Option<u16>, sections: &'static [usize]
 fn rows_that_flow_into_columns_keep_the_cell_width_and_take_the_focus_across() {
     use egui::{Key, Modifiers};
     let (_, narrow) = flowing_rows(Vec2::new(300.0, 900.0));
-    assert!(narrow[0].width() > 191.0 && narrow[1].top() > narrow[0].top(), "one column across the width: {:?}", narrow[0]);
+    assert!(
+        narrow[0].width() > FLOW_ASPECT * narrow[0].height() && narrow[1].top() > narrow[0].top(),
+        "one column across the width: {:?}",
+        narrow[0]
+    );
 
     let (mut fixture, wide) = flowing_rows(Vec2::new(600.0, 200.0));
     let (first, second) = (wide[0], wide[1]);

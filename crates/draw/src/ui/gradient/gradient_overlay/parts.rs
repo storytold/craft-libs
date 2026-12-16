@@ -213,8 +213,9 @@ impl GradientOverlay<'_> {
             }
         }
         if live {
-            // Under every other part, and no keyboard stop (Insert adds one): a click adds a stop, a drag is the
-            // canvas tool's, as one that starts away from the line.
+            // Under every other part, and no keyboard stop of its own: a click adds a stop, a drag is the canvas
+            // tool's, as one that starts away from the line. The keyboard adds one through the line (Insert or
+            // Cmd/Ctrl+Enter on the focused overlay, halfway after the selected stop).
             if start != end {
                 let band = Sense::CLICK | Sense::PASSES_DRAG | Sense::TAKE_FOCUS;
                 let shape = match self.style {
@@ -227,6 +228,7 @@ impl GradientOverlay<'_> {
                     // An arrow with a plus, drawn the same on every system (a system copy cursor is a plain arrow on
                     // some).
                     .cursor(PaintedCursor::badged(CursorIcon::Default, CursorBadge::Add))
+                    .keyboard_via(LINE)
                     .drag_to_root();
             }
             cx.roving(Roving::new(NavShape::Flat).page(Some(1)));

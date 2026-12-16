@@ -94,6 +94,7 @@ pub const GUIDE_LINES_MAX: usize = 32;
 /// When the thin guide lines inside the cells draw: as the grid always did, never, or only while a
 /// press drags the mesh (the Auto row a host's popup gives).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WarpGuidesShow {
     /// The lines draw at rest, under a hovering pointer and during a drag.
     #[default]
