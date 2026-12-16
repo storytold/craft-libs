@@ -149,6 +149,29 @@ fn a_titled_group_shows_the_panel_title_and_a_close_button_instead_of_tabs() {
     assert!(closed.get(), "it closes the shown panel");
 }
 
+// A titled group's panel menu button stands on the header line with the title and the close button: their middles
+// line up, though the group's tabs are plain.
+#[trial]
+fn a_titled_groups_menu_button_stands_level_with_its_title() {
+    use craft_ui::menu::PanelRow;
+    let panels = vec![PanelTitle::new(PanelKey::new(1), "Bookmarks").closable(true)];
+    let mut fixture = Fixture::new(move |ui| {
+        let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).titled().closable().menu(Vec::<PanelRow>::new);
+        let _ = group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(300.0, 240.0)), |_, _| ());
+    });
+    fixture.settle();
+    let title = fixture
+        .by_role(craft_ui::contract::Role::LABEL)
+        .into_iter()
+        .find(|node| fixture.tree().name_of(node.node) == Some("Bookmarks"))
+        .expect("the title shows");
+    let Some(close) = fixture.by_label("Close Bookmarks") else { panic!("a close button shows") };
+    let Some(menu) = fixture.by_label("Panel Menu") else { panic!("the panel menu button shows") };
+    let line = title.rect.center().y;
+    assert!((close.rect.center().y - line).abs() <= 0.5, "the close button {:?} is level with the title {:?}", close.rect, title.rect);
+    assert!((menu.rect.center().y - line).abs() <= 0.5, "the menu button {:?} is level with the title {:?}", menu.rect, title.rect);
+}
+
 // A floating window of a quick-action strip is a bare grip on top: no menu, float or close action, and no column
 // arrow, as production's floating toolbar is a rounded strip with grip dots.
 #[trial]
