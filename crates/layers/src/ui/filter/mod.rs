@@ -788,8 +788,8 @@ craft_ui::words! {
 /// - **Objects**: a search field and a Filter button whose popover ticks object kinds and row states;
 ///   Clear All unticks both. The type select shows only when more than one type is offered.
 /// - **Switch** (when the host gives one, [`switch`](Self::switch)): a small vertical pill after the
-///   controls; the knob is up while filtering is on, in the bad status colour once the filter has a
-///   criterion ([`LayerFilter::active`]), in the normal ink while it has none, and down while off.
+///   controls; the knob is up while filtering is on, in the bad status colour (adjusted where needed to
+///   contrast with the track) once the filter has a criterion ([`LayerFilter::active`]), in the normal ink while it has none, and down while off.
 ///   A mixed binding rests the knob halfway in the normal ink and keeps the controls live; a click
 ///   turns it on. While off the toggles are drawn unpressed and every control is disabled; the
 ///   criteria stay, and [`focus_name`](Self::focus_name) does nothing.
@@ -858,7 +858,8 @@ pub enum ObjectsSearch {
     /// The field's own width, with the Filter button right after it.
     #[default]
     Natural,
-    /// The field fills the row, with the Filter button at the end edge: VectorCraft's Layers panel.
+    /// The field fills the row, with the Filter button at the end edge, or just before the switch when the bar has
+    /// one: VectorCraft's Layers panel.
     Fill,
 }
 
@@ -884,8 +885,8 @@ impl<'a> LayerFilterBar<'a> {
 
     /// The filter types the type select offers (default: all of [`FilterBy::ALL`]), listed in the
     /// order `FilterBy` declares them whatever the order given. A filter whose type is not offered
-    /// shows and uses the first offered type, and reports that type as an edit. An empty list
-    /// draws no bar.
+    /// shows and uses the first offered type, and reports that type as an edit, only while the bar
+    /// is enabled and not switched off. An empty list draws no bar.
     pub fn filter_types(mut self, types: impl Into<Vec<FilterBy>>) -> Self {
         let given = types.into();
         self.types = FilterBy::ALL.into_iter().filter(|by| given.contains(by)).collect();
@@ -913,17 +914,21 @@ impl<'a> LayerFilterBar<'a> {
             let switch_value = switch.as_mut().and_then(|on| on.reborrow().read(cx));
             let live = !matches!(switch_value, Some(Mixed::Same(false)));
             // A find while off would show a disabled Name field the bar cannot store; the criteria stay.
-            let focus_name = live && focus_name;
+            // A filter that reads as no single value (mixed, or nothing stored) has no type controls to
+            // show; the switch still draws, with its neutral knob.
+            let (known, stored) = match filter.reborrow().read(cx) {
+                Some(Mixed::Same(filter)) => (true, filter),
+                _ => (false, LayerFilter::default()),
+            };
+            let focus_name = live && known && focus_name;
             let select_name = std::mem::replace(&mut cx.memory::<FindName>().select, focus_name);
-            let Some(Mixed::Same(current)) = filter.reborrow().read(cx) else { return };
-            let stored = current;
             let mut current = stored.clone();
             current.by = current.by.among(&offered);
             let mut next = current.clone();
             if focus_name {
                 next.by = FilterBy::Name.among(&offered);
             }
-            if offered.len() > 1 {
+            if known && offered.len() > 1 {
                 let types: Vec<Entry<FilterBy>> = offered.iter().copied().map(|by| Entry::new(by, type_label(by, &words).clone())).collect();
                 // The type select fits its widest type, so the controls after it keep their room.
                 let picked = Select::new(words.filter_type.clone(), Bind::given(next.by), &types).sizing(Sizing::Content).enabled(live).show(ui);
@@ -934,6 +939,7 @@ impl<'a> LayerFilterBar<'a> {
             // Controls follow the type picked before this pass; a find shows the Name field at once.
             let shown = if focus_name { next.by } else { current.by };
             match shown {
+                _ if !known => {}
                 FilterBy::Kind => {
                     let kinds = [
                         (FilterKind::Pixel, "image", &words.pixel),
@@ -1018,7 +1024,7 @@ impl<'a> LayerFilterBar<'a> {
                     let ticked = !current.objects.is_empty() || !current.states.is_empty();
                     let button = IconButton::new(IconSpec::svg(IconId::new("funnel")))
                         .label(words.filter.clone())
-                        .selected(ticked)
+                        .selected(live && ticked)
                         .popup(PopupKind::Menu)
                         .enabled(live)
                         .show(ui);
@@ -1065,9 +1071,10 @@ impl<'a> LayerFilterBar<'a> {
                     let toggled = switch::FilterSwitch::new(words.switch.clone(), proposal, armed).show(ui);
                     for event in &toggled.events {
                         if on.reborrow().write(cx, event) {
+                            // A check may fix the proposal back to the shown value; that is no switch.
                             switched = on.reborrow().read(cx).and_then(|value| match value {
-                                Mixed::Same(on) => Some(on),
-                                Mixed::Mixed => None,
+                                Mixed::Same(on) if shown != Mixed::Same(on) => Some(on),
+                                _ => None,
                             });
                         }
                     }
@@ -1077,7 +1084,7 @@ impl<'a> LayerFilterBar<'a> {
                     switched = toggled.value().copied().filter(|&value| switch_value != Some(Mixed::Same(value)));
                 }
             }
-            if enabled && live && next != stored {
+            if enabled && live && known && next != stored {
                 let name: std::sync::Arc<str> = std::sync::Arc::from(words.filter_type.as_str());
                 let event = EditEvent::set(Mixed::Same(stored), next, name, None);
                 filter.reborrow().write(cx, &event);
