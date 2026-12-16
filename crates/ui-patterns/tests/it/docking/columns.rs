@@ -474,6 +474,39 @@ fn groups_taller_than_the_column_scroll_into_reach() {
     assert!(last.top() >= 0.0 && last.bottom() <= 300.0, "scrolling brings the last group's body inside the window: {last:?}");
 }
 
+/// The width an end-docked 250 pt column of six tall groups has after a drag of its inner edge 20 pt inward, in a window
+/// `height` points tall.
+fn width_after_edge_drag(height: f32) -> f32 {
+    let groups = (10..16).map(|panel| Group::new(vec![panel], 0)).collect();
+    let column = Column::new(groups).with_width(250.0);
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, vec![column]));
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+    let (held, specs) = (Rc::clone(&workspace), Tracked::new(TallBodies));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut workspace = Arc::clone(&held.borrow());
+        let out = DockArea::new("Width dock", Bind::given(Arc::clone(&workspace)), &specs, &mut TallBodies, DockConfig::default()).show(ui);
+        for action in out.actions {
+            drop(Arc::make_mut(&mut workspace).apply(action, false, |_| Permissions::ALL));
+        }
+        *held.borrow_mut() = workspace;
+    });
+    fixture.room(Vec2::new(900.0, height)).settle();
+    let group = fixture.by_role(Role::TAB_PANEL).first().map(|group| group.rect).expect("the column shows its first group");
+    fixture.drag_at(Pos2::new(group.left(), group.center().y), Vec2::new(-20.0, 0.0)).settle();
+    let columns = end_columns(workspace.borrow().layout());
+    columns[0].width.expect("the drag gave the column a width")
+}
+
+/// A column that scrolls its groups reports its whole width, scroll bar included, when its inner edge is dragged, so a
+/// drag changes it by as much as it does when the groups fit.
+#[trial]
+fn dragging_the_edge_of_a_scrolling_column_changes_its_width_as_when_it_fits() {
+    let fits = width_after_edge_drag(1200.0);
+    let scrolls = width_after_edge_drag(300.0);
+    assert!(fits > 255.0, "the drag widens the column when the groups fit: {fits}");
+    assert!((fits - scrolls).abs() <= 0.5, "the drag widens a scrolling column as much: {fits} against {scrolls}");
+}
+
 #[trial]
 fn clicking_a_tab_in_an_open_flyout_switches_the_bound_panel_and_its_body() {
     let side = Column::new(vec![Group::new(vec![10, 11], 0)]).with_iconic(true);
