@@ -1256,6 +1256,126 @@ fn enter_on_a_focused_cancel_cancels_the_form() {
     assert!(matches!(closed, Some((reason, false)) if !matches!(reason, CloseReason::Activated | CloseReason::Enter)), "Enter cancels: {closed:?}");
 }
 
+#[trial]
+fn enter_closes_an_opted_in_slider_before_it_accepts_the_form() {
+    use craft_ui::value_drag::SliderScale;
+
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let accepted = Rc::new(Cell::new(None));
+    let (shown, result) = (Rc::clone(&values), Rc::clone(&accepted));
+    let mut fixture = Fixture::new(move |ui| {
+        if result.get().is_some() {
+            return;
+        }
+        let opacity = Param::new("opacity", "Opacity", ParamKind::range(0.0, 100.0, 50.0, SliderScale::Linear))
+            .decimals(0)
+            .step(1.0)
+            .popup_slider()
+            .popup_slider_close_on_enter();
+        let dialog = ParamDialog::new("layer", "New Layer", vec![opacity]).values(Bind::bound(&mut *shown.borrow_mut())).show(ui);
+        if let Some(ok) = dialog.result {
+            result.set(ok.fields.number("opacity"));
+        }
+    });
+    fixture.settle();
+    let arrow = fixture.by_label("Slider").expect("opacity slider arrow");
+    fixture.click(&arrow).settle();
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the open slider");
+    fixture.click_at(egui::pos2(slider.rect.left() + slider.rect.width() * 0.38, slider.center().y)).settle();
+    let opacity = values.borrow().number("opacity").expect("the edited opacity");
+    assert!((10.0..50.0).contains(&opacity), "the slider changed opacity to {opacity}");
+    assert!(!fixture.by_role(Role::SLIDER).is_empty(), "the slider stays open after changing the value");
+
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(accepted.get(), None, "the first Enter only closes the slider");
+    assert!(fixture.by_role(Role::SLIDER).is_empty());
+    assert_eq!(values.borrow().number("opacity"), Some(opacity));
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the opacity field remains");
+    assert_eq!(craft_ui::testing::access::focused_key(fixture.tree()), field.node, "focus returns to Opacity");
+    let id = fixture.focused_stop().expect("the field's focus stop").0;
+    let selected = fixture.tree().text_selection(id).map(|(anchor, focus)| anchor.1.abs_diff(focus.1));
+    assert_eq!(selected, Some(2), "both digits are selected");
+
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(accepted.get(), Some(opacity), "the second Enter confirms the retained opacity");
+}
+
+#[trial]
+fn enter_during_an_opted_in_slider_drag_commits_once_before_accepting_the_form() {
+    use craft_behavior::{EditEvent, EditPolicy};
+    use craft_ui::testing::focus::key_release;
+    use craft_ui::testing::input::key_press;
+    use craft_ui::testing::pointer::moved;
+    use craft_ui::text::NumberField;
+
+    let mut final_proposal = None;
+    for same_frame in [false, true] {
+        let value = Rc::new(Cell::new(Some(50.0)));
+        let proposal = Rc::new(Cell::new(None));
+        let commits = Rc::new(RefCell::new(Vec::new()));
+        let accepted = Rc::new(Cell::new(None));
+        let (bound, live, observed, result) = (value.clone(), proposal.clone(), commits.clone(), accepted.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            if result.get().is_some() {
+                return;
+            }
+            let mut value = bound.get();
+            let out = FormDialog::new("New Layer", Bind::bound(&mut value)).show(ui, |ui, _, value| {
+                let out = NumberField::new("Opacity", Bind::bound(value).policy(EditPolicy::OnCommit))
+                    .range(0.0..=100.0)
+                    .popup_slider(0.0..=100.0)
+                    .popup_slider_close_on_enter(true)
+                    .show(ui);
+                for event in &out.edit.events {
+                    match event {
+                        EditEvent::Update { value, .. } => live.set(*value),
+                        EditEvent::Commit { after, .. } => observed.borrow_mut().push(*after),
+                        _ => {}
+                    }
+                }
+                true
+            });
+            bound.set(value);
+            if let Some(ok) = out.accepted {
+                result.set(ok);
+            }
+        });
+        fixture.settle();
+        let arrow = fixture.by_label("Slider").expect("opacity slider arrow");
+        fixture.click(&arrow).settle();
+        let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the open slider");
+        let width = slider.rect.width();
+        let end = slider.center() - vec2(width * 0.28, 0.0);
+        fixture.drag_hold_at(slider.center(), -vec2(width * 0.14, 0.0));
+        let first_proposal = proposal.get().expect("the held drag proposes a value");
+        assert!((0.0..50.0).contains(&first_proposal));
+        assert_eq!(value.get(), Some(50.0), "a proposal leaves the commit-only binding unchanged");
+        assert!(commits.borrow().is_empty());
+
+        if same_frame {
+            fixture.frame(vec![moved(end), key_press(Key::Enter, Modifiers::NONE)]);
+            fixture.frame(vec![key_release(Key::Enter, Modifiers::NONE)]);
+        } else {
+            fixture.frame(vec![moved(end)]);
+            final_proposal = proposal.get();
+            assert!(final_proposal.is_some_and(|value| value < first_proposal), "the last movement changes the proposal");
+            assert!(commits.borrow().is_empty());
+            fixture.key(Key::Enter, Modifiers::NONE);
+        }
+        assert_eq!(commits.borrow().as_slice(), &[final_proposal], "the first Enter commits the final proposal once, same_frame={same_frame}");
+        assert_eq!(value.get(), final_proposal);
+        fixture.settle();
+        assert_eq!(accepted.get(), None, "the first Enter only closes the slider");
+        assert!(fixture.by_role(Role::SLIDER).is_empty());
+
+        fixture.release_at(end).settle();
+        assert_eq!(commits.borrow().as_slice(), &[final_proposal], "release after Enter must not commit again");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(accepted.get(), final_proposal, "the second Enter accepts the retained opacity");
+        assert_eq!(commits.borrow().as_slice(), &[final_proposal]);
+    }
+}
+
 // One Escape in a number field holding typed text cancels the dialog, as in Word and the old apps: the draft does
 // not take the Escape first, and the dialog answers no OK, so the typing goes with it. A field with nothing typed
 // leaves the Escape to the dialog too, also where Escape otherwise takes a field's focus (`escape_leaves_fields`).

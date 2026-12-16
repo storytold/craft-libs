@@ -1600,6 +1600,63 @@ fn a_typed_value_past_the_range_commits_the_end_and_reports_it_once() {
     assert_eq!(alerts.borrow().len(), 3, "a value in range, keys, the wheel and a scrub report nothing: {:?}", alerts.borrow());
 }
 
+/// A whole-number field that promises to keep its value (photocraft#12501's Opacity): a typed fraction is not
+/// committed - the field keeps the value it held and the range alert answers the typing, as an out-of-range
+/// number's does. The same field without the promise rounds the fraction to the nearest whole and says nothing,
+/// as it has always done; an out-of-range number is taken to the nearest end rounded or not, promise or none.
+#[trial]
+fn a_field_that_keeps_on_rounding_answers_a_fraction_by_keeping_its_value() {
+    use craft_behavior::{NumberCodec, Reader};
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::RangeAlert;
+    use std::rc::Rc;
+
+    let run = |keeps: bool, typed: &str| -> (Vec<RangeAlert>, Option<f64>) {
+        let value = Rc::new(Cell::new(Some(40.0)));
+        let alerts: Rc<RefCell<Vec<RangeAlert>>> = Rc::default();
+        let (held, seen) = (value.clone(), alerts.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            // The trial reads its own dot-separator reader, so "50.6" is a number wherever it runs.
+            let mut field = NumberField::new("Amount", Bind::bound(&mut now))
+                .id_salt("amount")
+                .range(1.0..=100.0)
+                .commit_decimals(0)
+                .codec(NumberCodec::new(Reader::new(), 0));
+            if keeps {
+                field = field.keeps_on_rounding(true);
+            }
+            let out = field.show(ui);
+            held.set(now);
+            seen.borrow_mut().extend(out.out_of_range.clone());
+            // Where the focus goes to commit the field.
+            NumberField::new("Other", Bind::bound(&mut Some(1.0))).id_salt("other").show(ui);
+        });
+        fixture.settle();
+        let amount = fixture.by_label("Amount").expect("the field");
+        let other = fixture.by_label("Other").expect("the other field");
+        fixture.click(&amount).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed);
+        fixture.click(&other).settle();
+        (alerts.borrow().clone(), value.get())
+    };
+
+    let (seen, kept) = run(true, "50.6");
+    assert_eq!(kept, Some(40.0), "a fraction keeps the value the field held");
+    assert_eq!(seen.len(), 1, "and one alert answers it");
+    assert_eq!(
+        (seen[0].typed, seen[0].kept, seen[0].whole),
+        (50.6, 40.0, true),
+        "the alert names the typed number, the kept value and whole numbers"
+    );
+    let (seen, clamped) = run(true, "150");
+    assert_eq!(clamped, Some(100.0), "a promise to keep keeps only its fractions: an out-of-range number takes the nearest end");
+    assert_eq!(seen.len(), 1, "with its alert as before");
+    let (seen, rounded) = run(false, "50.6");
+    assert_eq!(rounded, Some(51.0), "without the promise the field still rounds the fraction");
+    assert!(seen.is_empty(), "and stays silent, as it has always been");
+}
+
 /// A draft that is no number owes no range alert, though "150" was typed over the field before it: text over it,
 /// text and the key that leaves in one pass. A number typed again after the refused text owes the alert again. In
 /// every case the field holds a value in its range.
@@ -5501,6 +5558,35 @@ fn numeric_only_named_fields_filter_letters_and_leave_default_name_typing_availa
     }
 }
 
+/// A letter-refusing field drops letters from typed and pasted text but keeps `+ - * /`, so typed arithmetic still reads.
+#[trial]
+fn refuse_letters_keeps_typed_and_pasted_arithmetic_and_drops_letters() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+    for paste in [false, true] {
+        for (typed, draft, expected) in [("100/2", "100/2", 50.0), ("10+5", "10+5", 15.0), ("3*4", "3*4", 12.0), ("q1a0/b2", "10/2", 5.0)] {
+            let value = Rc::new(Cell::new(Some(START)));
+            let shown = value.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let mut now = shown.get();
+                NumberField::new("Opacity", Bind::bound(&mut now)).range(0.0..=1000.0).refuse_letters(true).show(ui);
+                shown.set(now);
+            });
+            fixture.settle();
+            let field = fixture.by_label("Opacity").expect("the number field");
+            fixture.click(&field).key(Key::A, Modifiers::COMMAND).settle();
+            if paste {
+                fixture.frame(vec![Event::Paste(typed.into())]).settle();
+            } else {
+                fixture.type_text(typed).settle();
+            }
+            assert_eq!(fixture.tree().value_of(field.node), Some(draft), "{typed:?}, paste {paste}");
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(value.get(), Some(expected), "{typed:?}, paste {paste}");
+        }
+    }
+}
+
 /// A field over 0 to 100 with a popup slider whose Up and Down step from typed text, over a bound `f64`, which holds
 /// no blank value.
 fn stepping_from_typed(ui: &mut Ui, data: &mut craft_ui::testing::StoryData) -> craft_ui::testing::StoryOutput {
@@ -5552,4 +5638,41 @@ fn two_ups_in_one_pass_over_an_emptied_field_step_twice() {
     };
     let (once, twice) = (emptied_then(1), emptied_then(2));
     assert!(twice > once, "the second Up of the pass steps on from the first's value: once {once}, twice {twice}");
+}
+
+/// A field over 0.1 to 1296 under a decimal-comma host, strict and cancelling a rejected Enter or not, with `text`
+/// typed over 30 and committed with Enter: the value kept and the invalid-entry reports of every pass.
+fn rejected_entered(text: &str, cancels: bool) -> (Option<f64>, Vec<craft_ui::text::RangeAlert>) {
+    let mut frames = Frames::new();
+    frames.host(region_host("de"));
+    let value = RefCell::new(Some(30.0));
+    let reports = RefCell::new(Vec::new());
+    let at = Cell::new(Pos2::ZERO);
+    let mut show = |ui: &mut Ui| {
+        let mut guard = value.borrow_mut();
+        let field = NumberField::new("Size", Bind::bound(&mut *guard)).id_salt("size").range(0.1..=1296.0).strict_decimal();
+        let out = if cancels { field.cancel_rejected_submit() } else { field }.show(ui);
+        at.set(out.response.rect.center());
+        reports.borrow_mut().extend(out.invalid_entry);
+    };
+    frames.idle(3, &mut show);
+    click(&mut frames, at.get(), &mut show);
+    frames.frame(vec![key_press(Key::A, Modifiers::COMMAND)], &mut show);
+    frames.frame(vec![Event::Text(text.into())], &mut show);
+    frames.idle(1, &mut show);
+    frames.frame(vec![key_press(Key::Enter, Modifiers::NONE)], &mut show);
+    frames.idle(3, &mut show);
+    (value.into_inner(), reports.into_inner())
+}
+
+/// A strict field that cancels a rejected Enter reports text that is no number as an invalid entry once, over its
+/// range, and keeps its value; without the cancel it reports nothing, as before (PhotoCraft #17865).
+#[trial]
+fn a_strict_field_that_cancels_a_rejected_enter_reports_text_that_is_no_number() {
+    let (value, reports) = rejected_entered("abc", true);
+    assert_eq!(value, Some(30.0), "the value stays");
+    assert_eq!(reports.len(), 1, "one report, in the pass Enter was refused: {reports:?}");
+    assert!(reports[0].range.contains(&30.0) && reports[0].kept == 30.0, "the report names the range and the value kept: {:?}", reports[0]);
+    let (_, reports) = rejected_entered("abc", false);
+    assert!(reports.is_empty(), "a field that keeps the rejected draft reports nothing: {reports:?}");
 }
