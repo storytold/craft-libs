@@ -91,6 +91,8 @@ pub struct UnitSelect<'a> {
     /// The number field is one number cell wide at every sizing, and the select takes the room after it.
     #[prop]
     cell_number: bool,
+    /// The target of the number field's edit ([`NumberField::edit_target`]), set by [`edit_target`](Self::edit_target).
+    edit_target: Option<egui::IdSalt>,
     /// The number field takes no typed decimal separator ([`NumberField::refuse_typed_decimal`]); pasted text keeps its
     /// separator. Off by default.
     #[prop]
@@ -113,6 +115,7 @@ impl<'a> UnitSelect<'a> {
             unit_label: None,
             number_enabled: None,
             cell_number: false,
+            edit_target: None,
             refuse_typed_decimal: false,
             unit_event: EditEvents::new(),
             out_of_range: None,
@@ -120,8 +123,20 @@ impl<'a> UnitSelect<'a> {
         .label(label)
     }
 
+    /// Identifies the target of the number field's edit ([`NumberField::edit_target`]): changing the key discards a
+    /// value typed and not yet committed, with the field's editor Undo history.
+    #[must_use]
+    pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
+        self.edit_target = Some(egui::IdSalt::new(key));
+        self
+    }
+
     fn number(&self, name: Label, value: Mixed<Option<f64>>, kind: Option<(UnitKind, &Units)>) -> NumberField<'static> {
         let field = NumberField::new(name, Bind::given(value));
+        let field = match self.edit_target {
+            Some(target) => field.edit_target(target),
+            None => field,
+        };
         let field = match self.number_enabled {
             Some(on) => field.enabled(on),
             None => field,

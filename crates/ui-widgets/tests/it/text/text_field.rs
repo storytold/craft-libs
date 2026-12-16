@@ -55,6 +55,58 @@ fn a_reporting_field_takes_backspace_only_while_empty() {
     assert!(left.get(), "the ordinary field leaves the empty Backspace intent");
 }
 
+/// A value the host sets over typing starts the field's Undo history again at the host's text, whether the typing had
+/// rested or was still too fresh for the widget to have recorded it: Undo and Redo do not bring the typed text back.
+#[trial]
+fn an_ordinary_text_field_starts_a_new_undo_history_at_a_host_refresh() {
+    for rest in [2.0, 0.0] {
+        let text = Rc::new(RefCell::new("starting note".to_owned()));
+        let shown = text.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            TextField::new("Note", Bind::bound(&mut *shown.borrow_mut())).show(ui);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Note").expect("the note field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("typed note").advance(rest).settle();
+        assert_eq!(&*text.borrow(), "typed note");
+
+        *text.borrow_mut() = "host refresh".to_owned();
+        fixture.settle().advance(2.0).settle();
+        assert_eq!(&*text.borrow(), "host refresh", "the host's value shows");
+        fixture.key(Key::Z, Modifiers::COMMAND).settle();
+        assert_eq!(&*text.borrow(), "host refresh", "Undo does not bring the typed text back (rest {rest})");
+        fixture.key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT).settle();
+        assert_eq!(&*text.borrow(), "host refresh", "nor does Redo (rest {rest})");
+
+        // Typing after the refresh is the field's to undo, back to the host's text.
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("later note").advance(2.0).settle();
+        assert_eq!(&*text.borrow(), "later note");
+        fixture.key(Key::Z, Modifiers::COMMAND).settle();
+        assert_eq!(&*text.borrow(), "host refresh", "Undo steps back to the text the new history starts at (rest {rest})");
+    }
+}
+
+/// With nothing typed there is nothing of the field's to keep: Undo does not put the host's old value back.
+#[trial]
+fn a_host_refresh_of_an_untyped_text_field_leaves_nothing_to_undo() {
+    let text = Rc::new(RefCell::new("starting note".to_owned()));
+    let shown = text.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        TextField::new("Note", Bind::bound(&mut *shown.borrow_mut())).show(ui);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Note").expect("the note field");
+    fixture.click(&field).advance(2.0).settle();
+    *text.borrow_mut() = "host refresh".to_owned();
+    fixture.advance(2.0).settle();
+    fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(&*text.borrow(), "host refresh", "Undo does not put back the text the host replaced");
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("later note").advance(2.0).settle();
+    assert_eq!(&*text.borrow(), "later note");
+    fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(&*text.borrow(), "host refresh", "Undo steps back through typing made after the refresh");
+}
+
 /// Half a point: rects compared across passes may round apart by that much.
 const SNAP: f32 = 0.5;
 
