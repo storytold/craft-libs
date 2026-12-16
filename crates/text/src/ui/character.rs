@@ -925,8 +925,8 @@ impl Outcome for CharacterControlsOutput {
 /// The Character panel's controls, in Photoshop's rows: family; style; size and leading; kerning and tracking;
 /// vertical and horizontal scale; baseline shift ([`CharacterRows::BASELINE`]) and colour; the style toggles
 /// ([`CharacterRows::STYLE_TOGGLES`]: Faux Bold, Faux Italic, All Caps, Small Caps, then Superscript and Subscript with
-/// [`CharacterRows::SUPERSCRIPT`], Underline, Strikethrough); the OpenType buttons; the digits when
-/// [`digits`](Self::digits) is given; the language when
+/// [`CharacterRows::SUPERSCRIPT`], Underline, Strikethrough); the OpenType buttons; the Japanese glyph forms with
+/// [`CharacterRows::JAPANESE_FORMS`]; the digits when [`digits`](Self::digits) is given; the language when
 /// [`languages`](Self::languages) is given. [`rows`](Self::rows) turns these and the other groups (rotation,
 /// anti-aliasing, font height reference, East Asian and Middle Eastern fields) on or off;
 /// [`CharacterRows::PROPERTIES`] keeps family, style, the axes, size, leading, kerning and tracking.
