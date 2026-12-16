@@ -862,11 +862,13 @@ struct InFlight {
 }
 
 /// What a read of `plan` with `workers` decoding threads keeps in flight. With a `budget` (the
-/// tests' small ones: the bytes over which a piece is read alone, and the most decoded bytes in
-/// flight), exactly that. Otherwise two chunks per worker (one it decodes, one waiting for it), so
-/// every worker stays busy while the chunks before are delivered in file order: the bytes of two
-/// of the largest chunks per worker (counted for no more than the request delivers), but never
-/// less than [`IN_FLIGHT_BYTES`].
+/// tests' small ones: the bytes over which a piece is read alone, and the most decoded bytes, and
+/// the most compressed bytes of the chunks, in flight), exactly those byte limits. The chunks in
+/// flight are two per worker either way (one it decodes, one waiting for it), so every worker
+/// stays busy while the chunks before are delivered in file order (a read with a budget waits for
+/// a piece before the last one only when that many chunks are in flight too). Without a budget the
+/// bytes are those of two of the largest chunks per worker (counted for no more than the request
+/// delivers), but never less than [`IN_FLIGHT_BYTES`].
 fn in_flight_window(plan: &Plan, workers: usize, budget: Option<(u64, u64)>) -> InFlight {
     let chunks = workers.max(1).saturating_mul(2);
     match budget {
@@ -1156,7 +1158,8 @@ pub(crate) fn read_bands_within<R: Read + Seek + ?Sized>(
 }
 
 /// [`read_bands`] reading a piece over `alone` decoded bytes alone and keeping at most `bytes`
-/// decoded bytes in flight otherwise (the default window's two limits, small).
+/// decoded bytes, and at most `bytes` compressed bytes of the chunks, in flight otherwise (the
+/// default window's two limits, small).
 #[cfg(test)]
 pub(crate) fn read_bands_split<R: Read + Seek + ?Sized>(
     source: &mut R,
