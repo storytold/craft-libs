@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-audio: a FLAC that is cut short says so
+
+- `AudioInfo::damaged` counts the missing end of a `.flac` file that stops before the length its header declares, also
+  when the last frame is corrupt. Such a file decoded to less audio with `damaged` at 0. The missing end is not filled
+  with silence (storytold/soundcraft#550).
+
 ### craft-ui-canvas: a raster display that samples without filtering
 
 - New `RasterDisplay::unfiltered`, off by default, so existing displays are unchanged. With it on, a source picture's
