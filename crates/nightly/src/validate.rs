@@ -14,7 +14,11 @@ const MAX_WALK_DEPTH: usize = 64;
 static PROBE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Additional portable storage conventions retained by an application during migration.
+///
+/// Build one with [`PortableLayoutPolicy::new`] and the `with_*` methods, which are `const` so a
+/// policy can be used in a `const` or `static`. New conventions may be added without a breaking change.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PortableLayoutPolicy {
     /// Reserved portable-data directory names, independent of marker presence.
     pub data_dir_names: &'static [&'static str],
@@ -26,6 +30,41 @@ pub struct PortableLayoutPolicy {
     pub marker_parent_data_dirs: &'static [&'static str],
 }
 
+impl PortableLayoutPolicy {
+    /// Creates the default policy, which adds no conventions beyond the application identity check.
+    pub const fn new() -> Self {
+        Self { data_dir_names: &[], marker_at_root: false, marker_in_ancestors: false, marker_parent_data_dirs: &[] }
+    }
+
+    /// Sets the reserved portable-data directory names.
+    #[must_use]
+    pub const fn with_data_dir_names(mut self, data_dir_names: &'static [&'static str]) -> Self {
+        self.data_dir_names = data_dir_names;
+        self
+    }
+
+    /// Sets whether a marker in the selected directory identifies a portable layout.
+    #[must_use]
+    pub const fn with_marker_at_root(mut self, marker_at_root: bool) -> Self {
+        self.marker_at_root = marker_at_root;
+        self
+    }
+
+    /// Sets whether a marker in any ancestor identifies a portable layout.
+    #[must_use]
+    pub const fn with_marker_in_ancestors(mut self, marker_in_ancestors: bool) -> Self {
+        self.marker_in_ancestors = marker_in_ancestors;
+        self
+    }
+
+    /// Sets the portable-data directory names recognized by a marker in their parent.
+    #[must_use]
+    pub const fn with_marker_parent_data_dirs(mut self, marker_parent_data_dirs: &'static [&'static str]) -> Self {
+        self.marker_parent_data_dirs = marker_parent_data_dirs;
+        self
+    }
+}
+
 /// Application-specific isolation specification used to validate a nightly profile root.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppProfileSpec {
@@ -33,7 +72,8 @@ pub struct AppProfileSpec {
     pub app_id: &'static str,
     /// Human-readable application name (for example `"PhotoCraft"`).
     pub display_name: &'static str,
-    /// Directory names used by the stable build under OS config/data/cache directories.
+    /// Directory names used by the stable build under OS config/data/cache directories. The portable
+    /// layout check also matches them, with `app_id` and `display_name`, as an executable, `.exe` or `.app` name.
     pub stable_dir_names: &'static [&'static str],
     /// Reverse-DNS package identifier used by the stable build.
     pub stable_package_id: &'static str,
@@ -44,9 +84,8 @@ pub struct AppProfileSpec {
     /// Environment variables that must not be set when launching a nightly build.
     pub forbidden_env_vars: &'static [&'static str],
     /// Filenames that indicate portable mode beside an executable or app bundle (disallowed in nightly).
+    /// A [`PortableLayoutPolicy`] can also make a marker refuse startup without an executable beside it.
     pub portable_markers: &'static [&'static str],
-    /// Additional application-specific portable storage conventions.
-    pub portable_layout: PortableLayoutPolicy,
     /// Top-level entries inside the profile root that, if present, must be directories.
     pub folder_only_entries: &'static [&'static str],
     /// Additional directories that the profile root must not overlap.
@@ -58,13 +97,19 @@ pub struct AppProfileSpec {
 ///
 /// Returns the canonicalized profile root path on success.
 pub fn validate_and_prepare_root(root: &Path, spec: &AppProfileSpec) -> Result<PathBuf, ProfileError> {
-    let exe_path = std::env::current_exe().ok();
-    validate_and_prepare_root_with(root, spec, &SystemEnv, exe_path.as_deref())
+    validate_and_prepare_root_with_policy(root, spec, &PortableLayoutPolicy::new())
 }
 
-pub(crate) fn validate_and_prepare_root_with(
+/// Like [`validate_and_prepare_root`], with the application's additional portable storage conventions.
+pub fn validate_and_prepare_root_with_policy(root: &Path, spec: &AppProfileSpec, policy: &PortableLayoutPolicy) -> Result<PathBuf, ProfileError> {
+    let exe_path = std::env::current_exe().ok();
+    prepare_root_with(root, spec, policy, &SystemEnv, exe_path.as_deref())
+}
+
+pub(crate) fn prepare_root_with(
     root: &Path,
     spec: &AppProfileSpec,
+    policy: &PortableLayoutPolicy,
     env: &dyn Env,
     exe_path: Option<&Path>,
 ) -> Result<PathBuf, ProfileError> {
@@ -72,14 +117,14 @@ pub(crate) fn validate_and_prepare_root_with(
     check_environment(spec, env)?;
     check_portable_markers(spec, exe_path)?;
     check_no_symlink_components(root)?;
-    check_portable_copy_ancestors(root, spec)?;
+    check_portable_copy_ancestors(&resolve_existing_prefix(root), spec, policy)?;
 
     let forbidden_roots = collect_forbidden_roots(spec, env, exe_path)?;
     check_forbidden_overlaps(root, &forbidden_roots)?;
 
     let canonical = create_and_harden_root(root)?;
     check_no_symlink_components(root)?;
-    check_portable_copy_ancestors(&canonical, spec)?;
+    check_portable_copy_ancestors(&canonical, spec, policy)?;
     check_forbidden_overlaps(&canonical, &forbidden_roots)?;
     check_folder_only_entries(&canonical, spec.folder_only_entries)?;
     validate_tree_contents(&canonical, spec.folder_only_entries)?;
@@ -130,14 +175,23 @@ fn check_environment(spec: &AppProfileSpec, env: &dyn Env) -> Result<(), Profile
 }
 
 fn check_portable_markers(spec: &AppProfileSpec, exe_path: Option<&Path>) -> Result<(), ProfileError> {
-    let Some(exe_dir) = exe_path.and_then(Path::parent) else {
+    let Some(exe) = exe_path else {
         return Ok(());
     };
-    let bundle_parent = exe_dir
-        .ancestors()
-        .find(|dir| dir.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| extension.eq_ignore_ascii_case("app")))
-        .and_then(Path::parent);
-    for dir in std::iter::once(exe_dir).chain(bundle_parent) {
+    let Some(exe_dir) = exe.parent() else {
+        return Ok(());
+    };
+    // A directory named `*.app` is a bundle only when the executable sits under its `Contents`.
+    let bundle_parents = exe.ancestors().filter_map(|dir| {
+        let is_app = dir.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| extension.eq_ignore_ascii_case("app"));
+        let in_contents = exe
+            .strip_prefix(dir)
+            .ok()
+            .and_then(|rest| rest.components().next())
+            .is_some_and(|first| first.as_os_str().to_str().is_some_and(|name| name.eq_ignore_ascii_case("Contents")));
+        if is_app && in_contents { dir.parent() } else { None }
+    });
+    for dir in std::iter::once(exe_dir).chain(bundle_parents) {
         for &marker in spec.portable_markers {
             if marker.is_empty() {
                 continue;
@@ -151,9 +205,9 @@ fn check_portable_markers(spec: &AppProfileSpec, exe_path: Option<&Path>) -> Res
     Ok(())
 }
 
-/// Recognize portable installations using the same application identity as the stable storage fence.
-fn check_portable_copy_ancestors(root: &Path, spec: &AppProfileSpec) -> Result<(), ProfileError> {
-    let policy = spec.portable_layout;
+/// Recognize portable installations: a marker beside an executable, `.exe` or `.app` named after
+/// the spec's `app_id`, `display_name` or one of its `stable_dir_names`, plus the `policy` conventions.
+fn check_portable_copy_ancestors(root: &Path, spec: &AppProfileSpec, policy: &PortableLayoutPolicy) -> Result<(), ProfileError> {
     for dir in root.ancestors() {
         if dir
             .file_name()
@@ -640,11 +694,20 @@ mod tests {
 
     use crate::env::TestEnv;
     use crate::error::ProfileError;
-    use crate::validate::{AppProfileSpec, PortableLayoutPolicy, validate_and_prepare_root_with};
+    use crate::validate::{AppProfileSpec, PortableLayoutPolicy, prepare_root_with};
     #[cfg(any(unix, windows))]
     use crate::validate::{configured_boundary, required_boundary, stable_os_base_dirs};
 
     static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn validate_and_prepare_root_with(
+        root: &Path,
+        spec: &AppProfileSpec,
+        env: &dyn crate::env::Env,
+        exe_path: Option<&Path>,
+    ) -> Result<PathBuf, ProfileError> {
+        prepare_root_with(root, spec, &PortableLayoutPolicy::new(), env, exe_path)
+    }
 
     struct TempDir {
         path: PathBuf,
@@ -694,7 +757,6 @@ mod tests {
             profile_root_env: Some("PHOTOCRAFT_PROFILE_ROOT"),
             forbidden_env_vars: &["PHOTOCRAFT_CONFIG_DIR"],
             portable_markers: &["portable.marker"],
-            portable_layout: PortableLayoutPolicy::default(),
             folder_only_entries: &["config"],
             extra_forbidden_roots: extra_forbidden,
         }
@@ -877,16 +939,12 @@ mod tests {
     fn portable_layout_policy_rejects_configured_conventions() {
         let tmp = TempDir::new("portable-policy");
         let env = test_env_with_home(&tmp.path().join("home"));
-        let mut spec = test_spec(Vec::new());
-        spec.portable_layout = PortableLayoutPolicy {
-            data_dir_names: &["PortableData"],
-            marker_at_root: false,
-            marker_in_ancestors: false,
-            marker_parent_data_dirs: &["UserData"],
-        };
+        let spec = test_spec(Vec::new());
+        let policy = PortableLayoutPolicy::new().with_data_dir_names(&["PortableData"]).with_marker_parent_data_dirs(&["UserData"]);
+        let check = |root: &Path, policy: &PortableLayoutPolicy| prepare_root_with(root, &spec, policy, &env, None);
 
         let reserved = tmp.path().join("PortableData").join("profile");
-        assert!(matches!(validate_and_prepare_root_with(&reserved, &spec, &env, None), Err(ProfileError::ForbiddenRootOverlap { .. })));
+        assert!(matches!(check(&reserved, &policy), Err(ProfileError::ForbiddenRootOverlap { .. })));
         assert!(!reserved.exists());
 
         let copy = tmp.path().join("copy");
@@ -895,16 +953,54 @@ mod tests {
         fs::write(&marker, b"").expect("write marker");
         let user_data = copy.join("UserData").join("profile");
         assert!(matches!(
-            validate_and_prepare_root_with(&user_data, &spec, &env, None),
+            check(&user_data, &policy),
             Err(ProfileError::PortableModeUnsupported { marker: "portable.marker", path }) if path == marker
         ));
         assert!(!user_data.exists());
-        assert!(validate_and_prepare_root_with(&copy.join("other").join("profile"), &spec, &env, None).is_ok());
+        assert!(check(&copy.join("other").join("profile"), &policy).is_ok());
 
-        spec.portable_layout.marker_in_ancestors = true;
+        let policy = policy.with_marker_in_ancestors(true);
         let anywhere = copy.join("elsewhere").join("profile");
-        assert!(matches!(validate_and_prepare_root_with(&anywhere, &spec, &env, None), Err(ProfileError::PortableModeUnsupported { .. })));
+        assert!(matches!(check(&anywhere, &policy), Err(ProfileError::PortableModeUnsupported { .. })));
         assert!(!anywhere.exists());
+    }
+
+    #[test]
+    fn default_policy_ignores_configured_conventions_of_other_policies() {
+        let tmp = TempDir::new("portable-default-policy");
+        let env = test_env_with_home(&tmp.path().join("home"));
+        let spec = test_spec(Vec::new());
+        let reserved = tmp.path().join("PortableData").join("profile");
+        assert!(validate_and_prepare_root_with(&reserved, &spec, &env, None).is_ok());
+    }
+
+    #[test]
+    fn marker_beside_unrelated_app_directory_ancestor_is_not_a_bundle() {
+        let tmp = TempDir::new("not-a-bundle");
+        let exe_dir = tmp.path().join("work").join("demo.app").join("target").join("release");
+        fs::create_dir_all(&exe_dir).expect("create dirs");
+        fs::write(tmp.path().join("work").join("portable.marker"), b"").expect("write marker");
+        let spec = test_spec(Vec::new());
+        let env = test_env_with_home(&tmp.path().join("home"));
+        let profile = tmp.path().join("profile");
+        assert!(validate_and_prepare_root_with(&profile, &spec, &env, Some(&exe_dir.join("photocraft"))).is_ok());
+    }
+
+    #[test]
+    fn rejects_marker_beside_outer_bundle_of_nested_helper() {
+        let tmp = TempDir::new("nested-bundle");
+        let install = tmp.path().join("install");
+        let exe_dir = install.join("PhotoCraft.app").join("Contents").join("Helpers").join("Worker.app").join("Contents").join("MacOS");
+        fs::create_dir_all(&exe_dir).expect("create bundle");
+        let marker = install.join("portable.marker");
+        fs::write(&marker, b"").expect("write marker");
+        let spec = test_spec(Vec::new());
+        let env = test_env_with_home(&tmp.path().join("home"));
+        let profile = tmp.path().join("profile");
+        assert!(matches!(
+            validate_and_prepare_root_with(&profile, &spec, &env, Some(&exe_dir.join("worker"))),
+            Err(ProfileError::PortableModeUnsupported { marker: "portable.marker", path }) if path == marker
+        ));
     }
 
     #[test]
