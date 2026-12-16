@@ -379,6 +379,19 @@ fn the_head_shows_angle_and_roundness_beside_size() {
 }
 
 #[trial]
+fn a_roundness_dot_dragged_to_the_centre_of_the_head_widget_gives_zero() {
+    let (mut fixture, host) = opened_rig(true, false);
+    host.borrow_mut().values.tip = Some(TipAngle::new(0.0, 0.5));
+    fixture.settle();
+    let tip = fixture.by_label("Tip angle and roundness").expect("the angle widget shows");
+    let quarter = tip.rect.height() / 4.0;
+    fixture.drag_at(tip.rect.center() + Vec2::new(0.0, quarter), Vec2::new(0.0, -quarter));
+    fixture.idle(3);
+    let roundness = host.borrow().values.tip.map(|tip| tip.roundness);
+    assert_eq!(roundness, Some(0.0), "the dot at the centre is a roundness of 0, not 1 %");
+}
+
+#[trial]
 fn escape_reverts_size_hardness_angle_and_roundness() {
     let (mut fixture, host) = opened_rig(true, false);
     let tip = fixture.by_label("Tip angle and roundness").expect("the angle widget shows");
