@@ -59,7 +59,8 @@ fn anglicisms(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, ou
         if *a < token.0 || *a >= token.1 {
             token = crate::enclosing_token(text, *a, *b);
         }
-        if token.2 {
+        // `feedback.docx`, `#deadline`, `/home/ola/email/`: part of a file name, hashtag or path.
+        if token.2 || super::grammar::in_name(text, *a, *b) {
             continue;
         }
         let fixed = same_case(w, fixed);
@@ -119,6 +120,13 @@ mod tests {
     fn an_all_capitals_anglicism_gets_an_all_capitals_alternative() {
         assert!(fixes("SEND EMAIL TIL OSS", nb(), "EMAIL", "E-POST"));
         assert!(fixes("DEADLINE er i dag.", nb(), "DEADLINE", "FRIST"));
+    }
+
+    #[test]
+    fn an_anglicism_in_a_file_name_hashtag_or_path_is_left_alone() {
+        for text in ["Les feedback.docx og password.txt.", "Se email_adresse og /home/ola/email/ nå.", "Bruk #deadline som emneknagg."] {
+            assert!(marks(text, nb()).is_empty(), "{text:?}: {:?}", marks(text, nb()));
+        }
     }
 
     #[test]

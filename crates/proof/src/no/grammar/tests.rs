@@ -1325,7 +1325,7 @@ fn round_thirty_false_positives_stay_quiet() {
     // A participle in `-et` of a verb in `-e` is no definite noun (`åpnet`, `åpne`/`åpner`).
     assert!(agreement("Vi har et åpnet rom.", nb()).is_empty());
     // `en` is still a wrong article before a noun with no word after it.
-    assert!(!agreement("Han fikk en kast.", nb()).is_empty());
+    assert!(!agreement("Han fikk en hente.", nb()).is_empty());
     // After a subordinator `en` before a word with a participle is "one" (`kaste`/`kastet`).
     assert!(agreement("Når en kastet ballen, ble det stille.", nb()).is_empty());
     // A strong past tense with a participle in `-et` (`skrev`, `skrevet`).
@@ -1336,4 +1336,21 @@ fn round_thirty_false_positives_stay_quiet() {
 fn an_adjective_plural_before_a_plain_noun_gets_no_aa() {
     // `åpne` is an adjective plural before `dører`, and `dører` has no gender the rule can read here.
     assert!(aa_og("Vi trenger åpne dører.", nb()).is_empty());
+}
+
+#[test]
+fn round_thirty_one_false_positives_stay_quiet() {
+    for text in ["Hun mistet håpet og drømmene sine.", "Han oppfylte ønsket og behovene mine.", "Det finnes bestemte og viktige regler."] {
+        assert!(aa_og(text, nb()).is_empty(), "{text:?}: {:?}", aa_og(text, nb()));
+        // Without a dictionary too.
+        quiet(text, nb());
+    }
+    assert!(aa_og("Ho miste håpet og draumane sine.", nn()).is_empty());
+    quiet("Ho miste håpet og draumane sine.", nn());
+    assert!(aa_og("Han håpet og dro å handle.", nb()).iter().all(|(c, _)| c != "håpet og"));
+    // `like` is an adjective or adverb, so it needs no `å` after a verb that takes one.
+    assert!(marks_with_dict("Han liker like mye kaffe som te.", nb()).is_empty());
+    for text in ["Uten hvis og men må du betale.", "Det er ingen hvis eller men i denne saken."] {
+        quiet(text, nb());
+    }
 }

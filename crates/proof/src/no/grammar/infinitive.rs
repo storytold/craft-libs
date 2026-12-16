@@ -287,6 +287,19 @@ fn aa_before_infinitive(text: &str, ws: &[(usize, usize)], v: Variety, lang: Pro
         if takes && lower0.ends_with("et") && (clause_start || after_preposition) {
             continue;
         }
+        // `mistet håpet og drømmene sine`, `bestemte og viktige regler`: `håpet`, `ønsket`, `bestemte`
+        // and Nynorsk `håpa` are nouns or adjectives too, a verb only after a subject.
+        let ambiguous = takes && (lower0.ends_with("et") || lower0 == "bestemte" || (v == Variety::Nynorsk && lower0.ends_with('a')));
+        let subject_before = before.is_none_or(|b| {
+            initial_capital(b)
+                || matches!(
+                    b.to_lowercase().as_str(),
+                    "jeg" | "eg" | "du" | "han" | "hun" | "ho" | "vi" | "me" | "dere" | "de" | "dei" | "man" | "den" | "det"
+                )
+        });
+        if ambiguous && !subject_before {
+            continue;
+        }
         // `og så gikk vi`, `og nå er det`: adverbs, not infinitives.
         if !takes || !looks_infinitive(w2, v, d) || w2.ends_with("ende") || matches!(w2, "så" | "nå") {
             continue;

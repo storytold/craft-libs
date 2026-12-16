@@ -166,7 +166,7 @@ fn lower_case_names(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLa
 /// Is the word at `a..b` part of a file name, path, hashtag or bare domain (`idag.txt`,
 /// `notater_idag.docx`, `/home/ola/idag/`, `#idag`, `idag.no`)? A separator joins it, with no
 /// space, to what stands before or after it; a sentence-final `idag.` before a space is no name.
-fn in_name(text: &str, a: usize, b: usize) -> bool {
+pub(super) fn in_name(text: &str, a: usize, b: usize) -> bool {
     let joiner = |c: char| matches!(c, '_' | '/' | '\\' | '#');
     let before = text.get(..a).and_then(|t| t.chars().next_back());
     let mut after = text.get(b..).unwrap_or("").chars();
@@ -473,9 +473,10 @@ fn comma_before_men(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLa
             continue;
         }
         let after = text.get(*b1..).unwrap_or("").trim_start_matches(' ');
-        // `mye om og men`: the idiom has `og` between `om` and `men`.
+        // `mye om og men`, `ingen hvis eller men`: the idiom has `og`/`eller` between `om`/`hvis` and `men`.
         let word_before = |back: usize| k.checked_sub(back).and_then(|p| ws.get(p)).and_then(|(s, e)| text.get(*s..*e));
-        if lower0 == "og" && word_before(1).is_some_and(|b| b.eq_ignore_ascii_case("om")) {
+        if matches!(lower0.as_str(), "og" | "eller") && word_before(1).is_some_and(|b| b.eq_ignore_ascii_case("om") || b.eq_ignore_ascii_case("hvis"))
+        {
             continue;
         }
         let ends = after.chars().next().is_none_or(|c| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | ')' | '»' | '”' | '"'));
@@ -835,6 +836,8 @@ const FUNCTION_WORDS: &[&str] = &[
 /// tall man, and `en stormann`, a magnate; `fri tid` and `fritid`): the dictionary can't tell
 /// which is meant, so these stay quiet.
 const PHRASE_ADJECTIVES: &[&str] = &[
+    "like",
+    "ulike",
     "stor",
     "store",
     "stort",
