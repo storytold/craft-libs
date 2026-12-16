@@ -524,6 +524,7 @@ struct ScriptState {
     hosted: bool,
     /// Picks answered by reference ([`ScriptedFiles::answer_handles`]), for [`Files::take_handles`].
     handles: HashMap<PickId, Vec<FileHandle>>,
+    last_chosen_folder: Option<PathBuf>,
 }
 
 impl ScriptState {
@@ -535,12 +536,26 @@ impl ScriptState {
             self.files.insert(path.clone(), bytes);
             self.written.push(path.clone());
         }
+        if let Some(folder) = session_chosen_folder(&picked, request.kind) {
+            self.last_chosen_folder = Some(folder);
+        }
         let picked = match picked {
             Picked::Saved { path, .. } if request.kind != PickKind::Save => Picked::Paths(vec![path]),
             picked => picked,
         };
         self.answered.push(PickAnswer { id, request, picked });
     }
+}
+
+fn session_chosen_folder(picked: &Picked, kind: PickKind) -> Option<PathBuf> {
+    let path = match picked {
+        Picked::Paths(paths) if kind == PickKind::OpenMany => paths.last(),
+        Picked::Paths(paths) => paths.first(),
+        Picked::Saved { path, .. } => Some(path),
+        _ => None,
+    }?;
+    let folder = if kind == PickKind::Folder { Some(path.as_path()) } else { path.parent() }?;
+    (!folder.as_os_str().is_empty()).then(|| folder.to_path_buf())
 }
 
 impl ScriptedFiles {
@@ -757,6 +772,10 @@ impl Files for ScriptedFiles {
 
     fn last_folder(&self, _purpose: &str) -> Option<PathBuf> {
         None
+    }
+
+    fn last_chosen_folder(&self) -> Option<PathBuf> {
+        self.state().last_chosen_folder.clone()
     }
 
     fn save(&self, request: PickRequest, bytes: Vec<u8>) -> PickId {

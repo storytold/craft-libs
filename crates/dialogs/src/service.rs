@@ -529,7 +529,6 @@ impl FileService {
     pub fn last_folders(&self) -> HashMap<String, PathBuf> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).last_folder.clone()
     }
-
 }
 
 impl FilePanels {
@@ -1051,22 +1050,25 @@ impl FilePanels {
             (picked, _) => picked,
         };
         let mut inner = lock(&self.inner);
-        if matches!(picked, Picked::Paths(_) | Picked::Saved { .. }) && let Some(first) = picked.first_path() {
+        if matches!(picked, Picked::Paths(_) | Picked::Saved { .. })
+            && let Some(first) = picked.first_path()
+        {
             let folder = if request.kind == PickKind::Folder { Some(first.as_path()) } else { first.parent() };
             if let Some(folder) = folder.filter(|f| !f.as_os_str().is_empty()) {
                 let folder = folder.to_path_buf();
                 inner.last_folder.insert(request.purpose.clone(), folder.clone());
-                let latest = match &picked {
-                    Picked::Paths(paths) if request.kind == PickKind::OpenMany => paths.last(),
-                    Picked::Saved { path, .. } => Some(path),
-                    _ => Some(first),
-                };
-                if let Some(latest) = latest {
-                    let latest_folder = if request.kind == PickKind::Folder { Some(latest.as_path()) } else { latest.parent() };
-                    if let Some(latest_folder) = latest_folder.filter(|f| !f.as_os_str().is_empty()) {
-                        inner.last_chosen_folder = Some(latest_folder.to_path_buf());
-                    }
-                }
+            }
+        }
+        let latest = match &picked {
+            Picked::Paths(paths) if request.kind == PickKind::OpenMany => paths.last(),
+            Picked::Paths(paths) => paths.first(),
+            Picked::Saved { path, .. } => Some(path),
+            _ => None,
+        };
+        if let Some(latest) = latest {
+            let folder = if request.kind == PickKind::Folder { Some(latest.as_path()) } else { latest.parent() };
+            if let Some(folder) = folder.filter(|f| !f.as_os_str().is_empty()) {
+                inner.last_chosen_folder = Some(folder.to_path_buf());
             }
         }
         inner.answered.push_back(PickAnswer { id, request, picked });
