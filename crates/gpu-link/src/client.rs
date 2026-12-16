@@ -174,6 +174,7 @@ fn worker_preview(
 }
 
 struct Job {
+    enqueued: Instant,
     preview: Option<WorkerPreview>,
     tick: i64,
     revision: u64,
@@ -270,12 +271,14 @@ fn launch(source: Source, host: Host, cancelled: &impl Fn() -> bool) -> Result<S
                     if job.cancelled.load(Ordering::Acquire) {
                         continue;
                     }
+                    let dequeued = Instant::now();
                     let preview = job.preview.take();
                     let deferred = preview.is_some();
                     let stale = || job.cancelled.load(Ordering::Acquire) || job.discard.0.load(Ordering::Acquire);
                     let compose = || -> Result<_> {
                         let picture = job.images.buffers.foreground().ok_or("missing resident foreground")?;
                         let mut transfers = Transfers::default();
+                        let render_start = Instant::now();
                         if job.reuse {
                             transfers.frame_cache_hits = 1;
                         } else {
@@ -283,14 +286,13 @@ fn launch(source: Source, host: Host, cancelled: &impl Fn() -> bool) -> Result<S
                             transfers.renderer_gpu_frames = 1;
                         }
                         let rendered = Instant::now();
+                        timing.resident(job.enqueued, dequeued, render_start, rendered, transfers);
                         if deferred && stale() {
-                            timing.record_control(0, 0, transfers);
                             return Ok((rendered, rendered, transfers));
                         }
                         if !deferred && job.cancelled.load(Ordering::Acquire) {
                             return Err("cancelled composition".into());
                         }
-                        timing.record_control(0, 0, transfers);
                         let Some(source) = job.images.buffers.source.as_ref() else {
                             // No video to combine and no timestamp pass. The host
                             // will consume the foreground on the same queue.
@@ -368,7 +370,7 @@ fn launch(source: Source, host: Host, cancelled: &impl Fn() -> bool) -> Result<S
                         }
                         let stage = effects.as_mut().ok_or("missing GPU stage")?;
                         let (w, h) = job.size;
-                        timing.record_control(sent_bytes, received_bytes, Transfers::default());
+                        timing.record_control(sent_bytes, received_bytes);
                         let source = job.images.buffers.source.as_ref().ok_or("missing parameter input")?;
                         timing.submit(|ts| stage.apply_with_timestamps(source, &job.images.buffers.output, w, h, &stack, ts))?;
                         Ok((received, Instant::now(), Transfers::default()))
@@ -632,6 +634,7 @@ impl Client {
         let start = Instant::now();
         self.jobs
             .try_send(Job {
+                enqueued: start,
                 preview,
                 tick,
                 revision,
