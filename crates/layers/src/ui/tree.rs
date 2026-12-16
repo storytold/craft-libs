@@ -17,7 +17,7 @@ use craft_ui::runtime::env::Label;
 use craft_ui::style::DataColor;
 
 use super::filter::{EffectKind, LayerFilter, SmartSource};
-use super::panel::MenuTarget;
+use super::panel::{MenuTarget, RowTransfer};
 
 /// The app's model of its layers, held in a [`Tracked`](craft_ui::contract::Tracked) the panel reads
 /// (`LayersPanel::new(&Tracked<T>)`). It is plain data, so every edit moves the tracked revision, which keys what
@@ -138,6 +138,15 @@ pub trait LayerTree: PlainData {
     fn accepts_mask_drop(&self, from: &Self::Id, part: LayerPart, to: &Self::Id) -> bool {
         let _ = from;
         !self.info(to).masks.iter().any(|mask| mask.part == part)
+    }
+
+    /// Whether the drop `transfer` would report may happen: Smart Filter rows of one layer (its Smart Filters row or some
+    /// of its filters), dragged out of that layer, moved or copied onto layer `transfer.to`. A layer that refuses shows
+    /// no marker and takes nothing. By default only a smart object takes them, as in the reference application; an app
+    /// whose drop converts the target to a smart object first (PhotoCraft, for a layer it can convert) answers for those
+    /// layers too. Effects rows are not asked about: every other layer takes them.
+    fn accepts_filter_drop(&self, transfer: &RowTransfer<Self::Id>) -> bool {
+        self.info(&transfer.to).kind == LayerKind::SmartObject
     }
 
     /// Whether the row menu opened at `target`, a layer row, ends with the Label Color submenu (the eye menu's

@@ -56,6 +56,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A `ThumbRow` with several `Order::Free` split thumbs presses the one nearest the pointer. Where two share a place
   they draw on one side of the tip each, and a press takes the one on its side.
 
+### craft-layers: the app chooses which layers take a Smart Filter drop
+
+- New `LayerTree::accepts_filter_drop(transfer)`, given the `RowTransfer` a drop of Smart Filter rows onto another
+  layer would report. Its default keeps the rule the panel had, that only a smart object takes them, so existing apps
+  are unchanged. An app whose drop converts the target to a smart object first answers `true` for the layers it can
+  convert, and the panel then shows the drop marker there and reports the `LayerDrop::Transfer`
+  (storytold/photocraft#12810).
+- Smart Filter rows released on the top half of their own layer's row now stay on that layer. That half means the gap
+  above the row, which handed them to the layer above when it took them.
+
 ### craft-i18n: upper case that keeps Georgian as written
 
 - New `to_display_upper`, `str::to_uppercase` with Georgian left as written, and `Folder::to_upper` uses it. Unicode maps
