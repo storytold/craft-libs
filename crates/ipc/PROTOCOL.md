@@ -137,7 +137,8 @@ did not survive the hand-off.
 | `spreadsheet-doc` | `path`: absolute path of the workbook file, optional `asset`: moniker (section 9), optional `sheet` and `range`: non-empty selector strings | Spreadsheets and linked tables (such as `.xlsx`, `.xls`, `.ods`, `.csv`, or an extracted temporary workbook). `asset` is optional so standalone workbooks without a producer document UUID can open. `sheet` and `range` are opaque to `craft-ipc` and validated by the receiving app. |
 
 An unknown `format` gets `payload_invalid`. A new `format` value is additive and needs no protocol
-bump. The server checks the shape of `payload` with `craft_ipc::payload::OpenPayload` before it
+bump (see section 8 for mixed-version rollout). The server checks the shape of `payload` with
+`craft_ipc::payload::OpenPayload` before it
 forwards `link.open` to the app. A missing `payload`, a `payload` that is not an object, a missing or
 unknown `format`, a missing field, a relative `path` or a bad `asset` moniker gets `payload_invalid`
 and the app never sees the request. `params` that is not an object stays `bad_params`. The server
@@ -242,6 +243,16 @@ Existing methods keep their current string `error` field.
 - `protocol` is an integer. A server serves any client version in `[min, max]`. New methods and new
   optional fields do not bump the version. Removing or changing the meaning of a field does.
 - Method names are never reused with a different meaning.
+- **Mixed-version rollout for new payload formats and asset kinds** (such as `spreadsheet-doc` and
+  `AssetKind` values `workbook`, `sheet`, `table`): an updated reader still accepts all older
+  payloads and `LinkRecord` values, so receivers can upgrade first with no compatibility break.
+  An older consumer running an earlier `craft-ipc` will reject `link.open` with
+  `payload_invalid` for `spreadsheet-doc` and will fail to deserialize a `LinkRecord` whose
+  closed `asset.kind` enum (`schemas/link-record.schema.json` / `craft_ipc::record::AssetKind`)
+  contains `workbook`, `sheet` or `table`. Before any producer starts emitting these values,
+  upgrade receiving apps first, or guard emission in the first app adoption PR with a
+  supported-receiver check (for example via `link.hello` `caps` / `app_version` or the target's
+  instance record `caps`) or a fallback to an existing format / `AssetKind`.
 
 ## 9. Asset identity: the moniker
 
