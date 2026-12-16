@@ -9,7 +9,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New `RasterDisplay::unfiltered`, off by default, so existing displays are unchanged. With it on, a source picture's
   textures are sampled nearest when shrunk as well as when magnified, at any zoom, with no mip levels: zoomed out,
   each screen pixel shows one document pixel instead of an average, so a black-and-white threshold preview stays black
-  and white. Turning it on or off reads the textures again once (storytold/photocraft#9831).
+  and white. This holds for a document no larger than the texture side; for a larger one the base texture is reduced,
+  a screen pixel shows one texel, and the source chooses what that texel holds for its block of document pixels, so
+  the preview stays black and white there only if the source does not average when it reads at the reduced factor.
+  Turning it on or off reads the textures again once (storytold/photocraft#9831).
 
 ### craft-i18n: upper case that keeps Georgian as written
 

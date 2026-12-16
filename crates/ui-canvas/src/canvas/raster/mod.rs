@@ -9,7 +9,8 @@
 //! pixels at 100 percent and the cost follows the window, not the document. A full-resolution texture is drawn sharp
 //! (nearest) at whole-number zooms and from 200 percent up, and filtered between them, as a GPU canvas samples
 //! (`sharp`); a mapped display's is always sharp, and a reduced texture is always filtered. An
-//! [`unfiltered`](RasterDisplay::unfiltered) display samples every texture nearest, magnified and shrunk, at any zoom.
+//! [`unfiltered`](RasterDisplay::unfiltered) display samples every texture of a source picture nearest, magnified and
+//! shrunk, at any zoom; a painted or provided picture's texture keeps the sampling its app gave it.
 //!
 //! Past the document's edge the display shows nothing, the source's pixels out to a larger region (a crop preview of
 //! layers past the canvas), or copies of the document around it (a pattern preview); see [`Extent`].
@@ -326,7 +327,7 @@ impl Outcome for RasterDisplayOutput {
 ///   between 1× and 2× off a whole number, the GPU canvas's rule, so a mirrored view an app draws here looks as its
 ///   unmirrored view on the GPU canvas does (`sharp`). A mapped display's full-resolution texture stays sharp at
 ///   any zoom. A texture whose sampling changes with the zoom is read again once, into the store of the new sampling.
-///   [`unfiltered`](Self::unfiltered) samples every texture nearest instead, at any zoom.
+///   [`unfiltered`](Self::unfiltered) samples every texture of a source picture nearest instead, at any zoom.
 /// - **Memory.** The textures live in `TextureStore`s per display id and sampling and go with the store's budget; a
 ///   detail texture of a plan no longer in use is dropped in the pass the plan changes.
 #[derive(crate::contract::Component, crate::contract::Props)]
