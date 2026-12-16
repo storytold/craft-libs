@@ -44,6 +44,7 @@ craft_ui::words! {
         error_count: count "eventLog.errorCount" = "{n} error" | "{n} errors";
         warning_count: count "eventLog.warningCount" = "{n} warning" | "{n} warnings";
         message_count: count "eventLog.messageCount" = "{n} message" | "{n} messages";
+        success_count: count "eventLog.successCount" = "{n} success" | "{n} successes";
     }
 }
 
