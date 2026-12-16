@@ -2113,6 +2113,82 @@ fn each_row_samples_the_preview_text_and_a_face_without_it_shows_its_name() {
     );
 }
 
+/// "אבגד הוז", Hebrew alef to zayin.
+const HEBREW_TEXT: &str = "\u{5D0}\u{5D1}\u{5D2}\u{5D3} \u{5D4}\u{5D5}\u{5D6}";
+
+/// A face named `family` with outlines for `!"#$%&` and the Hebrew letters alef to tav and no Latin letters, as a
+/// Hebrew-only face has: it draws neither the sample word nor its own name, and its `cmap` maps punctuation first.
+fn hebrew_face(family: &str) -> Vec<u8> {
+    use write_fonts::FontBuilder;
+    use write_fonts::read::tables::glyf::CurvePoint;
+    use write_fonts::tables::cmap::Cmap;
+    use write_fonts::tables::glyf::{Contour, GlyfLocaBuilder, Glyph, SimpleGlyph};
+    use write_fonts::tables::head::Head;
+    use write_fonts::tables::hhea::Hhea;
+    use write_fonts::tables::hmtx::{Hmtx, LongMetric};
+    use write_fonts::tables::maxp::Maxp;
+    use write_fonts::tables::name::{Name, NameRecord};
+    use write_fonts::tables::os2::Os2;
+    use write_fonts::types::{FWord, GlyphId, NameId};
+
+    let chars: Vec<char> = ('!'..='&').chain('\u{5D0}'..='\u{5EA}').collect();
+    let block = || {
+        let at = |x, y| CurvePoint { x, y, on_curve: true };
+        let mut simple =
+            SimpleGlyph { contours: vec![Contour::from(vec![at(50, 0), at(50, 600), at(450, 600), at(450, 0)])], ..SimpleGlyph::default() };
+        simple.recompute_bounding_box();
+        Glyph::Simple(simple)
+    };
+    let glyphs: Vec<Glyph> = std::iter::once(Glyph::Empty).chain(chars.iter().map(|_| block())).collect();
+    let mut outlines = GlyfLocaBuilder::new();
+    for g in &glyphs {
+        outlines.add_glyph(g).expect("a valid glyph");
+    }
+    let (glyf, loca, loca_format) = outlines.build();
+    let count = u16::try_from(glyphs.len()).expect("few glyphs");
+    let map = chars.iter().zip(1u32..).map(|(&c, g)| (c, GlyphId::new(g)));
+
+    let mut records = vec![
+        NameRecord::new(3, 1, 0x409, NameId::new(1), family.to_owned().into()),
+        NameRecord::new(3, 1, 0x409, NameId::new(2), "Regular".to_owned().into()),
+        NameRecord::new(3, 1, 0x409, NameId::new(4), format!("{family} Regular").into()),
+        NameRecord::new(3, 1, 0x409, NameId::new(6), format!("{}-Regular", family.replace(' ', "")).into()),
+    ];
+    records.sort_by_key(|r| r.name_id);
+    let mut builder = FontBuilder::new();
+    builder.add_table(&Name::new(records)).expect("name");
+    builder.add_table(&Os2 { us_weight_class: 400, us_width_class: 5, ..Default::default() }).expect("OS/2");
+    builder.add_table(&Head { units_per_em: 1000, index_to_loc_format: loca_format as i16, ..Default::default() }).expect("head");
+    builder
+        .add_table(&Hhea { ascender: FWord::new(800), descender: FWord::new(-200), number_of_h_metrics: count, ..Default::default() })
+        .expect("hhea");
+    builder.add_table(&Hmtx::new(vec![LongMetric::new(600, 50); usize::from(count)], Vec::new())).expect("hmtx");
+    builder.add_table(&Maxp::new(count)).expect("maxp");
+    builder.add_table(&Cmap::from_mappings(map).expect("a cmap")).expect("cmap");
+    builder.add_table(&glyf).expect("glyf");
+    builder.add_table(&loca).expect("loca");
+    builder.build()
+}
+
+/// A face that draws neither the sample word nor its name but draws Hebrew letters samples Hebrew letters in its row,
+/// not the punctuation its `cmap` maps first, while a Latin face keeps the sample word.
+#[trial]
+fn a_hebrew_face_without_latin_letters_samples_hebrew_letters() {
+    let hebrew = hebrew_face("Test Hebrew");
+    let catalog = catalog_of(&[INTER_REGULAR, &hebrew]);
+    let mut family = "Inter".to_owned();
+    let mut settings = FontPickerSettings::default();
+    let mut fx = Fixture::new(move |ui| {
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog).settings(Bind::bound(&mut settings)).show(ui);
+    });
+    fx.in_room(Room::Window);
+    fx.settle();
+    open(&mut fx);
+    assert!(fx.by_label("Inter: Sample").is_some(), "a face that draws the sample word shows it");
+    assert!(fx.by_label("Test Hebrew: !\"#$%&").is_none(), "the Hebrew face's sample is not its first mapped punctuation");
+    assert!(fx.by_label(&format!("Test Hebrew: {HEBREW_TEXT}")).is_some(), "the Hebrew face samples Hebrew letters");
+}
+
 /// The sample texts the host offers in the chips rigs: the selection's text first, then a fixed word.
 const SAMPLE_TEXTS: [(&str, &str, &str); 2] = [("selection", "Selected Text", "Hello"), ("word", "Word", "Abc")];
 
