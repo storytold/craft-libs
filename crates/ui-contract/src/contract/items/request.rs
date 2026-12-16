@@ -38,10 +38,11 @@ fn post<K: Send + Sync + 'static>(ctx: &Context, effect: &'static str, change: i
 /// next item step the lead moves to the item, the item is revealed and its rename field opens, as for the rename
 /// key. A request for a key the source lacks, for an item that is not shown (inside a closed group), or for a
 /// collection that cannot rename the item, is dropped and not retried; open the item's group first. A second
-/// request for the same collection replaces the first.
+/// request for the same collection replaces the first start and a pending cancel; a pending commit
+/// ([`commit_rename`]) stays and ends the open rename with its typed name before this one opens.
 pub fn request_rename<K: Clone + Send + Sync + 'static>(ctx: &Context, collection: Id, key: &K) {
     post::<K>(ctx, "request_rename", |requests| {
-        requests.retain(|(id, _)| *id != collection);
+        requests.retain(|(id, ask)| *id != collection || matches!(ask, Ask::Commit));
         requests.push((collection, Ask::Start(key.clone())));
     });
 }
@@ -57,8 +58,8 @@ pub fn cancel_rename<K: Clone + Send + Sync + 'static>(ctx: &Context, collection
 /// Ends the collection's open rename with the name typed in its field, as Enter does, at its next item step: before
 /// the step that ends a rename whose item is no longer shown without one. A host calls it before a change of its own
 /// that hides or replaces the renamed item, such as closing the group that holds it, so the typed name is kept. With
-/// no rename open, or a typed name that is the item's own, it does nothing. A start not taken yet stays and opens
-/// after the commit; a pending cancel is replaced.
+/// no rename open, or a typed name that is the item's own, it does nothing. A start asked before or after it in the
+/// same pass, not taken yet, stays and opens after the commit; a pending cancel is replaced.
 pub fn commit_rename<K: Clone + Send + Sync + 'static>(ctx: &Context, collection: Id) {
     post::<K>(ctx, "commit_rename", |requests| {
         requests.retain(|(id, ask)| *id != collection || matches!(ask, Ask::Start(_)));

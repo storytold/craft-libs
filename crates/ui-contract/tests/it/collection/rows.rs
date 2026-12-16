@@ -9,7 +9,7 @@ use craft_behavior::{
 use craft_keymap::Mods;
 use craft_ui::contract::{
     Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, EditResponse, Focus as _,
-    MeasureCx, PartsCx, Pointer as _, Props as _, Role, SelectMode, ShowCollection as _, cancel_rename, request_rename,
+    MeasureCx, PartsCx, Pointer as _, Props as _, Role, SelectMode, ShowCollection as _, cancel_rename, commit_rename, request_rename,
 };
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::style::StyleCx;
@@ -940,6 +940,38 @@ fn enter_on_an_untyped_rename_commits_only_a_proposed_draft() {
     };
     assert_eq!(renamed("proposed"), ["proposed"], "Enter accepts the proposed draft");
     assert!(renamed("b").is_empty(), "a draft equal to the row's text reports no commit");
+}
+
+/// Guards `request_rename` keeping a pending `commit_rename`: a host that commits the open rename and starts another
+/// in the same pass keeps the typed name, and the new rename opens after the commit.
+#[trial]
+fn a_commit_then_a_start_in_one_pass_keeps_the_typed_name() {
+    let (log, enter, words) = (Log::new(), Cell::new(false), Words::flat(&["a", "b", "c"]));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let list = Probe::new(SelectMode::Single).id_salt("list").renaming("proposed", &enter);
+            log.take(list.show_items(ui, &words, &mut |key, _| ProbeRow::new(*key, log)));
+        });
+    };
+    frames.idle(3, &mut show);
+    request_rename(&frames.ctx, log.id(), &1_usize);
+    frames.idle(3, &mut show);
+    commit_rename::<usize>(&frames.ctx, log.id());
+    request_rename(&frames.ctx, log.id(), &2_usize);
+    frames.idle(3, &mut show);
+    let renames: Vec<String> = log
+        .events
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            CollectionEvent::Rename(EditEvent::Begin { .. }) => Some("begin".to_owned()),
+            CollectionEvent::Rename(EditEvent::Commit { after, .. }) => Some(format!("commit {} {}", after.key, after.name)),
+            CollectionEvent::Rename(EditEvent::Cancel { .. }) => Some("cancel".to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(renames, ["begin", "commit 1 proposed", "begin"], "the first rename commits its name, then the second opens");
 }
 
 /// Shift+Enter in a rename field applies the name as a commit and the rename goes on, each Shift+Enter its own gesture;
