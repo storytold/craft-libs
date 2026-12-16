@@ -74,8 +74,8 @@ fn typed_pattern_angles_reach_a_turn_either_way_and_a_full_turn_stores_zero() {
 fn a_typed_full_turn_is_accepted_as_zero() {
     let (mut fixture, host) = rig(EffectKind::PatternOverlay, START);
     type_angle(&mut fixture, "360", Key::Enter);
-    let style = host.borrow_mut().take::<HostedLayerStyle>().and_then(|result| result.ok()).expect("Enter accepts an angle of a full turn");
-    assert_eq!(style.effect(EffectId(1)).and_then(|effect| effect.params.number("angle")), Some(0.0));
+    let answer = host.borrow_mut().take::<HostedLayerStyle>().and_then(|result| result.ok()).expect("Enter accepts an angle of a full turn");
+    assert_eq!(answer.style.effect(EffectId(1)).and_then(|effect| effect.params.number("angle")), Some(0.0));
 }
 
 /// Done when: a value past a turn either way is clamped to the turn, which is stored as 0 (the range alert for this field

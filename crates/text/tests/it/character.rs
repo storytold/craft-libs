@@ -533,6 +533,201 @@ fn the_digits_select_reports_the_picked_tag() {
     assert_eq!(picked, vec![CharacterChange::Digits("devanagari".to_owned())]);
 }
 
+/// The Character panel's OpenType buttons drawn in the latest frame, in the order of their row: the
+/// framework's eight first, then any the host contributes.
+fn opentype_row(fixture: &Fixture, names: &[&str]) -> Vec<(String, egui::Rect)> {
+    let tree = fixture.tree();
+    let mut buttons: Vec<(String, egui::Rect)> = tree
+        .keys()
+        .into_iter()
+        .filter(|key| tree.role_of(*key) == Some(craft_ui::contract::Role::BUTTON))
+        .filter_map(|key| {
+            let name = tree.name_of(key)?;
+            if names.contains(&name) { Some((name.to_owned(), tree.bounds_of(key)?)) } else { None }
+        })
+        .collect();
+    buttons.sort_by(|a, b| a.1.min.y.total_cmp(&b.1.min.y).then(a.1.min.x.total_cmp(&b.1.min.x)));
+    buttons
+}
+
+/// The eight framework OpenType rows and their state are what a host that contributes no rows draws.
+#[trial]
+fn a_host_that_contributes_no_opentype_rows_draws_the_framework_eight() {
+    use craft_behavior::Mixed;
+    use craft_text::ui::character::OPENTYPE_FEATURES;
+
+    let names = [
+        "Standard Ligatures",
+        "Contextual Alternates",
+        "Discretionary Ligatures",
+        "Swash",
+        "Stylistic Alternates",
+        "Titling Alternates",
+        "Ordinals",
+        "Fractions",
+    ];
+    let values = CharacterValues { opentype: vec!["liga", "salt"], ..CharacterValues::default() };
+    let mut fixture = Fixture::new(move |ui| {
+        CharacterControls::new("Character", &values, &[], &[]).show(ui);
+    });
+    fixture.room(vec2(800.0, 900.0)).settle();
+
+    let drawn = opentype_row(&fixture, &names);
+    assert_eq!(drawn.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), names.to_vec(), "the eight rows, in Photoshop's order");
+    let tree = fixture.tree();
+    for (name, tag) in names.iter().zip(OPENTYPE_FEATURES) {
+        let on = tag == "liga" || tag == "salt";
+        let key = tree.keys().into_iter().find(|key| tree.name_of(*key) == Some(name)).unwrap_or_else(|| panic!("{name} is drawn"));
+        assert_eq!(tree.toggled_of(key), Some(Mixed::Same(on)), "{name} shows the state of its tag {tag}");
+    }
+}
+
+/// A host contributes OpenType rows: they draw after the framework's eight, in the host's order, with
+/// the host's own state, and pressing one reports the change the HOST chose - not one the framework
+/// maps for it.
+#[trial]
+fn a_host_adds_opentype_rows_after_the_framework_eight() {
+    use craft_text::ui::character::{CharacterChange, OpenTypeRow};
+
+    let edits: std::rc::Rc<std::cell::RefCell<Vec<CharacterChange>>> = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = edits.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues { opentype: vec!["liga"], ..CharacterValues::default() };
+        let rows = vec![
+            OpenTypeRow::new("hkna", "Kana", "text")
+                .on(Some(false))
+                .change(|on| CharacterChange::Digits(if on { "devanagari".to_owned() } else { "western".to_owned() })),
+            OpenTypeRow::new("ital", "Roman Italics", "text_italic").on(Some(true)),
+        ];
+        let out = CharacterControls::new("Character", &values, &[], &[]).opentype_rows(&rows).show(ui);
+        sink.borrow_mut().extend(out.edits.into_iter().filter_map(|event| event.value().cloned()));
+    });
+    fixture.room(vec2(800.0, 900.0)).settle();
+
+    let framework = [
+        "Standard Ligatures",
+        "Contextual Alternates",
+        "Discretionary Ligatures",
+        "Swash",
+        "Stylistic Alternates",
+        "Titling Alternates",
+        "Ordinals",
+        "Fractions",
+    ];
+    let expected: Vec<&str> = framework.iter().copied().chain(["Kana", "Roman Italics"]).collect();
+    let drawn = opentype_row(&fixture, &expected);
+    assert_eq!(
+        drawn.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(),
+        expected,
+        "the host's rows come after the framework's, in the host's order"
+    );
+
+    let kana = fixture.by_label("Kana").expect("the host's Kana row is drawn");
+    fixture.click(&kana).settle();
+    assert_eq!(
+        *edits.borrow(),
+        vec![CharacterChange::Digits("devanagari".to_owned())],
+        "pressing the host's row reports the change the host's callback returned, not a framework OpenType change"
+    );
+}
+
+/// A host row whose state is mixed (None): what it draws, what AccessKit reports, and what its
+/// callback receives when pressed from the mixed state.
+#[trial]
+fn a_host_opentype_row_with_a_mixed_state_shows_mixed_and_presses_to_on() {
+    use craft_behavior::Mixed;
+    use craft_text::ui::character::{CharacterChange, OpenTypeRow};
+
+    let edits: std::rc::Rc<std::cell::RefCell<Vec<CharacterChange>>> = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = edits.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues::default();
+        let rows = vec![
+            OpenTypeRow::new("hkna", "Kana", "text")
+                .on(None)
+                .change(|on| CharacterChange::Digits(if on { "devanagari".to_owned() } else { "western".to_owned() })),
+        ];
+        let out = CharacterControls::new("Character", &values, &[], &[]).opentype_rows(&rows).show(ui);
+        sink.borrow_mut().extend(out.edits.iter().filter_map(|event| event.value().cloned()));
+    });
+    fixture.room(vec2(800.0, 900.0)).settle();
+
+    let row = fixture.by_label("Kana").expect("the host's mixed row is drawn");
+    let tree = fixture.tree();
+    let key = tree.keys().into_iter().find(|key| tree.name_of(*key) == Some("Kana")).expect("the host's row is in the tree");
+    assert!(!tree.is_disabled_key(key), "a mixed host row is enabled");
+    assert_eq!(tree.toggled_of(key), Some(Mixed::Mixed), "AccessKit reports the host row as mixed");
+    fixture.click(&row).settle();
+    assert_eq!(
+        *edits.borrow(),
+        vec![CharacterChange::Digits("devanagari".to_owned())],
+        "pressing the mixed host row reports one change: the callback gets on = true"
+    );
+}
+
+/// The keyboard arm of a host row: a greyed one reports nothing to Space, Enter or the AccessKit
+/// action, while an enabled one takes the same action.
+#[trial]
+fn a_disabled_host_opentype_row_takes_no_keyboard_or_access_action() {
+    use craft_text::ui::character::{CharacterChange, OpenTypeRow};
+    use craft_ui::testing::focus::AccessActionKind;
+    use egui::Key;
+
+    let edits: std::rc::Rc<std::cell::RefCell<Vec<CharacterChange>>> = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = edits.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues::default();
+        let rows = vec![
+            OpenTypeRow::new("hkna", "Kana", "text").on(Some(false)),
+            OpenTypeRow::new("palt", "Proportional Metrics", "text").on(Some(true)).disabled("Not available"),
+        ];
+        let out = CharacterControls::new("Character", &values, &[], &[]).opentype_rows(&rows).show(ui);
+        sink.borrow_mut().extend(out.edits.iter().filter_map(|event| event.value().cloned()));
+    });
+    fixture.room(vec2(800.0, 900.0)).settle();
+
+    let disabled = fixture.by_label("Proportional Metrics").expect("the disabled host row is drawn");
+    let tree = fixture.tree();
+    let disabled_key =
+        tree.keys().into_iter().find(|key| tree.name_of(*key) == Some("Proportional Metrics")).expect("the disabled row is in the tree");
+    fixture.access(AccessActionKind::Focus, &disabled).settle();
+    assert_eq!(fixture.tree().focused_key(), disabled_key, "the platform can move focus to the greyed row");
+    fixture.key(Key::Space, egui::Modifiers::NONE).settle();
+    fixture.key(Key::Enter, egui::Modifiers::NONE).settle();
+    fixture.access(AccessActionKind::Click, &disabled).settle();
+    assert_eq!(*edits.borrow(), [], "the greyed host row reports nothing to Space, Enter or the access action");
+
+    let kana = fixture.by_label("Kana").expect("the enabled host row is drawn");
+    fixture.access(AccessActionKind::Click, &kana).settle();
+    assert_eq!(*edits.borrow(), vec![CharacterChange::opentype("hkna", true)], "the enabled host row takes the same access action");
+}
+
+/// A host's row that is unavailable draws greyed with its own checked state and reports nothing when
+/// clicked.
+#[trial]
+fn a_disabled_host_opentype_row_shows_its_state_and_reports_nothing() {
+    use craft_behavior::Mixed;
+    use craft_text::ui::character::{CharacterChange, OpenTypeRow};
+
+    let edits: std::rc::Rc<std::cell::RefCell<Vec<CharacterChange>>> = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = edits.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues::default();
+        let rows = vec![OpenTypeRow::new("palt", "Proportional Metrics", "text").on(Some(true)).disabled("Not available")];
+        let out = CharacterControls::new("Character", &values, &[], &[]).opentype_rows(&rows).show(ui);
+        sink.borrow_mut().extend(out.edits.into_iter().filter_map(|event| event.value().cloned()));
+    });
+    fixture.room(vec2(800.0, 900.0)).settle();
+
+    let row = fixture.by_label("Proportional Metrics").expect("the host's row is drawn");
+    let tree = fixture.tree();
+    let key = tree.keys().into_iter().find(|key| tree.name_of(*key) == Some("Proportional Metrics")).expect("the host's row is in the tree");
+    assert!(tree.is_disabled_key(key), "the host's row is greyed");
+    assert_eq!(tree.toggled_of(key), Some(Mixed::Same(true)), "the host's row shows its checked state while greyed");
+    fixture.click(&row).settle();
+    assert_eq!(*edits.borrow(), [], "a greyed host row reports nothing");
+}
+
 /// Several layers with auto leading and different sizes: the leading is Auto, not mixed, so the leading field reads
 /// "(Auto)" while the size field reads Mixed, as it does over one size.
 #[trial]
@@ -875,4 +1070,303 @@ fn a_well_named_a_glyph_shows_no_colour_and_still_files_its_request() {
         assert_eq!(asked.len(), 1, "the click files one request either way: {glyph:?}");
         assert_eq!(asked[0].color.is_some(), glyph.is_none(), "a placeholder well's request carries no colour: {glyph:?}");
     }
+}
+
+/// A row of an open presets list: its name (a minus sign read as a hyphen), whether it is disabled, and where it is.
+struct PresetRow {
+    name: String,
+    disabled: bool,
+    rect: Rect,
+}
+
+/// The size edits the controls made, shared with the fixture that shows them.
+type SizeEdits = std::rc::Rc<std::cell::RefCell<Vec<f32>>>;
+
+/// Shows the Properties rows with `grouped` menus and, when given, the host's `editing` state, opens the presets list
+/// of the field `field` from the keyboard, and returns the fixture, the list's rows from top to bottom and the size
+/// edits made so far.
+fn open_presets(grouped: bool, editing: Option<bool>, field: &str) -> (Fixture, Vec<PresetRow>, SizeEdits) {
+    use craft_text::ui::character::CharacterChange;
+    use egui::{Key, Modifiers};
+
+    let sizes: SizeEdits = std::rc::Rc::default();
+    let sink = sizes.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let values =
+            CharacterValues { size: Some(12.0), leading: Some(Leading::Auto), kerning: Some(Kerning::Metrics), ..CharacterValues::default() };
+        let controls = CharacterControls::new("Character", &values, &[], &[]).rows(CharacterRows::PROPERTIES).grouped_menus(grouped);
+        let controls = match editing {
+            Some(editing) => controls.editing_text(editing),
+            None => controls,
+        };
+        let out = controls.show(ui);
+        sink.borrow_mut().extend(out.edits.iter().filter_map(|edit| match edit.value() {
+            Some(CharacterChange::Size(points)) => Some(*points),
+            _ => None,
+        }));
+    });
+    fixture.room(vec2(402.0, 1600.0)).settle();
+    let target = fixture.by_label(field).unwrap_or_else(|| panic!("the {field} field is shown"));
+    fixture.click(&target).key(Key::ArrowDown, Modifiers::ALT).settle();
+    let rows = preset_rows(&fixture);
+    assert!(!rows.is_empty(), "Alt+Down opens the {field} presets");
+    (fixture, rows, sizes)
+}
+
+/// The options shown, from top to bottom.
+fn preset_rows(fixture: &Fixture) -> Vec<PresetRow> {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::access::name;
+
+    let tree = fixture.tree();
+    let mut rows: Vec<PresetRow> = fixture
+        .by_role(Role::LIST_BOX_OPTION)
+        .into_iter()
+        .map(|row| PresetRow {
+            name: name(tree, row.node).unwrap_or_default().replace('\u{2212}', "-"),
+            disabled: tree.is_disabled_key(row.node),
+            rect: row.rect,
+        })
+        .collect();
+    rows.sort_by(|a, b| a.rect.top().total_cmp(&b.rect.top()));
+    rows
+}
+
+/// The names of `rows` in the groups a separator sets apart: a separator's room makes the gap between two rows wider
+/// than the gap between rows next to each other, the narrowest gap of the list.
+fn groups(rows: &[PresetRow]) -> Vec<Vec<String>> {
+    let gaps: Vec<f32> = rows.windows(2).map(|pair| pair[1].rect.top() - pair[0].rect.bottom()).collect();
+    let tight = gaps.iter().copied().fold(f32::INFINITY, f32::min);
+    let mut groups: Vec<Vec<String>> = vec![Vec::new()];
+    for (at, row) in rows.iter().enumerate() {
+        if at > 0 && gaps[at - 1] > tight + EDGE {
+            groups.push(Vec::new());
+        }
+        groups.last_mut().expect("a group is open").push(row.name.clone());
+    }
+    groups
+}
+
+/// photocraft#17961: with grouped menus the size list starts with a disabled Other row and a separator, then the sizes
+/// of the flat list in their order; a click on Other sets no size, and the leading list, which also lists the sizes,
+/// gets no Other row.
+#[trial]
+fn the_grouped_size_menu_starts_with_an_other_row_that_sets_no_size() {
+    let (_, flat, _) = open_presets(false, None, "Font size");
+    let flat_names: Vec<String> = flat.iter().map(|row| row.name.clone()).collect();
+    assert!(!flat_names.iter().any(|name| name == "Other"), "the flat size list has no Other row: {flat_names:?}");
+
+    let (mut fixture, grouped, sizes) = open_presets(true, None, "Font size");
+    let grouped_groups = groups(&grouped);
+    assert_eq!(grouped_groups.first().map(Vec::as_slice), Some(&["Other".to_owned()][..]), "Other heads the list alone: {grouped_groups:?}");
+    let after: Vec<String> = grouped_groups.iter().skip(1).flatten().cloned().collect();
+    assert_eq!(after, flat_names, "the sizes follow Other as the flat list has them");
+    assert!(grouped[0].disabled, "the Other row is disabled");
+    assert!(grouped.iter().skip(1).all(|row| !row.disabled), "every size stays enabled");
+
+    let other = grouped[0].rect;
+    fixture.click_at(other.center()).settle();
+    assert!(sizes.borrow().is_empty(), "a click on Other sets no size: {:?}", sizes.borrow());
+
+    let (_, leading, _) = open_presets(true, None, "Leading");
+    assert!(leading.iter().all(|row| row.name != "Other"), "the leading list gets no Other row");
+}
+
+/// photocraft#17961: with grouped menus the kerning list is Metrics and Optical, the negative values, 0, then the
+/// positive values, each group set off by a separator (the reference's measured list). The flat list keeps 0 first in
+/// one group.
+#[trial]
+fn the_grouped_kerning_menu_sets_0_apart_between_the_negative_and_positive_values() {
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|name| (*name).to_owned()).collect()
+    }
+    let negative = ["-100", "-75", "-50", "-25", "-10", "-5"];
+    let positive = ["5", "10", "25", "50", "75", "100", "200"];
+
+    let (_, grouped, _) = open_presets(true, Some(true), "Kerning");
+    let expected = vec![names(&["Metrics", "Optical"]), names(&negative), names(&["0"]), names(&positive)];
+    assert_eq!(groups(&grouped), expected, "the grouped kerning list");
+
+    let (_, flat, _) = open_presets(false, Some(true), "Kerning");
+    let flat_numbers: Vec<&str> = ["0"].into_iter().chain(negative).chain(positive).collect();
+    assert_eq!(groups(&flat), vec![names(&["Metrics", "Optical"]), names(&flat_numbers)], "the flat kerning list is unchanged");
+}
+
+/// photocraft#17961: while the host says its text is only selected, not edited, the kerning list's number rows are
+/// disabled and Metrics and Optical stay enabled; while it is edited, or the host does not say, every row is enabled.
+#[trial]
+fn the_kerning_numbers_are_disabled_only_while_the_text_is_not_edited() {
+    fn named(row: &PresetRow) -> bool {
+        row.name == "Metrics" || row.name == "Optical"
+    }
+    for grouped in [true, false] {
+        let (_, selected, _) = open_presets(grouped, Some(false), "Kerning");
+        assert_eq!(selected.iter().filter(|row| named(row)).count(), 2, "Metrics and Optical are listed (grouped {grouped})");
+        for row in &selected {
+            assert_eq!(row.disabled, !named(row), "{} while the text is only selected (grouped {grouped})", row.name);
+        }
+        for editing in [Some(true), None] {
+            let (_, rows, _) = open_presets(grouped, editing, "Kerning");
+            let disabled: Vec<&str> = rows.iter().filter(|row| row.disabled).map(|row| row.name.as_str()).collect();
+            assert!(disabled.is_empty(), "every row is enabled with editing {editing:?} (grouped {grouped}): {disabled:?}");
+        }
+    }
+}
+
+/// #21480 (PhotoCraft): the Character panel's colour well of a mixed colour, with the host's `QuestionOnWhite`, is a black
+/// question mark on white that still reads "Mixed" and files a request with no colour; a single colour keeps its colour
+/// well and shows no mark; controls that name no mark keep the shared mixed well. A dark theme, whose sunken well is not
+/// white, so the white face can only come from the mark.
+#[trial]
+fn the_panel_well_of_a_mixed_colour_named_the_question_on_white_is_black_on_white() {
+    use craft_theme::{Contrast, Mode, Rgba, Srgba};
+    use craft_ui::primitives::MixedMark;
+    use craft_ui::runtime::requests::ColorRequest;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let black = egui::Color32::from(Srgba::BLACK);
+    let cases = [(None, Some(MixedMark::QuestionOnWhite)), (Some(Rgba([51, 102, 153, 255])), Some(MixedMark::QuestionOnWhite)), (None, None)];
+    for (color, mark) in cases {
+        let asked: Rc<RefCell<Vec<ColorRequest>>> = Rc::default();
+        let sink = asked.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let values = CharacterValues { color, ..CharacterValues::default() };
+            let controls = CharacterControls::new("Character", &values, &[], &[]);
+            let controls = match mark {
+                Some(mark) => controls.mixed_mark(mark),
+                None => controls,
+            };
+            if let Some(request) = controls.show(ui).requests.take_color() {
+                sink.borrow_mut().push(request);
+            }
+        });
+        fixture.theme(Mode::Dark, Contrast::Standard);
+        fixture.room(vec2(402.0, 900.0)).settle();
+        let well = fixture.by_label("Text color").expect("the colour well is shown");
+        let value = fixture.tree().value_of(well.node).map(str::to_owned);
+        let (marks, on_white) = super::type_bar::well_face(&mut fixture, well.rect);
+        let marked_mixed = color.is_none() && mark.is_some();
+        if color.is_none() {
+            assert_eq!(value.as_deref(), Some("Mixed"), "a mixed well reads Mixed whatever its mark: {mark:?}");
+        } else {
+            assert!(value.as_deref().is_some_and(|value| value.starts_with('#')), "a single colour names its colour: {value:?}");
+        }
+        let expected = if marked_mixed { vec![black] } else { Vec::new() };
+        assert_eq!(marks, expected, "only the marked mixed well shows the question mark, in black: {color:?} {mark:?}");
+        assert_eq!(on_white, marked_mixed, "only the marked mixed well is white under the mark: {color:?} {mark:?}");
+        fixture.click(&well).idle(4);
+        let asked = asked.borrow();
+        assert_eq!(asked.len(), 1, "the click files one request: {color:?} {mark:?}");
+        assert_eq!(asked[0].color.is_some(), color.is_some(), "a mixed well's request carries no colour: {color:?} {mark:?}");
+    }
+}
+
+/// Why the host greys its Proportional Metrics button in the trials below.
+const PALT_REASON: &str = "Proportional Metrics is always on for this text";
+
+/// The East Asian OpenType buttons a host adds after the eight (storytold/photocraft#21404): Proportional Metrics shown
+/// on and greyed, Kana and Roman Italics pressed by the values' tags.
+fn east_asian_opentype_rows() -> Vec<craft_text::ui::character::OpenTypeRow> {
+    use craft_text::ui::character::OpenTypeRow;
+    vec![
+        OpenTypeRow::new("palt", "Proportional Metrics", "text").on(Some(true)).disabled(PALT_REASON),
+        OpenTypeRow::new("hkna", "Kana", "text"),
+        OpenTypeRow::new("ital", "Roman Italics", "text_italic"),
+    ]
+}
+
+/// The changes a fixture's controls reported, in order.
+type Changes = std::rc::Rc<std::cell::RefCell<Vec<craft_text::ui::character::CharacterChange>>>;
+
+/// Character controls with the host's East Asian OpenType buttons over text with Standard Ligatures and Kana on; the
+/// edits the controls report land in the returned list.
+fn character_with_host_opentype() -> (Fixture, Changes) {
+    use std::{cell::RefCell, rc::Rc};
+
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let sink = edits.clone();
+    let rows = east_asian_opentype_rows();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues { opentype: vec!["liga", "hkna"], ..CharacterValues::default() };
+        let output = CharacterControls::new("Character", &values, &[], &[]).opentype_rows(&rows).show(ui);
+        sink.borrow_mut().extend(output.edits.iter().filter_map(|edit| edit.value().cloned()));
+    });
+    fixture.room(vec2(402.0, 1000.0)).settle();
+    (fixture, edits)
+}
+
+/// The pressed state the accessibility tree reports for the control named `label`.
+fn toggled_state(fixture: &Fixture, label: &str) -> Option<craft_behavior::Mixed<bool>> {
+    let target = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
+    fixture.tree().toggled_of(target.node)
+}
+
+/// Whether `first` comes before `second` in reading order: on an earlier line of a wrapped row, or to its left on the
+/// same line.
+fn reads_before(first: Rect, second: Rect) -> bool {
+    let same_line = (first.center().y - second.center().y).abs() < first.height().min(second.height()) / 2.0;
+    if same_line { first.center().x < second.center().x } else { first.center().y < second.center().y }
+}
+
+#[trial]
+fn a_host_adds_opentype_buttons_after_the_eight_and_they_report_their_tag() {
+    use craft_behavior::Mixed;
+    use craft_text::ui::character::CharacterChange;
+
+    let (mut fixture, edits) = character_with_host_opentype();
+
+    let order = ["Standard Ligatures", "Fractions", "Proportional Metrics", "Kana", "Roman Italics"];
+    let rects: Vec<Rect> = order.iter().map(|label| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect).collect();
+    for (pair, labels) in rects.windows(2).zip(order.windows(2)) {
+        assert!(reads_before(pair[0], pair[1]), "{} comes before {}: {pair:?}", labels[0], labels[1]);
+    }
+
+    // A host button is pressed by its tag in the values, like the eight.
+    assert!(matches!(toggled_state(&fixture, "Standard Ligatures"), Some(Mixed::Same(true))), "liga is on in the values");
+    assert!(matches!(toggled_state(&fixture, "Fractions"), Some(Mixed::Same(false))), "frac is off in the values");
+    assert!(matches!(toggled_state(&fixture, "Kana"), Some(Mixed::Same(true))), "hkna is on in the values");
+    assert!(matches!(toggled_state(&fixture, "Roman Italics"), Some(Mixed::Same(false))), "ital is off in the values");
+
+    for label in ["Kana", "Roman Italics"] {
+        let target = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
+        assert!(!fixture.tree().is_disabled_key(target.node), "{label} takes input");
+        fixture.click(&target).settle();
+    }
+    let changes = edits.borrow().clone();
+    assert!(changes.contains(&CharacterChange::OpenType { tag: "hkna", on: false }), "a press turns the pressed Kana off: {changes:?}");
+    assert!(changes.contains(&CharacterChange::OpenType { tag: "ital", on: true }), "a press turns Roman Italics on: {changes:?}");
+}
+
+#[trial]
+fn a_disabled_host_opentype_button_keeps_its_state_takes_no_input_and_says_why() {
+    use craft_behavior::Mixed;
+    use craft_text::ui::character::CharacterChange;
+    use craft_ui::contract::tooltip::DELAY;
+    use craft_ui::testing::pointer::moved;
+
+    let (mut fixture, edits) = character_with_host_opentype();
+
+    let proportional = fixture.by_label("Proportional Metrics").expect("Proportional Metrics is shown");
+    assert!(fixture.tree().is_disabled_key(proportional.node), "the host greyed Proportional Metrics");
+    assert!(matches!(toggled_state(&fixture, "Proportional Metrics"), Some(Mixed::Same(true))), "it shows the host's state, not the values'");
+
+    fixture.click(&proportional).settle();
+    let refused = edits.borrow().clone();
+    assert!(
+        !refused.iter().any(|change| matches!(change, CharacterChange::OpenType { tag: "palt", .. })),
+        "a greyed button takes no click: {refused:?}"
+    );
+
+    // The same click reaches an enabled host button: the click above was refused, not lost.
+    let italics = fixture.by_label("Roman Italics").expect("Roman Italics is shown");
+    fixture.click(&italics).settle();
+    let changes = edits.borrow().clone();
+    assert!(changes.contains(&CharacterChange::OpenType { tag: "ital", on: true }), "an enabled host button reports its click: {changes:?}");
+
+    fixture.frame(vec![moved(proportional.center())]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+    assert!(texts.iter().any(|text| text.contains(PALT_REASON)), "the greyed button's tooltip says why: {texts:?}");
 }

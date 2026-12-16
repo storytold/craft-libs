@@ -26,7 +26,8 @@ use super::blending::{BlendingOp, settle_unlisted, with_current};
 use super::contour::{ContourAction, ContourField, ContourKey, ContourRequest, ContourSampler, contour_source};
 use super::labels::LayerStyleWords;
 use crate::layer_style::{
-    Contour, EffectField, EffectId, EffectInstance, EffectSpec, FieldKind, FieldUnit, LayerStyle, LayerStyleDraft, StyleParams, StyleValue,
+    Contour, EffectField, EffectId, EffectInstance, EffectSpec, FieldKind, FieldUnit, GradientOffsetDrag, LayerStyle, LayerStyleDraft, StyleParams,
+    StyleValue,
 };
 
 /// The angle field shows whole degrees.
@@ -118,6 +119,9 @@ pub(super) struct PageOutput {
 ///   the shared light angle.
 /// - `AngleRange`: as `Angle`, with the number field over the field's range (the dial keeps −180..=180); a value the
 ///   field commits as a full turn either way, ±360°, is stored as 0.
+/// - `GradientAngle`: the `Angle` row with a Reset Alignment `Button` right of the number field, always enabled; a click
+///   sets the `offset` point back to (0, 0) in one `Set`, and makes no edit when the shown point is there already (a
+///   value that is no finite point shows as the default, and a missing default as (0, 0)).
 /// - `Color`: a `Swatch`; a click or Space reports `pick_color`.
 /// - `Blend`: a `Select` over `blend_modes`; a value missing from the list shows as its key. The mode under the
 ///   pointer in the open list is proposed (an `Update`), as the keys' lead is, and closing the list without a pick
@@ -242,9 +246,14 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 }
             }
         }
-        FieldKind::Angle | FieldKind::AngleRange { .. } => {
+        FieldKind::Angle | FieldKind::AngleRange { .. } | FieldKind::GradientAngle { .. } => {
             // The dial keeps its own one turn; only the degree field takes the field's range.
             let (range, wide) = angle_field(&field.kind);
+            // Gradient Overlay's Angle row also carries Reset Alignment, for the point it names.
+            let reset_point = match &field.kind {
+                FieldKind::GradientAngle { offset } => Some(offset.as_ref()),
+                _ => None,
+            };
             let value = shown.number(key).unwrap_or(0.0);
             // The dial reports the same direction within its own half turn either way (a stored 270 as −90).
             let pointed = half_turn(value);
@@ -260,13 +269,16 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                                 .range(range.clone())
                                 .id_salt("field")
                                 .show(ui);
-                            (dial, number)
+                            // Right of the degree field on the same row, enabled whatever the other values are.
+                            let reset =
+                                reset_point.is_some() && clicked(&Button::new(words.reset_alignment.clone()).id_salt("resetAlignment").show(ui));
+                            (dial, number, reset)
                         })
                         .inner
                 })
                 .inner
                 .flatten();
-            if let Some((dial, number)) = edits {
+            if let Some((dial, number, reset)) = edits {
                 let dial = dial_from_stored(ui, dial, pointed, value);
                 push_edit(&mut out.edit, style_edit(&dial, input.style, |v| param(StyleValue::Number(*v))));
                 if let Some(alert) = number.out_of_range {
@@ -274,6 +286,21 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 }
                 let typed = typed_angle(number.edit.map(|v| v.unwrap_or(value)), wide);
                 push_edit(&mut out.edit, style_edit(&typed, input.style, |v| param(StyleValue::Number(*v))));
+                // Reset Alignment centres the point and leaves every other value alone. A point the page shows at the
+                // centre already (stored there, or absent over a centred default) has nothing to reset, so the click
+                // writes nothing, not even the default into a sparse instance.
+                let off_centre = reset_point.filter(|point| {
+                    // The point as the drag on the image reads it: a value that is no finite point shows as the default.
+                    let default = match input.spec.defaults.get(point) {
+                        Some(StyleValue::Point(at)) => *at,
+                        _ => [0.0, 0.0],
+                    };
+                    reset && GradientOffsetDrag::shown(input.instance.params.get(point), default) != [0.0, 0.0]
+                });
+                if let Some(point) = off_centre {
+                    let op = StyleOp::Param { id, key: point.to_owned(), value: StyleValue::Point([0.0, 0.0]) };
+                    push_edit(&mut out.edit, set_edit(input.style, &op, words.reset_alignment.as_str()));
+                }
             }
         }
         FieldKind::Color => {
@@ -526,7 +553,9 @@ fn dial_from_stored(ui: &Ui, mut dial: EditResponse<f64>, pointed: f64, stored: 
 fn first_invalid<'s>(spec: &'s EffectSpec, params: &StyleParams) -> Option<&'s EffectField> {
     let wrong = |key: &str, ok: fn(&StyleValue) -> bool| params.get(key).is_some_and(|v| !ok(v));
     spec.fields.iter().find(|field| match &field.kind {
-        FieldKind::Slider { .. } | FieldKind::Angle | FieldKind::AngleRange { .. } => wrong(&field.key, |v| matches!(v, StyleValue::Number(_))),
+        FieldKind::Slider { .. } | FieldKind::Angle | FieldKind::AngleRange { .. } | FieldKind::GradientAngle { .. } => {
+            wrong(&field.key, |v| matches!(v, StyleValue::Number(_)))
+        }
         FieldKind::Check => wrong(&field.key, |v| matches!(v, StyleValue::Bool(_))),
         FieldKind::Color => wrong(&field.key, |v| matches!(v, StyleValue::Color(_))),
         FieldKind::Gradient => wrong(&field.key, |v| matches!(v, StyleValue::Gradient(_))),
