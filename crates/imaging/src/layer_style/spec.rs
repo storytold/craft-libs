@@ -106,10 +106,11 @@ pub struct EffectSpec {
     pub fields: Vec<EffectField>,
     /// The values a new instance starts from.
     pub defaults: StyleParams,
-    /// The most instances the dialog adds to a layer: at this count every `+` of the kind is
-    /// greyed and [`LayerStyleDraft::try_add_instance`](super::LayerStyleDraft::try_add_instance)
-    /// adds none. `None` sets no limit. A style that already holds more keeps them all; only adding
-    /// stops.
+    /// The most instances of the kind the dialog adds to a layer: at this count
+    /// [`LayerStyleDraft::try_add_instance`](super::LayerStyleDraft::try_add_instance) adds none
+    /// and, for a kind that takes several, every `+` of the kind and its fx menu entry are greyed
+    /// (a kind that takes one has no `+`, and its fx menu entry stays live). `None` sets no limit.
+    /// A style that already holds more (from a file) keeps them all; only adding stops.
     pub max_instances: Option<usize>,
 }
 
@@ -179,8 +180,8 @@ impl EffectSpec {
     ///   contour; invert Invert. Defaults: Multiply, #000000, 50, 19, 11, 14, Linear, antiAlias
     ///   true, invert true.
     ///
-    /// Drop Shadow has `max_instances` 10, as Photoshop's dialog adds no eleventh; the other
-    /// kinds have none.
+    /// Drop Shadow has `max_instances` 10, as Photoshop's dialog adds no eleventh, and Stroke has 10,
+    /// as the reference dialog adds no eleventh Stroke (photocraft#15004); the other kinds have none.
     ///
     /// The defaults name blend modes by Photoshop's English names (`"Multiply"`, `"Screen"`,
     /// `"Normal"`), as PhotoCraft's engine stores them; a host whose `BlendChoice` keys differ
@@ -471,8 +472,9 @@ impl EffectSpec {
             ),
         };
         let defaults = StyleParams(defaults.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
-        // Photoshop's dialog adds at most ten Drop Shadows (photocraft#14891).
-        let max_instances = (kind == EffectKind::DropShadow).then_some(10);
+        // Photoshop's dialog adds at most ten Drop Shadows (photocraft#14891), and the reference dialog at most ten
+        // Strokes (photocraft#15004).
+        let max_instances = matches!(kind, EffectKind::DropShadow | EffectKind::Stroke).then_some(10);
         EffectSpec { kind, label: Cow::Borrowed(label), fields, defaults, max_instances }
     }
 

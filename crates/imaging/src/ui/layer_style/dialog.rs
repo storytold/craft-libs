@@ -459,15 +459,16 @@ impl Work {
             self.next.style = style.clone();
         }
         let before = self.next.style.clone();
-        // The dialog's add: the spec's defaults, refused at its `max_instances`; a kind without a spec adds with no
-        // defaults and no limit.
+        // The dialog's add: the spec's defaults, refused at the spec's `max_instances`; a kind without a spec adds with
+        // no defaults and no limit, as before.
         let add = |draft: &mut LayerStyleDraft, kind: EffectKind| match specs.iter().find(|spec| spec.kind == kind) {
-            Some(spec) => {
-                draft.try_add_instance(spec);
-            }
-            None => {
-                draft.add_instance(kind, &StyleParams::default());
-            }
+            Some(spec) => draft.try_add_instance(spec),
+            None => Some(draft.add_instance(kind, &StyleParams::default())),
+        };
+        // A copy is one more instance of its kind, so it stops at the same limit. The list already greys the `+` there;
+        // this keeps any other path from passing it.
+        let may_copy = |draft: &LayerStyleDraft, id: EffectId| {
+            draft.style.effect(id).and_then(|effect| specs.iter().find(|spec| spec.kind == effect.kind)).is_none_or(|spec| draft.can_add(spec))
         };
         for action in actions {
             match action {
@@ -487,18 +488,16 @@ impl Work {
                         _ => {}
                     }
                 }
-                ListAction::Add(kind) => add(&mut self.next, kind),
+                ListAction::Add(kind) => {
+                    add(&mut self.next, kind);
+                }
                 ListAction::Copy(id) => {
-                    // A copy is one more instance of its kind, so it stops at the spec's `max_instances` too.
-                    let spec = self.next.style.effect(id).and_then(|effect| specs.iter().find(|spec| spec.kind == effect.kind));
-                    if spec.is_none_or(|spec| self.next.can_add(spec)) {
+                    if may_copy(&self.next, id) {
                         self.next.copy_instance(id);
                     }
                 }
                 ListAction::AddCopy(id) => {
-                    // The same limit for a copy the `+` on a selected Drop Shadow adds.
-                    let spec = self.next.style.effect(id).and_then(|effect| specs.iter().find(|spec| spec.kind == effect.kind));
-                    if spec.is_none_or(|spec| self.next.can_add(spec)) {
+                    if may_copy(&self.next, id) {
                         self.next.add_copy(id);
                     }
                 }
