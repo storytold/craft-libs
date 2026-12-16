@@ -844,6 +844,16 @@ impl Component for MenuItem<'_> {
                 cx.memory::<Rest>().opened = true;
             }
             self.opens = asked || (enabled && forward) || pointed;
+            // A click or a typed letter lands on the row as a pointer resting on it does: it becomes the level's active
+            // row and takes the focus, so the lead of a row the keyboard focused before does not shut the submenu.
+            if asked {
+                if level.activate_row(cx.id) {
+                    frame::request_repaint(&ctx);
+                }
+                if !focused {
+                    cx.request_focus(crate::runtime::focus::FocusRequest::Take);
+                }
+            }
             if self.opens {
                 let replaces_sibling = level.sibling_submenu_open(cx.id);
                 if level.open_submenu(cx.id) {

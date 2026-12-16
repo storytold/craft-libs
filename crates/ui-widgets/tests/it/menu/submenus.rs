@@ -62,6 +62,40 @@ fn a_click_on_a_submenu_row_leaves_its_submenu_open() {
     }
 }
 
+/// A script's click on a submenu row while the keyboard holds the focus on another row (a menu opened by key focuses its
+/// first row) opens the submenu and keeps it open in the frames after: the row becomes the level's active row and
+/// takes the focus, as a pointer resting on it does. Guards against a submenu that the focused first row's lead shut
+/// on the next frame (LoopCraft journeys 2 and 18).
+#[trial]
+fn a_script_click_on_a_later_submenu_row_keeps_its_submenu_open_with_focus_on_the_first_row() {
+    use craft_host::target::Os;
+    use craft_ui::menu::bar::{MenuBar, MenuTitle};
+    use craft_ui::testing::focus::AccessActionKind;
+    use egui::{Key, Modifiers};
+    let first = Rc::new(Cell::new(None));
+    let shown = first.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = shown.clone();
+        let titles = vec![MenuTitle::new("&File", move |ui| {
+            shown.set(Some(MenuItem::new("New").show(ui).response.id));
+            Menu::submenu_row(ui, "Recent", |ui, _| {
+                MenuItem::new("Report.txt").show(ui);
+            });
+        })];
+        MenuBar::new("Main menu", titles).show(ui);
+    });
+    fixture.os(Os::Linux);
+    fixture.settle();
+    fixture.key(Key::F10, Modifiers::NONE).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(fixture.focused_stop().map(|(id, _)| id), first.get(), "the menu opened by key focuses its first row");
+    let recent = fixture.by_label("Recent").expect("the menu is open");
+    fixture.access(AccessActionKind::Click, &recent).settle();
+    fixture.idle(3);
+    let report = fixture.by_label("Report.txt").expect("the submenu stays open in the frames after the click");
+    assert!(report.rect.is_positive(), "the submenu's row is on screen: {report:?}");
+}
+
 #[trial]
 fn a_submenu_remains_clickable_when_its_parent_fills_the_window_width() {
     let picked = Rc::new(Cell::new(false));

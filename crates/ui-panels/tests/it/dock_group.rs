@@ -118,7 +118,8 @@ fn the_panel_menu_button_stands_level_with_pill_block_and_underlined_tabs() {
 }
 
 // A titled group shows the shown panel's name as a heading with its count and a close button, not a tab strip: the
-// panel's name is not cut to a tab's width, and the close button closes the shown panel.
+// panel's name is not cut to a tab's width, and the close button closes the shown panel. Each title is a tab (L-224),
+// the shown panel's the group's stop (L-233).
 #[trial]
 fn a_titled_group_shows_the_panel_title_and_a_close_button_instead_of_tabs() {
     let closed = Rc::new(Cell::new(false));
@@ -138,12 +139,14 @@ fn a_titled_group_shows_the_panel_title_and_a_close_button_instead_of_tabs() {
     });
     fixture.settle();
     let title = fixture
-        .by_role(craft_ui::contract::Role::LABEL)
+        .by_role(craft_ui::contract::Role::TAB)
         .into_iter()
         .find(|node| fixture.tree().name_of(node.node) == Some("Accessibility Checker"))
         .expect("the title shows whole");
     assert!(title.rect.left() > 10.0, "the title clears the panel edge");
-    assert!(fixture.by_label("Pages").is_none(), "no tab for the other panel");
+    // The other panel's title is a tab after the shown panel's (L-224), not a strip's tab cut to a tab's width.
+    let other = fixture.by_label("Pages").expect("the other panel's title shows");
+    assert!(other.rect.left() >= title.rect.right(), "the other panel's title follows the shown panel's whole title");
     let Some(close) = fixture.by_label("Close Accessibility Checker") else { panic!("a close button shows") };
     fixture.click(&close).settle();
     assert!(closed.get(), "it closes the shown panel");

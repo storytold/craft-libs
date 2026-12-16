@@ -596,7 +596,7 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
 
     /// The group takes key focus in this pass, as a press on its body gives it: its tab row's stop takes it while the
     /// row runs, so the keys of the next pass route through the group; a titled header, which has no tab row, focuses
-    /// its drag band. A request of the pass.
+    /// the shown panel's title. A request of the pass.
     #[must_use]
     pub fn take_focus(self) -> Self {
         DockGroup { take_focus: true, ..self }
@@ -719,8 +719,10 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         // The band takes what the slot leaves past the panel menu button, which a narrowed header takes from the band.
         let width = (slot.width() - self.menu_room(cx)).clamp(0.0, self.band_widths(cx.tokens).0);
         let (band, rest) = flow.take_start(width);
-        let sense = if self.movable { Sense::CLICK | Sense::DRAG | Sense::FOCUS } else { Sense::CLICK | Sense::FOCUS };
-        let _ = cx.header_part(HeaderEdge::End, GRIP, band).sense(sense).focusable();
+        let sense = if self.movable { Sense::CLICK | Sense::DRAG } else { Sense::CLICK };
+        let grip = cx.header_part(HeaderEdge::End, GRIP, band);
+        // A titled header's stop is the shown panel's title (`TitleTab`): its band only drags.
+        let _ = if self.titled { grip.sense(sense) } else { grip.sense(sense | Sense::FOCUS).focusable() };
         if self.shows_menu_button() {
             // An icon button is square: its side is the slot's room past the band and the gap.
             let side = (slot.width() - width - self.menu_gap(cx.tokens)).max(0.0);
@@ -843,10 +845,6 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
                 cx.core.memory.shown::<MenuAt>(sub(cx.core.id, MENU_AT)).0 = Some(at);
                 popup.open(cx);
             }
-        }
-        // A titled header has no tab row: its drag band is the group's stop.
-        if self.take_focus && self.titled && cx.part_if_declared(GRIP).is_some() {
-            focus::request(&cx.core.ctx, FocusTarget::Part(cx.core.id, GRIP.into()));
         }
         if let Some(grip) = cx.part_if_declared(GRIP).map(|grip| grip.press) {
             self.reported.toggle_minimized |= grip.double_pressed();
@@ -996,7 +994,8 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                 if titled && let Some(panel) = shown {
                     let (keys, words) = (self.tab_keys(), cx.words::<DockWords>());
                     let count = self.panels.as_slice().len();
-                    if title_tab(ui, panel, SetPosition::new(0).of(count), &keys, &words) {
+                    let stop = TitleStop::Shown { take_focus: self.take_focus };
+                    if title_tab(ui, panel, stop, SetPosition::new(0).of(count), &keys, &words) {
                         sent.push(TabEvent::Picked(panel.key));
                     }
                     if let Some(document) = panel.documents.iter().find(|document| document.shown) {
@@ -1007,7 +1006,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                         Text::new(count).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
                     }
                     for (at, other) in self.panels.as_slice().iter().filter(|other| other.key != panel.key).enumerate() {
-                        if title_tab(ui, other, SetPosition::new(at + 1).of(count), &keys, &words) {
+                        if title_tab(ui, other, TitleStop::Behind, SetPosition::new(at + 1).of(count), &keys, &words) {
                             sent.push(TabEvent::Picked(other.key));
                         }
                     }
@@ -1345,17 +1344,30 @@ fn strip_tab<'t>(
 }
 
 /// Shows `panel`'s title in a titled header as its tab at `position` among the group's titles (the shown panel's
-/// first), keyed with the host's tab key (`keys`) and saying what a click does. Returns whether it was clicked.
-fn title_tab(ui: &mut Ui, panel: &PanelTitle, position: SetPosition, keys: &[(PanelKey, Arc<str>)], words: &DockWords) -> bool {
-    let tab = TitleTab { common: Common::new(), position }
+/// first, the group's stop), keyed with the host's tab key (`keys`) and saying what a click does. Returns whether it was
+/// clicked.
+fn title_tab(ui: &mut Ui, panel: &PanelTitle, stop: TitleStop, position: SetPosition, keys: &[(PanelKey, Arc<str>)], words: &DockWords) -> bool {
+    let shown = matches!(stop, TitleStop::Shown { .. });
+    let tab = TitleTab { common: Common::new(), position, stop: shown }
         .label(panel.title.clone())
-        .selected(position.index == 0)
+        .selected(shown)
         .tooltip(words.panel_tab.fill(&[("panel", panel.title.as_str())]));
     let tab = match keys.iter().find(|(keyed, _)| *keyed == panel.key) {
         Some((_, key)) => tab.automation_key(key.clone()),
         None => tab,
     };
+    let tab = if matches!(stop, TitleStop::Shown { take_focus: true }) { tab.request_focus(FocusRequest::Take) } else { tab };
     crate::contract::clicked(&tab.show(ui))
+}
+
+/// Whether a title in a titled header is the group's stop.
+#[derive(Clone, Copy)]
+enum TitleStop {
+    /// The shown panel's title: the group's stop, which takes key focus in this pass when the group does
+    /// ([`DockGroup::take_focus`]).
+    Shown { take_focus: bool },
+    /// The title of a panel behind it: a click picks it, and it is no stop.
+    Behind,
 }
 
 /// The style of a titled header's panel title: the shown panel's ink and the other members'.
@@ -1369,8 +1381,9 @@ struct TitleTabStyle {
 }
 
 /// A member panel's title in a titled group's header ([`DockGroup::titled`]): its name in the title type, the shown
-/// panel's in the text colour and the others' muted, a tab that a click picks. It is no Tab stop: the header's drag
-/// band is the group's stop, and F6 lands there. Shown only by `DockGroup`.
+/// panel's in the text colour and the others' muted, a tab that a click picks. The shown panel's title is the group's
+/// stop, where F6 and Ctrl+F6 land; the others are no stops, and the header's drag band only drags. Shown only by
+/// `DockGroup`.
 #[derive(crate::contract::Component)]
 #[component(unregistered)]
 struct TitleTab {
@@ -1378,6 +1391,8 @@ struct TitleTab {
     common: Common,
     /// Its place among the group's titles, which it reports as a tab does.
     position: SetPosition,
+    /// It is the group's stop: the shown panel's title.
+    stop: bool,
 }
 
 /// A title's run: one line in the title type.
@@ -1388,7 +1403,6 @@ fn title_run(title: &str) -> TextRun<'_> {
 impl Component for TitleTab {
     const ROLE: Role = Role::TAB;
     const PARTS: bool = false;
-    const STOPS: bool = false;
     const OVERLAYS: bool = false;
     type Style = TitleTabStyle;
     type Output = Response;
@@ -1403,7 +1417,7 @@ impl Component for TitleTab {
     }
 
     fn sense(&self) -> Sense {
-        Sense::CLICK
+        if self.stop { Sense::CLICK | Sense::FOCUS } else { Sense::CLICK }
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
