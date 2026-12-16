@@ -608,7 +608,7 @@ fn undocumented_property_46_stays_ordered_and_opaque() {
         property(&mut extra, 46, &[5, 4]);
         bytes.splice(end..end, extra);
         let record = read(&bytes, 26).record;
-        assert!(!record.clip, "the compatibility default is not source clip evidence");
+        assert_eq!(record.clip, None, "opaque bytes cannot establish clipping");
         assert!(record.errors.is_empty(), "unknown payloads are not boolean-validated");
         assert_eq!(record.unknown_properties.iter().map(|p| p.kind).collect::<Vec<_>>(), [9876, 46, 46]);
         assert_eq!(record.unknown_properties[1].bytes, payload);

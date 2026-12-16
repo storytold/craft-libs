@@ -63,8 +63,8 @@ within caller budgets; the role/transfer provenance limits still apply.
 
 Property 46 and the GimpConfig colour-tuple interpretation lack the permitted
 source evidence requested in review. Property 46 therefore stays opaque in
-`unknown_properties`; the legacy `clip` field remains its false default, not
-source evidence. Configuration strings no longer gain binary roles based on
+`unknown_properties`. `StoredEffect::clip` is `None` because the reader has
+no evidence to determine whether clipping is on or off. Configuration strings no longer gain binary roles based on
 tuple positions: their raw syntax and decoded octets remain available through
 the generic representation. The existing synthetic tests are not independent
 conformance proof. See [PROVENANCE.md](PROVENANCE.md) before treating
