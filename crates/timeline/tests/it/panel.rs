@@ -605,14 +605,14 @@ impl Panel {
             .unwrap_or_else(|| panic!("no row named {name}"))
     }
 
-    /// The ruler: the slider named Overview.
+    /// The ruler: the slider named Time ruler.
     fn ruler(&self) -> Target {
         let tree = self.fixture.tree();
         self.fixture
             .by_role(Role::SLIDER)
             .into_iter()
-            .find(|target| tree.name_of(target.node) == Some("Overview"))
-            .expect("the ruler is a slider named Overview")
+            .find(|target| tree.name_of(target.node) == Some("Time ruler"))
+            .expect("the ruler is a slider named Time ruler")
     }
 
     /// The node whose name contains `name` and which lies inside `row`.
