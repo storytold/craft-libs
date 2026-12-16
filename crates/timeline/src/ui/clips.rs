@@ -484,7 +484,7 @@ pub struct ClipLook {
     /// The clip's name; the disabled state is a disabled clip's.
     name: Stateful<StyleColor>,
     /// The body of a clip in a [`ClipFill::Neutral`] lane.
-    neutral: StyleColor,
+    pub(super) neutral: StyleColor,
     /// The name of a clip in a [`ClipFill::Neutral`] lane; the disabled state is a disabled clip's.
     neutral_name: Stateful<StyleColor>,
     /// The body of an unlabelled clip in a [`ClipFill::Caption`] lane, and of a selected one.
