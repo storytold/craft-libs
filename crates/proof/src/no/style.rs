@@ -25,9 +25,17 @@ fn capitalized(w: &str) -> String {
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
-/// `fixed` in the case of `original`'s first letter.
+/// `fixed` in the case of `original`: all capitals when it is a word of capitals (`DEADLINE`),
+/// else its first letter's case.
 fn same_case(original: &str, fixed: &str) -> String {
-    if original.chars().next().is_some_and(char::is_uppercase) { capitalized(fixed) } else { fixed.to_string() }
+    let mut letters = original.chars().filter(|c| c.is_alphabetic());
+    if original.chars().filter(|c| c.is_alphabetic()).count() > 1 && letters.all(char::is_uppercase) {
+        fixed.to_uppercase()
+    } else if original.chars().next().is_some_and(char::is_uppercase) {
+        capitalized(fixed)
+    } else {
+        fixed.to_string()
+    }
 }
 
 /// English loanwords with one established Norwegian alternative, compared ignoring case. Only
@@ -105,6 +113,12 @@ mod tests {
         for text in ["Send meg en e-post i dag.", "Dette er NASA sitt prosjekt.", "Emily kommer i dag."] {
             assert!(marks(text, nb()).is_empty(), "{text:?}: {:?}", marks(text, nb()));
         }
+    }
+
+    #[test]
+    fn an_all_capitals_anglicism_gets_an_all_capitals_alternative() {
+        assert!(fixes("SEND EMAIL TIL OSS", nb(), "EMAIL", "E-POST"));
+        assert!(fixes("DEADLINE er i dag.", nb(), "DEADLINE", "FRIST"));
     }
 
     #[test]

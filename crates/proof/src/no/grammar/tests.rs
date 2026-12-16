@@ -1184,8 +1184,8 @@ fn a_possessive_after_a_sentence_end_takes_its_own_noun() {
 
 #[test]
 fn a_possessive_before_its_noun_across_more_spaces_than_one_is_left_alone() {
-    let found = marks_with_dict("Han kastet min  ball.", nb());
-    assert!(found.iter().all(|(c, _)| c != "min"), "{found:?}");
+    let found = marks_with_dict("Jeg tok bilen mitt  ball.", nb());
+    assert!(found.iter().all(|(c, _)| c != "mitt"), "{found:?}");
 }
 
 #[test]
