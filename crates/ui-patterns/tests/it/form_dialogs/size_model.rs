@@ -162,15 +162,18 @@ fn resample_off() {
 /// scales the other from its whole pixels.
 #[trial]
 fn a_typed_percentage_scales_both_sides_by_itself() {
-    for width in [true, false] {
-        let mut size = LinkedSize::new(PixelSize::new(100, 10_000));
-        assert!(size.set_unit(UnitKind::Percent));
-        if width {
-            size.set_width(1.5);
-        } else {
-            size.set_height(1.5);
+    // 1.5 % of 100 x 10000 is 1.5 x 150; 89 % of 11 x 50 is 9.79 x 44.5, a half pixel on the side not typed.
+    for (opening, percent, want) in [((100, 10_000), 1.5, (2, 150)), ((11, 50), 89.0, (10, 45))] {
+        for width in [true, false] {
+            let mut size = LinkedSize::new(PixelSize::new(opening.0, opening.1));
+            assert!(size.set_unit(UnitKind::Percent));
+            if width {
+                size.set_width(percent);
+            } else {
+                size.set_height(percent);
+            }
+            assert_eq!(pixels(&size), want, "{percent} % of {opening:?} typed into the {}", if width { "width" } else { "height" });
         }
-        assert_eq!(pixels(&size), (2, 150), "1.5 % typed into the {}", if width { "width" } else { "height" });
     }
     let mut size = LinkedSize::new(PixelSize::new(100, 10_000));
     size.set_width(2.0);
