@@ -94,6 +94,56 @@ pub(crate) struct ScopeRec {
     /// For a layer's scope: whether this is its first pass since the layer appeared, as the layer's memory says;
     /// none for other scopes, which are new after a gap of a frame.
     pub(crate) entering: Option<bool>,
+    /// For a pane: the windows it holds, one shown at a time (`pane_windows`). A replay of the pane keeps them.
+    pub(crate) windows: Option<Arc<PaneWindows>>,
+}
+
+/// One of the windows a pane holds (`pane_windows`): its owner's key for it, and its name, which the window cycle
+/// announces when it lands there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaneWindow {
+    /// The owner's key of the window, which `take_brought` gives back.
+    pub key: u64,
+    /// The window's name.
+    pub label: Arc<str>,
+}
+
+/// The windows a pane holds, in the window cycle's order, and the one it shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PaneWindows {
+    pub(crate) owner: Id,
+    pub(crate) windows: Vec<PaneWindow>,
+    pub(crate) shown: u64,
+}
+
+/// Declares the windows the innermost open pane holds, one shown at a time (a dock group's panels, or a floating window's),
+/// with `shown` the key of the one it shows. F6 lands on the pane as before; the window cycle (`window.nextToolWindow`
+/// with no tool window open) visits each of its windows in turn, a covered one included: landing on one asks `owner` to
+/// bring it to the front (`take_brought`), and a window the pane did not show takes focus on the pane's first stop in
+/// the pass that shows it. Call it while the pane's scope is open, in each pass that shows the pane; outside a pane, and
+/// in a measuring run, it does nothing.
+pub fn pane_windows(ctx: &Context, owner: Id, windows: Vec<PaneWindow>, shown: u64) {
+    if !crate::runtime::measure::effect(ctx, "focus::pane_windows") {
+        return;
+    }
+    with(ctx, |state| {
+        let Some((pane, _)) = state.open.last().copied() else { return };
+        if let Some(rec) = state.scopes.get_mut(&pane).filter(|rec| rec.policy.kind == craft_behavior::ScopeKind::Pane) {
+            rec.windows = Some(Arc::new(PaneWindows { owner, windows, shown }));
+        }
+    });
+}
+
+/// The key of the window of `owner`'s panes that the window cycle landed on in this pass (`pane_windows`), taken once:
+/// the owner brings it to the front of the windows it overlaps, and shows it in its pane where another showed there.
+pub fn take_brought(ctx: &Context, owner: Id) -> Option<u64> {
+    with(ctx, |state| match state.brought {
+        Some((asked, key)) if asked == owner => {
+            state.brought = None;
+            Some(key)
+        }
+        _ => None,
+    })
 }
 
 /// What the end hook recorded for the next input hook, which reads only `RawInput` and records.
@@ -244,6 +294,11 @@ pub(crate) struct State {
     /// The stop a request of the running pass named before any pass registered it: it takes the focus when it
     /// registers later in the pass. A component asks for its own focus from `update`, and its stops register after.
     pub(super) awaited: Option<StopKey>,
+    /// The window the window cycle landed on in the running pass, by its pane's owner and key, until the owner takes it.
+    pub(super) brought: Option<(Id, u64)>,
+    /// The pane whose window the window cycle brought forward in the running pass: its first stop takes the focus at the
+    /// end of the pass, once the window shows.
+    pub(super) enter_pane: Option<Id>,
     pub(super) seen: FastMap<Id, u64>,
     /// A scope moved focus to its initial stop in the running pass.
     pub(super) entered: bool,
@@ -933,7 +988,7 @@ pub(crate) fn push_scope_from(
     with(ctx, |state| {
         let parent = state.open.last().map(|(parent, _)| *parent);
         let opener = opener(state, id, noted, focused, entering == Some(true));
-        state.scopes.insert(id, ScopeRec { policy, parent, label, opener, closing, entering });
+        state.scopes.insert(id, ScopeRec { policy, parent, label, opener, closing, entering, windows: None });
         state.scope_order.push(id);
         let first = state.stops.len();
         state.open.push((id, first));

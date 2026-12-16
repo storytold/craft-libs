@@ -668,6 +668,9 @@ struct Scene<'s, P> {
     focus: Option<&'s P>,
     /// The panel whose window comes to the front (`DockArea::raise`).
     raise: Option<&'s P>,
+    /// The panel the window cycle landed on (`focus::take_brought`): its group shows it, and its window comes to the
+    /// front.
+    brought: Option<&'s P>,
     /// The panel whose group is the current one: `DockArea::current_panel`, else the group that last held key focus.
     current_panel: Option<&'s P>,
     /// The panel whose frame is maximized (`DockArea::maximized`).
@@ -1177,6 +1180,9 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
         .shows(shows);
         let mut passed = None;
         open_requests::<P>(&ctx);
+        // The panel the window cycle landed on (`focus::pane_windows`, declared by each group below): its group shows
+        // it and its window comes to the front, as the host's `raise` brings it; the cycle puts the focus in its group.
+        let brought = crate::runtime::focus::take_brought(&ctx, id).and_then(|key| model.keys.get(&PanelKey::new(key)).cloned());
         let shown = root.show(ui, |ui, body| {
             let Some(sizes) = body.style::<DockRoot<'_, DockDropped<P>>>().map(|style| area_sizes(*style.sizes(), &config)) else { return };
             let memory = body.memory::<AreaMemory<P>>();
@@ -1197,6 +1203,7 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
                 continue_move: continue_move.as_ref().map(|(panel, grab)| (panel, *grab)),
                 focus: focus.as_ref(),
                 raise: raise.as_ref(),
+                brought: brought.as_ref(),
                 current_panel: current_panel.as_ref(),
                 sizes,
                 rtl,
@@ -1354,6 +1361,7 @@ struct Input<'i, P> {
     continue_move: Option<(&'i P, Vec2)>,
     focus: Option<&'i P>,
     raise: Option<&'i P>,
+    brought: Option<&'i P>,
     current_panel: Option<&'i P>,
     sizes: DockSizes,
     rtl: bool,
@@ -1407,6 +1415,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         continue_move,
         focus,
         raise,
+        brought,
         current_panel,
         sizes,
         rtl,
@@ -1441,6 +1450,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         continue_move,
         focus,
         raise,
+        brought,
         current_panel: current_panel.or(last_focused.as_ref()),
         maximized,
         rtl,
@@ -1972,7 +1982,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         // The host's focus request, when it names a panel of this group. The group shows that panel in the request's
         // pass, as the pick it makes will, so the body the request puts key focus in is the one that shows.
         let focus = scene.focus.filter(|panel| members.contains(panel));
-        let active = focus.and_then(|panel| members.iter().position(|member| member == panel)).unwrap_or(front);
+        // The panel the window cycle landed on shows as the host's focus request's does, and is picked as it is; the
+        // cycle, not the group, puts the focus in it.
+        let shows = focus.or(scene.brought.filter(|panel| members.contains(panel)));
+        let active = shows.and_then(|panel| members.iter().position(|member| member == panel)).unwrap_or(front);
         // A tool rail (a panel with a grid) that the host shows itself gets the dock's grip strip on top, under its
         // column bar, as the references' toolbar: the host's view takes the room under it.
         let grip = if members.get(active).is_some_and(|panel| scene.spec(panel).grid.is_some()) { scene.sizes.grip } else { 0.0 };
@@ -2179,6 +2192,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                             group
                                 .show_at(ui, rect, |ui, body| {
                                     pressed.set(pressed.get() || body.pressed_within(ui));
+                                    pane_windows(ui.ctx(), scene, members, shown);
                                     if into_body {
                                         let ctx = ui.ctx().clone();
                                         crate::runtime::focus::request_first_in(&ctx, || panel_body(scene, panels, shown, ui, body));
@@ -2291,7 +2305,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let front = &members[front];
         let picked = match clicked {
             Some(panel) => (panel != front).then_some(panel),
-            None => focus.filter(|panel| *panel != front),
+            None => shows.filter(|panel| *panel != front),
         };
         if let Some(panel) = picked {
             self.report.actions.push(Action::activate(panel.clone()));
@@ -3362,9 +3376,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             if named_by_window(scene.config, &window.column) {
                 group = group.titled();
             }
-            // The host's focus or raise request brings the window that holds its panel to the front.
+            // The host's focus or raise request, and the window cycle's landing, bring the window that holds the panel to
+            // the front.
             let holds = |asked: Option<&P>| asked.is_some_and(|asked| window.panels().any(|held| held == asked));
-            let raised = holds(scene.focus) || holds(scene.raise);
+            let raised = holds(scene.focus) || holds(scene.raise) || holds(scene.brought);
             if raised {
                 group = group.raise();
             }
@@ -3580,6 +3595,16 @@ fn window_edit<P: Clone + Eq + Hash>(
         _ if matches => moving.take().map(|held| EditEvent::cancel(held.id, CancelReason::Dismissed, restored(held))),
         _ => None,
     }
+}
+
+/// Declares a group's panels as the windows its pane holds, `shown` in front, so the window cycle visits each of them,
+/// a covered one included, and brings the one it lands on to the front through the area (`focus::pane_windows`).
+fn pane_windows<P: Clone + Eq + Hash>(ctx: &Context, scene: &Scene<'_, P>, members: &[P], shown: &P) {
+    let windows = members
+        .iter()
+        .map(|panel| crate::runtime::focus::PaneWindow { key: PanelKey::of(panel).0, label: Arc::from(scene.spec(panel).label.as_str()) })
+        .collect();
+    crate::runtime::focus::pane_windows(ctx, scene.dock, windows, PanelKey::of(shown).0);
 }
 
 /// Shows `panel`'s body in a group's body, in the host's style and once per pass where the body is the app's own egui

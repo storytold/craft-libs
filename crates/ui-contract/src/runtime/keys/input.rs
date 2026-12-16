@@ -1381,6 +1381,7 @@ pub(crate) fn take_nav(ctx: &Context) -> NavKeys {
     let (mut nav, tabs) = current(ctx, |stage| {
         let mut nav = std::mem::take(&mut stage.batch.nav);
         nav.panes.append(&mut stage.fired_panes);
+        nav.windows.append(&mut stage.fired_windows);
         (nav, std::mem::take(&mut stage.batch.tabs))
     });
     if tabs.is_empty() {
@@ -1415,6 +1416,13 @@ pub(crate) fn queue_nav(ctx: &Context, viewport: ViewportId, command: NavCommand
         NavCommand::PreviousPane => stage.fired_panes.push(false),
         NavCommand::FocusMenuBar => stage.fired_menu = true,
     });
+    crate::runtime::egui::repaint::request_of(ctx, viewport);
+}
+
+/// Queues a move of the window cycle in `viewport`'s next pass: to the next (or, not `forward`, the previous) window or
+/// pane, a window a pane holds behind its shown one included (`focus::pane_windows`).
+pub(crate) fn queue_window_cycle(ctx: &Context, viewport: ViewportId, forward: bool) {
+    with(ctx, viewport, |stage| stage.fired_windows.push(forward));
     crate::runtime::egui::repaint::request_of(ctx, viewport);
 }
 
