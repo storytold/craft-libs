@@ -175,6 +175,8 @@ fn damaged_documents_never_panic() {
             let _ = if is_aaf { aaf::read(b, &mut report) } else { omf::read(b, &mut report) };
             if is_aaf {
                 let _ = aaf::turnover::read(b, None);
+            } else {
+                let _ = omf::read_strict(b, &mut Report::default());
             }
         };
         for cut in (0..bytes.len()).step_by(97) {
