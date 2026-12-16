@@ -465,8 +465,8 @@ pub struct SaveForWebOutput {
     /// How the dialog closed in this pass; `None` while it stays open. A path answer closes the dialog as
     /// `CloseReason::Activated`.
     pub closed: Option<CloseReason>,
-    /// The answer, in the pass the host answered the save request with a path or the user pressed Done (`path` is then
-    /// `None`; the owner closes the dialog).
+    /// The completed Save or Done action (`path` is `None` for Done). While a variant selection is pending, the
+    /// owner keeps showing the dialog and consumes the result after the selection resolves.
     pub result: Option<SaveForWebResult>,
     /// The panes to encode, when the settings, the size, the view or the frame changed: every pane the view shows,
     /// with the revision to answer with.

@@ -832,7 +832,7 @@ fn programmatic_save_waits_for_the_pending_variant() {
 
 #[trial]
 fn automation_waits_through_a_deferred_done_and_sees_acceptance_before_close() {
-    for (confirm_again, footer_done) in [(false, false), (true, false), (true, true)] {
+    for (confirm_again, footer) in [(false, None), (true, None), (true, Some("Done")), (false, Some("Save…"))] {
         let (host, mut fixture) = ready_four_up(WebFormat::Png24);
         let pane = variant_target(&fixture, "Optimized 3: ");
         fixture.click(&pane);
@@ -845,12 +845,13 @@ fn automation_waits_through_a_deferred_done_and_sees_acceptance_before_close() {
             id
         };
         host.borrow_mut().set_json_field(fixture.ctx(), id, "choice", "save".into()).unwrap();
-        if footer_done {
-            let done = fixture.by_label("Done").expect("the Done button");
-            fixture.click(&done);
+        if let Some(label) = footer {
+            let button = fixture.by_label(label).expect("the footer button");
+            fixture.click(&button);
         }
         fixture.advance(1.0).frame(Vec::new());
         assert_eq!(host.borrow().held_state(id), Some(craft_ui::dialog::HeldOk::Accepted));
+        assert!(host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").pick_path().is_none(), "held Done cannot open a Save picker");
         if confirm_again {
             assert!(host.borrow_mut().confirm_by_id(fixture.ctx(), id), "a second confirmation returns the accepted Done result");
         } else {

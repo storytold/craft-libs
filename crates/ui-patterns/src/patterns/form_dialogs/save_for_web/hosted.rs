@@ -608,10 +608,6 @@ impl StackDialog for HostedSaveForWeb {
         if let Some(request) = shown.requests.take_color() {
             self.requests.request_color(request);
         }
-        if let Some(request) = shown.requests.take_path() {
-            self.requests.request_path(request);
-            self.saving = true;
-        }
         self.preset_events.extend(shown.preset_events);
         self.table_events.extend(shown.table);
         self.browser_pressed |= shown.browser_preview;
@@ -628,17 +624,23 @@ impl StackDialog for HostedSaveForWeb {
             && shown.closed.is_none()
             && let Some(action) = self.confirm_after_variant.take()
         {
-            let accepted = match (action, shown.result.as_ref()) {
-                (FinishAction::Done, Some(result)) if result.path.is_none() => shown.result.take(),
-                (FinishAction::Save, None) if self.optimize_state.is_some() => None,
-                (_, None) => self.finish(action),
-                _ => None,
+            // A held confirmation already chose Save or Done. A footer click cannot publish a different completion.
+            let _ = shown.requests.take_path();
+            let accepted = match (action, shown.result.take()) {
+                (FinishAction::Done, Some(result)) if result.path.is_none() => Some(result),
+                (FinishAction::Save, Some(result)) if result.path.is_some() => Some(result),
+                (FinishAction::Save, _) if self.optimize_state.is_some() => None,
+                _ => self.finish(action),
             };
             if let Some(result) = accepted {
                 // The automation control channel polls accepted answers before the next dialog pass closes them.
                 self.accepted_after_variant = Some((frame, result));
                 ui.ctx().request_repaint();
             }
+        }
+        if let Some(request) = shown.requests.take_path() {
+            self.requests.request_path(request);
+            self.saving = true;
         }
         match (shown.result, shown.closed) {
             (Some(result), _) => Some(DialogResult::Ok(result)),
