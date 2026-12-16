@@ -553,7 +553,7 @@ impl Swatches<'_> {
             Row::new().wrap(review).show(ui, |ui, _| {
                 for MarkerColor(n) in self.palette.offered() {
                     let Some(&color) = self.colors.get(usize::from(n)) else { continue };
-                    let swatch = Swatch::new(self.palette.name(self.words, MarkerColor(n)).to_owned(), srgba(color));
+                    let swatch = Swatch::new(self.palette.name(self.words, MarkerColor(n)).to_owned(), craft_theme::Srgba::from(color));
                     let swatch = if review { swatch.cell().well() } else { swatch };
                     keyed(swatch, self.presets.get(usize::from(n)).cloned().flatten()).member(u16::from(n)).show(ui);
                 }
