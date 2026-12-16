@@ -314,27 +314,29 @@ fn the_into_mark_stays_clear_of_a_docked_bar() {
 }
 
 /// Over rows that scroll, a `Between` line stops short of the scroll bar by the reach of its band, while the `Into`
-/// outline of a row lies inside the row: the band of neither runs over the bar.
+/// outline of a row in a list of the same size lies inside the row: the band of neither runs over the bar.
 #[trial]
 fn the_line_mark_stops_short_of_the_scroll_bar() {
     let (few, many) = (Words::flat(&["a", "b"]), Words::flat(&MANY));
-    let (source, target) = (Run::default(), Run::default());
+    let (source, outlined, lined) = (Run::default(), Run::default(), Run::default());
+    let (over, under) = (Pos2::new(200.0, 10.0), Pos2::new(200.0, 130.0));
     let mut frames = Frames::new();
     let mut show = |ui: &mut Ui| {
         let from = List::new(SelectMode::Single).drag_payload(|drag: &ListDrag<usize>| Some(Photo(drag.grabbed)));
         show(ui, from, "source", Pos2::new(10.0, 10.0), &few, &source);
         let onto = DropKind::new(DropPlace::Onto, |_: &Photo, _: &DropAt<usize>| true);
         let between = DropKind::new(DropPlace::Between, |_: &Photo, _: &DropAt<usize>| true);
-        show(ui, List::new(SelectMode::Single).takes_drop(onto).takes_drop(between), "target", Pos2::new(200.0, 10.0), &many, &target);
+        show(ui, List::new(SelectMode::Single).takes_drop(onto), "outlined", over, &many, &outlined);
+        show(ui, List::new(SelectMode::Single).takes_drop(between), "lined", under, &many, &lined);
     };
     frames.idle(3, &mut show);
-    let row = target.row(1);
-    drag_to(&mut frames, source.row(0).center(), row.center(), &mut show);
-    let Some(DropMark::Into(outline)) = drag::mark(&frames.ctx) else { panic!("the middle of the row is outlined") };
-    let gap = Pos2::new(row.center().x, row.min.y);
+    drag_to(&mut frames, source.row(0).center(), outlined.row(1).center(), &mut show);
+    let Some(DropMark::Into(outline)) = drag::mark(&frames.ctx) else { panic!("the row is outlined") };
+    let gap = lined.row(2).min + Vec2::new(10.0, 2.0);
     hold_at(&mut frames, gap, &mut show);
     let Some(DropMark::Line { from, to, .. }) = drag::mark(&frames.ctx) else { panic!("the gap between rows is marked") };
-    assert!(from.x.max(to.x) < outline.max.x, "the line ends short of the bar: {from:?}-{to:?}, outline {outline:?}");
+    let (line_end, outline_end) = (from.x.max(to.x) - under.x, outline.max.x - over.x);
+    assert!(line_end < outline_end, "the line ends short of the bar: {from:?}-{to:?}, outline {outline:?}");
     release_at(&mut frames, gap, &mut show);
 }
 
