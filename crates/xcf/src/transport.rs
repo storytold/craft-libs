@@ -152,8 +152,11 @@ impl<'a> Source<'a> {
     }
 }
 
-/// Probe without validating unread bytes. A wrapper hint makes malformed/non-XCF
-/// content an error; otherwise an unrecognized inflated signature is unrelated.
+/// Probe without validating unread bytes. Call [`Source::read`] for full validation.
+/// Any `Some(hint)` makes recognition strict: malformed or non-XCF input is an
+/// error. The variant does not constrain compression. Plain XCF and any supported
+/// wrapper are accepted by signature, even if they differ from the hint.
+/// Compare [`Source::wrapper`] with the expected method to enforce a match.
 /// Cancellation always wins, including inside headers and empty members.
 pub fn probe<'a>(bytes: &'a [u8], hint: Option<Wrapper>, limits: Limits, keep_going: &'a dyn Fn() -> bool) -> Result<Probe<'a>> {
     match probe_inner(bytes, hint, limits, keep_going, false)? {
@@ -162,7 +165,8 @@ pub fn probe<'a>(bytes: &'a [u8], hint: Option<Wrapper>, limits: Limits, keep_go
     }
 }
 
-/// Like [`probe`], but reads at most `limits.probe_bytes` of unrelated decoded
+/// Like [`probe`], any hint requests strict recognition without requiring a
+/// matching wrapper. Reads at most `limits.probe_bytes` of unrelated decoded
 /// evidence for a caller's own format selection. Full fallback validation remains
 /// the caller's responsibility. Cancellation is fatal, never fallback evidence.
 pub fn probe_prefix<'a>(bytes: &'a [u8], hint: Option<Wrapper>, limits: Limits, keep_going: &'a dyn Fn() -> bool) -> Result<PrefixProbe<'a>> {
