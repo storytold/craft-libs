@@ -15,7 +15,7 @@ use kurbo::{Point, Vec2};
 
 use super::words::ShapeDragWords;
 use super::{BoxConstraint, ShapeDragEvent, ShapeDragOptions, ShapeDragRules, ShapeFrame, ShapeKind};
-use crate::geometry::shape::{BoxRule, BoxSnap, MIN_SIDE, RadialFrame, SIDES, ShapeGeometry, box_drag_with_snap, equilateral_in, line_drag};
+use crate::geometry::shape::{BoxPixels, BoxRule, MIN_SIDE, RadialFrame, SIDES, ShapeGeometry, box_drag, equilateral_in, line_drag};
 use crate::ui::shape::VectorMode;
 
 /// The flattening tolerance of the outline being drawn, in screen points.
@@ -35,6 +35,8 @@ const OUTLINE_TOLERANCE: f32 = 0.25;
 /// - ⇧ makes a square or circle from the drag's shorter side (a Line: onto the axis within 30° of it, keeping the
 ///   offset along it, else onto the diagonal at the shorter offset); ⌥ draws from the centre.
 ///   Both may go down or up mid-drag; the shape follows the modifiers held now.
+/// - The modifiers held at the press stay with the gesture: [`press_mods`](Self::press_mods) reads them back after the
+///   commit, for an app that decides what a committed drag adds to from the press.
 /// - The options' [`BoxConstraints`](super::BoxConstraints) (the Rectangle tool's gear) keep a box drag square, at a
 ///   fixed size at the release, or at a ratio, and From Center draws from the press as the centre; with Square or
 ///   From Center on, ⇧ or ⌥ turns it off.
@@ -59,14 +61,16 @@ pub struct ShapeDragTool {
     rules: ShapeDragRules,
     /// What the press and the pointer snap to.
     snap: SnapKinds,
-    /// Pixel alignment for rectangular shape boxes; default keeps the historic nearest behavior.
-    box_snap: BoxSnap,
     preview: bool,
+    /// How a box drag lands on the pixel grid.
+    box_pixels: BoxPixels,
     path_options: Option<PathOptionsSettings>,
     events: Vec<ShapeDragEvent>,
     drag: Option<Drag>,
     /// The id the next gesture takes.
     next: GestureId,
+    /// The modifiers held at the press of the current or most recent gesture.
+    press_mods: Mods,
 }
 
 impl Default for ShapeDragTool {
@@ -75,12 +79,13 @@ impl Default for ShapeDragTool {
             options: ShapeDragOptions::default(),
             rules: ShapeDragRules::default(),
             snap: SnapKinds::ALL,
-            box_snap: BoxSnap::Nearest,
             preview: true,
+            box_pixels: BoxPixels::default(),
             path_options: None,
             events: Vec::new(),
             drag: None,
             next: GestureId::default(),
+            press_mods: Mods::default(),
         }
     }
 }
@@ -92,8 +97,8 @@ struct Drag {
     label: Arc<str>,
     /// The options of the press: a drag keeps its kind and values.
     options: ShapeDragOptions,
-    /// Pixel alignment chosen for the press; changing tool options mid-drag does not change it.
-    box_snap: BoxSnap,
+    /// Pixel alignment chosen for the press; changing options mid-drag does not change it.
+    box_pixels: BoxPixels,
     /// The press on screen, for the press slop.
     press: egui::Pos2,
     /// How far the pointer may move from the press, in screen points, before the drag begins.
@@ -104,7 +109,7 @@ struct Drag {
     start: Point,
     /// The last pointer.
     at: Point,
-    /// The last actual pointer, which can differ from `at` after outward Space translation.
+    /// The last target-snapped pointer, which can differ from `at` after outward Space translation.
     last_pointer: Point,
     /// The offset from the actual pointer to the translated box end after Space hands back to sizing.
     pointer_offset: Vec2,
@@ -127,6 +132,20 @@ struct SpaceMove {
     pointer: Point,
     start: Point,
     at: Point,
+}
+
+fn uses_outward_box_pixels(options: &ShapeDragOptions, pixels: BoxPixels, mods: Mods) -> bool {
+    if !options.whole_pixels || pixels != BoxPixels::Outward {
+        return false;
+    }
+    let constraints = &options.constraints;
+    let square = mods.shift != (constraints.constraint == BoxConstraint::Square);
+    let pair = |(width, height): (Option<f64>, Option<f64>)| width.zip(height);
+    let positive =
+        |pair: Option<(f64, f64)>| pair.is_some_and(|(width, height)| width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0);
+    let fixed = (constraints.constraint == BoxConstraint::FixedSize).then(|| pair(constraints.fixed)).flatten();
+    let ratio = (constraints.constraint == BoxConstraint::Proportional).then(|| pair(constraints.ratio)).flatten();
+    !square && !positive(fixed) && !positive(ratio)
 }
 
 impl ShapeDragTool {
@@ -158,16 +177,17 @@ impl ShapeDragTool {
         self
     }
 
-    /// Pixel alignment for rectangular shape boxes. Lines and radial-frame shapes keep their
-    /// existing point snapping. The default is [`BoxSnap::Nearest`].
-    pub fn box_snap(&mut self, snap: BoxSnap) -> &mut Self {
-        self.box_snap = snap;
-        self
-    }
-
     /// Whether the tool paints the outline being drawn; on by default.
     pub fn preview(&mut self, on: bool) -> &mut Self {
         self.preview = on;
+        self
+    }
+
+    /// How a box drag (every kind but a Line and the radial frame) lands on the pixel grid while the options'
+    /// `whole_pixels` (Align Edges) is on; [`BoxPixels::Nearest`] by default. With it off the box keeps its fractions.
+    /// The preview, the W/H readout and the commit all take the box it gives.
+    pub fn box_pixels(&mut self, pixels: BoxPixels) -> &mut Self {
+        self.box_pixels = pixels;
         self
     }
 
@@ -188,6 +208,15 @@ impl ShapeDragTool {
         self.drag.as_ref().filter(|drag| drag.began).and_then(|drag| drag.shape.as_ref())
     }
 
+    /// The modifiers held when the button went down for the current gesture, or for the most recent
+    /// one that ended: read it in `drain` beside the events of that gesture. The drag's shape follows
+    /// the modifiers held during the drag, so this answers a different question: what the press itself
+    /// asked for. None held before the first press.
+    #[must_use]
+    pub fn press_mods(&self) -> Mods {
+        self.press_mods
+    }
+
     /// The events since the last call, in order.
     pub fn take_events(&mut self) -> Vec<ShapeDragEvent> {
         std::mem::take(&mut self.events)
@@ -204,7 +233,7 @@ impl ShapeDragTool {
     /// `corner_radius` > 0, Rounded Rectangle always with them, Triangle filling the box (⇧: the equilateral
     /// triangle in the square's circle) with its corners rounded by `corner_radius`, Polygon and
     /// Star with the options' sides and ratio, Custom a `Custom` box keeping proportions with ⇧),
-    /// [`line_drag`] for a Line (weight at least 1, ⇧ snapping the end by [`line_shift`]), and
+    /// [`line_drag`] for a Line (weight at least 0, ⇧ snapping the end by [`line_shift`]), and
     /// [`RadialFrame::drag`] in the radial frame.
     fn shape_of(&self, drag: &Drag, mods: Mods) -> Option<ShapeGeometry> {
         // pc: crates/ui-egui/src/tools/vector_ui/shapes.rs:50-82 `shape_geometry`.
@@ -215,7 +244,7 @@ impl ShapeDragTool {
             // The drag's own length decides whether a line is drawn, before ⇧ shortens a diagonal.
             line_drag(drag.start, drag.at)?;
             let to = if mods.shift { line_shift(drag.start, drag.at) } else { drag.at };
-            return Some(ShapeGeometry::Line { from: drag.start, to, weight: o.line_weight.max(1.0) });
+            return Some(ShapeGeometry::Line { from: drag.start, to, weight: o.line_weight.max(0.0) });
         }
         if self.radial(o.kind) {
             let frame = RadialFrame::drag(drag.start, drag.at, mods.shift)?;
@@ -239,8 +268,10 @@ impl ShapeDragTool {
             from_centre: mods.alt != c.from_center,
             fixed: (c.constraint == BoxConstraint::FixedSize).then(|| pair(c.fixed)).flatten(),
             ratio: (c.constraint == BoxConstraint::Proportional).then(|| pair(c.ratio)).flatten(),
+            // Align Edges off keeps the drag's fractions whatever the host's grid rule.
+            pixels: if o.whole_pixels { drag.box_pixels } else { BoxPixels::Exact },
         };
-        let rect = box_drag_with_snap(drag.start, drag.at, rule, drag.box_snap)?;
+        let rect = box_drag(drag.start, drag.at, rule)?;
         Some(match o.kind {
             ShapeKind::Rectangle if o.corner_radius > 0.0 => ShapeGeometry::Rect { rect, radii },
             ShapeKind::Rectangle => ShapeGeometry::Rect { rect, radii: [0.0; 4] },
@@ -262,13 +293,14 @@ impl ShapeDragTool {
             return;
         };
         let point = space.view.to_doc(pos);
-        let at = if drag.box_snap == BoxSnap::Nearest { cx.snap_to(point, self.snap) } else { cx.snap_to_without_pixel_rounding(point, self.snap) };
+        let outward_pixels = uses_outward_box_pixels(&drag.options, drag.box_pixels, mods);
+        let at = if outward_pixels { cx.snap_to_without_pixel_rounding(point, self.snap) } else { cx.snap_to(point, self.snap) };
         if !at.is_finite() {
             self.drag = Some(drag);
             return;
         }
         // pc: #13867 (the Frame tool: every move with Space held, the first included, moves the box by the motion).
-        if drag.box_snap == BoxSnap::Outward {
+        if outward_pixels {
             if cx.held(Key::Space) {
                 drag.handoff_pointer = None;
                 let space = *drag.space.get_or_insert(SpaceMove { pointer: drag.last_pointer, start: drag.start, at: drag.at });
@@ -350,10 +382,16 @@ impl CanvasTool for ShapeDragTool {
         // pc: crates/ui-egui/src/canvas/gesture.rs:84 (a shape drag that stays inside
         // `shape_dialog::is_click` opens the dialog).
         let Some(space) = cx.space() else { return ToolAction::Ignored };
+        // The press's modifiers stay with the tool: the shape follows the ones held during the drag.
+        self.press_mods = pointer.mods;
         let options = self.options;
-        let box_snap = if options.kind == ShapeKind::Line || self.radial(options.kind) { BoxSnap::Nearest } else { self.box_snap };
+        let box_pixels = if options.kind == ShapeKind::Line || self.radial(options.kind) { BoxPixels::Nearest } else { self.box_pixels };
         let point = space.view.to_doc(pointer.pos);
-        let origin = if box_snap == BoxSnap::Nearest { cx.snap_to(point, self.snap) } else { cx.snap_to_without_pixel_rounding(point, self.snap) };
+        let origin = if uses_outward_box_pixels(&options, box_pixels, pointer.mods) {
+            cx.snap_to_without_pixel_rounding(point, self.snap)
+        } else {
+            cx.snap_to(point, self.snap)
+        };
         // pc: crates/ui-egui/src/dialogs/shape_dialog.rs `is_tool_click` (#13340).
         let click_slop = if options.kind == ShapeKind::Rectangle && options.mode == VectorMode::Shape { 1.0 } else { cx.slop };
         self.next = self.next.next();
@@ -361,7 +399,7 @@ impl CanvasTool for ShapeDragTool {
             id: self.next,
             label: Arc::from(cx.words::<ShapeDragWords>().draw.as_str()),
             options,
-            box_snap,
+            box_pixels,
             press: pointer.pos,
             click_slop,
             origin,

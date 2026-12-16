@@ -327,7 +327,8 @@ impl<T: Stored> Stored for Stamped<T> {
 
 impl<T: Stored> PerViewport<T> {
     /// Runs `f` on the record of `viewport`, created on first use.
-    pub(crate) fn with<R>(ctx: &Context, viewport: ViewportId, f: impl FnOnce(&mut T) -> R) -> R {
+    #[doc(hidden)]
+    pub fn with<R>(ctx: &Context, viewport: ViewportId, f: impl FnOnce(&mut T) -> R) -> R {
         let mut f = Some(f);
         let mut out = None;
         Self::visit(ctx, viewport, &mut |value| {
@@ -352,18 +353,25 @@ impl<T: Stored> PerViewport<T> {
     }
 
     /// Runs `f` on the record of `viewport` when it has one; creates none.
-    pub(crate) fn with_existing<R>(ctx: &Context, viewport: ViewportId, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+    #[doc(hidden)]
+    pub fn with_existing<R>(ctx: &Context, viewport: ViewportId, f: impl FnOnce(&mut T) -> R) -> Option<R> {
         T::records(ctx, |records| records.records.iter_mut().find(|(id, _)| *id == viewport).map(|(_, record)| f(record)))
     }
 
     /// Runs `f` on the record of every viewport that has one.
     pub(crate) fn each(ctx: &Context, mut f: impl FnMut(&mut T)) {
-        T::records(ctx, |records| records.records.iter_mut().for_each(|(_, record)| f(record)));
+        Self::each_viewport(ctx, |_, record| f(record));
+    }
+
+    /// Runs `f` on every existing record with its viewport.
+    pub(crate) fn each_viewport(ctx: &Context, mut f: impl FnMut(ViewportId, &mut T)) {
+        T::records(ctx, |records| records.records.iter_mut().for_each(|(viewport, record)| f(*viewport, record)));
     }
 
     fn register_prune(ctx: &Context) {
         fn prune<T: Stored>(ctx: &Context, live: &[ViewportId]) {
-            T::records(ctx, |records| records.records.retain(|(viewport, _)| live.contains(viewport)));
+            let closed = T::records(ctx, |records| records.records.extract_if(.., |(viewport, _)| !live.contains(viewport)).collect::<Vec<_>>());
+            drop(closed);
         }
         register_prune(ctx, TypeId::of::<T>(), prune::<T>);
         store::with::<Prunes, _>(ctx, |prunes| {
@@ -795,6 +803,7 @@ pub struct PassFacts {
 /// The facts of the innermost running pass of `ctx` on this thread, `None` outside every pass of it. The begin hook
 /// reads them; steps read them, none writes them.
 #[doc(hidden)]
+#[inline]
 pub fn running(ctx: &Context) -> Option<PassFacts> {
     pass_state::running(ctx)
 }
@@ -804,7 +813,13 @@ pub fn running(ctx: &Context) -> Option<PassFacts> {
 pub(crate) fn facts(ctx: &Context) -> PassFacts {
     running(ctx).unwrap_or_else(|| {
         let viewport = ctx.viewport_id();
-        PassFacts { viewport, pass_nr: pass::pass_nr(ctx, viewport), frame_nr: pass::frame_nr(ctx, viewport), now: clock(ctx), elapsed: 0.0 }
+        PassFacts {
+            viewport,
+            pass_nr: ctx.cumulative_pass_nr_for(viewport),
+            frame_nr: ctx.cumulative_frame_nr_for(viewport),
+            now: last_clock(ctx, viewport),
+            elapsed: 0.0,
+        }
     })
 }
 
@@ -829,8 +844,12 @@ pub fn stepped_clock(ctx: &Context, step: f64) -> f64 {
 pub fn clock(ctx: &Context) -> f64 {
     match running(ctx) {
         Some(facts) => facts.now,
-        None => PerViewport::<ViewportRecord>::with(ctx, pass::current_viewport(ctx), |record| record.now.unwrap_or(0.0)),
+        None => last_clock(ctx, ctx.viewport_id()),
     }
+}
+
+fn last_clock(ctx: &Context, viewport: ViewportId) -> f64 {
+    PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.now.unwrap_or(0.0))
 }
 
 /// Records that the runtime cancelled the captured press of the running viewport; the next begin hook ends
@@ -917,12 +936,18 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     }
     // H0: one press per pass.
     let frame = pass::frame_nr(ctx, viewport);
-    let held_back = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| {
+    let pass_nr = pass::pass_nr(ctx, viewport);
+    let (held_back, restarted) = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| {
         if external_modal {
             record.held.keep_under_external_modal();
         }
-        raw_input::hold_back_presses(&mut events, frame, &mut record.held)
+        let held_back = raw_input::hold_back_presses(&mut events, frame, &mut record.held);
+        (held_back, record.began.is_some_and(|began| pass_nr <= began))
     });
+    // The key stage probes captured text presses before the begin hook can clear restarted viewport records.
+    if restarted {
+        pointer::clear_text_presses(ctx, viewport);
+    }
     // H4's touch contact is followed here when a modal layer in another viewport drops the touch events.
     if overlay::modal_elsewhere(ctx, viewport) {
         windows::follow_contact_under_modal(ctx, viewport, &events);
@@ -1030,10 +1055,11 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
     } else if escapes.to_components > 0 {
         raw_input::stop_dragging(&ctx);
     }
+    memory::apply_shown_writes(&ctx, viewport, restarted);
     wheel::begin(&ctx, input.root.pointer_scoped_field_wheel);
     // H7: shortcuts the owner allows, through the gate.
     commands::begin(&ctx);
-    access::begin_live_pass(&ctx);
+    access::begin_live_pass(&ctx, restarted);
 }
 
 /// The end hook.

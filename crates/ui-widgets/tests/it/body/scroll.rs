@@ -901,6 +901,40 @@ fn a_revealed_child_glides_to_the_view_start() {
     assert!(between > 1, "the glide showed offsets between the start and the child: {between} frames");
 }
 
+/// A reveal glide comes to rest over children whose heights are off the pixel grid. Its aim is the child's place,
+/// which moves by a fraction of a point as the offset moves, so the offset never equals the aim exactly: the glide
+/// ends within a pixel of it. Guards that no frame is asked for once the child is at the view's start, in short and
+/// long lists and after the body has been at rest for a while.
+#[trial]
+fn a_reveal_glide_over_children_of_fractional_height_comes_to_rest() {
+    // Frames the glide may take: ten seconds at 60 Hz.
+    const GLIDE_FRAMES: usize = 600;
+    for (children, height) in [(20, 100.3), (60, 100.3), (60, 100.25), (60, 101.7), (60, HUNDRED), (600, 100.4)] {
+        let column = LazyColumn::new(children);
+        let mut show = |ui: &mut Ui| column.show(ui, |_| height, |_| height);
+        let mut frames = Frames::new();
+        frames.idle(3, &mut show);
+        frames.advance(30.0);
+        let target = children - 6;
+        column.reveal.set(Some(target));
+        frames.frame(vec![], &mut show);
+        column.reveal.set(None);
+        let rested = (0..GLIDE_FRAMES).find(|_| {
+            frames.frame(vec![], &mut show);
+            !frames.ctx.has_requested_repaint()
+        });
+        assert!(rested.is_some(), "{children} children of {height} points: the glide still asks for a frame after {GLIDE_FRAMES} frames");
+        let view = column.view.get();
+        let (top, rect) = column.top().expect("a child in view");
+        assert!(
+            top == target && (rect.min.y - view.min.y).abs() <= 1.0,
+            "{children} children of {height} points: child {top} at {} rests at the view's start {}",
+            rect.min.y,
+            view.min.y
+        );
+    }
+}
+
 /// A wheel turned while a reveal glide still runs ends the glide: once the input stops, the content stays where the
 /// wheel left it and the glide does not resume toward its child. Guards that the cleared glide is stored, not only
 /// dropped for the frame of the move.
@@ -1061,4 +1095,289 @@ fn a_focus_beside_a_scrolling_row_leaves_the_row_where_it_is() {
     frames.idle(3, &mut show);
     assert_eq!(frames.ctx.memory(|memory| memory.focused()), Some(id), "the field took the focus");
     assert!((first.get().min.x - start.min.x).abs() < SAME, "the row kept its offset: {:?} then {start:?}", first.get());
+}
+
+#[trial]
+fn a_hidden_strip_field_leaves_new_wheel_gestures_to_the_view() {
+    wheel_at_strip_field(false, StripWheel::New);
+}
+
+#[trial]
+fn a_hidden_labelled_strip_field_leaves_new_wheel_gestures_to_the_view() {
+    wheel_at_strip_field(true, StripWheel::New);
+}
+
+#[trial]
+fn a_strip_field_keeps_its_running_wheel_gesture_when_cut() {
+    for labelled in [false, true] {
+        wheel_at_strip_field(labelled, StripWheel::Running);
+    }
+}
+
+#[trial]
+fn a_focused_strip_field_keeps_the_wheel_when_cut() {
+    for labelled in [false, true] {
+        wheel_at_strip_field(labelled, StripWheel::Focused);
+    }
+}
+
+#[trial]
+fn a_pointer_scoped_focused_field_leaves_new_wheel_gestures_to_the_strip_view_when_cut() {
+    wheel_at_strip_field(true, StripWheel::PointerScoped);
+}
+
+#[trial]
+fn a_pointer_scoped_focused_field_keeps_its_running_gesture_when_cut() {
+    for labelled in [false, true] {
+        wheel_at_strip_field(labelled, StripWheel::PointerScopedRunning);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StripWheel {
+    New,
+    Running,
+    Focused,
+    PointerScoped,
+    PointerScopedRunning,
+}
+
+fn wheel_at_strip_field(labelled: bool, gesture: StripWheel) {
+    use craft_ui::contract::{FieldLayout, STRIP_FORWARD, SideLabel};
+    use craft_ui::runtime::env::{WheelScope, with_env};
+    use craft_ui::text::NumberField;
+
+    let state = Rc::new((RefCell::new(Some(50.0)), Cell::new(0.0), Cell::new((Id::NULL, Rect::NOTHING)), Cell::new(VIEW.y / 2.0)));
+    let observed = Rc::clone(&state);
+    let panel = Id::unique("strip wheel panel");
+    let mut fixture = Fixture::new(move |ui| {
+        let (value, top, field, gap) = &*observed;
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical().strips())).id(panel).show(ui, |ui, cx| {
+                top.set(ui.next_widget_position().y);
+                Block::new(Vec2::new(LINE.x, gap.get())).show(ui);
+                with_env(
+                    ui,
+                    |set| set.wheel = Some(WheelScope::Free),
+                    |ui| {
+                        let mut value = value.borrow_mut();
+                        let number = NumberField::new("Amount", Bind::bound(&mut *value));
+                        let out = if labelled {
+                            cx.labelled(ui, "amount", "Amount".into(), SideLabel::new().layout(FieldLayout::Beside), number)
+                        } else {
+                            number.show(ui)
+                        };
+                        if !ui.is_sizing_pass() {
+                            field.set((out.edit.response.id, out.edit.response.rect));
+                        }
+                    },
+                );
+                Block::new(Vec2::new(LINE.x, VIEW.y)).show(ui);
+            });
+        });
+    });
+    let pointer_scoped = matches!(gesture, StripWheel::PointerScoped | StripWheel::PointerScopedRunning);
+    fixture.root(RootEnv::default().pointer_scoped_field_wheel(pointer_scoped));
+    fixture.room(VIEW + ORIGIN.to_vec2() * 2.0).settle();
+    let (value, top, field, gap) = &*state;
+    if gesture == StripWheel::Focused || pointer_scoped {
+        let id = field.get().0;
+        request(fixture.ctx(), FocusTarget::Id(id));
+        fixture.settle();
+        assert_eq!(fixture.focused_stop().map(|(owner, _)| owner), Some(id), "the field has focus");
+    }
+    let back = fixture.part_rect(panel, STRIP_FORWARD).expect("the bottom strip");
+    let height = field.get().1.height();
+    gap.set(gap.get() + back.top() - field.get().1.bottom() - height / 4.0);
+    fixture.settle();
+    let bounds = field.get().1;
+    let at = Pos2::new(bounds.center().x, bounds.bottom() - height / 8.0);
+    if gesture == StripWheel::Running || pointer_scoped {
+        fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::wheel(-40.0)]);
+        assert_ne!(*value.borrow(), Some(50.0), "the visible field takes a new gesture");
+    }
+    if gesture == StripWheel::PointerScoped {
+        fixture.advance(craft_behavior::GESTURE_GAP * 2.0).settle();
+    }
+
+    gap.set(gap.get() + height / 2.0);
+    fixture.frame(vec![]).frame(vec![]);
+    if gesture == StripWheel::PointerScopedRunning {
+        let cut = field.get().1;
+        assert!(cut.bottom() > back.top() && cut.contains(at), "the pointer {at:?} remains inside the field {cut:?} cut by {back:?}");
+    }
+    let before = (*value.borrow(), top.get());
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::wheel(-40.0)]);
+    if matches!(gesture, StripWheel::Running | StripWheel::Focused | StripWheel::PointerScopedRunning) {
+        assert_ne!(*value.borrow(), before.0, "the hidden field keeps its active or focused wheel route");
+        assert!((top.get() - before.1).abs() < SAME, "the active field keeps the viewport still");
+    } else {
+        assert_eq!(*value.borrow(), before.0, "the blank area cannot start a field gesture");
+        assert!(top.get() < before.1 - SAME, "the wheel moves the outer view over the blank area");
+    }
+}
+
+#[trial]
+fn a_cut_multiline_field_leaves_wheel_scrolling_to_the_strip_view() {
+    wheel_at_multiline_strip_field(false, true);
+}
+
+#[trial]
+fn a_cut_multiline_field_keeps_its_swipe_momentum() {
+    wheel_at_multiline_strip_field(true, false);
+}
+
+#[trial]
+fn late_momentum_over_a_cut_multiline_field_scrolls_the_strip_view() {
+    wheel_at_multiline_strip_field(true, true);
+}
+
+fn wheel_at_multiline_strip_field(momentum: bool, wait_for_gap: bool) {
+    use craft_ui::contract::STRIP_FORWARD;
+    use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, TouchPhase};
+
+    let swipe =
+        |dy, phase, source| Event::MouseWheel { unit: MouseWheelUnit::Point, delta: Vec2::new(0.0, dy), phase, modifiers: Modifiers::NONE, source };
+
+    let state = Rc::new((Cell::new(0.0), Cell::new(Rect::NOTHING), Cell::new(VIEW.y / 2.0)));
+    let observed = Rc::clone(&state);
+    let panel = Id::unique("strip text scroll panel");
+    let mut fixture = Fixture::new(move |ui| {
+        let (top, field, gap) = &*observed;
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical().strips())).id(panel).show(ui, |ui, _| {
+                top.set(ui.next_widget_position().y);
+                Block::new(Vec2::new(LINE.x, gap.get())).show(ui);
+                let text = "A line of text\n".repeat(16);
+                let out = TextField::new("Notes", Bind::given(text)).lines(2).max_lines(2).show(ui);
+                if !ui.is_sizing_pass() {
+                    field.set(out.response.rect);
+                }
+                Block::new(Vec2::new(LINE.x, VIEW.y)).show(ui);
+            });
+        });
+    });
+    fixture.room(VIEW + ORIGIN.to_vec2() * 2.0).settle();
+    let (top, field, gap) = &*state;
+    let edge = fixture.part_rect(panel, STRIP_FORWARD).expect("the bottom strip").top();
+    let height = field.get().height();
+    gap.set(gap.get() + edge - field.get().bottom() - height / 4.0);
+    fixture.settle();
+    let before = top.get();
+    let at = Pos2::new(field.get().center().x, field.get().bottom() - height / 8.0);
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![swipe(-10.0, TouchPhase::Start, MouseWheelSource::Trackpad)]);
+    assert!((top.get() - before).abs() < SAME, "the visible text part takes the new gesture");
+    fixture.frame(vec![swipe(0.0, TouchPhase::End, MouseWheelSource::Trackpad)]);
+
+    gap.set(gap.get() + height / 2.0);
+    if wait_for_gap {
+        fixture.advance(craft_behavior::GESTURE_GAP * 2.0);
+    }
+    fixture.frame(vec![]).frame(vec![]);
+    assert!(field.get().bottom() > edge && at.y < edge && field.get().contains(at), "the stationary pointer still overlaps the cut field");
+    let input = if momentum { swipe(-10.0, TouchPhase::Move, MouseWheelSource::Momentum) } else { pointer::wheel(-10.0) };
+    fixture.frame(vec![input]);
+    if wait_for_gap {
+        assert!(top.get() < before - SAME, "the view takes a new gesture where the text part is clipped out");
+    } else {
+        assert!((top.get() - before).abs() < SAME, "the cut text part retains its swipe momentum and the strip view stays still");
+    }
+}
+
+#[derive(MemoProps)]
+struct MemoWheelField {
+    multiline: bool,
+}
+
+fn memo_wheel_field(props: &mut MemoWheelField, ui: &mut Ui) -> Rect {
+    if props.multiline {
+        TextField::new("Notes", Bind::given("A line of text\n".repeat(16))).lines(2).max_lines(2).show(ui).response.rect
+    } else {
+        craft_ui::text::NumberField::new("Amount", Bind::given(Some(50.0))).show(ui).edit.response.rect
+    }
+}
+
+fn wheel_at_memo_field_after_clip_change(multiline: bool) {
+    use craft_behavior::WheelTaker;
+    use craft_ui::runtime::env::{WheelScope, with_env};
+    use craft_ui::testing::wheel::{register, take};
+
+    let cut = Cell::new(false);
+    let field = Cell::new(Rect::NOTHING);
+    let scroll = Cell::new(None);
+    let panel = Id::unique("memo wheel panel");
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            register(ui.ctx(), WheelTaker::new(panel, ui.max_rect()).vertical(true).scrolls(true));
+            scroll.set(take(ui.ctx(), panel));
+            with_env(
+                ui,
+                |set| set.wheel = Some(WheelScope::Free),
+                |ui| {
+                    if cut.get() {
+                        ui.set_clip_rect(Rect::NOTHING);
+                    }
+                    let rect = MemoView::new("memo wheel field", MemoWheelField { multiline }, memo_wheel_field).show(ui);
+                    field.set(rect.expect("the memo field returns its bounds"));
+                },
+            );
+        });
+    };
+    let mut frames = Frames::new();
+    frames.screen(VIEW + ORIGIN.to_vec2() * 2.0);
+    frames.idle(10, &mut show);
+    let at = field.get().center();
+    cut.set(true);
+    frames.frame(vec![], &mut show);
+    let runs = last_frame_memo_runs(&frames.ctx);
+    let field_run = runs.iter().rfind(|(name, _, _)| name.ends_with("::MemoWheelField"));
+    assert_eq!(field_run.map(|(_, _, run)| *run), Some(MemoRun::Ran), "the newly hidden field runs: {runs:?}");
+    assert!(field.get().contains(at), "the clipped field stays under the pointer");
+    frames.frame(vec![pointer::moved(at), pointer::wheel(-STEP)], &mut show);
+    assert!(scroll.get().is_some_and(|delta| delta.y < 0.0), "a newly clipped memoized field leaves the wheel to the enclosing view");
+}
+
+#[trial]
+fn a_memoized_number_field_loses_positional_wheel_when_its_clip_empties() {
+    wheel_at_memo_field_after_clip_change(false);
+}
+
+#[trial]
+fn a_memoized_multiline_field_loses_positional_wheel_when_its_clip_empties() {
+    wheel_at_memo_field_after_clip_change(true);
+}
+
+#[trial]
+fn hovering_a_short_bottom_strip_scrolls_a_two_axis_body() {
+    use craft_ui::contract::{STRIP_FORWARD, scroll_position};
+
+    let panel = Id::unique("short two-axis strip body");
+    let content = VIEW * 2.0;
+    let height = Rc::new(Cell::new(LINE.y / 2.0));
+    let view_height = Rc::clone(&height);
+    let mut fixture = Fixture::new(move |ui| {
+        let view = Vec2::new(VIEW.x, view_height.get());
+        in_region(ui, Rect::from_min_size(ORIGIN, view), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::both().strips())).id(panel).show(ui, |ui, _| {
+                Block::new(content).show(ui);
+            });
+        });
+    });
+    fixture.room(VIEW + ORIGIN.to_vec2() * 2.0).settle();
+    let strip = fixture.part_rect(panel, STRIP_FORWARD).expect("the bottom strip");
+    let at = strip.left_center() + Vec2::new(strip.width() / 4.0, 0.0);
+    let before = scroll_position(fixture.ctx(), panel);
+    fixture.frame(vec![pointer::moved(at)]).idle(2);
+    let after = scroll_position(fixture.ctx(), panel);
+    assert!(after.y > before.y, "hovering in the bottom strip scrolls the body down: {before:?} -> {after:?}");
+    let horizontal_track = PartKey::new("body_scroll_x");
+    assert!(fixture.part_rect(panel, horizontal_track).is_none(), "the strip has no invisible track");
+
+    height.set(content.y + LINE.y);
+    fixture.room(Vec2::new(VIEW.x, height.get()) + ORIGIN.to_vec2() * 2.0).frame(vec![pointer::gone()]).settle();
+    assert!(fixture.part_rect(panel, STRIP_FORWARD).is_none(), "the taller view has room for the content");
+    let track = fixture.part_rect(panel, horizontal_track).expect("the horizontal track is available when there are no strips");
+    let at = track.center() + Vec2::new(track.width() / 4.0, 0.0);
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]).frame(vec![pointer::release(at)]);
+    assert!(scroll_position(fixture.ctx(), panel).x > after.x, "the horizontal track scrolls when it is visible");
 }

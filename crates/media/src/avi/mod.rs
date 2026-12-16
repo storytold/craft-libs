@@ -203,6 +203,8 @@ pub struct Stream {
     pub keyframes_known: bool,
     /// The OpenDML super index entries (offsets of the `ix##` chunks).
     super_index: Vec<u64>,
+    /// Offset and prefix length of the first OpenDML video properties header in this stream.
+    vprp: Option<(u64, usize)>,
 }
 
 /// How the NAL units of an H.264 or HEVC stream are framed ([`Stream::nal_framing`]).
@@ -221,6 +223,20 @@ pub enum NalFraming {
 }
 
 impl Stream {
+    /// Pixel width to height from this video stream's OpenDML `vprp` header, reduced to lowest terms.
+    ///
+    /// Pass the source used to open the file. This reads at most 32 bytes and propagates
+    /// [`io::ErrorKind::WouldBlock`] so a caller can retry. Missing, unreadable or unusable
+    /// optional metadata gives `None`, leaving the choice of a default to the player.
+    pub fn pixel_aspect_ratio<S: ByteSource + ?Sized>(&self, src: &S) -> io::Result<Option<(u32, u32)>> {
+        let (Some(video), Some((at, len))) = (&self.video, self.vprp) else { return Ok(None) };
+        let mut header = [0; 32];
+        if let Err(e) = src.read_at(at, &mut header[..len]) {
+            return if e.kind() == io::ErrorKind::WouldBlock { Err(e) } else { Ok(None) };
+        }
+        Ok(vprp_par(&header[..len], video.width.unsigned_abs(), video.height.unsigned_abs()))
+    }
+
     /// How the chunks of an H.264 or HEVC stream frame their NAL units, from the bytes after the
     /// format header (`BitmapInfo::extra`); `None` for any other stream. A record (first byte 1)
     /// gives the length-prefix size it declares, start codes mean parameter sets in Annex B, and
@@ -525,6 +541,24 @@ fn parse_hdrl<S: ByteSource + ?Sized>(src: &S, from: u64, to: u64) -> Result<(Ma
     Ok((header, streams))
 }
 
+// Adapted from FilmCraft #5816 (mOqOm). OpenDML 1.02 stores the display aspect as two
+// 16-bit terms. Each missing or zero frame dimension falls back to the bitmap header.
+fn vprp_par(header: &[u8], width: u32, height: u32) -> Option<(u32, u32)> {
+    let aspect = le32(header, 20);
+    let (x, y) = (u64::from(aspect >> 16), u64::from(aspect & 0xffff));
+    let (w, h) = (le32(header, 24), le32(header, 28));
+    let n = x * u64::from(if h == 0 { height } else { h });
+    let d = y * u64::from(if w == 0 { width } else { w });
+    if n == 0 || d == 0 {
+        return None;
+    }
+    let (mut a, mut b) = (n, d);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    Some((u32::try_from(n / a).ok()?, u32::try_from(d / a).ok()?))
+}
+
 fn parse_strl<S: ByteSource + ?Sized>(src: &S, from: u64, to: u64) -> Result<Stream> {
     let mut s = Stream {
         kind: StreamKind::Other([0; 4]),
@@ -540,6 +574,7 @@ fn parse_strl<S: ByteSource + ?Sized>(src: &S, from: u64, to: u64) -> Result<Str
         chunks: Vec::new(),
         keyframes_known: true,
         super_index: Vec::new(),
+        vprp: None,
     };
     let mut strf = None;
     for (id, size, data) in children(src, from, to) {
@@ -559,6 +594,7 @@ fn parse_strl<S: ByteSource + ?Sized>(src: &S, from: u64, to: u64) -> Result<Str
                 s.sample_size = le32(&b, 44);
             }
             b"strf" => strf = Some(read(src, data, size.min(1 << 20))?),
+            b"vprp" if s.vprp.is_none() => s.vprp = Some((data, size.min(32) as usize)),
             b"strn" => {
                 let b = read(src, data, size.min(4096))?;
                 let name = String::from_utf8_lossy(b.split(|&c| c == 0).next().unwrap_or_default()).trim().to_string();

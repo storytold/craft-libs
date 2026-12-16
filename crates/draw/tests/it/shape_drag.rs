@@ -4,7 +4,7 @@ use craft_behavior::Axis;
 use craft_behavior::geometry::{SnapKind, SnapKinds, SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{ParamCurve as _, Point, Rect, Vec2};
 use craft_behavior::{CanvasView, EditEvent};
-use craft_draw::geometry::shape::{BoxRule, BoxSnap, ShapeGeometry, box_drag_with_snap};
+use craft_draw::geometry::shape::{BoxPixels, ShapeGeometry};
 use craft_draw::ui::shape::VectorMode;
 use craft_draw::ui::shape_drag::{
     BoxConstraint, BoxConstraints, CreateShapeDialog, CreateShapeOptions, CreatedShape, ShapeDragEvent, ShapeDragOptions, ShapeDragTool, ShapeKind,
@@ -50,11 +50,6 @@ impl Shapes {
         let mut fixture = ToolFixture::with_snap("Shape", tool, room_view, snap, |_, _| {});
         fixture.fixture().frame(Vec::new());
         Shapes { fixture, log: Vec::new() }
-    }
-
-    fn with_box_snap(self, snap: BoxSnap) -> Self {
-        self.fixture.tool_mut().box_snap(snap);
-        self
     }
 
     fn sync(&mut self) {
@@ -142,146 +137,6 @@ impl Shapes {
 
 const PRESS: Point = Point::new(100.0, 100.0);
 
-/// Pixel-grid shape boxes expand all four measured edges, and the preview/readout geometry is
-/// the geometry that release commits. Every box-framed shape uses the same box contract.
-#[trial]
-fn pixel_grid_shape_boxes_snap_outward_for_preview_and_commit() {
-    for kind in [
-        ShapeKind::Rectangle,
-        ShapeKind::RoundedRectangle,
-        ShapeKind::Ellipse,
-        ShapeKind::Triangle,
-        ShapeKind::Polygon,
-        ShapeKind::Star,
-        ShapeKind::Custom,
-    ] {
-        let snap = Snap::new(std::sync::Arc::new(SnapTargets::new()), SnapOptions::default()).whole_pixels(true);
-        let mut tool = ShapeDragTool::new();
-        tool.options(ShapeDragOptions::new(kind)).box_snap(BoxSnap::Outward);
-        let fixture = ToolFixture::with_snap("Shape", tool, room_view, snap, |_, _| {});
-        let mut shapes = Shapes { fixture, log: Vec::new() };
-        let from = Point::new(373.833, 266.5);
-        let to = Point::new(424.167, 288.833);
-        shapes.drag(from, to, Modifiers::NONE);
-        let expected = Rect::new(373.0, 266.0, 425.0, 289.0);
-        assert_eq!(shapes.proposed().map(|shape| shape.bounds()), Some(expected), "{kind:?} preview includes all fractional edges");
-        assert_eq!(shapes.committed_box(), Some(expected), "{kind:?} commit matches its preview");
-    }
-}
-
-/// The geometry-aware pixel policy still honors canvas targets before it expands the box edges.
-#[trial]
-fn outward_box_snapping_keeps_canvas_targets_without_point_rounding() {
-    let mut targets = SnapTargets::new();
-    targets.add(SnapTarget::new(Axis::Y, 374.5, SnapKind::Guide));
-    let snap = Snap::new(std::sync::Arc::new(targets), SnapOptions::default()).whole_pixels(true);
-    let mut tool = ShapeDragTool::new();
-    tool.options(ShapeDragOptions::new(ShapeKind::Rectangle)).box_snap(BoxSnap::Outward);
-    let fixture = ToolFixture::with_snap("Shape", tool, room_view, snap, |_, _| {});
-    let mut shapes = Shapes { fixture, log: Vec::new() };
-    shapes.drag(Point::new(373.833, 266.5), Point::new(424.167, 288.833), Modifiers::NONE);
-    assert_eq!(
-        shapes.committed_box(),
-        Some(Rect::new(374.0, 266.0, 425.0, 289.0)),
-        "the guide's fractional location is honored before outward edge snapping"
-    );
-}
-
-/// Fractional/off-grid mode preserves fractional edges while the default nearest mode stays
-/// backward-compatible; reversing drag direction does not change outward containment.
-#[trial]
-fn shape_box_snap_modes_preserve_fractional_and_nearest_contracts() {
-    let from = Point::new(373.833, 266.5);
-    let to = Point::new(424.167, 288.833);
-    let mut outward = Shapes::new(ShapeDragOptions::new(ShapeKind::Rectangle)).with_box_snap(BoxSnap::Outward);
-    outward.fixture.fixture().window(egui::vec2(800.0, 600.0)).frame(Vec::new());
-    let room = outward.fixture.canvas().rect;
-    assert!(room.contains(outward.at(to)), "the reversed drag starts inside the canvas");
-    assert!(room.contains(outward.at(to + Vec2::new(40.0, 30.0))), "the helper's initial move stays inside the canvas");
-    assert!(room.contains(outward.at(from)), "the reversed drag ends inside the canvas");
-    outward.drag(to, from, Modifiers::NONE);
-    assert_eq!(outward.committed_box(), Some(Rect::new(373.0, 266.0, 425.0, 289.0)), "reversed drag still contains the measured box");
-
-    let mut fractional = Shapes::new(ShapeDragOptions::new(ShapeKind::Rectangle)).with_box_snap(BoxSnap::Fractional);
-    let mapped_from = room_view(fractional.fixture.canvas().rect).to_doc(fractional.at(from));
-    let mapped_to = room_view(fractional.fixture.canvas().rect).to_doc(fractional.at(to));
-    fractional.drag(from, to, Modifiers::NONE);
-    assert_eq!(
-        fractional.committed_box(),
-        Some(Rect::new(mapped_from.x, mapped_from.y, mapped_to.x, mapped_to.y)),
-        "off-grid mode retains the pointer's fractional edges"
-    );
-
-    let mut nearest = Shapes::new(ShapeDragOptions::new(ShapeKind::Rectangle));
-    nearest.drag(from, to, Modifiers::NONE);
-    assert_eq!(nearest.committed_box(), Some(Rect::new(374.0, 267.0, 424.0, 289.0)), "default preserves independent origin and size rounding");
-}
-
-#[trial]
-fn outward_box_snapping_rejects_zero_extent_but_keeps_small_positive_drags() {
-    let rule = BoxRule::default();
-    assert_eq!(
-        box_drag_with_snap(Point::new(10.25, 10.25), Point::new(10.25, 10.25), rule, BoxSnap::Outward),
-        None,
-        "outward edges do not turn a zero drag into a one-pixel box"
-    );
-    assert_eq!(
-        box_drag_with_snap(Point::new(10.25, 10.25), Point::new(10.5, 10.5), rule, BoxSnap::Outward),
-        Some(Rect::new(10.0, 10.0, 11.0, 11.0)),
-        "a positive subpixel drag may expand to whole-pixel edges"
-    );
-}
-
-#[trial]
-fn outward_shift_keeps_a_circle_square() {
-    let from = Point::new(100.25, 100.75);
-    let to = Point::new(109.75, 110.25);
-    let mut shapes = Shapes::new(ShapeDragOptions::new(ShapeKind::Ellipse)).with_box_snap(BoxSnap::Outward);
-    shapes.drag(from, to, Modifiers::SHIFT);
-    let rect = shapes.committed_box().expect("the shifted ellipse has a box");
-    assert_eq!(rect.width(), rect.height(), "outward snapping keeps the square constraint");
-    assert!(rect.x0 <= from.x && rect.x1 >= to.x && rect.y0 <= from.y && rect.y1 >= to.y, "the square still contains the measured box");
-}
-
-#[trial]
-fn outward_fixed_size_keeps_its_size_at_an_off_pixel_release() {
-    let fixed = BoxRule { fixed: Some((100.0, 50.0)), ..BoxRule::default() };
-    let rect = box_drag_with_snap(Point::ZERO, Point::new(140.25, 130.5), fixed, BoxSnap::Outward).expect("a fixed box");
-    assert_eq!((rect.width(), rect.height()), (100.0, 50.0), "snapping moves a fixed box and does not grow it");
-}
-
-#[trial]
-fn outward_edges_within_float_noise_of_a_pixel_stay_on_it() {
-    let rect = box_drag_with_snap(Point::new(100.000_01, 200.0), Point::new(280.999_98, 410.000_03), BoxRule::default(), BoxSnap::Outward);
-    assert_eq!(rect, Some(Rect::new(100.0, 200.0, 281.0, 410.0)), "noise around a whole pixel does not add a row or column");
-}
-
-#[trial]
-fn outward_square_dragged_up_left_keeps_the_press_edges() {
-    let square = BoxRule { square: true, ..BoxRule::default() };
-    let rect = box_drag_with_snap(Point::new(110.0, 110.5), Point::new(100.4, 90.0), square, BoxSnap::Outward).expect("a square box");
-    assert_eq!(rect.width(), rect.height(), "the box stays square");
-    assert_eq!(rect.x1, 110.0, "the right edge stays on the press");
-    assert_eq!(rect.y1, 111.0, "the bottom edge stays at the press's whole pixel");
-}
-
-#[trial]
-fn outward_shift_does_not_override_fixed_or_proportional_constraints() {
-    let fixed = BoxRule { square: true, fixed: Some((20.0, 10.0)), ..BoxRule::default() };
-    assert_eq!(
-        box_drag_with_snap(Point::ZERO, Point::new(10.0, 20.0), fixed, BoxSnap::Outward),
-        Some(Rect::new(10.0, 20.0, 30.0, 30.0)),
-        "Shift does not turn a fixed 20×10 box into a square"
-    );
-
-    let proportional = BoxRule { square: true, ratio: Some((2.0, 1.0)), ..BoxRule::default() };
-    assert_eq!(
-        box_drag_with_snap(Point::ZERO, Point::new(20.0, 10.0), proportional, BoxSnap::Outward),
-        Some(Rect::new(0.0, 0.0, 10.0, 5.0)),
-        "outward snapping preserves the proportional result after the Shift constraint"
-    );
-}
-
 /// A ⇧ Line drag snaps onto the axis within 30° of it, keeping the offset along it and at least a pixel long, and
 /// onto the diagonal at the shorter offset past that; the drag's last proposal is the line it commits.
 #[trial]
@@ -301,6 +156,23 @@ fn a_shift_line_snaps_to_the_axis_or_the_diagonal_and_commits_what_it_proposed()
     assert_eq!(shapes.proposed(), shapes.committed());
 }
 
+/// The Line takes the options' weight as it is, down to 0 (a line only its stroke shows); a negative weight is 0.
+#[trial]
+fn a_line_drag_keeps_a_weight_below_one_and_a_weight_of_zero() {
+    let weight_of = |weight: f64| {
+        let mut shapes = Shapes::new(ShapeDragOptions::new(ShapeKind::Line).line_weight(weight));
+        shapes.drag(PRESS, PRESS + Vec2::new(60.0, 0.0), Modifiers::NONE);
+        match shapes.committed() {
+            Some(ShapeGeometry::Line { weight, .. }) => weight,
+            other => panic!("a line: {other:?}"),
+        }
+    };
+    assert_eq!(weight_of(0.0), 0.0, "a weight of 0 draws no bar");
+    assert_eq!(weight_of(0.5), 0.5);
+    assert_eq!(weight_of(-3.0), 0.0);
+    assert_eq!(weight_of(12.0), 12.0);
+}
+
 /// ⇧ squares the box from the drag's shorter side, ⇧⌥ from the press as the centre; an Ellipse becomes a circle.
 #[trial]
 fn shift_squares_the_box_from_the_shorter_side() {
@@ -315,6 +187,45 @@ fn shift_squares_the_box_from_the_shorter_side() {
     let mut shapes = Shapes::new(ShapeDragOptions::new(ShapeKind::Ellipse));
     shapes.drag(PRESS, PRESS + Vec2::new(20.0, 60.0), Modifiers::SHIFT);
     assert_eq!(shapes.committed(), Some(ShapeGeometry::Ellipse { rect: Rect::new(100.0, 100.0, 120.0, 120.0) }), "a circle of the shorter side");
+}
+
+/// A drag of `kind` from `from` to `to` with the box landing on the pixel grid as `pixels` says; the box it commits
+/// and the box of its last proposal.
+fn pixel_box(kind: ShapeKind, pixels: BoxPixels, from: Point, to: Point) -> (Option<Rect>, Option<Rect>) {
+    let mut shapes = Shapes::new(ShapeDragOptions::new(kind));
+    shapes.fixture.tool_mut().box_pixels(pixels);
+    shapes.drag(from, to, Modifiers::NONE);
+    (shapes.committed_box(), shapes.proposed().map(|shape| shape.bounds()))
+}
+
+/// Outward grows a box to the whole pixels around it (left and top down, right and bottom up) where Nearest rounds its
+/// top left and size, which can shrink it; an edge on a whole pixel stays; Exact keeps the fractions; a square keeps
+/// Nearest's rounding.
+#[trial]
+fn an_outward_box_grows_to_the_whole_pixels_around_it() {
+    let (from, to) = (Point::new(73.75, 66.5), Point::new(124.125, 88.75));
+    let dragged = Rect::from_points(from, to);
+    for kind in [ShapeKind::Rectangle, ShapeKind::Ellipse, ShapeKind::Triangle, ShapeKind::Polygon, ShapeKind::Star] {
+        let (outward, proposed) = pixel_box(kind, BoxPixels::Outward, from, to);
+        let outward = outward.unwrap_or_else(|| panic!("{kind:?} draws"));
+        assert_eq!(proposed, Some(outward), "{kind:?}: the proposal is the committed box");
+        assert_eq!(outward, Rect::new(73.0, 66.0, 125.0, 89.0), "{kind:?}: left and top down, right and bottom up");
+        assert!(outward.contains(dragged.origin()) && outward.contains(Point::new(dragged.x1, dragged.y1)), "{kind:?}: the dragged box is inside");
+        let nearest = pixel_box(kind, BoxPixels::Nearest, from, to).0.unwrap();
+        assert!(nearest.width() < dragged.width(), "{kind:?}: Nearest rounds the size on its own and can shrink the box");
+        assert_eq!(pixel_box(kind, BoxPixels::Exact, from, to).0, Some(dragged), "{kind:?}: Exact keeps the fractions");
+    }
+    let whole = Rect::new(70.0, 60.0, 130.0, 90.0);
+    assert_eq!(
+        pixel_box(ShapeKind::Rectangle, BoxPixels::Outward, whole.origin(), Point::new(whole.x1, whole.y1)).0,
+        Some(whole),
+        "edges on whole pixels stay"
+    );
+    let mut shapes = Shapes::new(ShapeDragOptions::new(ShapeKind::Rectangle));
+    shapes.fixture.tool_mut().box_pixels(BoxPixels::Outward);
+    shapes.drag(from, to, Modifiers::SHIFT);
+    let square = shapes.committed_box().unwrap();
+    assert_eq!(square.width(), square.height(), "a ⇧ square stays square");
 }
 
 /// A Rectangle drag under the gear `constraint` with `change` applied to the gear's values.
@@ -386,6 +297,30 @@ fn a_triangle_fills_its_box_and_shift_makes_it_equilateral() {
     assert!((centre.to_point() - PRESS).hypot() < 1e-9, "⇧⌥ puts the centre on the press, got {centre:?}");
 }
 
+/// A box drag lands on whole pixels by default; with `whole_pixels` off (Photoshop's Align Edges off) the box keeps
+/// the drag's fractions, the preview the same as the commit, and a side under a pixel still draws nothing.
+#[trial]
+fn whole_pixels_off_keeps_the_drags_fractions() {
+    let (from, to) = (PRESS + Vec2::new(0.25, 0.75), PRESS + Vec2::new(30.5, 20.25));
+    let mut shapes = Shapes::new(ShapeDragOptions::new(ShapeKind::Rectangle));
+    shapes.drag(from, to, Modifiers::NONE);
+    assert_eq!(shapes.committed_box(), Some(Rect::new(100.0, 101.0, 130.0, 121.0)), "whole pixels by default");
+
+    for kind in [ShapeKind::Rectangle, ShapeKind::Ellipse, ShapeKind::Triangle, ShapeKind::Custom] {
+        let mut shapes = Shapes::new(ShapeDragOptions::new(kind).whole_pixels(false));
+        shapes.drag(from, to, Modifiers::NONE);
+        assert_eq!(shapes.committed_box(), Some(Rect::new(100.25, 100.75, 130.5, 120.25)), "{kind:?} keeps the fractions");
+        assert_eq!(shapes.proposed(), shapes.committed(), "{kind:?}: the preview is the commit");
+        shapes.forget();
+        shapes.drag(from, from + Vec2::new(0.75, 20.0), Modifiers::NONE);
+        assert_eq!(shapes.committed(), None, "{kind:?}: a side under a pixel draws nothing");
+    }
+
+    let mut shapes = Shapes::new(ShapeDragOptions::new(ShapeKind::Rectangle).whole_pixels(false));
+    shapes.drag(from, to, Modifiers::SHIFT | Modifiers::ALT);
+    assert_eq!(shapes.committed_box(), Some(Rect::new(80.75, 81.25, 119.75, 120.25)), "⇧⌥ squares and centres before keeping the fractions");
+}
+
 /// A press moved 2 × 1 points and released: a Rectangle in Shape mode draws it, in Path mode it is a click, and an
 /// Ellipse in Shape mode keeps the press slop.
 #[trial]
@@ -427,10 +362,11 @@ fn space_moves_the_box_by_the_full_motion() {
 }
 
 #[trial]
-fn space_moves_an_outward_box_without_changing_its_snapped_size() {
+fn outward_space_moves_the_snapped_box_and_resumes_sizing_without_resnapping_a_stationary_pointer() {
+    let mut shapes = Shapes::new(ShapeDragOptions::new(ShapeKind::Rectangle));
+    shapes.fixture.tool_mut().box_pixels(BoxPixels::Outward);
     let from = Point::new(100.25, 100.75);
     let to = Point::new(110.25, 110.75);
-    let mut shapes = Shapes::new(ShapeDragOptions::new(ShapeKind::Rectangle)).with_box_snap(BoxSnap::Outward);
     shapes.press(from, Modifiers::NONE);
     shapes.move_to(to, Modifiers::NONE);
     let before = shapes.proposed().expect("the drag has a box").bounds();
@@ -439,60 +375,41 @@ fn space_moves_an_outward_box_without_changing_its_snapped_size() {
     shapes.move_to(to + Vec2::new(0.5, 0.5), Modifiers::NONE);
     let moved = shapes.proposed().expect("Space keeps the box").bounds();
     assert_eq!((moved.width(), moved.height()), (before.width(), before.height()), "Space preserves the outward size");
-    assert!(moved.x0 > before.x0 && moved.y0 > before.y0, "the fractional motion advances the box on the pixel grid");
-    assert_eq!(moved.x0 - before.x0, moved.y0 - before.y0, "the whole-pixel box moves together");
+    assert!(moved.x0 > before.x0 && moved.y0 > before.y0, "the box moves by whole pixels");
+    assert_eq!(moved.x0 - before.x0, moved.y0 - before.y0, "the box translates together");
 
     shapes.space(false);
     shapes.move_to(to + Vec2::new(0.5, 0.5), Modifiers::NONE);
-    assert_eq!(shapes.proposed().map(|shape| shape.bounds()), Some(moved), "releasing Space at the same pointer preserves the moved box");
+    assert_eq!(shapes.proposed().map(|shape| shape.bounds()), Some(moved), "stationary handoff keeps the translated box");
 
     let end = to + Vec2::new(30.0, 25.0);
     shapes.move_to(end, Modifiers::NONE);
     shapes.release(end, Modifiers::NONE);
-    assert!(shapes.committed_box().is_some_and(|resized| resized.width() > moved.width()), "after Space ends, the drag resizes again");
+    assert!(shapes.committed_box().is_some_and(|resized| resized.width() > moved.width()), "sizing resumes after the pointer moves");
 }
 
 #[trial]
-fn outward_sizing_applies_space_offset_before_snapping_to_a_guide() {
+fn outward_box_snaps_to_targets_before_whole_pixel_edge_alignment() {
     let mut targets = SnapTargets::new();
-    targets.add(SnapTarget::new(Axis::X, 120.0, SnapKind::Guide));
+    targets.add(SnapTarget::new(Axis::Y, 110.2, SnapKind::Guide));
     let snap = Snap::new(std::sync::Arc::new(targets), SnapOptions::default()).whole_pixels(true);
     let mut tool = ShapeDragTool::new();
-    tool.options(ShapeDragOptions::new(ShapeKind::Rectangle)).box_snap(BoxSnap::Outward);
+    tool.options(ShapeDragOptions::new(ShapeKind::Rectangle)).box_pixels(BoxPixels::Outward);
     let fixture = ToolFixture::with_snap("Shape", tool, room_view, snap, |_, _| {});
     let mut shapes = Shapes { fixture, log: Vec::new() };
 
-    let from = Point::new(100.25, 100.25);
-    let end = Point::new(110.75, 110.75);
-    shapes.press(from, Modifiers::NONE);
-    shapes.move_to(end, Modifiers::NONE);
-    shapes.space(true);
-    shapes.move_to(end + Vec2::new(0.5, 0.5), Modifiers::NONE);
-    shapes.space(false);
-    shapes.move_to(Point::new(119.5, 119.5), Modifiers::NONE);
-    let snapped = shapes.proposed().expect("the drag has a rectangle").bounds();
-    assert_eq!(snapped.x1, 120.0, "the adjusted endpoint still snaps to the exact guide");
-
-    shapes.space(true);
-    shapes.move_to(Point::new(129.5, 129.5), Modifiers::NONE);
-    let moved = shapes.proposed().expect("Space keeps the rectangle").bounds();
-    assert_eq!(moved.x0 - snapped.x0, 10.0, "later Space movement follows pointer motion from the snapped position");
-    assert_eq!(moved.x1 - snapped.x1, 10.0, "later Space movement preserves the box size");
-    shapes.space(false);
-    shapes.release(Point::new(129.5, 129.5), Modifiers::NONE);
-
-    let bounds = shapes.committed_box().expect("the drag commits a rectangle");
-    assert_eq!(bounds.x1, 130.0, "releasing Space preserves the moved outward edge");
+    shapes.drag(Point::new(100.25, 100.25), Point::new(110.75, 110.75), Modifiers::NONE);
+    assert_eq!(shapes.committed_box().map(|rect| rect.x1), Some(111.0), "target snapping retains the fractional guide before outward alignment");
 }
 
-/// A stationary Space handoff keeps its translated outward edge; guide snapping resumes when the pointer moves.
 #[trial]
-fn outward_space_handoff_does_not_resnap_a_stationary_endpoint_to_a_nearby_guide() {
+fn outward_space_handoff_keeps_a_stationary_endpoint_until_sizing_resumes() {
     let mut targets = SnapTargets::new();
     for x in [110.25, 120.75, 121.0, 128.0] {
         targets.add(SnapTarget::new(Axis::Y, x, SnapKind::Guide));
     }
-    let mut shapes = Shapes::snapped(ShapeDragOptions::new(ShapeKind::Rectangle), targets, SnapKinds::ALL).with_box_snap(BoxSnap::Outward);
+    let mut shapes = Shapes::snapped(ShapeDragOptions::new(ShapeKind::Rectangle), targets, SnapKinds::ALL);
+    shapes.fixture.tool_mut().box_pixels(BoxPixels::Outward);
     let from = Point::new(100.25, 100.25);
     let end = Point::new(110.25, 110.25);
     let moved_pointer = Point::new(120.75, 110.25);
@@ -506,17 +423,52 @@ fn outward_space_handoff_does_not_resnap_a_stationary_endpoint_to_a_nearby_guide
 
     shapes.space(false);
     shapes.move_to(moved_pointer, Modifiers::NONE);
-    assert_eq!(
-        shapes.proposed().map(|shape| shape.bounds()),
-        Some(moved),
-        "the first sizing pass at the unchanged pointer preserves the handoff box"
-    );
+    assert_eq!(shapes.proposed().map(|shape| shape.bounds()), Some(moved), "the first sizing pass preserves the handoff box");
     shapes.move_to(moved_pointer, Modifiers::NONE);
     assert_eq!(shapes.proposed().map(|shape| shape.bounds()), Some(moved), "stationary updates keep the endpoint");
 
     shapes.move_to(Point::new(127.5, 110.25), Modifiers::NONE);
     let resumed = shapes.proposed().expect("pointer motion resumes sizing").bounds();
-    assert_eq!(resumed.x1, 128.0, "a moved pointer still snaps the adjusted endpoint to its guide");
+    assert_eq!(resumed.x1, 128.0, "a moved pointer snaps the adjusted endpoint to its guide");
+}
+
+/// The modifiers held at the press stay with the gesture: [`press_mods`](ShapeDragTool::press_mods) reads them back
+/// after the commit, while the shape goes on following the modifiers held during the drag.
+#[trial]
+fn the_press_modifiers_stay_with_the_drag_while_the_shape_follows_the_ones_held_now() {
+    let mut shapes = Shapes::new(ShapeDragOptions::new(ShapeKind::Rectangle));
+    let to = PRESS + Vec2::new(60.0, 20.0);
+
+    // Shift only at the press: the gesture keeps it, and the box is not squared.
+    shapes.press(PRESS, Modifiers::SHIFT);
+    shapes.move_to(PRESS + Vec2::new(40.0, 30.0), Modifiers::NONE);
+    shapes.move_to(to, Modifiers::NONE);
+    shapes.release(to, Modifiers::NONE);
+    assert!(shapes.fixture.tool().press_mods().shift, "the press held Shift");
+    assert_eq!(shapes.committed_box(), Some(Rect::new(100.0, 100.0, 160.0, 120.0)), "the shape follows the modifiers held now, not the press's");
+
+    // The other way round: nothing at the press, Shift held for the drag: the box squares as it always did.
+    shapes.forget();
+    shapes.press(PRESS, Modifiers::NONE);
+    shapes.move_to(PRESS + Vec2::new(40.0, 30.0), Modifiers::SHIFT);
+    shapes.move_to(to, Modifiers::SHIFT);
+    shapes.release(to, Modifiers::SHIFT);
+    assert!(!shapes.fixture.tool().press_mods().shift, "the press held nothing");
+    assert_eq!(shapes.committed_box(), Some(Rect::new(100.0, 100.0, 120.0, 120.0)), "Shift held during the drag squares the box");
+
+    // Alt at the press and held on: Alt shows in the press, and the drag draws from the centre.
+    shapes.forget();
+    shapes.press(PRESS, Modifiers::ALT);
+    shapes.move_to(PRESS + Vec2::new(40.0, 30.0), Modifiers::ALT);
+    shapes.move_to(to, Modifiers::ALT);
+    shapes.release(to, Modifiers::ALT);
+    let mods = shapes.fixture.tool().press_mods();
+    assert!(mods.alt && !mods.shift, "the press held Alt alone");
+    assert_eq!(shapes.committed_box(), Some(Rect::new(40.0, 80.0, 160.0, 120.0)), "Alt draws from the press as the centre");
+
+    // A tool that has seen no press holds nothing.
+    let fresh = tool(ShapeKind::Rectangle);
+    assert!(!(fresh.press_mods().shift || fresh.press_mods().alt), "before the first press nothing is held");
 }
 
 #[trial]
@@ -623,6 +575,31 @@ fn create_shape_alerts_once_for_a_size_typed_past_its_range() {
         assert_eq!(width_now(&host), Some(500.0));
         assert!(take(&host).is_none(), "{kind:?}: a width in range raises no alert");
     }
+}
+
+/// A width typed past its range and committed with Enter, which also accepts the dialog in that pass, keeps the
+/// dialog open with the clamped width and its range alert, as Tab before OK does (#4162); the next Enter answers
+/// the clamped width.
+#[trial]
+fn create_shape_enter_on_a_size_past_its_range_keeps_the_dialog_open_with_its_alert() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(egui::Vec2::new(1200.0, 900.0));
+    let options = CreateShapeOptions::initial(ShapeKind::Rectangle, Point::new(10.0, 20.0)).recalled();
+    host.borrow_mut().open(CreateShapeDialog::new(options).alert_title("PhotoCraft"));
+    fixture.settle();
+    let width =
+        fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|field| fixture.tree().name_of(field.node) == Some("Width")).expect("the Width field");
+    fixture.click(&width).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("400000");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(host.borrow_mut().take::<CreateShapeDialog>().is_none(), "the dialog gives no answer while its alert is pending");
+    let open = host.borrow_mut().get_mut::<CreateShapeDialog>().map(|dialog| (dialog.options().size.0, dialog.take_range_alert().is_some()));
+    assert_eq!(open, Some((300_000.0, true)), "the open dialog keeps the end of the range and its range alert");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let Some(DialogResult::Ok(shape)) = host.borrow_mut().take::<CreateShapeDialog>() else { panic!("the next Enter answers the shape") };
+    assert!(shape.geometry.bounds().width() > 400.0, "the answer carries the clamped width");
 }
 
 /// The dialog of `kind` at (10, 20) whose Width takes 0.

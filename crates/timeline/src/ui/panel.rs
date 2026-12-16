@@ -301,6 +301,10 @@ pub struct Timeline<'a, M: TimelineModel> {
     /// mark ([`TimelineModel::in_out`]), one frame after Out.
     #[prop]
     snap: bool,
+    /// Whether the playhead snaps too, to the same targets. Off, it scrubs freely; Shift held snaps it either way, and
+    /// with [`snap`](Self::snap) off.
+    #[prop]
+    snap_playhead: bool,
     /// Whether Linked Selection is on, for its toggle's look; the app owns the setting.
     #[prop]
     linked_selection: bool,
@@ -397,6 +401,7 @@ impl<'a, M: TimelineModel> Timeline<'a, M> {
             model,
             tool: TimelineTool::Selection,
             snap: true,
+            snap_playhead: true,
             linked_selection: true,
             no_modifier_trims: false,
             follow: FollowMode::Page,
@@ -794,6 +799,8 @@ struct Panes<'p, 'a> {
     header: &'p HeaderColumns,
     selection: &'p [ClipId],
     targets: Option<&'p SnapTargets>,
+    /// What the playhead snaps to, and whether it does so without Shift.
+    scrub_targets: (&'p SnapTargets, bool),
     tool: TimelineTool,
     no_modifier_trims: bool,
     content: Option<&'p ClipContent<'a>>,
@@ -1171,6 +1178,15 @@ fn label_menu(
     (menu.inner.flatten(), menu.output.closed.is_some())
 }
 
+/// The edges of `clips` to snap to. They keep their clip, so a drag skips the edges of what it moves.
+fn clip_targets(clips: &[Vec<ClipInfo<'_>>]) -> SnapTargets {
+    let mut targets = SnapTargets::new();
+    for clip in clips.iter().flatten() {
+        targets.owned(clip.id, clip.range);
+    }
+    targets
+}
+
 impl<M: TimelineModel> Timeline<'_, M> {
     /// Shows the panel in the flow, filling the room it is given, and reports what the user did.
     pub fn show(self, ui: &mut Ui) -> TimelineOutput {
@@ -1188,6 +1204,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
             model,
             tool,
             snap,
+            snap_playhead,
             linked_selection,
             no_modifier_trims,
             follow,
@@ -1241,25 +1258,6 @@ impl<M: TimelineModel> Timeline<'_, M> {
             let in_out = marked_range((mark_in, mark_out), format.rate, duration).filter(|_| mark_in.is_some() && mark_out.is_some());
             let work_area = model.work_area();
             let master = model.master_volume();
-            let visible = TimeRange::from_bounds(view.start, view.time_at(ui.available_width(), 0.0));
-            let clips: Vec<Vec<ClipInfo<'_>>> = tracks.iter().map(|track| model.clips(track.id, visible)).collect();
-            let transitions: Vec<Vec<TransitionInfo>> = tracks.iter().map(|track| model.transitions(track.id, visible)).collect();
-            let through_edits: Vec<Vec<ClipId>> = tracks.iter().map(|track| model.through_edits(track.id, visible)).collect();
-            let track_lines: Vec<Option<ValueLineInfo<'_>>> = tracks.iter().map(|track| model.track_line(track.id)).collect();
-            let clip_lines = index_clip_lines(clips.iter().flatten().filter_map(|clip| Some((clip.id, model.clip_line(clip.id)?))));
-            let targets = snap.then(|| {
-                let mut targets = SnapTargets::new();
-                // Clip edges keep their clip, so a drag skips the edges of what it moves.
-                for clip in clips.iter().flatten() {
-                    targets.owned(clip.id, clip.range);
-                }
-                targets.push(playhead);
-                targets.extend(markers.iter().map(|marker| marker.start));
-                targets.extend(marked_edges((mark_in, mark_out), format.rate, duration));
-                targets.ranges(work_area);
-                targets
-            });
-            let no_targets = SnapTargets::new();
             let of_side = |side: Side| -> Vec<usize> { (0..tracks.len()).filter(|&i| Side::of(tracks[i].kind) == side).collect() };
             let panes = [(Side::Caption, of_side(Side::Caption)), (Side::Upper, of_side(Side::Upper)), (Side::Lower, of_side(Side::Lower))];
             // The head block over the headers sets their least width; the headers are worked out before the view shows,
@@ -1269,25 +1267,6 @@ impl<M: TimelineModel> Timeline<'_, M> {
             let least = head_stack(video).measure_in(ui, Proposal::Ideal, |ui, _| head_block(ui, &head)).x;
             let mut header = HeaderColumns::measure(ui, &tracks, header_width, least);
             header.switch_parts.clone_from(&switch_parts);
-            let shared = Panes {
-                words: &words,
-                header: &header,
-                selection: &selection,
-                targets: targets.as_ref(),
-                tool,
-                no_modifier_trims,
-                content: content.as_ref(),
-                transition_content: transition_content.as_ref(),
-                clips: &clips,
-                transitions: &transitions,
-                through_edits: &through_edits,
-                edit_points: &picked_points,
-                gap,
-                in_out,
-                clip_lines: &clip_lines,
-                track_lines: &track_lines,
-                key: key.as_deref(),
-            };
             let palette = label_palette(&env.view());
             let sizes = TrackSizes::of(&env.tokens);
             let mut timecode_edit = EditEvents::new();
@@ -1310,7 +1289,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 .overlay(&overlay);
             // `<key>.tracks` names the time area, the lanes right of the headers; `<key>.zoomBar` its zoom scroll bar's
             // thumb and `<key>.zoomBar.track` the bar.
-            let area = match shared.key {
+            let area = match key.as_deref() {
                 Some(key) => {
                     let bar = part_key(key, "zoomBar");
                     area.track_key(part_key(key, "tracks")).bar_keys(bar.clone(), part_key(&bar, "track"))
@@ -1319,6 +1298,49 @@ impl<M: TimelineModel> Timeline<'_, M> {
             };
             let area = if fit { area.fitted(Bind::bound(&mut fit_on)) } else { area };
             let body = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
+                // The view on screen, which a zoom eases: it still shows clips that the view the zoom goes to leaves out.
+                let view = time_axis(&Env::of(ui).view()).map_or(view, |axis| axis.view);
+                let visible = TimeRange::from_bounds(view.start, view.time_at(ui.available_width(), 0.0));
+                let clips: Vec<Vec<ClipInfo<'_>>> = tracks.iter().map(|track| model.clips(track.id, visible)).collect();
+                let transitions: Vec<Vec<TransitionInfo>> = tracks.iter().map(|track| model.transitions(track.id, visible)).collect();
+                let through_edits: Vec<Vec<ClipId>> = tracks.iter().map(|track| model.through_edits(track.id, visible)).collect();
+                let track_lines: Vec<Option<ValueLineInfo<'_>>> = tracks.iter().map(|track| model.track_line(track.id)).collect();
+                let clip_lines = index_clip_lines(clips.iter().flatten().filter_map(|clip| Some((clip.id, model.clip_line(clip.id)?))));
+                // What the playhead snaps to: every target but itself, which it would stay on.
+                let scrub_targets = {
+                    let mut targets = clip_targets(&clips);
+                    targets.extend(markers.iter().map(|marker| marker.start));
+                    targets.extend(marked_edges((mark_in, mark_out), format.rate, duration));
+                    targets.ranges(work_area);
+                    targets
+                };
+                let all_targets = {
+                    let mut targets = scrub_targets.clone();
+                    targets.push(playhead);
+                    targets
+                };
+                let targets = snap.then_some(&all_targets);
+                let no_targets = SnapTargets::new();
+                let shared = Panes {
+                    words: &words,
+                    header: &header,
+                    selection: &selection,
+                    targets,
+                    scrub_targets: (&scrub_targets, snap && snap_playhead),
+                    tool,
+                    no_modifier_trims,
+                    content: content.as_ref(),
+                    transition_content: transition_content.as_ref(),
+                    clips: &clips,
+                    transitions: &transitions,
+                    through_edits: &through_edits,
+                    edit_points: &picked_points,
+                    gap,
+                    in_out,
+                    clip_lines: &clip_lines,
+                    track_lines: &track_lines,
+                    key: key.as_deref(),
+                };
                 TopStrip::new(header.extent()).show(ui, |ui, _| {
                     head_stack(head.video).show(ui, |ui, _| {
                         (timecode_edit, timecode_error, toolbar) = head_block(ui, &head);
@@ -1342,6 +1364,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                         if let Some(targets) = shared.targets {
                             ruler = ruler.snap(targets);
                         }
+                        ruler = ruler.scrub_snap(shared.scrub_targets.0, shared.scrub_targets.1);
                         if let Some(range) = work_area {
                             ruler = ruler.work_area(range);
                         }
@@ -1486,7 +1509,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                         cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
                     }
                     let look = ClipLook::of(&StyleCx::of_env(ui.ctx(), &Env::of(ui)));
-                    if let Some((event, moved)) = capture.edit(*id, &press, &axis, &look, targets.as_ref(), held.track_select.as_ref()) {
+                    if let Some((event, moved)) = capture.edit(*id, &press, &axis, &look, targets, held.track_select.as_ref()) {
                         if let Some((snapped, pointer)) = moved {
                             reports.snapped = snapped;
                             reports.drag = Some((capture.track, pointer));

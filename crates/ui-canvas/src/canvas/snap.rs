@@ -82,16 +82,12 @@ impl Snap {
     /// [`apply`](Self::apply) to the targets of a kind in `kinds` only. As in `apply`, a target's span does not limit
     /// it.
     pub fn apply_of(&self, along: Axis, position: f64, mods: Mods, kinds: craft_behavior::geometry::SnapKinds) -> f64 {
-        self.rounded(self.apply_target(along, position, mods, kinds))
+        self.rounded(self.apply_of_without_pixel_rounding(along, position, mods, kinds))
     }
 
-    /// [`apply_of`](Self::apply_of) without the optional whole-pixel rounding. This is useful to
-    /// tools that apply their own geometry-aware pixel policy after snapping to canvas targets.
+    /// [`apply_of`](Self::apply_of) to snap targets without applying this snap's whole-pixel rounding.
+    /// Shape boxes use this to snap their pointer to guides first, then apply their own box-edge policy.
     pub fn apply_of_without_pixel_rounding(&self, along: Axis, position: f64, mods: Mods, kinds: craft_behavior::geometry::SnapKinds) -> f64 {
-        self.apply_target(along, position, mods, kinds)
-    }
-
-    fn apply_target(&self, along: Axis, position: f64, mods: Mods, kinds: craft_behavior::geometry::SnapKinds) -> f64 {
         match self.reach(mods, false) {
             Some(tolerance) => self.targets.nearest_of(along, position, tolerance, kinds).map_or(position, |target| target.position),
             None => position,
