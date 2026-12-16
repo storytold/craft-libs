@@ -467,6 +467,7 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
         position: Some(place.min),
         resizable: false,
         moved_by_app: false,
+        fits_opener: false,
         app_modal: false,
     };
     let pointed = cursor::for_lift(ctx);

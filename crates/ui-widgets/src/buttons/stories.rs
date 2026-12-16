@@ -611,7 +611,7 @@ fn toggle_button_stacked(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 }
 
 /// Dropdown buttons in a rack of dense rows, as a mixer strip's effect slots: a caption line high, an empty slot's
-/// box as tall as a named one.
+/// box as tall as a named one. The empty slot paints no label and keeps an accessible name.
 #[story(Button<'static>, covers = [], drive = Drive::Never, title = "In a rack")]
 fn button_in_rack(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
     let shown = with_env(
@@ -621,8 +621,9 @@ fn button_in_rack(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
         },
         |ui| {
             Stack::new().gap(crate::contract::Gap::Tight).show(ui, |ui, _| {
-                for (at, name) in ["Reverb", "Compressor", ""].into_iter().enumerate() {
-                    Button::new(name.to_owned())
+                for (at, (name, painted)) in [("Reverb", "Reverb"), ("Compressor", "Compressor"), ("Empty effect slot", "")].into_iter().enumerate() {
+                    Button::new(name)
+                        .painted(painted)
                         .frame(super::ButtonFrame::Dropdown)
                         .sizing(Sizing::FillWidth)
                         .trailing_icon(IconId::new("chevron_down"))

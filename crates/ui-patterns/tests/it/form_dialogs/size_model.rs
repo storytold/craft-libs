@@ -218,6 +218,49 @@ fn the_side_typed_last_stands_until_the_size_changes_otherwise() {
     assert_eq!(typed(&size), Some((false, 400.0, UnitKind::Pixels)), "a linked side within range is reported");
 }
 
+/// craft-libs #8894: a dialog reports the typed side together with `is_linked()`, and a recorded step replays the
+/// two. So the typed side stands only while the lock is as it was when the side was typed: a width of 600 typed with
+/// the sides apart made 600 × 800, and replayed as a linked width it would make 600 × 400.
+#[trial]
+fn the_side_typed_last_stands_only_while_the_lock_is_as_it_was_typed() {
+    let typed = |size: &LinkedSize| size.typed().map(|t| (t.width, t.value, t.unit));
+    let mut size = document();
+    size.lock(false);
+    size.set_width(600.0);
+    assert_eq!(pixels(&size), (600, 800));
+    assert_eq!(typed(&size), Some((true, 600.0, UnitKind::Pixels)));
+    size.lock(true);
+    assert_eq!(pixels(&size), (600, 800), "the lock alone leaves the size");
+    assert_eq!(typed(&size), None, "typed with the sides apart, reported as linked");
+    size.lock(false);
+    assert_eq!(typed(&size), Some((true, 600.0, UnitKind::Pixels)), "apart again, as when it was typed");
+
+    // The other way round: a linked width of 600 made 600 × 400, and a width alone would leave the height at 800.
+    let mut size = document();
+    size.set_width(600.0);
+    assert_eq!(pixels(&size), (600, 400));
+    size.lock(false);
+    assert_eq!(typed(&size), None, "typed with the sides linked, reported as apart");
+
+    // The field still shows the value as typed: 5.03 in at 72 ppi is 362 pixels, which converted back reads less.
+    let mut size = document();
+    assert!(size.set_unit(UnitKind::Inches));
+    size.lock(false);
+    size.set_width(5.03);
+    size.lock(true);
+    assert_eq!(size.width(), 5.03, "the lock does not change what the field shows");
+
+    // Resample off links the sides whatever the lock, and Resample on again does not change the lock: 8 in typed at
+    // the opening pixels replays to those pixels either way, so it stands.
+    let mut size = document();
+    size.lock(false);
+    size.resampling(false);
+    assert!(size.set_unit(UnitKind::Inches));
+    size.set_width(8.0);
+    size.resampling(true);
+    assert_eq!(typed(&size), Some((true, 8.0, UnitKind::Inches)), "the lock is as it was");
+}
+
 /// A size rounded from a paper shows the paper exactly in a physical unit while its pixels stand: A3 at 300 ppi is
 /// 3508 x 4961 pixels, which converted back would read 297.01 x 420.03 mm. A side whose pixels move off the paper
 /// shows its pixels converted again, and a paper the pixels do not round from is ignored.

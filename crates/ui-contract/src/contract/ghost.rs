@@ -152,8 +152,8 @@ fn paint_pointer(ctx: &Context, env: &Env, painter: &egui::Painter) {
             ring(painter);
             pointer_art(env, &cursor, closed, true).paint(painter, at);
         }
-        // A compact pointer lies on the window's pixels, as its image does.
-        None if compact => {
+        // Keep the compact art and the anchor badge's cutout aligned to the same device pixels as the window image.
+        None if compact || matches!(cursor, PaintedCursor::AnchorSelection { .. }) => {
             let whole = if target.is_some_and(|target| target.scale != pixels_per_point) {
                 sized_art(env, &cursor, closed, factor, pixels_per_point)
             } else {

@@ -1,7 +1,8 @@
 //! [`FontPicker`]: the font family field of the type tool, the Character panel, the style panels and the Glyphs
 //! panel. A text field that filters the installed families as the user types, with a list under it of family rows
-//! drawn in their own face, favourites (stars), recent families at the top, class, feature and Appearance filters
-//! above the list and a "similar fonts" filter. Behaviour follows Photoshop's font menu.
+//! drawn in their own face, favourites (stars), recent families at the top, an opt-in section for the emoji families,
+//! class, feature and Appearance filters above the list and a "similar fonts" filter. Behaviour follows Photoshop's
+//! font menu.
 
 pub(crate) mod banner;
 #[cfg(feature = "suite")]
@@ -233,8 +234,9 @@ pub enum FontPreviewSize {
 }
 
 impl FontPreviewSize {
-    /// The height of the sample's thumbnail in a row; `ThumbSize::None` for no sample. The three largest sizes
-    /// share the largest thumbnail.
+    /// The thumbnail setting of a row holding the sample; `ThumbSize::None` for no sample. The three largest sizes
+    /// share the large setting, but the picker draws each of them larger than the size before it: Extra Large and
+    /// Huge grow the large thumbnail's side ([`FontPicker`]'s style).
     pub fn thumb(self) -> ThumbSize {
         match self {
             FontPreviewSize::None => ThumbSize::None,
@@ -654,6 +656,9 @@ pub struct FamilyRow {
     pub styles: usize,
     /// The row is in the Recent group at the top.
     pub recent: bool,
+    /// The row is in the emoji section after the recents ([`FontPicker`]'s `emoji_section`); the family is not listed
+    /// again below it.
+    pub(crate) emoji: bool,
 }
 
 /// The families `listing` would show, in list order: recents first (when the query is empty and no filter is on),
@@ -670,7 +675,7 @@ pub fn family_rows(
     language: &str,
 ) -> Vec<FamilyRow> {
     let (folder, collator) = (craft_i18n::Folder::new(language), craft_i18n::Collator::new(language));
-    let listing = rank::Listing { query, settings, filters, language, served: &[], sets };
+    let listing = rank::Listing { query, settings, filters, language, served: &[], sets, emoji: false };
     rank::list(catalog, infos, &listing, &rank::Language { folder: &folder, collator: &collator }, true).0
 }
 
@@ -779,7 +784,10 @@ pub enum HostFontKind {
 pub struct FontPickerOutput {
     /// The field's edit: a pick commits the family.
     pub edit: EditResponse<String>,
-    /// The style picked in an expanded family's style rows.
+    /// The style a row pick picked: a style row's own style, or for a family row the family's first listed style
+    /// (the first style row under its chevron). `None` for a family picked any other way (a typed name, also when
+    /// Enter or Tab commits it on the list's lead row; the wheel or arrows on the closed field) and for a family the
+    /// catalog has no faces of.
     pub picked_style: Option<String>,
     /// The family the pointer or the keyboard has rested on, for the host to fetch it when it is served.
     pub rested: Option<String>,
@@ -825,6 +833,10 @@ const POPUP: &str = "list";
 const SIMILAR: TrailingPart = TrailingPart::new(0);
 /// The share of a sample band's height the sample's em takes, in the list's rows and the preview banner.
 const SAMPLE_EM: f32 = 0.7;
+/// The side of an Extra Large sample, in large thumbnail sides (`size.thumb.lg`).
+const EXTRA_LARGE_SAMPLE: f32 = 1.5;
+/// The side of a Huge sample, in large thumbnail sides (`size.thumb.lg`).
+const HUGE_SAMPLE: f32 = 2.0;
 /// The widest family names in common use, which the field's width is sized by.
 const NAME_SAMPLE: &str = "Source Sans Pro Semibold Condensed";
 
@@ -1091,6 +1103,13 @@ pub struct FontPicker<'a> {
     /// Picks the layout of the filter area.
     #[prop]
     filter_layout: FilterLayout,
+    /// The library list shows the installed emoji families (a family whose name holds "emoji", ignoring case) in a
+    /// section of their own after the recents and before the other families, set apart by a gap, while nothing is
+    /// typed and no filter is on; each is not listed again among the families below, and a recent one also appears
+    /// in the recents. With a search or a filter they list like any other family, and the closed field's arrows and
+    /// wheel keep the families' own order. Off, and in the `Plain` box: no section.
+    #[prop]
+    emoji_section: bool,
     /// How the list is laid out: the library picker, or Word's plain font box.
     #[prop]
     kind: FontPickerKind,
@@ -1163,6 +1182,7 @@ impl<'a> FontPicker<'a> {
             scripts: &[],
             properties: false,
             filter_layout: FilterLayout::default(),
+            emoji_section: false,
             kind: FontPickerKind::default(),
             name_click: NameClick::default(),
             actions: &[],
@@ -1410,13 +1430,13 @@ impl<'a> FontPicker<'a> {
     }
 
     /// The families in the list's narrowed order (the bound filters and the host's sets apply) without the Recent
-    /// group, which the arrows and the wheel step through. `None` while that order still waits on font information
-    /// reads.
+    /// group and without the emoji section, which the arrows and the wheel step through. `None` while that order still
+    /// waits on font information reads.
     fn ordered(&self, cx: &Cx<'_, Self>, settings: Option<&FontPickerSettings>, filters: &FontFilters) -> Option<Vec<FamilyRow>> {
         let infos = infos_of(&cx.response.ctx, cx.id, self.catalog);
         let (folder, collator) = (cx.env.folder(), cx.env.collator());
         let language = ui_language(&cx.env);
-        let listing = rank::Listing { query: "", settings, filters, language: &language, served: &[], sets: self.sets };
+        let listing = rank::Listing { query: "", settings, filters, language: &language, served: &[], sets: self.sets, emoji: false };
         let (mut rows, _, pending) = rank::ui_list(self.catalog, &infos, &listing, &rank::Language { folder: &folder, collator: &collator }, cx);
         if pending {
             return None;
@@ -1438,9 +1458,10 @@ pub struct FontPickerStyle {
     field: FieldStyle,
     /// The ink of the missing-font warning icon (`status.warn.solid`, darkened or lightened to 3:1 on the field where it is paler), dimmed to `text.disabled` while disabled.
     warning: Stateful<StyleColor>,
-    /// The list's sample height and family row height at each preview size, none first: the thumbnail sides
-    /// (`size.thumb.*`) and the height of a list row holding one.
-    pub(crate) samples: [Sample; 4],
+    /// The list's sample height and family row height at each preview size, in the order of [`FontPreviewSize`], none
+    /// first: the thumbnail sides (`size.thumb.*`, Extra Large and Huge in steps of the large one) and the height of a
+    /// list row holding one.
+    pub(crate) samples: [Sample; 6],
     /// The width of the list's name column: [`NAME_SAMPLE`] in a row's text, the names the field holds, with the
     /// disclosure, the check and the format badge around it.
     pub(crate) name_column: f32,
@@ -1463,14 +1484,17 @@ pub(crate) struct Sample {
 }
 
 impl FontPickerStyle {
-    /// The sample at `size`.
-    pub(crate) fn sample(&self, size: ThumbSize) -> Sample {
-        match size {
-            ThumbSize::Small => self.samples[1],
-            ThumbSize::Medium => self.samples[2],
-            ThumbSize::Large => self.samples[3],
-            _ => self.samples[0],
-        }
+    /// The sample at the preview size `preview`.
+    pub(crate) fn sample(&self, preview: FontPreviewSize) -> Sample {
+        let at = match preview {
+            FontPreviewSize::None => 0,
+            FontPreviewSize::Small => 1,
+            FontPreviewSize::Medium => 2,
+            FontPreviewSize::Large => 3,
+            FontPreviewSize::ExtraLarge => 4,
+            FontPreviewSize::Huge => 5,
+        };
+        self.samples[at]
     }
 }
 
@@ -1501,11 +1525,19 @@ impl Component for FontPicker<'_> {
         let off = cx.color(cx.tokens.color.text.disabled);
         let thumb = &cx.tokens.size.thumb;
         let sample = |size: ThumbSize, side: f32| Sample { side, row: ListRow::row_height(cx, size, false) };
+        let large = sample(ThumbSize::Large, thumb.lg);
+        // Past Large, the sample is `steps` large sides, in a row grown by as much as the sample.
+        let past_large = |steps: f32| {
+            let side = large.side * steps;
+            Sample { side, row: large.row + (side - large.side) }
+        };
         let samples = [
             sample(ThumbSize::None, 0.0),
             sample(ThumbSize::Small, thumb.sm),
             sample(ThumbSize::Medium, thumb.md),
-            sample(ThumbSize::Large, thumb.lg),
+            large,
+            past_large(EXTRA_LARGE_SAMPLE),
+            past_large(HUGE_SAMPLE),
         ];
         let warning = Stateful::new(warn).off(States::new(warn, warn, warn, off));
         let control = cx.control();

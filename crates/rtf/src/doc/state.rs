@@ -234,6 +234,11 @@ pub(super) struct St {
     pub(super) ilvl: u8,
     pub(super) outline: Option<u8>,
     pub(super) pagebb: bool,
+    /// Widow control for this paragraph: `\widctlpar` on, `\nowidctlpar` off, none set
+    /// follows the document-level `\widowctrl` (`w:widowControl`).
+    pub(super) widctlpar: Option<bool>,
+    /// The document-level `\widowctrl`, which `\pard` leaves alone like the other defaults.
+    pub(super) widow_doc: bool,
     pub(super) field: Option<usize>,
     /// Inside a group of shapes (`\shpgrp`), whose members are not read as shapes of their own.
     pub(super) in_shpgrp: bool,
@@ -245,6 +250,9 @@ pub(super) struct St {
     /// described.
     pub(super) borders: craft_wordmodel::props::Borders,
     pub(super) border_side: Option<char>,
+    /// `\chbrdr`: the border words that follow describe a border around the run, not the
+    /// paragraph's. It is character formatting, so `\plain` clears it and `\pard` keeps it.
+    pub(super) ch_brdr: bool,
     pub(super) sb: Option<i32>,
     pub(super) sa: Option<i32>,
     pub(super) sl: Option<i32>,
@@ -274,11 +282,14 @@ impl Default for St {
             ilvl: 0,
             outline: None,
             pagebb: false,
+            widctlpar: None,
+            widow_doc: false,
             field: None,
             in_shpgrp: false,
             cp: None,
             borders: Default::default(),
             border_side: None,
+            ch_brdr: false,
             sb: None,
             sa: None,
             sl: None,

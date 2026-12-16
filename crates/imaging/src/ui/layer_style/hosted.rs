@@ -159,6 +159,7 @@ pub struct HostedLayerStyle {
     open: bool,
     draft: LayerStyleDraft,
     channel_names: Vec<String>,
+    blend_if_names: Option<Vec<String>>,
     specs: Option<Vec<EffectSpec>>,
     blend_keys: Option<HashMap<String, String>>,
     blend_modes: Vec<Entry<String>>,
@@ -191,6 +192,7 @@ impl HostedLayerStyle {
             open: true,
             draft,
             channel_names,
+            blend_if_names: None,
             specs: None,
             blend_keys: None,
             blend_modes: Vec::new(),
@@ -209,6 +211,13 @@ impl HostedLayerStyle {
             #[cfg(feature = "screen-testing")]
             facts: craft_ui::testing::StoryOutput::default(),
         }
+    }
+
+    /// [`LayerStyleDialog::blend_if_names`].
+    #[must_use]
+    pub fn blend_if_names(mut self, names: Vec<String>) -> Self {
+        self.blend_if_names = Some(names);
+        self
     }
 
     /// [`LayerStyleDialog::specs`].
@@ -349,6 +358,7 @@ impl StackDialog for HostedLayerStyle {
             open,
             draft,
             channel_names,
+            blend_if_names,
             specs,
             blend_keys,
             blend_modes,
@@ -397,6 +407,9 @@ impl StackDialog for HostedLayerStyle {
                     .blend_modes(blend_modes.as_slice())
                     .user_contours(user_contours.as_slice())
                     .gradient_presets(gradient_presets.as_slice());
+                if let Some(names) = blend_if_names.as_deref() {
+                    body = body.blend_if_names(names);
+                }
                 if let Some(modes) = blending_options_modes.as_deref() {
                     body = body.blending_options_modes(modes);
                 }
@@ -421,7 +434,8 @@ impl StackDialog for HostedLayerStyle {
                     *facts = craft_ui::contract::Outcome::story_facts(&out);
                 }
                 out.apply_view(draft);
-                if let Some(style) = out.edit.value() {
+                // A cancelled proposal (Escape in an open list, during a drag) puts back the style it started from.
+                if let Some(style) = out.edit.landed() {
                     draft.style = style.clone();
                 }
                 if let Some((mut alert, field)) = out.range_alert.take() {

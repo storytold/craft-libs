@@ -94,7 +94,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let start = cx.value().and_then(NumberValue::number).unwrap_or_else(|| self.settle_stored((range.start() + range.end()) / 2.0));
         let mut shown = start;
         let name = cx.label();
-        let step = self.step.filter(|_| self.snap_popup_slider).map(|step| self.to_stored(step));
+        let step = self.shown_step().filter(|_| self.snap_popup_slider).map(|step| self.to_stored(step));
         let (rule, scale) = (self.rule(), self.scale);
         let tooltip = self.popup_slider_tooltip.clone();
         let places = self.commit_places().filter(|_| !self.round_trip_f32 || self.whole_only);
@@ -114,6 +114,14 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             if let Some(tooltip) = &tooltip {
                 slider = slider.thumb_tooltip(tooltip.clone());
             }
+            let shows_decimals = self.codec.is_none()
+                && self.fixed_decimals.is_none()
+                && self.truncate_display.is_none()
+                && self.lengths.is_none()
+                && !self.round_trip_f32;
+            if let Some(decimals) = self.display_max_decimals.filter(|_| shows_decimals) {
+                slider = slider.text_decimals(decimals.min(12));
+            }
             let slider = match grid {
                 Some(grid) => slider.pointer_model_step(grid),
                 None => slider,
@@ -124,16 +132,15 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             }
         });
         if !restores {
-            let to_field = |value: f64| V::of_number(rule.settle(value * scale) / scale);
             if let Some(edit) = edit {
-                cx.adopt(&edit, &V::of_number(start), |value, mine| *mine = to_field(*value));
+                cx.adopt(&edit, &V::of_number(start), |value, mine| *mine = V::of_number(self.settle_stored(*value)));
             }
             return;
         }
         // A restoring slider rounds to the commit decimals, as a typed value does, so the field stores what it shows.
         let to_field = |value: f64| {
             let shown = value * scale;
-            V::of_number(rule.settle(places.map_or(shown, |places| round_to(shown, places))) / scale)
+            V::of_number(self.store_landing(rule.settle(places.map_or(shown, |places| round_to(shown, places)))))
         };
         // While the slider is open its changes are proposals of one gesture: Escape cancels it, putting back the value
         // from before the slider opened, and any other close (Enter, a press outside, the focus leaving) commits it.

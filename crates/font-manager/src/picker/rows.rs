@@ -29,7 +29,7 @@ use craft_ui::runtime::memory::StageAccess;
 use craft_ui::runtime::pointer;
 
 use super::banner::FontPreviewBanner;
-use super::rank::{FamilyInfos, Language, Listing, closed_list, host_rows, shown_name, ui_list};
+use super::rank::{FamilyInfos, Language, Listing, closed_list, emoji_family, host_rows, shown_name, ui_list};
 use super::{
     FamilyRow, FamilySet, FilterLayout, FontCase, FontClass, FontFigures, FontFilters, FontFormat, FontPicker, FontPickerKind, FontPickerSettings,
     FontPickerStyle, FontPickerWords, FontPreviewSize, FontProperties, FontScript, Grade, HostFontGroup, HostFontKind, HostFontRow, IndicFontPreset,
@@ -57,12 +57,13 @@ enum Heading {
     All,
 }
 
-/// Which gap a gap slot is: the one after a host group (before the next group or the families), or the one between
-/// the recents and the other families.
+/// Which gap a gap slot is: the one after a host group (before the next group or the families), the one between
+/// the recents and the other families, or the one after the emoji section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Gap {
     Host(usize),
     Recents,
+    Emoji,
 }
 
 /// One position of the list: a host group's heading, a host row (`at` in group `group`), a family, one style of an
@@ -213,8 +214,8 @@ fn style_faces(catalog: &Catalog, family: &str) -> Vec<FaceInfo> {
 
 /// The `shown` host rows (as `host_rows` lists them) by group, each under its group's heading, with a gap after each
 /// group that has rows; then the family rows with a gap after the recents (headings over the recents and the
-/// families under `layout.sections`), the styles of each expanded family under its row, and the action rows at the
-/// end.
+/// families under `layout.sections`) and a gap after the emoji section, the styles of each expanded family under its
+/// row, and the action rows at the end.
 fn slots(
     catalog: &Catalog,
     host: &[HostFontGroup<'_>],
@@ -224,7 +225,8 @@ fn slots(
     layout: &Layout,
 ) -> Vec<Slot> {
     let recents = rows.iter().take_while(|row| row.recent).count();
-    let mut slots: Vec<Slot> = Vec::with_capacity(shown.len() + rows.len() + 2);
+    let emoji = rows.iter().skip(recents).take_while(|row| row.emoji).count();
+    let mut slots: Vec<Slot> = Vec::with_capacity(shown.len() + rows.len() + 3);
     let mut last_group: Option<usize> = None;
     for &(group, at) in shown {
         let Some(of) = host.get(group) else { continue };
@@ -254,8 +256,13 @@ fn slots(
             if at == recents {
                 slots.push(Slot::Heading(Heading::All));
             }
-        } else if at == recents && recents > 0 {
-            slots.push(Slot::Gap(Gap::Recents));
+        } else {
+            if at == recents && recents > 0 {
+                slots.push(Slot::Gap(Gap::Recents));
+            }
+            if at == recents + emoji && emoji > 0 {
+                slots.push(Slot::Gap(Gap::Emoji));
+            }
         }
         let open = !row.recent && row.styles > 1 && expanded.contains(&row.family);
         let (family, shown) = (row.family.clone(), row.shown.clone());
@@ -273,6 +280,18 @@ fn slots(
         slots.extend((0..layout.actions).map(Slot::Action));
     }
     slots
+}
+
+/// The style a pick of `family`'s row reports: a style row's own `style`. A family row reports the family's first
+/// listed style, the first row under its chevron, as the reference applications do, except for Enter or Tab on a
+/// non-empty typed query (`drafting`, and the list's activation was not a click on a row: `row_clicked`): that commits
+/// a typed name, which picks the family alone, as a name typed without the list does.
+fn row_style(catalog: &Catalog, drafting: bool, row_clicked: bool, family: &str, style: Option<&str>) -> Option<String> {
+    if let Some(style) = style {
+        return Some(style.to_owned());
+    }
+    let typed = drafting && !row_clicked;
+    if typed { None } else { style_faces(catalog, family).into_iter().next().map(|face| face.style) }
 }
 
 fn class_label(class: FontClass, words: &FontPickerWords) -> Label {
@@ -414,7 +433,7 @@ fn class_column(ui: &mut egui::Ui, filters: &mut FontFilters, words: &FontPicker
     filters.class = usize::from(picked).checked_sub(1).and_then(|i| FontClass::ALL.get(i).copied());
 }
 
-/// The sizes the preview size row offers; the three largest sizes share the largest thumbnail.
+/// The sizes the preview size row offers; a larger size the host sets (Extra Large, Huge) shows as the last of them.
 const PREVIEW_SIZES: [FontPreviewSize; 3] = [FontPreviewSize::Small, FontPreviewSize::Medium, FontPreviewSize::Large];
 
 fn script_label(script: FontScript, words: &FontPickerWords) -> Label {
@@ -726,8 +745,8 @@ impl ListSize {
 
 /// How many rows the list holds with nothing typed and no filter on, each heading and gap counted as a row: the length
 /// [`slots`] has for the unfiltered list. These are the host groups with rows, the recents among the families below, the
-/// listed families, each served family the catalog lacks, the `Plain` list's action rows, and the style rows of the
-/// families opened in it, shown or not.
+/// gap after the emoji section, the listed families, each served family the catalog lacks, the `Plain` list's action
+/// rows, and the style rows of the families opened in it, shown or not.
 fn unfiltered_rows(picker: &FontPicker<'_>, infos: &FamilyInfos, settings: Option<&FontPickerSettings>, expanded: &[String]) -> usize {
     let listed = picker.catalog.listed_families();
     let served: HashSet<&String> = picker.served.iter().filter(|family| !infos.families.contains_key(*family)).collect();
@@ -742,9 +761,12 @@ fn unfiltered_rows(picker: &FontPicker<'_>, infos: &FamilyInfos, settings: Optio
     // With no families, no gap follows the last host group and no heading stands over them.
     let host = host.saturating_sub(usize::from(families == 0));
     let plain = picker.kind == FontPickerKind::Plain;
+    // The emoji section's gap follows it only where other families come after it.
+    let emoji = if picker.emoji_section && !plain { listed.iter().filter(|family| emoji_family(family)).count() } else { 0 };
+    let emoji_gap = usize::from(emoji > 0 && emoji < families);
     let headings = usize::from(recents > 0) + usize::from(plain && families > 0);
     let actions = if plain { picker.actions.len() } else { 0 };
-    host + recents + headings + families + actions + styles
+    host + recents + headings + emoji_gap + families + actions + styles
 }
 
 /// The menu's layer in a window of the size `window`: a dropdown whose share of the window is `kept_room` points higher
@@ -1018,7 +1040,15 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let infos = infos_of(&cx.response.ctx, cx.id, catalog);
     let language_code = ui_language(&cx.env);
     let (folder, collator) = (cx.env.folder(), cx.env.collator());
-    let listing = Listing { query: &query, settings: settings.as_ref(), filters: &narrowing, language: &language_code, served: picker.served, sets };
+    let listing = Listing {
+        query: &query,
+        settings: settings.as_ref(),
+        filters: &narrowing,
+        language: &language_code,
+        served: picker.served,
+        sets,
+        emoji: picker.emoji_section && !plain,
+    };
     let open = popup.is_open(cx);
     // A closed popup lists with the reads already held, so a bound property filter starts no reads for a list nobody
     // sees, and a fading popup keeps its rows.
@@ -1027,7 +1057,8 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         if open { ui_list(catalog, &infos, &listing, &language, cx) } else { closed_list(catalog, &infos, &listing, &language, cx) };
     let layout = Layout { sections: plain && query.trim().is_empty(), actions: actions.len() };
     let shown_host = host_rows(picker.host, &query, &folder);
-    let has_recents = !plain && found.first().is_some_and(|row| row.recent);
+    // The sections at the top, the recents and the emoji families, show when the list opens.
+    let has_recents = !plain && found.first().is_some_and(|row| row.recent || row.emoji);
     let slots = slots(catalog, picker.host, &shown_host, found, &expanded, &layout);
     let favorites_empty = settings.as_ref().is_none_or(|s| s.favorites.is_empty());
     let empty_message = empty_message(&words, &narrowing, favorites_empty);
@@ -1036,8 +1067,8 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         Some(key) => slots.iter().position(|slot| matches!(slot, Slot::Host { row, .. } if row.key == key)),
         None => slots.iter().position(|slot| matches!(slot, Slot::Family { row, .. } if row.family == family)),
     };
-    let size = settings.as_ref().map_or(ThumbSize::None, |s| s.preview.thumb());
-    let sample_size = cx.style.sample(size);
+    let preview = settings.as_ref().map_or(FontPreviewSize::None, |s| s.preview);
+    let (size, sample_size) = (preview.thumb(), cx.style.sample(preview));
     let list_size = ListSize::new(cx.style, plain, sample_size, unfiltered_rows(picker, &infos, settings.as_ref(), &expanded));
     let kept_line = cx.style.kept_line;
     // Rows are keyed, so the stamp names only what rebuilds the list: opening a family keeps the lead.
@@ -1060,6 +1091,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let mut stars: Vec<(String, bool)> = Vec::new();
     let mut over_rows = false;
     let mut under_pointer: Option<SlotKey> = None;
+    let mut row_clicked = false;
     // The field's list keys go to the family list, not to the class column beside it.
     let families = cx.id.with("families");
     let kept_room = if has_filters { kept_line + cx.style.row_gap } else { 0.0 };
@@ -1100,7 +1132,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                 let room = ui.available_size();
                 let place = list_size.within(room.x, beyond);
                 let (size, sample_size) =
-                    if place.sample > 0.0 { (size, sample_size) } else { (ThumbSize::None, faces_at.style.sample(ThumbSize::None)) };
+                    if place.sample > 0.0 { (size, sample_size) } else { (ThumbSize::None, faces_at.style.sample(FontPreviewSize::None)) };
                 let columns = list_columns(plain, size != ThumbSize::None, &place, &words);
                 let height = list_size.height(room.y, sample_size.row);
                 let mut list = |ui: &mut egui::Ui| {
@@ -1181,6 +1213,8 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                             }
                         });
                     over_rows = rows.response.contains_pointer();
+                    // A pointer click or an accessibility click activated the row; Enter and Tab (a typed name) did not.
+                    row_clicked = rows.activation_clicks > 0;
                     let pointer = craft_ui::runtime::pointer::hover_point_in(ui.ctx(), rows.response.rect);
                     under_pointer = pointer.and_then(|at| rows.shown.iter().find(|row| row.rect.contains(at)).map(|row| row.key.clone()));
                     events = rows.events;
@@ -1294,7 +1328,10 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         popup.close(cx);
     } else if let Some((family, style)) = chosen.and_then(Slot::pick) {
         picker.picked = Some(family.to_owned());
-        picker.picked_style = style.map(str::to_owned);
+        // A query typed and deleted again is no typed name: the family row is a row pick.
+        // A click on a row, by pointer or by an assistive technology, is a row pick, whatever the query holds. A button
+        // held elsewhere (in the field) activates no row, so Enter there still commits a typed name.
+        picker.picked_style = row_style(catalog, drafting && !query.trim().is_empty(), row_clicked, family, style);
         end_preview(picker, cx);
         // A press on a row can end a typed name first, and that commit may already have set this family. A typed query
         // the press held ends, so the field shows the picked family's name.
