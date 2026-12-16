@@ -886,7 +886,7 @@ fn crop_pixels(region: Rect, geometry: &CaptureGeometry, size: [usize; 2]) -> Op
 /// - an encode or write error `e`: `{"ok": false, "error": e}`.
 ///
 /// `width` and `height` are the crop's pixels, after `form.fit` scaled a larger crop down evenly to fit its side;
-/// `pixels_per_point` is `geometry`'s, the window's scale. With `form.png_key` an inline reply also carries the PNG
+/// `pixels_per_point` is `geometry`'s, the window's scale, times the scale `form.fit` applied. With `form.png_key` an inline reply also carries the PNG
 /// under `png`.
 /// Flatten the pixels to RGBA and drop the image before encoding, so the two copies don't overlap.
 pub fn screenshot_reply(
@@ -922,6 +922,7 @@ pub fn screenshot_reply(
         rgba.extend(row.iter().flat_map(|c| c.to_array()));
     }
     drop(image);
+    let longest = cw.max(ch);
     let (rgba, cw, ch) = match form.fit {
         Some(side) => fit_down(rgba, cw, ch, side as usize),
         None => (rgba, cw, ch),
@@ -930,7 +931,8 @@ pub fn screenshot_reply(
         Ok(png) => png,
         Err(e) => return serde_json::json!({"ok": false, "error": e}),
     };
-    let ppp = geometry.pixels_per_point;
+    // A fit scales the image evenly by its longest side; the reported scale follows it, so pixels / ppp stay points.
+    let ppp = geometry.pixels_per_point * cw.max(ch) as f32 / longest as f32;
     let Some(path) = path else {
         let mut result = serde_json::json!({
             "base64": base64::engine::general_purpose::STANDARD.encode(png),

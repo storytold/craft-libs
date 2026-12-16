@@ -716,3 +716,19 @@ fn an_agent_reply_fits_its_side_and_names_the_png() {
     assert!(plain["result"]["width"].as_u64().expect("width") > u64::from(SIDE), "without the form the pixels stay");
     assert!(plain["result"].get("png").is_none(), "and there is no png key");
 }
+
+/// Guards the reply's scale after `ScreenshotForm::fit`: a fitted image reports the scale it was shrunk to, so its
+/// pixels divided by `pixels_per_point` are still the window's points.
+#[trial]
+fn a_fitted_reply_reports_the_scale_of_its_pixels() {
+    use craft_automation::screenshot::{ScreenshotForm, screenshot_reply};
+
+    let mut g = geometry(100.0, 50.0);
+    g.pixels_per_point = 2.0;
+    let reply = screenshot_reply(7, filled([200, 100], Color32::WHITE), None, g, None, ScreenshotForm::default().fit(50), &mut |_, _| Ok(()));
+    let result = &reply["result"];
+    let width = result["width"].as_f64().expect("a width");
+    let ppp = result["pixels_per_point"].as_f64().expect("a scale");
+    assert!(width < 200.0, "the image was fitted: {reply}");
+    assert!((width / ppp - 100.0).abs() < 0.5, "pixels / pixels_per_point are the window's points: {reply}");
+}
