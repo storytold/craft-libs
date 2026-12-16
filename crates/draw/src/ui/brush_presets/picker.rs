@@ -709,10 +709,11 @@ fn head_view(props: &mut HeadProps<'_>, ui: &mut Ui) {
     let mut edits = HeadEdits { diameter: EditEvents::new(), hardness: EditEvents::new(), tip: EditEvents::new(), out_of_range: None };
     Row::new().show(ui, |ui, _| {
         if let Some(angle) = values.tip {
-            edits.tip = TipEllipse::new(words.tip.clone(), Bind::given(angle)).show(ui).events;
+            edits.tip = TipEllipse::new(words.tip.clone(), Bind::given(angle)).tooltip(words.tip_tooltip.clone()).show(ui).events;
         }
         Stack::new().show(ui, |ui, _| {
-            let mut size = BrushSizeField::new(words.size.clone(), Bind::given(values.diameter), max_diameter);
+            let mut size = BrushSizeField::new(words.size.clone(), Bind::given(values.diameter), max_diameter)
+                .controls_tooltip(words.size_tooltip.clone());
             if let Some(scale) = size_scale {
                 size = size.scale(scale.scale());
             }
@@ -720,8 +721,11 @@ fn head_view(props: &mut HeadProps<'_>, ui: &mut Ui) {
             edits.diameter = size.edit.events;
             edits.out_of_range = size.out_of_range;
             if let Some(value) = values.hardness {
-                let field =
-                    SliderField::new(words.hardness.clone(), Bind::given(value * 100.0), 0.0..=100.0).step(1.0).unit_kind(UnitKind::Percent).show(ui);
+                let field = SliderField::new(words.hardness.clone(), Bind::given(value * 100.0), 0.0..=100.0)
+                    .step(1.0)
+                    .unit_kind(UnitKind::Percent)
+                    .controls_tooltip(words.hardness_tooltip.clone())
+                    .show(ui);
                 edits.hardness = field.edit.events.map(|percent| (percent / 100.0).clamp(0.0, 1.0));
                 edits.out_of_range = field.out_of_range.or(edits.out_of_range.take());
             }
@@ -771,7 +775,7 @@ fn tools_view<K: Value + Eq + Hash + MemoProps>(props: &mut ToolsProps<'_, K>, u
         if clicked(&settings) {
             picks.push(BrushPick::OpenSettings);
         }
-        let new_preset = IconButton::new(icon("plus")).label(words.new_preset.clone()).tooltip(words.new_preset.clone()).show(ui);
+        let new_preset = IconButton::new(icon("plus")).label(words.new_preset.clone()).tooltip(words.new_preset_tooltip.clone()).show(ui);
         if clicked(&new_preset) {
             picks.push(BrushPick::NewPreset);
         }
