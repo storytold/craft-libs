@@ -654,7 +654,7 @@ fn head_view(props: &mut HeadProps<'_>, ui: &mut Ui) {
     let mut edits = HeadEdits { diameter: EditEvents::new(), hardness: EditEvents::new(), tip: EditEvents::new(), out_of_range: None };
     Row::new().show(ui, |ui, _| {
         if let Some(angle) = values.tip {
-            edits.tip = TipEllipse::new(words.tip.clone(), Bind::given(angle)).show(ui).events;
+            edits.tip = TipEllipse::new(words.tip.clone(), Bind::given(angle)).least_roundness(0.0).show(ui).events;
         }
         Stack::new().show(ui, |ui, _| {
             let size = BrushSizeField::new(words.size.clone(), Bind::given(values.diameter), max_diameter).show(ui);
