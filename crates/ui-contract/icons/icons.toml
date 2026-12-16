@@ -48,7 +48,7 @@ stroke_drawings = [
     "insert-clip", "insert-clip-box", "key-auto-bezier", "key-bezier", "key-continuous-bezier", "key-ease-in", "key-ease-out",
     "key-hold", "key-linear", "key-linear-filled", "key-next", "key-previous", "keyframe-auto-bezier", "keyframe-bezier",
     "keyframe-ease-in", "keyframe-ease-out", "keyframe-easy-ease", "keyframe-hold", "keyframe-linear",
-    "lasso", "lasso-magnetic", "lasso-select", "layer-kind-adjustment", "layer-kind-shape", "layer-kind-smart-object", "layer-kind-smart-object-light", "layer-mask", "layer-template", "lift-clip", "lift-clip-box", "lollipop",
+    "lasso", "lasso-magnetic", "lasso-select", "layer-kind-adjustment", "layer-kind-shape", "layer-kind-smart-object", "layer-kind-smart-object-library", "layer-kind-smart-object-library-light", "layer-kind-smart-object-light", "layer-mask", "layer-template", "lift-clip", "lift-clip-box", "lollipop",
     "mark-in", "mark-in-brace", "mark-out", "mark-out-brace", "marker", "marquee-column", "marquee-row", "nest", "next-edit", "offline",
     "overwrite-clip", "overwrite-clip-box", "padding-bottom", "padding-left", "padding-right", "padding-top", "painting-symmetry",
     "pen-add-anchor", "pen-curvature", "pen-delete-anchor", "pen-freeform", "previous-edit", "protractor",
@@ -816,7 +816,17 @@ phosphor = "layer-kind-smart-object"  # the Layers filter's Kind and embedded bu
 [[icon]]
 name = "layer_kind_smart_object_light"
 directional = false
-phosphor = "layer-kind-smart-object-light"  # original light-mode companion: hollow front square, solid rear-page tab
+phosphor = "layer-kind-smart-object-light"  # the light themes' Smart Object: the same page with a hollow front square and a filled second page behind its upper-right corner
+
+[[icon]]
+name = "layer_kind_smart_object_library"
+directional = false
+phosphor = "layer-kind-smart-object-library"  # the Layers filter's linked-in-library button: a page with a folded corner and a filled cloud over its lower-left corner
+
+[[icon]]
+name = "layer_kind_smart_object_library_light"
+directional = false
+phosphor = "layer-kind-smart-object-library-light"  # the light themes' library button: the same page and cloud with a small filled block right of the cloud's top
 
 [[icon]]
 name = "adjustment_black_white"

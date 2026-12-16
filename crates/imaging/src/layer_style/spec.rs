@@ -59,6 +59,14 @@ pub enum FieldKind {
     /// An angle dial and field, −180..=180°. With the effect's `useGlobalLight` on, it edits the
     /// shared light angle.
     Angle,
+    /// Gradient Overlay's Angle: the [`Angle`](Self::Angle) dial and field with a Reset Alignment button right of the
+    /// field, on the same row and always enabled. A click sets the point parameter `offset` back to (0, 0) in one edit
+    /// and leaves every other value as it is; with the point already there it makes no edit.
+    GradientAngle {
+        /// The key of the point parameter the button centres: Gradient Overlay's `offset`, which the drag on the image
+        /// moves.
+        offset: Cow<'static, str>,
+    },
     /// A pattern from the host's pattern list; the first entry when the value is empty.
     Pattern,
     /// A contour thumbnail with the preset picker and the Contour Editor; `anti_alias` is the
@@ -148,11 +156,13 @@ impl EffectSpec {
     ///   Center); blend; opacity 0..100 %; overprint Overprint; color. Defaults: 1, inside,
     ///   Normal, 100, false, #000000.
     /// - Color Overlay: blend; color; opacity 0..100 %. Defaults: Normal, #ff0000, 100.
-    /// - Gradient Overlay: blend; opacity; stops Gradient (Gradient); reverse Reverse; style
+    /// - Gradient Overlay (every row under one group heading, photocraft#16710): heading gradient
+    ///   Gradient; blend; opacity; stops Gradient (Gradient); reverse Reverse; style
     ///   Style (linear Linear, radial Radial, angle Angle, reflected Reflected, diamond Diamond);
-    ///   angle; scale Scale 10..150 %; method Method (GradientMethod). Defaults: Normal, 100,
-    ///   black to white, false, linear, 90, 100, smooth, and `offset` (0, 0), a point with no
-    ///   field that the drag on the image moves.
+    ///   angle Angle (GradientAngle, with Reset Alignment of `offset`); scale Scale 10..150 %;
+    ///   method Method (GradientMethod). Defaults: Normal, 100, black to white, false, linear, 90,
+    ///   100, smooth, and `offset` (0, 0), a point with no field of its own that the drag on the
+    ///   image moves and Reset Alignment puts back.
     /// - Pattern Overlay: blend; opacity; pattern Pattern; angle; scale Scale 1..1000 %; link Link
     ///   with Layer. Defaults: Normal, 100, "", 0, 100, true.
     /// - Bevel & Emboss: style Style (outer Outer Bevel, inner Inner Bevel, emboss Emboss, pillow
@@ -333,6 +343,7 @@ impl EffectSpec {
             EffectKind::GradientOverlay => (
                 "Gradient Overlay",
                 vec![
+                    field("gradient", "Gradient", FieldKind::Heading),
                     field("blend", "Blend Mode", FieldKind::Blend),
                     field("opacity", "Opacity", percent()),
                     field("stops", "Gradient", FieldKind::Gradient),
@@ -342,7 +353,7 @@ impl EffectSpec {
                         "Style",
                         choice(&[("linear", "Linear"), ("radial", "Radial"), ("angle", "Angle"), ("reflected", "Reflected"), ("diamond", "Diamond")]),
                     ),
-                    field("angle", "Angle", FieldKind::Angle),
+                    field("angle", "Angle", FieldKind::GradientAngle { offset: Cow::Borrowed("offset") }),
                     field("scale", "Scale", slider(10.0, 150.0, Percent)),
                     field("method", "Method", FieldKind::GradientMethod),
                 ],

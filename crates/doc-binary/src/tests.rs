@@ -274,9 +274,10 @@ fn marks_doc(mark: char, n: usize) -> Vec<u8> {
 /// until the machine runs out. A document exactly at the cap still opens.
 #[test]
 fn a_flood_of_paragraph_marks_is_refused() {
-    let at_cap = super::read_limited(&marks_doc('\r', 1000), None, 1000).expect("opens");
+    let lim = super::Limits { max_paragraphs: 1000, ..super::Limits::default() };
+    let at_cap = super::read_with_limits(&marks_doc('\r', 1000), None, lim).expect("opens");
     assert_eq!(at_cap.body.len(), 1000);
-    let over = super::read_limited(&marks_doc('\r', 1001), None, 1000);
+    let over = super::read_with_limits(&marks_doc('\r', 1001), None, lim);
     assert!(matches!(over, Err(crate::DocbinError::Limit(_))), "{over:?}");
 }
 
@@ -298,19 +299,21 @@ fn the_paragraph_cap_is_shared_by_the_body_and_a_footnote() {
             &[(2, &refs), (3, &txt)],
         )
     };
-    let at_cap = super::read_limited(&doc_of(600, 400), None, 1000).expect("opens");
+    let lim = super::Limits { max_paragraphs: 1000, ..super::Limits::default() };
+    let at_cap = super::read_with_limits(&doc_of(600, 400), None, lim).expect("opens");
     assert_eq!(at_cap.body.len(), 600);
     assert_eq!(at_cap.parts.len(), 1);
-    let over = super::read_limited(&doc_of(600, 401), None, 1000);
+    let over = super::read_with_limits(&doc_of(600, 401), None, lim);
     assert!(matches!(over, Err(crate::DocbinError::Limit(_))), "{over:?}");
-    let over = super::read_limited(&doc_of(601, 400), None, 1000);
+    let over = super::read_with_limits(&doc_of(601, 400), None, lim);
     assert!(matches!(over, Err(crate::DocbinError::Limit(_))), "{over:?}");
 }
 
 /// Cell marks are paragraph marks too: a never-closed row of them is refused the same way.
 #[test]
 fn a_flood_of_cell_marks_is_refused() {
-    let over = super::read_limited(&marks_doc('\u{7}', 5000), None, 1000);
+    let lim = super::Limits { max_paragraphs: 1000, ..super::Limits::default() };
+    let over = super::read_with_limits(&marks_doc('\u{7}', 5000), None, lim);
     assert!(matches!(over, Err(crate::DocbinError::Limit(_))), "{over:?}");
 }
 
@@ -318,7 +321,7 @@ fn a_flood_of_cell_marks_is_refused() {
 /// every story of the document).
 #[test]
 fn the_paragraph_budget_counts_down_and_notes_the_overrun() {
-    let budget = super::ParaBudget { left: std::cell::Cell::new(2), exceeded: std::cell::Cell::new(false) };
+    let budget = super::ParaBudget::new(2);
     assert!(budget.spend() && budget.spend());
     assert!(!budget.exceeded.get());
     assert!(!budget.spend());
@@ -333,6 +336,105 @@ fn the_paragraph_cap_leaves_room_and_a_paragraph_stays_small() {
     assert!(std::mem::size_of::<crate::table::ParaOut>() < 1000, "{}", std::mem::size_of::<crate::table::ParaOut>());
     let doc = read(&marks_doc('\r', 10)).expect("opens");
     assert_eq!(doc.body.len(), 10);
+}
+
+/// A document whose stream holds `0123456789END\r` once, with a main text of `body` pieces that
+/// all name the digits, then `END\r`; with `note > 0`, a footnote at CP 0 whose story is `note`
+/// more such pieces, then `END\r`.
+fn aliased_digits_doc(body: u32, note: u32) -> Vec<u8> {
+    let digits = (2 * TEXT_FC) | 0x4000_0000;
+    let end = (2 * (TEXT_FC + 10)) | 0x4000_0000;
+    let (mut cps, mut fcs) = (vec![0u32], Vec::new());
+    let mut story = |n: u32| {
+        for (len, fc) in std::iter::repeat_n((10, digits), n as usize).chain([(4, end)]) {
+            cps.push(cps.last().copied().unwrap_or(0) + len);
+            fcs.push(fc);
+        }
+    };
+    story(body);
+    if note > 0 {
+        story(note);
+    }
+    let mut plc: Vec<u8> = cps.iter().flat_map(|c| c.to_le_bytes()).collect();
+    for fc in &fcs {
+        plc.extend_from_slice(&[0, 0]);
+        plc.extend_from_slice(&fc.to_le_bytes());
+        plc.extend_from_slice(&0u16.to_le_bytes());
+    }
+    let mut table = vec![0u8; CLX_AT as usize];
+    table.push(0x02);
+    table.extend_from_slice(&(plc.len() as u32).to_le_bytes());
+    table.extend_from_slice(&plc);
+    let ccp_text = body * 10 + 4;
+    let mut pairs = vec![(33, CLX_AT, (plc.len() + 5) as u32)];
+    let ccp_ftn = if note > 0 { note * 10 + 4 } else { 0 };
+    if note > 0 {
+        let cps = |v: &[u32]| v.iter().flat_map(|c| c.to_le_bytes()).collect::<Vec<u8>>();
+        let mut refs = cps(&[0, 1]);
+        refs.extend_from_slice(&[0, 0]);
+        for (pair, bytes) in [(2, refs), (3, cps(&[0, ccp_ftn, ccp_ftn]))] {
+            pairs.push((pair, table.len() as u32, bytes.len() as u32));
+            table.extend_from_slice(&bytes);
+        }
+    }
+    let mut word = vec![0u8; TEXT_FC as usize];
+    word.extend_from_slice(b"0123456789END\r");
+    let fib = fib_bytes(&FibSpec { ccp_text, ccp_ftn, pairs, ..Default::default() });
+    word[..fib.len()].copy_from_slice(&fib);
+    cfb_file(&[("WordDocument", &word), ("0Table", &table)])
+}
+
+/// Exhausting the configurable character cap fails with [`super::DocbinError::Limit`] instead of
+/// returning truncated text, while a document exactly at the cap opens in full.
+#[test]
+fn character_cap_refuses_overrun_instead_of_truncating() {
+    let f = text_doc(&[Piece { compressed: true, text: "123456789\r".into() }], &[], 0);
+    let at_cap = super::read_with_limits(&f, None, super::Limits { max_chars: 10, ..super::Limits::default() }).expect("at cap opens");
+    assert_eq!(body_texts(&at_cap), ["123456789"]);
+    let over = super::read_with_limits(&f, None, super::Limits { max_chars: 9, ..super::Limits::default() });
+    assert!(matches!(over, Err(crate::DocbinError::Limit(_))), "{over:?}");
+}
+
+/// Text aliased past the stream-size character budget (twice the 1,550-byte stream: 3,100) is
+/// refused with [`super::DocbinError::Limit`] instead of returning the text cut short.
+#[test]
+fn text_repeated_past_the_character_budget_is_refused_not_cut() {
+    let over = read(&aliased_digits_doc(1000, 0));
+    assert!(matches!(&over, Err(crate::DocbinError::Limit(m)) if m.contains("repeats")), "{over:?}");
+    let doc = read(&aliased_digits_doc(300, 0)).expect("opens");
+    let body = body_texts(&doc);
+    assert_eq!(body.len(), 1);
+    assert_eq!(body[0].len(), 3003);
+    assert!(body[0].ends_with("789END"), "{:?}", &body[0][2990..]);
+}
+
+/// The character budget is shared across all stories: a body and a footnote that each fit alone
+/// but together exceed either the stream-aliasing budget or `Limits::max_chars` are refused.
+#[test]
+fn the_character_budget_is_shared_by_the_body_and_a_footnote() {
+    let doc = read(&aliased_digits_doc(200, 100)).expect("opens");
+    assert_eq!(doc.parts.len(), 1);
+    assert!(body_texts(&doc).first().is_some_and(|t| t.ends_with("END")));
+    let over = read(&aliased_digits_doc(200, 110));
+    assert!(matches!(&over, Err(crate::DocbinError::Limit(m)) if m.contains("repeats")), "{over:?}");
+    let over = read(&aliased_digits_doc(210, 100));
+    assert!(matches!(&over, Err(crate::DocbinError::Limit(m)) if m.contains("repeats")), "{over:?}");
+
+    // Same boundary under a small caller-configured `max_chars` (20 chars body + 10 chars note).
+    let cps = |v: &[u32]| v.iter().flat_map(|c| c.to_le_bytes()).collect::<Vec<u8>>();
+    let mut refs = cps(&[0, 1]);
+    refs.extend_from_slice(&[0, 0]);
+    let txt = cps(&[0, 10, 10]);
+    let small = text_doc_with(
+        &[Piece { compressed: true, text: format!("{}\r", "a".repeat(19)) }],
+        &[Piece { compressed: true, text: format!("{}\r", "b".repeat(9)) }],
+        FibSpec { ccp_ftn: 10, ..Default::default() },
+        &[(2, &refs), (3, &txt)],
+    );
+    let at_cap = super::read_with_limits(&small, None, super::Limits { max_chars: 30, ..super::Limits::default() }).expect("at cap opens");
+    assert_eq!(at_cap.parts.len(), 1);
+    let over = super::read_with_limits(&small, None, super::Limits { max_chars: 29, ..super::Limits::default() });
+    assert!(matches!(over, Err(crate::DocbinError::Limit(_))), "{over:?}");
 }
 
 #[test]
@@ -743,6 +845,104 @@ fn character_formatting_applied() {
     assert!(p.runs.get(2).is_some_and(|r| r.props.bold == Some(true)), "run 2 bold+red: {:?}", p.runs);
     assert!(p.runs.get(2).is_some_and(|r| matches!(r.props.color, Some(craft_wordmodel::props::TextColor::Rgb(_)))), "run 2 red");
     assert!(p.runs.first().is_some_and(|r| r.props.bold.is_none()));
+}
+
+/// storytold/wordcraft#7131: `sprmCBrc80` and `sprmCBrc` are one border around the run, as DOCX
+/// `w:bdr` is. Both the Word 97 (Brc80) and the newer (BrcOperand) storage forms are read.
+#[test]
+fn character_border_from_sprm_cbrc() {
+    use craft_wordmodel::props::BorderStyle as S;
+    for border_sprm in [
+        (0x6865u16, [8u8, 1, 0, 0].as_slice()),                // sprmCBrc80: Brc80, single, 1 pt
+        (0xCA72u16, [8u8, 0, 0, 0, 0, 8, 1, 0, 0].as_slice()), // sprmCBrc: cb + Brc
+    ] {
+        let (op, operand) = border_sprm;
+        let spec = RichSpec {
+            text: "boxed plain\r",
+            styles: vec![(1, 0x0FFF, "Normal", Vec::new(), Vec::new())],
+            fonts: vec!["Times New Roman"],
+            chpx_runs: vec![(0, grpprl(&[(op, operand)])), (6, Vec::new())],
+            papx_entries: vec![(0, 0, Vec::new())],
+        };
+        let doc = read(&rich_doc(&spec)).expect("opens");
+        let p = para0(&doc);
+        assert_eq!(p.text, "boxed plain");
+        let b = p.props_of_char(0).border.expect("the boxed run keeps its character border");
+        assert_eq!((b.style, b.width, b.space), (S::Single, 1.0, 0.0), "sprm {op:#06x}");
+        assert!(p.props_of_char(7).border.is_none(), "the plain run has no border");
+    }
+}
+
+/// A `[0,0,0,0]` `sprmCBrc80` is an explicit removal: the decoded no-border value stays on the
+/// run's props (resolution drops it there) instead of reading as absent and inheriting a style
+/// border.
+#[test]
+fn an_explicit_char_border_removal_is_kept_as_a_no_draw_border() {
+    for border_sprm in [
+        (0x6865u16, [0u8, 0, 0, 0].as_slice()),                // sprmCBrc80: Brc80, no border
+        (0xCA72u16, [8u8, 0, 0, 0, 0, 0, 0, 0, 0].as_slice()), // sprmCBrc: cb + Brc, no border
+    ] {
+        let (op, operand) = border_sprm;
+        let spec = RichSpec {
+            text: "plain boxed\r",
+            styles: vec![(1, 0x0FFF, "Normal", Vec::new(), Vec::new())],
+            fonts: vec!["Times New Roman"],
+            chpx_runs: vec![(0, grpprl(&[(op, operand)])), (5, Vec::new())],
+            papx_entries: vec![(0, 0, Vec::new())],
+        };
+        let doc = read(&rich_doc(&spec)).expect("opens");
+        let p = para0(&doc);
+        let b = p.props_of_char(0).border.expect("the removal run keeps its decoded border");
+        assert_eq!(b.style, craft_wordmodel::props::BorderStyle::None, "a no-draw border, not a drawn one (sprm {op:#06x})");
+        assert!(p.props_of_char(5).border.is_none(), "the untouched run has no border of its own");
+    }
+}
+
+/// A malformed character-border operand (a `sprmCBrc` whose cb is not 8) is ignored: a
+/// border already on the run stays.
+#[test]
+fn a_malformed_char_border_operand_leaves_the_run_border_alone() {
+    use craft_wordmodel::props::BorderStyle as S;
+    for bad in [
+        (0xCA72u16, [7u8, 0, 0, 0, 0, 8, 1, 0].as_slice()), // sprmCBrc, cb is not 8
+        (0xCA72u16, [3u8, 0, 0, 0].as_slice()),             // sprmCBrc, cb is not 8, too short
+    ] {
+        let (op, operand) = bad;
+        let spec = RichSpec {
+            text: "boxed plain\r",
+            styles: vec![(1, 0x0FFF, "Normal", Vec::new(), Vec::new())],
+            fonts: vec!["Times New Roman"],
+            chpx_runs: vec![(0, grpprl(&[(0x6865u16, [8u8, 1, 0, 0].as_slice()), (op, operand)])), (6, Vec::new())],
+            papx_entries: vec![(0, 0, Vec::new())],
+        };
+        let doc = read(&rich_doc(&spec)).expect("opens");
+        let p = para0(&doc);
+        let b = p.props_of_char(0).border.expect("the malformed operand leaves the border");
+        assert_eq!((b.style, b.width), (S::Single, 1.0), "sprm {op:#06x}");
+    }
+}
+
+/// sprmCIss is 0x2A48 with a one-byte operand: 1 superscript, 2 subscript, 0 baseline.
+#[test]
+fn vert_align_from_iss() {
+    let spec = RichSpec {
+        text: "super sub reset\r",
+        styles: vec![(1, 0x0FFF, "Normal", Vec::new(), Vec::new())],
+        fonts: vec!["Times New Roman"],
+        chpx_runs: vec![
+            (0, Vec::new()),
+            (6, grpprl(&[(0x2A48, &[0x01])])),  // superscript
+            (10, grpprl(&[(0x2A48, &[0x02])])), // subscript
+            (13, grpprl(&[(0x2A48, &[0x00])])), // back to baseline
+        ],
+        papx_entries: vec![(0, 0, Vec::new())],
+    };
+    let doc = read(&rich_doc(&spec)).expect("opens");
+    let p = para0(&doc);
+    let va = |i: usize| p.runs.get(i).and_then(|r| r.props.vert_align);
+    assert_eq!(va(1).as_ref().map(|v| matches!(v, craft_wordmodel::props::VertAlign::Superscript)), Some(true), "run 1 superscript: {:?}", p.runs);
+    assert_eq!(va(2).as_ref().map(|v| matches!(v, craft_wordmodel::props::VertAlign::Subscript)), Some(true), "run 2 subscript: {:?}", p.runs);
+    assert_eq!(va(3).as_ref().map(|v| matches!(v, craft_wordmodel::props::VertAlign::Baseline)), Some(true), "run 3 baseline: {:?}", p.runs);
 }
 
 #[test]

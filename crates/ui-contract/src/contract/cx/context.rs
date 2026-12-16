@@ -163,7 +163,10 @@ pub struct CxCore<'a> {
     /// The declared cursors of the parts hovered this pass, recorded at step 8 and written at step 16.
     pub(crate) part_cursors: Vec<Cursor>,
     pub(crate) claims: Vec<Chord>,
+    /// The enclosing strip row that fits vertically, in the layer that owns the viewport.
+    pub(crate) strip_row: Option<crate::runtime::lazy::StripRow>,
     pub(crate) reveal: Option<Rect>,
+    pub(crate) forwarded_reveal: Option<Rect>,
     /// The tooltip of the collection member the pointer rests on, which the item step leaves for step 16.
     pub(crate) member_tip: Option<crate::contract::tooltip::MemberTip>,
     /// The stops of the container's header parts at the end edge, which the body step registers after the header's
@@ -212,6 +215,8 @@ pub struct CxCore<'a> {
     /// The component has an AccessKit node this pass (step 8), or as a collection member a sub-node under its
     /// collection's: its access data, its members' and its faces' have a reader.
     pub(crate) node: bool,
+    /// The component has an entry in its enclosing accessibility scope this pass, which its report closes.
+    pub(crate) in_scope: bool,
     /// Where the faded component's shapes start and the ground its veil takes (`steps::fade`).
     pub(crate) fade: Option<crate::contract::steps::Fade>,
     /// The focus ring shape each part declared (`focus_shape`), in which step 13 draws the active part's ring.

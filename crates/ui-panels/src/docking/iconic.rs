@@ -233,7 +233,8 @@ pub struct IconicColumnStyle {
 ///
 /// A right click on an icon or its name, or the Menu key or Shift+F10 on a focused icon, opens that icon's menu under
 /// it: the host's rows for the icon's panel ([`icon_menu`](IconicColumn::icon_menu)), then Expand Panels (Collapse to
-/// Icons beside a rail's expanded column) and Auto-Collapse Iconic Panels. The picked row comes back with the panel in
+/// Icons beside a rail's expanded column) and Auto-Collapse Iconic Panels, and the host's rows after them
+/// ([`icon_menu_after`](IconicColumn::icon_menu_after)). The picked row comes back with the panel in
 /// [`IconicColumnOutput::icon_picked`].
 ///
 /// The open flyout is the bound `Option<P>` of [`new`](IconicColumn::new), owned by the host like the layout: a click
@@ -326,6 +327,11 @@ pub struct IconicColumn<'a, P: Value + Hash + 'static> {
     /// picked there comes back in [`IconicColumnOutput::icon_picked`]. The rows are built only while the menu is open.
     #[prop]
     icon_menu: Option<IconRowsFn<'a, P>>,
+    /// The rows the host puts at the bottom of an icon's menu for the icon's panel, below the column's own rows
+    /// (Expand Panels and Auto-Collapse Iconic Panels). Command rows run by themselves; the rows are built only while
+    /// the menu is open.
+    #[prop]
+    icon_menu_after: Option<IconRowsFn<'a, P>>,
     /// The row picked in an icon's menu this pass, with the icon's panel.
     icon_picked: Option<(P, GroupItem)>,
 }
@@ -404,13 +410,15 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             rail_iconic: None,
             front: None,
             icon_menu: None,
+            icon_menu_after: None,
             icon_picked: None,
         }
         .label(label)
     }
 
     /// The rows of the menu of `panel`'s icon: the host's rows, then Expand Panels (Collapse to Icons beside a rail's
-    /// expanded column) and Auto-Collapse Iconic Panels.
+    /// expanded column) and Auto-Collapse Iconic Panels, then the host's rows after them
+    /// ([`icon_menu_after`](IconicColumn::icon_menu_after)).
     fn icon_menu_rows(&self, panel: &P, words: &MenuWords) -> Vec<PanelRow> {
         let mut rows = self.icon_menu.map_or_else(Vec::new, |rows| rows(panel));
         if !rows.is_empty() {
@@ -420,6 +428,9 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
         let auto = Label::from(words.panel_auto_collapse.as_str().to_owned());
         rows.push(PanelRow::Item(crate::contract::Entry::new(GroupItem::CollapseToIcons, Label::from(toggle.as_str().to_owned()))));
         rows.push(PanelRow::Item(crate::contract::Entry::new(GroupItem::AutoCollapse, auto).checked(self.auto_collapse)));
+        if let Some(after) = self.icon_menu_after {
+            rows.extend(after(panel));
+        }
         rows
     }
 

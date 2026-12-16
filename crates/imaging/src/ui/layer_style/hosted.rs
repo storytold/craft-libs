@@ -66,6 +66,24 @@ impl LayerStyleOutput {
     }
 }
 
+/// What [`HostedLayerStyle`] answers at OK: the style to apply and the Name field's text.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct LayerStyleAnswer {
+    /// The style the dialog was left with: the app applies it to the layer.
+    pub style: LayerStyle,
+    /// The Name field's text at OK; `None` when the dialog showed no Name field ([`HostedLayerStyle::name`]). The app
+    /// renames the layer when the text is not empty and differs from the layer's name.
+    pub name: Option<String>,
+}
+
+impl LayerStyleAnswer {
+    /// The answer of a dialog left with `draft`.
+    fn of(draft: &LayerStyleDraft) -> Self {
+        LayerStyleAnswer { style: draft.style.clone(), name: draft.name.clone() }
+    }
+}
+
 /// Paints the preview swatch beside the footer buttons from the draft.
 type PreviewPaint = dyn Fn(&ContentPainterCx, Rect, &LayerStyleDraft) + Send + Sync;
 
@@ -144,14 +162,15 @@ impl Component for PreviewSwatch<'_> {
 
 /// The Layer Style dialog the [`DialogHost`](craft_ui::dialog::DialogHost) owns: the [`LayerStyleDialog`] body over a
 /// draft the host keeps, in a form dialog with OK and Cancel beside the body (Alt turns Cancel into Reset) and the
-/// Preview box under them. Style edits and view changes go into the draft; what the page asks of the app waits in
-/// [`take_asks`](Self::take_asks). It answers with the draft's style at OK.
+/// Preview box under them. Style edits, view changes and the Name field's text go into the draft; what the page asks of
+/// the app waits in [`take_asks`](Self::take_asks). It answers at OK with a [`LayerStyleAnswer`]: the draft's style
+/// and, with a [`name`](Self::name), the Name field's text.
 ///
 /// ```ignore
-/// host.open(HostedLayerStyle::new("Layer Style", LayerStyleDraft::new(style), channels).blend_modes(modes));
+/// host.open(HostedLayerStyle::new("Layer Style", LayerStyleDraft::new(style), channels).name(layer_name).blend_modes(modes));
 /// // each pass: preview from host.get::<HostedLayerStyle>().map(HostedLayerStyle::draft);
 /// // answer host.get_mut::<HostedLayerStyle>().take_asks();
-/// if let Some(DialogResult::Ok(style)) = host.take::<HostedLayerStyle>() { commit(style) }
+/// if let Some(DialogResult::Ok(answer)) = host.take::<HostedLayerStyle>() { commit(answer.style, answer.name) }
 /// ```
 pub struct HostedLayerStyle {
     id: DialogId,
@@ -159,6 +178,7 @@ pub struct HostedLayerStyle {
     open: bool,
     draft: LayerStyleDraft,
     channel_names: Vec<String>,
+    blend_if_names: Option<Vec<String>>,
     specs: Option<Vec<EffectSpec>>,
     blend_keys: Option<HashMap<String, String>>,
     blend_modes: Vec<Entry<String>>,
@@ -191,6 +211,7 @@ impl HostedLayerStyle {
             open: true,
             draft,
             channel_names,
+            blend_if_names: None,
             specs: None,
             blend_keys: None,
             blend_modes: Vec::new(),
@@ -209,6 +230,13 @@ impl HostedLayerStyle {
             #[cfg(feature = "screen-testing")]
             facts: craft_ui::testing::StoryOutput::default(),
         }
+    }
+
+    /// [`LayerStyleDialog::blend_if_names`].
+    #[must_use]
+    pub fn blend_if_names(mut self, names: Vec<String>) -> Self {
+        self.blend_if_names = Some(names);
+        self
     }
 
     /// [`LayerStyleDialog::specs`].
@@ -288,6 +316,14 @@ impl HostedLayerStyle {
         self
     }
 
+    /// Shows the Name field above the effect list on every page, holding `name` (the layer's): the draft's
+    /// [`name`](LayerStyleDraft::name). The text at OK comes back in [`LayerStyleAnswer::name`].
+    #[must_use]
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.draft.name = Some(name.into());
+        self
+    }
+
     /// The draft the dialog shows: the app previews from it.
     pub fn draft(&self) -> &LayerStyleDraft {
         &self.draft
@@ -336,19 +372,20 @@ impl HostedLayerStyle {
 }
 
 impl StackDialog for HostedLayerStyle {
-    type Result = LayerStyle;
+    type Result = LayerStyleAnswer;
 
     fn id(&self) -> DialogId {
         self.id
     }
 
-    fn show(&mut self, ui: &mut Ui, stack: &DialogStack) -> Option<DialogResult<LayerStyle>> {
+    fn show(&mut self, ui: &mut Ui, stack: &DialogStack) -> Option<DialogResult<LayerStyleAnswer>> {
         let HostedLayerStyle {
             id,
             label,
             open,
             draft,
             channel_names,
+            blend_if_names,
             specs,
             blend_keys,
             blend_modes,
@@ -397,6 +434,9 @@ impl StackDialog for HostedLayerStyle {
                     .blend_modes(blend_modes.as_slice())
                     .user_contours(user_contours.as_slice())
                     .gradient_presets(gradient_presets.as_slice());
+                if let Some(names) = blend_if_names.as_deref() {
+                    body = body.blend_if_names(names);
+                }
                 if let Some(modes) = blending_options_modes.as_deref() {
                     body = body.blending_options_modes(modes);
                 }
@@ -421,7 +461,8 @@ impl StackDialog for HostedLayerStyle {
                     *facts = craft_ui::contract::Outcome::story_facts(&out);
                 }
                 out.apply_view(draft);
-                if let Some(style) = out.edit.value() {
+                // A cancelled proposal (Escape in an open list, during a drag) puts back the style it started from.
+                if let Some(style) = out.edit.landed() {
                     draft.style = style.clone();
                 }
                 if let Some((mut alert, field)) = out.range_alert.take() {
@@ -460,7 +501,7 @@ impl StackDialog for HostedLayerStyle {
         {
             *alert_return = None;
         }
-        let accepted = shown.accepted.map(|draft| DialogResult::Ok(draft.style));
+        let accepted = shown.accepted.map(|draft| DialogResult::Ok(LayerStyleAnswer::of(&draft)));
         accepted.or(shown.closed.map(|_| DialogResult::Cancel))
     }
 
@@ -472,8 +513,8 @@ impl StackDialog for HostedLayerStyle {
         Some(KEY)
     }
 
-    fn confirm(&mut self, _: &Context) -> Option<LayerStyle> {
-        Some(self.draft.style.clone())
+    fn confirm(&mut self, _: &Context) -> Option<LayerStyleAnswer> {
+        Some(LayerStyleAnswer::of(&self.draft))
     }
 
     fn json_fields(&self) -> Option<serde_json::Value> {
@@ -484,7 +525,12 @@ impl StackDialog for HostedLayerStyle {
         };
         let effects: Vec<_> =
             self.draft.style.effects.iter().map(|e| serde_json::json!({ "id": e.id.key(), "kind": e.kind.key(), "on": e.on })).collect();
-        Some(serde_json::json!({ "page": page, "preview": self.draft.preview, "effects": effects }))
+        let mut fields = serde_json::json!({ "page": page, "preview": self.draft.preview, "effects": effects });
+        // The Name field is listed only while the dialog shows it.
+        if let (Some(name), Some(fields)) = (&self.draft.name, fields.as_object_mut()) {
+            fields.insert("name".to_owned(), serde_json::Value::String(name.clone()));
+        }
+        Some(fields)
     }
 
     fn set_json_field(&mut self, _: &Context, field: &str, value: serde_json::Value) -> Result<(), String> {
@@ -510,6 +556,12 @@ impl StackDialog for HostedLayerStyle {
             "preview" => {
                 let Some(on) = value.as_bool() else { return rejected() };
                 self.draft.preview = on;
+                Ok(())
+            }
+            // The Name field takes text only while the dialog shows it; without it `name` is no field of this dialog.
+            "name" if self.draft.name.is_some() => {
+                let Some(text) = value.as_str() else { return rejected() };
+                self.draft.name = Some(text.to_owned());
                 Ok(())
             }
             "editContour" => {

@@ -188,7 +188,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                 let route = press_route(ctx, os, rec, press, driven.or(field_list));
                 apply_press(ctx, rec, press, route, &mut routed, &mut activated)
             };
-            stamp(&mut routed, Source { place: press.place, shift: press.mods.shift, mods: press.mods });
+            stamp(&mut routed, Source { place: press.place, shift: press.mods.shift, mods: press.mods, keypad_enter: press.keypad_enter });
         }
         // The focused stop reads its typing from egui's input when it is a text field (its egui text widget) or an app's
         // own widget; any other taker reads the text as an intent only, and the text leaves egui's input.
@@ -213,7 +213,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             for (to, intent) in route {
                 push(&mut routed, Some(to), intent, false);
             }
-            stamp(&mut routed, Source { place: typed.place, shift: false, mods: Mods::NONE });
+            stamp(&mut routed, Source { place: typed.place, shift: false, mods: Mods::NONE, keypad_enter: false });
         }
     } else {
         // With nothing focused, a plain Enter submits to the window, as an unfocused Escape cancels: a tool's pending
@@ -256,7 +256,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     let mut clips = batch.clips.clone();
     clips.dedup_by_key(|(command, _)| *command);
     for (command, place) in clips {
-        let source = Some(Source { place, shift: false, mods: Mods::NONE });
+        let source = Some(Source { place, shift: false, mods: Mods::NONE, keypad_enter: false });
         routed.entry(focused).or_default().items.push(Item {
             intent: Intent::Edit(command),
             discarded: false,
@@ -289,7 +289,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         if !claims_escape && target.as_ref().is_some_and(|rec| focus::leave_row(ctx, rec.stop.key()).is_some()) {
             continue;
         }
-        let source = Some(Source { place: escape.place, shift: false, mods: escape.mods });
+        let source = Some(Source { place: escape.place, shift: false, mods: escape.mods, keypad_enter: false });
         routed.entry(focused).or_default().items.push(Item { intent: Intent::Cancel, discarded: false, horizontal: false, source, reported: None });
         cancel_mods = Some(escape.mods);
     }
@@ -332,7 +332,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                         || canvas.as_ref().is_some_and(|canvas| !canvas.stop.host && canvas.stop.keys.claims.contains(chord)))
                     && let Some((id, intent)) = claimed_hover_delete(chord, hover)
                 {
-                    let source = place.map(|place| Source { place, shift: false, mods: chord.mods });
+                    let source = place.map(|place| Source { place, shift: false, mods: chord.mods, keypad_enter: false });
                     routed.entry(Some(id)).or_default().items.push(Item { intent, discarded: false, horizontal: false, source, reported: None });
                     continue;
                 }
@@ -463,7 +463,7 @@ fn route_releases(releases: &[Released], until: Option<usize>, focused: Option<I
     let Some(focused) = focused.filter(|_| count > 0) else { return count };
     let items = &mut routed.entry(Some(focused)).or_default().items;
     for release in releases.iter().take(count) {
-        let source = Some(Source { place: release.place, shift: false, mods: Mods::NONE });
+        let source = Some(Source { place: release.place, shift: false, mods: Mods::NONE, keypad_enter: false });
         items.push(Item { intent: Intent::release(release.key, release.pointer), discarded: false, horizontal: false, source, reported: None });
     }
     count
@@ -714,6 +714,7 @@ pub fn focus_holds(ctx: &Context, chord: Chord) -> bool {
         return true;
     }
     let press = Press {
+        keypad_enter: false,
         key: chord.key,
         mods: chord.mods,
         repeat: false,
@@ -1390,7 +1391,7 @@ fn route_access_at(
     route_access(ctx, request, nodes, routed, activated, scalar_rows, press_captured);
     for (owner, routed) in routed.iter_mut() {
         for item in routed.items.iter_mut().skip(starts.get(owner).copied().unwrap_or(0)) {
-            item.source = Some(Source { place: *place, shift: false, mods: Mods::NONE });
+            item.source = Some(Source { place: *place, shift: false, mods: Mods::NONE, keypad_enter: false });
             item.reported.clone_from(&request.1);
         }
     }

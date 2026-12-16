@@ -68,6 +68,8 @@ pub struct TextOptions {
     pub wraps: bool,
     /// The most characters a draft holds.
     pub limit: Option<usize>,
+    /// An additional insertion budget in UTF-16 code units. Supplementary characters take two units and stay whole.
+    pub max_utf16_units: Option<usize>,
     /// Characters show as dots.
     pub mask: bool,
     /// A parsable draft applies as typed whatever the codec says.
@@ -79,6 +81,12 @@ pub struct TextOptions {
     /// goes on to the enclosing scope. A live filter keeps its query this way. Ignored with `EscapeRule::Clear`, and on a
     /// disabled or read-only part.
     pub keep_on_escape: bool,
+    /// Escape puts back the value the part had when it took the focus, undoing typed values that applied as they were
+    /// typed and steps alike, and the part gives up the focus: an options bar's field, where tool settings have no
+    /// undo. Ignored with `EscapeRule::Clear`, `EscapeRule::Keep` or `keep_on_escape`, on a disabled or read-only part,
+    /// and in a dialog that Escape closes (the dialog's Cancel discards its edits). On a read-only part and in such a
+    /// dialog an Enter also keeps the focus, even with `enter_leaves`, as a plain field's does.
+    pub restore_on_escape: bool,
     /// Enter in text the codec does not read ends the edit as leaving the field does: the typing run is cancelled
     /// (`CancelReason::Refused`) and the part shows its value again. Off, the text stays for the user to correct.
     pub cancel_rejected_submit: bool,
@@ -130,8 +138,16 @@ pub struct TextOptions {
     pub enabled: bool,
     /// The text is a value its arrows step: Alt with Up or Down is a fine move.
     pub steps_value: bool,
+    /// The component steps an unapplied draft itself (`Cx::set_draft`): an Arrow or Page key, the wheel, a step part
+    /// or an AccessKit step leaves the draft unapplied instead of applying it before the step (`steps_value`,
+    /// `commit_before_step`).
+    pub steps_draft: bool,
     /// The whole text is selected when the field takes focus, whatever the codec's caret rule says.
     pub select_on_focus: bool,
+    /// With `select_on_focus`, only the name is selected, the text before its last dot: a file name's extension stays
+    /// as it is while typing replaces the name, as a file browser renames a file. A text with no dot, or with only a
+    /// leading one (".hidden"), is selected whole.
+    pub select_name_on_focus: bool,
     /// Pointer focus keeps the text adapter's click position instead of the codec's initial caret or selection.
     pub pointer_caret_on_focus: bool,
     /// A double-click anywhere on the part selects its whole text instead of the word under the pointer: a value that
@@ -264,10 +280,12 @@ impl Default for TextOptions {
             max_lines: None,
             wraps: false,
             limit: None,
+            max_utf16_units: None,
             mask: false,
             live: false,
             edit_target: None,
             keep_on_escape: false,
+            restore_on_escape: false,
             cancel_rejected_submit: false,
             mono: false,
             role: TypeRole::Body,
@@ -286,7 +304,9 @@ impl Default for TextOptions {
             refuse_keys: false,
             enabled: true,
             steps_value: false,
+            steps_draft: false,
             select_on_focus: false,
+            select_name_on_focus: false,
             pointer_caret_on_focus: false,
             double_click_selects_all: false,
             keep_caret_on_open: false,
