@@ -372,23 +372,23 @@ fn read(src: &dyn ByteSource, at: u64, len: u64) -> Result<Vec<u8>> {
     Ok(v)
 }
 
-/// The wanted length-delimited fields and whether the whole message was readable.
-/// Unknown fields are skipped without copying. A damaged message still yields
-/// the complete fields read before the damage.
-fn pb_fields(buf: &[u8], wanted: &[u32]) -> (Vec<(u32, Vec<u8>)>, bool) {
-    let mut out = Vec::new();
+/// Calls `visit` with each wanted length-delimited field, borrowed and in order,
+/// and returns whether the whole message was readable. Unknown fields are
+/// skipped without copying. A damaged message still visits the complete fields
+/// read before the damage. Nothing is retained, so work stays linear in the
+/// message, which the frame reader already caps at 4 MiB.
+fn pb_visit(buf: &[u8], wanted: &[u32], mut visit: impl FnMut(u32, &[u8])) -> bool {
     let mut i = 0;
     while i < buf.len() {
-        let Some((num, body, next)) = pb_field(buf, i) else { return (out, false) };
+        let Some((num, body, next)) = pb_field(buf, i) else { return false };
         if let Some(body) = body
             && wanted.contains(&num)
-            && out.len() < 64
         {
-            out.push((num, body.to_vec()));
+            visit(num, body);
         }
         i = next;
     }
-    (out, true)
+    true
 }
 
 /// One proto3 field, including its body only for a length-delimited field.
@@ -438,12 +438,10 @@ fn pb_string(buf: &[u8]) -> Option<String> {
 
 /// The first-part path lives in a submessage (field 3 of field 26).
 fn pb_sub_string(buf: &[u8], want: u32) -> (Option<String>, bool) {
-    let (fields, mut complete) = pb_fields(buf, &[want]);
     let mut value = None;
-    for (_, body) in fields {
-        complete &= keep_readable(&mut value, pb_string(&body));
-    }
-    (value, complete)
+    let mut readable = true;
+    let complete = pb_visit(buf, &[want], |_, body| readable &= keep_readable(&mut value, pb_string(body)));
+    (value, complete && readable)
 }
 
 /// `OffsetV3` (field 54): `2_` then 19 tokens per lens — xi, fx, fy, cx, cy,
@@ -502,25 +500,25 @@ fn keep_readable<T>(slot: &mut Option<T>, value: Option<T>) -> bool {
 fn meta_from_protobuf(buf: &[u8]) -> Option<Meta> {
     let mut m = Meta::default();
     // The rest of a real INFO message (motion data, thumbnails…) is skipped.
-    let (fields, mut complete) = pb_fields(buf, &[1, 2, 3, 22, 26, 54]);
-    for (num, body) in fields {
-        complete &= match num {
-            1 => keep_readable(&mut m.serial, pb_string(&body)),
-            2 => keep_readable(&mut m.model, pb_string(&body)),
-            3 => keep_readable(&mut m.firmware, pb_string(&body)),
-            22 => keep_readable(&mut m.color_profile, pb_string(&body)),
+    let mut readable = true;
+    let complete = pb_visit(buf, &[1, 2, 3, 22, 26, 54], |num, body| {
+        readable &= match num {
+            1 => keep_readable(&mut m.serial, pb_string(body)),
+            2 => keep_readable(&mut m.model, pb_string(body)),
+            3 => keep_readable(&mut m.firmware, pb_string(body)),
+            22 => keep_readable(&mut m.color_profile, pb_string(body)),
             26 => {
-                let (path, readable) = pb_sub_string(&body, 3);
+                let (path, readable) = pb_sub_string(body, 3);
                 if path.is_some() {
                     m.first_part = path;
                 }
                 readable
             }
-            54 => keep_readable(&mut m.lenses, pb_string(&body).as_deref().and_then(parse_offset_v3)),
+            54 => keep_readable(&mut m.lenses, pb_string(body).as_deref().and_then(parse_offset_v3)),
             _ => true,
         };
-    }
-    (complete || m != Meta::default()).then_some(m)
+    });
+    (complete && readable || m != Meta::default()).then_some(m)
 }
 
 #[cfg(test)]
@@ -693,6 +691,17 @@ mod tests {
     }
 
     #[test]
+    fn a_readable_field_after_many_unreadable_duplicates_is_kept() {
+        let mut info = Vec::new();
+        for _ in 0..100 {
+            info.extend_from_slice(&[0x12, 0x01, 0xff]); // unreadable model
+        }
+        info.extend(pb_str(2, "Readable camera"));
+        let meta = parse(&file_with(&info)).expect("read").expect("usable model");
+        assert_eq!(meta.model.as_deref(), Some("Readable camera"));
+    }
+
+    #[test]
     fn valid_unknown_only_info_still_recognizes_the_trailer() {
         let mut info = pb_str(31, "unknown length-delimited data");
         info.extend([0x78, 42, 0x79, 1, 2, 3, 4, 5, 6, 7, 8, 0x7d, 1, 2, 3, 4]); // unknown varint/fixed64/fixed32
@@ -819,7 +828,7 @@ mod tests {
 
     /// INFO fields this parser has no use for - a firmware embedding blobs of
     /// motion data or thumbnails as length-delimited fields - must not be copied
-    /// once per parse: the wanted fields still decode, and `pb_fields` returns
+    /// once per parse: the wanted fields still decode, and `pb_visit` visits
     /// nothing for numbers it was not asked for.
     #[test]
     fn info_junk_fields_are_skipped_without_copying() {
@@ -839,6 +848,8 @@ mod tests {
         let m = parse(&b).expect("parse").expect("trailer");
         assert_eq!(m.model.as_deref(), Some("Insta360 X4"));
         assert_eq!(m.first_part.as_deref(), Some(first), "junk around it must not hide the fields that matter");
-        assert_eq!(pb_fields(&info, &[26, 54]).0.len(), 1, "unkicked field numbers are never even copied");
+        let mut visited = 0;
+        assert!(pb_visit(&info, &[26, 54], |_, _| visited += 1));
+        assert_eq!(visited, 1, "unwanted field numbers are never visited");
     }
 }
