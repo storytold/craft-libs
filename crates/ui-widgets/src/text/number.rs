@@ -1367,10 +1367,13 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     }
 
     /// Puts the stored number `next` in the text part's draft as the field writes it, for a focused field that applies
-    /// on commit, and keeps the number with the text (`SteppedDraft`).
+    /// on commit, and keeps the number with the text (`SteppedDraft`). A plainly typed field (`plain_edit`) puts the
+    /// number alone, as its edit starts.
     fn put_draft(&mut self, cx: &mut Cx<'_, Self>, next: f64) {
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));
-        let text = self.ruled(&cx.env, false, names).format(&V::of_number(next));
+        let ruled = self.ruled(&cx.env, false, names);
+        let ruled = if self.plain_edit { ruled.bare() } else { ruled };
+        let text = ruled.format(&V::of_number(next));
         self.drafted = Some(self.to_shown(next));
         cx.memory::<SteppedDraft>().0 = Some((text.clone(), next));
         cx.set_draft(Some(text));
