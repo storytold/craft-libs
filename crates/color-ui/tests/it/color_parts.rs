@@ -535,6 +535,24 @@ fn color_hud_edge_crossing_keeps_picks_made_before_a_focus_loss_in_the_same_fram
     assert!(brightness > 99.0, "the exit before the focus loss picks full brightness: {brightness}");
 }
 
+/// A host that sets `held` from its own pointer state sees the release in the pass that holds the last move.
+#[trial]
+fn color_hud_edge_crossing_picks_the_exit_in_the_pass_that_releases() {
+    let mut rig = HudRig::with_edge_crossing(Srgba::rgb(0.4, 0.6, 0.8), true);
+    let area = rig.fixture.by_label(AreaMode::Hue.name()).expect("the area").rect;
+    rig.move_to(area.center());
+    let above = pos2(area.center().x, area.top() - 40.0);
+    rig.held.set(false);
+    rig.fixture.frame(vec![
+        Event::PointerMoved(above),
+        Event::PointerButton { pos: above, button: egui::PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE },
+    ]);
+    rig.fixture.idle(2);
+    assert_eq!(rig.count(|event| matches!(event, EditEvent::Commit { .. })), 1);
+    let [_, _, brightness] = rig.hsb();
+    assert!(brightness > 99.0, "the exit in the releasing pass picks full brightness: {brightness}");
+}
+
 #[trial]
 fn color_hud_retires_only_unrepresentable_hue_on_pointer_loss_in_a_frame() {
     let black = Srgba::rgb(0.0, 0.0, 0.0);

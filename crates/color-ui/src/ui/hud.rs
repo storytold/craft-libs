@@ -372,16 +372,51 @@ impl Component for HudPick<'_> {
         *self.shown = self.values(current).values[0];
         let phase = cx.gesture();
         let running = phase.is_some();
+        // A HUD that refuses edits picks nothing, its hue included: it keeps showing the hue it was given.
+        let editable = cx.resolved.enabled && !cx.resolved.read_only;
         if !self.live {
             if running {
+                // The release's own pass still holds the moves that came before it.
+                if self.edge_crossing && editable {
+                    self.pick(cx, current, phase, running);
+                }
                 cx.commit();
             }
             return;
         }
-        // A HUD that refuses edits picks nothing, its hue included: it keeps showing the hue it was given.
-        if !cx.resolved.enabled || cx.resolved.read_only {
-            return;
+        if editable {
+            self.pick(cx, current, phase, running);
         }
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let model = MODE.model();
+        let values = self.values(cx.value().copied().unwrap_or(BLACK));
+        ui.face(AREA, ColorArea::new(Label::from(MODE.name()), MODE, Bind::given(values)));
+        ui.face(STRIP, ColorStrip::new(Label::from(model.channels()[MODE.strip()].name.to_owned()), MODE, Bind::given(values)));
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> EditResponse<Srgba> {
+        let edit = cx.edit_response();
+        if self.edge_crossing {
+            let path = cx.core.memory.shown::<PickPath>(cx.core.id);
+            if !self.live {
+                *path = PickPath::default();
+            } else {
+                match edit.events.ended() {
+                    // A host that stores the colour rounded cancels after each pick: the pointer is still tracked.
+                    None | Some(EditEvent::Cancel { reason: CancelReason::HostChanged, .. }) => {}
+                    Some(_) => path.forget_pointer(),
+                }
+            }
+        }
+        edit
+    }
+}
+
+impl HudPick<'_> {
+    /// Samples the pass's pointer and proposes the pick.
+    fn pick(&mut self, cx: &mut Cx<'_, Self>, current: Srgba, phase: Option<GesturePhase>, running: bool) {
         let geometry = cx.style.geometry();
         let area = geometry.area(cx.rect.min);
         let strip = geometry.strip(cx.rect.min);
@@ -456,30 +491,6 @@ impl Component for HudPick<'_> {
         if next != current {
             cx.propose(next);
         }
-    }
-
-    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let model = MODE.model();
-        let values = self.values(cx.value().copied().unwrap_or(BLACK));
-        ui.face(AREA, ColorArea::new(Label::from(MODE.name()), MODE, Bind::given(values)));
-        ui.face(STRIP, ColorStrip::new(Label::from(model.channels()[MODE.strip()].name.to_owned()), MODE, Bind::given(values)));
-    }
-
-    fn finish(self, cx: Cx<'_, Self>) -> EditResponse<Srgba> {
-        let edit = cx.edit_response();
-        if self.edge_crossing {
-            let path = cx.core.memory.shown::<PickPath>(cx.core.id);
-            if !self.live {
-                *path = PickPath::default();
-            } else {
-                match edit.events.ended() {
-                    // A host that stores the colour rounded cancels after each pick: the pointer is still tracked.
-                    None | Some(EditEvent::Cancel { reason: CancelReason::HostChanged, .. }) => {}
-                    Some(_) => path.forget_pointer(),
-                }
-            }
-        }
-        edit
     }
 }
 
