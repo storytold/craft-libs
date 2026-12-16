@@ -448,7 +448,7 @@ fn mark_reach(tokens: &UiTokens, ppp: f32) -> (f32, f32) {
 }
 
 /// How far the drop mark's band and halo reach to each side of its centerline, in points at the window's scale.
-fn mark_half(tokens: &UiTokens, ppp: f32) -> f32 {
+pub(crate) fn mark_half(tokens: &UiTokens, ppp: f32) -> f32 {
     let (width, halo) = mark_reach(tokens, ppp);
     width / 2.0 + halo
 }

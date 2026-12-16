@@ -7,19 +7,20 @@
 //!
 //! [`SweepApply`] is the one host-side reader of those events: it turns each into the step the host applies.
 
+use super::hooks::bar_look;
 use super::marquee::MarqueeDrag;
 use super::{ItemsHooks, Placement};
 use crate::contract::collection::{
     CollectionEvent, CollectionProps, ColumnKind, ContextMenuRequest, DragScope, DragSelection, DropAt, DropPayload, DropPlace, ListDrag,
     PendingDrop, ReorderMove, RowPreview, ToggleColumn, ToggleEdit,
 };
+use crate::contract::ghost::mark_half;
 use crate::contract::reorder;
 use crate::contract::{Collection, Cx, DragPreview, DropMark, DropTarget, Pointer as _};
 use crate::runtime::drag;
 use crate::runtime::egui::areas;
 use crate::runtime::env::Label;
 use crate::runtime::toggle_sweep::{self, Segment, Travel};
-use crate::style::scroll_bar_thickness;
 use craft_behavior::{
     Axis, CancelReason, ColumnKey, CopyKeys, DropOperation, EditEvent, Flow, GestureId, ItemLayout, Mixed, NavShape, Outline, PointerButton,
     PressPhase, ScrollPos,
@@ -900,7 +901,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             else {
                 continue;
             };
-            let mark = self.in_sight(cx, place, mark);
+            let mark = self.in_sight(cx, place, comp.items().docked_bar, mark);
             if !own {
                 let y = Self::logical(layout, rect, rtl, point).y;
                 if phase.is_some_and(|(_, dropped)| dropped) {
@@ -1055,7 +1056,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     accepted
                 };
                 let ordinal = drag::next_ordinal(&cx.core.ctx, cx.core.id);
-                let shown = spot.map(|spot| Spot { mark: self.in_sight(cx, (rect, offset, rtl), spot.mark), ..spot });
+                let shown = spot.map(|spot| Spot { mark: self.in_sight(cx, (rect, offset, rtl), comp.items().docked_bar, spot.mark), ..spot });
                 let landed = cx.drop_target::<ListDrag<C::Key>, _>(&RowDrop { spot: shown, copy, accepts: &accepts });
                 spot = spot.filter(|_| !refused.get());
                 let moved = moved.into_inner().flatten().filter(|moved| !moved.stays);
@@ -1136,11 +1137,25 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         self.events.push(CollectionEvent::Reorder(EditEvent::set(Mixed::Same(before), after, cx.core.label_arc(), None)));
     }
 
-    /// `mark` cut to the rows in sight: inside the rows' rect and clear of the scroll bar while it shows. A row runs
-    /// on under the columns scrolled out of sight, and its outline would run on past the collection and over its bar.
-    fn in_sight(&self, cx: &Cx<'_, C>, (rect, _, rtl): (Rect, ScrollPos, bool), mark: DropMark) -> DropMark {
-        let view = self.on_screen_rect(self.clear_of_bar(rect, scroll_bar_thickness(&cx.core.env.shared_tokens()), rtl));
-        let clamp = |point: Pos2| view.clamp(point);
+    /// `mark` cut to the rows in sight: inside the rows' rect and clear of the scroll bar while it shows, `docked` or
+    /// floating. A row runs on under the columns scrolled out of sight, and its outline would run on past the collection
+    /// and over its bar. A line's band reaches past its ends, so a line stops that far short of the bar.
+    fn in_sight(&self, cx: &Cx<'_, C>, (rect, _, rtl): (Rect, ScrollPos, bool), docked: bool, mark: DropMark) -> DropMark {
+        let tokens = cx.core.env.shared_tokens();
+        let clear = self.clear_of_bar(rect, bar_look(&tokens, cx.core.env, docked).thickness, rtl);
+        let view = self.on_screen_rect(clear);
+        // Rows narrower than the bar leave an empty view, never an inverted one, which `clamp` cannot take.
+        let view = Rect::from_min_max(view.min, view.max.max(view.min));
+        let mut line_view = view;
+        if clear != rect {
+            let reach = mark_half(&tokens, cx.core.ctx.pixels_per_point());
+            if rtl {
+                line_view.min.x = (view.min.x + reach).min(view.max.x);
+            } else {
+                line_view.max.x = (view.max.x - reach).max(view.min.x);
+            }
+        }
+        let clamp = |point: Pos2| line_view.clamp(point);
         match mark {
             DropMark::Line { from, to } => DropMark::Line { from: clamp(from), to: clamp(to) },
             DropMark::Into(target) => DropMark::Into(target.intersect(view)),

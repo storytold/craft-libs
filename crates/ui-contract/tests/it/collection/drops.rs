@@ -48,7 +48,11 @@ impl Run {
 }
 
 fn show(ui: &mut Ui, list: List<'_>, salt: &str, at: Pos2, words: &Words, run: &Run) {
-    in_region(ui, Rect::from_min_size(at, SIZE), |ui| {
+    show_in(ui, list, salt, Rect::from_min_size(at, SIZE), words, run);
+}
+
+fn show_in(ui: &mut Ui, list: List<'_>, salt: &str, region: Rect, words: &Words, run: &Run) {
+    in_region(ui, region, |ui| {
         let out = list.id_salt(salt).show_items(ui, words, &mut |key, cx| {
             let mut rows = run.rows.borrow_mut();
             rows.retain(|(held, _)| held != key);
@@ -254,14 +258,16 @@ fn rows_from_another_list_keep_the_gap_last_shown_during_edge_scroll() {
     }
 }
 
+/// Rows enough to scroll in a list of `SIZE`.
+const MANY: [&str; 30] = [
+    "r00", "r01", "r02", "r03", "r04", "r05", "r06", "r07", "r08", "r09", "r10", "r11", "r12", "r13", "r14", "r15", "r16", "r17", "r18", "r19",
+    "r20", "r21", "r22", "r23", "r24", "r25", "r26", "r27", "r28", "r29",
+];
+
 /// Over rows that scroll, the `Into` mark of the row under the pointer stays inside the rows and clear of the scroll
 /// bar along their end: the bar stays readable and takes its presses under a held drag.
 #[trial]
 fn the_into_mark_stays_clear_of_the_scroll_bar() {
-    const MANY: [&str; 30] = [
-        "r00", "r01", "r02", "r03", "r04", "r05", "r06", "r07", "r08", "r09", "r10", "r11", "r12", "r13", "r14", "r15", "r16", "r17", "r18", "r19",
-        "r20", "r21", "r22", "r23", "r24", "r25", "r26", "r27", "r28", "r29",
-    ];
     let (few, many) = (Words::flat(&["a", "b"]), Words::flat(&MANY));
     let (source, target) = (Run::default(), Run::default());
     let region = Rect::from_min_size(Pos2::new(200.0, 10.0), SIZE);
@@ -280,4 +286,76 @@ fn the_into_mark_stays_clear_of_the_scroll_bar() {
     assert!(region.contains_rect(mark), "inside the rows: {mark:?} in {region:?}");
     assert!(mark.max.x <= region.max.x - 4.0, "clear of the scroll bar: {mark:?} in {region:?}");
     release_at(&mut frames, row.center(), &mut show);
+}
+
+/// Over rows that scroll behind a docked bar, the `Into` mark stays clear of the docked bar's gutter, which is wider
+/// than a floating bar's track.
+#[trial]
+fn the_into_mark_stays_clear_of_a_docked_bar() {
+    let (few, many) = (Words::flat(&["a", "b"]), Words::flat(&MANY));
+    let (source, floating, docked) = (Run::default(), Run::default(), Run::default());
+    let (over, under) = (Pos2::new(200.0, 10.0), Pos2::new(200.0, 130.0));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let from = List::new(SelectMode::Single).drag_payload(|drag: &ListDrag<usize>| Some(Photo(drag.grabbed)));
+        show(ui, from, "source", Pos2::new(10.0, 10.0), &few, &source);
+        let onto = || DropKind::new(DropPlace::Onto, |_: &Photo, _: &DropAt<usize>| true);
+        show(ui, List::new(SelectMode::Single).takes_drop(onto()), "floating", over, &many, &floating);
+        show(ui, List::new(SelectMode::Single).docked_bar().takes_drop(onto()), "docked", under, &many, &docked);
+    };
+    frames.idle(3, &mut show);
+    drag_to(&mut frames, source.row(0).center(), floating.row(1).center(), &mut show);
+    let Some(DropMark::Into(beside_floating)) = drag::mark(&frames.ctx) else { panic!("the floating list's row is outlined") };
+    hold_at(&mut frames, docked.row(1).center(), &mut show);
+    let Some(DropMark::Into(beside_docked)) = drag::mark(&frames.ctx) else { panic!("the docked list's row is outlined") };
+    let (end_floating, end_docked) = (beside_floating.max.x - over.x, beside_docked.max.x - under.x);
+    assert!(end_docked < end_floating, "the docked gutter is wider: {beside_docked:?} ends before {beside_floating:?}");
+    release_at(&mut frames, docked.row(1).center(), &mut show);
+}
+
+/// Over rows that scroll, a `Between` line stops short of the scroll bar by the reach of its band, while the `Into`
+/// outline of a row lies inside the row: the band of neither runs over the bar.
+#[trial]
+fn the_line_mark_stops_short_of_the_scroll_bar() {
+    let (few, many) = (Words::flat(&["a", "b"]), Words::flat(&MANY));
+    let (source, target) = (Run::default(), Run::default());
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let from = List::new(SelectMode::Single).drag_payload(|drag: &ListDrag<usize>| Some(Photo(drag.grabbed)));
+        show(ui, from, "source", Pos2::new(10.0, 10.0), &few, &source);
+        let onto = DropKind::new(DropPlace::Onto, |_: &Photo, _: &DropAt<usize>| true);
+        let between = DropKind::new(DropPlace::Between, |_: &Photo, _: &DropAt<usize>| true);
+        show(ui, List::new(SelectMode::Single).takes_drop(onto).takes_drop(between), "target", Pos2::new(200.0, 10.0), &many, &target);
+    };
+    frames.idle(3, &mut show);
+    let row = target.row(1);
+    drag_to(&mut frames, source.row(0).center(), row.center(), &mut show);
+    let Some(DropMark::Into(outline)) = drag::mark(&frames.ctx) else { panic!("the middle of the row is outlined") };
+    let gap = Pos2::new(row.center().x, row.min.y);
+    hold_at(&mut frames, gap, &mut show);
+    let Some(DropMark::Line { from, to }) = drag::mark(&frames.ctx) else { panic!("the gap between rows is marked") };
+    assert!(from.x.max(to.x) < outline.max.x, "the line ends short of the bar: {from:?}-{to:?}, outline {outline:?}");
+    release_at(&mut frames, gap, &mut show);
+}
+
+/// A drop over rows that scroll in a list narrower than its scroll bar shows its line inside the list: the rows in
+/// sight are empty, and the line shrinks to nothing across them.
+#[trial]
+fn a_drop_over_rows_narrower_than_the_bar_marks_nothing_past_them() {
+    let (few, many) = (Words::flat(&["a", "b"]), Words::flat(&MANY));
+    let (source, target) = (Run::default(), Run::default());
+    let region = Rect::from_min_size(Pos2::new(200.0, 10.0), Vec2::new(3.0, SIZE.y));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let from = List::new(SelectMode::Single).drag_payload(|drag: &ListDrag<usize>| Some(Photo(drag.grabbed)));
+        show(ui, from, "source", Pos2::new(10.0, 10.0), &few, &source);
+        let between = DropKind::new(DropPlace::Between, |_: &Photo, _: &DropAt<usize>| true);
+        show_in(ui, List::new(SelectMode::Single).takes_drop(between), "target", region, &many, &target);
+    };
+    frames.idle(3, &mut show);
+    let at = target.row(1).center();
+    drag_to(&mut frames, source.row(0).center(), at, &mut show);
+    let Some(DropMark::Line { from, to }) = drag::mark(&frames.ctx) else { panic!("the gap is marked") };
+    assert!(region.x_range().contains(from.x) && from.x == to.x, "the line is empty across the rows: {from:?}-{to:?} in {region:?}");
+    release_at(&mut frames, at, &mut show);
 }
