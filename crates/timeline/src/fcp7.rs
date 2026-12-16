@@ -1099,11 +1099,13 @@ impl Exp<'_, '_> {
         self.w.text("label2", it.label.name());
         self.w.close();
         self.w.open("media", &[]);
-        // Link table: ClipId -> (xml id, kind, track index, clip index).
+        let left_out = self.frameless_clips(seq);
+        // Link table: ClipId -> (xml id, kind, track index, clip index). A clip left out of the file
+        // takes no clip index and no id, so its partners' links point only at clip items that are written.
         let mut clip_xml: HashMap<ClipId, (String, TrackKind, usize, usize)> = HashMap::new();
         for kind in [TrackKind::Video, TrackKind::Audio] {
             for (ti, t) in seq.tracks(kind).iter().enumerate() {
-                for (ci, c) in t.items.iter().enumerate() {
+                for (ci, c) in t.items.iter().filter(|c| !left_out.contains(&c.id)).enumerate() {
                     let xid = format!("clipitem-{}", self.next_clip);
                     self.next_clip += 1;
                     clip_xml.insert(c.id, (xid, kind, ti + 1, ci + 1));
@@ -1147,7 +1149,8 @@ impl Exp<'_, '_> {
             for t in seq.tracks(kind) {
                 self.w.open("track", &[]);
                 // Clip and transition items in time order.
-                let mut order: Vec<(Tick, u8, usize)> = t.items.iter().enumerate().map(|(i, c)| (c.start, 1, i)).collect();
+                let mut order: Vec<(Tick, u8, usize)> =
+                    t.items.iter().enumerate().filter(|(_, c)| !left_out.contains(&c.id)).map(|(i, c)| (c.start, 1, i)).collect();
                 order.extend(t.transitions.iter().enumerate().map(|(i, tr)| (tr.start, 0, i)));
                 order.sort();
                 for (_, k, i) in order {
@@ -1177,6 +1180,20 @@ impl Exp<'_, '_> {
         self.w.close(); // sequence
         self.writing.remove(&id);
         self.written_seqs.insert(id);
+    }
+
+    /// The clips of `seq` whose two edges round to the same frame: written, they would be clip items with no length, which an importer drops without a word. They are left out,
+    /// and the report names each one.
+    fn frameless_clips(&mut self, seq: &Sequence) -> HashSet<ClipId> {
+        let rate = seq.settings.frame_rate;
+        let mut left_out = HashSet::new();
+        for c in seq.all_tracks().flat_map(|t| &t.items) {
+            if let Some(line) = crate::build::frameless_clip(rate, c) {
+                self.report.warn_limited(self.report_limit, line);
+                left_out.insert(c.id);
+            }
+        }
+        left_out
     }
 
     fn write_transition(&mut self, tr: &Transition, kind: TrackKind, rate: FrameRate, t: &crate::interchange::Track) {
@@ -1285,8 +1302,12 @@ impl Exp<'_, '_> {
         let (start_f, end_f, in_f) = (frames_round(rate, c.start), frames_round(rate, c.end()), frames_round(rate, src_in));
         // At normal speed (and on a freeze frame) the source span is the record span. Rounded on its own
         // it can come out a frame shorter or longer than `end - start` (filmcraft#340), so derive it from them.
-        let out_f =
-            if hold.is_some() || c.speed.abs() == 1.0 { in_f.saturating_add(end_f.saturating_sub(start_f)) } else { frames_round(rate, src_out) };
+        let same_span = hold.is_some() || c.speed.abs() == 1.0;
+        let out_f = if same_span { in_f.saturating_add(end_f.saturating_sub(start_f)) } else { frames_round(rate, src_out) };
+        // The tick-exact source span must match the rounded record span too: the importer reads a
+        // difference between them as a speed change, so a clip with an edge between frames came back
+        // at 99.7%.
+        let ppro_out = if same_span { src_in + (rate.tick_of(end_f) - rate.tick_of(start_f)) } else { src_out };
         self.w.open(tag, &[("id", xid)]);
         if generator.is_none() && !is_seq {
             let mid = self.master_id(base);
@@ -1302,7 +1323,7 @@ impl Exp<'_, '_> {
         self.w.text("in", in_f);
         self.w.text("out", out_f);
         self.w.text("pproTicksIn", src_in.0);
-        self.w.text("pproTicksOut", src_out.0);
+        self.w.text("pproTicksOut", ppro_out.0);
         if let Some(g) = &generator {
             self.write_generator(g);
         } else if is_seq {
