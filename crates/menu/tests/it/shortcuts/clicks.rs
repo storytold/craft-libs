@@ -108,7 +108,9 @@ fn the_mouse_recorder_waits_for_a_button_and_rejects_a_fourth_input() {
     fixture.settle();
     let ok = target(&fixture, "OK");
     button(&mut fixture, &ok, PointerButton::Middle, Modifiers::ALT | Modifiers::SHIFT);
-    assert!(fixture.by_label("Up to 3 inputs").is_some(), "the cell says why the press was refused");
+    // The refusal is the recording field's text, its value; the field is named for the row.
+    let field = target(&fixture, "Snap stencil rotation: press a mouse button");
+    assert_eq!(fixture.tree().value_of(field.node), Some("Up to 3 inputs"), "the cell says why the press was refused");
     assert!(host.borrow().get::<HostedShortcuts>().is_some_and(|dialog| dialog.keymap().overrides().is_empty()), "nothing changed");
     button(&mut fixture, &ok, PointerButton::Middle, Modifiers::SHIFT);
     assert_eq!(bindings(&host, "mouse.stencil.snap"), [binding("Shift+K+MMB")]);
