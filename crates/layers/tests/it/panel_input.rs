@@ -258,11 +258,44 @@ fn sublayer_center_drops_include_empty_sublayers_and_keep_sibling_edges() {
         ("Empty sublayer", 0.1, layer, LayerPosition::Into),
         ("Empty sublayer", 0.9, group, LayerPosition::Before),
         ("Empty group", 0.1, group, LayerPosition::Before),
-        ("Empty group", 0.5, populated, LayerPosition::Before),
+        // An empty group takes a drop over its middle into itself, as an empty sublayer does.
+        ("Empty group", 0.5, group, LayerPosition::Into),
+        ("Empty group", 0.9, populated, LayerPosition::Before),
     ] {
         let to = at(&row(&fixture, name), share);
         assert_eq!(dropped(&mut fixture, &app, from, to), Some((vec![source], target, position, false)), "{name} at {share}");
     }
+}
+
+/// A group made just now holds nothing, and a layer or a group dragged onto the middle of its row lands inside it, marked
+/// on the row; over its top and bottom edges the drop lands beside it, and the middle of a layer that is not a group never
+/// takes a drop inside. (storytold/photocraft#22346)
+#[trial]
+fn a_new_empty_group_takes_a_layer_or_a_group_dropped_on_its_middle() {
+    let mut tree = FakeLayers::default();
+    let empty = tree.add(None, LayerInfo::new("New group", LayerKind::Group), false);
+    let plain = tree.add(None, LayerInfo::new("Plain layer", LayerKind::Pixel), false);
+    let other = tree.add(None, LayerInfo::new("Other group", LayerKind::Group), false);
+    tree.add(Some(other), LayerInfo::new("Held", LayerKind::Pixel), false);
+    let layer = tree.add(None, LayerInfo::new("Dragged layer", LayerKind::Pixel), false);
+    let (mut fixture, app) = rig(tree);
+
+    for (name, source) in [("Dragged layer", layer), ("Other group", other)] {
+        let from = row(&fixture, name).center();
+        let (mark, landed) = marked_drop(&mut fixture, &app, from, at(&row(&fixture, "New group"), 0.5));
+        assert!(matches!(mark, Some(DropMark::Into(_))), "{name}: the empty group's row is marked as the target: {mark:?}");
+        assert_eq!(landed, Some((vec![source], empty, LayerPosition::Into, false)), "{name} lands inside the empty group");
+    }
+
+    let from = row(&fixture, "Dragged layer").center();
+    for (share, target) in [(0.1, empty), (0.9, plain)] {
+        let to = at(&row(&fixture, "New group"), share);
+        let (mark, landed) = marked_drop(&mut fixture, &app, from, to);
+        assert!(!matches!(mark, Some(DropMark::Into(_))), "the edge at {share} marks a place beside the group: {mark:?}");
+        assert_eq!(landed, Some((vec![layer], target, LayerPosition::Before, false)), "New group at {share}");
+    }
+    let landed = dropped(&mut fixture, &app, from, at(&row(&fixture, "Plain layer"), 0.5));
+    assert_ne!(landed.map(|(_, target, position, _)| (target, position)), Some((plain, LayerPosition::Into)), "a pixel layer takes no drop inside");
 }
 
 /// Three top-level layers: "Upper" and "Middle", both empty, and "Lower", open over "First" and "Last". Returns their
