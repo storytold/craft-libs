@@ -9,6 +9,7 @@ pub mod demosaic;
 pub mod gaintable;
 pub mod highlight;
 pub mod opcodes;
+pub mod scene_linear;
 mod single_pass;
 pub mod spectral;
 
@@ -16,6 +17,7 @@ pub use craft_color_transform::Mat3;
 pub use craft_raw::opcodes::{Opcode, OpcodeLists};
 pub use craft_raw::{BlackLevel, Cfa, ColorData, MAX_SAMPLES, RawData, RawError, RawFormat, RawImage, RawInfo, Rect, Result, stretched_height};
 pub use demosaic::{Method, demosaic};
+pub use scene_linear::{SceneLinearOptions, ScenePrimaries, develop_scene_linear, develop_scene_linear_as_shot};
 pub use single_pass::develop_single_pass;
 
 use crate::raster::resample::{Filter, resize};
