@@ -14,9 +14,10 @@ use crate::hevc::decode::slicedec::{Blk, F_INTRA, F_SKIP, PicState, SliceDecoder
 use crate::hevc::decode::{ChromaFormat, ColorInfo, Picture};
 use craft_media::bitstream::{annexb_nals, length_prefixed_nals, unescape_rbsp};
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
-/// Completed pictures a failed `decode` call leaves queued for the next call (older ones are dropped).
+/// Completed pictures failed `decode` calls leave queued for the next call (older ones are dropped),
+/// besides those an earlier successful call left queued.
 const MAX_QUEUED_AFTER_ERROR: usize = 32;
 /// Most pictures one `decode` call may start: a chunk is an access unit, or a few in a transport
 /// stream packet. Each picture is a full frame, and small slices make them cheap to ask for.
@@ -68,9 +69,11 @@ pub struct DecodeStats {
 
 #[derive(Default)]
 struct Shared {
-    error: Mutex<Option<Error>>,
     stats: Mutex<DecodeStats>,
 }
+
+/// Set by a picture's decoding job when it has ended: the first error it found.
+type Outcome = Arc<OnceLock<Option<Error>>>;
 
 /// H.265 / HEVC decoder.
 pub struct Decoder {
@@ -93,11 +96,19 @@ pub struct Decoder {
     skip_rasl: bool,
     layout_cache: Vec<(Arc<Pps>, Arc<Sps>, Arc<Layout>, Option<Arc<Vec<Vec<u8>>>>)>,
     out_queue: VecDeque<Output<FrameRef>>,
+    /// Pictures at the front of `out_queue` that the last successful `decode` call left there
+    /// because they were still being decoded. Which ones depends on thread timing, so a failed
+    /// call never drops them.
+    held_over: usize,
     shared: Arc<Shared>,
+    /// The first error of a collected job, not returned yet.
+    error: Option<Error>,
     #[cfg(feature = "threads")]
     pool: Option<rayon::ThreadPool>,
     in_flight: VecDeque<FrameRef>,
     max_in_flight: usize,
+    /// The outcomes of the jobs not collected yet, oldest first.
+    outcomes: VecDeque<Outcome>,
     /// Bytes the picture store may take ([`crate::budget`]).
     memory_budget: u64,
     draft: bool,
@@ -151,11 +162,14 @@ impl Decoder {
             skip_rasl: false,
             layout_cache: Vec::new(),
             out_queue: VecDeque::new(),
+            held_over: 0,
             shared: Arc::new(Shared::default()),
+            error: None,
             #[cfg(feature = "threads")]
             pool,
             in_flight: VecDeque::new(),
             max_in_flight: threads.max(1) + 2,
+            outcomes: VecDeque::new(),
             memory_budget: crate::budget::DECODE_MEMORY_BUDGET,
             draft: false,
         }
@@ -215,6 +229,13 @@ impl Decoder {
     /// configuration; a byte stream with several complete access units is accepted too). Returns
     /// pictures that became ready for output, in output order; `pts` travels with the picture of this
     /// access unit through reordering.
+    ///
+    /// A failed call returns no pictures; later calls do, but while calls keep failing only the
+    /// newest 32 of the pictures that became ready meanwhile are kept. With worker threads, an error
+    /// found while decoding a picture comes back from the call that starts the picture twice the
+    /// in-flight limit (the thread count plus two) after it, or from [`Decoder::take_error`] after
+    /// [`Decoder::flush`]: which call depends on the input and the thread count, not on how fast
+    /// the workers are.
     pub fn decode(&mut self, data: &[u8], pts: i64) -> Result<Vec<Picture>> {
         let nals = match self.nal_length_size {
             Some(n) => match length_prefixed_nals(data, n) {
@@ -251,13 +272,18 @@ impl Decoder {
             let Some(o) = self.out_queue.pop_front() else { break };
             pics.push(make_picture(&o));
         }
+        self.held_over = self.out_queue.len();
         Ok(pics)
     }
 
-    /// A caller that keeps feeding data after errors never drains the queue: keep the newest few.
+    /// A caller that keeps feeding data after errors never drains the queue: of the pictures
+    /// queued since the last successful call, keep the newest few. Those that call left queued
+    /// stay: they are bounded by its output, and whether a picture was still being decoded then
+    /// (and so left queued) is a matter of timing.
     fn trim_queue_after_error(&mut self) {
-        let excess = self.out_queue.len().saturating_sub(MAX_QUEUED_AFTER_ERROR);
-        self.out_queue.drain(..excess);
+        let from = self.held_over.min(self.out_queue.len());
+        let excess = (self.out_queue.len() - from).saturating_sub(MAX_QUEUED_AFTER_ERROR);
+        self.out_queue.drain(from..from + excess);
     }
 
     /// Output all remaining pictures (end of stream).
@@ -267,9 +293,12 @@ impl Decoder {
         self.dpb.flush(&mut outs);
         self.out_queue.extend(outs);
         let pics = self.out_queue.drain(..).map(|o| make_picture(&o)).collect();
+        self.held_over = 0;
         while let Some(f) = self.in_flight.pop_front() {
             f.wait_complete();
         }
+        // Every job has ended after this, so `take_error` has the errors of all of them.
+        while self.collect_oldest() {}
         self.first_picture = true;
         self.gray_reference = None;
         pics
@@ -286,8 +315,6 @@ impl Decoder {
         }
     }
 
-    /// First error reported by a decoding job since the last call (also returned by
-    /// [`Decoder::decode`]); useful after [`Decoder::flush`].
     /// Draft mode for reduced-resolution playback (off by default): sub-layer non-reference
     /// pictures of the highest temporal sub-layer (pictures nothing predicts from) skip
     /// deblocking and SAO and come out flagged [`Picture::draft`]; every other picture is
@@ -301,8 +328,11 @@ impl Decoder {
         self.draft
     }
 
+    /// The first error found while decoding a picture that no call has returned yet (a failed
+    /// [`Decoder::decode`] returns it). After [`Decoder::flush`] every picture has been decoded, so
+    /// no error is still to come.
     pub fn take_error(&mut self) -> Option<Error> {
-        self.shared.error.lock().ok().and_then(|mut e| e.take())
+        self.error.take()
     }
 
     fn handle_nal(&mut self, nal: &[u8], pts: i64) -> Result<()> {
@@ -606,6 +636,8 @@ impl Decoder {
 
     fn dispatch(&mut self, job: PicJob) {
         let shared = self.shared.clone();
+        let done = Outcome::default();
+        self.outcomes.push_back(done.clone());
         #[cfg(feature = "threads")]
         if let Some(pool) = &self.pool {
             self.in_flight.retain(|f| !f.is_complete());
@@ -615,10 +647,30 @@ impl Decoder {
                 }
             }
             self.in_flight.push_back(job.frame.clone());
-            pool.spawn_fifo(move || run_job(job, &shared));
+            pool.spawn_fifo(move || {
+                let _ = done.set(run_job(job, &shared));
+            });
+            // Jobs are collected in the order they started, a fixed number of pictures later, not
+            // as they happen to end: which call reports a picture's error depends on the input
+            // alone. As many pictures later as the output queue holds: collecting each one an
+            // in-flight limit later often had to wait for a picture still being decoded (1080p on
+            // 16 threads decoded about 13 % slower).
+            while self.outcomes.len() > self.max_in_flight * 2 {
+                self.collect_oldest();
+            }
             return;
         }
-        run_job(job, &shared);
+        let _ = done.set(run_job(job, &shared));
+        while self.collect_oldest() {}
+    }
+
+    /// Wait for the oldest started job to end and keep its error; false if none is left.
+    fn collect_oldest(&mut self) -> bool {
+        let Some(done) = self.outcomes.pop_front() else { return false };
+        if let Some(e) = done.wait() {
+            self.error.get_or_insert_with(|| e.clone());
+        }
+        true
     }
 }
 
@@ -633,12 +685,13 @@ struct PicJob {
     draft: bool,
 }
 
-/// Decode all slices of one picture and publish its rows, in the picture's sample type.
-fn run_job(job: PicJob, shared: &Shared) {
+/// Decode all slices of one picture and publish its rows, in the picture's sample type; the first
+/// error found.
+fn run_job(job: PicJob, shared: &Shared) -> Option<Error> {
     if stores_u8(job.frame.bit_depth, job.frame.bit_depth_c) { run_job_as::<u8>(job, shared) } else { run_job_as::<u16>(job, shared) }
 }
 
-fn run_job_as<S: Sample>(job: PicJob, shared: &Shared) {
+fn run_job_as<S: Sample>(job: PicJob, shared: &Shared) -> Option<Error> {
     let PicJob { frame, sps, pps, layout, scaling, slices, draft } = job;
     // The picture state is set up inside the guard too: a panic there must not escape the job.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -668,9 +721,7 @@ fn run_job_as<S: Sample>(job: PicJob, shared: &Shared) {
         s.skip_4x4_blocks += skip;
         s.inter_4x4_blocks += inter;
     }
-    if let (Some(e), Ok(mut slot)) = (err, shared.error.lock()) {
-        slot.get_or_insert(e);
-    }
+    err
 }
 
 /// Intra, skipped and other inter 4x4 blocks of a picture, branch-free (one pass over every
@@ -739,8 +790,8 @@ fn make_picture(o: &Output<FrameRef>) -> Picture {
 mod tests {
     use super::*;
 
-    fn decoder_with_full_queue() -> Decoder {
-        let mut decoder = Decoder::new();
+    /// Queue `n` output pictures that are still being decoded (no row published).
+    fn queue_unfinished(decoder: &mut Decoder, n: usize) {
         let meta = Arc::new(OutputMeta {
             pts: 0,
             key: false,
@@ -753,10 +804,15 @@ mod tests {
             bit_depth: 8,
             draft: false,
         });
-        for id in 0..(MAX_QUEUED_AFTER_ERROR as u32 * 4) {
+        for id in 0..n as u32 {
             let frame = Arc::new(Frame::new(id, id as i32, 16, 16, ChromaFormat::C420, 4, 8, 8));
             decoder.out_queue.push_back(Output { frame, poc: id as i32, meta: meta.clone() });
         }
+    }
+
+    fn decoder_with_full_queue() -> Decoder {
+        let mut decoder = Decoder::new();
+        queue_unfinished(&mut decoder, MAX_QUEUED_AFTER_ERROR * 4);
         decoder
     }
 
@@ -802,6 +858,111 @@ mod tests {
         decoder.nal_length_size = Some(4);
         assert!(decoder.decode(&[0, 0, 0, 9, 1, 2], 0).is_err());
         assert_eq!(decoder.out_queue.len(), MAX_QUEUED_AFTER_ERROR);
+    }
+
+    #[test]
+    /// Pictures a successful call left queued because they were still being decoded (with
+    /// faster workers it would have returned them) are not dropped by a failed call after it.
+    fn a_failed_call_keeps_the_pictures_the_last_successful_call_left_decoding() {
+        let mut decoder = Decoder::with_threads(16);
+        let decoding = MAX_QUEUED_AFTER_ERROR + 2;
+        assert!(decoding <= decoder.max_in_flight * 2, "a successful call can leave them all queued");
+        queue_unfinished(&mut decoder, decoding);
+        assert!(decoder.decode(&[], 0).unwrap().is_empty());
+        // a VPS NAL (type 32) with a truncated payload fails to parse
+        assert!(decoder.decode(&[0, 0, 1, 0x40, 0x01, 0xFF], 0).is_err());
+        for o in &decoder.out_queue {
+            o.frame.publish_gray();
+        }
+        assert_eq!(decoder.flush().len(), decoding);
+    }
+
+    /// A picture whose slice data is cut short: its header parses, and its decoding job fails.
+    #[cfg(feature = "threads")]
+    fn cut_picture(poc: u32) -> Vec<u8> {
+        let mut stream = crate::hevc::decode::synth_tests::missing_reference_picture(poc, &[]);
+        stream.truncate(stream.len() - 4000);
+        stream
+    }
+
+    /// Keep every worker of `decoder`'s pool busy until the returned barrier is waited on, so the
+    /// jobs the decoder starts meanwhile cannot run.
+    #[cfg(feature = "threads")]
+    fn hold_workers(decoder: &Decoder) -> Arc<std::sync::Barrier> {
+        let pool = decoder.pool.as_ref().expect("a decoder with worker threads");
+        let gate = Arc::new(std::sync::Barrier::new(pool.current_num_threads() + 1));
+        for _ in 0..pool.current_num_threads() {
+            let gate = gate.clone();
+            pool.spawn_fifo(move || {
+                gate.wait();
+            });
+        }
+        gate
+    }
+
+    #[cfg(feature = "threads")]
+    #[test]
+    /// Which call reports a picture whose decoding failed depends on the input, not on whether its
+    /// job ended before the next call (fast workers) or long after (busy workers).
+    fn a_failed_pictures_error_comes_from_the_same_call_however_fast_the_workers_are() {
+        let chunks: Vec<Vec<u8>> = (0..12)
+            .map(|poc| if poc == 0 { cut_picture(0) } else { crate::hevc::decode::synth_tests::missing_reference_picture(poc, &[]) })
+            .collect();
+        let run = |busy: bool| {
+            let mut decoder = Decoder::with_threads(2);
+            let mut gate = busy.then(|| hold_workers(&decoder));
+            let (mut calls, mut pocs) = (Vec::new(), Vec::new());
+            for (i, chunk) in chunks.iter().enumerate() {
+                match decoder.decode(chunk, i as i64) {
+                    Ok(pictures) => {
+                        calls.push(true);
+                        pocs.extend(pictures.iter().map(|p| p.poc));
+                    }
+                    Err(_) => calls.push(false),
+                }
+                // Busy: free the workers before the decoder has to wait for one of its pictures (it
+                // does when it starts one with the in-flight limit of them not finished).
+                if i + 1 == decoder.max_in_flight
+                    && let Some(gate) = gate.take()
+                {
+                    gate.wait();
+                }
+                while !busy && decoder.stats().pictures <= i as u64 {
+                    std::thread::yield_now();
+                }
+            }
+            pocs.extend(decoder.flush().iter().map(|p| p.poc));
+            (calls, pocs, decoder.take_error())
+        };
+        let fast = run(false);
+        assert!(fast.0.contains(&false) || fast.2.is_some(), "the cut picture is reported");
+        assert_eq!(fast, run(true));
+    }
+
+    #[cfg(feature = "threads")]
+    #[test]
+    /// The error of the last picture is there after flush, also when its job ends only after it
+    /// has published every row (which is all flush waited for).
+    fn flush_reports_the_last_pictures_error_when_its_job_ends_after_its_rows() {
+        let mut decoder = Decoder::with_threads(2);
+        let gate = hold_workers(&decoder);
+        assert!(decoder.decode(&cut_picture(0), 0).is_ok());
+        // The job counts its picture in the stats after publishing its rows and before reporting.
+        let shared = decoder.shared.clone();
+        let stats = shared.stats.lock().unwrap();
+        gate.wait();
+        let (flushed, done) = std::sync::mpsc::channel();
+        let flushing = std::thread::spawn(move || {
+            let pictures = decoder.flush();
+            let _ = flushed.send(());
+            (pictures.len(), decoder.take_error())
+        });
+        // Give flush the time to return early: it does when it only waits for the rows.
+        let _ = done.recv_timeout(std::time::Duration::from_millis(50));
+        drop(stats);
+        let (pictures, error) = flushing.join().unwrap();
+        assert_eq!(pictures, 1);
+        assert!(error.is_some(), "the cut picture's error");
     }
 
     #[test]

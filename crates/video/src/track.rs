@@ -235,8 +235,10 @@ impl TrackDecoder {
     ///
     /// When a call fails because a picture does not convert, the frames finished with it are
     /// kept: the next call returns them first. When the codec itself fails, the pictures it had
-    /// finished are up to the codec. H.264 keeps them for later calls. HEVC does too, but only
-    /// its newest 32 while calls keep failing, which bounds its memory. VP9 keeps those of earlier
+    /// finished are up to the codec. H.264 keeps them for later calls. HEVC does too, but while
+    /// calls keep failing only the newest 32 of those finished meanwhile, which bounds its memory;
+    /// on worker threads it reports a damaged picture a fixed number of packets later for a given
+    /// thread count, whatever the timing. VP9 keeps those of earlier
     /// packets. MPEG-2 returns them with the call, unless the packet made too many pictures. AV1
     /// drops those the failing call had finished.
     ///

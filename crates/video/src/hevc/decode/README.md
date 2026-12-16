@@ -49,7 +49,7 @@ for (pts, access_unit) in access_units {
     }
 }
 for pic in dec.flush() { /* ... */ }
-if let Some(err) = dec.take_error() { /* error reported by a decoding thread */ }
+if let Some(err) = dec.take_error() { /* error found decoding a picture, not returned by decode */ }
 // dec.set_draft(true): draft mode (playback at reduced resolution only)
 ```
 
@@ -65,7 +65,11 @@ POC / RPS / DPB bookkeeping; the CTU layer of each picture runs as a job (rayon 
 reconstructs into private planes, deblocks CTB row r once row r+1 is decoded, applies SAO to row r
 once row r+1 is deblocked, and publishes final rows (samples + 16x16 compressed motion for TMVP)
 into the shared `Frame` (`OnceLock` per CTB row). Motion compensation of later pictures blocks per
-row on exactly the reference rows it reads. Samples are stored as `u8` for 8-bit pictures (half
+row on exactly the reference rows it reads. The calling thread collects the jobs in the order they
+started, twice the in-flight limit later (or in `flush`), and returns their errors from that call:
+which call reports a damaged picture depends on the input and the thread count, not on timing. A
+failed call keeps every picture the last successful call left queued (still being decoded), and
+the newest 32 of those that became ready since. Samples are stored as `u8` for 8-bit pictures (half
 the memory traffic in prediction reads, in-loop filters and output) and as `u16` above 8 bits: the
 slice decoder and the filters are generic over the sample type (`picture::Sample`), monomorphised
 once per type.
