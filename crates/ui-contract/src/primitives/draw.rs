@@ -21,6 +21,12 @@ use std::sync::Arc;
 /// The "no colour" diagonal of a well stops this share of the well's height short of its edges.
 const NONE_DIAGONAL_INSET: f32 = 0.15;
 
+/// The round well's own, larger inset: the diagonal's ends sit well inside the circle, clear of its edge.
+const NONE_DISC_DIAGONAL_INSET: f32 = 0.25;
+
+/// The corners of the polygon a round well's checkerboard is cut to.
+const DISC_CHECKER_CORNERS: usize = 32;
+
 /// How far a layer's zoom may be from 1 before its text is laid out again at the zoomed size: closer, the stretch is
 /// below a device pixel on a long label.
 const SHARP_SCALE_TOLERANCE: f32 = 1e-3;
@@ -477,7 +483,7 @@ impl<'a> Draw<'a> {
 
     /// The width of `run` at its readable least ([`TextRun::READABLE_CHARACTERS`]).
     pub(crate) fn least_width(&self, run: &TextRun<'_>) -> f32 {
-        run.least_width(self.painter.ctx(), &self.text_env())
+        run.least(self.painter.ctx(), &self.text_env()).width
     }
 
     /// Records that the face dropped its label, so the component's tooltip text does not count it.
@@ -553,6 +559,17 @@ impl<'a> Draw<'a> {
                     if let super::IconSource::Swatch(color) = icon.source { color.map_or(WellFill::Mixed, WellFill::Color) } else { WellFill::None };
                 self.swatch_well(square, CornerRadius::ZERO, fill);
                 self.paint(&PaintShape::Rect(square, CornerRadius::ZERO), None, Some(Stroke::new(self.width(StrokeWidth::Thin), color)));
+                return;
+            }
+            super::IconSource::DiscSwatch(_) | super::IconSource::NoColorDisc => {
+                let fill = if let super::IconSource::DiscSwatch(color) = icon.source {
+                    color.map_or(WellFill::Mixed, WellFill::Color)
+                } else {
+                    WellFill::None
+                };
+                self.swatch_disc_well(square, fill);
+                let edge = Stroke::new(self.width(StrokeWidth::Thin), color);
+                self.paint_placed(&PaintShape::Circle(square.center(), side / 2.0), None, Some(edge), StrokePlace::Inside);
                 return;
             }
             super::IconSource::Initial(letter) => {
@@ -795,10 +812,25 @@ impl<'a> Draw<'a> {
     /// translucent; else the empty well in `surface.sunken`, with a `text.muted` dash for `Mixed` or question mark for
     /// `Question`, a `status.bad`
     /// diagonal from the bottom start to the top end for `None`, and nothing for `Empty`. An `Option<Srgba>` is a
-    /// colour or, for `None` (no colour of its own, or a mixed one), the dash. `Swatch`, swatch icons and the paint
-    /// chip paint their wells with it and add their own edges.
+    /// colour or, for `None` (no colour of its own, or a mixed one), the dash. `Swatch`, the square swatch icons and
+    /// the paint chip paint their wells with it and add their own edges; the round swatch icons use
+    /// [`swatch_disc_well`](Self::swatch_disc_well).
     pub fn swatch_well(&self, well: Rect, radius: CornerRadius, fill: impl Into<WellFill>) {
         self.well_of(&PaintShape::Rect(well, radius), well, fill.into(), |draw| draw.checker(&super::Checker::new(), well, radius));
+    }
+
+    /// [`Self::swatch_well`] over the circle that fills the square of `well`'s shorter side (a round label swatch): the
+    /// same parts, the checkerboard cut to the circle and the `None` diagonal kept inside it.
+    pub fn swatch_disc_well(&self, well: Rect, fill: impl Into<WellFill>) {
+        let radius = well.width().min(well.height()) / 2.0;
+        let center = well.center();
+        let bounds = Rect::from_center_size(center, Vec2::splat(2.0 * radius));
+        self.well_of(&PaintShape::Circle(center, radius), bounds, fill.into(), |draw| {
+            let corners: Vec<Pos2> = (0..DISC_CHECKER_CORNERS)
+                .map(|i| center + Vec2::angled(i as f32 * std::f32::consts::TAU / DISC_CHECKER_CORNERS as f32) * radius)
+                .collect();
+            data_polygon_checker(draw.painter, draw.env.tokens, draw.data, &super::Checker::new(), &corners, bounds.min);
+        });
     }
 
     /// [`Self::swatch_well`] over the convex polygon `corners` (a honeycomb cell): the same parts, the checkerboard and
@@ -835,7 +867,9 @@ impl<'a> Draw<'a> {
             }
             WellFill::None => {
                 self.paint(shape, sunken, None);
-                let inner = bounds.shrink(bounds.height() * NONE_DIAGONAL_INSET);
+                // A circle's diagonal stops further in, so its ends stay inside the edge.
+                let inset = if matches!(shape, PaintShape::Circle(..)) { NONE_DISC_DIAGONAL_INSET } else { NONE_DIAGONAL_INSET };
+                let inner = bounds.shrink(bounds.height() * inset);
                 let (from, to) = if self.env.direction == Direction::Rtl {
                     (inner.right_bottom(), inner.left_top())
                 } else {

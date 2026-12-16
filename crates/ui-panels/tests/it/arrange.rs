@@ -92,21 +92,24 @@ fn four_and_five_documents_enable_four_up_but_not_six_up() {
     }
 }
 
-/// Consolidate All to Tabs and the Match entries work from one document; Cascade waits for a floating document
-/// window, and Match Rotation keeps its rule of two documents.
+/// Consolidate All to Tabs and every Match entry, Match Rotation included, work from one document; Cascade waits for
+/// a floating document window.
 #[trial]
-fn one_tabbed_document_greys_only_cascade_and_match_rotation() {
+fn one_tabbed_document_greys_only_cascade() {
     let one = enabled_commands(1, 1, 0);
     all_on(
         &one,
-        &[ArrangeCommands::ConsolidateAllToTabs, ArrangeCommands::MatchZoom, ArrangeCommands::MatchLocation, ArrangeCommands::MatchAll],
+        &[
+            ArrangeCommands::ConsolidateAllToTabs,
+            ArrangeCommands::MatchZoom,
+            ArrangeCommands::MatchLocation,
+            ArrangeCommands::MatchRotation,
+            ArrangeCommands::MatchAll,
+        ],
         "one tabbed document",
         &one,
     );
     all_off(&one, &[ArrangeCommands::Cascade], "one tabbed document", &one);
-    all_off(&one, &[ArrangeCommands::MatchRotation], "one tabbed document (not measured, kept as today)", &one);
-    let two = enabled_commands(2, 1, 0);
-    all_on(&two, &[ArrangeCommands::MatchRotation], "two documents (not measured, kept as today)", &two);
 
     let floated = enabled_commands(1, 0, 1);
     all_on(&floated, &[ArrangeCommands::Cascade, ArrangeCommands::ConsolidateAllToTabs], "one floating document window", &floated);

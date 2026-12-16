@@ -640,13 +640,13 @@ struct FieldFacts {
 }
 
 /// The text facts AccessKit reads this pass, built only while AccessKit runs.
-fn facts(core: &CxCore<'_>, state: &mut TextState, widget: egui::Id, out: &adapter::AdapterOut, rect: Rect, field: FieldFacts) {
+fn facts(core: &CxCore<'_>, state: &mut TextState, widget: egui::Id, out: &adapter::AdapterOut, field: FieldFacts) {
     let FieldFacts { masked, read_only, enabled } = field;
     if !text_access::exposed(&core.ctx, widget) {
         state.rows = None;
         return;
     }
-    let rows = adapter::Rows::keep(&mut state.rows, &out.layout, rect.min);
+    let rows = adapter::Rows::keep(&mut state.rows, &out.layout, out.origin);
     let text = out.layout.full().to_owned();
     let selection = if state.preedit.is_some() { out.selection } else { adapter::selection(&core.ctx, widget) };
     let selection = selection.map(|(caret, anchor)| (rows.pos(&text, anchor), rows.pos(&text, caret)));
@@ -906,7 +906,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
     // the whole text at once; one on the text when it is released, after the widget's own word selection ran.
     let double_released = text_press.released.is_some_and(|(released, start)| released == frame_nr && start.clicks == 2);
     if decl.options.double_click_selects_all && out.focused && ((double_press && !owns_press) || double_released) {
-        select_all_after_pointer(&ctx, state, widget, current, &mut out);
+        select_all_after_pointer(&ctx, state, widget, current, &mut out, false);
     }
     text_press.blocked = text_press
         .blocked
@@ -942,7 +942,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
     }
     if state.select_on_click {
         if out.clicked && out.focused {
-            select_all_after_pointer(&ctx, state, widget, current, &mut out);
+            select_all_after_pointer(&ctx, state, widget, current, &mut out, decl.options.select_name_on_focus);
             state.select_on_click = false;
         } else if !out.focused || frame.buttons.is_empty() {
             // A drag, or a press that ended elsewhere: the pointer's caret or range stays.
@@ -952,8 +952,33 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
     PreparedText { widget, out, read_only, list_open, caret_visible, commit_now, was_focused, window_blur, menu_open: held, left_for_part }
 }
 
-fn select_all_after_pointer(ctx: &egui::Context, state: &mut TextState, widget: egui::Id, current: &str, out: &mut adapter::AdapterOut) {
-    let len = out.layout.full().chars().count();
+/// How many characters of the part's text `select_on_focus` selects from its start: all of them, or with
+/// `select_name_on_focus` the name, those before its last dot ([`name_len`]).
+fn focus_selection(decl: &TextPart) -> usize {
+    if decl.options.select_name_on_focus { name_len(&decl.shown) } else { decl.shown.chars().count() }
+}
+
+/// The characters of `text` before its last dot, a file name without its extension; all of them when it has no dot
+/// past its first character (".hidden" is all name).
+fn name_len(text: &str) -> usize {
+    match text.rfind('.') {
+        Some(at) if at > 0 => text[..at].chars().count(),
+        _ => text.chars().count(),
+    }
+}
+
+/// Selects the text a pointer press focused, or all of it for a double click: all of it, or with `name_only` the name
+/// ([`name_len`]).
+fn select_all_after_pointer(
+    ctx: &egui::Context,
+    state: &mut TextState,
+    widget: egui::Id,
+    current: &str,
+    out: &mut adapter::AdapterOut,
+    name_only: bool,
+) {
+    let full = out.layout.full();
+    let len = if name_only { name_len(full) } else { full.chars().count() };
     adapter::select_displayed(ctx, state, widget, current, 0, len);
     let selection = Some((len, 0));
     if out.selection != selection {
@@ -1015,10 +1040,12 @@ fn arrive(ctx: &egui::Context, widget: egui::Id, decl: &TextPart, state: &mut Te
     // A dialog that opens on a single line selects it with the caret at the start, so a text longer than the field
     // reads from its start, as a field the user has not touched shows it; typing still replaces the whole text.
     if opened && !select_all {
-        adapter::select(ctx, widget, len, 0);
+        adapter::select(ctx, widget, focus_selection(decl), 0);
         return;
     }
     match if select_all { Caret::All } else { decl.caret } {
+        // A name field selects the name, not its extension, unless Select All asked for all of it.
+        Caret::All if !select_all => adapter::select(ctx, widget, 0, focus_selection(decl)),
         Caret::All => adapter::select(ctx, widget, 0, len),
         // A bound caret is where the app put it: focus arriving keeps it.
         _ if decl.options.caret.is_some() => {}
@@ -1253,7 +1280,7 @@ fn after_resolve(core: &mut CxCore<'_>, part: &TextPart, pass: TextPass, end: Ru
         crate::runtime::focus::note_draft(&ctx, id);
     }
     let enabled = core.resolved.enabled && part.options.enabled;
-    facts(core, &mut state, widget, &out, part.rect, FieldFacts { masked: part.options.mask, read_only, enabled });
+    facts(core, &mut state, widget, &out, FieldFacts { masked: part.options.mask, read_only, enabled });
     core.text_invalid = state.invalid;
     core.text_unparsed = part.options.unparsed.clone().filter(|_| state.invalid);
     core.escape_to_list = state.completions.open || list_open;

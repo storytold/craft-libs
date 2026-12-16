@@ -92,6 +92,32 @@ fn help_search_ignores_accents_and_matches_the_english_label_and_the_path() {
     }
 }
 
+/// craft-libs #9046: an entry's label is the text its menu row shows, not menu markup, so a help result paints and
+/// names an `&` in it as written and takes no letter from it. Read as markup, the `&` was dropped and marked the
+/// letter after it.
+#[trial]
+fn a_help_result_shows_the_ampersand_of_its_entrys_label() {
+    let mut fixture = Fixture::new(|ui| {
+        let titles = vec![MenuTitle::new("&Help", |ui| {
+            MenuItem::new("&About").show(ui);
+        })];
+        let help = || vec![HelpEntry::new(EditCommands::Cut, "R&D Notes").with_path(["Edit"])];
+        MenuBar::new("Main menu", titles).help(MenuHelp::new(0, &help)).show(ui);
+    });
+    fixture.os(Os::Linux);
+    fixture.settle();
+    let help = fixture.by_label("Help").expect("the Help title");
+    fixture.click(&help);
+    fixture.settle();
+    let search = fixture.by_label("Search menus").expect("the search field");
+    fixture.click(&search);
+    fixture.type_text("notes");
+    fixture.settle();
+    assert!(fixture.texts().iter().any(|run| run.text == "R&D Notes"), "the result paints its `&`: {:?}", fixture.texts());
+    let notes = fixture.by_label("R&D Notes").expect("the result is named with its `&`");
+    assert_ne!(fixture.tree().access_key_of(notes.node), Some('D'), "the `&` marks no letter");
+}
+
 /// A keyed title's key names that title's node: a click on it opens its own menu.
 #[trial]
 fn a_keyed_title_names_the_title_that_opens_its_menu() {
@@ -209,6 +235,56 @@ fn the_output_reports_the_width_every_title_takes_in_any_room() {
     assert!((wide - wide_titles).abs() < 0.5, "with room for every title the natural width {wide} is the titles' width {wide_titles}");
     assert!((narrow - wide).abs() < 0.5, "a narrow bar reports the same natural width {narrow} as a wide one {wide}");
     assert!(narrow_titles < narrow, "a narrow bar draws titles {narrow_titles} narrower than its natural width {narrow}");
+}
+
+/// Alt draws a title's mnemonic as a separately styled text span. That span must fit in the same measured title
+/// width; otherwise a title that exactly fits with Alt up is elided while its access key is shown.
+#[trial]
+fn alt_mnemonics_do_not_elide_a_boundary_fit_title_or_change_overflow() {
+    let width = Rc::new(Cell::new(800.0));
+    let width_seen = Rc::clone(&width);
+    let natural = Rc::new(Cell::new(0.0));
+    let natural_seen = Rc::clone(&natural);
+    let button = Rc::new(Cell::new(None));
+    let button_seen = Rc::clone(&button);
+    let mut fixture = Fixture::new(move |ui| {
+        let top = ui.max_rect().left_top();
+        ui.add_space(60.0);
+        button_seen.set(Some(craft_ui::buttons::Button::new("Layer").show(ui).response.id));
+        let titles = vec![MenuTitle::new("File", |_| {}), MenuTitle::new("Type", |_| {}).mnemonic('y'), MenuTitle::new("Window", |_| {})];
+        let output = MenuBar::new("Main menu", titles).show_at(ui, egui::Rect::from_min_size(top, egui::vec2(width_seen.get(), 24.0)));
+        natural_seen.set(output.natural);
+    });
+    fixture.os(Os::Linux);
+    fixture.room(egui::vec2(800.0, 180.0)).settle();
+
+    let all_titles_width = natural.get();
+    width.set(all_titles_width);
+    fixture.frame(Vec::new()).settle();
+    let shown_whole = |fixture: &Fixture| fixture.texts().iter().any(|text| text.text == "Type" && !text.elided);
+    assert!(shown_whole(&fixture), "the title fits at its measured natural width without Alt");
+
+    // The bar gives the keyboard back to the widget that had it before the lone Alt.
+    focus_layer(&mut fixture, button.get().expect("the button ran"));
+    fixture.hold(Modifiers::ALT).settle();
+    assert!(shown_whole(&fixture), "the underlined mnemonic does not make the boundary-fit title elide");
+    assert!(underlines_text(&fixture.frame_shapes()), "Alt still underlines the mnemonic");
+    assert_eq!(fixture.by_label("Type").and_then(|node| fixture.tree().access_key_of(node.node)), Some('Y'));
+    assert!((natural.get() - all_titles_width).abs() < 0.5, "Alt does not change the natural title widths");
+
+    fixture.hold(Modifiers::NONE).settle();
+    assert!(shown_whole(&fixture), "releasing Alt keeps the title whole");
+    assert!(underlines_text(&fixture.frame_shapes()), "the lone Alt focuses the bar, so its mnemonic stays underlined");
+    leave_bar(&mut fixture);
+    assert!(!underlines_text(&fixture.frame_shapes()), "leaving the focused bar removes the mnemonic underline");
+
+    width.set(all_titles_width * 0.55);
+    fixture.frame(Vec::new()).settle();
+    assert!(fixture.by_label("Type").is_none(), "a title that no longer fits moves to the overflow menu");
+    assert!(fixture.by_label("…").is_some() || fixture.by_label("Menu").is_some(), "the bar shows its overflow menu");
+    fixture.hold(Modifiers::ALT).settle();
+    assert!(fixture.by_label("Type").is_none(), "Alt does not pull an overflowing title back into the bar");
+    assert!(fixture.by_label("…").is_some() || fixture.by_label("Menu").is_some(), "overflow remains visible while Alt is held");
 }
 
 /// The pass a pointer move over a menu's rows runs paints the row under the pointer as the active row and no other,

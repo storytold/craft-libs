@@ -71,7 +71,7 @@ pub struct Entry {
     /// Qualifier string, e.g. `fr`, `es-rMX`, `night-xhdpi`, or `default`. A field value Android
     /// has no name for appears as `field=value`, so such configurations stay distinguishable.
     pub config: String,
-    /// Android locale qualifier, empty for the default locale.
+    /// Android locale as a BCP 47 tag, empty for the default locale.
     pub locale: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
@@ -144,6 +144,53 @@ fn locale_qualifier(r: &Reader<'_>, off: usize, size: usize, get8: impl Fn(usize
     locale
 }
 
+/// Locale tag in BCP 47 form, as AOSP's ResTable_config::getBcp47Locale()
+/// produces (e.g. `zh-Hant-TW`, `es-MX`, `zh-TW`, or a numbering extension
+/// `...-u-nu-latn`). Unlike the directory qualifier this never carries the
+/// `b+` prefix or `+` separators, so it can be handed to a locale
+/// canonicaliser or compared against device locale tags.
+fn locale_bcp47(r: &Reader<'_>, off: usize, size: usize, get8: impl Fn(usize) -> Option<u8>) -> String {
+    let lang = if size >= 12 { r.slice(off + 8, 2).map(|b| unpack_code(b, b'a')).unwrap_or_default() } else { String::new() };
+    let region = if size >= 12 { r.slice(off + 10, 2).map(|b| unpack_code(b, b'0')).unwrap_or_default() } else { String::new() };
+    let subtag = |start: usize, len: usize| {
+        if start + len <= size { r.slice(off + start, len).map(ascii2).unwrap_or_default() } else { String::new() }
+    };
+    let script = if get8(52).unwrap_or(0) == 0 { subtag(36, 4) } else { String::new() };
+    let variant = subtag(40, 8);
+    let numbering = subtag(53, 8);
+
+    // Matches ResTable_config::getBcp47Locale: an empty language and country
+    // means the "any" locale, represented by the empty string.
+    if lang.is_empty() && region.is_empty() {
+        return String::new();
+    }
+
+    let mut tag = lang;
+    if !script.is_empty() {
+        if !tag.is_empty() {
+            tag.push('-');
+        }
+        tag.push_str(&script);
+    }
+    if !region.is_empty() {
+        if !tag.is_empty() {
+            tag.push('-');
+        }
+        tag.push_str(&region);
+    }
+    if !variant.is_empty() {
+        if !tag.is_empty() {
+            tag.push('-');
+        }
+        tag.push_str(&variant);
+    }
+    if !numbering.is_empty() && !tag.is_empty() {
+        tag.push_str("-u-nu-");
+        tag.push_str(&numbering);
+    }
+    tag
+}
+
 /// One packed configuration field: the qualifier Android uses for a value it names, and
 /// `field=value` for any other, so configurations from tables that Android's own parser could
 /// not have produced still decode to different qualifiers instead of all reading as "default".
@@ -170,9 +217,10 @@ fn config_qualifiers(r: &Reader<'_>, off: usize) -> (String, String) {
     if let Some(mnc) = get16(6).filter(|&v| v != 0) {
         q.push(format!("mnc{}", mnc));
     }
-    let locale = locale_qualifier(r, off, size, get8);
-    if !locale.is_empty() {
-        q.push(locale.clone());
+    let dir_locale = locale_qualifier(r, off, size, get8);
+    let bcp_locale = locale_bcp47(r, off, size, get8);
+    if !dir_locale.is_empty() {
+        q.push(dir_locale.clone());
     }
     if let Some(v) = get8(19) {
         push_axis(&mut q, "grammaticalInflection", v & 0x03, &[(1, "neuter"), (2, "feminine"), (3, "masculine")]);
@@ -256,7 +304,7 @@ fn config_qualifiers(r: &Reader<'_>, off: usize) -> (String, String) {
         q.push(v);
     }
     let s = if q.is_empty() { "default".to_string() } else { q.join("-") };
-    (s, locale)
+    (s, bcp_locale)
 }
 
 /// A type's configuration is part of its header, not the entry offsets or payload.
@@ -684,17 +732,31 @@ mod tests {
         cfg[0] = 64;
         cfg[8..12].copy_from_slice(b"zhTW");
         cfg[36..40].copy_from_slice(b"Hant");
-        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "b+zh+Hant+TW");
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "zh-Hant-TW");
         cfg[36..40].copy_from_slice(b"Hans");
-        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "b+zh+Hans+TW");
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "zh-Hans-TW");
         cfg[52] = 1; // The inferred script is not part of the requested locale.
-        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "zh-rTW");
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "zh-TW");
         cfg[40..45].copy_from_slice(b"POSIX");
-        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "b+zh+TW+POSIX");
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "zh-TW-POSIX");
         cfg[53..57].copy_from_slice(b"latn");
-        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "b+zh+TW+POSIX+u+nu+latn");
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "zh-TW-POSIX-u-nu-latn");
         cfg[0] = 36; // Bytes beyond the declared configuration are unrelated.
-        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "zh-rTW");
+        assert_eq!(config_qualifiers(&Reader::new(&cfg), 0).1, "zh-TW");
+    }
+
+    #[test]
+    fn locale_is_reported_as_a_bcp47_tag() {
+        let mut cfg = [0u8; 64];
+        cfg[0] = 64;
+        cfg[8..12].copy_from_slice(b"zhTW");
+        cfg[36..40].copy_from_slice(b"Hant");
+        let (qualifier, locale) = config_qualifiers(&Reader::new(&cfg), 0);
+        // The directory qualifier keeps the b+ / + form.
+        assert_eq!(qualifier, "b+zh+Hant+TW");
+        // Entry.locale (and thus strings_by_locale keys) uses the BCP 47 tag.
+        assert_eq!(locale, "zh-Hant-TW");
+        assert_ne!(locale, qualifier);
     }
 
     #[test]
@@ -708,7 +770,7 @@ mod tests {
         cfg[12] = 2;
         let (q, l) = config_qualifiers(&Reader::new(&cfg), 0);
         assert_eq!(q, "es-rMX-land");
-        assert_eq!(l, "es-rMX");
+        assert_eq!(l, "es-MX");
     }
     #[test]
     fn version_qualifier_includes_minor_version() {

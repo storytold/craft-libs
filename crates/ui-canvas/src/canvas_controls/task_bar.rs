@@ -284,7 +284,7 @@ impl MoreMenu {
 fn offered(row: &PanelRow) -> bool {
     match row {
         PanelRow::Item(_) => false,
-        PanelRow::Submenu(_, rows) => rows.iter().all(offered),
+        PanelRow::Submenu(_, rows) | PanelRow::SubmenuEnabled(_, _, rows) => rows.iter().all(offered),
         _ => true,
     }
 }

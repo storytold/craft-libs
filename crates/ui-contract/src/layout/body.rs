@@ -29,6 +29,8 @@ pub enum BodyLayout {
         /// Where the block of children sits along the row.
         align: RowAlign,
     },
+    /// Children side by side from the reading start, each at the top of the row.
+    TopRow,
     /// Children row-major over `columns`: a child in flow takes the next cell.
     #[non_exhaustive]
     Grid {
@@ -2694,6 +2696,14 @@ fn run_grid<R>(
         found(&ctx, true, sub(id, "stacked"), room, Vec2::new(f32::from(u8::from(stacked)), 0.0));
     };
     if !short {
+        // The first rows were placed before a later row widened a column, so the cells of this sweep reach less far
+        // than the columns they are placed in: the grid takes its columns' widths, or its last column is cut.
+        let width = measured.columns.iter().sum::<f32>() + gap.x * measured.columns.len().saturating_sub(1) as f32;
+        let mut rect = rect;
+        match rtl {
+            true => rect.min.x = rect.min.x.min(rect.max.x - width),
+            false => rect.max.x = rect.max.x.max(rect.min.x + width),
+        }
         ui.advance_cursor_after_rect(rect);
         record(&measured, &[], false, ui.available_rect_before_wrap().size());
         return inner;
@@ -2900,7 +2910,8 @@ pub(crate) fn run_body_measured<R>(
         BodyLayout::Stack => (run_stack(ui, env, &line, body), None),
         BodyLayout::Row { wrap: false, align: RowAlign::SpaceBetween } => run_spread_row(ui, env, &line, None, body),
         BodyLayout::Row { wrap: true, align: RowAlign::SpaceBetween } if fits.is_some() => run_spread_row(ui, env, &line, fits, body),
-        BodyLayout::Row { wrap: false, align: RowAlign::Start } => (run_start_row(ui, env, &line, body), None),
+        BodyLayout::Row { wrap: false, align: RowAlign::Start } => (run_start_row(ui, env, &line, false, body), None),
+        BodyLayout::TopRow => (run_start_row(ui, env, &line, true, body), None),
         BodyLayout::Row { wrap, align } => run_row(ui, env, &line, (*wrap, *align), body),
         BodyLayout::Grid { columns, fit, cells } => (run_grid(ui, env, id, (&columns[..], *fit, *cells), gap, body), None),
     }
@@ -2988,11 +2999,11 @@ fn run_spread_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, fits: Option<Vec2>, mut
 }
 
 /// An unwrapped `Row` placed from its start, whose children share and shrink to its room.
-fn run_start_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, mut body: impl FnMut(&mut Ui) -> R) -> R {
+fn run_start_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, top: bool, mut body: impl FnMut(&mut Ui) -> R) -> R {
     let ctx = ui.ctx().clone();
     let RowIn { id, shared, sizing, rtl, .. } = *at;
     let room = ui.available_rect_before_wrap();
-    let line = on_line(id, row_line(&ctx, sizing, id, shared), shared);
+    let line = (!top).then(|| on_line(id, row_line(&ctx, sizing, id, shared), shared));
     let track_row = !sizing && layout_memory::measured(&ctx, sub(id, "row_deps")).is_none();
     if track_row {
         pass_state::with::<RowLines, _>(&ctx, |rows| rows.0.insert(id, LineTook::default()));
@@ -3001,15 +3012,19 @@ fn run_start_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, mut body: impl FnMut(&mu
     let inner = run_sharing(ui, env, id, Axis::X, child::row_layout(rtl, false), |ui, sweep| {
         let row = sweep.derive_local(|scoped| {
             scoped.row_room = Some(room.width());
-            scoped.row_line = Some(line);
-            scoped.first_line = None;
+            scoped.row_line = line;
+            if line.is_some() {
+                scoped.first_line = None;
+            }
             scoped.flow_body = Some(id);
         });
         let installed = Env::install_for(ui, row.clone());
         let inner = run_shrinking(ui, &row, id, &mut body);
         Env::restore(&ctx, installed);
+        if line.is_some() {
+            record_line(ui, sizing, id, shared, env.first_line);
+        }
         row_height = ui.min_rect().height();
-        record_line(ui, sizing, id, shared, env.first_line);
         inner
     });
     if track_row {
@@ -3017,10 +3032,12 @@ fn run_start_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, mut body: impl FnMut(&mu
         let own = own_line(took, shared);
         let measured_line = on_line(id, own, shared);
         let measured_height = measured_line.height.unwrap_or(0.0);
-        let line_changed = line.settled
-            && ((measured_line.centre.unwrap_or(0.0) - line.centre.unwrap_or(0.0)).abs() > ONE_LINE_SLACK
-                || (measured_height - line.height.unwrap_or(0.0)).abs() > ONE_LINE_SLACK
-                || row_height > line.height.unwrap_or(0.0) + ONE_LINE_SLACK);
+        let line_changed = line.is_some_and(|line| {
+            line.settled
+                && ((measured_line.centre.unwrap_or(0.0) - line.centre.unwrap_or(0.0)).abs() > ONE_LINE_SLACK
+                    || (measured_height - line.height.unwrap_or(0.0)).abs() > ONE_LINE_SLACK
+                    || row_height > line.height.unwrap_or(0.0) + ONE_LINE_SLACK)
+        });
         if took.items >= 2 || took.shrinks || line_changed {
             layout_memory::ask_discard(&ctx);
             pass_state::with::<FillCounts, _>(&ctx, |counts| counts.0.insert(sub(id, "needs_share"), (0.0, took.items)));

@@ -91,7 +91,8 @@ craft_ui::words! {
 /// - **Values**: the app passes its value back each pass; a field shows the value it is given.
 /// - **Keyboard**: each control is a Tab stop; the fields take arrows (with Shift by 10) and
 ///   typing; Escape during a scrub cancels it. Tab or Shift+Tab in Opacity or Fill commits the typed value and moves to
-///   the other field with its text selected, so the two fields form a cycle of their own.
+///   the other field with its text selected, so the two fields form a cycle of their own. This holds while both fields
+///   are editable and shown and the layer is not a group and has no lock on; otherwise Tab keeps the panel's order.
 /// - **Typing**: a typed value applies only when the field commits (Tab, Enter, leaving it); Escape drops it.
 /// - **Pointer**: a click in a field's value puts the caret at the click; a double-click or a click on the caption
 ///   selects the whole value.
@@ -233,8 +234,10 @@ impl<'a> BlendRows<'a> {
             events.extend(field.edits.into_iter().map(LayerPropertyEdit::Fill));
             fill = Some((field.id, field.left_by_tab));
         });
-        // Tab and Shift+Tab off one of the two fields go to the other, not to the next stop in the panel.
-        if let (Some((opacity, off_opacity)), Some((fill, off_fill))) = (opacity, fill) {
+        // Tab and Shift+Tab off one of the two fields go to the other, not to the next stop in the panel. A group or a
+        // layer with a lock on keeps the panel's Tab order.
+        let cycles = editable && !props.group && !props.locks.any();
+        if let (true, Some((opacity, off_opacity)), Some((fill, off_fill))) = (cycles, opacity, fill) {
             if off_opacity {
                 focus::request(ui.ctx(), FocusTarget::Id(fill));
             } else if off_fill {

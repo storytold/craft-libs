@@ -2,6 +2,7 @@
 //! among them from last pass's registrations, and each taker reads its share once. The device reports lines and
 //! pages; the service converts them to points with the notch each taker registered.
 
+use crate::runtime::Clip;
 use crate::runtime::egui::{input, pass, repaint};
 use crate::runtime::focus;
 use crate::runtime::frame::PerViewport;
@@ -14,7 +15,7 @@ use craft_behavior::{
     WheelUnit,
 };
 use craft_keymap::Mods;
-use egui::{Context, Id, IdMap, Pos2, Vec2};
+use egui::{Context, Id, IdMap, Pos2, Rect, Vec2};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The process-unique identity of a wheel share that can be claimed.
@@ -29,6 +30,8 @@ pub(crate) struct State {
     /// The overlay containing each taker, recorded with the same pass as its geometry.
     this_layers: IdMap<Option<Id>>,
     last_layers: IdMap<Option<Id>>,
+    /// Owners with an empty clip in the pass that registered them.
+    hidden_positions: egui::IdSet,
     /// The wheel room at offset zero for bodies registered for the next split.
     this_reset_rooms: IdMap<WheelRoom>,
     /// The last-pressed gated control while the pointer has stayed inside it since.
@@ -77,6 +80,7 @@ impl Default for State {
             last: Vec::new(),
             this_layers: IdMap::default(),
             last_layers: IdMap::default(),
+            hidden_positions: egui::IdSet::default(),
             this_reset_rooms: IdMap::default(),
             armed: None,
             shares: Vec::new(),
@@ -372,32 +376,37 @@ impl State {
 
 /// Registers a taker for next pass's split. A layer that fades out takes no input, so a taker in its body registers
 /// none: it would hold the wheel over what already shows through it.
-pub(crate) fn register(ctx: &Context, taker: WheelTaker<Id>) {
-    register_in(ctx, taker, crate::runtime::overlay::drawing_parent(ctx), None);
+pub(crate) fn register(ctx: &Context, taker: WheelTaker<Id>, clip: Option<Rect>) {
+    register_in(ctx, taker, crate::runtime::overlay::drawing_parent(ctx), None, clip.map(Clip::new));
 }
 
 /// Registers a scroll body and the wheel room available at its reset offset.
-pub(crate) fn register_scroll_body(ctx: &Context, taker: WheelTaker<Id>, reset_room: WheelRoom) {
-    register_in(ctx, taker, crate::runtime::overlay::drawing_parent(ctx), Some(reset_room));
+pub(crate) fn register_scroll_body(ctx: &Context, taker: WheelTaker<Id>, reset_room: WheelRoom, clip: Rect) {
+    register_in(ctx, taker, crate::runtime::overlay::drawing_parent(ctx), Some(reset_room), Some(Clip::new(clip)));
 }
 
 /// [`register`] for a taker drawn in the layer `layer`. A memoized view's replay registers its takers in the layers its
 /// run drew them in: an overlay it shows (a menu's submenu) is not the layer drawing while it replays, and a taker of
 /// the window's base there would hold no wheel over the overlay.
-fn register_in(ctx: &Context, taker: WheelTaker<Id>, layer: Option<Id>, reset_room: Option<WheelRoom>) {
+fn register_in(ctx: &Context, taker: WheelTaker<Id>, layer: Option<Id>, reset_room: Option<WheelRoom>, clip: Option<Clip>) {
     if crate::runtime::overlay::drawing_exiting(ctx) {
         return;
     }
+    // Replay maps the clip as well as the hit rect. An empty clip removes the positional target
+    // while keeping the taker available for focus and continuing gestures.
     crate::runtime::replay::journal(
         ctx,
-        || (taker, layer, reset_room),
-        |ctx, &(taker, layer, reset_room)| register_in(ctx, taker, layer, reset_room),
+        || (taker, layer, reset_room, clip),
+        |ctx, &(taker, layer, reset_room, clip)| register_in(ctx, taker, layer, reset_room, clip),
     );
     crate::runtime::replay::note_taker(ctx, taker.owner);
     PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| {
         state.this_layers.insert(taker.owner, layer);
         if let Some(room) = reset_room {
             state.this_reset_rooms.insert(taker.owner, room);
+        }
+        if clip.is_some_and(|clip| !clip.rect().is_positive()) {
+            state.hidden_positions.insert(taker.owner);
         }
         state.this.push(taker);
     });
@@ -440,6 +449,9 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
     let (zoom_lines, zoom_fine) = input::zoom_wheel_lines(ctx);
     let now = crate::runtime::frame::clock(ctx);
     let focused = focus::focused_stop(ctx).map(|(owner, _)| owner);
+    // A field its dialog focused on opening, which no press, key or request has moved since, was not the user's
+    // choice: outside it the wheel goes by position, as with `pointer_scoped_field_wheel`.
+    let field_by_pointer = pointer_scoped_field_wheel || (wheel_in.is_some() && focus::focus_came_with_open(ctx));
     // A text field the app drew itself holds key focus: it reads its own wheel.
     let app_field = wheel_in.is_some() && focus::record(ctx, viewport).host_text;
     let hover = pass_pointer.hover.or(frame.as_ref().and_then(|frame| frame.pos));
@@ -472,6 +484,7 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
     let wake = PerViewport::<State>::with(ctx, viewport, |state| {
         state.last = std::mem::take(&mut state.this);
         state.last_layers = std::mem::take(&mut state.this_layers);
+        let hidden = std::mem::take(&mut state.hidden_positions);
         state.this_reset_rooms.clear();
         state.shares.clear();
         state.recipients.clear();
@@ -556,15 +569,26 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
                 || touch_rotation != 0.0
                 || touch_pan != Vec2::ZERO;
             if moves || device_end {
-                let outside_field = pointer_scoped_field_wheel
-                    && state.last.iter().find(|taker| taker.field && Some(taker.owner) == focused).is_some_and(|taker| !taker.rect.contains(at));
+                let running = state.gesture.runs(now);
+                let running_owner = state.gesture.owner.filter(|_| running);
+                let held_mods = if running { pass_mods } else { wheel_mods };
+                let swipe = state.open_gesture(source, now);
+                let continuing_owner = running_owner.or(swipe);
+                // A focused field can delegate vertical motion to the scroll target inside it.
+                let continuing_scroll = state.stand_in.filter(|(owner, _)| Some(*owner) == continuing_owner).map(|(_, scroll)| scroll);
+                // Clipping stops new pointer-scoped field gestures. A continuing gesture keeps its field route
+                // while the pointer stays inside the field's bounds, including momentum just after a device end.
+                let outside_field =
+                    field_by_pointer
+                        && state.last.iter().find(|taker| taker.field && Some(taker.owner) == focused).is_some_and(|taker| {
+                            !taker.rect.contains(at) || (hidden.contains(&taker.owner) && continuing_owner != Some(taker.owner))
+                        });
                 let by_position = by_position || outside_field;
                 // A point over a modal admits its own wheel takers, not a canvas below the modal.
                 // A point over a layer admits the takers of that layer, not those of a floating panel or the canvas
                 // below it. The focused field and the owner of the running gesture keep the wheel wherever the
                 // pointer is, as the split has it.
                 let layer_of = |taker: &WheelTaker<Id>| state.last_layers.get(&taker.owner).copied().flatten();
-                let running_owner = state.gesture.owner.filter(|_| state.gesture.runs(now));
                 let eligible: Vec<_> = state
                     .last
                     .iter()
@@ -574,6 +598,12 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
                         under.as_ref().is_none_or(|under| {
                             under.holds(layer_of(taker)) || running_owner == Some(taker.owner) || (taker.field && focused == Some(taker.owner))
                         })
+                    })
+                    .map(|mut taker| {
+                        if hidden.contains(&taker.owner) && continuing_owner != Some(taker.owner) && continuing_scroll != Some(taker.owner) {
+                            taker.rect = egui::Rect::NOTHING;
+                        }
+                        taker
                     })
                     .collect();
                 // An open sideways zone under the pointer (a timeline) gives the wheel under the zoom modifier its own
@@ -603,8 +633,6 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
                     .touch_pan(touch_pan)
                     .at(at);
                 let focus = WheelFocus::new(focused).app_field(app_field).by_position(by_position);
-                let held_mods = if state.gesture.runs(now) { pass_mods } else { wheel_mods };
-                let swipe = state.open_gesture(source, now);
                 let (previous_owner, held, modal, claimed) = (state.gesture.owner, state.held, state.modal, state.claim);
                 let shares = split(&eligible, at, share, focus, state.armed, &mut state.gesture, now);
                 // A momentum run resumes its swipe only on the swipe's owner; any split drops the ended swipe.
@@ -763,4 +791,75 @@ pub(crate) fn carry(ctx: &Context, id: Id, wheel: Wheel) -> Wheel {
         }
         out
     })
+}
+
+/// Whether the current pass recorded an empty wheel clip for this owner.
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) fn position_is_hidden(ctx: &Context, owner: Id) -> bool {
+    PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| state.hidden_positions.contains(&owner))
+}
+
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod clipping_tests {
+    use super::{register, take};
+    use crate::runtime::env::RootEnv;
+    use crate::runtime::focus::{FocusTarget, KeyUse, focused_stop, request};
+    use crate::runtime::memory::unique;
+    use crate::testing::focus::{Stop, register_stop, widget};
+    use crate::testing::{Frames, pointer, trial};
+    use craft_behavior::{GESTURE_GAP, Input, WheelTaker};
+    use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, Rect, TouchPhase, Ui, Vec2};
+    use std::cell::Cell;
+
+    /// Fixture bounds with room for an inset wheel target inside the focused field.
+    const FIELD_SIZE: Vec2 = Vec2::splat(200.0);
+
+    #[trial]
+    fn a_continuing_wheel_gesture_reaches_the_clipped_scroll_inside_its_focused_field() {
+        let swipe = |dy, phase, source| Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, dy),
+            phase,
+            modifiers: Modifiers::NONE,
+            source,
+        };
+        for momentum in [false, true] {
+            let field = unique("field with inner scroll");
+            let editor = field.with("editor");
+            let cut = Cell::new(false);
+            let editor_moved = Cell::new(false);
+            let field_rect = Rect::from_min_size(Pos2::ZERO, FIELD_SIZE);
+            let editor_rect = field_rect.shrink(20.0);
+            let mut show = |ui: &mut Ui| {
+                widget(ui, field);
+                register_stop(ui.ctx(), Stop::new(field, KeyUse::of(Input::Text)));
+                let clip = Some(if cut.get() { Rect::NOTHING } else { ui.clip_rect() });
+                register(ui.ctx(), WheelTaker::new(field, field_rect).vertical(true).value(true).field(true), clip);
+                register(ui.ctx(), WheelTaker::new(editor, editor_rect).vertical(true).scrolls(true), clip);
+                if take(ui.ctx(), editor).is_some_and(|share| share.scroll.y < 0.0) {
+                    editor_moved.set(true);
+                }
+            };
+            let mut frames = Frames::new();
+            frames.root(RootEnv::default().pointer_scoped_field_wheel(true));
+            frames.idle(2, &mut show);
+            request(&frames.ctx, FocusTarget::Id(field));
+            frames.frame(vec![pointer::moved(editor_rect.center())], &mut show);
+            assert_eq!(focused_stop(&frames.ctx).map(|(owner, _)| owner), Some(field));
+            frames.frame(vec![pointer::trackpad(-10.0)], &mut show);
+            assert!(editor_moved.replace(false), "the focused field initially delegates to the visible editor");
+            if momentum {
+                frames.frame(vec![swipe(0.0, TouchPhase::End, MouseWheelSource::Trackpad)], &mut show);
+            }
+            cut.set(true);
+            frames.frame(vec![], &mut show);
+            let source = if momentum { MouseWheelSource::Momentum } else { MouseWheelSource::Trackpad };
+            frames.frame(vec![swipe(-10.0, TouchPhase::Move, source)], &mut show);
+            assert!(editor_moved.replace(false), "the focused field still delegates to the clipped editor (momentum = {momentum})");
+
+            frames.advance(GESTURE_GAP * 2.0);
+            frames.frame(vec![pointer::trackpad(-10.0)], &mut show);
+            assert!(!editor_moved.get(), "a new gesture leaves the clipped editor alone");
+        }
+    }
 }
