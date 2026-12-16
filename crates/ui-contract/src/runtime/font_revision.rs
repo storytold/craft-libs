@@ -12,7 +12,7 @@ struct FontRevisionEpoch {
 pub fn generation(ctx: &Context) -> u64 {
     let revision = ctx.fonts_mut(|fonts| fonts.cache_revision_and_mark_used());
     ctx.data_mut(|data| {
-        let key = Id::new("craft-ui-font-revision-epoch");
+        let key = Id::unique("craft-ui-font-revision-epoch");
         let mut state = data.get_temp::<FontRevisionEpoch>(key).unwrap_or_else(|| FontRevisionEpoch { revision: revision.clone(), epoch: 0 });
         if state.revision != revision {
             state.revision = revision;

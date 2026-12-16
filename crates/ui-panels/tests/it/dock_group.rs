@@ -201,6 +201,7 @@ fn a_mounted_column_replans_fitted_strips_after_font_definitions_change() {
     use craft_ui::runtime::env::RootEnv;
     use craft_ui::tabs::PanelTabSizing;
     use std::cell::RefCell;
+    use std::sync::Arc;
 
     // The validated 32 pt Label override scales to 42.67 pt at Large. Rounded Ubuntu/Hack rows differ by about 0.66 pt;
     // with compact's 8 pt item gap, both exceed the 24 pt control floor without changing tokens between observations.
@@ -211,7 +212,7 @@ fn a_mounted_column_replans_fitted_strips_after_font_definitions_change() {
     let column = Column::new(vec![group]);
     let spec = |_: &u8| PanelSpec::new("Tools");
     let mut fixture = Fixture::new(move |ui| {
-        DockColumn::new("Panels", egui::Id::new("font-revision-column"), &column, &spec).show_groups_at(
+        DockColumn::new("Panels", egui::Id::unique("font-revision-column"), &column, &spec).show_groups_at(
             ui,
             Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(220.0, 220.0)),
             |_, rect, ui, _| record.borrow_mut().push((rect.height(), DockSizes::of_scope(ui).strip)),
