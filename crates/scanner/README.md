@@ -50,7 +50,8 @@ milestone and admission exception await maintainer confirmation. No exception to
 
 - Pass each discovered address intact from `Device::addresses` or `Device::services` to `Scanner::new`
   or `Scanner::with_options`. A hostname carries a local URL fragment that restricts resolution to a
-  screened address. Before an address record arrives, only a private or link-local IPv4 address routed
+  screened address. For HTTPS, each screened address has a separate route using the certificate hostname.
+  Before an address record arrives, only a private or link-local IPv4 address routed
   exclusively through the receiving interface qualifies. If that cannot be checked, the connection fails.
   The fragment stays out of HTTP requests and the hostname remains available for TLS verification.
 - Explicit addresses may resolve to loopback, link-local or private addresses (RFC 1918, IPv6 unique local).
@@ -74,7 +75,8 @@ milestone and admission exception await maintainer confirmation. No exception to
   the glass otherwise, with the settings both accept. eSCL asks the scanner's status first. If the request fails
   or the reply omits the feeder state, it scans the glass even when paper is loaded and returns a warning
   identifying the glass as the source. Windows and SANE try the feeder and turn to the glass only when it
-  reports no paper before any page arrives. A jam or other fault is the scan's error. `Source::AutoDuplex`, offered when the feeder scans both sides, does the
+  reports no paper before any page arrives. Windows also requires the caller to retain the reservation.
+  A jam or other fault is the scan's error. `Source::AutoDuplex`, offered when the feeder scans both sides, does the
   same with a two-sided feeder scan. Its resolutions are those both sources take; for a scanner that advertises
   very many resolution ranges, `Capabilities::resolutions_complete` says when that comparison hit its bound.
 

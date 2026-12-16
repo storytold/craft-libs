@@ -1133,6 +1133,33 @@ fn a_link_missing_its_initial_service_questions_gets_another_chance() {
 }
 
 #[test]
+fn each_screened_address_can_use_the_https_hostname() {
+    let mut catalog = Catalog::default();
+    add_service(&mut catalog, SERVICES[1], "Desk", "desk.local", 8443, &["rs=custom"]);
+    feed(&mut catalog, answer("desk.local", A, &[192, 168, 1, 8]));
+    feed(&mut catalog, answer("desk.local", A, &[192, 168, 1, 9]));
+    let v6 = "fd00::8".parse::<std::net::Ipv6Addr>().unwrap();
+    feed(&mut catalog, answer("desk.local", AAAA, &v6.octets()));
+    let devices = catalog.devices();
+    let routes = &devices[0].services[0];
+    assert_eq!(devices[0].addresses, *routes);
+    // A resolver may return just one of the screened addresses. Each must have
+    // its own route with the certificate hostname, before the numeric alternatives.
+    let screened = [IpAddr::from([192, 168, 1, 8]), IpAddr::from([192, 168, 1, 9]), IpAddr::from(v6)];
+    for (address, expected) in routes.iter().zip(screened) {
+        let url = crate::Scanner::parse_address(address).unwrap();
+        assert_eq!(url.origin().ascii_serialization(), "https://desk.local:8443");
+        assert_eq!(url.path(), "/custom/");
+        let accepts = Destination::read(&url).unwrap().filter();
+        for candidate in screened {
+            assert_eq!(accepts(candidate), candidate == expected);
+        }
+        assert!(!accepts(IpAddr::from([192, 168, 1, 10])));
+    }
+    assert_eq!(routes.len(), 2 * screened.len());
+}
+
+#[test]
 fn discovered_routes_restrict_hostnames_even_before_address_records_arrive() {
     let mut catalog = Catalog::default();
     add_service(&mut catalog, SERVICES[1], "Desk", "desk.local", 8443, &["rs=custom"]);

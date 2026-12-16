@@ -465,33 +465,31 @@ impl Catalog {
                 let local_ips = self.hosts.get(&(*link, host.clone()));
                 let hostname_usable = host_links.get(host).is_some_and(|links| links.len() == 1)
                     && local_ips.is_none_or(|ips| !ips.is_empty() && ips.keys().all(|ip| ip_links[ip].len() == 1 && self.routed_by(*link, ip)));
-                let mut offered = self.offered_ips(&ip_links, *link, host).peekable();
-                let scope = if hostname_usable {
-                    match offered.peek() {
-                        Some(ip) => Some(format!("mdns-ip={ip}")),
-                        None if local_ips.is_none() => Some(format!("mdns-link={link}")),
-                        None => None,
-                    }
-                } else {
-                    None
-                };
-                if secure && scope.is_some() {
-                    names.push((host.clone(), scope.as_deref()));
+                let mut hostnames = Vec::new();
+                if hostname_usable && local_ips.is_none() {
+                    hostnames.push((host.clone(), Some(format!("mdns-link={link}"))));
                 }
-                for ip in offered {
+                for ip in self.offered_ips(&ip_links, *link, host) {
+                    // A certificate can name only the host. Keep a restricted HTTPS route
+                    // for each address, even if DNS currently returns only the last one.
+                    if hostname_usable && (secure || hostnames.is_empty()) {
+                        hostnames.push((host.clone(), Some(format!("mdns-ip={ip}"))));
+                    }
                     let name = match ip {
                         IpAddr::V4(v) => v.to_string(),
                         IpAddr::V6(v) => format!("[{v}]"),
                     };
                     names.push((name, None));
                 }
-                if !secure && scope.is_some() {
-                    names.push((host.clone(), scope.as_deref()));
+                if secure {
+                    names.splice(..0, hostnames);
+                } else {
+                    names.extend(hostnames);
                 }
                 for (name, restriction) in names {
                     if let Ok(mut url) = Url::parse(&format!("{scheme}://{name}:{port}/")) {
                         url.set_path(resource);
-                        url.set_fragment(restriction);
+                        url.set_fragment(restriction.as_deref());
                         // Only an address the scanner client takes is offered: a long host name and path can fit DNS
                         // yet not the client's address limits, while a shorter numeric address still may.
                         let address = url.to_string();

@@ -1212,6 +1212,11 @@ fn hand_over(
     schedule: impl FnOnce(Arc<std::sync::Mutex<Outstanding>>) -> bool,
     watch: impl FnOnce(Arc<std::sync::Mutex<Outstanding>>) -> std::io::Result<()>,
 ) {
+    // Once the unfinished job owns the reservation, an empty tray cannot authorize
+    // a glass scan. Keep the stop warning and prevent fallback before configuration.
+    if scan.failure == Some(ErrorKind::FeederEmpty) {
+        scan.failure = Some(ErrorKind::Busy);
+    }
     let pending = Arc::new(std::sync::Mutex::new(Outstanding { folder, lease: lease.take() }));
     if !schedule(pending.clone()) {
         scan.warn("Windows could not report when the job ends, so the scanner stays reserved until it is seen to stop.");
@@ -1393,9 +1398,8 @@ fn submit<T>(cancelled: &impl Fn() -> bool, lease: &mut Option<JobHold>, send: i
     if cancelled() {
         return Err(ScanError::cancelled());
     }
-    if let Some(hold) = lease.as_mut() {
-        hold_sent(hold);
-    }
+    let hold = lease.as_mut().ok_or_else(|| ScanError::new(ErrorKind::Busy, "The previous scan still holds the scanner."))?;
+    hold_sent(hold);
     send()
 }
 
@@ -2262,6 +2266,60 @@ mod tests {
         assert!(guard::lease(&key).is_err_and(|e| e.kind() == ErrorKind::Busy), "a running job's device was let go");
         assert!(guard::lease(&key).is_err_and(|e| e.kind() == ErrorKind::Busy), "an unreadable job's device was let go");
         assert!(guard::lease(&key).is_err_and(|e| e.kind() == ErrorKind::Resting), "a completed job kept its device");
+    }
+
+    #[test]
+    fn automatic_glass_requires_the_feeder_reservation_to_stay_with_the_caller() {
+        let key = "unconfirmed-empty-feeder";
+        let mut lease = Some(job_hold(key, key).unwrap());
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        let empty = windows::core::Error::from(windows::Win32::Devices::ImageAcquisition::WIA_ERROR_PAPER_EMPTY);
+        let mut pending = None;
+        let mut tried = Vec::new();
+        let result = crate::capabilities::feeder_then_glass(Source::Auto, |source| {
+            tried.push(source);
+            submit(&|| false, &mut lease, || Ok(()))?;
+            if source == Source::Glass {
+                return Ok(feeder_scan());
+            }
+            lost(
+                feeder_scan(),
+                &root,
+                hold_completed,
+                || 0,
+                &empty,
+                || false,
+                |scan| {
+                    hand_over(
+                        scan,
+                        None,
+                        &mut lease,
+                        |job| {
+                            pending = Some(job);
+                            true
+                        },
+                        |_| unreachable!(),
+                    );
+                },
+            )
+        });
+        assert_eq!(tried, [Source::Feeder]);
+        assert!(result.is_err_and(|e| e.kind() == ErrorKind::Busy && e.message().contains("did not confirm")));
+        assert!(lease.is_none());
+        assert!(guard::lease(key).is_err_and(|e| e.kind() == ErrorKind::Busy));
+        pending.unwrap().lock().unwrap().release();
+    }
+
+    #[test]
+    fn automatic_glass_requires_a_lease_at_submission() {
+        let mut sent = false;
+        let result = submit(&|| false, &mut None, || {
+            sent = true;
+            Ok(())
+        });
+        assert!(!sent);
+        assert!(result.is_err_and(|e| e.kind() == ErrorKind::Busy));
     }
 
     #[test]

@@ -808,7 +808,8 @@ Breaking (migrate as shown):
 - Keep the device reserved during pending Linux cleanup. On Windows, retry completed files after a stop
   and tell the caller which temporary folder to check if cleanup is pending or fails.
 - Pass discovered hostname routes intact to the scanner client so it can check the destination.
-  Windows retains the device and scan folder until the watcher confirms that the job ended.
+  Keep the HTTPS hostname available for every screened address. Windows retains the device and scan
+  folder until the watcher confirms that the job ended. An unfinished feeder job blocks glass fallback.
 
 ## v0.1.0 — 2026-10-12
 
