@@ -51,6 +51,8 @@ const ANCHOR_SHARE: f32 = 0.25;
 const FILM_RAIL_SHARE: f32 = 0.28;
 /// The side of a sprocket hole, as a share of its rail.
 const FILM_HOLE_SHARE: f32 = 0.5;
+/// The width of the missing-font triangle's exclamation mark, as a share of the triangle's width.
+const WARNING_MARK_SHARE: f32 = 0.14;
 /// The kind glyph's share of the tile's shorter side.
 const KIND_GLYPH_SHARE: f32 = 0.64;
 /// A type layer's tile is ink on paper, the same in every theme, as the checkerboard is.
@@ -161,6 +163,8 @@ pub(super) fn row_description(words: &LayersPanelWords, info: &LayerInfo, target
         (info.masks.iter().any(|mask| !mask.enabled), &words.disabled_mask),
         (info.has_effects, &words.has_effects),
         (info.has_smart_filters, &words.has_smart_filters),
+        // The missing-font triangle is painted with no access node of its own: the row says it (photocraft#18326).
+        (info.thumb_badge == Some(ThumbBadge::MissingFont), &words.font_missing),
         (!info.visible, &words.hidden),
     ];
     let target = target.map(|part| match part {
@@ -237,6 +241,7 @@ fn paint_thumb_badge(painter: &ContentPainterCx<'_>, rect: Rect, mark: ThumbBadg
     let badge = area.width();
     match mark {
         ThumbBadge::Video => paint_film_strip(painter, area, ink),
+        ThumbBadge::MissingFont => paint_warning_triangle(painter, area),
         ThumbBadge::SmartObject => {
             let side = painter.style_cx().tokens.size.icon.glyph_sm.min(badge);
             let glyph = Rect::from_center_size(area.center(), vec2(side, side));
@@ -252,6 +257,30 @@ fn paint_thumb_badge(painter: &ContentPainterCx<'_>, rect: Rect, mark: ThumbBadg
             }
         }
     }
+}
+
+/// A missing font's badge in the badge box `area`: an upright triangle in the theme's warning colour (at least 3:1 on
+/// the well) with an exclamation mark, a bar over a dot, in the ink that reads on it.
+/// Provenance: our own drawing, made here from a polygon and filled rects; it traces no icon set or other product's
+/// artwork.
+fn paint_warning_triangle(painter: &ContentPainterCx<'_>, area: Rect) {
+    let badge = area.width();
+    let inner = area.shrink(badge * CROSS_INSET_SHARE);
+    let cx = painter.style_cx();
+    // The solid warning colour, pushed to the non-text minimum on the badge's well: light themes' solids are paler.
+    let well = craft_theme::Rgba::from(cx.surface(SurfaceKind::Well).fill);
+    let fill =
+        cx.color(craft_theme::ensure_contrast(cx.tokens.color.status.warn.solid, well, craft_theme::non_text_contrast_min(cx.contrast()))).egui();
+    let mark = cx.color(cx.tokens.color.text.on_status).egui();
+    let points = vec![pos2(inner.center().x, inner.top()), inner.right_bottom(), inner.left_bottom()];
+    painter.painter.add(egui::Shape::convex_polygon(points, fill, Stroke::NONE));
+    let width = inner.width() * WARNING_MARK_SHARE;
+    let x = inner.center().x;
+    let bar =
+        Rect::from_min_max(pos2(x - width * 0.5, inner.top() + inner.height() * 0.38), pos2(x + width * 0.5, inner.bottom() - inner.height() * 0.3));
+    painter.painter.rect_filled(bar, 0.0, mark);
+    let dot = Rect::from_center_size(pos2(x, inner.bottom() - inner.height() * 0.15), vec2(width, width));
+    painter.painter.rect_filled(dot, 0.0, mark);
 }
 
 /// A video layer's badge in the badge box `area`: an upright strip of film in `ink`, a frame window in its middle and
@@ -510,6 +539,10 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
     }
     if let Some(label) = info.blend_label.clone() {
         row = row.optional(label);
+    }
+    // Added after the label, so it sits just before it, and it stays when the label drops out.
+    if let Some(blend) = info.blend_icon.clone() {
+        row = row.trailing_icon(IconSpec::svg(blend.icon), blend.name);
     }
     if let Some(warning) = info.warning.clone() {
         row = row.trailing_icon(IconSpec::svg(IconId::new("warning")), warning);

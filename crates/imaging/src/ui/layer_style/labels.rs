@@ -13,6 +13,8 @@ craft_ui::words! {
     pub struct LayerStyleWords {
         /// The effect list's accessible name.
         effects: "layerStyle.effects" = "Effects";
+        /// The field above the effect list that holds the layer's name.
+        name: "layerStyle.name" = "Name";
         styles: "layerStyle.styles" = "Styles";
         blending_options: "layerStyle.blendingOptions" = "Blending Options";
         bevel_emboss: "layerStyle.effectBevelEmboss" = "Bevel & Emboss";

@@ -95,6 +95,7 @@ craft_ui::words! {
         disabled_mask: "layersPanel.disabledMask" = "disabled mask";
         has_effects: "layersPanel.hasEffects" = "effects";
         has_smart_filters: "layersPanel.hasSmartFilters" = "Smart Filters";
+        font_missing: "layersPanel.fontMissing" = "font missing";
         hidden: "layersPanel.hidden" = "hidden";
         pixels_targeted: "layersPanel.pixelsTargeted" = "pixels targeted";
         layer_mask_targeted: "layersPanel.layerMaskTargeted" = "layer mask targeted";
@@ -132,11 +133,21 @@ pub(super) struct Session<Id> {
     filter: LayerFilter,
     /// Whether the previous rows pass had no matches, even while its search was unfocused.
     no_matches: bool,
+    /// The layer of each row shown, at its visible rect, in the last pass of the panel's own mask thumbnail drag.
+    mask_rows: Vec<(Id, egui::Rect)>,
 }
 
 impl<Id> Default for Session<Id> {
     fn default() -> Self {
-        Session { anchor: None, produced: Vec::new(), menu: None, sweeps: None, filter: LayerFilter::default(), no_matches: false }
+        Session {
+            anchor: None,
+            produced: Vec::new(),
+            menu: None,
+            sweeps: None,
+            filter: LayerFilter::default(),
+            no_matches: false,
+            mask_rows: Vec::new(),
+        }
     }
 }
 
@@ -200,6 +211,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     blend_rows: bool,
     filter_bar: bool,
     blend_controls_enabled: bool,
+    fill_enabled: bool,
     filter_controls_enabled: bool,
     lock_buttons_enabled: bool,
     external_filter_search_focused: bool,
@@ -213,6 +225,8 @@ pub struct LayersPanel<'a, T: LayerTree> {
     rename: Option<T::Id>,
     document: Option<u64>,
     look: LayerRowLook,
+    hover_tint: Option<craft_ui::style::DataColor>,
+    selected_tint: Option<craft_ui::style::DataColor>,
     drops: Option<Box<dyn HostDrops<T::Id> + 'a>>,
     footer: Option<FooterFn<'a>>,
     deletable: bool,
@@ -286,6 +300,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             blend_rows: true,
             filter_bar: true,
             blend_controls_enabled: true,
+            fill_enabled: true,
             filter_controls_enabled: true,
             lock_buttons_enabled: true,
             external_filter_search_focused: false,
@@ -299,6 +314,8 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             rename: None,
             document: None,
             look: LayerRowLook::default(),
+            hover_tint: None,
+            selected_tint: None,
             drops: None,
             footer: None,
             deletable: false,
@@ -370,13 +387,19 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// Enables Fill independently of blend mode and Opacity (default on), keeping its value visible.
+    pub fn fill_enabled(mut self, enabled: bool) -> Self {
+        self.fill_enabled = enabled;
+        self
+    }
+
     /// Enables edits in the filter bar (default on), keeping the current criteria visible and applied.
     pub fn filter_controls_enabled(mut self, enabled: bool) -> Self {
         self.filter_controls_enabled = enabled;
         self
     }
 
-    /// Enables the header's lock buttons independently of its other controls (default on).
+    /// Enables the header's Lock caption and buttons independently of its other controls (default on).
     pub fn lock_buttons_enabled(mut self, enabled: bool) -> Self {
         self.lock_buttons_enabled = enabled;
         self
@@ -423,6 +446,21 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
     /// How the rows are drawn; the base's eye and label by default.
     pub fn row_look(mut self, look: LayerRowLook) -> Self {
         self.look = look;
+        self
+    }
+
+    /// Tints the panel's hovered layer row and the row its tree reports as hovered (the canvas hover) with `color`,
+    /// in place of the theme's hover fill (photocraft#18994's Panel Color). Without it the rows keep the theme's fill.
+    pub fn hover_tint(mut self, color: craft_ui::style::DataColor) -> Self {
+        self.hover_tint = Some(color);
+        self
+    }
+
+    /// Lays `color` over the selection's fill of the selected layer rows, its alpha the share it covers (photocraft#17796:
+    /// in Quick Mask the active layer's row takes the overlay colour). Without it the rows keep the theme's selection
+    /// fill. The host picks the rows by what it selects: PhotoCraft sets it only while one layer is selected.
+    pub fn selected_tint(mut self, color: craft_ui::style::DataColor) -> Self {
+        self.selected_tint = Some(color);
         self
     }
 
@@ -496,6 +534,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             blend_rows,
             filter_bar,
             blend_controls_enabled,
+            fill_enabled,
             filter_controls_enabled,
             lock_buttons_enabled,
             external_filter_search_focused,
@@ -509,6 +548,8 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             rename,
             document,
             look,
+            hover_tint,
+            selected_tint,
             drops,
             footer: mut host_footer,
             deletable,
@@ -538,6 +579,8 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             trailing: trailing.as_deref(),
             held: craft_ui::runtime::pointer::mods(ui.ctx()),
             look,
+            hover_tint,
+            selected_tint,
             deletable,
             focus_rows_on_press,
             drops: drops.as_deref(),
@@ -621,6 +664,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                         modes: &modes,
                         background_percent_hover_only,
                         enabled: blend_controls_enabled,
+                        fill_enabled,
                         lock_buttons_enabled,
                         edits: Outbox::new(&mut edits),
                     };
@@ -680,6 +724,7 @@ struct BlendProps<'a> {
     modes: &'a [Entry<String>],
     background_percent_hover_only: bool,
     enabled: bool,
+    fill_enabled: bool,
     lock_buttons_enabled: bool,
     edits: Outbox<'a, LayerPropertyEdit>,
 }
@@ -688,6 +733,7 @@ fn show_blend_rows(props: &mut BlendProps<'_>, ui: &mut Ui) {
     let rows = BlendRows::new(props.properties, props.modes)
         .background_percent_hover_only(props.background_percent_hover_only)
         .enabled(props.enabled)
+        .fill_enabled(props.fill_enabled)
         .lock_buttons_enabled(props.lock_buttons_enabled);
     for edit in rows.show(ui).events {
         props.edits.send(edit);

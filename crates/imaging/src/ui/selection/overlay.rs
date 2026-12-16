@@ -165,6 +165,13 @@ pub struct SelectionOverlay<'a> {
     /// The unit the accessible value's numbers are written in (the rulers' unit).
     #[prop]
     unit: UnitKind,
+    /// Blends the Quick Mask tint in linear light over `backdrop`, the picture the canvas shows under the overlay (a
+    /// source of the preview's size, in the same document pixels): where the backdrop is opaque the preview is
+    /// [`QuickMaskLook::over_linear`] of it, drawn opaque; where it is not, or with a backdrop of another size, the
+    /// tint is drawn as without one, for the painter to blend. Only [`PreviewMode::QuickMask`] uses it. The Type Mask
+    /// tools set it (photocraft#12083); Quick Mask itself and the other previews keep the painter's blend.
+    #[prop]
+    backdrop: Option<&'a dyn RasterSource>,
 }
 
 impl<'a> SelectionOverlay<'a> {
@@ -181,12 +188,13 @@ impl<'a> SelectionOverlay<'a> {
             preview: PreviewMode::None,
             quick_mask: QuickMaskLook::default(),
             unit: UnitKind::Pixels,
+            backdrop: None,
         }
     }
 
     /// Shows the overlay over `canvas`, the rect of the canvas it is shown in.
     pub fn show_at(self, ui: &mut Ui, canvas: Rect) -> SelectionOverlayOutput {
-        let Self { label, source, visible, offset, reduction, mapped, preview, quick_mask, unit } = self;
+        let Self { label, source, visible, offset, reduction, mapped, preview, quick_mask, unit, backdrop } = self;
         let k = reduction.max(1);
         let env = Env::of(ui);
         let words = env.words::<SelectionWords>();
@@ -198,7 +206,8 @@ impl<'a> SelectionOverlay<'a> {
             && preview != PreviewMode::None
             && mask.size().iter().all(|&side| side > 0)
         {
-            let source = SelectionPreviewSource { mask, mode: preview, look: quick_mask, reduction: k };
+            let mut source = SelectionPreviewSource { mask, mode: preview, look: quick_mask, reduction: k, backdrop: None };
+            source.backdrop = backdrop.filter(|b| preview == PreviewMode::QuickMask && b.size() == source.size());
             RasterDisplay::new(words.preview.clone(), &source).show_at(ui, canvas);
         }
         let has_outline = match source {
@@ -260,12 +269,14 @@ fn content_bounds(mask: &dyn MaskSource, k: u32) -> Option<MaskRect> {
 }
 
 /// The preview of a mask as a document-sized picture: one texel per `PreviewMode::pixel` of the coverage under its
-/// top-left document pixel. The revision changes with the mask, the mode, the look and the reduction.
+/// top-left document pixel, or the Quick Mask tint blended in linear light over the opaque texels of a `backdrop`. The
+/// revision changes with the mask, the mode, the look, the reduction and the backdrop.
 struct SelectionPreviewSource<'a> {
     mask: &'a dyn MaskSource,
     mode: PreviewMode,
     look: QuickMaskLook,
     reduction: u32,
+    backdrop: Option<&'a dyn RasterSource>,
 }
 
 impl RasterSource for SelectionPreviewSource<'_> {
@@ -277,7 +288,8 @@ impl RasterSource for SelectionPreviewSource<'_> {
     fn revision(&self) -> Revision {
         let look = &self.look;
         let tint = (look.color.r.to_bits(), look.color.g.to_bits(), look.color.b.to_bits(), look.opacity.to_bits(), look.indicates as u8);
-        Revision::of(&(self.mask.revision(), self.mode, self.reduction, self.mask.size(), tint))
+        let backdrop = self.backdrop.map(|b| b.revision());
+        Revision::of(&(self.mask.revision(), self.mode, self.reduction, self.mask.size(), tint, backdrop))
     }
 
     fn damage(&self, _: Revision) -> Option<PixelRect> {
@@ -286,6 +298,12 @@ impl RasterSource for SelectionPreviewSource<'_> {
 
     fn read(&self, region: PixelRect, factor: u32, out: &mut ColorImage) {
         let [width, height] = out.size;
+        // What the canvas shows under each texel, read on the same grid; texels it leaves alone stay transparent.
+        let under = self.backdrop.map(|backdrop| {
+            let mut under = ColorImage::filled(out.size, Color32::TRANSPARENT);
+            backdrop.read(region, factor, &mut under);
+            under
+        });
         let (k, factor) = (i64::from(self.reduction), i64::from(factor));
         let mut row = vec![0.0_f32; width];
         for ty in 0..height {
@@ -298,8 +316,12 @@ impl RasterSource for SelectionPreviewSource<'_> {
                     *value = self.mask.at(i32::try_from((x0 + tx as i64 * factor) / k).unwrap_or(i32::MAX), y);
                 }
             }
-            for (pixel, &coverage) in out.pixels[ty * width..(ty + 1) * width].iter_mut().zip(&row) {
-                let [r, g, b, a] = self.mode.pixel(coverage, &self.look).0;
+            for (tx, (pixel, &coverage)) in out.pixels[ty * width..(ty + 1) * width].iter_mut().zip(&row).enumerate() {
+                let below = under.as_ref().map(|under| under.pixels[ty * width + tx]).filter(|below| below.a() == 255);
+                let [r, g, b, a] = match below {
+                    Some(below) => self.look.over_linear(coverage, [below.r(), below.g(), below.b()]).0,
+                    None => self.mode.pixel(coverage, &self.look).0,
+                };
                 *pixel = Color32::from_rgba_unmultiplied(r, g, b, a);
             }
         }
