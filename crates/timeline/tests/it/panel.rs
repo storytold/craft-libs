@@ -901,11 +901,30 @@ fn a_hovering_transition_span_is_a_keyed_node_named_by_its_label() {
 /// and `every`.
 type Reported = Vec<(TrackId, bool, bool, bool)>;
 
-fn pressed_then_escaped(name: &str, row: &str, held: Modifiers) -> (Reported, Reported) {
+/// A press on the switch `name` of the track `row`, then Escape before the release, with V2 locked and the other tracks
+/// not, so a pane's tracks do not all start alike. Also gives each track of the pressed pane with its value before.
+fn pressed_then_escaped(name: &str, row: &str, held: Modifiers) -> (Reported, Reported, Vec<(TrackId, bool)>) {
     const V2: TrackId = TrackId(40);
     const A2: TrackId = TrackId(41);
     let tracks = [(V2, TrackKind::Video, "V2"), (V1, TrackKind::Video, "V1"), (A1, TrackKind::Audio, "A1"), (A2, TrackKind::Audio, "A2")];
     let mut panel = panel_with(named(&tracks), None);
+    panel.set(|sequence| sequence.locked = vec![V2]);
+    let kind = tracks.iter().find(|(_, _, label)| *label == row).map(|(_, kind, _)| *kind).expect("the row is a track");
+    let before: Vec<(TrackId, bool)> = panel
+        .sequence
+        .borrow()
+        .tracks()
+        .iter()
+        .filter(|track| track.kind == kind)
+        .filter_map(|track| {
+            let value = match name {
+                "Toggle Track Lock" => track.locked,
+                "Toggle Track Output" => track.enabled,
+                _ => track.muted,
+            };
+            Some((track.id, value?))
+        })
+        .collect();
     let row = panel.row(row);
     let switch = panel.in_row(name, row);
     let reported = |panel: &Panel| -> Reported {
@@ -924,11 +943,12 @@ fn pressed_then_escaped(name: &str, row: &str, held: Modifiers) -> (Reported, Re
     let escaped = reported(&panel);
     panel.fixture.release_at(switch.center());
     panel.fixture.hold(Modifiers::NONE);
-    (pressed, escaped)
+    (pressed, escaped, before)
 }
 
 /// A press with Shift asks for every track of the pane and one with Alt on an eye for only its own, once; Escape
-/// before the release puts each track back by itself, so the host never reads the keys that are still held.
+/// before the release puts each track back by itself, to its own value before the press (V2 is locked and V1 not), so
+/// the host never reads the keys that are still held.
 #[trial]
 fn escape_after_a_shift_or_alt_press_on_a_switch_puts_every_track_back() {
     for (name, row, held) in [
@@ -938,11 +958,15 @@ fn escape_after_a_shift_or_alt_press_on_a_switch_puts_every_track_back() {
         ("Toggle Track Output", "V1", Modifiers::ALT),
         ("Mute Track", "A1", Modifiers::ALT),
     ] {
-        let (pressed, escaped) = pressed_then_escaped(name, row, held);
+        let (pressed, escaped, mut before) = pressed_then_escaped(name, row, held);
         assert_eq!(pressed.len(), 1, "{name} with {held:?}: {pressed:?}");
         assert_eq!((pressed[0].2, pressed[0].3), (held.alt, held.shift), "{name} with {held:?}: {pressed:?}");
-        assert_eq!(escaped.len(), 2, "both tracks of the pane go back: {escaped:?}");
-        assert!(escaped.iter().all(|(_, value, exclusive, every)| *value != pressed[0].1 && !exclusive && !every), "{escaped:?}");
+        assert!(escaped.iter().all(|(_, _, exclusive, every)| !exclusive && !every), "{name} with {held:?}: {escaped:?}");
+        assert_eq!(before.len(), 2, "{name}: the pane has both of its tracks");
+        let mut restored: Vec<(TrackId, bool)> = escaped.iter().map(|(track, value, ..)| (*track, *value)).collect();
+        restored.sort_by_key(|(track, _)| track.0);
+        before.sort_by_key(|(track, _)| track.0);
+        assert_eq!(restored, before, "{name} with {held:?}: each track of the pane goes back once, to its own value");
     }
 }
 
@@ -977,7 +1001,7 @@ fn a_shift_press_whose_pane_goes_leaves_nothing_for_the_next_press() {
 /// Without a modifier a press and its Escape are its own track's.
 #[trial]
 fn a_plain_press_reaches_one_track() {
-    let (pressed, escaped) = pressed_then_escaped("Toggle Track Output", "V1", Modifiers::NONE);
+    let (pressed, escaped, _) = pressed_then_escaped("Toggle Track Output", "V1", Modifiers::NONE);
     assert_eq!(pressed, vec![(V1, false, false, false)]);
     assert_eq!(escaped, vec![(V1, true, false, false)]);
 }
