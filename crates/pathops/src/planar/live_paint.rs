@@ -558,10 +558,33 @@ fn spanned(tracks: &[Track], grid: Option<&SegGrid>, gap: [Point; 2], eps: f64, 
         return Ok(false);
     }
     let to = contacts(tracks, grid, gap[1], eps, left)?;
-    Ok(from.iter().any(|&(j, a)| to.iter().any(|&(i, b)| i == j && tracks.get(j).is_some_and(|o| o.along(a, b) <= reach))))
+    joined(&from, &to, reach, left)
 }
 
-/// Every place where an open subpath passes within `eps` of `p`: (track, length along it).
+/// Is a place in `from` within `reach` of a place in `to` on the same open subpath? Each place is
+/// (track, length along it). Each place in `from` whose track has places in `to` costs one unit of
+/// `left`; the places in `to` are sorted by track and length, and a binary search finds the
+/// nearest ones.
+pub(super) fn joined(from: &[(usize, f64)], to: &[(usize, f64)], reach: f64, left: &mut usize) -> Result<bool, TooManyPieces> {
+    let mut to = to.to_vec();
+    to.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    for &(j, a) in from {
+        let on = &to[to.partition_point(|&(i, _)| i < j)..to.partition_point(|&(i, _)| i <= j)];
+        if on.is_empty() {
+            continue;
+        }
+        gap_work(left, 1)?;
+        // Along an open subpath, the way between two places is the difference of their lengths.
+        let next = on.partition_point(|&(_, b)| b < a);
+        if [next.checked_sub(1), Some(next)].into_iter().flatten().filter_map(|i| on.get(i)).any(|&(_, b)| (a - b).abs() <= reach) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Every place where an open subpath passes within `eps` of `p`: (track, length along it). A
+/// curve that passes `p` more than once, as a loop can, gives a place for each pass.
 fn contacts(tracks: &[Track], grid: &SegGrid, p: Point, eps: f64, left: &mut usize) -> Result<Vec<(usize, f64)>, TooManyPieces> {
     use kurbo::ParamCurveNearest;
     let at = kurbo::Rect::from_points(p, p);
@@ -574,11 +597,54 @@ fn contacts(tracks: &[Track], grid: &SegGrid, p: Point, eps: f64, left: &mut usi
         if !boxes_meet(s.bounding_box().inflate(eps, eps), at) {
             continue;
         }
-        let near = s.nearest(p, 1e-9);
-        if near.distance_sq <= eps * eps {
-            gap_work(left, 16)?;
-            out.push((j, o.pos(k, near.t)));
+        if let PathSeg::Line(_) = s {
+            // A line comes near `p` once.
+            let near = s.nearest(p, 1e-9);
+            if near.distance_sq <= eps * eps {
+                gap_work(left, 16)?;
+                out.push((j, o.pos(k, near.t)));
+            }
+            continue;
+        }
+        // A curve is halved until each piece that comes within `eps` of `p` turns by less than a
+        // right angle, so that it passes `p` once, or within a few `eps` along it. Most curves
+        // need no split. Each split costs two units of `left`.
+        let c = s.to_cubic();
+        let mut pending = vec![(0.0, 1.0, 0)];
+        while let Some((t0, t1, depth)) = pending.pop() {
+            let piece = c.subsegment(t0..t1);
+            if depth > 0 && !boxes_meet(piece.bounding_box().inflate(eps, eps), at) {
+                continue;
+            }
+            let mid = 0.5 * (t0 + t1);
+            if depth < CONTACT_SPLITS && !gently_turning(piece) && t0 < mid && mid < t1 {
+                gap_work(left, 2)?;
+                pending.push((mid, t1, depth + 1));
+                pending.push((t0, mid, depth + 1));
+                continue;
+            }
+            let near = piece.nearest(p, 1e-9);
+            if near.distance_sq <= eps * eps {
+                gap_work(left, 16)?;
+                out.push((j, o.pos(k, t0 + near.t * (t1 - t0))));
+            }
         }
     }
     Ok(out)
+}
+
+/// How many times [`contacts`] halves a curve at most.
+const CONTACT_SPLITS: u32 = 16;
+
+/// Does the direction of `c` stay within 45 degrees of one direction from end to end? The
+/// directions of a cubic lie among those of the differences of its control points.
+fn gently_turning(c: kurbo::CubicBez) -> bool {
+    let d = [c.p1 - c.p0, c.p2 - c.p1, c.p3 - c.p2];
+    let unit: Vec<kurbo::Vec2> = d.iter().filter(|v| v.hypot2() > 0.0).map(|v| *v / v.hypot()).collect();
+    let mean = unit.iter().fold(kurbo::Vec2::ZERO, |a, &v| a + v);
+    if mean.hypot2() == 0.0 {
+        return unit.is_empty();
+    }
+    let mean = mean / mean.hypot();
+    unit.iter().all(|v| v.dot(mean) >= std::f64::consts::FRAC_1_SQRT_2)
 }

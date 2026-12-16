@@ -718,6 +718,65 @@ fn shape_builder_keeps_a_line_along_part_of_a_gap_bridge() {
     assert!(lines.iter().chain(&edges).chain(&lines_under).all(|p| p.key < s.len() as u64));
 }
 
+/// A curve that loops back past one end of a gap passes that end twice. The nearer pass reaches
+/// the other end only round the loop, and the second pass runs straight across, so the gap is
+/// closed.
+#[test]
+fn a_looping_curve_closes_a_gap_from_its_second_pass() {
+    use craft_geom::Anchor;
+    use kurbo::{ParamCurve, Vec2};
+    // 10 (t² - t + 3/16) (1, t) runs through the origin at t = 1/4 and t = 3/4, with a loop between.
+    let q = |t: f64| {
+        let w = 10.0 * (t * t - t + 3.0 / 16.0);
+        Point::new(w, w * t)
+    };
+    let (p0, p1, p2, p3) =
+        (Point::new(1.875, 0.0), Point::new(-35.0 / 24.0, 0.625), Point::new(-35.0 / 24.0, -25.0 / 12.0), Point::new(1.875, 1.875));
+    let curve = SubPath::new(vec![Anchor::with_handles(p0, p0, p1), Anchor::with_handles(p3, p2, p3)], false);
+    let near = |x: Point, y: Point| x.distance(y) < 1e-9;
+    assert!([0.0, 0.25, 0.5, 0.754, 1.0].iter().all(|&t| near(curve.segment(0).eval(t), q(t))), "the curve is q");
+    let (a, b) = (Point::new(1e-6, 0.0), q(0.754));
+    let along = (b - a).normalize();
+    let across = along.turn_90();
+    let triangle = |tip: Point, away: Vec2, key| {
+        let base = tip + away;
+        Shape::new(PathData::single(SubPath::polyline(&[tip, base + across * 0.3, base - across * 0.3], true)), FillRule::NonZero, key)
+    };
+    let tips = [triangle(a, -along, 0), triangle(b, along, 1)];
+    let close = |x: Point, y: Point| x.distance(y) < 1e-7;
+    let gaps = find_gaps(&tips, 0.05);
+    assert!(matches!(gaps.as_slice(), [[x, y]] if close(*x, a) && close(*y, b)), "without the curve, the tips have a gap: {gaps:?}");
+    let mut s = tips.to_vec();
+    s.push(Shape::new(PathData::single(curve), FillRule::NonZero, 2));
+    let gaps = find_gaps(&s, 0.05);
+    assert!(gaps.is_empty(), "the pass at t = 3/4 runs across the gap: {gaps:?}");
+}
+
+/// Matching the places where open paths meet the two ends of a gap costs one unit of work for
+/// each place at the first end whose path also meets the second end, however many places there
+/// are.
+#[test]
+fn gap_end_matching_costs_one_unit_per_place_on_a_shared_path() {
+    // 20,000 places at each end, each on a path of its own: no work and no match.
+    let from: Vec<(usize, f64)> = (0..20_000).map(|j| (j, 0.0)).collect();
+    let to: Vec<(usize, f64)> = (20_000..40_000).map(|j| (j, 0.0)).collect();
+    let mut left = 0;
+    assert_eq!(joined(&from, &to, 1.0, &mut left), Ok(false));
+    // 20,000 places at each end of one path, every pair farther apart than the reach.
+    let from: Vec<(usize, f64)> = (0..20_000u32).map(|k| (7, f64::from(k) * 10.0)).collect();
+    let to: Vec<(usize, f64)> = (0..20_000u32).rev().map(|k| (7, f64::from(k) * 10.0 + 5.0)).collect();
+    let mut left = 20_000;
+    assert_eq!(joined(&from, &to, 1.0, &mut left), Ok(false));
+    assert_eq!(left, 0, "one unit for each place at the first end");
+    let mut left = 19_999;
+    assert_eq!(joined(&from, &to, 1.0, &mut left), Err(TooManyPieces));
+    // A place within reach, after or before one at the first end, on the same path only.
+    for (to, found) in [((7, 12.5), true), ((7, 7.5), true), ((8, 10.0), false), ((7, 15.0), false)] {
+        let mut left = 20_000;
+        assert_eq!(joined(&from, &[to], 3.0, &mut left), Ok(found), "{to:?}");
+    }
+}
+
 #[test]
 fn closed_gap_detection_preserves_intersections_and_rejects_far_paths() {
     for shapes in [vec![circle(0.0, 0.0, 10.0, 0), circle(15.0, 0.0, 10.0, 1)], vec![circle(0.0, 0.0, 10.0, 0), circle(25.0, 0.0, 10.0, 1)]] {
