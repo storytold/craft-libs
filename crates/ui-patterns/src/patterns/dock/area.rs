@@ -2844,7 +2844,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         }
         let mut width = column.panels().map(|panel| scene.spec(panel).limits.min.x).fold(0.0_f32, f32::max);
         for group in &column.groups {
-            let named = named_by_window(&scene.config, column);
+            let named = named_by_window(scene.config, column);
             let look = Look { id: None, minimized: group.minimized, section: None, in_window: true, flyout: false, named };
             width = width.max(self.group(ui, body, &group.panels, group.active, look, GroupRun::Ideal)?);
         }
@@ -2914,7 +2914,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// The sum of the heights of `column`'s groups measured at `width` ([`GroupAt::Measure`]).
     fn measure_groups(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, column: &Column<P>, width: f32, in_window: bool) -> f32 {
         let mut height = 0.0;
-        let named = in_window && named_by_window(&self.scene.config, column);
+        let named = in_window && named_by_window(self.scene.config, column);
         for group in &column.groups {
             height += self.group_of(ui, body, group, GroupAt::Measure(width), (in_window, named), false).unwrap_or(0.0);
         }
@@ -3088,7 +3088,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let source_hint = |kind: &SourceKind<P>| host.borrow().source_hint(kind);
             let arrow = self.arrow_of(column);
             let column_id = placement_id.with("expanded column");
-            let named = in_window && named_by_window(&scene.config, column);
+            let named = in_window && named_by_window(scene.config, column);
             let show = |ui: &mut Ui, rect: Rect, scrolling: bool, pass: &mut Self| {
                 let shown = DockColumn::new(name.clone(), dock, column, &spec)
                     .id(column_id)
@@ -3359,7 +3359,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             if let Some(scale) = scale {
                 group = group.scale(scale);
             }
-            if named_by_window(&scene.config, &window.column) {
+            if named_by_window(scene.config, &window.column) {
                 group = group.titled();
             }
             // The host's focus or raise request brings the window that holds its panel to the front.
