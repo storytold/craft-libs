@@ -1302,3 +1302,18 @@ fn a_noun_before_a_verb_that_is_also_a_noun_keeps_its_article_without_a_function
         assert!(agreement(text, nb()).is_empty(), "{text:?}: {:?}", agreement(text, nb()));
     }
 }
+
+#[test]
+fn one_before_a_verb_and_a_row_of_adjectives_keep_their_article() {
+    // `en` is "one", `lukke` an infinitive whose participle looks like a neuter definite form.
+    assert!(agreement("Her kan en lukke døren.", nb()).is_empty());
+    for text in ["Det var en kort, men fin tur.", "Han kjøpte en dyr ny bil.", "Vi så en lys rød kveld."] {
+        assert!(agreement(text, nb()).is_empty(), "{text:?}: {:?}", agreement(text, nb()));
+    }
+}
+
+#[test]
+fn for_og_after_a_verb_joins_two_verbs() {
+    assert!(aa_og("Vi må lese for og lese mer.", nb()).is_empty());
+    assert!(!aa_og("Hun dro dit for og lese boka.", nb()).is_empty());
+}

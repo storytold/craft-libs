@@ -69,6 +69,10 @@ pub(super) fn adjective_position(text: &str, ws: &[(usize, usize)], i: usize, d:
     let content = |j: usize| word(j).is_some_and(|w| !FUNCTION_WORDS.contains(&w.to_lowercase().as_str()));
     let (Some(g), Some(n)) = (gap(i), word(i + 1)) else { return false };
     if g == ", " {
+        // `en kort, men fin tur`: `men` joins the adjectives like `og`.
+        if n == "men" {
+            return gap(i + 1) == Some(" ") && content(i + 2);
+        }
         return content(i + 1);
     }
     if g != " " {
@@ -161,8 +165,23 @@ fn articles(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, d: &
         if adjective_position(text, ws, k + 1, d) {
             continue;
         }
+        // `en dyr ny bil`, `en lys rød kveld`: a noun-adjective with another plain word after it
+        // is one of a row of adjectives.
+        let more_follows = ws.get(k + 2).is_some_and(|(s, e)| {
+            text.get(*b1..*s) == Some(" ") && text.get(*s..*e).is_some_and(|n| n.chars().all(char::is_lowercase) && !FUNCTION_WORDS.contains(&n))
+        });
+        if more_follows && ADJECTIVE_PAIRS.iter().any(|(c, n)| *c == w1 || *n == w1) {
+            continue;
+        }
         let article = w0.to_lowercase();
         if !is_indefinite_article(&article, v) {
+            continue;
+        }
+        // `Her kan en hente det`, `Når ein skriv ein tekst`: `en`/`ein` is "one", and `w1` a verb,
+        // an infinitive or a bare stem, that only looks like a neuter noun by its participle.
+        let verb =
+            super::infinitive::is_verb_infinitive(w1, v, d) || (!w1.ends_with('e') && super::infinitive::is_verb_infinitive(&format!("{w1}e"), v, d));
+        if matches!(article.as_str(), "en" | "ein") && verb {
             continue;
         }
         let Some(g) = gender(w1, d) else { continue };

@@ -311,6 +311,16 @@ fn aa_before_infinitive(text: &str, ws: &[(usize, usize)], v: Variety, lang: Pro
         {
             continue;
         }
+        // `jobbe for og lese`: after a verb, `for` and `og` join two verbs (work for and read), not a
+        // purpose slip.
+        if matches!(lower0.as_str(), "for" | "uten" | "utan")
+            && before.is_some_and(|b| {
+                let b = b.to_lowercase();
+                is_verb_infinitive(&b, v, d) || SHORT_INFINITIVES.contains(&b.as_str()) || TAKES_INFINITIVE.contains(&b.as_str())
+            })
+        {
+            continue;
+        }
         // `så fort som mulig og hente`: after `som` the adjective closes a comparison, and `og`
         // joins the next clause.
         if adjective && before.is_some_and(|b| b.eq_ignore_ascii_case("som")) {

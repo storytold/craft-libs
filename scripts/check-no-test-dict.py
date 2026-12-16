@@ -91,7 +91,7 @@ def main():
     for entry in dic.group(1).splitlines():
         word, _, flags = entry.partition("/")
         for f in flags:
-            if (f in "AB" and word.endswith("e")) or (f in "CD" and not word.endswith("e")):
+            if (f in "ABE" and word.endswith("e")) or (f in "CD" and not word.endswith("e")):
                 print(f"noun {word}: flag {f} does not fit a word ending in {word[-1]!r}")
                 bad += 1
     try:
