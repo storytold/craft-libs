@@ -21,7 +21,7 @@ use craft_ui::text::{NumberField, RangeAlert};
 use craft_ui::value_drag::AngleDial;
 use egui::Ui;
 
-use super::blending::BlendingOp;
+use super::blending::{BlendingOp, settle_unlisted, with_current};
 use super::contour::{ContourAction, ContourField, ContourKey, ContourRequest, ContourSampler, contour_source};
 use super::labels::LayerStyleWords;
 use crate::layer_style::{
@@ -95,7 +95,7 @@ pub(super) struct PageOutput {
     pub contour_action: Option<ContourAction>,
     /// A click on a contour field's thumbnail: the key `"{instance id}/{parameter key}"` and the contour.
     pub edit_contour: Option<ContourRequest>,
-    /// Make Default: the page's shown values (the defaults under the instance's).
+    /// Make Default: the page's shown values (the defaults under the instance's), with Custom for a Method the instance lacks.
     pub make_default: Option<StyleParams>,
     /// Reset to Default was pressed.
     pub reset_to_default: bool,
@@ -114,12 +114,15 @@ pub(super) struct PageOutput {
 /// - `Angle`: an `AngleDial` beside a number field, −180..=180; with the instance's `useGlobalLight` on its edits go to
 ///   the shared light angle.
 /// - `Color`: a `Swatch`; a click or Space reports `pick_color`.
-/// - `Blend`: a `Select` over `blend_modes`; a value missing from the list shows as its key.
+/// - `Blend`: a `Select` over `blend_modes`; a value missing from the list shows as its key. The mode under the
+///   pointer in the open list is proposed (an `Update`), as the keys' lead is, and closing the list without a pick
+///   cancels it.
 /// - `Choice`: a `Select` over the options; a missing value shows the first.
 /// - `Gradient`: a `GradientEditor` under a `Select` of the host's gradient presets (none without presets), with Custom
 ///   first while the stops match no preset; a pick is one edit of the stops, an editor click on a stop's colour reports
 ///   `pick_color` keyed `"{instance id}/{parameter key}/{stop index}"`.
-/// - `GradientMethod`: Smooth, Perceptual, Linear, Classic, with Custom first while the value names none of them.
+/// - `GradientMethod`: Perceptual, Linear, Classic, Smooth, with Custom first while the value names none of them (an
+///   imported gradient without a method, kept as it is until one is picked).
 /// - `Pattern`: a `PresetPicker` over `patterns`; an empty value shows the first pattern and reports it as
 ///   `fill_default`, not as an edit.
 /// - `Contour`: a [`ContourField`] with the Anti-aliased check of the field's `anti_alias` key.
@@ -159,11 +162,23 @@ pub(super) fn effect_page(ui: &mut Ui, input: &PageInput<'_>) -> PageOutput {
                 out.reset_to_default = true;
             }
             if clicked(&Button::new(input.words.make_default.clone()).id_salt("make").show(ui)) {
-                out.make_default = Some(shown.clone());
+                out.make_default = Some(made_default(input, &shown));
             }
         });
     });
     out
+}
+
+/// The values Make Default saves: the page's shown values, except that a Method field the instance holds no value for
+/// saves the Custom it shows (the field reads the instance's own value), not the spec's default method under it.
+fn made_default(input: &PageInput<'_>, shown: &StyleParams) -> StyleParams {
+    let mut made = shown.clone();
+    for field in &input.spec.fields {
+        if matches!(field.kind, FieldKind::GradientMethod) && input.instance.params.get(&field.key).is_none() {
+            made.set(field.key.to_string(), StyleValue::Text("custom".to_owned()));
+        }
+    }
+    made
 }
 
 /// The label of `field`: the installed word for a built-in key, else the spec's own.
@@ -188,6 +203,11 @@ fn text_of(value: Option<&StyleValue>) -> Option<&str> {
 
 /// A `Select` over `entries` inside a field named `label`; its edit.
 fn pick(ui: &mut Ui, salt: &str, label: &Label, current: &str, entries: &[Entry<String>]) -> Option<EditResponse<String>> {
+    pick_with(ui, salt, label, current, entries)
+}
+
+/// [`pick`], with the row under the pointer in the open list proposed as the value when `preview` is on.
+fn pick_with(ui: &mut Ui, salt: &str, label: &Label, current: &str, entries: &[Entry<String>]) -> Option<EditResponse<String>> {
     Field::new(label.clone()).id_salt(salt).show(ui, |ui, _| Select::new(label.clone(), Bind::given(current.to_owned()), entries).show(ui)).inner
 }
 
@@ -259,12 +279,22 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
         }
         FieldKind::Blend => {
             let current = text_of(shown.get(key)).unwrap_or("Normal");
-            let mut entries = input.blend_modes.to_vec();
-            if !entries.iter().any(|entry| entry.value().is_some_and(|value| value == current)) {
-                entries.push(Entry::new(current.to_owned(), current.to_owned()));
-            }
             // The wheel over the dropdown steps the mode without a click first, as Photoshop's does.
-            let picked = with_env(ui, |scope| scope.wheel = Some(WheelScope::Free), |ui| pick(ui, key, &label, current, &entries));
+            let picked = with_env(
+                ui,
+                |scope| scope.wheel = Some(WheelScope::Free),
+                |ui| {
+                    Field::new(label.clone())
+                        .id_salt(key)
+                        .show(ui, |ui, cx| {
+                            let entries = with_current(ui, cx, input.blend_modes, current);
+                            let response = Select::new(label.clone(), Bind::given(current.to_owned()), &entries).preview().show(ui);
+                            settle_unlisted(cx, &response);
+                            response
+                        })
+                        .inner
+                },
+            );
             if let Some(response) = picked {
                 push_edit(&mut out.edit, style_edit(&response, input.style, |v| param(StyleValue::Text(v.clone()))));
             }
@@ -322,14 +352,15 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
             }
         }
         FieldKind::GradientMethod => {
-            const METHODS: [&str; 4] = ["smooth", "perceptual", "linear", "classic"];
-            let stored = text_of(shown.get(key)).unwrap_or("custom");
+            const METHODS: [&str; 4] = ["perceptual", "linear", "classic", "smooth"];
+            // The instance's own value, not the default under it: an overlay without a method keeps Custom.
+            let stored = text_of(input.instance.params.get(key)).unwrap_or("custom");
             let current = if METHODS.contains(&stored) { stored } else { "custom" };
             let mut entries = Vec::new();
             if current == "custom" {
                 entries.push(Entry::new("custom".to_owned(), words.custom.clone()));
             }
-            for (value, text) in METHODS.into_iter().zip([&words.smooth, &words.perceptual, &words.linear, &words.classic]) {
+            for (value, text) in METHODS.into_iter().zip([&words.perceptual, &words.linear, &words.classic, &words.smooth]) {
                 entries.push(Entry::new(value.to_owned(), text.clone()));
             }
             if let Some(response) = pick(ui, key, &label, current, &entries) {

@@ -109,6 +109,20 @@ fn resolution_per_inch(unit: UnitKind) -> Option<f64> {
     }
 }
 
+/// The width or height the user typed last in a [`LinkedSize`], while the size it made stands: what a recorded step
+/// keeps of an edit, so that played on an image of another size it does what the user asked for, not the size this
+/// image got (a width alone keeps the other image's proportions, a percentage scales it by that much).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct TypedSide {
+    /// Whether the width was typed; else the height.
+    pub width: bool,
+    /// The value as typed, in `unit` (the change in size, in a relative size).
+    pub value: f64,
+    /// The unit it was typed in: the shared unit, or Columns for a width in columns.
+    pub unit: UnitKind,
+}
+
 /// A value typed in a width or height field, with the state it produced.
 #[derive(Clone, Debug, PartialEq)]
 struct Typed {
@@ -118,6 +132,8 @@ struct Typed {
     relative: bool,
     size: PixelSize,
     ppi: f64,
+    /// Whether the lock linked the sides (`sides_scale_together`) when it was typed.
+    together: bool,
 }
 
 /// The width, height and resolution of Image Size, Canvas Size, export and Save for Web, linked so that a change in
@@ -357,6 +373,24 @@ impl LinkedSize {
         self.ppi
     }
 
+    /// The width or height typed last, while the pixel size it made stands and its field still shows the unit it was
+    /// typed in. A value typed in a physical unit also needs the resolution it was typed at; one in pixels or percent
+    /// stands through a resolution change, which leaves the pixels. `None` once another field, the unit, Resample or
+    /// Reset changed the size since.
+    ///
+    /// A dialog reports it beside [`is_linked`](Self::is_linked), so it is also `None` while the lock is not as it was
+    /// when the value was typed: a width typed with the sides apart left the height, and reported as a linked width
+    /// it would scale the height too.
+    pub fn typed(&self) -> Option<TypedSide> {
+        let typed = self.typed.as_ref()?;
+        let stands = typed.unit == self.side_unit(typed.side)
+            && typed.relative == self.relative
+            && typed.size == self.current
+            && typed.together == self.sides_scale_together()
+            && (is_pixel_unit(typed.unit) || typed.ppi == self.ppi);
+        stands.then_some(TypedSide { width: typed.side == Side::Width, value: typed.value, unit: typed.unit })
+    }
+
     /// Puts back the opening size and resolution.
     pub fn reset(&mut self) {
         self.current = self.original;
@@ -532,32 +566,44 @@ impl LinkedSize {
             return;
         }
         let pixels = if self.relative { original + pixels } else { pixels };
-        self.scale(side, pixels);
-        self.remember(side, value);
+        if self.scale(side, pixels) {
+            self.remember(side, value);
+        }
     }
 
+    /// Keeps what was typed to show and report it back, unless `value` is outside the side's range: the size was then
+    /// clamped, and the value no longer describes it.
     fn remember(&mut self, side: Side, value: f64) {
-        self.typed = Some(Typed { side, value, unit: self.side_unit(side), relative: self.relative, size: self.current, ppi: self.ppi });
+        if !self.range(side).contains(&value) {
+            return;
+        }
+        let (unit, together) = (self.side_unit(side), self.sides_scale_together());
+        self.typed = Some(Typed { side, value, unit, relative: self.relative, size: self.current, ppi: self.ppi, together });
     }
 
-    /// Sets one side in pixels, scaling the other by the opening ratio when locked.
-    fn scale(&mut self, side: Side, pixels: f64) {
+    /// Sets one side in pixels, scaling the other by the opening ratio when locked. Returns whether the other side
+    /// came out as scaled: `false` when it was clamped to the limits, so the typed side no longer describes the size.
+    fn scale(&mut self, side: Side, pixels: f64) -> bool {
         let (original_width, original_height) = (f64::from(self.original.width.max(1)), f64::from(self.original.height.max(1)));
-        match side {
+        let together = self.sides_scale_together();
+        let scaled = match side {
             Side::Width => {
                 self.current.width = clamp_pixels(pixels, self.current.width);
-                if self.sides_scale_together() {
-                    let scaled = f64::from(self.current.width) * original_height / original_width;
+                let scaled = f64::from(self.current.width) * original_height / original_width;
+                if together {
                     self.current.height = clamp_pixels(scaled, self.current.height);
                 }
+                scaled
             }
             Side::Height => {
                 self.current.height = clamp_pixels(pixels, self.current.height);
-                if self.sides_scale_together() {
-                    let scaled = f64::from(self.current.height) * original_width / original_height;
+                let scaled = f64::from(self.current.height) * original_width / original_height;
+                if together {
                     self.current.width = clamp_pixels(scaled, self.current.width);
                 }
+                scaled
             }
-        }
+        };
+        !together || (1.0..=MAX_DOCUMENT_SIDE).contains(&scaled.round())
     }
 }

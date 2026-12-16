@@ -2035,6 +2035,165 @@ fn swatches_outside_every_group_show_without_a_header() {
     assert!(headings.iter().any(|name| name.starts_with("Other")), "a named group keeps its header: {headings:?}");
 }
 
+#[trial]
+fn a_swatches_folder_picks_its_group_and_opens_only_that_groups_rows() {
+    use craft_ui::patterns::presets::{PresetEvent, PresetView};
+
+    for view in [PresetView::Grid, PresetView::List] {
+        let entry = |name: &str| SwatchEntry::new(name.to_owned(), SwatchColor::Rgb([1.0, 0.0, 0.0]));
+        let groups = vec![
+            SwatchGroup { name: String::new(), entries: vec![entry("Root Red")] },
+            SwatchGroup { name: "First".to_owned(), entries: vec![entry("Inside Red")] },
+            SwatchGroup { name: "Second".to_owned(), entries: vec![entry("Other Red")] },
+        ];
+        let mut state = SwatchesState::default();
+        state.browser.view = view;
+        let open = Rc::new(Cell::new(false));
+        let picked = Rc::new(RefCell::new(Vec::new()));
+        let (scope, events) = (Rc::clone(&open), Rc::clone(&picked));
+        let mut fixture = Fixture::new(move |ui| {
+            let out = SwatchesPanel::new(&groups, Bind::bound(&mut state), RED).folder_navigation(scope.get().then_some("First")).show(ui);
+            for event in out.events {
+                match event {
+                    PresetEvent::Select { key: SwatchKey::Group(name), .. } | PresetEvent::Activate { key: SwatchKey::Group(name), .. } => {
+                        scope.set(name == "First");
+                        events.borrow_mut().push(name);
+                    }
+                    _ => {}
+                }
+            }
+        });
+        fixture.room(Vec2::new(320.0, 400.0)).settle();
+        assert!(fixture.by_label("Root Red, #ff0000").is_some(), "{view:?}: the root swatch shows");
+        assert!(fixture.by_label("Inside Red, #ff0000").is_none(), "{view:?}: the folder's swatches stay hidden");
+        let first = fixture.by_label("First, 1 preset").expect("a named, selectable folder with its count");
+        if view == PresetView::Grid {
+            fixture.click(&first).settle();
+        } else {
+            fixture.access(AccessActionKind::Focus, &first).key(Key::Enter, Modifiers::NONE).settle();
+        }
+        assert_eq!(*picked.borrow(), ["First"], "{view:?}: opening reports the group key once");
+        assert!(fixture.by_label("Inside Red, #ff0000").is_some(), "{view:?}: the opened folder shows its swatches");
+        assert!(fixture.by_label("Root Red, #ff0000").is_none() && fixture.by_label("Other Red, #ff0000").is_none());
+    }
+}
+
+#[trial]
+fn a_swatch_dropped_on_a_folder_reaches_the_host_as_an_onto_drop() {
+    use craft_ui::contract::{DropAt, DropPlace, ListDrag};
+    use craft_ui::patterns::presets::{PresetEvent, PresetView};
+
+    #[derive(Clone)]
+    struct DraggedSwatch(String);
+
+    for view in [PresetView::Grid, PresetView::List] {
+        let red = SwatchEntry::new("Red", SwatchColor::Rgb([1.0, 0.0, 0.0]));
+        let groups = vec![SwatchGroup { name: String::new(), entries: vec![red] }, SwatchGroup { name: "Basics".to_owned(), entries: Vec::new() }];
+        let mut state = SwatchesState::default();
+        state.browser.view = view;
+        let received = Rc::new(RefCell::new(Vec::new()));
+        let drops = Rc::clone(&received);
+        let mut fixture = Fixture::new(move |ui| {
+            let out = SwatchesPanel::new(&groups, Bind::bound(&mut state), RED)
+                .folder_navigation(None)
+                .drag_payload(|drag: &ListDrag<SwatchKey>| match &drag.grabbed {
+                    SwatchKey::Swatch(name) => Some(DraggedSwatch(name.clone())),
+                    _ => None,
+                })
+                .takes_drop::<DraggedSwatch>(DropPlace::Onto, |_, at| matches!(at, DropAt::Onto(SwatchKey::Group(_))))
+                .show(ui);
+            for event in out.events {
+                if let PresetEvent::Dropped { at: DropAt::Onto(SwatchKey::Group(group)), payload, .. } = event
+                    && let Some(swatch) = payload.get::<DraggedSwatch>()
+                {
+                    drops.borrow_mut().push((swatch.0.clone(), group));
+                }
+            }
+        });
+        fixture.room(Vec2::new(480.0, 400.0)).settle();
+        let red = fixture.by_label("Red, #ff0000").expect("the root swatch");
+        let folder = fixture.by_label("Basics, 0 presets").expect("the foldout's target");
+        fixture.drag(&red, folder.center() - red.center()).settle();
+        assert_eq!(*received.borrow(), [("Red".to_owned(), "Basics".to_owned())], "{view:?}: a folder accepts the swatch");
+    }
+}
+
+#[trial]
+fn a_swatches_folder_footer_deletes_only_rows_in_the_current_group() {
+    use craft_ui::contract::SelectMode;
+    use craft_ui::patterns::presets::{PresetEvent, PresetView};
+
+    let groups = [SwatchGroup { name: "Basics".to_owned(), entries: vec![SwatchEntry::new("Red", SwatchColor::Rgb([1.0, 0.0, 0.0]))] }];
+    let mut state = SwatchesState::default();
+    state.browser.view = PresetView::List;
+    let open = Rc::new(Cell::new(false));
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let (scope, reported) = (Rc::clone(&open), Rc::clone(&edits));
+    let mut fixture = Fixture::new(move |ui| {
+        let out = SwatchesPanel::new(&groups, Bind::bound(&mut state), RED)
+            .select(SelectMode::Multi)
+            .folder_navigation(scope.get().then_some("Basics"))
+            .show(ui);
+        if out.events.iter().any(|event| matches!(event, PresetEvent::Select { key: SwatchKey::Group(name), .. } if name == "Basics")) {
+            scope.set(true);
+        }
+        reported.borrow_mut().extend(out.edits);
+    });
+    fixture.room(Vec2::new(480.0, 400.0)).settle();
+    let group = fixture.by_label("Basics, 1 preset").expect("the folder");
+    fixture.click(&group).settle();
+    let delete = fixture.by_label("Delete").expect("the delete footer button");
+    let red = fixture.by_label("Red, #ff0000").expect("the opened folder's swatch");
+    assert!(fixture.tree().is_disabled_key(delete.node), "the folder itself is outside the current view");
+    fixture.click(&delete).settle();
+    assert!(edits.borrow().is_empty(), "clicking a disabled Delete emits no edit");
+
+    fixture.hold(Modifiers::COMMAND).click(&red).hold(Modifiers::NONE).settle();
+    let delete = fixture.by_label("Delete").expect("the enabled delete footer button");
+    assert!(!fixture.tree().is_disabled_key(delete.node));
+    fixture.click(&delete).settle();
+    assert_eq!(*edits.borrow(), [SwatchEdit::delete("Red".to_owned())]);
+}
+
+#[trial]
+fn a_swatches_folder_drag_reports_the_same_move_in_events_and_edits() {
+    use craft_ui::patterns::presets::{PresetEvent, PresetView};
+
+    let group = |name: &str, swatches: &[&str]| SwatchGroup {
+        name: name.to_owned(),
+        entries: swatches.iter().map(|swatch| SwatchEntry::new(*swatch, SwatchColor::Gray(0.5))).collect(),
+    };
+    let groups = vec![group("A", &["A1", "A2"]), group("B", &["B1"]), group("C", &["C1"]), group("D", &["D1"])];
+    let shown = groups.clone();
+    let mut state = SwatchesState::default();
+    state.browser.view = PresetView::List;
+    let actions = Rc::new(RefCell::new((Vec::new(), Vec::new())));
+    let seen = Rc::clone(&actions);
+    let mut fixture = Fixture::new(move |ui| {
+        let out = SwatchesPanel::new(&shown, Bind::bound(&mut state), RED).folder_navigation(None).show(ui);
+        let mut seen = seen.borrow_mut();
+        seen.0.extend(out.edits);
+        seen.1.extend(out.events.into_iter().filter_map(|event| match event {
+            PresetEvent::Reorder(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) => Some(after),
+            _ => None,
+        }));
+    });
+    fixture.room(Vec2::new(320.0, 400.0)).settle();
+    let from = fixture.by_label("D, 1 preset").expect("the D folder");
+    let c = fixture.by_label("C, 1 preset").expect("the C folder");
+    let to = egui::pos2(c.center().x, c.rect.top() + 1.0);
+    fixture.drag(&from, to - from.center()).settle();
+
+    let (edits, events) = &*actions.borrow();
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    assert_eq!(events.len(), 1, "{events:?}");
+    let mut via_edits = SwatchLibrary::new(groups);
+    let mut via_events = via_edits.clone();
+    assert!(via_edits.apply(&edits[0]) && via_events.apply_reorder(&events[0]));
+    assert_eq!(via_edits, via_events);
+    assert_eq!(via_events.groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["A", "B", "D", "C"]);
+}
+
 /// Tb-8 (5): a click uses any swatch, as production applied every one: a colour swatch reports its colour, and a
 /// gradient, pattern or None swatch reports where it is with no colour, for the host to apply its paint. The panel
 /// reported only colour swatches.

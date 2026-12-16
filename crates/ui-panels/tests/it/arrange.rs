@@ -81,30 +81,35 @@ fn an_n_up_entry_greys_until_its_cells_can_be_filled() {
     all_on(&six, &BIG_UP, "six documents", &six);
 }
 
-/// Four and five documents were not measured for 4-up and 6-up, so they keep the state those entries had: enabled.
+/// 4-up and 6-up count document windows, one per document here: four and five documents enable 4-up only, 6-up waits
+/// for the sixth.
 #[trial]
-fn four_and_five_documents_keep_four_up_and_six_up_enabled() {
+fn four_and_five_documents_enable_four_up_but_not_six_up() {
     for documents in [4_usize, 5] {
         let state = enabled_commands(documents, 1, 0);
-        all_on(&state, &BIG_UP, &format!("{documents} documents (not measured, kept as today)"), &state);
+        all_on(&state, &[ArrangeCommands::FourUp], &format!("{documents} documents"), &state);
+        all_off(&state, &[ArrangeCommands::SixUp], &format!("{documents} documents"), &state);
     }
 }
 
-/// Consolidate All to Tabs and the Match entries work from one document; Cascade waits for a floating document
-/// window, and Match Rotation keeps its rule of two documents.
+/// Consolidate All to Tabs and every Match entry, Match Rotation included, work from one document; Cascade waits for
+/// a floating document window.
 #[trial]
-fn one_tabbed_document_greys_only_cascade_and_match_rotation() {
+fn one_tabbed_document_greys_only_cascade() {
     let one = enabled_commands(1, 1, 0);
     all_on(
         &one,
-        &[ArrangeCommands::ConsolidateAllToTabs, ArrangeCommands::MatchZoom, ArrangeCommands::MatchLocation, ArrangeCommands::MatchAll],
+        &[
+            ArrangeCommands::ConsolidateAllToTabs,
+            ArrangeCommands::MatchZoom,
+            ArrangeCommands::MatchLocation,
+            ArrangeCommands::MatchRotation,
+            ArrangeCommands::MatchAll,
+        ],
         "one tabbed document",
         &one,
     );
     all_off(&one, &[ArrangeCommands::Cascade], "one tabbed document", &one);
-    all_off(&one, &[ArrangeCommands::MatchRotation], "one tabbed document (not measured, kept as today)", &one);
-    let two = enabled_commands(2, 1, 0);
-    all_on(&two, &[ArrangeCommands::MatchRotation], "two documents (not measured, kept as today)", &two);
 
     let floated = enabled_commands(1, 0, 1);
     all_on(&floated, &[ArrangeCommands::Cascade, ArrangeCommands::ConsolidateAllToTabs], "one floating document window", &floated);

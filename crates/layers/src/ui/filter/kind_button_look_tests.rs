@@ -92,7 +92,15 @@ fn filter_slots_touch_and_release_outside_cancels_for_kind_and_smart_objects() {
             FilterBy::Kind,
             vec![PIXEL, "Filter for adjustment layers", "Filter for type layers", "Filter for shape layers", "Filter for smart objects"],
         ),
-        (FilterBy::SmartObject, vec![LINKED, "Filter for linked smart objects that are missing", "Filter for embedded smart objects"]),
+        (
+            FilterBy::SmartObject,
+            vec![
+                LINKED,
+                "Filter for linked smart objects that are out of date",
+                "Filter for linked smart objects that are missing",
+                "Filter for embedded smart objects",
+            ],
+        ),
     ] {
         let (mut fixture, filter) = rig(Mode::Dark, by);
         let slots: Vec<_> = names.iter().map(|name| fixture.by_label(name).expect("filter slot").rect).collect();
@@ -100,6 +108,9 @@ fn filter_slots_touch_and_release_outside_cancels_for_kind_and_smart_objects() {
             let [left, right] = pair else { unreachable!("windows of two") };
             assert!((right.left() - left.right()).abs() < 0.1, "adjacent filter slots touch");
             assert_eq!(left.size(), right.size(), "slots retain one pitch");
+        }
+        for slot in &slots {
+            assert!(slot.width() >= 24.0 && slot.height() >= 24.0, "a touching slot is at least the 24 x 24 minimum target: {slot:?}");
         }
         let first = slots.first().expect("at least one slot");
         let outside = Pos2::new(700.0, 500.0);
