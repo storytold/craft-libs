@@ -421,7 +421,9 @@ impl StackDialog for HostedLayerStyle {
                     *facts = craft_ui::contract::Outcome::story_facts(&out);
                 }
                 out.apply_view(draft);
-                if let Some(style) = out.edit.value() {
+                // The style the edits leave: a Cancel (Escape in an open list, or during a drag) carries no value but
+                // restores the one from before its gesture, which a preview had replaced in the draft.
+                if let Some(style) = out.edit.landed() {
                     draft.style = style.clone();
                 }
                 if let Some((mut alert, field)) = out.range_alert.take() {

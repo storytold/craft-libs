@@ -32,7 +32,9 @@ pub struct LayerStyleOutput {
     /// The dialog's response.
     pub response: Response,
     /// The style after this pass's change: a slider drag is a gesture (`Begin`, `Update`…, `Commit`, Esc `Cancel`); a
-    /// check, select or an instance added, removed or turned on or off is a `Set`. Only style changes are edits, so a
+    /// check, select or an instance added, removed or turned on or off is a `Set`; an open Blend Mode list is a gesture
+    /// over the rows the keys or the pointer reach, which Escape cancels. The host keeps [`EditEvents::landed`], which
+    /// includes the style a `Cancel` restores. Only style changes are edits, so a
     /// page switch never reaches the host's history. The host keeps the value and previews it while the draft's
     /// `preview` is on; everything stays inside the dialog's outer gesture, and OK makes the one "Layer Style" history
     /// step.
@@ -116,7 +118,7 @@ impl LayerStyleOutput {
 /// ```ignore
 /// let out = LayerStyleDialog::new("Layer Style", &draft, &channels).show(ui);
 /// out.apply_view(&mut draft);
-/// if let Some(value) = out.edit.value() {
+/// if let Some(value) = out.edit.landed() {
 ///     draft.style = value.clone(); // and re-render the preview when `draft.render_hash()` changed
 /// }
 /// ```

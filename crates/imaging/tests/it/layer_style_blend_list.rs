@@ -3,13 +3,13 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use craft_imaging::layer_style::{EffectId, EffectInstance, EffectKind, LayerStyle, LayerStyleDraft, LayerStylePage, StyleParams};
+use craft_imaging::layer_style::{EffectId, EffectInstance, EffectKind, LayerStyle, LayerStyleDraft, LayerStylePage, StyleParams, StyleValue};
 use craft_imaging::ui::layer_style::HostedLayerStyle;
 use craft_ui::contract::{Entry, Role};
 use craft_ui::dialog::{DialogHost, DialogResult};
 use craft_ui::testing::access::name;
-use craft_ui::testing::{Fixture, Target, trial};
-use egui::Vec2;
+use craft_ui::testing::{Fixture, Target, pointer, trial};
+use egui::{Key, Modifiers, Vec2};
 
 fn mode(label: &str) -> Entry<String> {
     Entry::new(label.to_owned(), label.to_owned())
@@ -98,4 +98,70 @@ fn switching_pages_keeps_the_dialog_size() {
     }
     let page = host.borrow().get::<HostedLayerStyle>().map(|dialog| dialog.draft().page);
     assert_eq!(page, Some(LayerStylePage::Blending), "the clicks switched pages");
+}
+
+/// The blend mode `page` shows in `style`: the Blending Options mode, or the Color Overlay's, whose spec default is
+/// Normal.
+fn blend_in(style: &LayerStyle, page: LayerStylePage) -> String {
+    match page {
+        LayerStylePage::Effect(id) => match style.effect(id).and_then(|effect| effect.params.get("blend")) {
+            Some(StyleValue::Text(mode)) => mode.clone(),
+            _ => "Normal".to_owned(),
+        },
+        _ => style.blending.blend.clone(),
+    }
+}
+
+/// The blend mode `page` shows in the open dialog's draft, which the host previews from.
+fn drafted(host: &Rc<RefCell<DialogHost>>, page: LayerStylePage) -> String {
+    let style = host.borrow().get::<HostedLayerStyle>().map(|dialog| dialog.draft().style.clone()).expect("the dialog stays open");
+    blend_in(&style, page)
+}
+
+const PAGES: [LayerStylePage; 2] = [LayerStylePage::Blending, LayerStylePage::Effect(EffectId(1))];
+
+/// In the Blending Options and an effect's Blend Mode lists, the mode under the pointer goes into the draft the host
+/// previews from, before a pick, as the Layers panel's list does. Escape closes the list and puts the mode from before
+/// it opened back in the draft; a click keeps the hovered mode, and OK answers with it.
+#[trial]
+fn the_hovered_blend_mode_previews_escape_puts_it_back_and_a_click_keeps_it() {
+    for page in PAGES {
+        let (mut fixture, host) = fixture(dialog(page, "Normal"));
+        open_modes(&mut fixture);
+        let multiply = option(&fixture, "Multiply").expect("the list offers Multiply");
+        fixture.frame(vec![pointer::moved(multiply.center())]).settle();
+        assert_eq!(drafted(&host, page), "Multiply", "hovering Multiply previews it on {page:?}");
+        assert!(option(&fixture, "Normal").is_some(), "the hover leaves the list open on {page:?}");
+
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert!(option(&fixture, "Multiply").is_none(), "Escape closes the list on {page:?}");
+        assert_eq!(drafted(&host, page), "Normal", "and puts the mode from before the list back on {page:?}");
+
+        open_modes(&mut fixture);
+        let multiply = option(&fixture, "Multiply").expect("the list offers Multiply again");
+        fixture.frame(vec![pointer::moved(multiply.center())]).settle();
+        fixture.click(&multiply).settle();
+        assert!(option(&fixture, "Normal").is_none(), "the click closes the list on {page:?}");
+        assert_eq!(drafted(&host, page), "Multiply", "a click keeps the hovered mode on {page:?}");
+
+        let ok = fixture.by_label("OK").expect("the OK button");
+        fixture.click(&ok).idle(4);
+        let result = host.borrow_mut().take::<HostedLayerStyle>().and_then(DialogResult::ok).expect("the dialog returns the style");
+        assert_eq!(blend_in(&result, page), "Multiply", "OK answers with the picked mode on {page:?}");
+    }
+}
+
+/// The arrow keys in an open Blend Mode list propose the row they reach, and Escape puts the mode from before the list
+/// back in the draft: the Cancel that ends the list's gesture carries no new value, only the one it restores.
+#[trial]
+fn escape_after_the_arrow_keys_puts_the_blend_mode_back() {
+    for page in PAGES {
+        let (mut fixture, host) = fixture(dialog(page, "Normal"));
+        open_modes(&mut fixture);
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        assert_eq!(drafted(&host, page), "Multiply", "Down previews the next mode on {page:?}");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert!(option(&fixture, "Multiply").is_none(), "Escape closes the list on {page:?}");
+        assert_eq!(drafted(&host, page), "Normal", "and puts Normal back on {page:?}");
+    }
 }
