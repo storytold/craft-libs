@@ -316,6 +316,27 @@ fn binary_export_reopens_named_diffuse_normal_and_emissive_images() {
     assert!(matches!(write_scene_binary(&source, &limits), Err(Error::Malformed(s)) if s.contains("Second panel") && s.contains("EmissiveColor")));
 }
 
+#[test]
+fn binary_export_rejects_conflicting_bytes_at_one_texture_uri() {
+    let mut scene = polygon_export_scene();
+    // These original synthetic payloads stand in for external image bytes.
+    scene.images = vec![
+        Image { uri: Some("maps/panel.png".into()), ..Image::default() },
+        Image { uri: Some("./maps/panel.png".into()), data: Some(vec![1]), ..Image::default() },
+        Image { uri: Some("maps/panel.png".into()), data: Some(vec![2]), ..Image::default() },
+    ];
+    scene.materials[1].base_color_texture = Some(TextureRef { image: 0, ..TextureRef::default() });
+    scene.materials[1].normal_texture = Some(TextureRef { image: 1, ..TextureRef::default() });
+    scene.materials[1].emissive_texture = Some(TextureRef { image: 2, ..TextureRef::default() });
+    let limits = Limits::default();
+    assert!(matches!(write_scene_binary(&scene, &limits), Err(Error::Malformed(e)) if e.contains("maps/panel.png")));
+
+    scene.images[2].data = scene.images[1].data.clone();
+    assert!(write_scene_binary(&scene, &limits).is_ok());
+    scene.images[2].data = None;
+    assert!(write_scene_binary(&scene, &limits).is_ok());
+}
+
 fn within(bytes: &[u8], max_data_bytes: usize) -> crate::Result<Scene> {
     read(bytes, &Limits { max_data_bytes, ..Limits::default() }, &mut no_external)
 }
@@ -682,8 +703,8 @@ fn compatible_uv_layers_share_the_mesh_budget() {
     assert_eq!(mesh.uv_sets.len(), 2);
 
     let values = value_bytes(&document(bytes).records).unwrap();
-    let one_uv_layer = mesh.uv_sets[0].len() * std::mem::size_of::<[f32; 2]>();
-    assert!(matches!(within(bytes, values + one_uv_layer), Err(Error::TooLarge(e)) if e.contains("mesh UV layers")));
+    let coordinate_bytes = mesh.uv_sets.iter().flatten().count() * std::mem::size_of::<[f32; 2]>();
+    assert!(matches!(within(bytes, values + coordinate_bytes), Err(Error::TooLarge(e)) if e.contains("mesh UV layers")));
     assert_eq!(within(bytes, values + mesh_bytes(mesh).unwrap()).unwrap().meshes[0].uv_sets, mesh.uv_sets);
 }
 

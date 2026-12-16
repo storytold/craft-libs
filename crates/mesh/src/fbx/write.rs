@@ -32,6 +32,7 @@ const FOOTER_SIGNATURE: [u8; 16] = [0xf8, 0x5a, 0x8c, 0x6a, 0xde, 0xf5, 0xd9, 0x
 /// colours, opacity and approximate roughness). Diffuse, normal and emissive texture slots
 /// name relative external files from their images' URIs. The caller supplies those files.
 /// A supported texture slot without a usable relative URI is an error.
+/// If images share a normalized URI, any supplied bytes must agree.
 /// Embedded image bytes, PBR-only texture slots, sampler wrap modes, UV transforms, group
 /// names, smoothing groups, vertex colours, tangents, hierarchy, rigging, animation, morphs,
 /// lights and cameras are omitted. Meshes without polygons are omitted.
@@ -392,7 +393,7 @@ struct ExternalTexture {
 
 fn external_textures(scene: &Scene, materials: impl Iterator<Item = (usize, i64)>, first_id: i64, limits: &Limits) -> Result<Vec<ExternalTexture>> {
     let mut out = Vec::new();
-    let mut uris = BTreeSet::new();
+    let mut uris = HashMap::new();
     let mut uri_bytes = 0usize;
     for (index, material) in materials {
         let m = &scene.materials[index];
@@ -406,7 +407,13 @@ fn external_textures(scene: &Scene, materials: impl Iterator<Item = (usize, i64)
             if uri_bytes > limits.max_data_bytes {
                 return Err(too_large(KIND, "texture paths exceed the FBX byte limit"));
             }
-            uris.insert(uri.clone());
+            let known_data = uris.entry(uri.clone()).or_insert(None);
+            if let Some(bytes) = image.data.as_deref() {
+                let (previous_image, previous_bytes) = *known_data.get_or_insert((texture.image, bytes));
+                if previous_image != texture.image && previous_bytes != bytes {
+                    return Err(malformed(KIND, format!("texture file `{uri}` has conflicting image data")));
+                }
+            }
             if uris.len() > limits.max_materials {
                 return Err(too_large(KIND, "too many used images"));
             }

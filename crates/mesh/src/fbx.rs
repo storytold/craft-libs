@@ -125,7 +125,7 @@ pub(crate) fn value_bytes(records: &[Record]) -> Option<usize> {
 
 /// Bytes a mesh keeps.
 pub(crate) fn mesh_bytes(m: &Mesh) -> Option<usize> {
-    let uvs = m.uv_sets.iter().try_fold(0usize, |a, s| a.checked_add(s.len().checked_mul(8)?))?;
+    let uvs = m.uv_sets.iter().try_fold(0usize, |a, s| a.checked_add(uv_pool_bytes(s.len())?))?;
     let pools = m
         .positions
         .len()
@@ -134,6 +134,10 @@ pub(crate) fn mesh_bytes(m: &Mesh) -> Option<usize> {
         .checked_add(uvs)?
         .checked_add(m.colors.len().checked_mul(16)?)?;
     m.parts.iter().try_fold(pools, |a, p| a.checked_add(p.corners.len().checked_mul(12)?)?.checked_add(p.face_sizes.len().checked_mul(4)?))
+}
+
+fn uv_pool_bytes(entries: usize) -> Option<usize> {
+    entries.checked_mul(std::mem::size_of::<[f32; 2]>())?.checked_add(std::mem::size_of::<Vec<[f32; 2]>>())
 }
 
 /// One property value of a record.
@@ -1453,7 +1457,7 @@ fn uv_sets<'a>(geom: &'a Record, primary: Option<&(Layer<'_>, Cow<'_, [f64]>)>, 
     let uv_budget = Budget { left: Cell::new(budget.left.get()), limit: budget.limit };
     let convert = |data: &[f64]| -> Result<Vec<[f32; 2]>> {
         let pairs = data.as_chunks::<2>().0;
-        uv_budget.take(pairs.len().checked_mul(std::mem::size_of::<[f32; 2]>()), "the mesh UV layers")?;
+        uv_budget.take(uv_pool_bytes(pairs.len()), "the mesh UV layers")?;
         Ok(pairs.iter().map(|c| [finite(c[0]) as f32, (1.0 - finite(c[1])) as f32]).collect())
     };
     fn name(element: &Record) -> &str {
@@ -1667,7 +1671,8 @@ impl<'a> Build<'a, '_> {
         let Some(record) = self.by_key.get(&mid).copied() else { return Ok(None) };
         let slots = self.material_textures(mid)?.map(|slot| {
             slot.map(|MaterialTexture { image, uv_name }| {
-                let uv_set = uv_name.and_then(|name| uv_sets.iter().position(|(set, _)| *set == name)).and_then(|i| u32::try_from(i).ok()).unwrap_or(0);
+                let uv_set =
+                    uv_name.and_then(|name| uv_sets.iter().position(|(set, _)| *set == name)).and_then(|i| u32::try_from(i).ok()).unwrap_or(0);
                 TextureRef { image, uv_set, ..TextureRef::default() }
             })
         });
