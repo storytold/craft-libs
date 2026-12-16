@@ -7,7 +7,7 @@ use craft_behavior::dock::{Column, Floating, Group, Layout, Node, SplitSize, Wor
 use craft_host::target::{Caps, Os, ShellInfo};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, BodyCx, Show as _, Tracked};
-use craft_ui::docking::{DockConfig, DockPanels};
+use craft_ui::docking::{DockConfig, DockPanels, SourceKind};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::InstallSpec;
 use craft_ui::testing::access::{AccessTree, focused_key, name};
@@ -28,12 +28,19 @@ const FLOATED: usize = 2;
 /// The frames a focus move may take.
 const SETTLED: usize = 30;
 
-/// Each panel's body is one button named for its panel.
+/// Each panel's body is one button named for its panel; each panel's tab is keyed `panel.<panel>.tab`.
 struct ButtonBodies;
 
 impl DockPanels<usize> for ButtonBodies {
     fn body(&mut self, panel: &usize, ui: &mut Ui, _: &mut BodyCx<'_>) {
         Button::new(format!("Button {panel}")).show(ui);
+    }
+
+    fn source_key(&self, source: &SourceKind<usize>) -> Option<Arc<str>> {
+        match source {
+            SourceKind::Tab(panel) => Some(format!("panel.{panel}.tab").into()),
+            _ => None,
+        }
     }
 }
 
@@ -52,6 +59,7 @@ struct Host {
     windows: Windows,
     workspace: Arc<Workspace<usize>>,
     specs: Tracked<Numbered>,
+    config: DockConfig,
     /// What the main window's last pass produced.
     tree: Option<AccessTree>,
     /// Every OS window other than the main one that asked to open.
@@ -62,6 +70,11 @@ struct Host {
 
 impl Host {
     fn new(floating: bool) -> Self {
+        Host::with(floating, DockConfig::default())
+    }
+
+    /// The dock of `new`, laid out with `config`.
+    fn with(floating: bool, config: DockConfig) -> Self {
         let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
         let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
         windows.root_info(info(MAIN_AT, true));
@@ -69,7 +82,7 @@ impl Host {
         let root = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![0], 0), Node::tabs(vec![1], 0));
         let floats = if floating { vec![Floating::new(100, Column::new(vec![Group::new(vec![FLOATED], 0)]), FLOAT_AT)] } else { Vec::new() };
         let workspace = Arc::new(Workspace::new(Layout::new(Some(root), floats)));
-        let mut host = Host { windows, workspace, specs: Tracked::new(Numbered), tree: None, opened: Vec::new(), focused: Vec::new() };
+        let mut host = Host { windows, workspace, specs: Tracked::new(Numbered), config, tree: None, opened: Vec::new(), focused: Vec::new() };
         for _ in 0..SETTLED {
             host.frame(vec![]);
         }
@@ -79,9 +92,9 @@ impl Host {
     /// One frame with `events`, after which the app takes the frame's output, as an app does before its next frame.
     fn frame(&mut self, events: Vec<Event>) {
         let shown = Arc::clone(&self.workspace);
-        let specs = &self.specs;
+        let (specs, config) = (&self.specs, &self.config);
         let out = self.windows.frame(events, vec![], |ui| {
-            DockArea::new("Dock", Bind::given(Arc::clone(&shown)), specs, &mut ButtonBodies, DockConfig::default()).show(ui);
+            DockArea::new("Dock", Bind::given(Arc::clone(&shown)), specs, &mut ButtonBodies, config.clone()).show(ui);
         });
         craft_ui::runtime::frame::take_output(&self.windows.ctx);
         for (viewport, _) in &out.builders {
@@ -109,6 +122,26 @@ impl Host {
         let focused = name(tree, focused_key(tree))?;
         (0..2).find(|panel| focused == format!("Button {panel}") || focused == format!("Panel {panel}"))
     }
+
+    /// The docked panel whose tab, found by the host's key `panel.<panel>.tab`, has the focus in the main window.
+    fn focused_tab(&self) -> Option<usize> {
+        let tree = self.tree.as_ref()?;
+        let focused = focused_key(tree);
+        (0..2).find(|panel| tree.find_key(&format!("panel.{panel}.tab")).contains(&focused))
+    }
+}
+
+/// Under titled headers F6 and Ctrl+F6 land on the shown panel's title, the node keyed with the host's tab key, and
+/// Ctrl+F6 moves to the other pane's. Guards against a titled group whose stop was its drag band, a node no panel's
+/// key names, so a script could not tell which pane held the focus (L-233).
+#[trial]
+fn ctrl_f6_in_titled_groups_focuses_the_next_panels_keyed_title() {
+    let mut host = Host::with(false, DockConfig::default().titled_headers(true));
+    host.key(Key::F6, Modifiers::NONE);
+    let start = host.focused_tab().expect("F6 lands on a docked panel's keyed title");
+    host.key(Key::F6, Modifiers::CTRL);
+    let next = host.focused_tab();
+    assert!(next.is_some_and(|next| next != start), "Ctrl+F6 moves from panel {start}'s title to the other panel's: {next:?}");
 }
 
 /// With no tool window open, Ctrl+F6 moves the focus to the next docked pane, as F6 does, and on to the first again;
