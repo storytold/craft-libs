@@ -581,7 +581,7 @@ fn name_field(ui: &mut Ui, text: &str, words: &LayerStyleWords) -> Option<String
     let shown = Field::new(label.clone())
         .id_salt("layer-style-name")
         .sizing(Sizing::Content)
-        .show(ui, |ui, _| TextField::new(label.clone(), Bind::given(text.to_owned())).id_salt("layer-style-name-text").show(ui));
+        .show(ui, |ui, _| TextField::new(label.clone(), Bind::given(text.to_owned())).limit(None).id_salt("layer-style-name-text").show(ui));
     shown.inner.and_then(|field| field.events.landed().cloned()).filter(|typed| typed != text)
 }
 

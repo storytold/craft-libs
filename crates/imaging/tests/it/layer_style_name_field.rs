@@ -80,7 +80,7 @@ fn the_name_field_holds_the_layers_name_above_the_effect_list_on_every_page() {
         assert_eq!(fixture.tree().value_of(field.node), Some(LAYER), "{page:?}: the field holds the layer's name");
         let list = effect_list(&fixture);
         assert!(field.rect.bottom() <= list.rect.top(), "{page:?}: the field {:?} stands above the effect list {:?}", field.rect, list.rect);
-        assert!(field.rect.left() < list.rect.right(), "{page:?}: the field starts over the list's column");
+        assert!((list.rect.left()..list.rect.right()).contains(&field.rect.left()), "{page:?}: the field starts over the list's column");
     }
 
     let (fixture, host, _) = open(dialog(LayerStylePage::Styles, None));
@@ -103,6 +103,17 @@ fn a_new_name_and_ok_answers_with_the_name_and_the_style_unchanged() {
     let Some(DialogResult::Ok(answer)) = taken(&host) else { panic!("OK answers") };
     assert_eq!(answer.name.as_deref(), Some(RENAMED), "OK answers with the typed name");
     assert_eq!(answer.style, style(), "and the style as it was");
+}
+
+#[trial]
+fn editing_a_name_longer_than_a_thousand_characters_keeps_all_of_it() {
+    let long = "a".repeat(1100);
+    let (mut fixture, host, _) = open(dialog(LayerStylePage::Styles, Some(&long)));
+    let field = name_field(&fixture).expect("the Name field");
+    fixture.click(&field).type_text("b").idle(4);
+    let name = host.borrow().get::<HostedLayerStyle>().and_then(|dialog| dialog.draft().name.clone()).expect("the draft keeps a name");
+    assert_eq!(name.replacen('b', "", 1), long, "the edit adds the typed character and cuts nothing");
+    assert!(name.contains('b'), "the typed character goes into the name");
 }
 
 #[trial]
