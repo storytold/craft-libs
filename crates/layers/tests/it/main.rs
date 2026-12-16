@@ -25,6 +25,9 @@ pub(crate) mod panel_rows;
 #[path = "../../src/ui/filter/smart_icon_theme_tests.rs"]
 mod smart_icon_theme_tests;
 
+#[path = "../../src/ui/filter/type_menu_icon_tests.rs"]
+mod type_menu_icon_tests;
+
 craft_ui::registry!();
 
 fn main() {

@@ -8,6 +8,7 @@ mod body;
 mod context;
 mod drag;
 mod events;
+pub(crate) mod filter_divider;
 mod footer;
 mod menu;
 mod row;
@@ -595,6 +596,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                             }
                         }
                     }
+                    filter_divider::FilterDivider::new().show(ui);
                 }
                 let mut listed = held(&mut filter, stack).same().cloned().unwrap_or_default();
                 if !filter_types.is_empty() {
