@@ -23,7 +23,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `CharacterControls::language_mixed_label` sets the word the Language select shows, and reads as its value, while
   the selected text mixes languages; the other selects keep theirs.
 
-### craft-platform: app-owned clipboard types
+### craft-platform: app-owned clipboard types and a copy with the app's snapshot
 
 - `clipboard::ClipFormat` names a format an app or the suite owns, with its MIME type, a macOS pasteboard type and a
   Windows registered format name; `CRAFT_OBJECTS` is the suite's shared format for copied objects. `register` adds
@@ -37,6 +37,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `ClipboardLimits::app_bytes` (128 MiB) limits one app flavour: a larger one fails a write with `TooLarge` before
   anything is written, and a read with `TooLarge`. A read of several types runs under the largest of their limits,
   and the flavour it gives is checked against its own.
+- `Clipboard::copy` writes a `ClipCopy`: the app's own snapshot of what was copied (`ClipCopy::local`, any
+  `Arc<dyn Any + Send + Sync>`) and its flavours, best first. A `CopyPart` is a `Flavor` now or a `Render` function
+  for a MIME type (`CopyPart::later`); `copy` renders each one when it writes the copy, in order, and leaves out one
+  that renders `None`. A fenced copy renders and writes nothing. `write` and `write_image` are copies without a
+  snapshot, so they drop an earlier one.
+- `Clipboard::own_copy::<T>()` gives the snapshot back while the clipboard still holds that copy, without reading the
+  clipboard where the backend has an owner signal. On the OS clipboard (`ClipboardBackend::process_wide`) every
+  `Clipboard` of the process shares the snapshot, so paste in another window of the app takes it back; on any other
+  backend it is the `Clipboard`'s own.
+- `SystemClipboard` writes one owner token per process, and its record of the last write (the macOS change count,
+  whether the Windows owner marker was added, the Wayland and X11 marks) is the process's, so `owns` on any
+  `SystemClipboard` of the process answers for the last copy any of them wrote.
+
+### craft-ui-contract: a clipboard copy with the app's snapshot
+
+- `ClipboardHandle::copy(local, items)` copies `items` with the app's snapshot, and `ClipboardHandle::own_copy::<T>()`
+  gives it back while the clipboard holds that copy (`craft_platform::clipboard::Clipboard::own_copy`). `offer` is a
+  copy without a snapshot. A measuring run records the effect as `clipboard::copy`.
+- `ClipItem::Later` (`ClipItem::later(mime, render)`) is an item whose bytes `render` makes when the copy is written.
 
 ### craft-platform: a system clipboard copy carries every flavour
 

@@ -1,27 +1,54 @@
-//! The Clipboard: size limits, the synthetic-input fence and which copy is ours.
+//! The Clipboard: size limits, the synthetic-input fence, which copy is ours and its snapshot.
 
+use std::any::Any;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::backend::{ClipboardBackend, LaterRead, TryLaterRead, TryLaterReadWithText, Written};
-use super::types::{ClipboardError, ClipboardImage, ClipboardLimits, Flavor, SVG, TEXT, is_app_type};
+use super::types::{ClipCopy, ClipboardError, ClipboardImage, ClipboardLimits, CopyPart, Flavor, SVG, TEXT, is_app_type};
+
+/// A copy's snapshot.
+type Snapshot = Arc<dyn Any + Send + Sync>;
+
+/// The snapshot of the last copy written to a process-wide clipboard ([`ClipboardBackend::process_wide`]), with the
+/// [`WRITES`] number of that write. Every write to a process-wide clipboard replaces it.
+static PROCESS_SNAPSHOT: Mutex<Option<(u64, Snapshot)>> = Mutex::new(None);
+
+/// Numbers every write to a process-wide clipboard, so the slot tells which write its snapshot came with.
+static WRITES: AtomicU64 = AtomicU64::new(0);
+
+fn process_snapshot() -> MutexGuard<'static, Option<(u64, Snapshot)>> {
+    PROCESS_SNAPSHOT.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// The app's clipboard: one per window, on the UI thread.
+///
+/// A copy ([`copy`](Self::copy)) is the app's own snapshot of what was copied plus the flavours other apps read.
+/// Paste asks [`own_copy`](Self::own_copy) first: while the clipboard still holds this process's last copy, it gives
+/// the snapshot back without reading the clipboard, in any window of the process when the clipboard is the OS's.
 ///
 /// ```ignore
 /// let mut clipboard = Clipboard::new(SystemClipboard::new().decoder(decode_png));
 /// // Each frame, before running commands: input injected by automation must not copy.
 /// clipboard.set_synthetic(app.automation_input);
-/// // Copy
-/// let _ = clipboard.write_image(&ClipboardImage { width, height, rgba })?;
-/// // Paste: a new image from another app replaces the in-app copy.
-/// if let Some(image) = clipboard.read_image()? && !clipboard.is_ours(&image) { session.clipboard = image.into(); }
+/// // Copy: the app's snapshot, text now, a PNG rendered from the snapshot.
+/// let snapshot = Arc::new(selection.clone());
+/// let png = Arc::clone(&snapshot);
+/// clipboard.copy(ClipCopy::new([Flavor::text(&label).into(), CopyPart::later(PNG, move || png.encode_png())]).local(snapshot))?;
+/// // Paste: the snapshot while the clipboard holds this copy, else what another app copied.
+/// if let Some(selection) = clipboard.own_copy::<Selection>() { paste(&selection) } else if let Some(text) = clipboard.read_text()? { paste_text(&text) }
 /// ```
 pub struct Clipboard {
     backend: Box<dyn ClipboardBackend>,
     limits: ClipboardLimits,
     synthetic: bool,
     ours: Option<Ours>,
+    /// The snapshot of this instance's last copy, when the backend isn't process-wide.
+    snapshot: Option<Snapshot>,
+    /// The [`WRITES`] number of this instance's last write to a process-wide backend.
+    write_nr: Option<u64>,
 }
 
 /// What the last write put on the clipboard, as a fingerprint.
@@ -35,7 +62,7 @@ pub(super) enum Ours {
 impl Clipboard {
     /// A clipboard over `backend` with [`ClipboardLimits::DEFAULT`] and the synthetic fence off.
     pub fn new(backend: impl ClipboardBackend + 'static) -> Self {
-        Self { backend: Box::new(backend), limits: ClipboardLimits::DEFAULT, synthetic: false, ours: None }
+        Self { backend: Box::new(backend), limits: ClipboardLimits::DEFAULT, synthetic: false, ours: None, snapshot: None, write_nr: None }
     }
 
     /// Sets the size limits that writes are checked against.
@@ -64,20 +91,65 @@ impl Clipboard {
         if !image.is_whole() {
             return Err(ClipboardError::BadImage);
         }
-        self.write_remembering(&[Flavor::rgba8(image)], Some(image))
+        self.write_remembering(&[Flavor::rgba8(image)], Some(image), None)
     }
 
-    /// Replaces the clipboard with `flavors`, best first, unless fenced. What
-    /// [`holds_ours`](Self::holds_ours) compares is the flavour the backend reports it wrote, or
-    /// the bitmap's [`image_signature`] when the backend wrote pixels.
+    /// Replaces the clipboard with `flavors`, best first, unless fenced: a [`copy`](Self::copy) with no snapshot.
+    /// What [`holds_ours`](Self::holds_ours) compares is the flavour the backend reports it wrote, or the bitmap's
+    /// [`image_signature`] when the backend wrote pixels.
     pub fn write(&mut self, flavors: &[Flavor]) -> Result<Written, ClipboardError> {
-        self.write_remembering(flavors, None)
+        self.write_remembering(flavors, None, None)
     }
 
-    /// [`write`](Self::write); with `image`, a backend that reports no signature of its own
-    /// remembers `image`'s [`image_signature`] instead of a hash of the flavour, so the pixels are
-    /// hashed once.
-    fn write_remembering(&mut self, flavors: &[Flavor], image: Option<&ClipboardImage>) -> Result<Written, ClipboardError> {
+    /// Replaces the clipboard with `copy`, unless fenced ([`set_synthetic`](Self::set_synthetic)), which renders and
+    /// changes nothing. Each [`CopyPart::Later`] is rendered here, in order, and one that renders `None` is left out;
+    /// the flavours are then written as [`write`](Self::write) writes them, and the copy's snapshot is kept for
+    /// [`own_copy`](Self::own_copy). A write that fails keeps the earlier snapshot.
+    pub fn copy(&mut self, copy: ClipCopy) -> Result<Written, ClipboardError> {
+        if self.synthetic {
+            return Ok(Written::Fenced);
+        }
+        let ClipCopy { local, parts } = copy;
+        let flavors: Vec<Flavor> = parts.into_iter().filter_map(CopyPart::into_flavor).collect();
+        self.write_remembering(&flavors, None, local)
+    }
+
+    /// The snapshot of this process's last [`copy`](Self::copy) while the clipboard still holds that copy, if it is
+    /// a `T`. A write without a snapshot, or another app's copy, leaves none.
+    ///
+    /// On a process-wide backend ([`ClipboardBackend::process_wide`], the OS clipboard) every `Clipboard` of the
+    /// process shares the snapshot, and the backend's owner signal ([`ClipboardBackend::owns`]) answers without a
+    /// read; where the backend can't tell, only the `Clipboard` that made the copy answers, through
+    /// [`holds_ours`](Self::holds_ours). On any other backend the snapshot is this `Clipboard`'s, while
+    /// [`holds_ours`](Self::holds_ours).
+    pub fn own_copy<T: Any + Send + Sync>(&mut self) -> Option<Arc<T>> {
+        let snapshot = if self.backend.process_wide() {
+            let asked = WRITES.load(Ordering::SeqCst);
+            match self.backend.owns() {
+                Some(true) => process_snapshot().as_ref().map(|(_, snapshot)| Arc::clone(snapshot)),
+                Some(false) => {
+                    // Another app's copy replaced every write made before the question.
+                    let mut slot = process_snapshot();
+                    if slot.as_ref().is_some_and(|(nr, _)| *nr <= asked) {
+                        *slot = None;
+                    }
+                    None
+                }
+                None => {
+                    let mine = process_snapshot().as_ref().filter(|(nr, _)| Some(*nr) == self.write_nr).map(|(_, snapshot)| Arc::clone(snapshot));
+                    mine.filter(|_| self.holds_ours())
+                }
+            }
+        } else {
+            self.snapshot.clone().filter(|_| self.holds_ours())
+        };
+        snapshot?.downcast::<T>().ok()
+    }
+
+    /// [`write`](Self::write) with `local` as the copy's snapshot; with `image`, a backend that reports no signature
+    /// of its own remembers `image`'s [`image_signature`] instead of a hash of the flavour, so the pixels are hashed
+    /// once.
+    fn write_remembering(&mut self, flavors: &[Flavor], image: Option<&ClipboardImage>, local: Option<Snapshot>) -> Result<Written, ClipboardError> {
         if self.synthetic {
             return Ok(Written::Fenced);
         }
@@ -91,6 +163,13 @@ impl Clipboard {
             Some(image) => Some(Ours::Image(image_signature(image.width, image.height, &image.rgba))),
             None => flavors.get(wrote).map(|f| Ours::Flavor { mime: f.mime.to_string(), hash: hash_bytes(&f.data) }),
         });
+        if self.backend.process_wide() {
+            let nr = WRITES.fetch_add(1, Ordering::SeqCst) + 1;
+            self.write_nr = Some(nr);
+            *process_snapshot() = local.map(|snapshot| (nr, snapshot));
+        } else {
+            self.snapshot = local;
+        }
         Ok(Written::Written)
     }
 
@@ -254,9 +333,17 @@ impl Clipboard {
         self.backend.offer(flavors);
     }
 
-    /// Forgets the last write's signature (the in-app copy was cleared).
+    /// Forgets the last write's signature and snapshot (the in-app copy was cleared). The process-wide snapshot is
+    /// dropped only if this `Clipboard` wrote it.
     pub fn forget_ours(&mut self) {
         self.ours = None;
+        self.snapshot = None;
+        if let Some(nr) = self.write_nr.take() {
+            let mut slot = process_snapshot();
+            if slot.as_ref().is_some_and(|(written, _)| *written == nr) {
+                *slot = None;
+            }
+        }
     }
 
     /// The backend, for calls the wrapper does not forward.

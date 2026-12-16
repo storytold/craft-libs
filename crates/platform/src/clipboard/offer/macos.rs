@@ -6,6 +6,8 @@
 //! pasteboard's change count after the write tells a later call whether the copy is still ours, so no marker is
 //! written.
 
+use std::sync::{Mutex, PoisonError};
+
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardWriting};
@@ -18,23 +20,24 @@ use crate::clipboard::types::{ClipboardError, RTF};
 /// Most types looked at.
 const MAX_TYPES: usize = 128;
 
-/// The pasteboard's change count recorded after this process's last write.
-pub(super) struct State {
-    change: Option<isize>,
-}
+/// The pasteboard's change count recorded after this process's last write, by any `SystemClipboard` of the process.
+static CHANGE: Mutex<Option<isize>> = Mutex::new(None);
+
+/// The pasteboard needs no state of its own: the general pasteboard and [`CHANGE`] are the process's.
+pub(super) struct State;
 
 impl State {
     pub(super) fn new() -> Self {
-        Self { change: None }
+        Self
     }
 
     /// Nothing this process wrote is on offer any more.
     pub(super) fn forget(&mut self) {
-        self.change = None;
+        *CHANGE.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
 
-pub(super) fn write(state: &mut State, plan: &Plan<'_>, _owner: &[u8]) -> Result<usize, ClipboardError> {
+pub(super) fn write(_state: &mut State, plan: &Plan<'_>, _owner: &[u8]) -> Result<usize, ClipboardError> {
     // Every item is made (the TIFF encoding included) before the pasteboard is cleared, so a write with nothing to set
     // leaves it as it was.
     let item = NSPasteboardItem::new();
@@ -69,7 +72,7 @@ pub(super) fn write(state: &mut State, plan: &Plan<'_>, _owner: &[u8]) -> Result
     if !board.writeObjects(&NSArray::from_retained_slice(&objects)) {
         return Err(ClipboardError::Other("the pasteboard took none of the copy's items".to_owned()));
     }
-    state.change = Some(board.changeCount());
+    *CHANGE.lock().unwrap_or_else(PoisonError::into_inner) = Some(board.changeCount());
     Ok(first)
 }
 
@@ -129,7 +132,7 @@ pub(super) fn holds_encoded(_state: &mut State, mime: &str) -> Option<bool> {
     Some(types.iter().any(|offered| names.contains(&offered.to_string().as_str())))
 }
 
-pub(super) fn owns(state: &mut State, _owner: &[u8]) -> Option<bool> {
-    let Some(recorded) = state.change else { return Some(false) };
+pub(super) fn owns(_state: &mut State, _owner: &[u8]) -> Option<bool> {
+    let Some(recorded) = *CHANGE.lock().unwrap_or_else(PoisonError::into_inner) else { return Some(false) };
     Some(NSPasteboard::generalPasteboard().changeCount() == recorded)
 }

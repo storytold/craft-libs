@@ -8,9 +8,10 @@
 
 use std::io::Read;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
 #[cfg(target_os = "linux")]
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::Weak;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 #[cfg(target_os = "linux")]
@@ -59,13 +60,27 @@ const MAX_PORTAL_KEY_BYTES: u64 = 1024;
 static WAYLAND_DISPLAY: Mutex<Option<Weak<WaylandClipboard>>> = Mutex::new(None);
 
 /// How this process's last write can be recognized later.
+#[derive(Clone)]
 enum Mark {
     /// Nothing this process wrote is on offer.
     Nothing,
     /// A write that carries no marker and recorded no selection owner, so ownership can't be told.
     Unmarked,
     /// The content fingerprints of an X11 write, all of which a copy still ours matches.
-    Content(Vec<X11Content>),
+    Content(Arc<Vec<X11Content>>),
+}
+
+/// The mark of this process's last write, by any `SystemClipboard` of the process; each one compares with its own
+/// connections.
+static MARK: Mutex<Mark> = Mutex::new(Mark::Nothing);
+
+/// The [`MARK`] of this process's last write.
+fn mark() -> Mark {
+    MARK.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+fn set_mark(mark: Mark) {
+    *MARK.lock().unwrap_or_else(PoisonError::into_inner) = mark;
 }
 
 enum X11Content {
@@ -164,7 +179,8 @@ static X11_COMPARE_LOGGED: AtomicBool = AtomicBool::new(false);
 static X11_CONTENT_LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// This keeps separate X11 connections for `TARGETS`, paste targets and comparison, the optional Wayland
-/// `wl_data_device` client, whether `data-control` was available, and the last write's owner mark.
+/// `wl_data_device` client, and whether `data-control` was available. The last write's owner mark is the process's
+/// ([`MARK`]).
 pub(super) struct State {
     _x11_client: x11_write::Client,
     x11: Reopen<x11::Targets>,
@@ -173,7 +189,6 @@ pub(super) struct State {
     alternatives: std::collections::HashMap<String, Reopen<x11::Reader>>,
     read_end: Option<Instant>,
     first_target: Option<String>,
-    mark: Mark,
     #[cfg(target_os = "linux")]
     wayland: Option<Arc<WaylandClipboard>>,
     data_control: Option<bool>,
@@ -190,7 +205,6 @@ impl State {
             alternatives: std::collections::HashMap::new(),
             read_end: None,
             first_target: None,
-            mark: Mark::Nothing,
             #[cfg(target_os = "linux")]
             wayland: None,
             data_control: None,
@@ -299,7 +313,7 @@ impl State {
 
     /// Nothing this process wrote is on offer any more.
     pub(super) fn forget(&mut self) {
-        self.mark = Mark::Nothing;
+        set_mark(Mark::Nothing);
     }
 
     /// The connection, opened again after a failure, or after a `TARGETS` request on it was lost,
@@ -655,7 +669,7 @@ pub(super) fn x11_offer<'a>(plan: &Plan<'a>) -> Result<(usize, UnixOffer<'a>, Op
 pub(super) fn write_x11(state: &mut State, plan: &Plan<'_>) -> Result<usize, ClipboardError> {
     let (first, offer, published_files) = x11_offer(plan)?;
     x11_write::NativeOffer::publish(offer).ok_or(ClipboardError::Unavailable)?;
-    state.mark = X11Content::fingerprints(plan, first, published_files).map_or(Mark::Unmarked, Mark::Content);
+    set_mark(X11Content::fingerprints(plan, first, published_files).map_or(Mark::Unmarked, |contents| Mark::Content(Arc::new(contents))));
     if state.comparison.failed() {
         state.comparison = Reopen::new(&X11_COMPARE_LOGGED).named("the X11 connection for clipboard comparison");
     }
@@ -944,10 +958,11 @@ fn holds_encoded_for(state: &mut State, mime: &str, asker: Asker) -> Option<bool
 }
 
 pub(super) fn owns(state: &mut State, owner: &[u8]) -> Option<bool> {
-    if !matches!(state.mark, Mark::Content(_))
+    let mark = mark();
+    if !matches!(mark, Mark::Content(_))
         && let Some(types) = wayland_types(state)
     {
-        if matches!(state.mark, Mark::Unmarked) {
+        if matches!(mark, Mark::Unmarked) {
             return None;
         }
         if !types.iter().any(|mime| mime == OWNER_MIME) {
@@ -960,7 +975,7 @@ pub(super) fn owns(state: &mut State, owner: &[u8]) -> Option<bool> {
             Err(_) => None,
         };
     }
-    match &state.mark {
+    match &mark {
         Mark::Nothing => Some(false),
         Mark::Unmarked => None,
         Mark::Content(contents) => Some(contents.iter().all(|content| content.matches(&mut state.comparison))),

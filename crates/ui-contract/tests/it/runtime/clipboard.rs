@@ -1,6 +1,6 @@
 //! The clipboard handle: a write is one offer of every flavour, and a late paste reads only in the frame it arrived in.
 
-use craft_platform::clipboard::{Clipboard, EventClipboard, Flavor, HTML, MemoryClipboard, RTF, TEXT};
+use craft_platform::clipboard::{Clipboard, EventClipboard, Flavor, HTML, MemoryClipboard, PNG, RTF, SVG, TEXT, Written};
 use craft_ui::runtime::commands::{ClipItem, ClipboardHandle};
 use craft_ui::runtime::frame;
 use craft_ui::testing::{Frames, install_spec, trial};
@@ -75,4 +75,23 @@ fn a_clipboard_handle_writes_one_offer_and_a_late_paste_reads_only_in_its_frame(
     );
 
     assert_eq!(paste_frame(&mut frames, &frame_nr, false), [(false, None)], "the arrival and its flavours stay with the frame it came in");
+}
+
+/// What the copy trial copies as its snapshot.
+#[derive(Debug, PartialEq)]
+struct Shapes(u32);
+
+#[trial]
+fn a_clipboard_copy_renders_its_later_items_and_gives_its_snapshot_back() {
+    let frames = Frames::uninstalled();
+    craft_ui::install(&frames.ctx, install_spec().clipboard(Clipboard::new(MemoryClipboard::default()))).expect("the runtime installs once");
+    let handle = ClipboardHandle::of(&frames.ctx);
+    let items = [ClipItem::Text("2 shapes".into()), ClipItem::later(SVG, || Some(b"<svg/>".to_vec())), ClipItem::later(PNG, || None)];
+    assert_eq!(handle.copy(Some(Arc::new(Shapes(2))), &items), Ok(Written::Written));
+    assert_eq!(text_of(&handle, SVG).as_deref(), Some("<svg/>"), "a later item is rendered when the copy is written");
+    assert!(!handle.has(&[PNG]), "an item that renders nothing is left out");
+    assert_eq!(handle.own_copy::<Shapes>().as_deref(), Some(&Shapes(2)), "the snapshot comes back while the clipboard holds the copy");
+
+    handle.put(&[ClipItem::Text("plain".into())]);
+    assert_eq!(handle.own_copy::<Shapes>(), None, "an offer without a snapshot drops the earlier one");
 }

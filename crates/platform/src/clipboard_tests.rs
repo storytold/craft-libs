@@ -771,3 +771,136 @@ fn a_mixed_read_runs_under_the_largest_limit_and_checks_the_flavour_against_its_
     assert!(clipboard.read(&[FRAGMENT]).is_err());
     assert_eq!(*asked.lock().unwrap(), [16, 32, 8]);
 }
+
+/// What a test copies as its snapshot.
+#[derive(Debug, PartialEq)]
+struct Shapes(u32);
+
+/// A copy of `n` shapes: their text now and the snapshot.
+fn shapes_copy(n: u32) -> ClipCopy {
+    ClipCopy::new([Flavor::text(&format!("{n} shapes")).into()]).local(Arc::new(Shapes(n)))
+}
+
+// A copy renders its later parts when it is written, in order, and leaves out one that renders nothing; a fenced copy
+// renders and writes nothing.
+#[test]
+fn clip_copy_renders_later_parts_in_order_and_a_fenced_copy_renders_nothing() {
+    let rendered = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let part = |mime: &'static str, bytes: Option<&'static [u8]>| {
+        let rendered = Arc::clone(&rendered);
+        CopyPart::later(mime, move || {
+            rendered.lock().unwrap().push(mime);
+            bytes.map(<[u8]>::to_vec)
+        })
+    };
+    let mut clipboard = Clipboard::new(MemoryClipboard::default());
+    let copy = ClipCopy::new([Flavor::text("label").into(), part(SVG, Some(&b"<svg/>"[..])), part(PNG, None), part(HTML, Some(&b"<b>x</b>"[..]))]);
+    assert_eq!(clipboard.copy(copy), Ok(Written::Written));
+    assert_eq!(*rendered.lock().unwrap(), [SVG, PNG, HTML]);
+    assert_eq!(clipboard.formats(), [TEXT, SVG, HTML], "the part that rendered nothing is left out");
+    assert_eq!(clipboard.read(&[SVG]).unwrap().unwrap().data, b"<svg/>");
+
+    clipboard.set_synthetic(true);
+    assert_eq!(clipboard.copy(ClipCopy::new([part(RTF, Some(&b"{\\rtf1}"[..]))]).local(Arc::new(Shapes(1)))), Ok(Written::Fenced));
+    assert_eq!(*rendered.lock().unwrap(), [SVG, PNG, HTML], "a fenced copy renders nothing");
+    assert_eq!(clipboard.formats(), [TEXT, SVG, HTML], "a fenced copy writes nothing");
+    assert_eq!(clipboard.own_copy::<Shapes>(), None, "a fenced copy keeps no snapshot");
+}
+
+// The snapshot comes back while the clipboard holds its copy: not after a plain write, another app's copy, or for
+// another type, and not in another Clipboard over its own store.
+#[test]
+fn clip_copy_snapshot_comes_back_until_the_clipboard_changes() {
+    let mut clipboard = Clipboard::new(MemoryClipboard::default());
+    assert_eq!(clipboard.copy(shapes_copy(1)), Ok(Written::Written));
+    assert_eq!(clipboard.own_copy::<Shapes>().as_deref(), Some(&Shapes(1)));
+    assert_eq!(clipboard.own_copy::<String>(), None, "a snapshot of another type");
+
+    assert_eq!(clipboard.write_text("plain"), Ok(Written::Written));
+    assert_eq!(clipboard.own_copy::<Shapes>(), None, "a plain write leaves no snapshot");
+
+    assert_eq!(clipboard.copy(shapes_copy(2)), Ok(Written::Written));
+    clipboard.backend_mut().write(&[Flavor::text("another app's")]).unwrap();
+    assert_eq!(clipboard.own_copy::<Shapes>(), None, "another app replaced the copy");
+
+    assert_eq!(clipboard.copy(shapes_copy(3)), Ok(Written::Written));
+    let mut other = Clipboard::new(MemoryClipboard::default());
+    assert_eq!(other.own_copy::<Shapes>(), None, "a clipboard of its own doesn't share the snapshot");
+    clipboard.forget_ours();
+    assert_eq!(clipboard.own_copy::<Shapes>(), None, "forgetting the copy drops its snapshot");
+}
+
+/// The OS clipboard as the windows of one process see it: one store, and an owner signal the test sets.
+#[derive(Clone, Default)]
+struct ProcessClipboard {
+    held: Arc<std::sync::Mutex<MemoryClipboard>>,
+    owns: Arc<std::sync::Mutex<Option<bool>>>,
+}
+
+impl ProcessClipboard {
+    fn set_owns(&self, owns: Option<bool>) {
+        *self.owns.lock().unwrap() = owns;
+    }
+}
+
+impl ClipboardBackend for ProcessClipboard {
+    fn write(&mut self, flavors: &[Flavor]) -> Result<usize, ClipboardError> {
+        self.held.lock().unwrap().write(flavors)
+    }
+    fn read(&mut self, mimes: &[&str], limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+        self.held.lock().unwrap().read(mimes, limit)
+    }
+    fn read_image(&mut self, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+        self.held.lock().unwrap().read_image(limit)
+    }
+    fn read_files(&mut self, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+        self.held.lock().unwrap().read_files(limit)
+    }
+    fn has(&mut self, mimes: &[&str]) -> bool {
+        self.held.lock().unwrap().has(mimes)
+    }
+    fn owns(&mut self) -> Option<bool> {
+        *self.owns.lock().unwrap()
+    }
+    fn process_wide(&self) -> bool {
+        true
+    }
+}
+
+// Two windows over a process-wide clipboard share the snapshot while the clipboard reports this process owns it; when
+// it can't tell, only the window that copied takes it back; another app's copy drops it, and so does a plain write in
+// either window. One test, as the process-wide snapshot is one slot.
+#[test]
+fn clip_copy_snapshot_is_shared_by_every_window_on_a_process_wide_clipboard() {
+    let os = ProcessClipboard::default();
+    let mut first = Clipboard::new(os.clone());
+    let mut second = Clipboard::new(os.clone());
+    os.set_owns(Some(true));
+    assert_eq!(first.copy(shapes_copy(1)), Ok(Written::Written));
+    assert_eq!(second.own_copy::<Shapes>().as_deref(), Some(&Shapes(1)), "another window takes the snapshot back");
+    assert_eq!(first.own_copy::<Shapes>().as_deref(), Some(&Shapes(1)));
+
+    os.set_owns(None);
+    assert_eq!(first.own_copy::<Shapes>().as_deref(), Some(&Shapes(1)), "the window that copied compares its copy");
+    assert_eq!(second.own_copy::<Shapes>(), None, "another window can't tell without the owner signal");
+
+    os.set_owns(Some(false));
+    assert_eq!(second.own_copy::<Shapes>(), None, "another app's copy");
+    os.set_owns(Some(true));
+    assert_eq!(first.own_copy::<Shapes>(), None, "the snapshot went with the copy another app replaced");
+
+    assert_eq!(second.copy(shapes_copy(2)), Ok(Written::Written));
+    assert_eq!(first.own_copy::<Shapes>().as_deref(), Some(&Shapes(2)), "the last copy of any window");
+    assert_eq!(first.write_text("plain"), Ok(Written::Written));
+    assert_eq!(second.own_copy::<Shapes>(), None, "a plain write in one window clears the other's snapshot");
+}
+
+// Every SystemClipboard of the process writes and compares one owner token, so a second window recognises the first
+// one's copy.
+#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+#[test]
+fn clip_copy_owner_token_is_one_per_process() {
+    let token = *owner_token();
+    assert_eq!(std::thread::spawn(|| *owner_token()).join().unwrap(), token);
+    assert_ne!(token, [0; 16]);
+}

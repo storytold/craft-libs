@@ -5,6 +5,11 @@
 //!   replacing what the user copied ([`Clipboard::set_synthetic`]), and remembers what it wrote
 //!   last so the app can tell its own copy from one made in another app
 //!   ([`Clipboard::holds_ours`]).
+//! - A copy ([`ClipCopy`], written by [`Clipboard::copy`]) is the app's own snapshot of what was
+//!   copied plus the flavours other apps read, best first; a flavour is bytes now or a function
+//!   that makes them ([`CopyPart`]), rendered when the copy is written. Paste asks
+//!   [`Clipboard::own_copy`] first: while the clipboard holds this process's last copy, it gives the
+//!   snapshot back without a read, in any window of the process on the OS clipboard.
 //! - [`ClipboardBackend`]: where the bytes go. `SystemClipboard` is the OS clipboard on the
 //!   desktop (feature `clipboard-system`, opened on first use); [`EventClipboard`] is the
 //!   browser's, fed from paste events, with a queue for pastes that arrive between passes

@@ -1,7 +1,9 @@
 //! Clipboard flavors, images, limits and errors.
 
 use crate::PlatformText;
+use std::any::Any;
 use std::borrow::Cow;
+use std::sync::Arc;
 
 /// `text/plain`, UTF-8.
 pub const TEXT: &str = "text/plain";
@@ -226,6 +228,81 @@ impl Flavor {
     /// The image of an [`RGBA8`] flavor's bytes; `None` when they are not a whole image (pf.C-P3, S-L190).
     pub fn rgba8_image(&self) -> Option<ClipboardImage> {
         super::convert::rgba8_image(&self.data)
+    }
+}
+
+/// Makes a flavour's bytes when the copy is written; `None` leaves the flavour out of the copy.
+pub type Render = Arc<dyn Fn() -> Option<Vec<u8>> + Send + Sync>;
+
+/// One flavour of a [`ClipCopy`]: bytes the app already has, or a function that makes them.
+#[derive(Clone)]
+pub enum CopyPart {
+    /// A flavour whose bytes are ready.
+    Now(Flavor),
+    /// A flavour of type `mime` that `render` makes. [`Clipboard::copy`](super::Clipboard::copy) renders it when it
+    /// writes the copy.
+    Later {
+        /// The MIME type of the flavour `render` makes.
+        mime: Cow<'static, str>,
+        /// Makes the flavour's bytes.
+        render: Render,
+    },
+}
+
+impl CopyPart {
+    /// A flavour of type `mime` that `render` makes when the copy is written.
+    pub fn later(mime: impl Into<Cow<'static, str>>, render: impl Fn() -> Option<Vec<u8>> + Send + Sync + 'static) -> Self {
+        CopyPart::Later { mime: mime.into(), render: Arc::new(render) }
+    }
+
+    /// The part's flavour, rendered if it is [`Later`](CopyPart::Later); `None` when the render made nothing.
+    pub(crate) fn into_flavor(self) -> Option<Flavor> {
+        match self {
+            CopyPart::Now(flavor) => Some(flavor),
+            CopyPart::Later { mime, render } => render().map(|data| Flavor { mime, data }),
+        }
+    }
+}
+
+impl From<Flavor> for CopyPart {
+    fn from(flavor: Flavor) -> Self {
+        CopyPart::Now(flavor)
+    }
+}
+
+impl std::fmt::Debug for CopyPart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CopyPart::Now(flavor) => f.debug_tuple("Now").field(&flavor.mime).field(&flavor.data.len()).finish(),
+            CopyPart::Later { mime, .. } => f.debug_struct("Later").field("mime", mime).finish_non_exhaustive(),
+        }
+    }
+}
+
+/// One copy: the app's own snapshot of what was copied and the flavours other apps read, best first. Paste in the
+/// same process takes the snapshot back without a read ([`Clipboard::own_copy`](super::Clipboard::own_copy)).
+#[derive(Clone, Default)]
+pub struct ClipCopy {
+    pub(crate) local: Option<Arc<dyn Any + Send + Sync>>,
+    pub(crate) parts: Vec<CopyPart>,
+}
+
+impl ClipCopy {
+    /// A copy of `parts`, best first, with no snapshot.
+    pub fn new(parts: impl IntoIterator<Item = CopyPart>) -> Self {
+        ClipCopy { local: None, parts: parts.into_iter().collect() }
+    }
+
+    /// The copy with `snapshot`, the app's own value of what was copied (an `Arc` of the app's clipboard struct).
+    pub fn local(mut self, snapshot: Arc<dyn Any + Send + Sync>) -> Self {
+        self.local = Some(snapshot);
+        self
+    }
+}
+
+impl std::fmt::Debug for ClipCopy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClipCopy").field("local", &self.local.is_some()).field("parts", &self.parts).finish()
     }
 }
 

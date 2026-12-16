@@ -13,6 +13,7 @@ use std::cell::Cell;
 use std::marker::PhantomData;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use clipboard_win::{Clipboard, EnumFormats, formats as cf, raw};
 
@@ -28,19 +29,21 @@ const EPS_FORMATS: [&str; 2] = ["Encapsulated PostScript", EPS];
 /// Most formats looked at.
 const MAX_FORMATS: usize = 64;
 
-/// The owner marker is on the clipboard itself; only a write that couldn't add it is recorded.
-pub(super) struct State {
-    unmarked: bool,
-}
+/// Whether this process's last write, by any `SystemClipboard` of the process, couldn't add the owner marker. The
+/// marker is on the clipboard itself, so only that is recorded.
+static UNMARKED: AtomicBool = AtomicBool::new(false);
+
+/// The clipboard needs no state of its own: the clipboard and [`UNMARKED`] are the process's.
+pub(super) struct State;
 
 impl State {
     pub(super) fn new() -> Self {
-        Self { unmarked: false }
+        Self
     }
 
     /// Emptying the clipboard removes the marker with everything else.
     pub(super) fn forget(&mut self) {
-        self.unmarked = false;
+        UNMARKED.store(false, Ordering::Relaxed);
     }
 }
 
@@ -120,7 +123,7 @@ fn add(name: &str, bytes: &[u8]) -> bool {
     set(Format::Registered(name), bytes).inspect_err(|error| log::warn!("clipboard: {error}")).is_ok()
 }
 
-pub(super) fn write(state: &mut State, plan: &Plan<'_>, owner: &[u8]) -> Result<usize, ClipboardError> {
+pub(super) fn write(_state: &mut State, plan: &Plan<'_>, owner: &[u8]) -> Result<usize, ClipboardError> {
     // Every format's bytes are made before the clipboard is opened, so it is held open only for the writes, and a
     // write with nothing to set leaves the clipboard as it was.
     let formats: Vec<_> = win_formats::plan_formats(plan);
@@ -128,7 +131,7 @@ pub(super) fn write(state: &mut State, plan: &Plan<'_>, owner: &[u8]) -> Result<
     let _open = open()?;
     raw::empty().map_err(|error| ClipboardError::Other(error.to_string()))?;
     // Until the marker is on the clipboard, `owns` can't tell and the caller compares content.
-    state.unmarked = true;
+    UNMARKED.store(true, Ordering::Relaxed);
     let mut sets = Vec::new();
     for (index, format, bytes) in &formats {
         let result = set(*format, bytes);
@@ -138,7 +141,7 @@ pub(super) fn write(state: &mut State, plan: &Plan<'_>, owner: &[u8]) -> Result<
         sets.push((*index, result));
     }
     let first = super::first_written(&sets)?;
-    state.unmarked = !add(OWNER_FORMAT, owner);
+    UNMARKED.store(!add(OWNER_FORMAT, owner), Ordering::Relaxed);
     Ok(first)
 }
 
@@ -377,8 +380,8 @@ pub(super) fn holds_encoded(_state: &mut State, mime: &str) -> Option<bool> {
     Some(raw::is_format_avail(format))
 }
 
-pub(super) fn owns(state: &mut State, owner: &[u8]) -> Option<bool> {
-    if state.unmarked {
+pub(super) fn owns(_state: &mut State, owner: &[u8]) -> Option<bool> {
+    if UNMARKED.load(Ordering::Relaxed) {
         return None;
     }
     let format = register(OWNER_FORMAT)?;

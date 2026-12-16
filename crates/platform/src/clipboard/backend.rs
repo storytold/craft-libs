@@ -156,6 +156,12 @@ pub trait ClipboardBackend: Send {
     fn owns(&mut self) -> Option<bool> {
         None
     }
+    /// Whether the clipboard is the whole process's (the OS clipboard), so every
+    /// [`Clipboard`](crate::clipboard::Clipboard) of the process shares one copy's snapshot; `false` when the clipboard
+    /// is this backend's own.
+    fn process_wide(&self) -> bool {
+        false
+    }
     /// If the last [`write`](Self::write) wrote a bitmap's pixels rather than a caller-supplied
     /// encoded flavor (so reading that flavor back may return the platform's own encoding), the
     /// [`image_signature`](crate::clipboard::image_signature) of those pixels.
@@ -210,6 +216,9 @@ impl<B: ClipboardBackend + ?Sized> ClipboardBackend for Box<B> {
     fn owns(&mut self) -> Option<bool> {
         (**self).owns()
     }
+    fn process_wide(&self) -> bool {
+        (**self).process_wide()
+    }
     fn written_image_signature(&self) -> Option<u64> {
         (**self).written_image_signature()
     }
@@ -231,8 +240,8 @@ impl<B: ClipboardBackend + ?Sized> ClipboardBackend for Box<B> {
 /// `image/jpeg` or `image/bmp`, storytold/photocraft#2546) reads as `None`.
 ///
 /// A write puts every flavour it can hold on the clipboard as one offer, tagged with a token that
-/// is unique to this `SystemClipboard`, so [`owns`](ClipboardBackend::owns) can tell its copy from
-/// another app's.
+/// is unique to this process, so [`owns`](ClipboardBackend::owns) on any `SystemClipboard` of the
+/// process can tell a copy the process made from another app's.
 ///
 /// On Windows each read opens and closes the clipboard; reads that must see one clipboard run while
 /// a `ClipboardSession` holds it open on their thread.
@@ -241,7 +250,6 @@ pub struct SystemClipboard {
     handle: Reopen<arboard::Clipboard>,
     decode: Option<Decode>,
     offer: offer::Offer,
-    owner: [u8; 16],
     written_image: Option<u64>,
     /// The time limit on arboard reads; `None` for the clipboard a deferred read opens, which already runs off the UI thread.
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -252,10 +260,16 @@ pub struct SystemClipboard {
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 pub(crate) type Decode = Box<dyn Fn(&[u8]) -> Option<ClipboardImage> + Send>;
 
-/// A token no other process or `SystemClipboard` shares: random hasher keys, the process id and
-/// the time.
+/// The process's owner token, which every `SystemClipboard` of the process writes and compares and
+/// no other process shares: random hasher keys, the process id and the time, made on first use.
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
-fn owner_token() -> [u8; 16] {
+pub(crate) fn owner_token() -> &'static [u8; 16] {
+    static TOKEN: std::sync::OnceLock<[u8; 16]> = std::sync::OnceLock::new();
+    TOKEN.get_or_init(new_owner_token)
+}
+
+#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+fn new_owner_token() -> [u8; 16] {
     use std::hash::{BuildHasher, Hash, Hasher};
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|time| time.as_nanos()).unwrap_or_default();
     let mut token = [0u8; 16];
@@ -284,7 +298,6 @@ impl SystemClipboard {
             handle: Reopen::new(&UNAVAILABLE_LOGGED),
             decode: None,
             offer: offer::Offer::new(),
-            owner: owner_token(),
             written_image: None,
             #[cfg(all(unix, not(target_os = "macos")))]
             bounded: Some(super::bounded::Bounded::default()),
@@ -461,7 +474,7 @@ impl Default for SystemClipboard {
 impl ClipboardBackend for SystemClipboard {
     // pc: apps/photocraft/src/services.rs:702 clipboard_set_image (open on first use, "clipboard is busy")
     fn write(&mut self, flavors: &[Flavor]) -> Result<usize, ClipboardError> {
-        if let Some(result) = offer::try_wayland_write(&mut self.offer, flavors, self.decode.as_ref(), &self.owner) {
+        if let Some(result) = offer::try_wayland_write(&mut self.offer, flavors, self.decode.as_ref(), owner_token()) {
             match result {
                 Err(ClipboardError::Unavailable) => {}
                 Ok(written) => {
@@ -481,8 +494,8 @@ impl ClipboardBackend for SystemClipboard {
             }
             self.open()?;
         }
-        let Self { handle, offer, decode, owner, written_image, .. } = self;
-        let written = offer::write(handle.opened(), offer, flavors, decode.as_ref(), owner)?;
+        let Self { handle, offer, decode, written_image, .. } = self;
+        let written = offer::write(handle.opened(), offer, flavors, decode.as_ref(), owner_token())?;
         *written_image = written.image_signature;
         Ok(written.index)
     }
@@ -642,8 +655,13 @@ impl ClipboardBackend for SystemClipboard {
         offer::formats(&mut self.offer)
     }
 
+    /// Whether the clipboard holds the last copy any `SystemClipboard` of this process wrote.
     fn owns(&mut self) -> Option<bool> {
-        offer::owns(&mut self.offer, &self.owner)
+        offer::owns(&mut self.offer, owner_token())
+    }
+
+    fn process_wide(&self) -> bool {
+        true
     }
 
     fn written_image_signature(&self) -> Option<u64> {
