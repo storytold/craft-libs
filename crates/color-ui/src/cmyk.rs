@@ -53,11 +53,6 @@ impl CmykModel {
     pub fn converter(&self) -> &CmykConverter {
         &self.converter
     }
-
-    /// The profile used to convert edited CMYK values to sRGB.
-    pub fn edit_converter(&self) -> &CmykConverter {
-        &self.edit_converter
-    }
 }
 
 impl std::fmt::Debug for CmykModel {
@@ -76,11 +71,9 @@ impl ColorModel for CmykModel {
     fn channels(&self) -> &[Channel] {
         &CMYK_CHANNELS
     }
-    // pc: crates/ui-egui/src/dialogs/color_picker_ui.rs:298 `Components` (cmyk from
-    // `photocraft_color::convert::rgb_to_cmyk`); `self.converter.from_srgb([r, g, b])` scaled to
-    // percent.
+    // New RGB values use the edit profile; only exact retained opening channels validate via the display profile.
     fn from_srgb(&self, color: Srgba) -> ModelValues {
-        let inks = self.converter.from_srgb([color.r, color.g, color.b]);
+        let inks = self.edit_converter.from_srgb([color.r, color.g, color.b]);
         ModelValues::new("cmyk", &inks.map(|v| v * 100.0))
     }
     // The dialog preserves its opening CMYK channels through the display converter until edit intent is set.
@@ -116,6 +109,11 @@ mod tests {
         let retained = CmykModel::with_edit_converter(display.clone(), edited.clone(), Some(inks.values), false);
         assert_eq!(retained.from_srgb(Srgba::rgb(opening_rgb[0], opening_rgb[1], opening_rgb[2])).model, "cmyk");
         assert_eq!(retained.to_srgb(&inks.values).to_rgb_array(), opening_rgb, "opening inks stay valid under their display profile");
+
+        let other_rgb = Srgba::rgb(0.3, 0.5, 0.7);
+        let fields = retained.from_srgb(other_rgb);
+        let expected_fields = edited.from_srgb(other_rgb.to_rgb_array());
+        assert_eq!(fields.values[..4], expected_fields.map(|ink| ink * 100.0));
 
         let after_edit = CmykModel::with_edit_converter(display, edited.clone(), Some(inks.values), true);
         assert_eq!(after_edit.to_srgb(&inks.values).to_rgb_array(), edited.to_srgb([0.8, 0.2, 0.1, 0.05]));
