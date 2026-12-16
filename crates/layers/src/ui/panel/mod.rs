@@ -677,8 +677,9 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                 if !filter_types.is_empty() {
                     listed.by = listed.by.among(&filter_types);
                 }
-                // Switched off, the bar keeps the criteria and the rows list every layer.
-                if switch_on(&mut filter_switch, stack) == Some(false) {
+                // Switched off, the bar keeps the criteria and the rows list every layer. A toggle this pass counts at
+                // once, also through a binding that does not write through.
+                if filter_switched.get().or_else(|| switch_on(&mut filter_switch, stack)) == Some(false) {
                     listed = LayerFilter::default();
                 }
                 // A filter the bar just applied deselects the layers it hides; the list picks no row in their place.

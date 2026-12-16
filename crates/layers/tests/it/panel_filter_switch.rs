@@ -28,8 +28,14 @@ struct Rig {
     switched: Rc<Cell<Option<bool>>>,
 }
 
-/// The artboard tree filtered by Group, the switch on.
+/// The artboard tree filtered by Group, the switch on and bound; see [`rig_with`].
 fn rig() -> Rig {
+    rig_with(true)
+}
+
+/// The artboard tree filtered by Group, the switch on. `bound`: the switch writes through its binding; otherwise the
+/// host passes it as a given value and stores the panel's reported toggle after the pass.
+fn rig_with(bound: bool) -> Rig {
     let tree = Rc::new(RefCell::new(Tracked::new(FakeLayers::boards())));
     let filter = Rc::new(RefCell::new({
         let mut filter = LayerFilter::default();
@@ -43,9 +49,14 @@ fn rig() -> Rig {
     let mut fixture = Fixture::new(move |ui| {
         let tree = shown.borrow();
         let (mut filter, mut on) = (by.borrow_mut(), switch.borrow_mut());
-        let out = LayersPanel::new(&*tree).filter(Bind::bound(&mut *filter)).filter_switch(Bind::bound(&mut *on)).show(ui);
-        if out.filter_switched.is_some() {
-            told.set(out.filter_switched);
+        let given = *on;
+        let switch = if bound { Bind::bound(&mut *on) } else { Bind::given(given) };
+        let out = LayersPanel::new(&*tree).filter(Bind::bound(&mut *filter)).filter_switch(switch).show(ui);
+        if let Some(now) = out.filter_switched {
+            told.set(Some(now));
+            if !bound {
+                *on = now;
+            }
         }
         sink.borrow_mut().extend(out.events);
     });
@@ -100,7 +111,16 @@ fn switched_off_the_rows_list_every_layer_and_the_criteria_stay() {
 /// Turning the switch on deselects the layers the filter hides, as an edit in the bar does; off deselects nothing.
 #[trial]
 fn switching_on_deselects_what_the_filter_hides() {
-    let mut rig = rig();
+    switching_on_deselects(rig());
+}
+
+/// The same through a switch the host passes as a given value: the toggle counts in the pass it happens.
+#[trial]
+fn switching_on_a_given_switch_deselects_what_the_filter_hides() {
+    switching_on_deselects(rig_with(false));
+}
+
+fn switching_on_deselects(mut rig: Rig) {
     rig.toggle();
     let (loose, oak) = (rig.id("Loose"), rig.id("Oak"));
     rig.tree.borrow_mut().selection = LayerSelection::new(vec![oak, loose], Some(loose), LayerPart::Pixels);
