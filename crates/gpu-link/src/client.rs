@@ -45,7 +45,7 @@ impl Host {
         self
     }
 
-    fn allocate(&self, bytes: u64, lease: Lease, frames: bool) -> Result<Arc<Images>> {
+    fn allocate(&self, bytes: u64, lease: Lease, layout: Layout) -> Result<Arc<Images>> {
         let buffer = || {
             self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("local linked image"),
@@ -55,18 +55,46 @@ impl Host {
             })
         };
         Ok(Arc::new(init_resource(&self.device, "local linked buffers", || Images {
-            source: buffer(),
-            output: buffer(),
-            picture: frames.then(buffer),
+            buffers: layout.allocate(buffer),
             lease,
             queue: self.queue.clone(),
         })?))
     }
 }
+
+#[derive(Clone, Copy)]
+enum Layout {
+    Parameters,
+    Composite,
+    Foreground,
+}
+
+impl Layout {
+    fn allocate<T>(self, mut buffer: impl FnMut() -> T) -> Buffers<T> {
+        Buffers {
+            source: (!matches!(self, Self::Foreground)).then(&mut buffer),
+            output: buffer(),
+            picture: matches!(self, Self::Composite).then(buffer),
+        }
+    }
+}
+
+struct Buffers<T> {
+    source: Option<T>,
+    output: T,
+    picture: Option<T>,
+}
+
+impl<T> Buffers<T> {
+    // When the host does its own compositing, the renderer writes the output
+    // directly. Never expose that same allocation as a host video input.
+    fn foreground(&self) -> Option<&T> {
+        if self.source.is_none() { Some(&self.output) } else { self.picture.as_ref() }
+    }
+}
+
 struct Images {
-    source: wgpu::Buffer,
-    output: wgpu::Buffer,
-    picture: Option<wgpu::Buffer>,
+    buffers: Buffers<wgpu::Buffer>,
     lease: Lease,
     queue: wgpu::Queue,
 }
@@ -246,7 +274,7 @@ fn launch(source: Source, host: Host, cancelled: &impl Fn() -> bool) -> Result<S
                     let deferred = preview.is_some();
                     let stale = || job.cancelled.load(Ordering::Acquire) || job.discard.0.load(Ordering::Acquire);
                     let compose = || -> Result<_> {
-                        let picture = job.images.picture.as_ref().ok_or("missing resident foreground")?;
+                        let picture = job.images.buffers.foreground().ok_or("missing resident foreground")?;
                         let mut transfers = Transfers::default();
                         if job.reuse {
                             transfers.frame_cache_hits = 1;
@@ -262,13 +290,18 @@ fn launch(source: Source, host: Host, cancelled: &impl Fn() -> bool) -> Result<S
                         if !deferred && job.cancelled.load(Ordering::Acquire) {
                             return Err("cancelled composition".into());
                         }
+                        timing.record_control(0, 0, transfers);
+                        let Some(source) = job.images.buffers.source.as_ref() else {
+                            // No video to combine and no timestamp pass. The host
+                            // will consume the foreground on the same queue.
+                            return Ok((rendered, rendered, transfers));
+                        };
                         if composite.is_none() {
                             composite = Some(Composite::new(host.device(), host.queue())?);
                         }
                         let stage = composite.as_ref().ok_or("missing composite")?;
                         let (w, h) = job.size;
-                        timing.record_control(0, 0, transfers);
-                        timing.submit(|ts| stage.submit([&job.images.source, picture, &job.images.output], [w, h, extent[0], extent[1]], ts))?;
+                        timing.submit(|ts| stage.submit([source, picture, &job.images.buffers.output], [w, h, extent[0], extent[1]], ts))?;
                         Ok((rendered, Instant::now(), transfers))
                     };
                     let result = match preview {
@@ -276,7 +309,12 @@ fn launch(source: Source, host: Host, cancelled: &impl Fn() -> bool) -> Result<S
                             // A failed pass retires the renderer. Still send its
                             // terminal reply so the monitor wakes to see it.
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                worker_preview(stale, || write(&job.images.source), compose, || finish(&job.images.output))
+                                worker_preview(
+                                    stale,
+                                    || job.images.buffers.source.as_ref().is_some_and(write),
+                                    compose,
+                                    || finish(&job.images.buffers.output),
+                                )
                             }))
                             .map_err(|_| "linked preview worker panicked".to_string())
                             .and_then(|result| result.map_err(|e| e.to_string()))
@@ -331,7 +369,8 @@ fn launch(source: Source, host: Host, cancelled: &impl Fn() -> bool) -> Result<S
                         let stage = effects.as_mut().ok_or("missing GPU stage")?;
                         let (w, h) = job.size;
                         timing.record_control(sent_bytes, received_bytes, Transfers::default());
-                        timing.submit(|ts| stage.apply_with_timestamps(&job.images.source, &job.images.output, w, h, &stack, ts))?;
+                        let source = job.images.buffers.source.as_ref().ok_or("missing parameter input")?;
+                        timing.submit(|ts| stage.apply_with_timestamps(source, &job.images.buffers.output, w, h, &stack, ts))?;
                         Ok((received, Instant::now(), Transfers::default()))
                     });
                     if job.complete(result) {
@@ -369,6 +408,13 @@ fn capacity([w, h]: [u32; 2], limits: &wgpu::Limits) -> Result<u64> {
     Ok(bytes)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Preview,
+    Export,
+    ForegroundExport,
+}
+
 /// One ordered export lane or one latest-picture monitor. A lane can have
 /// only one pending frame. Reusing the buffers relies on the same queue.
 pub struct Client {
@@ -399,7 +445,7 @@ impl Client {
         cancelled: impl Fn() -> bool,
         admit: impl FnOnce((u64, u64), bool, bool) -> Admission,
     ) -> Result<Self> {
-        Self::start(host, command, false, false, cancelled, admit)?.pop().ok_or_else(|| "missing preview lane".into())
+        Self::start(host, command, Mode::Preview, false, cancelled, admit)?.pop().ok_or_else(|| "missing preview lane".into())
     }
     /// One renderer, one or two independently polled preview lanes. Only
     /// resident sources can request the extra lane. Admission may decline it
@@ -412,7 +458,7 @@ impl Client {
     ) -> Result<Vec<Self>> {
         let source = command.into();
         let double = matches!(source, Source::Resident { .. });
-        Self::start(host, source, false, double, cancelled, admit)
+        Self::start(host, source, Mode::Preview, double, cancelled, admit)
     }
 
     pub fn connect_export(
@@ -432,21 +478,45 @@ impl Client {
         cancelled: impl Fn() -> bool,
         admit: impl FnOnce((u64, u64), bool, bool) -> Admission,
     ) -> Result<Vec<Self>> {
-        Self::start(host, command, true, double, cancelled, admit)
+        Self::start(host, command, Mode::Export, double, cancelled, admit)
     }
+
+    /// Export the resident renderer's finished foreground for compositing by
+    /// the host. Admission takes the exact bytes for one buffer per lane and
+    /// whether a second lane was requested. Charge host working space separately.
+    /// No video input or separate composite output is allocated.
+    pub fn connect_foreground_export_cancellable(
+        host: Host,
+        command: impl Into<Source>,
+        double: bool,
+        cancelled: impl Fn() -> bool,
+        admit: impl FnOnce(u64, bool) -> Admission,
+    ) -> Result<Vec<Self>> {
+        Self::start(host, command, Mode::ForegroundExport, double, cancelled, |(bytes, _), _, double| admit(bytes, double))
+    }
+
     fn start(
         host: Host,
         command: impl Into<Source>,
-        export: bool,
+        mode: Mode,
         double: bool,
         cancelled: impl Fn() -> bool,
         admit: impl FnOnce((u64, u64), bool, bool) -> Admission,
     ) -> Result<Vec<Self>> {
-        let Session { process, jobs, extent, frames } = launch(command.into(), host.clone(), &cancelled)?;
+        let source = command.into();
+        if mode == Mode::ForegroundExport && !matches!(source, Source::Resident { .. }) {
+            return Err("foreground export requires a resident renderer".into());
+        }
+        let Session { process, jobs, extent, frames } = launch(source, host.clone(), &cancelled)?;
         let bytes = capacity(extent, &host.device.limits())?;
-        // Admission charges two equal shares per lane. A finished foreground
-        // needs a third full-size buffer, retained only for this lane.
-        let share = if frames { bytes.checked_add(bytes / 2).ok_or("image budget overflow")? } else { bytes };
+        let export = mode != Mode::Preview;
+        // A composite uses two shares of 1.5 images each. The foreground
+        // adapter only passes the exact single image size to its caller.
+        let (layout, share) = match (mode, frames) {
+            (Mode::ForegroundExport, _) => (Layout::Foreground, bytes),
+            (_, true) => (Layout::Composite, bytes.checked_add(bytes / 2).ok_or("image budget overflow")?),
+            (_, false) => (Layout::Parameters, bytes),
+        };
         let (lanes, lease) = admit((bytes, share), export, double)?;
         if lanes == 0 || lanes > 1 + usize::from(double) {
             return Err("invalid resource admission".into());
@@ -459,7 +529,7 @@ impl Client {
             result.push(Self {
                 _process: process.clone(),
                 jobs: jobs.clone(),
-                images: host.allocate(bytes, lease.clone(), frames)?,
+                images: host.allocate(bytes, lease.clone(), layout)?,
                 cached: None,
                 transfers: Transfers::default(),
                 last: Transfers::default(),
@@ -475,7 +545,7 @@ impl Client {
         Ok(result)
     }
     pub fn receives_frames(&self) -> bool {
-        self.images.picture.is_some()
+        self.images.buffers.foreground().is_some()
     }
     pub fn transfers(&self) -> Transfers {
         self.transfers
@@ -501,9 +571,21 @@ impl Client {
     /// either buffer for future submissions outside its callback.
     pub fn begin(&mut self, tick: i64, revision: u64, write: impl FnOnce(&wgpu::Buffer) -> Option<(u32, u32)>) -> Result<(u32, u32)> {
         self.ensure_idle()?;
-        let size = write(&self.images.source).ok_or("missing composition source")?;
+        let source = self.images.buffers.source.as_ref().ok_or("foreground export takes no video input")?;
+        let size = write(source).ok_or("missing composition source")?;
         self.enqueue(tick, revision, size, None)?;
         Ok(size)
+    }
+
+    /// Request a full-size foreground. In [`Self::finish_cancellable`], submit
+    /// all uses of the returned image to the host queue before returning from
+    /// the callback. A subsequent request may overwrite this lane's image.
+    pub fn begin_foreground_export(&mut self, tick: i64, revision: u64, size: (u32, u32)) -> Result<()> {
+        if !self.export || self.images.buffers.source.is_some() {
+            return Err("expected a foreground export lane".into());
+        }
+        self.ensure_idle()?;
+        self.enqueue(tick, revision, size, None)
     }
 
     /// Queue the host input and display passes on the resident preview worker.
@@ -587,7 +669,7 @@ impl Client {
         let (received, submitted, transfers) = reply?;
         let presented = self.discard.consume(|| {
             ready((p.start, received, submitted));
-            read(&self.images.output);
+            read(&self.images.buffers.output);
         });
         self.record(p.key, transfers);
         if !presented {
@@ -605,7 +687,7 @@ impl Client {
         match result {
             Ok((received, submitted, transfers)) if !cancelled() && !self.discard.0.load(Ordering::Acquire) => {
                 self.record(p.key, transfers);
-                read(&self.images.output);
+                read(&self.images.buffers.output);
                 Ok((received.duration_since(p.start), submitted.duration_since(received)))
             }
             other => {
@@ -626,6 +708,28 @@ impl Drop for Client {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn foreground_only_exposes_the_renderer_output_without_an_input_or_temporary_image() {
+        let mut allocated = 0;
+        let mut buffer = || {
+            allocated += 1;
+            allocated
+        };
+        let direct = Layout::Foreground.allocate(&mut buffer);
+        assert!(direct.source.is_none());
+        assert_eq!(direct.foreground(), Some(&direct.output));
+        assert_eq!(allocated, 1);
+        let mut next = 0;
+        let composite = Layout::Composite.allocate(|| {
+            next += 1;
+            next
+        });
+        let picture = composite.foreground().unwrap();
+        assert_ne!(*picture, composite.output);
+        assert_ne!(*picture, composite.source.unwrap());
+        assert!(Layout::Parameters.allocate(|| ()).foreground().is_none());
+    }
 
     #[test]
     fn stale_preview_skips_queued_work_and_reclaims_the_lane_only_on_consumption() {
