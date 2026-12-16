@@ -30,7 +30,11 @@ fn keymap() -> Keymap {
 /// The dialog with the Mouse column on a host shown each pass; a recorded click takes its click from other commands, as
 /// production's editor did.
 fn open() -> (Rc<RefCell<DialogHost>>, Fixture) {
-    let mut options = Options::default();
+    open_with(Options::default())
+}
+
+/// [`open`] with `options` besides the Mouse column and Steal.
+fn open_with(mut options: Options) -> (Rc<RefCell<DialogHost>>, Fixture) {
     options.clicks = ClickCells::Column;
     options.conflicts = ConflictMode::Steal;
     let host = Rc::new(RefCell::new(DialogHost::new()));
@@ -114,4 +118,19 @@ fn the_mouse_recorder_waits_for_a_button_and_rejects_a_fourth_input() {
     assert!(host.borrow().get::<HostedShortcuts>().is_some_and(|dialog| dialog.keymap().overrides().is_empty()), "nothing changed");
     button(&mut fixture, &ok, PointerButton::Middle, Modifiers::SHIFT);
     assert_eq!(bindings(&host, "mouse.stencil.snap"), [binding("Shift+K+MMB")]);
+}
+
+/// Guards `Options::bindings_per_command` being read: a command that reaches the app's cap offers no further add
+/// button in any column, where the keymap's own limit would still leave room.
+#[trial]
+fn a_command_at_the_apps_binding_cap_offers_no_add_button() {
+    let (host, mut fixture) = open_with(Options::default().with(|o| o.bindings_per_command = 2));
+    assert!(fixture.by_label("Add a shortcut to Save project").is_some(), "one binding is under the cap");
+    let add = target(&fixture, "Add a mouse shortcut to Save project");
+    fixture.click(&add).settle();
+    let ok = target(&fixture, "OK");
+    button(&mut fixture, &ok, PointerButton::Primary, Modifiers::SHIFT);
+    assert_eq!(bindings(&host, "file.save").len(), 2, "the recorded click is added");
+    assert!(fixture.by_label("Add a shortcut to Save project").is_none(), "a full row offers no key add button");
+    assert!(fixture.by_label("Add a mouse shortcut to Save project").is_none(), "a full row offers no click add button");
 }

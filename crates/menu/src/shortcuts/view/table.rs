@@ -318,6 +318,9 @@ impl ItemOutput<RowAct> for RowOut {
 /// What a row needs of the dialog this pass.
 pub(crate) struct RowEnv<'r> {
     editable: bool,
+    /// The most bindings a command may hold ([`Options::binding_cap`](crate::shortcuts::Options::binding_cap)): a
+    /// full row offers no add button.
+    cap: usize,
     /// The Hold column is shown.
     holds: bool,
     /// The Mouse column is shown ([`ClickCells::Column`](crate::shortcuts::ClickCells::Column)).
@@ -481,7 +484,7 @@ impl Component for CommandRow<'_> {
                     self.widths.insert((Shown::Unparsed, text.clone()), width);
                     cell += width + gap;
                 }
-                let add = if self.env.editable && !line.full() { height + gap } else { 0.0 };
+                let add = if self.env.editable && !line.full(self.env.cap) { height + gap } else { 0.0 };
                 if self.env.editable {
                     cell += add + height;
                 }
@@ -606,7 +609,7 @@ impl CommandRow<'_> {
         // The restore button ends the shortcut cell; the hold cell has none.
         let reset_at = if hold { cell.width() } else { (cell.width() - height).max(0.0) };
         let adding = matches!(&recording, Some((None, _)));
-        let adds = editable && !line.full() && !adding;
+        let adds = editable && !line.full(self.env.cap) && !adding;
         // The add button keeps its place after the chips: they take the room before it and the reset button.
         let chips_end = if adds { (reset_at - height - gap).max(0.0) } else { reset_at };
         let mut at = 0.0;
@@ -739,6 +742,7 @@ pub(super) fn show(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogS
     let focus = state.recording.is_some();
     let row_env = RowEnv {
         editable,
+        cap: env.options.binding_cap(),
         holds,
         clicks,
         recording: target.map(|target| (target, shown.clone())),

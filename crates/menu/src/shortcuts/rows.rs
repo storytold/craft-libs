@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use craft_i18n::Folder;
 use craft_keymap::chord::{Platform, Trigger};
 use craft_keymap::command::CommandRef;
-use craft_keymap::keymap::{Binding, CommandDef, CommandKind, ConflictKind, Keymap, MAX_BINDINGS, Overrides};
+use craft_keymap::keymap::{Binding, CommandDef, CommandKind, ConflictKind, Keymap, Overrides};
 
 use crate::shortcuts::Options;
 use crate::shortcuts::words::{Say, around_chord};
@@ -121,9 +121,10 @@ pub(crate) struct Row {
 }
 
 impl Row {
-    /// The command has [`MAX_BINDINGS`] bindings, holds counted: neither column takes another.
-    pub(crate) fn full(&self) -> bool {
-        self.chips.len() + self.hold_chips.len() + self.click_chips.len() >= MAX_BINDINGS
+    /// The command has `cap` bindings ([`Options::binding_cap`](super::Options::binding_cap)), holds and clicks
+    /// counted: no column takes another.
+    pub(crate) fn full(&self, cap: usize) -> bool {
+        self.chips.len() + self.hold_chips.len() + self.click_chips.len() >= cap
     }
 }
 

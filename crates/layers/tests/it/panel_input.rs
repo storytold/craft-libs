@@ -262,6 +262,27 @@ fn sublayer_center_drops_include_empty_sublayers_and_keep_sibling_edges() {
     }
 }
 
+/// Guards the stack badge's toggle: a click on a thumbnail that carries a disclosure badge (`LayerInfo::stack_thumbs`)
+/// asks to open or close the sub-row group it names, so the host can toggle the stack from the badge.
+#[trial]
+fn a_stack_thumbnail_click_opens_and_closes_its_group() {
+    use craft_layers::ui::tree::LayerTree as _;
+    let tree = FakeLayers::stacks();
+    let info = tree.info(&1);
+    let (mut fixture, app) = rig(tree);
+    take(&app);
+    let fx = |events: Vec<LayersEvent<u32>>| -> Vec<(u32, bool)> {
+        events.into_iter().filter_map(|event| if let LayersEvent::FxOpen { layer, open, .. } = event { Some((layer, open)) } else { None }).collect()
+    };
+    let rust = row(&fixture, "Rust").node.into();
+    let thumb = craft_layers::testing::thumb_rect(fixture.ctx(), rust, &info, LayerPart::Pixels).expect("Rust's thumbnail").center();
+    fixture.click_at(thumb).settle();
+    assert_eq!(fx(take(&app)), [(1, false)], "a click on the badged thumbnail closes the open stack");
+    fixture.advance(2.0).settle();
+    fixture.click_at(thumb).settle();
+    assert_eq!(fx(take(&app)), [(1, true)], "a second click opens it again");
+}
+
 /// With the rows focused on a layer that has effects, Shift+Right opens its effects and Shift+Left closes them.
 #[trial]
 fn shift_right_and_left_open_and_close_the_active_layers_effects() {
