@@ -1800,6 +1800,7 @@ dependencies = [
  "craft-gif",
  "craft-gpu",
  "craft-gpu-device",
+ "craft-gpu-link",
  "craft-gpu-null",
  "craft-gpu-providers",
  "craft-gpu-wgpu",
