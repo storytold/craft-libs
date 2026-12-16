@@ -177,6 +177,9 @@ struct HierarchyHead {
 }
 
 impl Xcf<'_> {
+    /// Storage and transfer from the image header. XCF 12 codes 650 and 675
+    /// have identical legacy storage fields but different transfer functions.
+    /// This describes image colour, not the independent interpretation of coverage.
     pub fn source_precision(&self) -> SourcePrecision {
         let storage = self.image.precision;
         let transfer = if storage.linear {

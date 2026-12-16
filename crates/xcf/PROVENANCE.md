@@ -97,6 +97,51 @@ third-party implementation provenance.
 
 ## Precision visitor: evidence and compatibility policies
 
+### Transfer disposition and public API replay
+
+The supported extension is **only XCF 12, code 675**. Do not generalize
+to another precision or version. The legacy `Precision` record cannot
+distinguish that perceptual format from code 650. Both yield normalized
+F32 samples without a colour conversion. Use `Xcf::source_precision().transfer`
+for image colour. Treat mask and channel interpretation separately.
+
+To cross-check the original GIMP 3.2.6 files, we verified the seven inputs
+below against the [pinned SHA-256 manifest](https://github.com/storytold/photocraft-corpus/blob/c08e9b5af6d2d222d8c76582e9549b434fd5932c/SHA256SUMS)
+and reopened each with the stock Windows GIMP 3.2.4 console, SHA-256
+`8dbb5502c69d63456ab53dc43b5c9baa8e435808a9fcad47d44c44a5e82fa3d4`.
+The [corpus](https://github.com/storytold/photocraft-corpus/tree/c08e9b5af6d2d222d8c76582e9549b434fd5932c#gimp-gimp-xcf-oracles)
+credits original procedural inputs under MIT OR Apache-2.0. No assets were
+imported. These are finite black-box observations, outside the test fixtures.
+
+In an isolated profile, run `python-fu-eval` with
+`-n -i -s --no-data --no-fonts --quit`. For each `gimp/<stem>.xcf` call
+`Gimp.file_load(Gimp.RunMode.NONINTERACTIVE, Gio.File.new_for_path(path))`.
+Record `image.get_precision().value_nick` and
+`Babl.get_name(drawable.get_format())` for each layer, its non-null mask,
+saved channels and the selection. Delete the image without saving.
+Two initial attempts failed on the first gray file because the buffer
+lacked `get_format` and the format object lacked a bound `get_name`.
+The corrected run and its repeat agreed. Profile suffixes are omitted.
+
+| Stem | Image precision | Observed drawable formats |
+| --- | --- | --- |
+| profile-original-gray-linear | float-linear | YA float |
+| profile-original-gray-perceptual | float-perceptual | Y~A float |
+| profile-original-rgb-linear | float-linear | RGBA float |
+| profile-original-rgb-perceptual | float-perceptual | R~G~B~A float |
+| channel | u8-non-linear | saved channel and selection Y' u8 |
+| mask | u8-non-linear | both layer masks and selection Y u8 |
+| effect-brightness-contrast-owner | u8-non-linear | layer R'G'B'A u8, selection Y' u8 |
+
+For the first four files the 9 by 5 layers decoded with matching Rust
+`source_precision` labels and unchanged initial sample values. The
+selection format varied even between U8 files with the same precision
+word 150. The public filter object exposed no mask getter in this run.
+Neither selection nor layer-mask observations establish effect-mask
+transfer. No role-based conversion follows from this check. Historical
+authorship remains a separate question from this corroboration.
+
+
 The precision visitor was extracted from the PhotoCraft part 2 work. The
 [pre-migration sample reader](https://github.com/storytold/photocraft/blob/4b9913bb0d653882c8f37bf31f55b6f40afc890e/crates/io/src/xcf/samples.rs)
 and the [shared visitor commit](https://github.com/storytold/craft-libs/commit/5c3fa27eee15210f55ac4863cd396aea13622042)
