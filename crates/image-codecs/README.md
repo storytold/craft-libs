@@ -214,9 +214,9 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   interpretations return `Unsupported`/`Malformed`. Writing produces an uncompressed DICOM Part 10
   Secondary Capture file (`1.2.840.10008.5.1.4.1.1.7`) in Explicit VR Little Endian
   (`1.2.840.10008.1.2.1`), `MONOCHROME2` or `RGB`, 8- or 16-bit unsigned samples. SOP Study,
-  Series and Instance UIDs use the UUID-derived `2.25` root. They are reproducible by default;
-  `EncodeOptions::dicom_uid_seed` lets callers identify new SOP instances without an OS-randomness
-  dependency.
+  Series and Instance UIDs use the UUID-derived `2.25` root. By default, each native encode
+  generates a fresh instance identity; `EncodeOptions::dicom_uid_seed` opts in to deterministic
+  UIDs when re-encoding the same instance (and is required on `wasm32`).
 
 * **Amiga IFF.** `FORM ... ILBM` stores interleaved 1–8 bitplanes;
   `FORM ... PBM ` stores 8-bit chunky palette indices with even-padded rows. Both support

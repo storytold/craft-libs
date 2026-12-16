@@ -281,9 +281,12 @@ pub struct EncodeOptions {
     pub exr_chromaticities: Option<[[f32; 2]; 4]>,
     /// DPX bits per sample. `None` follows the image: 8 for 8-bit, 16 otherwise.
     pub dpx_bits: Option<DpxBits>,
-    /// Seed for DICOM SOP Study, Series and Instance UIDs. The same seed and image produce the
-    /// same UIDs; callers writing new SOP instances should supply a unique caller-managed seed.
-    /// `None` derives a stable seed from the encoded image, and never requires an OS entropy API.
+    /// Optional deterministic seed for DICOM SOP Study, Series and Instance UIDs.
+    ///
+    /// `None` (the default) generates a fresh Study, Series and SOP Instance identity on each
+    /// native encode call so separate captures never collide as duplicates; on `wasm32`, `None`
+    /// returns an encode error because no host entropy source is assumed. Set `Some(seed)` to
+    /// explicitly reproduce the same UIDs when re-encoding an existing instance (or on `wasm32`).
     pub dicom_uid_seed: Option<u128>,
     /// DDS compression and mip chain.
     pub dds: DdsOptions,

@@ -382,22 +382,43 @@ fn mix64(mut value: u64) -> u64 {
     value ^ (value >> 31)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn fresh_uid_seed() -> Result<u128, CodecError> {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+
+    let mut h1 = RandomState::new().build_hasher();
+    h1.write_u64(seq);
+    h1.write_u128(nanos);
+    let hi = h1.finish();
+
+    let mut h2 = RandomState::new().build_hasher();
+    h2.write_u64(seq ^ 0x517C_C1B7_2722_0A95);
+    h2.write_u128(nanos.rotate_left(37));
+    let lo = h2.finish();
+
+    Ok((u128::from(hi) << 64) | u128::from(lo))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn fresh_uid_seed() -> Result<u128, CodecError> {
+    Err(CodecError::encode(F, "DICOM export on wasm32 requires EncodeOptions::dicom_uid_seed to identify the SOP instance"))
+}
+
 /// Derive distinct 128-bit UID values under the `2.25.` root (PS3.5 B.2).
-///
-/// The image bytes are consumed once. A caller-managed seed can identify a new SOP instance
-/// without making every `craft-image-codecs` user depend on an OS entropy provider.
-fn uids(pixel_bytes: &[u8], seed: Option<u128>, dimensions: (u32, u32), bits: u16) -> [String; 3] {
-    let mut hash = 0xCBF2_9CE4_8422_2325u64;
-    for byte in dimensions.0.to_le_bytes().into_iter().chain(dimensions.1.to_le_bytes()).chain(bits.to_le_bytes()).chain(pixel_bytes.iter().copied())
-    {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
-    }
-    let image_seed = (u128::from(mix64(hash)) << 64) | u128::from(hash);
-    let base = seed.unwrap_or(0) ^ image_seed;
+fn uids(seed: u128) -> [String; 3] {
     std::array::from_fn(|role| {
-        let role = role as u128 + 1;
-        format!("2.25.{}", base.wrapping_add(role.wrapping_mul(0x9E37_79B9_7F4A_7C15_4C8E_6AF0_85B2_4A8D)))
+        let role = role as u64 + 1;
+        let lo = mix64((seed as u64).wrapping_add(role.wrapping_mul(0x9E37_79B9_7F4A_7C15)));
+        let hi = mix64(((seed >> 64) as u64).wrapping_add(role.wrapping_mul(0xBF58_476D_1CE4_E5B9)));
+        let val = (u128::from(hi) << 64) | u128::from(lo);
+        format!("2.25.{val}")
     })
 }
 
@@ -442,9 +463,14 @@ pub(crate) fn encode(src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Ve
     out.resize(128, 0u8);
     out.extend_from_slice(b"DICM");
 
-    // Each file is its own SOP instance, in its own study and series. A caller-managed seed
-    // changes all three values together; without one, repeated encoding is deterministic.
-    let [instance_uid, study_uid, series_uid] = uids(&pixel_bytes, opts.dicom_uid_seed, (w, h), bits);
+    // Each file is its own SOP instance, in its own study and series. By default, a fresh
+    // instance identity is generated per encode call; an explicit caller seed reproduces UIDs
+    // when intentionally re-encoding the same instance.
+    let seed = match opts.dicom_uid_seed {
+        Some(seed) => seed,
+        None => fresh_uid_seed()?,
+    };
+    let [instance_uid, study_uid, series_uid] = uids(seed);
 
     // Group 0002 File Meta Information (PS3.10 7.1), after its group length element.
     let mut meta = Vec::new();
@@ -823,12 +849,23 @@ mod tests {
         assert_eq!(find(0x0002, 0x0003), find(0x0008, 0x0018), "meta and dataset name the same instance");
         assert_eq!(find(0x0028, 0x0004).unwrap(), b"RGB ", "CS pads with SPACE");
 
-        let again = encode(&img, plan, &EncodeOptions::default()).unwrap();
-        let other = written_elements(&again).into_iter().find(|x| (x.0, x.1) == (0x0008, 0x0018)).unwrap().3;
-        assert_eq!(find(0x0008, 0x0018).unwrap(), other, "default UIDs are reproducible");
+        // Two distinct synthetic captures with identical pixels get distinct Study, Series and
+        // SOP Instance UIDs under default EncodeOptions, and each file's meta/dataset SOP UIDs match.
+        let second = encode(&img, plan, &EncodeOptions::default()).unwrap();
+        let second_els = written_elements(&second);
+        let find2 = |g: u16, e: u16| second_els.iter().find(|x| (x.0, x.1) == (g, e)).map(|x| x.3.clone());
+        assert_eq!(find2(0x0002, 0x0003), find2(0x0008, 0x0018), "second capture meta and dataset SOP UID match");
+        assert_ne!(find(0x0008, 0x0018).unwrap(), find2(0x0008, 0x0018).unwrap(), "separate captures get distinct SOP Instance UIDs");
+        assert_ne!(find(0x0020, 0x000D).unwrap(), find2(0x0020, 0x000D).unwrap(), "separate captures get distinct Study Instance UIDs");
+        assert_ne!(find(0x0020, 0x000E).unwrap(), find2(0x0020, 0x000E).unwrap(), "separate captures get distinct Series Instance UIDs");
 
-        let seeded = encode(&img, plan, &EncodeOptions { dicom_uid_seed: Some(7), ..EncodeOptions::default() }).unwrap();
-        let seeded = written_elements(&seeded).into_iter().find(|x| (x.0, x.1) == (0x0008, 0x0018)).unwrap().3;
-        assert_ne!(find(0x0008, 0x0018).unwrap(), seeded, "caller seed controls the SOP identity");
+        // Explicit seed opts in to deterministic UIDs for re-encoding the same instance.
+        let seeded_opts = EncodeOptions { dicom_uid_seed: Some(7), ..EncodeOptions::default() };
+        let seeded_a = encode(&img, plan, &seeded_opts).unwrap();
+        let seeded_b = encode(&img, plan, &seeded_opts).unwrap();
+        let sop_a = written_elements(&seeded_a).into_iter().find(|x| (x.0, x.1) == (0x0008, 0x0018)).unwrap().3;
+        let sop_b = written_elements(&seeded_b).into_iter().find(|x| (x.0, x.1) == (0x0008, 0x0018)).unwrap().3;
+        assert_eq!(sop_a, sop_b, "explicit seed reproduces the same SOP identity");
+        assert_ne!(find(0x0008, 0x0018).unwrap(), sop_a, "explicit seed differs from default fresh identity");
     }
 }
