@@ -240,7 +240,11 @@ pub struct LayerInfo {
     pub mask_slot: bool,
     /// Whether the layer is soloed: the row's outline and eye show in the warning tone.
     pub soloed: bool,
-    /// The named thumbnails that carry a disclosure badge for the sub-row group they open.
+    /// The named thumbnails that carry a disclosure badge for the sub-row group they open. Each is a button announced
+    /// as expanded while [`LayerTree::sub_rows_open`] answers true for its group. Its click, Enter, Space and Expand or
+    /// Collapse arrive as the thumbnail's own click: a [`LayersEvent::Select`](super::panel::LayersEvent::Select) with
+    /// the thumbnail's part (a [`ThumbClick`](super::panel::LayersEvent::ThumbClick) with a modifier). The host opens or
+    /// closes the group itself; the panel sends no `FxOpen` for it.
     pub stack_thumbs: Vec<(LayerPart, SubRowGroup)>,
 }
 

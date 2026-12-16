@@ -8,11 +8,11 @@ use craft_ui::runtime::env::Label;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::Ui;
 
-use super::{EyeAlt, LayerRowLook, LayersFooter, LayersOutput, LayersPanel, RenameOn, TrailingFit};
+use super::{EyeAlt, LayerRowLook, LayersEvent, LayersFooter, LayersOutput, LayersPanel, RenameOn, TrailingFit};
 use crate::ui::filter::{FilterBy, LayerFilter};
 use crate::ui::mock::FakeLayers;
 use crate::ui::tree::{LayerInfo, LayerPart, LayerRowKey, LayerSelection};
-use craft_behavior::IconId;
+use craft_behavior::{IconId, SelectionChange};
 use craft_ui::display::Icon;
 use craft_ui::primitives::IconSpec;
 
@@ -110,9 +110,34 @@ fn layers_panel_footer_off(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 /// lines. The host's cell on each layer row drops before the name gets narrower than its least width.
 #[story(LayersPanel<'static, FakeLayers>, covers = [], drive = Drive::Never)]
 fn layers_panel_headless_stacks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let tree = FakeLayers::stacks();
+    let mut tree = FakeLayers::stacks();
+    // The host's open stacks, by layer. The mock keeps one flag for all of a layer's groups.
+    let open = data
+        .note("open", None::<Vec<u32>>)
+        .get_or_insert_with(|| tree.layers.iter().filter(|layer| layer.effects_open).map(|layer| layer.id).collect())
+        .clone();
+    for layer in &mut tree.layers {
+        layer.effects_open = open.contains(&layer.id);
+    }
     let cell = |row: &LayerRowKey<u32>, _: &LayerInfo| row.is_layer().then(|| Icon::new(IconSpec::svg(IconId::new("target"))));
-    let shown = LayersPanel::new(&Tracked::new(tree)).trailing(cell, |_, _| {}).trailing_fit(TrailingFit::DropsFirst).show(ui);
+    let shown = LayersPanel::new(&Tracked::new(tree.clone())).trailing(cell, |_, _| {}).trailing_fit(TrailingFit::DropsFirst).show(ui);
+    // A click, key or Expand/Collapse on a badged thumbnail selects with its part; the host opens or closes its stack.
+    for event in &shown.events {
+        let LayersEvent::Select(select) = event else { continue };
+        let (SelectionChange::Set(layers), Some(part)) = (&select.change, select.part) else { continue };
+        let Some(&layer) = layers.last() else { continue };
+        let badged = tree.layers.iter().any(|held| held.id == layer && held.info.stack_thumbs.iter().any(|(shown, _)| *shown == part));
+        if badged {
+            let open = data.note("open", None::<Vec<u32>>).get_or_insert_with(Vec::new);
+            match open.iter().position(|id| *id == layer) {
+                Some(at) => {
+                    open.remove(at);
+                }
+                None => open.push(layer),
+            }
+            ui.ctx().request_repaint();
+        }
+    }
     with_readout(data, shown)
 }
 

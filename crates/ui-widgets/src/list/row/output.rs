@@ -23,7 +23,9 @@ pub enum RowEvent {
         /// The requested state.
         linked: bool,
     },
-    /// A click landed on a thumbnail.
+    /// A click landed on a thumbnail, or a thumbnail button ([`ListRow::thumb_button`]) took Enter, Space, Expand or
+    /// Collapse. The host acts on it: a thumbnail that opens something is opened or closed by the host, which passes
+    /// the new state back through `thumb_button`.
     #[non_exhaustive]
     ThumbClicked {
         /// The thumbnail.
