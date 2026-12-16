@@ -329,10 +329,11 @@ impl Layout {
             push(Chord::new(input.mods, base));
         }
         // Shift alone typing `+` is Shift+`=` on the US keyboard, pushed above: plain `=` is often another command and
-        // would run before a Shift+`=` binding of a wider scope. With Cmd, Ctrl or Alt, `+` still tries `=`.
+        // would run before a Shift+`=` binding of a wider scope. With Cmd, Ctrl or Alt, `+` still tries `=`, and a `+`
+        // that keeps its Shift (one that needs none to type) tries Shift+`=`.
         let shift_only = input.mods.shift && !(input.mods.cmd || input.mods.ctrl || input.mods.alt);
         match first.key {
-            Key::Plus if !shift_only => push(Chord::new(first.mods, Key::Equals)),
+            Key::Plus if first.mods.shift || !shift_only => push(Chord::new(first.mods, Key::Equals)),
             Key::Equals if first.mods.shift => push(Chord::new(without_shift(first.mods), Key::Plus)),
             _ => {}
         }

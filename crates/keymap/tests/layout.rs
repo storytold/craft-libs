@@ -60,4 +60,6 @@ fn a_shift_plus_does_not_fall_back_to_plain_equals() {
     assert_eq!(texts(&layout.candidates(&at("Shift++", Key::Equals))), ["+", "Shift+="]);
     assert!(texts(&layout.candidates(&KeyInput::new(Mods::NONE).with_typed(Key::Plus))).contains(&"=".to_owned()), "a + key of its own");
     assert!(texts(&layout.candidates(&at("Cmd+Shift++", Key::Equals))).contains(&"Cmd+=".to_owned()), "+ with Cmd");
+    let keypad_shift_plus = at("Shift++", Key::Plus).with_shift_needed(false);
+    assert_eq!(texts(&layout.candidates(&keypad_shift_plus)), ["Shift++", "Shift+="], "Shift kept: Shift+= stays, no plain =");
 }
