@@ -261,6 +261,30 @@ struct Collected {
 }
 
 impl Collected {
+    /// Whether an edit event carries an actual value rather than an absent optional field value.
+    fn channel_event_has_value<V>(event: &EditEvent<V>, has_value: &impl Fn(&V) -> bool) -> bool {
+        match event {
+            EditEvent::Update { value, .. } => has_value(value),
+            EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => has_value(after),
+            _ => false,
+        }
+    }
+
+    /// Adopts a model-channel edit and records CMYK provenance through the same path in both layouts.
+    fn adopt_channel<V: Value>(
+        &mut self,
+        edit: EditResponse<V>,
+        shown: PickedColor,
+        is_cmyk: bool,
+        has_value: impl Fn(&V) -> bool,
+        map: impl Fn(&V, &mut PickedColor),
+    ) {
+        if is_cmyk && edit.events.iter().any(|event| Self::channel_event_has_value(event, &has_value)) {
+            self.cmyk_field_edited = true;
+        }
+        self.adopt(edit, shown, map);
+    }
+
     /// Adopts `edit` of a child as an edit of the picker's colour: `map` applies the child's value to a copy of `shown`,
     /// the colour the pass showed.
     fn adopt<V: Value>(&mut self, edit: EditResponse<V>, shown: PickedColor, map: impl Fn(&V, &mut PickedColor)) {
@@ -931,5 +955,13 @@ pub(crate) mod tests {
         assert!(!same_color(&exact, original, original, Some(false)));
         assert!(!same_color(&ordinary, original, original, Some(false)));
         assert!(!same_color(&ordinary, original, Srgba { r: f32::NAN, ..original }, Some(true)));
+    }
+
+    #[trial]
+    fn optional_cmyk_channel_absence_is_not_numeric_edit_intent() {
+        let empty: EditEvents<Option<f64>> = EditEvents::from(EditEvent::set(Mixed::Same(None), None, Arc::from("Cyan"), None));
+        let edited: EditEvents<Option<f64>> = EditEvents::from(EditEvent::set(Mixed::Same(None), Some(30.0), Arc::from("Cyan"), None));
+        assert!(!empty.iter().any(|event| Collected::channel_event_has_value(event, &|value| value.is_some())));
+        assert!(edited.iter().any(|event| Collected::channel_event_has_value(event, &|value| value.is_some())));
     }
 }

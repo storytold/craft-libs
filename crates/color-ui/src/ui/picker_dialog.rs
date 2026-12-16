@@ -1328,7 +1328,7 @@ impl StackDialog for ColorPickerDialog {
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "suite")]
 pub(crate) mod cmyk_edit_intent_tests {
     use super::*;
     use craft_ui::testing::trial;
