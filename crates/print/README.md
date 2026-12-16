@@ -30,7 +30,9 @@ destination that reaches it. `Recorder::save` writes each PDF and a `recording.j
 a file or writing through a link (a taken name moves on to `job-1 (2).pdf`); on browser wasm, which
 has no file system, it returns an I/O error and writes nothing. A job whose options put several pages
 on a side (`number-up`) or print only some pages (`page-ranges`, `page-set`) is recorded with an
-unknown sheet plan.
+unknown sheet plan. A job past the recorder's room (256 jobs or 512 MiB) is refused before
+its PDF is copied or read; `recordings()` and `recording(id)` share the kept recordings rather
+than copying them.
 
 The [print acceptance matrix](docs/acceptance.md) has repeatable queue cases and checks for
 captured output.

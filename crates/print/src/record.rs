@@ -11,7 +11,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::spool::{Pending, SheetObserver, SpoolBackend};
-use crate::submission::{Failure, Outcome, Receipt};
+use crate::submission::{Failure, JobId, Outcome, Receipt};
 use crate::{Cancel, Duplex, Job, Scaling, WindowsRoute};
 
 /// What every recording is, stated in its summary.
@@ -257,6 +257,8 @@ impl std::fmt::Debug for Recording {
 impl Recording {
     /// Records `pdf` and `job` as submitted. `None` when the PDF's bytes can't be reserved.
     pub fn of(pdf: &[u8], job: &Job) -> Option<Self> {
+        #[cfg(test)] // Test instrumentation: counts the PDFs copied and read.
+        tests::READS.with(|reads| reads.set(reads.get() + 1));
         let mut kept = Vec::new();
         kept.try_reserve_exact(pdf.len()).ok()?;
         kept.extend_from_slice(pdf);
@@ -353,7 +355,8 @@ pub(crate) fn plan(pages: usize, sides: Sides, copies: u32, collate: bool) -> Sh
     SheetPlan::Planned(sheets)
 }
 
-/// A print target that records each job instead of printing it. Clones share the recordings.
+/// A print target that records each job instead of printing it. Clones share the recordings, and
+/// a recording is shared, not copied, by every read of it.
 #[derive(Clone, Debug, Default)]
 pub struct Recorder {
     kept: Arc<Mutex<Kept>>,
@@ -361,10 +364,24 @@ pub struct Recorder {
 
 #[derive(Debug)]
 struct Kept {
-    jobs: Vec<Recording>,
+    jobs: Vec<Arc<Recording>>,
     bytes: usize,
     max_jobs: usize,
     max_bytes: usize,
+}
+
+impl Kept {
+    /// The bytes held once a `len`-byte job is added, or why it can't be.
+    fn room_for(&self, len: usize) -> Result<usize, Failure> {
+        match self.bytes.checked_add(len).filter(|&b| b <= self.max_bytes) {
+            Some(bytes) if self.jobs.len() < self.max_jobs => Ok(bytes),
+            _ => Err(Failure::not_submitted(format!(
+                "the recorder is full ({} jobs or {} MiB); nothing was recorded",
+                self.max_jobs,
+                self.max_bytes >> 20
+            ))),
+        }
+    }
 }
 
 impl Default for Kept {
@@ -384,9 +401,18 @@ impl Recorder {
         Self { kept: Arc::new(Mutex::new(Kept { max_jobs, max_bytes, ..Kept::default() })) }
     }
 
-    /// The jobs recorded so far, oldest first.
-    pub fn recordings(&self) -> Vec<Recording> {
+    /// The jobs recorded so far, oldest first. Each is shared with the recorder, not copied.
+    pub fn recordings(&self) -> Vec<Arc<Recording>> {
         self.kept.lock().unwrap_or_else(PoisonError::into_inner).jobs.clone()
+    }
+
+    /// The recording a [`submit`](Self::submit) receipt from this recorder names in its `job_id`;
+    /// `None` for another backend's id. An id means something only to the recorder that issued
+    /// it: it is the job's place in the list, which holds because jobs are never removed.
+    pub fn recording(&self, id: &JobId) -> Option<Arc<Recording>> {
+        let JobId::Recorded(n) = id else { return None };
+        let index = usize::try_from(*n).ok()?.checked_sub(1)?;
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner).jobs.get(index).cloned()
     }
 
     /// Whether another job can be recorded: false once the recorder holds its most jobs or its
@@ -398,23 +424,23 @@ impl Recorder {
     }
 
     /// Records `pdf` and `job` unless `cancel` stopped the job, as a spooler would take it. The
-    /// receipt says nothing was printed.
+    /// receipt says nothing was printed; its `job_id` is [`JobId::Recorded`], for
+    /// [`recording`](Self::recording).
+    ///
+    /// A job the recorder has no room for is refused before its PDF is copied or read. The room is
+    /// checked again when the job is kept, so jobs submitted together can't overfill it.
     pub fn submit(&self, pdf: &[u8], job: &Job, cancel: &Cancel) -> Outcome {
         cancel.start_sending().map_err(|error| Failure::not_submitted(error.to_string()))?;
-        // Read the PDF before taking the lock, so one large job does not hold up the others.
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner).room_for(pdf.len())?;
+        // Read the PDF without the lock, so one large job does not hold up the others.
         let recording = Recording::of(pdf, job).ok_or_else(|| Failure::not_submitted("the job could not be recorded: out of memory"))?;
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-        let bytes = kept.bytes.checked_add(pdf.len()).filter(|&b| b <= kept.max_bytes);
-        let (Some(bytes), true) = (bytes, kept.jobs.len() < kept.max_jobs) else {
-            return Err(Failure::not_submitted(format!(
-                "the recorder is full ({} jobs or {} MiB); nothing was recorded",
-                kept.max_jobs,
-                kept.max_bytes >> 20
-            )));
-        };
-        kept.jobs.push(recording);
-        kept.bytes = bytes;
-        Ok(Receipt::message(format!("recorded job {}; nothing was sent to a printer", kept.jobs.len())))
+        kept.bytes = kept.room_for(pdf.len())?;
+        kept.jobs.push(Arc::new(recording));
+        let n = kept.jobs.len();
+        let mut receipt = Receipt::message(format!("recorded job {n}; nothing was sent to a printer"));
+        receipt.job_id = u32::try_from(n).ok().map(JobId::Recorded);
+        Ok(receipt)
     }
 
     /// Writes each recording to `dir`: `job-<n>.pdf` with the submitted PDF, and `recording.json`
@@ -433,7 +459,7 @@ impl Recorder {
         for (n, job) in jobs.iter().enumerate() {
             let path = write_new(dir, &format!("job-{}", n.saturating_add(1)), "pdf", &job.pdf)?;
             let name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-            listed.push(serde_json::json!({ "pdf": name, "job": job }));
+            listed.push(serde_json::json!({ "pdf": name, "job": &**job }));
             written.push(path);
         }
         let summary = serde_json::json!({ "what": SUBMITTED_ONLY, "jobs": listed });

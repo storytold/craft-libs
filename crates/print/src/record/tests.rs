@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::sync::Arc;
 
 use craft_host::InlineJobs;
@@ -6,6 +7,11 @@ use craft_ui::testing::trial;
 use super::*;
 use crate::spool::Spool;
 use crate::tests::windows_native::{LETTER, TestPage, test_pdf};
+
+thread_local! {
+    /// How many times this thread made a [`Recording`]: copied and read a submitted PDF.
+    pub(super) static READS: Cell<usize> = const { Cell::new(0) };
+}
 
 fn sheets(plan: SheetPlan) -> Vec<Sheet> {
     match plan {
@@ -243,4 +249,41 @@ fn a_full_recorder_says_so_before_a_job_is_offered() {
     assert!(by_bytes.has_room(), "24 bytes are left");
     by_bytes.submit(&[b'x'; 24], &Job::default(), &go()).unwrap();
     assert!(!by_bytes.has_room(), "the byte budget is spent");
+}
+
+#[trial]
+fn a_job_with_no_room_is_refused_before_its_pdf_is_copied_or_read() {
+    let go = Cancel::new;
+    let pdf = test_pdf(&[LETTER; 2], false);
+    // A valid document one byte over the budget: refused without being read.
+    let by_bytes = Recorder::with_limits(5, pdf.len() - 1);
+    let before = READS.with(Cell::get);
+    assert!(matches!(by_bytes.submit(&pdf, &Job::default(), &go()), Err(Failure::NotSubmitted { .. })));
+    assert_eq!(READS.with(Cell::get), before, "the over-budget job was read");
+    assert!(by_bytes.recordings().is_empty());
+    // At the job cap, the next valid document is refused the same way.
+    let by_jobs = Recorder::with_limits(1, pdf.len() * 4);
+    by_jobs.submit(&pdf, &Job::default(), &go()).unwrap();
+    let before = READS.with(Cell::get);
+    assert!(matches!(by_jobs.submit(&pdf, &Job::default(), &go()), Err(Failure::NotSubmitted { .. })));
+    assert_eq!(READS.with(Cell::get), before, "the job past the cap was read");
+    assert_eq!(by_jobs.recordings().len(), 1);
+}
+
+#[trial]
+fn a_receipt_names_its_recording_and_reads_share_it() {
+    let recorder = Recorder::new();
+    let pdf = test_pdf(&[LETTER; 2], false);
+    let first = recorder.submit(&pdf, &Job::default(), &Cancel::new()).unwrap();
+    let second = recorder.submit(&pdf, &two_sided(Duplex::LongEdge, 3, true), &Cancel::new()).unwrap();
+    assert_eq!(first.job_id, Some(JobId::Recorded(1)));
+    assert_eq!(second.job_id, Some(JobId::Recorded(2)));
+    let named = recorder.recording(&JobId::Recorded(2)).unwrap();
+    assert_eq!(named.settings.copies, 3);
+    assert!(recorder.recording(&JobId::Recorded(3)).is_none() && recorder.recording(&JobId::Recorded(0)).is_none());
+    assert!(recorder.recording(&JobId::Windows(2)).is_none(), "another backend's id names nothing here");
+    // Listing hands out the kept recordings themselves, not copies of their PDFs.
+    let listed = recorder.recordings();
+    assert!(Arc::ptr_eq(&listed[1], &named));
+    assert!(Arc::ptr_eq(&listed[0], &recorder.recordings()[0]));
 }
