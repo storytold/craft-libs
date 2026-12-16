@@ -163,7 +163,7 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
     }
 
     fn roving(&self, comp: &C) -> Option<Roving> {
-        comp.props(Internal::new()).roving
+        comp.props(Internal::new()).roving.as_deref().copied()
     }
 
     fn key_role(&self, comp: &C) -> KeyRole {
@@ -228,7 +228,7 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
     /// control labelled above does.
     fn first_is_row_line(&self, comp: &C) -> bool {
         let props = comp.props(Internal::new());
-        let above = props.label.as_ref().is_some_and(|side| {
+        let above = props.label.as_deref().is_some_and(|side| {
             matches!(side.layout, label::FieldLayout::Above | label::FieldLayout::Caption(_)) && side.kind != label::LabelKind::Hidden
         });
         props.header.is_none() && (above || super::size::unwrapped_row(props))
@@ -1886,7 +1886,7 @@ impl BodyHooks<'_> {
     fn lead_step(&mut self, pass: &mut dyn ContainerPass<'_>, ui: &mut Ui, env: &Env, plan: &mut BodyPlan<'_>) {
         let props = plan.props;
         plan.lead_reach = 0.0;
-        if !props.label.as_ref().is_some_and(|side| side.layout == label::FieldLayout::Beside) {
+        if !props.label.as_deref().is_some_and(|side| side.layout == label::FieldLayout::Beside) {
             return;
         }
         let side = env.tokens.size.icon.glyph_sm;
@@ -1930,7 +1930,7 @@ impl BodyHooks<'_> {
         // A row given its height sets its line at the middle of its band: the line is as high as the band.
         plan.line = if self.centres_line(props) { Some(line.unwrap_or(0.0).max(plan.regions.body.height())) } else { line };
         plan.body_rect = plan.regions.body;
-        if let Some(side) = props.label.as_ref() {
+        if let Some(side) = props.label.as_deref() {
             let resolved = plan.resolved;
             // A row of a group with a lead leaves the lead slot before its label.
             let (body, reach) = (plan.regions.body, plan.lead_reach.min(plan.regions.body.width().max(0.0)));
@@ -1947,7 +1947,7 @@ impl BodyHooks<'_> {
                 egui_cell: self.egui_cell,
                 text: resolved.label_value,
                 side,
-                help: props.help.as_ref(),
+                help: props.help.as_deref(),
                 enabled: resolved.enabled,
                 size: resolved.size,
                 control_min: scope::measured_control_min(ctx, id),
@@ -1965,10 +1965,10 @@ impl BodyHooks<'_> {
         plan.ran_top = plan.body_rect.min.y;
         plan.label_extra = label_extra_of(plan.regions.body, plan.body_rect, plan.label_rect, plan.rtl);
         // The body's control shows an inside label in its slot, in the measuring run and the real run alike.
-        let inside = props.label.as_ref().and_then(|side| label::inside(env.view(), side, core.resolved.enabled));
+        let inside = props.label.as_deref().and_then(|side| label::inside(env.view(), side, core.resolved.enabled));
         // In an inspector the control beside its label fills the width the label leaves, and so does a form's select
         // or text field under `FormControls::Fill`.
-        let beside = props.label.as_ref().is_some_and(|side| side.layout == label::FieldLayout::Beside);
+        let beside = props.label.as_deref().is_some_and(|side| side.layout == label::FieldLayout::Beside);
         let cell_fills = match env.values.get::<label::LabelScheme>() {
             _ if !beside => crate::runtime::env::CellFill::Own,
             label::LabelScheme::Inspector => crate::runtime::env::CellFill::Every,
@@ -2296,14 +2296,14 @@ impl BodyHooks<'_> {
         }
         if let Some(size) = &mut self.body_size {
             // A labelled row of a bracketed row reports where its control lies: the bracket runs from it.
-            if let (Some(row), Some(_)) = (env.bracket, props.label.as_ref()) {
+            if let (Some(row), Some(_)) = (env.bracket, props.label.as_deref()) {
                 let body = plan.body_rect;
                 let left = if plan.rtl { body.max.x - size.x } else { body.min.x };
                 layout::report_bracket_control(ctx, row, Rect::from_min_size(egui::pos2(left, body.min.y), *size), plan.rtl);
             }
             // A label after the control counts the height it reaches below the body the control took, not below the
             // row: a measuring run's row can be taller than its body, and a label that wraps there is taller than it.
-            let after = plan.label_rect.is_positive() && props.label.as_ref().is_some_and(|side| side.layout == label::FieldLayout::After);
+            let after = plan.label_rect.is_positive() && props.label.as_deref().is_some_and(|side| side.layout == label::FieldLayout::After);
             let label_extra = if after {
                 let control = Rect::from_min_size(plan.body_rect.min, Vec2::new(plan.body_rect.width(), size.y));
                 label_extra_of(plan.regions.body, control, plan.label_rect, plan.rtl)
@@ -2313,7 +2313,7 @@ impl BodyHooks<'_> {
             // A body beside its label in a content-sized column of rows reports how far it reaches past the label
             // column, so that column's container measures its rows at the widest label.
             let beside = |side: &&label::SideLabel| side.layout != label::FieldLayout::After && label_extra.x > 0.0 && label_extra.y <= 0.0;
-            if let (false, true, Some(side)) = (real, env.content.0, props.label.as_ref().filter(beside)) {
+            if let (false, true, Some(side)) = (real, env.content.0, props.label.as_deref().filter(beside)) {
                 let column = if matches!(side.kind, label::LabelKind::Glyph(_)) { layout::GLYPHS } else { layout::LABELS };
                 // A row that leaves the lead slot sits after the lead column too.
                 let columns = if plan.lead_reach > 0.0 { vec![layout::LEAD, column] } else { vec![column] };
@@ -2321,7 +2321,7 @@ impl BodyHooks<'_> {
             }
             *size += label_extra;
             // A beside label can wrap below its control. Its full height is part of the row's measured extent.
-            if props.label.as_ref().is_some_and(|side| side.layout == label::FieldLayout::Beside) && plan.label_rect.is_positive() {
+            if props.label.as_deref().is_some_and(|side| side.layout == label::FieldLayout::Beside) && plan.label_rect.is_positive() {
                 let label_bottom = plan.label_rect.bottom() - plan.regions.body.top();
                 if label_bottom.is_finite() {
                     size.y = size.y.max(label_bottom);
@@ -2330,7 +2330,7 @@ impl BodyHooks<'_> {
             // A caption above the control counts whole toward the container's width, so a row never narrows the
             // field below it.
             size.x = size.x.max(plan.caption);
-            if let (false, true, Some(side)) = (real, env.content.0, props.label.as_ref()) {
+            if let (false, true, Some(side)) = (real, env.content.0, props.label.as_deref()) {
                 label::report_after_reach(ctx, env, side, (plan.regions.body, plan.body_rect), size.x);
             }
         }

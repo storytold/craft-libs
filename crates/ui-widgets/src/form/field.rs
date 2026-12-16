@@ -98,7 +98,7 @@ impl<'a> Field<'a> {
     #[must_use]
     pub fn layout(mut self, layout: FieldLayout) -> Self {
         self.layout = Some(layout);
-        self.props.label = self.props.label.take().map(|side| side.layout(layout));
+        self.props.label = self.props.label.take().map(|side| Box::new(side.layout(layout)));
         self
     }
 
@@ -126,10 +126,10 @@ impl<'a> Field<'a> {
     /// is called first; without one, the layout is the side label's own.
     #[must_use]
     pub fn side(mut self, side: SideLabel) -> Self {
-        self.props.label = Some(match self.layout {
+        self.props.label = Some(Box::new(match self.layout {
             Some(layout) => side.layout(layout),
             None => side,
-        });
+        }));
         self
     }
 
