@@ -125,7 +125,12 @@ Other differences:
 - `isobmff::Track`, `matroska::Track`, `ogg::Stream`, `avi::Stream`, `mxf::EssenceTrack` and `mpegts::Stream` have `codec_params()`, all returning a
   `CodecParams` (`CodecId::Unknown` for a codec without an identifier). The MP4 one describes
   the first sample's sample description; `codec_params_for(description_index)` gives any other,
-  and `has_mixed_descriptions()` says whether the samples use more than one.
+  and `has_mixed_descriptions()` says whether the samples use more than one. `decoded_entry()`
+  is the sample description `codec_params()` describes: describe the decoded stream (its size,
+  colour, Dolby Vision configuration) from it, while `video()` and `codec()` read the first entry.
+  A track whose samples use more than one description needs the entry per sample:
+  `decoded_entry()` describes only the samples that name it, and another sample's is the entry
+  its `description_index` names in `entries`.
   `isobmff::CodecConfig` has `codec_id()` and `extradata()`, and `OpusConfig::opus_head()`.
 - `ogg::Codec` and `ogg::Error`, and the `ogg` structs, are `#[non_exhaustive]`.
 
@@ -162,7 +167,9 @@ let bytes = mp4.read_sample(&file, v, key)?;    // raw sample (AVCC/HVCC length-
   start frame.
 - `Mp4File`: brands, `is_quicktime`, movie `timescale`/`duration`, `tracks`, `metadata`, `fragmented`,
   `fragment_count`, `chpl_chapters` (Nero `udta/chpl`). `read_chapters(src)` returns the chapter list:
-  the QuickTime chapter track (`tref/chap`) when there is one, else `chpl`.
+  the QuickTime chapter track (`tref/chap`) when there is one, else `chpl`. `read_creation_time(src)`
+  returns the movie's creation time (`mvhd`) in seconds since 1904, as stored; `None` for 0.
+  `read_track_creation_time(src, track_id)` returns that of the track with this `id` (`mdhd`, else `tkhd`).
 - `Track`: `id`, `kind` (Video/Audio/Timecode/Subtitle/Other), `handler`, `timescale`, `duration`,
   `language`, `tkhd` fields (size, matrix, volume, enabled), `entries: Vec<SampleEntry>`, `samples`,
   `edits`, `edit_offset`, `references` (`tref`), `sdtp`, `sample_groups` (`sbgp`+`sgpd`, raw), `pcm_chunked`.
@@ -225,6 +232,29 @@ transfer-function identifier (`com.apple.rec2020.apple-log` for Apple Log), kept
 curve it names. It is non-empty UTF-8 without NUL of at most 255 bytes; anything else, or a second
 `logs` box, reads as unknown, and the writer refuses an identifier the reader would not accept. Audio entries parse QuickTime sound description v0/v1/v2 into `AudioParams`.
 
+#### Stereoscopic 3D (`st3d`)
+
+A video entry's `st3d` box, from the
+[Spherical Video V2 RFC](https://github.com/google/spatial-media/blob/8ddbd944c709291422b5a79bcb10539ce8145c22/docs/spherical-video-v2-rfc.md#stereoscopic-3d-video-box-st3d),
+is read into `VideoParams::stereo_mode`: the `stereo_mode` byte as the file holds it. The RFC
+defines 0 monoscopic, 1 top-bottom (left eye on top), 2 left-right (left eye on the left), 3
+stereo-custom (the layout is described elsewhere, for example one mesh per eye) and 4 right-left
+(right eye on the left), and reserves the other values; a reserved value is kept as read, and
+what it means is not guessed. Matroska's `StereoMode` is `matroska::VideoInfo::stereo_mode`, in
+[RFC 9559](https://www.rfc-editor.org/rfc/rfc9559)'s numbering; craft-media does not convert one
+numbering into the other.
+
+- The box is a version 0 FullBox. A box of another version is ignored, flags are not read, and
+  bytes after `stereo_mode` are skipped, as ISO/IEC 14496-12 (4.2.2) asks of a reader.
+- A box too short to hold `stereo_mode`, or a second `st3d` box in the entry (the RFC allows
+  zero or one), reads as `None`, never as an error.
+- The box is read wherever it is among the entry's children; the RFC's placement (after the
+  codec configuration, before `clap` and `pasp`) is a rule for writers.
+- The writer puts it back as a version 0, flags 0 FullBox after the codec configuration (and the
+  Dolby Vision configuration), before the descriptive boxes, where ffmpeg writes it too, so a
+  remux keeps the mark. The `SampleEntry` constructors leave it `None`; an encode that copies a
+  demuxed entry's `VideoParams` and changes how the frame holds the views must change it too.
+
 #### Dolby Vision
 
 A Dolby Vision entry (`dvh1`, `dvhe`, `dva1`, `dvav`, `dav1`) is read as the entry it is derived
@@ -247,20 +277,27 @@ also reads a `dvcC`, `dvvC` or `dvwC` box into `VideoParams::dolby_vision`, a `D
   there is a base layer and its compatibility ID is HDR10 (1), SDR (2), HLG (4) or Ultra HD
   Blu-ray HDR (6). Profile 5 (ID 0) has no such base layer.
 - `DolbyVisionConfig::new` builds a version 1.0 record for a new stream: 24 bytes, zero after the
-  compatibility ID, in `dvcC` up to profile 7, `dvvC` for 8 to 10 and `dvwC` above. Entries built
-  with the `SampleEntry` constructors have no Dolby Vision configuration. An encode that copies a
-  demuxed entry's `VideoParams` must set `dolby_vision` to `None`, or it claims metadata the new
-  stream does not carry.
+  compatibility ID, in `dvcC` for profiles 0 to 7, `dvvC` for 8 to 10 and 20, and `dvwC` for 11
+  to 19, as the sources below assign them. Profiles no document assigns (21 and up) go in `dvwC`.
+  Entries built with the `SampleEntry` constructors have no Dolby Vision configuration. An encode
+  that copies a demuxed entry's `VideoParams` must set `dolby_vision` to `None`, or it claims
+  metadata the new stream does not carry.
 
 Sources: the profiles and compatibility IDs are from Dolby's public *Dolby Vision Profiles and
 Levels* (version 1.5, December 2024). The box and sample entry types, and the entry each Dolby
 Vision type is derived from, are from the MP4 registration authority (mp4ra.org). Dolby's
-specification of Dolby Vision in ISO BMFF was not publicly readable, so the fields read are the
-ones confirmed by real files: an iPhone recording's 24-byte `dvvC` (profile 8, level 4, RPU and
-base layer present, compatibility ID 4) and the records ffmpeg writes. ffmpeg puts profiles 4, 5
-and 7 in `dvcC`, 8, 9 and 10 in `dvvC` and 11 and 20 in `dvwC`, and `DolbyVisionConfig::new`
-follows that split. RPU parsing and enhancement layers are not supported. Matroska keeps the same
-record in a block addition mapping, which the Matroska reader reads (see [`matroska`](#matroska)).
+current specification of Dolby Vision in ISO BMFF was not publicly readable, so the fields read are
+the ones confirmed by real files: an iPhone recording's 24-byte `dvvC` (profile 8, level 4, RPU
+and base layer present, compatibility ID 4) and the records ffmpeg writes. Which box carries
+which profiles is from the Matroska codec registry, draft-ietf-cellar-codec-21 (October 2026)
+§6.2.7 to §6.2.9, citing Dolby's *Dolby Vision Streams Within the ISO Base Media File Format*
+(7 November 2023): `dvcC` for profiles 0 to 7, `dvvC` "for Dolby Vision profiles 8 to 10
+inclusive and 20" (§6.2.8), and `dvwC` for 11 to 19. Dolby's earlier version 2.0 (December
+2017), §3.1, puts every profile above 7 in `dvvC`. ffmpeg differs for profile 20: it puts
+profiles 4, 5 and 7 in `dvcC`, 8, 9 and 10 in `dvvC` and 11 and 20 in `dvwC`. The reader takes
+any of the three boxes for any profile, so ffmpeg's files read too. RPU parsing and enhancement layers are not supported.
+Matroska keeps the same record in a block addition mapping, which the Matroska reader reads and the Matroska writer writes
+(see [`matroska`](#matroska)).
 
 #### Robustness
 The parser does not panic on malformed input; every error comes back as an `Error`. Table counts are
@@ -314,8 +351,8 @@ let bytes = w.finish_faststart()?.into_inner(); // or finish() for moov-at-end
   sync), `stsc`, `stsz` (constant or table), `stco`/`co64`. Consecutive samples of one track share a chunk;
   a PCM chunk ends at 1 MiB.
 - Sample entries come from `SampleEntry` (`avc`, `hevc`, `prores`, `jpeg`, `aac`, `pcm`, or any demuxed
-  entry). Remuxing copies codec config, the Dolby Vision configuration, `colr`, `pasp`, `clap`,
-  `fiel`, `gama` and `btrt`.
+  entry). Remuxing copies codec config, the Dolby Vision configuration, `st3d`, `colr`, `pasp`,
+  `clap`, `fiel`, `gama` and `btrt`.
   PCM is written as `sowt`/`twos` (16-bit) or `raw ` (8-bit) or sound description v2 `lpcm` in MOV, and as
   `ipcm`/`fpcm` + `pcmC` in MP4. A PCM `write_sample` call can hold any whole number of frames, and the
   track timescale must equal the sample rate.
@@ -326,6 +363,8 @@ let bytes = w.finish_faststart()?.into_inner(); // or finish() for moov-at-end
 - A file starts at the writer's position: chunk offsets count from there.
 - Timecode: `add_timecode_track(video, TimecodeConfig, start_frame)` adds a `tmcd` track (with `gmhd`)
   and a `tref/tmcd` link from the video track.
+- `set_creation_time` on either writer sets the creation and modification times in `mvhd` and every
+  `tkhd` and `mdhd`; on `FragmentedWriter`, before the first fragment. They are 0, unknown, without it.
 - `WriterOptions::metadata` writes `©xxx` text atoms to `udta`.
 - `WriterOptions::chapters` (`Chapter { start, title }`, starts in the movie timescale) writes a chapter
   list in both forms players read: a QuickTime chapter track (a disabled `text` track with `gmhd`,
@@ -441,7 +480,9 @@ while let Some(p) = d.next_packet()? {        // file order, all tracks
   elements and clusters; mismatches go to `MkvFile::crc_errors` and are not fatal.
 - **Damage:** an undecodable or oversized element starts a byte scan for the next plausible level-1
   element (a Cluster whose first child is Timestamp, or a sized metadata element); a truncated final
-  block is dropped. Problems are listed in `MkvFile::warnings`.
+  block is dropped. Problems are listed in `MkvFile::warnings`. An integer element over 8 bytes,
+  which EBML does not allow, reads as absent: its field keeps the default, or what an earlier copy
+  of the element set (a Cluster's `Timestamp` then stays 0, as when it has none).
 - **Limits:** indexing stops with `Error::TooLarge` past 2²⁶ frames in the file, past one frame
   per file byte (each frame counts its stored size, and at least one byte), or past 2¹⁶
   TrackEntries. Level-1 elements read at most the file's length in all, so SeekHead entries that
@@ -472,8 +513,9 @@ while let Some(p) = d.next_packet()? {        // file order, all tracks
   §6.2), doesn't say which bytes after it are its own, so what it lacks or takes in could be a
   second mapping, type or record; a header that doesn't decode hides what follows it for the same
   reason. Otherwise the track reads as without a Dolby Vision configuration.
-  `MkvWriter` writes no block addition mappings (`TrackSpec` has none), so a file it writes has
-  no Dolby Vision configuration.
+  `BlockAdditionMapping::dolby_vision(&DolbyVisionConfig)` (with the `isobmff` feature) is the
+  mapping `MkvWriter` writes for a configuration (see Muxing below), and it reads back as
+  the configuration's `summary()`.
   Sources: RFC 9559 §5.1.4.1.17 for the elements, and the Block Additional Mappings of the
   Matroska codec specifications (draft-ietf-cellar-codec §6.2.7 to §6.2.9, and matroska.org) for
   the three types.
@@ -481,7 +523,8 @@ while let Some(p) = d.next_packet()? {        // file order, all tracks
   bzlib and lzo compression and encryption are reported (`Track::frames_readable() == false`);
   packets are then returned as stored and `read_sample` fails with `Unsupported`.
 - `matroska::ebml` (public) has the EBML primitives: variable-length integers, element headers,
-  typed values, CRC-32 and lacing. `matroska::element_ids` lists the element IDs.
+  typed values, CRC-32 and lacing. Its integer readers `uint` and `int` return `None` for data over
+  `MAX_INT_LEN` (8) bytes. `matroska::element_ids` lists the element IDs.
 
 #### Codec mapping (`Codec`)
 
@@ -520,6 +563,16 @@ or the first frame of each track per cluster). `MuxOptions::doc_type` = `"webm"`
 `TrackSpec::color` writes a video track's `Colour` element (matrix, range, transfer, primaries,
 chroma layout, light levels and mastering metadata: the fields that are set), which is where a WebM
 file says it is Rec. 2020, P3, PQ or HLG.
+`TrackSpec::block_addition_mappings` (none by default) are written in the track's `TrackEntry`, in
+order, as `BlockAdditionMapping` elements (RFC 9559 §5.1.4.1.17): `BlockAddIDType` and, when set,
+`BlockAddIDValue`, `BlockAddIDName` and `BlockAddIDExtraData`. `MkvWriter::new` refuses a value
+under 2, a value with type 0 (whose `BlockAddID` is 1, under the value's range) or a name that
+isn't printable ASCII, which RFC 9559 doesn't allow, and a track with more than one Dolby Vision
+mapping, which the reader reads as no configuration, since which one applies is unknown; a track
+without mappings has no mapping element. `BlockAdditionMapping::dolby_vision(&config)` (with the
+`isobmff` feature) carries an `isobmff::DolbyVisionConfig`: its box type (`dvcC`, `dvvC` or `dvwC`)
+as a big-endian integer for the type and its record, byte for byte, for the extra data, which the
+reader reads back as `Track::dolby_vision`.
 CodecPrivate is fixed when the writer is created, so a codec whose configuration arrives with the
 first frame (AV1 from `rav1e`) creates the writer after that frame.
 
@@ -531,7 +584,8 @@ first frame (AV1 from `rav1e`) creates the writer after that frame.
 - `TrackTimestampScale` (deprecated) is ignored.
 - Lace timestamps without any duration information repeat the block timestamp (FFmpeg derives them
   from codec parsers).
-- Muxer: no CRC-32, Chapters, Tags, Attachments, content encodings or block additions.
+- Muxer: no CRC-32, Chapters, Tags, Attachments, content encodings or block additions in blocks
+  (a track's block addition mappings are written).
 
 ## `ogg`
 
@@ -717,7 +771,9 @@ let au: Vec<u8> = file.read_unit(&bytes, v, 0)?; // the first access unit
   counter errors, CRC errors and resyncs are reported as warnings.
 - **Program streams**: MPEG-2 and MPEG-1 packs, system headers, the program stream map (stream
   types for elementary stream ids), padding, private stream 2 (DVD navigation) skipped, private
-  stream 1 split by sub-stream id. Garbage resynchronises on the next pack or PES start code.
+  stream 1 split by sub-stream id. Garbage resynchronises on the next pack or PES start code,
+  and `read_unit` skips it the same way, so a unit whose packets lie on both sides of it reads
+  whole (ffmpeg's VCD writer ends some packs with 20 zero bytes).
 - **Streams**: MPEG-1/2 video, H.264, HEVC, MPEG-4 Part 2 (stream type 0x10), AV1 and Opus
   (stream type 0x06 with the `AV01` or `Opus` registration descriptor), MPEG audio, AAC (ADTS,
   LATM/LOAS), AC-3, E-AC-3, DTS, TrueHD, Blu-ray LPCM, DVD LPCM (format from the sub-stream
@@ -1245,7 +1301,7 @@ than the stream's previous packet.
   guards. For Matroska: EBML integers, typed values, CRC-32, every lacing mode, codec mapping, a
   hand-built file (unknown-size Segment and Clusters, header stripping, BlockGroups, block
   additions, color and mastering metadata, Chapters, Tags, Attachments, CRC-32, Cue-less seek,
-  hostile cluster timestamps) and mux-demux round trips. For Ogg (`src/ogg`): page parsing, CRC,
+  hostile cluster timestamps, each integer element over 8 bytes) and mux-demux round trips. For Ogg (`src/ogg`): page parsing, CRC,
   packets across pages, damage resync and its read budget, lost pages, chained links and stray
   beginning-of-stream flags, the packet and header caps, the first-pages probe and its limits, the
   sequential reader against `open`, Opus timing (end trimming, hostile granules) and the codec parameters of each codec.

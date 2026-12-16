@@ -22,11 +22,12 @@ pub(crate) mod stories;
 pub(crate) mod testing;
 mod words;
 
-mod tool;
+pub(crate) mod tool;
 mod tool_groups;
 mod tool_host;
 
 pub use crate::canvas_data::{Guide, GuideColor, GuideDrag, GuideKey, GuideLine, NavigatorOptions, NavigatorSettings, ProxyColor};
+pub use crate::contract::ghost::ReadoutCorner;
 pub use craft_behavior::{FRAME_STEP_MAX, frame_step};
 pub use crop::{CropApply, CropOutside, CropOverlay, CropOverlayOutput, CropScope, CropShield, CropStyle, ShieldColor, paint_outside};
 pub use display_part::CanvasBody;
@@ -89,7 +90,7 @@ pub(crate) mod rulers;
 pub(crate) mod scrollbars;
 pub use rulers::{
     CENTIMETRE_LABEL_STEP_MIN, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, LockedZeroMark, RulerCommands, RulerMargins, RulerNumbers, RulerPart,
-    RulerTick, Rulers, RulersOutput, StepLadder, TickRule,
+    RulerStrip, RulerTick, Rulers, RulersOutput, StepLadder, TickRule,
 };
 pub use scrollbars::{CanvasScrollbars, CanvasScrollbarsOutput, ShownBars};
 
@@ -127,7 +128,8 @@ use craft_behavior::geometry::crop::normalized_angle;
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::{
     Buttons, CanvasTransform, CanvasView, CursorIcon, CursorPriority, EditEvent, EditorInput, HitLevel, HitPriority, HitShape, Input, Intent,
-    Metrics, Mixed, MultiTap, PartKey, PointerButton, PressPhase, PressState, Sense, Wheel, WheelNotch, WheelSource, WheelUnit, ZoomScheme,
+    Metrics, Mixed, MultiTap, PartKey, PointerButton, PointerEvent, PressPhase, PressState, Sense, Wheel, WheelNotch, WheelSource, WheelUnit,
+    ZoomScheme,
 };
 use egui::{Context, Pos2, Rect, Response, Vec2};
 use navigate::{MiddleAutoscroll, PanRest};
@@ -567,6 +569,19 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// The limit of a middle-button pan with Overscroll on: the Hand tool's ([`tools::clamp_hand_overscroll`]), in the
+    /// part of the view the chrome over it leaves. Unlike [`limit_scroll`](Self::limit_scroll) it also bounds a turned
+    /// view (photocraft#18745).
+    fn limit_hand_pan(&self, view: &mut CanvasView) {
+        if self.navigation.overscroll
+            && let Some(target) = self.document.filter(|target| !target.is_unbounded())
+        {
+            tools::in_uncovered(view, target.covered, |view| {
+                tools::clamp_hand_overscroll(view, target.bounds());
+            });
+        }
+    }
+
     fn apply_page_key(&self, view: &mut CanvasView, key: PageKey, document: DocRect, bounds: Option<ViewTarget>) -> bool {
         let before = *view;
         let moved = key.apply_in(view, document);
@@ -682,7 +697,12 @@ impl<'a> Canvas<'a> {
         // elsewhere a middle drag pans the view 1:1.
         let (middle_pan, held_pan) = self.middle_pan(cx, &press, on_region, &mut motion);
         if let Some(delta) = middle_pan {
+            let before = view;
             motion.pan_rest.pan(&mut view, delta, pixels_per_point);
+            // A middle-button drag is a Hand drag too: with Overscroll on it stops at the same limit as the tool's own
+            // (photocraft#12025, a turned view's photocraft#18745), without pulling back a view that already lay past
+            // it; with Overscroll off [`clamped`] stops it at the document's edges.
+            tools::limit_drag(&before, &mut view, |view| self.limit_hand_pan(view));
             jumped = true;
         }
         let mut swallowing = false;
@@ -728,7 +748,9 @@ impl<'a> Canvas<'a> {
         for (step, mods) in moves {
             if to_body {
                 keys.page = Some((step, mods));
-            } else if let (Some(document), Some(key)) = (self.document_bounds(), PageKey::of(step, mods, area.size())) {
+            } else if let (Some(document), Some(key)) =
+                (self.document_bounds(), PageKey::of(step, mods, area.size(), PageKey::small_steps(&view, pixels_per_point)))
+            {
                 let paged = self.apply_page_key(&mut view, key, document, self.scroll_bounds(cx));
                 jumped |= paged;
                 navigated |= paged;
@@ -837,7 +859,7 @@ impl<'a> Canvas<'a> {
         let (line, os) = (self.navigation.wheel_line, cx.env.shell().os);
         let mut read = WheelRead::default();
         motion.wheel.note_pass(wheel, now);
-        if let Some(action) = motion.wheel.read(wheel, line, os, &self.navigation) {
+        if let Some(action) = motion.wheel.read_for_view(wheel, line, os, &self.navigation, view) {
             match action {
                 // The eased wheel hands a line's pan to the wheel service, which pays it out over the passes after.
                 WheelAction::Pan(delta) if self.navigation.eased_wheel && wheel.unit == WheelUnit::Line => read.line_pan = delta,
@@ -853,6 +875,13 @@ impl<'a> Canvas<'a> {
                     let before = *view;
                     motion.pan_rest.pan(view, delta, pixels_per_point);
                     read.jumped |= *view != before;
+                }
+                // A Shift + wheel page is a pan along the screen's height (production's #12029): it neither zooms nor
+                // halts the eased wheel, and the overscroll limit below holds it as it holds a wheel line or a Page key.
+                page @ WheelAction::Page(..) => {
+                    let at = wheel.at.unwrap_or_else(|| view.rect.center());
+                    let scheme = cx.env.get::<ZoomScheme>();
+                    read.jumped |= WheelNavigation::apply_in(view, page, at, document, pixels_per_point, &scheme, &self.navigation);
                 }
                 action => {
                     read.zoomed = true;
@@ -1020,6 +1049,7 @@ impl<'a> Canvas<'a> {
             .with_keys(keys)
             .with_rotation_reset(self.settled.is_some_and(|settled| settled.rotation_reset))
             .with_document_bounds(self.document_bounds())
+            .with_covered(self.document.map(|target| target.covered).unwrap_or_default())
             .with_rulers(self.rulers.map(|rulers| CanvasRulers::new(rulers.x, rulers.y, self.ruler_zero)))
             .with_pasteboard(self.pasteboard)
             .with_background(background)
@@ -1040,38 +1070,72 @@ impl<'a> Canvas<'a> {
         self.snap.clone().map(|snap| snap.at(&view, os))
     }
 
-    /// The pan of this pass's middle drag, and its grabbing cursor: a drag of the background's own middle press
-    /// ([`background_press`](Self::background_press)), else one that began over what the canvas draws. The second
-    /// value: the background's own middle press is a held pan.
+    /// Pans a captured middle press or one that began over content. The second value reports a held captured pan.
     fn middle_pan(&self, cx: &mut Cx<'_, Self>, press: &PressState, on_region: bool, motion: &mut ViewMotion) -> (Option<Vec2>, bool) {
         let middle = press.phase.start().is_some_and(|start| start.button == PointerButton::Middle);
-        let held_pan = middle && self.middle_pans(on_region) && press.phase.is_drag();
-        if held_pan {
-            cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
-        }
-        let (_, drag) = self.background_press(cx);
-        let over_content = if drag.is_none() && !middle {
+        let captured = middle && self.middle_pans(on_region);
+        let held_pan = captured && press.phase.is_drag();
+        let previous = motion.middle_drag.take();
+        let (delta, held_content) = if !middle {
             self.middle_drag_over_content(cx, motion)
         } else {
             motion.middle_content = None;
-            None
+            let map = cx.response.ctx.layer_transform_to_global(cx.response.layer_id);
+            let delta = match press.phase {
+                PressPhase::DragStart { start, pos, .. } if captured => {
+                    motion.middle_drag = Some((start.time, map.map_or(pos, |map| map * pos)));
+                    pos - start.origin
+                }
+                PressPhase::Drag { start, pos, delta, .. } if captured => {
+                    motion.middle_drag = Some((start.time, map.map_or(pos, |map| map * pos)));
+                    delta
+                }
+                // The release can share a pass with the last move or with later moves after the drag ended.
+                PressPhase::Release { start, pos, .. } if captured => previous
+                    .filter(|(time, _)| *time == start.time)
+                    .map_or(Vec2::ZERO, |(_, last)| pos - map.map_or(last, |map| map.inverse() * last)),
+                _ => Vec2::ZERO,
+            };
+            (delta, false)
         };
-        if over_content.is_some() {
+        if held_pan || held_content {
             cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
         }
-        (drag.or(over_content), held_pan)
+        let sign = if self.navigation.invert_middle { -1.0 } else { 1.0 };
+        ((delta != Vec2::ZERO || held_pan).then_some(delta * sign), held_pan)
     }
 
     /// A middle press over content may not reach the background arena. The innermost canvas at the press
     /// origin can own the fallback, but not a bar or a control that actually holds the middle press.
-    fn middle_drag_over_content(&self, cx: &Cx<'_, Self>, motion: &mut ViewMotion) -> Option<Vec2> {
+    fn middle_drag_over_content(&self, cx: &Cx<'_, Self>, motion: &mut ViewMotion) -> (Vec2, bool) {
         let ctx = &cx.response.ctx;
         let input = crate::runtime::pointer::frame(ctx);
-        if self.view.is_none() || !self.middle_pans(false) || measure::active(ctx) || !input.buttons.contains(Buttons::MIDDLE) {
+        if self.view.is_none() || !self.middle_pans(false) || measure::active(ctx) {
             motion.middle_content = None;
-            return None;
+            return (Vec2::ZERO, false);
         }
-        if let Some(start) = input.press.filter(|start| start.button == PointerButton::Middle) {
+        let start = input.press.filter(|start| start.button == PointerButton::Middle);
+        if motion.middle_content.is_none() && start.is_none() {
+            return (Vec2::ZERO, false);
+        }
+        let (release, focus_lost) = crate::runtime::pointer::with_pass_pointer(ctx, |pointer| {
+            let release = pointer.events.iter().find_map(|event| match *event {
+                PointerEvent::Released { button: PointerButton::Middle, pos, .. } => Some(pos),
+                _ => None,
+            });
+            (release, pointer.focus_lost)
+        });
+        if focus_lost {
+            motion.middle_content = None;
+            return (Vec2::ZERO, false);
+        }
+        let released = release.and_then(|at| motion.middle_content.take()?.last_drag_pos.map(|last| at - last)).unwrap_or_default();
+        let scale = ctx.layer_transform_to_global(cx.response.layer_id).map_or(1.0, |map| map.scaling);
+        if !input.buttons.contains(Buttons::MIDDLE) {
+            motion.middle_content = None;
+            return (released / scale, false);
+        }
+        if let Some(start) = start {
             let hits = crate::runtime::pointer::shapes_at(ctx, start.origin);
             let on_bar = hits.iter().any(|(_, part)| part.is_some_and(scrollbars::is_bar_part));
             let top = ctx.layer_id_at(start.origin);
@@ -1088,28 +1152,28 @@ impl<'a> Canvas<'a> {
             });
             motion.middle_content = (!on_bar && owner == Some(cx.core.id)).then(|| MiddleContent {
                 origin: start.origin,
-                dragging: false,
+                last_drag_pos: None,
                 hit_owners: hits.into_iter().map(|(id, _)| id).collect(),
             });
         }
-        let content = motion.middle_content.as_mut()?;
-        let at = input.pos?;
+        let (Some(content), Some(at)) = (motion.middle_content.as_mut(), input.pos) else {
+            return (released / scale, false);
+        };
         // A part holding this button owns it even when it doesn't belong to the canvas background.
-        if !content.dragging && content.hit_owners.iter().any(|id| crate::runtime::pointer::pressed_part(ctx, *id).is_some()) {
+        if content.last_drag_pos.is_none() && content.hit_owners.iter().any(|id| crate::runtime::pointer::pressed_part(ctx, *id).is_some()) {
             motion.middle_content = None;
-            return None;
+            return (released / scale, false);
         }
-        let delta = if content.dragging {
+        let delta = if content.last_drag_pos.is_some() {
+            content.last_drag_pos = Some(at);
             input.delta
         } else if at.distance(content.origin) >= input.slop {
-            content.dragging = true;
+            content.last_drag_pos = Some(at);
             at - content.origin
         } else {
             Vec2::ZERO
         };
-        let sign = if self.navigation.invert_middle { -1.0 } else { 1.0 };
-        let scale = ctx.layer_transform_to_global(cx.response.layer_id).map_or(1.0, |map| map.scaling);
-        (delta != Vec2::ZERO).then_some(delta * (sign / scale))
+        ((released + delta) / scale, delta != Vec2::ZERO)
     }
 
     /// The press on the background part, or on the tool region that holds it, and whether a tool region holds it.
@@ -1132,21 +1196,14 @@ impl<'a> Canvas<'a> {
         on_region || self.navigation.middle_button != MiddleButton::AutoScroll
     }
 
-    /// The press on the background part, or on the tool region that holds it, as the canvas reports it, and the pan of a
-    /// middle-button drag: on a canvas with a view a middle press pans the view ([`middle_pans`](Self::middle_pans)),
+    /// The tool press on the background part or on the tool region that holds it.
+    /// On a canvas with a view a middle press pans the view ([`middle_pans`](Self::middle_pans)),
     /// or belongs to the autoscroll, and is never a tool press. On a canvas without a view there is nothing to pan:
-    /// a middle press is a tool press. Under Invert Middle the drag pans the other way, as the autoscroll does.
-    fn background_press(&self, cx: &Cx<'_, Self>) -> (PressState, Option<Vec2>) {
-        let (press, on_region) = self.pressed(cx);
+    /// a middle press is a tool press.
+    fn background_press(&self, cx: &Cx<'_, Self>) -> PressState {
+        let (press, _) = self.pressed(cx);
         let middle = self.view.is_some() && press.phase.start().is_some_and(|start| start.button == PointerButton::Middle);
-        let pans = self.middle_pans(on_region);
-        let sign = if self.navigation.invert_middle { -1.0 } else { 1.0 };
-        match press.phase {
-            PressPhase::DragStart { start, pos, .. } if middle && pans => (PressState::IDLE, Some((pos - start.origin) * sign)),
-            PressPhase::Drag { delta, .. } if middle && pans => (PressState::IDLE, Some(delta * sign)),
-            _ if middle => (PressState::IDLE, None),
-            _ => (press, None),
-        }
+        if middle { PressState::IDLE } else { press }
     }
 
     /// The tool host's input of this pass: settled in `update`, so the body and `finish` read the same.
@@ -1171,7 +1228,7 @@ impl<'a> Canvas<'a> {
 
     fn tool_pass(&self, cx: &Cx<'_, Self>) -> ToolPass {
         // A press that stopped an autoscroll is the autoscroll's until its release.
-        let press = if self.settled.is_some_and(|settled| settled.swallowing) { PressState::IDLE } else { self.background_press(cx).0 };
+        let press = if self.settled.is_some_and(|settled| settled.swallowing) { PressState::IDLE } else { self.background_press(cx) };
         let caps_lock = lock_keys::caps_lock(&cx.response.ctx);
         let scheme = cx.env.get::<ZoomScheme>();
         let space = self

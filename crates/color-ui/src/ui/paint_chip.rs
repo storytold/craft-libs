@@ -15,7 +15,7 @@ use craft_cms::convert::CmykConverter;
 use craft_keymap::Mods;
 use craft_theme::Srgba;
 use craft_ui::buttons::{Button, PopupMark};
-use craft_ui::choice::{ChoiceWords, Segmented, Swatch, SwatchStyle, paint_ring, paint_ring_edges, ring_band};
+use craft_ui::choice::{ChoiceWords, RingWell, Segmented, Swatch, SwatchStyle, paint_ring, paint_ring_edges};
 use craft_ui::contract::{
     Access, Activation, Bind, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Entry, Meta as _, Outcome, Overlay, OverlayUi,
     Overlays as _, Pages, PaintUi, PartsCx, Pointer as _, PopupKind, Props as _, Remember as _, Role, Show as _, ShowContainer as _, WordSetCx as _,
@@ -28,9 +28,7 @@ use craft_ui::primitives::{ContentPainterCx, FacePaint, MixedMark, PaintShape, S
 use craft_ui::rails::RailDensity;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::requests::ColorRequest;
-use craft_ui::style::{
-    ComponentStyle, DataColor, Flags, FocusLook, State, StateMix, StateSet, StyleColor, StyleCx, SurfaceEdge, SurfaceStyle, UiTokens,
-};
+use craft_ui::style::{ComponentStyle, DataColor, Flags, FocusLook, State, StateMix, StateSet, StyleColor, StyleCx, SurfaceEdge, SurfaceStyle};
 use egui::{Color32, Pos2, Rect, Response, Ui, pos2, vec2};
 
 use super::popover::compact_picker;
@@ -369,6 +367,11 @@ pub(crate) fn paint_well(ui: &mut PaintUi<'_>, cx: &Cx<'_, impl craft_ui::contra
         paint_ring(&ui.draw(), well, *color, &style.swatch, &rest, style.radius);
         return;
     }
+    // The paint under a ring fills the well the outlines are drawn round, on whole pixels.
+    let ring = style.ring.then(|| RingWell::new(&ui.draw(), well));
+    // `paint_ring_edges` takes the well as given, so its band is the one `ring` holds.
+    let given = well;
+    let well = ring.map_or(well, |ring| ring.well);
     let shape = PaintShape::Rect(well, style.radius);
     let painter = ui.content_painter(cx);
     match paint {
@@ -397,18 +400,18 @@ pub(crate) fn paint_well(ui: &mut PaintUi<'_>, cx: &Cx<'_, impl craft_ui::contra
             }
         }
     }
-    if style.ring {
-        let band = ring_band(well);
-        // The hole's corners are concentric with the well's, as `paint_ring_edges` outlines them.
-        let radius = UiTokens::corner((f32::from(style.radius.nw) - band).max(0.0));
-        let ground = ui.with_style(cx.resolved.variant, |scope| SurfaceStyle {
-            edge: SurfaceEdge::None,
-            shadow: None,
-            radius,
-            ..scope.surface(cx.env.surface())
-        });
-        ui.draw().surface_styled(well.shrink(band), &ground);
-        paint_ring_edges(&ui.draw(), well, None, &style.swatch, &rest, style.radius);
+    if let Some(ring) = ring {
+        if let Some(hole) = ring.hole {
+            let radius = ring.hole_corners(style.radius);
+            let ground = ui.with_style(cx.resolved.variant, |scope| SurfaceStyle {
+                edge: SurfaceEdge::None,
+                shadow: None,
+                radius,
+                ..scope.surface(cx.env.surface())
+            });
+            ui.draw().surface_styled(hole, &ground);
+        }
+        paint_ring_edges(&ui.draw(), given, None, &style.swatch, &rest, style.radius);
     } else {
         ui.draw().stroke(&shape, StrokeWidth::Thin, style.edge);
     }

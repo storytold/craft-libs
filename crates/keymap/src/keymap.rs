@@ -108,7 +108,7 @@ pub enum AssignError {
         /// The shortcut that cannot be saved.
         trigger: Trigger,
     },
-    /// A hold is a chord that types a character, alone or with Shift: never Space, Backtick, Cmd, Ctrl or Alt.
+    /// A hold uses a letter, digit or punctuation key, with optional Shift and Alt. Space, Backtick, Cmd and Ctrl are excluded.
     NotHoldable(Trigger),
 }
 
@@ -231,11 +231,10 @@ type Bound = (Trigger, Scope);
 type BindingWrites = Vec<(usize, Vec<Bound>)>;
 type StoredBindingWrites = Vec<(usize, Vec<Bound>, Option<Vec<String>>)>;
 
-/// Whether `trigger` can start a command: any press can; a hold needs a chord that types a character, alone or with
-/// Shift, since the others are taken by the system and by text fields.
+/// Presses can start any command. Holds need a letter, digit or punctuation key, with optional Shift and Alt.
 fn holdable(trigger: &Trigger) -> bool {
     let Chord { mods, key } = trigger.chord;
-    !trigger.is_hold() || ((key.is_letter() || key.is_digit() || key.is_symbol()) && key != Key::Backtick && !(mods.cmd || mods.ctrl || mods.alt))
+    !trigger.is_hold() || ((key.is_letter() || key.is_digit() || key.is_symbol()) && key != Key::Backtick && !(mods.cmd || mods.ctrl))
 }
 
 /// A command's bindings on one chord grouped by scope and tool group, for [`Keymap::conflicts`].

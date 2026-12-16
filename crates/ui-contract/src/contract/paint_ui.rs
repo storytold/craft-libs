@@ -46,6 +46,8 @@ pub struct PaintUi<'a> {
     pub(crate) flags: Flags,
     /// The composite's resolved enabled state and size, which the children it builds inherit.
     pub(crate) enabled: bool,
+    /// The component's resolved read-only state.
+    pub(crate) read_only: bool,
     pub(crate) size: ControlSize,
     /// The selection parts step 7 declared.
     pub(crate) selections: &'a [PartRef],
@@ -56,6 +58,8 @@ pub struct PaintUi<'a> {
     pub(crate) node: bool,
     /// The children's `Ui`, built on the first child under `sub(id, "children")`.
     pub(crate) kids: Option<Ui>,
+    /// The bounds of the rects the children were given so far.
+    pub(crate) shown: Option<Rect>,
 }
 
 impl PaintUi<'_> {
@@ -76,7 +80,8 @@ impl PaintUi<'_> {
     /// paints it, with the selection behind its characters; a line wider than `rect` is cut at its edge. A run that
     /// elides (shown so while nothing selects in it; the part declares the whole line) records its full text as
     /// `Draw::text` does, the tooltip and name while it is cut. A part step 7 did not declare (a face, an inert
-    /// component) paints as plain text.
+    /// component) paints as plain text. A shown selection part supports selection and copy. It reports a primary
+    /// click only while the component is enabled and writable.
     pub fn selectable_text(&mut self, part: impl Into<PartRef>, rect: Rect, run: &TextRun<'_>) {
         let part = part.into();
         if !self.selections.contains(&part) {
@@ -91,13 +96,17 @@ impl PaintUi<'_> {
                 record.elided = Some(layout.full().to_owned());
             }
         }
-        crate::primitives::text::note_painted(self.ui.ctx(), &layout);
+        crate::primitives::text::note_painted(self.ui.ctx(), self.ui.layer_id(), &layout);
         let widget = super::text::selection_id(self.id, part);
         let ink = crate::style::ink_color(&self.env.tokens, self.ink);
-        text_adapter::show_selectable(
+        let can_activate = self.enabled && !self.read_only;
+        let click = text_adapter::show_selectable(
             self.ui,
-            text_adapter::Selectable { widget, owner: self.id, rect, layout: &layout, at, run, enabled: self.enabled, ink },
+            text_adapter::Selectable { widget, owner: self.id, rect, layout: &layout, at, run, enabled: self.enabled, can_activate, ink },
         );
+        if let Some(click) = click {
+            self.record.borrow_mut().selection_clicks.push((part, click));
+        }
     }
 
     /// The content-paint API for painting `part`: as [`draw`](Self::draw), and when the part was declared
@@ -150,6 +159,17 @@ impl PaintUi<'_> {
         f(&cx)
     }
 
+    /// The bounds of the rects of the children shown so far, with their labels; `None` before the first. They are the
+    /// rects given, not what a child paints in its own, so they hold still while a child's look changes.
+    pub fn children_rect(&self) -> Option<Rect> {
+        self.shown
+    }
+
+    /// Adds `rect` to the bounds of the children shown.
+    fn note_shown(&mut self, rect: Rect) {
+        self.shown = Some(self.shown.map_or(rect, |shown| shown.union(rect)));
+    }
+
     /// Shows a child component at a physical rect, with id `cx.key(key)`. The child `Ui` is pinned left to
     /// right: this site is unmirrored.
     pub fn child<C: Show>(&mut self, key: impl Hash + Debug, rect: Rect, child: C) -> C::Output {
@@ -198,22 +218,31 @@ impl PaintUi<'_> {
     /// draws there (a link beside a pair of fields): the label sits against the child, and the column the group shares
     /// is at least `lead` and the label wide, so the child still starts at the group's control edge. Where `rect` is too
     /// narrow for that, the label takes `lead` and its own width. The composite measures the room with
-    /// [`MeasureCx::label_column`](super::MeasureCx::label_column) at the same `lead`.
+    /// [`MeasureCx::label_column`](super::MeasureCx::label_column) at the same `lead`. A [`ColumnLead::column`] gives
+    /// the labels a composite stacks one width where no group around shares one.
     pub fn labelled_in_column_after<C: Show>(
         &mut self,
         key: impl Hash + Debug,
         rect: Rect,
-        lead: f32,
+        lead: impl Into<ColumnLead>,
         label: Label,
         side: SideLabel,
         child: C,
     ) -> C::Output {
-        self.label_step(key, rect, label, side, child, Column::After(lead))
+        self.label_step(key, rect, label, side, child, Column::After(lead.into()))
+    }
+
+    /// The natural width of the label `label` with `side`, as `labelled_in_column_after` shows it under `key`: the
+    /// width a [`ColumnLead::column`] over several labels holds. A hidden label and one not beside its child take none.
+    pub fn label_width(&self, key: impl Hash + Debug, label: &Label, side: &SideLabel) -> f32 {
+        let under = crate::contract::cx::Under::new(self.enabled, self.size);
+        label::caption_width(&*self.ui, &Env::of(self.ui), self.id.with(key).with("label"), label, side, &under)
     }
 
     /// The label step of `labelled`, with the label column `column` says.
     fn label_step<C: Show>(&mut self, key: impl Hash + Debug, rect: Rect, label: Label, side: SideLabel, child: C, column: Column) -> C::Output {
         let id = self.id.with(key);
+        self.note_shown(rect);
         let env = Env::of(self.ui);
         let mut child = child;
         let under = label::leaf_under(&env, &side, &child, (self.enabled, self.size));
@@ -222,11 +251,13 @@ impl PaintUi<'_> {
         // narrower cell it keeps its own width, so it is never pushed above a child that fits beside it.
         let (shared, row) = match column {
             Column::Shared | Column::After(_) if beside => {
-                let lead = if let Column::After(lead) = column { lead } else { 0.0 };
+                let ColumnLead { lead, column: own_column } = if let Column::After(lead) = column { lead } else { ColumnLead::new(0.0) };
                 let plain = crate::contract::cx::Under::new(under.enabled, under.size);
                 let least = run::measure_under(&mut child, &*self.ui, Some(id), craft_behavior::Proposal::Min, Some(&under)).x;
                 let caption = label::caption_column(&*self.ui, &env, id.with("label"), &label, &side, &plain, (lead, least));
                 let label::CaptionWidth { width, own, .. } = caption;
+                // Where no group shares a column, the composite's own column over its stacked labels holds.
+                let width = if caption.shared { width } else { width.max(own_column) };
                 let gap = label::label_gap(&env);
                 // After a lead, a caption takes the column only where the column holds the lead and the caption: a column
                 // the group caps narrower would put the caption over the lead.
@@ -277,14 +308,35 @@ impl PaintUi<'_> {
                 crate::layout::ColumnGroup::field(&mut *self.ui, |ui| label::leaf(ui, &env, &at, &mut child, None))
             };
             let mut control = placed.control;
-            if child.fills() != Some(craft_behavior::Axis::Y) {
+            if !env.lazy.is_some_and(|view| view.whole_rows) && child.fills() != Some(craft_behavior::Axis::Y) {
                 let ideal = run::measure_under(&mut child, &*self.ui, Some(id), craft_behavior::Proposal::Ideal, Some(&under));
                 control.max.y = control.max.y.min(control.min.y + ideal.y);
             }
-            let output = self.child_with(id, control, child, None, under.inside.clone());
+            let output = self.show_labelled_control(id, control, child, under.inside.clone(), &env, placed.scroll_row(true));
             placed.finish(&ctx);
             output
         })
+    }
+
+    fn show_labelled_control<C: Show>(
+        &mut self,
+        id: Id,
+        control: Rect,
+        child: C,
+        inside: Option<Arc<InsideLabel>>,
+        env: &Env,
+        row: Rect,
+    ) -> C::Output {
+        let Some(view) = env.lazy.filter(|view| view.whole_rows) else {
+            return self.child_with(id, control, child, None, inside);
+        };
+        let clipped = !self.ui.is_sizing_pass() && run::cut_by_scroll_view(self.ui, env, row, true);
+        let child_env = Env::of(self.ui).derive_local(|scoped| scoped.hold_strip_row(view, view.rect_from(self.ui, row)));
+        let installed = Env::install_for(self.ui, child_env);
+        let clip = if clipped { Rect::NOTHING } else { self.ui.clip_rect() };
+        let output = self.clipped(clip, |paint| paint.child_with(id, control, child, None, inside));
+        Env::restore(self.ui.ctx(), installed);
+        output
     }
 
     /// Shows a container component with its `body` at a physical rect, with id `cx.key(key)`: the container runs as
@@ -299,12 +351,14 @@ impl PaintUi<'_> {
         body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R,
     ) -> Inner<C::Output, R> {
         let id = self.id.with(key);
+        self.note_shown(rect);
         self.in_kids(None, |kids, _| super::Props::id(container, id).show_at(kids, rect, body))
     }
 
     /// Shows `child` at `rect` under the composite's `enabled` and `size`, and `inside`, the inside label of the side
     /// label the child is the control of.
     fn child_with<C: Show>(&mut self, id: Id, rect: Rect, child: C, tip: Option<TipFn<'_>>, inside: Option<Arc<InsideLabel>>) -> C::Output {
+        self.note_shown(rect);
         self.in_kids(inside, |kids, env| run::show_leaf(&mut Some(super::Props::id(child, id)), kids, (ShowAt::Rect(rect), env), tip))
     }
 
@@ -421,6 +475,36 @@ impl PaintUi<'_> {
     }
 }
 
+/// What [`PaintUi::labelled_in_column_after`] keeps before a label: the points free for a control the composite draws
+/// there, and the width of the column the composite's own labels share.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ColumnLead {
+    lead: f32,
+    column: f32,
+}
+
+impl ColumnLead {
+    /// The first `lead` points of the label column kept free, and no column of the composite's own.
+    pub const fn new(lead: f32) -> Self {
+        ColumnLead { lead, column: 0.0 }
+    }
+
+    /// The label column is at least `width` wide, its lead included, where no group around shares one: the widest of
+    /// the labels a composite stacks, so their children start at one edge. A rect too narrow for it keeps each label's
+    /// own width.
+    #[must_use]
+    pub const fn column(mut self, width: f32) -> Self {
+        self.column = width;
+        self
+    }
+}
+
+impl From<f32> for ColumnLead {
+    fn from(lead: f32) -> Self {
+        ColumnLead::new(lead)
+    }
+}
+
 /// The label column `PaintUi::label_step` gives a label.
 #[derive(Clone, Copy)]
 enum Column {
@@ -429,5 +513,5 @@ enum Column {
     /// The group's shared column (`labelled_in_column`).
     Shared,
     /// The group's shared column with its first points kept free (`labelled_in_column_after`).
-    After(f32),
+    After(ColumnLead),
 }

@@ -76,7 +76,9 @@ impl RowInput {
     pub(crate) fn of<C: Component>(cx: &mut Cx<'_, C>, level: &MenuLevel) -> RowInput {
         // The rest restarts at each move: a tracked read.
         let moving = crate::runtime::pointer::frame(&cx.core.ctx).delta != Vec2::ZERO;
-        let hovered = cx.response.hovered();
+        // A disabled row's response is never hovered, yet the pointer on it still closes another row's open submenu:
+        // the pass's resolution of what lies under the pointer answers for it.
+        let hovered = cx.response.hovered() || crate::runtime::pointer::hovers(&cx.core.ctx, cx.id);
         let focused = cx.is_focused();
         let keyboard = level.keyboard();
         let by_key = cx.activation().is_some_and(|activation| activation.by_key);
@@ -107,10 +109,12 @@ impl RowInput {
     /// Makes the row `id` the level's active row when it `runs` and the keyboard landed on it. The pointer's row is
     /// made active by its `Menu` before the rows run (`MenuLevel::follow_pointer`); the focused row of a menu the
     /// pointer opened is not active until the keyboard lands on it, and a withheld first key does not make it so.
+    /// Rerun the pass when it changes the active row, so rows drawn earlier use the same selection.
     pub(crate) fn activate(&self, ctx: &Context, id: Id, level: &MenuLevel, runs: bool) {
         let landed = self.focused && self.keyboard && (self.gained || self.started);
         if runs && !self.withheld && landed && level.activate_row(id) {
             frame::request_repaint(ctx);
+            frame::discard_pass(ctx, "menu: keyboard changed the active row");
         }
     }
 }
@@ -756,7 +760,7 @@ impl Component for MenuItem<'_> {
         // A disabled row is never active.
         let (active, active_highlight) = level.row_activity(cx.id);
         self.active = enabled && active;
-        self.active_highlight = enabled && active_highlight;
+        self.active_highlight = enabled && (active_highlight || (!self.submenu && cx.opening_drag_over()));
         // A crossed row waits for the rest to end: one pass when it does.
         if hovered && heading && rested < AIM_REST {
             frame::request_repaint_after(&ctx, AIM_REST - rested);
@@ -765,6 +769,10 @@ impl Component for MenuItem<'_> {
         self.withheld = first_key;
         let asked = enabled && (typed || (cx.activation().is_some() && !first_key));
         if self.submenu {
+            // A disabled submenu row opens nothing, yet the pointer resting on it still closes another row's submenu.
+            if !enabled && takes_over && level.clear_submenu() {
+                frame::request_repaint(&ctx);
+            }
             // The pointer opens the submenu once per stay: one Escape closed under a resting pointer stays closed until
             // the pointer moves again.
             let pointed = enabled && takes_over && !cx.memory::<Rest>().opened;

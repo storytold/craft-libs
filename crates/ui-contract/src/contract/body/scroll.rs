@@ -50,6 +50,8 @@ pub(super) fn scroll_strip_height(tokens: &UiTokens) -> f32 {
 #[derive(Clone, Default)]
 pub(super) struct ScrollState {
     pub(super) offset: (f64, f64),
+    /// A reset in context storage must replace any state an open owning stage still holds.
+    pub(super) reset_pending: bool,
     /// A bottom-anchored region follows the end while nothing moved it away.
     pub(super) follow_end: Option<bool>,
     /// The same position named by content: the offset follows it while extents before its child change.
@@ -95,6 +97,34 @@ pub fn scroll_position(ctx: &Context, owner: Id) -> ScrollPos {
         let state = crate::runtime::memory::MemoryStage::peek_session::<ScrollState>(ctx, crate::runtime::memory::sub(owner, "scroll"));
         ScrollPos { x: state.offset.0, y: state.offset.1 }
     })
+}
+
+/// Clears a body's retained scroll position and pending moves. Its next layout starts at the top.
+/// End-anchored bodies stop following the end. Resets made inside the body apply when its current layout finishes.
+/// Cached views containing the body run again to show the reset position.
+/// A container with a bound scroll position must reset its binding instead.
+pub fn reset_scroll(ctx: &Context, owner: Id) {
+    if !crate::runtime::measure::effect(ctx, "reset_scroll") {
+        return;
+    }
+    let id = crate::runtime::memory::sub(owner, "scroll");
+    let mut stage = crate::runtime::memory::MemoryStage::open_after(ctx, id, owner);
+    let state = stage.session::<ScrollState>(id);
+    *state = ScrollState { reset_pending: true, follow_end: Some(false), extent: state.extent, ..ScrollState::default() };
+    stage.write_back();
+    pass_state::with::<Jumps, _>(ctx, |jumps| jumps.0.retain(|(id, ..)| *id != owner));
+    crate::contract::steps::scroll_owner::clear_scroll_requests(ctx, owner);
+    lazy::invalidate_owner(ctx, owner);
+    // The discard reason prevents replay even when no pass remains.
+    sizing::request_discard(ctx, sizing::Rerun::HeldUpdate);
+    repaint::request(ctx);
+    if let Some(viewport) = crate::runtime::memory::owner_viewport(ctx, owner) {
+        repaint::request_of(ctx, viewport);
+    } else {
+        for viewport in pass::live_viewports(ctx) {
+            repaint::request_of(ctx, viewport);
+        }
+    }
 }
 
 /// The extent of the scrolling body `owner`'s content as its measuring run took it, which its real run scrolls over:
@@ -337,6 +367,10 @@ impl<'b> BodyHooks<'b> {
 
     pub(super) fn scroll_geometry(&self, props: &ContainerProps, view: Rect, rtl: bool, tokens: &UiTokens) -> Vec<(Bar, ScrollSpan)> {
         let Some(scroll) = scroll_of(props) else { return Vec::new() };
+        // While the strips show, only their arrows are painted. An invisible track would compete for their hover.
+        if self.strips(scroll, view).is_some() {
+            return Vec::new();
+        }
         let thickness = scroll_bar_thickness(tokens);
         let (v_on, h_on) = (scroll.vertical_on(), scroll.horizontal_on());
         let (ex, ey) = self.last_extent;

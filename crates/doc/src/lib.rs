@@ -16,7 +16,9 @@
 //! Each format's envelope is read through its craft-libs crate: `craft-pcraft-format`,
 //! `craft-vectorcraft-format` and `craft-ecproj-format`.
 //! A file whose format version is newer than this crate reads gives [`Info::supported`] `false`
-//! from [`info`] and [`Error::TooNew`] from the other calls.
+//! from [`info`]. [`renditions`] and [`rendition`] still read its previews and PDF, and give
+//! [`Error::TooNew`] only when the part of the file that names them does not read. The other
+//! calls give [`Error::TooNew`].
 //!
 //! Nothing panics on input. Every length a file states is checked against [`Limits`] before
 //! anything is allocated for it, and every decompressed byte is counted against them.
@@ -94,8 +96,9 @@ pub struct Info {
     /// PhotoCraft's `generator` (`"photocraft-format 0.1.0"`) or EffectCraft's `savedBy` (the
     /// app version, `"0.12.0"`). `None` when the file has none.
     pub generator: Option<String>,
-    /// `false` when [`Info::version`] is newer than [`Kind::supported_version`]; the other calls
-    /// then return [`Error::TooNew`].
+    /// `false` when [`Info::version`] is newer than [`Kind::supported_version`]. [`renditions`]
+    /// and [`rendition`] still read such a file's previews and PDF when the members that name them
+    /// read, and give [`Error::TooNew`] otherwise. The other calls return [`Error::TooNew`].
     pub supported: bool,
 }
 

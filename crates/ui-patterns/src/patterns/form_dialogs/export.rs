@@ -25,7 +25,7 @@ pub use options::{
 };
 pub use path_row::{OutputPathOutput, OutputPathRow, OutputPathWords};
 
-use super::{MAX_DOCUMENT_SIDE, Resample, SizeError, resize_from_scale, resize_from_side};
+use super::{EXPORT_MAX_SCALE, MAX_DOCUMENT_SIDE, Resample, SizeError, resize_from_scale_up_to, resize_from_side};
 
 craft_ui::words! {
     /// The words of Export As, beside the common OK and Cancel.
@@ -50,6 +50,7 @@ craft_ui::words! {
         metadata_none: "export.metadataNone" = "None";
         metadata_exif: "export.metadataExif" = "EXIF";
         metadata_all: "export.metadataAll" = "All";
+        metadata_copyright: "export.metadataCopyright" = "Copyright and Contact Info";
         color_space: "export.colorSpace" = "Color Space";
         document_profile: "export.documentProfile" = "Document Profile";
         convert_srgb: "export.convertSrgb" = "Convert to sRGB";
@@ -57,8 +58,12 @@ craft_ui::words! {
         bits: "export.bits" = "Bits/Pixel";
         auto: "export.auto" = "Auto";
         preview: "export.preview" = "Preview";
+        fit_preview: "export.fitPreview" = "Fit";
+        actual_pixels: "export.actualPixels" = "Actual Pixels";
         ico_limit: "export.icoLimit" = "ICO is limited to 256 × 256 pixels";
-        scale_range: "export.scaleRange" = "Scale must be within 1–1000 percent";
+        scale_range: "export.scaleRange" = "Scale must be within 1–7500 percent";
+        /// Shown under the size while the size was rounded to whole pixels or held to the limits.
+        size_inexact: "export.sizeInexact" = "The size could not be met exactly as typed and was rounded or limited. For an exact size, use Canvas Size or scale the layer.";
         pixel_range: "export.pixelRange" = "Export size must be within 1–300,000 pixels";
         no_estimate: "export.noEstimate" = "—";
         estimating: "export.estimating" = "…";
@@ -153,7 +158,7 @@ impl ExportFormat {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum ExportSize {
-    /// Percent of the document, 1 to 1000.
+    /// Percent of the document, 1 to 7500 ([`EXPORT_MAX_SCALE`]), decimals allowed.
     Scale(f64),
     /// Pixel width and height (any size the aspect lock allows).
     #[non_exhaustive]
@@ -183,6 +188,9 @@ pub enum ExportMetadata {
     Exif,
     /// Writes all metadata.
     All,
+    /// Writes only the copyright and contact fields of the XMP packet (title, author, copyright notice and URL, and
+    /// the document's ids). Export As offers this and `None`; an earlier `Exif` or `All` loads as this.
+    Copyright,
 }
 
 /// The colour profile of the file.
@@ -425,14 +433,19 @@ impl ExportOptions {
         }
         let steps = formats.iter().find(|format| format.id == self.format).map_or(QUALITY, ExportFormat::quality_steps);
         self.quality = self.quality.clamp(*steps.start(), *steps.end());
+        // Export As offers None and Copyright and Contact Info; settings saved with the earlier EXIF or All load as
+        // the second, so they never write the whole packet.
+        if matches!(self.metadata, ExportMetadata::Exif | ExportMetadata::All) {
+            self.metadata = ExportMetadata::Copyright;
+        }
         let in_range = |side: u32| (MIN_SIDE..=MAX_DOCUMENT_SIDE).contains(&f64::from(side));
         self.size = match self.size {
             ExportSize::Pixels { width, height } if !self.lock_aspect && in_range(width) && in_range(height) => self.size,
             ExportSize::Pixels { width, .. } => match resize_from_side(source, f64::from(width), 0.0, true, true) {
-                Ok((size, scale)) if (1.0..=1000.0).contains(&scale) => ExportSize::pixels(size.width, size.height),
+                Ok((size, scale)) if (1.0..=EXPORT_MAX_SCALE).contains(&scale) => ExportSize::pixels(size.width, size.height),
                 _ => ExportSize::Scale(FULL_SCALE),
             },
-            ExportSize::Scale(scale) if resize_from_scale(source, scale).is_ok() => ExportSize::Scale(scale),
+            ExportSize::Scale(scale) if resize_from_scale_up_to(source, scale, EXPORT_MAX_SCALE).is_ok() => ExportSize::Scale(scale),
             ExportSize::Scale(_) => ExportSize::Scale(FULL_SCALE),
         };
         self
@@ -441,7 +454,7 @@ impl ExportOptions {
     /// The output size in pixels for a document of size `source`.
     pub fn output_size(&self, source: PixelSize) -> PixelSize {
         match self.size {
-            ExportSize::Scale(scale) => resize_from_scale(source, scale).unwrap_or(source),
+            ExportSize::Scale(scale) => resize_from_scale_up_to(source, scale, EXPORT_MAX_SCALE).unwrap_or(source),
             ExportSize::Pixels { width, height } => PixelSize::new(width, height),
         }
     }
@@ -511,12 +524,22 @@ pub struct ExportPreview {
     pub state: super::PreviewState,
     /// The file size estimate for these settings; `None` until the app has one.
     pub estimate: Option<SizeEstimate>,
+    /// Whether the host rendered the full output into the texture at one texel per output pixel.
+    output_pixels: bool,
 }
 
 impl ExportPreview {
     /// The answer for `revision`.
     pub fn new(revision: u64, state: super::PreviewState) -> Self {
-        ExportPreview { revision, state, estimate: None }
+        ExportPreview { revision, state, estimate: None, output_pixels: false }
+    }
+
+    /// Marks a ready texture whose texels are the full export's pixels at the output dimensions.
+    /// This enables the Actual Pixels view. An overview or a reduced proxy should use the default.
+    #[must_use]
+    pub fn output_pixels(mut self) -> Self {
+        self.output_pixels = true;
+        self
     }
 
     /// The same answer with the size estimate of the settings.

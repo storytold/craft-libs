@@ -57,6 +57,7 @@ ui = ["dep:craft-behavior", "dep:craft-browse", "dep:craft-ui", "dep:egui", "dep
 screen-testing = ["ui", "craft-ui/testing"]
 
 [dev-dependencies]
+craft-testkit = { workspace = true }
 craft-ui = { workspace = true, features = ["suite"] }
 
 [lints]

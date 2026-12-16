@@ -178,6 +178,10 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
         self.comp.get_ref().fills()
     }
 
+    fn fill_most(&self) -> Option<f32> {
+        self.comp.get_ref().fill_most(step_style(&self.style))
+    }
+
     fn height_follows_width(&self) -> bool {
         self.comp.get_ref().height_follows_width()
     }
@@ -548,7 +552,13 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
         self.hooks.content(self.comp, ui, env, self.cx, values);
     }
 
+    /// Reports a selection part's activation before the pipeline checks whether to fire the command.
     fn settle(&mut self) {
+        if let Some(click) = C::SELECTION_ACTIVATION.and_then(|part| self.cx.selection_click(part)) {
+            self.cx.core.activation = Some(crate::contract::Activation { by_key: false, mods: click.mods });
+            self.cx.core.response.flags.insert(egui::response::Flags::CLICKED);
+            self.cx.core.response.interact_pointer_pos_or_nan = click.pos;
+        }
         self.hooks.settle(self.comp, self.cx);
     }
 
@@ -813,11 +823,13 @@ pub(crate) fn paint_face<C: Show>(
             muted: None,
             flags: crate::style::Flags::empty(),
             enabled: step1.enabled && source.enabled,
+            read_only: resolved.read_only,
             size: step1.size,
             selections: &[],
             fade: None,
             node: false,
             kids: None,
+            shown: None,
         };
         face.paint(&mut pui, &cx);
     }
@@ -1010,7 +1022,7 @@ pub(crate) fn member_show<C: Show>(
         item.access(&mut access, &cx);
         let member_node = report_member(cx.core, &access, node, C::ROLE);
         let paint = cx.core.paint.borrow();
-        steps::report_parts(cx.core, &decls, &access.nodes, &paint.faces, member_node);
+        steps::report_parts(cx.core, &decls, &mut access.nodes, &paint.faces, member_node);
     }
     crate::contract::cx::write_cursor(cx.core);
     let tip = member_tip(cx.core, &decls, node.part, tooltip, row);
@@ -1027,7 +1039,7 @@ fn report_member(core: &CxCore<'_>, access: &Access, node: &MemberNode, role: cr
     };
     let mut sub = SubNode::new(node.part, access.role.unwrap_or(role));
     sub.name = name;
-    sub.description = access.description.clone();
+    sub.description = access.description.clone().or_else(|| core.resolved.description.map(str::to_owned));
     sub.value = access.value.clone();
     sub.color = access.color;
     sub.numeric = access.numeric.clone();

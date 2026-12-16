@@ -60,6 +60,11 @@ impl<'a> EnvView<'a> {
         self.scoped.scroll_owner.map(|owner| owner.id)
     }
 
+    /// The enclosing strip row, for focus and accessibility reveals within its scroll owner.
+    pub(crate) fn scroll_reveal_row(&self) -> Option<crate::runtime::lazy::StripRow> {
+        self.scoped.scroll_reveal_row.filter(|row| Some(row.owner) == self.scroll_owner())
+    }
+
     pub(crate) fn fallback_collection(&self) -> Option<Id> {
         self.scoped.fallback_collection
     }
@@ -149,6 +154,10 @@ impl<'a> EnvView<'a> {
 
     /// A clone of the innermost app value, else `T::root()`.
     pub fn get<T: EnvValue>(&self) -> T {
+        let ty = std::any::TypeId::of::<T>();
+        if super::AppValues::read_types().contains(&ty) {
+            crate::runtime::replay::note_env_value(&self.scoped.owner, ty);
+        }
         self.scoped.values.get::<T>()
     }
 
