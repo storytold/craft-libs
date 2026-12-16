@@ -363,6 +363,28 @@ impl StripLayout {
     /// as wide as the row is high. A contextual tab fading out takes part in the fit at the place it left, as a tab
     /// of its width, so the row holds still until its exit ends.
     fn refit(&mut self) {
+        // Only displayed tabs contribute to the row's height. Hidden tabs retain their measurements for when they
+        // return to the strip. The overflow button's width depends on the height, so refit if the height changes.
+        let mut tried = Vec::new();
+        loop {
+            self.fit_at_height();
+            let visible = self.heights.iter().zip(&self.shown).filter_map(|(height, shown)| shown.then_some(*height).flatten()).reduce(f32::max);
+            let Some(height) = visible else { break };
+            if height == self.height {
+                break;
+            }
+            if tried.contains(&height) {
+                // A change in the overflow width can alternate which tabs fit. Keep the taller row.
+                self.height = tried.into_iter().fold(height.max(self.height), f32::max);
+                self.fit_at_height();
+                break;
+            }
+            tried.push(self.height);
+            self.height = height;
+        }
+    }
+
+    fn fit_at_height(&mut self) {
         let count = self.ideal.len();
         let (ends_room, ends) = self.fit_ends();
         let StripLayout { ideal, min, width, trail, height, tab_gap, even, fitting, shown, left, wide, report, measuring, .. } = self;
@@ -519,17 +541,12 @@ impl ItemLayout for StripLayout {
         for (at, height) in self.heights.iter_mut().enumerate() {
             *height = heights(at);
         }
-        if let Some(height) = self.heights.iter().flatten().copied().reduce(f32::max) {
-            self.height = height;
-            self.refit();
-        }
+        self.refit();
     }
 
     fn set_height(&mut self, at: usize, height: f32) {
         let Some(measured) = self.heights.get_mut(at) else { return };
         *measured = Some(height);
-        // A newly measured tab replaces its restored height, which may have been taller.
-        self.height = self.heights.iter().flatten().copied().reduce(f32::max).unwrap_or(height);
         self.refit();
     }
 
