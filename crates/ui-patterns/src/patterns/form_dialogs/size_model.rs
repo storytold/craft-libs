@@ -132,6 +132,8 @@ struct Typed {
     relative: bool,
     size: PixelSize,
     ppi: f64,
+    /// Whether the lock linked the sides (`sides_scale_together`) when it was typed.
+    together: bool,
 }
 
 /// The width, height and resolution of Image Size, Canvas Size, export and Save for Web, linked so that a change in
@@ -375,11 +377,16 @@ impl LinkedSize {
     /// typed in. A value typed in a physical unit also needs the resolution it was typed at; one in pixels or percent
     /// stands through a resolution change, which leaves the pixels. `None` once another field, the unit, Resample or
     /// Reset changed the size since.
+    ///
+    /// A dialog reports it beside [`is_linked`](Self::is_linked), so it is also `None` while the lock is not as it was
+    /// when the value was typed: a width typed with the sides apart left the height, and reported as a linked width
+    /// it would scale the height too.
     pub fn typed(&self) -> Option<TypedSide> {
         let typed = self.typed.as_ref()?;
         let stands = typed.unit == self.side_unit(typed.side)
             && typed.relative == self.relative
             && typed.size == self.current
+            && typed.together == self.sides_scale_together()
             && (is_pixel_unit(typed.unit) || typed.ppi == self.ppi);
         stands.then_some(TypedSide { width: typed.side == Side::Width, value: typed.value, unit: typed.unit })
     }
@@ -570,7 +577,8 @@ impl LinkedSize {
         if !self.range(side).contains(&value) {
             return;
         }
-        self.typed = Some(Typed { side, value, unit: self.side_unit(side), relative: self.relative, size: self.current, ppi: self.ppi });
+        let (unit, together) = (self.side_unit(side), self.sides_scale_together());
+        self.typed = Some(Typed { side, value, unit, relative: self.relative, size: self.current, ppi: self.ppi, together });
     }
 
     /// Sets one side in pixels, scaling the other by the opening ratio when locked. Returns whether the other side

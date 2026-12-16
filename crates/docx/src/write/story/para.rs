@@ -97,14 +97,10 @@ impl Writer<'_> {
             }
             w.close("w:pPr");
         }
-        // A note's first paragraph starts with its reference mark. When the paragraph holds the
-        // note's reference to itself (notes read from a file, or made by references.footnote),
-        // the mark is written there instead, with that reference's formatting. A note cited only
-        // with a custom mark gets no automatic number.
-        if !self.holds_own_ref(p)
-            && !self.custom_marked_note()
-            && let Some(mark) = self.pending_mark.take()
-        {
+        // A note whose text holds no reference to the note itself starts its first paragraph with
+        // its reference mark (unless it is cited only with a custom mark); a note that holds one
+        // gets the mark there (`note_blocks`).
+        if let Some(mark) = self.pending_mark.take() {
             w.raw("<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr>");
             w.empty(mark, &[]);
             w.raw("</w:r>");
@@ -281,7 +277,10 @@ impl Writer<'_> {
                         match pc {
                             Piece::Text(t) if !t.is_empty() => w.leaf(if del { "w:delText" } else { "w:t" }, &[("xml:space", "preserve")], t),
                             Piece::Tab => w.empty("w:tab", &[]),
-                            Piece::Br(None) => w.empty("w:br", &[]),
+                            Piece::Br(None) => match props.break_clear {
+                                Some(c) => w.empty("w:br", &[("w:clear", c.ooxml())]),
+                                None => w.empty("w:br", &[]),
+                            },
                             Piece::Br(Some(t)) => w.empty("w:br", &[("w:type", t)]),
                             Piece::NbHyphen => w.empty("w:noBreakHyphen", &[]),
                             Piece::SoftHyphen => w.empty("w:softHyphen", &[]),
@@ -326,10 +325,10 @@ impl Writer<'_> {
 
     /// `w:id`, `w:author`, `w:date` and `w16du:dateUtc` of a tracked change by revision `idx`.
     pub(crate) fn change_attrs(&mut self, idx: u32) -> ChangeAttrs {
-        self.next_rev_id += 1;
+        let id = self.ids.fresh();
         let r = self.doc.revisions.get(idx as usize);
         let author = crate::write::annotation_author(self.doc, r.map_or("", |r| r.author.as_str())).to_string();
-        let mut a = vec![("w:id", self.next_rev_id.to_string()), ("w:author", author)];
+        let mut a = vec![("w:id", id.to_string()), ("w:author", author)];
         // Remove date and time (§17.15.1.69): tracked changes are saved without their dates.
         if let Some(r) = r.filter(|_| !self.doc.settings.remove_date_time) {
             if !r.date.is_empty() {

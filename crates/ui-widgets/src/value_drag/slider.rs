@@ -14,9 +14,9 @@ use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
 use crate::runtime::keys::{ScalarKeyPolicy, ScalarRow, register_scalar};
 use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceStyle, TextLook, TrackLook};
 use crate::text::NumberStepper;
-use crate::text::number::{MOST_WHEEL_NOTCHES, walk_notches};
+use crate::text::number::{MOST_WHEEL_NOTCHES, ladder_steps, walk_notches};
 use craft_behavior::intent::{MoveMods, NavMove};
-use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, WheelRule, step_value, wheel_notches};
+use craft_behavior::nav::{StepResult, ValueAxes, WheelRule, step_value, wheel_notches};
 use craft_behavior::{Axis, Flow, HitLevel, HitPriority, Metrics, PartKey, PressPhase, Proposal, Sense, WheelPhase};
 use craft_theme::{KnobShape, Stateful};
 use egui::{Pos2, Rect, Vec2};
@@ -144,6 +144,9 @@ pub struct Slider<'a> {
     /// Optional independent vertical-key and accessibility nudges. None keeps the existing key behavior.
     #[prop]
     key_policy: Option<ScalarKeyPolicy>,
+    /// Whether Page Up/Down step this slider. Numeric popup hosts may keep them inert.
+    #[prop(vis = "pub(crate)")]
+    page_keys: bool,
     /// A SliderField declares the full real row; its child must not register a competing track-only row.
     scalar_delegate: bool,
     /// What the value belongs to, from a SliderField's edit target. When the target changes during a drag, the drag
@@ -240,6 +243,7 @@ impl<'a> Slider<'a> {
             wheel_step: None,
             track_press: TrackPress::OnRelease,
             key_policy: None,
+            page_keys: true,
             scalar_delegate: false,
             edit_target: None,
             pointer_modifiers: craft_behavior::DragModifiers::default(),
@@ -332,6 +336,9 @@ impl<'a> Slider<'a> {
     }
 
     fn key_value(&self, from: Option<f64>, scale: &Scale, movement: NavMove, mods: MoveMods) -> Option<f64> {
+        if !self.page_keys && matches!(movement, NavMove::PageUp | NavMove::PageDown) {
+            return None;
+        }
         let Some(stepper) = self.stepper.as_ref() else {
             return scale.stepped(from.unwrap_or_else(|| scale.middle()), (scale.min, scale.max), movement, mods);
         };
@@ -822,11 +829,6 @@ impl Component for Slider<'_> {
     fn finish(self, cx: Cx<'_, Self>) -> EditResponse<f64> {
         cx.edit_response()
     }
-}
-
-/// Read keys and the wheel in steps from zero, independently of the model's scale or snap grid.
-fn ladder_steps() -> ValueSteps {
-    ValueSteps::new(0.0, f64::NEG_INFINITY, f64::INFINITY, 1.0, LARGE_STEPS)
 }
 
 fn ladder_value(stepper: &NumberStepper<'_>, scale: &Scale, from: Option<f64>, steps: f64) -> Option<f64> {

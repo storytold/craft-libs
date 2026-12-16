@@ -458,7 +458,10 @@ impl Entries {
                     path.push(at);
                 }
             }
-            if scope.boundary {
+            // A boundary stops the change at the bodies outside it, but one between the finding and `body` (a row's
+            // hosted controls, whose least `check_least` found changed) does not: the bodies around `body` hold it
+            // too, and one that kept serving its old transcript of `body` would find the change again in every pass.
+            if scope.boundary && !(body.is_some() && inside) {
                 break;
             }
         }
