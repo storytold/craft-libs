@@ -307,14 +307,24 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
     let start_id = sub(core.id, "scrub_start");
     let rtl = core.env.direction().is_rtl();
     match press.phase {
+        // A new press starts with no segments.
+        PressPhase::Down { .. } => *core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")) = ScrubSegments::default(),
+        // Within slop: a modifier pressed or released before the drag starts scales only the travel made while it is
+        // down (photocraft#19750).
+        PressPhase::Held { .. } => {
+            let start = v.scrub_start();
+            let core = v.core();
+            drag.hold_segments(start, &press, rtl, &mut core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")).0);
+        }
         PressPhase::DragStart { .. } => {
             let start = v.scrub_start();
             let core = v.core();
             core.memory.shown::<ScrubStart>(start_id).0 = start;
             *core.memory.shown::<ScrubWarp>(sub(core.id, "scrub_warp")) = ScrubWarp::default();
-            // Seeded with the factor held now, so a modifier pressed on the first `Drag` pass leaves the travel so far
-            // at that factor rather than scaling it from the press.
-            *core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")) = ScrubSegments(drag.begin_segments(start, &press, rtl));
+            // Seeded with the factors held within slop and the one held now, so a modifier pressed on the first `Drag`
+            // pass leaves the travel so far at its factors rather than scaling it from the press.
+            let held = core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")).0;
+            *core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")) = ScrubSegments(drag.begin_held_segments(start, &press, rtl, held));
             hide_scrub_cursor(core, &drag);
             v.begin();
         }

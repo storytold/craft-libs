@@ -75,7 +75,7 @@ pub fn is_hidden(styles: &craft_wordmodel::styles::StyleSheet, props: &CharProps
     effective(styles, props).hidden == Some(true)
 }
 
-fn fmt_of(styles: &craft_wordmodel::styles::StyleSheet, cp: &CharProps, in_code: bool) -> Fmt {
+fn fmt_of(styles: &craft_wordmodel::styles::StyleSheet, cp: &CharProps, in_code: bool, highlights: bool) -> Fmt {
     let e = effective(styles, cp);
     let code = !in_code && e.font.as_deref().is_some_and(is_mono);
     Fmt {
@@ -93,7 +93,10 @@ fn fmt_of(styles: &craft_wordmodel::styles::StyleSheet, cp: &CharProps, in_code:
         },
         size: e.size,
         font: if code || in_code { None } else { e.shown_font().map(Arc::from) },
-        background: e.highlight.and_then(|h| h.rgb()).or(e.shading),
+        background: if highlights { e.shading } else { e.highlight.and_then(|h| h.rgb()).or(e.shading) },
+        // A highlight reaches the text formats as `background` above, since none of them has one
+        // of its own; the formats that do ask for it with [`FlowOpts::highlights`].
+        highlight: if highlights { e.highlight } else { None },
         ins: None,
         del: None,
         fmt_change: None,
@@ -105,7 +108,7 @@ fn fmt_of(styles: &craft_wordmodel::styles::StyleSheet, cp: &CharProps, in_code:
 /// its custom character style by name (only its direct formatting then its own) and a
 /// monospaced font by its name.
 fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code: bool, opts: FlowOpts) -> Fmt {
-    let mut f = fmt_of(&doc.styles, props, in_code);
+    let mut f = fmt_of(&doc.styles, props, in_code, opts.highlights);
     if !opts.chars {
         return f;
     }
@@ -114,7 +117,7 @@ fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code:
     let props_now = match custom {
         Some(_) => {
             direct = CharProps { style: None, ..props.clone() };
-            f = fmt_of(&doc.styles, &direct, in_code);
+            f = fmt_of(&doc.styles, &direct, in_code, opts.highlights);
             &direct
         }
         None => props,
@@ -179,7 +182,7 @@ fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code:
 /// run's formatting resolved it.
 pub fn with_char_style(styles: &craft_wordmodel::styles::StyleSheet, f: &Fmt) -> Option<Fmt> {
     let id = f.extra.as_ref()?.style.as_deref()?;
-    let base = fmt_of(styles, &CharProps { style: Some(id.to_string()), ..Default::default() }, false);
+    let base = fmt_of(styles, &CharProps { style: Some(id.to_string()), ..Default::default() }, false, false);
     let extra = f.extra.as_deref();
     let off = |v: Option<bool>| v == Some(false);
     let flag = |on: bool, off: bool, from_style: bool| {
@@ -744,11 +747,18 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
         if tracked {
             (f.ins, f.del) = rev_marks(doc, props);
             f.fmt_change = props.fmt_change.as_deref().map(|c| {
-                let mut old = fmt_of(&doc.styles, &c.old, in_code);
-                // Like the run itself: a monospaced font stays a font of its name, not the code flag.
-                if opts.chars && old.code {
-                    old.code = false;
-                    old.font = effective(&doc.styles, &c.old).shown_font().map(Arc::from);
+                let mut old = fmt_of(&doc.styles, &c.old, in_code, opts.highlights);
+                if opts.chars {
+                    // Like the run itself: a monospaced font stays a font of its name, not the code flag.
+                    if old.code {
+                        old.code = false;
+                        old.font = effective(&doc.styles, &c.old).shown_font().map(Arc::from);
+                    }
+                    // Hidden is carried in extra for the run itself; the old formatting needs it
+                    // too, or a hidden run changed while hidden reports its old state as visible.
+                    if effective(&doc.styles, &c.old).hidden == Some(true) {
+                        old.extra.get_or_insert_with(Default::default).hidden = Some(true);
+                    }
                 }
                 Box::new(FmtChange { mark: rev_mark(doc, c.rev), old })
             });

@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use craft_host::target::Os;
 use craft_i18n::Direction;
-use craft_ui::contract::Show as _;
+use craft_ui::contract::{Props as _, Show as _};
 use craft_ui::menu::MenuItem;
 use craft_ui::menu::bar::{MenuBar, MenuHelp, MenuTitle};
 use craft_ui::menu::search::HelpEntry;
@@ -90,6 +90,32 @@ fn help_search_ignores_accents_and_matches_the_english_label_and_the_path() {
         assert!(rig.open(found), "{typed:?} finds the entry whose row reads {found:?}");
         assert!(!rig.open(absent), "{typed:?} leaves {absent:?} out");
     }
+}
+
+/// craft-libs #9046: an entry's label is the text its menu row shows, not menu markup, so a help result paints and
+/// names an `&` in it as written and takes no letter from it. Read as markup, the `&` was dropped and marked the
+/// letter after it.
+#[trial]
+fn a_help_result_shows_the_ampersand_of_its_entrys_label() {
+    let mut fixture = Fixture::new(|ui| {
+        let titles = vec![MenuTitle::new("&Help", |ui| {
+            MenuItem::new("&About").show(ui);
+        })];
+        let help = || vec![HelpEntry::new(EditCommands::Cut, "R&D Notes").with_path(["Edit"])];
+        MenuBar::new("Main menu", titles).help(MenuHelp::new(0, &help)).show(ui);
+    });
+    fixture.os(Os::Linux);
+    fixture.settle();
+    let help = fixture.by_label("Help").expect("the Help title");
+    fixture.click(&help);
+    fixture.settle();
+    let search = fixture.by_label("Search menus").expect("the search field");
+    fixture.click(&search);
+    fixture.type_text("notes");
+    fixture.settle();
+    assert!(fixture.texts().iter().any(|run| run.text == "R&D Notes"), "the result paints its `&`: {:?}", fixture.texts());
+    let notes = fixture.by_label("R&D Notes").expect("the result is named with its `&`");
+    assert_ne!(fixture.tree().access_key_of(notes.node), Some('D'), "the `&` marks no letter");
 }
 
 /// A keyed title's key names that title's node: a click on it opens its own menu.
@@ -562,6 +588,40 @@ fn an_alt_letter_the_app_runs_itself_comes_before_the_mnemonic() {
     fixture.command_state(LOOP, CommandState::new().enabled(false)).settle();
     fixture.key(Key::F, Modifiers::ALT).settle();
     assert!(fixture.by_label("New").is_some(), "with the app's command disabled, Alt+F opens File");
+}
+
+/// A greyed row's letter is the open menu's too: it runs nothing, leaves the menu open and runs no shortcut the app binds
+/// to the plain letter behind the menu (storytold/photocraft#20022). An enabled row's letter runs its row.
+#[trial]
+fn a_greyed_rows_letter_does_nothing_and_runs_no_shortcut_behind_the_menu() {
+    use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
+    use craft_ui::runtime::frame::take_output;
+    const BRUSH: &str = "barTrial.brush";
+    let ran = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&ran);
+    let mut fixture = Fixture::new(move |ui| {
+        let seen = Rc::clone(&seen);
+        let titles = vec![MenuTitle::new("&File", move |ui| {
+            MenuItem::new("&Background").enabled(false).show(ui);
+            if MenuItem::new("&Close").show(ui).ran {
+                seen.set(true);
+            }
+        })];
+        MenuBar::new("Main menu", titles).show(ui);
+    });
+    fixture.os(Os::Linux).settle();
+    let def = CommandDef::new(BRUSH, "Brush", Scope::app()).with_default(Binding::parse("B").expect("the trial's chord parses"));
+    let catalog = AppCatalog::new(vec![def], 1).expect("the trial's catalog");
+    fixture.commands(CommandInput::new().catalog(catalog)).settle();
+    fixture.key(Key::F, Modifiers::ALT).settle();
+    assert!(fixture.by_label("Background").is_some(), "Alt+F opens File");
+    take_output(fixture.ctx());
+    fixture.key(Key::B, Modifiers::NONE).settle();
+    let fired: Vec<String> = take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.command.id).collect();
+    assert!(fired.is_empty(), "the greyed row's B runs no shortcut: {fired:?}");
+    assert!(fixture.by_label("Background").is_some(), "and leaves File open");
+    fixture.key(Key::C, Modifiers::NONE).settle();
+    assert!(ran.get(), "the enabled row's C runs it");
 }
 
 /// A menu bar with File, and below it panel A (with a panel inside it) and the unrelated panel B, each holding one button.

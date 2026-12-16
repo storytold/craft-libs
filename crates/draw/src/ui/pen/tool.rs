@@ -716,7 +716,7 @@ impl PenTool {
             let mut draft = self.shown.clone();
             match drag.kind {
                 Kind::Move(index) => {
-                    let alt_corner = self.alt_corner(&draft, mods);
+                    let alt_corner = self.mode == PenMode::Curvature && self.alt_corner(&draft, mods);
                     if let Some(k) = draft.knots.get_mut(index) {
                         let by = to - k.anchor;
                         k.anchor += by;

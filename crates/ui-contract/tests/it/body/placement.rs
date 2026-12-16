@@ -18,7 +18,7 @@ use craft_ui::testing::input::key_press;
 use craft_ui::testing::layout::{allocate, in_region};
 use craft_ui::testing::{Frames, MemoRun, audit_replays, last_frame_memo_runs, pointer, trial};
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
-use egui::{Align2, Key, Modifiers, Pos2, Rect, Response, Ui, Vec2};
+use egui::{Align2, Id, Key, Modifiers, Pos2, Rect, Response, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 
 use super::super::collection::kit::{Count, List, Row};
@@ -41,6 +41,17 @@ struct Pane<'a> {
     log: &'a RefCell<Vec<PlacementChange>>,
 }
 
+#[derive(craft_ui::contract::Component)]
+#[component(container)]
+struct FocusPane<'a> {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+    log: &'a RefCell<Vec<PlacementChange>>,
+    focus_press: &'a RefCell<Vec<(bool, bool, Option<Id>)>>,
+}
+
 impl Component for Pane<'_> {
     const ROLE: Role = Role::GROUP;
     type Style = PlainStyle;
@@ -56,6 +67,35 @@ impl Component for Pane<'_> {
 }
 
 impl Container for Pane<'_> {
+    fn header(&mut self, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        allocate(ui, HEADER);
+    }
+
+    fn placement_changed(&mut self, change: &PlacementChange) {
+        self.log.borrow_mut().push(*change);
+    }
+}
+
+impl Component for FocusPane<'_> {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: FocusPaneStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        let (ctx, id) = (cx.core.ctx.clone(), cx.core.id);
+        let focused = commands::focus_within(&ctx, id);
+        let pressed = craft_ui::runtime::pointer::frame(&ctx).press.is_some();
+        let stop = craft_ui::runtime::focus::focused_rec(&ctx).map(|record| record.stop.id);
+        self.focus_press.borrow_mut().push((focused, pressed, stop));
+        cx.response.clone()
+    }
+}
+
+impl Container for FocusPane<'_> {
     fn header(&mut self, ui: &mut Ui, _: &mut BodyCx<'_>) {
         allocate(ui, HEADER);
     }
@@ -174,6 +214,39 @@ impl Caller {
 
 fn near(a: Rect, b: Rect) -> bool {
     (a.min - b.min).abs().max_elem() < SLACK && (a.size() - b.size()).abs().max_elem() < SLACK
+}
+
+fn assert_keyboard_size_began(changes: &[PlacementChange], fitted: Rect) {
+    let began = *changes.last().expect("keyboard Size reports a phase");
+    assert_eq!(
+        began.phase,
+        GesturePhase::Begin,
+        "Size remains active after Menu activation: phases={:?}, rects={:?}, fitted={fitted:?}",
+        changes.iter().map(|change| change.phase).collect::<Vec<_>>(),
+        changes.iter().map(|change| change.rect).collect::<Vec<_>>()
+    );
+    assert!(near(began.rect, fitted), "Size begins at the displayed fitted geometry: {:?} vs {fitted:?}", began.rect);
+}
+
+fn assert_keyboard_size_focus_and_press(state: (bool, bool, Option<Id>), probe: Id, when: &str) {
+    let (focused, pressed, stop) = state;
+    assert!(focused, "{when}: focus remains within the Pane: {state:?}");
+    assert!(!pressed, "{when}: no primary press remains: {state:?}");
+    assert_eq!(stop, Some(probe), "{when}: the Probe owns the Tab focus stop");
+}
+
+fn assert_keyboard_size_committed(changes: &[PlacementChange], displayed: Rect, remembered: Rect) {
+    let committed = *changes.last().expect("keyboard Size reports its Commit");
+    assert_eq!(committed.phase, GesturePhase::Commit);
+    assert!(
+        near(committed.rect, displayed),
+        "no-op Size commits current displayed geometry after room growth: {:?} vs {displayed:?}",
+        committed.rect
+    );
+    assert!(
+        near(displayed, remembered),
+        "entering and leaving Size without an arrow preserves the remembered placement: {remembered:?} -> {displayed:?}"
+    );
 }
 
 fn header_of(rect: Rect) -> Pos2 {
@@ -415,6 +488,213 @@ fn a_corners_only_layer_resizes_by_its_corner_and_not_its_edges() {
         );
         assert!((by_corner.min - start.min).abs().max_elem() < SLACK, "corners_only={corners_only}: the top left stays: {start:?} -> {by_corner:?}");
     }
+}
+
+/// Keyboard Size uses a fitted float's shifted displayed position even when its saved size already fits.
+#[trial]
+fn keyboard_size_on_a_position_fitted_saved_float_starts_at_its_displayed_rect() {
+    let (shown, log, seen, focus_press) =
+        (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()), RefCell::new(Vec::new()));
+    let overlay = Overlay::floating().movable(true).resizable(true).fit(OverlayFit::Resizable).fit_saved_layer_size_to_room(true);
+    let probe_center = |rect: Rect| rect.min + Vec2::new(BODY.x / 2.0, HEADER.y + BODY.y / 2.0);
+    let mut show = |ui: &mut Ui| {
+        let props = ContainerProps::new()
+            .mount(Mount::Layer(overlay.clone()))
+            .sizing(Sizing::Content)
+            .command_scope(<WindowCommand as CommandSet>::SCOPE)
+            .header(HeaderRegion::new().band(DragBand::Move));
+        let out = FocusPane { common: Common::new(), props, log: &log, focus_press: &focus_press }.id_salt("keyboard-position-fitted-size").show(
+            ui,
+            |ui, _| {
+                Probe::new(&seen).size(BODY).sense(Sense::CLICK | Sense::FOCUS).show(ui);
+            },
+        );
+        shown.set(out.output.rect);
+    };
+    let mut frames = Frames::new();
+    frames.window(Vec2::new(1200.0, 900.0));
+    frames.idle(4, &mut show);
+    let opened = shown.get();
+    let opening_room = craft_ui::contract::overlay::layer_room(&frames.ctx);
+    assert!(opening_room.contains_rect(opened), "the float opens inside the layer room: {opening_room:?}: {opened:?}");
+    pointer::drag(&mut frames, opened.right_bottom() - Vec2::splat(1.0), Vec2::new(180.0, 0.0), &mut show);
+    frames.idle(3, &mut show);
+    let user_sized = shown.get();
+    assert!(user_sized.width() > opened.width() + 120.0, "a grip resize creates explicit width above natural sizing: {opened:?} -> {user_sized:?}");
+    assert!(user_sized.width() < 640.0, "the saved width remains below the narrower room: {user_sized:?}");
+    let room = craft_ui::contract::overlay::layer_room(&frames.ctx);
+    let move_to_right_edge = room.right() - user_sized.right() - SLACK;
+    let move_press = header_of(user_sized);
+    assert!(room.contains(move_press), "the move-band press starts inside the live layer room: {room:?}: {move_press:?}");
+    pointer::drag(&mut frames, move_press, Vec2::new(move_to_right_edge, 0.0), &mut show);
+    frames.idle(3, &mut show);
+    let remembered = shown.get();
+    assert!(
+        (remembered.size() - user_sized.size()).abs().max_elem() < SLACK,
+        "moving keeps the user-sized placement: {user_sized:?} -> {remembered:?}"
+    );
+    assert!(remembered.min.x > user_sized.min.x + SLACK, "the move-band drag changes the float origin: {user_sized:?} -> {remembered:?}");
+    assert!(remembered.right() > room.right() - 4.0, "the moved float reaches the live room's right edge: {room:?}: {remembered:?}");
+
+    frames.window(Vec2::new(640.0, 900.0));
+    frames.idle(3, &mut show);
+    let fitted = shown.get();
+    assert!((fitted.size() - remembered.size()).abs().max_elem() < SLACK, "only position is fitted: {remembered:?} -> {fitted:?}");
+    assert!(fitted.min.x < remembered.min.x - SLACK, "the displayed float shifts left into the narrower room: {remembered:?} -> {fitted:?}");
+    log.borrow_mut().clear();
+    focus_press.borrow_mut().clear();
+    pointer::click(&mut frames, probe_center(fitted), &mut show);
+    frames.frame(vec![key_press(Key::Tab, Modifiers::NONE)], &mut show);
+    frames.idle(1, &mut show);
+    let probe = seen.borrow().id.expect("the Probe has an instance id");
+    let probe_rect = seen.borrow().rect;
+    assert!(probe_rect.contains(probe_center(fitted)), "the click point is inside the fitted Probe: {:?} in {:?}", probe_center(fitted), probe_rect);
+    let focused = *focus_press.borrow().last().expect("Tab focus reports the current focus");
+    assert_keyboard_size_focus_and_press(focused, probe, "after the settled Tab focus step");
+    assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "the floating layer accepts keyboard Size");
+    frames.idle(1, &mut show);
+    let dispatched = *focus_press.borrow().last().expect("command consumption reports focus");
+    assert_keyboard_size_focus_and_press(dispatched, probe, "after Menu command consumption");
+    assert_keyboard_size_began(&log.borrow(), fitted);
+
+    assert!(fitted.width() > BODY.x + SLACK, "the fitted width has room above its body minimum: {fitted:?}");
+    frames.frame(vec![key_press(Key::ArrowLeft, Modifiers::NONE)], &mut show);
+    frames.idle(2, &mut show);
+    let resized = shown.get();
+    assert!(resized.right() < fitted.right() - SLACK, "the first Size arrow shrinks from the displayed right edge: {fitted:?} -> {resized:?}");
+    assert!((resized.min - fitted.min).abs().max_elem() < SLACK, "the first Size arrow preserves the displayed left edge: {fitted:?} -> {resized:?}");
+    frames.frame(vec![key_press(Key::Escape, Modifiers::NONE)], &mut show);
+    frames.idle(2, &mut show);
+    let cancelled = *log.borrow().last().expect("Escape reports the Size cancellation");
+    assert_eq!(cancelled.phase, GesturePhase::Cancel);
+    assert!(near(shown.get(), fitted), "Escape restores the displayed pre-mode rectangle: {fitted:?} -> {:?}", shown.get());
+    frames.window(Vec2::new(1200.0, 900.0));
+    frames.idle(3, &mut show);
+    assert!(near(shown.get(), remembered), "room growth restores the remembered placement: {remembered:?} -> {:?}", shown.get());
+}
+/// Keyboard Size starts at the fitted size the user can see, while Escape preserves the remembered oversized placement.
+#[trial]
+fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
+    let (shown, log, seen, focus_press) =
+        (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()), RefCell::new(Vec::new()));
+    let overlay = Overlay::floating().movable(true).resizable(true).fit(OverlayFit::Resizable).fit_saved_layer_size_to_room(true);
+    let probe_center = |rect: Rect| rect.min + Vec2::new(BODY.x / 2.0, HEADER.y + BODY.y / 2.0);
+    let mut show = |ui: &mut Ui| {
+        let props =
+            ContainerProps::new().mount(Mount::Layer(overlay.clone())).sizing(Sizing::Content).command_scope(<WindowCommand as CommandSet>::SCOPE);
+        let out =
+            FocusPane { common: Common::new(), props, log: &log, focus_press: &focus_press }.id_salt("keyboard-fitted-size").show(ui, |ui, _| {
+                Probe::new(&seen).size(BODY).sense(Sense::CLICK | Sense::FOCUS).show(ui);
+            });
+        shown.set(out.output.rect);
+    };
+    let mut frames = Frames::new();
+    frames.window(Vec2::new(1200.0, 900.0));
+    frames.idle(4, &mut show);
+    let opened = shown.get();
+    pointer::drag(&mut frames, opened.right_bottom() - Vec2::splat(1.0), Vec2::new(600.0, 0.0), &mut show);
+    frames.idle(3, &mut show);
+    let remembered = shown.get();
+    assert!(remembered.width() > opened.width() + 200.0, "the user has a genuinely oversized saved layer: {opened:?} -> {remembered:?}");
+
+    frames.window(SMALL_WINDOW);
+    frames.idle(3, &mut show);
+    let fitted = shown.get();
+    assert!(fitted.width() < remembered.width() - SLACK, "the saved width is fitted: {remembered:?} -> {fitted:?}");
+    assert!((fitted.height() - remembered.height()).abs() < SLACK, "the saved height remains available: {remembered:?} -> {fitted:?}");
+    log.borrow_mut().clear();
+    focus_press.borrow_mut().clear();
+    pointer::click(&mut frames, probe_center(fitted), &mut show);
+    frames.frame(vec![key_press(Key::Tab, Modifiers::NONE)], &mut show);
+    frames.idle(1, &mut show);
+    let probe = seen.borrow().id.expect("the Probe has an instance id");
+    let focused = *focus_press.borrow().last().expect("the Tab focus step reports focus and pointer state");
+    assert_keyboard_size_focus_and_press(focused, probe, "after the settled Tab focus step");
+    assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "the floating layer accepts keyboard Size");
+    frames.idle(1, &mut show);
+    let dispatched = *focus_press.borrow().last().expect("the command-consumption pass reports focus and pointer state");
+    assert_keyboard_size_focus_and_press(dispatched, probe, "after Menu command consumption");
+    assert_keyboard_size_began(&log.borrow(), fitted);
+    frames.window(Vec2::new(1200.0, 900.0));
+    frames.idle(3, &mut show);
+    let grown_during_size = shown.get();
+    assert!(near(grown_during_size, remembered), "the displayed layer grows while Size is still active: {grown_during_size:?}");
+    frames.frame(vec![key_press(Key::Enter, Modifiers::NONE)], &mut show);
+    frames.idle(2, &mut show);
+    assert_keyboard_size_committed(&log.borrow(), shown.get(), remembered);
+
+    frames.window(SMALL_WINDOW);
+    frames.idle(3, &mut show);
+    let fitted = shown.get();
+    log.borrow_mut().clear();
+    pointer::click(&mut frames, probe_center(fitted), &mut show);
+    assert!(commands::fire(&frames.ctx, WindowCommand::Move, FireSource::Menu), "the floating layer accepts keyboard Move");
+    frames.idle(2, &mut show);
+    let move_begin = *log.borrow().last().expect("keyboard Move reports its fitted Begin");
+    assert_eq!(move_begin.phase, GesturePhase::Begin);
+    assert!(near(move_begin.rect, fitted), "Move begins at the displayed fitted geometry: {:?} vs {fitted:?}", move_begin.rect);
+    frames.frame(vec![key_press(Key::ArrowLeft, Modifiers::NONE), key_press(Key::ArrowUp, Modifiers::NONE)], &mut show);
+    frames.idle(2, &mut show);
+    let moved = shown.get();
+    assert!(moved.min.x < fitted.min.x - 2.0, "keyboard Move nudges from the visible fitted rectangle: {fitted:?} -> {moved:?}");
+    assert!(moved.min.y < fitted.min.y - 2.0, "same-frame upward Move accumulates after horizontal Move: {fitted:?} -> {moved:?}");
+    assert_eq!(moved.size(), fitted.size(), "keyboard Move keeps the visible size during the fitted pass");
+    frames.frame(vec![key_press(Key::Enter, Modifiers::NONE)], &mut show);
+    frames.idle(2, &mut show);
+    frames.window(Vec2::new(1200.0, 900.0));
+    frames.idle(3, &mut show);
+    assert_eq!(shown.get().size(), remembered.size(), "keyboard Move preserves the remembered size when the room grows");
+
+    frames.window(SMALL_WINDOW);
+    frames.idle(3, &mut show);
+    let fitted = shown.get();
+    log.borrow_mut().clear();
+    pointer::click(&mut frames, probe_center(fitted), &mut show);
+    assert!(commands::fire(&frames.ctx, WindowCommand::Move, FireSource::Menu), "keyboard Move restarts on the fitted float");
+    frames.idle(2, &mut show);
+    frames.frame(vec![key_press(Key::ArrowLeft, Modifiers::NONE)], &mut show);
+    frames.idle(2, &mut show);
+    let before_cancel = shown.get();
+    assert!(before_cancel.min.x < fitted.min.x - 2.0, "the temporary Move changes the displayed position: {fitted:?} -> {before_cancel:?}");
+    frames.frame(vec![key_press(Key::Escape, Modifiers::NONE)], &mut show);
+    frames.idle(2, &mut show);
+    let cancelled = *log.borrow().last().expect("keyboard Move reports its Cancel");
+    assert_eq!(cancelled.phase, GesturePhase::Cancel);
+    assert!(near(cancelled.rect, fitted), "Cancel reports the restored fitted geometry: {:?} vs {fitted:?}", cancelled.rect);
+    assert!(near(shown.get(), fitted), "Escape restores the fitted position: {:?} vs {fitted:?}", shown.get());
+
+    pointer::click(&mut frames, probe_center(fitted), &mut show);
+    assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "keyboard Size restarts on the fitted float");
+    frames.idle(2, &mut show);
+    frames.frame(vec![key_press(Key::ArrowLeft, Modifiers::NONE)], &mut show);
+    frames.idle(2, &mut show);
+    let resized = shown.get();
+    assert!(resized.width() < fitted.width() - SLACK, "keyboard resize starts from the displayed fitted edge: {fitted:?} -> {resized:?}");
+    assert!((resized.height() - fitted.height()).abs() < SLACK, "a horizontal Size step preserves fitted height: {fitted:?} -> {resized:?}");
+    assert_eq!(log.borrow().last().map(|change| change.phase), Some(GesturePhase::Update), "a horizontal Size step reports Update");
+    frames.window(Vec2::new(560.0, 400.0));
+    frames.idle(3, &mut show);
+    let clamped = shown.get();
+    frames.frame(vec![key_press(Key::ArrowLeft, Modifiers::NONE)], &mut show);
+    frames.idle(2, &mut show);
+    let resized_after_room_change = shown.get();
+    assert!(
+        resized_after_room_change.width() < clamped.width() - SLACK,
+        "Size rebases to the newly fitted rectangle after the room shrinks: {clamped:?} -> {resized_after_room_change:?}"
+    );
+    assert!((resized_after_room_change.height() - fitted.height()).abs() < SLACK, "a second horizontal step preserves height");
+    frames.frame(vec![key_press(Key::Escape, Modifiers::NONE)], &mut show);
+    frames.idle(3, &mut show);
+    let size_cancel = *log.borrow().last().expect("keyboard Size reports its Cancel");
+    assert_eq!(size_cancel.phase, GesturePhase::Cancel);
+    assert!(near(size_cancel.rect, fitted), "Size Cancel reports the original fitted geometry: {:?} vs {fitted:?}", size_cancel.rect);
+    frames.window(SMALL_WINDOW);
+    frames.idle(3, &mut show);
+    assert!(
+        near(shown.get(), fitted),
+        "Escape restores the original remembered placement after the temporary resize: {fitted:?} -> {:?}",
+        shown.get()
+    );
 }
 
 /// The rect the layers of the bounds trial are kept inside, and an anchor at its bottom end corner.

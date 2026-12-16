@@ -13,11 +13,22 @@ use craft_ui::primitives::{Dashes, Draw, StrokeWidth};
 use egui::Pos2;
 
 impl PenTool {
+    /// The closest Curvature draft anchor within the pointer's reach, shared by hover and press.
+    pub(super) fn curvature_anchor_at(draft: &EditSubpath, pointer: Pos2, view: &CanvasView, reach: f32) -> Option<usize> {
+        draft
+            .knots
+            .iter()
+            .enumerate()
+            .map(|(i, k)| (i, view.to_screen(k.anchor).distance(pointer)))
+            .filter(|&(_, distance)| distance <= reach)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    }
+
     /// Alt overrides the usual anchor actions only while drawing a fresh, open curve.
     pub(super) fn alt_corner(&self, draft: &EditSubpath, mods: Mods) -> bool {
         mods == Mods::ALT && self.kept == 0 && !draft.closed
     }
-
     /// A press in Curvature mode against the draft now:
     ///
     /// - with no draft, on the end point of an open path ([`ends`](PenTool::ends)): [`PenEvent::Resumed`], as the Pen;
@@ -41,14 +52,14 @@ impl PenTool {
         let mut draft = self.shown.clone();
         let alt_corner = self.alt_corner(&draft, pointer.mods);
         let n = draft.knots.len();
-        let under = anchor_at(&draft, pointer.pos, view, reach);
+        let under = Self::curvature_anchor_at(&draft, pointer.pos, view, reach);
         if n == 0
             && let Some(&(path, knot, _)) = self.ends.iter().find(|(_, _, p)| view.to_screen(*p).distance(pointer.pos) <= reach)
         {
             self.events.push(PenEvent::Resumed(path, knot));
             return ToolAction::Done;
         }
-        if !alt_corner && under == Some(0) && n >= self.close_count() && !draft.closed {
+        if !alt_corner && under == Some(0) && n >= self.pointer_close_count() && !draft.closed {
             draft.closed = true;
             draft.reflow_kept(self.kept);
             self.change(draft);
@@ -119,7 +130,7 @@ impl PenTool {
             return None;
         }
         let mut preview = draft.clone();
-        if let Some(index) = anchor_at(draft, pointer.pos, view, reach) {
+        if let Some(index) = Self::curvature_anchor_at(draft, pointer.pos, view, reach) {
             toggle_corner(&mut preview.knots[index]);
             preview.reflow_kept(self.kept);
             return Some(preview);
@@ -187,18 +198,6 @@ impl PenTool {
             paint_close_cue(draw, look, view, draft);
         }
     }
-}
-
-/// The nearest draft anchor within the click reach, with the same distance tie-break used by the press.
-fn anchor_at(draft: &EditSubpath, pointer: Pos2, view: &CanvasView, reach: f32) -> Option<usize> {
-    draft
-        .knots
-        .iter()
-        .enumerate()
-        .map(|(i, k)| (i, view.to_screen(k.anchor).distance(pointer)))
-        .filter(|&(_, distance)| distance <= reach)
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(i, _)| i)
 }
 
 /// The Curvature Pen's Alt action toggles between a smooth anchor and a retracted-handle corner.
