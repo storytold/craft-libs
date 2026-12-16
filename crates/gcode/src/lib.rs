@@ -113,7 +113,9 @@ impl Settings {
 
 fn check_feed(feed_mm_per_min: f64) -> Result<(), Error> {
     // Written to three decimals: a smaller rate would come out as `F0`, which Grbl rejects.
-    if !feed_mm_per_min.is_finite() || feed_mm_per_min < 0.001 {
+    // It is also scaled by 1000 to round to those decimals, so a rate whose product overflows
+    // would be written as `Finf`.
+    if !feed_mm_per_min.is_finite() || feed_mm_per_min < 0.001 || !(feed_mm_per_min * 1000.0).is_finite() {
         return Err(Error::Settings(format!("feed rate {feed_mm_per_min} mm/min is not a finite rate of at least 0.001")));
     }
     Ok(())
@@ -296,7 +298,9 @@ impl Writer {
                     }
                     ScanMove::Feed { to, power } => {
                         if !beam_on {
-                            let _ = writeln!(self.out, "{on}");
+                            // `S0` clears the power an earlier line left modal: Grbl keeps `S`
+                            // across `M5` and would apply it the moment `M3` enables the output.
+                            let _ = writeln!(self.out, "{on} S0");
                             beam_on = true;
                         }
                         let power = if power > 0 { self.settings.power_for_pass(power, pass) } else { 0 };
@@ -407,7 +411,7 @@ mod tests {
     #[test]
     fn set_feed_refuses_a_bad_rate_and_keeps_the_old_one() {
         let mut w = Writer::new(Settings::default(), "").unwrap();
-        for feed in [0.0, -1.0, f64::NAN, f64::INFINITY, 0.0004] {
+        for feed in [0.0, -1.0, f64::NAN, f64::INFINITY, 0.0004, f64::MAX] {
             assert!(matches!(w.set_feed(feed), Err(Error::Settings(_))));
         }
         w.contour(&[(0.0, 0.0), (1.0, 0.0)], false, 1).unwrap();
@@ -488,7 +492,7 @@ mod tests {
             for line in g.lines().filter(|l| !l.starts_with(';')) {
                 if line.starts_with("M5") {
                     lit = false;
-                } else if line == "M4" || line == "M3" {
+                } else if line == "M4 S0" || line == "M3 S0" {
                     lit = true;
                 } else if line.starts_with("G0") {
                     assert!(!lit, "rapid with the beam on:\n{g}");
@@ -527,7 +531,7 @@ mod tests {
         let first_feed = lines.iter().position(|l| l.starts_with("G1 X1")).unwrap();
         let second_rapid = lines.iter().position(|l| l.starts_with("G0 X2")).unwrap();
         let off = lines[..second_rapid].iter().rposition(|l| l.starts_with("M5")).unwrap();
-        let on = lines.iter().position(|l| *l == "M4").unwrap();
+        let on = lines.iter().position(|l| *l == "M4 S0").unwrap();
         let second_feed = lines.iter().position(|l| l.starts_with("G1 X3")).unwrap();
         assert!(off > first_feed, "{g}");
         assert!(on < second_feed, "{g}");
@@ -535,7 +539,7 @@ mod tests {
 
         let two =
             scan(Settings { passes: 2, ..Settings::default() }, &[ScanMove::Rapid { to: (0.0, 0.0) }, ScanMove::Feed { to: (1.0, 0.0), power: 5 }]);
-        assert_eq!(two.matches("\nM4\n").count(), 2, "{two}");
+        assert_eq!(two.matches("\nM4 S0\n").count(), 2, "{two}");
     }
 
     #[test]
@@ -550,6 +554,19 @@ mod tests {
         for moves in bad {
             assert!(w.scan_line(&moves).is_err());
             assert_eq!(w.out, before);
+        }
+    }
+
+    #[test]
+    fn beam_is_enabled_dark_so_no_earlier_power_returns() {
+        let moves = [ScanMove::Rapid { to: (0.0, 0.0) }, ScanMove::Feed { to: (1.0, 0.0), power: 800 }];
+        for mode in [LaserMode::Dynamic, LaserMode::Constant] {
+            let g = scan(Settings { mode, ..Settings::default() }, &moves);
+            let lines: Vec<_> = g.lines().collect();
+            let on = lines.iter().rposition(|l| l.starts_with(mode.on_command())).unwrap();
+            let feed = lines.iter().position(|l| l.starts_with("G1 ")).unwrap();
+            assert_eq!(lines[on], format!("{} S0", mode.on_command()), "{g}");
+            assert!(on < feed, "{g}");
         }
     }
 
