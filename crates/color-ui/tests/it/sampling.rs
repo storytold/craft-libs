@@ -393,6 +393,21 @@ fn a_screen_pick_cancelled_while_queued_or_beaten_by_a_cancel_or_a_target_change
     assert_eq!(pick.take("a"), Some(PICKED));
 }
 
+/// An armed pick counts as busy, so the picker's button stays off while it waits; and a host answer that comes before
+/// the pick's first tick keeps its colour for the owner.
+#[trial]
+fn an_armed_pick_is_busy_and_an_answer_before_its_first_tick_keeps_its_colour() {
+    let ctx = Context::default();
+    let still = || -> Box<dyn CaptureSource> { Box::new(StillCapture::color(PICKED)) };
+    let mut pick = ScreenPick::new();
+    pick.arm("a");
+    assert!(pick.busy(), "an armed pick is busy");
+    assert!(pick.answer_armed(PICKED), "the armed pick takes the host's answer");
+    pick.tick_with(&ctx, 1, &still);
+    assert_eq!(pick.take("a"), Some(PICKED), "the answer survives the pick's first tick");
+    assert!(!pick.busy(), "the answered pick has ended");
+}
+
 #[trial]
 fn an_invalid_capture_ends_the_pick_with_a_status() {
     let ctx = Context::default();
