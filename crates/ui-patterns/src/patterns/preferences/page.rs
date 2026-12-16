@@ -9,8 +9,8 @@ use super::search::{self, Listed};
 use super::window::PreferencesState;
 use super::words::PreferencesWords;
 use crate::contract::{
-    Bind, BodyCx, CollectionEvent, Gap, Lazy, LeastWidth, NoValue, Outcome, Pad, Pattern, Politeness, Props, Scroll, Show as _,
-    ShowCollection as _, ShowContainer as _, announce,
+    Bind, BodyCx, CollectionEvent, Gap, Lazy, LeastWidth, NoValue, Outcome, Pad, Pattern, Politeness, Props, Scroll, Show as _, ShowCollection as _,
+    ShowContainer as _, announce,
 };
 use crate::dialog::TitleSlot;
 use crate::display::{Shade, Text};

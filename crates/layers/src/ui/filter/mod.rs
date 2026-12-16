@@ -957,10 +957,7 @@ impl<'a> LayerFilterBar<'a> {
             if offered.len() > 1 {
                 let types: Vec<Entry<FilterBy>> = offered.iter().copied().map(|by| Entry::new(by, type_label(by, &words).clone())).collect();
                 // The type select fits its widest type, so the controls after it keep their room.
-                let picked = Select::new(words.filter_type.clone(), Bind::given(next.by), &types)
-                    .sizing(Sizing::Content)
-                    .enabled(live)
-                    .show(ui);
+                let picked = Select::new(words.filter_type.clone(), Bind::given(next.by), &types).sizing(Sizing::Content).enabled(live).show(ui);
                 if let Some(by) = picked.value() {
                     next.by = *by;
                 }

@@ -23,9 +23,7 @@ use egui::Ui;
 
 use super::Session;
 use super::context::PanelContext;
-use super::drag::{
-    LayersDrag, accepts_drop, accepts_gap, accepts_part_drop, clip_cursor, host_drop_place, layer_drop, mask_release_event, own_mask,
-};
+use super::drag::{LayersDrag, accepts_drop, accepts_gap, accepts_part_drop, clip_cursor, host_drop_place, layer_drop, mask_release_event, own_mask};
 use super::events::{LayerDrop, LayerMove, LayersEvent};
 use super::row::{EYE, LOCK, NAME, build_row};
 use crate::ui::tree::{LayerRowKey, LayerTree};
