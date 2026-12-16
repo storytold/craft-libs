@@ -187,6 +187,8 @@ pub(crate) struct Record {
     tool_window: Option<bool>,
     /// The viewport that opened this window.
     owner: Option<ViewportId>,
+    /// For a window beside its opener's modal: the root frame it opened in and the last one it showed in.
+    beside: Option<(u64, u64)>,
     /// The next focused pass announces the window's title.
     announce_focus: bool,
     chrome: Option<WindowChrome>,
@@ -1057,6 +1059,12 @@ fn in_family(ctx: &Context, viewport: ViewportId, window: ViewportId) -> bool {
         at = PerViewport::<Record>::with_existing(ctx, shown, |record| record.opener).flatten();
     }
     false
+}
+
+/// For a window that stands beside its opener's modal (`Overlay::beside_modal`): the opener and the root frame the
+/// window opened in. A modal of the opener that opened no later does not block it.
+pub(crate) fn beside_modal(ctx: &Context, viewport: ViewportId) -> Option<(ViewportId, u64)> {
+    PerViewport::<Record>::with_existing(ctx, viewport, |record| Some((record.owner?, record.beside?.0))).flatten()
 }
 
 /// Whether [`show_viewport`] opened `viewport`'s window: not the root's or one the app opens itself.
