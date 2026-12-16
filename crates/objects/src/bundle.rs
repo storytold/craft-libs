@@ -39,9 +39,11 @@ const SPEC: Spec<'static> = Spec {
 /// Encode `payload` as a bundle. The same payload always gives the same bytes.
 ///
 /// The payload is checked as [`decode`] checks it (references, node ids, colour components,
-/// fallbacks), so what encodes also decodes; the decode limits are not applied.
+/// fallbacks), and every number must be finite, so what encodes also decodes; the decode limits
+/// are not applied.
 pub fn encode(payload: &Payload) -> Result<Vec<u8>, Error> {
     validate(payload)?;
+    finite(payload)?;
     if let Some((id, _)) = payload.assets.iter().find(|(_, asset)| asset.bytes.is_empty()) {
         return Err(Error::EmptyAsset(id));
     }
@@ -496,9 +498,6 @@ fn validate(payload: &Payload) -> Result<(), Error> {
     }
     for swatch in &payload.swatches {
         refs.paint(&swatch.paint)?;
-        if let Some(colour) = &swatch.alternate {
-            refs.colour(colour)?;
-        }
     }
     let mut ids = HashSet::new();
     walk(&payload.nodes, |node, in_fallback| {
@@ -520,6 +519,62 @@ fn validate(payload: &Payload) -> Result<(), Error> {
         }
         Ok(())
     })
+}
+
+/// Refuse infinite and NaN numbers, which serde_json would write as `null`.
+fn finite(payload: &Payload) -> Result<(), Error> {
+    let header = payload.page.is_none_or(Size::is_finite)
+        && payload.bounds.is_none_or(|b| b.is_finite())
+        && payload.swatches.iter().all(|s| paint_finite(&s.paint))
+        && payload.fonts.iter().all(|f| f.weight.is_finite() && f.width.is_finite());
+    if !header {
+        return Err(Error::NonFinite { node: None });
+    }
+    walk(&payload.nodes, |node, _| if node_finite(node) { Ok(()) } else { Err(Error::NonFinite { node: Some(node.id) }) })
+}
+
+fn node_finite(node: &Node) -> bool {
+    let own = match &node.kind {
+        NodeKind::Path(path) => {
+            subpaths_finite(&path.subpaths)
+                && path.fills.iter().all(paint_finite)
+                && path.strokes.iter().all(|s| {
+                    paint_finite(&s.paint)
+                        && s.width.is_finite()
+                        && s.miter.is_finite()
+                        && s.dash_offset.is_finite()
+                        && s.dash.iter().all(|d| d.is_finite())
+                })
+        }
+        NodeKind::Image(image) => image.clip.as_ref().is_none_or(|clip| subpaths_finite(&clip.subpaths)),
+        NodeKind::Group(_) | NodeKind::Unknown { .. } => true,
+    };
+    let fallback = match &node.fallback {
+        Some(Fallback::Image { transform, .. }) => transform.is_finite(),
+        _ => true,
+    };
+    own && fallback && node.opacity.is_finite() && node.transform.is_none_or(|t| t.is_finite())
+}
+
+fn subpaths_finite(subpaths: &[craft_geom::SubPath]) -> bool {
+    subpaths.iter().flat_map(|s| s.anchors.iter()).all(|a| a.p.is_finite() && a.h_in.is_finite() && a.h_out.is_finite())
+}
+
+fn colour_finite(colour: &Colour) -> bool {
+    colour.components.iter().all(|c| c.is_finite())
+}
+
+fn paint_finite(paint: &Paint) -> bool {
+    match paint {
+        Paint::Solid(s) => colour_finite(&s.colour) && s.opacity.is_finite() && s.tint.is_none_or(f64::is_finite),
+        Paint::Gradient(g) => {
+            g.start.is_finite()
+                && g.end.is_finite()
+                && g.focal.is_none_or(|p| p.is_finite())
+                && g.stops.iter().all(|s| colour_finite(&s.colour) && s.offset.is_finite() && s.opacity.is_finite() && s.midpoint.is_finite())
+        }
+        Paint::None | Paint::Unknown => true,
+    }
 }
 
 struct Refs<'a>(&'a Payload);

@@ -37,6 +37,12 @@ pub enum Error {
     MissingSwatch(SwatchId),
     /// A reference to a profile that is not in the payload.
     MissingProfile(ProfileId),
+    /// A number that is infinite or NaN, which JSON cannot hold. `node` is the node it is in, or
+    /// `None` for the header and resource tables.
+    NonFinite {
+        /// The node with the number.
+        node: Option<NodeId>,
+    },
     /// A colour with the wrong number of components for its space.
     Components {
         /// The colour's space.
@@ -62,6 +68,8 @@ impl std::fmt::Display for Error {
             Self::EmptyAsset(id) => write!(f, "asset {id} has no bytes"),
             Self::MissingSwatch(id) => write!(f, "no swatch has the index {id}"),
             Self::MissingProfile(id) => write!(f, "no profile has the index {id}"),
+            Self::NonFinite { node: Some(id) } => write!(f, "node {id} has a number that is infinite or NaN"),
+            Self::NonFinite { node: None } => f.write_str("the header or a resource has a number that is infinite or NaN"),
             Self::Components { space, found } => write!(f, "a {space:?} colour has {found} components"),
         }
     }

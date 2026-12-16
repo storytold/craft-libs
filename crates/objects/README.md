@@ -27,7 +27,7 @@ A ZIP archive written through `craft-document-bundle`:
 
 Geometry is in points, `f64`, y down. Each node has an optional affine transform, written as kurbo's six numbers `[a, b, c, d, e, f]`, and its geometry is in its own space. Paths use craft-geom's subpath form (anchors with `p`, `in`, `out` as `[x, y]`). Other points are `[x, y]` too.
 
-`craft_objects::bundle::decode` refuses a payload over its limits (`Limits::DEFAULT`: 1,000,000 nodes, nesting depth 64, 10,000,000 anchors, 10,000 assets, and the bundle's JSON and expansion limits), with an error that names the limit.
+`craft_objects::bundle::decode` refuses a payload over its limits (`Limits::DEFAULT`: 1,000,000 nodes, nesting depth 64, 10,000,000 anchors, 10,000 assets, and craft-document-bundle's default limits, 256 MiB of JSON among them), with an error that names the limit. For the largest payloads the JSON limit is reached before the anchor limit. `encode` refuses infinite and NaN numbers, which JSON cannot hold.
 
 ## Versioning
 

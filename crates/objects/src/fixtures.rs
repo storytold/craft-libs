@@ -103,9 +103,9 @@ fn sunset() -> Gradient {
 fn swatches() -> Vec<Swatch> {
     let spot = Colour { spot: Some("Spot Orange".into()), ..cmyk(0.0, 0.5, 1.0, 0.0) };
     vec![
-        Swatch { name: "Brand Red".into(), paint: solid(rgb(0.875, 0.125, 0.25)), global: true, spot: false, alternate: None },
-        Swatch { name: "Spot Orange".into(), paint: solid(spot), global: true, spot: true, alternate: Some(lab(70.0, 40.5, 72.25)) },
-        Swatch { name: "Sunset".into(), paint: Paint::Gradient(sunset()), global: false, spot: false, alternate: None },
+        Swatch { name: "Brand Red".into(), paint: solid(rgb(0.875, 0.125, 0.25)), global: true, spot: false },
+        Swatch { name: "Spot Orange".into(), paint: solid(spot), global: true, spot: true },
+        Swatch { name: "Sunset".into(), paint: Paint::Gradient(sunset()), global: false, spot: false },
     ]
 }
 

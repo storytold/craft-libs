@@ -430,8 +430,8 @@ pub struct Colour {
     /// Display P3 profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<ProfileId>,
-    /// The spot ink's name when the colour is a spot colour; the components then give its
-    /// appearance.
+    /// The spot ink's name when the colour is a spot colour; the space and components then give
+    /// the ink's alternate colour.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spot: Option<String>,
 }
@@ -674,13 +674,10 @@ pub struct Swatch {
     /// Editing the swatch changes every object that uses it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub global: bool,
-    /// The swatch is a spot ink.
+    /// The swatch is a spot ink. Its paint's colour names the ink in [`Colour::spot`] and gives the
+    /// ink's alternate colour in its space and components.
     #[serde(default, skip_serializing_if = "is_false")]
     pub spot: bool,
-    /// For a spot swatch, the process colour that stands for the ink, when the paint's colour is
-    /// given another way.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub alternate: Option<Colour>,
 }
 
 /// Whether a face is upright or slanted.

@@ -246,6 +246,26 @@ fn unresolved_references_are_refused() {
 }
 
 #[test]
+fn profile_bytes_must_name_an_asset() {
+    let mut payload = fixtures::minimal();
+    payload.profiles.push(craft_objects::model::Profile { name: "Test".into(), icc_hash: "00".repeat(16), bytes: Some(AssetId(4)) });
+    assert_eq!(encode(&payload), Err(Error::MissingAsset(AssetId(4))));
+    let icc = payload.add_asset("application/vnd.iccprofile", b"not a real profile".to_vec());
+    payload.profiles[0].bytes = Some(icc);
+    assert_eq!(decode(&encode(&payload).unwrap(), &Limits::DEFAULT).unwrap(), payload);
+}
+
+#[test]
+fn encode_refuses_numbers_json_cannot_hold() {
+    let mut payload = fixtures::vector();
+    payload.nodes[1].opacity = f64::NAN;
+    assert_eq!(encode(&payload), Err(Error::NonFinite { node: Some(payload.nodes[1].id) }));
+    let mut payload = fixtures::vector();
+    payload.page = Some(craft_geom::Size::new(f64::INFINITY, 792.0));
+    assert_eq!(encode(&payload), Err(Error::NonFinite { node: None }));
+}
+
+#[test]
 fn report_features_keep_unknown_names() {
     let mut report = Report::default();
     report.drop_feature(Feature::Gradient);
