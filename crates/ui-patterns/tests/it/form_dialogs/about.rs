@@ -4,8 +4,8 @@
 use craft_ui::contract::{Bind, Role};
 use craft_ui::dialog::{DialogHost, StackDialog as _};
 use craft_ui::patterns::form_dialogs::{
-    AboutAppTab, AboutColumn, AboutDialog, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutTab, AboutWords, Contributor, Credits, HostedAbout,
-    ModelCredit,
+    AboutAppTab, AboutColumn, AboutDialog, AboutImage, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutTab, AboutWords, Contributor, Credits,
+    HostedAbout, ModelCredit,
 };
 use craft_ui::runtime::env::Env;
 use craft_ui::testing::{Fixture, access, trial};
@@ -109,6 +109,60 @@ fn the_listed_about_tab_stands_one_item_to_a_line_and_closes_with_close() {
     let website = fixture.by_label("Website").expect("the website link");
     fixture.click(&website).idle(4);
     assert_eq!(links.borrow().as_slice(), ["https://example.org".to_owned()]);
+}
+
+const MARK: &[u8] =
+    br##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" fill="#36c"/></svg>"##;
+
+// The branded layout stands the mark beside the name and version, the blurb above the built-with line, and the actions
+// as buttons from one edge; a click on an action reports its URL and the button is Close.
+#[trial]
+fn the_branded_about_groups_the_identity_and_wraps_its_actions_from_one_edge() {
+    let info = AboutInfo::new("PhotoCraft", "An image editor.", "1.0")
+        .mark(AboutImage::svg("PhotoCraft mark", MARK))
+        .community(AboutLink::new("Chat", "https://chat.example"))
+        .links([AboutLink::new("Website", "https://example.org"), AboutLink::new("Source", "https://example.org/source")])
+        .built_with("MIT");
+    let links = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&links);
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = AboutDialog::new(&info, &CREDITS).layout(AboutLayout::Branded).show(ui);
+        seen.borrow_mut().extend(shown.link);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    assert!(fixture.by_label("OK").is_none(), "no OK button");
+    assert!(fixture.by_label("Close").is_some(), "Close closes the branded dialog");
+    let mark = fixture.by_label("PhotoCraft mark").expect("the mark shows").rect;
+    let [chat, website, source] = ["Chat", "Website", "Source"].map(|name| fixture.by_label(name).expect("every action shows").rect);
+    let painted = |text: &str| fixture.texts().iter().find(|painted| painted.text == text).map(|painted| painted.rect).expect("the text shows");
+    let (name, version, blurb, built_with) = (painted("PhotoCraft"), painted("Version 1.0"), painted("An image editor."), painted("MIT"));
+    assert!(mark.right() <= name.left() && mark.right() <= version.left(), "the mark stands beside the name and version: {mark:?}");
+    assert!(name.bottom() <= version.top(), "the version stands under the name");
+    assert!(version.bottom() <= blurb.top() && blurb.bottom() <= built_with.top(), "the blurb comes above the built-with line");
+    assert!(built_with.bottom() <= chat.top().min(website.top()).min(source.top()), "the actions come last");
+    assert!(chat.right() <= website.left() && website.right() <= source.left(), "the actions stand in a row, community first");
+    assert!((mark.left() - blurb.left()).abs() < 1.0 && (blurb.left() - chat.left()).abs() < 1.0, "the blocks start at one edge");
+
+    let website = fixture.by_label("Website").expect("the website action");
+    fixture.click(&website).idle(4);
+    assert_eq!(links.borrow().as_slice(), ["https://example.org".to_owned()], "a click on an action reports its URL");
+}
+
+// The branded actions wrap in their row: when they do not fit one line, the next line starts at the edge of the first.
+#[trial]
+fn the_branded_abouts_actions_wrap_to_the_edge_they_started_at() {
+    let names = ["Join the community chat", "Read the documentation website", "Browse the source code", "Report an issue", "Read the release notes"];
+    let info = AboutInfo::new("PhotoCraft", "An image editor.", "1.0")
+        .community(AboutLink::new(names[0], "https://chat.example"))
+        .links(names[1..].iter().map(|name| AboutLink::new(*name, "https://example.org")));
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = AboutDialog::new(&info, &CREDITS).layout(AboutLayout::Branded).show(ui);
+    });
+    fixture.room(Vec2::new(900.0, 1000.0)).idle(30);
+    let actions = names.map(|name| fixture.by_label(name).expect("every action shows").rect);
+    let first = actions[0];
+    let wrapped = actions.iter().find(|action| action.top() >= first.bottom()).expect("an action wraps to a later line");
+    assert!((wrapped.left() - first.left()).abs() < 1.0, "a wrapped action starts at the first one's edge: {wrapped:?} against {first:?}");
 }
 
 /// With `open_links` the dialog opens an activated link itself, and still reports it.

@@ -132,7 +132,10 @@ pub enum AboutLayout {
     /// link and then the other links in their order, the built-with line as a faint caption, the links set apart from
     /// the lines above and below them by the item gap; Close closes.
     Listed,
-    /// The mark beside the app name and version, followed by the description, credits, suite mark and wrapping actions.
+    /// A wide dialog from the start edge: the mark beside the app's name as a heading and the muted version, the blurb
+    /// with the built-with line as a caption under it, "Part of" with the suite's logo when it has one, then the
+    /// community button and the other links as buttons in a row that wraps, every one starting at the same edge;
+    /// Close closes.
     Branded,
     /// One column, as DeckCraft's About: the mark large, the app's name as a heading and the version muted under it;
     /// then each line of the blurb; then the community link and the other links, one to a line; then the built-with
@@ -264,6 +267,8 @@ impl Outcome for AboutOutput {
 ///   centred, then "Part of" with the suite's logo when it has one, the built-with line faint; or, with
 ///   [`AboutLayout::Listed`], the name, version, blurb and links one to a line, and Close for OK; or, with
 ///   [`AboutLayout::Column`], the mark, name, version and blurb, the community button and the links one to a line,
+///   and Close; or, with [`AboutLayout::Branded`], the mark beside the name and version, the blurb and the built-with
+///   line, "Part of" with the suite's logo, and the community button and the links as buttons in a wrapping row,
 ///   and Close.
 /// - **Contributors.** Show (Username, Display name, Real name), Sort (the list, with a button to reverse) and View
 ///   (Grab bag or Table). The grab bag flows the names as links to contributor profiles, when available, and the
@@ -373,7 +378,7 @@ impl<'a> AboutDialog<'a> {
             *view.borrow_mut() = kept;
             // The section gap sets the tab strip apart from the shown tab's content.
             let body = Stack::new().gap(Gap::Section).header(|ui, _| shown.tabs(ui, &title, &app_titles, &view)).fill_width();
-            let body = if credits || layout == AboutLayout::Branded { body.least_width(LeastWidth::WideDialog) } else { body };
+            let body = if credits { body.least_width(LeastWidth::WideDialog) } else { body };
             body.show(ui, |ui, _| {
                 let tab = view.borrow().tab;
                 let app = match tab {
@@ -645,6 +650,9 @@ impl Shown<'_> {
         });
     }
 
+    /// The About tab in [`AboutLayout::Branded`]: blocks from the start edge set apart by the section gap: the mark
+    /// beside the name and version; the blurb and the built-with line; "Part of" with the suite's logo; the community
+    /// button and the links as buttons in a row that wraps.
     fn branded(&self, ui: &mut Ui, dark: bool) {
         let info = self.info;
         Stack::new().fill_width().gap(Gap::Section).show(ui, |ui, _| {
