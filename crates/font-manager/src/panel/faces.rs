@@ -1,5 +1,6 @@
 //! Drawing text in a font face itself: each face shown is a document face of craft-ui's registry, which loads them
-//! in the background, keeps the ones drawn lately and wakes the UI when one lands.
+//! in the background, keeps the ones drawn lately and wakes the UI when one lands. A face of a large file is a cut
+//! of it for the sample's text ([`WHOLE_FILE_MAX`]).
 
 use std::sync::Arc;
 
@@ -13,8 +14,22 @@ use egui::{Color32, Pos2, Rect};
 use crate::panel::subsets::SubsetFont;
 use crate::{Catalog, FaceInfo};
 
-/// Larger files are not drawn: a whole CJK family can be hundreds of megabytes.
-const MAX_FILE_BYTES: u64 = 48 << 20;
+#[cfg(not(target_arch = "wasm32"))]
+mod cut;
+#[cfg(target_arch = "wasm32")]
+mod none;
+#[cfg(feature = "suite")]
+pub(crate) mod tests;
+
+#[cfg(not(target_arch = "wasm32"))]
+use cut::Cut;
+#[cfg(target_arch = "wasm32")]
+use none::Cut;
+
+/// The largest font file a face is drawn from whole, in bytes. A face of a larger file (a CJK collection can be
+/// hundreds of megabytes) is drawn from a cut of it that holds only the sample's characters; on the web, where there
+/// are no cuts, it is not drawn.
+pub(crate) const WHOLE_FILE_MAX: u64 = 8 << 20;
 
 /// Whose catalog a face belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,7 +44,7 @@ pub enum Owner {
 /// A face as the registry has it: ready to draw, still loading, or not drawable.
 pub(crate) use craft_ui::fonts::FaceState as Shown;
 
-/// The registry key of `face`: one family per file, index and variation setting.
+/// The registry key of `face` drawn whole: one family per file, index and variation setting.
 fn key(owner: Owner, face: &FaceInfo) -> String {
     let file = match &face.path {
         Some(path) => path.display().to_string(),
@@ -39,22 +54,55 @@ fn key(owner: Owner, face: &FaceInfo) -> String {
     format!("face:{owner:?}:{file}#{}{coords}", face.index)
 }
 
-/// The bytes of `face` from `catalog`, unless its file is too large to draw with.
+/// The registry key of `face` drawn from `cut`: the whole face's key and the cut's characters.
+fn cut_key(owner: Owner, face: &FaceInfo, cut: &Cut) -> String {
+    format!("{} cut:{}", key(owner, face), cut.key())
+}
+
+/// How `face` is drawn with `text`: from its whole file, from a cut of the file for `text` when the file is larger
+/// than `whole_file_max`, or not at all (a large file where there are no cuts). Faces with no file of their own are
+/// drawn whole.
+enum Drawn {
+    Whole,
+    Cut(Cut),
+    Unavailable,
+}
+
+impl Drawn {
+    fn of(face: &FaceInfo, text: &str, whole_file_max: u64) -> Drawn {
+        match &face.path {
+            Some(path) if face.file_bytes.is_some_and(|bytes| bytes > whole_file_max) => Cut::of(path, text).map_or(Drawn::Unavailable, Drawn::Cut),
+            _ => Drawn::Whole,
+        }
+    }
+}
+
+/// The bytes of `face` from `catalog`.
 fn load(catalog: &Catalog, face: &FaceInfo) -> Option<FaceBytes> {
     let data = catalog.load(face).ok()?;
     Some(FaceBytes::new(data.bytes, data.index).coords(face.variations.iter().map(|(tag, v)| (*tag, *v))))
 }
 
-/// The font that draws `face`, once the registry has loaded it in the background. `at` is the context the caller
-/// draws or measures in.
-pub(crate) fn shown(at: &impl FacesCx, catalog: &Arc<Catalog>, owner: Owner, face: &FaceInfo) -> Shown {
-    if face.file_bytes.is_some_and(|bytes| bytes > MAX_FILE_BYTES) {
-        return Shown::Unavailable;
+/// The font that draws `text` in `face`, once the registry has loaded it in the background. `at` is the context the
+/// caller draws or measures in. A face whose file is larger than [`WHOLE_FILE_MAX`] is a cut that holds the
+/// characters of `text`, so another text gets a font of its own; a smaller file's face draws any text.
+pub(crate) fn shown(at: &impl FacesCx, catalog: &Arc<Catalog>, owner: Owner, face: &FaceInfo, text: &str) -> Shown {
+    shown_within(at, catalog, owner, face, text, WHOLE_FILE_MAX)
+}
+
+/// [`shown`], with files up to `whole_file_max` drawn whole.
+fn shown_within(at: &impl FacesCx, catalog: &Arc<Catalog>, owner: Owner, face: &FaceInfo, text: &str, whole_file_max: u64) -> Shown {
+    match Drawn::of(face, text, whole_file_max) {
+        Drawn::Whole => at.document_face(&key(owner, face), || {
+            let (catalog, info) = (Arc::clone(catalog), face.clone());
+            move || load(&catalog, &info)
+        }),
+        Drawn::Cut(cut) => at.document_face(&cut_key(owner, face, &cut), || {
+            let info = face.clone();
+            move || cut.load(&info)
+        }),
+        Drawn::Unavailable => Shown::Unavailable,
     }
-    at.document_face(&key(owner, face), || {
-        let (catalog, info) = (Arc::clone(catalog), face.clone());
-        move || load(&catalog, &info)
-    })
 }
 
 /// The font that draws a subset of the preview service, once the registry has taken it.
@@ -65,9 +113,19 @@ pub(crate) fn subset(at: &impl FacesCx, subset: &SubsetFont) -> Shown {
     })
 }
 
-/// The bytes of `face` once [`shown`] has it ready, for reading its tables without loading the file again.
-pub(crate) fn bytes(at: &impl FacesCx, owner: Owner, face: &FaceInfo) -> Option<FaceBytes> {
-    at.document_face_bytes(&key(owner, face))
+/// The bytes of `face` once [`shown`] has it ready for `text`, for reading its tables without loading the file again.
+/// For a cut, the tables hold only the characters of `text`.
+pub(crate) fn bytes(at: &impl FacesCx, owner: Owner, face: &FaceInfo, text: &str) -> Option<FaceBytes> {
+    bytes_within(at, owner, face, text, WHOLE_FILE_MAX)
+}
+
+/// [`bytes`], with files up to `whole_file_max` drawn whole.
+fn bytes_within(at: &impl FacesCx, owner: Owner, face: &FaceInfo, text: &str, whole_file_max: u64) -> Option<FaceBytes> {
+    match Drawn::of(face, text, whole_file_max) {
+        Drawn::Whole => at.document_face_bytes(&key(owner, face)),
+        Drawn::Cut(cut) => at.document_face_bytes(&cut_key(owner, face, &cut)),
+        Drawn::Unavailable => None,
+    }
 }
 
 /// The layout of a sample's `runs`: one row, cut with an ellipsis where `room` does not fit it. Measure and paint both

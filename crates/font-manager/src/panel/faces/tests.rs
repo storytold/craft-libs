@@ -1,0 +1,64 @@
+//! A face whose file is too large to draw whole is drawn from a cut of the file for its sample.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use craft_ui::fonts::{FaceBytes, FaceState, FontRef};
+use craft_ui::primitives::FacesCx;
+use craft_ui::testing::trial;
+use skrifa::MetadataProvider as _;
+
+use super::{Owner, bytes_within, shown_within};
+use crate::craft_font_catalog::{Limits, Os};
+use crate::{Catalog, FontEnv, Source};
+
+/// A Thai and Latin face, read in place.
+const SARABUN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../font-subset/tests/data/sarabun/Sarabun-Regular.ttf");
+
+/// Document faces loaded on the caller's thread as they are first asked for, by key.
+#[derive(Default)]
+struct Loads(RefCell<HashMap<String, Option<FaceBytes>>>);
+
+impl FacesCx for Loads {
+    fn document_face<L>(&self, key: &str, job: impl FnOnce() -> L) -> FaceState
+    where
+        L: FnOnce() -> Option<FaceBytes> + Send + 'static,
+    {
+        match self.0.borrow_mut().entry(key.to_owned()).or_insert_with(|| job()()) {
+            Some(_) => FaceState::Ready(FontRef::named(key)),
+            None => FaceState::Unavailable,
+        }
+    }
+
+    fn document_face_bytes(&self, key: &str) -> Option<FaceBytes> {
+        self.0.borrow().get(key).cloned().flatten()
+    }
+}
+
+/// Whether `face` maps every character of `text`.
+fn maps(face: &FaceBytes, text: &str) -> bool {
+    let font = skrifa::FontRef::from_index(&face.bytes, face.index).expect("an sfnt");
+    text.chars().all(|c| font.charmap().map(c).is_some())
+}
+
+#[trial]
+fn a_face_of_a_file_too_large_to_draw_whole_draws_each_sample_from_its_own_cut() {
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let faces = catalog.add_file(Path::new(SARABUN), Source::Bundled, &Limits::default()).expect("the test face");
+    let face = faces.first().expect("a face");
+    let file = face.file_bytes.expect("the file's size");
+    let registry = Loads::default();
+    let drawn = |text: &str, whole_file_max: u64| {
+        let shown = shown_within(&registry, &catalog, Owner::Installed, face, text, whole_file_max);
+        assert!(matches!(shown, FaceState::Ready(_)), "{text:?} is drawn");
+        bytes_within(&registry, Owner::Installed, face, text, whole_file_max).expect("the drawn face's bytes")
+    };
+    let (thai, latin) = ("สวัสดีครับ", "Hamburg");
+    let (thai_cut, latin_cut) = (drawn(thai, file - 1), drawn(latin, file - 1));
+    assert!(maps(&thai_cut, thai) && maps(&latin_cut, latin), "each cut draws its sample");
+    assert!(!maps(&thai_cut, latin), "another text gets a cut of its own");
+    assert!(thai_cut.bytes.len() as u64 * 4 < file && latin_cut.bytes.len() as u64 * 4 < file, "the registry holds far less than the file");
+    assert_eq!(drawn(thai, file).bytes.len() as u64, file, "a file at the limit is drawn whole");
+}

@@ -2858,7 +2858,9 @@ dependencies = [
  "craft-behavior",
  "craft-font-catalog",
  "craft-font-manager",
+ "craft-font-map",
  "craft-font-store",
+ "craft-font-subset",
  "craft-fonts-build",
  "craft-host",
  "craft-i18n",
@@ -2871,6 +2873,14 @@ dependencies = [
  "serde_json",
  "skrifa 0.47.0",
  "write-fonts 0.54.1",
+]
+
+[[package]]
+name = "craft-font-map"
+version = "0.1.0"
+dependencies = [
+ "craft-testkit",
+ "memmap2",
 ]
 
 [[package]]

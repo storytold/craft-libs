@@ -13,6 +13,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   Thai and the Indic scripts the picker reads); a language written in Latin has none, so its list is unchanged. New
   `FamilyRow::language_group` marks the group's rows for apps that draw their own list (storytold/photocraft#15305).
 
+### craft-font-manager, craft-font-map and craft-font-catalog: samples of very large font files
+
+- The font picker and the panel draw a sample in a face whose file is larger than 8 MiB from a cut of the face that
+  holds only the sample's characters, so a CJK collection of hundreds of megabytes costs the registry a few kilobytes
+  per sample. Files up to the catalog's largest load (`craft_font_catalog::MAX_LOAD`, 512 MiB) are drawn; on the web,
+  where there is no subsetter, faces of files over 8 MiB are not drawn (storytold/craft-libs#9484).
+- New crate `craft-font-map`: `with_mapped` lends a font file's bytes for one call, mapped into memory where the system
+  can and read where it can't, and refuses a file that changes during the call. It is one of the crates that allow
+  `unsafe`, in that one function.
+
 ### craft-ui-canvas: a raster display that samples without filtering
 
 - New `RasterDisplay::unfiltered`, off by default, so existing displays are unchanged. With it on, a source picture's

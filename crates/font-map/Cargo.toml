@@ -1,0 +1,37 @@
+[package]
+name = "craft-font-map"
+description = "A font file's bytes for the length of one call, mapped into memory where the system can and read where it can't, refused when the file changes meanwhile. Native only."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lib]
+# Every test lives in the `it` integration binary.
+test = false
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[dependencies]
+memmap2 = { workspace = true }
+
+[dev-dependencies]
+craft-testkit = { workspace = true }
+
+# The workspace table with `unsafe_code` at `deny`: the one function that maps a file allows it, and design-lint's
+# `contract/unsafe-allow` rule names this crate's source as one of the places that may. Cargo cannot override one
+# workspace lint.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(craft_pdf_unicode_fixtures)"] }
+
+[lints.clippy]
+cognitive_complexity = "deny"
+too_many_arguments = "deny"
+wildcard_imports = "deny"
+dbg_macro = "warn"
+todo = "warn"

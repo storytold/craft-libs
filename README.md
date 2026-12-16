@@ -200,6 +200,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   and filters over the Google Fonts index, installed fonts by family, the font store interface,
   and (`ui` feature) `FontsPanel`, the whole interface as one panel for the launcher's Fonts tab
   and the standalone app.
+- [`craft-font-map`](crates/font-map/src/lib.rs): a font file's bytes for one call, mapped into memory where the
+  system can (the `unsafe` mapping behind a safe API), refused when the file changes meanwhile.
 - [`craft-font-os-windows`](crates/font-os-windows/src/lib.rs): the Win32 calls `craft-font-store`
   needs on Windows to make a font available to every app of the user (the per-user font
   registry, `AddFontResourceW`, `WM_FONTCHANGE`), behind a safe API.

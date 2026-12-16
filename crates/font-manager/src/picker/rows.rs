@@ -973,10 +973,9 @@ fn style_sample<'a>(
 /// when the sample shows nothing yet.
 fn row_text(at: &impl FacesCx, catalog: &Arc<Catalog>, infos: &FamilyInfos, family: &str, text: &str, shown: &str) -> String {
     let Some(info) = infos.families.get(family) else { return text.to_owned() };
-    match faces::shown(at, catalog, Owner::Installed, &info.regular) {
-        Shown::Ready(_) => {
-            faces::bytes(at, Owner::Installed, &info.regular).map_or_else(|| text.to_owned(), |face| infos.sample_text(family, text, shown, &face))
-        }
+    match faces::shown(at, catalog, Owner::Installed, &info.regular, text) {
+        Shown::Ready(_) => faces::bytes(at, Owner::Installed, &info.regular, text)
+            .map_or_else(|| text.to_owned(), |face| infos.sample_text(family, text, shown, &face)),
         _ => text.to_owned(),
     }
 }

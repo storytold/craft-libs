@@ -36,6 +36,8 @@ craft-shared-vec = { path = "crates/shared-vec" }
 # The storytold fork at the upstream 0.6.9 commit, so fixes can be carried and sent upstream.
 acadrust = { git = "https://github.com/storytold/acadrust.git", rev = "468b9d8e317755209020d5d3f2f1c8a76210c47f" }
 log = "0.4"
+# The mapped font file reads of craft-font-map.
+memmap2 = "0.9.12"
 # internal: add a crate here as `craft-<name> = { path = "crates/<name>" }` once another member depends on it
 craft-plist = { path = "crates/plist" }
 craft-gpu-device = { path = "crates/gpu-device" }
@@ -145,6 +147,7 @@ craft-heif = { path = "crates/heif" }
 craft-fig = { path = "crates/fig" }
 craft-fonts-build = { path = "crates/fonts-build" }
 craft-font-subset = { path = "crates/font-subset" }
+craft-font-map = { path = "crates/font-map" }
 # The HarfBuzz subsetter from storytold's HarfBuzz fork (branch rust-subset-15.0.0: HarfBuzz 15.0.0 plus rust/harfbuzz-subset-sys).
 # If updating this pin changes cut_face output, bump CUT_FACE_VERSION in crates/font-subset/src/lib.rs.
 harfbuzz-subset-sys = { git = "https://github.com/storytold/harfbuzz.git", rev = "f32ed1e548eaa8852bff47e49a90629a013a2faa" }

@@ -21,8 +21,8 @@ const MAX_DEPTH: usize = 12;
 const MAX_ENTRIES: usize = 200_000;
 /// The most bytes the scan reads from one file (its tables, or a suitcase's resource fork).
 const MAX_SCAN_READ: u64 = 256 << 20;
-/// The largest font file loaded.
-const MAX_LOAD: u64 = 512 << 20;
+/// The largest font file [`Catalog::load`] reads, in bytes.
+pub const MAX_LOAD: u64 = 512 << 20;
 /// The most font files a change check compares one by one ([`Catalog::installed_fonts_changed`]). Files in the app's
 /// folders and the font store come first.
 const MAX_STAMPED_FILES: usize = 8192;

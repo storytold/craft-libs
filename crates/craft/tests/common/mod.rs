@@ -9,6 +9,7 @@ pub const NOT_IN_FACADE: &[(&str, &str)] = &[
     ("appkit", "the `unsafe` AppKit calls behind a safe API, used by craft-window and craft-dialogs"),
     ("design-lint", "a lint template and checker for apps' clippy.toml, run from xtask"),
     ("feature-root", "a build tool: the dependency set tools/cl resolves every local build's features with; never built"),
+    ("font-map", "the mapped font file reads behind craft-font-manager's cuts of large faces, which use `unsafe`"),
     ("fonts-build", "a build-script helper; apps call it from build.rs"),
     ("media-testkit", "test support: ffmpeg discovery and fixture locations for the media crates"),
     ("plate-test", "a test harness: reference PDFs and PDF structure checks"),
