@@ -121,12 +121,7 @@ impl Lengths<'_> {
         decimals: Option<usize>,
     ) -> (EditEvents<Option<f64>>, Option<NumberPick>, Option<RangeAlert>) {
         let Some(out) = self.row_output(ui, spec, key, decimals, false) else { return Default::default() };
-        let alert = out.out_of_range.map(|mut alert| {
-            if let Some(decimals) = decimals {
-                alert.decimals = decimals..=decimals;
-            }
-            alert
-        });
+        let alert = at_decimals(out.out_of_range, decimals);
         (out.edit.events, out.preset, alert)
     }
 
@@ -163,7 +158,7 @@ impl Lengths<'_> {
     }
 
     /// [`Lengths::row_with_alert`] without the out-of-range report and at the unit's own display decimals: the row
-    /// stays silent about a clamped typed value, as every caller but the type bar's size field keeps it.
+    /// stays silent about a clamped typed value, for the fields that have no measured alert.
     pub(crate) fn row(&self, ui: &mut Ui, spec: LengthRow<'_>) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
         self.row_keyed(ui, spec, None)
     }
@@ -199,11 +194,19 @@ impl Lengths<'_> {
 
     /// A field over a number that is not a length: its event and the preset row picked. The field fills its grid cell.
     pub(crate) fn plain(&self, ui: &mut Ui, spec: PlainRow<'_>) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
-        self.plain_keyed(ui, spec, None)
+        let (events, picked, _) = self.plain_keyed(ui, spec, None);
+        (events, picked)
     }
 
-    /// As [`plain`](Self::plain), the field carrying the document `key` a host focuses it by.
-    pub(crate) fn plain_keyed(&self, ui: &mut Ui, spec: PlainRow<'_>, key: Option<DocKey>) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
+    /// As [`plain`](Self::plain), the field carrying the document `key` a host focuses it by, with the report of a
+    /// typed value that committed outside the range and was clamped (the field's `out_of_range`, never for an arrow,
+    /// wheel or scrub step), in the field's own unit and decimals.
+    pub(crate) fn plain_keyed(
+        &self,
+        ui: &mut Ui,
+        spec: PlainRow<'_>,
+        key: Option<DocKey>,
+    ) -> (EditEvents<Option<f64>>, Option<NumberPick>, Option<RangeAlert>) {
         let PlainRow { label, side, value, range, percent, presets, disabled } = spec;
         let units = self.units;
         let shown = Field::new(label.clone()).side(side).show(ui, |ui, _| {
@@ -220,10 +223,25 @@ impl Lengths<'_> {
                 None => field,
             };
             let out = disabled_for(field, &label, disabled.as_ref()).show(ui);
-            (out.edit.events, out.preset)
+            (out.edit.events, out.preset, out.out_of_range)
         });
         shown.inner.unwrap_or_default()
     }
+}
+
+/// `alert`, the clamp report of a field that writes up to `decimals` decimals ([`NumberField::max_decimals`]), naming
+/// its range's ends at exactly that many, and no longer whole when an end is a fraction; `None` keeps the field's own
+/// display decimals.
+pub(crate) fn at_decimals(alert: Option<RangeAlert>, decimals: Option<usize>) -> Option<RangeAlert> {
+    alert.map(|mut alert| {
+        if let Some(decimals) = decimals {
+            alert.decimals = decimals..=decimals;
+            if alert.range.start().fract() != 0.0 || alert.range.end().fract() != 0.0 {
+                alert.whole = false;
+            }
+        }
+        alert
+    })
 }
 
 /// A label shown as a mark at `layout`, whose drag scrubs the field; `hint`, when given, is its tooltip in place of the

@@ -14,7 +14,7 @@ use craft_font_manager::picker::{FamilySet, FilterLayout, FontFilters, FontPicke
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use crate::ui::length::DocUnit;
+use crate::ui::length::{DocUnit, fraction_decimals};
 use crate::ui::type_options::{TextAntiAlias, TypeOptionWords};
 use craft_behavior::{ColumnWidth, EditEvent, IconId, Preview};
 use craft_theme::{Rgba, Srgba};
@@ -25,8 +25,8 @@ use craft_ui::form::Field;
 use craft_ui::layout_components::{Grid, Stack};
 use craft_ui::patterns::form_dialogs::HostRequests;
 use craft_ui::pickers::Select;
-use craft_ui::runtime::env::{Env, Label};
-use craft_ui::text::{NamedOr, NumberField, NumberName, NumberPick, NumberValue as _};
+use craft_ui::runtime::env::{Env, Label, UnitKind};
+use craft_ui::text::{NamedOr, NumberField, NumberName, NumberPick, NumberValue as _, RangeAlert};
 use egui::{AsIdSalt, IdSalt, Response, Ui};
 
 pub(crate) mod format_text;
@@ -46,8 +46,8 @@ pub use paragraph_dialog::{
     ParagraphPreview, ParagraphPreviewStyle, ParagraphTab, SpacingKind, SpecialIndent,
 };
 use rows::{
-    LengthRow, Lengths, PlainRow, Toggle, agree, family_field_keyed, font_height_entries, hidden_side, leading_menu, mark, mixed, number_change,
-    number_presets, plain, select_row, size_menu, string_entries, toggle_row,
+    LengthRow, Lengths, PlainRow, Toggle, agree, at_decimals, family_field_keyed, font_height_entries, hidden_side, leading_menu, mark, mixed,
+    number_change, number_presets, plain, select_row, size_menu, string_entries, toggle_row,
 };
 pub use style_options::{
     STYLE_COLOR_KEY, StyleAttribute, StyleOptionValues, StyleOptionsChange, TextStyleOptions, TextStyleOptionsOutput, TextStyleOptionsWords,
@@ -244,6 +244,11 @@ pub(crate) const SIZE_RANGE: RangeInclusive<f64> = 0.1..=1296.0;
 pub(crate) const BAR_SIZE_RANGE: RangeInclusive<f64> = 0.01..=1296.0;
 /// The range of the leading field, points.
 const LEADING_RANGE: RangeInclusive<f64> = 0.1..=5000.0;
+/// The range of the Character controls' size field shown in points with
+/// [`fine_point_sizes`](CharacterControls::fine_point_sizes): down to 0.01 pt (PhotoCraft #17864).
+const FINE_SIZE_RANGE: RangeInclusive<f64> = 0.01..=1296.0;
+/// The range of the leading field shown in points with [`fine_point_sizes`](CharacterControls::fine_point_sizes).
+const FINE_LEADING_RANGE: RangeInclusive<f64> = 0.01..=5000.0;
 /// The range of the baseline shift field, points.
 const SHIFT_RANGE: RangeInclusive<f64> = -1296.0..=1296.0;
 /// The range of the tracking and kerning fields, thousandths of an em.
@@ -328,6 +333,13 @@ impl Cell {
     /// Whether the cell takes a row of its own.
     fn full(self) -> bool {
         matches!(self, Cell::FontHeight | Cell::AntiAlias)
+    }
+
+    /// Whether a typed value the cell's field clamped to its range is reported in
+    /// [`CharacterControlsOutput::out_of_range`]: the fields whose range and alert are measured (PhotoCraft #17864).
+    /// The others clamp without a report, as before.
+    fn reports_clamp(self) -> bool {
+        matches!(self, Cell::Size | Cell::Leading | Cell::Tracking | Cell::VerticalScale | Cell::HorizontalScale | Cell::BaselineShift)
     }
 
     /// Whether the groups `rows` turns on include the cell.
@@ -867,6 +879,16 @@ pub struct CharacterControlsOutput {
     /// The family `FontPicker`'s id this pass, which `FrameOutput::ended_previews` names when the controls stop
     /// showing with a preview.
     pub picker: Option<egui::Id>,
+    /// A value typed into the size, leading, tracking, vertical or horizontal scale or baseline shift field outside
+    /// its range was clamped to the nearest limit, in the pass it committed (Enter, Tab, focus loss); never for an
+    /// arrow, wheel, scrub or preset step, and never for an in-range value. The edit in [`Self::edits`] already
+    /// carries the kept value; the controls show nothing for the clamp themselves, the host words this report as its
+    /// out-of-range alert (PhotoCraft #17864). Its ends and unit are the field's own. Its decimals are the field's
+    /// own for tracking, the scales and baseline shift; a size or leading report names both ends at one fixed number of
+    /// decimals, in every unit, that writes each end as a nonzero number inside the range (so it can differ from what
+    /// the field paints: a fine points field painting "1296 pt" reports `2..=2`), and is not `whole` when an end is a
+    /// fraction. The other number fields clamp without a report.
+    pub out_of_range: Option<RangeAlert>,
 }
 
 impl Outcome for CharacterControlsOutput {
@@ -894,7 +916,10 @@ impl Outcome for CharacterControlsOutput {
 /// - Fields fill two columns where they fit and stack in narrower panels. A mark serves as a label (PhotoCraft's marks: "tT", "A↕", "VA",
 ///   "↕T", "↔T", "Aª"); a drag on the mark scrubs the value. Size, leading, kerning and tracking have a preset menu in
 ///   the field (presets are shortcuts, not limits: any value in range can be typed). Ranges in points: size
-///   0.1–1296, leading 0.1–5000, baseline shift −1296–1296; tracking and kerning −1000–10000; scales 0–1000 %. The
+///   0.1–1296, leading 0.1–5000 (both from 0.01 with [`fine_point_sizes`](Self::fine_point_sizes) while shown in
+///   points), baseline shift −1296–1296; tracking and kerning −1000–10000; scales 0–1000 %. A typed value outside
+///   a range commits the nearest limit; for the measured fields the host gets the report to alert with
+///   ([`CharacterControlsOutput::out_of_range`]). The
 ///   leading menu starts with an Auto row ([`Leading::Auto`]); while leading is Auto the field shows the font size
 ///   × 120 %. The kerning menu starts with Metrics and Optical; while either is the kerning the field shows its name,
 ///   and the name typed sets it.
@@ -918,6 +943,11 @@ pub struct CharacterControls<'a> {
     /// same unit as font size.
     #[prop]
     leading_unit: Option<DocUnit>,
+    /// The size and leading fields take values down to 0.01 pt, and write up to the decimals that needs ("12 pt",
+    /// "0.01 pt"), while they show points (PhotoCraft #17864). A field shown in another unit keeps the 0.1 pt minimum
+    /// and its unit's display. Default off: 0.1 pt in every unit.
+    #[prop]
+    fine_point_sizes: bool,
     /// Shows the Superscript and Subscript toggles (Photoshop; off by default, PhotoCraft has no superscript).
     #[prop]
     superscript: bool,
@@ -970,6 +1000,7 @@ impl<'a> CharacterControls<'a> {
             styles,
             unit: DocUnit::points(),
             leading_unit: None,
+            fine_point_sizes: false,
             superscript: false,
             digits: None,
             languages: None,
@@ -1019,6 +1050,23 @@ impl<'a> CharacterControls<'a> {
         let lengths = Lengths { units: &units, unit, target: self.edit_target };
         let leading_unit = self.leading_unit.unwrap_or(unit);
         let leading_lengths = Lengths { unit: leading_unit, ..lengths };
+        // With fine sizes, a field shown in points goes down to 0.01 pt and writes the decimals its range ends in, so
+        // what it paints stays inside its range; every other field keeps 0.1 pt and its unit's display.
+        let (size_range, size_decimals) = if self.fine_point_sizes && unit.kind == UnitKind::Points {
+            (FINE_SIZE_RANGE, fraction_decimals(&units, unit, FINE_SIZE_RANGE))
+        } else {
+            (SIZE_RANGE, None)
+        };
+        let (leading_range, leading_decimals) = if self.fine_point_sizes && leading_unit.kind == UnitKind::Points {
+            (FINE_LEADING_RANGE, fraction_decimals(&units, leading_unit, FINE_LEADING_RANGE))
+        } else {
+            (LEADING_RANGE, None)
+        };
+        // The clamp report of size and leading names its ends at the decimals that write them nonzero and inside the
+        // range, in every unit; the field itself paints at `size_decimals` / `leading_decimals` (the unit's display
+        // outside fine points).
+        let size_report_decimals = fraction_decimals(&units, unit, size_range.clone());
+        let leading_report_decimals = fraction_decimals(&units, leading_unit, leading_range.clone());
 
         let size_presets = size_menu(&units, unit);
         // The menus write in the shown unit, so a leading unit that differs only in its bare-number unit shares them.
@@ -1054,6 +1102,7 @@ impl<'a> CharacterControls<'a> {
         let mut rested_family = None;
         let mut requests = HostRequests::new();
         let mut picker_id = None;
+        let mut out_of_range: Option<RangeAlert> = None;
         let cells: Vec<Cell> = Cell::ALL.into_iter().filter(|cell| cell.shown(rows)).collect();
 
         // A short field needs room for its value, plus space for the mark and preset button.
@@ -1144,7 +1193,10 @@ impl<'a> CharacterControls<'a> {
                         presets: &presets,
                         disabled: None,
                     };
-                    let (event, _) = lengths.plain(ui, row);
+                    let (event, _, alert) = lengths.plain_keyed(ui, row, None);
+                    if cell.reports_clamp() {
+                        out_of_range = out_of_range.take().or(alert);
+                    }
                     edits.extend(number_change(event, spec.change));
                     return;
                 }
@@ -1154,12 +1206,13 @@ impl<'a> CharacterControls<'a> {
                             label: words.size.clone(),
                             side: mark(GlyphLabel::text("tT"), None, FieldLayout::Inside),
                             value: values.size,
-                            range: SIZE_RANGE,
+                            range: size_range.clone(),
                             presets: &size_presets,
                             disabled: None,
                         };
-                        if let Some(out) = lengths.row_output(ui, size, Some(keys::SIZE), None, self.preview_font_choices) {
+                        if let Some(out) = lengths.row_output(ui, size, Some(keys::SIZE), size_decimals, self.preview_font_choices) {
                             size_picker = Some(out.edit.response.id);
+                            out_of_range = out_of_range.take().or(at_decimals(out.out_of_range, size_report_decimals));
                             preview_size = match out.preset_preview {
                                 Preview::Shows(NumberPick::Number(points)) => Preview::Shows(points as f32),
                                 Preview::Ended => Preview::Ended,
@@ -1180,21 +1233,25 @@ impl<'a> CharacterControls<'a> {
                         let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
                             let field = NumberField::named(label.clone(), Bind::given(value))
                                 .lengths(leading_unit.lengths())
-                                .range(LEADING_RANGE)
+                                .range(leading_range.clone())
                                 .presets(&leading_presets)
                                 .scrub_by_label()
                                 .mixed_word(true)
                                 .sizing(Sizing::FillWidth)
                                 .doc_key(keys::LEADING);
-                            match leading_lengths.target {
+                            let field = match leading_decimals {
+                                Some(decimals) => field.max_decimals(decimals),
+                                None => field,
+                            };
+                            let field = match leading_lengths.target {
                                 Some(target) => field.edit_target(target),
                                 None => field,
-                            }
-                            .show(ui)
-                            .edit
-                            .events
+                            };
+                            let out = field.show(ui);
+                            (out.edit.events, out.out_of_range)
                         });
-                        let events = field.inner.unwrap_or_default();
+                        let (events, alert) = field.inner.unwrap_or_default();
+                        out_of_range = out_of_range.take().or(at_decimals(alert, leading_report_decimals));
                         edits.extend(events.map(|value: NamedOr<AutoLeading>| {
                             let leading = value.number().map_or(Leading::Auto, |points| Leading::Fixed(points as f32));
                             CharacterChange::Leading(leading)
@@ -1235,7 +1292,8 @@ impl<'a> CharacterControls<'a> {
                             presets: &tracking_presets,
                             disabled: None,
                         };
-                        let (event, _) = lengths.plain_keyed(ui, tracking, Some(keys::TRACKING));
+                        let (event, _, alert) = lengths.plain_keyed(ui, tracking, Some(keys::TRACKING));
+                        out_of_range = out_of_range.take().or(alert);
                         edits.extend(number_change(event, CharacterChange::Tracking));
                     }
                     Cell::BaselineShift => {
@@ -1247,7 +1305,8 @@ impl<'a> CharacterControls<'a> {
                             presets: &[],
                             disabled: None,
                         };
-                        let (event, _) = lengths.row(ui, shift);
+                        let (event, _, alert) = lengths.row_with_alert(ui, shift, None);
+                        out_of_range = out_of_range.take().or(alert);
                         edits.extend(number_change(event, CharacterChange::BaselineShift));
                     }
                     Cell::Color => {
@@ -1398,6 +1457,7 @@ impl<'a> CharacterControls<'a> {
             rested_family,
             requests,
             picker: picker_id,
+            out_of_range,
         }
     }
 }

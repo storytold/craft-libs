@@ -83,13 +83,14 @@ pub(crate) fn fraction_decimals(units: &Units, unit: DocUnit, range: RangeInclus
     if ends.iter().all(|end| end.fract() == 0.0) {
         return None;
     }
-    let visible = [(ends[0], true), (ends[1], false)]
-        .into_iter()
-        .filter(|(end, _)| *end != 0.0)
-        .map(|(end, low)| (0..=MAX_FRACTION_DECIMALS).find(|&d| writes_inside(end, low, d)).unwrap_or(MAX_FRACTION_DECIMALS))
-        .max()
-        .unwrap_or(0);
-    Some(MIN_FRACTION_DECIMALS.max(*unit.kind.decimals().end()).max(visible))
+    let base = MIN_FRACTION_DECIMALS.max(*unit.kind.decimals().end());
+    // One count for both ends, searched from `base` up: an end can write inside the range at few decimals and outside
+    // at more (a high end 176.3889 as 176.389), so a count that suits each end alone need not suit the other (at 150
+    // ppi a leading range of 0.2083..=10416.6667 px needs 10, not the low end's 2 or the high end's 5). With no such
+    // count, the most decimals a field writes.
+    let visible = [(ends[0], true), (ends[1], false)];
+    let fits = (base..=MAX_FRACTION_DECIMALS).find(|&d| visible.iter().all(|&(end, low)| end == 0.0 || writes_inside(end, low, d)));
+    Some(fits.unwrap_or(MAX_FRACTION_DECIMALS))
 }
 
 /// Whether the range end `end` (a low end when `low`), written at `decimals`, is a nonzero number that stays inside
