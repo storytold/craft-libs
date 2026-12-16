@@ -21,7 +21,7 @@ use std::sync::Arc;
 /// The "no colour" diagonal of a well stops this share of the well's height short of its edges.
 const NONE_DIAGONAL_INSET: f32 = 0.15;
 
-/// The same inset in a round well: the diagonal's ends sit well inside the circle, clear of its edge.
+/// The round well's own, larger inset: the diagonal's ends sit well inside the circle, clear of its edge.
 const NONE_DISC_DIAGONAL_INSET: f32 = 0.25;
 
 /// The corners of the polygon a round well's checkerboard is cut to.
@@ -802,8 +802,9 @@ impl<'a> Draw<'a> {
     /// translucent; else the empty well in `surface.sunken`, with a `text.muted` dash for `Mixed` or question mark for
     /// `Question`, a `status.bad`
     /// diagonal from the bottom start to the top end for `None`, and nothing for `Empty`. An `Option<Srgba>` is a
-    /// colour or, for `None` (no colour of its own, or a mixed one), the dash. `Swatch`, swatch icons and the paint
-    /// chip paint their wells with it and add their own edges.
+    /// colour or, for `None` (no colour of its own, or a mixed one), the dash. `Swatch`, the square swatch icons and
+    /// the paint chip paint their wells with it and add their own edges; the round swatch icons use
+    /// [`swatch_disc_well`](Self::swatch_disc_well).
     pub fn swatch_well(&self, well: Rect, radius: CornerRadius, fill: impl Into<WellFill>) {
         self.well_of(&PaintShape::Rect(well, radius), well, fill.into(), |draw| draw.checker(&super::Checker::new(), well, radius));
     }

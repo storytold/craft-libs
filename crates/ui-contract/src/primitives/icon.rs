@@ -62,7 +62,7 @@ pub enum IconSource<'a> {
     /// A swatch with a diagonal mark for an explicit choice of no colour.
     NoColorSwatch,
     /// A colour from data painted as a round swatch, a circle as wide as the icon's square (a label colour); `None`
-    /// paints the empty round swatch of a colour the theme decides.
+    /// paints the sunken round well with the muted dash, for a colour the theme decides or a mixed one.
     DiscSwatch(Option<Srgba>),
     /// A round swatch with a diagonal mark for an explicit choice of no colour, beside [`DiscSwatch`](Self::DiscSwatch)
     /// rows.
