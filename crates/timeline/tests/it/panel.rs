@@ -374,6 +374,27 @@ fn panel() -> Panel {
     panel_with(named(&[(V2, TrackKind::Video, "V2"), (V1, TrackKind::Video, "V1"), (A1, TrackKind::Audio, "A1")]), None)
 }
 
+/// Under `TimelineLook::Video` each track's bottom rule runs on across its lane, so tracks stay apart where no clip is.
+#[trial]
+fn a_video_look_rules_every_track_across_its_lane() {
+    let mut panel = panel();
+    panel.fixture.root_value(craft_timeline::ui::TimelineLook::Video);
+    panel.fixture.settle();
+    let shapes = panel.fixture.frame_shapes();
+    let rows = panel.sequence.borrow().rows.clone();
+    assert!(!rows.is_empty(), "the panel shows tracks");
+    for row in rows {
+        let ruled = shapes.iter().any(|shape| {
+            let line = shape.visual_bounding_rect();
+            line.height() <= 2.0
+                && line.left() <= row.lane_left + 1.0
+                && line.right() >= row.rect.right() - 1.0
+                && (line.bottom() - row.rect.bottom()).abs() <= 2.0
+        });
+        assert!(ruled, "no line under {:?} across its lane", row.track);
+    }
+}
+
 /// The key that names one node on screen, as its target.
 fn keyed_target(fixture: &Fixture, key: &str) -> Target {
     let keyed = fixture.tree().find_key(key);
