@@ -2,15 +2,17 @@
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
+#[cfg(all(test, feature = "screen-testing"))]
+#[path = "warp_toggle_greyed_tests.rs"]
+pub(crate) mod warp_toggle_greyed_tests;
 
-use super::session::{TransformEdit, TransformPhase, TransformSession, TransformSettings, TransformWarp};
+use super::session::{Interpolation, TransformEdit, TransformPhase, TransformSession, TransformSettings, TransformWarp};
 use super::transform_fields::{TransformFields, TransformGroups, TransformRow, size_unit_of};
 use craft_behavior::{EditEvent, IconId, Mixed, RulerUnits};
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::IconButton;
 use craft_ui::canvas::RulerText;
-use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, BodyCx, Entry, Outcome, Props as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, Entry, Outcome, Props as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::display::Divider;
 use craft_ui::runtime::env::{Env, Label, UnitKind};
 use egui::{Response, Ui};
@@ -77,14 +79,15 @@ impl<W> Outcome for TransformBarOutput<W> {
 /// The options bar of an open [`TransformSession`]: its own options `Bar` with the commit and cancel buttons of the
 /// phase.
 ///
-/// - Box phase, in Tab order: the [`TransformFields`] strip (reference point, X, Y, W, link, H, angle, H and V skew,
-///   interpolation), the optional [`after_fields`](Self::after_fields) slot, the Show Reference Point check and the app's [`extra`](Self::extra) group; then, pinned at the
-///   reading end, cancel, commit, a rule and the Free Transform / Warp switch (an icon button, pressed in the Warp
-///   phase).
-/// - Warp phase: the app's [`warp_fields`](Self::warp_fields) group in place of the fields; then cancel, commit, Reset
-///   warp, a rule and the switch.
+/// - Box phase, in Tab order: the [`TransformFields`] strip (the unlabelled Show Reference Point check, the reference
+///   point, disabled while the check is off, X, Y, W, link, H, angle, H and V skew, interpolation), the optional
+///   [`after_fields`](Self::after_fields) slot, the app's [`extra`](Self::extra) group, a rule and the Free Transform /
+///   Warp switch (an icon button, pressed in the Warp phase); then, pinned at the reading end, cancel and commit.
+/// - Warp phase: the app's [`warp_fields`](Self::warp_fields) group in place of the fields, a rule, the switch and
+///   Reset warp; then cancel and commit.
 /// - [`groups`](Self::groups) narrows the strip. The switch is hidden for content that cannot warp (Content-Aware
-///   Scale, masks, channels, Quick Mask): the session's `BoxAllow::warp`.
+///   Scale, masks, channels, Quick Mask): the session's `BoxAllow::warp`. With
+///   [`warp_switch_greyed`](Self::warp_switch_greyed) it stays in its place greyed instead (several layers, a group).
 /// - Every control is an ordinary focusable control. The bar never changes the session: it reports
 ///   [`TransformEdit`]s, and writes the persisted choices (Show Reference Point, the aspect link, the interpolation,
 ///   the W and H unit, the relative position) to its settings binding as well.
@@ -101,6 +104,8 @@ pub struct TransformBar<'a, W> {
     extra: Option<BarSlot<'a>>,
     units: (RulerText, RulerText),
     size_units: Option<&'a [Entry<UnitKind>]>,
+    unavailable: &'a [Interpolation],
+    warp_greyed: bool,
 }
 
 impl<'a, W: TransformWarp> TransformBar<'a, W> {
@@ -117,6 +122,8 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
             extra: None,
             units: (pixels, pixels),
             size_units: None,
+            unavailable: &[],
+            warp_greyed: false,
         }
     }
 
@@ -132,14 +139,14 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
         self
     }
 
-    /// A host control immediately after the Box phase's fields, before Show Reference Point.
+    /// A host control immediately after the Box phase's fields, before the app's [`extra`](Self::extra) group.
     /// Nothing is inserted by default, and the Warp phase does not show this slot.
     pub fn after_fields(mut self, slot: BarSlot<'a>) -> Self {
         self.after_fields = Some(slot);
         self
     }
 
-    /// The app's own group after the Show Reference Point check.
+    /// The app's own group after the fields and the [`after_fields`](Self::after_fields) slot.
     pub fn extra(mut self, slot: BarSlot<'a>) -> Self {
         self.extra = Some(slot);
         self
@@ -157,9 +164,38 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
         self
     }
 
+    /// The interpolations the select lists greyed, such as the ones a document's depth cannot resample with: shown in
+    /// their place, never picked. The select still shows the session's interpolation; the app sets that to one it can
+    /// use. All are available by default.
+    pub fn unavailable_interpolations(mut self, choices: &'a [Interpolation]) -> Self {
+        self.unavailable = choices;
+        self
+    }
+
+    /// Whether the Free Transform / Warp switch stays in its place greyed, a disabled control a click does not change,
+    /// when the session allows no warp: the reference application greys it for several layers and a group. Off by
+    /// default, so the switch is hidden for content that cannot warp at all (Content-Aware Scale, masks, channels,
+    /// Quick Mask). A session that allows warp keeps an enabled switch either way.
+    pub fn warp_switch_greyed(mut self, greyed: bool) -> Self {
+        self.warp_greyed = greyed;
+        self
+    }
+
     /// Shows the bar.
     pub fn show(self, ui: &mut Ui) -> TransformBarOutput<W> {
-        let TransformBar { label, session, mut settings, groups, mut warp_fields, mut after_fields, mut extra, units, size_units } = self;
+        let TransformBar {
+            label,
+            session,
+            mut settings,
+            groups,
+            mut warp_fields,
+            mut after_fields,
+            mut extra,
+            units,
+            size_units,
+            unavailable,
+            warp_greyed,
+        } = self;
         let env = Env::of(ui);
         let words = env.words::<TransformBarWords>();
         let points = env.units().points_per_inch();
@@ -171,19 +207,7 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
         let mut unit_picked = None;
         let mut switched = false;
         let warp_allowed = session.allows().warp;
-        // Reset warp and the mode switch stay in view after commit and cancel while the fields scroll.
-        let trailing = |ui: &mut Ui, _: &mut BodyCx<'_>| {
-            if warping {
-                let reset = IconButton::new(IconId::new("undo")).label(words.reset_warp.clone()).show(ui);
-                reset_warp = clicked(&reset);
-            }
-            if warp_allowed {
-                Divider::vertical().show(ui);
-                let switch = IconButton::new(IconId::new("grid")).label(words.switch_warp.clone()).selected(warping).show(ui);
-                switched = clicked(&switch);
-            }
-        };
-        let shown = Bar::new(label.clone(), BarKind::Options).commit_cancel(commit.clone(), cancel.clone()).trailing(trailing).show(ui, |ui, cx| {
+        let shown = Bar::new(label.clone(), BarKind::Options).commit_cancel(commit.clone(), cancel.clone()).show(ui, |ui, cx| {
             let current = match settings.reborrow().read(cx) {
                 Some(Mixed::Same(held)) => held,
                 _ => TransformSettings::default(),
@@ -195,7 +219,8 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
                 }
             } else {
                 let unit = current.size_unit.unwrap_or(UnitKind::Percent);
-                let row = TransformRow::new(*session.state(), session.skew_v());
+                let mut row = TransformRow::new(*session.state(), session.skew_v());
+                row.half_turn_scales = session.half_turn_scales();
                 let entries: Option<Vec<Entry<UnitKind>>> =
                     size_units.map(|rows| rows.iter().map(|entry| entry.clone().checked(entry.value() == Some(&unit))).collect());
                 let mut fields = TransformFields::new(label.clone(), Bind::given(row), session.rect(), Bind::given(current.aspect_linked))
@@ -204,7 +229,9 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
                     .relative(Bind::given(current.relative_position))
                     .rulers(craft_ui::canvas::CanvasRulers::new(units.0, units.1, craft_behavior::kurbo::Point::ZERO))
                     .size_unit(size_unit_of(unit, units.0, points))
-                    .interpolation(Bind::given(session.interpolation()));
+                    .interpolation(Bind::given(session.interpolation()))
+                    .unavailable_interpolations(unavailable)
+                    .reference_toggle(Bind::given(session.reference_point()));
                 if let Some(entries) = &entries {
                     fields = fields.size_units(entries);
                 }
@@ -212,16 +239,19 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
                 if let Some(slot) = after_fields.as_mut() {
                     slot.show(ui);
                 }
-                if groups.reference {
-                    let check = Checkbox::new(Bind::given(session.reference_point())).label(words.show_reference_point.clone()).show(ui);
-                    if let Some(on) = check.value().copied() {
-                        edits.push(TransformEdit::ReferencePoint(on));
-                        next.show_reference_point = on;
-                    }
-                }
                 if let Some(slot) = extra.as_mut() {
                     slot.show(ui);
                 }
+            }
+            // The mode switch, then Reset warp in the Warp phase, sit last before cancel and commit.
+            if warp_allowed || warp_greyed {
+                Divider::vertical().show(ui);
+                let switch = IconButton::new(IconId::new("grid")).label(words.switch_warp.clone()).selected(warping).enabled(warp_allowed).show(ui);
+                switched = warp_allowed && clicked(&switch);
+            }
+            if warping {
+                let reset = IconButton::new(IconId::new("undo")).label(words.reset_warp.clone()).show(ui);
+                reset_warp = clicked(&reset);
             }
             if next != current {
                 let _ = settings.reborrow().write(cx, &EditEvent::set(Mixed::Same(current), next, name.clone(), None));
@@ -240,7 +270,8 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
         }
     }
 
-    /// Shows `fields` and collects what they report: the row's edit, the aspect link, the interpolation and the unit.
+    /// Shows `fields` and collects what they report: the row's edit, Show Reference Point, the aspect link, the
+    /// interpolation and the unit.
     fn fields(
         ui: &mut Ui,
         fields: TransformFields<'_>,
@@ -250,6 +281,10 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
     ) {
         let shown = fields.show(ui);
         edits.extend(shown.events.into_iter().map(TransformEdit::Fields));
+        if let Some(on) = shown.reference_shown {
+            edits.push(TransformEdit::ReferencePoint(on));
+            settings.show_reference_point = on;
+        }
         if let Some(on) = shown.linked {
             settings.aspect_linked = on;
         }

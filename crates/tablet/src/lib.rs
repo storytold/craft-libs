@@ -74,6 +74,8 @@ pub use craft_wayland::compositor_offers_tablet;
 #[cfg(all(target_os = "linux", feature = "wayland"))]
 pub use craft_wayland::{Cursor as WaylandCursor, CursorImage as WaylandCursorImage, CursorShape};
 pub use pen::Sample;
+mod reading;
+pub use reading::{Reading, ReadingUpdate};
 pub use wayland::PenEvent;
 
 #[cfg(doctest)]
@@ -129,7 +131,16 @@ pub fn spawn(
 /// rotation, an airbrush's finger wheel, and whether the eraser end is in use.
 pub fn spawn_pen(
     thread_name: &str,
-    on_update: impl FnMut(Option<Sample>) + Send + 'static,
+    mut on_update: impl FnMut(Option<Sample>) + Send + 'static,
+    on_closed: impl FnOnce() + Send + 'static,
+) -> Result<(), Error> {
+    spawn_readings(thread_name, move |reading| on_update(reading.map(|reading| reading.sample)), on_closed)
+}
+
+/// [`spawn_pen`] with each numeric sample and its matching rotation evidence in one update.
+pub fn spawn_readings(
+    thread_name: &str,
+    on_update: impl FnMut(Option<Reading>) + Send + 'static,
     on_closed: impl FnOnce() + Send + 'static,
 ) -> Result<(), Error> {
     #[cfg(target_os = "linux")]
@@ -204,6 +215,11 @@ pub struct WaylandPointer {
 impl WaylandPointer {
     /// The actions since the last drain, in order, each with the protocol id of its tool.
     pub fn drain(&self) -> Vec<(u32, wayland::pointer::Action)> {
+        self.drain_readings().into_iter().map(|(tool, reading)| (tool, reading.action)).collect()
+    }
+
+    /// [`WaylandPointer::drain`] with evidence attached to its original move before queueing.
+    pub fn drain_readings(&self) -> Vec<(u32, wayland::pointer::ReadingAction)> {
         #[cfg(all(target_os = "linux", feature = "wayland"))]
         {
             std::mem::take(&mut *self.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
