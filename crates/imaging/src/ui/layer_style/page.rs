@@ -1,13 +1,13 @@
 //! The effect page: one field per entry of the effect's [`EffectSpec`], drawn by kind.
 
-use craft_behavior::{EditEvent, EditEvents, Mixed, NumberCodec};
+use craft_behavior::{EditEvent, EditEvents, GesturePhase, Mixed, NumberCodec};
 use craft_color_ui::gradient::GradientStops;
 use craft_color_ui::ui::gradient::GradientEditor;
 use craft_theme::variant::Tone;
 use craft_theme::{Srgba, TypeRole};
 use craft_ui::buttons::Button;
 use craft_ui::choice::{Checkbox, Swatch};
-use craft_ui::contract::{Bind, EditResponse, Entry, Props as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, EditResponse, Entry, Props as _, Remember as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::display::Text;
 use craft_ui::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
 use craft_ui::layout::RowAlign;
@@ -56,6 +56,25 @@ pub(super) fn apply_op(op: &StyleOp, style: &LayerStyle) -> Option<LayerStyle> {
 /// slider drag stays one gesture of the whole style.
 pub(super) fn style_edit<T: Clone>(edit: &EditResponse<T>, style: &LayerStyle, op: impl Fn(&T) -> StyleOp) -> EditEvents<LayerStyle> {
     edit.events.clone().map(|value| apply_op(&op(&value), style).unwrap_or_else(|| style.clone()))
+}
+
+/// `edits` of parameter `key` of instance `id`, which lacked it and showed `fallback` when they began, with a cancel
+/// restoring the absence of the key instead of writing `fallback` into it.
+fn cancel_without(edits: EditEvents<LayerStyle>, id: EffectId, key: &str, fallback: &str) -> EditEvents<LayerStyle> {
+    edits
+        .into_iter()
+        .map(|event| match event {
+            EditEvent::Cancel { id: gesture, reason, before: Some(Mixed::Same(mut before)), .. } => {
+                if let Some(effect) = before.effect_mut(id)
+                    && text_of(effect.params.get(key)) == Some(fallback)
+                {
+                    effect.params.0.remove(key);
+                }
+                EditEvent::cancel(gesture, reason, Some(Mixed::Same(before)))
+            }
+            event => event,
+        })
+        .collect()
 }
 
 /// A one-step edit of the style by `op`, labelled `label`.
@@ -200,15 +219,75 @@ fn text_of(value: Option<&StyleValue>) -> Option<&str> {
     }
 }
 
-/// A `Select` over `entries` inside a field named `label`; its edit. With `preview`, the row under the pointer in the
-/// open list is proposed as the rows the keys reach are, so the host's live preview shows it before a pick.
-fn pick(ui: &mut Ui, salt: &str, label: &Label, current: &str, entries: &[Entry<String>], preview: bool) -> Option<EditResponse<String>> {
+/// A Blend Mode field's running edit, whose previews replace the mode in the style: what the field held when it began.
+#[derive(Clone, Default)]
+pub(super) struct RunningMode(Option<BeganMode>);
+
+#[derive(Clone)]
+pub(super) struct BeganMode {
+    /// The mode shown.
+    mode: String,
+    /// Whether the style held the mode itself; `false` while it showed a fallback.
+    held: bool,
+}
+
+impl RunningMode {
+    /// Takes this pass's edits of the field that showed `current`, `held` by the style or not: an edit that runs on
+    /// keeps what it began with, and one that ended drops it. Returns what the edit of these events began with.
+    pub(super) fn follow(&mut self, current: &str, held: bool, events: &EditEvents<String>) -> Option<BeganMode> {
+        let running = self.0.clone();
+        match events.last().map(EditEvent::phase) {
+            Some(Some(GesturePhase::Begin | GesturePhase::Update)) => {
+                self.0.get_or_insert_with(|| BeganMode { mode: current.to_owned(), held }).clone().into()
+            }
+            Some(_) => {
+                self.0 = None;
+                running
+            }
+            None => running,
+        }
+    }
+}
+
+fn lists(entries: &[Entry<String>], mode: &str) -> bool {
+    entries.iter().any(|entry| entry.value().is_some_and(|value| value == mode))
+}
+
+/// The blend modes with `current`, and the unlisted mode a running preview replaced, added at the end when the list
+/// lacks them (a mode an imported document brings), so the select shows it and it can still be picked.
+pub(super) fn with_current(modes: &[Entry<String>], current: &str, running: &RunningMode) -> Vec<Entry<String>> {
+    let mut entries = modes.to_vec();
+    for mode in running.0.as_ref().map(|began| began.mode.as_str()).into_iter().chain([current]) {
+        if !lists(&entries, mode) {
+            entries.push(Entry::new(mode.to_owned(), mode.to_owned()));
+        }
+    }
+    entries
+}
+
+/// A `Select` over `entries` inside a field named `label`; its edit.
+fn pick(ui: &mut Ui, salt: &str, label: &Label, current: &str, entries: &[Entry<String>]) -> Option<EditResponse<String>> {
+    Field::new(label.clone()).id_salt(salt).show(ui, |ui, _| Select::new(label.clone(), Bind::given(current.to_owned()), entries).show(ui)).inner
+}
+
+/// [`pick`] for a blend mode: `modes` with the unlisted modes [`with_current`] adds. The row under the pointer in the
+/// open list is proposed as the rows the keys reach are, so the host's live preview shows it before a pick. With the
+/// edit comes what it began with; `held` says whether the style holds `current` itself.
+fn pick_mode(
+    ui: &mut Ui,
+    salt: &str,
+    label: &Label,
+    current: &str,
+    held: bool,
+    modes: &[Entry<String>],
+) -> Option<(EditResponse<String>, Option<BeganMode>)> {
     Field::new(label.clone())
         .id_salt(salt)
-        .show(ui, |ui, _| {
-            let select = Select::new(label.clone(), Bind::given(current.to_owned()), entries);
-            let select = if preview { select.preview() } else { select };
-            select.show(ui)
+        .show(ui, |ui, cx| {
+            let entries = with_current(modes, current, cx.memory::<RunningMode>());
+            let edit = Select::new(label.clone(), Bind::given(current.to_owned()), &entries).preview().show(ui);
+            let began = cx.memory::<RunningMode>().follow(current, held, &edit.events);
+            (edit, began)
         })
         .inner
 }
@@ -281,14 +360,16 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
         }
         FieldKind::Blend => {
             let current = text_of(shown.get(key)).unwrap_or("Normal");
-            let mut entries = input.blend_modes.to_vec();
-            if !entries.iter().any(|entry| entry.value().is_some_and(|value| value == current)) {
-                entries.push(Entry::new(current.to_owned(), current.to_owned()));
-            }
+            let held = input.instance.params.get(key).is_some();
             // The wheel over the dropdown steps the mode without a click first, as Photoshop's does.
-            let picked = with_env(ui, |scope| scope.wheel = Some(WheelScope::Free), |ui| pick(ui, key, &label, current, &entries, true));
-            if let Some(response) = picked {
-                push_edit(&mut out.edit, style_edit(&response, input.style, |v| param(StyleValue::Text(v.clone()))));
+            let picked =
+                with_env(ui, |scope| scope.wheel = Some(WheelScope::Free), |ui| pick_mode(ui, key, &label, current, held, input.blend_modes));
+            if let Some((response, began)) = picked {
+                let mut edits = style_edit(&response, input.style, |v| param(StyleValue::Text(v.clone())));
+                if let Some(began) = began.filter(|began| !began.held) {
+                    edits = cancel_without(edits, id, key, &began.mode);
+                }
+                push_edit(&mut out.edit, edits);
             }
         }
         FieldKind::Choice(choices) => {
@@ -298,7 +379,7 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 .iter()
                 .map(|c| Entry::new(c.value.to_string(), words.choice(&c.value).cloned().unwrap_or_else(|| Label::from(c.label.to_string()))))
                 .collect();
-            if let Some(response) = pick(ui, key, &label, current, &entries, false) {
+            if let Some(response) = pick(ui, key, &label, current, &entries) {
                 push_edit(&mut out.edit, style_edit(&response, input.style, |v| param(StyleValue::Text(v.clone()))));
             }
         }
@@ -355,7 +436,7 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
             for (value, text) in METHODS.into_iter().zip([&words.perceptual, &words.linear, &words.classic, &words.smooth]) {
                 entries.push(Entry::new(value.to_owned(), text.clone()));
             }
-            if let Some(response) = pick(ui, key, &label, current, &entries, false) {
+            if let Some(response) = pick(ui, key, &label, current, &entries) {
                 push_edit(&mut out.edit, style_edit(&response, input.style, |v| param(StyleValue::Text(v.clone()))));
             }
         }

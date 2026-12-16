@@ -165,3 +165,40 @@ fn escape_after_the_arrow_keys_puts_the_blend_mode_back() {
         assert_eq!(drafted(&host, page), "Normal", "and puts Normal back on {page:?}");
     }
 }
+
+/// A layer's own blend mode that the offered list lacks keeps its row while another row is previewed, so it can still
+/// be picked.
+#[trial]
+fn an_unlisted_blend_mode_stays_in_the_list_while_another_is_previewed() {
+    for page in PAGES {
+        let mut opened = dialog(page, "Imported");
+        if let Some(effect) = opened.draft_mut().style.effect_mut(EffectId(1)) {
+            effect.params.set("blend", StyleValue::Text("Imported".to_owned()));
+        }
+        let (mut fixture, host) = fixture(opened);
+        open_modes(&mut fixture);
+        let multiply = option(&fixture, "Multiply").expect("the list offers Multiply");
+        fixture.frame(vec![pointer::moved(multiply.center())]).settle();
+        assert_eq!(drafted(&host, page), "Multiply", "hovering Multiply previews it on {page:?}");
+
+        let imported = option(&fixture, "Imported").expect("the layer's own mode is still offered");
+        fixture.frame(vec![pointer::moved(imported.center())]).settle();
+        fixture.click(&imported).settle();
+        assert_eq!(drafted(&host, page), "Imported", "and can be picked again on {page:?}");
+    }
+}
+
+/// An effect without a `blend` parameter shows Normal; Escape after a preview leaves it without one.
+#[trial]
+fn escape_after_a_preview_leaves_an_effect_without_a_blend_parameter() {
+    let page = LayerStylePage::Effect(EffectId(1));
+    let (mut fixture, host) = fixture(dialog(page, "Normal"));
+    let style = |host: &Rc<RefCell<DialogHost>>| host.borrow().get::<HostedLayerStyle>().map(|dialog| dialog.draft().style.clone());
+    let opened = style(&host);
+    open_modes(&mut fixture);
+    let multiply = option(&fixture, "Multiply").expect("the list offers Multiply");
+    fixture.frame(vec![pointer::moved(multiply.center())]).settle();
+    assert_ne!(style(&host), opened, "the hover previews Multiply");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(style(&host), opened, "Escape puts back the style as it opened");
+}

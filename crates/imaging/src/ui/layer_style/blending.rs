@@ -4,7 +4,7 @@ use std::cell::RefCell;
 
 use craft_behavior::EditEvents;
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Entry, Props as _, Remember as _, Show as _, ShowContainer as _};
 use craft_ui::form::{Field, FieldGroup, SliderField, SliderFieldLayout, SliderFieldOutput};
 use craft_ui::layout_components::Stack;
 use craft_ui::pickers::Select;
@@ -16,7 +16,7 @@ use egui::Ui;
 
 use super::BlendIfBar;
 use super::labels::LayerStyleWords;
-use super::page::{StyleOp, style_edit};
+use super::page::{RunningMode, StyleOp, style_edit, with_current};
 use crate::layer_style::{BlendIfRange, Blending, Knockout, LayerStyle};
 
 /// What the Blending Options page reads.
@@ -120,8 +120,8 @@ pub(super) fn blending_page(ui: &mut Ui, input: &BlendingInput<'_>) -> BlendingO
     Stack::new().show(ui, |ui, _| {
         Section::fixed(words.general_blending.clone()).strength(HeaderStrength::Caption).show(ui, |ui, _| {
             FieldGroup::new(words.general_blending.clone()).show(ui, |ui, _| {
-                Field::new(words.blend_mode.clone()).show(ui, |ui, _| {
-                    let shown = with_current(input.blend_modes, &b.blend);
+                Field::new(words.blend_mode.clone()).show(ui, |ui, cx| {
+                    let shown = with_current(input.blend_modes, &b.blend, cx.memory::<RunningMode>());
                     // The wheel over the dropdown steps the mode without a click first, as Photoshop's does. The open
                     // list proposes the mode under the pointer, so the host's live preview shows it before a pick.
                     let edit = with_env(
@@ -129,6 +129,7 @@ pub(super) fn blending_page(ui: &mut Ui, input: &BlendingInput<'_>) -> BlendingO
                         |scope| scope.wheel = Some(WheelScope::Free),
                         |ui| Select::new(words.blend_mode.clone(), Bind::given(b.blend.clone()), &shown).preview().show(ui),
                     );
+                    cx.memory::<RunningMode>().follow(&b.blend, true, &edit.events);
                     push(style_edit(&edit, style, |v: &String| StyleOp::Blending(BlendingOp::Blend(v.clone()))));
                 });
                 Field::new(words.opacity.clone()).show(ui, |ui, _| {
@@ -203,16 +204,6 @@ pub(super) fn blending_page(ui: &mut Ui, input: &BlendingInput<'_>) -> BlendingO
         });
     });
     out.into_inner()
-}
-
-/// The blend modes with `current` added at the end when the list lacks it (a mode an imported document brings), so
-/// the select still shows it.
-fn with_current(modes: &[Entry<String>], current: &str) -> Vec<Entry<String>> {
-    let mut entries = modes.to_vec();
-    if !entries.iter().any(|entry| entry.value().is_some_and(|value| value == current)) {
-        entries.push(Entry::new(current.to_owned(), current.to_owned()));
-    }
-    entries
 }
 
 /// A 0..=100 % slider and field, whole percent.
