@@ -1,15 +1,16 @@
 //! The selection overlay and the mask views: when the outline is traced again, and how the view commands change the
 //! view state.
 
-use craft_behavior::CanvasView;
 use craft_behavior::kurbo::Point;
+use craft_behavior::{CanvasView, PixelSize};
 use craft_imaging::selection::PreviewMode;
 use craft_imaging::trace::{MaskRect, MaskSource};
 use craft_imaging::ui::selection::SelectionOverlay;
-use craft_ui::canvas::Canvas;
+use craft_ui::canvas::{Canvas, PixelRect, RasterSource};
 use craft_ui::contract::ShowContainer as _;
+use craft_ui::primitives::Revision;
 use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput, trial};
-use egui::{Rect, Ui, pos2};
+use egui::{Color32, ColorImage, Rect, Ui, pos2};
 
 /// A rectangle mask whose revision the test sets.
 struct Block {
@@ -133,4 +134,117 @@ fn the_border_ants_stay_on_the_canvas_of_a_reduced_copy() {
     let (full_right, full_bottom) = ants_end(Filled(CANVAS), 1);
     assert!((right - full_right).abs() < 0.01, "the ants end on the right border: {right} against {full_right}");
     assert!((bottom - full_bottom).abs() < 0.01, "and on the bottom border: {bottom} against {full_bottom}");
+}
+
+/// The document of the type mask trials, in pixels: white on its left half, 220, 30, 30 on its right half.
+const PAPER: [u32; 2] = [40, 20];
+
+/// The red of the right half, the measured document's red square.
+const RED: Color32 = Color32::from_rgb(220, 30, 30);
+
+/// The document's composite, as the app gives the canvas under the overlay.
+struct Paper;
+
+impl RasterSource for Paper {
+    fn size(&self) -> PixelSize {
+        PixelSize::new(PAPER[0], PAPER[1])
+    }
+
+    fn revision(&self) -> Revision {
+        Revision::new(1)
+    }
+
+    fn damage(&self, _: Revision) -> Option<PixelRect> {
+        None
+    }
+
+    fn read(&self, region: PixelRect, factor: u32, out: &mut ColorImage) {
+        let width = out.size[0].max(1);
+        for (i, pixel) in out.pixels.iter_mut().enumerate() {
+            let x = i64::from(region.x0) + (i % width) as i64 * i64::from(factor);
+            *pixel = if x >= i64::from(PAPER[0] / 2) { RED } else { Color32::WHITE };
+        }
+    }
+}
+
+/// The glyphs being typed with a Type Mask tool: covered inside 4..10 by 4..10 (over the white half), clear elsewhere.
+struct Glyphs;
+
+impl MaskSource for Glyphs {
+    fn size(&self) -> [u32; 2] {
+        PAPER
+    }
+
+    fn revision(&self) -> u64 {
+        1
+    }
+
+    fn content_bounds(&self) -> MaskRect {
+        MaskRect::new(4, 4, 10, 10)
+    }
+
+    fn read_row(&self, y: i32, x0: i32, step: u32, out: &mut [f32]) {
+        for (i, value) in out.iter_mut().enumerate() {
+            let x = x0 + i as i32 * step as i32;
+            *value = f32::from(self.content_bounds().contains(x, y));
+        }
+    }
+}
+
+/// The texels the overlay's Quick Mask preview of [`Glyphs`] uploads at 100 %, one per document pixel in rows, as
+/// unmultiplied sRGBA; blended over [`Paper`] when `over_paper`.
+fn preview_texels(over_paper: bool) -> Vec<[u8; 4]> {
+    let [width, height] = PAPER.map(f64::from);
+    let mut fixture = Fixture::new(move |ui| {
+        let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(width / 2.0, height / 2.0), 1.0);
+        Canvas::new("Document").view(view).document(craft_behavior::kurbo::Size::new(width, height)).show(ui, |ui, body| {
+            let overlay = SelectionOverlay::new("Type mask", &Glyphs).visible(false).preview(PreviewMode::QuickMask);
+            let overlay = if over_paper { overlay.backdrop(&Paper) } else { overlay };
+            overlay.show_at(ui, body.rect)
+        });
+    });
+    fixture.record_paint();
+    fixture.settle();
+    let paint = fixture.take_paint().expect("the frames were recorded");
+    let size = PAPER.map(|side| side as usize);
+    let texels = paint.textures_delta.set.values().flatten().find_map(|delta| {
+        let egui::ImageData::Color(image) = &delta.image;
+        (delta.pos.is_none() && image.size == size).then(|| image.pixels.iter().map(Color32::to_srgba_unmultiplied).collect::<Vec<_>>())
+    });
+    paint.drop_without_applying_deltas();
+    texels.expect("the preview uploads one texel per document pixel")
+}
+
+/// The texel of document pixel `x`, `y`.
+fn texel(texels: &[[u8; 4]], x: u32, y: u32) -> [u8; 4] {
+    texels[(y * PAPER[0] + x) as usize]
+}
+
+/// Whether `got` is opaque and each of its channels within 2 of `want`.
+fn reads(got: [u8; 4], want: [u8; 3]) -> bool {
+    got[3] == 255 && got[..3].iter().zip(want).all(|(&channel, wanted)| channel.abs_diff(wanted) <= 2)
+}
+
+/// storytold/photocraft#12083: with a backdrop the Type Mask tint is blended in linear light, as the reference
+/// application shows it (measured at 100 %, Quick Mask's default red at 50 %: 255, 187, 187 over white and 238, 19, 19
+/// over 220, 30, 30), and the glyphs stay clear so the document shows through them unchanged.
+#[trial]
+fn the_type_mask_tint_over_a_backdrop_reads_as_the_measured_colours() {
+    let texels = preview_texels(true);
+    let over_white = texel(&texels, 14, 15);
+    assert!(reads(over_white, [255, 187, 187]), "over white the tint reads 255, 187, 187: {over_white:?}");
+    let over_red = texel(&texels, 30, 10);
+    assert!(reads(over_red, [238, 19, 19]), "over the red half it reads 238, 19, 19: {over_red:?}");
+    assert_eq!(texel(&texels, 6, 6)[3], 0, "a glyph's pixel is left clear, so the white under it shows");
+}
+
+/// Without a backdrop the preview is the translucent tint the painter blends, as Quick Mask itself shows it.
+#[trial]
+fn without_a_backdrop_the_tint_stays_translucent_for_the_painter() {
+    let texels = preview_texels(false);
+    let [red, green, blue, alpha] = texel(&texels, 14, 15);
+    assert!(alpha > 0 && alpha < 255, "the tint is translucent: {alpha}");
+    assert!(red > green && green == blue, "and red: {red}, {green}, {blue}");
+    assert_eq!(texel(&texels, 30, 10), texel(&texels, 14, 15), "the same tint whatever lies under it");
+    assert_eq!(texel(&texels, 6, 6)[3], 0, "a glyph's pixel is left clear");
 }

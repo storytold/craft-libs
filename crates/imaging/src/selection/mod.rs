@@ -6,12 +6,29 @@
 //! selection overlay (`craft_imaging::ui::selection::SelectionOverlay::preview`) builds its texture
 //! with these rules; an engine that composites the preview itself uses them directly.
 
+use craft_theme::color::{linear_to_srgb, srgb_to_linear};
 use craft_theme::{Rgba, Srgba};
 use serde::{Deserialize, Serialize};
 
 /// A 0..=1 value as a byte, rounded half up.
 fn byte(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+}
+
+/// A preview pixel `top` (encoded sRGB, unmultiplied, as [`PreviewMode::pixel`] gives it) over the opaque pixel
+/// `under` (encoded sRGB), blended in linear light: each channel is `encode(a · decode(top) + (1 − a) · decode(under))`
+/// with `a` the alpha of `top`, and the result is opaque. A clear `top` (alpha 0) stays clear, so `under` shows as it
+/// is. Quick Mask's default red at 50 % over white gives about 255, 187, 187, where a painter that blends encoded
+/// values gives about 255, 127, 127; over 220, 30, 30 it gives about 238, 19, 19. The Type Mask tools show their tint
+/// this way (storytold/photocraft#12083).
+pub fn over_in_linear_light(top: Rgba, under: [u8; 3]) -> Rgba {
+    let [r, g, b, alpha] = top.0;
+    if alpha == 0 {
+        return Rgba::TRANSPARENT;
+    }
+    let a = f64::from(alpha) / 255.0;
+    let mix = |over: u8, below: u8| byte(linear_to_srgb(a * srgb_to_linear(over) + (1.0 - a) * srgb_to_linear(below)) as f32);
+    Rgba([mix(r, under[0]), mix(g, under[1]), mix(b, under[2]), 255])
 }
 
 /// Channel Options › Color Indicates.
