@@ -1,6 +1,6 @@
 //! Locale candidate negotiation from tags and the environment, and plural rules.
 
-use super::{Cow, IcuLocale, Locale, OnceLock, PluralCategory, PluralRules, data, scripts};
+use super::{CatalogText, Cow, IcuLocale, Locale, OnceLock, PluralCategory, PluralRules, data, scripts};
 
 /// Codes to try for a locale tag, most specific first: `zh_TW.UTF-8` → `zh-tw`, `zh-hant`, `zh`.
 /// Chinese without a script picks one by region; Portuguese falls back to `pt-br` last, when
@@ -8,13 +8,34 @@ use super::{Cow, IcuLocale, Locale, OnceLock, PluralCategory, PluralRules, data,
 /// script (`sr-Latn-RS`), a code without one is tried only when that is its language's usual
 /// script, so Latin Serbian never picks Cyrillic `sr`, while `sr-Cyrl-RS` does. A region that
 /// implies a script (CLDR likely subtags) counts as that script after the tag as written:
-/// `pa-PK` → `pa-pk`, `pa-arab-pk`, `pa-arab`.
+/// `pa-PK` → `pa-pk`, `pa-arab-pk`, `pa-arab`. A withdrawn language code is tried as written,
+/// then as its replacement: `iw_IL` → `iw-il`, `iw`, `he-il`, `he` (and modern tags fall back
+/// to their withdrawn alias for catalogs keyed by legacy codes).
 pub(super) fn candidates(tag: &str) -> Vec<String> {
     let tag = tag.trim();
     if tag.len() > MAX_TAG_LEN {
         return Vec::new();
     }
-    candidates_unchecked(tag)
+    let mut out = candidates_unchecked(tag);
+    if let Some(alias) = with_language_alias(tag) {
+        for c in candidates_unchecked(&alias) {
+            if !out.contains(&c) {
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
+/// `tag` with a withdrawn language code replaced by its current ISO 639-1 code (`iw_IL` → `he_IL`),
+/// or a current code paired with its withdrawn alias (`he_IL` → `iw_IL`) so modern tags also match
+/// catalogs keyed by legacy codes; `None` when the language has no alias.
+fn with_language_alias(tag: &str) -> Option<String> {
+    let len = tag.find(['-', '_', '.', '@']).unwrap_or(tag.len());
+    let language = tag.get(..len)?.to_ascii_lowercase();
+    let current = current_language(&language);
+    let alias = if current != language.as_str() { current } else { legacy_language(&language)? };
+    Some(format!("{alias}{}", tag.get(len..).unwrap_or_default()))
 }
 
 /// A locale tag is no longer than this: a language, script, region and a few variants or a
@@ -27,12 +48,9 @@ fn candidates_unchecked(tag: &str) -> Vec<String> {
     let tag = tag.to_ascii_lowercase();
     let base = tag.split(['.', '@']).next().unwrap_or("").replace('_', "-");
     let mut parts: Vec<&str> = base.split('-').filter(|p| !p.is_empty()).collect();
-    let Some(first) = parts.first_mut() else {
+    let Some(&primary) = parts.first() else {
         return Vec::new();
     };
-    let original = *first;
-    *first = canonical_language(first);
-    let primary = *first;
     let modifier = match tag.split_once('@').map(|(_, m)| m) {
         Some("latin") => Some("latn"),
         Some("cyrillic") => Some("cyrl"),
@@ -52,21 +70,7 @@ fn candidates_unchecked(tag: &str) -> Vec<String> {
         out.extend(candidates_unchecked(&parts.join("-")));
         return out;
     }
-    let alt = (original != primary).then_some(original).or_else(|| legacy_language(primary));
-    let mut out = Vec::new();
-    for n in (1..=parts.len()).rev() {
-        out.push(parts.get(..n).unwrap_or_default().join("-"));
-        if let Some(alt_lang) = alt {
-            let mut raw = parts.get(..n).unwrap_or_default().to_vec();
-            if let Some(first) = raw.first_mut() {
-                *first = alt_lang;
-            }
-            let raw = raw.join("-");
-            if !out.contains(&raw) {
-                out.push(raw);
-            }
-        }
-    }
+    let mut out: Vec<String> = (1..=parts.len()).rev().map(|n| parts.get(..n).unwrap_or_default().join("-")).collect();
     if let Some(s) = script
         && usual_script(primary).is_some_and(|usual| usual != s)
     {
@@ -81,17 +85,6 @@ fn candidates_unchecked(tag: &str) -> Vec<String> {
         out.push("pt-br".to_owned());
     }
     out
-}
-
-/// Canonicalize deprecated ISO 639-1 primary language subtags (`iw` → `he`, `ji` → `yi`,
-/// `in` → `id`).
-pub(crate) fn canonical_language(language: &str) -> &str {
-    match language {
-        "iw" => "he",
-        "ji" => "yi",
-        "in" => "id",
-        other => other,
-    }
 }
 
 /// Legacy ISO 639-1 primary language aliases (`he` → `iw`, `yi` → `ji`, `id` → `in`) so
@@ -120,6 +113,17 @@ pub(super) fn marked(text: &str) -> String {
     format!("⟦{}⟧", text.replace('\n', "⟧\n⟦"))
 }
 
+/// The current ISO 639-1 code for one that was withdrawn in 1989 (`iw` → `he`, `ji` → `yi`,
+/// `in` → `id`). Older Java and Android locales still report the withdrawn codes.
+pub(crate) fn current_language(language: &str) -> &str {
+    match language {
+        "iw" => "he",
+        "ji" => "yi",
+        "in" => "id",
+        _ => language,
+    }
+}
+
 /// The script a code without one means, for languages written in more than one (CLDR likely
 /// subtags). Any other language is taken to have one script.
 // ponytail: the multi-script languages a Craft app could plausibly ship; add a row with the locale.
@@ -143,8 +147,7 @@ pub(super) fn is_region(subtag: &str) -> bool {
 pub(super) fn bare(code: &str) -> Locale {
     Locale {
         code: code.to_owned(),
-        shared: Cow::Borrowed(""),
-        app: Cow::Borrowed(""),
+        text: CatalogText::Ready { shared: Cow::Borrowed(""), app: Cow::Borrowed("") },
         forms: 1,
         parsed: OnceLock::new(),
         name: OnceLock::new(),

@@ -324,7 +324,7 @@ impl Subtags {
         let tag = tag.trim().to_ascii_lowercase();
         let base = tag.split(['.', '@']).next().unwrap_or("").replace('_', "-");
         let mut parts = base.split('-').filter(|p| !p.is_empty());
-        let language = crate::negotiation::canonical_language(parts.next().unwrap_or("")).to_owned();
+        let language = crate::negotiation::current_language(parts.next().unwrap_or("")).to_owned();
         if language.len() == 1 {
             return Subtags { language, script: None, region: None };
         }

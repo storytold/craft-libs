@@ -1,11 +1,11 @@
-//! The classic preferences window: OK, Cancel, Prev and Next in a column beside the page, Prev and Next stepping
-//! through the listed pages, OK and Cancel as before.
+//! The classic preferences window: OK, Cancel, Prev and Next in a column beside the page, Prev and Next clearing the
+//! search and stepping through every page, OK and Cancel as before, the steps keyed under the window.
 
 use craft_ui::contract::Bind;
 use craft_ui::patterns::preferences::{
     GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesState, PreferencesWindow, RowKind, RowSpec,
 };
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, pointer, trial};
 use egui::Ui;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -14,16 +14,49 @@ use std::rc::Rc;
 struct Model {
     draft: bool,
     saved: bool,
+    extra_pages: bool,
 }
 
 impl PreferencesModel for Model {
     fn pages(&self) -> Vec<PageSpec<'_>> {
-        vec![
+        let mut pages = vec![
             PageSpec::new("general", "General", vec![RowSpec::new("snap", "Snap", RowKind::Bool(self.draft))]),
             PageSpec::new("tools", "Tools", Vec::new())
                 .group(GroupSpec::new(Some("Options"), vec![RowSpec::new("tips", "Show Tips", RowKind::Bool(true))])),
             PageSpec::new("type", "Type", vec![RowSpec::new("fonts", "Font Previews", RowKind::Bool(true))]),
-        ]
+        ];
+        if self.extra_pages {
+            for title in [
+                "Interface",
+                "Workspace",
+                "Tools and Cursors",
+                "File Handling",
+                "Export",
+                "Performance",
+                "Scratch Disks",
+                "Transparency",
+                "Rulers",
+                "Guides",
+                "Grid",
+                "Slices",
+                "Plug-ins",
+                "History",
+                "Camera Raw",
+                "Color Management",
+                "Units",
+                "Accessibility",
+                "Language",
+                "Input",
+                "Shortcuts",
+                "Sync",
+                "Notifications",
+                "Network",
+            ] {
+                pages.push(PageSpec::new(title, title, Vec::new()));
+            }
+            pages.push(PageSpec::new("updates", "Updates", vec![RowSpec::new("check", "Check for updates", RowKind::Bool(true))]));
+        }
+        pages
     }
     fn set(&mut self, _: &str, value: PrefValue) {
         if let PrefValue::Bool(value) = value {
@@ -56,13 +89,18 @@ impl PreferencesDraft for Model {
 
 /// A classic window over a fresh model, opened on `page`, with the state it binds.
 fn classic(page: &str) -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<PreferencesState>>) {
+    laid_out(page, PreferencesLayout::Classic)
+}
+
+/// A window laid out as `layout` over a fresh model, opened on `page`, with the state it binds.
+fn laid_out(page: &str, layout: PreferencesLayout) -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<PreferencesState>>) {
     let model = Rc::new(RefCell::new(Model::default()));
     let state = Rc::new(RefCell::new(PreferencesState::default()));
     state.borrow_mut().selected = page.to_string();
     let (shown, bound) = (model.clone(), state.clone());
     let mut fixture = Fixture::new(move |ui| {
         let mut state = bound.borrow_mut();
-        let _ = PreferencesWindow::new(Bind::bound(&mut *state)).layout(PreferencesLayout::Classic).embedded().show(ui, &mut *shown.borrow_mut());
+        let _ = PreferencesWindow::new(Bind::bound(&mut *state)).layout(layout).automation_key("prefs").embedded().show(ui, &mut *shown.borrow_mut());
     });
     fixture.settle();
     (fixture, model, state)
@@ -71,6 +109,38 @@ fn classic(page: &str) -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<PreferencesSt
 fn press(fixture: &mut Fixture, label: &str) {
     let button = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} button"));
     fixture.click(&button).settle();
+}
+
+#[trial]
+fn a_short_classic_window_scrolls_its_categories_without_scrolling_the_page() {
+    let mut state = PreferencesState::default();
+    state.selected = "general".to_owned();
+    let mut model = Model { extra_pages: true, ..Model::default() };
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = PreferencesWindow::new(Bind::bound(&mut state))
+            .layout(PreferencesLayout::Classic)
+            .embedded()
+            .size(egui::vec2(650.0, 400.0))
+            .show(ui, &mut model);
+    });
+    fixture.room(egui::vec2(700.0, 460.0)).settle();
+
+    let over_categories = fixture.by_label("Tools").expect("an upper category is visible").center();
+    let snap = fixture.by_label("Snap").expect("the General page is shown").rect;
+    let updates_visible = |fixture: &Fixture| {
+        fixture.by_label("Updates").and_then(|target| fixture.platform_tree().bounds_of(target.node)).is_some_and(|rect| rect.is_positive())
+    };
+    assert!(!updates_visible(&fixture), "the last category starts below the visible list");
+    for _ in 0..8 {
+        fixture.frame(vec![pointer::moved(over_categories), pointer::wheel(-120.0)]);
+    }
+    fixture.settle();
+
+    assert_eq!(fixture.by_label("Snap").expect("scrolling the categories keeps the General page shown").rect, snap);
+    assert!(updates_visible(&fixture), "the last category is visible to assistive technology after scrolling");
+    let updates = fixture.by_label("Updates").expect("scrolling brings the last category into reach");
+    fixture.click(&updates).settle();
+    assert!(fixture.by_label("Check for updates").is_some(), "clicking the newly visible category opens its page");
 }
 
 #[trial]
@@ -84,6 +154,33 @@ fn next_and_prev_step_through_the_pages_and_wrap() {
     press(&mut fixture, "Prev");
     assert_eq!(state.borrow().selected, "type", "Prev on the first page shows the last");
     assert!(fixture.by_label("Font Previews").is_some(), "the page Prev picked is shown");
+}
+
+/// The page steps of a classic window are keyed under the window's key, and a script steps the pages by them.
+#[trial]
+fn the_page_steps_are_keyed_under_the_window_and_step_the_pages() {
+    let (mut fixture, _, state) = classic("general");
+    let step = |fixture: &mut Fixture, key: &str| {
+        let keyed = fixture.tree().find_key(key);
+        let [node] = keyed.as_slice() else { panic!("{key} names one node, not {}", keyed.len()) };
+        let button = fixture.target(*node).unwrap_or_else(|| panic!("{key} is on screen"));
+        fixture.click(&button).settle();
+    };
+    step(&mut fixture, "prefs.next");
+    assert_eq!(state.borrow().selected, "tools", "the keyed Next shows the next page");
+    step(&mut fixture, "prefs.prev");
+    assert_eq!(state.borrow().selected, "general", "the keyed Previous shows the page before");
+}
+
+/// A row's control is keyed `<window key>.<row key>`, and a script edits the row through it.
+#[trial]
+fn a_rows_control_is_keyed_under_the_window_and_edits_the_row() {
+    let (mut fixture, model, _) = classic("general");
+    let keyed = fixture.tree().find_key("prefs.snap");
+    let [node] = keyed.as_slice() else { panic!("prefs.snap names one node, not {}", keyed.len()) };
+    let control = fixture.target(*node).expect("the Snap row's control is on screen");
+    fixture.click(&control).settle();
+    assert!(model.borrow().draft, "the keyed control edits its row");
 }
 
 #[trial]
@@ -113,4 +210,82 @@ fn ok_applies_and_cancel_drops_the_draft() {
     press(&mut fixture, "Snap");
     press(&mut fixture, "OK");
     assert!(model.borrow().saved, "OK applies the edit");
+}
+
+/// The footer variant puts its buttons across the foot under the page, Reset… at the start before Cancel and OK (in the
+/// platform's order), with no search field and no Apply; its keyed Reset… resets the shown page.
+#[trial]
+fn the_footer_variant_leads_the_foot_with_reset_which_resets_the_page() {
+    let (mut fixture, model, _) = laid_out("general", PreferencesLayout::ClassicFooter);
+    press(&mut fixture, "Snap");
+    assert!(model.borrow().draft, "the row edits the draft");
+    assert!(fixture.by_label("Apply").is_none(), "no Apply");
+    assert!(fixture.by_label("Search settings").is_none(), "no search field");
+    let row = fixture.by_label("Snap").expect("the row").rect;
+    let ok = fixture.by_label("OK").expect("OK").rect;
+    let cancel = fixture.by_label("Cancel").expect("Cancel").rect;
+    let keyed = fixture.tree().find_key("prefs.reset");
+    let [node] = keyed.as_slice() else { panic!("prefs.reset names one node, not {}", keyed.len()) };
+    let reset = fixture.target(*node).expect("Reset… is on screen");
+    assert!(ok.top() > row.bottom() && reset.rect.top() > row.bottom(), "the buttons stand under the page");
+    // The foot keeps the platform's order of Cancel and OK (OK first on Windows), with Reset… at its start.
+    if cfg!(windows) {
+        assert!(reset.rect.right() < ok.left() && ok.right() <= cancel.left(), "Reset…, then OK, then Cancel along the foot");
+    } else {
+        assert!(reset.rect.right() < cancel.left() && cancel.right() <= ok.left(), "Reset…, then Cancel, then OK along the foot");
+    }
+    fixture.click(&reset).settle();
+    assert!(!model.borrow().draft, "Reset… resets the shown page in the draft");
+}
+
+#[trial]
+fn escape_from_search_cancels_the_window_and_discards_the_draft() {
+    use craft_ui::patterns::preferences::Closed;
+    use egui::{Key, Modifiers};
+
+    for query in ["", "Snap", "zzqx"] {
+        let model = Rc::new(RefCell::new(Model::default()));
+        let shown = Rc::clone(&model);
+        let closed = Rc::new(RefCell::new(None));
+        let seen = Rc::clone(&closed);
+        let mut state = PreferencesState::default();
+        let mut fixture = Fixture::new(move |ui| {
+            if seen.borrow().is_some() {
+                return;
+            }
+            let result =
+                PreferencesWindow::new(Bind::bound(&mut state)).layout(PreferencesLayout::Classic).embedded().show(ui, &mut *shown.borrow_mut());
+            *seen.borrow_mut() = result.closed;
+        });
+        fixture.settle();
+        press(&mut fixture, "Snap");
+        assert!(model.borrow().draft, "a setting has an unsaved edit");
+        let search = fixture.by_label("Search settings").expect("the search field");
+        fixture.click(&search).type_text(query).settle();
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert!(matches!(*closed.borrow(), Some(Closed::Cancel)), "one Escape cancels with query {query:?}");
+        assert!(!model.borrow().draft && !model.borrow().saved, "Cancel discards the setting edit");
+    }
+}
+
+#[trial]
+fn prev_and_next_clear_search_and_step_from_the_shown_page() {
+    for (selected, query, button, expected) in [
+        ("general", "Tips", "Next", "type"),
+        ("type", "Tips", "Prev", "general"),
+        ("tools", "Snap", "Next", "tools"),
+        ("tools", "Snap", "Prev", "type"),
+        ("general", "Font", "Next", "general"),
+    ] {
+        let (mut fixture, _, state) = classic(selected);
+        let search = fixture.by_label("Search settings").expect("the search field");
+        fixture.click(&search).type_text(query).settle();
+        assert_eq!(state.borrow().search, query);
+        press(&mut fixture, button);
+        assert!(state.borrow().search.is_empty(), "{button} clears {query}");
+        assert_eq!(state.borrow().selected, expected, "{button} starts at the page the search showed");
+        for page in ["General", "Tools", "Type"] {
+            assert!(fixture.by_label(page).is_some(), "{page} is listed after clearing the search");
+        }
+    }
 }

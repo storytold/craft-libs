@@ -1,19 +1,19 @@
 //! `CurveEditor`: a tone curve's graph with its points, the host's rows, the Input and Output fields of the selected
 //! point, the Corner check box and a hint line.
 
-use super::graph::{CurveChannel, CurveGraph, CurveGraphOutput, CurveSampler};
+use super::graph::{CurveChannel, CurveGraph, CurveGraphOutput, CurveSampler, PointHandles, outputs};
 use super::model::{Curve, CurveRules};
 use super::words::CurveWords;
 use crate::ui::histogram::HistogramData;
 use craft_behavior::{EditEvent, EditEvents, Mixed};
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, BodyCx, EditResponse, Outcome, Pattern, Props, Remember as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{Bind, BodyCx, EditResponse, Outcome, Pattern, Props, Remember as _, Show as _, ShowContainer as _, Sizing, WordSetCx as _};
 use craft_ui::display::{Shade, Text};
 use craft_ui::form::Field;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::runtime::env::Label;
 use craft_ui::style::TypeRole;
-use craft_ui::text::NumberField;
+use craft_ui::text::{NumberField, SelectableText};
 use egui::Ui;
 
 type CurveRowsFn<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
@@ -97,6 +97,15 @@ struct Memory {
 ///
 /// The selection is view state: the editor keeps it, or the host sets it with [`selection`](CurveEditor::selection) and
 /// stores the output's. It clears when the [`channel`](CurveEditor::channel) changes.
+///
+/// Readout: with [`hover_readout`](CurveEditor::hover_readout) on, while no point is selected (and in pencil mode) and
+/// the pointer is over the graph, the Input and Output show as read-only text: the input under the pointer and the
+/// curve's output there.
+///
+/// Scale: the fields, the points' accessible values and the readout show levels as they are, in percent of the levels
+/// with [`percent`](CurveEditor::percent), or in `0..=n` with [`field_levels`](CurveEditor::field_levels) (`0..=32768` for
+/// a 16-bit document over a curve of 255 levels). A typed value goes to the nearest level of the curve, and an arrow
+/// press on a field moves the point at least one level.
 #[must_use = "show the editor with `show`"]
 #[derive(Pattern, Props)]
 pub struct CurveEditor<'a> {
@@ -124,6 +133,8 @@ pub struct CurveEditor<'a> {
     /// The fields and accessible values in percent of the levels.
     #[prop(flag)]
     percent: bool,
+    /// The top of the fields' and accessible values' scale, when it is not the curve's levels.
+    field_levels: Option<u32>,
     /// A line under the editor.
     #[prop(into)]
     hint: Option<Label>,
@@ -133,6 +144,9 @@ pub struct CurveEditor<'a> {
     /// Points can be corner points.
     #[prop(flag)]
     corners: bool,
+    /// How the points' handles are drawn.
+    #[prop]
+    handles: PointHandles,
     /// The active channel's histogram, drawn behind the curve.
     #[prop]
     histogram: Option<&'a HistogramData>,
@@ -151,6 +165,9 @@ pub struct CurveEditor<'a> {
     /// The host's rows between the graph and the fields.
     #[prop(func = "FnMut(&mut Ui, &mut BodyCx<'_>)")]
     between: Option<CurveRows<'a>>,
+    /// With no point selected, and in pencil mode, the Input and Output read out the curve under the pointer.
+    #[prop(flag)]
+    hover_readout: bool,
 }
 
 impl<'a> CurveEditor<'a> {
@@ -167,21 +184,37 @@ impl<'a> CurveEditor<'a> {
             bars: true,
             fields: true,
             percent: false,
+            field_levels: None,
             hint: None,
             pencil: false,
             corners: false,
+            handles: PointHandles::Square,
             histogram: None,
             overlays: &[],
             selection: None,
             tab_steps: false,
             end_delete_deselects: false,
             between: None,
+            hover_readout: false,
         }
     }
 
     /// The top level of input and output.
     pub fn levels(mut self, levels: u32) -> Self {
         self.levels = levels.max(1);
+        self
+    }
+
+    /// The fields, the points' accessible values and the hover readout in `0..=field_levels`, mapped onto the curve's
+    /// `0..=levels` (32768 shows a curve of 255 levels in 16-bit values). [`percent`](CurveEditor::percent) takes
+    /// precedence.
+    pub fn field_levels(self, field_levels: u32) -> Self {
+        self.field_scale(Some(field_levels))
+    }
+
+    /// The scale of [`field_levels`](CurveEditor::field_levels), or the levels themselves with `None`.
+    pub(crate) fn field_scale(mut self, field_levels: Option<u32>) -> Self {
+        self.field_levels = field_levels.map(|top| top.max(1));
         self
     }
 
@@ -198,18 +231,23 @@ impl<'a> CurveEditor<'a> {
             bars,
             fields,
             percent,
+            field_levels,
             hint,
             pencil,
             corners,
+            handles,
             histogram,
             overlays,
             selection: host_selection,
             tab_steps,
             end_delete_deselects,
             mut between,
+            hover_readout,
         } = self;
         let words = craft_ui::runtime::env::Env::of(ui).words::<CurveWords>();
-        let rules = CurveRules { levels: levels as f32, max_points: max_points.max(2) };
+        let rules = CurveRules::new(levels as f32, max_points.max(2));
+        // The readout samples the curve as the graph draws it.
+        let reading_sampler = sampler.clone().filter(|_| hover_readout);
         let mut out: Option<(EditResponse<Curve>, Option<usize>)> = None;
         let name = label.clone();
         let shown = Stack::new().label(label).show(ui, |ui, root| {
@@ -230,7 +268,9 @@ impl<'a> CurveEditor<'a> {
                 .levels(levels)
                 .max_points(max_points)
                 .bars(bars)
-                .overlays(overlays);
+                .handles(handles)
+                .overlays(overlays)
+                .field_scale(field_levels);
             if let Some(data) = histogram {
                 graph = graph.histogram(data);
             }
@@ -255,7 +295,7 @@ impl<'a> CurveEditor<'a> {
             if end_delete_deselects {
                 graph = graph.end_delete_deselects();
             }
-            let CurveGraphOutput { mut edit, selected } = graph.show(ui);
+            let CurveGraphOutput { mut edit, selected, hover } = graph.show(ui);
             if let Some(rows) = between.as_mut() {
                 (rows.0)(ui, root);
             }
@@ -263,12 +303,20 @@ impl<'a> CurveEditor<'a> {
                 Some(Mixed::Same(shown)) => Some((**shown).clone()),
                 _ => None,
             };
-            if let Some(now) = now.filter(|now| fields && !pencil && now.points().is_some()) {
-                let at = selected.filter(|&i| now.points().is_some_and(|points| i < points.len()));
-                let row = FieldsRow { words: &words, rules, now: &now, at, percent, corners };
-                let lifted = row.show(ui, root, &mut curve);
-                if edit.events.is_empty() {
-                    edit.events = lifted;
+            if let Some(now) = now.filter(|now| fields && (pencil || now.points().is_some())) {
+                let at = selected.filter(|&i| !pencil && now.points().is_some_and(|points| i < points.len()));
+                let reading = hover.filter(|_| hover_readout && at.is_none()).and_then(|input| {
+                    let output = *outputs(&now, reading_sampler.as_ref(), rules.levels, rules.domain).get(input as usize)?;
+                    Some([input, output.round().clamp(0.0, rules.levels)])
+                });
+                // Pencil mode has no point fields: its row is the readout alone, there only while the pointer is over
+                // the graph.
+                if !pencil || reading.is_some() {
+                    let row = FieldsRow { words: &words, rules, now: &now, at, reading, percent, field_levels, corners };
+                    let lifted = row.show(ui, root, &mut curve);
+                    if edit.events.is_empty() {
+                        edit.events = lifted;
+                    }
                 }
             }
             root.memory::<Memory>().selected = selected;
@@ -283,29 +331,51 @@ impl<'a> CurveEditor<'a> {
     }
 }
 
-/// The Input and Output fields of the selected point `at` of `now`, and the Corner check box.
+/// The Input and Output fields of the selected point `at` of `now`, or the `reading` under the pointer as text, and the
+/// Corner check box.
 struct FieldsRow<'p> {
     words: &'p CurveWords,
     rules: CurveRules,
     now: &'p Curve,
     at: Option<usize>,
+    /// The input under the pointer and the curve's output there, shown instead of fields.
+    reading: Option<[f32; 2]>,
     percent: bool,
+    /// The top of the fields' scale, when it is not the curve's levels (`percent` takes precedence).
+    field_levels: Option<u32>,
     corners: bool,
 }
 
 impl FieldsRow<'_> {
-    /// A level as the fields write it: whole levels, or a whole percent of them.
+    /// The top of the fields' scale when it is not the curve's levels: 100 in percent, else the host's field levels.
+    fn top(&self) -> Option<f64> {
+        match (self.percent, self.field_levels) {
+            (true, _) => Some(100.0),
+            (false, top) => top.map(f64::from),
+        }
+    }
+
+    /// A level as the fields write it: whole levels, or a whole value of the fields' own scale.
     fn to_field(&self, level: f32) -> f64 {
-        match self.percent {
-            true => (f64::from(level) / f64::from(self.rules.levels) * 100.0).round(),
-            false => f64::from(level),
+        match self.top() {
+            Some(top) => (f64::from(level) / f64::from(self.rules.levels) * top).round(),
+            None => f64::from(level),
         }
     }
 
     fn to_level(&self, value: f64) -> f32 {
-        match self.percent {
-            true => (value / 100.0 * f64::from(self.rules.levels)).round() as f32,
-            false => value as f32,
+        match self.top() {
+            Some(top) => (value / top * f64::from(self.rules.levels)).round() as f32,
+            None => value as f32,
+        }
+    }
+
+    /// What an arrow press adds to a field: one, or where the host's field levels are finer than the curve's levels,
+    /// the fewest whole field units that make one level, so a press always moves the point.
+    fn step(&self) -> f64 {
+        match (self.percent, self.field_levels) {
+            (false, Some(top)) => (f64::from(top) / f64::from(self.rules.levels)).ceil().max(1.0),
+            _ => 1.0,
         }
     }
 
@@ -328,14 +398,34 @@ impl FieldsRow<'_> {
     fn show(&self, ui: &mut Ui, root: &mut BodyCx<'_>, curve: &mut Bind<'_, Curve>) -> EditEvents<Curve> {
         let points = self.now.points().unwrap_or_default();
         let mut reports: Vec<(usize, EditResponse<Option<f64>>)> = Vec::new();
-        Row::new().show(ui, |ui, _| {
+        Row::new().show(ui, |ui, row| {
             for (axis, name) in [(0, self.words.input.clone()), (1, self.words.output.clone())] {
+                if let Some(reading) = self.reading {
+                    let number = row.format().number(self.to_field(reading[axis]), 0);
+                    let text = match self.percent {
+                        true => self.words.percent.fill(&[("n", number.as_str())]),
+                        false => number,
+                    };
+                    Field::new(name.clone()).sizing(Sizing::Content).show(ui, |ui, _| {
+                        SelectableText::new(name.clone(), &text).field_inset().show(ui);
+                    });
+                    continue;
+                }
                 let value = Some(self.to_field(self.at.map_or(0.0, |i| points[i][axis])));
+                let step = self.step();
                 let mut field = NumberField::new(name.clone(), Bind::given(Mixed::Same(value)))
                     .range(self.range(axis))
-                    .step(1.0)
+                    .step(step)
                     .commit_decimals(0)
                     .enabled(self.at.is_some());
+                // A shown value sits off the multiples of a coarser step, and the next multiple can round back to the
+                // same level: the press adds the step to the value as it is.
+                if step > 1.0 {
+                    // The field's scale is finer than the levels: a typed number applies once, on commit, where `make`
+                    // snaps it to a level. Applied as typed, the next pass would show the level's own value, which
+                    // differs from the typed one and cancels the gesture.
+                    field = field.step_keeps_decimals().commit_typed(true);
+                }
                 if self.percent {
                     field = field.unit(self.words.percent_unit.clone());
                 }

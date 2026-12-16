@@ -17,9 +17,16 @@ const C_CAPS: u16 = 0x083B;
 const C_HIDDEN: u16 = 0x083C; // sprmCFVanish
 const C_KUL: u16 = 0x2A3E; // underline style (Kul)
 const C_ICO: u16 = 0x2A42; // palette colour
+// One border around the run ([MS-DOC] §2.6.1): the Word 97 Brc80 and the newer BrcOperand.
+const C_BRC80: u16 = 0x6865; // sprmCBrc80
+const C_BRC: u16 = 0xCA72; // sprmCBrc
 const C_CR: u16 = 0x6870; // explicit COLORREF
 const C_HPS: u16 = 0x4A43; // half-points
-const C_HPS_POS: u16 = 0x4845; // super/subscript by half-points
+const C_HPS_POS: u16 = 0x4845; // raised/lowered by half-points (exact position)
+const C_ISS: u16 = 0x2A48; // sprmCIss: 0 baseline, 1 superscript, 2 subscript
+const C_DXA_SPACE: u16 = 0x8840; // character spacing, an XAS in twips
+const C_CHAR_SCALE: u16 = 0x4852; // horizontal scale, percent
+const C_HPS_KERN: u16 = 0x484B; // kerning threshold, half-points; 0 = no kerning
 const C_FTC0: u16 = 0x4A4F; // font index (ASCII)
 const C_FTC1: u16 = 0x4A50; // East Asian font index (sprmCRgFtc1)
 const C_FTC_BI: u16 = 0x4A5E; // complex-script font index (sprmCFtcBi)
@@ -226,7 +233,7 @@ pub(crate) fn apply_char(p: &mut CharProps, prl: &Prl, base: &CharProps, fonts: 
                 0x0A => Some(Underline::DotDotDash),
                 0x0B => Some(Underline::Wave),
                 0x14 => Some(Underline::Dotted),
-                0x17 => Some(Underline::Thick),
+                0x17 => Some(Underline::DashHeavy),
                 0x18 => Some(Underline::Dash),
                 0x19 => Some(Underline::DotDash),
                 0x1A => Some(Underline::DotDotDash),
@@ -247,18 +254,49 @@ pub(crate) fn apply_char(p: &mut CharProps, prl: &Prl, base: &CharProps, fonts: 
                 p.color = Some(TextColor::Rgb(Rgb(r, g, b)));
             }
         }
+        C_BRC80 | C_BRC => {
+            // One border around the run, as DOCX `w:bdr` is (storytold/wordcraft#7131). Word
+            // ignores the space of a character border ([MS-DOC] §2.6.1). A decoded no-border
+            // value stays: it is an explicit removal that resolution drops, so the style's
+            // border does not come back through it.
+            let b = if op == C_BRC80 { brc80(prl.operand) } else { brc(prl.operand) };
+            if let Some(mut b) = b {
+                b.space = 0.0;
+                p.border = Some(b);
+            }
+        }
         C_HPS => {
             if let Some(hps) = u16_of(prl) {
                 p.size = Some((hps as f32 / 2.0).clamp(1.0, 1638.0));
             }
         }
         C_HPS_POS => {
+            // An exact raise or lower in half-points: the run's `w:position`, not a
+            // superscript — which would lose the amount (#7132). Superscript and subscript
+            // come from `iss` below.
             if let Some(pos) = s16_of(prl) {
-                p.vert_align = Some(match pos {
-                    pos if pos > 0 => VertAlign::Superscript,
-                    pos if pos < 0 => VertAlign::Subscript,
-                    _ => VertAlign::Baseline,
-                });
+                p.position = Some((f32::from(pos) / 2.0).clamp(-1584.0, 1584.0));
+            }
+        }
+        C_ISS => match prl.operand.first().copied() {
+            Some(1) => p.vert_align = Some(VertAlign::Superscript),
+            Some(2) => p.vert_align = Some(VertAlign::Subscript),
+            Some(_) => p.vert_align = Some(VertAlign::Baseline),
+            None => {}
+        },
+        C_DXA_SPACE => {
+            if let Some(tw) = s16_of(prl).filter(|tw| (-31_680..=31_680).contains(tw)) {
+                p.spacing = Some(tw as f32 / 20.0);
+            }
+        }
+        C_CHAR_SCALE => {
+            if let Some(pct) = u16_of(prl).filter(|pct| (1..=600).contains(pct)) {
+                p.scale = Some(pct as f32);
+            }
+        }
+        C_HPS_KERN => {
+            if let Some(hps) = s16_of(prl).filter(|hps| (0..=3276).contains(hps)) {
+                p.kern = Some(hps as f32 / 2.0);
             }
         }
         C_FTC0 => {

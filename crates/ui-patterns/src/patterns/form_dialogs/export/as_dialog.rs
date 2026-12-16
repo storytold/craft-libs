@@ -6,8 +6,9 @@ use super::{
     ExportAsResult, ExportFormat, ExportFormatDefaults, ExportMetadata, ExportOptions, ExportPreview, ExportProfile, ExportSize, ExportWords,
     Revisions, ScaleRow, ScaleSize, SizeEstimate, export_file_name, size_error_label,
 };
-use crate::buttons::IconButton;
+use crate::buttons::{Button, IconButton};
 use crate::contract::clicked;
+use crate::contract::overlay::SizeLimits;
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field};
 use crate::patterns::form_dialogs::form::{read_bind, write_bind};
 use crate::patterns::presets::{
@@ -17,8 +18,8 @@ use crate::runtime::requests::{HostAnswer, PathFilter, PathKind, PathRequest};
 use crate::text::TextField;
 use craft_behavior::IconId;
 
-use crate::choice::Checkbox;
-use crate::contract::{Bind, Entry, NoValue, Outcome, Props as _, Remember as _, SaveKey, Show as _, ShowContainer as _};
+use crate::choice::{Checkbox, Radio, RadioGroup};
+use crate::contract::{Bind, Entry, NoValue, Outcome, Props as _, Remember as _, SaveKey, Scroll, Show as _, ShowContainer as _, Sizing};
 
 use crate::display::{Shade, Text};
 
@@ -27,8 +28,8 @@ use crate::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
 use crate::layout_components::{Row, Stack};
 
 use crate::patterns::form_dialogs::{
-    FormDialog, FormOutput, HostRequests, LinkedSize, MAX_DOCUMENT_SIDE, PreviewPane, PreviewRequest, PreviewState, PreviewView, Resample,
-    ResetFooter, ResetPick, SizeError, SizingWords, resize_from_scale,
+    EXPORT_MAX_SCALE, FormDialog, FormOutput, HostRequests, LinkedSize, MAX_DOCUMENT_SIDE, PreviewPane, PreviewRequest, PreviewState, PreviewView,
+    Resample, ResetFooter, ResetPick, SizeError, SizingWords, resize_from_scale_up_to,
 };
 use crate::pickers::Select;
 use crate::runtime::env::{Env, Label, UnitKind, Units};
@@ -36,7 +37,7 @@ use crate::runtime::env::{Env, Label, UnitKind, Units};
 use crate::runtime::overlay::CloseReason;
 use crate::sections::Section;
 use crate::style::TypeRole;
-use crate::text::NumberField;
+use crate::text::{NumberField, NumberPick};
 
 use craft_behavior::PixelSize;
 
@@ -46,12 +47,77 @@ use egui::{Response, Ui};
 use std::cell::RefCell;
 use std::path::PathBuf;
 
-/// The least and greatest scale, in percent.
-const SCALE_RANGE: std::ops::RangeInclusive<f64> = 1.0..=1000.0;
-/// The least and greatest quality.
-const QUALITY_RANGE: std::ops::RangeInclusive<f64> = 1.0..=100.0;
+/// Scale's preset list, in percent, as measured in the reference application. Any other value, with decimals, can be
+/// typed.
+const SCALE_PRESETS: [f64; 12] = [10.0, 25.0, 33.0, 50.0, 75.0, 100.0, 125.0, 150.0, 200.0, 300.0, 400.0, 500.0];
+/// Percent.
+const PERCENT: f64 = 100.0;
+
+/// The greatest Scale for `source`: [`EXPORT_MAX_SCALE`], or less when the pixel limit comes first (5000 percent of a
+/// 10000 pixel side is 500000 pixels; the limit is 300000). A typed value above it is held to it, with the warning.
+fn max_scale(source: PixelSize) -> f64 {
+    let long = f64::from(source.width.max(source.height).max(1));
+    ((MAX_DOCUMENT_SIDE / long * PERCENT * 1000.0).floor() / 1000.0).clamp(1.0, EXPORT_MAX_SCALE)
+}
+
+/// The greatest side a source side `source` exports at: [`EXPORT_MAX_SCALE`] of it, within the pixel limit.
+fn max_side(source: u32) -> f64 {
+    (f64::from(source.max(1)) * EXPORT_MAX_SCALE / PERCENT).floor().clamp(1.0, MAX_DOCUMENT_SIDE)
+}
+
+/// The least side a source side `source` exports at: what Scale's own 1 percent gives it, rounded as
+/// `resize_from_scale` rounds (201 pixels at 1 percent is 2, 150 is 2), so a valid Scale result is never pushed up by
+/// the side bounds into another size.
+fn min_side(source: u32) -> f64 {
+    (f64::from(source.max(1)) / PERCENT).round().max(1.0)
+}
+
+/// The range an edited side (of source side `source`) can take: its own 1 to 7500 percent and the pixel limit, and,
+/// with Constrain Proportions on, only as far as keeps the linked side (of source side `other`) inside its own too (a
+/// 100 × 10000 source takes at most 3000 pixels wide, which is 300000 tall). Only the top is linked: the linked side is
+/// never below 1 pixel, and a lower bound from it would push a valid Scale result (200 × 150 at 1 percent is 2 × 2) up
+/// to 3 × 2.
+fn side_range(source: u32, other: u32, lock: bool) -> (f64, f64) {
+    let (min, mut max) = (min_side(source), max_side(source));
+    if lock {
+        // Whole-number arithmetic: 225 * (101 / 3) is 7574.999999999999 in binary64, one pixel short of the exact 7575.
+        let linked = u128::from(max_side(other) as u64) * u128::from(source.max(1)) / u128::from(other.max(1));
+        max = max.min(linked as f64);
+    }
+    (min, max.max(min))
+}
+
+/// Whether `exact` pixels had to be rounded to a whole number.
+fn rounded(exact: f64) -> bool {
+    (exact - exact.round()).abs() > 1e-6
+}
+
+/// Whether `scale` percent of `source` gives a side that had to be rounded.
+fn inexact_scale(source: PixelSize, scale: f64) -> bool {
+    rounded(f64::from(source.width.max(1)) * scale / PERCENT) || rounded(f64::from(source.height.max(1)) * scale / PERCENT)
+}
+/// The opening size of the resizable preview dialog.
+const OPEN_SIZE: egui::Vec2 = egui::vec2(840.0, 620.0);
+/// The smallest dialog size that leaves room for the preview and the independently scrolling settings.
+const LEAST_SIZE: egui::Vec2 = egui::vec2(520.0, 380.0);
 /// The key of the save request the dialog files at Export.
 const SAVE_KEY: &str = "export";
+
+/// The Quality scale a format's row offers: the format's own steps when it declares them, else the
+/// 1 to 100 percent scale every format has used until now.
+fn quality_range(format: &ExportFormat) -> std::ops::RangeInclusive<f64> {
+    let steps = format.quality_steps();
+    f64::from(*steps.start())..=f64::from(*steps.end())
+}
+
+/// The captions under the two ends of a format's own Quality scale; none on the percent scale.
+fn quality_marks(format: &ExportFormat, words: &ExportWords) -> Vec<(f64, Label)> {
+    if format.quality_scale.is_none() {
+        return Vec::new();
+    }
+    let steps = format.quality_steps();
+    vec![(f64::from(*steps.start()), words.quality_low.clone()), (f64::from(*steps.end()), words.quality_high.clone())]
+}
 
 /// What the dialog keeps while it is open besides the settings: the preview request it has numbered, the answer the app
 /// gave, the preview view and the scale edit the last pass refused.
@@ -61,14 +127,31 @@ struct Held {
     revisions: Revisions<ExportOptions>,
     shown: Option<ExportPreview>,
     view: PreviewView,
+    /// Actual Pixels keeps its image origin on a device-pixel boundary while the pane is panned or resized.
+    actual_pixels: bool,
     error: Option<SizeError>,
+    /// The last size edit was rounded to whole pixels or held to the limits: the warning shows until the next exact
+    /// edit.
+    inexact: bool,
+    /// The size the last pass ended with: a different one at the next pass came from Reset or a preset, which are
+    /// exact sizes, so the warning of the earlier edit no longer applies.
+    size_seen: Option<ExportSize>,
     /// The view of the preset picker.
     picker: PresetState<String>,
 }
 
 impl Default for Held {
     fn default() -> Self {
-        Held { revisions: Revisions::default(), shown: None, view: PreviewView::fitting(), error: None, picker: PresetState::default() }
+        Held {
+            revisions: Revisions::default(),
+            shown: None,
+            view: PreviewView::fitting(),
+            actual_pixels: false,
+            error: None,
+            inexact: false,
+            size_seen: None,
+            picker: PresetState::default(),
+        }
     }
 }
 
@@ -243,6 +326,11 @@ impl<'a> ExportAsDialog<'a> {
             events: &events,
         };
 
+        // Keep a remembered resize inside the current window after the host window itself shrinks.
+        let viewport = ui.ctx().viewport_rect();
+        let viewport_size = viewport.size();
+        let min_size = egui::vec2(LEAST_SIZE.x.min(viewport_size.x), LEAST_SIZE.y.min(viewport_size.y));
+
         let reset = ResetFooter::new(ui, None, true);
         let wanted = RefCell::new(None::<PreviewRequest<ExportOptions>>);
         let latest = RefCell::new(None::<ExportOptions>);
@@ -252,7 +340,14 @@ impl<'a> ExportAsDialog<'a> {
             .ok_enabled(!saving)
             .accept_stays_open(true)
             .enter_confirms(false)
-            .answers(answers);
+            .collection_body(true)
+            .outer_gesture(true)
+            .answers(answers)
+            .shaped(|dialog| {
+                dialog.resizable(true).overlay(|overlay| {
+                    overlay.size(OPEN_SIZE).size_limits(SizeLimits::new(min_size, viewport_size)).bounds(viewport).fit_saved_layer_size_to_room(true)
+                })
+            });
         if let Some(open) = open {
             dialog = dialog.opened(open);
         }
@@ -275,17 +370,22 @@ impl<'a> ExportAsDialog<'a> {
             }
             let mut held = form.memory::<Held>().clone();
             held.adopt(preview.as_ref());
-            Row::new().show(ui, |ui, _| {
-                Stack::new().show(ui, |ui, _| {
+            Row::new().fill().show(ui, |ui, _| {
+                Stack::new().sizing(Sizing::FillHeight).scroll(Scroll::vertical()).id_salt("settings").show(ui, |ui, _| {
                     FieldGroup::new(words.title.clone()).show(ui, |ui, _| pass.settings(ui, values, &mut held));
                 });
-                Stack::new().show(ui, |ui, _| pass.preview(ui, values, &mut held));
+                Stack::new().fill().id_salt("preview").show(ui, |ui, _| pass.preview(ui, values, &mut held));
             });
             let exportable = folder_export || values.scale_all.len() <= 1;
             if !exportable {
                 Text::new(words.folder_needed.clone()).role(TypeRole::Caption).tone(Tone::Bad).show(ui);
             }
-            *wanted.borrow_mut() = held.revisions.request(values);
+            // The layout can measure the row again. Publish the revision from the live form pass.
+            if !crate::runtime::measure::active(ui.ctx())
+                && let Some(request) = held.revisions.request(values)
+            {
+                *wanted.borrow_mut() = Some(request);
+            }
             *form.memory::<Held>() = held;
             *latest.borrow_mut() = Some(values.clone());
             exportable
@@ -688,13 +788,16 @@ impl Pass<'_> {
             check(ui, &words.lossless, "lossless", &mut options.lossless);
         }
         if format.quality && !(format.lossless && options.lossless) {
+            let range = quality_range(format);
             row(ui, &words.quality, "quality", |ui| {
-                let field = SliderField::new(words.quality.clone(), Bind::given(f64::from(options.quality)), QUALITY_RANGE)
+                let field = SliderField::new(words.quality.clone(), Bind::given(f64::from(options.quality)), range.clone())
                     .step(1.0)
-                    .layout(SliderFieldLayout::Inline)
-                    .show(ui);
+                    .layout(SliderFieldLayout::Inline);
+                let marks = quality_marks(format, words);
+                let field = if marks.is_empty() { field } else { field.marks_labelled(marks) };
+                let field = field.show(ui);
                 if let Some(value) = field.value() {
-                    options.quality = value.round().clamp(*QUALITY_RANGE.start(), *QUALITY_RANGE.end()) as u8;
+                    options.quality = value.round().clamp(*range.start(), *range.end()) as u8;
                 }
             });
         }
@@ -707,12 +810,19 @@ impl Pass<'_> {
         if format.transparency {
             check(ui, &words.transparency, "transparency", &mut options.transparency);
         }
-        let metadata = [
-            Entry::new(ExportMetadata::None, words.metadata_none.clone()),
-            Entry::new(ExportMetadata::Exif, words.metadata_exif.clone()),
-            Entry::new(ExportMetadata::All, words.metadata_all.clone()),
-        ];
-        choose(ui, &words.metadata, "metadata", &metadata, &mut options.metadata);
+        // Metadata is None or Copyright and Contact Info, two radio buttons, as measured; `fitted` loads the earlier
+        // EXIF and All as the second.
+        row(ui, &words.metadata, "metadata", |ui| {
+            let chosen = RadioGroup::new(words.metadata.clone(), Bind::given(options.metadata)).show(ui, |ui, _| {
+                Stack::new().show(ui, |ui, _| {
+                    Radio::new(ExportMetadata::None).label(words.metadata_none.clone()).show(ui);
+                    Radio::new(ExportMetadata::Copyright).label(words.metadata_copyright.clone()).show(ui);
+                });
+            });
+            if let Some(metadata) = chosen.output.value().copied() {
+                options.metadata = metadata;
+            }
+        });
         Some(format)
     }
 
@@ -740,6 +850,7 @@ impl Pass<'_> {
                     if let Some(item) = presets.items().into_iter().find(|item| item.name == name) {
                         *options = item.value.clone().fitted(self.formats, self.methods, self.source);
                         held.error = None;
+                        held.inexact = false;
                     }
                 }
                 NamedPresetEvent::Create { name } => {
@@ -816,60 +927,91 @@ impl Pass<'_> {
         }
     }
 
-    /// The format list picked `index`: the format takes the app's default quality (and WebP mode).
+    /// The format list picked `index`: JPG and WebP take the app's default quality, and every format holds the
+    /// quality to its own scale.
     fn switch(&self, options: &mut ExportOptions, index: usize) {
         let Some(format) = self.formats.get(index) else { return };
         options.format = format.id.to_owned();
-        let clamp = |quality: u8| quality.clamp(*QUALITY_RANGE.start() as u8, *QUALITY_RANGE.end() as u8);
+        let steps = format.quality_steps();
+        let clamp = |quality: u8| quality.clamp(*steps.start(), *steps.end());
         match format.id {
             "jpg" => options.quality = clamp(self.defaults.jpeg_quality),
             "webp" => {
                 options.quality = clamp(self.defaults.webp_quality);
                 options.lossless = self.defaults.webp_lossless;
             }
-            _ => {}
+            // Every other format keeps the quality it is given, held to its own scale (1 to 100 unless it names one).
+            _ => options.quality = clamp(options.quality),
         }
     }
 
-    /// Scale, Width, Height, Constrain Proportions, Resample and the notes under them. The sides are edited through
-    /// a [`LinkedSize`], the one model of linked width and height.
+    /// Scale, Width, Height, Constrain Proportions, Resample and the notes under them. Scale is an editable list
+    /// ([`SCALE_PRESETS`], or any value with decimals); all three stop at 1 to 7500 percent of the source and the pixel
+    /// limit. A size that was held to those limits or rounded to whole pixels shows a warning until the next exact
+    /// edit. The sides are edited through a [`LinkedSize`], the one model of linked width and height.
     fn size(&self, ui: &mut Ui, options: &mut ExportOptions, held: &mut Held, format: &ExportFormat) {
         let words = self.words;
         let source = self.source;
+        if held.size_seen.is_some_and(|seen| seen != options.size) {
+            held.inexact = false;
+        }
         let size = options.output_size(source);
         let scale = match options.size {
             ExportSize::Scale(scale) => scale,
-            ExportSize::Pixels { width, .. } => f64::from(width) / f64::from(source.width.max(1)) * 100.0,
+            ExportSize::Pixels { width, .. } => f64::from(width) / f64::from(source.width.max(1)) * PERCENT,
         };
+        let top_scale = max_scale(source);
         let mut linked = LinkedSize::new(source);
         linked.lock(false);
         linked.set_width(f64::from(size.width));
         linked.set_height(f64::from(size.height));
         linked.lock(options.lock_aspect);
-        let mut scaled = None;
+        let presets: Vec<Entry<NumberPick>> =
+            SCALE_PRESETS.iter().map(|&scale| Entry::new(NumberPick::Number(scale), format!("{}%", self.units.number(scale, 0..=0)))).collect();
+        let (mut scaled, mut scale_held) = (None, false);
         row(ui, &words.scale, "scale", |ui| {
-            let field = NumberField::new(words.scale.clone(), Bind::given(Some(scale.round())))
+            let shown = ((scale * 1000.0).round() / 1000.0).clamp(1.0, top_scale);
+            let field = NumberField::new(words.scale.clone(), Bind::given(Some(shown)))
                 .unit_kind(UnitKind::Percent)
+                .max_decimals(3)
                 .step(UnitKind::Percent.step())
-                .range(SCALE_RANGE)
+                .range(1.0..=top_scale)
+                .presets(presets.as_slice())
                 .show(ui);
-            scaled = field.edit.value().copied().flatten();
+            let picked = match field.preset {
+                Some(NumberPick::Number(picked)) => Some(picked),
+                _ => None,
+            };
+            // A preset past the limit (500 percent of a 100000 pixel side) applies held to it and says so.
+            scale_held = field.out_of_range.is_some() || picked.is_some_and(|picked| picked > top_scale);
+            scaled = picked.or_else(|| field.edit.value().copied().flatten()).map(|scale| scale.clamp(1.0, top_scale));
         });
-        let mut resized = false;
+        let mut resized = None;
+        let lock = options.lock_aspect;
         for (salt, name, value, is_width) in [("width", &words.width, size.width, true), ("height", &words.height, size.height, false)] {
+            let (own, other) = if is_width { (source.width, source.height) } else { (source.height, source.width) };
+            let (min, max) = side_range(own, other, lock);
+            // The range reaches up to the value shown, so a valid Scale result just above the linked limit (75 pixels on
+            // a 1 × 4001 source at 7498 percent) is left alone until the side is edited.
+            let top = max.max(f64::from(value));
             row(ui, name, salt, |ui| {
                 let field = NumberField::new(name.clone(), Bind::given(Some(f64::from(value))))
                     .unit_kind(UnitKind::Pixels)
                     .step(UnitKind::Pixels.step())
-                    .range(1.0..=MAX_DOCUMENT_SIDE)
+                    .range(min..=top)
                     .show(ui);
-                if let Some(value) = field.edit.value().copied().flatten() {
+                if let Some(typed) = field.edit.value().copied().flatten() {
+                    // An edit is held to the linked limit, not to the value that was there: 200 pasted on that source is
+                    // 74 pixels.
+                    let held_to = typed.round().min(max);
                     if is_width {
-                        linked.set_width(value);
+                        linked.set_width(held_to);
                     } else {
-                        linked.set_height(value);
+                        linked.set_height(held_to);
                     }
-                    resized = true;
+                    let held_back = field.out_of_range.is_some() || typed.round() > max;
+                    let ratio = f64::from(other.max(1)) / f64::from(own.max(1));
+                    resized = Some(held_back || rounded(typed) || (lock && rounded(held_to * ratio)));
                 }
             });
         }
@@ -880,25 +1022,32 @@ impl Pass<'_> {
             options.lock_aspect = constrain;
             if constrain {
                 linked.set_width(f64::from(size.width));
-                resized = true;
+                let ratio = f64::from(source.height.max(1)) / f64::from(source.width.max(1));
+                // The linked height is also held back when it had to be cut to the limit.
+                let wanted = f64::from(size.width) * ratio;
+                resized = Some(rounded(wanted) || wanted.round() != f64::from(linked.pixels().height));
             }
         }
         match scaled {
-            Some(scale) => match resize_from_scale(source, scale) {
+            Some(scale) => match resize_from_scale_up_to(source, scale, EXPORT_MAX_SCALE) {
                 Ok(_) => {
                     options.size = ExportSize::Scale(scale);
                     held.error = None;
+                    held.inexact = scale_held || inexact_scale(source, scale);
                 }
                 Err(error) => held.error = Some(error),
             },
-            None if resized => {
-                let pixels = linked.pixels();
-                options.size = ExportSize::pixels(pixels.width, pixels.height);
-                held.error = None;
+            None => {
+                if let Some(inexact) = resized {
+                    let pixels = linked.pixels();
+                    options.size = ExportSize::pixels(pixels.width, pixels.height);
+                    held.error = None;
+                    held.inexact = inexact;
+                }
             }
-            None => {}
         }
 
+        held.size_seen = Some(options.size);
         row(ui, &self.sizing.resample, "resample", |ui| {
             let entries = Resample::entries(&self.sizing, self.methods);
             if let Some(method) = Select::new(self.sizing.resample.clone(), Bind::given(options.resample), &entries).show(ui).value().copied() {
@@ -912,6 +1061,9 @@ impl Pass<'_> {
             ("height", self.units.number(f64::from(size.height), 0..=0).as_str()),
         ]);
         Text::new(dimensions).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+        if held.inexact {
+            Text::new(words.size_inexact.clone()).role(TypeRole::Caption).tone(Tone::Warn).show(ui);
+        }
         if let Some(error) = held.error {
             Text::new(size_error_label(words, error)).role(TypeRole::Caption).tone(Tone::Bad).show(ui);
         }
@@ -926,9 +1078,60 @@ impl Pass<'_> {
     fn preview(&self, ui: &mut Ui, options: &ExportOptions, held: &mut Held) {
         let words = self.words;
         let state = held.shown.as_ref().map_or(PreviewState::Pending(None), |shown| shown.state.clone());
-        let pane = PreviewPane::state(words.preview.clone(), state, &held.view).click_centres(true).aspect(1.0).show(ui);
+        let format = self.formats.iter().find(|format| format.id == options.format);
+        // A file without transparency previews with no checkerboard, which would read as transparent parts it lacks.
+        let opaque = !(options.transparency && format.is_some_and(|format| format.transparency));
+        let ready = matches!(&state, PreviewState::Ready(_));
+        let pane = PreviewPane::state(words.preview.clone(), state, &held.view)
+            .fit_below_min_zoom()
+            .click_centres(true)
+            .pixel_aligned_origin(held.actual_pixels)
+            .opaque(opaque)
+            .aspect(1.0)
+            .sizing(Sizing::Fill)
+            .show(ui);
         held.view = pane.view.unwrap_or(pane.shown);
-        let name = self.formats.iter().find(|format| format.id == options.format).map_or("", |format| format.name).to_uppercase();
+        let was_actual_pixels = held.actual_pixels;
+        if ready {
+            let exact = held.shown.as_ref().is_some_and(|shown| {
+                if let PreviewState::Ready(texture) = &shown.state {
+                    let size = options.output_size(self.source);
+                    shown.output_pixels
+                        && shown.revision == held.revisions.revision
+                        && held.revisions.requested.as_ref() == Some(options)
+                        && texture.size == egui::vec2(size.width as f32, size.height as f32)
+                } else {
+                    false
+                }
+            });
+            if !exact {
+                held.actual_pixels = false;
+            }
+            let actual_scale = ui.ctx().pixels_per_point().recip();
+            if held.actual_pixels && (held.view.transform.scale - actual_scale).abs() > f32::EPSILON * actual_scale {
+                // A wheel zoom or a display-scale change leaves the special one-device-pixel view.
+                held.actual_pixels = false;
+            }
+            if was_actual_pixels && !held.actual_pixels {
+                let view = held.view.clone().zoom_range(PreviewView::fitting().range);
+                let scale = view.transform.scale;
+                held.view = if view.fit { view } else { view.zoomed_to(scale) };
+            }
+            Row::new().show(ui, |ui, _| {
+                if clicked(&Button::new(words.fit_preview.clone()).show(ui)) {
+                    held.actual_pixels = false;
+                    held.view = PreviewView::fitting();
+                }
+                if exact && clicked(&Button::new(words.actual_pixels.clone()).show(ui)) {
+                    let scale = ui.ctx().pixels_per_point().recip();
+                    let min = (*held.view.range.start()).min(scale);
+                    let max = (*held.view.range.end()).max(scale);
+                    held.view = held.view.clone().zoom_range(min..=max).zoomed_to(scale);
+                    held.actual_pixels = true;
+                }
+            });
+        }
+        let name = format.map_or("", |format| format.name).to_uppercase();
         let estimate = match held.shown.as_ref().and_then(|shown| shown.estimate) {
             Some(SizeEstimate::Proxy(bytes)) => words.estimate.fill(&[("size", self.units.file_size(bytes).as_str())]),
             Some(SizeEstimate::Exact(bytes)) => self.units.file_size(bytes),

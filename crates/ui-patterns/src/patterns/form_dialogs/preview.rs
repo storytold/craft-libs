@@ -6,7 +6,7 @@ use crate::contract::{
     Bind, Common, Component, Cx, DisabledLook, Focus as _, Input, MeasureCx, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role,
     Show as _, ShowContainer as _,
 };
-use crate::display::{Progress, Text};
+use crate::display::{Progress, Shade, Text};
 use crate::layout_components::Row;
 use crate::primitives::ContentPainterCx;
 use crate::runtime::access::Access;
@@ -21,6 +21,7 @@ use craft_behavior::{
 use egui::load::SizedTexture;
 use egui::{Mesh, Pos2, Rect, Response, Shape, Ui, Vec2, pos2};
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -90,6 +91,9 @@ pub enum PreviewState {
     Ready(SizedTexture),
     /// The render failed: the well with this message. The label is resolved when the pane is drawn.
     Failed(Label),
+    /// No picture to show (nothing picked yet, a source without pictures): the well with this placeholder in the muted
+    /// shade, and no progress line. The label is resolved when the pane is drawn.
+    Empty(Label),
 }
 
 /// The view of a preview pane, the one value a caller keeps per pane and passes to the pane and to its
@@ -267,6 +271,8 @@ impl Outcome for PreviewOutput {
 ///   steps the same view with buttons. Panes that show the same picture area (a 2-up or 4-up dialog) take one view
 ///   and the dialog applies the first view any of them reports to all.
 /// - A pane whose state is not `Ready` draws no picture and reports no view.
+/// - An `opaque` pane draws no checkerboard, under the picture or in the well while it renders: the picture has no
+///   transparency, so a checkerboard would only read as transparent parts it does not have.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(content_painter)]
 pub struct PreviewPane<'a> {
@@ -274,9 +280,16 @@ pub struct PreviewPane<'a> {
     common: Common,
     state: PreviewState,
     view: PreviewView,
+    fit_below_min_zoom: bool,
     /// Whether a click centres the view on the point clicked.
     #[prop]
     click_centres: bool,
+    /// Snaps only the painted picture origin to the device-pixel grid; the stored, bounded view stays unchanged.
+    #[prop]
+    pixel_aligned_origin: bool,
+    /// Whether the picture has no transparency, so no checkerboard is drawn.
+    #[prop]
+    opaque: bool,
     /// The well's width over its height: the pane is as tall as its width over this. Without one, the height is the
     /// one its container gives, at least the plot height.
     #[prop(quantity = "aspect ratio")]
@@ -285,6 +298,9 @@ pub struct PreviewPane<'a> {
     /// dialog: the pane is a fixed sample-sized box and the view is fitted.
     #[prop]
     thumbnail: bool,
+    /// Optional width of a document thumbnail, bounded by the available window.
+    #[prop(quantity = "points, from the host's document thumbnail preference")]
+    thumbnail_width: Option<f32>,
     /// The view after this pass, when the user changed it.
     moved: Option<PreviewView>,
     /// The well took the second press of a double click this pass.
@@ -306,9 +322,28 @@ pub struct PreviewPane<'a> {
     /// is given and declares no wheel sense.
     #[style_key]
     fixed: bool,
+    /// The pane is as tall as its width over its aspect, with no floor of the plot height (`sized`).
+    #[style_key]
+    sized: bool,
 }
 
 impl PreviewPane<'_> {
+    /// Lets a fitted view shrink past the minimum interactive zoom to show the full picture.
+    pub(super) fn fit_below_min_zoom(mut self) -> Self {
+        self.fit_below_min_zoom = true;
+        self
+    }
+
+    /// A pane exactly `width` over `aspect` tall at the width its container gives: the aspect alone decides its height,
+    /// with no floor of the plot height (a dialog's fixed preview box, production FilmCraft's Link Media 192 by 108).
+    #[must_use]
+    // design: allow[props/point-size](`aspect` is a width over height ratio, as the `aspect` prop declares, not a size in points)
+    pub fn sized(mut self, aspect: f32) -> Self {
+        self.aspect = Some(aspect);
+        self.sized = aspect > 0.0;
+        self
+    }
+
     /// A pane named `label` showing `texture` through `view`.
     pub fn new(label: impl Into<Label>, texture: SizedTexture, view: &PreviewView) -> Self {
         Self::state(label, PreviewState::Ready(texture), view)
@@ -320,9 +355,13 @@ impl PreviewPane<'_> {
             common: Common::new(),
             state,
             view: view.clone(),
+            fit_below_min_zoom: false,
             click_centres: true,
+            pixel_aligned_origin: false,
+            opaque: false,
             aspect: None,
             thumbnail: false,
+            thumbnail_width: None,
             moved: None,
             double_clicked: false,
             clicked: None,
@@ -331,6 +370,7 @@ impl PreviewPane<'_> {
             tint: None,
             overflow: (false, false),
             fixed: view.fixed,
+            sized: false,
         }
         .label(label)
     }
@@ -382,6 +422,22 @@ impl PreviewPane<'_> {
     pub fn fit_view(picture: Vec2, well: Vec2, range: &RangeInclusive<f32>) -> CanvasTransform {
         let scale = if picture.x > 0.0 && picture.y > 0.0 { (well.x / picture.x).min(well.y / picture.y) } else { 1.0 };
         CanvasTransform::new(scale.clamp(*range.start(), *range.end()), Vec2::ZERO)
+    }
+
+    fn fitted(&self, picture: Vec2, well: Vec2) -> CanvasTransform {
+        if self.fit_below_min_zoom {
+            Self::fit_view(picture, well, &(f32::MIN_POSITIVE..=*self.view.range.end()))
+        } else {
+            Self::fit_view(picture, well, &self.view.range)
+        }
+    }
+
+    fn wheel_zoom(&self, view: CanvasTransform, factor: f32, about: Vec2) -> CanvasTransform {
+        // Clamping to the interactive minimum from a smaller fit would zoom in.
+        if self.fit_below_min_zoom && factor < 1.0 && view.scale <= *self.view.range.start() {
+            return view;
+        }
+        Self::rescaled(view, view.scale * factor, &self.view.range, about)
     }
 
     /// The zoom levels inside `range`, ascending: its ends and the base levels between them.
@@ -438,7 +494,7 @@ impl PreviewPane<'_> {
     /// fitting, and the given one as it is where there is no picture.
     fn shown(&self, well: Vec2) -> CanvasTransform {
         let Some(texture) = self.picture() else { return self.view.transform };
-        let view = if self.view.fit { Self::fit_view(texture.size, well, &self.view.range) } else { self.view.transform };
+        let view = if self.view.fit { self.fitted(texture.size, well) } else { self.view.transform };
         Self::settled(view, texture.size, well)
     }
 }
@@ -453,7 +509,7 @@ impl Component for PreviewPane<'_> {
 
     fn style(cx: &StyleCx<'_>, key: PreviewPaneStyleKey) -> PreviewPaneStyle {
         PreviewPaneStyle {
-            metrics: if key.fixed {
+            metrics: if key.fixed || key.sized {
                 Metrics::new()
             } else {
                 // The width's floor is `measure`'s (`picture_width`), which a narrow room may take below the plot width.
@@ -465,7 +521,10 @@ impl Component for PreviewPane<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         if self.thumbnail {
-            let width = cx.tokens.size.thumb.sample.lg;
+            let width = self.thumbnail_width.filter(|w| w.is_finite() && *w > 0.0).map_or(cx.tokens.size.thumb.sample.lg, |width| {
+                let window = cx.ui.ctx().content_rect().size();
+                width.min(window.x * 0.45).min(window.y * 0.35 / THUMBNAIL_HEIGHT_IN_WIDTHS).max(0.0)
+            });
             return Vec2::new(width, width * THUMBNAIL_HEIGHT_IN_WIDTHS);
         }
         let least = cx.tokens.size.plot.width;
@@ -507,6 +566,10 @@ impl Component for PreviewPane<'_> {
         let Some(texture) = self.picture() else { return };
         let well = cx.rect;
         let shown = self.shown(well.size());
+        // The click results identify pixels in the picture as painted, including the device-pixel origin snap. Keep
+        // that display-only adjustment out of `self.view` and use the same transform as paint below.
+        let to_global = cx.core.ctx.layer_transform_to_global(cx.core.response.layer_id).unwrap_or(egui::emath::TSTransform::IDENTITY);
+        let (_, painted) = painted_picture(shown, well, texture.size, self.pixel_aligned_origin, cx.ctx.pixels_per_point(), to_global);
         let mut next = shown;
         // The second press of a double click returns to fit, as the other double-click readers detect it. The pane
         // reports a view only when the result differs from what it shows, so the press staying down changes nothing.
@@ -516,21 +579,26 @@ impl Component for PreviewPane<'_> {
                 next.offset += delta;
                 cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
                 if self.fixed && start.button == PointerButton::Primary && delta != Vec2::ZERO {
-                    self.pressed = Self::picture_point(pos, well, shown, texture.size);
+                    self.pressed = Self::picture_point(pos, well, painted, texture.size);
                 }
             }
+            PressPhase::DragStart { start, pos, .. } if !self.fixed => {
+                // The first drag phase carries the movement since the press; later Drag phases carry per-frame deltas.
+                next.offset += pos - start.origin;
+                cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
+            }
             PressPhase::DragStart { start, pos, .. } if self.fixed && start.button == PointerButton::Primary => {
-                self.pressed = Self::picture_point(pos, well, shown, texture.size);
+                self.pressed = Self::picture_point(pos, well, painted, texture.size);
             }
             PressPhase::Down { start, .. } if self.fixed && start.button == PointerButton::Primary => {
-                self.pressed = Self::picture_point(start.origin, well, shown, texture.size);
+                self.pressed = Self::picture_point(start.origin, well, painted, texture.size);
             }
             PressPhase::Down { start, .. } if start.clicks >= 2 && !self.fixed => {
                 refit = true;
                 self.double_clicked = true;
             }
             PressPhase::Release { start, pos, click: true, .. } if start.clicks < 2 => {
-                self.clicked = Self::picture_point(pos, well, shown, texture.size);
+                self.clicked = Self::picture_point(pos, well, painted, texture.size);
                 if self.click_centres {
                     next.offset += well.center() - pos;
                 }
@@ -567,18 +635,14 @@ impl Component for PreviewPane<'_> {
         if let Some(wheel) = cx.take_wheel() {
             if (wheel.zoom - 1.0).abs() > ZOOM_EPSILON {
                 let about = cx.hover_pos(WELL).map_or(Vec2::ZERO, |at| at - well.center());
-                next = Self::rescaled(next, next.scale * wheel.zoom, &self.view.range, about);
+                next = self.wheel_zoom(next, wheel.zoom, about);
             } else {
                 next.offset += wheel.scroll;
             }
         }
         let drawn = PreviewView { transform: shown, ..self.view.clone() };
         let after = if refit {
-            PreviewView {
-                transform: Self::settled(Self::fit_view(texture.size, well_size, &self.view.range), texture.size, well_size),
-                fit: true,
-                ..drawn.clone()
-            }
+            PreviewView { transform: Self::settled(self.fitted(texture.size, well_size), texture.size, well_size), fit: true, ..drawn.clone() }
         } else {
             let next = Self::settled(next, texture.size, well_size);
             if next == shown { drawn.clone() } else { PreviewView { transform: next, fit: false, ..drawn.clone() } }
@@ -593,11 +657,15 @@ impl Component for PreviewPane<'_> {
             match &self.state {
                 PreviewState::Ready(texture) => {
                     let view = self.shown(cx.rect.size());
+                    let to_global = cx.core.ctx.layer_transform_to_global(cx.core.response.layer_id).unwrap_or(egui::emath::TSTransform::IDENTITY);
+                    let (picture, painted) =
+                        painted_picture(view, cx.rect, texture.size, self.pixel_aligned_origin, painter.pixels_per_point(), to_global);
                     let size = texture.size * view.scale;
-                    let picture = Rect::from_center_size(cx.rect.center() + view.offset, size);
                     let visible = picture.intersect(inside);
                     if size.x > 0.0 && size.y > 0.0 && visible.width() > 0.0 && visible.height() > 0.0 {
-                        painter.checker(visible);
+                        if !self.opaque {
+                            painter.checker(visible);
+                        }
                         let uv = Rect::from_min_max(
                             pos2((visible.min.x - picture.min.x) / size.x, (visible.min.y - picture.min.y) / size.y),
                             pos2((visible.max.x - picture.min.x) / size.x, (visible.max.y - picture.min.y) / size.y),
@@ -613,11 +681,11 @@ impl Component for PreviewPane<'_> {
                         }
                     }
                     if let Some(PaneOverlay(overlay)) = self.overlay.take() {
-                        overlay(&painter, view, picture);
+                        overlay(&painter, painted, picture);
                     }
                 }
-                PreviewState::Pending(_) => painter.checker(inside),
-                PreviewState::Failed(_) => {}
+                PreviewState::Pending(_) if !self.opaque => painter.checker(inside),
+                PreviewState::Pending(_) | PreviewState::Failed(_) | PreviewState::Empty(_) => {}
             }
             inside
         };
@@ -635,6 +703,15 @@ impl Component for PreviewPane<'_> {
             PreviewState::Failed(message) => {
                 ui.child(MESSAGE, inside.shrink(gap), Text::new(message.clone()));
             }
+            // An empty well names itself at its centre, small and muted, as an empty view's note does.
+            PreviewState::Empty(placeholder) => {
+                let room = inside.shrink(gap);
+                let shown = ui.env.view().resolve(placeholder);
+                let role = crate::style::TypeRole::Caption;
+                let size = ui.draw().layout(&crate::primitives::TextRun::new(shown.as_str()).role(role), room.width()).size();
+                let at = Rect::from_center_size(room.center(), size.min(room.size()));
+                ui.child(MESSAGE, at, Text::new(placeholder.clone()).role(role).shade(Shade::Muted));
+            }
             PreviewState::Ready(_) => {}
         }
     }
@@ -650,6 +727,50 @@ impl Component for PreviewPane<'_> {
             pressed: self.pressed,
         }
     }
+}
+
+/// The picture's drawn bounds and transform. The well is the snap clip in both update and paint, so pointer
+/// results use exactly the origin the user sees.
+fn painted_picture(
+    view: CanvasTransform,
+    well: Rect,
+    picture_size: Vec2,
+    align: bool,
+    pixels_per_point: f32,
+    to_global: egui::emath::TSTransform,
+) -> (Rect, CanvasTransform) {
+    let size = picture_size * view.scale;
+    let mut picture = Rect::from_center_size(well.center() + view.offset, size);
+    if align {
+        // Layer transforms are applied by the painter after this component lays out its local geometry. Snap the
+        // final screen-space origin, then map it back so painting and pointer mapping share the same local transform.
+        let global_picture = to_global * picture;
+        let global_well = to_global * well;
+        picture = to_global.inverse() * align_picture_origin(global_picture, global_well, pixels_per_point);
+    }
+    let painted = CanvasTransform::new(view.scale, picture.center() - well.center());
+    (picture, painted)
+}
+
+/// Snaps the painted picture to the physical-pixel grid without changing the view transform. At a settled pan edge,
+/// bias the snap away from the clip edge so rounding cannot expose a background seam.
+fn align_picture_origin(picture: Rect, clip: Rect, pixels_per_point: f32) -> Rect {
+    let snap = |origin: f32, size: f32, min: f32, max: f32| {
+        let right = origin + size;
+        let nearest = (origin * pixels_per_point).round() / pixels_per_point;
+        if size > max - min && origin <= min && nearest > min {
+            // Rounding would newly uncover the leading edge; bias outwards only in that case.
+            (origin * pixels_per_point).floor() / pixels_per_point
+        } else if size > max - min && right >= max && nearest + size < max {
+            // Rounding would newly uncover the trailing edge; bias outwards only in that case.
+            (origin * pixels_per_point).ceil() / pixels_per_point
+        } else {
+            nearest
+        }
+    };
+    let origin =
+        egui::pos2(snap(picture.min.x, picture.width(), clip.min.x, clip.max.x), snap(picture.min.y, picture.height(), clip.min.y, clip.max.y));
+    Rect::from_min_size(origin, picture.size())
 }
 
 /// What a zoom row reports.
@@ -753,9 +874,17 @@ pub struct PanePager {
     pub next: bool,
     /// What the pager counts.
     pub unit: PagerUnit,
+    /// The automation keys of the previous and the next button; without them the buttons are unkeyed.
+    pub keys: Option<(Arc<str>, Arc<str>)>,
 }
 
 impl PanePager {
+    /// Gives the previous and the next button the automation keys `back` and `next`.
+    pub fn key_buttons(mut self, back: impl Into<Arc<str>>, next: impl Into<Arc<str>>) -> Self {
+        self.keys = Some((back.into(), next.into()));
+        self
+    }
+
     /// The caption: "Page {p} of {n}" or "Sheet {p} of {n}", or "No pages" or "No sheets" when `count` is 0.
     pub fn caption(&self, env: &Env) -> Label {
         self.caption_in(env, false)
@@ -797,11 +926,21 @@ impl PanePager {
         let caption = self.caption_in(&env, previewing);
         let mut step = None;
         Row::new().show(ui, |ui, _| {
-            let back = IconButton::new(IconId::new("chevron_left")).label(words.previous.clone()).enabled(self.back).show(ui);
+            let back = IconButton::new(IconId::new("chevron_left")).label(words.previous.clone()).enabled(self.back);
+            let back = match &self.keys {
+                Some((key, _)) => back.automation_key(key.clone()),
+                None => back,
+            }
+            .show(ui);
             // An empty pager has no position to report: its caption says so.
             let text = Text::new(caption.clone());
             if self.count > 0 { text.numeric(self.shown as f64) } else { text }.show(ui);
-            let next = IconButton::new(IconId::new("chevron_right")).label(words.next.clone()).enabled(self.next).show(ui);
+            let next = IconButton::new(IconId::new("chevron_right")).label(words.next.clone()).enabled(self.next);
+            let next = match &self.keys {
+                Some((_, key)) => next.automation_key(key.clone()),
+                None => next,
+            }
+            .show(ui);
             if crate::contract::clicked(&back) {
                 step = Some(PagerStep::Back);
             }

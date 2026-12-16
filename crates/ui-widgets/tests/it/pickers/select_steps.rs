@@ -2,7 +2,7 @@
 //! offers both steps, and a step forward lands on the first stop and a step back on the last.
 
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, Entry, Role, Show as _};
+use craft_ui::contract::{Bind, Entry, Props as _, Role, Show as _};
 use craft_ui::list::ThumbAspect;
 use craft_ui::pickers::Select;
 use craft_ui::testing::access::{Declared, focused_key};
@@ -166,4 +166,25 @@ fn an_unlisted_current_value_paints_and_reads_without_becoming_a_choice() {
     fixture.settle();
     assert_eq!(current.get(), 1, "End lands on the only choice");
     assert_eq!(fixture.tree().value_of(node), Some("Uniform"));
+}
+
+/// A select's tooltip is its description, as every control's is; a select without one describes its shown value.
+#[trial]
+fn a_select_with_a_tooltip_is_described_by_it_and_one_without_by_its_value() {
+    let description = |tooltip: Option<&'static str>| {
+        let mut fixture = Fixture::new(move |ui| {
+            let entries = [Entry::new(1u8, "One"), Entry::new(3u8, "Three")];
+            let select = Select::new("Pick", Bind::given(3u8), &entries);
+            let _ = match tooltip {
+                Some(tip) => select.tooltip(tip.to_owned()).show(ui),
+                None => select.show(ui),
+            };
+        });
+        fixture.settle();
+        let tree = fixture.tree();
+        let node = tree.with_role(Role::COMBO_BOX).into_iter().next().expect("the select");
+        tree.description_of(node).map(str::to_owned)
+    };
+    assert_eq!(description(Some("Set the count")).as_deref(), Some("Set the count"), "the tooltip describes it");
+    assert_eq!(description(None).as_deref(), Some("Three"), "without one, its value");
 }

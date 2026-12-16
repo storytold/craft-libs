@@ -16,6 +16,7 @@ pub mod chapters;
 mod codec;
 mod config_fields;
 mod demux;
+mod dolby_vision;
 mod error;
 mod mux;
 mod parameter_sets;
@@ -29,7 +30,8 @@ pub use codec::{
     HevcNalArray, MasteringDisplay, OpusConfig, PcmConfig, SampleEntry, TimecodeConfig, VideoParams, VpcConfig, parse_asc,
 };
 pub use config_fields::{avcc_length_size, dac3_layout, dec3_layout, esds_object_type, hvcc_length_size_and_tid};
-pub use demux::{Edit, Metadata, Mp4File, Sample, SampleGroup, Track, TrackKind, open};
+pub use demux::{Edit, Metadata, Mp4File, SECONDS_FROM_1904_TO_1970, Sample, SampleGroup, Track, TrackKind, open};
+pub use dolby_vision::DolbyVisionConfig;
 pub use error::{Error, Result};
 pub use mux::{Brand, FragmentedWriter, Mp4Writer, TrackConfig, WriteSample, WriterOptions};
 pub use parameter_sets::{AvcSps, HevcSps};
