@@ -14,6 +14,7 @@ craft_ui::words! {
         invalid_integer: template "textField.invalidInteger" = "Invalid numeric entry. An integer between {low} and {high} is required. Previous value inserted.";
         invalid_value: template "textField.invalidValue" = "Invalid numeric entry. A value between {low} and {high} is required. Previous value inserted.";
         invalid_number: template "textField.invalidNumber" = "Invalid numeric entry. A number between {low} and {high} is required. Previous value inserted.";
+        restored_number: template "textField.restoredNumber" = "Invalid numeric entry. A number between {low} and {high} is required. Restored last valid value.";
         range_end: template "textField.rangeEnd" = "{n} {unit}";
     }
 }

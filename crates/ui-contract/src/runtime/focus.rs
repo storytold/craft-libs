@@ -167,6 +167,9 @@ pub(crate) struct BeginIn {
     /// Where a dialog with the default first focus puts it on open (`RootEnv::dialog_focus`).
     pub(crate) dialog_focus: DialogFocus,
     pub(crate) frame: u64,
+    /// The egui roots of the last pass's stops whose layer lies behind egui's modal layer: an app's own modal area
+    /// (`egui::Modal`) set it, or a runtime modal did. Empty while no modal layer is set, and in a pass with no Tab move.
+    pub(crate) behind_modal: IdSet,
 }
 
 /// The row groups of one collection's visible rows in a pass: every one is a flat roving group of the same owner
@@ -237,6 +240,9 @@ pub(crate) struct State {
     /// Last pass's `docs`: a focus request made between passes resolves against the components that last showed.
     pub(super) last_docs: FastMap<DocKey, Id>,
     pub(super) revealed: Option<StopKey>,
+    /// The egui roots of the last pass's stops that lie behind egui's modal layer (`BeginIn::behind_modal`), as the
+    /// running pass's begin hook found them.
+    pub(super) behind_modal: IdSet,
     /// The stop a request of the running pass named before any pass registered it: it takes the focus when it
     /// registers later in the pass. A component asks for its own focus from `update`, and its stops register after.
     pub(super) awaited: Option<StopKey>,
@@ -1150,6 +1156,27 @@ pub fn request_first_in<R>(ctx: &Context, content: impl FnOnce() -> R) -> (R, bo
     (out, took)
 }
 
+/// The stops one run of a region registered in the running pass ([`stops_in`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RegionStops {
+    /// The first stop that Tab and a request reach, a text entry included: what [`request`] gives the focus to move it
+    /// into the region. `None` when the region registered no such stop (a disabled control).
+    pub first: Option<FocusTarget>,
+    /// Focus is on one of the region's stops.
+    pub focused: bool,
+}
+
+/// Runs `content` and reports the stops it registered in the running pass: the first one a request reaches, and
+/// whether focus is on one of them. A host that moves the focus into one of several regions by key (a form row's access
+/// key) shows each region through it and requests the chosen region's `first`.
+pub fn stops_in<R>(ctx: &Context, content: impl FnOnce() -> R) -> (R, RegionStops) {
+    let from = stop_count(ctx);
+    let out = content();
+    let to = stop_count(ctx);
+    (out, RegionStops { first: first_stop_in(ctx, from..to), focused: focus_in(ctx, from..to) })
+}
+
 /// Runs `content` and returns its result and the focus ring state. The state is `Some(ring)` if focus is on a stop
 /// `content` registered in this pass, with `ring` true when the ring shows. Otherwise, it is `None`.
 pub fn focus_in_run<R>(ctx: &Context, content: impl FnOnce() -> R) -> (R, Option<bool>) {
@@ -1505,14 +1532,18 @@ pub(crate) fn take_reveal(ctx: &Context) -> Option<StopKey> {
 
 /// The begin hook: applies a pending request and this pass's Tab and F6 moves, then classifies the press.
 pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach, dialog_focus: DialogFocus) {
+    let nav = crate::runtime::keys::take_nav(ctx);
+    // Only a Tab move reads which stops lie behind egui's modal layer.
+    let behind_modal = if nav.tabs.is_empty() { IdSet::default() } else { stops_behind_modal(ctx) };
     let input = BeginIn {
         focused: egui_focus::focused(ctx),
         press: press::press_at(ctx),
-        nav: crate::runtime::keys::take_nav(ctx),
+        nav,
         tab_all_controls,
         dialog_tab,
         dialog_focus,
         frame: crate::runtime::egui::pass::frame_nr(ctx, viewport(ctx)),
+        behind_modal,
     };
     let focused = input.focused;
     let (acts, announcements, host_focus) = with(ctx, |state| {
@@ -1538,6 +1569,19 @@ pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach,
     for text in announcements {
         crate::runtime::frame::announce(ctx, text);
     }
+}
+
+/// The egui roots of the last pass's stops (still the running ones: the begin hook rotates them) whose layer lies
+/// behind egui's modal layer, which egui keeps from the last pass until the running one sets it again.
+fn stops_behind_modal(ctx: &Context) -> IdSet {
+    if !crate::runtime::egui::areas::modal_layer_set(ctx) {
+        return IdSet::default();
+    }
+    let roots: Vec<Id> = with(ctx, |state| state.stops.iter().map(|rec| rec.stop.root).collect());
+    roots
+        .into_iter()
+        .filter(|root| ctx.read_response(*root).is_some_and(|response| crate::runtime::egui::areas::layer_behind_modal(ctx, response.layer_id)))
+        .collect()
 }
 
 /// Takes the focus `focused` off egui's press rule while it is on the app's document canvas, as the last pass declared

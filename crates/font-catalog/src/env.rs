@@ -97,10 +97,20 @@ impl FontEnv {
         }
     }
 
-    /// `path` (absolute, as on the real system) under [`FontEnv::root`].
+    /// `path` (absolute, as on the real system) under [`FontEnv::root`]. A `..` removes the part
+    /// before it without looking at the file system (links are not followed); a `..` at the top is
+    /// dropped, so the result stays under the root.
     pub(crate) fn rooted(&self, path: impl AsRef<Path>) -> PathBuf {
-        let path = path.as_ref();
-        let relative: PathBuf = path.components().filter(|c| matches!(c, std::path::Component::Normal(_))).collect();
+        let mut relative = PathBuf::new();
+        for part in path.as_ref().components() {
+            match part {
+                std::path::Component::Normal(name) => relative.push(name),
+                std::path::Component::ParentDir => {
+                    relative.pop();
+                }
+                _ => {}
+            }
+        }
         if self.root.as_os_str().is_empty() { Path::new("/").join(relative) } else { self.root.join(relative) }
     }
 

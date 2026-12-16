@@ -51,17 +51,30 @@ pub(super) fn presentation_duration(t: &WTrack, movie_ts: u32) -> u64 {
     if e.is_empty() { rescale(t.t.media_duration, t.cfg.timescale, movie_ts) } else { e.iter().map(|e| e.segment_duration).sum() }
 }
 
-pub(super) fn write_mvhd(b: &mut BoxBuf, timescale: u32, duration: u64, next_id: u32) {
-    let v1 = duration > u32::MAX as u64;
+/// Whether a header box needs version 1, whose times and duration have 64 bits.
+fn needs_v1(created: u64, duration: u64) -> bool {
+    created.max(duration) > u32::MAX as u64
+}
+
+/// The creation and modification times that start `mvhd`, `tkhd` and `mdhd`, both `created`.
+fn write_times(b: &mut BoxBuf, v1: bool, created: u64) {
+    for _ in 0..2 {
+        if v1 {
+            b.u64(created);
+        } else {
+            b.u32(created as u32);
+        }
+    }
+}
+
+pub(super) fn write_mvhd(b: &mut BoxBuf, timescale: u32, created: u64, duration: u64, next_id: u32) {
+    let v1 = needs_v1(created, duration);
     let m = b.start_full(b"mvhd", v1 as u8, 0);
+    write_times(b, v1, created);
     if v1 {
-        b.u64(0);
-        b.u64(0);
         b.u32(timescale);
         b.u64(duration);
     } else {
-        b.u32(0);
-        b.u32(0);
         b.u32(timescale);
         b.u32(duration as u32);
     }
@@ -76,21 +89,18 @@ pub(super) fn write_mvhd(b: &mut BoxBuf, timescale: u32, duration: u64, next_id:
     b.end(m);
 }
 
-pub(super) fn write_trak(b: &mut BoxBuf, t: &WTrack, movie_ts: u32, qt: bool, shift: u64, force_co64: bool) -> Result<()> {
+pub(super) fn write_trak(b: &mut BoxBuf, t: &WTrack, movie_ts: u32, created: u64, qt: bool, shift: u64, force_co64: bool) -> Result<()> {
     let trak = b.start(b"trak");
     let dur = presentation_duration(t, movie_ts);
-    let v1 = dur > u32::MAX as u64;
+    let v1 = needs_v1(created, dur);
     // a chapter track is in the movie but disabled: players list it as chapters, never show it
     let m = b.start_full(b"tkhd", v1 as u8, if t.handler == Handler::Text { 2 } else { 3 });
+    write_times(b, v1, created);
     if v1 {
-        b.u64(0);
-        b.u64(0);
         b.u32(t.id);
         b.u32(0);
         b.u64(dur);
     } else {
-        b.u32(0);
-        b.u32(0);
         b.u32(t.id);
         b.u32(0);
         b.u32(dur as u32);
@@ -147,16 +157,13 @@ pub(super) fn write_trak(b: &mut BoxBuf, t: &WTrack, movie_ts: u32, qt: bool, sh
         b.end(r);
     }
     let mdia = b.start(b"mdia");
-    let mv1 = t.t.media_duration > u32::MAX as u64;
+    let mv1 = needs_v1(created, t.t.media_duration);
     let m = b.start_full(b"mdhd", mv1 as u8, 0);
+    write_times(b, mv1, created);
     if mv1 {
-        b.u64(0);
-        b.u64(0);
         b.u32(t.cfg.timescale);
         b.u64(t.t.media_duration);
     } else {
-        b.u32(0);
-        b.u32(0);
         b.u32(t.cfg.timescale);
         b.u32(t.t.media_duration as u32);
     }

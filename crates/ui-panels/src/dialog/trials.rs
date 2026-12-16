@@ -3,8 +3,8 @@
 #![allow(clippy::panic, clippy::expect_used, reason = "trials assert by panicking")]
 
 use super::{
-    BlockingOverlay, ButtonPlace, Dialog, DialogHost, DialogResult, HostedUnsavedChangesDialog, PromptChoice, RecoveredDocument, RecoveryAnswer,
-    RecoveryDialog, StackDialog, StandardPrompt, UnsavedChangesDialog,
+    Alert, BlockingOverlay, ButtonPlace, Dialog, DialogHost, DialogResult, HostedAlert, HostedUnsavedChangesDialog, PromptChoice, RecoveredDocument,
+    RecoveryAnswer, RecoveryDialog, StackDialog, StandardPrompt, UnsavedChangesDialog,
 };
 use crate::buttons::Button;
 use crate::choice::Checkbox;
@@ -333,6 +333,34 @@ fn hosted<D: StackDialog>(dialog: D) -> (Rc<RefCell<DialogHost>>, Fixture) {
     host.borrow_mut().open(dialog);
     fixture.idle(30);
     (host, fixture)
+}
+
+#[trial]
+fn hosted_alert_can_keep_escape_without_taking_away_confirmation() {
+    for key in [Some(Key::Enter), Some(Key::Space), None] {
+        let alert = Alert::new("Import connection", "No device is available.").close_on_escape(false).show_close_button(false);
+        let (host, mut fixture) = hosted(HostedAlert::new(alert));
+        let ok = fixture.by_label("OK").expect("the acknowledgement is available");
+        assert!(fixture.by_label("Close").is_none(), "the alert has no title-bar close button");
+        assert_eq!(fixture.tree().focused_key(), ok.node);
+        for _ in 0..2 {
+            fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+            assert!(host.borrow().get::<HostedAlert>().is_some(), "Escape keeps the alert open");
+            assert!(host.borrow_mut().take::<HostedAlert>().is_none(), "Escape does not acknowledge the alert");
+            assert_eq!(fixture.tree().focused_key(), ok.node);
+        }
+        if let Some(key) = key {
+            fixture.key(key, Modifiers::NONE).idle(2);
+        } else {
+            fixture.click(&ok).idle(2);
+        }
+        assert!(matches!(host.borrow_mut().take::<HostedAlert>(), Some(DialogResult::Ok(()))));
+    }
+    let alert = Alert::new("Default alert", "The ordinary alert still closes on Escape.");
+    let (host, mut fixture) = hosted(HostedAlert::new(alert));
+    assert!(fixture.by_label("Close").is_some(), "the ordinary alert keeps its title-bar close button");
+    fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+    assert!(matches!(host.borrow_mut().take::<HostedAlert>(), Some(DialogResult::Ok(()))));
 }
 
 /// The choice a hosted `prompt` answers to `key`; Cancel when the host reports the dialog cancelled.

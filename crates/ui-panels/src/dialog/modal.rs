@@ -70,6 +70,9 @@ pub enum ButtonPlace {
 /// - Focus starts on the body's first text or number field, else on the default button, else nowhere.
 /// - A [`title_note`](Dialog::title_note) runs on after the title in muted text ("· 3 comments selected"), and is
 ///   dropped before the title elides.
+/// - A [`title_room`](Dialog::title_room) keeps room in the title row, left of the close action, for one control the
+///   body shows there through [`Dialog::title_slot`] (a preferences window's search field); its Tab stop comes
+///   before the close action's.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(container)]
 pub struct Dialog<'a> {
@@ -106,6 +109,12 @@ pub struct Dialog<'a> {
     /// A muted note after the title.
     #[prop(into)]
     title_note: Option<Label>,
+    /// Keeps room this many points wide in the title row, between the title and the close action, for one control
+    /// the body shows there through [`Dialog::title_slot`]. On a narrow row the title elides first. A dialog whose
+    /// title the OS title bar shows draws no title row and keeps no room: the body shows the control in its own flow
+    /// then. Zero keeps none.
+    #[prop(quantity = "points, the room's width")]
+    title_room: f32,
     /// An icon of the catalog before the title, in the accent ink (a lock before "Password required").
     #[prop]
     title_icon: Option<craft_behavior::IconId>,
@@ -156,6 +165,7 @@ impl<'a> Dialog<'a> {
             closable: true,
             place: ButtonPlace::Foot,
             title_note: None,
+            title_room: 0.0,
             title_icon: None,
             close_unchanged: false,
             closed: None,
@@ -170,9 +180,20 @@ impl<'a> Dialog<'a> {
     /// Changes the layer the dialog shows in, for the settings without a setter of their own: the size a resizable
     /// dialog has until the user resizes it (`Overlay::size`) and the least it may be resized to (`Overlay::min_size`).
     #[must_use]
-    pub fn overlay(mut self, change: impl FnOnce(Overlay) -> Overlay) -> Self {
+    pub fn overlay(self, change: impl FnOnce(Overlay) -> Overlay) -> Self {
         let footer = self.props.footer.is_some();
-        let change = |overlay| escape_rule(change(overlay), footer);
+        self.map_overlay(|overlay| escape_rule(change(overlay), footer))
+    }
+
+    /// Leaves this dialog open when it owns Escape.
+    pub(super) fn ignore_escape(self) -> Self {
+        self.map_overlay(|mut overlay| {
+            overlay.focus = overlay.focus.cancel(CancelRule::Ignore);
+            overlay
+        })
+    }
+
+    fn map_overlay(mut self, change: impl FnOnce(Overlay) -> Overlay) -> Self {
         self.props = match std::mem::take(&mut self.props.mount) {
             Mount::Layer(overlay) => self.props.mount(Mount::Layer(change(overlay))),
             Mount::Viewport { fallback, spec } => self.props.mount(Mount::Viewport { fallback: change(fallback), spec }),
@@ -401,6 +422,13 @@ impl<'a> Dialog<'a> {
         cx.memory::<Reported>().unchanged = !changed;
     }
 
+    /// The room the title row kept in this pass ([`Dialog::title_room`]), for the body to show its control in; `None`
+    /// when the row kept none, as under an OS title bar.
+    pub fn title_slot(cx: &mut BodyCx<'_>, ui: &Ui) -> Option<TitleSlot> {
+        let pass = ui.ctx().cumulative_pass_nr();
+        cx.memory::<KeptRoom>().0.filter(|kept| kept.pass == pass).map(|kept| kept.slot)
+    }
+
     /// The footer region: in the end region's column, in the body's slot, or across the foot.
     fn footer_region(&self) -> FooterRegion {
         match self.place {
@@ -609,14 +637,22 @@ impl Container for Dialog<'_> {
         if self.holds_outer_gesture() {
             outer::keep(ui.ctx(), cx);
         }
-        frame::header_in(
+        // The control in the title row's room is the body's, but its stop stands here, before the close action's.
+        let slot = ui.scope_id().with("title room");
+        if self.title_room > 0.0 {
+            crate::runtime::focus::reserve_slot(ui.ctx(), slot);
+        }
+        let room = frame::header_in(
             ui,
             cx,
             frame::close_action(self.closable && frame::close_button(ui.ctx())),
             self.title_note.as_ref(),
             self.title_icon.as_ref(),
             Some(self.props.pad),
+            self.title_room,
         );
+        let pass = ui.ctx().cumulative_pass_nr();
+        cx.memory::<KeptRoom>().0 = room.map(|rect| Kept { pass, slot: TitleSlot { rect, slot } });
         self.keep_window_draggable(ui);
     }
 
@@ -702,4 +738,41 @@ impl<'a> FooterHooks<'a> for Dialog<'a> {
 #[derive(Clone, Copy, Default)]
 struct Reported {
     unchanged: bool,
+}
+
+/// The room the title row kept for the body's control, and the pass it was kept in.
+#[derive(Clone, Copy, Default)]
+struct KeptRoom(Option<Kept>);
+
+#[derive(Clone, Copy)]
+struct Kept {
+    pass: u64,
+    slot: TitleSlot,
+}
+
+/// The room a dialog's title row keeps for one control of its body ([`Dialog::title_room`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TitleSlot {
+    rect: Rect,
+    slot: Id,
+}
+
+impl TitleSlot {
+    /// Where the room stands, in the dialog's layer space.
+    pub fn rect(&self) -> Rect {
+        self.rect
+    }
+
+    /// Runs `add` from the body with the room's rect, clipped to the room, for it to show its control there with
+    /// `show_at`, which takes no room in the body's flow. The control's focus stops take the place the title row
+    /// reserved for them, before the close action.
+    pub fn hold<R>(&self, ui: &mut Ui, add: impl FnOnce(&mut Ui, Rect) -> R) -> R {
+        let ctx = ui.ctx().clone();
+        let rect = self.rect;
+        let clip = ui.clip_rect();
+        ui.set_clip_rect(rect);
+        let out = crate::runtime::focus::fill_slot(&ctx, self.slot, || add(ui, rect));
+        ui.set_clip_rect(clip);
+        out
+    }
 }

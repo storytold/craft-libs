@@ -81,7 +81,9 @@ fn exercise(data: &[u8]) -> bool {
     let r = open(data);
     let ok = r.is_ok();
     if let Ok(f) = r {
+        let _ = f.read_creation_time(data);
         for (ti, t) in f.tracks.iter().enumerate() {
+            let _ = f.read_track_creation_time(data, t.id);
             let n = t.samples.len();
             for i in [0, n / 2, n.saturating_sub(1)] {
                 let _ = f.read_sample(data, ti, i);
