@@ -186,6 +186,10 @@ pub(crate) struct MarkSpace {
     pub clear: f32,
 }
 
+/// The most of the way to its nearest neighbouring mark a mark's snap reaches: a quarter, so half of every gap between
+/// two marks is free travel however close the marks stand.
+const SNAP_SHARE: f64 = 0.25;
+
 impl MarkSpace {
     pub fn new(cx: &StyleCx<'_>) -> Self {
         MarkSpace { label_gap: cx.tokens.space.gap.tight, snap: cx.tokens.size.handle.md, clear: cx.tokens.space.gap.tight }
@@ -325,14 +329,26 @@ impl Marks {
         }
     }
 
-    /// The marked value whose position along a track of `length` is within the snap distance of `position`.
+    /// The marked value whose position along a track of `length` is within the snap distance of `position`. A mark
+    /// reaches at most `SNAP_SHARE` of the way to its nearest neighbour, so marks set close together, as a short
+    /// fader's scale, leave room between them that a drag lands on freely.
     pub fn snapped(&self, scale: &Scale, length: f32, position: f64) -> Option<f64> {
-        self.values
+        let points: Vec<(f64, f64)> = self
+            .values
             .iter()
             .copied()
             .filter(|value| (scale.min..=scale.max).contains(value))
-            .map(|value| (value, (scale.position(value) - position).abs() * f64::from(length)))
-            .filter(|(_, distance)| *distance <= f64::from(self.space.snap))
+            .map(|value| (value, scale.position(value) * f64::from(length)))
+            .collect();
+        let pointer = position * f64::from(length);
+        points
+            .iter()
+            .filter_map(|&(value, at)| {
+                let gap = points.iter().map(|&(_, other)| (other - at).abs()).filter(|gap| *gap > 0.0).fold(f64::INFINITY, f64::min);
+                let reach = f64::from(self.space.snap).min(gap * SNAP_SHARE);
+                let distance = (at - pointer).abs();
+                (distance <= reach).then_some((value, distance))
+            })
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(value, _)| value)
     }
