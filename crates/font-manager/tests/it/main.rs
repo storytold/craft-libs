@@ -7,6 +7,7 @@ pub(crate) mod missing;
 pub(crate) mod panel;
 pub(crate) mod picker;
 pub(crate) mod properties;
+pub(crate) mod style_search;
 
 craft_ui::registry!();
 

@@ -654,6 +654,9 @@ pub struct FamilyRow {
     pub styles: usize,
     /// The row is in the Recent group at the top.
     pub recent: bool,
+    /// The family's faces a style search found, which the list shows in place of the family row; empty unless the
+    /// list searches styles ([`FontPicker::search_styles`]).
+    matched: rank::MatchedFaces,
 }
 
 /// The families `listing` would show, in list order: recents first (when the query is empty and no filter is on),
@@ -670,7 +673,7 @@ pub fn family_rows(
     language: &str,
 ) -> Vec<FamilyRow> {
     let (folder, collator) = (craft_i18n::Folder::new(language), craft_i18n::Collator::new(language));
-    let listing = rank::Listing { query, settings, filters, language, served: &[], sets };
+    let listing = rank::Listing { query, search_styles: false, settings, filters, language, served: &[], sets };
     rank::list(catalog, infos, &listing, &rank::Language { folder: &folder, collator: &collator }, true).0
 }
 
@@ -1094,6 +1097,12 @@ pub struct FontPicker<'a> {
     /// How the list is laid out: the library picker, or Word's plain font box.
     #[prop]
     kind: FontPickerKind,
+    /// A typed query also searches the style names: every word of it must occur in a face's "Family Style" name,
+    /// ignoring case and accents, and the list shows each matching face as a row of its own, named "Family Style",
+    /// with the faces of one family together and no disclosures. A pick reports the face's family as `picked` and its
+    /// style as `picked_style`, as a style row under an expanded family does. The list without a query is unchanged.
+    #[prop]
+    search_styles: bool,
     /// What a click on the closed field's name does.
     #[prop]
     name_click: NameClick,
@@ -1164,6 +1173,7 @@ impl<'a> FontPicker<'a> {
             properties: false,
             filter_layout: FilterLayout::default(),
             kind: FontPickerKind::default(),
+            search_styles: false,
             name_click: NameClick::default(),
             actions: &[],
             shown_as: None,
@@ -1416,7 +1426,7 @@ impl<'a> FontPicker<'a> {
         let infos = infos_of(&cx.response.ctx, cx.id, self.catalog);
         let (folder, collator) = (cx.env.folder(), cx.env.collator());
         let language = ui_language(&cx.env);
-        let listing = rank::Listing { query: "", settings, filters, language: &language, served: &[], sets: self.sets };
+        let listing = rank::Listing { query: "", search_styles: false, settings, filters, language: &language, served: &[], sets: self.sets };
         let (mut rows, _, pending) = rank::ui_list(self.catalog, &infos, &listing, &rank::Language { folder: &folder, collator: &collator }, cx);
         if pending {
             return None;

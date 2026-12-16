@@ -1,7 +1,8 @@
 //! The picker's popup: the preview banner, the filter toggles, the class column and the list of the host's rows and
 //! the family rows with the styles of the families opened in it. A family row reads, in reading order: its star, the disclosure of its styles
 //! (or the empty disclosure column), the name, the format badge and the sample in the family's face. A style row reads
-//! its style's name and the sample in that style's face.
+//! its style's name and the sample in that style's face. A picker that searches styles lists, for a typed query, each
+//! matching face as a flat row of its own named "Family Style", in place of its family's row.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -66,13 +67,14 @@ enum Gap {
 }
 
 /// One position of the list: a host group's heading, a host row (`at` in group `group`), a family, one style of an
-/// open family (with the family's shown name and the face its sample draws in), a gap, a heading of the `Plain` list,
-/// or one of the host's action rows.
+/// open family or a face a style search found (with the family's shown name, the row's name: the style's under an open
+/// family, "Family Style" for a face a search `found`, which lists flat in its family's place, and the face its sample
+/// draws in), a gap, a heading of the `Plain` list, or one of the host's action rows.
 enum Slot {
     HostHeading { group: usize, name: Label },
     Host { group: usize, at: usize, row: HostFontRow },
     Family { row: FamilyRow, open: bool },
-    Style { family: String, shown: String, style: String, face: Box<FaceInfo> },
+    Style { family: String, shown: String, style: String, name: String, found: bool, face: Box<FaceInfo> },
     Gap(Gap),
     Heading(Heading),
     Action(usize),
@@ -153,7 +155,7 @@ impl DisplayOrder<SlotKey> for Slots<'_> {
     }
 
     fn depth(&self, at: usize) -> usize {
-        usize::from(matches!(self.slots[at], Slot::Style { .. }))
+        usize::from(matches!(self.slots[at], Slot::Style { found: false, .. }))
     }
 
     /// A family with several styles. A recent row has none: the family is listed again below the gap.
@@ -179,7 +181,7 @@ impl DisplayOrder<SlotKey> for Slots<'_> {
             Slot::HostHeading { name, .. } => Some(Cow::Borrowed(name.as_str())),
             Slot::Host { row, .. } => Some(Cow::Borrowed(row.name.as_str())),
             Slot::Family { row, .. } => Some(Cow::Borrowed(row.shown.as_str())),
-            Slot::Style { style, .. } => Some(Cow::Borrowed(style.as_str())),
+            Slot::Style { name, .. } => Some(Cow::Borrowed(name.as_str())),
             Slot::Gap(_) | Slot::Heading(_) | Slot::Action(_) => None,
         }
     }
@@ -199,9 +201,9 @@ impl ItemSource<SlotKey> for Slots<'_> {
     }
 }
 
-/// The faces of the style rows of `family` opened in the list: the first face of each style name, without the hidden
-/// styles of a family with listed ones.
-fn style_faces(catalog: &Catalog, family: &str) -> Vec<FaceInfo> {
+/// The faces of the style rows of `family` opened in the list, and those a style search tries: the first face of each
+/// style name, without the hidden styles of a family with listed ones.
+pub(super) fn style_faces(catalog: &Catalog, family: &str) -> Vec<FaceInfo> {
     let mut styles = catalog.styles(family);
     if styles.iter().any(|face| !face.is_hidden()) {
         styles.retain(|face| !face.is_hidden());
@@ -213,8 +215,8 @@ fn style_faces(catalog: &Catalog, family: &str) -> Vec<FaceInfo> {
 
 /// The `shown` host rows (as `host_rows` lists them) by group, each under its group's heading, with a gap after each
 /// group that has rows; then the family rows with a gap after the recents (headings over the recents and the
-/// families under `layout.sections`), the styles of each expanded family under its row, and the action rows at the
-/// end.
+/// families under `layout.sections`), the styles of each expanded family under its row, the faces a style search
+/// found in place of their family's row, and the action rows at the end.
 fn slots(
     catalog: &Catalog,
     host: &[HostFontGroup<'_>],
@@ -257,6 +259,10 @@ fn slots(
         } else if at == recents && recents > 0 {
             slots.push(Slot::Gap(Gap::Recents));
         }
+        if !row.matched.is_empty() {
+            slots.extend(found_styles(&row));
+            continue;
+        }
         let open = !row.recent && row.styles > 1 && expanded.contains(&row.family);
         let (family, shown) = (row.family.clone(), row.shown.clone());
         slots.push(Slot::Family { row, open });
@@ -265,6 +271,8 @@ fn slots(
                 family: family.clone(),
                 shown: shown.clone(),
                 style: face.style.clone(),
+                name: face.style.clone(),
+                found: false,
                 face: Box::new(face),
             }));
         }
@@ -273,6 +281,18 @@ fn slots(
         slots.extend((0..layout.actions).map(Slot::Action));
     }
     slots
+}
+
+/// The rows of the faces a style search found in `row`'s family, each named "Family Style" by the family's shown name.
+fn found_styles(row: &FamilyRow) -> impl Iterator<Item = Slot> + '_ {
+    row.matched.faces().iter().map(|face| Slot::Style {
+        family: row.family.clone(),
+        shown: row.shown.clone(),
+        style: face.style.clone(),
+        name: format!("{} {}", row.shown, face.style),
+        found: true,
+        face: Box::new(face.clone()),
+    })
 }
 
 fn class_label(class: FontClass, words: &FontPickerWords) -> Label {
@@ -1018,7 +1038,15 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let infos = infos_of(&cx.response.ctx, cx.id, catalog);
     let language_code = ui_language(&cx.env);
     let (folder, collator) = (cx.env.folder(), cx.env.collator());
-    let listing = Listing { query: &query, settings: settings.as_ref(), filters: &narrowing, language: &language_code, served: picker.served, sets };
+    let listing = Listing {
+        query: &query,
+        search_styles: picker.search_styles,
+        settings: settings.as_ref(),
+        filters: &narrowing,
+        language: &language_code,
+        served: picker.served,
+        sets,
+    };
     let open = popup.is_open(cx);
     // A closed popup lists with the reads already held, so a bound property filter starts no reads for a list nobody
     // sees, and a fading popup keeps its rows.
@@ -1141,8 +1169,9 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                             Slot::Heading(Heading::Recent) => ListRow::new(words.recently_used.clone()).section_heading(),
                             Slot::Heading(Heading::All) => ListRow::new(words.all_fonts.clone()).section_heading(),
                             Slot::Action(at) => ListRow::new(actions[*at].clone()).option().depth(0),
-                            Slot::Style { family, shown, style, face } => {
-                                let line = ListRow::new(style.clone()).cells(item.cells()).in_label_column().option().depth(1).check(false);
+                            Slot::Style { family, shown, style, name, found, face } => {
+                                let line =
+                                    ListRow::new(name.clone()).cells(item.cells()).in_label_column().option().depth(usize::from(!found)).check(false);
                                 if size == ThumbSize::None {
                                     return line;
                                 }
