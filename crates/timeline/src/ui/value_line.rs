@@ -381,8 +381,9 @@ impl<'a> ValueLine<'a> {
     /// when the view zooms in. A host that names no time shows them at every zoom.
     fn keys_fit(&self, axis: &TimeAxis, look: &ValueLineLook) -> bool {
         let Some(cover) = self.info.key_cover else { return true };
-        let points_per_second = axis.x_of(Tick::from_seconds_f64(1.0), 0.0) - axis.x_of(Tick::ZERO, 0.0);
-        points_per_second * cover >= look.glyph
+        // The zoom itself, not a difference of two screen x's: those are rounded to `f32` apart, so their difference
+        // would change with the pan.
+        axis.view.points_per_second * f64::from(cover) >= f64::from(look.glyph)
     }
 
     /// Whether a key's glyph shows in the band.
