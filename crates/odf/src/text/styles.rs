@@ -1697,7 +1697,7 @@ impl Styles {
                 let align = chain.iter().find_map(|(_, s)| s.align);
                 let keep_next = chain.iter().find_map(|(_, s)| s.keep_next).unwrap_or(false);
                 let contextual = chain.iter().find_map(|(_, s)| s.contextual);
-                let number_lines = self.chain_number_lines(name).or_else(|| self.parentless_number_lines(name));
+                let number_lines = self.chain_number_lines(name).or_else(|| self.against(name, self.document_number_lines()));
                 (kind, ParaLook { kind, align, keep_next, fmt, spacing, contextual, number_lines, ..Default::default() })
             })
             .collect()
@@ -1740,15 +1740,32 @@ impl Styles {
         if self.ends_parentless(name) { self.default_number_lines } else { self.stated_number_lines() }
     }
 
-    /// Whether style `name`'s lines are numbered, its chain saying or else inheriting.
+    /// Whether style `name`'s lines are numbered in the file: the first `text:number-lines` over
+    /// its whole chain (Standard and Standard's parents included), else what the chain inherits.
     fn effective_number_lines(&self, name: &str) -> bool {
-        self.chain_number_lines(name).or_else(|| self.inherited_number_lines(name)).unwrap_or(true)
+        self.chain(name).iter().find_map(|(_, s)| s.number_lines).or_else(|| self.inherited_number_lines(name)).unwrap_or(true)
     }
 
-    /// `text:number-lines` a style whose chain says none must state to keep the default style's
-    /// against the document's (Standard's): for a chain with no parent, where the two differ.
-    fn parentless_number_lines(&self, name: &str) -> Option<bool> {
-        (self.ends_parentless(name) && self.stated_number_lines() != self.default_number_lines).then(|| self.default_number_lines.unwrap_or(true))
+    /// Whether the document numbers a paragraph whose styles say nothing (Standard's, else the
+    /// default style's): what the model's paragraph default holds.
+    fn document_number_lines(&self) -> bool {
+        self.stated_number_lines().unwrap_or(true)
+    }
+
+    /// Whether the model numbers a paragraph of kind `kind` that states nothing itself: as the
+    /// style the kind's look comes from, else as the document.
+    fn kind_number_lines(&self, kind: Kind) -> bool {
+        match self.kind_choices().iter().find(|(k, _)| *k == kind) {
+            Some((_, chosen)) if kind != Kind::Normal => self.effective_number_lines(chosen),
+            _ => self.document_number_lines(),
+        }
+    }
+
+    /// `text:number-lines` style `name` must state so the model, which would otherwise give it
+    /// `model`, numbers it as the file does; `None` where the two agree.
+    fn against(&self, name: &str, model: bool) -> Option<bool> {
+        let file = self.effective_number_lines(name);
+        (file != model).then_some(file)
     }
 
     /// The custom style `odt` names (a common paragraph style other than Standard and the
@@ -1836,24 +1853,18 @@ impl Styles {
                 fmt.extra.get_or_insert_with(Default::default).lang_bidi = Some(l);
             }
         }
-        // And whether its lines are numbered, when Standard (the document's, as read) says
-        // otherwise than the default style.
-        let mut number_lines = s.number_lines;
-        if s.parent.is_none() && number_lines.is_none() && self.stated_number_lines() != self.default_number_lines {
-            number_lines = Some(self.default_number_lines.unwrap_or(true));
-        }
-        // A parent shown as a kind but not the style the kind's look comes from (a second
-        // Heading 1): the style keeps that parent's numbering where the kind's differs.
-        if number_lines.is_none()
-            && let Parent::Kind(k) = &parent
-            && let Some(p) = s.parent.as_deref()
-            && let Some((_, chosen)) = self.kind_choices().iter().find(|(c, n)| c == k && n.as_str() != p)
-        {
-            let theirs = self.effective_number_lines(p);
-            if theirs != self.effective_number_lines(chosen) {
-                number_lines = Some(theirs);
-            }
-        }
+        // And whether its lines are numbered: its own value, else the file's where the parent
+        // it has in the model (the document's defaults, a kind's style or a custom style, each
+        // numbered as in the file) would say otherwise: a style with no parent inherits the
+        // default style, not Standard; one under a second Heading 1 that heading's.
+        let number_lines = s.number_lines.or_else(|| {
+            let model = match &parent {
+                Parent::Normal => self.document_number_lines(),
+                Parent::Kind(k) => self.kind_number_lines(*k),
+                Parent::Named(p) => self.effective_number_lines(p),
+            };
+            self.against(odt, model)
+        });
         let look = ParaLook {
             align: s.align,
             keep_next: s.keep_next == Some(true),
@@ -1931,25 +1942,21 @@ impl Styles {
         let borders = own().find_map(|(_, s)| s.para_borders).filter(|b| b.takes_room());
         let shading = own().find_map(|(_, s)| s.para_shading).flatten();
         let contextual = own().find_map(|(_, s)| s.contextual);
-        let mut number_lines = own().find_map(|(_, s)| s.number_lines);
-        // Of two styles shown as one kind (two Heading 1s), the kind's look is one's: the other
-        // keeps its own numbering where it differs.
-        if number_lines.is_none()
-            && named.is_none()
-            && outline.is_none()
-            && let Some((n, _)) = chain.get(kind_at)
-            && let Some((_, chosen)) = self.kind_choices().iter().find(|(k, c)| *k == kind && c.as_str() != *n)
-        {
-            let mine = self.effective_number_lines(n);
-            if mine != self.effective_number_lines(chosen) {
-                number_lines = Some(mine);
-            }
-        }
-        // A chain with no kind's or custom style and no parent inherits the default style's
-        // numbering, not Standard's (the document's).
-        if number_lines.is_none() && named.is_none() && outline.is_none() && kind_at == chain.len() {
-            number_lines = self.parentless_number_lines(name);
-        }
+        // Whether its lines are numbered: as the file numbers them over the whole chain, stated
+        // on the paragraph where the style it has in the model (its custom style, its kind's,
+        // or the document's defaults) would say otherwise. A chain with no parent inherits the
+        // default style, not Standard; a second Heading 1 or an outline level keeps its own
+        // numbering against the kind's; Standard's own value holds over its parent's.
+        let model = match named.as_deref() {
+            Some(n) if self.is_named(n) => self.effective_number_lines(n),
+            Some(_) => self.document_number_lines(),
+            None => self.kind_number_lines(kind),
+        };
+        let file = self.effective_number_lines(name);
+        let number_lines = match own().find_map(|(_, s)| s.number_lines) {
+            Some(stated) if stated == file => Some(stated),
+            _ => (file != model).then_some(file),
+        };
         let rtl = own().find_map(|(_, s)| s.rtl);
         let drop_cap = own().find_map(|(_, s)| s.drop_cap);
         let keep_lines = own().find_map(|(_, s)| s.keep_lines);

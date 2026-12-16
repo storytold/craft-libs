@@ -226,3 +226,45 @@ fn standard_takes_the_numbering_of_a_parent_it_names() {
     assert_eq!(excluded(&d), [true, true], "Standard's exclusion comes from its parent");
     assert_eq!(excluded(&import(&export(&d).unwrap()).unwrap()), [true, true], "and survives a save");
 }
+
+#[test]
+fn an_automatic_style_under_standard_keeps_its_exclusion_over_the_default_style() {
+    let named = r#"<style:default-style style:family="paragraph"><style:paragraph-properties text:number-lines="true"/></style:default-style><style:style style:name="Standard" style:family="paragraph" style:class="text"><style:paragraph-properties text:number-lines="false"/></style:style>"#;
+    let auto = r#"<style:style style:name="P1" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties fo:text-align="center"/></style:style>"#;
+    let d = open(auto, named, r#"<text:p>Plain</text:p><text:p text:style-name="P1">Centred</text:p>"#);
+    assert_eq!(excluded(&d), [true, true], "P1 inherits Standard's exclusion, not the default style's numbering");
+    assert_eq!(excluded(&import(&export(&d).unwrap()).unwrap()), [true, true], "and survives a save");
+    assert_eq!(excluded(&import(&export_model(&d).unwrap()).unwrap()), [true, true], "and one written from the model");
+}
+
+#[test]
+fn a_heading_under_standard_keeps_standards_exclusion_when_standard_has_a_parentless_parent() {
+    let named = r#"<style:default-style style:family="paragraph"><style:paragraph-properties text:number-lines="true"/></style:default-style><style:style style:name="Base" style:family="paragraph"><style:paragraph-properties fo:text-align="start"/></style:style><style:style style:name="Standard" style:family="paragraph" style:parent-style-name="Base" style:class="text"><style:paragraph-properties text:number-lines="false"/></style:style><style:style style:name="Heading_20_1" style:display-name="Heading 1" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties fo:text-align="center"/></style:style>"#;
+    let body = r#"<text:p>Plain</text:p><text:h text:style-name="Heading_20_1" text:outline-level="1">Heading</text:h>"#;
+    let d = open("", named, body);
+    assert_eq!(excluded(&d), [true, true], "the heading inherits Standard's exclusion through its parent");
+    assert_eq!(excluded(&import(&export(&d).unwrap()).unwrap()), [true, true], "and survives a save");
+    assert_eq!(excluded(&import(&export_model(&d).unwrap()).unwrap()), [true, true], "and one written from the model");
+}
+
+#[test]
+fn standards_exclusion_holds_over_a_numbered_parent_style() {
+    let named = r#"<style:style style:name="Base" style:family="paragraph"><style:paragraph-properties text:number-lines="true"/></style:style><style:style style:name="Standard" style:family="paragraph" style:parent-style-name="Base" style:class="text"><style:paragraph-properties text:number-lines="false"/></style:style>"#;
+    let auto = r#"<style:style style:name="P1" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties fo:text-align="center"/></style:style>"#;
+    let body = r#"<text:p text:style-name="Base">Base</text:p><text:p text:style-name="Standard">Standard</text:p><text:p text:style-name="P1">Centred</text:p>"#;
+    let d = open(auto, named, body);
+    assert_eq!(excluded(&d), [false, true, true], "Standard's own exclusion wins over Base's numbering");
+    assert_eq!(excluded(&import(&export(&d).unwrap()).unwrap()), [false, true, true], "and survives a save");
+    assert_eq!(excluded(&import(&export_model(&d).unwrap()).unwrap()), [false, true, true], "and one written from the model");
+}
+
+#[test]
+fn an_outline_level_heading_keeps_its_own_numbering_over_the_heading_style() {
+    let named = r#"<style:default-style style:family="paragraph"><style:paragraph-properties text:number-lines="true"/></style:default-style><style:style style:name="Heading_20_1" style:display-name="Heading 1" style:family="paragraph"><style:paragraph-properties text:number-lines="false"/></style:style>"#;
+    let auto = r#"<style:style style:name="P1" style:family="paragraph" style:default-outline-level="1"><style:paragraph-properties fo:text-align="center"/></style:style>"#;
+    let body = r#"<text:p>Plain</text:p><text:p text:style-name="Heading_20_1">Skipped</text:p><text:p text:style-name="P1">Outline</text:p>"#;
+    let d = open(auto, named, body);
+    assert_eq!(excluded(&d), [false, true, false], "P1 takes the default style's numbering, not Heading 1's exclusion");
+    assert_eq!(excluded(&import(&export(&d).unwrap()).unwrap()), [false, true, false], "and survives a save");
+    assert_eq!(excluded(&import(&export_model(&d).unwrap()).unwrap()), [false, true, false], "and one written from the model");
+}
