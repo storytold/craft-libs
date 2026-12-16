@@ -3639,6 +3639,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-objects"
+version = "0.1.0"
+dependencies = [
+ "craft-document-bundle",
+ "craft-geom",
+ "kurbo",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "craft-odf"
 version = "0.1.0"
 dependencies = [

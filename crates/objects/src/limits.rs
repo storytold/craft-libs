@@ -1,0 +1,61 @@
+//! The bounds a decode checks, so a hostile or broken payload fails instead of exhausting memory.
+
+pub use craft_document_bundle::ReadLimits;
+
+/// Payload limits checked while decoding. Over a limit, decoding fails with
+/// [`crate::Error::Limit`], and a paste falls through to the next flavour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// Most nodes, counting every node in the payload, fallback nodes included.
+    pub nodes: usize,
+    /// Most groups and fallbacks a node may sit inside. A top-level node has depth 0.
+    pub depth: usize,
+    /// Most anchors, over every path and clipping path.
+    pub anchors: usize,
+    /// Most embedded files.
+    pub assets: usize,
+    /// The bundle's limits on JSON size, asset size and total expansion.
+    pub bundle: ReadLimits,
+}
+
+impl Limits {
+    /// The format's limits. The JSON limit admits a payload at the anchor limit (about 60 bytes
+    /// per anchor, with room to spare).
+    pub const DEFAULT: Self = Self {
+        nodes: 1_000_000,
+        depth: 64,
+        anchors: 10_000_000,
+        assets: 10_000,
+        bundle: ReadLimits { json_bytes: 1 << 30, compressed_asset_bytes: 1 << 30, expansion_bytes: 4 << 30 },
+    };
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// Which of the [`Limits`] a payload went over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Limit {
+    /// [`Limits::nodes`].
+    Nodes,
+    /// [`Limits::depth`].
+    Depth,
+    /// [`Limits::anchors`].
+    Anchors,
+    /// [`Limits::assets`].
+    Assets,
+}
+
+impl std::fmt::Display for Limit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Nodes => "node",
+            Self::Depth => "nesting depth",
+            Self::Anchors => "anchor",
+            Self::Assets => "asset",
+        })
+    }
+}

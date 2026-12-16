@@ -4,6 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-objects: the Craft-to-Craft clipboard payload, version 1.0
+
+- A crate for the `application/x-craft-objects-v1` payload: groups (with clip, isolate and knockout), paths with
+  ordered fills and strokes, images with their bytes embedded, RGB, CMYK, gray, Lab and spot colours with profiles,
+  solid and gradient paints, swatches and fonts by value, and a fallback of simpler nodes or a rendered PNG per node.
+- `bundle::encode` writes a deterministic ZIP bundle through craft-document-bundle with each distinct asset once;
+  `bundle::decode` reads one within `Limits` (nodes, nesting depth, anchors, assets and the bundle's size limits) and
+  refuses unresolved references, duplicate node ids and colours with the wrong component count.
+- A later minor version decodes: unknown fields are skipped, and unknown node kinds and enum values land in their
+  `Unknown` variants. `Report` lists the features a paste dropped.
+- `fixtures` has sample payloads, and `fixtures/v1.0-sample.craftobjects` is the version 1.0 sample a test decodes.
+
 ### craft-develop: a Highlights/Shadows detail radius that follows a wide source's pixel scale
 
 - New `local::base_detail_radius_capped(px_per_long, short_over_long)` and `local::BASE_DETAIL_ASPECT_MAX` (1.5):
