@@ -116,6 +116,37 @@ pub enum TabCloseLook {
     Glyph,
 }
 
+/// How compact panel tabs size their height. An app may set this at its root or around a dock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum PanelTabSizing {
+    /// Keep the density preset's panel header height.
+    #[default]
+    Fixed,
+    /// Fit the resolved label and any glyphs with a gap of vertical room, keeping at least a control's target height.
+    /// Comfortable and large tabs retain their usual heights.
+    FitLabel,
+}
+
+impl PanelTabSizing {
+    /// Whether panel tabs fit their label at `density`: only [`FitLabel`](Self::FitLabel) in the compact density.
+    /// A dock's header follows the tabs it holds by the same rule.
+    pub fn fits(self, density: craft_theme::Size) -> bool {
+        self == Self::FitLabel && density == craft_theme::Size::Compact
+    }
+
+    /// The height a panel tab with a one-line label has under this sizing in `cx`: the label as the live fonts lay it
+    /// out, with a gap of vertical room, and at least a control's height. `None` where tabs keep the density preset's
+    /// header height. A dock's strip is this high.
+    pub fn fitted_height(cx: &crate::style::StyleCx<'_>) -> Option<f32> {
+        cx.env::<Self>().fits(cx.density()).then(|| {
+            let label = cx.text_height(craft_theme::TypeRole::Label, "Ag");
+            cx.tokens.size.control.md.max(label + cx.tokens.space.gap.item)
+        })
+    }
+}
+
 /// The look of panel tabs ([`TabKind::Panel`]): a strip's choice ([`TabStrip::panel_look`](super::TabStrip)), which a
 /// dock makes for its groups' tabs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]

@@ -2506,3 +2506,124 @@ fn large_text_tabs_have_bigger_labels_and_a_wider_gap() {
     assert!(large_gap > gap, "the large tabs stand further apart: {large_gap} against {gap}");
     assert!(large_width > width, "the large labels are set larger or stronger: {large_width} against {width}");
 }
+
+/// Compact panel tabs follow the rendered label while retaining a usable target. Other tab kinds and defaults stay put.
+#[trial]
+fn compact_panel_tabs_fit_the_live_label() {
+    use craft_theme::{Size, TextSize};
+    use craft_ui::tabs::PanelTabSizing;
+    use craft_ui::testing::access::focused_key;
+
+    let measure = |density: Size, text: TextSize, fit: bool, large: bool, scale: f32| {
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1];
+            let source = keyed(&keys, |key: &usize| *key);
+            let panels = TabStrip::new("Panels").kind(TabKind::Panel).shown(0);
+            let panels = if large { panels.large() } else { panels };
+            let _ = panels.show_items(ui, &source, &mut |key, _| Tab::new(["Layers", "Channels"][*key]));
+            let _ = TabStrip::new("Documents")
+                .kind(TabKind::Document)
+                .shown(0)
+                .show_items(ui, &source, &mut |key, _| Tab::new(["Document", "Other document"][*key]));
+        });
+        fixture.density(density).text_size(text).pixels_per_point(scale);
+        if fit {
+            fixture.root_value(PanelTabSizing::FitLabel);
+        }
+        fixture.room(egui::vec2(700.0, 180.0)).settle();
+        let panel = fixture.by_label("Layers").expect("the panel tab");
+        let rect = panel.rect;
+        let document = fixture.by_label("Document").expect("the document tab").rect;
+        let ink = fixture
+            .frame_shapes()
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Text(text) if text.galley.text() == "Layers" => Some(text.visual_bounding_rect()),
+                _ => None,
+            })
+            .expect("the panel label is painted");
+        assert!(rect.expand(0.5).contains_rect(ink), "the label stays within the tab: {rect:?}, {ink:?}");
+        fixture.key(Key::Tab, Modifiers::NONE);
+        fixture.idle(2);
+        assert_eq!(focused_key(fixture.tree()), fixture.by_label("Layers").expect("the shown tab").node, "the shown tab takes keyboard focus");
+        (rect.height(), document.height())
+    };
+
+    let (fixed, document) = measure(Size::Compact, TextSize::Small, false, false, 1.2);
+    let (small, fit_document) = measure(Size::Compact, TextSize::Small, true, false, 1.2);
+    let (large_text, _) = measure(Size::Compact, TextSize::Large, true, false, 1.2);
+    assert!(small < fixed, "compact fitting removes unused height: {small} vs {fixed}");
+    assert!(small >= 24.0, "the tab retains a control-sized target: {small}");
+    assert!(large_text > small, "larger text gets more room: {large_text} vs {small}");
+    assert_eq!(document, fit_document, "document tabs keep their height");
+
+    let (comfortable, _) = measure(Size::Comfortable, TextSize::Small, false, false, 2.0);
+    let (fit_comfortable, _) = measure(Size::Comfortable, TextSize::Small, true, false, 2.0);
+    assert_eq!(comfortable, fit_comfortable, "comfortable tabs retain their height");
+    let (large, _) = measure(Size::Compact, TextSize::Small, false, true, 1.0);
+    let (fit_large, _) = measure(Size::Compact, TextSize::Small, true, true, 1.0);
+    assert_eq!(large, fit_large, "large tabs retain their height");
+}
+
+/// Changing the host's resolved font scale changes opted-in panel height without a second scale input.
+#[trial]
+fn compact_panel_tabs_follow_changed_font_definitions() {
+    use craft_theme::{Size, TextSize};
+    use craft_ui::tabs::PanelTabSizing;
+
+    let mut fixture = Fixture::new(|ui| {
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = TabStrip::new("Panels").kind(TabKind::Panel).shown(0).show_items(ui, &source, &mut |_, _| Tab::new("Layers"));
+    });
+    fixture.density(Size::Compact).text_size(TextSize::Small).pixels_per_point(1.2);
+    fixture.root_value(PanelTabSizing::FitLabel);
+    fixture.room(egui::vec2(700.0, 180.0)).settle();
+    let before = fixture.by_label("Layers").expect("the panel tab").rect.height();
+    let original = fixture.ctx().fonts(|fonts| fonts.definitions().clone());
+    let mut enlarged = original.clone();
+    for data in enlarged.font_data.values_mut() {
+        std::sync::Arc::make_mut(data).tweak.scale *= 1.8;
+    }
+    fixture.ctx().set_fonts(enlarged);
+    fixture.settle();
+    let rect = fixture.by_label("Layers").expect("the resized panel tab").rect;
+    let ink = fixture
+        .frame_shapes()
+        .iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Text(text) if text.galley.text() == "Layers" => Some(text.visual_bounding_rect()),
+            _ => None,
+        })
+        .expect("the resized label is painted");
+    assert!(rect.height() > before, "the live font grows the target: {rect:?}, before {before}");
+    assert!(rect.expand(0.5).contains_rect(ink), "the larger label stays inside the tab: {rect:?}, {ink:?}");
+    fixture.ctx().set_fonts(original);
+    fixture.settle();
+    assert_eq!(fixture.by_label("Layers").expect("the restored panel tab").rect.height(), before);
+}
+
+/// A strip keeps the tallest remaining tab when individual tabs leave the large form.
+#[trial]
+fn replacing_tab_heights_keeps_the_tallest_current_tab() {
+    let large = Rc::new(Cell::new(0b011_u8));
+    let current = large.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = TabStrip::new("Panels").kind(TabKind::Panel).shown(0).show_items(ui, &source, &mut |key, _| {
+            let tab = Tab::new(["Layers", "Channels", "Paths"][*key]);
+            if current.get() & (1 << *key) != 0 { tab.large() } else { tab }
+        });
+    });
+    fixture.density(craft_theme::Size::Compact).root_value(craft_ui::tabs::PanelTabSizing::FitLabel);
+    fixture.room(egui::vec2(700.0, 180.0)).settle();
+    let height = |fixture: &Fixture| tab_rect(fixture.tree(), "Layers").height();
+    let tall = height(&fixture);
+    large.set(0b010);
+    fixture.idle(1);
+    assert_eq!(height(&fixture), tall, "the other large tab still sets the strip height");
+    large.set(0);
+    fixture.idle(1);
+    assert!(height(&fixture) < tall, "the strip shrinks after the last large tab changes");
+}

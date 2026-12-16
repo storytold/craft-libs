@@ -25,7 +25,7 @@ use crate::runtime::layout_memory;
 use crate::runtime::memory::{Remember as _, sub};
 use crate::sections::FooterBar;
 use crate::style::{ComponentStyle, Corners, FocusLook, GlyphRole, RuleLook, RuleWidth, StyleColor, StyleCx, SurfaceKind, TypeRole};
-use crate::tabs::{PanelTabLook, Tab, TabKind, TabStrip, TornOff};
+use crate::tabs::{PanelTabLook, PanelTabSizing, Tab, TabKind, TabStrip, TornOff};
 use craft_behavior::{CursorIcon, CursorPriority, DockSide, IconId, Metrics, PartKey, PressPhase, Sense, keyed};
 use craft_theme::{ControlSize, Tokens};
 use egui::{Id, Pos2, Rect, Response, Ui, Vec2};
@@ -278,6 +278,11 @@ struct ShowHidden(bool);
 #[derive(Clone, Copy, Default)]
 struct MenuAsked(Option<Pos2>);
 
+/// The header height of the group's last pass while its tabs fit their labels (`Reported::header`), which the next
+/// `update` takes for its strip: the group's `update` runs before its header does.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct HeaderHeight(Option<f32>);
+
 /// Asks the group `group` (its component id, from the dock's group registry) to open its panel menu at `at`: the group
 /// reads it in this pass if it has not run yet, else in the next (`open_panel_menu`).
 pub(super) fn ask_menu(ctx: &egui::Context, group: Id, at: Pos2) {
@@ -398,6 +403,9 @@ struct Reported {
     empty_drag: bool,
     tabs: Vec<(PanelKey, Rect, Id)>,
     overflow: Option<(Rect, Id)>,
+    /// The header's height this pass, set only while the tabs fit their labels ([`PanelTabSizing`]): the strip's height
+    /// the group lays out by in place of the panel header token.
+    header: Option<f32>,
 }
 
 /// A group of panels: a header of tab strip and panel menu button, dragged by its empty part, over the active panel's
@@ -802,7 +810,8 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         }
         ui.draw().surface(cx.rect, SurfaceKind::Frame, Corners::None);
         if self.current && !self.minimized {
-            let body = Rect::from_min_max(Pos2::new(cx.rect.left(), cx.rect.top() + cx.style.header), cx.rect.max);
+            let header = if self.titled { cx.style.sizes.least } else { self.reported.header.unwrap_or(cx.style.header) };
+            let body = Rect::from_min_max(Pos2::new(cx.rect.left(), cx.rect.top() + header), cx.rect.max);
             // A rule across the body's top edge, under the tab row, as production marked its focused panel: a band just
             // inside the edge, so it covers whole pixel rows and keeps its full ink, as an inside stroke does (a path on
             // the edge would split it over the two rows the edge runs between, each at half strength).
@@ -840,7 +849,8 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             }
         }
         let Some(dock) = self.dock else { return };
-        let (rect, rtl, header) = (cx.rect, cx.flow.is_rtl(), cx.style.header);
+        let header = if self.titled { cx.style.sizes.least } else { cx.memory::<HeaderHeight>().0.unwrap_or(cx.style.header) };
+        let (rect, rtl) = (cx.rect, cx.flow.is_rtl());
         let strip = Rect::from_min_size(rect.min, Vec2::new(rect.width(), header));
         DockTargets::<P>::register(&cx.core.ctx, dock, DockSpot::tab(self.anchor.clone(), self.panels.as_slice().len()), strip);
         if self.minimized {
@@ -867,6 +877,17 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             cx.memory::<MenuAsked>().0 = Some(request.at);
             // The next pass must run the group, so its `update` opens the menu: a host whose columns are memoized on
             // their panels' versions would otherwise replay the group and keep the request unread.
+            crate::runtime::frame::request_repaint(&cx.core.ctx);
+        }
+        // A header that follows its fitted tabs changes height with the font: the next pass lays out by the new one.
+        let kept = cx.memory::<HeaderHeight>();
+        let before = std::mem::replace(kept, HeaderHeight(self.reported.header));
+        let changed = match (before.0, self.reported.header) {
+            (Some(before), Some(now)) => (before - now).abs() > 0.01,
+            (None, None) => false,
+            _ => true,
+        };
+        if changed {
             crate::runtime::frame::request_repaint(&cx.core.ctx);
         }
         let grip = cx.part_if_declared(GRIP).map(|grip| (grip.rect, crate::runtime::access::sub_node_id(cx.core.id, GRIP.into())));
@@ -963,7 +984,9 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
         let env = crate::runtime::env::Env::of(ui);
         let rtl = env.direction.is_rtl();
         let (line, gap) = (env.tokens.size.panel_header, env.tokens.space.gap.item);
-        ui.set_min_height(line);
+        // Tabs that fit their labels set the header's height: it keeps a control's height at least, as they do.
+        let fitted = !self.titled && env.get::<PanelTabSizing>().fits(StyleCx::of_env(ui.ctx(), &env).density());
+        ui.set_min_height(if fitted { env.tokens.size.control.md } else { line });
         let surface_pressed = cx.surface_pressed();
         // A raw egui layout: the host's items and the tab row sit side by side, and the header column's flow facts are
         // not theirs. The tab row takes the rest of the line, so the strip's empty room is its own, and nothing but the
@@ -1128,6 +1151,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
         if let Some(caption) = self.panels.as_slice().iter().find(|panel| panel.key == self.active).and_then(|panel| panel.caption.clone()) {
             Text::new(caption).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
         }
+        self.reported.header = fitted.then(|| ui.min_rect().height());
     }
 }
 

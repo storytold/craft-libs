@@ -38,7 +38,7 @@ use craft_behavior::{
 };
 use egui::{Id, Pos2, Rect, Response, Vec2};
 use std::cell::RefCell;
-use std::hash::Hash;
+use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, PoisonError};
 
 const OVERFLOW: PartKey = PartKey::new("overflow");
@@ -288,7 +288,8 @@ pub struct StripLayout {
     tab_gap: f32,
     /// Every tab takes the widest tab's width ([`TabWidth::Even`](super::TabWidth::Even)).
     even: bool,
-    measured_height: bool,
+    /// The last measured height of each tab, including restored measurements.
+    heights: Vec<Option<f32>>,
     fitting: Fitting,
     shown: Vec<bool>,
     left: Vec<f32>,
@@ -311,7 +312,7 @@ impl StripLayout {
             height,
             tab_gap,
             even: false,
-            measured_height: false,
+            heights: vec![None; count],
             fitting,
             shown: Vec::new(),
             left: Vec::new(),
@@ -362,6 +363,28 @@ impl StripLayout {
     /// as wide as the row is high. A contextual tab fading out takes part in the fit at the place it left, as a tab
     /// of its width, so the row holds still until its exit ends.
     fn refit(&mut self) {
+        // Only displayed tabs contribute to the row's height. Hidden tabs retain their measurements for when they
+        // return to the strip. The overflow button's width depends on the height, so refit if the height changes.
+        let mut tried = Vec::new();
+        loop {
+            self.fit_at_height();
+            let visible = self.heights.iter().zip(&self.shown).filter_map(|(height, shown)| shown.then_some(*height).flatten()).reduce(f32::max);
+            let Some(height) = visible else { break };
+            if height == self.height {
+                break;
+            }
+            if tried.contains(&height) {
+                // A change in the overflow width can alternate which tabs fit. Keep the taller row.
+                self.height = tried.into_iter().fold(height.max(self.height), f32::max);
+                self.fit_at_height();
+                break;
+            }
+            tried.push(self.height);
+            self.height = height;
+        }
+    }
+
+    fn fit_at_height(&mut self) {
         let count = self.ideal.len();
         let (ends_room, ends) = self.fit_ends();
         let StripLayout { ideal, min, width, trail, height, tab_gap, even, fitting, shown, left, wide, report, measuring, .. } = self;
@@ -515,18 +538,15 @@ impl ItemLayout for StripLayout {
     }
 
     fn measured(&mut self, heights: &dyn Fn(usize) -> Option<f32>) {
-        let tallest =
-            (0..self.ideal.len()).filter_map(heights).fold(None, |most: Option<f32>, height| Some(most.map_or(height, |held| held.max(height))));
-        if let Some(height) = tallest {
-            self.height = height;
-            self.measured_height = true;
-            self.refit();
+        for (at, height) in self.heights.iter_mut().enumerate() {
+            *height = heights(at);
         }
+        self.refit();
     }
 
-    fn set_height(&mut self, _: usize, height: f32) {
-        self.height = if self.measured_height { self.height.max(height) } else { height };
-        self.measured_height = true;
+    fn set_height(&mut self, at: usize, height: f32) {
+        let Some(measured) = self.heights.get_mut(at) else { return };
+        *measured = Some(height);
         self.refit();
     }
 
@@ -1293,6 +1313,25 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
 
     fn items(&self) -> &CollectionProps {
         &self.items
+    }
+
+    fn row_measurement_key(&self, cx: &StyleCx<'_>) -> Option<u64> {
+        if self.kind != TabKind::Panel {
+            return None;
+        }
+        let mut key = std::collections::hash_map::DefaultHasher::new();
+        crate::runtime::font_revision::generation(cx.frame_ctx()).hash(&mut key);
+        cx.key.hash(&mut key);
+        self.kind.hash(&mut key);
+        self.panel_look.hash(&mut key);
+        self.large.hash(&mut key);
+        cx.env::<super::PanelTabSizing>().fits(cx.density()).hash(&mut key);
+        cx.density().hash(&mut key);
+        cx.tokens.size.control.md.to_bits().hash(&mut key);
+        cx.tokens.size.panel_header.to_bits().hash(&mut key);
+        cx.tokens.space.gap.item.to_bits().hash(&mut key);
+        cx.tokens.typography.get(crate::style::TypeRole::Body).line_height.to_bits().hash(&mut key);
+        Some(key.finish())
     }
 
     /// The strip asks for the largest tab's size, which `ideal_width` reads.

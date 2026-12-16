@@ -50,8 +50,17 @@ pub(crate) fn paragraph_job(direction: Direction, ltr: bool, wrap: TextWrapping)
 
 /// The width of `text` set on one line in the face of `role`.
 pub(crate) fn line_width(ctx: &Context, tokens: &UiTokens, fonts: StackFacts, direction: Direction, role: TypeRole, text: &str) -> f32 {
+    line_size(ctx, tokens, fonts, direction, role, text).x
+}
+
+/// The height of `text` set on one line in the face of `role`, as the live fonts lay it out.
+pub(crate) fn line_height(ctx: &Context, tokens: &UiTokens, fonts: StackFacts, direction: Direction, role: TypeRole, text: &str) -> f32 {
+    line_size(ctx, tokens, fonts, direction, role, text).y
+}
+
+fn line_size(ctx: &Context, tokens: &UiTokens, fonts: StackFacts, direction: Direction, role: TypeRole, text: &str) -> egui::Vec2 {
     let wrap = TextWrapping { max_width: f32::INFINITY, max_rows: usize::MAX, break_anywhere: false, ..TextWrapping::default() };
     let mut job = paragraph_job(direction, false, wrap);
     job.append(text, 0.0, span_format(tokens, fonts, role, &Span::new(""), Color32::PLACEHOLDER, Color32::TRANSPARENT));
-    text_layout::layout(ctx, job).size().x
+    text_layout::layout(ctx, job).size()
 }

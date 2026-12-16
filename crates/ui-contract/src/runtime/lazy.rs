@@ -576,6 +576,8 @@ fn edited_since(edited: Option<&HashMap<BindKey, u64>>, since: u64) -> Option<Ha
 #[derive(Default)]
 pub(crate) struct Store {
     entries: IdMap<Entry>,
+    /// Optional inputs for a collection's row-measure cache, keyed by that collection's identity.
+    row_measure_keys: IdMap<u64>,
     changes: Changes,
     /// The last frame each scroll area reached one of its children in.
     reached: IdMap<u64>,
@@ -668,6 +670,7 @@ fn with<R>(ctx: &Context, f: impl FnOnce(&mut Store, u64, u64) -> R) -> R {
             }
             let owners: IdSet = store.entries.values().filter_map(|entry| entry.owner).collect();
             store.reached.retain(|owner, _| owners.contains(owner));
+            store.row_measure_keys.retain(|owner, _| owners.contains(owner));
         }
         f(store, pass_nr, frame)
     })
@@ -1245,6 +1248,30 @@ pub(crate) fn keep(ctx: &Context, owner: Option<Id>, id: Id) {
     with(ctx, |store, _, frame| {
         store.touch(owner, id, frame);
     });
+}
+
+/// Invalidates only the measured row extents owned by `owner` when an opted-in collection's measure inputs change.
+/// Row component identity remains stable; visible rows run and measure again, while hidden rows use the layout's
+/// ordinary estimate until they become visible.
+pub(crate) fn invalidate_row_measurements(ctx: &Context, owner: Id, key: u64) -> bool {
+    with(ctx, |store, _, _| {
+        let changed = store.row_measure_keys.insert(owner, key).is_none_or(|before| before != key);
+        if changed {
+            for entry in store
+                .entries
+                .values_mut()
+                .filter(|entry| entry.owner == Some(owner) && entry.sizes.iter().flatten().any(|measured| measured.key == Key::None))
+            {
+                for measured in &mut entry.sizes {
+                    if measured.is_some_and(|measured| measured.key == Key::None) {
+                        *measured = None;
+                    }
+                }
+                entry.measured_in = None;
+            }
+        }
+        changed
+    })
 }
 
 /// Forgets runs containing an owner whose retained state changed outside their inputs. Nested records include the

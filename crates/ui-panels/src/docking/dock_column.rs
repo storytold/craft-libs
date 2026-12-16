@@ -228,6 +228,9 @@ pub struct DockColumn<'a, P: Value + Hash + 'static> {
     /// lies on the surface the groups' tab strips do.
     #[prop]
     tab_look: PanelTabLook,
+    /// The live font cache revision: `DockSizes::strip` may be fitted to current text metrics.
+    #[style_key]
+    font_revision: u64,
     /// The plan `parts` laid out this pass, which update, paint and access read.
     laid: Option<Plan>,
     resized: Vec<(P, f32)>,
@@ -255,6 +258,7 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
             saved_height_floors: false,
             source_key: None,
             tab_look: PanelTabLook::Plain,
+            font_revision: 0,
             laid: None,
             resized: Vec::new(),
             width: None,
@@ -276,11 +280,12 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
     }
 
     fn show_groups_in(
-        self,
+        mut self,
         ui: &mut Ui,
         at: Option<Rect>,
         mut view: impl FnMut(&Group<P>, Rect, &mut Ui, &mut BodyCx<'_>) + 'a,
     ) -> DockColumnOutput<P> {
+        self.font_revision = crate::runtime::font_revision::generation(ui.ctx());
         let (column, spec, auto_collapse, edge, own, arrow, card) =
             (self.column, self.spec, self.auto_collapse, self.edge, self.bar, self.arrow, self.card);
         let saved_height_floors = self.saved_height_floors;
