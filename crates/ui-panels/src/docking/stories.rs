@@ -211,7 +211,7 @@ fn a_group_with_a_strip(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let panels = titles(&[PROPERTIES]);
     let sections: Vec<JumpSection<u8>> = [(0, "Layout", "settings"), (1, "Fill", "open"), (2, "Stroke", "undo")]
         .into_iter()
-        .map(|(key, title, icon)| JumpSection { key, title: title.into(), icon: IconSpec::svg(IconId::new(icon)) })
+        .map(|(key, title, icon)| JumpSection::new(key, title, IconSpec::svg(IconId::new(icon))))
         .collect();
     let jumped = std::cell::Cell::new(None);
     DockGroup::new(PROPERTIES, Titles::from_content(panels.clone()), panels[0].key)

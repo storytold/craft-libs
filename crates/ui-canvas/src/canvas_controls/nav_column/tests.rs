@@ -194,3 +194,43 @@ fn a_press_anywhere_in_the_column_reaches_no_tool_and_a_drag_reports_its_phases(
     assert_eq!(phases(&take()), vec![GesturePhase::Commit], "the release commits");
     assert_eq!(shown.tool().presses, reached, "no press on the column reached the tool");
 }
+
+/// The dragged button paints the on look but reports no checked or pressed state, as a drag is no value; and a drag
+/// whose button leaves the column's buttons ends with a `Cancel` naming it, so the host's gesture does not stay open.
+#[trial]
+fn a_dragged_button_reports_no_toggle_and_its_removal_cancels_the_drag() {
+    let seen = Seen::default();
+    let buttons = Rc::new(RefCell::new(vec![
+        NavColumnButton::new(IconId::new("rotate_cw"), "Orbit"),
+        NavColumnButton::new(IconId::new("hand"), "Pan"),
+        NavColumnButton::new(IconId::new("zoom_in"), "Zoom"),
+    ]));
+    let (shown_seen, shown_buttons) = (Rc::clone(&seen), Rc::clone(&buttons));
+    let mut shown = ToolFixture::with_body("Viewport", Recorder::default(), move |ui, body| {
+        let drawn = tool_pass(&body.env).is_some();
+        let buttons = shown_buttons.borrow();
+        let mut nav = NavColumn::new("Navigation", buttons.as_slice());
+        let size = nav.measure_in(ui, Proposal::Ideal);
+        let at = Rect::from_min_size(Pos2::new(body.rect.right() - INSET - size.x, body.rect.top() + INSET), size);
+        let output = nav.show_at(ui, at);
+        if drawn && let Some(drag) = output.drag {
+            shown_seen.borrow_mut().push((0, drag));
+        }
+    });
+    let take = || std::mem::take(&mut *seen.borrow_mut());
+    shown.fixture().idle(2);
+    let zoom = node(shown.fixture(), "Zoom");
+    let start = zoom.rect.center();
+    shown.fixture().frame(vec![moved(start)]).frame(vec![press(start)]).frame(vec![moved(start + Vec2::new(0.0, 20.0))]);
+    assert_eq!(phases(&take()), vec![GesturePhase::Begin], "passing slop begins the drag");
+    let dragged = node(shown.fixture(), "Zoom");
+    assert_eq!(shown.fixture().tree().toggled_of(dragged.node), None, "the dragged push button reports no toggle state");
+
+    buttons.borrow_mut().pop();
+    shown.fixture().frame(vec![moved(start + Vec2::new(0.0, 30.0))]);
+    let ended = take();
+    assert_eq!(phases(&ended), vec![GesturePhase::Cancel], "the removed button's drag cancels: {ended:?}");
+    assert!(ended.iter().all(|(_, drag)| drag.button == 2), "the cancel names the removed button: {ended:?}");
+    shown.fixture().frame(vec![release(start + Vec2::new(0.0, 30.0))]).idle(1);
+    assert!(take().is_empty(), "the release after the cancel reports nothing");
+}

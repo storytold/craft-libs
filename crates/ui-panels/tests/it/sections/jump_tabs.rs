@@ -31,7 +31,7 @@ fn jumping(rows: [usize; 4], estimate: Option<f32>, seen: &Seen) -> Fixture {
     let seen = seen.clone();
     Fixture::new(move |ui| {
         let sections: Vec<JumpSection<u8>> =
-            (0_u8..).zip(TITLES).map(|(key, title)| JumpSection { key, title: title.into(), icon: IconSpec::svg(IconId::new("settings")) }).collect();
+            (0_u8..).zip(TITLES).map(|(key, title)| JumpSection::new(key, title, IconSpec::svg(IconId::new("settings")))).collect();
         let jumped = Cell::new(None);
         let pass = ui.ctx().current_pass_index();
         Panel::new("Properties")
@@ -137,7 +137,7 @@ fn a_clicked_tab_whose_section_cannot_reach_the_view_start_stays_lit() {
 fn icon_jump_tabs_keep_a_named_tab_for_every_section_in_a_narrow_strip() {
     let mut fixture = Fixture::new(|ui| {
         let sections: Vec<JumpSection<u8>> =
-            (0_u8..).zip(TITLES).map(|(key, title)| JumpSection { key, title: title.into(), icon: IconSpec::svg(IconId::new("settings")) }).collect();
+            (0_u8..).zip(TITLES).map(|(key, title)| JumpSection::new(key, title, IconSpec::svg(IconId::new("settings")))).collect();
         Panel::new("Properties")
             .strip(|ui, cx| {
                 let _ = JumpTabs::new(&sections).shows(TabShows::Icon).label("Sections").show(ui, cx);
