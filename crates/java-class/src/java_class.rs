@@ -239,7 +239,7 @@ pub fn access_flags(flags: u16, kind: AccessKind) -> Vec<&'static str> {
             }
         }
         AccessKind::Class | AccessKind::InnerClass => {
-            for (bit, name) in [
+            let class_flags = [
                 (0x0020u16, "super"),
                 (0x0200, "interface"),
                 (0x0400, "abstract"),
@@ -247,10 +247,13 @@ pub fn access_flags(flags: u16, kind: AccessKind) -> Vec<&'static str> {
                 (0x2000, "annotation"),
                 (0x4000, "enum"),
                 (0x8000, "module"),
-            ] {
+            ];
+            // Bits with a class name; unmapped bits (such as 0x0040) are not flags of note.
+            let named = common.iter().chain(class_flags.iter()).fold(0u16, |m, (bit, _)| m | bit);
+            for (bit, name) in class_flags {
                 if flags & bit != 0 {
                     // "super" is an internal marker on classes; hide it unless it is the only flag of note.
-                    if name == "super" && kind == AccessKind::Class {
+                    if name == "super" && kind == AccessKind::Class && flags & named != 0x0020 {
                         continue;
                     }
                     v.push(name);
@@ -619,10 +622,13 @@ fn parse_members(c: &mut Cursor<'_>, names: &mut Names<'_>, warnings: &mut Vec<S
             break;
         };
         let mut m = Member { access, name: names.utf8(name_idx), descriptor: names.utf8(desc_idx), ..Default::default() };
-        let (attrs, _) = read_attrs(c, pool);
+        let (attrs, complete) = read_attrs(c, pool);
+        if !complete {
+            warnings.push(format!("{what} attribute table ended early"));
+        }
         for a in attrs {
             match a.name {
-                "Code" => m.code = parse_code(a.info, names),
+                "Code" => m.code = parse_code(a.info, names, warnings),
                 "ConstantValue" => {
                     if let Some(i) = Reader::new(a.info).u16_be(0) {
                         m.constant_value = Some(names.constant(i, const_display));
@@ -644,7 +650,7 @@ fn parse_members(c: &mut Cursor<'_>, names: &mut Names<'_>, warnings: &mut Vec<S
     Ok(out)
 }
 
-fn parse_code(info: &[u8], names: &mut Names<'_>) -> Option<Code> {
+fn parse_code(info: &[u8], names: &mut Names<'_>, warnings: &mut Vec<String>) -> Option<Code> {
     let pool = names.pool;
     let mut c = Cursor::new(info);
     let max_stack = c.u16()?;
@@ -658,7 +664,10 @@ fn parse_code(info: &[u8], names: &mut Names<'_>) -> Option<Code> {
         exceptions.push(ExceptionEntry { start_pc, end_pc, handler_pc, catch_type: (catch != 0).then(|| names.class(catch)) });
     }
     let mut line_numbers = Vec::new();
-    let (attrs, _) = read_attrs(&mut c, pool);
+    let (attrs, complete) = read_attrs(&mut c, pool);
+    if !complete {
+        warnings.push("Code attribute table ended early".into());
+    }
     for a in attrs {
         if a.name == "LineNumberTable" {
             let mut lc = Cursor::new(a.info);
@@ -942,7 +951,9 @@ impl ClassFile {
             // multianewarray class, dims
             operand = format!("{}, {}", operand, i.int.unwrap_or(0));
         }
-        let mut s = if operand.is_empty() { i.name.to_string() } else { format!("{} {}", i.name, operand) };
+        // `wide` is a prefix in the bytes but part of the mnemonic when shown, as in javap.
+        let mnemonic = if i.wide { format!("{}_w", i.name) } else { i.name.to_string() };
+        let mut s = if operand.is_empty() { mnemonic } else { format!("{mnemonic} {operand}") };
         if let Some(sw) = &i.switch {
             let cases: Vec<String> = sw.pairs.iter().take(32).map(|(k, t)| format!("{k} -> {t}")).collect();
             s.push_str(&format!("  # default -> {}; {}", sw.default, cases.join(", ")));
@@ -1118,6 +1129,53 @@ mod tests {
         cf
     }
 
+    /// A minimal class with one `static void w()` whose code is made only of `wide` forms.
+    fn wide_class() -> ClassFile {
+        let utf8 = |s: &str| {
+            let mut bytes = vec![1];
+            bytes.extend_from_slice(&(s.len() as u16).to_be_bytes());
+            bytes.extend_from_slice(s.as_bytes());
+            bytes
+        };
+        let pool = [utf8("sample/Wide"), vec![7, 0, 1], utf8("java/lang/Object"), vec![7, 0, 3], utf8("w"), utf8("()V"), utf8("Code")];
+        // wide iload 300; wide iinc 300, 1; return
+        let code = [0xc4, 0x15, 0x01, 0x2c, 0xc4, 0x84, 0x01, 0x2c, 0x00, 0x01, 0xb1];
+        let mut bytes = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 52, 0, 8];
+        bytes.extend(pool.into_iter().flatten());
+        // public/super, this, super, no interfaces or fields, one method.
+        bytes.extend_from_slice(&[0, 0x21, 0, 2, 0, 4, 0, 0, 0, 0, 0, 1]);
+        for word in [9u16, 5, 6, 1, 7] {
+            bytes.extend_from_slice(&word.to_be_bytes());
+        }
+        bytes.extend_from_slice(&(12u32 + code.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(&[0, 1, 1, 0x2d]); // max_stack 1, max_locals 301
+        bytes.extend_from_slice(&(code.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(&code);
+        bytes.extend_from_slice(&[0, 0, 0, 0]); // exception table and nested attributes
+        bytes.extend_from_slice(&[0, 0]); // class attributes
+        let cf = parse(&bytes).unwrap();
+        assert!(cf.warnings.is_empty(), "{:?}", cf.warnings);
+        cf
+    }
+
+    #[test]
+    fn formatted_text_tells_a_wide_instruction_from_its_narrow_form() {
+        let cf = wide_class();
+        let code = &cf.methods[0].code.as_ref().unwrap().bytecode;
+        let (ins, complete) = java_ops::decode(code, 100);
+        assert!(complete, "{ins:?}");
+        assert_eq!((ins.len(), ins.iter().filter(|i| i.wide).count()), (3, 2), "{ins:?}");
+        let text: Vec<String> = ins.iter().map(|i| cf.format_insn(i)).collect();
+        // The operand is kept, and the mnemonic names the widened form javap prints.
+        assert!(text[0].contains("iload_w") && text[0].ends_with("300"), "{text:?}");
+        assert!(text[1].contains("iinc_w") && text[1].ends_with("300, 1"), "{text:?}");
+        // A narrow instruction with the same local must not render the same way.
+        let narrow_iload = cf.format_insn(&java_ops::decode_one(&[0x15, 0x01], 0).unwrap());
+        let narrow_iinc = cf.format_insn(&java_ops::decode_one(&[0x84, 0x01, 0x01], 0).unwrap());
+        assert_ne!(text[0], narrow_iload, "wide and narrow iload render alike");
+        assert_ne!(text[1], narrow_iinc, "wide and narrow iinc render alike");
+    }
+
     #[test]
     fn parentheses_in_reference_types_are_part_of_the_class_name() {
         let (params, result) = method_params("(Lpkg/A)B;[Lpkg/C(D;J)Lpkg/R)S;");
@@ -1198,6 +1256,27 @@ mod tests {
         assert_eq!(Version { major: 52, minor: 0 }.java_label(), "Java 8");
         assert_eq!(Version { major: 65, minor: 0 }.java_label(), "Java 21");
         assert_eq!(decode_mutf8(&[0xc0, 0x80, 0x41]), "\0A");
+    }
+
+    #[test]
+    fn acc_super_is_reported_when_it_is_the_only_class_flag() {
+        // JVMS: 0x0020 (ACC_SUPER) alone is still a class flag, and javap prints
+        // `flags: (0x0020) ACC_SUPER` for a package-private class with no others.
+        let lone = access_flags(0x0020, AccessKind::Class);
+        assert!(lone.contains(&"super"), "{lone:?}");
+        // A normal class (0x0021 = public|super) keeps ACC_SUPER hidden, reporting only public.
+        let normal = access_flags(0x0021, AccessKind::Class);
+        assert!(normal.contains(&"public"), "{normal:?}");
+        assert!(!normal.contains(&"super"), "{normal:?}");
+    }
+
+    #[test]
+    fn acc_super_ignores_unmapped_class_bits() {
+        // 0x0040 has no class meaning, so 0x0060 still has ACC_SUPER as its only flag of note.
+        assert_eq!(access_flags(0x0060, AccessKind::Class), ["super"]);
+        assert_eq!(access_flags(0x0120, AccessKind::Class), ["super"]);
+        // A mapped flag alongside it still hides ACC_SUPER.
+        assert_eq!(access_flags(0x0061, AccessKind::Class), ["public"]);
     }
 
     #[test]

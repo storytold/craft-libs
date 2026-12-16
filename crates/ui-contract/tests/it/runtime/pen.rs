@@ -207,3 +207,35 @@ fn a_finger_on_another_device_with_a_pens_touch_id_stays_at_no_force() {
     assert_eq!(seen.take().concat(), [None], "the finger is not the pen of another device");
     frames.frame(vec![finger(End, 20.0), pointer::release(at(20.0))], |_| {});
 }
+
+#[trial]
+fn a_pen_reporting_as_touch_pairs_each_coalesced_move_with_its_own_tablet_reading() {
+    use egui::TouchPhase::{End, Move, Start};
+    let pen = PenSource::default();
+    let mut frames = Frames::uninstalled();
+    craft_ui::install(&frames.ctx, install_spec().pen(pen.clone())).expect("the runtime installs once");
+    frames.idle(2, |_| {});
+    let seen = RefCell::new(Vec::new());
+    let moves = |frames: &mut Frames, events: Vec<Event>| {
+        frames.frame(events, |ui| seen.borrow_mut().push(move_pressures(ui.ctx())));
+        seen.take().concat()
+    };
+    let at = |x: f32| Pos2::new(x, 10.0);
+
+    // The pen goes down, then one pass carries three coalesced frames: each touch event reports the pass's newest
+    // force, while the tablet queued one reading per frame, rising as the stroke presses harder.
+    queue(&pen, &[0.2]);
+    moves(&mut frames, vec![touch(5, Start, 10.0, Some(0.2)), moved(at(10.0)), pointer::press(at(10.0))]);
+    queue(&pen, &[0.4, 0.6, 0.8]);
+    let coalesced = [20.0, 30.0, 40.0].into_iter().flat_map(|x| [touch(5, Move, x, Some(0.8)), moved(at(x))]).collect();
+    let pressures = moves(&mut frames, coalesced);
+    assert_eq!(pressures.len(), 3);
+    assert!(pressures.windows(2).all(|pair| pair[0] < pair[1]), "each move takes its own frame's pressure, not the pass's newest one: {pressures:?}");
+    queue(&pen, &[0.0]);
+    frames.frame(vec![touch(5, End, 40.0, None), pointer::release(at(40.0))], |_| {});
+
+    // A finger while the pen only hovers keeps its own (absent) force: hover readings are no pen contact.
+    queue(&pen, &[0.0, 0.0]);
+    assert_eq!(moves(&mut frames, vec![touch(6, Start, 60.0, None), moved(at(60.0)), pointer::press(at(60.0))]), [None]);
+    frames.frame(vec![touch(6, End, 60.0, None), pointer::release(at(60.0))], |_| {});
+}

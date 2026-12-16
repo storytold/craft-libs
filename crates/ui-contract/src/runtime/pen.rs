@@ -150,6 +150,11 @@ impl PenPass {
         self.current.is_some() || !self.samples.is_empty()
     }
 
+    /// Whether the pass's own readings hold a contact: the pen pressed the tablet since the last drain.
+    pub(crate) fn pressed(&self) -> bool {
+        self.samples.iter().any(|sample| sample.pressure > 0.0)
+    }
+
     /// The reading of move `nr` of the pass's `moves` pointer moves. The pen reports at its own rate: the pass's
     /// readings, after the last reading before them, spread evenly over its moves, so as many moves as readings take
     /// one reading each and the last move takes the latest. A move between two readings takes the pressure and tilt

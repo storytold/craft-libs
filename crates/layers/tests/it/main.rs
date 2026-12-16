@@ -4,6 +4,7 @@ pub(crate) mod blend_rows;
 pub(crate) mod comps;
 #[path = "../../src/ui/filter/dropdown_focus_colour_tests.rs"]
 mod dropdown_focus_colour_tests;
+pub(crate) mod header_availability;
 pub(crate) mod inherited_lock;
 #[path = "../../src/ui/filter/kind_button_look_tests.rs"]
 mod kind_button_look_tests;
@@ -15,6 +16,7 @@ pub(crate) mod panel_eye;
 pub(crate) mod panel_eye_menu;
 pub(crate) mod panel_filter;
 pub(crate) mod panel_frame_cells;
+pub(crate) mod panel_group_tile;
 pub(crate) mod panel_input;
 pub(crate) mod panel_lock;
 pub(crate) mod panel_memo;
@@ -24,6 +26,8 @@ pub(crate) mod panel_reveal;
 pub(crate) mod panel_rows;
 #[path = "../../src/ui/filter/smart_icon_theme_tests.rs"]
 mod smart_icon_theme_tests;
+#[path = "../../src/ui/filter/switch_look_tests.rs"]
+mod switch_look_tests;
 
 craft_ui::registry!();
 

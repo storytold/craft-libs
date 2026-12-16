@@ -21,11 +21,12 @@ use craft_ui::text::{NumberField, RangeAlert};
 use craft_ui::value_drag::AngleDial;
 use egui::Ui;
 
-use super::blending::BlendingOp;
+use super::blending::{BlendingOp, settle_unlisted, with_current};
 use super::contour::{ContourAction, ContourField, ContourKey, ContourRequest, ContourSampler, contour_source};
 use super::labels::LayerStyleWords;
 use crate::layer_style::{
-    Contour, EffectField, EffectId, EffectInstance, EffectSpec, FieldKind, FieldUnit, LayerStyle, LayerStyleDraft, StyleParams, StyleValue,
+    Contour, EffectField, EffectId, EffectInstance, EffectSpec, FieldKind, FieldUnit, GradientOffsetDrag, LayerStyle, LayerStyleDraft, StyleParams,
+    StyleValue,
 };
 
 /// The angle field shows whole degrees.
@@ -107,14 +108,20 @@ pub(super) struct PageOutput {
 }
 
 /// Draws the page body: each field of `input.spec` in order, showing the spec's defaults under the instance's values
-/// ([`StyleParams::over`]), so only real edits reach the instance. By [`FieldKind`]:
+/// ([`StyleParams::over`]), so only real edits reach the instance. A field whose [`EffectSpec::show_when`] rules fail
+/// for the shown values is left out, checked on every pass. By [`FieldKind`]:
 ///
 /// - `Slider`: a `SliderField` over the range with the unit, whole numbers; a drag is a gesture, a typed value or an
 ///   arrow a `Set`.
 /// - `Angle`: an `AngleDial` beside a number field, −180..=180; with the instance's `useGlobalLight` on its edits go to
 ///   the shared light angle.
+/// - `GradientAngle`: the `Angle` row with a Reset Alignment `Button` right of the number field, always enabled; a click
+///   sets the `offset` point back to (0, 0) in one `Set`, and makes no edit when the shown point is there already (a
+///   value that is no finite point shows as the default, and a missing default as (0, 0)).
 /// - `Color`: a `Swatch`; a click or Space reports `pick_color`.
-/// - `Blend`: a `Select` over `blend_modes`; a value missing from the list shows as its key.
+/// - `Blend`: a `Select` over `blend_modes`; a value missing from the list shows as its key. The mode under the
+///   pointer in the open list is proposed (an `Update`), as the keys' lead is, and closing the list without a pick
+///   cancels it.
 /// - `Choice`: a `Select` over the options; a missing value shows the first.
 /// - `Gradient`: a `GradientEditor` under a `Select` of the host's gradient presets (none without presets), with Custom
 ///   first while the stops match no preset; a pick is one edit of the stops, an editor click on a stop's colour reports
@@ -145,12 +152,12 @@ pub(super) fn effect_page(ui: &mut Ui, input: &PageInput<'_>) -> PageOutput {
         let shown = input.instance.params.over(&input.spec.defaults);
         let is_heading = |field: &EffectField| matches!(field.kind, FieldKind::Heading);
         let mut runs = input.spec.fields.split(is_heading);
-        for field in runs.next().unwrap_or_default() {
+        for field in runs.next().unwrap_or_default().iter().filter(|field| input.spec.shows(&field.key, &shown)) {
             field_row(ui, input, field, &shown, &mut out);
         }
         for (heading, rows) in input.spec.fields.iter().filter(|field| is_heading(field)).zip(runs) {
             Section::fixed(field_label(input, heading)).strength(HeaderStrength::Caption).id_salt(heading.key.as_ref()).show(ui, |ui, _| {
-                for field in rows {
+                for field in rows.iter().filter(|field| input.spec.shows(&field.key, &shown)) {
                     field_row(ui, input, field, &shown, &mut out);
                 }
             });
@@ -201,6 +208,11 @@ fn text_of(value: Option<&StyleValue>) -> Option<&str> {
 
 /// A `Select` over `entries` inside a field named `label`; its edit.
 fn pick(ui: &mut Ui, salt: &str, label: &Label, current: &str, entries: &[Entry<String>]) -> Option<EditResponse<String>> {
+    pick_with(ui, salt, label, current, entries)
+}
+
+/// [`pick`], with the row under the pointer in the open list proposed as the value when `preview` is on.
+fn pick_with(ui: &mut Ui, salt: &str, label: &Label, current: &str, entries: &[Entry<String>]) -> Option<EditResponse<String>> {
     Field::new(label.clone()).id_salt(salt).show(ui, |ui, _| Select::new(label.clone(), Bind::given(current.to_owned()), entries).show(ui)).inner
 }
 
@@ -230,7 +242,12 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 }
             }
         }
-        FieldKind::Angle => {
+        FieldKind::Angle | FieldKind::GradientAngle { .. } => {
+            // Gradient Overlay's Angle row also carries Reset Alignment, for the point it names.
+            let reset_point = match &field.kind {
+                FieldKind::GradientAngle { offset } => Some(offset.as_ref()),
+                _ => None,
+            };
             let value = shown.number(key).unwrap_or(0.0);
             let edits = Field::new(label.clone())
                 .id_salt(key)
@@ -244,18 +261,36 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                                 .range(ANGLE_RANGE)
                                 .id_salt("field")
                                 .show(ui);
-                            (dial, number)
+                            // Right of the degree field on the same row, enabled whatever the other values are.
+                            let reset =
+                                reset_point.is_some() && clicked(&Button::new(words.reset_alignment.clone()).id_salt("resetAlignment").show(ui));
+                            (dial, number, reset)
                         })
                         .inner
                 })
                 .inner
                 .flatten();
-            if let Some((dial, number)) = edits {
+            if let Some((dial, number, reset)) = edits {
                 push_edit(&mut out.edit, style_edit(&dial, input.style, |v| param(StyleValue::Number(*v))));
                 if let Some(alert) = number.out_of_range {
                     out.range_alert = Some((alert, number.edit.response.id));
                 }
                 push_edit(&mut out.edit, style_edit(&number.edit.map(|v| v.unwrap_or(value)), input.style, |v| param(StyleValue::Number(*v))));
+                // Reset Alignment centres the point and leaves every other value alone. A point the page shows at the
+                // centre already (stored there, or absent over a centred default) has nothing to reset, so the click
+                // writes nothing, not even the default into a sparse instance.
+                let off_centre = reset_point.filter(|point| {
+                    // The point as the drag on the image reads it: a value that is no finite point shows as the default.
+                    let default = match input.spec.defaults.get(point) {
+                        Some(StyleValue::Point(at)) => *at,
+                        _ => [0.0, 0.0],
+                    };
+                    reset && GradientOffsetDrag::shown(input.instance.params.get(point), default) != [0.0, 0.0]
+                });
+                if let Some(point) = off_centre {
+                    let op = StyleOp::Param { id, key: point.to_owned(), value: StyleValue::Point([0.0, 0.0]) };
+                    push_edit(&mut out.edit, set_edit(input.style, &op, words.reset_alignment.as_str()));
+                }
             }
         }
         FieldKind::Color => {
@@ -272,12 +307,22 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
         }
         FieldKind::Blend => {
             let current = text_of(shown.get(key)).unwrap_or("Normal");
-            let mut entries = input.blend_modes.to_vec();
-            if !entries.iter().any(|entry| entry.value().is_some_and(|value| value == current)) {
-                entries.push(Entry::new(current.to_owned(), current.to_owned()));
-            }
             // The wheel over the dropdown steps the mode without a click first, as Photoshop's does.
-            let picked = with_env(ui, |scope| scope.wheel = Some(WheelScope::Free), |ui| pick(ui, key, &label, current, &entries));
+            let picked = with_env(
+                ui,
+                |scope| scope.wheel = Some(WheelScope::Free),
+                |ui| {
+                    Field::new(label.clone())
+                        .id_salt(key)
+                        .show(ui, |ui, cx| {
+                            let entries = with_current(ui, cx, input.blend_modes, current);
+                            let response = Select::new(label.clone(), Bind::given(current.to_owned()), &entries).preview().show(ui);
+                            settle_unlisted(cx, &response);
+                            response
+                        })
+                        .inner
+                },
+            );
             if let Some(response) = picked {
                 push_edit(&mut out.edit, style_edit(&response, input.style, |v| param(StyleValue::Text(v.clone()))));
             }
@@ -417,11 +462,12 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
 
 /// The first field of `spec` whose value in `params` has the wrong type: a slider or angle not a number, a check not a
 /// bool, a colour not a colour, a contour not a contour, a choice, blend or pattern not text. Missing keys are fine
-/// (the defaults show). A contour's Anti-aliased key is held to a bool as well.
+/// (the defaults show), and so are rows the page hides ([`EffectSpec::shows`]). A contour's Anti-aliased key is held
+/// to a bool as well.
 fn first_invalid<'s>(spec: &'s EffectSpec, params: &StyleParams) -> Option<&'s EffectField> {
     let wrong = |key: &str, ok: fn(&StyleValue) -> bool| params.get(key).is_some_and(|v| !ok(v));
-    spec.fields.iter().find(|field| match &field.kind {
-        FieldKind::Slider { .. } | FieldKind::Angle => wrong(&field.key, |v| matches!(v, StyleValue::Number(_))),
+    spec.fields.iter().filter(|field| spec.shows(&field.key, params)).find(|field| match &field.kind {
+        FieldKind::Slider { .. } | FieldKind::Angle | FieldKind::GradientAngle { .. } => wrong(&field.key, |v| matches!(v, StyleValue::Number(_))),
         FieldKind::Check => wrong(&field.key, |v| matches!(v, StyleValue::Bool(_))),
         FieldKind::Color => wrong(&field.key, |v| matches!(v, StyleValue::Color(_))),
         FieldKind::Gradient => wrong(&field.key, |v| matches!(v, StyleValue::Gradient(_))),

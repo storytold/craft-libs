@@ -674,7 +674,9 @@ impl Component for ListRow<'_> {
         self.paint_toggles(ui, cx, &placed);
         let ink = cx.resolve(&style.text.color);
         self.paint_marks(&ui.draw(), cx, &placed, ink);
-        let (label_hue, icon_hue) = (self.hued(ui, cx, HueTarget::Label), self.hued(ui, cx, HueTarget::Icon));
+        let label_hue = self.hued(ui, cx, HueTarget::Label);
+        // The row's icon ink: a data hue aimed at the icon, else the style's icon ink. An inked thumbnail takes it too.
+        let icon_ink = self.hued(ui, cx, HueTarget::Icon).unwrap_or_else(|| cx.resolve(&style.icon.color));
         let document = self.document_run(cx.resolved.label, egui::Color32::PLACEHOLDER).map(|run| {
             let runs = [run];
             ui.with_style(cx.resolved.variant, |scx| DocText::new(&runs).layout(&cx.ctx, scx.tokens, cx.env.text_direction()).size().y)
@@ -701,11 +703,11 @@ impl Component for ListRow<'_> {
                 && let Some(icon) = self.icon.as_mut()
                 && show_icon
             {
-                icon.color.get_or_insert(icon_hue.unwrap_or_else(|| cx.resolve(&style.icon.color)));
+                icon.color.get_or_insert(icon_ink);
                 draw.icon(Rect::from_center_size(slot.center(), Vec2::splat(sizes.mark)), icon);
             }
         }
-        self.paint_thumbs(ui, cx, &placed, ink);
+        self.paint_thumbs(ui, cx, &placed, ink, icon_ink);
         let (text_end, label_rect, name) = if self.thumbnails_only {
             (placed.label.top(), placed.label, placed.label)
         } else {
