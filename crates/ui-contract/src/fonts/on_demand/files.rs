@@ -270,7 +270,9 @@ fn file_names(script: &str) -> &'static [&'static str] {
             "kinnari",
             "norasi",
         ],
-        "Laoo" => &["notosanslao", "notosanslaoui", "notoseriflao", "leelawui", "laosangammn", "laomn", "phetsarathot", "saysetthaot"],
+        "Laoo" => {
+            &["notosanslao", "notosanslaoui", "notoseriflao", "leelawui", "laoui", "dokchamp", "laosangammn", "laomn", "phetsarathot", "saysetthaot"]
+        }
         "Khmr" => {
             &["notosanskhmer", "notosanskhmerui", "notoserifkhmer", "leelawui", "daunpenh", "khmersangammn", "khmermn", "khmeros", "khmerossys"]
         }
@@ -528,5 +530,18 @@ mod fontconfig {
         }
         let bytes = std::fs::read(&path).ok()?;
         sample.chars().all(|c| covering_face(&bytes, c).is_some()).then(|| path.canonicalize().unwrap_or(path))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::candidates;
+
+    #[test]
+    fn lao_candidates_include_the_windows_lao_ui_fonts() {
+        let files = [PathBuf::from("C:/Windows/Fonts/LaoUI.ttf"), PathBuf::from("C:/Windows/Fonts/dokchamp.ttf")];
+        assert_eq!(candidates("Laoo", &files), files);
     }
 }
