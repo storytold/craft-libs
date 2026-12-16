@@ -17,7 +17,7 @@ pub fn live_paint(shapes: &[Shape]) -> (Vec<Region>, Vec<Shape>) {
 /// [`SHAPE_BUILDER_MAX_MAP_EDGES`] pieces or the inputs exceed the sweep's work budget.
 /// No faces or edges are built in either case.
 pub fn try_live_paint(shapes: &[Shape]) -> Result<(Vec<Region>, Vec<Shape>), TooManyPieces> {
-    Ok(build(shapes, DEFAULT_PRECISION)?.map(|(faces, edges, _)| (faces, edges)).unwrap_or_default())
+    Ok(build(shapes, DEFAULT_PRECISION, shapes.len())?.map(|(faces, edges, _)| (faces, edges)).unwrap_or_default())
 }
 
 /// Faces, edges and gaps, as [`live_paint_with_gaps`] gives them.
@@ -29,7 +29,8 @@ type CappedWithGaps = (Capped<Vec<Region>>, Capped<Vec<Shape>>, Vec<[Point; 2]>)
 
 /// [`live_paint`] with Gap Detection: the faces are those of `shapes` with a line across each gap
 /// [`find_gaps`] finds up to `max_gap`, so paint stops at the gaps, and the edges are those of
-/// `shapes` alone (the lines add none). Also returns the gaps.
+/// `shapes` alone (the lines add none). Also returns the gaps. If the closed-contour search
+/// exceeds its work budget, only loose-end gaps are used.
 pub fn live_paint_with_gaps(shapes: &[Shape], max_gap: f64) -> (Vec<Region>, Vec<Shape>, Vec<[Point; 2]>) {
     let (faces, edges, gaps) = faces_and_edges_with_gaps(shapes, max_gap);
     (faces.unwrap_or_default(), edges.unwrap_or_default(), gaps)
@@ -37,9 +38,10 @@ pub fn live_paint_with_gaps(shapes: &[Shape], max_gap: f64) -> (Vec<Region>, Vec
 
 /// [`live_paint_with_gaps`], or [`TooManyPieces`] when the sweep cuts the paths, or the paths with
 /// the lines across their gaps, into more than [`SHAPE_BUILDER_MAX_MAP_EDGES`] pieces, or either
-/// set of paths exceeds the sweep's work budget.
+/// set of paths exceeds the sweep's work budget. This also returns [`TooManyPieces`] if the
+/// closed-contour gap search exceeds its work budget, before building any faces or edges.
 pub fn try_live_paint_with_gaps(shapes: &[Shape], max_gap: f64) -> Result<WithGaps, TooManyPieces> {
-    let gaps = find_gaps(shapes, max_gap);
+    let gaps = find_gaps_with_limit(shapes, max_gap, true)?;
     let Some(closed) = with_gap_lines(shapes, &gaps) else {
         let (faces, edges) = try_live_paint(shapes)?;
         return Ok((faces, edges, gaps));
@@ -300,17 +302,32 @@ fn gap_from(tracks: &[Track], grid: &SegGrid, own: usize, e: Point, from: f64, m
 /// (an end that lies on no path) to the nearest point of any path, its own included, at most
 /// `max_gap` away, unless the paths already join the two along a way less than `GAP_DETOUR` times
 /// the gap's length. Each gap is a pair of points: the loose end, then where it closes to. A gap
-/// between two loose ends that close to each other is listed once.
+/// between two loose ends that close to each other is listed once. Disjoint closed
+/// contours are also joined at a near approach found by sampling and refinement
+/// of their curves, at most one bridge per pair. Already touching contours need
+/// no bridge. If the closed-contour search exceeds its work budget, this returns
+/// only loose-end gaps. [`try_live_paint_with_gaps`] reports that limit.
 pub fn find_gaps(shapes: &[Shape], max_gap: f64) -> Vec<[Point; 2]> {
+    find_gaps_with_limit(shapes, max_gap, false).unwrap_or_default()
+}
+
+fn find_gaps_with_limit(shapes: &[Shape], max_gap: f64, checked: bool) -> Result<Vec<[Point; 2]>, TooManyPieces> {
     if !(max_gap.is_finite() && max_gap > 0.0) {
-        return vec![];
+        return Ok(vec![]);
     }
     let tracks: Vec<Track> = shapes.iter().flat_map(|s| &s.path.subpaths).filter_map(Track::new).collect();
     let eps = (max_gap * 1e-4).max(1e-6);
+    let mut gaps = match closed_gaps(&tracks, max_gap, eps) {
+        Ok(gaps) => gaps,
+        Err(e) if checked => return Err(e),
+        Err(TooManyPieces) => Vec::new(),
+    };
+    if tracks.iter().all(|t| t.closed) {
+        return Ok(gaps);
+    }
     // The grid cells are as wide as the gap, or 1/4096 of the art where that is wider.
     let bounds = tracks.iter().map(|t| t.bounds).reduce(|a, b| a.union(b)).unwrap_or_default();
     let grid = SegGrid::new(&tracks, bounds.origin(), max_gap.max(bounds.width().max(bounds.height()) / 4096.0));
-    let mut gaps: Vec<[Point; 2]> = vec![];
     // `by_end` lists the gaps by the cell of their loose end.
     let mut by_end: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
     for (i, o) in tracks.iter().enumerate() {
@@ -334,5 +351,184 @@ pub fn find_gaps(shapes: &[Shape], max_gap: f64) -> Vec<[Point; 2]> {
             }
         }
     }
-    gaps
+    Ok(gaps)
+}
+
+/// Bound both cheap pair visits and the more expensive curve-distance searches.
+/// Checked callers report the normal map limit rather than returning half a search.
+const CLOSED_GAP_WORK: usize = 1 << 20;
+
+fn gap_work(left: &mut usize, amount: usize) -> Result<(), TooManyPieces> {
+    *left = left.checked_sub(amount).ok_or(TooManyPieces)?;
+    Ok(())
+}
+
+/// Conservatively rule out crossings before treating two contours as disjoint.
+/// Curve distance refinement alone is not an intersection test: shallow crossings
+/// can look like positive gaps. Subdivision keeps true curve bounds, and unresolved
+/// contacts within `eps` count as joined. The shared work limit bounds this search.
+fn segments_touch(a: PathSeg, b: PathSeg, eps: f64, left: &mut usize) -> Result<bool, TooManyPieces> {
+    if let (PathSeg::Line(a), PathSeg::Line(b)) = (a, b) {
+        let (u, v, offset) = (a.p1 - a.p0, b.p1 - b.p0, b.p0 - a.p0);
+        let det = u.cross(v);
+        if det != 0.0 && det.is_finite() {
+            let (s, t) = (offset.cross(v) / det, offset.cross(u) / det);
+            return Ok((0.0..=1.0).contains(&s) && (0.0..=1.0).contains(&t));
+        }
+    }
+    let mut pending = vec![(a, b)];
+    while let Some((a, b)) = pending.pop() {
+        gap_work(left, 1)?;
+        let (aa, bb) = (a.bounding_box(), b.bounding_box());
+        if !boxes_meet(aa.inflate(eps, eps), bb) {
+            continue;
+        }
+        let (sa, sb) = (aa.width().max(aa.height()), bb.width().max(bb.height()));
+        if sa <= eps && sb <= eps {
+            return Ok(true);
+        }
+        if sa >= sb {
+            pending.push((a.subsegment(0.0..0.5), b));
+            pending.push((a.subsegment(0.5..1.0), b));
+        } else {
+            pending.push((a, b.subsegment(0.0..0.5)));
+            pending.push((a, b.subsegment(0.5..1.0)));
+        }
+    }
+    Ok(false)
+}
+
+/// Refine a nearby stationary distance. Alternating projections converge very
+/// slowly at a shallow gap; a damped Newton step handles that case without an
+/// unbounded subdivision. Only finite steps that reduce the distance are kept.
+fn refine_approach(a: PathSeg, b: PathSeg, mut s: f64, mut t: f64) -> [Point; 2] {
+    use kurbo::ParamCurveDeriv;
+    let (a, b) = (a.to_cubic(), b.to_cubic());
+    let (da, db) = (a.deriv(), b.deriv());
+    let (dda, ddb) = (da.deriv(), db.deriv());
+    for _ in 0..8 {
+        let delta = a.eval(s) - b.eval(t);
+        let (u, v) = (da.eval(s).to_vec2(), db.eval(t).to_vec2());
+        let (gs, gt) = (delta.dot(u), -delta.dot(v));
+        let aa = u.hypot2() + delta.dot(dda.eval(s).to_vec2());
+        let bb = v.hypot2() - delta.dot(ddb.eval(t).to_vec2());
+        let ab = -u.dot(v);
+        let det = aa * bb - ab * ab;
+        if aa <= 0.0 || bb <= 0.0 || det <= 1e-14 * aa * bb {
+            break;
+        }
+        let (ds, dt) = ((ab * gt - bb * gs) / det, (ab * gs - aa * gt) / det);
+        if !ds.is_finite() || !dt.is_finite() {
+            break;
+        }
+        let mut step = 1.0;
+        let mut advanced = false;
+        for _ in 0..8 {
+            let next = ((s + step * ds).clamp(0.0, 1.0), (t + step * dt).clamp(0.0, 1.0));
+            if a.eval(next.0).distance_squared(b.eval(next.1)) < delta.hypot2() {
+                (s, t) = next;
+                advanced = true;
+                break;
+            }
+            step *= 0.5;
+        }
+        if !advanced {
+            break;
+        }
+    }
+    [a.eval(s), b.eval(t)]
+}
+
+/// Find a near approach with bounded sampling and nearest-point refinement from
+/// both curves. All reported distances are measured on the actual curves; the
+/// sampling may miss an approach but cannot bridge farther than the threshold.
+/// A fixed amount of refinement avoids an unbounded curve-pair minimization at
+/// nearly coincident curves, which is especially costly for tangent circles.
+fn nearest_pair(a: PathSeg, b: PathSeg) -> (f64, [Point; 2]) {
+    use kurbo::ParamCurveNearest;
+    let mut best = (f64::INFINITY, [a.start(), b.start()]);
+    for reverse in [false, true] {
+        let (first, second) = if reverse { (b, a) } else { (a, b) };
+        for i in 0..=8 {
+            let mut p = first.eval(f64::from(i) / 8.0);
+            let mut q = second.eval(second.nearest(p, 1e-9).t);
+            for _ in 0..16 {
+                let previous = [p, q];
+                p = first.eval(first.nearest(q, 1e-9).t);
+                q = second.eval(second.nearest(p, 1e-9).t);
+                let distance = p.distance(q);
+                if distance < best.0 {
+                    best = (distance, if reverse { [q, p] } else { [p, q] });
+                }
+                if p.distance_squared(previous[0]) + q.distance_squared(previous[1]) < 1e-18 {
+                    break;
+                }
+            }
+            let pair = refine_approach(first, second, first.nearest(p, 1e-9).t, second.nearest(q, 1e-9).t);
+            let distance = pair[0].distance(pair[1]);
+            if distance < best.0 {
+                best = (distance, if reverse { [pair[1], pair[0]] } else { pair });
+            }
+        }
+    }
+    best
+}
+
+/// One temporary bridge at a near approach of each pair of disjoint closed
+/// contours. Intersecting or already touching contours need no bridge. In x order
+/// distant contours are skipped; the work cap bounds nested/dense artwork too.
+fn closed_gaps(tracks: &[Track], max_gap: f64, eps: f64) -> Result<Vec<[Point; 2]>, TooManyPieces> {
+    let mut closed: Vec<_> = tracks.iter().filter(|t| t.closed).collect();
+    closed.sort_by(|a, b| a.bounds.x0.total_cmp(&b.bounds.x0));
+    let mut left = CLOSED_GAP_WORK;
+    let mut gaps = vec![];
+    for (i, a) in closed.iter().enumerate() {
+        for b in closed.iter().skip(i + 1) {
+            if b.bounds.x0 > a.bounds.x1 + max_gap {
+                break;
+            }
+            gap_work(&mut left, 1)?;
+            if a.segs == b.segs {
+                continue;
+            }
+            if !boxes_meet(a.bounds.inflate(max_gap, max_gap), b.bounds) {
+                continue;
+            }
+            let mut best: Option<(f64, [Point; 2])> = None;
+            let mut joined = false;
+            'segments: for &s in &a.segs {
+                for &t in &b.segs {
+                    gap_work(&mut left, 1)?;
+                    if !boxes_meet(s.bounding_box().inflate(max_gap, max_gap), t.bounding_box()) {
+                        continue;
+                    }
+                    if segments_touch(s, t, eps, &mut left)? {
+                        joined = true;
+                        break 'segments;
+                    }
+                    gap_work(&mut left, 512)?;
+                    let (reported, pair) = nearest_pair(s, t);
+                    if reported <= eps {
+                        joined = true;
+                        break 'segments;
+                    }
+                    let distance = pair[0].distance(pair[1]);
+                    if distance.is_finite() && best.as_ref().is_none_or(|(d, _)| distance < *d) {
+                        best = Some((distance, pair));
+                    }
+                    if distance <= eps {
+                        break 'segments;
+                    }
+                }
+            }
+            if !joined
+                && let Some((distance, pair)) = best
+                && distance > eps
+                && distance <= max_gap
+            {
+                gaps.push(pair);
+            }
+        }
+    }
+    Ok(gaps)
 }
