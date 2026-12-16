@@ -497,7 +497,16 @@ impl Component for Slider<'_> {
             || (self.wraps && craft_behavior::same_in_f32(*proposed, *self.range.end()) && craft_behavior::same_in_f32(*host, *self.range.start()))
     }
 
+    /// A slider keeps the arrows along its track and leaves the two across it to a roving group around it, so Left and
+    /// Right move along a row of vertical faders and Up and Down along a column of horizontal sliders. With no group
+    /// to take them, the arrows across the track still step the value.
+    fn keys(&self) -> KeyUse {
+        let along = if self.axis == Axis::X { KeepKeys::InlineArrows } else { KeepKeys::VerticalArrows };
+        Self::KEYS.with_keep(along).with_moves()
+    }
+
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        cx.join_roving();
         let dead = self.follow_target(cx);
         let scale = self.track_scale();
         let bounds = (scale.min, scale.max);

@@ -990,3 +990,48 @@ fn a_strip_is_a_group_named_by_its_track_holding_its_controls() {
         }
     }
 }
+
+/// L-231: two strips side by side in a spatial roving row: Left and Right move between their faders, and Up and Down
+/// step the focused fader's value. Guards against a vertical fader that kept all four arrows, so Left stepped its value
+/// instead of reaching the strip before.
+#[trial]
+fn left_and_right_move_between_the_faders_of_a_strip_row_and_up_and_down_step_the_value() {
+    use craft_behavior::Roving;
+    use craft_behavior::nav::NavShape;
+    use craft_ui::testing::focus::AccessActionKind;
+    use egui::{Key, Modifiers};
+    let volumes = Rc::new(RefCell::new([0.0_f64; 2]));
+    let shown = Rc::clone(&volumes);
+    let mut fixture = Fixture::new(move |ui| {
+        Row::new().roving(Roving::new(NavShape::Spatial)).show(ui, |ui, _| {
+            for index in 0..2 {
+                let volumes = Rc::clone(&shown);
+                ChannelStrip::new("Strip", format!("Insert {index}"))
+                    .fader_meter(fader_meter(
+                        move |ui| {
+                            let mut volume = volumes.borrow()[index];
+                            let key = format!("mixer.{index}.volume");
+                            let _ = Fader::new("Volume", Bind::bound(&mut volume), -60.0..=6.0).automation_key(key).show(ui);
+                            volumes.borrow_mut()[index] = volume;
+                        },
+                        |_| {},
+                    ))
+                    .show(ui);
+            }
+        });
+    });
+    fixture.room(Vec2::new(400.0, 500.0)).settle();
+    let node = |fixture: &Fixture, key: &str| fixture.tree().find_key(key).first().copied().unwrap_or_else(|| panic!("{key} shows"));
+    let second = node(&fixture, "mixer.1.volume");
+    let target = fixture.target(second).expect("the second fader");
+    fixture.access(AccessActionKind::Focus, &target).settle();
+    assert_eq!(fixture.tree().focused_key(), second, "the second fader holds the focus");
+    fixture.key(Key::ArrowLeft, Modifiers::NONE).settle();
+    assert_eq!(fixture.tree().focused_key(), node(&fixture, "mixer.0.volume"), "Left reaches the fader of the strip before");
+    assert_eq!(*volumes.borrow(), [0.0, 0.0], "Left moved the focus and stepped no value");
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let stepped = *volumes.borrow();
+    assert!(stepped[0] > 0.0 && stepped[1] == 0.0, "Up raised the focused fader only: {stepped:?}");
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    assert_eq!(fixture.tree().focused_key(), second, "Right comes back to the second fader");
+}
