@@ -47,7 +47,8 @@ pub struct Transfers {
 }
 impl Transfers {
     #[cfg(feature = "host")]
-    pub(crate) fn add(&mut self, n: Self) {
+    /// Accumulate the counters from another independent lane.
+    pub fn add(&mut self, n: Self) {
         self.ipc_image_bytes += n.ipc_image_bytes;
         self.host_upload_bytes += n.host_upload_bytes;
         self.renderer_readback_bytes += n.renderer_readback_bytes;

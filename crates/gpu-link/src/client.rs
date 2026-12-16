@@ -90,6 +90,32 @@ impl Drop for Process {
     }
 }
 
+// Each lane owns its own discard flag. The worker never reads it after
+// sending a reply, so the monitor can reset it as soon as it consumes that
+// reply, even if the wake callback is still running.
+#[derive(Default)]
+struct PreviewDiscard(AtomicBool);
+
+impl PreviewDiscard {
+    fn evaluate(&self, work: impl FnOnce() -> Result<(Instant, Instant, Transfers)>) -> JobResult {
+        if self.0.load(Ordering::Acquire) {
+            // Complete the queue entry normally to release its lane and wake
+            // the monitor. A discarded reply never publishes these times.
+            let now = Instant::now();
+            return Ok((now, now, Transfers::default()));
+        }
+        work().map_err(|e| e.to_string())
+    }
+
+    fn consume(&self, present: impl FnOnce()) -> bool {
+        if self.0.swap(false, Ordering::AcqRel) {
+            return false;
+        }
+        present();
+        true
+    }
+}
+
 struct Job {
     tick: i64,
     revision: u64,
@@ -97,6 +123,7 @@ struct Job {
     reuse: bool,
     images: Arc<Images>,
     cancelled: Arc<AtomicBool>,
+    discard: Arc<PreviewDiscard>,
     wake: Option<Wake>,
     complete: mpsc::SyncSender<JobResult>,
 }
@@ -185,7 +212,7 @@ fn launch(source: Source, host: Host, cancelled: &impl Fn() -> bool) -> Result<S
                     if job.cancelled.load(Ordering::Acquire) {
                         continue;
                     }
-                    let result = (|| -> Result<_> {
+                    let result = job.discard.evaluate(|| {
                         let picture = job.images.picture.as_ref().ok_or("missing resident foreground")?;
                         let mut transfers = Transfers::default();
                         if job.reuse {
@@ -206,8 +233,7 @@ fn launch(source: Source, host: Host, cancelled: &impl Fn() -> bool) -> Result<S
                         timing.record_control(0, 0, transfers);
                         timing.submit(|ts| stage.submit([&job.images.source, picture, &job.images.output], [w, h, extent[0], extent[1]], ts))?;
                         Ok((rendered, Instant::now(), transfers))
-                    })()
-                    .map_err(|e| e.to_string());
+                    });
                     if job.complete(result) {
                         break;
                     }
@@ -240,7 +266,7 @@ fn launch(source: Source, host: Host, cancelled: &impl Fn() -> bool) -> Result<S
                     if job.cancelled.load(Ordering::Acquire) {
                         continue;
                     }
-                    let result = (|| -> Result<_> {
+                    let result = job.discard.evaluate(|| {
                         id = id.checked_add(1).ok_or("request counter exhausted")?;
                         let key = Request { id, tick: job.tick, revision: job.revision };
                         let (stack, sent, reply) = protocol::evaluate(&mut reader, &mut pipe, key)?;
@@ -258,8 +284,7 @@ fn launch(source: Source, host: Host, cancelled: &impl Fn() -> bool) -> Result<S
                         timing.record_control(sent_bytes, received_bytes, Transfers::default());
                         timing.submit(|ts| stage.apply_with_timestamps(&job.images.source, &job.images.output, w, h, &stack, ts))?;
                         Ok((received, Instant::now(), Transfers::default()))
-                    })()
-                    .map_err(|e| e.to_string());
+                    });
                     if job.complete(result) {
                         break;
                     }
@@ -302,6 +327,7 @@ pub struct Client {
     jobs: mpsc::SyncSender<Job>,
     images: Arc<Images>,
     cancelled: Arc<AtomicBool>,
+    discard: Arc<PreviewDiscard>,
     extent: [u32; 2],
     export: bool,
     pending: Option<Pending>,
@@ -326,6 +352,20 @@ impl Client {
     ) -> Result<Self> {
         Self::start(host, command, false, false, cancelled, admit)?.pop().ok_or_else(|| "missing preview lane".into())
     }
+    /// One renderer, one or two independently polled preview lanes. Only
+    /// resident sources can request the extra lane. Admission may decline it
+    /// by returning one lane when memory is tight.
+    pub fn connect_preview_cancellable(
+        host: Host,
+        command: impl Into<Source>,
+        cancelled: impl Fn() -> bool,
+        admit: impl FnOnce((u64, u64), bool, bool) -> Admission,
+    ) -> Result<Vec<Self>> {
+        let source = command.into();
+        let double = matches!(source, Source::Resident { .. });
+        Self::start(host, source, false, double, cancelled, admit)
+    }
+
     pub fn connect_export(
         host: Host,
         command: impl Into<Source>,
@@ -375,6 +415,7 @@ impl Client {
                 transfers: Transfers::default(),
                 last: Transfers::default(),
                 cancelled: Arc::new(AtomicBool::new(false)),
+                discard: Arc::default(),
                 extent,
                 export,
                 pending: None,
@@ -434,12 +475,24 @@ impl Client {
                 reuse: self.cached == Some((tick, revision)),
                 images: self.images.clone(),
                 cancelled: self.cancelled.clone(),
+                discard: self.discard.clone(),
                 wake: self.wake.clone(),
                 complete,
             })
             .map_err(|_| "composition evaluator unavailable")?;
         self.pending = Some(Pending { start, reply, key: (tick, revision) });
         Ok((w, h))
+    }
+
+    /// Discard this pending preview, skipping work that has not started yet.
+    /// Idle and export lanes are unaffected. Keep polling until completion
+    /// before writing again. A discarded reply still wakes the monitor and
+    /// returns Ok(true) without invoking either poll callback. Actual worker
+    /// failures propagate and completed work still counts towards transfers.
+    pub fn cancel_preview(&mut self) {
+        if !self.export && self.pending.is_some() {
+            self.discard.0.store(true, Ordering::Release);
+        }
     }
 
     /// No fence wait. The consuming pass follows the submitted compute work
@@ -450,9 +503,16 @@ impl Client {
             return Ok(false);
         };
         let (received, submitted, transfers) = reply?;
-        ready((p.start, received, submitted));
-        read(&self.images.output);
+        let presented = self.discard.consume(|| {
+            ready((p.start, received, submitted));
+            read(&self.images.output);
+        });
         self.record(p.key, transfers);
+        if !presented {
+            // Cancellation can race a render that overwrote the old picture
+            // or skip a queued render completely. Neither key is safe.
+            self.cached = None;
+        }
         self.pending = None;
         Ok(true)
     }
@@ -461,7 +521,7 @@ impl Client {
         let p = self.pending.take().ok_or("no pending export")?;
         let result = wait::receive(&p.reply, p.start, self.budget, &cancelled).and_then(|value| Ok(value?));
         match result {
-            Ok((received, submitted, transfers)) if !cancelled() => {
+            Ok((received, submitted, transfers)) if !cancelled() && !self.discard.0.load(Ordering::Acquire) => {
                 self.record(p.key, transfers);
                 read(&self.images.output);
                 Ok((received.duration_since(p.start), submitted.duration_since(received)))
@@ -484,6 +544,43 @@ impl Drop for Client {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn stale_preview_skips_queued_work_and_reclaims_the_lane_only_on_consumption() {
+        let stale = PreviewDiscard::default();
+        let other = PreviewDiscard::default();
+        let rendered = || Ok((Instant::now(), Instant::now(), Transfers { renderer_gpu_frames: 1, ..Transfers::default() }));
+        stale.0.store(true, Ordering::Release);
+        let skipped = stale.evaluate(|| panic!("superseded render ran")).unwrap();
+        let live = other.evaluate(rendered).unwrap();
+        assert!(skipped.2.renderer_gpu_frames < live.2.renderer_gpu_frames);
+        assert!(other.consume(|| ()));
+        assert!(!stale.consume(|| panic!("skipped frame was presented")));
+        let next = stale.evaluate(rendered).unwrap();
+        assert_eq!(next.2.renderer_gpu_frames, live.2.renderer_gpu_frames);
+        assert!(stale.consume(|| ()));
+    }
+
+    #[test]
+    fn cancellation_after_render_suppresses_display_without_hiding_failures() {
+        let preview = PreviewDiscard::default();
+        let result = preview
+            .evaluate(|| {
+                preview.0.store(true, Ordering::Release);
+                Ok((Instant::now(), Instant::now(), Transfers { renderer_gpu_frames: 1, ..Transfers::default() }))
+            })
+            .unwrap();
+        assert!(result.2.renderer_gpu_frames > 0);
+        assert!(!preview.consume(|| panic!("late result was presented")));
+        assert!(
+            preview
+                .evaluate(|| {
+                    preview.0.store(true, Ordering::Release);
+                    Err("device lost".into())
+                })
+                .is_err()
+        );
+    }
 
     #[test]
     fn cancellation_during_setup_discards_even_a_successful_reply() {
