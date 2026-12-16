@@ -34,9 +34,18 @@ const ANGLE_RANGE: std::ops::RangeInclusive<f64> = -180.0..=180.0;
 
 /// A host's settings for the picker of every Pattern field: it takes the picker the page builds and returns it with
 /// the host's props, such as a gear menu in the browser's toolbar (`tools`), the field's thumbnail size
-/// (`face_thumb_size`), groups closed when the presets open (`default_open`) or a click that keeps them open
+/// (`face_thumb_size`), groups closed until the user opens one (`default_open`) or a click that keeps them open
 /// (`keep_open`). The page keeps the value, the presets and the edits.
-pub type PatternPickerFn = dyn for<'p> Fn(PresetPicker<'p, String>) -> PresetPicker<'p, String> + Send + Sync;
+///
+/// The page uses only the picker's value edit. The rest of the picker's output has no effect here: props that report
+/// through it (`action_rows`, `edit_face`, a row menu, the browser's rename, delete and footer events) get no result
+/// back. The gear menu through `tools` is not affected, as it runs the host's own closure.
+///
+/// `'f` is how long the closure lives: a borrowing closure for [`LayerStyleDialog::pattern_picker`], `'static` for the
+/// hosted dialog, which keeps it.
+///
+/// [`LayerStyleDialog::pattern_picker`]: super::LayerStyleDialog::pattern_picker
+pub type PatternPickerFn<'f> = dyn for<'p> Fn(PresetPicker<'p, String>) -> PresetPicker<'p, String> + Send + Sync + 'f;
 
 /// What a part of the dialog did to the style: the operation an event replays on the style it started from.
 #[derive(Clone, Debug)]
@@ -81,7 +90,7 @@ pub(super) struct PageInput<'a> {
     pub style: &'a LayerStyle,
     pub blend_modes: &'a [Entry<String>],
     pub patterns: &'a PresetSource<'a, String>,
-    pub pattern_picker: Option<&'a PatternPickerFn>,
+    pub pattern_picker: Option<&'a PatternPickerFn<'a>>,
     /// The title of the page's group in place of the effect's name.
     pub group_title: Option<&'a Label>,
     pub user_contours: &'a [Contour],

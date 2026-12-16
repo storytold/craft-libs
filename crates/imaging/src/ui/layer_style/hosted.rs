@@ -158,7 +158,7 @@ pub struct HostedLayerStyle {
     blend_modes: Vec<Entry<String>>,
     blending_options_modes: Option<Vec<Entry<String>>>,
     patterns: Option<PresetSource<'static, String>>,
-    pattern_picker: Option<Arc<PatternPickerFn>>,
+    pattern_picker: Option<Arc<PatternPickerFn<'static>>>,
     group_titles: Option<HashMap<EffectKind, Label>>,
     user_contours: Vec<Contour>,
     sampler: Option<ContourSampler>,

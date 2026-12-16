@@ -242,8 +242,8 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// picked preset's preview.
     #[prop]
     face_thumb: Option<FacePaint>,
-    /// The side of the closed field's thumbnail in place of `size.thumb.sm` (`SelectFace::thumb_size`): a field whose
-    /// picture is the point of the pick, such as a pattern's tile.
+    /// The side of the closed field's thumbnail in place of `size.thumb.sm`, or of `size.icon.sm` on a chip field
+    /// (`SelectFace::thumb_size`): a field whose picture is the point of the pick, such as a pattern's tile.
     #[prop]
     face_thumb_size: Option<ThumbSize>,
     /// The columns of the popover's grid: the popover is as wide as this many tiles, at least its field.

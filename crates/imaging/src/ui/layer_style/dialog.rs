@@ -129,7 +129,7 @@ pub struct LayerStyleDialog<'a> {
     blend_modes: &'a [Entry<String>],
     blending_options_modes: Option<&'a [Entry<String>]>,
     patterns: Option<&'a PresetSource<'a, String>>,
-    pattern_picker: Option<&'a PatternPickerFn>,
+    pattern_picker: Option<&'a PatternPickerFn<'a>>,
     group_titles: Option<&'a HashMap<EffectKind, Label>>,
     user_contours: &'a [Contour],
     sampler: Option<ContourSampler>,
@@ -199,8 +199,8 @@ impl<'a> LayerStyleDialog<'a> {
     }
 
     /// The host's settings for the picker of every Pattern field ([`PatternPickerFn`]): a gear menu, the field's
-    /// thumbnail size, groups closed when the presets open. Without them the picker keeps its defaults.
-    pub fn pattern_picker(mut self, adjust: &'a PatternPickerFn) -> Self {
+    /// thumbnail size, groups closed until the user opens one. Without them the picker keeps its defaults.
+    pub fn pattern_picker(mut self, adjust: &'a PatternPickerFn<'a>) -> Self {
         self.pattern_picker = Some(adjust);
         self
     }
@@ -393,7 +393,7 @@ struct PageEnv<'a> {
     blend_modes: &'a [Entry<String>],
     blending_options_modes: &'a [Entry<String>],
     patterns: &'a PresetSource<'a, String>,
-    pattern_picker: Option<&'a PatternPickerFn>,
+    pattern_picker: Option<&'a PatternPickerFn<'a>>,
     group_titles: Option<&'a HashMap<EffectKind, Label>>,
     user_contours: &'a [Contour],
     sampler: Option<ContourSampler>,

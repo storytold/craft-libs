@@ -18,12 +18,12 @@ use egui::Vec2;
 const ROOM: Vec2 = Vec2::new(900.0, 1400.0);
 
 /// The host's picker settings as the dialog takes them.
-fn adjust(f: impl for<'p> Fn(PresetPicker<'p, String>) -> PresetPicker<'p, String> + Send + Sync + 'static) -> Arc<PatternPickerFn> {
+fn adjust(f: impl for<'p> Fn(PresetPicker<'p, String>) -> PresetPicker<'p, String> + Send + Sync + 'static) -> Arc<PatternPickerFn<'static>> {
     Arc::new(f)
 }
 
 /// The dialog on a Pattern Overlay with the host's `titles` and picker settings.
-fn rig(titles: Option<HashMap<EffectKind, Label>>, picker: Option<Arc<PatternPickerFn>>) -> Fixture {
+fn rig(titles: Option<HashMap<EffectKind, Label>>, picker: Option<Arc<PatternPickerFn<'static>>>) -> Fixture {
     let spec = EffectSpec::photoshop(EffectKind::PatternOverlay);
     let effects = vec![EffectInstance { id: EffectId(1), kind: EffectKind::PatternOverlay, on: true, params: spec.defaults.clone() }];
     let mut draft = LayerStyleDraft::new(LayerStyle { effects, ..LayerStyle::default() });
