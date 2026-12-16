@@ -409,6 +409,7 @@ fn blank_core<'a>(
         member_of: None,
         lent: Default::default(),
         activation: None,
+        selection_activation: None,
         pointer_group: None,
         injected: None,
         keep_open: false,
@@ -677,11 +678,13 @@ pub(super) fn paint_ui<'a>(ui: &'a mut Ui, env: &'a Env, core: &'a CxCore<'_>, s
         muted: if core.results.is_empty() { None } else { style.texts().get(1).map(|text| &text.color) },
         flags: core.state.flags & HOST_FLAGS,
         enabled: core.resolved.enabled,
+        read_only: core.resolved.read_only,
         size: core.resolved.size,
         selections: &core.selections,
         fade: core.fade,
         node: core.node,
         kids: None,
+        shown: None,
     }
 }
 

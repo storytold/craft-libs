@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use craft_behavior::IconId;
 use craft_cms::convert::CmykConverter;
 use craft_i18n::Format;
 use craft_theme::Srgba;
@@ -96,6 +97,7 @@ pub struct SwatchesPanel<'a> {
     band: Option<ToolsFn<'a>>,
     drop_zone: Option<DropZone>,
     footer: Option<Option<PresetFooterOptions<'a>>>,
+    new_icon: Option<IconId>,
     reveal: Option<SwatchKey>,
     search: bool,
     row_icons: Option<RowIconsFn<'a>>,
@@ -134,6 +136,7 @@ impl<'a> SwatchesPanel<'a> {
             band: None,
             drop_zone: None,
             footer: None,
+            new_icon: None,
             reveal: None,
             search: true,
             row_icons: None,
@@ -195,6 +198,12 @@ impl<'a> SwatchesPanel<'a> {
     /// is selected.
     pub fn footer(mut self, footer: Option<PresetFooterOptions<'a>>) -> Self {
         self.footer = Some(footer);
+        self
+    }
+
+    /// The New button icon when the panel uses its default footer. Explicit `footer` options take precedence.
+    pub fn new_icon(mut self, icon: IconId) -> Self {
+        self.new_icon = Some(icon);
         self
     }
 
@@ -312,6 +321,7 @@ impl<'a> SwatchesPanel<'a> {
             mut band,
             drop_zone,
             footer,
+            new_icon,
             reveal,
             search,
             row_icons,
@@ -349,7 +359,13 @@ impl<'a> SwatchesPanel<'a> {
             keep_live(groups, &mut st.selection);
             let footer_options = match &footer {
                 Some(host) => host.clone(),
-                None => Some(PresetFooterOptions::new().can_delete(!st.selection.items.is_empty())),
+                None => {
+                    let mut options = PresetFooterOptions::new().can_delete(!st.selection.items.is_empty());
+                    if let Some(icon) = &new_icon {
+                        options = options.new_icon(icon.clone());
+                    }
+                    Some(options)
+                }
             };
             let out = {
                 let mut browser = PresetBrowser::new(words.title.clone(), Bind::bound(&mut st.browser), &source)
