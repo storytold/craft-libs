@@ -1279,16 +1279,16 @@ impl StackDialog for ColorPickerDialog {
                 }
             });
         let after = held.same().copied();
-        let mut constrained = after.and_then(|picked| self.constrain_color(picked));
         self.cmyk_edited |= cmyk_field_edited;
-        if cmyk_field_edited
-            && let Some(picked) = constrained.filter(|picked| picked.model.as_ref().is_some_and(|model| model.model == "cmyk"))
-            && let Some(values) = picked.model
-        {
-            let rgb = edited_cmyk.to_srgb(&values.values);
-            let corrected = PickedColor { color: rgb.with_alpha(picked.color.a), ..picked };
-            constrained = self.constrain_color(corrected);
-        }
+        let corrected = after.map(|picked| {
+            if cmyk_field_edited && let Some(values) = picked.model.filter(|model| model.model == "cmyk") {
+                let rgb = edited_cmyk.to_srgb(&values.values);
+                PickedColor { color: rgb.with_alpha(picked.color.a), ..picked }
+            } else {
+                picked
+            }
+        });
+        let constrained = corrected.and_then(|picked| self.constrain_color(picked));
         if after.is_none() || constrained.is_some() {
             // A swatch click names the swatch; any other change to the colour leaves it picked from no swatch.
             if clicked.is_some() {
