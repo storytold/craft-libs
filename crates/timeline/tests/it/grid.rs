@@ -298,3 +298,13 @@ fn an_accent_track_line_paints_in_another_ink_than_the_data_line() {
     assert!(!data.is_empty() && !accent.is_empty(), "premise: both lines paint strokes: {data:?} {accent:?}");
     assert!(accent.iter().any(|color| !data.contains(color)), "the accent line takes an ink the data line has not: {accent:?} against {data:?}");
 }
+
+/// An automation editor's one curve is in the text colour, as production drew it: under `LineInk::Text` the track line
+/// paints in an ink neither the data line nor the accent line takes.
+#[trial]
+fn a_text_track_line_paints_apart_from_the_data_and_accent_lines() {
+    let others = [craft_timeline::LineInk::Data, craft_timeline::LineInk::Accent].map(track_line_inks).concat();
+    let text = track_line_inks(craft_timeline::LineInk::Text);
+    assert!(!text.is_empty(), "premise: the line paints strokes");
+    assert!(text.iter().any(|color| !others.contains(color)), "the text line takes its own ink: {text:?} against {others:?}");
+}

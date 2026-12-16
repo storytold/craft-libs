@@ -165,6 +165,25 @@ fn clip_lane_accent_line(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .unwrap_or_default()
 }
 
+/// An automation editor's one curve, line and keys in the text colour (`LineInk::Text`): the editor shows no clip or
+/// other lane for it to stand apart from.
+#[story(ClipLane<'static>, covers = [], title = "Track line in the text colour")]
+fn clip_lane_text_line(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let seconds = Tick::from_seconds_f64;
+    let points = [(Tick::ZERO, 0.2), (seconds(3.0), 0.8), (seconds(7.0), 0.4)];
+    let keys = [ValueKey::new(Tick::ZERO, 0.2), ValueKey::new(seconds(3.0), 0.8), ValueKey::new(seconds(7.0), 0.4)];
+    let view = data.value("textView", TimeView::new(Tick::ZERO, 40.0));
+    TimelineView::new("Automation", Bind::bound(view), TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0))
+        .plain()
+        .show(ui, |ui, _| {
+            let line = ValueLineInfo::new(&points, &keys, "automation.curve").name("Volume").ink(crate::LineInk::Text);
+            ClipLane::new(&[]).track(TrackId(1)).lines(&|_| None, Some(line)).sizing(Sizing::Fill).show(ui)
+        })
+        .inner
+        .map(StoryOutput::from)
+        .unwrap_or_default()
+}
+
 /// A lane whose clips carry the host's hints: resting on a clip shows its hint as the clip's tooltip and in the hint
 /// well; the second clip has none.
 #[story(ClipLane<'static>, covers = [], title = "Clip hints")]

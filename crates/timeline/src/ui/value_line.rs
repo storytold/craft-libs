@@ -180,6 +180,10 @@ pub struct ValueLineLook {
     track_accent: StyleColor,
     /// A track line's key; hovered or pressed in the accent.
     track_key: Stateful<StyleColor>,
+    /// A track's line and its keys at rest under [`LineInk::Text`](crate::LineInk::Text).
+    track_text: StyleColor,
+    /// A key of a line under [`LineInk::Text`](crate::LineInk::Text); hovered or pressed in the accent.
+    track_text_key: Stateful<StyleColor>,
     /// A selected key's glyph and ring, and a select box's edge.
     selection: StyleColor,
     /// Between a track line's name and the lane's edges.
@@ -201,13 +205,14 @@ pub struct ValueLineLook {
 impl ValueLineLook {
     /// The look the tokens give: a clip's line and its keys in `text.on_strong` (they lie on the clip's strong fill, as
     /// its name does) over a `surface.canvas` shadow, a hovered or selected key in `accent.solid`; a track's line, a
-    /// data mark over the whole lane, in `data.yellow`. A bend shows on a segment at least `size.hit.grab` wide, as a
+    /// data mark over the whole lane, in `data.yellow` (`accent.solid` or `text.normal` as its ink asks). A bend shows on a segment at least `size.hit.grab` wide, as a
     /// dot of `size.handle.sm` across.
     pub fn of(cx: &StyleCx<'_>) -> Self {
         let tokens = cx.tokens;
         let rest = cx.color(tokens.color.text.on_strong);
         let hot = cx.color(tokens.color.accent.solid);
         let track = cx.color(tokens.color.data.yellow);
+        let text = cx.color(tokens.color.text.normal);
         ValueLineLook {
             line: rest,
             shadow: cx.color(tokens.color.surface.canvas),
@@ -215,6 +220,8 @@ impl ValueLineLook {
             track,
             track_accent: hot,
             track_key: Stateful::new(track).off(States::new(track, hot, hot, track)),
+            track_text: text,
+            track_text_key: Stateful::new(text).off(States::new(text, hot, hot, text)),
             selection: hot,
             pad: tokens.space.gap.tight,
             bar: cx.scroll_bar_of(ScrollBarKind::Floating).thickness,
@@ -1054,6 +1061,7 @@ impl<'a> ValueLine<'a> {
         let track = self.spans_band();
         let (line, key_look) = match (track, self.info.ink) {
             (true, crate::LineInk::Accent) => (look.track_accent, &look.track_key),
+            (true, crate::LineInk::Text) => (look.track_text, &look.track_text_key),
             (true, _) => (look.track, &look.track_key),
             (false, _) => (look.line, &look.key),
         };
