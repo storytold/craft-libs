@@ -1,6 +1,7 @@
 use super::import::Pages;
 use super::limits::{
     MAX_COMMENTS, MAX_EXTRA_SPACES, MAX_FIELD_RESULT, MAX_INFO_CHARS, MAX_OPEN_INSERTIONS, MAX_REGIONS, MAX_SECTIONS, MAX_XML_DEPTH,
+    REPEAT_TEXT_BYTES, RepeatBudget,
 };
 use super::styles::Styles;
 use super::xml::{Attrs, Ev, events, get, length, local};
@@ -29,6 +30,222 @@ const MAX_SOURCES: usize = 10_000;
 
 /// Most index entries over text open at once in a paragraph.
 const MAX_OPEN_MARKS: usize = 64;
+
+/// An ODF repeat count (`table:number-rows-repeated` / `table:number-columns-repeated`, ODF 1.3
+/// §19.678): 1 when absent or unreadable, never zero, at most `max`.
+fn repeat_count(a: &Attrs, key: &str, max: usize) -> usize {
+    get(a, key).and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(1).max(1).min(max as u64) as usize
+}
+
+/// What copying content costs: `weight` is the repeat-weight budget it spends, `cells` the
+/// expanded-cell budget. Both are shared by the whole document.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct CopyCost {
+    weight: usize,
+    cells: usize,
+}
+
+impl CopyCost {
+    /// One copied cell, paragraph or inline.
+    const ITEM: Self = Self { weight: 1, cells: 0 };
+    /// One copied cell.
+    const CELL: Self = Self { weight: 1, cells: 1 };
+
+    fn add(self, other: Self) -> Self {
+        Self { weight: self.weight.saturating_add(other.weight), cells: self.cells.saturating_add(other.cells) }
+    }
+
+    /// This cost and the owned text of `s`, one weight per [`REPEAT_TEXT_BYTES`] bytes.
+    fn text(self, s: &str) -> Self {
+        self.add(Self { weight: s.len() / REPEAT_TEXT_BYTES, cells: 0 })
+    }
+
+    fn opt_text(self, s: Option<&str>) -> Self {
+        s.map_or(self, |s| self.text(s))
+    }
+
+    /// This cost and the bytes of `n` cloned values of type `T` (a vector's buffer or owned small
+    /// items), one weight per [`REPEAT_TEXT_BYTES`] bytes, rounded up.
+    fn sized<T>(self, n: usize) -> Self {
+        let bytes = std::mem::size_of::<T>().saturating_mul(n);
+        self.add(Self { weight: bytes.div_ceil(REPEAT_TEXT_BYTES) * usize::from(bytes > 0), cells: 0 })
+    }
+}
+
+/// What copying a cell costs: the cell, its paragraphs and inlines, the text they own and
+/// everything nested in them (tables, notes, comments, shapes and groups).
+fn cell_cost(c: &Cell) -> CopyCost {
+    c.blocks.iter().fold(CopyCost::CELL, |cost, b| cost.add(block_cost(b)))
+}
+
+/// What copying a block costs.
+fn block_cost(b: &FBlock) -> CopyCost {
+    match b {
+        FBlock::Para(p) => para_cost(p),
+        FBlock::Table(t) => table_cost(t),
+    }
+}
+
+/// What copying a paragraph costs: the paragraph, its inlines and every owned field it carries
+/// (its style name and other paragraph properties, its mark's formatting and tracked-change
+/// marks, the section it ends and its kept group's keys). Shared `Arc` payloads (kept markup,
+/// index markup and wrapped section tags) are handles, not copies.
+fn para_cost(p: &Para) -> CopyCost {
+    let mut cost = p.inlines.iter().fold(CopyCost::ITEM, |cost, i| cost.add(inline_cost(i)));
+    for mark in [p.mark_ins.as_deref(), p.mark_del.as_deref()].into_iter().flatten() {
+        cost = cost.add(rev_mark_cost(mark));
+    }
+    if let Some(change) = &p.fmt_change {
+        cost = cost.add(rev_mark_cost(&change.mark)).add(para_cost(&change.old));
+    }
+    if let Some(extra) = &p.extra {
+        cost = cost.add(para_props_cost(extra));
+    }
+    if let Some(mark) = &p.mark {
+        cost = cost.add(char_props_cost(mark));
+    }
+    if let Some(group) = &p.group {
+        cost = cost.add(group_cost(group));
+    }
+    if let Some(section) = &p.section {
+        cost = cost.add(section_cost(section));
+    }
+    if let Some(wrap) = &p.wrap {
+        // The section tags are shared `Arc`s; the vector of handles is copied.
+        cost = cost.add(CopyCost::default().sized::<std::sync::Arc<str>>(wrap.0.len()));
+    }
+    cost
+}
+
+/// The author and date of a tracked-change mark (owned strings).
+fn rev_mark_cost(mark: &RevMark) -> CopyCost {
+    CopyCost::default().text(&mark.author).text(&mark.date)
+}
+
+/// The owned text and buffers of paragraph properties: the style name (a custom ODF paragraph
+/// style can be long until `custom_styles` renames it), drop-cap font, text frame strings,
+/// numbering change, tab-stop vector and nested formatting changes.
+fn para_props_cost(p: &craft_wordmodel::props::ParaProps) -> CopyCost {
+    let mut cost = CopyCost::default().opt_text(p.style.as_deref()).opt_text(p.drop_cap_font.as_deref());
+    if let Some(frame) = &p.frame {
+        cost =
+            cost.opt_text(frame.x_align.as_deref()).opt_text(frame.y_align.as_deref()).text(&frame.h_anchor).text(&frame.v_anchor).text(&frame.wrap);
+    }
+    if let Some(change) = &p.num_change {
+        cost = cost.text(&change.original);
+    }
+    if let Some(change) = &p.fmt_change {
+        cost = cost.add(para_props_cost(&change.old));
+    }
+    if let Some(tabs) = &p.tabs {
+        cost = cost.add(CopyCost::default().sized::<craft_wordmodel::props::TabStop>(tabs.len()));
+    }
+    cost
+}
+
+/// The keys of the kept group a paragraph belongs to.
+fn group_cost(group: &model::Group) -> CopyCost {
+    let cost = group.links.iter().fold(CopyCost::default(), |cost, (key, _)| cost.text(key));
+    cost.add(CopyCost::default().sized::<(String, bool)>(group.links.len()))
+}
+
+/// What copying the section a paragraph ends costs: its column widths and any nested tracked
+/// change of the section's properties.
+fn section_cost(section: &craft_wordmodel::SectionProps) -> CopyCost {
+    let mut cost = CopyCost::default().sized::<(f32, f32)>(section.columns.widths.len());
+    if let Some(change) = &section.fmt_change {
+        cost = cost.add(section_cost(&change.old));
+    }
+    cost
+}
+
+/// What copying a table costs: each of its cells, with what they hold.
+fn table_cost(t: &FTable) -> CopyCost {
+    t.rows.iter().flatten().fold(CopyCost::default(), |cost, c| cost.add(cell_cost(c)))
+}
+
+/// What copying `blocks` costs: paragraphs, tables, notes, comments, shapes and groups alike.
+fn blocks_cost(blocks: &[FBlock]) -> CopyCost {
+    blocks.iter().fold(CopyCost::default(), |cost, b| cost.add(block_cost(b)))
+}
+
+/// What copying an inline costs. Shared `Arc` payloads (a picture's data, a chart's spec, a
+/// picture's embedded object, a freeform's path and a shape's geometry) are handles, not copies;
+/// owned strings and nested blocks are.
+fn inline_cost(i: &Inline) -> CopyCost {
+    let one = CopyCost::ITEM;
+    match i {
+        Inline::Text(t, fmt) => one.text(t).add(fmt_cost(fmt)),
+        Inline::Anchor(s) | Inline::AnchorEnd(s) | Inline::Figure(s) | Inline::FieldStart(s) => one.text(s),
+        Inline::FieldEnd | Inline::CommentEnd(_) => one,
+        Inline::Image(img) => one.text(&img.ext).text(&img.alt).opt_text(img.link.as_deref()),
+        Inline::Chart(c) => one.text(&c.alt),
+        Inline::Control { control, text, fmt } => one.text(text).add(control_cost(control)).add(fmt_cost(fmt)),
+        Inline::Equation { linear, .. } => one.text(linear),
+        Inline::Ruby { base, ruby, fmt } => one.text(base).text(ruby).add(fmt_cost(fmt)),
+        Inline::Field { instr, result, fmt, .. } => one.text(instr).text(result).add(fmt_cost(fmt)),
+        Inline::Note { custom, blocks, fmt, .. } => one.text(custom).add(blocks_cost(blocks)).add(fmt_cost(fmt)),
+        Inline::Comment { comment, .. } => one.text(&comment.author).text(&comment.initials).text(&comment.date).add(blocks_cost(&comment.blocks)),
+        Inline::Shape { blocks, look, link, .. } => one.add(blocks_cost(blocks)).add(look_cost(look)).opt_text(link.as_deref()),
+        Inline::Group { members, link, .. } => {
+            let mut cost = one.opt_text(link.as_deref());
+            for m in members {
+                cost = cost.add(inline_cost(&m.inline)).opt_text(m.link.as_deref());
+            }
+            cost
+        }
+    }
+}
+
+/// What copying a text box's or shape's look costs: its chained box names, the only owned text it
+/// holds (the rest are numbers, colours and shared geometry).
+fn look_cost(look: &model::BoxLook) -> CopyCost {
+    look.chain.as_deref().map_or(CopyCost::default(), |chain| CopyCost::default().text(&chain.name).opt_text(chain.next.as_deref()))
+}
+
+/// What copying a form control's text costs.
+fn control_cost(control: &craft_wordmodel::control::ContentControl) -> CopyCost {
+    let mut cost = CopyCost::default();
+    for s in [&control.tag, &control.title, &control.placeholder, &control.placeholder_text, &control.rpr_xml, &control.end_pr_xml] {
+        cost = cost.text(s);
+    }
+    for s in &control.extra {
+        cost = cost.text(s);
+    }
+    control.run_props.as_ref().map_or(cost, |p| cost.add(char_props_cost(p)))
+}
+
+/// The owned text of character properties (a run's `Fmt::extra`).
+fn char_props_cost(p: &craft_wordmodel::props::CharProps) -> CopyCost {
+    let mut cost = CopyCost::default();
+    for s in [
+        p.style.as_deref(),
+        p.font.as_deref(),
+        p.sym_font.as_deref(),
+        p.lang.as_deref(),
+        p.font_cs.as_deref(),
+        p.font_ea.as_deref(),
+        p.lang_bidi.as_deref(),
+        p.lang_ea.as_deref(),
+        p.link.as_deref(),
+    ] {
+        cost = cost.opt_text(s);
+    }
+    p.fmt_change.as_ref().map_or(cost, |change| cost.add(char_props_cost(&change.old)))
+}
+
+/// What copying a run's formatting costs: the owned strings it carries (its extra character
+/// properties and tracked changes). Shared `Arc` links and fonts are handles, not copies.
+fn fmt_cost(fmt: &Fmt) -> CopyCost {
+    let mut cost = CopyCost::default();
+    for mark in [fmt.ins.as_ref(), fmt.del.as_ref()].into_iter().flatten() {
+        cost = cost.add(rev_mark_cost(mark));
+    }
+    if let Some(change) = &fmt.fmt_change {
+        cost = cost.add(rev_mark_cost(&change.mark)).add(fmt_cost(&change.old));
+    }
+    fmt.extra.as_ref().map_or(cost, |extra| cost.add(char_props_cost(extra)))
+}
 
 /// An open frame: its size, picture, alt text, equation, chart and other embedded object.
 type Frame =
@@ -99,6 +316,15 @@ pub(super) struct Body<'a> {
     lists_saved: Vec<(Vec<(Option<String>, bool)>, Vec<bool>, u32)>,
     tables: Vec<TableB>,
     cells: Vec<Cell>,
+    /// The open cells' `table:number-columns-repeated`, in step with `cells`.
+    cell_repeat: Vec<usize>,
+    /// For each open cell: whether it has a style of its own, and the row/table background it
+    /// falls back on when its column's default gives none. In step with `cells`.
+    cell_styled: Vec<bool>,
+    cell_behind: Vec<Option<craft_wordmodel::props::Rgb>>,
+    /// What the extra copies of repeated rows and cells may still weigh and add up to, in cells,
+    /// in the whole document.
+    pub(super) repeat_budget: RepeatBudget,
     /// How many containers each open cell's content makes open (its top level, where sections
     /// are kept around the blocks as in the body's).
     cell_tops: Vec<usize>,
@@ -269,6 +495,10 @@ impl<'a> Body<'a> {
             item_used: Vec::new(),
             tables: Vec::new(),
             cells: Vec::new(),
+            cell_repeat: Vec::new(),
+            cell_styled: Vec::new(),
+            cell_behind: Vec::new(),
+            repeat_budget: RepeatBudget::full(),
             cell_tops: Vec::new(),
             formulas: Vec::new(),
             in_text: false,
@@ -1342,6 +1572,7 @@ impl Body<'_> {
                 self.end_para();
                 let span = get(a, "table:number-columns-spanned").and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(1).clamp(1, 63);
                 let rows = get(a, "table:number-rows-spanned").and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(1).clamp(1, 1000);
+                let repeat = repeat_count(a, "table:number-columns-repeated", craft_wordmodel::table::MAX_COLS);
                 // WordCraft's tables have their backgrounds on their cells: a row's or table's on
                 // those with none of their own, as it shows behind them. A cell with no style has
                 // its column's default cell style; LibreOffice doesn't apply a row's.
@@ -1357,10 +1588,10 @@ impl Body<'_> {
                 let margins = get(a, "table:style-name").and_then(|s| self.styles.cell_padding(s));
                 let direction = get(a, "table:style-name").map(|s| self.styles.cell_direction(s)).unwrap_or_default();
                 let picture = get(a, "table:style-name").and_then(|s| self.styles.cell_picture(s)).and_then(|p| self.cell_picture(p));
-                if let Some(t) = self.tables.last_mut() {
-                    t.hcover = span as usize - 1;
-                }
                 self.cells.push(Cell { colspan: span, rowspan: rows, shading, valign, borders, margins, direction, picture, ..Default::default() });
+                self.cell_repeat.push(repeat);
+                self.cell_styled.push(get(a, "table:style-name").is_some());
+                self.cell_behind.push(behind);
                 self.formulas.push(get(a, "table:formula").and_then(super::cell_formula::word_of));
                 self.containers.push(Vec::new());
                 self.cell_tops.push(self.containers.len());
@@ -1368,10 +1599,23 @@ impl Body<'_> {
             }
             "covered-table-cell" => {
                 if let Some(t) = self.tables.last_mut() {
-                    if t.hcover > 0 {
-                        t.hcover -= 1;
-                    } else if t.row.len() < 63 {
+                    let mut n = repeat_count(a, "table:number-columns-repeated", craft_wordmodel::table::MAX_COLS);
+                    let owed = t.hcover.min(n);
+                    t.hcover -= owed;
+                    n -= owed;
+                    let omitted = t.hcover_omitted.min(n);
+                    t.hcover_omitted -= omitted;
+                    n -= omitted;
+                    let occupied = t.row.iter().fold(0usize, |cols, c| cols.saturating_add(c.colspan.max(1) as usize));
+                    n = n.min(craft_wordmodel::table::MAX_COLS.saturating_sub(occupied));
+                    if n > 1 {
+                        // The copies after the first are paid from the document's cell budget.
+                        n = n.min(1 + self.repeat_budget.cells);
+                        self.repeat_budget.cells -= n - 1;
+                    }
+                    while n > 0 {
                         t.row.push(Cell { covered: true, ..Default::default() });
+                        n -= 1;
                     }
                 }
                 // What a covered cell holds isn't shown (§9.1.5): skipped (it went before the table).
@@ -1446,6 +1690,8 @@ impl Body<'_> {
             rows: Vec::new(),
             row: Vec::new(),
             hcover: 0,
+            hcover_omitted: 0,
+            row_repeat: 1,
             widths: Vec::new(),
             shares: Vec::new(),
             room,
@@ -1466,10 +1712,14 @@ impl Body<'_> {
             t.row_background = background;
             t.row.clear();
             t.hcover = 0;
-            if t.extra.heights.len() < craft_wordmodel::table::MAX_ROWS {
-                t.extra.heights.truncate(t.rows.len());
+            t.hcover_omitted = 0;
+            t.row_repeat = repeat_count(a, "table:number-rows-repeated", craft_wordmodel::table::MAX_ROWS);
+            // Discarded rows leave their properties behind: drop them before checking whether a
+            // retained row may still take properties of its own.
+            t.extra.heights.truncate(t.rows.len());
+            t.extra.keep_rows.truncate(t.rows.len());
+            if t.rows.len() < craft_wordmodel::table::MAX_ROWS {
                 t.extra.heights.push(height);
-                t.extra.keep_rows.truncate(t.rows.len());
                 t.extra.keep_rows.push(keep);
             }
         }
@@ -1920,30 +2170,8 @@ impl Body<'_> {
                     l.1 = false;
                 }
             }
-            "table-cell" => {
-                self.end_para();
-                self.cell_tops.pop();
-                let mut blocks = if self.containers.len() > 1 { self.containers.pop().unwrap_or_default() } else { Vec::new() };
-                if let Some(f) = self.formulas.pop().flatten() {
-                    super::cell_formula::into_field(&mut blocks, f);
-                }
-                (self.lists, self.item_used, self.list_id) = self.lists_saved.pop().unwrap_or_default();
-                let mut cell = self.cells.pop().unwrap_or_default();
-                cell.blocks = blocks;
-                if let Some(t) = self.tables.last_mut()
-                    && t.row.len() < 63
-                {
-                    t.row.push(cell);
-                }
-            }
-            "table-row" => {
-                if let Some(t) = self.tables.last_mut() {
-                    let r = std::mem::take(&mut t.row);
-                    if !r.is_empty() && t.rows.len() < craft_wordmodel::table::MAX_ROWS {
-                        t.rows.push(r);
-                    }
-                }
-            }
+            "table-cell" => self.end_cell(),
+            "table-row" => self.end_row(),
             "table-header-rows" => {
                 if let Some(t) = self.tables.last_mut() {
                     for r in &mut t.rows {
@@ -1976,6 +2204,104 @@ impl Body<'_> {
                 self.end_group();
             }
             _ => {}
+        }
+    }
+
+    /// A table cell ends: its text is read, and it joins its row as many times as its
+    /// `table:number-columns-repeated` says, its covered columns owed for every copy kept.
+    fn end_cell(&mut self) {
+        self.end_para();
+        self.cell_tops.pop();
+        let mut blocks = if self.containers.len() > 1 { self.containers.pop().unwrap_or_default() } else { Vec::new() };
+        if let Some(f) = self.formulas.pop().flatten() {
+            super::cell_formula::into_field(&mut blocks, f);
+        }
+        (self.lists, self.item_used, self.list_id) = self.lists_saved.pop().unwrap_or_default();
+        let mut cell = self.cells.pop().unwrap_or_default();
+        let repeat = self.cell_repeat.pop().unwrap_or(1);
+        let styled = self.cell_styled.pop().unwrap_or(true);
+        let behind = self.cell_behind.pop().unwrap_or(None);
+        cell.blocks = blocks;
+        if let Some(t) = self.tables.last_mut() {
+            let mut span = cell.colspan.max(1) as usize;
+            let occupied = t.row.iter().fold(0usize, |n, c| n.saturating_add(c.colspan.max(1) as usize));
+            let room = craft_wordmodel::table::MAX_COLS.saturating_sub(occupied);
+            let mut copies = repeat.min(room / span);
+            if copies == 0 && t.row.len() < craft_wordmodel::table::MAX_COLS {
+                // No full copy fits: keep the original once while the row has fewer than
+                // `MAX_COLS` cells, as a single non-repeated cell always was (its text stays; the
+                // document's table clips the spans that overrun the grid). Any columns that remain
+                // clip its span; its later copies are still left out. The column limit applies
+                // to the extra copies only.
+                copies = 1;
+                if room > 0 && span > room {
+                    cell.colspan = room as u32;
+                    span = room;
+                }
+            }
+            let source_copies = copies;
+            if copies > 1 {
+                // The copies after the first are paid from the document's budgets (the content
+                // inside the cell, nested tables included, weighs in); once either is spent the
+                // cell stays single.
+                let cost = cell_cost(&cell);
+                copies = copies.min(1 + self.repeat_budget.weight / cost.weight);
+                copies = copies.min(1 + self.repeat_budget.cells / cost.cells);
+                self.repeat_budget.weight -= cost.weight * (copies - 1);
+                self.repeat_budget.cells -= cost.cells * (copies - 1);
+            }
+            let omitted = source_copies.saturating_sub(copies);
+            // Every retained copy of a spanning cell is owed its own covered columns.
+            t.hcover = span.saturating_sub(1).saturating_mul(copies);
+            // Copies the budget dropped leave their covered placeholders to be consumed silently
+            // with the row, so they cannot turn into covered cells (or vertical merges in to_doc).
+            t.hcover_omitted = span.saturating_sub(1).saturating_mul(omitted);
+            let mut at = occupied;
+            for _ in 0..copies {
+                let mut copy = cell.clone();
+                if !styled {
+                    // A cell with no style takes the default background of the column it lands in
+                    // (then the row's or table's), so each repeated copy lands under its own.
+                    copy.shading = t.column_backgrounds.get(at).copied().flatten().or(behind);
+                }
+                t.row.push(copy);
+                at = at.saturating_add(span);
+            }
+        }
+    }
+
+    /// A table row ends: it joins the table as many times as its `table:number-rows-repeated`
+    /// says, its height and keep-together repeating with it.
+    fn end_row(&mut self) {
+        if let Some(t) = self.tables.last_mut() {
+            let r = std::mem::take(&mut t.row);
+            if !r.is_empty() {
+                let room = craft_wordmodel::table::MAX_ROWS.saturating_sub(t.rows.len());
+                let mut copies = t.row_repeat.min(room);
+                if copies > 1 {
+                    // The copies after the first are paid from the document's budgets (nested
+                    // tables and all owned content in the cells included), so no depth of repeats
+                    // multiplies a few bytes into millions of cells; once either is spent the row
+                    // stays single.
+                    let cost = r.iter().fold(CopyCost::default(), |c, cell| c.add(cell_cost(cell)));
+                    copies = copies.min(1 + self.repeat_budget.weight / cost.weight);
+                    copies = copies.min(1 + self.repeat_budget.cells / cost.cells);
+                    self.repeat_budget.weight -= cost.weight * (copies - 1);
+                    self.repeat_budget.cells -= cost.cells * (copies - 1);
+                }
+                for _ in 0..copies {
+                    t.rows.push(r.clone());
+                }
+                if copies > 1 {
+                    if let Some(&h) = t.extra.heights.last() {
+                        t.extra.heights.extend(std::iter::repeat_n(h, copies - 1));
+                    }
+                    if let Some(&k) = t.extra.keep_rows.last() {
+                        t.extra.keep_rows.extend(std::iter::repeat_n(k, copies - 1));
+                    }
+                }
+            }
+            t.row_repeat = 1;
         }
     }
 }

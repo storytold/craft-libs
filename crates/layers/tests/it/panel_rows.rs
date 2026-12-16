@@ -1,16 +1,18 @@
 //! `LayersPanel` rows the app reads back: the hovered layer, a Smart Filter row selected on its own, its Blending
-//! Options button, and a frame's masks after its content thumbnail: linked and dragged by their own index.
+//! Options button, a frame's masks after its content thumbnail: linked and dragged by their own index, and the glyph
+//! before a blend label.
 
-use craft_behavior::{EditEvent, Mixed, SelectionChange};
+use craft_behavior::{EditEvent, IconId, Mixed, SelectionChange};
 use craft_layers::testing;
 use craft_layers::ui::mock::{FakeLayers, sub_row};
 use craft_layers::ui::options::LayersSettings;
 use craft_layers::ui::panel::{ActivateOn, LayerDrop, LayersEvent, LayersPanel, MaskMove};
-use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerSelection, MaskInfo, SubRow, SubRowGroup, SubRows};
+use craft_layers::ui::tree::{BlendIcon, LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerSelection, MaskInfo, SubRow, SubRowGroup, SubRows};
 use craft_ui::contract::Tracked;
 use craft_ui::list::{ThumbPoints, ThumbSize};
+use craft_ui::style::DataColor;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
-use egui::{Key, Modifiers, Vec2};
+use egui::{Color32, Key, Modifiers, Pos2, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -61,17 +63,21 @@ fn apply(tree: &mut FakeLayers, event: &LayersEvent<u32>) {
 }
 
 fn rig(tree: FakeLayers) -> (Fixture, Shared) {
-    rig_with(tree, None)
+    rig_with(tree, None, None)
 }
 
-/// [`rig`] with the panel's saved `settings`, when given.
-fn rig_with(tree: FakeLayers, settings: Option<LayersSettings>) -> (Fixture, Shared) {
+/// The panel of [`rig`], with an optional host tint for the hovered and highlighted rows, and the panel's saved
+/// `settings`, when given.
+fn rig_with(tree: FakeLayers, tint: Option<DataColor>, settings: Option<LayersSettings>) -> (Fixture, Shared) {
     let app = Rc::new(RefCell::new(App { tree: Tracked::new(tree), events: Vec::new(), hovered: None }));
     let shared = Rc::clone(&app);
     let mut fixture = Fixture::new(move |ui| {
         let mut app = shared.borrow_mut();
         let App { tree, events, hovered } = &mut *app;
-        let panel = LayersPanel::new(tree);
+        let mut panel = LayersPanel::new(tree);
+        if let Some(color) = tint {
+            panel = panel.hover_tint(color);
+        }
         let out = match &settings {
             Some(settings) => panel.settings(settings).show(ui),
             None => panel.show(ui),
@@ -316,7 +322,7 @@ fn a_double_click_renames_only_on_the_name_and_activates_the_row_elsewhere() {
 fn a_double_click_above_the_name_in_a_tall_row_activates_the_row() {
     let mut settings = LayersSettings::default();
     settings.options.thumbnail_size = ThumbSize::Custom(ThumbPoints::new(72));
-    let (mut fixture, app) = rig_with(tree(), Some(settings));
+    let (mut fixture, app) = rig_with(tree(), None, Some(settings));
     take(&app);
     let row = node(&fixture, "Background").rect;
     let text = fixture.texts().iter().find(|run| run.text == "Background").map(|run| run.rect).expect("the layer's name is painted");
@@ -436,6 +442,44 @@ fn a_smart_filter_row_dragged_onto_another_smart_object_moves_there() {
     assert_eq!(moved, [vec![SMART]], "{events:?}");
 }
 
+/// The transfers a drag of the "Gaussian Blur" Smart Filter row reports when released over the lower part of the row
+/// named `onto`.
+fn filter_transfers_onto(fixture: &mut Fixture, app: &Shared, onto: &str) -> Vec<(Vec<LayerRowKey<u32>>, u32, bool)> {
+    take(app);
+    let from = node(fixture, "Gaussian Blur").center();
+    let onto = node(fixture, onto).rect;
+    let to = egui::pos2(onto.center().x, onto.bottom() - onto.height() / 4.0);
+    fixture.drag_hold_at(from, to - from).release_at(to).idle(2);
+    take(app)
+        .into_iter()
+        .filter_map(|event| match event {
+            LayersEvent::Drop(EditEvent::Set { after: LayerDrop::Transfer(t), .. }) => Some((t.rows, t.to, t.copy)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A Smart Filter row dropped onto a pixel layer moves there only when the tree says that layer takes Smart Filters,
+/// as an app that converts the layer to a smart object on the drop does (photocraft#12991); by default a pixel layer
+/// takes nothing.
+#[trial]
+fn a_smart_filter_row_drops_onto_a_pixel_layer_only_where_the_tree_takes_smart_filters() {
+    let mut tree = tree();
+    let plain = tree.add(None, LayerInfo::new("Plain", LayerKind::Pixel), false);
+    {
+        let (mut fixture, app) = rig(tree.clone());
+        let transfers = filter_transfers_onto(&mut fixture, &app, "Plain");
+        assert!(transfers.is_empty(), "a pixel layer takes no Smart Filters by default: {transfers:?}");
+    }
+    tree.takes_filters = vec![plain];
+    let (mut fixture, app) = rig(tree);
+    assert_eq!(
+        filter_transfers_onto(&mut fixture, &app, "Plain"),
+        [(vec![LayerRowKey::Filters(SMART, Some(0))], plain, false)],
+        "a pixel layer the tree says takes Smart Filters takes the dragged row"
+    );
+}
+
 /// A stacking key on a selected Smart Filter row, selected beside its layer, moves that filter within its stack.
 #[trial]
 fn a_stacking_key_on_a_selected_smart_filter_row_moves_the_filter() {
@@ -511,4 +555,175 @@ fn a_long_layer_list_asks_only_for_the_rows_in_view() {
     }
     assert!(calls[0] > 0, "the rows in view are built");
     assert_eq!(calls[0], calls[1], "a settled frame builds as many rows for 2,000 layers as for 200");
+}
+
+/// A host's row tint no theme paints: photocraft#18994's measured Yellow Panel Color on a hovered row, (148, 148, 76).
+const TINT: Color32 = Color32::from_rgb(148, 148, 76);
+
+/// The Background layer of [`tree`].
+const BACKGROUND: u32 = 3;
+
+/// The fills painted across a row at `at`: a rect or a one-colour mesh, at least most of the panel wide (the row's
+/// own fill, not a glyph, a thumbnail or the eye), whose bounds hold the point.
+fn fills_at(fixture: &mut Fixture, at: Pos2) -> Vec<Color32> {
+    let wide = |w: f32| w >= PANEL.x * 0.5;
+    fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) if wide(rect.rect.width()) && rect.rect.contains(at) && rect.fill.a() > 0 => Some(rect.fill),
+            egui::Shape::Mesh(mesh) => {
+                let bounds = mesh.calc_bounds();
+                if !wide(bounds.width()) || !bounds.contains(at) {
+                    return None;
+                }
+                let first = mesh.vertices.first()?.color;
+                (first.a() > 0 && mesh.vertices.iter().all(|v| v.color == first)).then_some(first)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The fills of the Background and the Smart Object rows of `fixture` once the pointer rests at `pointer` (off the
+/// panel for `None`) and the hover has settled.
+fn settled_fills(fixture: &mut Fixture, pointer: Option<Pos2>) -> (Vec<Color32>, Vec<Color32>) {
+    let background = node(fixture, "Visibility Background").rect.center();
+    let smart = node(fixture, "Visibility Smart Object").rect.center();
+    let at = pointer.unwrap_or(Pos2::new(PANEL.x + 200.0, PANEL.y + 20.0));
+    fixture.frame(vec![pointer::moved(at)]).settle();
+    (fills_at(fixture, background), fills_at(fixture, smart))
+}
+
+/// photocraft#18994's Panel Color from the row: a host tint fills the row the pointer hovers with exactly the host's
+/// colour; the other rows draw as they did with no hover.
+#[trial]
+fn a_hover_tint_fills_the_pointer_hovered_row_with_the_host_colour() {
+    let (mut fixture, _app) = rig_with(tree(), Some(DataColor::new(TINT)), None);
+    let (_, smart_at_rest) = settled_fills(&mut fixture, None);
+    let background = node(&fixture, "Visibility Background").rect.center();
+    let (hovered, smart) = settled_fills(&mut fixture, Some(background));
+    assert_eq!(hovered, [TINT], "the row under the pointer is filled with the host tint");
+    assert_eq!(smart, smart_at_rest, "a row the pointer does not hover draws as at rest");
+    assert!(!smart.contains(&TINT), "the tint stays on the hovered row");
+}
+
+/// photocraft#18994's Panel Color from the canvas: the row of the layer the tree reports hovered (the layer under the
+/// pointer on the canvas) is filled with the same host colour, with the pointer nowhere near the panel.
+#[trial]
+fn a_hover_tint_fills_the_row_of_the_layer_hovered_on_the_canvas() {
+    let mut hovered = tree();
+    hovered.hovered = Some(BACKGROUND);
+    let (mut fixture, _app) = rig_with(hovered, Some(DataColor::new(TINT)), None);
+    let (background, smart) = settled_fills(&mut fixture, None);
+    assert_eq!(background, [TINT], "the canvas-hovered layer's row is filled with the host tint");
+    assert!(!smart.contains(&TINT), "another row is not tinted");
+    // Without a tint the same canvas hover keeps the theme's fill, which is not the host colour.
+    let mut plain = tree();
+    plain.hovered = Some(BACKGROUND);
+    let (mut fixture, _app) = rig(plain);
+    let (theme, _) = settled_fills(&mut fixture, None);
+    assert!(!theme.is_empty() && !theme.contains(&TINT), "a panel without a tint highlights in the theme's fill: {theme:?}");
+}
+
+/// A host that gives no tint draws the pointer-hovered row in the theme's own hover fill, as it does today.
+#[trial]
+fn a_panel_without_a_hover_tint_keeps_the_theme_hover_fill() {
+    let (mut fixture, _app) = rig(tree());
+    let background = node(&fixture, "Visibility Background").rect.center();
+    let (hovered, _) = settled_fills(&mut fixture, Some(background));
+    let (tinted_fixture_fill, _) = {
+        let (mut tinted, _app) = rig_with(tree(), Some(DataColor::new(TINT)), None);
+        settled_fills(&mut tinted, Some(background))
+    };
+    assert!(!hovered.is_empty(), "the pointer hover paints a fill");
+    assert!(!hovered.contains(&TINT), "no host colour is painted where no host set one: {hovered:?}");
+    assert_ne!(hovered, tinted_fixture_fill, "the theme's hover fill is not the tinted one");
+}
+
+/// The fills of the Background and Smart Object rows of [`tree`] with the Background selected, the pointer off the
+/// panel, in a panel that lays `tint` over the selected rows (none for `None`).
+fn selected_fills(tint: Option<DataColor>) -> (Vec<Color32>, Vec<Color32>) {
+    let mut selected = tree();
+    selected.selection = LayerSelection::new(vec![BACKGROUND], Some(BACKGROUND), LayerPart::Pixels);
+    let app = Rc::new(RefCell::new(App { tree: Tracked::new(selected), events: Vec::new(), hovered: None }));
+    let shared = Rc::clone(&app);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut app = shared.borrow_mut();
+        let mut panel = LayersPanel::new(&app.tree);
+        if let Some(color) = tint {
+            panel = panel.selected_tint(color);
+        }
+        let out = panel.show(ui);
+        app.events.extend(out.events);
+    });
+    fixture.room(PANEL);
+    fixture.settle();
+    settled_fills(&mut fixture, None)
+}
+
+/// The red-most share of a fill: how far its red channel stands above the larger of green and blue.
+fn redness(fill: Color32) -> i32 {
+    let [r, g, b, _] = fill.to_srgba_unmultiplied();
+    i32::from(r) - i32::from(g.max(b))
+}
+
+/// photocraft#17796: a host's selected tint (Quick Mask's overlay red at half strength) colours the selected row's
+/// fill towards the tint; an unselected row and a panel with no tint draw as before.
+#[trial]
+fn a_selected_tint_colours_the_selected_row_and_no_other() {
+    let (plain_selected, plain_other) = selected_fills(None);
+    let half_red = DataColor::new(Color32::from_rgba_unmultiplied(255, 0, 0, 128));
+    let (tinted_selected, tinted_other) = selected_fills(Some(half_red));
+    assert!(!plain_selected.is_empty(), "the selected row paints a selection fill");
+    assert_eq!(tinted_other, plain_other, "a row that is not selected draws as without the tint");
+    assert_ne!(tinted_selected, plain_selected, "the selected row's fill changes with the tint");
+    let reddest = |fills: &[Color32]| fills.iter().copied().map(redness).max().unwrap_or(i32::MIN);
+    assert!(
+        reddest(&tinted_selected) > reddest(&plain_selected) + 32,
+        "the tinted selection leans to the tint's red: {tinted_selected:?} against {plain_selected:?}"
+    );
+}
+
+/// A layer row's blend glyph (`LayerInfo::blend_icon`) sits just before its blend label on that row, is an image named
+/// by the host for a screen reader, and joins the row's description; a blended row without one shows no glyph
+/// (photocraft#18374).
+#[trial]
+fn a_blend_glyph_sits_just_before_the_blend_label_and_is_named() {
+    let blended = |name: &str, key: &str, label: &str| {
+        let mut info = LayerInfo::new(name, LayerKind::Pixel);
+        info.blend_key = key.to_owned();
+        info.blend_label = Some(label.to_owned());
+        info
+    };
+    let mut tree = FakeLayers::default();
+    let mut shading = blended("Shading", "overlay", "Overlay");
+    shading.blend_icon = Some(BlendIcon::new(IconId::new("adjustments"), "Contrast modes"));
+    tree.add(None, shading, false);
+    tree.add(None, blended("Shadow", "multiply", "Multiply"), false);
+    let (fixture, _) = rig(tree);
+
+    // The run of `text` painted on `row`, not the one the blend select may show.
+    let label_on = |row: &Target, text: &str| {
+        fixture
+            .texts()
+            .iter()
+            .find(|run| run.text == text && row.rect.y_range().contains(run.rect.center().y))
+            .map(|run| run.rect)
+            .unwrap_or_else(|| panic!("the {text} label is painted on its row"))
+    };
+    let row = node(&fixture, "Shading");
+    let glyph = node(&fixture, "Contrast modes");
+    let label = label_on(&row, "Overlay");
+    assert!(row.rect.y_range().contains(glyph.center().y), "the glyph is on its layer's row: {:?} in {:?}", glyph.rect, row.rect);
+    assert!(glyph.rect.right() <= label.left() + 0.5, "the glyph is before the label: {:?}, {label:?}", glyph.rect);
+    assert!(label.left() - glyph.rect.right() < glyph.rect.width(), "nothing stands between the glyph and the label: {:?}, {label:?}", glyph.rect);
+    let said = fixture.tree().description_of(row.node).unwrap_or_default().to_owned();
+    assert!(said.contains("Contrast modes"), "the row's description names the glyph: {said:?}");
+
+    let plain = node(&fixture, "Shadow");
+    let _ = label_on(&plain, "Multiply");
+    let said = fixture.tree().description_of(plain.node).unwrap_or_default().to_owned();
+    assert!(!said.contains("Contrast modes"), "a row without a glyph names none: {said:?}");
+    assert!(!plain.rect.y_range().contains(glyph.center().y), "the one glyph is on its own row");
 }

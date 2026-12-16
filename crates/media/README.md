@@ -167,7 +167,9 @@ let bytes = mp4.read_sample(&file, v, key)?;    // raw sample (AVCC/HVCC length-
   start frame.
 - `Mp4File`: brands, `is_quicktime`, movie `timescale`/`duration`, `tracks`, `metadata`, `fragmented`,
   `fragment_count`, `chpl_chapters` (Nero `udta/chpl`). `read_chapters(src)` returns the chapter list:
-  the QuickTime chapter track (`tref/chap`) when there is one, else `chpl`.
+  the QuickTime chapter track (`tref/chap`) when there is one, else `chpl`. `read_creation_time(src)`
+  returns the movie's creation time (`mvhd`) in seconds since 1904, as stored; `None` for 0.
+  `read_track_creation_time(src, track_id)` returns that of the track with this `id` (`mdhd`, else `tkhd`).
 - `Track`: `id`, `kind` (Video/Audio/Timecode/Subtitle/Other), `handler`, `timescale`, `duration`,
   `language`, `tkhd` fields (size, matrix, volume, enabled), `entries: Vec<SampleEntry>`, `samples`,
   `edits`, `edit_offset`, `references` (`tref`), `sdtp`, `sample_groups` (`sbgp`+`sgpd`, raw), `pcm_chunked`.
@@ -361,6 +363,8 @@ let bytes = w.finish_faststart()?.into_inner(); // or finish() for moov-at-end
 - A file starts at the writer's position: chunk offsets count from there.
 - Timecode: `add_timecode_track(video, TimecodeConfig, start_frame)` adds a `tmcd` track (with `gmhd`)
   and a `tref/tmcd` link from the video track.
+- `set_creation_time` on either writer sets the creation and modification times in `mvhd` and every
+  `tkhd` and `mdhd`; on `FragmentedWriter`, before the first fragment. They are 0, unknown, without it.
 - `WriterOptions::metadata` writes `©xxx` text atoms to `udta`.
 - `WriterOptions::chapters` (`Chapter { start, title }`, starts in the movie timescale) writes a chapter
   list in both forms players read: a QuickTime chapter track (a disabled `text` track with `gmhd`,
