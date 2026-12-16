@@ -1843,8 +1843,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             // (`min_rows`) fill its viewport; they are no scrollable content of their own.
             let content = (layout.content_size().y as f32) + lead;
             let height = cap.map_or(content.max(floor), |cap| content.max(floor).min(cap)) + header_height;
-            let viewport = Self::whole_rows_in(Some(layout), height, room.y, len, header_height + self.horizontal_bar);
-            content > viewport - header_height - self.horizontal_bar
+            // The room the rows show in is the room less the horizontal bar's lane, which takes its
+            // height under it. The horizontal bar is not counted twice: the viewport is what the
+            // rows end on inside that room, and the rows run past it when they are taller.
+            let viewport = Self::whole_rows_in(Some(layout), height, room.y - self.horizontal_bar, len, header_height);
+            content > viewport - header_height
         };
         // The width the rows take for a bar's lane of `lane` points: the collection's width less the lane, so no row's
         // highlight runs under it.
