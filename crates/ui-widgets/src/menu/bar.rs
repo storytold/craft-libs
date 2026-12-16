@@ -725,7 +725,13 @@ impl Component for MenuBar<'_> {
                                         .collect()
                                 };
                                 for entry in &listed {
-                                    let row = MenuItem::command(entry.command().clone()).label(entry.label().clone());
+                                    // An entry's label is the text its menu row shows, not markup: its `&` marks no letter.
+                                    // An entry without one leaves the row its command's label.
+                                    let row = MenuItem::command(entry.command().clone());
+                                    let row = match cx.env.resolve(entry.label()) {
+                                        Label::Empty => row,
+                                        label => row.label(mnemonic::literal(label.as_str())),
+                                    };
                                     if entry.path().is_empty() {
                                         row.show(ui)
                                     } else {

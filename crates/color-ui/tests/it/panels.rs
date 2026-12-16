@@ -978,6 +978,24 @@ fn a_gamut_chip_pick_undoes_to_the_hosts_native_color() {
     assert_eq!(last_before(&edits), picked, "the chip's pick undoes to the host's color and model");
 }
 
+/// The RGB Spectrum ramp picks the full-strength hue on its middle row, as the reference application shows it; only
+/// the CMYK Spectrum maps it into the CMYK gamut (photocraft#24952).
+#[trial]
+fn the_rgb_spectrum_ramp_is_not_clipped_to_the_cmyk_gamut() {
+    let pick = |ramp: ColorPanelRamp| {
+        let mut rig = PanelRig::with_state(ColorPanelState { mode: ColorPanelMode::RgbSliders, ramp, ..Default::default() }, COLOR_ROOM, true, false);
+        let bar = rig.fixture.by_label("Color Ramp").expect("the ramp").rect;
+        // A blue on the middle row, well inside the bar and clear of the end boxes.
+        rig.fixture.click_at(egui::pos2(bar.left() + bar.width() * 0.6, bar.center().y)).settle();
+        rig.edits.borrow().iter().rev().find_map(|(_, e)| e.value().map(|v| v.color)).expect("a picked colour")
+    };
+    let (rgb, cmyk) = (pick(ColorPanelRamp::RgbSpectrum), pick(ColorPanelRamp::CmykSpectrum));
+    let (high, low) = (rgb.r.max(rgb.g).max(rgb.b), rgb.r.min(rgb.g).min(rgb.b));
+    assert!(high > 0.95 && low < 0.05, "the RGB Spectrum picks a full-strength hue: {rgb:?}");
+    assert!(rgb.b > rgb.r, "the pick is a blue: {rgb:?}");
+    assert!((cmyk.r - rgb.r).abs() + (cmyk.g - rgb.g).abs() + (cmyk.b - rgb.b).abs() > 0.1, "the CMYK Spectrum stays in the CMYK gamut: {cmyk:?}");
+}
+
 /// The rect of the FillStroke spectrum in Web Color for a foreground of `color`.
 fn spectrum_rect(color: Srgba) -> egui::Rect {
     let mut fixture = Fixture::new(move |ui| {
@@ -2035,6 +2053,165 @@ fn swatches_outside_every_group_show_without_a_header() {
     assert!(headings.iter().any(|name| name.starts_with("Other")), "a named group keeps its header: {headings:?}");
 }
 
+#[trial]
+fn a_swatches_folder_picks_its_group_and_opens_only_that_groups_rows() {
+    use craft_ui::patterns::presets::{PresetEvent, PresetView};
+
+    for view in [PresetView::Grid, PresetView::List] {
+        let entry = |name: &str| SwatchEntry::new(name.to_owned(), SwatchColor::Rgb([1.0, 0.0, 0.0]));
+        let groups = vec![
+            SwatchGroup { name: String::new(), entries: vec![entry("Root Red")] },
+            SwatchGroup { name: "First".to_owned(), entries: vec![entry("Inside Red")] },
+            SwatchGroup { name: "Second".to_owned(), entries: vec![entry("Other Red")] },
+        ];
+        let mut state = SwatchesState::default();
+        state.browser.view = view;
+        let open = Rc::new(Cell::new(false));
+        let picked = Rc::new(RefCell::new(Vec::new()));
+        let (scope, events) = (Rc::clone(&open), Rc::clone(&picked));
+        let mut fixture = Fixture::new(move |ui| {
+            let out = SwatchesPanel::new(&groups, Bind::bound(&mut state), RED).folder_navigation(scope.get().then_some("First")).show(ui);
+            for event in out.events {
+                match event {
+                    PresetEvent::Select { key: SwatchKey::Group(name), .. } | PresetEvent::Activate { key: SwatchKey::Group(name), .. } => {
+                        scope.set(name == "First");
+                        events.borrow_mut().push(name);
+                    }
+                    _ => {}
+                }
+            }
+        });
+        fixture.room(Vec2::new(320.0, 400.0)).settle();
+        assert!(fixture.by_label("Root Red, #ff0000").is_some(), "{view:?}: the root swatch shows");
+        assert!(fixture.by_label("Inside Red, #ff0000").is_none(), "{view:?}: the folder's swatches stay hidden");
+        let first = fixture.by_label("First, 1 preset").expect("a named, selectable folder with its count");
+        if view == PresetView::Grid {
+            fixture.click(&first).settle();
+        } else {
+            fixture.access(AccessActionKind::Focus, &first).key(Key::Enter, Modifiers::NONE).settle();
+        }
+        assert_eq!(*picked.borrow(), ["First"], "{view:?}: opening reports the group key once");
+        assert!(fixture.by_label("Inside Red, #ff0000").is_some(), "{view:?}: the opened folder shows its swatches");
+        assert!(fixture.by_label("Root Red, #ff0000").is_none() && fixture.by_label("Other Red, #ff0000").is_none());
+    }
+}
+
+#[trial]
+fn a_swatch_dropped_on_a_folder_reaches_the_host_as_an_onto_drop() {
+    use craft_ui::contract::{DropAt, DropPlace, ListDrag};
+    use craft_ui::patterns::presets::{PresetEvent, PresetView};
+
+    #[derive(Clone)]
+    struct DraggedSwatch(String);
+
+    for view in [PresetView::Grid, PresetView::List] {
+        let red = SwatchEntry::new("Red", SwatchColor::Rgb([1.0, 0.0, 0.0]));
+        let groups = vec![SwatchGroup { name: String::new(), entries: vec![red] }, SwatchGroup { name: "Basics".to_owned(), entries: Vec::new() }];
+        let mut state = SwatchesState::default();
+        state.browser.view = view;
+        let received = Rc::new(RefCell::new(Vec::new()));
+        let drops = Rc::clone(&received);
+        let mut fixture = Fixture::new(move |ui| {
+            let out = SwatchesPanel::new(&groups, Bind::bound(&mut state), RED)
+                .folder_navigation(None)
+                .drag_payload(|drag: &ListDrag<SwatchKey>| match &drag.grabbed {
+                    SwatchKey::Swatch(name) => Some(DraggedSwatch(name.clone())),
+                    _ => None,
+                })
+                .takes_drop::<DraggedSwatch>(DropPlace::Onto, |_, at| matches!(at, DropAt::Onto(SwatchKey::Group(_))))
+                .show(ui);
+            for event in out.events {
+                if let PresetEvent::Dropped { at: DropAt::Onto(SwatchKey::Group(group)), payload, .. } = event
+                    && let Some(swatch) = payload.get::<DraggedSwatch>()
+                {
+                    drops.borrow_mut().push((swatch.0.clone(), group));
+                }
+            }
+        });
+        fixture.room(Vec2::new(480.0, 400.0)).settle();
+        let red = fixture.by_label("Red, #ff0000").expect("the root swatch");
+        let folder = fixture.by_label("Basics, 0 presets").expect("the foldout's target");
+        fixture.drag(&red, folder.center() - red.center()).settle();
+        assert_eq!(*received.borrow(), [("Red".to_owned(), "Basics".to_owned())], "{view:?}: a folder accepts the swatch");
+    }
+}
+
+#[trial]
+fn a_swatches_folder_footer_deletes_only_rows_in_the_current_group() {
+    use craft_ui::contract::SelectMode;
+    use craft_ui::patterns::presets::{PresetEvent, PresetView};
+
+    let groups = [SwatchGroup { name: "Basics".to_owned(), entries: vec![SwatchEntry::new("Red", SwatchColor::Rgb([1.0, 0.0, 0.0]))] }];
+    let mut state = SwatchesState::default();
+    state.browser.view = PresetView::List;
+    let open = Rc::new(Cell::new(false));
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let (scope, reported) = (Rc::clone(&open), Rc::clone(&edits));
+    let mut fixture = Fixture::new(move |ui| {
+        let out = SwatchesPanel::new(&groups, Bind::bound(&mut state), RED)
+            .select(SelectMode::Multi)
+            .folder_navigation(scope.get().then_some("Basics"))
+            .show(ui);
+        if out.events.iter().any(|event| matches!(event, PresetEvent::Select { key: SwatchKey::Group(name), .. } if name == "Basics")) {
+            scope.set(true);
+        }
+        reported.borrow_mut().extend(out.edits);
+    });
+    fixture.room(Vec2::new(480.0, 400.0)).settle();
+    let group = fixture.by_label("Basics, 1 preset").expect("the folder");
+    fixture.click(&group).settle();
+    let delete = fixture.by_label("Delete").expect("the delete footer button");
+    let red = fixture.by_label("Red, #ff0000").expect("the opened folder's swatch");
+    assert!(fixture.tree().is_disabled_key(delete.node), "the folder itself is outside the current view");
+    fixture.click(&delete).settle();
+    assert!(edits.borrow().is_empty(), "clicking a disabled Delete emits no edit");
+
+    fixture.hold(Modifiers::COMMAND).click(&red).hold(Modifiers::NONE).settle();
+    let delete = fixture.by_label("Delete").expect("the enabled delete footer button");
+    assert!(!fixture.tree().is_disabled_key(delete.node));
+    fixture.click(&delete).settle();
+    assert_eq!(*edits.borrow(), [SwatchEdit::delete("Red".to_owned())]);
+}
+
+#[trial]
+fn a_swatches_folder_drag_reports_the_same_move_in_events_and_edits() {
+    use craft_ui::patterns::presets::{PresetEvent, PresetView};
+
+    let group = |name: &str, swatches: &[&str]| SwatchGroup {
+        name: name.to_owned(),
+        entries: swatches.iter().map(|swatch| SwatchEntry::new(*swatch, SwatchColor::Gray(0.5))).collect(),
+    };
+    let groups = vec![group("A", &["A1", "A2"]), group("B", &["B1"]), group("C", &["C1"]), group("D", &["D1"])];
+    let shown = groups.clone();
+    let mut state = SwatchesState::default();
+    state.browser.view = PresetView::List;
+    let actions = Rc::new(RefCell::new((Vec::new(), Vec::new())));
+    let seen = Rc::clone(&actions);
+    let mut fixture = Fixture::new(move |ui| {
+        let out = SwatchesPanel::new(&shown, Bind::bound(&mut state), RED).folder_navigation(None).show(ui);
+        let mut seen = seen.borrow_mut();
+        seen.0.extend(out.edits);
+        seen.1.extend(out.events.into_iter().filter_map(|event| match event {
+            PresetEvent::Reorder(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) => Some(after),
+            _ => None,
+        }));
+    });
+    fixture.room(Vec2::new(320.0, 400.0)).settle();
+    let from = fixture.by_label("D, 1 preset").expect("the D folder");
+    let c = fixture.by_label("C, 1 preset").expect("the C folder");
+    let to = egui::pos2(c.center().x, c.rect.top() + 1.0);
+    fixture.drag(&from, to - from.center()).settle();
+
+    let (edits, events) = &*actions.borrow();
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    assert_eq!(events.len(), 1, "{events:?}");
+    let mut via_edits = SwatchLibrary::new(groups);
+    let mut via_events = via_edits.clone();
+    assert!(via_edits.apply(&edits[0]) && via_events.apply_reorder(&events[0]));
+    assert_eq!(via_edits, via_events);
+    assert_eq!(via_events.groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["A", "B", "D", "C"]);
+}
+
 /// Tb-8 (5): a click uses any swatch, as production applied every one: a colour swatch reports its colour, and a
 /// gradient, pattern or None swatch reports where it is with no colour, for the host to apply its paint. The panel
 /// reported only colour swatches.
@@ -2469,6 +2646,42 @@ fn the_info_panel_shows_the_rulers_measure_while_it_has_one() {
     for value in ["45.0°", "200.00", "141.42"] {
         assert!(fixture.by_label(value).is_some(), "the protractor's {value} shows");
     }
+}
+
+/// The Info panel over white and the palette index `index`, settled.
+fn info_runs(index: Option<Option<u8>>) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| {
+        let color = craft_color_ui::ui::InfoColor::from_parts([255, 255, 255], [0, 0, 0, 0]);
+        let readings = craft_color_ui::ui::InfoReadings::new().color(Some(color)).index(index).document(Some([640, 480]));
+        let _ = craft_color_ui::ui::InfoPanel::new("Info", &readings).show(ui);
+    });
+    fixture.settle();
+    fixture
+}
+
+/// An Indexed Color document's palette index shows as an Idx row under R, G and B, its value right of its label; a
+/// dash off the canvas.
+#[trial]
+fn the_info_panel_shows_a_palette_index_under_rgb_when_given_one() {
+    let fixture = info_runs(Some(Some(7)));
+    let [b, idx, c] = ["B", "Idx", "C"].map(|name| run(&fixture, name));
+    let value = run(&fixture, "7");
+    assert!(idx.top() > b.top(), "the Idx row sits under B: {b:?} {idx:?}");
+    assert!(idx.right() < c.left(), "the Idx row is in the RGB half: {idx:?} {c:?}");
+    assert!(value.left() > idx.right() && (value.center().y - idx.center().y).abs() < 2.0, "the index sits beside its label: {value:?}");
+    let blank = info_runs(Some(None));
+    let idx = run(&blank, "Idx");
+    let dash =
+        blank.texts().iter().any(|run| run.text == "\u{2013}" && run.rect.left() > idx.right() && (run.rect.center().y - idx.center().y).abs() < 2.0);
+    assert!(dash, "off the canvas the Idx row shows a dash");
+}
+
+/// Without a palette index the Info panel has no Idx row.
+#[trial]
+fn the_info_panel_has_no_idx_row_without_a_palette_index() {
+    let fixture = info_runs(None);
+    assert!(!fixture.texts().iter().any(|run| run.text.trim_end_matches(':') == "Idx"), "no Idx row");
+    assert!(fixture.by_label("Idx").is_none(), "no Idx field");
 }
 
 /// While a transform box is open its scale, angle and skew take the CMYK half's place, beside the RGB names that keep

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use super::LayersPanelCommands;
 use super::events::{LayerDrop, LayerMove, LayerPosition, LayersEvent, MaskMove, RowTransfer, SubRowMove};
-use crate::ui::tree::{LayerKind, LayerRowKey, LayerTree, SubRowGroup};
+use crate::ui::tree::{LayerPart, LayerRowKey, LayerTree, SubRowGroup};
 
 /// What a drag from the Layers panel carries for the drop targets outside its rows: the footer buttons, the rows
 /// that take a mask, and the app's own targets (a document tab that copies the dragged layers into its document).
@@ -237,9 +237,9 @@ pub(super) fn accepts_drop<T: LayerTree>(
             }
             tree.accepts_drop(&mv.clone().in_group(parent.map(LayerRowKey::Layer)), mods)
         }
-        // Smart Filters go only onto a smart object; Photoshop takes no others.
+        // Smart Filters go only onto a layer the tree says takes them (by default a smart object).
         Some(LayerDrop::Transfer(transfer)) => {
-            transfer.rows.iter().all(|row| !matches!(row, LayerRowKey::Filters(..))) || tree.info(&transfer.to).kind == LayerKind::SmartObject
+            transfer.rows.iter().all(|row| !matches!(row, LayerRowKey::Filters(..))) || tree.takes_smart_filters(&transfer.to)
         }
         Some(LayerDrop::SubRows(_)) => true,
         Some(LayerDrop::Mask(_)) | None => false,
@@ -282,6 +282,28 @@ pub(super) fn part_drop_event<K: Clone + PartialEq>(
 ) -> Option<LayersEvent<K>> {
     let drop = part_drop(list, drag, at, op == DropOperation::Copy)?;
     Some(LayersEvent::Drop(EditEvent::set(Mixed::Mixed, drop, label, None)))
+}
+
+/// The mask thumbnail a drag started in the rows' list `list` carries, if it carries one.
+pub(super) fn own_mask<K>(list: egui::Id, drag: &LayersDrag<K>) -> Option<(&K, LayerPart)> {
+    match drag.keys.as_slice() {
+        [LayerRowKey::Mask(layer, part)] if drag.list == list => Some((layer, *part)),
+        _ => None,
+    }
+}
+
+/// What the end of a drag `released` in the previous frame means for the rows' list `list`, whose `rows` showed at
+/// their rects in the drag's last pass: a mask thumbnail of `list` that no target took, released over one of them, is a
+/// `MaskReleased`.
+pub(super) fn mask_release_event<K: Clone>(
+    list: egui::Id,
+    released: Option<(Option<DropOperation>, egui::Pos2, LayersDrag<K>)>,
+    rows: &[(K, egui::Rect)],
+) -> Option<LayersEvent<K>> {
+    let (None, at, drag) = released? else { return None };
+    let (layer, part) = own_mask(list, &drag)?;
+    let (over, _) = rows.iter().find(|(_, rect)| rect.contains(at))?;
+    Some(LayersEvent::mask_released(layer.clone(), part, over.clone()))
 }
 
 /// The cursor of the line between the rows `above` and `below` while Alt is held, where a click there clips the upper

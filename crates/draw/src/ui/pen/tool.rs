@@ -210,12 +210,13 @@ struct Run {
 ///   closes at once; a press on another anchor grabs and drags it; the second click of a double click on an anchor
 ///   toggles it between smooth and corner. Every change reflows the handles ([`EditSubpath::reflow_kept`] with
 ///   [`kept`](Self::kept)). ⇧ and ⌥ do nothing; the keys and the gesture are the Pen's, and a press on an open path's
-///   end point resumes it. Hover: with two or more anchors a dashed
-///   preview of the curve the next click makes, with one a dashed line; always drawn, whatever the rubber band
-///   setting.
+///   end point resumes it. Hover: with Path Options' Rubber Band on (off by default), with two or more anchors a
+///   dashed preview of the curve the next click makes, with one a dashed line; none with it off, and none while the
+///   pointer is over an anchor a press only grabs.
 /// - [`PenMode::Corners`] adds corner anchors without pulling handles. A [`PenShape::Closed`] draft closes on Enter,
 ///   Escape or interruption once it has enough anchors; shorter drafts are discarded on Escape or interruption.
-/// - [`sensing`](Self::sensing) false: drawn, keys kept, no press taken (the host's Direct Selection acts).
+/// - [`sensing`](Self::sensing) false: keys kept, no press taken and not drawn (but while a press is held, which ⌘ pressed mid-drag does not end, the Pen goes on drawing its pull): the host's path overlay, which it passes
+///   the draft to, draws and edits it ([`PathMode`](super::PathMode)), so a drag there shows the edited path alone.
 ///   [`auto_add_delete`](Self::auto_add_delete) (Pen mode): a press on a segment of the draft inserts an anchor, on
 ///   an anchor that is not the first or the last deletes it, each an `Update`; off while ⇧, ⌥ or ⌘ is held. The hover
 ///   shows what a press would do.
@@ -383,8 +384,10 @@ impl PenTool {
         self
     }
 
-    /// Whether the tool takes presses; true by default. False draws the draft and keeps its keys (Enter, Escape,
-    /// Backspace, Delete, the host's Undo) while another tool takes the pointer ([`PathMode::draft_senses`](super::PathMode::draft_senses)).
+    /// Whether the tool takes presses; true by default. False keeps the draft's keys (Enter, Escape, Backspace,
+    /// Delete, the host's Undo) while another tool takes the pointer ([`PathMode::draft_senses`](super::PathMode::draft_senses)),
+    /// and leaves drawing the draft to the path overlay the host passes it to, which edits it: a copy drawn here too
+    /// stayed where it was while a drag in the overlay moved the other.
     pub fn sensing(&mut self, sensing: bool) -> &mut Self {
         self.sensing = sensing;
         self
@@ -396,8 +399,8 @@ impl PenTool {
         self
     }
 
-    /// The user's Path Options: the draft line's colour and whether the Pen's rubber band shows (off by default, as
-    /// Photoshop).
+    /// The user's Path Options: the draft line's colour and whether the rubber band shows, the Pen's band and the
+    /// Curvature mode's preview alike (off by default, as Photoshop).
     pub fn path_options(&mut self, options: PathOptionsSettings) -> &mut Self {
         self.options = options;
         self
@@ -765,7 +768,7 @@ impl PenTool {
 
     // ---- reading the draft ----
 
-    fn rubber_band(&self) -> bool {
+    pub(super) fn rubber_band(&self) -> bool {
         self.options.rubber_band
     }
 
@@ -991,7 +994,7 @@ impl CanvasTool for PenTool {
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         let (Some(space), Some(style)) = (cx.space(), cx.style()) else { return };
-        if self.shown.knots.is_empty() {
+        if self.shown.knots.is_empty() || (!self.sensing && self.drag.is_none()) {
             return;
         }
         let look = PenStyle::of(style, &self.options);

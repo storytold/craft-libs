@@ -15,6 +15,7 @@ use crate::runtime::frame::{PerViewport, Stamped, Stored};
 use crate::runtime::keys;
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::motion::Animate as _;
+use crate::runtime::text_budget::utf16_insert;
 use craft_behavior::{
     CancelReason, Caret, Codec, EditCommand, EditEvent, EditRun, Ended, EscapeRule, Escaped, Gesture, Mixed, NotAValue, PartKey, PartRef, Typed,
     TypingRun,
@@ -194,6 +195,7 @@ pub(crate) struct TextPart {
     rect: Rect,
     pub shown: String,
     pub options: TextOptions,
+    arrow_only_step_separator: bool,
     caret: Caret,
     filter: Box<dyn Fn(char) -> bool>,
     filter_draft: Box<dyn Fn(&str) -> String>,
@@ -310,6 +312,11 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
         let (mut submitted, mut escaped, mut rejected, mut submit_rejected) = (false, false, false, false);
         let mut committed_note = None;
         let submit_mods = std::mem::take(&mut state.submit_mods);
+        // The adapter says whether this pass's Escape restores (not in a dialog that Escape closes); a part that took
+        // the focus while mixed has no value to put back and ends its typing as a plain part does.
+        let at_focus = std::mem::take(&mut state.escape_restores)
+            .then(|| state.at_focus.as_ref().and_then(|at| at.as_ref()).and_then(|at| at.downcast_ref::<K::Value>()).cloned())
+            .flatten();
         let end = match state.end.take() {
             None if commit_now && run.is_open() => Some(End::Blur),
             end => end,
@@ -328,6 +335,20 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
                     committed_note = Some(note);
                     state.normalised = Some(typing.codec().normalise(&draft_text, &committed));
                     events.push(TextEvent::Commit(committed));
+                }
+            }
+            // A part that restores on Escape goes back to the value it had when it took the focus, past any value
+            // typed or stepped since: an open run ends and commits that value, so a host that takes each reported
+            // value (and not the cancel's) has it back too.
+            Some(End::Escape) if let Some(at_focus) = at_focus => {
+                escaped = true;
+                let open = run.is_open();
+                if open {
+                    typing.cancel(&mut run);
+                }
+                if open || at_focus != *value {
+                    state.normalised = Some(typing.codec().format(&at_focus));
+                    events.push(TextEvent::Commit(at_focus));
                 }
             }
             Some(End::Escape) => {
@@ -417,6 +438,31 @@ impl<C: Component> PartsCx<'_, C> {
 
     /// Registers the component's one text part (`INPUT = Input::Text`).
     pub fn text<K: Codec + Clone + 'static>(&mut self, key: TextKey<K::Value>, rect: Rect, codec: &K, value: &K::Value, options: &TextOptions) {
+        self.register_text(key, rect, codec, value, options, false);
+    }
+
+    /// Registers a value text part whose pending draft separates on routed Up/Down alone, rather than raw Page
+    /// presses. Key routing still comes from `TextOptions`; pointer, wheel and accessibility policies are unchanged.
+    pub fn text_with_arrow_step_separator<K: Codec + Clone + 'static>(
+        &mut self,
+        key: TextKey<K::Value>,
+        rect: Rect,
+        codec: &K,
+        value: &K::Value,
+        options: &TextOptions,
+    ) {
+        self.register_text(key, rect, codec, value, options, true);
+    }
+
+    fn register_text<K: Codec + Clone + 'static>(
+        &mut self,
+        key: TextKey<K::Value>,
+        rect: Rect,
+        codec: &K,
+        value: &K::Value,
+        options: &TextOptions,
+        arrow_only_step_separator: bool,
+    ) {
         debug_assert!(self.text.decl.is_none(), "a component registers one text part");
         let shown = if options.mixed { String::new() } else { codec.format(value) };
         let reads = codec.clone();
@@ -432,6 +478,7 @@ impl<C: Component> PartsCx<'_, C> {
                 caret: if options.select_on_focus { Caret::All } else { codec.caret_on_focus(&shown) },
                 shown,
                 options: declared,
+                arrow_only_step_separator,
                 filter: Box::new(move |c| filters.filter(c)),
                 filter_draft: Box::new(move |text| drafts.filter_draft(text)),
                 takes_key: Box::new(move |c| keys.takes_key(c)),
@@ -486,7 +533,7 @@ fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, 
         let change_start = edits.len();
         if let Some((anchor, focus)) = text_access::requested_selection(&ctx, id, &request, report.as_deref()) {
             if !read_only {
-                apply_ime_before(&ctx, state, widget, &decl.shown, place, false, edits);
+                apply_ime_before(&ctx, state, widget, decl, place, false, edits);
             }
             let chars = report
                 .as_ref()
@@ -501,7 +548,8 @@ fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, 
         } else if let Some(text) = text_access::requested_value(&request)
             && !read_only
         {
-            end_composition(&ctx, state, widget, &decl.shown, place, edits);
+            end_composition(&ctx, state, widget, decl, place, edits);
+            let text = if let Some(limit) = decl.options.max_utf16_units { utf16_insert("", 0..0, &text, Some(limit)).to_owned() } else { text };
             edits.extend(Splice::diff(state.draft.as_deref().unwrap_or(&decl.shown), &text));
             state.draft = Some(text);
             state.dirty = true;
@@ -535,7 +583,7 @@ fn insert_access(
     edits: &mut Vec<Splice>,
     text: String,
 ) {
-    end_composition(ctx, state, widget, &decl.shown, place, edits);
+    end_composition(ctx, state, widget, decl, place, edits);
     let insert = if decl.options.multiline() { text } else { text.replace(['\n', '\r'], " ") };
     let filtered: String = insert.chars().filter(|c| (decl.filter)(*c)).collect();
     if filtered != insert {
@@ -578,8 +626,9 @@ fn insert_access(
     let (lo, hi) = (caret.min(anchor).min(end), caret.max(anchor).min(end));
     let room = decl.options.limit.map_or(usize::MAX, |limit| limit.saturating_sub(end - (hi - lo)));
     let insert: String = filtered.chars().take(room).collect();
+    let insert = utf16_insert(base, lo..hi, &insert, decl.options.max_utf16_units);
     edits.push(Splice { start: lo, removed: hi - lo, inserted: insert.chars().count() });
-    state.draft = Some(adapter::replace_selected(ctx, widget, base, &insert));
+    state.draft = Some(adapter::replace_selected(ctx, widget, base, insert, decl.options.max_utf16_units));
     state.dirty = true;
     state.end = Some(End::Blur);
 }
@@ -597,7 +646,7 @@ fn apply_ime_before(
     ctx: &egui::Context,
     state: &mut TextState,
     widget: egui::Id,
-    shown: &str,
+    decl: &TextPart,
     place: Option<usize>,
     replacing: bool,
     changes: &mut Vec<Splice>,
@@ -608,8 +657,8 @@ fn apply_ime_before(
     } else {
         crate::runtime::ime::take_before(ctx, widget, place)
     };
-    let mut text = state.draft.clone().unwrap_or_else(|| shown.to_owned());
-    if adapter::apply_ime(ctx, state, &mut text, widget, edits, changes) {
+    let mut text = state.draft.clone().unwrap_or_else(|| decl.shown.clone());
+    if adapter::apply_ime(ctx, state, &mut text, widget, edits, decl.options.max_utf16_units, changes) {
         state.draft = Some(text);
         state.dirty = true;
     }
@@ -619,12 +668,12 @@ fn apply_ime_before(
 /// events replaces its text: the input method's edits from before the request apply to the draft over `shown` (the
 /// value's own text), the composing text is not put into the new text, and the input method is told to end the
 /// composition. Committed text the input method sent after the request stays queued for the adapter.
-fn end_composition(ctx: &egui::Context, state: &mut TextState, widget: egui::Id, shown: &str, place: Option<usize>, changes: &mut Vec<Splice>) {
-    apply_ime_before(ctx, state, widget, shown, place, true, changes);
+fn end_composition(ctx: &egui::Context, state: &mut TextState, widget: egui::Id, decl: &TextPart, place: Option<usize>, changes: &mut Vec<Splice>) {
+    apply_ime_before(ctx, state, widget, decl, place, true, changes);
     let _ = crate::runtime::ime::take_leaving(ctx, widget);
     let dropped = state.preedit.take();
     if let Some(preedit) = &dropped {
-        let start = preedit.at.min(state.draft.as_deref().unwrap_or(shown).chars().count());
+        let start = preedit.at.min(state.draft.as_deref().unwrap_or(&decl.shown).chars().count());
         changes.push(Splice { start, removed: preedit.text.chars().count(), inserted: 0 });
     }
     if dropped.is_some() || crate::runtime::ime::composing(ctx, widget) {
@@ -640,13 +689,13 @@ struct FieldFacts {
 }
 
 /// The text facts AccessKit reads this pass, built only while AccessKit runs.
-fn facts(core: &CxCore<'_>, state: &mut TextState, widget: egui::Id, out: &adapter::AdapterOut, rect: Rect, field: FieldFacts) {
+fn facts(core: &CxCore<'_>, state: &mut TextState, widget: egui::Id, out: &adapter::AdapterOut, field: FieldFacts) {
     let FieldFacts { masked, read_only, enabled } = field;
     if !text_access::exposed(&core.ctx, widget) {
         state.rows = None;
         return;
     }
-    let rows = adapter::Rows::keep(&mut state.rows, &out.layout, rect.min);
+    let rows = adapter::Rows::keep(&mut state.rows, &out.layout, out.origin);
     let text = out.layout.full().to_owned();
     let selection = if state.preedit.is_some() { out.selection } else { adapter::selection(&core.ctx, widget) };
     let selection = selection.map(|(caret, anchor)| (rows.pos(&text, anchor), rows.pos(&text, caret)));
@@ -845,6 +894,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
             rect: decl.rect,
             shown: &decl.shown,
             options: &decl.options,
+            arrow_only_step_separator: decl.arrow_only_step_separator,
             filter_draft: &*decl.filter_draft,
             takes_key: &*decl.takes_key,
             keys,
@@ -1086,6 +1136,15 @@ pub(crate) fn run<C: Component>(
     if part.options.complete.is_some() {
         drive_completions(cx, &mut pass.state);
     }
+    // The value the part took the focus with, which Escape puts back (`restore_on_escape`): recorded once per visit,
+    // mixed or not, so a value typed since never takes its place.
+    if part.options.restore_on_escape && (pass.text.out.focused || pass.text.was_focused) {
+        if pass.state.at_focus.is_none() {
+            pass.state.at_focus = Some(shown_copy(cx));
+        }
+    } else {
+        pass.state.at_focus = None;
+    }
     let resolved = resolve(&mut pass.state, cx.value(), pass.text.commit_now, pass.keeps_escape);
     // Enter hands the typed value to the app, and the app's Undo takes it back. The typing that led to it leaves the
     // field's own history, so Undo and Redo pressed while the field keeps the focus go on to the app's commands
@@ -1242,6 +1301,11 @@ fn after_resolve(core: &mut CxCore<'_>, part: &TextPart, pass: TextPass, end: Ru
     let (ctx, id) = (core.ctx.clone(), core.id);
     let TextPass { mut memory, mut state, text, keeps_escape } = pass;
     let PreparedText { widget, out, read_only, list_open, caret_visible, was_focused, menu_open, left_for_part, .. } = text;
+    // A visit that ended (Tab, a click elsewhere) is forgotten in its own pass, so a focus that comes back in the next
+    // records its own value; the edit menu holding the part's editing focus does not end it.
+    if was_focused && !menu_open && (!out.focused || left_for_part) {
+        state.at_focus = None;
+    }
     if end.escaped && keeps_escape && !state.invalid {
         // The same Escape goes on to the enclosing scope in this pass, which still finds this focused stop; the field
         // lets focus go once the scopes have run.
@@ -1249,8 +1313,13 @@ fn after_resolve(core: &mut CxCore<'_>, part: &TextPart, pass: TextPass, end: Ru
         crate::runtime::focus::surrender_after_scopes(&ctx, widget);
     }
     // An Enter the run took (it committed, or found nothing to commit) ends the edit; a rejected one is not submitted.
-    if end.submitted && part.options.enter_leaves {
+    // The visit ends in this pass too, so a focus that comes back in the next records its own value. A part that
+    // restores on Escape (an options bar's field) keeps the focus on Enter where its Escape is off: read-only (no edit
+    // to end) and in a dialog that Escape closes (the dialog keeps today's keys), as a plain field does.
+    let bar_stays = part.options.restore_on_escape && (read_only || (out.focused && crate::runtime::focus::escape_reaches_dialog(&ctx)));
+    if end.submitted && part.options.enter_leaves && !bar_stays {
         crate::runtime::focus::apply(&ctx, vec![crate::runtime::focus::Act::Surrender(widget)]);
+        state.at_focus = None;
     }
     if end.refused {
         crate::runtime::frame::refuse(&ctx);
@@ -1280,7 +1349,7 @@ fn after_resolve(core: &mut CxCore<'_>, part: &TextPart, pass: TextPass, end: Ru
         crate::runtime::focus::note_draft(&ctx, id);
     }
     let enabled = core.resolved.enabled && part.options.enabled;
-    facts(core, &mut state, widget, &out, part.rect, FieldFacts { masked: part.options.mask, read_only, enabled });
+    facts(core, &mut state, widget, &out, FieldFacts { masked: part.options.mask, read_only, enabled });
     core.text_invalid = state.invalid;
     core.text_unparsed = part.options.unparsed.clone().filter(|_| state.invalid);
     core.escape_to_list = state.completions.open || list_open;

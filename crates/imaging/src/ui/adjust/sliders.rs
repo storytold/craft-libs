@@ -14,8 +14,9 @@ use std::sync::Arc;
 use craft_behavior::{EditEvent, EditEvents, Mixed, NumberCodec, Value, decimals_for_step};
 use craft_ui::contract::{Bind, BodyCx, EditResponse, Inner, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _};
 use craft_ui::form::{FieldGroup, SliderField};
-use craft_ui::runtime::env::{Env, Label, UnitKind, WheelScope, with_env};
+use craft_ui::runtime::env::{Env, Label, UnitKind, WheelScope, WordTemplate, with_env};
 use craft_ui::style::DataColor;
+use craft_ui::text::UnitPlacement;
 use craft_ui::value_drag::{SliderScale, TrackFace};
 use egui::{Response, Ui};
 
@@ -55,12 +56,24 @@ pub struct AdjustField {
     pub track: AdjustTrack,
     /// The value typed text that holds a letter and no digit ("abc") commits as; such text is refused when `None`.
     pub unreadable: Option<f64>,
+    /// A range hint for a row that displays a signed, unitless number.
+    signed_unitless_range_tip: Option<WordTemplate>,
 }
 
 impl AdjustField {
     /// A row with a plain track, no unit and the range's own step.
     pub fn new(key: &'static str, label: impl Into<Label>, range: RangeInclusive<f64>, default: f64) -> Self {
-        Self { key, label: label.into(), range, default, unit_kind: None, step: None, track: AdjustTrack::Plain, unreadable: None }
+        Self {
+            key,
+            label: label.into(),
+            range,
+            default,
+            unit_kind: None,
+            step: None,
+            track: AdjustTrack::Plain,
+            unreadable: None,
+            signed_unitless_range_tip: None,
+        }
     }
 
     /// What the number counts.
@@ -128,6 +141,20 @@ impl AdjustField {
                 .or_parse(move |text| (text.chars().any(char::is_alphabetic) && !text.chars().any(char::is_numeric)).then_some(unreadable));
             slider = slider.number_codec(codec);
         }
+        if let Some(template) = &self.signed_unitless_range_tip {
+            // The bounds are written in the locale's digits and decimal mark, as the field writes its value, with at
+            // least the places each bound needs (`bound_decimals`): a coarser step would round a fractional bound to a
+            // number outside the range. A whole bound keeps no decimals.
+            let units = Env::of(ui).units();
+            let step_places = decimals_for_step(self.stride());
+            let bound = |n: f64| {
+                let places = bound_decimals(n);
+                units.number_ungrouped(n, places..=step_places.max(places))
+            };
+            let (min, max) = (bound(*self.range.start()), bound(*self.range.end()));
+            let tooltip = template.fill(&[("min", &min), ("max", &max)]);
+            slider = slider.explicit_plus().unit_placement(UnitPlacement::After).controls_tooltip(tooltip);
+        }
         match &self.track {
             AdjustTrack::Colors(stops) if context.dynamic_color_sliders() => slider.track_face(TrackFace::new(ToneRamp::new(stops))),
             _ => slider,
@@ -152,10 +179,39 @@ impl AdjustField {
         ]
     }
 
+    /// Vibrance and Saturation for Properties: show signed values without a unit and put the range on the field and
+    /// slider tooltips. The values and the percent input syntax are the same as in [`Self::vibrance`], except that a
+    /// leading `+` is read as the sign of the typed number, so the `+21` the field shows can be typed back; in
+    /// [`Self::vibrance`] it adds the number to the value the edit started from.
+    pub fn vibrance_properties(words: &AdjustWords) -> Vec<AdjustField> {
+        let mut fields = Self::vibrance(words);
+        for field in &mut fields {
+            field.signed_unitless_range_tip = Some(words.range_tip.clone());
+        }
+        fields
+    }
+
     /// Posterize's row: Levels 2..255, default 4; key `levels`.
     pub fn posterize(words: &AdjustWords) -> Vec<AdjustField> {
         vec![AdjustField::new("levels", words.levels.clone(), 2.0..=255.0, 4.0)]
     }
+}
+
+/// The places after the decimal mark a range bound is written with: those of the shortest decimal that reads back as
+/// exactly `n`, so the tooltip never names a limit other than the row's own (written with fewer places, a bound can
+/// round to a number outside the range). Unlike `decimals_for_step` there is no tolerance relative to the size of the
+/// number, so a large bound keeps its fraction too.
+///
+/// Extreme values: a whole bound, however large, gets no places; a bound very near zero keeps every place its shortest
+/// form needs, leading zeros included, because rounding it to fewer would write a different number, possibly zero or
+/// one outside the range. That form has at most 17 significant digits, so the text stays finite and exact. An infinite
+/// or NaN bound gets none; the formatter writes it as `∞` or `NaN`.
+fn bound_decimals(n: f64) -> usize {
+    if !n.is_finite() {
+        return 0;
+    }
+    // `Display` for `f64` writes the shortest round-trip decimal and never uses an exponent.
+    n.to_string().split_once('.').map_or(0, |(_, fraction)| fraction.len())
 }
 
 /// What an editor keeps between passes: the value its running gesture began with.
