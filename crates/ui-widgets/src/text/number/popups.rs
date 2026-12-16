@@ -141,6 +141,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             .filter(|_| restores)
             .map(|places| self.to_stored(10f64.powi(-i32::try_from(places).unwrap_or(i32::MAX))))
             .filter(|grid| step.is_none_or(|step| !stops_on_grid(step, range, *grid)));
+        let placement_changed = cx.memory::<SliderOpening>().place != self.popup_slider_place;
+        if slider_opening_needs_refresh(popup.is_open(cx), popup.changed(cx), placement_changed) {
+            cx.memory::<SliderOpening>().value = start;
+        }
+        cx.memory::<SliderOpening>().place = self.popup_slider_place;
+        let opening_value = cx.memory::<SliderOpening>().value;
         let slider = |ui: &mut egui::Ui, _: &mut crate::contract::BodyCx<'_>| {
             let mut slider = Slider::new(Bind::bound(&mut shown), range.clone()).label(name.clone()).page_keys(!self.dialog_step_keys);
             if let Some(tooltip) = &tooltip {
@@ -154,11 +160,6 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             if let Some(decimals) = self.display_max_decimals.filter(|_| shows_decimals) {
                 slider = slider.text_decimals(decimals.min(12));
             }
-            let placement_changed = cx.memory::<SliderOpening>().place != self.popup_slider_place;
-            if slider_opening_needs_refresh(popup.is_open(cx), popup.changed(cx), placement_changed) {
-                cx.memory::<SliderOpening>().value = start;
-            }
-            cx.memory::<SliderOpening>().place = self.popup_slider_place;
             let slider = match grid {
                 Some(grid) => slider.pointer_model_step(grid),
                 None => slider,
@@ -171,7 +172,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let mut edit = if self.popup_slider_place == PopupSliderPlace::UnderThumb
             && let Anchor::Rect(arrow) = ui.anchor_part(SLIDER)
         {
-            let position = slider_opening_position(range, cx.memory::<SliderOpening>().value);
+            let position = slider_opening_position(range, opening_value);
             let direction = if ui.is_rtl() { -1.0 } else { 1.0 };
             let owner_scale = cx
                 .core
