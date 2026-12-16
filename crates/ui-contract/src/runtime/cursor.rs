@@ -130,6 +130,8 @@ pub(crate) struct State {
     /// The region of each request, in the order of `requests`.
     regions: Vec<Option<CursorRegion>>,
     record: Option<Cursor>,
+    /// The system fallback of the final cursor, for lifted windows.
+    lift_cursor: Option<CursorIcon>,
     /// The region of the recorded winner.
     region: Option<CursorRegion>,
     /// The last image handed to the window with the art and scale it was drawn from. egui-winit uploads an image to
@@ -175,7 +177,7 @@ pub(crate) fn end_pass(ctx: &Context) {
     let viewport = pass::current_viewport(ctx);
     let to_os = !blocked && over_os_resize_area(ctx, viewport);
     let hides = paints(ctx);
-    let won = PerViewport::<State>::with(ctx, viewport, |state| {
+    let (won, lift_changed) = PerViewport::<State>::with(ctx, viewport, |state| {
         let (won, region) = match pick_index(&state.requests) {
             _ if blocked && crate::runtime::sampler::window_pick_armed(ctx) => (Some(Cursor::System(CursorIcon::Crosshair)), None),
             _ if blocked => (Some(Cursor::System(CursorIcon::NotAllowed)), None),
@@ -189,9 +191,14 @@ pub(crate) fn end_pass(ctx: &Context) {
         if !matches!(won, Some(Cursor::Painted(_))) {
             state.image = None;
         }
+        let lift_cursor = system_fallback(won.as_ref(), hides);
+        let lift_changed = state.lift_cursor.replace(lift_cursor) != Some(lift_cursor);
         state.record = won.clone();
-        won
+        (won, lift_changed)
     });
+    if lift_changed {
+        windows::lift::owner_cursor_changed(ctx, viewport);
+    }
     output::set_cursor_image(ctx, None);
     match won {
         Some(Cursor::System(icon)) => output::set_cursor(ctx, icon),
@@ -224,6 +231,21 @@ fn over_os_resize_area(ctx: &Context, viewport: ViewportId) -> bool {
 /// The cursor the last pass of the running viewport settled on; `None` is the default arrow.
 pub fn current(ctx: &Context) -> Option<Cursor> {
     PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| state.record.clone())
+}
+
+/// The owner's last resolved cursor in the form a lifted window with no painted cursor can show.
+pub(crate) fn for_lift(ctx: &Context) -> CursorIcon {
+    PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| state.lift_cursor.unwrap_or(CursorIcon::Default))
+}
+
+fn system_fallback(won: Option<&Cursor>, hides: bool) -> CursorIcon {
+    match won {
+        Some(Cursor::System(icon)) => *icon,
+        Some(Cursor::Painted(PaintedCursor::IBeam)) => CursorIcon::Text,
+        Some(Cursor::Painted(PaintedCursor::Badged { base, .. })) => *base,
+        Some(Cursor::Painted(PaintedCursor::Hidden)) if hides => CursorIcon::None,
+        _ => CursorIcon::Default,
+    }
 }
 
 /// The region of the cursor the last pass settled on, when its requester gave one ([`request_within`]).

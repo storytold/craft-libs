@@ -8,8 +8,8 @@ use crate::runtime::memory::SaveKey;
 use crate::runtime::motion::Presence;
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::windows::ResizeEdge;
-use craft_behavior::ScrollPos;
-use egui::{Rect, Ui, Vec2};
+use craft_behavior::{ScrollPos, WheelRoom, WheelTaker};
+use egui::{Id, Rect, Ui, Vec2};
 use std::sync::Arc;
 
 mod hooks;
@@ -160,6 +160,8 @@ pub(super) struct BodyHooks<'b> {
     /// width, where content whose height follows its width (wrapped text) may fit without the bar.
     lane_overflows: Option<(f32, f32)>,
     view: Option<Rect>,
+    /// The scroll taker and reset room from the parts step, registered after sensing settles the clip.
+    scroll_wheel: Option<(WheelTaker<Id>, WheelRoom)>,
     save: Option<SaveKey>,
     layer: bool,
     /// How open the body is: 0 to 1, animating when the container's `Collapse` does.
@@ -180,6 +182,8 @@ pub(super) struct BodyHooks<'b> {
     /// The container is given both axes in a finite room and is not a share of a scrolling view
     /// (`measure_open_room`): it takes its room whatever its content takes. A real pass takes it from its measuring run.
     takes_room: bool,
+    /// `pass_extent` took the `fixed_extent` shortcut without running `measured_extent` in this pass.
+    fixed_shortcut: bool,
     /// The container is in a flow that leaves at least one axis unbounded, so its size there follows its content.
     flow_unbounded: bool,
     /// The height follows content up to a cap. A settled row line is a minimum, so it does not fix the height.
@@ -288,6 +292,7 @@ impl<'b> BodyHooks<'b> {
             view_moves: None,
             lane_overflows: None,
             view: None,
+            scroll_wheel: None,
             save: None,
             layer: false,
             presence: Presence { t: 1.0, visible: true, exiting: false },
@@ -298,6 +303,7 @@ impl<'b> BodyHooks<'b> {
             fixed: false,
             given: (false, false),
             takes_room: false,
+            fixed_shortcut: false,
             flow_unbounded: false,
             content_capped: false,
             fills_share: false,

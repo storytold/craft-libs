@@ -18,8 +18,7 @@ use serde_json::{Value, json};
 pub struct AlertOutput {
     /// The dialog's response.
     pub response: Response,
-    /// How the alert closed in this pass; `None` while it stays open. OK, Enter, Escape and the close action all
-    /// close it.
+    /// How the alert closed in this pass; `None` while it stays open.
     pub closed: Option<CloseReason>,
 }
 
@@ -31,8 +30,7 @@ impl Outcome for AlertOutput {
     }
 }
 
-/// A modal notice with one OK button: a prompt whose only answer is OK, which OK, Enter, Escape and the close
-/// action all give.
+/// A modal notice with one OK button. By default, OK, Enter, Escape and the close action dismiss it.
 ///
 /// The node has the alert-dialog role and the message as its description. The open state is the `opened` binding,
 /// else the alert's own, which starts open.
@@ -45,6 +43,12 @@ pub struct Alert<'a> {
     ok_label: Option<Label>,
     tone: Option<(Tone, Label)>,
     details: Option<(Label, Label)>,
+    /// Whether Escape dismisses the alert. On by default.
+    #[prop]
+    close_on_escape: bool,
+    /// Whether the alert offers a title-bar close button when the app's look allows it. On by default.
+    #[prop]
+    show_close_button: bool,
     /// Binds the open state to `open`.
     #[prop(name = "opened")]
     open: Option<Bind<'a, bool>>,
@@ -53,7 +57,16 @@ pub struct Alert<'a> {
 impl<'a> Alert<'a> {
     /// An alert titled `title` with `message` and one OK button.
     pub fn new(title: impl Into<Label>, message: impl Into<Label>) -> Self {
-        Alert { title: title.into(), message: message.into(), ok_label: None, tone: None, details: None, open: None }
+        Alert {
+            title: title.into(),
+            message: message.into(),
+            ok_label: None,
+            tone: None,
+            details: None,
+            close_on_escape: true,
+            show_close_button: true,
+            open: None,
+        }
     }
 
     /// A line under the message in the colour of `tone`, with the tone's icon.
@@ -101,8 +114,8 @@ impl<'a> Alert<'a> {
 
     /// What the alert shows, and its open state.
     fn split(self) -> (AlertContent, Option<Bind<'a, bool>>) {
-        let Alert { title, message, ok_label, tone, details, open } = self;
-        (AlertContent { title, message, ok_label, tone, details }, open)
+        let Alert { title, message, ok_label, tone, details, close_on_escape, show_close_button, open } = self;
+        (AlertContent { title, message, ok_label, tone, details, close_on_escape, show_close_button }, open)
     }
 }
 
@@ -138,14 +151,19 @@ struct AlertContent {
     ok_label: Option<Label>,
     tone: Option<(Tone, Label)>,
     details: Option<(Label, Label)>,
+    close_on_escape: bool,
+    show_close_button: bool,
 }
 
 impl AlertContent {
     /// The prompt the alert shows.
     fn prompt<'p>(&self, env: &Env) -> Prompt<'p> {
         let ok = self.ok_label.clone().unwrap_or_else(|| env.words::<CommonWords>().ok.clone());
-        let mut prompt =
-            Prompt::new(self.title.clone(), self.message.clone()).alert().answers(buttons(env, vec![Reply::plain(ok, DialogRole::Accept)]));
+        let mut prompt = Prompt::new(self.title.clone(), self.message.clone())
+            .alert()
+            .close_on_escape(self.close_on_escape)
+            .show_close_button(self.show_close_button)
+            .answers(buttons(env, vec![Reply::plain(ok, DialogRole::Accept)]));
         if let Some((tone, text)) = &self.tone {
             prompt = prompt.tone(*tone, text.clone());
         }

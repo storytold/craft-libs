@@ -38,6 +38,34 @@ pub(crate) fn esds_payload(oti: u8, asc: &[u8], max_bitrate: u32, avg_bitrate: u
     b.buf
 }
 
+/// Set the QuickTime packet fields and choose the sound description version.
+fn quicktime_aac(a: &mut AudioParams, c: &AacConfig) -> u16 {
+    // QuickTime MPEG-4 audio uses variable-size packets. Preserve a known
+    // packet duration on remux, otherwise derive it from the ASC.
+    let frames = match a.qt_version {
+        1 => a.samples_per_packet,
+        2 => a.const_frames_per_packet,
+        _ => 0,
+    };
+    a.samples_per_packet = if frames == 0 { c.lc_frames_per_packet() } else { frames };
+    a.compression_id = -2;
+    a.bytes_per_packet = 0;
+    a.bytes_per_frame = 0;
+    a.bytes_per_sample = 2;
+    // An ISO entry cannot carry a high rate in 16.16 and can advertise
+    // stereo for surround. Keep the actual AAC-LC format on MP4 -> MOV.
+    if c.object_type == 2 {
+        if c.sample_rate >= 65536 || a.sample_rate == 0.0 {
+            a.sample_rate = f64::from(c.sample_rate);
+        }
+        if c.channels() > 2 {
+            a.channels = c.channels();
+        }
+    }
+    let extended = a.qt_version == 2 || a.channels > 2 || a.sample_rate >= 65536.0;
+    if extended { 2 } else { 1 }
+}
+
 impl SampleEntry {
     /// Convenience constructor for a video entry.
     pub fn video(format: FourCc, codec: CodecConfig, width: u16, height: u16) -> Self {
@@ -182,9 +210,10 @@ impl SampleEntry {
             self.write_video(b, v);
             return Ok(());
         }
-        let a = self.audio.clone().ok_or_else(|| Error::Mux("sample entry has neither video nor audio params".into()))?;
+        let mut a = self.audio.clone().ok_or_else(|| Error::Mux("sample entry has neither video nor audio params".into()))?;
         // Choose the on-disk format and sound description version.
         let (format, version, pcm) = match &self.codec {
+            CodecConfig::Aac(c) if qt => (*b"mp4a", quicktime_aac(&mut a, c), None),
             CodecConfig::Pcm(p) => {
                 if qt {
                     // Version 0 stores the rate as 16.16 fixed point; `raw ` is unsigned and
@@ -207,7 +236,6 @@ impl SampleEntry {
         b.zeros(6);
         b.u16(self.data_reference_index);
         if version == 2 {
-            let p = pcm.unwrap_or_default();
             b.u16(2);
             b.u16(0);
             b.u32(0);
@@ -217,14 +245,23 @@ impl SampleEntry {
             b.u16(0);
             b.u32(65536);
             b.u32(72);
-            b.f64(p.sample_rate);
-            b.u32(p.channels);
-            b.u32(0x7F00_0000);
-            b.u32(p.bits as u32);
-            let flags = (p.float as u32) | ((p.big_endian as u32) << 1) | (((p.signed && !p.float) as u32) << 2) | 8;
-            b.u32(flags);
-            b.u32(p.bytes_per_frame());
-            b.u32(1);
+            if matches!(self.codec, CodecConfig::Aac(_)) {
+                b.f64(a.sample_rate);
+                b.u32(a.channels);
+                b.u32(0x7F00_0000);
+                b.zeros(12); // no constant bit depth, LPCM flags or constant packet size
+                b.u32(a.samples_per_packet);
+            } else {
+                let p = pcm.unwrap_or_default();
+                b.f64(p.sample_rate);
+                b.u32(p.channels);
+                b.u32(0x7F00_0000);
+                b.u32(p.bits as u32);
+                let flags = (p.float as u32) | ((p.big_endian as u32) << 1) | (((p.signed && !p.float) as u32) << 2) | 8;
+                b.u32(flags);
+                b.u32(p.bytes_per_frame());
+                b.u32(1);
+            }
         } else {
             b.u16(version);
             b.u16(0);
@@ -253,7 +290,17 @@ impl SampleEntry {
         }
         match &self.codec {
             CodecConfig::Aac(c) => {
-                b.leaf(b"esds", &esds_payload(0x40, &c.asc, c.max_bitrate, c.avg_bitrate, c.buffer_size));
+                let esds = esds_payload(0x40, &c.asc, c.max_bitrate, c.avg_bitrate, c.buffer_size);
+                if qt {
+                    let wave = b.start(b"wave");
+                    b.leaf(b"frma", b"mp4a");
+                    b.leaf(b"mp4a", &[0; 4]);
+                    b.leaf(b"esds", &esds);
+                    b.leaf(&[0; 4], &[]);
+                    b.end(wave);
+                } else {
+                    b.leaf(b"esds", &esds);
+                }
             }
             CodecConfig::Mp3 if format == *b"mp4a" => {
                 b.leaf(b"esds", &esds_payload(0x6B, &[], 0, 0, 0));
@@ -322,6 +369,11 @@ impl SampleEntry {
         // an iPhone recording has it.
         if let Some(dv) = &v.dolby_vision {
             b.leaf(&dv.box_kind().0, dv.record());
+        }
+        // After the codec configuration and before the optional boxes such as `pasp` and `clap`,
+        // as the Spherical Video V2 RFC places it: a version 0, flags 0 FullBox.
+        if let Some(mode) = v.stereo_mode {
+            b.leaf(b"st3d", &[0, 0, 0, 0, mode]);
         }
         write_video_descriptive_boxes(b, v);
         if let Some(br) = self.bitrate {

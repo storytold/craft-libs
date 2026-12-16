@@ -1,4 +1,4 @@
-//! `SliderField`'s typed range, wider than its track, and a field whose limits come reversed.
+//! `SliderField`'s typed range, reversed limits, and drafts that are no number.
 
 use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::form::SliderField;
@@ -83,6 +83,29 @@ fn a_slider_field_keeps_typed_values_inside_its_typed_range() {
     open.type_in("1.38");
     assert_eq!(open.value.get(), 1.5, "a value typed into an unbounded range did not snap to the step");
     assert!(!open.alerted.get(), "an unbounded range raised a range alert");
+}
+
+/// The slider field passes on its number field's report of typed text that is no number, before any Enter, and
+/// clears it when a number is typed again.
+#[trial]
+fn a_slider_field_reports_typed_text_that_is_no_number_before_enter() {
+    let value = Rc::new(Cell::new(0.5));
+    let invalid = Rc::new(Cell::new(false));
+    let (held, seen) = (Rc::clone(&value), Rc::clone(&invalid));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        seen.set(SliderField::new("Strength", Bind::bound(&mut now), 0.0..=1.0).show(ui).invalid);
+        held.set(now);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Strength").expect("the number field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("abc");
+    assert!(invalid.get(), "text that is no number was not reported before Enter");
+    assert_eq!(value.get(), 0.5, "text that is no number changed the value");
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("0.25");
+    assert!(!invalid.get(), "a number typed again still reports invalid text");
+    assert_eq!(value.get(), 0.25, "the corrected draft applies as typed");
 }
 
 /// Limits imported high end first: the field neither panics nor refuses a value typed between them.
