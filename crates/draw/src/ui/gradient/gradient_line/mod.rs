@@ -32,19 +32,28 @@ impl GradientLine {
 }
 
 /// What [`GradientOverlay`](crate::ui::gradient::GradientOverlay) edits: the line and the stops on it.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct LineGradient {
     /// The line between the handles.
     pub line: GradientLine,
     /// The colour and opacity stops along it.
     pub stops: GradientStops,
+    /// Radius along the line divided by the perpendicular radius (1..=20).
+    /// Used only by an overlay with elliptical Radial or Diamond controls enabled.
+    pub aspect_ratio: f32,
+}
+
+impl Default for LineGradient {
+    fn default() -> Self {
+        Self::new(GradientLine::default(), GradientStops::default())
+    }
 }
 
 impl LineGradient {
     /// The gradient with `line` and `stops`.
     pub fn new(line: GradientLine, stops: GradientStops) -> Self {
-        Self { line, stops }
+        Self { line, stops, aspect_ratio: 1.0 }
     }
 
     /// The host's tag of the colour stop `stop` names; a midpoint has the tag of the stop before
@@ -79,6 +88,8 @@ pub enum LinePart {
     Start,
     /// The end handle.
     End,
+    /// The perpendicular radius of an elliptical gradient.
+    AspectRatio,
     /// Colour stop `i`.
     Stop(usize),
     /// The diamond between stop `i` and stop `i + 1`.

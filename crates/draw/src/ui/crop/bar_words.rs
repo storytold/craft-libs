@@ -64,7 +64,7 @@ craft_ui::words! {
         fill_content_aware: "cropBar.fillContentAware" = "Content-Aware Fill";
         /// The preset list's Selection entry.
         selection: "cropBar.selection" = "Selection";
-        /// The Fill select's first entry while Delete Cropped Pixels is off.
+        /// The Fill select's first entry while Delete Cropped Pixels is off, or in a document without a Background layer.
         fill_transparent: "cropBar.fillTransparent" = "Transparent (default)";
         /// The Reset button's name and tooltip.
         reset_tip: "cropBar.resetTip" = "Reset the crop box, image rotation, and aspect ratio settings";
@@ -77,6 +77,7 @@ craft_ui::words! {
         fill_help_content_aware_text: "cropBar.fillHelpContentAwareText" = "Sample content from part of the image and use it to fill a small area";
         /// The perspective bar's Show Grid check box.
         show_grid: "cropBar.showGrid" = "Show Grid";
+        show_grid_tip: "cropBar.showGridTip" = "Show a grid over the crop area";
         commit: "cropBar.commit" = "Commit current crop operation";
         cancel: "cropBar.cancel" = "Cancel current crop operation";
     }

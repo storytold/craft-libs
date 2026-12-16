@@ -1,11 +1,13 @@
 //! Liquify's canvas: the canvas tool, the backdrop layering, the freeze mask source, the lasso line, the mesh.
 
 mod backdrop;
+mod backdrop_reads;
 pub(crate) mod lasso;
 mod mesh;
 
 pub(super) use backdrop::MaskAtTexel;
 pub use backdrop::{BackdropLayering, LayeredImage};
+pub(super) use backdrop_reads::BackdropReads;
 pub use lasso::{LassoLine, LassoLineStyle, LassoTone};
 pub use mesh::LiquifyMesh;
 
@@ -196,11 +198,10 @@ impl LiquifyCanvasTool<'_> {
         self.settings.brush.density = dimensions.level * 100.0;
     }
 
+    /// The resize's readout beside the circle's centre.
     fn show_readout(&self, cx: &mut ToolContext<'_>) {
         let rows = self.canvas.resize.readout_rows(&cx.units(), &cx.words::<CanvasControlWords>());
-        if !rows.is_empty() {
-            cx.hud(rows);
-        }
+        self.canvas.resize.show_readout(cx, rows);
     }
 
     fn begin_resize(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {

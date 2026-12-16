@@ -34,9 +34,12 @@ pub(crate) mod stories;
 mod tool;
 mod words;
 
+#[cfg(test)]
+pub(crate) mod size_step_tests;
+
 pub use bar::{FillBar, FillBarOutput};
 pub use commands::FillCommands;
-pub use lasso::FillAreaEdit;
+pub use lasso::{FillAreaEdit, LassoEdges};
 pub use overlay::{FillOverlay, SamplingPlane, fill_area_edges};
 pub use panel::{FillPanel, FillPanelOutput};
 pub use preview_pane::{FillPreviewPane, PreviewFraming};
@@ -78,6 +81,7 @@ use craft_ui::runtime::pending::{Job, Pending};
 use craft_ui::runtime::requests::ColorRequest;
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton};
+use craft_ui::text::RangeAlert;
 
 use crate::ui::wide_angle::PreviewDone;
 
@@ -180,6 +184,8 @@ pub enum FillEvent {
     PickColor(ColorRequest),
     /// A fill setting changed.
     SettingsChanged(FillSettings),
+    /// Opacity was typed past its range and clamped: the app shows `Alert::range` on its dialog host once.
+    OutOfRange(RangeAlert),
 }
 
 /// An edit the control requests make of the workspace through [`ContentAwareFillWorkspace::perform`]. Each carries what
@@ -282,7 +288,7 @@ impl ContentAwareFillWorkspace {
             options: FillToolOptions {
                 brush_add: open.settings.sampling.brush_adds(),
                 brush_size: open.brush_size,
-                lasso: SelectionOperation::New,
+                lasso: SelectionOperation::Add,
                 grow_by: FillToolOptions::GROW_BY,
             },
             session,
@@ -573,6 +579,9 @@ impl ContentAwareFillWorkspace {
 
     /// What the panel reported: a slider's gesture, a sampling option, a Reset, the colour request.
     fn absorb_panel(&mut self, panel: FillPanelOutput) {
+        if let Some(alert) = panel.out_of_range {
+            self.events.push(FillEvent::OutOfRange(alert));
+        }
         match panel.edit.last() {
             Some(EditEvent::Begin { .. } | EditEvent::Update { .. }) => self.settings_gesture = true,
             Some(_) => self.settings_gesture = false,
@@ -647,12 +656,13 @@ impl ContentAwareFillWorkspace {
                 match command {
                     FillCommands::Smaller => self.options.step_size(false),
                     FillCommands::Larger => self.options.step_size(true),
+                    FillCommands::CycleToolMode if fired.phase == FirePhase::Press => self.options.cycle_mode(self.tool),
                     FillCommands::HideTint => self.tint_hidden = !self.tint_hidden,
                     _ => {}
                 }
             }
 
-            let bar = FillBar::new(self.tool, &mut self.options).show(ui);
+            let bar = FillBar::new(self.tool, &mut self.options).lasso_edges(&mut self.canvas.lasso_edges).show(ui);
             if let Some(edit) = bar.edit {
                 // A refusal is already shown and reported by `add_edit`.
                 let _ = self.add_edit(edit);

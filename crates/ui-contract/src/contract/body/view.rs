@@ -20,6 +20,8 @@ use std::sync::Arc;
 pub(super) trait ContainerView {
     /// `HasProps::props`.
     fn container_props(&self) -> &ContainerProps;
+    /// The body's fill weight: its share of the room against fill siblings (`layout::body::weight_of`).
+    fn fill_weight(&self) -> f32;
     /// `Container::open`.
     fn open_binding(&mut self) -> Option<BindMut<'_, bool>>;
     /// `Component::scroll`.
@@ -36,6 +38,8 @@ pub(super) trait ContainerView {
     fn fill_body_end(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>);
     /// `Container::end`.
     fn fill_end(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>);
+    /// `Container::lead`.
+    fn fill_lead(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>);
     /// `Container::closed`.
     fn report_closed(&mut self, why: CloseReason);
     /// `Container::placement_changed`.
@@ -47,6 +51,10 @@ pub(super) trait ContainerView {
 impl<C: Container> ContainerView for C {
     fn container_props(&self) -> &ContainerProps {
         self.props(Internal::new())
+    }
+
+    fn fill_weight(&self) -> f32 {
+        crate::layout::body::weight_of(self.common(Internal::new()))
     }
 
     fn open_binding(&mut self) -> Option<BindMut<'_, bool>> {
@@ -79,6 +87,10 @@ impl<C: Container> ContainerView for C {
 
     fn fill_end(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         Container::end(self, ui, cx);
+    }
+
+    fn fill_lead(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
+        Container::lead(self, ui, cx);
     }
 
     fn report_closed(&mut self, why: CloseReason) {
@@ -124,6 +136,9 @@ pub(super) trait ContainerPass<'a> {
     /// The room the container's own header parts take this pass (`Container::header_parts`). The faces it measures
     /// are a question about the parts, not content of the body around: no transcript keeps or checks them.
     fn header_parts(&self, ui: &Ui, env: &Env) -> HeaderParts;
+    /// The band the container's own footer parts take under its body this pass (`Container::footer_parts`), measured
+    /// as `header_parts` measures.
+    fn footer_parts(&self, ui: &Ui, env: &Env) -> f32;
     /// `Component::content_env`.
     fn content_env(&self, values: &mut AppValues);
 }
@@ -194,6 +209,12 @@ impl<'a, C: Container> ContainerPass<'a> for PassOf<'_, 'a, C> {
         let input = crate::contract::steps::MeasureIn { ui, env, proposal: craft_behavior::Proposal::Ideal, room: None };
         let measure = crate::contract::steps::measure_cx::<C>(&input, self.cx.style, self.cx.core.resolved, self.cx.shown.as_deref());
         crate::runtime::layout_memory::boundary(ui.ctx(), true, || self.comp.header_parts(&measure))
+    }
+
+    fn footer_parts(&self, ui: &Ui, env: &Env) -> f32 {
+        let input = crate::contract::steps::MeasureIn { ui, env, proposal: craft_behavior::Proposal::Ideal, room: None };
+        let measure = crate::contract::steps::measure_cx::<C>(&input, self.cx.style, self.cx.core.resolved, self.cx.shown.as_deref());
+        crate::runtime::layout_memory::boundary(ui.ctx(), true, || self.comp.footer_parts(&measure))
     }
 
     fn content_env(&self, values: &mut AppValues) {

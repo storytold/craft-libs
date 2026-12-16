@@ -27,6 +27,8 @@ pub(crate) struct Env<'e> {
     pub text: &'e Say,
     /// The app's Hold Shortcuts setting; `None`: the dialog has no hold parts.
     pub holds: Option<&'e mut HoldSetting>,
+    /// The dialog's automation key, which its parts are keyed under (`<key>.search`, `<key>.import`).
+    pub key: Option<std::sync::Arc<str>>,
     /// The app's own controls under the set row ([`ShortcutsDialog::under_sets`](super::ShortcutsDialog::under_sets)).
     pub under_sets: Option<&'e mut dyn FnMut(&mut egui::Ui)>,
 }
@@ -37,6 +39,11 @@ pub(crate) fn shorten_draw<'s, 'a: 's>(draw: &'s mut (dyn FnMut(&mut egui::Ui) +
 }
 
 impl Env<'_> {
+    /// The automation key of the dialog's part `part`, when the dialog has a key.
+    pub(crate) fn part_key(&self, part: &str) -> Option<std::sync::Arc<str>> {
+        self.key.as_deref().map(|key| craft_ui::runtime::access::part_key(key, part))
+    }
+
     pub(crate) fn has_app_tab(&self, id: Option<&str>) -> bool {
         id.is_some_and(|id| self.tabs.as_ref().is_some_and(|tabs| (0..tabs.len()).any(|i| tabs.describe(i).is_some_and(|(tab, _)| tab == id))))
     }
@@ -55,7 +62,7 @@ impl Env<'_> {
         for h in holders {
             let label = self.label(&h.command);
             let s = match &h.binding.scope {
-                Some(scope) => fill!(self, label_scope, ("label", &label), ("scope", &self.text.segment(scope.as_str()))),
+                Some(scope) => fill!(self, label_scope, ("label", &label), ("scope", &self.text.panel_name(self.keymap.scopes(), scope.as_str()))),
                 None => label,
             };
             if !out.contains(&s) {
@@ -141,6 +148,8 @@ pub(crate) struct PendingCell {
     pub text: Option<String>,
     /// The chord's text, as the cell shows it.
     pub chord: String,
+    /// Use Default put it there: committing gives the command its defaults.
+    pub reset: bool,
 }
 
 /// The New Shortcut field's chord, waiting for Assign.
@@ -202,7 +211,7 @@ pub(crate) struct Message {
     pub refused: bool,
     /// Offers Go to Conflict.
     pub goto: Option<CommandRef>,
-    /// Offers Undo.
+    /// Offers Undo (where the footer has none under `Options::single_undo`).
     pub undo: bool,
     /// The chord text inside `text`, which stays where it is when the text around it changes sides.
     pub chord: Option<String>,
@@ -327,6 +336,10 @@ pub struct DialogState {
     pub(crate) area: AreaId,
     pub(crate) filter: Filter,
     pub(crate) query: String,
+    /// Match Case is ticked ([`Options::match_case`]).
+    pub(crate) match_case: bool,
+    /// The query is a chord recorded by Search by key, so it finds bindings even with Match Case ticked.
+    pub(crate) query_by_key: bool,
     pub(crate) collapsed: BTreeSet<String>,
     /// The detail pane's Context: `None` is the command's home scope.
     pub(crate) context: Option<Scope>,
@@ -388,6 +401,8 @@ impl DialogState {
             area: AreaId::All,
             filter: Filter::All,
             query: String::new(),
+            match_case: false,
+            query_by_key: false,
             collapsed: BTreeSet::new(),
             context: None,
             recording: None,
@@ -526,7 +541,13 @@ impl DialogState {
 
     /// The table's lines for the current view.
     pub(crate) fn lines(&mut self, env: &Env) -> &Built {
-        let view = View { query: &self.query, area: &self.area, filter: self.filter, collapsed: &self.collapsed };
+        let view = View {
+            query: &self.query,
+            match_case: self.match_case && env.options.match_case && !self.query_by_key,
+            area: &self.area,
+            filter: self.filter,
+            collapsed: &self.collapsed,
+        };
         self.rows.get(env.keymap, env.options, env.text, &view)
     }
 
@@ -555,6 +576,11 @@ impl DialogState {
 
     pub(crate) fn set_query(&mut self, query: String) {
         self.query = query;
+        self.query_by_key = false;
+    }
+
+    pub(crate) fn set_match_case(&mut self, on: bool) {
+        self.match_case = on;
     }
 
     pub(crate) fn toggle_group(&mut self, name: &str) {
@@ -570,6 +596,7 @@ impl DialogState {
         self.keys_pick = None;
         self.area = env.keymap.bindable(command).map_or(AreaId::All, |b| rows::area_of(&self.areas, b, env.options));
         self.query.clear();
+        self.query_by_key = false;
         self.filter = Filter::All;
         self.collapsed.clear();
         self.reveal = true;
@@ -707,7 +734,10 @@ impl DialogState {
         let Some(rec) = self.recording.take() else { return };
         self.recorder.reset();
         match rec.target {
-            Target::Search => self.query = env.chord_text(&trigger),
+            Target::Search => {
+                self.query = env.chord_text(&trigger);
+                self.query_by_key = true;
+            }
             Target::Cell { command, old } if env.options.cell_edit == CellEdit::Pending => self.hold_pending(env, command, old, trigger),
             Target::Cell { command, old } => self.commit_cell(env, &command, old, trigger),
             // A double press held is the same hold: the cell takes the chord alone.
@@ -736,6 +766,13 @@ impl DialogState {
             Some(scope) => Binding::in_scope(trigger, scope),
             None => Binding::new(trigger),
         };
+        let binding = stored(env, &command, binding);
+        self.hold_binding(env, command, old, binding, false);
+    }
+
+    /// Puts `binding` into the cell of `old` (the add cell for `None`) as [`hold_pending`](Self::hold_pending) does;
+    /// with `reset`, committing it gives the command its defaults (Use Default).
+    fn hold_binding(&mut self, env: &mut Env, command: CommandRef, old: Option<Binding>, binding: Binding, reset: bool) {
         let chord = env.chord_text(&binding.trigger);
         self.message = None;
         self.pending = None;
@@ -760,7 +797,7 @@ impl DialogState {
         };
         let target = Target::Cell { command, old };
         self.recording = Some(Recording { target: target.clone(), waiting: None, started: true });
-        self.pending = Some(PendingCell { target, binding, holders, text, chord });
+        self.pending = Some(PendingCell { target, binding, holders, text, chord, reset });
     }
 
     /// Whether a shortcut cell is being edited: it records, or a chord waits in it.
@@ -804,12 +841,17 @@ impl DialogState {
     /// Commits the chord waiting in a shortcut cell, taking it from its holders (keeping both with
     /// [`ConflictMode::Keep`]), and says what it did. False when no chord waited.
     pub(crate) fn commit_pending(&mut self, env: &mut Env) -> bool {
-        let Some(PendingCell { target: Target::Cell { command, old }, binding, .. }) = self.pending.take() else { return false };
+        let Some(PendingCell { target: Target::Cell { command, old }, binding, reset, .. }) = self.pending.take() else { return false };
         if !env.options.editable {
             return false;
         }
         let mode = if env.options.conflicts == ConflictMode::Keep { ConflictMode::Keep } else { ConflictMode::Steal };
-        self.commit_with(env, &command, old, binding, mode);
+        if reset {
+            let policy = if mode == ConflictMode::Keep { Policy::Keep } else { Policy::Steal };
+            self.apply_defaults(env, &command, &binding, policy);
+        } else {
+            self.commit_with(env, &command, old, binding, mode);
+        }
         true
     }
 
@@ -859,6 +901,8 @@ impl DialogState {
             Some(scope) => Binding::in_scope(trigger, scope.clone()),
             None => Binding::new(trigger),
         };
+        let binding = stored(env, &command, binding);
+        let trigger = binding.trigger;
         let holders = editor::holders(env.keymap, &command, &binding);
         let platform = env.keymap.platform();
         let want = trigger.effective(platform);
@@ -909,6 +953,7 @@ impl DialogState {
 
     /// Checks that a replacement can be saved before offering conflict confirmation to an automation caller.
     pub(crate) fn replace_for_automation(&mut self, env: &mut Env, command: &CommandRef, old: &Binding, binding: Binding) -> Result<(), String> {
+        let binding = stored(env, command, binding);
         let mut actions = None;
         if env.options.conflicts == ConflictMode::Ask && !editor::holders(env.keymap, command, &binding).is_empty() {
             let preview = |policy| editor::check_replace(env.keymap, command, old, &binding, policy);
@@ -935,7 +980,9 @@ impl DialogState {
             };
             let label = env.label(command);
             let target = match env.keymap.bindable(command) {
-                Some(entry) => fill!(env, label_scope, ("label", &label), ("scope", &env.text.scope_name(old.scope_or(&entry.scope)))),
+                Some(entry) => {
+                    fill!(env, label_scope, ("label", &label), ("scope", &env.text.scope_name(env.keymap.scopes(), old.scope_or(&entry.scope))))
+                }
                 None => label,
             };
             conflict.text = fill!(
@@ -953,6 +1000,7 @@ impl DialogState {
     fn commit_with(&mut self, env: &mut Env, command: &CommandRef, old: Option<Binding>, binding: Binding, mode: ConflictMode) {
         self.conflict = None;
         self.message = None;
+        let binding = stored(env, command, binding);
         let chord = env.chord_text(&binding.trigger);
         if env.keymap.is_reserved(&binding.trigger.chord) {
             self.refuse_chord(fill!(env, chord_is_reserved_by_the_system, ("chord", &chord)), chord);
@@ -1009,12 +1057,11 @@ impl DialogState {
 
     fn apply(&mut self, env: &mut Env, command: &CommandRef, old: Option<Binding>, binding: Binding, policy: Policy) -> Option<Assigned> {
         let chord = env.chord_text(&binding.trigger);
-        let km = &mut *env.keymap;
-        let session = self.session.get_or_insert_with(|| EditSession::begin(km));
-        let result = match &old {
+        let session = self.session.get_or_insert_with(|| EditSession::begin(env.keymap));
+        let result = of_command(env, command, |km| match &old {
             Some(o) => session.replace(km, command, o, binding, policy),
             None => session.assign(km, command, binding, policy),
-        };
+        });
         match result {
             Ok(a) => {
                 self.edited(env);
@@ -1032,13 +1079,45 @@ impl DialogState {
         }
     }
 
-    /// Applies with Steal or Keep and says what it did, with Go to Conflict (and Undo for Steal).
+    /// Applies with Steal or Keep and says what it did, with Go to Conflict (and Undo for Steal, unless the footer's is the one Undo).
     fn apply_and_say(&mut self, env: &mut Env, command: &CommandRef, old: Option<Binding>, binding: Binding, policy: Policy) -> bool {
         let chord = env.chord_text(&binding.trigger);
         let Some(a) = self.apply(env, command, old, binding, policy) else { return false };
+        self.say_assigned(env, &a, chord, policy);
+        true
+    }
+
+    /// Use Default accepted from a shortcut cell: the command gets its defaults as one undo step, taking `binding` (the
+    /// default chord the cell showed) from its holders with [`Policy::Steal`], and the message says where it came from.
+    fn apply_defaults(&mut self, env: &mut Env, command: &CommandRef, binding: &Binding, policy: Policy) {
+        let chord = env.chord_text(&binding.trigger);
+        let defaults = env.keymap.default_bindings(command);
+        let session = self.session.get_or_insert_with(|| EditSession::begin(env.keymap));
+        let result = of_command(env, command, |km| {
+            session.edit(km, |km| {
+                let assigned = km.set_bindings(command, defaults, policy)?;
+                // The command now holds its defaults: its own entry goes, as Use Default leaves it.
+                km.reset(command);
+                Ok(assigned)
+            })
+        });
+        match result {
+            Ok(a) => {
+                self.edited(env);
+                self.say_assigned(env, &a, chord, policy);
+            }
+            Err(e) => {
+                let text = assign_error(env, &e);
+                self.refuse_chord(text, chord);
+            }
+        }
+    }
+
+    /// The message after an assignment that took a chord from (or shares it with) other commands.
+    fn say_assigned(&mut self, env: &Env, a: &Assigned, chord: String, policy: Policy) {
         let (holders, steal) = if policy == Policy::Steal { (&a.taken_from, true) } else { (&a.clashes, false) };
         if holders.is_empty() {
-            return true;
+            return;
         }
         let label = env.holder_labels(holders);
         let text = if steal {
@@ -1048,7 +1127,6 @@ impl DialogState {
         };
         let goto = holders.first().map(|h| h.command.clone());
         self.message = Some(Message { text, refused: false, goto, undo: policy == Policy::Steal, chord: Some(chord) });
-        true
     }
 
     /// Take It.
@@ -1138,11 +1216,22 @@ impl DialogState {
         done
     }
 
+    /// Runs one session edit of `command` alone, with the app's rule for it; true when it changed something.
+    fn edit_command(&mut self, env: &mut Env, command: &CommandRef, f: impl FnOnce(&mut EditSession, &mut Keymap) -> bool) -> bool {
+        self.message = None;
+        let session = self.session.get_or_insert_with(|| EditSession::begin(env.keymap));
+        let done = of_command(env, command, |km| f(session, km));
+        if done {
+            self.edited(env);
+        }
+        done
+    }
+
     /// × on a chip, or Remove.
     pub(crate) fn remove(&mut self, env: &mut Env, command: &CommandRef, binding: &Binding) {
         self.message = None;
-        let km = &mut *env.keymap;
-        let result = self.session.get_or_insert_with(|| EditSession::begin(km)).edit(km, |km| km.try_remove(command, binding));
+        let session = self.session.get_or_insert_with(|| EditSession::begin(env.keymap));
+        let result = of_command(env, command, |km| session.edit(km, |km| km.try_remove(command, binding)));
         match result {
             Ok(true) => self.edited(env),
             Ok(false) => {}
@@ -1160,12 +1249,24 @@ impl DialogState {
 
     /// Clear: no shortcut.
     pub(crate) fn clear(&mut self, env: &mut Env, command: &CommandRef) {
-        self.edit(env, |s, km| s.clear(km, command));
+        self.edit_command(env, command, |s, km| s.clear(km, command));
     }
 
-    /// Use Default, ↺.
+    /// Use Default, ↺. With [`CellEdit::Pending`] and one default chord, the chord waits in the command's first cell
+    /// (its add cell when it has no key) as a pressed one would, with the warning when another command holds it; Accept
+    /// gives the command its defaults and takes the chord from that command. Otherwise the defaults come back at once.
     pub(crate) fn use_default(&mut self, env: &mut Env, command: &CommandRef) {
-        self.edit(env, |s, km| s.reset(km, command));
+        let defaults = env.keymap.default_bindings(command);
+        if env.options.cell_edit == CellEdit::Pending
+            && env.options.editable
+            && let [default] = defaults.as_slice()
+        {
+            self.message = None;
+            let old = env.keymap.bindings(command).first().cloned();
+            self.hold_binding(env, command.clone(), old, default.clone(), true);
+            return;
+        }
+        self.edit_command(env, command, |s, km| s.reset(km, command));
     }
 
     /// Whether Use Default does anything.
@@ -1708,6 +1809,27 @@ impl DialogState {
     pub(crate) fn close_review(&mut self) {
         self.review = None;
     }
+}
+
+/// `binding` as [`Options::stored_key`] stores it for `command`.
+fn stored(env: &Env, command: &CommandRef, binding: Binding) -> Binding {
+    match (&env.options.stored_key, env.keymap.bindable(command)) {
+        (Some(rule), Some(def)) => rule(def, binding),
+        _ => binding,
+    }
+}
+
+/// Runs `f`, an edit of `command` alone, then the app's rule for such an edit ([`Options::after_edit`]) when the edit
+/// changed the keymap. The rule's change joins the edit's undo step: an undo step holds the overrides from before
+/// the edit, and the redo step the overrides undo leaves.
+fn of_command<R>(env: &mut Env, command: &CommandRef, f: impl FnOnce(&mut Keymap) -> R) -> R {
+    let Some(rule) = &env.options.after_edit else { return f(env.keymap) };
+    let before = env.keymap.clone();
+    let out = f(env.keymap);
+    if env.keymap.overrides() != before.overrides() {
+        rule(env.keymap, command, &before);
+    }
+    out
 }
 
 fn assign_error(env: &Env, e: &AssignError) -> String {
