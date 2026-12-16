@@ -1,6 +1,5 @@
 //! `SwatchesPanel`: the panel body, its state and what it reports.
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -11,12 +10,9 @@ use craft_theme::Srgba;
 use craft_theme::variant::Tone;
 use craft_ui::bars::StatusMessage;
 use craft_ui::contract::{
-    Bind, DropAt, DropPlace, DropZone, Entry, Held, ListDrag, MemoProps, NoValue, Outcome, Pattern, Props as _, SelectMode, Show as _,
-    ShowContainer as _,
+    Bind, DropAt, DropPlace, DropZone, Entry, Held, ListDrag, MemoProps, NoValue, Outcome, Pattern, SelectMode, ShowContainer as _,
 };
-use craft_ui::display::Divider;
 use craft_ui::layout_components::Stack;
-use craft_ui::menu::MenuItem;
 use craft_ui::patterns::presets::{
     PresetBrowser, PresetDrop, PresetEvent, PresetFileEvent, PresetFooterOptions, PresetReorder, PresetRowMenu, PresetWords, ThumbFn,
 };
@@ -43,7 +39,7 @@ pub struct SwatchesPanelOutput {
     /// The edits the user made this pass, in pass order, for the host to run; the panel never writes the library.
     pub edits: Vec<SwatchEdit>,
     /// The browser events the panel does not turn into `used` or `edits`, in the order they happened: `Activate`,
-    /// `DropAt`, `Dropped` and `Reorder`. `Reorder` is also in `edits`; a host runs one of the two.
+    /// `Menu`, `DropAt`, `Dropped` and `Reorder`. `Reorder` is also in `edits`; a host runs one of the two.
     /// When enabled by [`SwatchesPanel::report_invalid_renames`], rejected inline renames appear here as `Rename`.
     pub events: Vec<PresetEvent<SwatchKey>>,
     /// The target and command of each host row that ran this pass, in pass order.
@@ -248,7 +244,7 @@ impl<'a> SwatchesPanel<'a> {
     }
 
     /// The host's rows of the row menu for a swatch, in place of the standard rows; each row run comes out in
-    /// [`SwatchesPanelOutput::menu`] with its target.
+    /// [`SwatchesPanelOutput::menu`] with its target, and as `PresetEvent::Menu` in [`SwatchesPanelOutput::events`].
     pub fn row_items(mut self, items: impl Fn(&SwatchKey) -> Vec<Entry<String>> + 'a) -> Self {
         self.row_items = Some(Box::new(items));
         self
@@ -337,7 +333,6 @@ impl<'a> SwatchesPanel<'a> {
                 Some(host) => host.clone(),
                 None => Some(PresetFooterOptions::new().can_delete(!st.selection.items.is_empty())),
             };
-            let ran: RefCell<Vec<(SwatchKey, String)>> = RefCell::new(Vec::new());
             let out = {
                 let mut browser = PresetBrowser::new(words.title.clone(), Bind::bound(&mut st.browser), &source)
                     .thumb_range(SWATCH_ZOOM)
@@ -368,21 +363,7 @@ impl<'a> SwatchesPanel<'a> {
                     browser = browser.tools(|ui: &mut Ui| tools(ui));
                 }
                 if let Some(items) = &row_items {
-                    browser = browser.row_menu(PresetRowMenu::Host).row_body(|ui: &mut Ui, key: &SwatchKey| {
-                        for entry in items(key) {
-                            if entry.is_separator() {
-                                Divider::horizontal().show(ui);
-                            } else if let Some(command) = entry.value() {
-                                let mut row = MenuItem::new(entry.label().clone()).enabled(entry.is_enabled()).entry_checked(entry.is_checked());
-                                if let Some(reason) = entry.why_disabled() {
-                                    row = row.disabled_reason(reason.clone());
-                                }
-                                if row.show(ui).ran {
-                                    ran.borrow_mut().push((key.clone(), command.clone()));
-                                }
-                            }
-                        }
-                    });
+                    browser = browser.row_menu(PresetRowMenu::Host).row_items(|key: &SwatchKey| items(key));
                 }
                 for make in &drops {
                     browser = browser.takes_drop(make());
@@ -395,6 +376,7 @@ impl<'a> SwatchesPanel<'a> {
             let mut used = None;
             let mut edits = Vec::new();
             let mut events = Vec::new();
+            let mut menu = Vec::new();
             let deleting_groups: BTreeSet<_> = out
                 .events
                 .iter()
@@ -416,9 +398,16 @@ impl<'a> SwatchesPanel<'a> {
                 {
                     used = Some((at, entry.color().map(|color| color.to_srgb(cmyk)), mods.alt || mods.cmd || mods.ctrl));
                 }
+                if let PresetEvent::Menu { target, command } = &event {
+                    menu.push((target.clone(), command.clone()));
+                }
                 let forwarded = matches!(
                     event,
-                    PresetEvent::Activate { .. } | PresetEvent::DropAt { .. } | PresetEvent::Dropped { .. } | PresetEvent::Reorder { .. }
+                    PresetEvent::Activate { .. }
+                        | PresetEvent::Menu { .. }
+                        | PresetEvent::DropAt { .. }
+                        | PresetEvent::Dropped { .. }
+                        | PresetEvent::Reorder { .. }
                 )
                 .then(|| event.clone());
                 // The browser has discarded empty and unchanged names. Keep a live target's attempt for diagnostics
@@ -432,7 +421,7 @@ impl<'a> SwatchesPanel<'a> {
                 edits.extend(resolved);
                 events.extend(forwarded);
             }
-            Some(Settled { before_state, st, used, edits, events, menu: ran.take() })
+            Some(Settled { before_state, st, used, edits, events, menu })
         });
         // Once per pass, after the real run: the rename request and the edited state are stored, the edits reported.
         let (used, edits, events, menu) = shown
