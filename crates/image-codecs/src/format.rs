@@ -411,7 +411,9 @@ pub enum Detection {
 /// Identify a format from the first bytes of a file, which may be all of it or only its start.
 /// A JPEG and a JPEG-LS file both start with an SOI, and only the frame header after their marker
 /// segments tells them apart. When `bytes` ends before that header, the answer is
-/// [`Detection::NeedBytes`]; every other answer is the one [`detect`] gives.
+/// [`Detection::NeedBytes`]; every other answer is the one [`detect`] gives for the same `bytes`.
+/// It does not ask for more of an `ftyp` file, whose brands [`detect`] reads from up to the first
+/// 4096 bytes: pass that many, or the whole file, for the answer the whole file gets.
 ///
 /// Each call walks the marker segments from the SOI. To read more of a file after each
 /// [`Detection::NeedBytes`], use a [`PrefixDetector`], which starts each walk where the previous
@@ -454,6 +456,11 @@ impl PrefixDetector {
 /// must reach that header; a buffer that ends before it is reported as [`Format::Jpeg`] when it
 /// starts with `FF D8 FF`, and a buffer of only `FF D8` matches no format. Use [`detect_prefix`] on
 /// a buffer that may hold only the start of a file: for `FF D8` it asks for a 4-byte prefix.
+///
+/// HEIF is told from AVIF by the brands of the `ftyp` box, read up to the end of the box or the
+/// first 4096 bytes, whichever comes first. A shorter prefix can give another answer than the
+/// whole file (HEIF when an `avif` brand comes after it), and [`detect_prefix`] does not ask for
+/// more: pass at least 4096 bytes, or the whole file.
 pub fn detect(bytes: &[u8]) -> Option<Format> {
     let b = bytes;
     if b.starts_with(b"\x89PNG\r\n\x1a\n") {

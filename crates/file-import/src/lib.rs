@@ -221,7 +221,18 @@ impl From<craft_pdf::write::WriteError> for Error {
 /// the PDF path reader; PostScript-family files use the EPS/PostScript interpreter.
 pub fn format_for(name: &str, bytes: &[u8]) -> Option<ImportFormat> {
     use craft_file_formats::Format as F;
-    match craft_file_formats::detect(name, bytes)? {
+    let detected = craft_file_formats::detect(name, bytes)?;
+    route(detected, bytes).or_else(|| match detected {
+        // HEIF and AVIF brands are detected even in builds that do not route them. Such a file
+        // goes by its name instead; the raster decoder identifies the codec from the bytes.
+        F::Heif | F::Avif => route(craft_file_formats::detect(name, &[])?, bytes),
+        _ => None,
+    })
+}
+
+fn route(detected: craft_file_formats::Format, bytes: &[u8]) -> Option<ImportFormat> {
+    use craft_file_formats::Format as F;
+    match detected {
         F::Svg => Some(ImportFormat::Svg),
         F::Svgz => Some(ImportFormat::Svgz),
         F::Dxf => Some(ImportFormat::Dxf),
@@ -562,10 +573,29 @@ mod format_tests {
                 assert!(matches!(import(name, &bytes, Limits::default()), Err(Error::Unsupported)));
             }
         }
-        assert_eq!(supported_formats(ImportFormat::Raster).contains(&craft_file_formats::Format::Heif), cfg!(feature = "heif"));
+        // A picker built from the registry offers this file exactly when the reader takes it, and
+        // never offers to write one.
         for extension in ["heic", "heif", "hif"] {
-            assert_eq!(supported_extensions().contains(&extension), cfg!(feature = "heif"));
-            assert!(!supports_write_extension(extension));
+            let imports = import(&format!("artwork.{extension}"), &bytes, Limits::default()).is_ok();
+            assert_eq!(supported_extensions().contains(&extension), imports, "{extension}");
+            assert!(!supports_write_extension(extension), "{extension}");
         }
+        let detected = craft_file_formats::detect("artwork", &bytes);
+        assert_eq!(
+            detected.is_some_and(|format| supported_formats(ImportFormat::Raster).contains(&format)),
+            import("artwork", &bytes, Limits::default()).is_ok()
+        );
+    }
+
+    #[test]
+    fn unrouted_heif_and_avif_brands_go_by_a_raster_name() {
+        let heic = b"\0\0\0\x18ftypheic\0\0\0\0mif1heic";
+        let avif = b"\0\0\0\x18ftypavif\0\0\0\0mif1avif";
+        for bytes in [heic, avif] {
+            for name in ["photo.jpg", "photo.png"] {
+                assert_eq!(format_for(name, bytes), Some(ImportFormat::Raster), "{name}");
+            }
+        }
+        assert_eq!(format_for("photo.avif", avif), None);
     }
 }
