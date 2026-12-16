@@ -41,7 +41,12 @@ pub enum FlyoutReleaseAway {
 const FACE: PartKey = PartKey::new("face");
 /// Tool slots reveal their flyout after 150 ms, and a held second press is told from a click by
 /// the same deadline; other popup holds keep the shared default.
+#[cfg(not(target_os = "linux"))]
 const TOOL_HOLD: f64 = 0.15;
+/// On Linux a touchpad tap with tap-to-drag on holds the button for 150-250 ms, so the deadline is 300 ms
+/// (as in GIMP) to keep a tap a click.
+#[cfg(target_os = "linux")]
+const TOOL_HOLD: f64 = 0.3;
 /// The corner mark: a press on it opens the flyout at once, and releasing over a row picks it.
 const MARK: PartKey = PartKey::new("mark");
 /// The tear-off bar's one part, over the whole bar.
