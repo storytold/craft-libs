@@ -553,7 +553,9 @@ fn release_when_up(ctx: &Context, at: Id, around: &commands::CommandChain, down:
     }
     let up = match momentary.held_key() {
         Some(key) => !down.contains(key),
-        None => !commands::bindings(ctx, &commands::CommandRef::from(held)).iter().any(|binding| down.contains(binding.trigger.chord.key)),
+        None => !commands::bindings(ctx, &commands::CommandRef::from(held))
+            .iter()
+            .any(|binding| binding.trigger.chord().is_some_and(|chord| down.contains(chord.key))),
     };
     if up {
         momentary.fired(held, FirePhase::Release);

@@ -739,18 +739,22 @@ impl DialogState {
             Target::Cell { command, old } if env.options.cell_edit == CellEdit::Pending => self.hold_pending(env, command, old, trigger),
             Target::Cell { command, old } => self.commit_cell(env, &command, old, trigger),
             // A double press held is the same hold: the cell takes the chord alone.
-            Target::HoldCell { command, old } => self.commit_cell(env, &command, old, Trigger::hold(trigger.chord)),
-            Target::Field { command } => self.set_field(env, command, trigger),
-            Target::Code { code } => {
-                if trigger.chord.mods.is_none() {
-                    self.answer_code(env, code, Some(trigger.chord.key.name().to_owned()));
-                } else {
-                    self.refuse(word!(env, press_a_key_without_modifiers));
+            Target::HoldCell { command, old } => {
+                if let Some(chord) = trigger.chord() {
+                    self.commit_cell(env, &command, old, Trigger::hold(chord));
                 }
             }
+            Target::Field { command } => self.set_field(env, command, trigger),
+            Target::Code { code } => match trigger.chord() {
+                Some(chord) if chord.mods.is_none() => self.answer_code(env, code, Some(chord.key.name().to_owned())),
+                _ => self.refuse(word!(env, press_a_key_without_modifiers)),
+            },
             Target::Detail { command, old } => {
                 if self.selected.as_ref() == Some(&command) && env.keymap.bindings(&command).contains(&old) {
-                    let trigger = if old.trigger.is_hold() { Trigger::hold(trigger.chord) } else { trigger };
+                    let trigger = match trigger.chord() {
+                        Some(chord) if old.trigger.is_hold() => Trigger::hold(chord),
+                        _ => trigger,
+                    };
                     self.commit_cell(env, &command, Some(old), trigger);
                 }
             }
@@ -767,7 +771,7 @@ impl DialogState {
         let chord = env.chord_text(&binding.trigger);
         self.message = None;
         self.pending = None;
-        if env.keymap.is_reserved(&binding.trigger.chord) {
+        if env.keymap.reserves(&binding.trigger) {
             self.refuse_chord(fill!(env, chord_is_reserved_by_the_system, ("chord", &chord)), chord);
             return;
         }
@@ -984,7 +988,7 @@ impl DialogState {
         self.conflict = None;
         self.message = None;
         let chord = env.chord_text(&binding.trigger);
-        if env.keymap.is_reserved(&binding.trigger.chord) {
+        if env.keymap.reserves(&binding.trigger) {
             self.refuse_chord(fill!(env, chord_is_reserved_by_the_system, ("chord", &chord)), chord);
             return;
         }
