@@ -262,6 +262,11 @@ impl Extension {
                 let repeat_first_field = b.bit();
                 let chroma_420_type = b.bit();
                 let progressive_frame = b.bit();
+                // composite_display_flag, then v_axis, field_sequence, sub_carrier,
+                // burst_amplitude and sub_carrier_phase: read so a cut-off extension is rejected
+                if b.bit() {
+                    b.skip(20);
+                }
                 if picture_structure == 0 {
                     return Err(Error::Invalid("reserved picture_structure".into()));
                 }

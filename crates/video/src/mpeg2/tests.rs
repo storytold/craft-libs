@@ -261,6 +261,27 @@ fn a_head_cut_before_the_coding_extension_ends_is_none() {
 }
 
 #[test]
+fn a_head_cut_inside_the_composite_display_fields_is_none() {
+    // as above, with composite_display_flag set on every field: the extension then runs 20 bits
+    // past the flag, to 54 bits after its start code
+    let composite = |r: u16, t: u8, s: u8| {
+        let mut head = order_picture_header(None, r, t);
+        head.extend_from_slice(&[0, 0, 1, 0xB5, 0x8F, 0xFF, 0xF0 | s, 0, 0x40, 0, 0]);
+        head
+    };
+    let heads: Vec<Vec<u8>> = [(2, 1, 1), (2, 1, 2), (0, 3, 1), (0, 3, 2), (1, 3, 1), (1, 3, 2)].map(|(r, t, s)| composite(r, t, s)).to_vec();
+    let header = order_picture_header(None, 2, 1).len();
+    let full = heads[0].len();
+    assert!(Extension::parse(&heads[0][header + 4..full - 1]).is_err());
+    assert!(matches!(Extension::parse(&heads[0][header + 4..]), Ok(Extension::PictureCoding(p)) if p.picture_structure == 1));
+    let cut = |len: usize| presentation_order(heads.iter().map(|h| &h[..len]), FieldPacking::FieldPerUnit);
+    for len in 0..full {
+        assert_eq!(cut(len), None, "heads of {len} bytes");
+    }
+    assert_eq!(cut(full), Some(vec![4, 5, 0, 1, 2, 3]));
+}
+
+#[test]
 fn a_gop_after_a_whole_field_pair_is_not_taken_for_its_second_field() {
     // each access unit holds both fields of a frame; B(1) is bottom field first, and the next
     // GOP's I(1) is top field first with the same reference
