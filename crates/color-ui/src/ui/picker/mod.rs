@@ -402,6 +402,10 @@ pub struct ColorPicker<'a> {
     /// Disables the screen-pick button while the host samples.
     #[prop]
     eyedropper_busy: bool,
+    /// Whether the hex field also takes a colour written as `0x` digits, `rgb(r, g, b)` or three channel values
+    /// (`HexCodec::notations`); off by default.
+    #[prop]
+    hex_notations: bool,
     /// Incomplete hex digits stay in the hex field when it loses the focus, marked invalid, and the colour stays the
     /// last valid one typed, instead of the field putting back the colour it started from.
     #[prop]
@@ -461,6 +465,7 @@ impl<'a> ColorPicker<'a> {
             dynamic_tracks: true,
             eyedropper: false,
             eyedropper_busy: false,
+            hex_notations: false,
             keeps_incomplete_hex: false,
             incomplete_hex_note: None,
             hex_unfocused: false,
@@ -533,6 +538,7 @@ impl<'a> ColorPicker<'a> {
             dynamic_tracks,
             eyedropper,
             eyedropper_busy,
+            hex_notations,
             keeps_incomplete_hex,
             incomplete_hex_note,
             hex_unfocused,
@@ -576,6 +582,7 @@ impl<'a> ColorPicker<'a> {
             dynamic_tracks,
             eyedropper,
             eyedropper_busy,
+            hex_notations,
             keeps_incomplete_hex,
             incomplete_hex_note,
             hex_unfocused,

@@ -15,7 +15,7 @@ use crate::primitives::HAlign;
 use crate::runtime::env::{Env, Label};
 use crate::style::{ComponentStyle, FocusLook, StyleCx};
 use crate::tile_grid::GroupHeads;
-use craft_behavior::{ColumnKey, DisplayOrder, ItemSource, Metrics, Selection, SizeHint, SpanLayout};
+use craft_behavior::{ColumnKey, DisplayOrder, ItemLayout as _, ItemSource, Metrics, ScrollPos, Selection, SizeHint, SpanLayout};
 use craft_i18n::matcher::{Matcher, Rank};
 use egui::{Rect, Ui};
 use std::borrow::Cow;
@@ -129,6 +129,14 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// The rows' labels are document text at the document's font, size and alignment; UI text keeps its tokens.
     #[prop(name = "document_rows")]
     document: Option<DocumentRows>,
+    /// Once the list is as wide as two cells `aspect` times as wide as its first row is high, a tight token gap
+    /// (`space.gap.tight`) apart, its rows keep that width and flow into columns: down a column as tall as the list
+    /// shows, then on to the next column to the right; a column takes more rows only where the columns the width holds
+    /// would not hold them all. Up and Down step through that order, Left and Right go to the same row of the next
+    /// column, and the rows reach assistive technology in it. A narrower list, one whose height is not bounded, and a
+    /// tree with groups stack their rows across the width as before.
+    #[prop(name = "flow_columns", quantity = "aspect ratio: a cell's width over the row height", must_use)]
+    flow: Option<f32>,
 }
 
 impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
@@ -178,6 +186,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
             ranked: false,
             group_heads: crate::tile_grid::GroupHeads::Titled,
             document: None,
+            flow: None,
         }
         .label(label)
     }
@@ -384,6 +393,34 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
         if self.tree { layout.tree() } else { layout }
     }
 
+    fn item_layout_in_room(
+        &self,
+        _: Option<SpanLayout>,
+        source: &dyn ItemSource<K>,
+        room: egui::Vec2,
+        _: Option<egui::Vec2>,
+        cx: &StyleCx<'_>,
+    ) -> SpanLayout {
+        let layout = self.item_layout(source, room.x, cx);
+        // A tree's groups open and close down one column, and section headings head the rows under them, so only rows
+        // without any flow.
+        let grouped = || (0..source.len()).any(|at| source.depth(at) > 0 || source.has_children(at) || source.is_section(at));
+        match self.flow {
+            Some(aspect) if !grouped() => {
+                // The cells are as wide as the rows are high times the aspect: the first row's height, as the flow
+                // gives every row.
+                let cell = aspect * layout.rect(0, ScrollPos::default()).height();
+                // A list capped at `max_rows` shows that many rows, whatever its room: its columns are no taller.
+                let layout = layout.flow(cell, cx.tokens.space.gap.tight, room.y);
+                match self.items.max_rows {
+                    Some(rows) => layout.flow_rows(usize::from(rows)),
+                    None => layout,
+                }
+            }
+            _ => layout,
+        }
+    }
+
     fn dress<'r>(&self, row: Self::Item<'r>, state: &RowState) -> Self::Item<'r> {
         // Under `Rule` every top-level group after the first is a divider row, not a titled one.
         let rule = self.group_heads == GroupHeads::Rule && row.group.is_some() && row.depth == Some(0) && !state.first;
@@ -441,7 +478,9 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
     }
 
     fn rename_editor(&mut self, ui: &mut Ui, draft: Bind<'_, String>, label: Rect, name: &str) -> Option<EditResponse<String>> {
-        Some(crate::text::rename_field(draft, name).show_at(ui, label))
+        let field = crate::text::rename_field(draft, name);
+        let field = if self.items.rename_selects_name { field.select_name_on_focus() } else { field };
+        Some(field.show_at(ui, label))
     }
 }
 

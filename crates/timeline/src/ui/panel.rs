@@ -301,6 +301,10 @@ pub struct Timeline<'a, M: TimelineModel> {
     /// mark ([`TimelineModel::in_out`]), one frame after Out.
     #[prop]
     snap: bool,
+    /// Whether the playhead snaps too, to the same targets. Off, it scrubs freely; Shift held snaps it either way, and
+    /// with [`snap`](Self::snap) off.
+    #[prop]
+    snap_playhead: bool,
     /// Whether Linked Selection is on, for its toggle's look; the app owns the setting.
     #[prop]
     linked_selection: bool,
@@ -397,6 +401,7 @@ impl<'a, M: TimelineModel> Timeline<'a, M> {
             model,
             tool: TimelineTool::Selection,
             snap: true,
+            snap_playhead: true,
             linked_selection: true,
             no_modifier_trims: false,
             follow: FollowMode::Page,
@@ -794,6 +799,8 @@ struct Panes<'p, 'a> {
     header: &'p HeaderColumns,
     selection: &'p [ClipId],
     targets: Option<&'p SnapTargets>,
+    /// What the playhead snaps to, and whether it does so without Shift.
+    scrub_targets: (&'p SnapTargets, bool),
     tool: TimelineTool,
     no_modifier_trims: bool,
     content: Option<&'p ClipContent<'a>>,
@@ -1197,6 +1204,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
             model,
             tool,
             snap,
+            snap_playhead,
             linked_selection,
             no_modifier_trims,
             follow,
@@ -1298,20 +1306,27 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 let through_edits: Vec<Vec<ClipId>> = tracks.iter().map(|track| model.through_edits(track.id, visible)).collect();
                 let track_lines: Vec<Option<ValueLineInfo<'_>>> = tracks.iter().map(|track| model.track_line(track.id)).collect();
                 let clip_lines = index_clip_lines(clips.iter().flatten().filter_map(|clip| Some((clip.id, model.clip_line(clip.id)?))));
-                let targets = snap.then(|| {
+                // What the playhead snaps to: every target but itself, which it would stay on.
+                let scrub_targets = {
                     let mut targets = clip_targets(&clips);
-                    targets.push(playhead);
                     targets.extend(markers.iter().map(|marker| marker.start));
                     targets.extend(marked_edges((mark_in, mark_out), format.rate, duration));
                     targets.ranges(work_area);
                     targets
-                });
+                };
+                let all_targets = {
+                    let mut targets = scrub_targets.clone();
+                    targets.push(playhead);
+                    targets
+                };
+                let targets = snap.then_some(&all_targets);
                 let no_targets = SnapTargets::new();
                 let shared = Panes {
                     words: &words,
                     header: &header,
                     selection: &selection,
-                    targets: targets.as_ref(),
+                    targets,
+                    scrub_targets: (&scrub_targets, snap && snap_playhead),
                     tool,
                     no_modifier_trims,
                     content: content.as_ref(),
@@ -1349,6 +1364,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                         if let Some(targets) = shared.targets {
                             ruler = ruler.snap(targets);
                         }
+                        ruler = ruler.scrub_snap(shared.scrub_targets.0, shared.scrub_targets.1);
                         if let Some(range) = work_area {
                             ruler = ruler.work_area(range);
                         }
@@ -1493,7 +1509,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                         cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
                     }
                     let look = ClipLook::of(&StyleCx::of_env(ui.ctx(), &Env::of(ui)));
-                    if let Some((event, moved)) = capture.edit(*id, &press, &axis, &look, targets.as_ref(), held.track_select.as_ref()) {
+                    if let Some((event, moved)) = capture.edit(*id, &press, &axis, &look, targets, held.track_select.as_ref()) {
                         if let Some((snapped, pointer)) = moved {
                             reports.snapped = snapped;
                             reports.drag = Some((capture.track, pointer));

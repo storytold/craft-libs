@@ -31,9 +31,10 @@ use crate::list::{List, ListRow, RowInk, ThumbPoints, ThumbSize, ToggleCell, Tog
 use crate::menu::{Menu, MenuItem};
 use crate::notices::{Notice, NoticeLayout};
 use crate::primitives::{ContentPainterCx, IconSpec};
-use crate::runtime::drag;
+use crate::runtime::access::{Politeness, announce};
 use crate::runtime::env::{Env, Label};
 use crate::runtime::memory::Remember as _;
+use crate::runtime::{drag, focus};
 use crate::text::TextField;
 use crate::tile_grid::{CaptionPlace, CardMark, CardText, GridEvent, GridZoom, GroupHeads, TailRow, Tile, TileGrid, TileGroup, TileZoom};
 use craft_behavior::{
@@ -373,7 +374,8 @@ impl<'a, K> BrowserBand<'a, K> {
 ///   Shift ranges and Cmd/Ctrl toggles. `PresetEvent::Select` reports a plain pick only.
 /// - **Marks.** A list view can show a toggle for each marked row; pressing it reports `PresetEvent::Mark` without selecting.
 /// - **Row menu.** Rename, Move to, Delete and the host's `row_items` (`row_menu`) act on the row the menu was asked
-///   for, which the browser keeps until the menu closes, else on the selection's lead.
+///   for, which the browser keeps until the menu closes, else on the selection's lead (none with
+///   `row_menu_needs_row`).
 /// - **Actions.** Rows after the presets, below a divider (`actions`): Down from the last preset reaches them, and a
 ///   click or Enter reports `PresetEvent::Action`. They are never selected, dragged or renamed.
 ///
@@ -435,8 +437,8 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// Also match group labels without their children, and leave a search with no matches blank.
     #[prop]
     group_search: bool,
-    /// Keep selection in the view, seeded by changes to the host selection and cleared by editing the search.
-    /// The host still receives selection events, and its selection binding is never written.
+    /// Keep selection in the view. Seed it from the host when its selection changes or the selected rows are removed.
+    /// Editing the search clears the view and reports the change without writing to the host binding.
     #[prop]
     view_selection: bool,
     /// The host's controls at the reading end of the toolbar.
@@ -469,6 +471,10 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// default.
     #[prop]
     label_double_click_rename: bool,
+    /// A secondary click that lands on no row opens no row menu, even while a preset is selected. Off by default: the
+    /// menu then acts on the selection's lead.
+    #[prop]
+    row_menu_needs_row: bool,
     /// The host's rows of the row menu for a target, after the standard ones (or alone with `PresetRowMenu::Host`).
     /// Items, separators and headings show only when one of the rows is an item; with `PresetRowMenu::Host`, a
     /// target with none opens no menu.
@@ -543,6 +549,12 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// List view: a leading toggle column that shows each row's `PresetRow::mark` and reports `PresetEvent::Mark`.
     #[prop]
     mark: Option<PresetMark>,
+    /// The list view's rows flow into columns of cells `aspect` times as wide as a row is high, a tight token gap
+    /// apart, once the list is as wide as two of them: they keep that width and fill a column as tall as the list shows
+    /// before the next one to the right (`List::flow_columns`). A list with groups, and a narrower one, keeps one
+    /// column across its width.
+    #[prop(quantity = "aspect ratio: a cell's width over the row height")]
+    list_columns: Option<f32>,
 }
 
 impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'a, K> {
@@ -575,6 +587,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             allow_empty_inline_rename: false,
             delete_keys: true,
             label_double_click_rename: false,
+            row_menu_needs_row: false,
             row_items: None,
             drags: false,
             group_heads: GroupHeads::Titled,
@@ -597,6 +610,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             empty: None,
             no_match: None,
             mark: None,
+            list_columns: None,
         }
     }
 
@@ -886,6 +900,17 @@ fn seen<K: Clone, E>(events: Vec<CollectionEvent<K, E>>) -> Vec<Seen<K>> {
     out
 }
 
+fn retain_present_selection<K: Eq>(selection: &mut Selection<K>, rows: &[PresetRow<K>]) {
+    let present = |key: &K| rows.iter().any(|row| &row.key == key);
+    selection.items.retain(present);
+    if selection.lead.as_ref().is_some_and(|key| !present(key)) {
+        selection.lead = None;
+    }
+    if selection.anchor.as_ref().is_some_and(|key| !present(key)) {
+        selection.anchor = None;
+    }
+}
+
 /// What the browser keeps in its container's memory: the row the open menu was asked for, and the state as read and
 /// as the pass changes it, which the body and the footer region share. The binding is written once, by the last
 /// region that runs.
@@ -961,6 +986,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             allow_empty_inline_rename,
             delete_keys,
             label_double_click_rename,
+            row_menu_needs_row,
             row_items,
             drags,
             group_heads,
@@ -983,6 +1009,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             empty: empty_text,
             no_match,
             mark,
+            list_columns,
         } = self;
 
         let env = Env::of(ui);
@@ -1062,7 +1089,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             if toolbar && !search {
                 local.filter.clear();
             }
-            let band_events = band.as_mut().map(|band| band.show(ui)).unwrap_or_default();
+            let mut events = band.as_mut().map(|band| band.show(ui)).unwrap_or_default();
             // Under `Rule` every group is open and the state's open groups are not read.
             let open: Vec<bool> = if group_heads == GroupHeads::Rule {
                 vec![true; rows.len()]
@@ -1074,15 +1101,29 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 Some(Some(Mixed::Same(held))) => held,
                 _ => Selection::default(),
             };
+            let mut restored = None;
             if view_selection {
                 let memory = cx.keep::<BrowserMemory<K>>();
-                if memory.host_selection == held {
+                let host_unchanged = memory.host_selection == held;
+                if host_unchanged {
                     held.clone_from(&memory.view_selection);
                 } else {
                     memory.host_selection.clone_from(&held);
                 }
+                let had_items = !held.items.is_empty();
+                retain_present_selection(&mut held, rows);
+                if host_unchanged && had_items && held.items.is_empty() {
+                    held.clone_from(&memory.host_selection);
+                    retain_present_selection(&mut held, rows);
+                    if !held.items.is_empty() {
+                        restored = Some(held.items.clone());
+                    }
+                }
                 if search_edited {
-                    held = Selection::default();
+                    if !held.items.is_empty() {
+                        events.push(PresetEvent::Selection(SelectionChange::Clear));
+                    }
+                    held.apply(SelectionChange::Clear);
                 }
             }
             let mut sent = Vec::new();
@@ -1105,6 +1146,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 list_style,
                 card_mark,
                 columns,
+                list_columns,
                 max_rows,
                 min_rows,
                 reorder,
@@ -1114,6 +1156,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 allow_empty_inline_rename,
                 delete_keys,
                 label_double_click_rename,
+                row_menu_needs_row,
                 drags,
                 group_heads,
                 host: (tip_painter.is_some() || row_items.is_some() || !drops.is_empty() || !payloads.is_empty()).then(|| {
@@ -1129,7 +1172,6 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 sent: Outbox::new(&mut sent),
             };
             let _ = MemoView::new("presets", props, list_view::<K>).show(ui);
-            let mut events = band_events;
             let mut menu_target = cx.keep::<BrowserMemory<K>>().menu_target.clone();
             for run in sent {
                 for event in run.events {
@@ -1158,14 +1200,25 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             let memory = cx.keep::<BrowserMemory<K>>();
             memory.local = local;
             memory.menu_target = menu_target;
+            let mut announcement = None;
             if view_selection && memory.view_selection != held {
+                // The selection's lead or anchor can change without changing which presets are selected.
+                if restored.as_ref() == Some(&held.items) {
+                    announcement = match held.items.as_slice() {
+                        [key] => rows.iter().find(|row| &row.key == key).map(|row| {
+                            let name = row.accessible_name.as_deref().unwrap_or(&row.label);
+                            words.selection_restored.fill(&[("name", name)])
+                        }),
+                        _ => Some(words.selection_restored_count.text(held.items.len() as u64, &env.format().integer(held.items.len() as u64))),
+                    };
+                }
                 memory.view_selection = held;
                 ui.ctx().request_repaint();
             }
             if !has_footer {
                 commit(cx, &state, rows, &name);
             }
-            events
+            (events, announcement)
         };
 
         let footer_region = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
@@ -1181,7 +1234,17 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
         let stack = room_height.map_or_else(|| Stack::new().fill(), |height| Stack::new().fill_width().room_height(height));
         let stack = if has_footer { stack.footer(footer_region) } else { stack };
         let shown = stack.show(ui, body);
-        let mut events = shown.inner.unwrap_or_default();
+        let (mut events, announcement) = shown.inner.unwrap_or_default();
+        if let Some(message) = announcement {
+            // Read focus after the browser has registered its controls. A host widget can hold focus
+            // without a framework stop, but the collection's own root or part already speaks its selection.
+            let ctx = ui.ctx();
+            let focus_elsewhere =
+                focus::focused_rec(ctx).map_or_else(|| focus::has_any(ctx), |rec| rec.stop.id != list_id && rec.stop.root != list_id);
+            if focus_elsewhere {
+                announce(ctx, message, Politeness::Polite);
+            }
+        }
         events.extend(footer_events.take().into_iter().map(PresetEvent::Footer));
         let drag = crate::runtime::drag::active::<ListDrag<K>>(ui.ctx()).filter(|drag| drag.list == list_id).map(|drag| (*drag).clone());
         PresetOutput::new(shown.output.clone(), events, drag)
@@ -1242,6 +1305,7 @@ struct ListProps<'p, 'a, K: 'static> {
     list_style: PresetListStyle,
     card_mark: CardMark,
     columns: u16,
+    list_columns: Option<f32>,
     max_rows: Option<u16>,
     min_rows: u16,
     reorder: Option<PresetReorder>,
@@ -1251,6 +1315,7 @@ struct ListProps<'p, 'a, K: 'static> {
     allow_empty_inline_rename: bool,
     delete_keys: bool,
     label_double_click_rename: bool,
+    row_menu_needs_row: bool,
     drags: bool,
     group_heads: GroupHeads,
     /// The host's closures; `None` without any, so the view keys on its plain props alone.
@@ -1329,6 +1394,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
     let reveal = props.reveal.clone();
     let mut held = props.selection.clone();
     let mut menu_target = props.menu_target.clone();
+    let row_menu_needs_row = props.row_menu_needs_row;
     let mut open_flags = props.open.clone();
     open_flags.resize(rows.len(), false);
     if names {
@@ -1510,6 +1576,9 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         }
         if props.list_style == PresetListStyle::TextOnly {
             list = list.row_height(RowHeight::Text);
+        }
+        if let Some(aspect) = props.list_columns {
+            list = list.flow_columns(aspect);
         }
         if reorder.is_some() {
             list = list.reorder(ReorderRule::new().into_groups());
@@ -1757,8 +1826,9 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         }
     }
 
-    let target =
-        (row_menu != PresetRowMenu::Off).then(|| menu_target.clone().or_else(|| held.lead.clone()).filter(|key| row_of(key).is_some())).flatten();
+    let target = (row_menu != PresetRowMenu::Off)
+        .then(|| menu_target.clone().or_else(|| held.lead.clone().filter(|_| !row_menu_needs_row)).filter(|key| row_of(key).is_some()))
+        .flatten();
     // The host's rows show only when one of them is an item: separators and headings alone draw no row to pick. A
     // host-only menu with no item for its target does not open, since it would show as an empty popup strip.
     let host_rows = target

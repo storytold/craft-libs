@@ -65,7 +65,7 @@ impl<'a> PerspectiveCropBar<'a> {
         let mut changed = false;
         let mut out_of_range = None;
         let shown = Row::new().gap(Gap::Item).show(ui, |ui, _| {
-            let cells = size_cells::show(ui, size, SizeLimits::PERSPECTIVE, document, &units, &words, false);
+            let cells = size_cells::show(ui, size, SizeLimits::PERSPECTIVE, document, &units, &words);
             changed |= cells.changed;
             // The body can run more than once in a pass: a later run does not drop an alert an earlier one raised.
             if cells.out_of_range.is_some() {
@@ -80,7 +80,7 @@ impl<'a> PerspectiveCropBar<'a> {
                 changed = true;
             }
             Divider::vertical().show(ui);
-            Checkbox::new(show_grid.reborrowed()).label(words.show_grid.clone()).show(ui);
+            Checkbox::new(show_grid.reborrowed()).label(words.show_grid.clone()).tooltip(words.show_grid_tip.clone()).show(ui);
         });
         PerspectiveCropBarOutput { response: shown.output, changed, out_of_range }
     }

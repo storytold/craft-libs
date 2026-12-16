@@ -1,14 +1,14 @@
 //! The Crop bar's ratio fields: typed values held to their range and reported for the host's alert.
 
 use craft_behavior::kurbo::Size;
-use craft_draw::ui::crop::{CropBar, CropBarField, CropDocKey, CropDocument, CropLength, CropRatio, CropSettings, RATIO_MAX, RATIO_MIN};
-use craft_host::{AppInfo, Host as TestHost};
+use craft_draw::ui::crop::{CropBar, CropDocKey, CropDocument, CropLength, CropRatio, CropSettings, CropSizeFields, RATIO_MAX, RATIO_MIN};
+use craft_host::{AppInfo, Host as AppHost};
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::contract::ShowContainer as _;
 use craft_ui::runtime::env::UnitKind;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::RangeAlert;
-use egui::{Key, Modifiers, Vec2};
+use egui::{Key, Modifiers};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -16,81 +16,6 @@ use std::sync::Arc;
 struct Host {
     settings: CropSettings,
     alerts: Vec<RangeAlert>,
-}
-
-#[trial]
-fn strict_size_fields_report_the_committing_field_and_its_own_unit_range() {
-    struct Host {
-        settings: CropSettings,
-        recovered: Option<craft_draw::ui::crop::CropBarInvalidDecimalSeparator>,
-    }
-
-    let mut settings = CropSettings { ratio: CropRatio::Size, ..CropSettings::default() };
-    settings.size.width = Some(CropLength::new(10.0, UnitKind::Pixels));
-    settings.size.height = Some(CropLength::new(1.0, UnitKind::Inches));
-    let host = Rc::new(RefCell::new(Host { settings, recovered: None }));
-    let shown = Rc::clone(&host);
-    let document = CropDocument::new(CropDocKey::new(3), Size::new(800.0, 600.0), 72.0);
-    let mut fixture = Fixture::new(move |ui| {
-        let mut host = shown.borrow_mut();
-        let Host { settings, recovered } = &mut *host;
-        Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
-            let out = CropBar::new(settings, &document).strict_decimal_input(true).show(ui);
-            if let Some(event) = out.wrong_decimal_separator {
-                *recovered = Some(event);
-            }
-        });
-    });
-    let i18n = craft_i18n::I18n::from_owned([("en-US".into(), String::new(), String::new())], &["en-US"]).0;
-    i18n.set_format(craft_i18n::Format::from_tag("en-US"));
-    fixture.host(Arc::new(TestHost::builder(AppInfo { id: "crop-bar-test", name: "Crop bar test", version: "0" }).i18n(Arc::new(i18n)).build()));
-    fixture.room(Vec2::new(1200.0, 300.0));
-    fixture.settle();
-
-    type_into(&mut fixture, "Width", "12,5");
-    let width_range = {
-        let host = host.borrow();
-        let event = host.recovered.as_ref().expect("the width recovery event");
-        assert_eq!(event.field, CropBarField::SizeWidth);
-        assert_eq!(event.alert.typed, 12.0);
-        assert_eq!(event.alert.kept, 12.0);
-        assert_eq!(event.alert.unit_kind, Some(UnitKind::Pixels));
-        assert!(event.alert.range.contains(&event.alert.kept));
-        event.alert.range.clone()
-    };
-
-    host.borrow_mut().recovered = None;
-    let height = fixture.by_label("Height").expect("the height field");
-    assert!(height.rect.min.x >= 0.0 && height.rect.max.x <= 1200.0, "the Height control is on screen: {:?}", height.rect);
-    let height_name = fixture.tree().name_of(height.node).map(str::to_owned);
-    let height_role = fixture.tree().role_of(height.node);
-    let height_before = fixture.tree().value_of(height.node).map(str::to_owned);
-    fixture.click(&height).settle();
-    let height_focus_after_click = fixture.tree().focused_key();
-    assert_eq!(height_focus_after_click, height.node, "clicking the on-screen Height SpinButton gives it focus before typing");
-    fixture.key(Key::A, Modifiers::COMMAND);
-    fixture.type_text("2,5");
-    let height_draft = fixture.tree().value_of(height.node).map(str::to_owned);
-    let height_focus_after_text = fixture.tree().focused_key();
-    fixture.key(Key::Enter, Modifiers::NONE).settle();
-    let (height_event, width_setting, height_setting) = {
-        let host = host.borrow();
-        (host.recovered.clone(), host.settings.size.width, host.settings.size.height)
-    };
-    let event = height_event.unwrap_or_else(|| {
-        panic!(
-            "Height commit did not reach the host: target={:?}, rect={:?}, name={height_name:?}, role={height_role:?}, before={height_before:?}, draft={height_draft:?}, focus_after_click={height_focus_after_click:?}, focus_after_text={height_focus_after_text:?}, focus_node={:?}, width_setting={width_setting:?}, height_setting={height_setting:?}, recovered=None",
-            height.node,
-            height.rect,
-            fixture.tree().focused_key(),
-        )
-    });
-    assert_eq!(event.field, CropBarField::SizeHeight);
-    assert_eq!(event.alert.typed, 2.0);
-    assert_eq!(event.alert.kept, 2.0);
-    assert_eq!(event.alert.unit_kind, Some(UnitKind::Inches));
-    assert!(event.alert.range.contains(&event.alert.kept));
-    assert_ne!(event.alert.range, width_range, "each W/H field reports its own unit-specific bounds");
 }
 
 fn type_into(fixture: &mut Fixture, label: &str, text: &str) {
@@ -143,37 +68,81 @@ fn a_ratio_typed_past_its_range_keeps_the_nearest_end_and_reports_it() {
     assert_eq!(host.borrow().alerts.len(), 2, "an empty field raises no alert");
 }
 
-#[trial]
-fn strict_ratio_input_commits_its_leading_number_and_signals_the_host() {
-    struct Host {
-        settings: CropSettings,
-        recovered: Option<craft_draw::ui::crop::CropBarInvalidDecimalSeparator>,
-    }
+/// The bar over `settings`, under the `locale`'s number format, collecting the range and the invalid-entry reports.
+struct Strict {
+    settings: CropSettings,
+    out_of_range: Vec<RangeAlert>,
+    invalid: Vec<RangeAlert>,
+}
 
-    let host = Rc::new(RefCell::new(Host { settings: CropSettings::default(), recovered: None }));
+fn strict_bar(settings: CropSettings, locale: &str) -> (Fixture, Rc<RefCell<Strict>>) {
+    let host = Rc::new(RefCell::new(Strict { settings, out_of_range: Vec::new(), invalid: Vec::new() }));
     let shown = Rc::clone(&host);
-    let document = CropDocument::new(CropDocKey::new(2), Size::new(800.0, 600.0), 72.0);
+    let document = CropDocument::new(CropDocKey::new(1), Size::new(800.0, 600.0), 72.0);
     let mut fixture = Fixture::new(move |ui| {
-        let mut host = shown.borrow_mut();
-        let Host { settings, recovered } = &mut *host;
+        let mut held = shown.borrow_mut();
+        let Strict { settings, out_of_range, invalid } = &mut *held;
         Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
-            let out = CropBar::new(settings, &document).strict_decimal_input(true).show(ui);
-            if let Some(event) = out.wrong_decimal_separator {
-                *recovered = Some(event);
-            }
+            let out = CropBar::new(settings, &document).show(ui);
+            out_of_range.extend(out.out_of_range);
+            invalid.extend(out.invalid_entry);
         });
     });
-    let i18n = craft_i18n::I18n::from_owned([("en-US".into(), String::new(), String::new())], &["en-US"]).0;
-    i18n.set_format(craft_i18n::Format::from_tag("en-US"));
-    fixture.host(Arc::new(TestHost::builder(AppInfo { id: "crop-ratio-test", name: "Crop ratio test", version: "0" }).i18n(Arc::new(i18n)).build()));
-    fixture.settle();
+    let catalogs = if locale == "en" { Vec::new() } else { vec![(locale.to_owned(), String::new(), String::new())] };
+    let (i18n, _) = craft_i18n::I18n::from_owned(catalogs, &[locale]);
+    i18n.set_format(craft_i18n::Format::from_tag(locale));
+    fixture.host(Arc::new(AppHost::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).build()));
+    // Room for every cell, so none goes to the bar's overflow menu.
+    fixture.room(egui::vec2(2400.0, 200.0)).settle();
+    (fixture, host)
+}
 
-    type_into(&mut fixture, "Width", "12,5");
-    let host = host.borrow();
-    assert!((host.settings.ratio_fields[0] - 12.0).abs() < 1e-9, "the value kept is the numeric prefix");
-    let event = host.recovered.as_ref().expect("the app receives the invalid-entry signal after commit");
-    assert_eq!(event.field, CropBarField::RatioWidth);
-    assert_eq!(event.alert.typed, 12.0);
-    assert_eq!(event.alert.kept, 12.0);
-    assert!(event.alert.range.contains(&event.alert.kept));
+/// photocraft#19767: a ratio typed with the region's other decimal mark is no group mark: the field keeps the number
+/// in front of it and reports an invalid entry, in both a dot and a comma region; the region's own mark is a decimal.
+#[trial]
+fn a_ratio_with_the_other_decimal_mark_keeps_its_leading_number_and_reports_an_invalid_entry() {
+    for (locale, decimal, other) in [("en", '.', ','), ("de", ',', '.')] {
+        let (mut fixture, host) = strict_bar(CropSettings::default(), locale);
+        let width = |host: &Rc<RefCell<Strict>>| host.borrow().settings.ratio_fields[0];
+        type_into(&mut fixture, "Width", &format!("3{decimal}25"));
+        assert!((width(&host) - 3.25).abs() < 1e-9, "{locale}: the region's mark is a decimal, got {}", width(&host));
+        assert!(host.borrow().invalid.is_empty(), "{locale}: the region's mark is no invalid entry");
+        for (typed, reports) in [(format!("2{other}5"), 1), (format!("1{other}500"), 2)] {
+            type_into(&mut fixture, "Width", &typed);
+            let kept = width(&host);
+            assert!((kept - typed[..1].parse::<f64>().unwrap_or_default()).abs() < 1e-9, "{locale}: {typed} keeps its leading number, got {kept}");
+            let held = host.borrow();
+            assert_eq!(held.invalid.len(), reports, "{locale}: {typed} is reported once, in the pass it committed");
+            assert!(
+                held.invalid[reports - 1].range.contains(&RATIO_MIN) && held.invalid[reports - 1].range.contains(&RATIO_MAX),
+                "{locale}: the report names the ratio range"
+            );
+            assert!(held.out_of_range.is_empty(), "{locale}: {typed} raises no range alert");
+        }
+    }
+}
+
+/// photocraft#19767: W reads the region's decimal mark only, the number in front of the other mark kept in the field's
+/// unit; Resolution still reads the other mark as a group mark.
+#[trial]
+fn w_with_the_other_decimal_mark_keeps_its_leading_number_and_resolution_still_groups() {
+    let size = CropSizeFields { width: Some(CropLength::new(2.0, UnitKind::Inches)), ..CropSizeFields::default() };
+    let settings = CropSettings { ratio: CropRatio::Size, size, ..CropSettings::default() };
+    let (mut fixture, host) = strict_bar(settings, "en");
+    let width = |host: &Rc<RefCell<Strict>>| host.borrow().settings.size.width;
+
+    type_into(&mut fixture, "Width", "12.345 in");
+    assert_eq!(width(&host).map(|w| w.unit), Some(UnitKind::Inches), "a decimal entry keeps the unit");
+    assert!(width(&host).is_some_and(|w| (w.value - 12.345).abs() < 1e-9), "the region's mark is a decimal: {:?}", width(&host));
+    assert!(host.borrow().invalid.is_empty(), "the region's mark is no invalid entry");
+
+    type_into(&mut fixture, "Width", "1,000 px");
+    let kept = width(&host);
+    assert!(kept.is_some_and(|w| w.unit == UnitKind::Inches && (w.value - 1.0).abs() < 1e-9), "1,000 px keeps 1 in the field's inches: {kept:?}");
+    assert_eq!(host.borrow().invalid.len(), 1, "the entry is reported once");
+    assert_eq!(host.borrow().invalid[0].unit_kind, Some(UnitKind::Inches), "the report words the range in the field's unit");
+
+    type_into(&mut fixture, "Resolution", "1,200");
+    assert_eq!(host.borrow().settings.size.resolution, "1200", "Resolution reads the other mark as a group mark");
+    assert_eq!(host.borrow().invalid.len(), 1, "Resolution raises no invalid entry");
 }
