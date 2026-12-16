@@ -99,12 +99,17 @@ the vendor notes record the boundaries. Existing consumers remain on their immut
 revision until they explicitly adopt a new one.
 
 Consumers pin `craft-pdf` to a full `https://github.com/storytold/craft-libs` revision. This
-repository names its vendored crates by path, so every feature uses them without patches
-except two, which reach a vendored crate through a crates.io crate. Cargo ignores
-dependency-local patches, so a consumer that enables one of the two adds root
+repository names its vendored Hayro crates, `vello_cpu`, `vello_common` and `krilla` by path,
+so a consumer gets those copies without patches, except where a crates.io crate depends on
+one. Cargo ignores dependency-local patches, so such a consumer adds root
 `[patch.crates-io]` entries at the same revision: `write-pdf` (and `craft-prepress/flatten`)
 patches `hayro-syntax`, which `hayro-write` uses; `write-svg` patches `krilla`, which
-`krilla-svg` uses. Keep unrelated craft-ui/craft-print versions unchanged when adopting PDF.
+`krilla-svg` uses. The vendored `kurbo` and `skrifa` are still named by version, and so is
+`linesweeper` in `craft-pathops`, which `write-svg` reaches through `craft-svg`. A consumer
+that wants those copies adds the patch entries their own notes give
+(`vendor/kurbo/README.craft.md`, `vendor/skrifa/README.craft.md` and
+`crates/pathops/README.md`). Keep unrelated craft-ui/craft-print versions unchanged when
+adopting PDF.
 A pinned commit must be available remotely before a fresh public checkout can resolve it.
 
 Synthetic native and WASM contracts cover opening, caller limits, alpha, geometry, settings,
@@ -368,7 +373,7 @@ application error preservation, embedded pages, and native-only panic recovery.
 ## Source pinning and local development
 
 Consumers pin the facade to a full commit. It names the patched writer by path, so a `write`
-consumer needs nothing more:
+consumer needs no Krilla patch:
 
 ```toml
 [workspace.dependencies]

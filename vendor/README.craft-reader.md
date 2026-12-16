@@ -427,8 +427,9 @@ standard-14 fonts and the CMYK ICC profile are retained. Attribution is in the r
 and ATTRIBUTION.md. The removed LAB.icc profile remains absent. Lopdf is not part of this
 snapshot: applications that need its editing or inspection compatibility keep owning it.
 
-Crates in this repository name the vendored crates by path, so a consuming workspace needs a
-root patch entry only where a crates.io crate depends on one (see the `craft-pdf` README).
+Crates in this repository name the vendored Hayro crates by path, so a consuming workspace
+needs a root patch entry for them only where a crates.io crate depends on one (see the
+`craft-pdf` README).
 The writer-only feature
 remains independent; vendoring reader sources does not make them a writer dependency.
 

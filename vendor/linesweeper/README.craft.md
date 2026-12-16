@@ -132,6 +132,9 @@ The directory is excluded from the workspace. `craft-prepress` names it by path,
 feature builds against this copy in this workspace and in a workspace that uses `craft-prepress`
 by `git`, with no `linesweeper` patch entry. `flatten` also enables `craft-pdf/write-pdf`, which
 needs the `hayro-syntax` patch, at the same revision, described in the `craft-pdf` README.
+`craft-pathops` still names `linesweeper` by version, so a workspace that uses it by `git`,
+directly or through `craft-svg` or `craft-pdf/write-svg`, adds the patch entry
+`crates/pathops/README.md` gives.
 
 ## Tests
 
