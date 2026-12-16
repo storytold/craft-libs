@@ -163,8 +163,8 @@ pub struct CxCore<'a> {
     /// The declared cursors of the parts hovered this pass, recorded at step 8 and written at step 16.
     pub(crate) part_cursors: Vec<Cursor>,
     pub(crate) claims: Vec<Chord>,
-    /// The enclosing fitting member of a scroll-strip viewport, as a reveal target.
-    pub(crate) strip_row: Option<(Rect, egui::LayerId)>,
+    /// The enclosing strip row that fits vertically, in the layer that owns the viewport.
+    pub(crate) strip_row: Option<crate::runtime::lazy::StripRow>,
     pub(crate) reveal: Option<Rect>,
     /// The tooltip of the collection member the pointer rests on, which the item step leaves for step 16.
     pub(crate) member_tip: Option<crate::contract::tooltip::MemberTip>,

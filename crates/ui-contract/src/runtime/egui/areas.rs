@@ -211,6 +211,15 @@ pub(crate) struct BodyLayer {
     pub forward: Option<Forward>,
 }
 
+/// Runs a sizing pass with the body's transform and restores the layer's previous mapping.
+pub(crate) fn with_layer_transform<R>(ctx: &Context, layer: LayerId, transform: TSTransform, run: impl FnOnce() -> R) -> R {
+    let previous = layer_to_screen(ctx, layer);
+    ctx.set_transform_layer(layer, transform);
+    let result = run();
+    ctx.set_transform_layer(layer, previous);
+    result
+}
+
 /// Shows a transformed body in its layer.
 pub(crate) fn show_body_layer<R>(ctx: &Context, body_layer: BodyLayer, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let BodyLayer { parent, layer, transform, at, clip, forward } = body_layer;
@@ -262,9 +271,13 @@ fn a_fully_clipped_transformed_body_lets_the_layer_below_take_the_pointer() {
     let parent = LayerId::new(Order::Middle, crate::runtime::egui::memory::unique("under the body"));
     let layer = body_layer(parent, crate::runtime::egui::memory::unique("clipped body"));
     let at = Pos2::new(20.0, 30.0);
-    let transform = TSTransform::new(Vec2::new(30.0, 40.0), 2.0);
+    let transform = TSTransform::new(at.to_vec2(), 2.0);
+    with_layer_transform(&ctx, layer, transform, || {
+        assert_eq!(layer_to_screen(&ctx, layer) * at, transform * at, "sizing reads the temporary mapping");
+    });
+    assert_eq!(layer_to_screen(&ctx, layer) * at, at, "sizing restores the layer's original mapping");
     let point = transform * at;
-    let visible = Rect::from_center_size(point, Vec2::splat(40.0));
+    let visible = Rect::from_center_size(point, at.to_vec2());
     for (clip, expected) in [(visible, layer), (Rect::NOTHING, parent), (visible, layer)] {
         for _ in 0..2 {
             let mut ran = false;

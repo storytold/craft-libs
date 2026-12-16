@@ -79,6 +79,15 @@ pub(crate) struct View {
     pub(crate) no_room_x: bool,
 }
 
+/// The reveal geometry of a fitting strip row, kept across nested layout rooms.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StripRow {
+    pub(crate) owner: Id,
+    pub(crate) rect: Rect,
+    pub(crate) layer: Layer,
+    pub(crate) fits_width: bool,
+}
+
 impl View {
     /// Maps a rect from the UI's layer into the view's layer. Cross-layer reads require a fresh run.
     pub(crate) fn rect_from(self, ui: &Ui, rect: Rect) -> Rect {
@@ -89,9 +98,19 @@ impl View {
         replay::scroll_map(ui.ctx(), from, self.layer) * rect
     }
 
-    /// Whether this strip view can show the entire row in one position. The row is in the view's layer.
+    /// Whether the row fits between the strips vertically. The row is in the view's layer.
     pub(crate) fn fits_strip_row(self, row: Rect) -> bool {
         self.whole_rows && row.height() <= self.rect.height() + 0.5
+    }
+
+    /// Records a reveal row and whether its width fits, in this view's layer.
+    pub(crate) fn reveal_row(self, row: Rect) -> Option<StripRow> {
+        self.fits_strip_row(row).then_some(StripRow {
+            owner: self.owner,
+            rect: row,
+            layer: self.layer,
+            fits_width: row.width() <= self.rect.width() + 0.5,
+        })
     }
 
     /// How far `rect` starts from the content's start edge, along each axis. The rect is in the view's layer.

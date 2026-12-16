@@ -964,7 +964,7 @@ fn run_in_host(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, host_at: Option<ShowAt>, h
     let place = host_env.unwrap_or(p.place);
     let shown_clip = ui.clip_rect();
     if let Some(mut h) = sense_steps(p, ui, (host_at, place), env) {
-        let strip_env = h.strip_row.map(|(view, row)| env.derive_local(|scoped| scoped.hold_strip_row(view, row)));
+        let strip_env = h.strip_row.map(|row| env.derive_local(|scoped| scoped.scroll_reveal_row = Some(row)));
         let installed = strip_env.clone().map(|env| Env::install_for(ui, env));
         let env = strip_env.as_ref().unwrap_or(env);
         sensing::open_host(ui);
@@ -1019,8 +1019,8 @@ struct HostStep {
     line: Option<Id>,
     /// A scroll view cut the member: it shows nothing until the clip is restored.
     cut: bool,
-    /// The fitting scroll member a descendant must reveal as a unit.
-    strip_row: Option<(crate::runtime::lazy::View, Rect)>,
+    /// The strip row whose bounds a descendant uses when asking to scroll into view.
+    strip_row: Option<crate::runtime::lazy::StripRow>,
     inspected: bool,
     /// The values `content_env` gave the content at step 13.
     values: AppValues,
@@ -1194,18 +1194,6 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     let report_sense = own | (unnarrowed & Sense::CLICK);
     let arena = e.arena();
     let member = if arena || facts.text() { None } else { env.arena };
-    // A body's wheel share is its scroll taker (body step, step 7); the gate value does not take the wheel. A body root that
-    // senses the wheel itself (a canvas) registers like any other component. A collection that senses the wheel itself
-    // registers in the item step, with its notch.
-    let registers = match e.shape() {
-        ShapeKind::Leaf => true,
-        ShapeKind::Body => own.intersects(Sense::WHEEL | Sense::WHEEL_X),
-        ShapeKind::Item => !own.intersects(Sense::WHEELS),
-    };
-    if !inert && registers {
-        let sensed = craft_behavior::WheelTaker::for_sense(id, rect, own).map(|taker| taker.notch(e.wheel_notch()));
-        steps::register_wheel(&ctx, sensed, e.bound().0 && !facts.binds_view, facts.text(), env.wheel, env.wheel_area);
-    }
     // 8 sense
     p.trace.mark(Step::Sense);
     let decls = parts.decls.parts();
@@ -1223,10 +1211,10 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     let strips = e.shape() != ShapeKind::Item;
     let cut = judged && scroll_member(ui, env, hit, facts.rule, strips);
     let enclosing_row = env.view().scroll_reveal_row();
-    let strip_row = env.lazy.filter(|view| judged && strips && enclosing_row.is_none() && view.whole_rows).and_then(|view| {
-        let row = view.rect_from(ui, hit);
-        view.fits_strip_row(row).then_some((view, row))
-    });
+    let strip_row = env
+        .lazy
+        .filter(|view| judged && strips && enclosing_row.is_none() && view.whole_rows)
+        .and_then(|view| view.reveal_row(view.rect_from(ui, hit)));
     // A bar's line takes its rules only in the run that paints.
     let line = bar_line(env).filter(|_| judged && !crate::runtime::measure::active(&ctx));
     if cut {
@@ -1268,7 +1256,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     core.part_cursors =
         sensing::hovered_cursor(decls, &results).or_else(|| facts.role.hover_cursor().filter(|_| own_hovered).map(Into::into)).into_iter().collect();
     core.rect = rect;
-    core.strip_row = enclosing_row.or(strip_row.map(|(view, row)| (row, view.layer)));
+    core.strip_row = enclosing_row.or(strip_row);
     core.content_rect = content_rect;
     core.flow = flow;
     // A component shows, and takes drops, as far as it paints: a node's port centred on its edge takes a wire on both
@@ -1316,6 +1304,18 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     // stacking keys to the rest of the window.
     if !p.explicitly_inert {
         e.sensed();
+    }
+    // Body and collection hooks register their scroll takers with the final clip. A body root that senses the wheel
+    // itself (a canvas) also registers here. A collection that senses the wheel itself registers with its own notch
+    // in the item hook.
+    let registers = match e.shape() {
+        ShapeKind::Leaf => true,
+        ShapeKind::Body => own.intersects(Sense::WHEEL | Sense::WHEEL_X),
+        ShapeKind::Item => !own.intersects(Sense::WHEELS),
+    };
+    if !inert && registers {
+        let sensed = craft_behavior::WheelTaker::for_sense(id, rect, own).map(|taker| taker.notch(e.wheel_notch()));
+        steps::register_wheel(ui, sensed, e.bound().0 && !facts.binds_view, facts.text(), env.wheel, env.wheel_area);
     }
     if inert {
         if node {
