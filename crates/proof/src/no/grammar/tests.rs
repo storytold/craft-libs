@@ -1295,3 +1295,10 @@ fn minutes_a_verb_after_a_noun_and_a_row_of_adjectives_are_not_agreement_errors(
     assert!(agreement("Hun er min gode gamle venn.", nb()).is_empty());
     assert!(agreement("Han kjøpte min bok.", nb()).is_empty());
 }
+
+#[test]
+fn a_noun_before_a_verb_that_is_also_a_noun_keeps_its_article_without_a_function_word() {
+    for text in ["Et dyr løp.", "Et dyr løp fort bort.", "Hun så at et dyr løp."] {
+        assert!(agreement(text, nb()).is_empty(), "{text:?}: {:?}", agreement(text, nb()));
+    }
+}

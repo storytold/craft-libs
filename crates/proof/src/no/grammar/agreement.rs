@@ -294,8 +294,9 @@ fn prenominal_possessives(text: &str, ws: &[(usize, usize)], v: Variety, lang: P
         if superlative_or_ordinal(w1) || adjective_position(text, ws, k + 1, d) {
             continue;
         }
-        // `min gode gamle venn`: with another word after it, a `-e` word is an adjective in a
-        // row of them, whatever noun it also is (`et gode`).
+        // `min gode gamle venn`: a `-e` word with another plain word after it may be one adjective
+        // in a row of them, whatever noun it also is (`et gode`). Left quiet in `sin eple raskt`
+        // too: nothing tells the two apart without a tagger.
         if w1.ends_with('e')
             && ws.get(k + 2).is_some_and(|(s, e)| {
                 text.get(*b1..*s) == Some(" ")
@@ -486,18 +487,9 @@ fn adjective_gender(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLa
         if FUNCTION_WORDS.contains(&w2) || is_finite_verb(w2, d) || is_present_verb(w2, d) {
             continue;
         }
-        // `Et dyr døde i skogen`: `w1` is itself a noun (`dyr`, `lys`) and a word in `-e` after it
-        // may be its past tense.
-        if gender(w1, d).is_some() && w2.ends_with('e') {
-            continue;
-        }
-        // `Et dyr løp over veien`, `Et dyr grep ham`: before a function word `w2` ends the
-        // clause's subject and is the verb, whatever noun it also is (`løp`).
-        if gender(w1, d).is_some()
-            && ws.get(k + 3).is_some_and(|(s, e)| {
-                text.get(*b2..*s) == Some(" ") && text.get(*s..*e).is_some_and(|n| FUNCTION_WORDS.contains(&n.to_lowercase().as_str()))
-            })
-        {
+        // `Et dyr døde i skogen`, `Et dyr løp over veien`, `Et dyr fant mat`: `w1` is itself a noun
+        // (`dyr`, `lys`), so `w2` after it may be its verb, whatever noun it also is (`løp`, `fant`).
+        if gender(w1, d).is_some() {
             continue;
         }
         let correct_adj = if g == Gender::Common { common_form } else { neuter_form };

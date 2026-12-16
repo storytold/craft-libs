@@ -163,7 +163,7 @@ ventar
 koste
 kostar
 kose
-lake/A
+lake/C
 lakenet
 sko
 skoen
@@ -220,7 +220,7 @@ planlegger
 lukke
 lukker
 lukket
-løp/D
+løp/B
 gode/D
 venn/A
 gamle

@@ -86,6 +86,14 @@ def main():
         print("cannot read the nouns or the ADJECTIVE_PAIRS table: has the fixture's layout changed?", file=sys.stderr)
         return 2
     bad = 0
+    # The flags' suffixes are `A`/`B` `-en`/`-et` and `C`/`D` `-n`/`-t`: a noun in `-e` takes
+    # the second pair, any other the first, or its definite form is not a word (`løpt`, `lakeen`).
+    for entry in dic.group(1).splitlines():
+        word, _, flags = entry.partition("/")
+        for f in flags:
+            if (f in "AB" and word.endswith("e")) or (f in "CD" and not word.endswith("e")):
+                print(f"noun {word}: flag {f} does not fit a word ending in {word[-1]!r}")
+                bad += 1
     try:
         for word, gender in nouns:
             found = {g for c, g in lookup(word) if c == "Substantiv"}
