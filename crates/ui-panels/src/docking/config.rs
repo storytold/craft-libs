@@ -138,7 +138,8 @@ pub struct DockConfig {
     /// [`tab_rows`]: crate::docking::DockPanels::tab_rows
     pub tab_context_menu: bool,
     /// Every group shows its panel menu button, whose menu holds the dock's own rows when the shown panel has none of
-    /// its own (`DockPanels::panel_rows`). Off: only a group whose shown panel has rows of its own shows the button.
+    /// its own (`DockPanels::panel_rows`); a group whose menu would have no rows at all shows none. Off: only a group
+    /// whose shown panel has rows of its own shows the button.
     pub panel_menu_always: bool,
     /// The panel menu button's icon: `more` (the default), or `menu` for the three-line mark.
     pub panel_menu_icon: IconId,

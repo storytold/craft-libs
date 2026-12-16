@@ -51,6 +51,10 @@ pub enum PanelRow {
     Item(Entry<GroupItem>),
     /// A row that opens a submenu.
     Submenu(Label, Vec<PanelRow>),
+    /// A submenu row with its enabled state: with it false the row keeps its submenu arrow and menu-popup role but
+    /// draws disabled and does not open (a submenu none of whose rows can run now), as
+    /// [`Menu::submenu_row_enabled`] does. With it true the row is a [`PanelRow::Submenu`].
+    SubmenuEnabled(Label, bool, Vec<PanelRow>),
     /// A command row that runs its alternate's command while the alternate's modifiers are held, as the bar's rows do.
     Alternated(CommandRef, super::Alternate),
     /// A command row that shows the caller's shortcut text in place of its command's chord: a row that runs one
@@ -247,17 +251,8 @@ impl PanelMenu {
                     ran.picked = entry.value().copied();
                 }
             }
-            PanelRow::Submenu(label, rows) => {
-                let level: Vec<&PanelRow> = rows.iter().collect();
-                match key {
-                    Some(key) => {
-                        Menu::submenu_row_keyed(ui, label.clone(), key, true, None, |ui, _| Self::level(ui, &level, show_hidden, ran));
-                    }
-                    None => {
-                        Menu::submenu_row(ui, label.clone(), |ui, _| Self::level(ui, &level, show_hidden, ran));
-                    }
-                }
-            }
+            PanelRow::Submenu(label, rows) => Self::submenu(ui, label, true, rows, key, show_hidden, ran),
+            PanelRow::SubmenuEnabled(label, enabled, rows) => Self::submenu(ui, label, *enabled, rows, key, show_hidden, ran),
             PanelRow::Alternated(command, alternate) => {
                 // The alternate swaps the command only; the salt is the row's own command, so hover and focus stay
                 // on the row through the swap.
@@ -285,6 +280,19 @@ impl PanelMenu {
             PanelRow::Tinted(color, row) => Self::row(ui, row, key, Some(*color), show_hidden, ran),
             // Shown only while the menu shows its hidden rows: `shown_rows` left it out otherwise.
             PanelRow::Hidden(row) => Self::row(ui, row, key, tint, show_hidden, ran),
+        }
+    }
+
+    /// A submenu row of `rows` as one level, enabled or not, its node keyed `key` when given.
+    fn submenu(ui: &mut Ui, label: &Label, enabled: bool, rows: &[PanelRow], key: Option<Arc<str>>, show_hidden: bool, ran: &mut Ran) {
+        let level: Vec<&PanelRow> = rows.iter().collect();
+        match key {
+            Some(key) => {
+                Menu::submenu_row_keyed(ui, label.clone(), key, enabled, None, |ui, _| Self::level(ui, &level, show_hidden, ran));
+            }
+            None => {
+                Menu::submenu_row_enabled(ui, label.clone(), enabled, |ui, _| Self::level(ui, &level, show_hidden, ran));
+            }
         }
     }
 }
