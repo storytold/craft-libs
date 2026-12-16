@@ -135,6 +135,24 @@ fn scrolling_columns_preserve_saved_height_floors() {
     }
 }
 
+/// A lone open group counts only its minimum while scrolling: it fills the column, so its saved height must not
+/// keep it taller than the room.
+#[trial]
+fn lone_open_group_ignores_saved_height_floor() {
+    use crate::docking::{ColumnBar, stacked_height};
+    let sizes = DockSizes { strip: 20.0, least: 0.0, ..DockSizes::of(&egui::Context::default()) };
+    let spec = |_: &u8| PanelSpec::new("Panel").limits(crate::contract::SizeLimits::at_least(PANEL_MINIMUM));
+    let mut column = Column::new(vec![Group::new(vec![1], 0), Group::new(vec![2], 0)]);
+    column.groups[0].height = Some(540.0);
+    column.groups[1].height = Some(340.0);
+    column.groups[1].minimized = true;
+    let height = stacked_height(&column, &spec, &sizes);
+    assert!(height < 400.0, "a lone open group with a saved height needs only its minimum: {height}");
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(SCROLLING_COLUMN_WIDTH, 400.0));
+    let plan = super::column_plan(&column, &spec, rect, ColumnBar::Window, &sizes, true, |_, _| None);
+    assert!(plan.heights.iter().sum::<f32>() <= 400.01, "the groups fit the room: {:?}", plan.heights);
+}
+
 /// Partial drops into card columns use the scrolling fallback when only the card insets cause overflow.
 #[trial]
 fn card_column_drop_regions_account_for_vertical_insets() {
