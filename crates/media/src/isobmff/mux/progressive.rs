@@ -141,8 +141,9 @@ impl<W: Write + Seek> Mp4Writer<W> {
     /// holding no text) for each silent gap (before the first sample and between samples), so the
     /// starts and durations given are the ones the sample table holds and the track lasts until
     /// its last sample ends. Samples must not also be written to the returned track with
-    /// `write_sample`. An error is returned when no sample remains to write, or a sample or a
-    /// silence before it is longer than 2^32 track ticks. Deciding cue times, converting them to
+    /// `write_sample`. An error is returned when no sample remains to write, a sample is
+    /// longer than 2^32 bytes, or a sample or a silence before it is longer than 2^32 track
+    /// ticks; a rejected track leaves the writer unchanged (no track added, nothing written). Deciding cue times, converting them to
     /// the track timescale and encoding the samples are the caller's; font substitution likewise.
     pub fn add_subtitle_track(&mut self, entry: SampleEntry, samples: Vec<(u64, u32, Vec<u8>)>, opts: SubtitleOptions) -> Result<usize> {
         if entry.format != b"tx3g" {
@@ -174,6 +175,10 @@ impl<W: Write + Seek> Mp4Writer<W> {
             if remaining > u64::from(u32::MAX) || start - prev_end > u64::from(u32::MAX) {
                 return Err(Error::Mux("subtitle sample or the silence before it is longer than 2^32 track ticks".into()));
             }
+            // The sample's size must fit the 32-bit `stsz` entry it will be written as: reject
+            // it here, at admission, so a bad track never reaches the writer and a later
+            // `finish` cannot fail after writing the preceding tracks' payloads.
+            subtitle_sample_size(data.len() as u64)?;
             encoded.push((start, remaining as u32, data));
         }
         if encoded.is_empty() {

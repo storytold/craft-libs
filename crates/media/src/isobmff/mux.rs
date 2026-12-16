@@ -626,6 +626,34 @@ mod tests {
         assert_eq!(texts, ["zeroth", "first", "second"]);
     }
 
+    /// A subtitle track refused at admission (a silence past 2^32 ticks; the size gate uses the
+    /// same pre-`encoded.push` position, see `subtitle_sample_size_rejects_oversized_samples`)
+    /// adds no track and writes nothing: the writer's next track index is the one the rejected
+    /// track would have taken, and a valid track added after it finishes normally.
+    #[test]
+    fn a_rejected_subtitle_track_leaves_the_writer_usable() {
+        let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
+        let entry = tx3g_entry(&craft_captions::mov_text::Tx3gConfig::default());
+        let first = w.add_subtitle_track(entry.clone(), vec![(0, 100, cue_bytes("one"))], SubtitleOptions::new(1000)).unwrap();
+        assert_eq!(first, 0);
+        // The silence before this sample alone is past 2^32 ticks.
+        let bad = w.add_subtitle_track(entry.clone(), vec![(u64::from(u32::MAX) + 10, 100, cue_bytes("bad"))], SubtitleOptions::new(1000));
+        assert!(matches!(bad, Err(Error::Mux(_))), "{bad:?}");
+        // No track was added: the next valid one gets index 1, not 2.
+        let second = w.add_subtitle_track(entry, vec![(200, 100, cue_bytes("two"))], SubtitleOptions::new(1000)).unwrap();
+        assert_eq!(second, 1, "the refused track left no trace");
+        let out = w.finish().unwrap().into_inner();
+        let f = crate::isobmff::open(out.as_slice()).unwrap();
+        let texts: Vec<String> = (0..2)
+            .map(|t| {
+                let last = f.tracks[t].samples.len() - 1;
+                craft_captions::mov_text::read_sample(&f.read_sample(out.as_slice(), t, last).unwrap()).unwrap().text
+            })
+            .collect();
+        assert_eq!(texts, ["one", "two"]);
+        assert_eq!(f.tracks.len(), 2);
+    }
+
     #[test]
     fn subtitle_track_leaves_chapters_audio_and_video_unchanged() {
         let mut opts = WriterOptions::new(Brand::Mp4);
