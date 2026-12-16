@@ -14,6 +14,7 @@ use craft_ui::contract::{
 use craft_ui::primitives::{TextRun, Wrap};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{self, FocusTarget, KeepKeys, KeyUse};
+use craft_ui::runtime::pointer::{self, RecordedClick};
 use craft_ui::style::{ComponentStyle, FocusLook, Ink, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole};
 use egui::{Rect, Response, Vec2};
 
@@ -34,6 +35,8 @@ pub struct RecorderOutput {
     pub chords: Vec<Chord>,
     /// A click or Enter asked to start recording.
     pub started: bool,
+    /// The button presses taken this pass while recording clicks ([`ChordRecorder::clicks`]), in order.
+    pub clicks: Vec<RecordedClick>,
 }
 
 impl Outcome for RecorderOutput {
@@ -86,6 +89,9 @@ pub struct ChordRecorder {
     shown: Label,
     chords: Vec<Chord>,
     started: bool,
+    /// Records clicks too while recording: `Some(plain_binds)`, whether a plain primary click is a binding.
+    click_mode: Option<bool>,
+    clicks: Vec<RecordedClick>,
     /// Whether a recording may take focus when the field does not have it.
     #[prop(vis = "pub(crate)")]
     take_focus: bool,
@@ -124,6 +130,11 @@ impl Component for ChordRecorder {
                 focus::request(&cx.response.ctx, FocusTarget::Id(cx.response.id));
             }
             self.chords.extend(cx.intents().take_chords());
+            if let Some(plain_binds) = self.click_mode {
+                let ctx = cx.response.ctx.clone();
+                self.clicks.extend(pointer::take_recorded_clicks(&ctx, cx.response.id));
+                pointer::record_clicks(&ctx, cx.response.id, !plain_binds);
+            }
             if cx.take_claimed(ESCAPE[0]) {
                 self.chords.push(ESCAPE[0]);
             }
@@ -143,14 +154,33 @@ impl Component for ChordRecorder {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> RecorderOutput {
-        RecorderOutput { response: cx.response.clone(), chords: self.chords, started: self.started }
+        RecorderOutput { response: cx.response.clone(), chords: self.chords, started: self.started, clicks: self.clicks }
     }
 }
 
 impl ChordRecorder {
     /// A recorder named `label` showing `shown`.
     pub fn new(label: impl Into<Label>, recording: bool, shown: impl Into<Label>) -> Self {
-        ChordRecorder { common: Common::new(), recording, shown: shown.into(), chords: Vec::new(), started: false, take_focus: true }.label(label)
+        ChordRecorder {
+            common: Common::new(),
+            recording,
+            shown: shown.into(),
+            chords: Vec::new(),
+            started: false,
+            click_mode: None,
+            clicks: Vec::new(),
+            take_focus: true,
+        }
+        .label(label)
+    }
+
+    /// While recording, the field also takes every button press in the window ([`pointer::record_clicks`]) and
+    /// reports it in [`RecorderOutput::clicks`]; with `plain_binds` false a plain primary press stays the control's under
+    /// the pointer and is reported as passed on.
+    #[must_use]
+    pub fn clicks(mut self, plain_binds: bool) -> Self {
+        self.click_mode = Some(plain_binds);
+        self
     }
 
     /// The width the field has under a component's measure, as [`ChordRecorder::child`] will show it.

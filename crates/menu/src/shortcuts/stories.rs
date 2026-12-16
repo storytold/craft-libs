@@ -1,8 +1,8 @@
 //! Stories of the Keyboard Shortcuts dialog: one per state the dialog is required to show, over one keymap.
 
 use craft_keymap::{
-    Binding, Chord, CommandDef, ContextRule, Flavor, ForeignEntry, ForeignKey, ForeignSet, ImportOptions, Key, Keymap, Overrides, Platform, Profiles,
-    Scope, Scopes, Trigger,
+    Binding, Button, Chord, Click, CommandDef, CommandKind, ContextRule, Flavor, ForeignEntry, ForeignKey, ForeignSet, ImportOptions, Key, Keymap,
+    Overrides, Platform, Profiles, Scope, Scopes, Trigger,
 };
 use craft_ui::contract::Show as _;
 use craft_ui::display::Text;
@@ -11,7 +11,7 @@ use egui::Ui;
 
 use super::state::{DialogState, Env, Target};
 use super::words::Say;
-use super::{DialogTab, HoldSetting, KeyboardPlace, Layout, Options, ShortcutsDialog};
+use super::{ClickCells, DialogTab, HoldSetting, KeyboardPlace, Layout, Options, ShortcutsDialog};
 
 #[allow(clippy::panic, reason = "the story's own fixed chords are valid")]
 fn binding(text: &str) -> Binding {
@@ -49,6 +49,11 @@ fn twin_export() -> Vec<CommandDef> {
     vec![CommandDef::new("timeline.export", "Export", timeline).with_path(path(&["File", "Export"])).with_default(binding("Cmd+Shift+E"))]
 }
 
+/// A pointer gesture bound to Shift with the primary button, whose clicks are its only shortcuts.
+fn gesture() -> Vec<CommandDef> {
+    vec![CommandDef::new("mouse.line", "Paint a straight line", Scope::app()).with_kind(CommandKind::Gesture).with_default(binding("Shift+LMB"))]
+}
+
 /// What a story sets up besides its options.
 #[derive(Clone, Copy, Default)]
 struct Setup {
@@ -60,6 +65,8 @@ struct Setup {
     holds: Option<bool>,
     /// The keymap has a second Export ([`twin_export`]).
     twin_export: bool,
+    /// The keymap has a pointer gesture ([`gesture`]).
+    gesture: bool,
 }
 
 /// The delay the stories' hold setting starts at, in seconds.
@@ -69,7 +76,11 @@ const HOLD_DELAYS: std::ops::RangeInclusive<f64> = 0.1..=2.0;
 
 /// The dialog in the state `prepare` leaves it in. The state is built each pass: the stories do not drive it.
 fn scene(ui: &mut Ui, options: &Options, setup: Setup, prepare: impl FnOnce(&mut Env<'_>, &mut DialogState)) -> StoryOutput {
-    let mut keymap = keymap_with(if setup.twin_export { twin_export() } else { Vec::new() });
+    let mut extra = if setup.twin_export { twin_export() } else { Vec::new() };
+    if setup.gesture {
+        extra.extend(gesture());
+    }
+    let mut keymap = keymap_with(extra);
     let mut profiles = Profiles::default();
     let builtins = vec![("Defaults", Overrides::new())];
     if setup.sets {
@@ -218,6 +229,29 @@ fn holds_on(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 fn hold_recording(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     scene(ui, &Options::default(), Setup { holds: Some(true), ..Setup::default() }, |env, state| {
         state.record(env, Target::HoldCell { command: "file.save".into(), old: None });
+    })
+}
+
+/// The options of the Mouse column stories.
+fn click_options() -> Options {
+    Options { clicks: ClickCells::Column, ..Options::default() }
+}
+
+/// The Mouse column ([`ClickCells::Column`]): Save has a click alternate beside its key, and a gesture's click is its
+/// only shortcut.
+#[story(ShortcutsDialog<'static>, covers = [], drive = Drive::Never)]
+fn click_cells(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    scene(ui, &click_options(), Setup { gesture: true, ..Setup::default() }, |env, state| {
+        let click = Click::new(craft_keymap::Mods::ALT, Button::Middle).with_key(Key::K);
+        state.commit(env, &"file.save".into(), None, Binding::new(Trigger::click(click)));
+    })
+}
+
+/// A Mouse cell waiting for a button.
+#[story(ShortcutsDialog<'static>, covers = [], drive = Drive::Never)]
+fn click_recording(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    scene(ui, &click_options(), Setup { gesture: true, ..Setup::default() }, |env, state| {
+        state.record(env, Target::ClickCell { command: "file.save".into(), old: None });
     })
 }
 

@@ -41,6 +41,12 @@ craft_ui::words! {
         hold_explanation: "keyboardShortcuts.holdExplanation" = "Hold down a key that types a character to use its command while the key is down; releasing the key goes back.";
         hold_column: "keyboardShortcuts.holdColumn" = "Hold";
         add_a_hold_shortcut_to_label: template "keyboardShortcuts.addAHoldShortcutToLabel" = "Add a hold shortcut to {label}";
+        // Click shortcuts.
+        click_column: "keyboardShortcuts.clickColumn" = "Mouse";
+        add_a_click_to_label: template "keyboardShortcuts.addAClickToLabel" = "Add a mouse shortcut to {label}";
+        label_press_a_button: template "keyboardShortcuts.labelPressAButton" = "{label}: press a mouse button";
+        press_a_button: "keyboardShortcuts.pressAButton" = "Press a button…";
+        up_to_three_inputs: "keyboardShortcuts.upToThreeInputs" = "Up to 3 inputs";
         not_holdable: template "keyboardShortcuts.notHoldable" = "{chord}: only a key that types a character, alone or with Shift, can be held";
         // Table and detail pane.
         command: "keyboardShortcuts.command" = "Command";

@@ -233,6 +233,22 @@ pub enum CellEdit {
     Pending,
 }
 
+/// Where the table in [`Layout::Table`] edits mouse shortcuts (click bindings, [`craft_keymap::Click`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ClickCells {
+    /// No column of their own: a command's clicks show among its shortcuts and are not recorded here.
+    #[default]
+    None,
+    /// A Mouse column beside the shortcut column, whose cells record a button pressed anywhere in the window with the
+    /// modifiers and one key held (at most three inputs together). A plain primary click goes on to the control under the
+    /// pointer and ends the recording, except in the row of a [`Gesture`](craft_keymap::CommandKind::Gesture), whose
+    /// clicks are its only shortcuts. Keys and clicks are edited separately: the shortcut column records keys, this one
+    /// clicks. Delete or Backspace while recording over a click removes it when it is an alternate (not the command's
+    /// first shortcut).
+    Column,
+}
+
 /// An app's own Show entry.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
@@ -448,6 +464,8 @@ pub struct Options {
     /// [`MAX_BINDINGS`](craft_keymap::keymap::MAX_BINDINGS): the most bindings one command may hold in the dialog; a
     /// further one is refused by the dialog's too-many rule.
     pub bindings_per_command: usize,
+    /// [`ClickCells::None`]: whether the table edits mouse shortcuts in a column of their own.
+    pub clicks: ClickCells,
 }
 
 impl Default for Options {
@@ -486,6 +504,7 @@ impl Default for Options {
             pending_note: None,
             instructions: None,
             bindings_per_command: craft_keymap::keymap::MAX_BINDINGS,
+            clicks: ClickCells::None,
         }
     }
 }
