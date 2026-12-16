@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::fmt::Write;
 
-use super::{GlbWriteOptions, Image, KIND, Limits, Map, Resolver, Result, Scene, Value, Writer, image_format, json, uri_decode_strict};
+use super::{GlbWriteOptions, Image, KIND, Limits, Map, Resolver, Result, Scene, Value, Writer, image_format, json};
 use crate::{Error, malformed, too_large};
 
 /// A glTF JSON document and the sidecars it references. The caller owns filesystem writes.
@@ -30,10 +30,11 @@ pub struct GltfSidecar {
 /// derived from the stem, so duplicate or untrusted source names cannot alias generated files.
 /// Keep all sidecars next to the JSON and retain their names.
 ///
-/// Image bytes already in the scene take precedence. For a referenced image, the resolver is
-/// passed its relative name as stored in the scene. This function performs no I/O. The resolver
-/// is responsible for confining any lookup to the intended source. An unresolved image returns
-/// [`Error::Missing`]. [`Limits::max_data_bytes`] covers the combined binary buffer and images.
+/// Image bytes already in the scene take precedence. For a referenced image, the resolver
+/// receives the relative filename stored in the scene. The glTF reader already decodes URI
+/// escapes, so treat this filename literally and confine any lookup to the intended source.
+/// This function performs no I/O. An unresolved image returns [`Error::Missing`].
+/// [`Limits::max_data_bytes`] covers the combined binary buffer and images.
 pub fn write_gltf(scene: &Scene, limits: &Limits, file_stem: &str, resolve: Resolver<'_>) -> Result<GltfFiles> {
     write_gltf_with_options(scene, limits, file_stem, resolve, &GlbWriteOptions::default())
 }
@@ -76,11 +77,11 @@ impl ExternalFiles<'_, '_> {
     pub(super) fn image(&mut self, image: &Image, writer: &mut Writer, out: &mut Map<String, Value>) -> Result<Option<String>> {
         let bytes: Cow<'_, [u8]> = match (&image.data, &image.uri) {
             (Some(bytes), _) => Cow::Borrowed(bytes),
-            (None, Some(uri)) => {
-                if !relative_image_name(uri) || (uri.contains('%') && !uri_decode_strict(uri).is_some_and(|name| relative_image_name(&name))) {
+            (None, Some(name)) => {
+                if !relative_image_name(name) {
                     return Err(malformed(KIND, "an image reference is not a portable relative path"));
                 }
-                Cow::Owned((self.resolve)(uri).ok_or_else(|| Error::Missing(uri.clone()))?)
+                Cow::Owned((self.resolve)(name).ok_or_else(|| Error::Missing(name.clone()))?)
             }
             (None, None) => return Ok(None),
         };

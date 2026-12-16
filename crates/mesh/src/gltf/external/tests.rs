@@ -1,3 +1,5 @@
+use serde_json::{Value, json};
+
 use super::super::read;
 use super::write_gltf;
 use crate::{Corner, Error, Image, Limits, Material, Mesh, NONE, Part, Scene, TextureRef, no_external};
@@ -63,7 +65,7 @@ fn separate_files_round_trip_parts_materials_uv_sets_and_images() {
     let second = pixel_png([0, 255, 0, 255]);
     let scene = textured_scene(first.clone());
     let limits = Limits::default();
-    let stem = "Scène #1%";
+    let stem = "Scène #1%FF";
     let mut source = |name: &str| {
         assert_eq!(name, "textures/color.png");
         Some(second.clone())
@@ -75,6 +77,7 @@ fn separate_files_round_trip_parts_materials_uv_sets_and_images() {
 
     let mut sidecar = |name: &str| files.sidecars.iter().find(|file| file.name == name).map(|file| file.bytes.clone());
     let reopened = read(&files.json, &limits, &mut sidecar).unwrap();
+    let reexported = write_gltf(&reopened, &limits, stem, &mut sidecar).unwrap();
     assert!(reopened.warnings.is_empty(), "{:?}", reopened.warnings);
     assert_eq!(reopened.meshes[0].parts, scene.meshes[0].parts);
     assert_eq!(reopened.meshes[0].uv_sets, scene.meshes[0].uv_sets);
@@ -85,7 +88,7 @@ fn separate_files_round_trip_parts_materials_uv_sets_and_images() {
         assert!(image.data.is_none());
         let name = image.uri.as_deref().unwrap();
         assert!(name.starts_with(stem) && name.ends_with(".png"));
-        assert_eq!(sidecar(name).unwrap(), expected_bytes);
+        assert_eq!(reexported.sidecars.iter().find(|file| file.name == name).map(|file| file.bytes.as_slice()), Some(expected_bytes.as_slice()));
     }
 }
 
@@ -95,22 +98,28 @@ fn unresolved_and_unconfined_image_references_fail_before_output() {
     let limits = Limits::default();
     assert_eq!(write_gltf(&scene, &limits, "model", &mut no_external), Err(Error::Missing("textures/color.png".into())));
 
-    for name in [
-        "../color.png",
-        "a/%2e%2e/color.png",
-        "file:///color.png",
-        "https://example.invalid/texture.png",
-        "C:color.png",
-        "/color.png",
-        "a\\..\\color.png",
-    ] {
+    let mut unexpected_lookup = |_: &str| panic!("unconfined source reached the resolver");
+    for name in ["../color.png", "file:///color.png", "https://example.invalid/texture.png", "C:color.png", "/color.png", "a\\..\\color.png"] {
         scene.images[1].uri = Some(name.into());
-        let mut source = |_: &str| panic!("unconfined source reached the resolver");
-        assert!(matches!(write_gltf(&scene, &limits, "model", &mut source), Err(Error::Malformed(_))), "{name}");
+        assert!(matches!(write_gltf(&scene, &limits, "model", &mut unexpected_lookup), Err(Error::Malformed(_))), "{name}");
     }
     for stem in ["..", "../model", "C:model", "a\\model", "NUL.model", "trailing."] {
         assert!(matches!(write_gltf(&scene, &limits, stem, &mut no_external), Err(Error::Malformed(_))), "{stem}");
     }
+}
+
+#[test]
+fn encoded_parent_component_is_refused_after_import() {
+    let image = pixel_png([0, 0, 0, 255]);
+    let scene = textured_scene(image.clone());
+    let limits = Limits::default();
+    let files = write_gltf(&scene, &limits, "model", &mut |_: &str| Some(image.clone())).unwrap();
+    let mut document: Value = serde_json::from_slice(&files.json).unwrap();
+    document["images"][0]["uri"] = json!("a/%2e%2e/color.png");
+    let mut sidecar = |name: &str| files.sidecars.iter().find(|file| file.name == name).map(|file| file.bytes.clone());
+    let scene = read(&serde_json::to_vec(&document).unwrap(), &limits, &mut sidecar).unwrap();
+    let mut unexpected_lookup = |_: &str| panic!("unconfined source reached the resolver");
+    assert!(matches!(write_gltf(&scene, &limits, "model", &mut unexpected_lookup), Err(Error::Malformed(_))));
 }
 
 #[test]
