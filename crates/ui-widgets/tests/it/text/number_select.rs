@@ -43,3 +43,32 @@ fn a_click_on_a_select_on_focus_slider_fields_value_selects_it() {
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(value.get(), 36.0, "the typed value replaced the shown one");
 }
+
+/// A press that is held a few frames before it is let go (a hand, not an instant click) still selects the value, so a
+/// number typed next replaces it. A scrubbing field takes the focus while the button is down, and the release it then
+/// gets is no click of the text part, so the whole text stayed unselected and typing went after the old number
+/// ("6" then "-24" read as 6-24 = -18).
+#[trial]
+fn a_press_held_for_a_few_frames_still_selects_the_value() {
+    for (inline, plain, hold) in [(false, false, 5), (true, false, 5), (true, true, 5)] {
+        let value = Rc::new(Cell::new(Some(6.0)));
+        let held = Rc::clone(&value);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            let field = NumberField::new("Level", Bind::bound(&mut now)).range(-96.0..=100.0).step(0.1).unit("dB").plain_edit(plain);
+            let field = if inline { field.look(craft_ui::text::FieldLook::Inline) } else { field.select_on_focus() };
+            field.show(ui);
+            held.set(now);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Level").expect("the field");
+        fixture.press(&field);
+        for _ in 0..hold {
+            fixture.frame(Vec::new());
+        }
+        fixture.release(&field).settle();
+        fixture.type_text("-24");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(value.get(), Some(-24.0), "inline {inline}, plain_edit {plain}: \"-24\" typed after a press held {hold} frames replaces the 6");
+    }
+}
