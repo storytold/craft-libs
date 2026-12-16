@@ -148,7 +148,7 @@ fn a_fitted_tab_sets_the_height_of_the_groups_header() {
         assert!(tab.height() < fixed_tab.height(), "{look:?}: the fitted tab is lower: {tab:?} against {fixed_tab:?}");
         assert!(body < fixed_body, "{look:?}: the body starts higher under the fitted tab: {body} against {fixed_body}");
         let band = body - (tab.bottom() - 10.0);
-        assert!(band >= -0.5 && band <= 0.5, "{look:?}: the header neither overlaps the fitted tab nor leaves an empty band: {band}");
+        assert!((-0.5..=0.5).contains(&band), "{look:?}: the header neither overlaps the fitted tab nor leaves an empty band: {band}");
         let (large_tab, large_body, large_strip) = start(look, true, TextSize::Large);
         assert!(large_tab.height() > tab.height() && large_body > body && large_strip > strip, "{look:?}: larger text gives the header more room");
     }
