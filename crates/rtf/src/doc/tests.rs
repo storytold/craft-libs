@@ -1063,6 +1063,26 @@ fn rtf_import_bookmark_end_after_the_last_par_or_sect_adds_no_block() {
 }
 
 #[test]
+fn rtf_import_bookmark_end_in_a_rule_keeps_the_rule() {
+    // Handwritten RTF. The bookmark covers "one" and its paragraph mark, so its end opens the rule's paragraph.
+    for border in [r"\brdrb\brdrs\brdrw15\brsp20", r"\brdrb"] {
+        let rtf = |end: &str| format!(r"{{\rtf1\ansi {{\*\bkmkstart X}}one\par \pard{border} {end}\par \pard after\par}}");
+        let (with, without) = (rtf(r"{\*\bkmkend X}"), rtf(""));
+        let kinds = |s: &str| {
+            let f = parse(s.as_bytes()).unwrap();
+            f.blocks.iter().filter_map(|b| if let FBlock::Para(p) = b { Some(p.kind) } else { None }).collect::<Vec<_>>()
+        };
+        assert_eq!(kinds(&with), kinds(&without), "{border}");
+        assert_eq!(kinds(&with).get(1), Some(&Kind::Rule), "{border}");
+        let (da, db) = (import(with.as_bytes()).unwrap(), import(without.as_bytes()).unwrap());
+        let (a, b) = (doc_paras(&da), doc_paras(&db));
+        assert_eq!(a[1].props.borders, b[1].props.borders, "{border}");
+        assert_eq!(bookmark_edges(a[0]), [(0, '+', "X")], "{border}");
+        assert_eq!(bookmark_edges(a[1]), [(0, '-', "X")], "{border}");
+    }
+}
+
+#[test]
 fn rtf_import_bookmark_end_closing_a_header_adds_no_paragraph() {
     let (with, without) =
         (r"{\rtf1\ansi {\header {\*\bkmkstart X}Head\par {\*\bkmkend X}}one\par}", r"{\rtf1\ansi {\header {\*\bkmkstart X}Head\par }one\par}");

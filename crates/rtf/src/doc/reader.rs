@@ -520,7 +520,8 @@ impl Reader {
         let read = std::mem::take(&mut self.para);
         let props = self.para_props(&self.st);
         let mut p = Para { inlines: read.inlines, mark_ins: read.mark_ins, mark_del: read.mark_del, ..props };
-        if p.kind == Kind::Normal && p.inlines.is_empty() && self.rule_pending {
+        // Bookmark ends show nothing: an empty paragraph that only closes bookmarks is still a rule.
+        if p.kind == Kind::Normal && p.inlines.iter().all(|i| matches!(i, Inline::AnchorEnd(_))) && self.rule_pending {
             p.kind = Kind::Rule;
         }
         self.rule_pending = false;
