@@ -39,16 +39,26 @@ fn try_buffer(len: usize) -> Result<Vec<u8>> {
 }
 
 /// Expands a 1-bit plane (MSB first, rows padded to bytes) to one byte per
-/// pixel (0 or 1). Errors with [`PsdError::LimitExceeded`] when the plane
-/// size overflows or cannot be allocated.
+/// pixel (0 or 1). Errors with [`PsdError::Invalid`] when `bytes` is shorter
+/// than the packed plane, with [`PsdError::LimitExceeded`] when the plane
+/// size overflows or exceeds [`MAX_DECODED_BYTES`](crate::compression::MAX_DECODED_BYTES),
+/// and with [`PsdError::OutOfMemory`] when it cannot be allocated.
 pub fn unpack_bits(bytes: &[u8], width: usize, height: usize) -> Result<Vec<u8>> {
     unpack_bits_with(bytes, width, height, |bit| bit)
 }
 
 /// Shared 1-bit expansion; `map` turns each bit (0 or 1) into the output byte.
 fn unpack_bits_with(bytes: &[u8], width: usize, height: usize, map: impl Fn(u8) -> u8) -> Result<Vec<u8>> {
-    let len = width.checked_mul(height).ok_or(PsdError::LimitExceeded("plane size overflow"))?;
+    // The output is one byte per declared pixel, eight times the packed input: bound it like
+    // every other decoded plane, and never size it past what the input actually holds.
+    let len = width
+        .checked_mul(height)
+        .filter(|&len| len as u64 <= crate::compression::MAX_DECODED_BYTES)
+        .ok_or(PsdError::LimitExceeded("expanded bitmap plane exceeds MAX_DECODED_BYTES"))?;
     let rb = width.div_ceil(8);
+    if rb.checked_mul(height).is_none_or(|packed| bytes.len() < packed) {
+        return Err(PsdError::invalid("bitmap plane is shorter than its rectangle"));
+    }
     let mut out = try_buffer(len)?;
     for y in 0..height {
         for x in 0..width {
@@ -276,6 +286,11 @@ impl<'a> Layer<'a> {
         if n.checked_mul(cc + 2 + 4).is_none_or(|len| len as u64 > crate::compression::MAX_DECODED_BYTES) {
             return Err(PsdError::LimitExceeded("RGBA output exceeds MAX_DECODED_BYTES"));
         }
+        // A record with a rectangle but no pixel channel would have every plane synthesized from
+        // the rectangle alone: nothing in the file backs that allocation.
+        if n > 0 && (0..cc as i16).chain([CHANNEL_TRANSPARENCY]).all(|id| self.record.channel(id).is_none()) {
+            return Err(PsdError::invalid("layer has no colour or transparency channel"));
+        }
         let mut color = Vec::with_capacity(cc);
         for id in 0..cc as i16 {
             let plane = if self.record.channel(id).is_some() {
@@ -283,14 +298,15 @@ impl<'a> Layer<'a> {
                 if depth == 8 { bytes } else { plane_to_u8(&bytes, depth, w, h)? }
             } else {
                 // A missing channel is no ink in CMYK and neutral (128) for Lab's a and b.
-                vec![
-                    match (mode, id) {
-                        (ColorMode::Cmyk, _) => 255,
-                        (ColorMode::Lab, 1 | 2) => 128,
-                        _ => 0,
-                    };
-                    n
-                ]
+                // `try_buffer` returns an empty buffer, so `resize` writes the fill into every sample.
+                let fill = match (mode, id) {
+                    (ColorMode::Cmyk, _) => 255,
+                    (ColorMode::Lab, 1 | 2) => 128,
+                    _ => 0,
+                };
+                let mut plane = try_buffer(n)?;
+                plane.resize(n, fill);
+                plane
             };
             if plane.len() != n {
                 return Err(PsdError::invalid("channel size mismatch"));
@@ -321,6 +337,16 @@ impl<'a> Layer<'a> {
         Some((|| {
             let rect: Rect = self.record.channel_rect(id);
             let (w, h) = rect.size()?;
+            // The packed source (rows of `depth` bits, so a 1-bit channel is an eighth of a byte a
+            // pixel) and the 8-bit output are live together: refuse before decoding either.
+            let n = w.checked_mul(h).ok_or(PsdError::LimitExceeded("mask size overflow"))?;
+            let total = w
+                .checked_mul(usize::from(self.header.depth))
+                .and_then(|bits| bits.div_ceil(8).checked_mul(h))
+                .and_then(|source| source.checked_add(n));
+            if total.is_none_or(|len| len as u64 > crate::compression::MAX_DECODED_BYTES) {
+                return Err(PsdError::LimitExceeded("mask output exceeds MAX_DECODED_BYTES"));
+            }
             let data = plane_to_u8(&self.channel_bytes(id)?, self.header.depth, w, h)?;
             let default_value = match (self.record.layer_mask(), id) {
                 (Some(m), CHANNEL_REAL_USER_MASK) => m.real.map_or(m.default_color, |r| r.background),
@@ -489,6 +515,67 @@ mod tests {
         let mut file = crate::testgen::small(Version::Psb, crate::Compression::Raw);
         file.layers_mut().push(LayerRecord { rect: Rect::from_xywh(0, 0, 300000, 300000), ..Default::default() });
         assert!(matches!(file.iter_layers().last().unwrap().rgba8(), Err(PsdError::LimitExceeded(_))));
+    }
+
+    /// A layer record with a rectangle but neither colour nor transparency channels is refused
+    /// instead of synthesizing every plane from the rectangle; an empty record still converts.
+    #[test]
+    fn layer_rgba8_refuses_a_record_without_pixel_channels() {
+        let mut file = crate::testgen::small(Version::Psd, crate::Compression::Raw);
+        file.layers_mut().push(LayerRecord { rect: Rect::from_xywh(0, 0, 2, 2), ..Default::default() });
+        file.layers_mut().push(LayerRecord::default());
+        let layers: Vec<_> = file.iter_layers().collect();
+        assert!(matches!(layers[layers.len() - 2].rgba8(), Err(PsdError::Invalid(_))));
+        assert!(layers[layers.len() - 1].rgba8().is_ok_and(|image| image.data.is_empty()));
+    }
+
+    /// A CMYK layer without its black channel converts as if the channel held no ink.
+    #[test]
+    fn missing_cmyk_channel_is_filled_with_no_ink() {
+        let mut file = crate::testgen::merged_only(Version::Psd, ColorMode::Cmyk, 8, crate::Compression::Raw, 2, 1);
+        let channel =
+            |id: i16, samples: &[u8]| crate::layer::ChannelData::encode(id, crate::Compression::Raw, samples, 2, 1, 8, Version::Psd).unwrap();
+        let cmy: Vec<_> = (0..3).map(|id| channel(id, &[255, 64])).collect();
+        let rect = Rect::from_xywh(0, 0, 2, 1);
+        let mut with_k = cmy.clone();
+        with_k.push(channel(3, &[255, 255]));
+        file.layers_mut().push(LayerRecord { rect, channels: cmy, ..Default::default() });
+        file.layers_mut().push(LayerRecord { rect, channels: with_k, ..Default::default() });
+        let layers: Vec<_> = file.iter_layers().collect();
+        let missing = layers[layers.len() - 2].rgba8().unwrap();
+        let no_ink = layers[layers.len() - 1].rgba8().unwrap();
+        assert_eq!(missing.data, no_ink.data);
+        // The first pixel has no ink at all, so it is white, not the black a zero fill gives.
+        assert_eq!(missing.data[..3], [255, 255, 255]);
+    }
+
+    /// A mask whose decoded channel and 8-bit output each fit the decode cap but together do not
+    /// is refused before its channel is decoded.
+    #[test]
+    fn user_mask_counts_its_source_and_output_against_the_decode_cap() {
+        let mut file = crate::testgen::small(Version::Psb, crate::Compression::Raw);
+        let mask = crate::layer::LayerMask::new(Rect::from_xywh(0, 0, 80_000, 60_000), 0, 0);
+        file.layers_mut().push(LayerRecord {
+            rect: Rect::from_xywh(0, 0, 1, 1),
+            channels: vec![crate::layer::ChannelData::new(CHANNEL_USER_MASK, Some(crate::Compression::Raw), Vec::new())],
+            mask: crate::layer::MaskData::Mask(mask),
+            ..Default::default()
+        });
+        let layer = file.iter_layers().last().unwrap();
+        assert!(matches!(layer.user_mask(), Some(Err(PsdError::LimitExceeded(_)))));
+    }
+
+    /// 1-bit expansion is bounded by its packed input and by the decode cap on its 8-bit output.
+    #[test]
+    fn bitmap_expansion_is_bounded_by_its_input_and_the_decode_cap() {
+        // One packed byte cannot stand for a whole plane.
+        assert!(matches!(unpack_bits(&[0xff], 16, 1), Err(PsdError::Invalid(_))));
+        assert!(matches!(plane_to_u8(&[0xff], 1, 8, 2), Err(PsdError::Invalid(_))));
+        // Packed size (2^31 bytes) under the cap, expanded size (2^34 bytes) over it: refused on the
+        // expanded size, before the short input is even looked at.
+        assert!(matches!(unpack_bits(&[0; 16], 1 << 23, 1 << 11), Err(PsdError::LimitExceeded(_))));
+        // Exactly enough input still unpacks.
+        assert_eq!(unpack_bits(&[0b1010_0000, 0b0000_0001], 3, 2).unwrap(), [1, 0, 1, 0, 0, 0]);
     }
 
     #[test]
