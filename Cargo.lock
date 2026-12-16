@@ -1784,6 +1784,7 @@ dependencies = [
  "craft-figma-rest",
  "craft-file-formats",
  "craft-file-import",
+ "craft-fill-blend",
  "craft-flags",
  "craft-flow",
  "craft-font-catalog",
@@ -1819,6 +1820,7 @@ dependencies = [
  "craft-image-codecs",
  "craft-imaging",
  "craft-indd",
+ "craft-insv",
  "craft-ipc",
  "craft-ipp",
  "craft-java-class",
@@ -2806,6 +2808,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-fill-blend"
+version = "0.1.0"
+
+[[package]]
 name = "craft-flags"
 version = "0.1.0"
 dependencies = [
@@ -2829,6 +2835,7 @@ name = "craft-font-catalog"
 version = "0.1.0"
 dependencies = [
  "craft-font-os-windows",
+ "encoding_rs",
  "fontique",
  "harfrust 0.13.3",
  "kurbo",
@@ -3132,6 +3139,7 @@ dependencies = [
  "brotli 9.1.1",
  "brotli-decompressor 6.3.1",
  "chrono",
+ "craft-testkit",
  "fixed_decimal",
  "icu_calendar",
  "icu_collator",
@@ -3150,6 +3158,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "sys-locale",
  "unicode-bidi",
+ "wasmi",
  "windows-registry",
  "writeable",
 ]
@@ -3255,6 +3264,13 @@ name = "craft-indd"
 version = "0.1.0"
 dependencies = [
  "indd",
+]
+
+[[package]]
+name = "craft-insv"
+version = "0.1.0"
+dependencies = [
+ "rayon",
 ]
 
 [[package]]
@@ -3969,7 +3985,6 @@ dependencies = [
  "wasm-bindgen-futures",
  "wasm-bindgen-test",
  "web-sys",
- "web-time",
  "winapi-util",
  "windows",
  "wl-clipboard-rs",
@@ -4603,6 +4618,7 @@ dependencies = [
  "craft-behavior",
  "craft-font-manager",
  "craft-host",
+ "craft-i18n",
  "craft-keymap",
  "craft-theme",
  "craft-ui",

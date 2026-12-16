@@ -6,7 +6,7 @@ use craft_behavior::{EditEvent, EditEvents};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, EditResponse, Entry, Props as _, Remember, Show as _, ShowContainer as _};
 use craft_ui::form::{Field, FieldGroup, SliderField, SliderFieldLayout, SliderFieldOutput};
-use craft_ui::layout_components::Stack;
+use craft_ui::layout_components::{Row, Stack};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::UnitKind;
 use craft_ui::runtime::env::{Env, Label, WheelScope, with_env};
@@ -102,10 +102,10 @@ impl BlendingOp {
 ///
 /// - General Blending: Blend Mode (a `Select` over `input.blend_modes`; the mode under the pointer in its open list is
 ///   proposed, as the keys' lead is), Opacity 0..=100 %.
-/// - Advanced Blending: Fill Opacity 0..=100 %; "Channels:" with one check per name in `input.channel_names`
-///   (checked: the channel blends); Knockout (None, Shallow, Deep); the five checks in Photoshop's order (Blend
-///   Interior Effects as Group, Blend Clipped Layers as Group, Transparency Shapes Layer, Layer Mask Hides Effects,
-///   Vector Mask Hides Effects).
+/// - Advanced Blending: Fill Opacity 0..=100 %; "Channels:" with one check per name in `input.channel_names`, side
+///   by side with each name after its box (checked: the channel blends); Knockout (None, Shallow, Deep); the five
+///   checks in Photoshop's order (Blend Interior Effects as Group, Blend Clipped Layers as Group, Transparency Shapes
+///   Layer, Layer Mask Hides Effects, Vector Mask Hides Effects).
 /// - Blend If (hidden with no entries): the "Blend If:" select ([`blend_if_entry_label`] names the entries), then
 ///   for This Layer and Underlying Layer a [`BlendIfBar`] with its readout.
 ///
@@ -155,10 +155,14 @@ pub(super) fn blending_page(ui: &mut Ui, input: &BlendingInput<'_>) -> BlendingO
                 let mut channels = b.channels.clone();
                 channels.resize(of, true);
                 Field::new(words.channels.clone()).show(ui, |ui, _| {
-                    for (index, name) in input.channel_names.iter().enumerate() {
-                        let edit = Checkbox::new(Bind::given(channels[index])).label(name.clone()).show(ui);
-                        push(style_edit(&edit, style, |v: &bool| StyleOp::Blending(BlendingOp::Channel { index, of, on: *v })));
-                    }
+                    // The checks stand side by side in a row, so each shows its channel's name after its box; one the
+                    // field's body held directly would be named by "Channels:" and show no name of its own.
+                    Row::new().show(ui, |ui, _| {
+                        for (index, name) in input.channel_names.iter().enumerate() {
+                            let edit = Checkbox::new(Bind::given(channels[index])).label(name.clone()).show(ui);
+                            push(style_edit(&edit, style, |v: &bool| StyleOp::Blending(BlendingOp::Channel { index, of, on: *v })));
+                        }
+                    });
                 });
                 let knockouts = [
                     Entry::new(Knockout::None, words.knockout_none.clone()),

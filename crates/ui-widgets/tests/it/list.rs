@@ -3484,45 +3484,6 @@ fn a_disabled_section_heading_offers_no_expand_or_collapse() {
     }
 }
 
-/// A label too long for its row is cut in the middle under `elide_middle`, keeping its start and its end, and at its
-/// end otherwise; either way the shown text fits the row.
-#[trial]
-fn a_long_label_is_cut_in_the_middle_under_elide_middle_and_at_the_end_otherwise() {
-    const NAME: &str = "Start of a layer name that runs on far past the width of its row to its final end";
-    let shown = |middle: bool| {
-        let held = Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
-        let list = held.clone();
-        let mut fixture = Fixture::new(move |ui| {
-            let keys = [0_usize];
-            let source = keyed(&keys, |key: &usize| *key);
-            // The default case leaves the option unset, so it checks `ListRow::new`'s own default.
-            let row = || if middle { ListRow::new(NAME).elide_middle(true) } else { ListRow::new(NAME) };
-            let out = List::new("Layers").show_items(ui, &source, &mut |_, _| row());
-            list.set(out.response.rect);
-        });
-        fixture.room(Vec2::new(200.0, 100.0));
-        fixture.settle();
-        let text = fixture
-            .frame_shapes()
-            .iter()
-            .find_map(|shape| match shape {
-                egui::Shape::Text(text) if text.galley.job.text.starts_with("Start") => Some(text.clone()),
-                _ => None,
-            })
-            .expect("the label paints");
-        (text.galley.job.text.clone(), text.visual_bounding_rect(), held.get())
-    };
-    let (middle, rect, list) = shown(true);
-    assert!(list.contains_rect(rect), "the cut label fits the row: {rect:?} in {list:?}");
-    assert!(middle.contains('\u{2026}'), "the cut shows an ellipsis: {middle:?}");
-    assert!(middle.starts_with("Start"), "the cut keeps the name's start: {middle:?}");
-    assert!(middle.ends_with("end"), "the cut keeps the name's end: {middle:?}");
-    assert!(middle.chars().count() < NAME.chars().count(), "the cut is shorter than the name: {middle:?}");
-    let (end, rect, list) = shown(false);
-    assert!(list.contains_rect(rect), "the cut label fits the row: {rect:?} in {list:?}");
-    assert!(end.starts_with("Start") && end.ends_with('\u{2026}'), "a row cuts its label at the end by default: {end:?}");
-}
-
 /// A job card stands its bar between its name and its status, where a plain progress row keeps the status right under
 /// the name and the bar under both.
 #[trial]
@@ -4107,4 +4068,128 @@ fn an_on_trailing_part_rests_in_full_ink_beside_a_faint_action() {
     let (lock, action) = (tints(lock), tints(action));
     assert!(!action.is_empty() && action.iter().all(|tint| *tint == faint), "the action rests in text.faint {faint:?}: {action:?}");
     assert!(!lock.is_empty() && lock.iter().all(|tint| *tint == normal), "the on lock rests in text.normal {normal:?}: {lock:?}");
+}
+
+/// A label too long for its row is cut in the middle under `elide_middle`, keeping its start and its end, and at its
+/// end otherwise; either way the shown text fits the row.
+#[trial]
+fn a_long_label_is_cut_in_the_middle_under_elide_middle_and_at_the_end_otherwise() {
+    const NAME: &str = "Start of a layer name that runs on far past the width of its row to its final end";
+    let shown = |middle: bool| {
+        let held = Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
+        let list = held.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize];
+            let source = keyed(&keys, |key: &usize| *key);
+            // The default case leaves the option unset, so it checks `ListRow::new`'s own default.
+            let row = || if middle { ListRow::new(NAME).elide_middle(true) } else { ListRow::new(NAME) };
+            let out = List::new("Layers").show_items(ui, &source, &mut |_, _| row());
+            list.set(out.response.rect);
+        });
+        fixture.room(Vec2::new(200.0, 100.0));
+        fixture.settle();
+        let text = fixture
+            .frame_shapes()
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Text(text) if text.galley.job.text.starts_with("Start") => Some(text.clone()),
+                _ => None,
+            })
+            .expect("the label paints");
+        (text.galley.job.text.clone(), text.visual_bounding_rect(), held.get())
+    };
+    let (middle, rect, list) = shown(true);
+    assert!(list.contains_rect(rect), "the cut label fits the row: {rect:?} in {list:?}");
+    assert!(middle.contains('\u{2026}'), "the cut shows an ellipsis: {middle:?}");
+    assert!(middle.starts_with("Start"), "the cut keeps the name's start: {middle:?}");
+    assert!(middle.ends_with("end"), "the cut keeps the name's end: {middle:?}");
+    assert!(middle.chars().count() < NAME.chars().count(), "the cut is shorter than the name: {middle:?}");
+    let (end, rect, list) = shown(false);
+    assert!(list.contains_rect(rect), "the cut label fits the row: {rect:?} in {list:?}");
+    assert!(end.starts_with("Start") && end.ends_with('\u{2026}'), "a row cuts its label at the end by default: {end:?}");
+}
+
+/// How many row heights wide the cells of `flowing_rows` are.
+const FLOW_ASPECT: f32 = 8.0;
+
+/// The rects of the 21 rows of a list whose rows flow into columns of cells `FLOW_ASPECT` rows wide, in `room`, and
+/// the rig.
+fn flowing_rows(room: Vec2) -> (Fixture, Vec<egui::Rect>) {
+    let (fixture, rects) = flowing_rows_of(room, None, &[]);
+    (fixture, rects.into_iter().map(|rect| rect.expect("every row has a node")).collect())
+}
+
+/// As `flowing_rows`, with the list capped at `max_rows` and the rows at `sections` section headings; a row the list
+/// does not build has no rect.
+fn flowing_rows_of(room: Vec2, max_rows: Option<u16>, sections: &'static [usize]) -> (Fixture, Vec<Option<egui::Rect>>) {
+    use craft_behavior::{DisplayOrder, ItemSource};
+    use std::borrow::Cow;
+    /// 21 flat rows, the ones at `sections` section headings at depth 0 with no children.
+    struct Rows(&'static [usize]);
+    impl DisplayOrder<usize> for Rows {
+        fn len(&self) -> usize {
+            21
+        }
+        fn key(&self, at: usize) -> usize {
+            at
+        }
+        fn is_section(&self, at: usize) -> bool {
+            self.0.contains(&at)
+        }
+        fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+            Some(Cow::Owned(format!("Preset {at}")))
+        }
+    }
+    impl ItemSource<usize> for Rows {}
+    let mut fixture = Fixture::new(move |ui| {
+        let list = List::new("Presets").flow_columns(FLOW_ASPECT);
+        let list = match max_rows {
+            Some(rows) => list.max_rows(rows),
+            None => list,
+        };
+        list.show_items(ui, &Rows(sections), &mut |key, _| ListRow::new(format!("Preset {key}")));
+    });
+    fixture.room(room).settle();
+    let rects = (0..21).map(|key| fixture.by_label(&format!("Preset {key}")).map(|node| node.rect)).collect();
+    (fixture, rects)
+}
+
+/// Narrower than two cells the rows stack across the width; wider, they keep the cell width and fill a column top to
+/// bottom before the next, and Right takes the keyboard focus to the same row of the next column.
+#[trial]
+fn rows_that_flow_into_columns_keep_the_cell_width_and_take_the_focus_across() {
+    use egui::{Key, Modifiers};
+    let (_, narrow) = flowing_rows(Vec2::new(300.0, 900.0));
+    assert!(
+        narrow[0].width() > FLOW_ASPECT * narrow[0].height() && narrow[1].top() > narrow[0].top(),
+        "one column across the width: {:?}",
+        narrow[0]
+    );
+
+    let (mut fixture, wide) = flowing_rows(Vec2::new(600.0, 200.0));
+    let (first, second) = (wide[0], wide[1]);
+    assert!(first.width() < 300.0 && second.left() == first.left() && second.top() > first.top(), "row 2 sits under row 1: {second:?}");
+    let next = (1..21).find(|&at| wide[at].top() == first.top()).expect("a second column");
+    assert!(wide[next].left() > first.right() && (1..next).all(|at| wide[at].left() == first.left()), "the first column fills first");
+
+    fixture.click(&fixture.by_label("Preset 0").expect("the first row")).settle();
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    let focused = craft_ui::testing::access::focused_key(fixture.tree());
+    let target = fixture.by_label(&format!("Preset {next}")).expect("the row beside");
+    assert_eq!(focused, target.node, "Right moves the focus to the row beside in the next column");
+}
+
+/// A list capped at five rows flows into columns of five however tall its room, and a flat list with section headings
+/// keeps its rows stacked across the width.
+#[trial]
+fn flowing_rows_follow_the_row_cap_and_sections_keep_one_column() {
+    let (_, capped) = flowing_rows_of(Vec2::new(1000.0, 900.0), Some(5), &[]);
+    let first = capped[0].expect("the first row");
+    let next = (1..21).find(|&at| capped[at].is_some_and(|rect| rect.top() == first.top())).expect("a second column under the cap");
+    assert!(capped[next].is_some_and(|rect| rect.left() > first.right()), "the second column sits right of the first: {:?}", capped[next]);
+
+    let (_, sectioned) = flowing_rows_of(Vec2::new(600.0, 200.0), None, &[0, 11]);
+    let sectioned: Vec<egui::Rect> = sectioned.into_iter().flatten().collect();
+    assert!(sectioned[0].width() > 300.0 && sectioned[1].top() > sectioned[0].top(), "one column across the width: {:?}", sectioned[0]);
+    assert!(sectioned.iter().all(|rect| rect.left() == sectioned[0].left()), "no row moves to a second column");
 }

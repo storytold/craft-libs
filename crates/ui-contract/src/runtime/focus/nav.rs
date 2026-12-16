@@ -456,15 +456,21 @@ impl State {
         let trap = trap_of_focus.or_else(|| self.trap_of(current.as_ref()));
         let in_dialog = trap.and_then(|id| self.last_scopes.get(&id)).is_some_and(|scope| scope.policy.kind == ScopeKind::Dialog);
         let fields = in_dialog && dialog_tab == TabReach::Fields;
+        // An app's own modal area (`egui::Modal`) opens no runtime trap, but egui takes no input behind its layer: with
+        // no runtime trap open and the focus not behind that layer, Tab goes round the stops in it and above it.
+        let behind = |rec: &StopRec| self.behind_modal.contains(&rec.stop.root);
+        let modal = trap.is_none() && !self.behind_modal.is_empty() && !current.as_ref().is_some_and(behind);
         let mut entries = self.entries(trap, all_controls && !fields);
         // A layer playing its exit takes no focus (`exiting`): an Escape that closed a menu leaves it no Tab entry for the
         // fade's frames, so the next Tab does not land in it and have the closed menu hand the focus back to its opener.
         entries.retain(|entry| {
-            let scope = entry.arrival().scope;
+            let arrival = entry.arrival();
+            let scope = arrival.scope;
             self.anchored_layer(scope).is_none()
                 && !self.exiting(scope)
                 && exits.is_none_or(|menu| !self.within(scope, menu))
-                && (!fields || entry.arrival().stop.text)
+                && (!fields || arrival.stop.text)
+                && !(modal && behind(arrival))
         });
         // The opener a `tab_exits` menu hands Tab to is no entry itself where only some stops are (a non-text opener in a
         // dialog that tabs through fields): it keeps its place in the order, so Tab takes the entry after that place and
@@ -990,6 +996,7 @@ pub(super) fn begin(state: &mut State, input: BeginIn) -> (Vec<Act>, Vec<String>
     state.rotate();
     state.frame = input.frame;
     state.focus_now = input.focused;
+    state.behind_modal = input.behind_modal;
     state.tab_all_controls = input.tab_all_controls;
     state.dialog_tab = input.dialog_tab;
     state.dialog_focus = input.dialog_focus;

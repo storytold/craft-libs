@@ -77,6 +77,7 @@ craft_ui::words! {
         fill_help_content_aware_text: "cropBar.fillHelpContentAwareText" = "Sample content from part of the image and use it to fill a small area";
         /// The perspective bar's Show Grid check box.
         show_grid: "cropBar.showGrid" = "Show Grid";
+        show_grid_tip: "cropBar.showGridTip" = "Show a grid over the crop area";
         commit: "cropBar.commit" = "Commit current crop operation";
         cancel: "cropBar.cancel" = "Cancel current crop operation";
     }
