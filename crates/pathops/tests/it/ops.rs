@@ -751,9 +751,16 @@ fn smooth_rounds_corners() {
 /// with fewer anchors at maximum smoothing.
 #[test]
 fn smooth_level_rounds_rectangles_and_curves_polygons() {
+    use kurbo::ParamCurveNearest;
+
     let r = rect(0.0, 0.0, 100.0, 50.0);
     assert_eq!(smooth_level(&r, 0.0), r);
-    assert_ne!(smooth_level(&r, 1.0), r);
+    let low = smooth_level(&r, 1.0);
+    let outline = &low.subpaths[0];
+    assert!(
+        r.subpaths[0].anchors.iter().any(|a| (0..outline.segment_count()).all(|i| outline.segment(i).nearest(a.p, 1e-9).distance_sq > 1e-12)),
+        "level 1 rounds the outline away from an original corner"
+    );
     let round = smooth_level(&r, 100.0);
     assert!(round.subpaths.len() == 1 && round.subpaths[0].closed, "{round:?}");
     assert!(round.subpaths[0].anchors.iter().all(|a| a.kind == AnchorKind::Smooth), "no corner left: {round:?}");
@@ -836,6 +843,17 @@ fn smoothing_a_selected_zero_length_subpath_keeps_its_anchors() {
 }
 
 #[test]
+fn smoothing_a_wrapped_coincident_run_preserves_the_original_start_identity() {
+    let points = [Point::ZERO, Point::ZERO, Point::new(60.0, 0.0), Point::new(30.0, 40.0), Point::ZERO];
+    let path = PathData::single(SubPath::polyline(&points, true));
+    let picked = [(0, 4), (0, 0)].into_iter().collect();
+    let smoothed = smooth_part(&path, &picked, 75.0);
+    assert_eq!(smoothed.path, path);
+    assert_eq!(smoothed.segments, picked);
+    assert_eq!(smoothed.anchors, (0..points.len()).map(|i| ((0, i), (0, i))).collect());
+}
+
+#[test]
 fn smoothing_a_standalone_coincident_pair_keeps_its_selected_segment() {
     let path = PathData::single(SubPath::polyline(&[Point::new(5.0, 5.0); 2], false));
     let picked = [(0, 0), (0, 1), (1, 0)].into_iter().collect();
@@ -891,6 +909,10 @@ fn smooth_level_0_keeps_a_closed_paths_start_corner_within_tolerance() {
     let s = smooth_level(&p, 0.0);
     let moved = one_way_distance(&p, &s).max(one_way_distance(&s, &p));
     assert!(moved <= limit, "level 0 moved the path by {moved} pt, more than {limit} pt: {:?}", s.subpaths[0].anchors[0]);
+    let picked = (0..p.subpaths[0].segment_count()).map(|i| (0, i)).collect();
+    for level in [0.0, 8.0, 48.0, 100.0] {
+        assert_eq!(smooth_part(&p, &picked, level), smooth_level_with_origin(&p, level), "closed seam at level {level}");
+    }
 }
 
 /// Twice the area `sp` encloses, from 16 points along each segment: positive when it runs

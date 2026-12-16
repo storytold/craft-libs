@@ -931,8 +931,8 @@ fn gaussian_taps(spread: f64) -> Vec<f64> {
 /// with that offset mirrored, its sign turned, past each end, so points near an end are smoothed as
 /// fully as any other while the ends stay where they are. The `k`-th half-wave of the offset along
 /// the run keeps `exp(-(k π flow)² / 2)` of its height: one bend that spans the whole run is `k = 1`.
-/// The smoothing runs on an even grid ([`flow_steps`]), so its work does not grow with the number of
-/// samples. → (the smoothed samples, the directions the smoothed run leaves its first point and
+/// The smoothing runs on an even grid ([`flow_steps`]). Short runs evaluate only the grid cells
+/// needed for their samples and end directions. → (the smoothed samples, the directions the smoothed run leaves its first point and
 /// arrives at its last point along). Short or zero-length runs come back as they are, with no
 /// directions. Nonfinite results give `None`.
 fn flow_open(pts: &[Point], flow: f64) -> Option<(Vec<Point>, [Option<Vec2>; 2])> {
@@ -946,6 +946,9 @@ fn flow_open(pts: &[Point], flow: f64) -> Option<(Vec<Point>, [Option<Vec2>; 2])
     }
     let chord = (b - a) / total;
     let offset: Vec<Vec2> = pts.iter().zip(&s).map(|(&p, &si)| p - (a + chord * si)).collect();
+    if offset.iter().all(|v| v.hypot() <= 4.0 * f64::EPSILON * total) {
+        return Some((pts.to_vec(), [unit(chord); 2]));
+    }
     let integral = running_integral(&s, &offset)?;
     let m = flow_steps(flow);
     let h = total / m as f64;
@@ -953,38 +956,42 @@ fn flow_open(pts: &[Point], flow: f64) -> Option<(Vec<Point>, [Option<Vec2>; 2])
         return None;
     }
     // The mean offset over each grid step, 0 at the ends.
-    let mean: Vec<Vec2> = (0..=m)
-        .map(|k| {
-            if k == 0 || k == m {
-                return Vec2::ZERO;
-            }
-            let x = k as f64 * h;
-            (integral_to(&s, &offset, &integral, x + 0.5 * h) - integral_to(&s, &offset, &integral, x - 0.5 * h)) / h
-        })
-        .collect();
-    if mean.iter().any(|v| !v.is_finite()) {
+    let mean_at = |k: usize| {
+        if k == 0 || k == m {
+            return Vec2::ZERO;
+        }
+        let x = k as f64 * h;
+        (integral_to(&s, &offset, &integral, x + 0.5 * h) - integral_to(&s, &offset, &integral, x - 0.5 * h)) / h
+    };
+    // Each sample needs at most two cells and the end directions need at most six.
+    let needed = pts.len().saturating_mul(2).saturating_add(6);
+    let taps = gaussian_taps(flow * m as f64);
+    let means: Vec<Vec2> = if needed.saturating_mul(2 * taps.len()) >= m { (0..=m).map(mean_at).collect() } else { Vec::new() };
+    if means.iter().any(|v| !v.is_finite()) {
         return None;
     }
+    let mean = |k| means.get(k).copied().unwrap_or_else(|| mean_at(k));
     // The offset mirrored with its sign turned past each end, repeating every two lengths.
     let period = 2 * m as i64;
     let mirrored = |j: i64| -> Vec2 {
         let r = j.rem_euclid(period) as usize;
-        if r <= m { mean.get(r).copied().unwrap_or(Vec2::ZERO) } else { -mean.get(2 * m - r).copied().unwrap_or(Vec2::ZERO) }
+        if r <= m { mean(r) } else { -mean(2 * m - r) }
     };
-    let taps = gaussian_taps(flow * m as f64);
-    let smoothed: Vec<Vec2> = (0..=m as i64)
-        .map(|k| {
-            let mut acc = mirrored(k) * taps.first().copied().unwrap_or(1.0);
-            for (t, &w) in taps.iter().enumerate().skip(1) {
-                acc += (mirrored(k - t as i64) + mirrored(k + t as i64)) * w;
-            }
-            acc
-        })
-        .collect();
+    let smooth_at = |k: usize| {
+        #[cfg(test)]
+        tests::count_flow_cells();
+        let k = k as i64;
+        let mut acc = mirrored(k) * taps.first().copied().unwrap_or(1.0);
+        for (t, &w) in taps.iter().enumerate().skip(1) {
+            acc += (mirrored(k - t as i64) + mirrored(k + t as i64)) * w;
+        }
+        acc
+    };
+    let smoothed: Vec<Vec2> = if needed >= m { (0..=m).map(smooth_at).collect() } else { Vec::new() };
     if smoothed.iter().any(|v| !v.is_finite()) {
         return None;
     }
-    let at = |k: usize| smoothed.get(k).copied().unwrap_or(Vec2::ZERO);
+    let at = |k| smoothed.get(k).copied().unwrap_or_else(|| smooth_at(k));
     let mut out: Vec<Point> = s
         .iter()
         .map(|&si| {
@@ -1337,9 +1344,9 @@ pub fn simplify_part(path: &PathData, segments: &BTreeSet<(usize, usize)>, opts:
 
 /// Object › Path › Smooth at slider level `level` ([`smooth_level`]) on only the `segments`
 /// (subpath, segment) of `path`, as [`simplify_part`] refits them: each run of consecutive segments
-/// among them is smoothed on its own with its two end anchors held, and the refit leaves and
-/// arrives at them along the segments outside the run, so the path stays smooth where it joins
-/// them. A subpath whose every segment is in `segments` is smoothed whole, its open ends included.
+/// among them is smoothed on its own with its two end anchors held. The refit retains the selected
+/// run's endpoint tangent constraints, so an existing smooth join can stay smooth and an existing
+/// corner can stay a corner. A subpath whose every segment is in `segments` is smoothed whole.
 /// Above level 0 a run's refit can have more segments than the run had, as in [`smooth_level`].
 /// If the tolerance is zero, the path and its valid selected segments are returned unchanged.
 pub fn smooth_part(path: &PathData, segments: &BTreeSet<(usize, usize)>, level: f64) -> SimplifiedPart {
@@ -1370,7 +1377,10 @@ fn refit_picked(path: &PathData, segments: &BTreeSet<(usize, usize)>, opts: &Sim
         } else if !picked.contains(&false) {
             let fitted = simplify_subpath_with_origin(sp, opts, flow)
                 .or_else(|| smoothing.map(|_| (sp.clone(), (0..sp.anchors.len()).map(|i| (i, i)).collect())));
-            if let Some((s, kept)) = fitted {
+            if let Some((mut s, kept)) = fitted {
+                if smoothing.is_some() && s != *sp {
+                    smooth_seam(&mut s, sp, opts.tolerance);
+                }
                 anchors.extend(kept.into_iter().map(|(ai, i)| ((si, ai), (ni, i))));
                 runs.extend((0..s.segment_count()).map(|i| (ni, i)));
                 subpaths.push(s);
@@ -1414,7 +1424,6 @@ fn simplify_runs(sp: &SubPath, picked: &[bool], opts: &SimplifyOptions, flow: f6
         let run: Vec<Seg> = (k..k + len).map(|i| (start + i) % n).map(|i| Seg { c: sp.segment(i), line: sp.segment_is_line(i) }).collect();
         let end = (start + k + len) % m;
         let fitted = simplify_run_with_origin(&run, opts, MAX_RUN_SAMPLES, None, flow, true);
-        let flow_failed = fitted.is_none();
         let (fitted, origin) = fitted.unwrap_or_default();
         let keep_original = fitted.is_empty() || flow == 0.0 && !opts.straight_lines && fitted.len() > run.len();
         let first = anchors.len() - 1;
@@ -1445,7 +1454,7 @@ fn simplify_runs(sp: &SubPath, picked: &[bool], opts: &SimplifyOptions, flow: f6
             && let Some(i) = (k + 1..k + len).find(|&i| (start + i) % m == 0)
         {
             // The run that held the old first anchor.
-            start_run = Some((segs.clone(), flow_failed.then_some(first + (i - k))));
+            start_run = Some((segs.clone(), keep_original.then_some(first + (i - k))));
         }
         runs.extend(segs);
         let end_seg = fitted.last().filter(|_| !keep_original);
@@ -1476,7 +1485,7 @@ fn simplify_runs(sp: &SubPath, picked: &[bool], opts: &SimplifyOptions, flow: f6
     // segments alone, so no other segment changes), with the runs and anchors kept renumbered.
     let Some((within, original_start)) = start_run else { return (SubPath::new(anchors, sp.closed), runs, kept) };
     let (out, cut, first) = if let Some(first) = original_start {
-        // The flow fallback copied the old start, so its index is known even for nonfinite points.
+        // The fallback copied the old start, so its index is known even for coincident or nonfinite points.
         anchors.rotate_left(first);
         (SubPath::new(anchors, sp.closed), None, first)
     } else {
@@ -2194,6 +2203,32 @@ fn end_point(sp: &SubPath, last: bool) -> Option<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        static FLOW_CELLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    pub(super) fn count_flow_cells() {
+        FLOW_CELLS.set(FLOW_CELLS.get() + 1);
+    }
+
+    #[test]
+    fn low_flow_only_visits_the_grid_cells_needed_by_a_short_open_run() {
+        let flow = smooth_flow(1.0);
+        let points = [Point::ZERO, Point::new(40.0, 1.0), Point::new(80.0, 0.0)];
+        FLOW_CELLS.set(0);
+        let (out, _) = flow_open(&points, flow).unwrap();
+        assert!(out[1].y < points[1].y, "the bend is still smoothed");
+        let visited = FLOW_CELLS.get();
+        assert!(visited <= 2 * points.len() + 6, "visited {visited} cells for {} samples", points.len());
+
+        let straight = [points[0], points[0].lerp(points[2], 0.25), points[2]];
+        FLOW_CELLS.set(0);
+        let (out, directions) = flow_open(&straight, flow).unwrap();
+        assert_eq!(out, straight);
+        assert_eq!(directions, [Some(Vec2::new(1.0, 0.0)); 2]);
+        assert_eq!(FLOW_CELLS.get(), 0);
+    }
 
     #[test]
     fn subcell_smooth_level_keeps_repeated_square_samples() {
