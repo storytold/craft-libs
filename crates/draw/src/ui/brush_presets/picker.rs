@@ -94,7 +94,7 @@ impl<K> BrushPick<K> {
 
 /// A section of the gear menu, in the menu's order. The app's rows ([`BrushPresetPicker::gear_rows`]) follow the
 /// picker's own rows of each section.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum GearSection {
     /// New Brush Preset….
@@ -105,6 +105,8 @@ pub enum GearSection {
     Parts,
     /// Show Search Bar and Show Recent Brushes.
     View,
+    /// Before Import Brushes…, so an app row can come ahead of it.
+    LibraryStart,
     /// Import Brushes… (with [`BrushPresetPicker::import`]).
     Library,
     /// After the last section, set off by a divider.
@@ -831,6 +833,7 @@ fn tools_view<K: Value + Eq + Hash + MemoProps>(props: &mut ToolsProps<'_, K>, u
             }
             app_rows(ui, GearSection::View);
             Divider::horizontal().show(ui);
+            app_rows(ui, GearSection::LibraryStart);
             if import && MenuItem::new(words.menu_import.clone()).show(ui).ran {
                 picks.push(BrushPick::Import);
             }
@@ -880,7 +883,16 @@ fn escape_revert<K>(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::BrushPickerState;
+    use super::GearSection;
     use craft_ui::testing::trial;
+
+    /// The app's rows of the library block can come before Import Brushes… and after it.
+    #[trial]
+    fn the_library_start_section_comes_before_the_library_section() {
+        assert!(GearSection::View < GearSection::LibraryStart);
+        assert!(GearSection::LibraryStart < GearSection::Library);
+        assert!(GearSection::Library < GearSection::End);
+    }
 
     /// While the pointer is on the recent row the row keeps its order; once the hold ends, every preset picked
     /// during it goes to the front in the order it was picked.
