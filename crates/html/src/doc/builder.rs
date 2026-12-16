@@ -739,8 +739,8 @@ impl<'r> Builder<'r> {
         let Some(mut p) = self.para.take() else { return };
         let (lead, tail) = (std::mem::take(&mut self.pre_lead), std::mem::take(&mut self.pre_tail));
         if p.kind != Kind::Code {
-            // Pre-line has already handled its line starts. Keep the breaks themselves,
-            // and remove just the final collapsed space of the last line.
+            // Pre-line has already handled its line starts. Remove just the final collapsed
+            // space of the last line and then one final break, which adds no line in CSS.
             let trim = |mode| -> &'static [char] {
                 match mode {
                     WhiteSpace::Normal => &[' ', '\t', '\r', '\n'],
@@ -750,6 +750,14 @@ impl<'r> Builder<'r> {
             };
             if tail == WhiteSpace::PreLine {
                 trim_collapsed_space(&mut p);
+                if let Some(Inline::Text(text, _)) = p.inlines.last_mut()
+                    && text.ends_with('\n')
+                {
+                    text.pop();
+                    if text.is_empty() {
+                        p.inlines.pop();
+                    }
+                }
             }
             p.trim_with(trim(lead), trim(tail));
             if p.text().trim().is_empty() {

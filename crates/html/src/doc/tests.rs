@@ -2768,3 +2768,18 @@ fn css_pre_line_collapses_spaces_preserves_newlines_and_trims_lines() {
     let f = parse("<p style='white-space:pre-wrap'>  A   B\n  C  </p><p style='white-space:pre-line'>  A   B\n  C  </p><p>  A   B\n  C  </p>");
     assert_eq!(texts(&f), ["NormalNone:  A   B\n  C  ", "NormalNone:A B\nC", "NormalNone:A B C"]);
 }
+
+#[test]
+fn css_pre_line_drops_only_the_final_line_break_of_a_block() {
+    let f = parse("<div style='white-space:pre-line'>Alpha  \n  </div>");
+    assert_eq!(texts(&f), ["NormalNone:Alpha"]);
+
+    let f = parse("<p style='white-space:pre-line'>Alpha  <br></p>");
+    assert_eq!(texts(&f), ["NormalNone:Alpha"]);
+
+    let f = parse("<p style='white-space:pre-line'>Alpha<b><br></b></p>");
+    assert_eq!(texts(&f), ["NormalNone:Alpha"]);
+
+    let f = parse("<p style='white-space:pre-line'>\nA\n\n</p>");
+    assert_eq!(texts(&f), ["NormalNone:\nA\n"]);
+}
