@@ -56,6 +56,29 @@ No implementation links were followed.
    integration used the declarations and regression expectations, including
    the public limits in the [crate README](../README.md#graph-fixed-caps).
 
+## Classification of the observation log
+
+The [clean-room standard](https://github.com/storytold/craft-contrib/blob/main/standards/clean-room.md)
+§1.4 permits a separate tool process to check output. The
+[format process](../../../docs/clean-room.md) calls for a per-run record
+of black-box observations. That is the basis for retaining
+`graph-probes.jsonl` here as an experiment log. It is outside the fixture
+set. Neither the reader nor its tests load it. It is not a specification,
+a set of expected test outputs or a grant of rights to GEGL material.
+
+- The project authored the probe program, argument lists and synthetic
+  Rust tests. The chain guide documents the notation separately.
+- The JSONL header identifies the original run. Each numbered record mixes
+  the authored arguments with measured process facts and selected values
+  derived from tool output. Those include operation and property names,
+  serialized scalar values, types, flags and decoded rejected input keys.
+  These fields record observations of the identified runs only. They are
+  not project-authored examples of how a conforming parser must behave.
+- The log excludes raw diagnostic messages, help text, full XML, application
+  assets and implementation code. The [versioned replay](#versioned-replay)
+  documents the package, identity checks and the matching records. Keeping
+  this evidence does not resolve the separate inherited provenance decisions.
+
 ## Command-line observations
 
 [Probe program](graph-probe.py) and [per-invocation record](graph-probes.jsonl).

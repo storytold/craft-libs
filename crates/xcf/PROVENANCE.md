@@ -285,8 +285,10 @@ The [GEGL chain guide](https://gegl.org/gegl-chain.html) and
 describe the basic notation. The [independent graph reader record](clean-room/graph.md)
 maps each additional reader policy to its scope and evidence. The
 [standalone probe](clean-room/graph-probe.py) and
-[130 invocation records](clean-room/graph-probes.jsonl) use original
-command-line input. They do not depend on a corpus image or execute saved
+[130 invocation records](clean-room/graph-probes.jsonl) pair original
+arguments with selected tool-derived measurements. The
+[observation log classification](clean-room/graph.md#classification-of-the-observation-log)
+explains its retention outside the fixtures. They do not depend on a corpus image or execute saved
 user operations. All 130 records were reproduced with
 [GEGL 0.4.70 from the official GIMP 3.2.4 Windows package](clean-room/graph.md#versioned-replay).
 The replay supersedes the unidentified build as evidence for these inputs.
