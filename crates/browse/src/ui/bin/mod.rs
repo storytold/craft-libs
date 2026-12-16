@@ -312,7 +312,7 @@ pub enum BinEvent<K> {
         /// The target bin; `None` is the shown bin.
         into: Option<K>,
     },
-    /// Files and folders dropped from the OS onto a bin, in a view built with [`BinView::takes_files`]. A drop
+    /// Files and folders dropped from the OS onto a bin, in a view built with [`MediaBin::takes_files`]. A drop
     /// anywhere else is left to the host's window.
     #[non_exhaustive]
     FileDrop {
