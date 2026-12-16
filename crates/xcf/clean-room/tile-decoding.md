@@ -184,3 +184,23 @@ compiler diagnostics after writing the module and fixtures. The later
 zlib work has its own process record above. These pixel results establish
 behavior only. An independent maintainer still needs to record a disposition
 on the framing and decoder history, separately from the wrapper work in #3246.
+
+### Author assessment of the two changes
+
+- [Framing, 4128a394](https://github.com/storytold/craft-libs/commit/4128a394ff575aa9c68f7fa5b9038a391fcdecaa).
+  The column/row count, absolute ordered offsets and final zero are
+  reviewable against the listed XCF sections. Using the nearest known
+  structure as a ceiling is a defensive reader policy. The historical
+  loader-source exposure described in [the migration history](https://github.com/storytold/craft-libs/blob/c7cc38bc7a6d1bb7a08b07c86d9e510d0dcfaa51/crates/xcf/PROVENANCE.md#tile-reader-review-history)
+  predates this review. Its influence cannot be established from the
+  available record. Keep the independent framing review open.
+- [Inflater, 56a9fd30](https://github.com/storytold/craft-libs/commit/56a9fd307fc77c15f085b4137d8d21394e643156).
+  The separate implementation record above supports reviewing this
+  replacement on its documented sources. The input work cap and fallible
+  output reservation are local resource policies. The capacity-overflow
+  test exercises allocation refusal without inducing system memory pressure.
+
+Neither assessment grants independent approval. The specific decision
+requested is whether the replacement history suffices for each component
+or whether a further independent rewrite is necessary. This does not cover
+the outer-file wrappers or admit their dependencies.

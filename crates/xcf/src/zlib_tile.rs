@@ -7,6 +7,13 @@ use flate2::{Decompress, FlushDecompress, Status};
 // The largest supported pixel is RGBA with four 64-bit samples.
 const MAX_TILE_BYTES: usize = (TILE as usize) * (TILE as usize) * 4 * 8;
 
+fn tile_buffer(length: usize) -> Result<Vec<u8>> {
+    let mut samples = Vec::new();
+    samples.try_reserve_exact(length).map_err(|_| invalid("not enough memory for a zlib tile"))?;
+    samples.resize(length, 0);
+    Ok(samples)
+}
+
 pub(crate) fn inflate(input: &[u8], expected: usize) -> Result<Vec<u8>> {
     if !(1..=MAX_TILE_BYTES).contains(&expected) {
         return Err(invalid("invalid zlib tile size"));
@@ -18,7 +25,7 @@ pub(crate) fn inflate(input: &[u8], expected: usize) -> Result<Vec<u8>> {
 
     // Finish has the entire permitted input and space for all samples. Leave
     // one spare byte so even an exact fit has room to process the trailer.
-    let mut samples = vec![0; expected + 1];
+    let mut samples = tile_buffer(expected + 1)?;
     let mut stream = Decompress::new(true);
     let status = stream.decompress(input, &mut samples, FlushDecompress::Finish).map_err(|_| invalid("damaged zlib tile"))?;
 
@@ -55,6 +62,12 @@ mod tests {
         let mut followed = stream;
         followed.extend(padding);
         assert_eq!(inflate(&followed, 1).unwrap(), [41]);
+    }
+
+    #[test]
+    fn impossible_tile_reservation_returns_an_error() {
+        // A capacity overflow exercises the reservation error without exhausting RAM.
+        assert!(tile_buffer(usize::MAX).is_err());
     }
 
     #[test]
