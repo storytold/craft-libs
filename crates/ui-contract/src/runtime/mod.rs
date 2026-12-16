@@ -11,6 +11,7 @@ pub mod edit;
 pub mod egui;
 pub mod env;
 pub mod focus;
+pub mod font_revision;
 pub mod frame;
 pub mod ime;
 pub(crate) mod inputs;

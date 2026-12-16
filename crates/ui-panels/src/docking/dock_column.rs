@@ -176,27 +176,6 @@ pub struct DockColumnStyle {
     card_bar: SurfaceStyle,
 }
 
-#[derive(Clone)]
-struct FontRevisionEpoch {
-    revision: egui::epaint::text::FontCacheRevision,
-    epoch: u64,
-}
-
-fn font_revision_epoch(ctx: &Context) -> u64 {
-    let revision = ctx.fonts_mut(|fonts| fonts.cache_revision_and_mark_used());
-    ctx.data_mut(|data| {
-        let key = Id::new("dock-column-font-revision-epoch");
-        let mut state = data.get_temp::<FontRevisionEpoch>(key).unwrap_or_else(|| FontRevisionEpoch { revision: revision.clone(), epoch: 0 });
-        if state.revision != revision {
-            state.revision = revision;
-            state.epoch = state.epoch.wrapping_add(1);
-        }
-        let epoch = state.epoch;
-        data.insert_temp(key, state);
-        epoch
-    })
-}
-
 /// One column of a side dock: the column bar over the stacked groups of `column`. Show it with
 /// [`show_groups`](DockColumn::show_groups); the closure shows one group in the rect it is given, through
 /// `DockPanels::group_view` or a `DockGroup`. A double click on the bar collapses the column to icons; the bar's
@@ -306,7 +285,7 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
         at: Option<Rect>,
         mut view: impl FnMut(&Group<P>, Rect, &mut Ui, &mut BodyCx<'_>) + 'a,
     ) -> DockColumnOutput<P> {
-        self.font_revision = font_revision_epoch(ui.ctx());
+        self.font_revision = crate::runtime::font_revision::generation(ui.ctx());
         let (column, spec, auto_collapse, edge, own, arrow, card) =
             (self.column, self.spec, self.auto_collapse, self.edge, self.bar, self.arrow, self.card);
         let saved_height_floors = self.saved_height_floors;

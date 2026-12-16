@@ -1302,9 +1302,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
         if self.kind != TabKind::Panel {
             return None;
         }
-        let fonts = cx.frame_ctx().fonts_mut(|fonts| fonts.cache_revision_and_mark_used());
         let mut key = std::collections::hash_map::DefaultHasher::new();
-        fonts.hash(&mut key);
+        crate::runtime::font_revision::generation(cx.frame_ctx()).hash(&mut key);
         cx.key.hash(&mut key);
         self.kind.hash(&mut key);
         self.panel_look.hash(&mut key);
