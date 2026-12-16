@@ -120,7 +120,7 @@ impl Lengths<'_> {
         key: Option<DocKey>,
         decimals: Option<usize>,
     ) -> (EditEvents<Option<f64>>, Option<NumberPick>, Option<RangeAlert>) {
-        let Some(out) = self.row_output(ui, spec, key, decimals, false) else { return Default::default() };
+        let Some(out) = self.row_output(ui, spec, key, decimals, false, false) else { return Default::default() };
         let alert = out.out_of_range.map(|mut alert| {
             if let Some(decimals) = decimals {
                 alert.decimals = decimals..=decimals;
@@ -130,7 +130,10 @@ impl Lengths<'_> {
         (out.edit.events, out.preset, alert)
     }
 
-    /// Shows a length field whose host also needs its preview and identity, besides the edit.
+    /// Shows a length field whose host also needs its preview and identity, besides the edit. With `strict_decimal`
+    /// the field reads the locale's decimal mark strictly ([`NumberField::strict_decimal`]) and keeps typed numbers
+    /// until Enter or a focus change commits them, so the valid start of an entry that turns out invalid ("12" of
+    /// "12.345", "0" of "0.004") is never applied while it is typed.
     pub(super) fn row_output(
         &self,
         ui: &mut Ui,
@@ -138,6 +141,7 @@ impl Lengths<'_> {
         key: Option<DocKey>,
         decimals: Option<usize>,
         preview: bool,
+        strict_decimal: bool,
     ) -> Option<NumberOutput> {
         let LengthRow { label, side, value, range, presets, disabled } = spec;
         let points = value.map_or(Mixed::Mixed, |value| Mixed::Same(Some(f64::from(value))));
@@ -147,6 +151,8 @@ impl Lengths<'_> {
                 .preview_presets(preview)
                 .scrub_by_label()
                 .mixed_word(true)
+                .strict_decimal(strict_decimal)
+                .commit_typed(strict_decimal)
                 .sizing(Sizing::FillWidth);
             let field = self.targeted(field);
             let field = match key {

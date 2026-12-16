@@ -720,6 +720,15 @@ struct AdapterSettings {
     underline: f32,
 }
 
+/// What the text step's pass starts from besides the part and its state.
+#[derive(Clone, Copy)]
+struct PassStart<'s> {
+    /// A press elsewhere or another focus loss asks the run to commit now (`TextStep::commit_now`).
+    commit_now: bool,
+    /// The sources of the component's scrub: a drag that starts on one applies a draft first (`commit_before_step`).
+    scrub: Option<&'s super::steps::ScrubSources<'s>>,
+}
+
 struct PreparedText {
     widget: egui::Id,
     out: adapter::AdapterOut,
@@ -737,7 +746,15 @@ struct PreparedText {
 }
 
 /// Run the text adapter and adjust focus before the component's typed resolver handles its value.
-fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut TextState, settings: AdapterSettings, commit_now: bool) -> PreparedText {
+fn prepare(
+    core: &mut CxCore<'_>,
+    ui: &mut Ui,
+    decl: &TextPart,
+    state: &mut TextState,
+    settings: AdapterSettings,
+    start: PassStart<'_>,
+) -> PreparedText {
+    let PassStart { commit_now, scrub } = start;
     let (ctx, id) = (core.ctx.clone(), core.id);
     let AdapterSettings { keys, rtl, ink, underline } = settings;
     let widget = adapter::text_id(id, decl.key);
@@ -827,7 +844,9 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
     let step_press = core
         .results
         .iter()
-        .any(|(&(key, _), result)| decl.options.step_parts.contains(&key) && matches!(result.press.phase, craft_behavior::PressPhase::Down { .. }));
+        .any(|(&(key, _), result)| decl.options.step_parts.contains(&key) && matches!(result.press.phase, craft_behavior::PressPhase::Down { .. }))
+        // A scrub that starts in this pass steps from the applied value, so a draft applies first (`commit_before_step`).
+        || super::steps::scrub_drag_started(scrub, core);
     let caret_at =
         (scrubs && arrived_before && !access_selected && !select_all).then(|| clicked_caret(&ctx, decl, frame.pos, core.visible)).flatten();
     let by_pointer = by_pointer || caret_at.is_some();
@@ -1035,6 +1054,7 @@ pub(crate) fn run<C: Component>(
     keys: crate::runtime::focus::KeyUse,
     rtl: bool,
     (ink, underline): (egui::Color32, f32),
+    scrub: Option<crate::contract::Scrub<ValueOf<C>>>,
 ) {
     let Some(decl) = step.decl.as_mut() else { return };
     let Some(resolve) = decl.resolve.take() else { return };
@@ -1055,7 +1075,9 @@ pub(crate) fn run<C: Component>(
         state.access_start = state.access_edits.clone();
     }
     let settings = AdapterSettings { keys, rtl, ink, underline };
-    let mut pass = begin_pass(cx.core, ui, part, memory, state, settings, step.commit_now);
+    let scrub = scrub.as_ref().map(super::steps::ScrubSources::of);
+    let start = PassStart { commit_now: step.commit_now, scrub: scrub.as_ref() };
+    let mut pass = begin_pass(cx.core, ui, part, memory, state, settings, start);
     if part.options.complete.is_some() {
         drive_completions(cx, &mut pass.state);
     }
@@ -1175,9 +1197,9 @@ fn begin_pass(
     memory: TextMemory,
     mut state: TextState,
     settings: AdapterSettings,
-    commit_now: bool,
+    start: PassStart<'_>,
 ) -> TextPass {
-    let text = prepare(core, ui, part, &mut state, settings, commit_now);
+    let text = prepare(core, ui, part, &mut state, settings, start);
     if text.window_blur && state.end == Some(End::Blur) {
         state.end = None;
     }

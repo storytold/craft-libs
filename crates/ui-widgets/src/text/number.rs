@@ -358,6 +358,11 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// Limit inserted text to decimal digits, the locale decimal mark and minus; parsing remains unchanged.
     #[prop]
     numeric_only: bool,
+    /// Read the decimal mark strictly (`NumberCodec::strict_decimal`): where the locale's mark is `.` or `,`, the
+    /// other one is never a digit-group mark, so text that holds it is no number and Enter reports it
+    /// ([`NumberOutput::invalid_entry`]) instead of committing "12.345" as 12345. Off by default.
+    #[prop]
+    strict_decimal: bool,
     /// Show, step and scrub from the bounded number without changing the binding or the gesture's original stored value.
     /// Relative text input still starts from that stored value, before display clamping.
     #[prop]
@@ -512,6 +517,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             whole_only: false,
             refuse_typed_decimal: false,
             numeric_only: false,
+            strict_decimal: false,
             clamp_display: false,
             truncate_display: None,
             fixed_decimals: None,
@@ -817,6 +823,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let codec = self.own_codec(units).round_trip_f32(self.round_trip_f32);
         let codec = if let Some(places) = self.truncate_display { codec.truncate_display(places) } else { codec };
         let codec = if self.numeric_only { codec.numeric_only() } else { codec };
+        let codec = if self.strict_decimal { codec.strict_decimal() } else { codec };
         let codec = if self.leading_plus_absolute { codec.leading_plus_absolute(true) } else { codec };
         let codec = if self.whole_percent_typing { codec.whole_percent_typing() } else { codec };
         if self.explicit_plus { codec.explicit_plus() } else { codec }
@@ -1570,6 +1577,11 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             .then(|| edit.events.iter().find_map(emptied_from))
             .flatten()
             .map(|before| self.range_alert(before, Some(before)));
+        // The number the field keeps is the one it held: not a number while it holds none (blank or mixed).
+        let invalid_entry = rejected.then(|| {
+            let held = self.shown_number(cx.value()).unwrap_or(f64::NAN);
+            self.range_alert(held, Some(held))
+        });
         NumberOutput {
             edit,
             preset: self.picked,
@@ -1580,6 +1592,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             emptied,
             cut: committed.is_some_and(|note| note.cut),
             rejected,
+            invalid_entry,
             link: cx.link_activated(),
         }
     }

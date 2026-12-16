@@ -11,6 +11,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
   (`TypeRole::SectionCaption`), overline and band section headings (`craft-ui-panels`, `craft-ui-contract`) and the
   dock switcher's capitals use it, so a Georgian heading stays as written while other scripts become capitals.
 
+### craft-behavior, craft-ui-widgets, craft-text: an invalid Character size entry is reported
+
+- `NumberCodec::strict_decimal` and `NumberField::strict_decimal`, off by default, read the locale's decimal mark
+  strictly: where it is `.` or `,`, the other one is never a digit-group mark, so "12.345" under a decimal comma is no
+  number instead of 12345, and with `share_of_start` "12.345%" is no share. Other fields read as before.
+- `NumberOutput::invalid_entry` carries the range alert for the pass Enter met text that is not a number (the pass
+  `rejected` is set), with the value the field keeps.
+- The Character panel's size field reads strictly under a decimal-comma locale, and
+  `CharacterControlsOutput::invalid_size` reports an invalid entry ("abc", "0.004", "12.345") on Enter, with no size
+  edit, so the host can show its invalid-entry alert (storytold/photocraft#17865). Under a decimal point the field
+  reads as before and reports nothing. There the field keeps typed sizes until they commit, so the valid start of an
+  invalid entry is not applied while it is typed; a scrub applies a valid typed size before it starts, and a preset
+  pick ends it. A host that reuses `CharacterControls` across selections must set `CharacterControls::edit_target`:
+  without it a size typed under a decimal comma and not yet committed can apply to the next selected text of the same
+  size. While the selection mixes sizes, the report's `typed` and `kept` are NaN.
+
 ### craft-ui-contract: a layer that resizes by its corners only
 
 - New `Resize::corners_only` field and `Overlay::resize_corners_only`, off by default, so existing layers are

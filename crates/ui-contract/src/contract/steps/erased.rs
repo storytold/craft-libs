@@ -34,7 +34,7 @@ pub(crate) struct ScrubSources<'s> {
 }
 
 impl<'s> ScrubSources<'s> {
-    fn of<V>(scrub: &'s Scrub<V>) -> Self {
+    pub(crate) fn of<V>(scrub: &'s Scrub<V>) -> Self {
         ScrubSources { drag: &scrub.drag, by_label: scrub.by_label, on_field: scrub.on_field, parts: &scrub.parts }
     }
 }

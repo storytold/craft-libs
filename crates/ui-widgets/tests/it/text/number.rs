@@ -4993,3 +4993,47 @@ fn two_ups_in_one_pass_over_an_emptied_field_step_twice() {
     let (once, twice) = (emptied_then(1), emptied_then(2));
     assert!(twice > once, "the second Up of the pass steps on from the first's value: once {once}, twice {twice}");
 }
+
+/// A field over 0.1 to 1296 under `host`'s locale, reading the decimal mark strictly or not, with `text` typed over 30
+/// and committed with Enter: the value kept and the invalid-entry reports of every pass.
+fn strict_entered(host: Arc<Host>, text: &str, strict: bool) -> (Option<f64>, Vec<craft_ui::text::RangeAlert>) {
+    let mut frames = Frames::new();
+    frames.host(host);
+    let value = RefCell::new(Some(30.0));
+    let reports = RefCell::new(Vec::new());
+    let at = Cell::new(Pos2::ZERO);
+    let mut show = |ui: &mut Ui| {
+        let mut guard = value.borrow_mut();
+        let out = NumberField::new("Size", Bind::bound(&mut *guard)).id_salt("size").range(0.1..=1296.0).strict_decimal(strict).show(ui);
+        at.set(out.response.rect.center());
+        reports.borrow_mut().extend(out.invalid_entry);
+    };
+    frames.idle(3, &mut show);
+    click(&mut frames, at.get(), &mut show);
+    frames.frame(vec![key_press(Key::A, Modifiers::COMMAND)], &mut show);
+    frames.frame(vec![Event::Text(text.into())], &mut show);
+    frames.idle(1, &mut show);
+    frames.frame(vec![key_press(Key::Enter, Modifiers::NONE)], &mut show);
+    frames.idle(3, &mut show);
+    (value.into_inner(), reports.into_inner())
+}
+
+/// A field that reads the decimal mark strictly takes the other mark for no digit group under a decimal comma: "12.345"
+/// and "0.004" are refused like "abc", and Enter reports each once with the field's range and the value it keeps. The
+/// comma still reads, and a decimal point keeps its own mark (PhotoCraft #17865).
+#[trial]
+fn a_strict_decimal_field_reports_text_with_the_other_mark_on_enter() {
+    for text in ["abc", "0.004", "12.345"] {
+        let (value, reports) = strict_entered(region_host("de"), text, true);
+        assert_eq!(value, Some(30.0), "{text}: the value stays");
+        assert_eq!(reports.len(), 1, "{text}: one report, in the pass Enter committed: {reports:?}");
+        assert!(reports[0].kept == 30.0 && reports[0].range.contains(&reports[0].kept), "{text}: {:?}", reports[0]);
+    }
+    let (lenient, _) = strict_entered(region_host("de"), "12.345", false);
+    assert_ne!(lenient, Some(30.0), "without the option the dot reads as a digit group");
+    for (tag, text) in [("de", "12,5"), ("en", "12.5")] {
+        let (value, reports) = strict_entered(region_host(tag), text, true);
+        assert_eq!(value, Some(12.5), "{text} under {tag}");
+        assert!(reports.is_empty(), "{text} under {tag} is a number: {reports:?}");
+    }
+}

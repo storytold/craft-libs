@@ -173,6 +173,10 @@ pub struct NumberOutput<V: NumberValue = Option<f64>> {
     pub cut: bool,
     /// Enter committed text that is not a number, in that pass; the value and the draft stay and the host may say so.
     pub rejected: bool,
+    /// The alert for [`Self::rejected`], in the same pass: the field's range, unit and decimals for the host's
+    /// invalid-entry message, with `typed` and `kept` the number the field keeps (not a number when it holds none,
+    /// blank or mixed). `None` in every other pass.
+    pub invalid_entry: Option<RangeAlert>,
     /// The field's link label was clicked in this pass (`Cx::link_activated`); false unless its side label is a link.
     pub link: bool,
 }
@@ -181,9 +185,12 @@ pub struct NumberOutput<V: NumberValue = Option<f64>> {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct RangeAlert {
-    /// The number typed.
+    /// The number typed. In [`NumberOutput::invalid_entry`] the text that was typed is no number, so this is the
+    /// number the field holds, as `kept` is; in [`NumberOutput::emptied`] it is the number the field held before.
+    /// NaN where the field holds none (blank or mixed).
     pub typed: f64,
-    /// The value kept.
+    /// The value kept. In [`NumberOutput::invalid_entry`] it is the number the field holds, NaN where it holds none
+    /// (blank or mixed).
     pub kept: f64,
     /// The range the field holds values to.
     pub range: RangeInclusive<f64>,

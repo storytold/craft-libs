@@ -237,6 +237,8 @@ pub struct NumberCodec {
     absolute_plus: bool,
     /// Whole-percent typed keys, plus `+` when the reader explicitly treats it as an absolute sign.
     whole_percent: bool,
+    /// The reader's other decimal mark is never a digit-group mark ([`NumberCodec::strict_decimal`]).
+    strict: bool,
 }
 
 impl fmt::Debug for NumberCodec {
@@ -256,6 +258,7 @@ impl fmt::Debug for NumberCodec {
             .field("plus", &self.plus)
             .field("absolute_plus", &self.absolute_plus)
             .field("whole_percent", &self.whole_percent)
+            .field("strict", &self.strict)
             .field("custom", &self.custom.is_some())
             .field("primary", &self.primary.is_some())
             .field("empty", &self.empty)
@@ -290,6 +293,7 @@ impl PartialEq for NumberCodec {
             && self.empty.map(f64::to_bits) == other.empty.map(f64::to_bits)
             && self.absolute_plus == other.absolute_plus
             && self.whole_percent == other.whole_percent
+            && self.strict == other.strict
             && same_custom
             && same_primary
     }
@@ -352,6 +356,7 @@ impl NumberCodec {
             numeric_only: false,
             absolute_plus: false,
             whole_percent: false,
+            strict: false,
         }
     }
 
@@ -432,6 +437,16 @@ impl NumberCodec {
     /// enabled, the absolute `+` sign is admitted too.
     pub fn whole_percent_typing(mut self) -> Self {
         self.whole_percent = true;
+        self
+    }
+
+    /// The same codec reading the decimal mark strictly ([`Reader::read_tagged_strict`]): where the reader's decimal
+    /// mark is `.` or `,`, the other one is never a digit-group mark, so text that holds it is no value. Under a
+    /// decimal comma "12.345" is refused instead of read as 12345, and "0.004" instead of as 0.004; "12,5", units
+    /// ("1cm") and expressions without the other mark read as before. Zoom typing keeps its own reading.
+    #[must_use]
+    pub fn strict_decimal(mut self) -> Self {
+        self.strict = true;
         self
     }
 
@@ -541,16 +556,32 @@ impl NumberCodec {
         // Without an edit-start operand the reader already treats a leading `+` as a unary sign. Take that
         // path directly rather than retrying each shorter suffix, and leave signed shares as absolute amounts.
         let absolute_plus = (self.plus || self.absolute_plus) && trimmed.starts_with('+');
+        // A strict codec reads a share by the same rule as any other text: "12.345%" under a decimal comma is no share.
         if self.share
             && !absolute_plus
+            && !self.holds_other_mark(trimmed)
             && let Some(share_of_start) = self.reader.share(trimmed)
         {
             return start.map(|start| (Some(start * share_of_start), ParseNote::default())).ok_or(NotAValue);
         }
-        match self.reader.read_tagged(trimmed, if absolute_plus { None } else { start }) {
+        let start = if absolute_plus { None } else { start };
+        let read =
+            if self.strict { self.reader.read_tagged_strict(trimmed, start).map_err(|_| NotAValue) } else { self.reader.read_tagged(trimmed, start) };
+        match read {
             Ok((number, tag)) => Ok((Some(number), ParseNote { unit: tag, ..ParseNote::default() })),
             Err(rejected) => self.custom.as_ref().and_then(|parse| parse(trimmed)).map(|number| (Some(number), ParseNote::default())).ok_or(rejected),
         }
+    }
+
+    /// `text` holds the mark a strict codec never reads ([`NumberCodec::strict_decimal`]): the other of `.` and `,`
+    /// when the reader's decimal mark is one of them. Always false for a codec that is not strict.
+    fn holds_other_mark(&self, text: &str) -> bool {
+        let other = match self.reader.decimal_separator() {
+            '.' => Some(','),
+            ',' => Some('.'),
+            _ => None,
+        };
+        self.strict && other.is_some_and(|mark| text.contains(mark))
     }
 
     /// The widest text the codec writes for a number in `range`: the longest of each end and the number one place of
@@ -830,6 +861,45 @@ mod tests {
         assert!(angle.parse("+", &Some(1.0)).is_err(), "a lone plus is no number");
         let plain = NumberCodec::new(Reader::new(), 2);
         assert_eq!(plain.parse("+2", &Some(10.0)).ok(), Some(Some(12.0)), "a plain field's leading plus still adds to the start");
+    }
+
+    #[test]
+    fn a_strict_decimal_codec_refuses_the_other_mark_and_reads_the_rest_as_before() {
+        let comma = NumberCodec::new(Reader::new().decimal(',').group('.').unit("cm", 28.0), 3);
+        let strict = comma.clone().strict_decimal();
+        assert_eq!(comma.parse("12.345", &None), Ok(Some(12345.0)), "the lenient reader takes the dot as a digit group");
+        for text in ["12.345", "0.004", "12.5", "abc"] {
+            assert!(strict.parse(text, &Some(30.0)).is_err(), "{text:?} is no value under a strict decimal comma");
+        }
+        for text in ["12,5", "2cm", "1,5 cm", "+2", "3*4"] {
+            assert_eq!(strict.parse(text, &Some(30.0)), comma.parse(text, &Some(30.0)), "{text:?} reads as before");
+            assert!(strict.parse(text, &Some(30.0)).is_ok(), "{text:?} is a value");
+        }
+        let point = NumberCodec::new(Reader::new().group(','), 3).strict_decimal();
+        assert_eq!(point.parse("12.5", &None), Ok(Some(12.5)), "a decimal point keeps its own mark");
+        assert_ne!(strict, comma, "the flag takes part in equality");
+    }
+
+    /// A strict share field reads a lone percentage by the same rule: the other mark makes it no share, where the lenient
+    /// codec takes it as a digit group, and a share written with the decimal mark is still that share of the start.
+    #[test]
+    fn a_strict_decimal_share_codec_refuses_a_percentage_with_the_other_mark() {
+        let comma = NumberCodec::new(Reader::new().decimal(',').group('.').unit("%", 1.0), 3).share_of_start();
+        let strict = comma.clone().strict_decimal();
+        let lenient = comma.parse("12.345%", &Some(30.0)).ok().flatten();
+        assert!(lenient.is_some_and(|value| value > 30.0), "the lenient share takes the dot as a digit group: {lenient:?}");
+        for text in ["12.345%", "12.5%", "0.5 %"] {
+            assert!(strict.parse(text, &Some(30.0)).is_err(), "{text:?} is no share under a strict decimal comma");
+        }
+        assert_eq!(strict.parse("12,5%", &Some(30.0)), comma.parse("12,5%", &Some(30.0)), "a comma share reads as before");
+        let share = strict.parse("50%", &Some(30.0)).ok().flatten();
+        assert!(share.is_some_and(|value| value > 0.0 && value < 30.0), "a share is part of the start: {share:?}");
+        let point = NumberCodec::new(Reader::new().group(',').unit("%", 1.0), 3).share_of_start().strict_decimal();
+        assert!(point.parse("12,5%", &Some(30.0)).is_err(), "under a decimal point the comma is the other mark");
+        assert_eq!(
+            point.parse("12.5%", &Some(30.0)),
+            NumberCodec::new(Reader::new().group(',').unit("%", 1.0), 3).share_of_start().parse("12.5%", &Some(30.0))
+        );
     }
 }
 

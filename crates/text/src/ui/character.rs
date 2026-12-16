@@ -26,7 +26,7 @@ use craft_ui::layout_components::{Grid, Stack};
 use craft_ui::patterns::form_dialogs::HostRequests;
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label};
-use craft_ui::text::{NamedOr, NumberField, NumberName, NumberPick, NumberValue as _};
+use craft_ui::text::{NamedOr, NumberField, NumberName, NumberPick, NumberValue as _, RangeAlert};
 use egui::{AsIdSalt, IdSalt, Response, Ui};
 
 pub(crate) mod format_text;
@@ -857,6 +857,14 @@ pub struct CharacterControlsOutput {
     pub preview_face_style: Preview<String>,
     /// The size field's response id, used by `FrameOutput::ended_previews` if it disappears with a preview active.
     pub size_picker: Option<egui::Id>,
+    /// Enter committed text in the size field that is not a valid number, in that pass: the size stays and no edit
+    /// is made. The host shows its invalid-entry alert, naming the alert's range in the unit the field shows. Under
+    /// a decimal-comma locale the field reads the comma only, so "12.345" and "0.004" are reported here rather than
+    /// read with the dot as a digit group. Only under a decimal comma: with a decimal point the field keeps its
+    /// reading and reports nothing here, for "abc" as for any entry. The alert's `typed` and `kept` both hold the size
+    /// the field keeps, in the unit it shows, not the text that was typed; while the selection mixes sizes
+    /// the field holds no number, and both are NaN, so a host words its alert from the range then.
+    pub invalid_size: Option<RangeAlert>,
     /// The separate Style dropdown's response id, used by `FrameOutput::ended_previews`.
     pub style_picker: Option<egui::Id>,
     /// The family the pointer rested on in the open font list long enough for the app to load its preview.
@@ -993,6 +1001,10 @@ impl<'a> CharacterControls<'a> {
     /// and so do the number fields of the variable-font axes, as sliders or behind their button.
     /// When the key changes, a value typed into one of them and not yet committed is discarded, even where the new
     /// text has the same value, and the field keeps its focus.
+    ///
+    /// A host that reuses the controls across selections must set it. Without a key the controls cannot tell that
+    /// the selection moved to another text of the same value, so a size typed and not yet committed under a decimal
+    /// comma (where the size field keeps typed sizes until Enter or a focus change) would apply to the new text.
     pub fn edit_target(mut self, key: impl AsIdSalt) -> Self {
         self.edit_target = Some(IdSalt::new(key));
         self
@@ -1051,6 +1063,10 @@ impl<'a> CharacterControls<'a> {
         let mut preview_size = Preview::Unchanged;
         let mut preview_face_style = Preview::Unchanged;
         let (mut size_picker, mut style_picker) = (None, None);
+        let mut invalid_size = None;
+        // Under a decimal comma, a dot in the size is an invalid entry, not a digit group (PhotoCraft #17865), and typed
+        // sizes wait for the commit, so the "12" of "12.345" never applies on its own; a decimal point keeps its reading.
+        let strict_size = units.reader(None).decimal_separator() == ',';
         let mut rested_family = None;
         let mut requests = HostRequests::new();
         let mut picker_id = None;
@@ -1158,8 +1174,12 @@ impl<'a> CharacterControls<'a> {
                             presets: &size_presets,
                             disabled: None,
                         };
-                        if let Some(out) = lengths.row_output(ui, size, Some(keys::SIZE), None, self.preview_font_choices) {
+                        if let Some(out) = lengths.row_output(ui, size, Some(keys::SIZE), None, self.preview_font_choices, strict_size) {
                             size_picker = Some(out.edit.response.id);
+                            // Only the strict reading reports: under a decimal point "abc" keeps today's silent refusal.
+                            if strict_size && let Some(alert) = out.invalid_entry {
+                                invalid_size = Some(alert);
+                            }
                             preview_size = match out.preset_preview {
                                 Preview::Shows(NumberPick::Number(points)) => Preview::Shows(points as f32),
                                 Preview::Ended => Preview::Ended,
@@ -1394,6 +1414,7 @@ impl<'a> CharacterControls<'a> {
             preview_size,
             preview_face_style,
             size_picker,
+            invalid_size,
             style_picker,
             rested_family,
             requests,
