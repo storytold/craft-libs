@@ -49,11 +49,17 @@ milestone and admission exception await maintainer confirmation. No exception to
   process. Other processes, including another instance of the same app, can still submit a scan.
 
 - Pass each discovered address intact from `Device::addresses` or `Device::services` to `Scanner::new`
-  or `Scanner::with_options`. A hostname carries a local URL fragment that restricts resolution to a
-  screened address. For HTTPS, each screened address has a separate route using the certificate hostname.
-  Before an address record arrives, only a private or link-local IPv4 address routed
-  exclusively through the receiving interface qualifies. If that cannot be checked, the connection fails.
-  The fragment stays out of HTTP requests and the hostname remains available for TLS verification.
+  or `Scanner::with_options`. The local URL fragment identifies the receiving interface even on
+  numeric addresses. Before connecting, the client checks the OS route for the destination. Both
+  IPv4 and IPv6 must use that interface exclusively. Linux and
+  Android query the kernel routing table. macOS and BSD use the system `/sbin/route` utility.
+  If the OS cannot identify one direct interface, the connection fails. Explicit addresses
+  remain available on platforms without a supported lookup.
+- For HTTPS, each screened address normally has a route using the certificate hostname. If the host
+  advertises both a loopback address and a private address, discovery withholds the hostname and
+  offers the private address only as a numeric route. The certificate must then cover that address.
+  Before an address record arrives, only a private or link-local IPv4 address on the receiving
+  subnet qualifies. Route fragments stay out of HTTP requests.
 - Explicit addresses may resolve to loopback, link-local or private addresses (RFC 1918, IPv6 unique local).
   Proxies are off, redirects are refused, and a job location must stay inside the scanner's scan service.
 - Capability XML is read up to 2 MiB, a document up to 128 MiB, a job up to 512 MiB and 512 documents.
@@ -72,10 +78,14 @@ milestone and admission exception await maintainer confirmation. No exception to
   straighten pages itself. `Settings::with_straightening(false)` turns the driver's straightening off, so the
   pages arrive as fed. A SANE driver that keeps straightening on anyway reports `Deskew::StillOn`.
 - `Source::Auto`, offered when a scanner has a glass and a feeder, scans the feeder when it holds paper and
-  the glass otherwise, with the settings both accept. eSCL asks the scanner's status first. If the request fails
-  or the reply omits the feeder state, it scans the glass even when paper is loaded and returns a warning
-  identifying the glass as the source. Windows and SANE try the feeder and turn to the glass only when it
-  reports no paper before any page arrives. Windows also requires the caller to retain the reservation.
+  the glass otherwise, with the settings both accept. eSCL uses the same peer for the feeder status
+  check, submission and any glass retry. If a hostname cannot be reached to select a peer, the scan
+  stops. Once a peer is selected, a failed status request or missing feeder state selects the glass
+  even when paper is loaded, with a warning identifying the source.
+  Windows and SANE try the feeder first and turn to the glass only if it reports no paper before
+  any page arrives. `WindowsJob::acquire` holds the reservation internally. Glass fallback runs only
+  while it holds that reservation. If the feeder reports no paper and Windows does not confirm that
+  the feeder job stopped, the glass scan does not start and the scan returns `Busy`.
   A jam or other fault is the scan's error. `Source::AutoDuplex`, offered when the feeder scans both sides, does the
   same with a two-sided feeder scan. Its resolutions are those both sources take; for a scanner that advertises
   very many resolution ranges, `Capabilities::resolutions_complete` says when that comparison hit its bound.

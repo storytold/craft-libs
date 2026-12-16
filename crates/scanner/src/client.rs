@@ -27,7 +27,7 @@ struct Edge {
     deadline: std::sync::Arc<std::sync::Mutex<Option<Instant>>>,
     destination: Option<crate::discovery::Destination>,
     // A discovered hostname keeps its first connected peer across capabilities and jobs.
-    // An explicit address gets an independent peer for each job.
+    // An explicit address gets an independent peer for each acquisition, including any glass retry.
     peer: std::sync::Arc<std::sync::OnceLock<std::net::SocketAddr>>,
 }
 
@@ -107,6 +107,14 @@ impl Connector<()> for EdgeConnector {
         // Try addresses individually even on the initial POST so we know which peer accepted it.
         let edge = edge.unwrap_or_else(|| Instant::now() + Duration::from_secs(5));
         connect_before(&details.addrs, details.timeout, edge, Instant::now, |addr, start, timeout| {
+            // Check the actual socket candidate, including numeric URLs and reconnections to a pinned peer.
+            if self.edge.peer.get().is_some_and(|peer| *peer != addr) || self.edge.destination.is_some_and(|destination| !destination.verified(addr))
+            {
+                return Err(ureq::Error::ConnectionFailed);
+            }
+            // Charge route verification to this attempt before starting TCP.
+            let timeout =
+                if self.edge.destination.is_some() { cap_connect_at(timeout, Some(start + *timeout.after), Instant::now())? } else { timeout };
             let mut addrs = details.resolver.empty();
             addrs.push(addr);
             let details = ConnectionDetails {
@@ -173,6 +181,11 @@ impl Drop for EdgeOpen<'_> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[derive(Debug, Default)]
 struct LanResolver {
     edge: Edge,
@@ -186,6 +199,8 @@ impl Resolver for LanResolver {
             addresses.push(*peer);
             return Ok(addresses);
         }
+        #[cfg(test)]
+        LOOKUPS.set(LOOKUPS.get() + 1);
         self.select(&DefaultResolver::default().resolve(uri, config, timeout)?)
     }
 }
@@ -484,10 +499,20 @@ impl Scanner {
         self.acquire_inner(caps, settings, &cancelled, &progress, Some(&|n| progress(ScanEvent::ImagesScanned(n))), TransferLimits::default())
     }
 
-    /// Each job gets its own retry deadline and connections. Expiring the feeder
-    /// request must not shut down a subsequent glass scan on the same lease.
-    fn for_job(&self) -> Self {
+    // Each acquisition of a manual address starts with a fresh peer. Discovery may already
+    // have selected one during the capability query.
+    fn for_acquisition(&self) -> Self {
         let edge = if self.edge.destination.is_some() { self.edge.independent_deadline() } else { Edge::default() };
+        self.with_edge(edge)
+    }
+
+    // Status, feeder, glass and cleanup share the selected peer but have independent
+    // connections and deadlines. Stopping one agent cannot shut down the next.
+    fn for_job(&self) -> Self {
+        self.with_edge(self.edge.independent_deadline())
+    }
+
+    fn with_edge(&self, edge: Edge) -> Self {
         Self {
             base: self.base.clone(),
             inspect_pdf: self.inspect_pdf,
@@ -498,20 +523,6 @@ impl Scanner {
                 EdgeConnector { inner: DefaultConnector::default(), edge: edge.clone() },
                 LanResolver { edge: edge.clone() },
             ),
-            edge,
-        }
-    }
-
-    // Preserve the URI for Host and TLS. A fresh agent can still reach the job's peer after
-    // cancellation shuts down the transfer agent, without resolving the hostname again.
-    fn control(&self) -> Self {
-        let edge = self.edge.independent_deadline();
-        Self {
-            base: self.base.clone(),
-            inspect_pdf: None,
-            device: None,
-            image_count: self.image_count,
-            agent: Agent::with_parts(self.agent.config().clone(), DefaultConnector::default(), LanResolver { edge: edge.clone() }),
             edge,
         }
     }
@@ -548,12 +559,13 @@ impl Scanner {
         // out gives the lease back unused, a panic in `cancelled` included: the status read and the checks start no
         // job, so they start no rest.
         let mut lease = guard::lease(&self.device_key())?.before_sending();
+        let acquisition = self.for_acquisition();
         let preflight = (|| {
             // A scan cancelled already reads no status: a fault the status reported would hide the cancel.
             if cancelled() {
                 return Err(ScanError::cancelled());
             }
-            let source = if automatic { self.automatic_source(settings) } else { Ok((settings, None)) };
+            let source = if automatic { acquisition.automatic_source(settings) } else { Ok((settings, None)) };
             // A cancel heard while the tray was read wins over what the read found, a fault included.
             if cancelled() {
                 return Err(ScanError::cancelled());
@@ -574,8 +586,8 @@ impl Scanner {
         };
         let mut ticket = ticket;
         loop {
-            let transfer = self.for_job();
-            let control = &transfer.control();
+            let transfer = acquisition.for_job();
+            let control = &transfer.for_job();
             let mut create = |ticket: &str, feeder: bool| {
                 std::thread::scope(|scope| {
                     let (finished, stop) = mpsc::channel::<()>();
@@ -763,6 +775,9 @@ impl Scanner {
     fn automatic_source(&self, settings: Settings) -> Result<(Settings, Option<&'static str>), ScanError> {
         let feeder = settings.source.feeder_part().unwrap_or(Source::Feeder);
         let state = self.xml_with_timeout("ScannerStatus", STATUS_READ).ok().map(|xml| read_status(&xml, None, true));
+        if state.is_none() && self.base.domain().is_some() && self.edge.peer.get().is_none() {
+            return Err(ScanError::new(ErrorKind::Offline, "Could not select the scanner for automatic scanning. Check the address and try again."));
+        }
         match state {
             Some(State { problem: Some(problem), .. }) => Err(problem),
             Some(State { loaded: true, .. }) => Ok((settings.with_source(feeder), None)),
@@ -1173,7 +1188,7 @@ impl Scanner {
         scanned: &std::cell::Cell<u32>,
     ) -> Result<Option<u32>, ScanError> {
         // The transfer agent may have been shut down to end a request at the window's edge.
-        let fresh = self.control();
+        let fresh = self.for_job();
         self.final_verdict(end, received, scanned, |budget| fresh.status_within(job, feeder, budget), Instant::now)
     }
 
@@ -1864,16 +1879,16 @@ mod transfer_tests {
         let local = "127.0.0.1:8443".parse().unwrap();
         let direct = Scanner::new("127.0.0.1:8443").unwrap();
         assert!(LanResolver { edge: direct.edge }.select(&[local]).is_ok());
-        for scope in ["mdns-ip=192.168.1.9", "mdns-link=1"] {
+        for scope in ["mdns-link=1&mdns-ip=192.168.1.9", "mdns-link=1"] {
             let scanner = Scanner::new(&format!("https://desk.local:8443/custom#{scope}")).unwrap();
             let manual = Scanner::new("https://desk.local:8443/custom").unwrap();
             assert_eq!(scanner.device_key(), manual.device_key());
-            for client in [&scanner, &scanner.for_job(), &scanner.control()] {
+            for client in [&scanner, &scanner.for_acquisition(), &scanner.for_job()] {
                 let resolver = LanResolver { edge: client.edge.clone() };
                 for blocked in [local, "[::1]:8443".parse().unwrap(), "[::ffff:127.0.0.1]:8443".parse().unwrap()] {
                     assert!(resolver.select(&[blocked]).is_err(), "{scope}: {blocked}");
                 }
-                if scope.starts_with("mdns-ip") {
+                if scope.contains("mdns-ip") {
                     assert!(resolver.select(&[other]).is_err());
                     assert_eq!(&resolver.select(&[local, other, allowed]).unwrap()[..], &[allowed]);
                 }
@@ -1881,7 +1896,14 @@ mod transfer_tests {
                 assert_eq!(client.job_location("one").unwrap().endpoint.as_str(), "https://desk.local:8443/custom/ScanJobs/one");
             }
         }
-        for invalid in ["mdns-ip=127.0.0.1", "mdns-ip=::1", "mdns-ip=192.0.2.1", "mdns-link=0", "other"] {
+        for invalid in [
+            "mdns-link=1&mdns-ip=127.0.0.1",
+            "mdns-link=1&mdns-ip=::1",
+            "mdns-link=1&mdns-ip=192.0.2.1",
+            "mdns-ip=192.168.1.9",
+            "mdns-link=0",
+            "other",
+        ] {
             assert!(Scanner::new(&format!("https://desk.local/#{invalid}")).is_err());
         }
     }
@@ -1891,7 +1913,7 @@ mod transfer_tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let peer = listener.local_addr().unwrap();
         let transfer = Scanner::new(&format!("http://localhost:{}", peer.port())).unwrap().for_job();
-        let control = transfer.control();
+        let control = transfer.for_job();
         let worker = std::thread::spawn(move || {
             for (method, response) in [("POST", "201 Created\r\nLocation: /eSCL/ScanJobs/one"), ("DELETE", "204 No Content")] {
                 let mut stream = accept_request(&listener, method);
@@ -1920,6 +1942,20 @@ mod transfer_tests {
         assert_eq!(&addresses[..], &[peer]);
         assert!(control.release(&job.endpoint));
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn automatic_jobs_resolve_a_manual_hostname_once_across_feeder_release_and_glass() {
+        let (scanner, caps, settings, finish) = crate::tests::held_feeder_then_glass(false);
+        let named = Scanner::new(&format!("http://localhost:{}", scanner.base.port().unwrap())).unwrap();
+        // The server closes connections after each reply. Another lookup could choose a different scanner.
+        LOOKUPS.set(0);
+        let limits = TransferLimits { headers: Duration::from_millis(400), ..Default::default() };
+        let scan = named.acquire_inner(&caps, settings, &|| false, &|_| {}, None, limits).unwrap();
+        finish();
+        assert_eq!(scan.source, Source::Glass);
+        assert_eq!(scan.documents, [b"%PDF-glass"]);
+        assert_eq!(LOOKUPS.get(), 1);
     }
 
     #[test]

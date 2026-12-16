@@ -2,6 +2,7 @@
 //! Only a user selecting a device can start a connection to its scan service.
 
 mod dns;
+mod route;
 #[cfg(test)]
 mod tests;
 mod transport;
@@ -28,7 +29,7 @@ pub struct Device {
     pub model: String,
     pub printer: bool,
     /// Pass each address intact to `crate::Scanner::new` or `crate::Scanner::with_options`. A discovered
-    /// hostname carries a local-only fragment restricting its permitted destinations.
+    /// route carries a local-only fragment restricting its permitted destinations.
     pub addresses: Vec<String>,
     /// The same addresses grouped by service, including the same destination restrictions.
     pub services: Vec<Vec<String>>,
@@ -128,43 +129,61 @@ fn usable(ip: &IpAddr) -> bool {
     }
 }
 
-/// A discovered hostname may resolve only to the screened address, or, before an
-/// address record arrives, to an address routed exclusively through the receiving link.
-/// A fragment survives copying the URL between app and client without changing the HTTP request.
+/// Preserve the receiving interface on every route, including numeric alternatives.
+/// Hostnames with address records also restrict DNS to the advertised peer.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Destination {
-    Address(IpAddr),
+    Address(u32, IpAddr),
     Link(u32),
 }
 
 impl Destination {
     pub(crate) fn read(url: &Url) -> Option<Self> {
-        let fragment = url.fragment()?;
-        if !url.domain()?.ends_with(".local") {
-            return None;
-        }
-        if let Some(value) = fragment.strip_prefix("mdns-ip=") {
-            return value.parse().ok().filter(usable).map(Self::Address);
-        }
-        fragment.strip_prefix("mdns-link=")?.parse().ok().filter(|&link| link != 0).map(Self::Link)
+        let value = url.fragment()?.strip_prefix("mdns-link=")?;
+        let (link, exact) = value.split_once("&mdns-ip=").map_or((value, None), |(link, ip)| (link, Some(ip)));
+        let link = link.parse().ok().filter(|&link| link != 0)?;
+        let ip = match url.host()? {
+            url::Host::Ipv4(ip) if exact.is_none() => IpAddr::V4(ip),
+            url::Host::Ipv6(ip) if exact.is_none() => IpAddr::V6(ip),
+            url::Host::Domain(name) if name.ends_with(".local") => {
+                let Some(ip) = exact else { return Some(Self::Link(link)) };
+                ip.parse().ok()?
+            }
+            _ => return None,
+        };
+        usable(&ip).then_some(Self::Address(link, ip))
     }
 
     pub(crate) fn filter(self) -> impl Fn(IpAddr) -> bool {
-        // Judge every answer from one lookup against the same interface snapshot.
         let routes = if matches!(self, Self::Link(_)) { transport::subnets_by_link() } else { Vec::new() };
         move |ip| match self {
-            Self::Address(checked) => ip == checked,
+            Self::Address(_, checked) => ip == checked,
             Self::Link(link) => on_link(&routes, link, ip),
         }
+    }
+
+    pub(crate) fn verified(self, address: std::net::SocketAddr) -> bool {
+        self.exclusively_routed(address, &transport::subnets_by_link(), route::output)
+    }
+
+    fn exclusively_routed(self, address: std::net::SocketAddr, routes: &[Subnet], lookup: impl FnOnce(std::net::SocketAddr) -> Option<u32>) -> bool {
+        let ip = address.ip();
+        let link = match self {
+            Self::Address(link, checked) if checked == ip => link,
+            Self::Link(link) if ip.is_ipv4() => link,
+            _ => return false,
+        };
+        // A connected subnet alone misses more-specific routes and policy routing.
+        usable(&ip) && (ip.is_ipv6() || on_link(routes, link, ip)) && lookup(address) == Some(link)
     }
 }
 
 fn on_link(routes: &[Subnet], link: u32, ip: IpAddr) -> bool {
     let IpAddr::V4(address) = ip else { return false };
-    usable(&ip) && exclusively_routed(routes, link, address)
+    usable(&ip) && unique_subnet(routes, link, address)
 }
 
-fn exclusively_routed(routes: &[Subnet], link: u32, ip: std::net::Ipv4Addr) -> bool {
+fn unique_subnet(routes: &[Subnet], link: u32, ip: std::net::Ipv4Addr) -> bool {
     let mut links = routes.iter().filter(|s| s.contains(ip)).map(|s| s.link);
     links.next() == Some(link) && links.all(|next| next == link)
 }
@@ -363,10 +382,8 @@ impl Catalog {
             .filter(move |ip| ip_links[*ip].len() == 1 && usable(ip) && self.routed_by(link, ip))
     }
 
-    /// Whether the system sends to `ip` through `link`, which a scan's URL cannot name: with the links' IPv4 subnets
-    /// known, `link` must be the one link whose subnet holds `ip`. An address two links route, or none, may go out
-    /// through another interface, so it is withheld. Where the transport could not read the subnets, and for IPv6,
-    /// this is not known and the address is not withheld.
+    /// Withhold known ambiguous IPv4 routes during discovery. The connector checks
+    /// the actual OS route on both address families before opening a socket.
     fn routed_by(&self, link: u32, ip: &IpAddr) -> bool {
         // Even when there is another usable address, the hostname could resolve to loopback.
         if ip.to_canonical().is_loopback() {
@@ -376,7 +393,7 @@ impl Catalog {
         if self.routes.is_empty() {
             return true;
         }
-        exclusively_routed(&self.routes, link, *ip)
+        unique_subnet(&self.routes, link, *ip)
     }
 
     fn missing(&self) -> Vec<(String, u16)> {
@@ -473,13 +490,13 @@ impl Catalog {
                     // A certificate can name only the host. Keep a restricted HTTPS route
                     // for each address, even if DNS currently returns only the last one.
                     if hostname_usable && (secure || hostnames.is_empty()) {
-                        hostnames.push((host.clone(), Some(format!("mdns-ip={ip}"))));
+                        hostnames.push((host.clone(), Some(format!("mdns-link={link}&mdns-ip={ip}"))));
                     }
                     let name = match ip {
                         IpAddr::V4(v) => v.to_string(),
                         IpAddr::V6(v) => format!("[{v}]"),
                     };
-                    names.push((name, None));
+                    names.push((name, Some(format!("mdns-link={link}"))));
                 }
                 if secure {
                     names.splice(..0, hostnames);

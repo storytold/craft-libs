@@ -49,7 +49,7 @@ fn one_selectable_multifunction_device_and_a_disabled_print_queue() {
     let list = with_printers(c.devices(), &["Office MFP series".into(), "PDF writer".into()]);
     assert_eq!(list.len(), 2);
     assert!(list[0].printer && list[0].can_scan());
-    assert_eq!(list[0].addresses[0], "http://192.168.12.8:8088/scan/service");
+    assert_eq!(list[0].addresses[0], "http://192.168.12.8:8088/scan/service#mdns-link=1");
     assert!(list[0].addresses.iter().any(|address| address.starts_with("https://office.local/")));
     assert_eq!(list[1].name, "PDF writer");
     assert!(!list[1].can_scan());
@@ -149,12 +149,12 @@ fn an_address_two_interfaces_route_is_not_offered_through_the_one_that_heard_it(
     assert!(shared.iter().all(|d| d.addresses.is_empty()), "an address the system may route through another interface: {shared:?}");
     // Only the link that heard it routes the subnet: the address is offered.
     let own = scanner(&["1 10.0.0.5/8", "2 192.168.1.11/24"]);
-    assert!(own.iter().any(|d| d.addresses.iter().any(|a| a == "http://192.168.1.21/eSCL")), "{own:?}");
+    assert!(own.iter().any(|d| d.addresses.iter().any(|a| a == "http://192.168.1.21/eSCL#mdns-link=2")), "{own:?}");
     // No link routes it: it would go through a gateway, so it is not offered either.
     let none = scanner(&["1 10.0.0.5/8"]);
     assert!(none.iter().all(|d| d.addresses.is_empty()), "{none:?}");
-    // A transport that could not read its subnets keeps the address, as before.
-    assert!(scanner(&[]).iter().any(|d| d.addresses.iter().any(|a| a == "http://192.168.1.21/eSCL")));
+    // Without a subnet snapshot the candidate still carries its link for the mandatory connection check.
+    assert!(scanner(&[]).iter().any(|d| d.addresses.iter().any(|a| a == "http://192.168.1.21/eSCL#mdns-link=2")));
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn overlapping_links_offer_only_unambiguous_addresses() {
     assert!(!c.devices()[0].can_scan());
     let unique = IpAddr::from([192, 168, 1, 21]);
     c.update(1, Record { name: "office.local".into(), data: Data::Address(unique), ttl: 120, cache_flush: false }, Instant::now());
-    assert_eq!(c.devices()[0].addresses, ["http://192.168.1.21/eSCL"]);
+    assert_eq!(c.devices()[0].addresses, ["http://192.168.1.21/eSCL#mdns-link=1"]);
 }
 
 #[test]
@@ -223,10 +223,10 @@ fn identical_uuids_cannot_join_routes_from_other_hosts_or_links() {
     }
     let rows = c.devices();
     assert_eq!(rows.len(), 3);
-    for (name, last) in [("East", 1), ("West", 2), ("South", 3)] {
+    for (name, last, link) in [("East", 1, 1), ("West", 2, 2), ("South", 3, 1)] {
         let row = rows.iter().find(|row| row.name == name).unwrap();
         assert_eq!(row.services.len(), 1);
-        assert!(row.addresses.contains(&format!("http://192.168.1.{last}/eSCL")));
+        assert!(row.addresses.contains(&format!("http://192.168.1.{last}/eSCL#mdns-link={link}")));
     }
 }
 
@@ -237,8 +237,8 @@ fn installed_endpoint_does_not_inherit_advertised_aliases() {
     feed(&mut c, answer("desk.local", A, &[192, 168, 1, 9]));
     let rows = with_installed(c.devices(), &[], &[("escl:http://desk.local".into(), "Desk".into())]);
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].addresses, ["http://desk.local/eSCL#mdns-ip=192.168.1.9"]);
-    assert_eq!(rows[0].services, [vec!["http://desk.local/eSCL#mdns-ip=192.168.1.9"]]);
+    assert_eq!(rows[0].addresses, ["http://desk.local/eSCL#mdns-link=1&mdns-ip=192.168.1.9"]);
+    assert_eq!(rows[0].services, [vec!["http://desk.local/eSCL#mdns-link=1&mdns-ip=192.168.1.9"]]);
 }
 
 #[test]
@@ -328,7 +328,7 @@ fn fourth_browse_round_requests_the_missing_address() {
     )
     .unwrap();
     assert_eq!(round, 4);
-    assert!(rows[0].addresses.iter().any(|s| s == "http://192.168.1.3/eSCL"));
+    assert!(rows[0].addresses.iter().any(|s| s == "http://192.168.1.3/eSCL#mdns-link=1"));
 }
 
 #[test]
@@ -365,7 +365,7 @@ fn a_scanner_whose_txt_was_never_asked_is_not_offered_with_a_guessed_path() {
     assert_eq!(round, 4);
     let office = rows.iter().find(|d| d.name == "Office").expect("Office is listed");
     assert!(
-        office.addresses.iter().any(|a| a == "http://192.168.1.3/eSCL"),
+        office.addresses.iter().any(|a| a == "http://192.168.1.3/eSCL#mdns-link=1"),
         "an unanswered TXT question gives the usual path: {:?}",
         office.addresses
     );
@@ -407,7 +407,7 @@ fn a_txt_question_counts_as_unanswered_only_on_the_link_it_was_sent_on() {
         "a TXT question sent on another link let the scanner be offered with a guessed path: {unasked:?}"
     );
     let asked = browse(2);
-    assert!(asked.iter().any(|d| d.addresses.iter().any(|a| a == "http://192.168.1.3/eSCL")), "{asked:?}");
+    assert!(asked.iter().any(|d| d.addresses.iter().any(|a| a == "http://192.168.1.3/eSCL#mdns-link=2")), "{asked:?}");
 }
 
 #[test]
@@ -444,7 +444,7 @@ fn a_txt_question_that_had_only_part_of_its_window_does_not_settle_the_path() {
         "a TXT question with part of its window let the scanner be offered with a guessed path: {short:?}"
     );
     let whole = browse(true);
-    assert!(whole.iter().any(|d| d.addresses.iter().any(|a| a == "http://192.168.1.3/eSCL")), "{whole:?}");
+    assert!(whole.iter().any(|d| d.addresses.iter().any(|a| a == "http://192.168.1.3/eSCL#mdns-link=2")), "{whole:?}");
 }
 
 #[test]
@@ -482,7 +482,7 @@ fn a_link_that_comes_up_between_rounds_is_known_when_its_replies_arrive() {
                 }
                 receive(2, &answer("office.local", A, &[192, 168, 1, 3]));
                 let office = rows.borrow().iter().find(|d| d.name == "Office").cloned();
-                heard_in_time = Some(office.is_some_and(|d| d.addresses.iter().any(|a| a == "http://192.168.1.3/eSCL")));
+                heard_in_time = Some(office.is_some_and(|d| d.addresses.iter().any(|a| a == "http://192.168.1.3/eSCL#mdns-link=2")));
             }
             Ok(sent_on(if round == 1 { 1 } else { 2 }, questions))
         },
@@ -576,7 +576,7 @@ fn split_replies_resolve_a_dotted_instance_and_its_service_path() {
     assert_eq!(c.devices()[0].name, "Desk.A");
     assert!(c.missing().contains(&("scan.local".into(), A)));
     feed(&mut c, answer("scan.local", A, &[192, 168, 2, 5]));
-    assert_eq!(c.devices()[0].addresses[0], "http://192.168.2.5:9090/network/escl");
+    assert_eq!(c.devices()[0].addresses[0], "http://192.168.2.5:9090/network/escl#mdns-link=1");
 }
 
 #[test]
@@ -720,7 +720,7 @@ fn a_scanner_known_only_by_its_name_keeps_the_printers_guessed_path_from_standin
     srv.extend(wire_name("desk.local"));
     feed(&mut c, answer(&full, SRV, &srv));
     feed(&mut c, answer(&full, TXT, b"\x09rs=custom"));
-    assert!(c.devices()[0].addresses.iter().any(|a| a == "http://192.168.1.9:8080/custom"), "{:?}", c.devices()[0].addresses);
+    assert!(c.devices()[0].addresses.iter().any(|a| a == "http://192.168.1.9:8080/custom#mdns-link=1"), "{:?}", c.devices()[0].addresses);
     // A printer alone that says it scans keeps its hint.
     let mut c = Catalog::default();
     add_service(&mut c, SERVICES[2], "Office", "desk.local", 631, &["scan=T"]);
@@ -767,7 +767,7 @@ fn a_scanner_whose_uuid_names_another_device_does_not_take_the_printers_scan_pat
     let devices = c.devices();
     assert_eq!(devices.len(), 2, "{devices:?}");
     let printer = devices.iter().find(|d| d.printer).expect("the printer is listed");
-    assert!(printer.addresses.iter().any(|a| a == "http://192.168.1.9/eSCL"), "the printer's scan path was dropped: {printer:?}");
+    assert!(printer.addresses.iter().any(|a| a == "http://192.168.1.9/eSCL#mdns-link=1"), "the printer's scan path was dropped: {printer:?}");
     // With one UUID, the scanner's endpoint is preferred.
     let mut c = Catalog::default();
     add_service(&mut c, SERVICES[2], "Office", "server.local", 631, &["scan=T", "UUID=11111111-1111-1111-1111-111111111111"]);
@@ -790,10 +790,10 @@ fn a_scanner_on_another_host_does_not_take_the_scan_path_of_a_printer_with_its_n
     c.settled = true;
     let devices = c.devices();
     assert!(
-        devices.iter().any(|d| d.addresses.iter().any(|a| a == "http://192.168.1.9/eSCL")),
+        devices.iter().any(|d| d.addresses.iter().any(|a| a == "http://192.168.1.9/eSCL#mdns-link=1")),
         "the printer's scan path was dropped for a scanner on another host: {devices:?}"
     );
-    assert!(devices.iter().any(|d| d.addresses.iter().any(|a| a == "http://192.168.1.10/eSCL")), "{devices:?}");
+    assert!(devices.iter().any(|d| d.addresses.iter().any(|a| a == "http://192.168.1.10/eSCL#mdns-link=1")), "{devices:?}");
 }
 
 #[test]
@@ -853,7 +853,7 @@ fn a_host_full_of_ipv6_addresses_still_takes_its_first_ipv4_one() {
     }
     feed(&mut c, answer("desk.local", A, &[192, 168, 1, 9]));
     let addresses = &c.devices()[0].addresses;
-    assert!(addresses.iter().any(|a| a == "http://192.168.1.9/eSCL"), "the IPv4 address was kept out: {addresses:?}");
+    assert!(addresses.iter().any(|a| a == "http://192.168.1.9/eSCL#mdns-link=1"), "the IPv4 address was kept out: {addresses:?}");
     // The IPv6 addresses stay, within their own quota.
     let ipv6 = c.hosts.values().flat_map(|ips| ips.keys()).filter(|ip| ip.is_ipv6()).count();
     assert!((1..=16).contains(&ipv6), "{ipv6} IPv6 addresses kept");
@@ -886,7 +886,7 @@ fn an_address_two_links_share_does_not_end_the_search_for_one_the_scanner_can_us
     let rows = c.devices();
     assert_eq!(rows.len(), 2, "each link's scanner keeps its row: {rows:?}");
     // Each row has its own link's address and not the other's.
-    let (own, other) = ("http://192.168.1.6/eSCL", "http://192.168.1.7/eSCL");
+    let (own, other) = ("http://192.168.1.6/eSCL#mdns-link=1", "http://192.168.1.7/eSCL#mdns-link=2");
     assert!(rows.iter().any(|d| d.addresses.iter().any(|a| a == own) && !d.addresses.iter().any(|a| a == other)), "{rows:?}");
     assert!(rows.iter().any(|d| d.addresses.iter().any(|a| a == other) && !d.addresses.iter().any(|a| a == own)), "{rows:?}");
     assert!(!c.missing().iter().any(|(name, _)| name == "office.local"), "{:?}", c.missing());
@@ -903,7 +903,11 @@ fn an_empty_txt_record_reads_as_one_empty_string() {
             feed(&mut c, packet);
         }
         feed(&mut c, answer("desk.local", A, &[192, 168, 1, 9]));
-        assert_eq!(c.devices()[0].addresses, ["http://192.168.1.9/eSCL", "http://desk.local/eSCL#mdns-ip=192.168.1.9"], "TXT {txt:?}");
+        assert_eq!(
+            c.devices()[0].addresses,
+            ["http://192.168.1.9/eSCL#mdns-link=1", "http://desk.local/eSCL#mdns-link=1&mdns-ip=192.168.1.9"],
+            "TXT {txt:?}"
+        );
         assert!(c.missing().is_empty(), "TXT {txt:?}: {:?}", c.missing());
     }
     // A field whose declared length runs past the record is still refused: the TXT is asked for again.
@@ -1160,6 +1164,49 @@ fn each_screened_address_can_use_the_https_hostname() {
 }
 
 #[test]
+fn discovered_connections_reject_a_more_specific_route_through_another_interface() {
+    let local = Subnet::parse("1 192.168.1.5/24").unwrap();
+    // The VPN has no interface address on the scanner subnet, but its /32 wins the OS lookup.
+    let vpn = Subnet::parse("2 192.168.1.9/32").unwrap();
+    let peer = "192.168.1.9:8443".parse::<std::net::SocketAddr>().unwrap();
+    let mut catalog = Catalog { routes: vec![local], ..Catalog::default() };
+    add_service(&mut catalog, SERVICES[1], "Office", "office.local", 8443, &[]);
+    let fallback = catalog.devices()[0].addresses[0].clone();
+    feed(&mut catalog, answer("office.local", A, &[192, 168, 1, 9]));
+    let devices = catalog.devices();
+    assert_eq!(devices[0].addresses.len(), 2);
+    for address in devices[0].addresses.iter().chain([&fallback]) {
+        let destination = Destination::read(&crate::Scanner::parse_address(address).unwrap()).unwrap();
+        let lookup = |remote: std::net::SocketAddr| {
+            assert_eq!(remote, peer);
+            let IpAddr::V4(ip) = remote.ip() else { return None };
+            [local, vpn].iter().filter(|route| route.contains(ip)).max_by_key(|route| route.prefix).map(|route| route.link)
+        };
+        assert!(!destination.exclusively_routed(peer, &[local], lookup));
+        assert!(!destination.exclusively_routed(peer, &[local], |_| None));
+        assert!(!destination.exclusively_routed(peer, &[], |_| Some(1)));
+        assert!(destination.exclusively_routed(peer, &[local], |_| Some(1)));
+    }
+}
+
+#[test]
+fn discovered_connections_require_the_receiving_link_for_ipv6_too() {
+    let mut catalog = Catalog::default();
+    add_service(&mut catalog, SERVICES[1], "Desk", "desk.local", 8443, &[]);
+    let ip = "fd00::8".parse::<std::net::Ipv6Addr>().unwrap();
+    feed(&mut catalog, answer("desk.local", AAAA, &ip.octets()));
+    let devices = catalog.devices();
+    assert_eq!(devices[0].services[0].len(), 2);
+    for address in &devices[0].services[0] {
+        let destination = Destination::read(&crate::Scanner::parse_address(address).unwrap()).unwrap();
+        let peer = std::net::SocketAddr::new(ip.into(), 8443);
+        assert!(!destination.exclusively_routed(peer, &[], |_| Some(2)));
+        assert!(!destination.exclusively_routed(peer, &[], |_| None));
+        assert!(destination.exclusively_routed(peer, &[], |_| Some(1)));
+    }
+}
+
+#[test]
 fn discovered_routes_restrict_hostnames_even_before_address_records_arrive() {
     let mut catalog = Catalog::default();
     add_service(&mut catalog, SERVICES[1], "Desk", "desk.local", 8443, &["rs=custom"]);
@@ -1180,7 +1227,7 @@ fn discovered_routes_restrict_hostnames_even_before_address_records_arrive() {
     let devices = catalog.devices();
     let url = crate::Scanner::parse_address(&devices[0].services[0][0]).unwrap();
     assert_eq!(url.host_str(), Some("desk.local"));
-    assert!(matches!(Destination::read(&url), Some(Destination::Address(ip)) if ip == own));
+    assert!(matches!(Destination::read(&url), Some(Destination::Address(1, ip)) if ip == own));
 }
 
 #[test]
@@ -1194,7 +1241,7 @@ fn a_loopback_record_disables_hostname_fallback_but_not_a_valid_numeric_route() 
         c.update(1, Record { name: "desk.local".into(), data: Data::Address(ip), ttl: 120, cache_flush: false }, Instant::now());
         assert!(!c.devices()[0].can_scan());
         feed(&mut c, answer("desk.local", A, &[192, 168, 1, 8]));
-        assert_eq!(c.devices()[0].addresses, ["http://192.168.1.8/eSCL"]);
+        assert_eq!(c.devices()[0].addresses, ["http://192.168.1.8/eSCL#mdns-link=1"]);
     }
 }
 
