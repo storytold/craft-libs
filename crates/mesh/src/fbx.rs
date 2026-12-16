@@ -1027,6 +1027,7 @@ impl Document {
             material_of: HashMap::new(),
             texture_of: HashMap::new(),
             image_of: HashMap::new(),
+            uv_plans: HashMap::new(),
             triangles: 0,
             skipped: 0,
         };
@@ -1138,7 +1139,10 @@ impl Document {
                 let mesh_index = match mesh_of.get(&(gid, mats.clone())) {
                     Some(i) => *i,
                     None => {
-                        let Some(mesh) = b.mesh(&name, geom, &mats)? else { continue };
+                        let Some(mesh) = b.mesh(&name, geom, &mats, Some(gid))? else {
+                            b.uv_plans.remove(&gid);
+                            continue;
+                        };
                         b.budget.take(mesh_bytes(&mesh), &format!("mesh `{name}`"))?;
                         if b.scene.meshes.len() >= limits.max_meshes {
                             return Err(too_large(KIND, format!("more than {} meshes", limits.max_meshes)));
@@ -1180,7 +1184,7 @@ impl Document {
             if placed_ids.contains(&gid) {
                 continue;
             }
-            let Some(mesh) = b.mesh("", geom, &[])? else { continue };
+            let Some(mesh) = b.mesh("", geom, &[], None)? else { continue };
             b.budget.take(mesh_bytes(&mesh), "unplaced mesh")?;
             if b.scene.meshes.len() >= limits.max_meshes {
                 return Err(too_large(KIND, format!("more than {} meshes", limits.max_meshes)));
@@ -1449,10 +1453,37 @@ impl<'a> Layer<'a> {
 
 type NamedUvSet<'a> = (&'a str, Vec<[f32; 2]>);
 
+/// References into one placed geometry's immutable records. Only compatible secondaries are kept.
+#[derive(Default)]
+struct UvPlan<'a> {
+    primary: Option<&'a Record>,
+    secondary: Box<[&'a Record]>,
+    omitted: bool,
+}
+
+#[derive(Default)]
+struct MeshUvs<'a> {
+    primary: Option<Layer<'a>>,
+    sets: Vec<NamedUvSet<'a>>,
+    omitted: bool,
+}
+
 /// The neutral model shares one UV index between sets. Keep other sets whose pools and
 /// corner mappings have the same layout as the primary set. FBX's v axis points up the image.
-fn uv_sets<'a>(geom: &'a Record, primary: Option<&(Layer<'_>, Cow<'_, [f64]>)>, budget: &Budget) -> Result<(Vec<NamedUvSet<'a>>, bool)> {
-    let Some((primary, data)) = primary else { return Ok((vec![], false)) };
+fn uv_sets<'a>(geom: &'a Record, cache: Option<&mut Option<UvPlan<'a>>>, budget: &Budget, limits: &Limits) -> Result<MeshUvs<'a>> {
+    let plan = cache.as_ref().and_then(|slot| slot.as_ref());
+    let layers = || geom.children_named("LayerElementUV");
+    let is_zero = |e: &Record| e.props.first().and_then(Prop::as_i64) == Some(0);
+    let first = plan.map_or_else(|| layers().min_by_key(|e| !is_zero(e)), |plan| plan.primary);
+    let Some((first, (primary, data))) = first.and_then(|e| Layer::from_element(e, "UV", &["UVIndex"], 2).map(|layer| (e, layer))) else {
+        if let Some(slot) = cache {
+            *slot = Some(UvPlan::default());
+        }
+        return Ok(MeshUvs::default());
+    };
+    if primary.len > limits.max_vertices {
+        return Err(too_large(KIND, format!("more than {} UVs", limits.max_vertices)));
+    }
     // Preflight the cumulative UV output as it grows. The file budget is charged with the finished mesh.
     let uv_budget = Budget { left: Cell::new(budget.left.get()), limit: budget.limit };
     let convert = |data: &[f64]| -> Result<Vec<[f32; 2]>> {
@@ -1463,12 +1494,18 @@ fn uv_sets<'a>(geom: &'a Record, primary: Option<&(Layer<'_>, Cow<'_, [f64]>)>, 
     fn name(element: &Record) -> &str {
         element.child("Name").and_then(|r| r.str_at(0)).unwrap_or_default()
     }
-    let mut elements: Vec<_> = geom.children_named("LayerElementUV").collect();
-    elements.sort_by_key(|e| e.props.first().and_then(Prop::as_i64) != Some(0));
-    let mut elements = elements.into_iter();
-    let Some(first) = elements.next() else { return Ok((vec![], false)) };
-    let mut sets = vec![(name(first), convert(data)?)];
-    let mut skipped = false;
+    let mut sets = vec![(name(first), convert(&data)?)];
+    if let Some(plan) = plan {
+        for &element in plan.secondary.iter() {
+            if let Some(values) = element.child("UV") {
+                sets.push((name(element), convert(&values.floats_ref())?));
+            }
+        }
+        return Ok(MeshUvs { primary: Some(primary), sets, omitted: plan.omitted });
+    }
+    let mut secondary = Vec::new();
+    let mut omitted = false;
+    let elements = layers().filter(|e| is_zero(e)).chain(layers().filter(|e| !is_zero(e))).filter(|e| !std::ptr::eq(*e, first));
     for element in elements {
         if let Some((layer, data)) = Layer::from_element(element, "UV", &["UVIndex"], 2)
             && layer.len == primary.len
@@ -1476,11 +1513,17 @@ fn uv_sets<'a>(geom: &'a Record, primary: Option<&(Layer<'_>, Cow<'_, [f64]>)>, 
             && layer.index == primary.index
         {
             sets.push((name(element), convert(&data)?));
+            if cache.is_some() {
+                secondary.push(element);
+            }
         } else {
-            skipped = true;
+            omitted = true;
         }
     }
-    Ok((sets, skipped))
+    if let Some(slot) = cache {
+        *slot = Some(UvPlan { primary: Some(first), secondary: secondary.into_boxed_slice(), omitted });
+    }
+    Ok(MeshUvs { primary: Some(primary), sets, omitted })
 }
 
 fn finite(v: f64) -> f64 {
@@ -1546,6 +1589,9 @@ struct Build<'a, 'r> {
     /// the first name): Texture objects aliasing one image share it instead of each keeping a
     /// copy.
     image_of: HashMap<(Option<Key<'a>>, String), usize>,
+    // One descriptor per geometry that produced a mesh and one pointer per accepted secondary
+    // layer. These references reuse the parser's bounded immutable source records.
+    uv_plans: HashMap<Key<'a>, Option<UvPlan<'a>>>,
     triangles: usize,
     skipped: usize,
 }
@@ -1706,9 +1752,10 @@ impl<'a> Build<'a, '_> {
 
     /// A Mesh geometry; `materials[k]` is the scene's material for the geometry's slot `k`.
     /// `None` when it has no polygon.
-    fn mesh(&mut self, name: &str, geom: &Record, material_ids: &[Key<'a>]) -> Result<Option<Mesh>> {
+    fn mesh(&mut self, name: &str, geom: &'a Record, material_ids: &[Key<'a>], placed_key: Option<Key<'a>>) -> Result<Option<Mesh>> {
         let limits = self.limits;
         let (Some(vertices), Some(pvi)) = (geom.child("Vertices"), geom.child("PolygonVertexIndex")) else { return Ok(None) };
+        let uv_plan = placed_key.map(|id| self.uv_plans.entry(id).or_default());
         if self.strict_geometry {
             let valid = |record: &Record, integers: bool| {
                 let values = record.child("a").unwrap_or(record);
@@ -1728,6 +1775,9 @@ impl<'a> Build<'a, '_> {
                 ("LayerElementMaterial", &["Materials"][..]),
                 ("LayerElementColor", &["Colors", "ColorIndex", "ColorsIndex"][..]),
             ] {
+                if element == "LayerElementUV" && uv_plan.as_ref().is_some_and(|plan| plan.is_some()) {
+                    continue;
+                }
                 // Index arrays and material ids are integers. The data arrays are floats.
                 let invalid = |layer: &Record| {
                     names
@@ -1753,9 +1803,7 @@ impl<'a> Build<'a, '_> {
         pool("vertices", positions.len())?;
         let original_positions = positions.len();
         let normals = Layer::of(geom, "LayerElementNormal", "Normals", &["NormalsIndex", "NormalIndex"], 3);
-        let uvs = Layer::of(geom, "LayerElementUV", "UV", &["UVIndex"], 2);
-        pool("UVs", uvs.as_ref().map_or(0, |(layer, _)| layer.len))?;
-        let (uv_sets, omitted_uvs) = uv_sets(geom, uvs.as_ref(), &self.budget)?;
+        let MeshUvs { primary: uv_layer, sets: uv_sets, omitted: omitted_uvs } = uv_sets(geom, uv_plan, &self.budget, limits)?;
         let mut materials = Vec::new();
         for &mid in material_ids {
             materials.extend(self.material(mid, &uv_sets)?);
@@ -1780,7 +1828,7 @@ impl<'a> Build<'a, '_> {
             };
             Some((by, e.child("Materials")?.ints_ref()))
         });
-        let (normal_layer, uv_layer) = (normals.as_ref().map(|l| &l.0), uvs.as_ref().map(|l| &l.0));
+        let (normal_layer, uv_layer) = (normals.as_ref().map(|l| &l.0), uv_layer.as_ref());
 
         let mut parts: Vec<Part> = vec![];
         let mut part_of: HashMap<Option<usize>, usize> = HashMap::new();

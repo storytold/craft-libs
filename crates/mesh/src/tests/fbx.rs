@@ -750,6 +750,15 @@ fn instanced_scene() -> String {
 #[test]
 fn models_instancing_one_geometry_share_its_mesh() {
     let text = instanced_scene();
+    let (_, after_primary) = text.split_once("\t\tLayerElementUV: 0").unwrap();
+    let (layer, _) = after_primary.split_once("\t\tLayerElementMaterial").unwrap();
+    let compatible = layer.replace("0,0,1,0,1,1,0,1", "0,0,0.5,0,0.5,0.5,0,0.5");
+    let incompatible = layer.replace("0,1,2,3,0,1,2", "1,0,2,3,0,1,2");
+    let text = text.replacen(
+        "\t\tLayerElementMaterial",
+        &format!("\t\tLayerElementUV: 1{compatible}\t\tLayerElementUV: 2{incompatible}\t\tLayerElementMaterial"),
+        1,
+    );
     let m = parse(text.as_bytes()).unwrap();
     m.validate().unwrap();
     let mesh_of = |name: &str| {
@@ -761,6 +770,14 @@ fn models_instancing_one_geometry_share_its_mesh() {
     assert_ne!(mesh_of("Shape"), mesh_of("Red only"), "different materials: its own mesh");
     assert_eq!(m.meshes.len(), 2);
     assert_eq!(m.roots.len(), 3);
+    let uv_sets = &m.meshes[mesh_of("Shape")].uv_sets;
+    assert_eq!(uv_sets.len(), 2);
+    assert_ne!(uv_sets[0], uv_sets[1]);
+    assert_eq!(&m.meshes[mesh_of("Red only")].uv_sets, uv_sets);
+    assert_eq!(m.warnings.iter().filter(|warning| warning.contains("UV layers")).count(), m.meshes.len());
+    let strict = SceneOptions { strict_geometry: true, ..Default::default() };
+    let strict_scene = document(text.as_bytes()).scene_with_options(&Limits::default(), &mut no_external, &strict).unwrap();
+    assert_eq!(strict_scene.meshes.iter().map(|mesh| &mesh.uv_sets).collect::<Vec<_>>(), vec![uv_sets; m.meshes.len()]);
     // A limit with room for the two meshes, but not a third, still reads.
     let meshes: usize = m.meshes.iter().map(|m| mesh_bytes(m).unwrap()).sum();
     let values = value_bytes(&document(text.as_bytes()).records).unwrap();
