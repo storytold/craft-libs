@@ -2,7 +2,7 @@
 
 use crate::contract::{EditResponse, Outcome};
 use crate::runtime::env::{Label, UnitKind};
-use craft_behavior::Value;
+use craft_behavior::{Preview, Value};
 use egui::Response;
 use std::ops::{Deref, RangeInclusive};
 
@@ -31,6 +31,24 @@ pub trait NumberValue: Value {
     fn named(&self) -> Option<u32>;
     /// The value that is the name behind a `NumberPick::Choice` row; `None` when this type holds no names.
     fn from_name(id: u32) -> Option<Self>;
+}
+
+impl NumberValue for f64 {
+    fn number(&self) -> Option<f64> {
+        Some(*self)
+    }
+    fn of_number(number: f64) -> Self {
+        number
+    }
+    fn blank() -> Option<Self> {
+        None
+    }
+    fn named(&self) -> Option<u32> {
+        None
+    }
+    fn from_name(_: u32) -> Option<Self> {
+        None
+    }
 }
 
 impl NumberValue for f32 {
@@ -130,6 +148,10 @@ pub struct NumberOutput<V: NumberValue = Option<f64>> {
     pub edit: EditResponse<V>,
     /// The presets row the user picked this pass.
     pub preset: Option<NumberPick>,
+    /// The hovered preset's preview, when enabled. A number uses the value a pick would store after rounding,
+    /// clamping and validation. An end can come alongside a picked preset; clear the preview before applying the edit. If the field
+    /// stops showing while a preview is active, `FrameOutput::ended_previews` carries `edit.response.id`.
+    pub preset_preview: Preview<NumberPick>,
     /// The unit the committed text named ("50 mm"), in the pass the text commits; `None` for a bare number, for
     /// text that named no unit, and in every other pass. The value still holds the number in the field's stored
     /// unit.
@@ -137,8 +159,33 @@ pub struct NumberOutput<V: NumberValue = Option<f64>> {
     /// A typed value committed outside the range and was clamped, in the pass it committed (Enter, Tab, focus loss);
     /// never for arrow, wheel, scrub or accessibility steps.
     pub out_of_range: Option<RangeAlert>,
+    /// A keystroke that left the text outside the range and changed the value the field wrote, in the pass it was
+    /// typed while the field was still being edited and before any commit; `None` in the pass the text commits, where
+    /// [`Self::out_of_range`] reports it, and for a later keystroke that proposes the same held value again. The field
+    /// wrote the range's end into its value either way, so a host that applies only in-range keystrokes as they are
+    /// typed leaves its own value where the last in-range keystroke left it.
+    pub live_out_of_range: Option<RangeAlert>,
+    /// Empty text replaced a number and committed (Enter, Tab, focus loss), in that pass: the alert words the field's
+    /// range, with `typed` and `kept` the number the field held before. The field's value is blank now; a host that
+    /// keeps the number instead may say so.
+    pub emptied: Option<RangeAlert>,
     /// The committed text held more than the codec reads, in the pass it committed.
     pub cut: bool,
+    /// Enter committed text that is not a number, in that pass; the value and the draft stay and the host may say so.
+    pub rejected: bool,
+    /// The field's codec cannot read a draft that stays open. Typing or pasting text the codec cannot read sets
+    /// this flag, and it stays true in every pass while the draft stays unreadable. The field marks the same
+    /// draft invalid. The flag is the verdict the field keeps from reading the draft, so a codec the host changes
+    /// while the draft stays as typed does not change it until the field reads the draft again.
+    /// An accessibility edit that sets the whole value commits at once. The field refuses an unreadable value
+    /// without leaving a draft or setting this flag.
+    /// The draft applies no value, so the value stays where earlier input in the edit left it. If the field does not
+    /// accept empty text, clearing it restores the value from before the edit.
+    /// Enter refuses the draft. By default the draft stays and [`Self::rejected`] is set. With
+    /// [`NumberField::cancel_rejected_submit`](crate::text::NumberField::cancel_rejected_submit), the edit is
+    /// canceled and `invalid` clears. Hosts can use this flag to drop their own preview of typed numbers.
+    /// False while no draft is open.
+    pub invalid: bool,
     /// The field's link label was clicked in this pass (`Cx::link_activated`); false unless its side label is a link.
     pub link: bool,
 }
@@ -161,6 +208,15 @@ pub struct RangeAlert {
     pub unit_kind: Option<UnitKind>,
     /// The decimals the field shows, which the range's ends are written at.
     pub decimals: RangeInclusive<usize>,
+}
+
+impl RangeAlert {
+    /// The alert of a field that holds values to `range`, for `typed` kept as `kept`: no unit, the ends written with
+    /// no decimals. A host reporting an entry the field does not report itself (empty text) sets the other fields as
+    /// the field words its range.
+    pub fn new(typed: f64, kept: f64, range: RangeInclusive<f64>) -> Self {
+        RangeAlert { typed, kept, range, whole: false, unit: None, unit_kind: None, decimals: 0..=0 }
+    }
 }
 
 impl<V: NumberValue> Deref for NumberOutput<V> {

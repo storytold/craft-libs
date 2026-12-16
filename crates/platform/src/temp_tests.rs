@@ -3,6 +3,39 @@
 
 use crate::temp::*;
 
+#[test]
+fn same_name_gets_distinct_private_folders_and_drop_removes_them() {
+    let (first, second) = {
+        let mut files = TempFiles::default();
+        let first = files.create("craft-temp-owned-test", "preview.pdf").unwrap();
+        let second = files.create("craft-temp-owned-test", "preview.pdf").unwrap();
+        assert_ne!(first.parent(), second.parent(), "identical names have independent lifetimes");
+        assert_eq!(first.file_name(), second.file_name());
+        for path in [&first, &second] {
+            assert!(is_private_dir(&std::fs::symlink_metadata(path.parent().unwrap()).unwrap()));
+            std::fs::write(path, b"preview").unwrap();
+        }
+        (first, second)
+    };
+    assert!(!first.parent().unwrap().exists());
+    assert!(!second.parent().unwrap().exists());
+}
+
+#[test]
+fn cleanup_removes_every_owned_folder() {
+    let mut files = TempFiles::default();
+    let paths = [files.create("craft-temp-cleanup-test", "first.pdf").unwrap(), files.create("craft-temp-cleanup-test", "second.pdf").unwrap()];
+    for path in &paths {
+        std::fs::write(path, b"preview").unwrap();
+    }
+    files.cleanup();
+    for path in &paths {
+        assert!(!path.parent().unwrap().exists(), "cleanup removes every owned folder and its content");
+    }
+    let next = files.create("craft-temp-cleanup-test", "next.pdf").unwrap();
+    assert!(next.parent().unwrap().is_dir(), "cleanup leaves the owner reusable");
+}
+
 // TempDir is mode 0700 on Unix, its files 0600, and the folder and its files are gone after drop
 // unless kept.
 #[test]

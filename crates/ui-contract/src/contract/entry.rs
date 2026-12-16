@@ -20,7 +20,7 @@ enum Row<T> {
     // Boxed: an item's labels make it far larger than a heading or a separator.
     Item(Box<Item<T>>),
     Heading(Label),
-    Separator,
+    Separator { emphasized: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, crate::contract::MemoProps)]
@@ -34,6 +34,8 @@ struct Item<T> {
     description: Option<Label>,
     checked: bool,
     stepped: bool,
+    key: Option<std::sync::Arc<str>>,
+    full_key: Option<std::sync::Arc<str>>,
 }
 
 impl<T> Entry<T> {
@@ -50,13 +52,20 @@ impl<T> Entry<T> {
                 description: None,
                 checked: false,
                 stepped: true,
+                key: None,
+                full_key: None,
             })),
         }
     }
 
     /// A rule between groups of entries. It is not a row: it takes no pick and no lead.
     pub fn separator() -> Self {
-        Entry { row: Row::Separator }
+        Entry { row: Row::Separator { emphasized: false } }
+    }
+
+    /// A separator that a menu draws with the theme's non-text contrast minimum.
+    pub fn emphasized_separator() -> Self {
+        Entry { row: Row::Separator { emphasized: true } }
     }
 
     /// A caption over the entries after it, up to the next heading or separator, that names their group for assistive
@@ -70,6 +79,26 @@ impl<T> Entry<T> {
     pub fn icon(mut self, icon: impl Into<IconSpec<'static>>) -> Self {
         if let Row::Item(item) = &mut self.row {
             item.icon = Some(icon.into());
+        }
+        self
+    }
+
+    /// A stable key for the entry: the component that shows it names the entry's node `<owner key>.<key>`. A heading
+    /// or separator takes none.
+    #[must_use]
+    pub fn key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        if let Row::Item(item) = &mut self.row {
+            item.key = Some(key.into());
+        }
+        self
+    }
+
+    /// A whole key for the entry: the component that shows it names the entry's node `key` as it is, with no owner
+    /// key before it. A heading or separator takes none.
+    #[must_use]
+    pub fn full_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        if let Row::Item(item) = &mut self.row {
+            item.full_key = Some(key.into());
         }
         self
     }
@@ -141,7 +170,7 @@ impl<T> Entry<T> {
     pub fn value(&self) -> Option<&T> {
         match &self.row {
             Row::Item(item) => Some(&item.value),
-            Row::Heading(_) | Row::Separator => None,
+            Row::Heading(_) | Row::Separator { .. } => None,
         }
     }
 
@@ -150,7 +179,7 @@ impl<T> Entry<T> {
         match &self.row {
             Row::Item(item) => &item.label,
             Row::Heading(label) => label,
-            Row::Separator => &NO_LABEL,
+            Row::Separator { .. } => &NO_LABEL,
         }
     }
 
@@ -166,7 +195,23 @@ impl<T> Entry<T> {
     pub fn icon_spec(&self) -> Option<&IconSpec<'static>> {
         match &self.row {
             Row::Item(item) => item.icon.as_ref(),
-            Row::Heading(_) | Row::Separator => None,
+            Row::Heading(_) | Row::Separator { .. } => None,
+        }
+    }
+
+    /// The key set with `key`; `None` for an unkeyed entry, a heading or a separator.
+    pub fn key_text(&self) -> Option<&str> {
+        match &self.row {
+            Row::Item(item) => item.key.as_deref(),
+            Row::Heading(_) | Row::Separator { .. } => None,
+        }
+    }
+
+    /// The whole key set with `full_key`; `None` for an entry without one, a heading or a separator.
+    pub fn full_key_text(&self) -> Option<&str> {
+        match &self.row {
+            Row::Item(item) => item.full_key.as_deref(),
+            Row::Heading(_) | Row::Separator { .. } => None,
         }
     }
 
@@ -194,7 +239,7 @@ impl<T> Entry<T> {
     pub fn description_text(&self) -> Option<&Label> {
         match &self.row {
             Row::Item(item) => item.description.as_ref(),
-            Row::Heading(_) | Row::Separator => None,
+            Row::Heading(_) | Row::Separator { .. } => None,
         }
     }
 
@@ -213,7 +258,12 @@ impl<T> Entry<T> {
 
     /// Whether the entry is a separator.
     pub fn is_separator(&self) -> bool {
-        matches!(self.row, Row::Separator)
+        matches!(self.row, Row::Separator { .. })
+    }
+
+    /// Whether this separator requests stronger contrast when shown in a menu.
+    pub fn is_emphasized_separator(&self) -> bool {
+        matches!(self.row, Row::Separator { emphasized: true })
     }
 
     /// Whether the entry is a heading.

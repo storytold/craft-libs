@@ -101,11 +101,64 @@ fn tab_strip_panel_pill(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     strip(ui, data, TabStrip::new("Panels").shown(1).panel_look(PanelTabLook::Pill), &TITLES, 4, TabKind::Panel)
 }
 
+/// Panel tabs in the pill caption look (`PanelTabLook::PillCaption`): the pill look with each label in the section
+/// caption role, upper case at the caption size.
+#[story(TabStrip<'static, usize>, covers = [], drive = Drive::Never)]
+fn tab_strip_panel_pill_caption(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    strip(ui, data, TabStrip::new("Panels").shown(1).panel_look(PanelTabLook::PillCaption), &TITLES, 4, TabKind::Panel)
+}
+
 /// Panel tabs in the block look (`PanelTabLook::Block`, a dock's `DockConfig::tab_look`): the shown tab a square
 /// `surface.control` block as tall as the strip, the others bare until the pointer rests on one.
 #[story(TabStrip<'static, usize>, covers = [], drive = Drive::Never)]
 fn tab_strip_panel_block(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     strip(ui, data, TabStrip::new("Panels").shown(1).panel_look(PanelTabLook::Block), &TITLES, 4, TabKind::Panel)
+}
+
+/// Panel tabs in the underline look (`PanelTabLook::Underline`, a dock's `DockConfig::tab_look`): bare labels, the
+/// shown tab's in the text colour and underlined, a tab under the pointer in the text colour.
+#[story(TabStrip<'static, usize>, covers = [], drive = Drive::Never)]
+fn tab_strip_panel_underline(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    strip(ui, data, TabStrip::new("Panels").shown(1).panel_look(PanelTabLook::Underline), &TITLES, 4, TabKind::Panel)
+}
+
+/// Text tabs in the accent look (`TextTabLook::Accent`, set around the strip): the shown label semibold over an accent
+/// underline, the others regular, each measured at the semibold type so showing a tab moves none.
+#[story(TabStrip<'static, usize>, covers = [], drive = Drive::Never)]
+fn tab_strip_text_accent(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(crate::tabs::TextTabLook::Accent);
+        },
+        |ui| strip(ui, data, TabStrip::new("Views").shown(1), &TITLES, 3, TabKind::Text),
+    )
+}
+
+/// Text tabs in the strong look (`TextTabLook::Strong`, set around the strip): the shown label semibold over an
+/// underline in the text colour, the others regular, each measured at the semibold type so showing a tab moves none.
+#[story(TabStrip<'static, usize>, covers = [], drive = Drive::Never)]
+fn tab_strip_text_strong(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(crate::tabs::TextTabLook::Strong);
+        },
+        |ui| strip(ui, data, TabStrip::new("Views").shown(1), &TITLES, 3, TabKind::Text),
+    )
+}
+
+/// Even text tabs (`TabWidth::Even`) in the accent look: every tab as wide as the widest, each label centred in its
+/// tab, the shown tab's underline across the whole tab, the strip set in from its start.
+#[story(TabStrip<'static, usize>, covers = [], drive = Drive::Never)]
+fn tab_strip_text_even(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(crate::tabs::TextTabLook::Accent);
+        },
+        |ui| strip(ui, data, TabStrip::new("Views").shown(0).width(crate::tabs::TabWidth::Even), &TITLES, 2, TabKind::Text),
+    )
 }
 
 /// The width the narrow panel story's room is held to: the shown tab whole, the others at their first letters.

@@ -28,6 +28,19 @@ const EXIF_HEADER: &[u8] = b"Exif\0\0";
 const XMP_HEADER: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
 const ICC_HEADER: &[u8] = b"ICC_PROFILE\0";
 const PHOTOSHOP_HEADER: &[u8] = b"Photoshop 3.0\0";
+/// Resource bytes per APP13 segment: the most one segment holds after the identifier, so an
+/// ordinary block stays in one segment (readers that parse one APP13 segment at a time, like
+/// craft-metadata's, then see all of it). A larger block is split with the identifier again on
+/// every segment. That is the shape `scan_metadata` rejoins; it is NOT how Photoshop splits a
+/// large block, whose continuation segments repeat neither the identifier nor `8BIM` (exiv2
+/// bug #533).
+const PHOTOSHOP_APP13_CHUNK: usize = MAX_SEGMENT - PHOTOSHOP_HEADER.len();
+/// The largest resource block the encoder writes. [`scan_metadata`] stops appending APP13
+/// payloads at 16 MiB (its `photoshop.len() < 1 << 24` guard), so a larger block would be
+/// read back silently truncated. Like the "metadata too large for its one segment is left
+/// out" rule for EXIF/XMP, the writer leaves such a block out whole rather than writing
+/// something the reader cannot return intact.
+const PHOTOSHOP_APP13_MAX: usize = 1 << 24;
 
 #[derive(Default, Debug)]
 pub(crate) struct JpegMeta {
@@ -37,6 +50,8 @@ pub(crate) struct JpegMeta {
     pub dpi: Option<(f32, f32)>,
     /// The APP13 Photoshop image resource blocks (`8BIM` ...), segments joined, without the header.
     pub photoshop: Option<Vec<u8>>,
+    /// Whether an APP13 Photoshop segment was left out because `photoshop` had reached 16 MiB.
+    pub photoshop_cut: bool,
     /// Whether an Adobe APP14 marker identifies the four-component samples as inverted CMYK.
     pub adobe_marker: bool,
     pub adobe_transform: Option<u8>,
@@ -44,6 +59,9 @@ pub(crate) struct JpegMeta {
     pub frame: Option<(u32, u32, u8)>,
     /// [`crate::JpegInfo::held_coefficients`] of the first SOFn and the first scan.
     pub held_coefficients: u64,
+    /// Whether a component after the first in that frame has a larger horizontal or vertical
+    /// sampling factor than the first (#12588).
+    pub later_component_sampled_larger: bool,
 }
 
 /// Validate a JPEG by decoding the 8-bit RGBA output used by renderers.
@@ -96,7 +114,7 @@ pub(crate) fn info(b: &[u8]) -> Option<crate::JpegInfo> {
         _ => return None,
     };
     let held_coefficients = m.held_coefficients;
-    Some(crate::JpegInfo { width, height, layout, whole_coefficients: uses_craft_jpeg(b), held_coefficients })
+    Some(crate::JpegInfo { width, height, layout, whole_coefficients: uses_craft_jpeg(craft_jpeg::frame(b), &m), held_coefficients })
 }
 
 /// Bytes of the coefficients `zune-jpeg` holds beside its output for a frame it can't turn into
@@ -202,12 +220,58 @@ fn progressive_frame_coefficients(sof: &[u8]) -> Option<u64> {
     Some(factors.iter().fold(0u64, |sum, &(h, v)| sum.saturating_add(mcus.saturating_mul(2 * 64 * h * v))))
 }
 
+/// A JPEG's Photoshop image resource blocks (`8BIM` ...) from its APP13 segments, joined, without
+/// the identifier: what [`crate::Metadata::photoshop_resources`] holds after a decode, read from
+/// the marker segments alone. `Ok(None)` for a file with none, or one that isn't a JPEG. APP13
+/// segments are joined only while the blocks read so far are under 16 MiB; a file with more
+/// returns [`CodecError::LimitExceeded`] rather than a list cut short. A block continued in the
+/// APP13 segments right after it without the identifier is joined whole, as the decoder joins it.
+pub fn jpeg_photoshop_resources(b: &[u8]) -> Result<Option<Vec<u8>>, CodecError> {
+    if !b.starts_with(&[0xFF, 0xD8]) {
+        return Ok(None);
+    }
+    let m = scan_metadata(b);
+    if m.photoshop_cut {
+        return Err(CodecError::LimitExceeded("JPEG Photoshop image resources over 16 MiB".into()));
+    }
+    Ok(m.photoshop)
+}
+
+/// Whether `resources` ends partway through an `8BIM` image resource block. `walked` is where the
+/// first block not yet seen whole starts; it moves past every block that is, so joining many
+/// segments walks each block once.
+fn photoshop_ends_mid_block(resources: &[u8], walked: &mut usize) -> bool {
+    loop {
+        let Some(rest) = resources.get(*walked..).filter(|r| !r.is_empty()) else {
+            return false;
+        };
+        let block_end = (|| {
+            let name_len = usize::from(*rest.get(6)?);
+            let size_at = 6 + (name_len + 1).next_multiple_of(2);
+            let size = usize::try_from(u32::from_be_bytes(rest.get(size_at..size_at + 4)?.try_into().ok()?)).ok()?;
+            // Padding included: left in the next segment, it would shift every block after it.
+            let end = (size_at + 4).checked_add(size)?.checked_add(size % 2)?;
+            rest.get(..end)?;
+            Some(end)
+        })();
+        match block_end {
+            Some(end) => *walked = walked.saturating_add(end),
+            None => return b"8BIM".starts_with(&rest[..rest.len().min(4)]),
+        }
+    }
+}
+
 /// Walk the marker segments up to SOS and collect metadata.
 pub(crate) fn scan_metadata(b: &[u8]) -> JpegMeta {
     let mut m = JpegMeta::default();
     let mut icc_parts: Vec<(u8, u8, &[u8])> = Vec::new();
-    // Photoshop splits a large resource block over consecutive APP13 segments.
+    // One resource block can be spread over consecutive APP13 segments; join them back. The
+    // segments after the first may repeat the identifier, or carry only the rest of the block.
     let mut photoshop: Vec<u8> = Vec::new();
+    // Where in `photoshop` the first block not yet seen whole starts.
+    let mut photoshop_walked = 0usize;
+    // Whether the previous marker segment was a Photoshop APP13 one.
+    let mut after_photoshop = false;
     let mut jfif_dpi = None;
     // The first frame header and the number of components in the first scan.
     let mut sof: Option<(u8, &[u8])> = None;
@@ -235,6 +299,20 @@ pub(crate) fn scan_metadata(b: &[u8]) -> JpegMeta {
             break;
         }
         let seg = &b[i + 4..i + 2 + len];
+        let photoshop_part = match marker {
+            0xED if seg.starts_with(PHOTOSHOP_HEADER) => Some(&seg[PHOTOSHOP_HEADER.len()..]),
+            // Without the identifier, only the rest of a block cut short by the segment before.
+            0xED if after_photoshop && photoshop_ends_mid_block(&photoshop, &mut photoshop_walked) => Some(seg),
+            _ => None,
+        };
+        after_photoshop = photoshop_part.is_some();
+        if let Some(part) = photoshop_part {
+            if photoshop.len() < 1 << 24 {
+                photoshop.extend_from_slice(part);
+            } else if !part.is_empty() {
+                m.photoshop_cut = true;
+            }
+        }
         match marker {
             0xE0 if seg.len() >= 12 && seg.starts_with(b"JFIF\0") && jfif_dpi.is_none() => {
                 let unit = seg[7];
@@ -254,9 +332,6 @@ pub(crate) fn scan_metadata(b: &[u8]) -> JpegMeta {
             0xE1 if seg.starts_with(XMP_HEADER) && m.xmp.is_none() => {
                 m.xmp = std::str::from_utf8(&seg[XMP_HEADER.len()..]).ok().map(|s| s.trim_end_matches('\0').to_owned());
             }
-            0xED if seg.starts_with(PHOTOSHOP_HEADER) && photoshop.len() < 1 << 24 => {
-                photoshop.extend_from_slice(&seg[PHOTOSHOP_HEADER.len()..]);
-            }
             0xE2 if seg.len() >= 14 && seg.starts_with(ICC_HEADER) => {
                 icc_parts.push((seg[12], seg[13], &seg[14..]));
             }
@@ -265,6 +340,7 @@ pub(crate) fn scan_metadata(b: &[u8]) -> JpegMeta {
                 let w = u16::from_be_bytes([seg[3], seg[4]]) as u32;
                 m.frame = Some((w, h, seg[5]));
                 sof = Some((marker, seg));
+                m.later_component_sampled_larger = later_component_sampled_larger(seg);
             }
             0xEE if seg.starts_with(b"Adobe") => {
                 m.adobe_marker = true;
@@ -489,15 +565,48 @@ fn first_component_subsampled(b: &[u8]) -> bool {
     false
 }
 
+/// Whether a frame header's component list (`seg`, the SOFn segment after its length) gives a
+/// component after the first a larger H or V sampling factor than the first. `false` when the
+/// list is cut short.
+fn later_component_sampled_larger(seg: &[u8]) -> bool {
+    let n = usize::from(seg.get(5).copied().unwrap_or(0));
+    let Some(list) = seg.get(6..6 + 3 * n) else {
+        return false;
+    };
+    let mut factors = list.as_chunks::<3>().0.iter().map(|&[_, hv, _]| (hv >> 4, hv & 0x0F));
+    let Some((h0, v0)) = factors.next() else {
+        return false;
+    };
+    factors.any(|(h, v)| h > h0 || v > v0)
+}
+
 /// Whether `craft-jpeg` (rather than `zune-jpeg`) decodes the file: arithmetic coding
 /// (SOF9–SOF11), lossless (SOF3), or a DCT frame whose precision isn't 8 bits (#4934, #5003).
-/// This includes 12-bit progressive Huffman (SOF2), which `craft-jpeg` supports.
-fn uses_craft_jpeg(bytes: &[u8]) -> bool {
-    match craft_jpeg::frame(bytes) {
+/// This includes 12-bit progressive Huffman (SOF2), which `craft-jpeg` supports. So do the 8-bit
+/// sequential frames of [`sampled_larger_than_first`], which zune-jpeg 0.5.15 decodes with wrong colours (#12588).
+/// `frame` is the file's [`craft_jpeg::frame`].
+fn uses_craft_jpeg(frame: Option<craft_jpeg::FrameKind>, meta: &JpegMeta) -> bool {
+    not_sequential_8_bit(frame) || frame.is_some_and(|f| sampled_larger_than_first(f, meta))
+}
+
+/// Whether the frame is arithmetic-coded, lossless or a DCT frame whose precision isn't 8 bits: the frames
+/// [`uses_craft_jpeg`] routes for their coding, which [`JpegBands`] doesn't decode either.
+fn not_sequential_8_bit(frame: Option<craft_jpeg::FrameKind>) -> bool {
+    match frame {
         Some(f) if (0xC9..=0xCB).contains(&f.marker) || f.marker == 0xC3 => true,
         Some(f) if matches!(f.marker, 0xC0..=0xC2) => f.precision != 8,
         _ => false,
     }
+}
+
+/// An 8-bit Huffman sequential frame (SOF0, SOF1) of 3 or 4 components in which a component after
+/// the first has a larger horizontal or vertical sampling factor than the first (so also a first
+/// (2, 1) with a later (1, 2)). zune-jpeg 0.5.15 opens these with wrong colours (#12588;
+/// fixed on its 0.5.16 line, not yet released), so craft-jpeg decodes them until zune-jpeg is
+/// updated. Only the baseline and extended frames of the report are routed: 8-bit progressive
+/// (SOF2) and other component counts stay on zune-jpeg.
+fn sampled_larger_than_first(f: craft_jpeg::FrameKind, meta: &JpegMeta) -> bool {
+    matches!(f.marker, 0xC0 | 0xC1) && f.precision == 8 && matches!(meta.frame, Some((_, _, 3 | 4))) && meta.later_component_sampled_larger
 }
 
 fn craft_jpeg_error(e: craft_jpeg::Error) -> CodecError {
@@ -563,13 +672,16 @@ fn decode_whole(bytes: &[u8], limits: &Limits, meta: JpegMeta, end: DataEnd, sca
     if scan_bytes == 0 {
         return Err(err("the file has no scan data"));
     }
+    // Files routed here only for #12588 are 8-bit Huffman, which zune-jpeg checked whole.
+    let huffman_8 = craft_jpeg::frame(bytes).is_some_and(|f| sampled_larger_than_first(f, &meta));
     if let Some((w, h, _)) = meta.frame
-        && end == DataEnd::Truncated
-        // Only truncated scans: arithmetic coding (SOF9–SOF11) can spend well under a bit on
-        // a flat block, so a complete scan may be shorter than this bound.
+        // Otherwise only truncated scans: arithmetic coding (SOF9–SOF11) can spend well under
+        // a bit on a flat block, so a complete scan may be shorter than this bound.
+        && (end == DataEnd::Truncated || huffman_8)
         && u64::from(w) * u64::from(h) / MAX_PIXELS_PER_BYTE > scan_bytes
     {
-        return Err(err("the truncated scan is too short for the frame it declares"));
+        let what = if end == DataEnd::Truncated { "the truncated scan" } else { "the scan data" };
+        return Err(err(format!("{what} is too short for the frame it declares")));
     }
     let (mut img, damaged) = decode_craft_jpeg(bytes, limits, meta.adobe_transform, meta.adobe_marker)?;
     img.icc = meta.icc;
@@ -598,8 +710,9 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError>
     if let Some((w, h, nc)) = meta.frame {
         limits.check_bytes(w, h, u64::from(nc.max(1)))?;
     }
+    let frame = craft_jpeg::frame(bytes);
     // Where a panic aborts (wasm32), the frames zune-jpeg may panic on can't be caught below.
-    if uses_craft_jpeg(bytes) || (cfg!(panic = "abort") && first_component_subsampled(bytes)) {
+    if uses_craft_jpeg(frame, &meta) || (cfg!(panic = "abort") && first_component_subsampled(bytes)) {
         return decode_whole(bytes, limits, meta, end, scan_bytes);
     }
     let options = DecoderOptions::default().set_strict_mode(false).set_max_width(65535).set_max_height(65535);
@@ -664,6 +777,333 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError>
     Ok(img)
 }
 
+/// Decoded rows a [`JpegBands`] group holds, about: a few lines of MCUs per worker at a time.
+const GROUP_BYTES: usize = 64 << 20;
+
+/// Bands each worker reads in a row, at least, when reading from a seek point also decodes the
+/// MCU lines either side ([`craft_jpeg::Bands::halo`], chroma subsampled down): one band at a
+/// time would decode three lines for each. Groups then hold a run for every worker. Without a
+/// halo stretches stay a band each, which balances the workers best.
+const RUN: usize = 4;
+
+/// Threads decoding a [`JpegBands`] group: Rayon's on native targets, one on wasm32, where this
+/// crate has no Rayon.
+#[cfg(not(target_arch = "wasm32"))]
+fn workers() -> usize {
+    rayon::current_num_threads()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn workers() -> usize {
+    1
+}
+
+/// A baseline JPEG decoded a group of rows at a time, for a caller that writes them into its own
+/// storage and never needs the whole decoded image (see [`craft_jpeg::Bands`]). The samples,
+/// metadata and warnings match the full-image decoder, except that the samples come
+/// from `craft-jpeg`'s decoder, not `zune-jpeg`'s: equal within the difference between the two
+/// inverse transforms and chroma upsamplings.
+pub struct JpegBands<'a> {
+    bands: craft_jpeg::Bands<'a>,
+    layout: ChannelLayout,
+    restore_unmarked_cmyk: bool,
+    /// The structure says the file ends inside the image data.
+    truncated: bool,
+    /// About how many bytes of rows a group holds, and the bands a worker reads in a row (0:
+    /// every stretch on its own): [`GROUP_BYTES`] and [`RUN`] or 0 (tests set them).
+    group_bytes: usize,
+    run: usize,
+    pub icc: Option<Vec<u8>>,
+    pub meta: Metadata,
+    /// After [`JpegBands::decode`]: [`DecodeWarning::Truncated`] when data was cut short or damaged.
+    pub warnings: Vec<DecodeWarning>,
+}
+
+impl<'a> JpegBands<'a> {
+    /// Opens `bytes` for decoding in bands, checked against `limits` in the same way as the
+    /// full-image decoder (sizes and decoded bytes; nothing that size is allocated). `Ok(None)`: decode
+    /// the file whole instead. That is any file but a sequential Huffman-coded 8-bit one with
+    /// all its components in one scan, and one whose EXIF orientation turns it. Errors are the
+    /// ones the full-image decoder reports for the file before it decodes.
+    pub fn open(bytes: &'a [u8], limits: &Limits) -> Result<Option<Self>, CodecError> {
+        let meta = scan_metadata(bytes);
+        let Some((w, h, nc)) = meta.frame else { return Ok(None) };
+        let layout = match nc {
+            1 => ChannelLayout::Gray,
+            3 => ChannelLayout::Rgb,
+            4 => ChannelLayout::Cmyk,
+            _ => return Ok(None),
+        };
+        // The frames routed for #12588 stay here: the bands decode with craft-jpeg, not zune-jpeg.
+        if not_sequential_8_bit(craft_jpeg::frame(bytes)) || meta.exif.as_deref().is_some_and(|e| (2..=8).contains(&crate::exif_orientation(e))) {
+            return Ok(None);
+        }
+        // Two passes over the scan data, side by side: where the data ends, and where its restart
+        // intervals start (the seek points). The second only reads.
+        let mut lim = craft_jpeg::Limits::default();
+        lim.max_pixels = limits.max_pixels;
+        lim.max_alloc = limits.max_alloc;
+        let seek = || {
+            craft_jpeg::Bands::new(bytes, &lim, meta.adobe_transform).ok().map(|mut b| {
+                b.find_seek_points();
+                b
+            })
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let ((end, scan_bytes), bands) = rayon::join(|| data_end(bytes), seek);
+        #[cfg(target_arch = "wasm32")]
+        let ((end, scan_bytes), bands) = (data_end(bytes), seek());
+        if end == DataEnd::Empty {
+            return Err(err("the file ends before any image data"));
+        }
+        limits.check(w, h, layout, SampleType::U8)?;
+        // As for the whole decode (#8597): damaged data decodes to grey, so a short scan under a
+        // large frame would make a document of that size from a few kilobytes of file.
+        if u64::from(w) * u64::from(h) / MAX_PIXELS_PER_BYTE > scan_bytes {
+            let what = if end == DataEnd::Truncated { "the truncated scan" } else { "the scan data" };
+            return Err(err(format!("{what} is too short for the frame it declares")));
+        }
+        let Some(bands) = bands else { return Ok(None) };
+        if (bands.width(), bands.height(), usize::from(bands.components())) != (w, h, layout.channels()) {
+            return Ok(None);
+        }
+        let dpi = meta.dpi.or_else(|| crate::resolution::from_metadata(meta.exif.as_deref(), meta.xmp.as_deref()));
+        let restore_unmarked_cmyk = !meta.adobe_marker && matches!(layout, ChannelLayout::Cmyk);
+        let JpegMeta { icc, exif, xmp, photoshop, .. } = meta;
+        let run = if bands.halo() > 0 { RUN } else { 0 };
+        Ok(Some(JpegBands {
+            bands,
+            layout,
+            restore_unmarked_cmyk,
+            truncated: end == DataEnd::Truncated,
+            group_bytes: GROUP_BYTES,
+            run,
+            icc,
+            meta: Metadata { exif, xmp, dpi, photoshop_resources: photoshop, ..Default::default() },
+            warnings: Vec::new(),
+        }))
+    }
+
+    pub fn dimensions(&self) -> (u32, u32) {
+        (self.bands.width(), self.bands.height())
+    }
+
+    pub fn layout(&self) -> ChannelLayout {
+        self.layout
+    }
+
+    /// Lines of MCUs (bands) decoded at once: about [`GROUP_BYTES`], and at least a run for
+    /// every worker (see [`RUN`]).
+    fn bands_per_group(&self) -> usize {
+        (self.group_bytes / self.bands.band_bytes().max(1)).max(workers().saturating_mul(self.run)).max(1)
+    }
+
+    /// What decoding holds beside the caller's storage: two of the largest groups (one being
+    /// decoded while the caller takes the other), a reader's buffers per worker, plus one, and the
+    /// sampling maps the readers share.
+    pub fn working_bytes(&self) -> u64 {
+        let group = (self.bands_per_group() * self.bands.band_bytes()) as u64;
+        let readers = workers() as u64 + 1;
+        group.saturating_mul(2).saturating_add(self.bands.reader_bytes().saturating_mul(readers)).saturating_add(self.bands.map_bytes())
+    }
+
+    /// The groups [`JpegBands::decode`] hands over, in order: whole stretches between seek points
+    /// (as many as fit in a group, each read by its own reader), or a group's worth of a longer
+    /// stretch read in order (seeking at the stretch's start).
+    fn plan(&self) -> Vec<Group> {
+        let n = self.bands.bands();
+        let per_group = self.bands_per_group();
+        let mut points: Vec<usize> = self.bands.seek_points().collect();
+        points.push(n);
+        let mut plan = Vec::new();
+        let mut i = 0;
+        while let (Some(&first), Some(&next)) = (points.get(i), points.get(i + 1)) {
+            if next - first > per_group {
+                let mut at = first;
+                while at < next {
+                    let end = (at + per_group).min(next);
+                    plan.push(Group::InOrder { bands: at..end, seek: at == first });
+                    at = end;
+                }
+                i += 1;
+            } else {
+                let mut j = i + 1;
+                while points.get(j + 1).is_some_and(|&p| p - first <= per_group) {
+                    j += 1;
+                }
+                // Consecutive stretches merge into runs of at least `run` bands, each read in order.
+                let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
+                for w in points.get(i..=j).unwrap_or_default().windows(2) {
+                    match runs.last_mut() {
+                        Some(r) if r.len() < self.run => r.end = w[1],
+                        _ => runs.push(w[0]..w[1]),
+                    }
+                }
+                plan.push(Group::Stretches(runs));
+                i = j;
+            }
+        }
+        plan
+    }
+
+    /// Decodes the image in groups of rows, in order, handing each to `sink` with the row of its
+    /// first. Groups aim for a target byte size. Where restart intervals start lines of MCUs
+    /// ([`craft_jpeg::Bands::find_seek_points`]) the stretches between them decode on all
+    /// cores; elsewhere the rows decode in order. The next group decodes while `sink` takes the
+    /// last, so two groups exist at a time.
+    pub fn decode<E: From<CodecError> + Send>(&mut self, mut sink: impl FnMut(u32, &Image) -> Result<(), E> + Send) -> Result<(), E> {
+        let plan = self.plan();
+        let this = &*self;
+        let pool = std::sync::Mutex::new(Vec::new());
+        let mut in_order = this.bands.reader();
+        let mut damaged = false;
+        let (mut spare, mut ready): (Vec<u8>, Option<Rows>) = (Vec::new(), None);
+        for group in plan.iter().map(Some).chain([None]) {
+            let decode = || -> Result<Option<(Rows, bool)>, CodecError> {
+                let Some(group) = group else { return Ok(None) };
+                let mut buf = std::mem::take(&mut spare);
+                let (first, end) = group.span();
+                let mut hurt = false;
+                let image = this.group(&mut buf, first, end, |out| {
+                    hurt = match group {
+                        Group::Stretches(stretches) => read_stretches(&this.bands, stretches, out, &pool)?,
+                        Group::InOrder { bands, seek } => {
+                            if *seek {
+                                in_order.seek(bands.start).map_err(craft_jpeg_error)?;
+                            }
+                            read_bands(&mut in_order, bands.clone(), out)?;
+                            in_order.damaged()
+                        }
+                    };
+                    Ok(())
+                })?;
+                Ok(Some((image, hurt)))
+            };
+            let mut take = |ready: Option<Rows>| -> Result<Option<Vec<u8>>, E> {
+                match ready {
+                    Some((y, image)) => {
+                        sink(y, &image)?;
+                        Ok(Some(image.into_data()))
+                    }
+                    None => Ok(None),
+                }
+            };
+            let last = ready.take();
+            #[cfg(not(target_arch = "wasm32"))]
+            let (decoded, taken) = rayon::join(decode, || take(last));
+            #[cfg(target_arch = "wasm32")]
+            let (taken, decoded) = (take(last), { decode }());
+            if let Some(buf) = taken? {
+                spare = buf;
+            }
+            if let Some((image, hurt)) = decoded? {
+                damaged |= hurt;
+                ready = Some(image);
+            }
+        }
+        if self.truncated || damaged {
+            self.warnings.push(DecodeWarning::Truncated { format: F });
+        }
+        Ok(())
+    }
+
+    /// Bands `first..end` as an image, filled by `fill` from `buf`'s allocation: the row of its
+    /// first and the image.
+    fn group(
+        &self,
+        buf: &mut Vec<u8>,
+        first: usize,
+        end: usize,
+        fill: impl FnOnce(&mut [u8]) -> Result<(), CodecError>,
+    ) -> Result<(u32, Image), CodecError> {
+        let b = &self.bands;
+        let (w, h) = (b.width(), b.height());
+        let y0 = (first as u64 * u64::from(b.band_rows())).min(u64::from(h)) as u32;
+        let y1 = (end as u64 * u64::from(b.band_rows())).min(u64::from(h)) as u32;
+        let len = (w as usize)
+            .checked_mul((y1 - y0) as usize)
+            .and_then(|v| v.checked_mul(self.layout.channels()))
+            .ok_or_else(|| CodecError::LimitExceeded("band size".into()))?;
+        // Every byte is written by the bands: the allocation is reused, not cleared.
+        let mut data = std::mem::take(buf);
+        data.truncate(len);
+        data.try_reserve_exact(len - data.len()).map_err(|_| CodecError::LimitExceeded(format!("{len} bytes for a group of rows")))?;
+        data.resize(len, 0);
+        fill(&mut data)?;
+        // Match the whole-image adapter for direct inks in non-Adobe CMYK files.
+        undo_craft_cmyk_inversion_u8(&mut data, self.restore_unmarked_cmyk);
+        Ok((y0, Image::from_raw(w, y1 - y0, self.layout, SampleType::U8, data)?))
+    }
+}
+
+/// A decoded group: the row of its first row, and its rows.
+type Rows = (u32, Image);
+
+/// A group of [`JpegBands::plan`].
+enum Group {
+    Stretches(Vec<std::ops::Range<usize>>),
+    InOrder { bands: std::ops::Range<usize>, seek: bool },
+}
+
+impl Group {
+    /// Its first band and the band after its last.
+    fn span(&self) -> (usize, usize) {
+        match self {
+            Group::Stretches(s) => (s.first().map_or(0, |r| r.start), s.last().map_or(0, |r| r.end)),
+            Group::InOrder { bands, .. } => (bands.start, bands.end),
+        }
+    }
+}
+
+/// Bands `range` from `reader` (at `range.start`) into `out`, one after another.
+fn read_bands(reader: &mut craft_jpeg::Reader<'_>, range: std::ops::Range<usize>, out: &mut [u8]) -> Result<(), CodecError> {
+    let mut at = 0;
+    for _ in range {
+        let band = reader.next_band().map_err(craft_jpeg_error)?.ok_or_else(|| err("the image has fewer bands than its frame declares"))?;
+        let dst = out.get_mut(at..at + band.samples.len()).ok_or_else(|| err("band past the group"))?;
+        dst.copy_from_slice(band.samples);
+        at += band.samples.len();
+    }
+    Ok(())
+}
+
+/// The stretches between seek points (bands `a..b` each) that make up a group, each read on its
+/// own core into its part of `out` by a reader from `pool` (made when the pool is empty, and put
+/// back after); whether any was damaged.
+fn read_stretches<'b>(
+    bands: &'b craft_jpeg::Bands<'_>,
+    stretches: &[std::ops::Range<usize>],
+    out: &mut [u8],
+    pool: &std::sync::Mutex<Vec<craft_jpeg::Reader<'b>>>,
+) -> Result<bool, CodecError> {
+    let band_bytes = bands.band_bytes();
+    let mut parts = Vec::with_capacity(stretches.len());
+    let mut rest = out;
+    for range in stretches {
+        let len = (range.len() * band_bytes).min(rest.len());
+        let (part, tail) = rest.split_at_mut(len);
+        parts.push((range.clone(), part));
+        rest = tail;
+    }
+    let read = |(range, part): (std::ops::Range<usize>, &mut [u8])| -> Result<bool, CodecError> {
+        let pooled = pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pop();
+        let mut reader = pooled.unwrap_or_else(|| bands.reader());
+        let was = reader.damaged();
+        let r = reader.seek(range.start).map_err(craft_jpeg_error).and_then(|()| read_bands(&mut reader, range, part));
+        let hurt = reader.damaged() && !was;
+        pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(reader);
+        r.map(|()| hurt)
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let results: Vec<Result<bool, CodecError>> = {
+        use rayon::prelude::*;
+        parts.into_par_iter().map(read).collect()
+    };
+    #[cfg(target_arch = "wasm32")]
+    let results: Vec<Result<bool, CodecError>> = parts.into_iter().map(read).collect();
+    results.into_iter().try_fold(false, |any, r| Ok(any | r?))
+}
+
 pub(crate) fn encode(src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Vec<u8>, CodecError> {
     let img = src.converted(plan.layout, plan.sample);
     let (w, h) = img.dimensions();
@@ -681,6 +1121,17 @@ pub(crate) fn encode(src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Ve
     };
     let mut out = Vec::new();
     let mut enc = jpeg_encoder::Encoder::new(&mut out, opts.jpeg_quality.clamp(1, 100));
+    // A caller that names its own tables gets exactly those in the DQT: the writer takes them
+    // verbatim in natural order, with no quality scaling applied to them. The fields are public, so
+    // a table built without `JpegQuantisationTables::new` is raised to 1 here too: the writer divides
+    // by every entry.
+    if let Some(tables) = opts.jpeg_quantisation_tables {
+        let entries = |table: [u8; 64]| Box::new(table.map(|v| u16::from(v.max(1))));
+        enc.set_quantization_tables(
+            jpeg_encoder::QuantizationTableType::Custom(entries(tables.luma)),
+            jpeg_encoder::QuantizationTableType::Custom(entries(tables.chroma)),
+        );
+    }
     // CMYK is always written 4:4:4: subsampled 4-component JPEGs are not
     // decoded consistently across implementations.
     let subsampled = opts.jpeg_chroma_subsampling && img.layout() == ChannelLayout::Rgb;
@@ -704,7 +1155,9 @@ pub(crate) fn encode(src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Ve
             && x >= 1.0
             && y >= 1.0
         {
-            enc.set_density(jpeg_encoder::Density::Inch { x: x.round().min(65535.0) as u16, y: y.round().min(65535.0) as u16 });
+            let dpi_x = x.round().min(65535.0) as u16;
+            let dpi_y = y.round().min(65535.0) as u16;
+            enc.set_density(jpeg_encoder::PixelDensity { density: (dpi_x, dpi_y), unit: jpeg_encoder::PixelDensityUnit::Inches });
         }
         // Metadata too large for its one segment is left out (and reported by the fidelity
         // warnings) rather than failing the whole export.
@@ -718,16 +1171,36 @@ pub(crate) fn encode(src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Ve
             img.meta.exif.as_deref().and_then(|x| exif_segment(x, img.meta.dpi))
         };
         if let Some(seg) = exif {
-            enc.add_app_segment(1, &seg).map_err(e)?;
+            // Complete APP1 payload includes Exif\0\0; add_exif_metadata would duplicate it.
+            enc.add_app_segment(1, seg).map_err(e)?;
         }
         if let Some(seg) = img.meta.xmp.as_deref().and_then(|x| xmp_segment(x, img.meta.dpi)) {
-            enc.add_app_segment(1, &seg).map_err(e)?;
+            enc.add_app_segment(1, seg).map_err(e)?;
         }
     }
     if opts.embed_icc
         && let Some(icc) = &img.icc
     {
         enc.add_icc_profile(icc).map_err(e)?;
+    }
+    // Photoshop image resources, the exact shape `scan_metadata` rejoins: identifier, then the
+    // `8BIM` block, split over segments with the identifier on each one — not Photoshop's own
+    // continuation format, whose follow-up segments repeat neither identifier nor `8BIM`
+    // (exiv2 bug #533). The block also carries IPTC, thumbnails and EXIF/XMP copies, so with
+    // `embed_metadata` off only the document-content resources (Color Samplers) are written;
+    // with it on, ResolutionInfo is made to agree with `img.meta.dpi`. Never written when
+    // empty, and never past the bound `scan_metadata` could not read back whole (see
+    // `PHOTOSHOP_APP13_MAX`).
+    if let Some(resources) = img.meta.photoshop_resources.as_deref().filter(|r| !r.is_empty()) {
+        let resources = photoshop_resources_with_dpi(resources, img.meta.dpi, opts.embed_metadata);
+        if !resources.is_empty() && resources.len() <= PHOTOSHOP_APP13_MAX {
+            for chunk in resources.chunks(PHOTOSHOP_APP13_CHUNK) {
+                let mut seg = Vec::with_capacity(PHOTOSHOP_HEADER.len() + chunk.len());
+                seg.extend_from_slice(PHOTOSHOP_HEADER);
+                seg.extend_from_slice(chunk);
+                enc.add_app_segment(13, seg).map_err(e)?;
+            }
+        }
     }
     enc.encode(img.data(), w16, h16, ct).map_err(e)?;
     if img.layout() == ChannelLayout::Cmyk {
@@ -780,6 +1253,82 @@ fn strip_jfif_app0(bytes: &mut Vec<u8>) {
 /// Return whether both resolution values are finite and within the supported metadata range.
 fn usable_dpi(dpi: Option<(f32, f32)>) -> bool {
     dpi.is_some_and(|(x, y)| x.is_finite() && y.is_finite() && (1.0..=1_000_000.0).contains(&x) && (1.0..=1_000_000.0).contains(&y))
+}
+
+/// Photoshop's ResolutionInfo image resource id.
+const PHOTOSHOP_RESOLUTION_INFO: u16 = 0x03ED;
+/// Photoshop resources that are document content (Color Samplers), written even without
+/// `embed_metadata`.
+const PHOTOSHOP_DOCUMENT_RESOURCES: [u16; 2] = [1038, 1073];
+/// Photoshop resources that hold a picture of the source image: the thumbnails (1033, 1036)
+/// and the EXIF copy (1058), which can carry its own thumbnail. Copied into an edited image
+/// they would keep showing it as it was before the edit, so they are never written (the EXIF
+/// segment drops its thumbnail for the same reason).
+const PHOTOSHOP_STALE_PICTURE_RESOURCES: [u16; 3] = [1033, 1036, 1058];
+
+/// The Photoshop resource block with its ResolutionInfo (1005) made to agree with `dpi`.
+/// `scan_metadata` reads 1005 before XMP, EXIF and JFIF, so a stale one would override the
+/// resolution the rest of the file records. The values are rewritten in place (units kept);
+/// with no usable `dpi`, or one a 16.16 fixed value cannot hold, the resource is dropped.
+/// Anything that does not parse as `8BIM` resources is copied through unchanged.
+///
+/// The thumbnail resources (1033, 1036) and the EXIF copy (1058) are always dropped: they show
+/// the source image, not the edited one.
+///
+/// With `embed_metadata` false only the resources that are document content, not metadata,
+/// are kept (the Color Sampler resources 1073 and 1038); everything
+/// else (IPTC, thumbnails, EXIF/XMP copies, ResolutionInfo, unparsed rest) is left out.
+fn photoshop_resources_with_dpi(resources: &[u8], dpi: Option<(f32, f32)>, embed_metadata: bool) -> Vec<u8> {
+    let fixed = |v: f32| (f64::from(v) * 65536.0).round() as u32;
+    let dpi = dpi.filter(|&(x, y)| usable_dpi(Some((x, y))) && x < 65535.0 && y < 65535.0);
+    let mut out = Vec::with_capacity(resources.len());
+    let mut i = 0usize;
+    while i < resources.len() {
+        let parsed = (|| {
+            let header = resources.get(i..i.checked_add(6)?)?;
+            let name_len = usize::from(*resources.get(i.checked_add(6)?)?);
+            let size_at = i.checked_add(6)?.checked_add((name_len + 1).next_multiple_of(2))?;
+            let size = usize::try_from(u32::from_be_bytes(resources.get(size_at..size_at.checked_add(4)?)?.try_into().ok()?)).ok()?;
+            let data = size_at.checked_add(4)?;
+            let end = data.checked_add(size)?;
+            resources.get(data..end)?;
+            Some((header, data, size, end))
+        })();
+        let Some((header, data, size, end)) = parsed else {
+            // A cut-short resource that starts a stale picture is dropped too: what is left of it
+            // still holds part of the old image.
+            let stale = resources
+                .get(i..i + 6)
+                .is_some_and(|h| &h[..4] == b"8BIM" && PHOTOSHOP_STALE_PICTURE_RESOURCES.contains(&u16::from_be_bytes([h[4], h[5]])));
+            if embed_metadata && !stale {
+                out.extend_from_slice(&resources[i..]);
+            }
+            return out;
+        };
+        let next = end.saturating_add(size % 2).min(resources.len());
+        let id = u16::from_be_bytes([header[4], header[5]]);
+        if !embed_metadata {
+            if &header[..4] == b"8BIM" && PHOTOSHOP_DOCUMENT_RESOURCES.contains(&id) {
+                out.extend_from_slice(&resources[i..next]);
+            }
+        } else if &header[..4] == b"8BIM" && id == PHOTOSHOP_RESOLUTION_INFO {
+            if let Some((x, y)) = dpi
+                && size >= 16
+            {
+                let mut res = resources[i..next].to_vec();
+                let at = data - i;
+                res[at..at + 4].copy_from_slice(&fixed(x).to_be_bytes());
+                res[at + 8..at + 12].copy_from_slice(&fixed(y).to_be_bytes());
+                out.extend_from_slice(&res);
+            }
+        } else if &header[..4] == b"8BIM" && PHOTOSHOP_STALE_PICTURE_RESOURCES.contains(&id) {
+            // A picture of the image as it was in the source file: dropped, like the EXIF thumbnail.
+        } else {
+            out.extend_from_slice(&resources[i..next]);
+        }
+        i = next;
+    }
+    out
 }
 
 /// The most data one APP segment holds (its 16-bit length counts its own two bytes).
@@ -852,6 +1401,7 @@ fn remove_element(xmp: &str, name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::options::JpegQuantisationTables;
     use crate::{Format, Metadata};
 
     /// Build a little-endian TIFF with an empty IFD0 for metadata tests.
@@ -1113,6 +1663,134 @@ mod tests {
         }
     }
 
+    #[test]
+    fn cmyk_bands_match_whole_decode_with_and_without_adobe_marker() {
+        let img = Image::from_raw(16, 16, ChannelLayout::Cmyk, SampleType::U8, [10, 100, 200, 50].repeat(256)).unwrap();
+        let marked = crate::encode(&img, Format::Jpeg, &EncodeOptions::default()).unwrap();
+        let marker = b"\xFF\xEE\x00\x0EAdobe";
+        let start = marked.windows(marker.len()).position(|part| part == marker).expect("Adobe APP14");
+        let mut unmarked = marked.clone();
+        unmarked.drain(start..start + 16);
+        assert!(scan_metadata(&marked).adobe_marker);
+        assert!(!scan_metadata(&unmarked).adobe_marker);
+        for bytes in [&marked, &unmarked] {
+            let want = crate::decode_as(Format::Jpeg, bytes).unwrap();
+            let mut bands = JpegBands::open(bytes, &Limits::default()).unwrap().expect("baseline CMYK bands");
+            let mut got = Vec::new();
+            bands
+                .decode(|_, rows: &Image| -> Result<(), CodecError> {
+                    got.extend_from_slice(rows.data());
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(want.layout(), ChannelLayout::Cmyk);
+            assert_eq!(got.len(), want.data().len());
+            assert!(got.iter().zip(want.data()).all(|(a, b)| a.abs_diff(*b) <= 1), "band ink polarity must match whole decode");
+        }
+    }
+
+    /// Bands decoded in groups of a few lines of MCUs give `craft-jpeg`'s whole-file samples:
+    /// without restart intervals (one stretch read in order across groups), with one at every
+    /// line (stretches on all cores) and with one every five lines (stretches longer than a
+    /// group, read in order from their seek point).
+    #[test]
+    fn bands_in_groups_are_the_whole_file() {
+        let (w, h) = (97u16, 203u16);
+        let px: Vec<u8> = (0..usize::from(w) * usize::from(h) * 3).map(|i| ((i * 37) % 251) as u8 ^ (i / 291) as u8).collect();
+        for restart in [0u16, 7, 35] {
+            let mut bytes = Vec::new();
+            let mut enc = jpeg_encoder::Encoder::new(&mut bytes, 90);
+            enc.set_sampling_factor(jpeg_encoder::SamplingFactor::R_4_2_0);
+            if restart > 0 {
+                enc.set_restart_interval(restart);
+            }
+            enc.encode(&px, w, h, jpeg_encoder::ColorType::Rgb).unwrap();
+            let whole = craft_jpeg::decode(&bytes, &craft_jpeg::Limits::default(), None).unwrap();
+            let craft_jpeg::Samples::U8(want) = whole.samples else { panic!("16-bit") };
+            for group in [1, 3 * usize::from(w) * 16 * 3, 1 << 30] {
+                let mut bands = JpegBands::open(&bytes, &Limits::default()).unwrap().expect("bands");
+                // No run: groups of exactly `group` bytes, and every stretch on its own.
+                (bands.group_bytes, bands.run) = (group, 0);
+                let mut got = Vec::new();
+                let mut groups = 0;
+                bands
+                    .decode(|y, img: &Image| -> Result<(), CodecError> {
+                        assert_eq!(y as usize, got.len() / (usize::from(w) * 3), "restart {restart} group {group}");
+                        got.extend_from_slice(img.data());
+                        groups += 1;
+                        Ok(())
+                    })
+                    .unwrap();
+                assert!(got == want, "restart {restart} group {group}: {groups} groups");
+                assert!(bands.warnings.is_empty());
+                let bands_count = usize::from(h).div_ceil(16);
+                assert_eq!(
+                    groups,
+                    if group == 1 {
+                        bands_count
+                    } else if group == 1 << 30 {
+                        1
+                    } else {
+                        groups
+                    },
+                    "restart {restart} group {group}"
+                );
+            }
+        }
+    }
+
+    /// Stretches between seek points merge into runs read in order, across groups of any size,
+    /// and the result is still the whole file's samples.
+    #[test]
+    fn stretches_read_in_runs_are_the_whole_file() {
+        let (w, h) = (97u16, 203u16);
+        let px: Vec<u8> = (0..usize::from(w) * usize::from(h) * 3).map(|i| ((i * 31) % 253) as u8 ^ (i / 97) as u8).collect();
+        let mut bytes = Vec::new();
+        let mut enc = jpeg_encoder::Encoder::new(&mut bytes, 90);
+        enc.set_sampling_factor(jpeg_encoder::SamplingFactor::R_4_2_0);
+        enc.set_restart_interval(7);
+        enc.encode(&px, w, h, jpeg_encoder::ColorType::Rgb).unwrap();
+        let whole = craft_jpeg::decode(&bytes, &craft_jpeg::Limits::default(), None).unwrap();
+        let craft_jpeg::Samples::U8(want) = whole.samples else { panic!("16-bit") };
+        for (run, group) in [(3, 1), (3, 5 * usize::from(w) * 16 * 3), (2, 1 << 30), (100, 1)] {
+            let mut bands = JpegBands::open(&bytes, &Limits::default()).unwrap().expect("bands");
+            (bands.run, bands.group_bytes) = (run, group);
+            assert!(bands.plan().iter().all(|g| match g {
+                Group::Stretches(runs) => runs.iter().rev().skip(1).all(|r| r.len() >= run),
+                Group::InOrder { .. } => false,
+            }));
+            let mut got = Vec::new();
+            bands
+                .decode(|_, img: &Image| -> Result<(), CodecError> {
+                    got.extend_from_slice(img.data());
+                    Ok(())
+                })
+                .unwrap();
+            assert!(got == want, "run {run} group {group}");
+        }
+    }
+
+    /// The working set counts the sampling maps the readers share: none at 4:4:4, and at 4:2:0
+    /// a column and a row map for each chroma component.
+    #[test]
+    fn working_bytes_count_the_sampling_maps() {
+        let (w, h) = (97u16, 203u16);
+        let px = vec![128u8; usize::from(w) * usize::from(h) * 3];
+        let entry = std::mem::size_of::<(usize, usize, f32)>() as u64;
+        for (sampling, maps) in
+            [(jpeg_encoder::SamplingFactor::R_4_4_4, 0), (jpeg_encoder::SamplingFactor::R_4_2_0, 2 * (u64::from(w) + u64::from(h)) * entry)]
+        {
+            let mut bytes = Vec::new();
+            let mut enc = jpeg_encoder::Encoder::new(&mut bytes, 90);
+            enc.set_sampling_factor(sampling);
+            enc.encode(&px, w, h, jpeg_encoder::ColorType::Rgb).unwrap();
+            let bands = JpegBands::open(&bytes, &Limits::default()).unwrap().expect("bands");
+            let groups_and_readers =
+                2 * (bands.bands_per_group() * bands.bands.band_bytes()) as u64 + bands.bands.reader_bytes() * (workers() as u64 + 1);
+            assert_eq!(bands.working_bytes(), groups_and_readers + maps, "{sampling:?}");
+        }
+    }
+
     /// An APP1 Extended XMP fragment (GUID, total size, offset, data).
     fn extended_xmp(offset: u32) -> Vec<u8> {
         let mut seg = EXTENDED_XMP_HEADER.to_vec();
@@ -1296,6 +1974,75 @@ mod tests {
 
     // --- Arithmetic-coded and 12-bit files, decoded by craft-jpeg ---
 
+    /// A caller that names the quantisation tables gets exactly those in the DQT, in natural order
+    /// and as 8-bit entries, and the file still decodes.
+    #[test]
+    fn named_quantisation_tables_are_written_verbatim() {
+        let mut luma = [7u8; 64];
+        luma[..8].copy_from_slice(&[2, 2, 2, 2, 3, 4, 5, 6]);
+        let mut chroma = [9u8; 64];
+        chroma[..8].copy_from_slice(&[3, 3, 5, 9, 13, 15, 15, 15]);
+        let pixels = vec![96u8; 8 * 8 * 3];
+        let img = Image::from_raw(8, 8, ChannelLayout::Rgb, SampleType::U8, pixels.clone()).unwrap();
+        let opts = EncodeOptions {
+            jpeg_quantisation_tables: Some(JpegQuantisationTables::new(luma, chroma)),
+            jpeg_chroma_subsampling: false,
+            jpeg_format: JpegFormat::Progressive,
+            ..Default::default()
+        };
+        let bytes = crate::encode(&img, Format::Jpeg, &opts).unwrap();
+        let tables = crate::source_settings::jpeg_tables(&bytes);
+        let written_luma = tables[0].expect("a luma table");
+        let written_chroma = tables[1].expect("a chroma table");
+        assert!(!written_luma.wide && !written_chroma.wide, "8-bit DQT entries");
+        assert_eq!(written_luma.values, luma.map(u16::from), "the luma table as the caller named it");
+        assert_eq!(written_chroma.values, chroma.map(u16::from), "the chroma table as the caller named it");
+        let back = crate::decode_as(Format::Jpeg, &bytes).unwrap();
+        assert_eq!(back.dimensions(), (8, 8), "and the named tables still encode");
+    }
+
+    /// Without named tables the writer scales the Annex-K / mozjpeg tables by quality, exactly as
+    /// a bare `jpeg_encoder` write at that quality does.
+    #[test]
+    fn an_unnamed_table_set_keeps_the_quality_scaled_tables() {
+        let pixels = vec![96u8; 8 * 8 * 3];
+        let img = Image::from_raw(8, 8, ChannelLayout::Rgb, SampleType::U8, pixels.clone()).unwrap();
+        let ours =
+            crate::encode(&img, Format::Jpeg, &EncodeOptions { jpeg_quality: 75, jpeg_chroma_subsampling: false, ..Default::default() }).unwrap();
+        let mut plain = Vec::new();
+        let mut enc = jpeg_encoder::Encoder::new(&mut plain, 75);
+        enc.set_sampling_factor(jpeg_encoder::SamplingFactor::R_4_4_4);
+        enc.encode(&pixels, 8, 8, jpeg_encoder::ColorType::Rgb).unwrap();
+        let mine = crate::source_settings::jpeg_tables(&ours);
+        let theirs = crate::source_settings::jpeg_tables(&plain);
+        assert_eq!(mine[0].expect("our luma").values, theirs[0].expect("the writer's luma").values, "quality alone still writes its luma table");
+        assert_eq!(mine[1].expect("our chroma").values, theirs[1].expect("the writer's chroma").values, "... and its chroma table");
+    }
+
+    /// A named table cannot hold a 0 entry: it would leave that coefficient unrecoverable.
+    #[test]
+    fn a_named_table_raises_a_zero_entry_to_one() {
+        let tables = JpegQuantisationTables::new([0u8; 64], [255u8; 64]);
+        assert!(tables.luma.iter().all(|&v| v == 1), "every luma entry at 1");
+        assert!(tables.chroma.iter().all(|&v| v == 255), "255, the most an 8-bit entry holds, stays");
+    }
+
+    /// A table written as a struct literal, past `new`, still cannot put a 0 into the DQT: the
+    /// write raises it to 1 and the file decodes.
+    #[test]
+    fn a_zero_entry_in_a_literal_table_is_written_as_one() {
+        let img = Image::from_raw(8, 8, ChannelLayout::Rgb, SampleType::U8, vec![96u8; 8 * 8 * 3]).unwrap();
+        let opts = EncodeOptions {
+            jpeg_quantisation_tables: Some(JpegQuantisationTables { luma: [0u8; 64], chroma: [0u8; 64] }),
+            jpeg_chroma_subsampling: false,
+            ..Default::default()
+        };
+        let bytes = crate::encode(&img, Format::Jpeg, &opts).unwrap();
+        let tables = crate::source_settings::jpeg_tables(&bytes);
+        assert!(tables[0].expect("a luma table").values.iter().all(|&v| v == 1), "no 0 entry reaches the file");
+        assert!(crate::decode_as(Format::Jpeg, &bytes).is_ok(), "and it decodes");
+    }
+
     fn segment(out: &mut Vec<u8>, marker: u8, body: &[u8]) {
         out.extend_from_slice(&[0xFF, marker]);
         out.extend_from_slice(&((body.len() + 2) as u16).to_be_bytes());
@@ -1416,17 +2163,89 @@ mod tests {
         assert!(!first_component_subsampled(&[0xFF, 0xD8, 0, 0xFF]));
     }
 
+    fn routes(b: &[u8]) -> bool {
+        uses_craft_jpeg(craft_jpeg::frame(b), &scan_metadata(b))
+    }
+
     #[test]
     fn routing() {
-        assert!(!uses_craft_jpeg(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0]));
-        assert!(!uses_craft_jpeg(&[0xFF, 0xD8, 0xFF, 0xC1, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0]));
-        assert!(uses_craft_jpeg(&[0xFF, 0xD8, 0xFF, 0xC9, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0]));
-        assert!(uses_craft_jpeg(&[0xFF, 0xD8, 0xFF, 0xC1, 0, 11, 12, 0, 8, 0, 8, 1, 1, 0x11, 0]));
-        assert!(uses_craft_jpeg(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 12, 0, 8, 0, 8, 1, 1, 0x11, 0]));
-        assert!(!uses_craft_jpeg(&[0xFF, 0xD8]));
-        assert!(!uses_craft_jpeg(&[0xFF, 0xD8, 0xFF, 0xC2, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0]));
-        assert!(uses_craft_jpeg(&[0xFF, 0xD8, 0xFF, 0xC2, 0, 11, 12, 0, 8, 0, 8, 1, 1, 0x11, 0]));
-        assert!(uses_craft_jpeg(&[0xFF, 0xD8, 0xFF, 0xC3, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0]));
+        assert!(!routes(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0]));
+        assert!(!routes(&[0xFF, 0xD8, 0xFF, 0xC1, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0]));
+        assert!(routes(&[0xFF, 0xD8, 0xFF, 0xC9, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0]));
+        assert!(routes(&[0xFF, 0xD8, 0xFF, 0xC1, 0, 11, 12, 0, 8, 0, 8, 1, 1, 0x11, 0]));
+        assert!(routes(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 12, 0, 8, 0, 8, 1, 1, 0x11, 0]));
+        assert!(!routes(&[0xFF, 0xD8]));
+        assert!(!routes(&[0xFF, 0xD8, 0xFF, 0xC2, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0]));
+        assert!(routes(&[0xFF, 0xD8, 0xFF, 0xC2, 0, 11, 12, 0, 8, 0, 8, 1, 1, 0x11, 0]));
+        assert!(routes(&[0xFF, 0xD8, 0xFF, 0xC3, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0]));
+    }
+
+    /// A frame header with one component per (H, V) sampling factor pair.
+    fn sof_with_sampling(marker: u8, precision: u8, factors: &[(u8, u8)]) -> Vec<u8> {
+        let n = u8::try_from(factors.len()).unwrap();
+        let mut b = vec![0xFF, 0xD8, 0xFF, marker, 0, 8 + 3 * n, precision, 0, 8, 0, 8, n];
+        for (i, (h, v)) in factors.iter().enumerate() {
+            b.extend([u8::try_from(i).unwrap() + 1, (h << 4) | v, 0]);
+        }
+        b
+    }
+
+    #[test]
+    fn routes_a_later_component_with_the_largest_sampling_to_craft_jpeg() {
+        // #12588: zune-jpeg 0.5.15 decodes these with wrong colours.
+        assert!(routes(&sof_with_sampling(0xC0, 8, &[(1, 1), (2, 2), (1, 1)])));
+        assert!(routes(&sof_with_sampling(0xC1, 8, &[(1, 1), (1, 1), (1, 1), (2, 1)])));
+        assert!(routes(&sof_with_sampling(0xC0, 8, &[(2, 1), (1, 2), (1, 1)])));
+        // The first component has the largest factors: zune-jpeg is right.
+        assert!(!routes(&sof_with_sampling(0xC0, 8, &[(2, 2), (1, 1), (1, 1)])));
+        assert!(!routes(&sof_with_sampling(0xC0, 8, &[(1, 1), (1, 1), (1, 1)])));
+        assert!(!routes(&sof_with_sampling(0xC0, 8, &[(1, 1)])));
+        // craft-jpeg decodes 1, 3 or 4 components; zune-jpeg opens 2 as gray.
+        assert!(!routes(&sof_with_sampling(0xC0, 8, &[(1, 1), (2, 1)])));
+        // craft-jpeg doesn't decode 8-bit progressive, so it stays on zune-jpeg.
+        assert!(!routes(&sof_with_sampling(0xC2, 8, &[(1, 1), (2, 2), (1, 1)])));
+        // A frame header whose segment ends inside the component list it declares.
+        let mut cut = sof_with_sampling(0xC0, 8, &[(1, 1), (2, 2), (1, 1)]);
+        cut.truncate(cut.len() - 3);
+        cut[5] -= 3;
+        assert_eq!(scan_metadata(&cut).frame, Some((8, 8, 3)));
+        assert!(!routes(&cut));
+    }
+
+    /// #12588: CMYK 4:2:2 from jpeg-encoder gives K the 2×1 factor, and zune-jpeg 0.5.15 opened it
+    /// about 41 levels off the inks encoded.
+    #[test]
+    fn cmyk_with_k_sampled_largest_opens_with_the_inks_encoded() {
+        let (w, h) = (64u16, 48u16);
+        let mut inks = Vec::with_capacity(usize::from(w) * usize::from(h) * 4);
+        for y in 0..h {
+            for x in 0..w {
+                inks.extend([(x * 4) as u8, (y * 5) as u8, ((x + y) * 2) as u8, (255 - x * 3) as u8]);
+            }
+        }
+        let mut bytes = Vec::new();
+        let mut enc = jpeg_encoder::Encoder::new(&mut bytes, 95);
+        enc.set_sampling_factor(jpeg_encoder::SamplingFactor::R_4_2_2);
+        enc.encode(&inks, w, h, jpeg_encoder::ColorType::Cmyk).unwrap();
+        assert!(routes(&bytes), "the test file needs K sampled largest");
+        let img = crate::decode_as(Format::Jpeg, &bytes).unwrap();
+        assert_eq!(img.layout(), ChannelLayout::Cmyk);
+        let total: u64 = img.data().iter().zip(&inks).map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
+        let mean = total as f64 / inks.len() as f64;
+        assert!(mean < 2.0, "mean {mean} levels off the inks encoded");
+        // The bands decode with craft-jpeg, so the file still opens in bands, with the same inks.
+        let mut bands = JpegBands::open(&bytes, &Limits::banded()).unwrap().expect("the file opens in bands");
+        let mut got = Vec::new();
+        bands
+            .decode(|_, rows: &Image| -> Result<(), CodecError> {
+                got.extend_from_slice(rows.data());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(got.len(), inks.len());
+        let total: u64 = got.iter().zip(&inks).map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
+        let mean = total as f64 / inks.len() as f64;
+        assert!(mean < 2.0, "bands mean {mean} levels off the inks encoded");
     }
 
     #[test]
@@ -1510,14 +2329,14 @@ mod tests {
         let sof = marked.windows(2).position(|pair| pair == [0xFF, 0xC0]).expect("baseline SOF0");
         marked[sof + 1] = 0xC1;
         marked[sof + 4] = 12;
-        assert!(uses_craft_jpeg(&marked), "12-bit SOF1 routes through craft-jpeg");
+        assert!(routes(&marked), "12-bit SOF1 routes through craft-jpeg");
 
         let app14 = b"\xFF\xEE\x00\x0EAdobe";
         let start = marked.windows(app14.len()).position(|part| part == app14).expect("Adobe APP14 marker");
         let mut unmarked = Vec::with_capacity(marked.len() - 16);
         unmarked.extend_from_slice(&marked[..start]);
         unmarked.extend_from_slice(&marked[start + 16..]);
-        assert!(uses_craft_jpeg(&unmarked));
+        assert!(routes(&unmarked));
 
         let adobe = crate::decode(&marked).unwrap().to_u16_samples().unwrap();
         let direct_inks = crate::decode(&unmarked).unwrap().to_u16_samples().unwrap();
@@ -1537,7 +2356,7 @@ mod tests {
         let mut with = stream[..2].to_vec();
         segment(&mut with, 0xED, &app13);
         with.extend_from_slice(&stream[2..]);
-        assert!(uses_craft_jpeg(&with));
+        assert!(routes(&with));
         let img = crate::decode(&with).unwrap();
         assert_eq!(img.meta.photoshop_resources.as_deref(), Some(resources.as_slice()));
     }

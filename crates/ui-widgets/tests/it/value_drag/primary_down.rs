@@ -140,7 +140,8 @@ impl Rig {
         Self { fixture, state, fields }
     }
     fn geometry(&mut self, row: usize) -> Geometry {
-        for _ in 0..((row + 1) * if self.fields { 2 } else { 1 }) {
+        // An inline slider field's slider is its first stop, before its number field.
+        for _ in 0..(if self.fields { row * 2 + 1 } else { row + 1 }) {
             self.fixture.key(Key::Tab, Modifiers::NONE).settle();
         }
         let owner = self.fixture.focused_stop().expect("naturally focused real Slider child").0;
@@ -271,7 +272,7 @@ fn omitted_and_false_primary_down_policy_keep_legacy_click_timing() {
 }
 
 #[trial]
-fn primary_down_policy_leaves_thumb_press_and_begin_only_first_drag_unchanged() {
+fn primary_down_policy_leaves_a_thumb_press_unchanged_and_its_first_drag_begins_and_moves() {
     for fields in [false, true] {
         let mut rig = Rig::new(fields, Some(true));
         let geometry = rig.geometry(0);
@@ -281,8 +282,8 @@ fn primary_down_policy_leaves_thumb_press_and_begin_only_first_drag_unchanged() 
         assert_eq!(rig.state.borrow().values[0], START);
         assert!(rig.state.borrow().events.iter().all(Vec::is_empty));
         rig.fixture.frame(vec![pointer::moved(at + Vec2::new(50.0, 0.0))]);
-        assert_eq!(rig.state.borrow().values[0], START);
-        assert!(matches!(rig.state.borrow().events[0].as_slice(), [EditEvent::Begin { .. }]));
+        assert!(rig.state.borrow().values[0] > START, "the drag's first move lands in the pass that starts it");
+        assert!(matches!(rig.state.borrow().events[0].as_slice(), [EditEvent::Begin { .. }, ..]));
     }
 }
 
