@@ -906,11 +906,10 @@ pub(crate) fn cycle_tool_window(ctx: &Context, current: ViewportId, forward: boo
         PerViewport::<Record>::with(ctx, tool, |record| record.is_hidden()) || overlay::modal_viewport(ctx, tool).is_some()
     });
     if tools.is_empty() {
-        // No tool window is open: the key moves to the next pane, as `window.nextPane` (F6) does, so it still cycles
-        // every panel of a window whose panels are all docked.
-        use crate::runtime::commands::NavCommand;
-        let pane = if forward { NavCommand::NextPane } else { NavCommand::PreviousPane };
-        crate::runtime::keys::queue_nav(ctx, current, pane);
+        // No tool window is open: the key moves to the next window or pane, as `window.nextPane` (F6) does, and also to
+        // each window a pane holds behind its shown one (`focus::pane_windows`), which it brings to the front: it cycles
+        // every panel of a window whose panels are all docked, a covered one included.
+        crate::runtime::keys::queue_window_cycle(ctx, current, forward);
         return;
     }
     let blocked = |viewport| overlay::modal_viewport(ctx, viewport).is_some();

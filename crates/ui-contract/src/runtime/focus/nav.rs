@@ -283,6 +283,8 @@ impl State {
         self.body_from.clear();
         self.body_end.clear();
         self.slots.clear();
+        // A window the last pass's cycle brought forward is its owner's to take in that pass only.
+        self.brought = None;
         self.entered = false;
         self.asked = false;
         self.candidates_seen = 0;
@@ -619,29 +621,76 @@ impl State {
     /// F6: the first stop of the next pane, with its label as the announcement. Inside a trapping scope (a modal
     /// dialog or a popup, also when nothing in it is focused) F6 moves nothing and announces nothing: a pane move
     /// would carry the focus out of the trap, which only closing the dialog may do.
-    pub(super) fn pane(&mut self, forward: bool, all_controls: bool) -> (Vec<Act>, Vec<String>) {
+    ///
+    /// With `windows` it is the window cycle: a pane that holds windows (`focus::pane_windows`) is a place for each of
+    /// them, and the cycle lands on the next window, the pane's shown one or one behind it. Its owner brings it to the
+    /// front (`take_brought`); a window behind takes focus on the pane's first stop at the end of this pass, which shows it.
+    pub(super) fn pane(&mut self, forward: bool, all_controls: bool, windows: bool) -> (Vec<Act>, Vec<String>) {
         let current = self.stop_of_focus();
         if self.trap_of(current.as_ref()).is_some() {
             return (Vec::new(), Vec::new());
         }
+        let held = |id: &Id| self.last_scopes.get(id).and_then(|scope| scope.windows.clone()).filter(|_| windows);
         let panes: Vec<Id> = self
             .last_scope_order
             .iter()
             .copied()
             .filter(|id| self.last_scopes.get(id).is_some_and(|scope| scope.policy.kind == ScopeKind::Pane))
             .collect();
+        // A pane around panes that hold windows (a floating window around its groups) is no place of the cycle: their
+        // windows are its places.
+        let holders: Vec<Id> = panes.iter().copied().filter(|id| held(id).is_some()).collect();
+        let places: Vec<(Id, Option<u64>)> = panes
+            .iter()
+            .copied()
+            .filter(|id| holders.contains(id) || !holders.iter().any(|inner| self.within(Some(*inner), *id)))
+            .flat_map(|id| match held(&id) {
+                Some(held) => held.windows.iter().map(|window| (id, Some(window.key))).collect(),
+                None => vec![(id, None)],
+            })
+            .collect();
         let here = current.as_ref().and_then(|rec| self.pane_of(rec));
-        let at = here.and_then(|pane| panes.iter().position(|id| *id == pane));
+        let at = here.and_then(|pane| {
+            let shown = held(&pane).map(|held| held.shown);
+            places
+                .iter()
+                .position(|(id, key)| *id == pane && key.is_none_or(|key| Some(key) == shown))
+                .or_else(|| places.iter().position(|(id, _)| *id == pane))
+                // Focus on a pane around the places (a floating window's own controls): the first place inside it.
+                .or_else(|| places.iter().position(|(id, _)| self.within(Some(*id), pane)))
+        });
         let next = match (at, forward) {
-            (Some(at), true) => (at + 1) % panes.len(),
-            (Some(at), false) => (at + panes.len() - 1) % panes.len(),
+            (Some(at), true) => (at + 1) % places.len(),
+            (Some(at), false) => (at + places.len() - 1) % places.len(),
             (None, true) => 0,
-            (None, false) => panes.len().saturating_sub(1),
+            (None, false) => places.len().saturating_sub(1),
         };
-        let Some(pane) = panes.get(next).copied() else { return (Vec::new(), Vec::new()) };
+        let Some((pane, key)) = places.get(next).copied() else { return (Vec::new(), Vec::new()) };
+        let held = held(&pane);
+        let window = key.zip(held.as_ref()).and_then(|(key, held)| held.windows.iter().find(|window| window.key == key));
+        let label = match window {
+            Some(window) => Some(window.label.to_string()),
+            None => self.last_scopes.get(&pane).and_then(|scope| scope.label.as_ref()).map(|label| label.to_string()),
+        };
+        if let (Some(held), Some(key)) = (held.as_ref(), key) {
+            self.brought = Some((held.owner, key));
+            if key != held.shown {
+                self.enter_pane = Some(pane);
+                self.press.by_keys = true;
+                return (Vec::new(), label.into_iter().collect());
+            }
+        }
         let Some(entry) = self.entries(Some(pane), all_controls).into_iter().next() else { return (Vec::new(), Vec::new()) };
-        let label = self.last_scopes.get(&pane).and_then(|scope| scope.label.as_ref()).map(|label| label.to_string());
         (self.focus_stop(entry.arrival().clone()), label.into_iter().collect())
+    }
+
+    /// The first Tab entry of the pane `pane` among the running pass's stops, where the pass shows it.
+    fn pane_entry(&self, pane: Id, all_controls: bool) -> Option<StopRec> {
+        if !self.scopes.contains_key(&pane) {
+            return None;
+        }
+        let entries = self.this().entries(|rec| self.within(rec.scope, pane), all_controls);
+        entries.first().map(|entry| entry.arrival().clone())
     }
 
     pub(super) fn pane_of(&self, rec: &StopRec) -> Option<Id> {
@@ -1183,8 +1232,9 @@ pub(super) fn begin(state: &mut State, input: BeginIn) -> (Vec<Act>, Vec<String>
         }
         acts.extend(moved);
     }
-    for forward in input.nav.panes {
-        let (moved, said) = state.pane(forward, input.tab_all_controls);
+    let panes = input.nav.panes.into_iter().map(|forward| (forward, false));
+    for (forward, windows) in panes.chain(input.nav.windows.into_iter().map(|forward| (forward, true))) {
+        let (moved, said) = state.pane(forward, input.tab_all_controls, windows);
         state.press.by_keys |= !moved.is_empty();
         acts.extend(moved);
         announcements.extend(said);
@@ -1211,6 +1261,10 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
             Some(rec) => state.focus_stop(rec),
             None => state.removed_focus(focused).unwrap_or_default(),
         };
+    }
+    // The window the window cycle brought forward in this pass shows now: the first stop of its pane takes the focus.
+    if let Some(rec) = state.enter_pane.take().and_then(|pane| state.pane_entry(pane, state.tab_all_controls)) {
+        acts = state.focus_stop(rec);
     }
     let now = acts.last().map_or(focused, |act| match act {
         Act::Focus(id, _) => Some(*id),

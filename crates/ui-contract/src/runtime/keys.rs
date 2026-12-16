@@ -44,7 +44,8 @@ pub use input::held;
 pub use input::keyed;
 pub use input::textless_paste;
 pub(crate) use input::{
-    claims_press, count_sent, input_hook, keys_state, note_ime_presses, pressed_in, queue_nav, sent, stirred, take_menu_keys, take_nav,
+    claims_press, count_sent, input_hook, keys_state, note_ime_presses, pressed_in, queue_nav, queue_window_cycle, sent, stirred, take_menu_keys,
+    take_nav,
 };
 pub use intents::Intents;
 #[doc(hidden)]
@@ -159,6 +160,9 @@ impl HoverKeys {
 pub(crate) struct NavKeys {
     pub(crate) tabs: Vec<bool>,
     pub(crate) panes: Vec<bool>,
+    /// Moves of the window cycle (`window.nextToolWindow` with no tool window open): F6's pane moves that also visit
+    /// the windows a pane holds behind its shown one (`focus::pane_windows`).
+    pub(crate) windows: Vec<bool>,
 }
 
 struct Press {
@@ -554,6 +558,8 @@ pub(crate) struct Stage {
     lent_taken: u64,
     /// The pane moves that menu, palette or automation fires of `NavCommand` asked for: `true` is forward.
     fired_panes: Vec<bool>,
+    /// The window-cycle moves asked for (`queue_window_cycle`): `true` is forward.
+    fired_windows: Vec<bool>,
     /// A menu, palette or automation fire of `NavCommand::FocusMenuBar` asked for the menu bar.
     fired_menu: bool,
 }
