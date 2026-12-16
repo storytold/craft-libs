@@ -1,6 +1,6 @@
 //! Waveform states inside a monitor's time view.
 
-use super::{RegionLook, WaveContent, WaveData, WaveGrip, WaveRegion, WaveTool, WaveformStrip, WaveformStripOutput};
+use super::{RegionLook, WaveContent, WaveData, WaveGrip, WaveInk, WaveRegion, WaveTool, WaveformStrip, WaveformStripOutput};
 use crate::ui::TimelineView;
 use crate::{FrameRate, Tick, TimeFormat, TimeRange, TimeView, ValueKey, ValueLineInfo};
 use craft_behavior::Mixed;
@@ -101,6 +101,15 @@ fn sampler_grips() -> [WaveGrip; 4] {
 #[story(WaveformStrip<'static>, covers = [Default])]
 fn waveform_default(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     shown(ui, data, WaveData::buckets(&PEAKS, 1.0, Tick::ZERO), false)
+}
+
+/// A sample editor's waveform in the accent (`WaveInk::Accent`) rather than the data ink.
+#[story(WaveformStrip<'static>, covers = [], title = "Waveform in the accent")]
+fn waveform_accent_ink(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let (view, playhead) = data.value("waveform", (TimeView::new(Tick::ZERO, 40.0), seconds(2.0)));
+    framed(ui, view, |ui| {
+        WaveformStrip::new("Waveform", WaveData::buckets(&PEAKS, 1.0, Tick::ZERO)).playhead(Bind::bound(&mut *playhead)).ink(WaveInk::Accent).show(ui)
+    })
 }
 
 #[story(WaveformStrip<'static>, covers = [])]

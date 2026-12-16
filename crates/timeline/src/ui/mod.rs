@@ -108,7 +108,7 @@ pub use view::{
     TimelineWords, WheelScroll, alt_wheel, time_axis, time_divisions, time_keys,
 };
 pub use waveform::{
-    RegionLook, WaveContent, WaveData, WaveGrip, WaveRegion, WaveStroke, WaveTool, WaveformStrip, WaveformStripOutput, WaveformWords,
+    RegionLook, WaveContent, WaveData, WaveGrip, WaveInk, WaveRegion, WaveStroke, WaveTool, WaveformStrip, WaveformStripOutput, WaveformWords,
 };
 
 use craft_ui::runtime::env::{EnvValue, EnvView};

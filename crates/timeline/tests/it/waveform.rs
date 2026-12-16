@@ -2,7 +2,7 @@
 
 use super::panel::{FRAME_POINTS_PER_SECOND, MARK_IN_FRAME, MARK_OUT_FRAME, SLACK, fills_from};
 use craft_behavior::{EditEvent, MotionMode};
-use craft_timeline::ui::{DragEvent, RulerLook, TimelineRuler, TimelineView, WaveData, WaveGrip, WaveStroke, WaveTool, WaveformStrip};
+use craft_timeline::ui::{DragEvent, RulerLook, TimelineRuler, TimelineView, WaveData, WaveGrip, WaveInk, WaveStroke, WaveTool, WaveformStrip};
 use craft_timeline::{FrameRate, Tick, TimeFormat, TimeRange, TimeView};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::runtime::drag::{self, DragPreview};
@@ -83,6 +83,40 @@ fn zooming_in_resolves_the_waveform_in_finer_columns() {
     let at = no_source.by_label("Waveform").expect("waveform").center();
     no_source.drag_at(at, vec2(0.0, 30.0));
     assert!(events.borrow().iter().any(|e| matches!(e, EditEvent::Commit { .. })));
+}
+
+/// The fills of the waveform columns a loud strip in `ink` paints.
+fn column_inks(ink: WaveInk) -> Vec<egui::Color32> {
+    fn fills(shapes: &[Shape], rect: Rect, out: &mut Vec<egui::Color32>) {
+        for shape in shapes {
+            match shape {
+                Shape::Vec(children) => fills(children, rect, out),
+                Shape::Rect(shape) if rect.contains_rect(shape.rect) && shape.rect.height() > rect.height() / 2.0 => out.push(shape.fill),
+                _ => {}
+            }
+        }
+    }
+    let peaks = [(-0.8_f32, 0.8_f32); 40];
+    let mut view = TimeView::new(Tick::ZERO, 20.0);
+    let mut fixture = Fixture::new(move |ui| {
+        TimelineView::new("Time", Bind::bound(&mut view), TimeFormat::timecode(FrameRate::FPS_30), Tick::from_seconds_f64(40.0))
+            .strip()
+            .show(ui, |ui, _| WaveformStrip::new("Waveform", WaveData::buckets(&peaks, 1.0, Tick::ZERO)).ink(ink).show(ui));
+    });
+    fixture.room(vec2(600.0, 120.0)).settle();
+    let rect = fixture.by_label("Waveform").expect("waveform").rect;
+    let mut out = Vec::new();
+    fills(&fixture.frame_shapes(), rect, &mut out);
+    out
+}
+
+/// A sample editor draws its waveform in the accent, as production's audio editor did: under `WaveInk::Accent` the
+/// columns take an ink the default data ink's columns do not.
+#[trial]
+fn an_accent_waveform_paints_its_columns_in_another_ink_than_the_data_waveform() {
+    let (data, accent) = (column_inks(WaveInk::Data), column_inks(WaveInk::Accent));
+    assert!(!data.is_empty() && !accent.is_empty(), "premise: both strips paint columns");
+    assert!(accent.iter().any(|color| !data.contains(color)), "the accent strip's columns take their own ink: {accent:?} against {data:?}");
 }
 
 /// The horizontal segments `shapes` paint, as their x range and y.
