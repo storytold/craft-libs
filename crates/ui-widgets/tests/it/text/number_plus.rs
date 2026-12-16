@@ -5,7 +5,7 @@ use craft_ui::contract::{Bind, Show as _};
 use craft_ui::form::SliderField;
 use craft_ui::runtime::env::{LengthUnits, UnitKind};
 use craft_ui::testing::{Fixture, trial};
-use craft_ui::text::NumberField;
+use craft_ui::text::{FieldLook, NumberField};
 use egui::{Key, Modifiers};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -87,4 +87,32 @@ fn a_length_slider_field_uses_its_sign_without_adding_the_starting_length() {
     fixture.key(Key::A, Modifiers::COMMAND).type_text("+1.25");
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(value.get(), 90.0, "the typed length is 1.25 inches, not 2 + 1.25 inches");
+}
+
+/// A field typed as a plain number (`plain_edit`) starts its edit from the number alone, and still reads a unit the
+/// user types after it: "-3 dB" in a decibel field is -3, as it is in a field that writes its unit into the edit.
+#[trial]
+fn a_plainly_typed_field_reads_a_unit_typed_by_hand() {
+    for (unit, typed, want) in [("dB", "-4", -4.0), ("dB", "-3 dB", -3.0), ("dB", "-3dB", -3.0), ("%", "50 %", 50.0)] {
+        let value = Rc::new(Cell::new(Some(-6.0)));
+        let held = Rc::clone(&value);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            // the look that writes the unit inside the field, where the edit would start with it
+            NumberField::new("Level", Bind::bound(&mut now))
+                .range(-96.0..=100.0)
+                .step(0.1)
+                .unit(unit)
+                .plain_edit(true)
+                .look(FieldLook::Inline)
+                .show(ui);
+            held.set(now);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Level").expect("the field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(value.get(), Some(want), "\"{typed}\" typed into a field of {unit}");
+    }
 }
