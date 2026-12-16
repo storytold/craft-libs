@@ -1010,7 +1010,8 @@ impl Index {
     }
 }
 
-/// [`Index::estimate`] for a read keeping at most `budget` decoded bytes in flight.
+/// [`Index::estimate`] for a read keeping at most `budget` decoded bytes, and at most `budget`
+/// compressed bytes of the chunks, in flight.
 #[cfg(test)]
 pub(crate) fn estimate_within(index: &Index, request: &Request, budget: u64) -> Result<Estimate> {
     estimate_for(index, request, Some((budget, budget)))
@@ -1144,7 +1145,8 @@ pub fn read_bands_try<R: Read + Seek + ?Sized, E>(
     read_into(source, index, request, cancel, sink, None, stats)
 }
 
-/// [`read_bands`] keeping at most `budget` decoded bytes in flight (the tests use a small one).
+/// [`read_bands`] keeping at most `budget` decoded bytes, and at most `budget` compressed bytes of
+/// the chunks, in flight (the tests use a small one). A piece over the budget is read alone.
 #[cfg(test)]
 pub(crate) fn read_bands_within<R: Read + Seek + ?Sized>(
     source: &mut R,
