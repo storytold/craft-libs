@@ -7,16 +7,16 @@
 use super::track::{self, Along, Fill, MarkInk, MarkSpace, Marks, Press, Scale, SliderScale, ThumbRing, TrackFace, Travel};
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Numeric, PaintUi, PartsCx, Pointer as _,
-    Props, Remember as _, Role, Styled as _, Validity,
+    Props, Remember as _, Role, Styled as _, Tooltip, Validity,
 };
 use crate::runtime::env::Label;
 use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
 use crate::runtime::keys::{ScalarKeyPolicy, ScalarRow, register_scalar};
 use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceStyle, TextLook, TrackLook};
 use crate::text::NumberStepper;
-use crate::text::number::{MOST_WHEEL_NOTCHES, walk_notches};
+use crate::text::number::{MOST_WHEEL_NOTCHES, ladder_steps, walk_notches};
 use craft_behavior::intent::{MoveMods, NavMove};
-use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, WheelRule, step_value, wheel_notches};
+use craft_behavior::nav::{StepResult, ValueAxes, WheelRule, step_value, wheel_notches};
 use craft_behavior::{Axis, Flow, HitLevel, HitPriority, Metrics, PartKey, PressPhase, Proposal, Sense, WheelPhase};
 use craft_theme::{KnobShape, Stateful};
 use egui::{Pos2, Rect, Vec2};
@@ -144,6 +144,9 @@ pub struct Slider<'a> {
     /// Optional independent vertical-key and accessibility nudges. None keeps the existing key behavior.
     #[prop]
     key_policy: Option<ScalarKeyPolicy>,
+    /// Whether Page Up/Down step this slider. Numeric popup hosts may keep them inert.
+    #[prop(vis = "pub(crate)")]
+    page_keys: bool,
     /// A SliderField declares the full real row; its child must not register a competing track-only row.
     scalar_delegate: bool,
     /// What the value belongs to, from a SliderField's edit target. When the target changes during a drag, the drag
@@ -163,6 +166,9 @@ pub struct Slider<'a> {
     /// technology reads it, and so does a viewer that shows the value beside the slider.
     #[prop(into)]
     value_text: Option<Label>,
+    /// The thumb's own tooltip, shown while the pointer rests on the thumb; none by default.
+    #[prop(into)]
+    thumb_tooltip: Option<Tooltip>,
     /// The most decimals the slider's own value text shows, trailing zeros dropped, in place of the step's: a slider
     /// with a number field that keeps finer typed values reads the number the field shows.
     #[prop(vis = "pub(crate)")]
@@ -237,11 +243,13 @@ impl<'a> Slider<'a> {
             wheel_step: None,
             track_press: TrackPress::OnRelease,
             key_policy: None,
+            page_keys: true,
             scalar_delegate: false,
             edit_target: None,
             pointer_modifiers: craft_behavior::DragModifiers::default(),
             pointer_model_step: None,
             value_text: None,
+            thumb_tooltip: None,
             text_decimals: None,
             track_face: None,
             trim: None,
@@ -328,6 +336,9 @@ impl<'a> Slider<'a> {
     }
 
     fn key_value(&self, from: Option<f64>, scale: &Scale, movement: NavMove, mods: MoveMods) -> Option<f64> {
+        if !self.page_keys && matches!(movement, NavMove::PageUp | NavMove::PageDown) {
+            return None;
+        }
         let Some(stepper) = self.stepper.as_ref() else {
             return scale.stepped(from.unwrap_or_else(|| scale.middle()), (scale.min, scale.max), movement, mods);
         };
@@ -469,11 +480,15 @@ impl Component for Slider<'_> {
         let sense = Sense::CLICK | Sense::DRAG | Sense::TAKE_FOCUS;
         let sense = if self.track_press == TrackPress::OnPress { sense | Sense::SETS_ON_PRESS } else { sense };
         cx.part(TRACK, along.area).sense(sense).value_part().pointer_only("the arrow keys step the value");
-        cx.part(Self::THUMB, thumb)
+        let thumb = cx
+            .part(Self::THUMB, thumb)
             .sense(Sense::DRAG | Sense::TAKE_FOCUS)
             .priority(HitPriority::new(HitLevel::Handle, 0))
             .value_part()
             .pointer_only("the arrow keys step the value");
+        if let Some(tooltip) = &self.thumb_tooltip {
+            thumb.tooltip(tooltip.clone());
+        }
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, f64>> {
@@ -814,11 +829,6 @@ impl Component for Slider<'_> {
     fn finish(self, cx: Cx<'_, Self>) -> EditResponse<f64> {
         cx.edit_response()
     }
-}
-
-/// Read keys and the wheel in steps from zero, independently of the model's scale or snap grid.
-fn ladder_steps() -> ValueSteps {
-    ValueSteps::new(0.0, f64::NEG_INFINITY, f64::INFINITY, 1.0, LARGE_STEPS)
 }
 
 fn ladder_value(stepper: &NumberStepper<'_>, scale: &Scale, from: Option<f64>, steps: f64) -> Option<f64> {

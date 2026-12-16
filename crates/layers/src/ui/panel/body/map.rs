@@ -2,7 +2,7 @@
 
 use craft_behavior::{ColumnKey, DropOperation, EditEvent, Mixed, SelectionChange};
 use craft_keymap::Mods;
-use craft_ui::contract::{CollectionEvent, ContextMenuRequest, OpenChange, request_rename};
+use craft_ui::contract::{CollectionEvent, ContextMenuRequest, LeadSource, OpenChange, request_rename};
 use craft_ui::list::{ListRow, RowEvent, ThumbTarget, TrailingPart};
 use craft_ui::runtime::env::Label;
 use egui::Ui;
@@ -27,6 +27,7 @@ pub(super) fn map_events<T: LayerTree>(
     lock_name: &Label,
     session: &mut Session<T::Id>,
     list: Vec<CollectionEvent<LayerRowKey<T::Id>, RowEvent>>,
+    primary_click: bool,
     events: &mut Vec<LayersEvent<T::Id>>,
 ) {
     let tree = cx.tree;
@@ -49,7 +50,7 @@ pub(super) fn map_events<T: LayerTree>(
     let mut toggle_label: Arc<str> = Arc::from("");
     for event in list {
         match event {
-            CollectionEvent::Selection { change, mods, .. } => {
+            CollectionEvent::Selection { change, by, mods } => {
                 // A set made on an effects or Smart Filter row names that row; a toggle acts on its layer only.
                 let (row, set, mapped) = match change {
                     SelectionChange::Set(keys) => (keys.last().cloned(), true, SelectionChange::Set(layers_of(&keys))),
@@ -74,6 +75,9 @@ pub(super) fn map_events<T: LayerTree>(
                 }
                 let mut select = LayerSelect::new(mapped, part);
                 select.mods = mods;
+                // A pick by the pointer in a frame the primary button went down or up in is a row click; a right-click,
+                // a marquee and an access action pick by the pointer too, without that button.
+                select.click = by == LeadSource::Pointer && primary_click;
                 if set && let Some(row) = &row {
                     select = select.on_row(row);
                 }
@@ -188,7 +192,7 @@ pub(super) fn map_events<T: LayerTree>(
         events.push(if thumb_click_replaces_select(part, *mods, &info) {
             LayersEvent::ThumbClick { layer: row.layer().clone(), part, mods: *mods }
         } else {
-            let mut select = LayerSelect::new(SelectionChange::Set(vec![row.layer().clone()]), Some(part)).on_row(row);
+            let mut select = LayerSelect::new(SelectionChange::Set(vec![row.layer().clone()]), Some(part)).on_row(row).by_click();
             select.mods = *mods;
             LayersEvent::Select(select)
         });

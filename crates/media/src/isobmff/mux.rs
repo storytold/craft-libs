@@ -56,6 +56,11 @@ pub struct TrackConfig {
     pub media_start: Option<i64>,
     /// `hdlr` name; a sensible default is used when `None`.
     pub handler_name: Option<String>,
+    /// Track title written to `trak/udta/name` (the stream `title` ffmpeg/OBS write), when
+    /// set; read back as the demuxed track's `name`. Control characters are dropped when
+    /// writing, and the title is truncated to 255 bytes on a char boundary so the plain
+    /// written form cannot be misread as a length-prefixed one on the way back in.
+    pub name: Option<String>,
     /// Audio pre-roll: puts every sample in a `roll` sample group (`sgpd` + `sbgp`, ISO/IEC
     /// 14496-12 §10.1) with this roll distance, the number of samples a decoder must decode before
     /// (negative) a sample for its output to be correct; -1 for AAC. Apple's decoders take an AAC
@@ -67,7 +72,16 @@ pub struct TrackConfig {
 impl TrackConfig {
     /// Configuration for `entry` and a media `timescale` in ticks per second, with language `und`, no edits and no handler name.
     pub fn new(entry: SampleEntry, timescale: u32) -> Self {
-        TrackConfig { entry, timescale, language: "und".into(), edits: Vec::new(), media_start: None, handler_name: None, roll_distance: None }
+        TrackConfig {
+            entry,
+            timescale,
+            language: "und".into(),
+            edits: Vec::new(),
+            media_start: None,
+            handler_name: None,
+            name: None,
+            roll_distance: None,
+        }
     }
 }
 
@@ -423,6 +437,34 @@ mod tests {
         let sbgp = [&28u32.to_be_bytes()[..], b"sbgp", &[0, 0, 0, 0], b"roll", &[0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 1]].concat();
         let both = [sgpd, sbgp].concat();
         assert!(out.windows(both.len()).any(|w| w == both));
+    }
+
+    /// Both writers store the creation time in the movie and every track, past 2040 in the 64-bit
+    /// header fields, and the fields after it still read back.
+    #[test]
+    fn the_creation_time_reads_back_from_the_movie_and_its_tracks() {
+        for created in [None, Some(1), Some(u64::from(u32::MAX)), Some(u64::from(u32::MAX) + 1)] {
+            let opts = WriterOptions::new(Brand::Mp4);
+            let config = TrackConfig::new(avc_entry(), 12800);
+            let sample = WriteSample { data: &[1], duration: 512, composition_offset: 0, is_sync: true };
+            let mut whole = Mp4Writer::new(Cursor::new(Vec::new()), opts.clone()).unwrap();
+            whole.set_creation_time(created);
+            whole.add_track(config.clone()).unwrap();
+            whole.write_sample(0, sample).unwrap();
+            let mut fragmented = FragmentedWriter::new(Vec::new(), opts);
+            fragmented.set_creation_time(created).unwrap();
+            fragmented.add_track(config).unwrap();
+            fragmented.write_sample(0, sample).unwrap();
+            fragmented.flush_fragment().unwrap();
+            assert!(matches!(fragmented.set_creation_time(Some(2)), Err(Error::Mux(_))), "the header is already written");
+            for out in [whole.finish().unwrap().into_inner(), fragmented.finish().unwrap()] {
+                let f = crate::isobmff::open(out.as_slice()).unwrap();
+                let t = &f.tracks[0];
+                assert_eq!(f.read_creation_time(out.as_slice()).unwrap(), created);
+                assert_eq!(f.read_track_creation_time(out.as_slice(), t.id).unwrap(), created);
+                assert_eq!((f.timescale, t.id, t.timescale, t.duration, t.width), (1000, 1, 12800, 512, 64));
+            }
+        }
     }
 
     /// A writer positioned where the header's end would pass `u64::MAX` is refused, not overflowed.

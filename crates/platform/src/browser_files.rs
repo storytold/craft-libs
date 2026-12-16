@@ -339,8 +339,8 @@ async fn write_handle(handle: &JsValue, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-impl Files for BrowserFiles {
-    fn pick(&self, request: PickRequest) -> PickId {
+impl BrowserFiles {
+    fn pick_files(&self, request: PickRequest, max_read_bytes: Option<usize>) -> PickId {
         let many = match request.kind {
             PickKind::Open => false,
             PickKind::OpenMany => true,
@@ -371,11 +371,24 @@ impl Files for BrowserFiles {
             }
             // Several files waiting to be taken stay under a byte cap, checked on each file's size before it is read.
             let handles: Vec<_> = handles.into_iter().take(limits.files).collect();
-            let files = read_picked(handles, many, limits.pending_bytes, || lock(&state).held_bytes()).await;
-            let picked = if files.is_empty() { Picked::Cancelled } else { Picked::Contents(files) };
+            let picked = match read_picked(handles, many, limits.pending_bytes, max_read_bytes, || lock(&state).held_bytes()).await {
+                Ok(files) if files.is_empty() => Picked::Cancelled,
+                Ok(files) => Picked::Contents(files),
+                Err(error) => Picked::Failed(error),
+            };
             finish(&state, &wake, id, picked);
         });
         id
+    }
+}
+
+impl Files for BrowserFiles {
+    fn pick(&self, request: PickRequest) -> PickId {
+        self.pick_files(request, None)
+    }
+
+    fn pick_with_read_limit(&self, request: PickRequest, limit: usize) -> PickId {
+        self.pick_files(request, Some(limit))
     }
 
     fn take_answer(&self, id: PickId) -> Option<Picked> {

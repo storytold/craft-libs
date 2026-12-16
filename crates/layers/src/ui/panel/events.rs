@@ -116,6 +116,18 @@ pub enum LayersEvent<K> {
     /// A drop of rows or a mask thumbnail (a drag, a stacking key in the list, or a stacking command): one `Set`, one
     /// undo step.
     Drop(EditEvent<LayerDrop<K>>),
+    /// A mask thumbnail's drag released over a row with no drop: onto its own row, or onto a row that does not take
+    /// the mask. Nothing moved; the app may select `layer` and target its composite. A release outside the rows, an
+    /// Escape and a taken drop (`Drop`) report none.
+    #[non_exhaustive]
+    MaskReleased {
+        /// The layer the mask belongs to.
+        layer: K,
+        /// The mask: [`LayerPart::LayerMask`] or [`LayerPart::VectorMask`].
+        part: LayerPart,
+        /// The layer of the row it was released over.
+        over: K,
+    },
     /// A press on a footer button.
     Footer(LayersFooterAction),
     /// Rows dropped on a footer button: Delete deletes layers, clears effects, removes filters,
@@ -190,6 +202,11 @@ impl<K> LayersEvent<K> {
         Self::MaskLink { layer, part, linked }
     }
 
+    /// The mask `part` of `layer` released over the row of `over` with no drop.
+    pub fn mask_released(layer: K, part: LayerPart, over: K) -> Self {
+        Self::MaskReleased { layer, part, over }
+    }
+
     /// A double click or Enter on `row` that isn't a rename.
     pub fn activate(row: LayerRowKey<K>, on: ActivateOn) -> Self {
         Self::Activate { row, on }
@@ -246,12 +263,22 @@ pub struct LayerSelect<Id> {
     pub row: Option<LayerRowKey<Id>>,
     /// The modifiers of the press that made the change; `Mods::NONE` from keys.
     pub mods: Mods,
+    /// A primary-button click on the row made the change. `false` for a key, a right-click, a marquee, an access
+    /// action and a select the filter bar makes, so a host can act on a row click alone (photocraft#19671).
+    pub click: bool,
 }
 
 impl<Id> LayerSelect<Id> {
-    /// A selection change with an optional thumbnail target, made on a layer row.
+    /// A selection change with an optional thumbnail target, made on a layer row, not by a click.
     pub fn new(change: SelectionChange<Id>, part: Option<LayerPart>) -> Self {
-        Self { change, part, row: None, mods: Mods::NONE }
+        Self { change, part, row: None, mods: Mods::NONE, click: false }
+    }
+
+    /// The change made by a primary-button click on the row.
+    #[must_use]
+    pub fn by_click(mut self) -> Self {
+        self.click = true;
+        self
     }
 
     /// The change made on `row`; a layer row leaves [`row`](Self::row) `None`.
