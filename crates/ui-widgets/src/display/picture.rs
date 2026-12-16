@@ -62,7 +62,7 @@ pub struct PictureStyle {
 type Paint<'a> = Box<dyn Fn(&ContentPainterCx, Rect) + 'a>;
 
 /// Erases the rendered key while keeping its store and source paired by type.
-type RenderPaint<'a> = Box<dyn Fn(&egui::Context, &ContentPainterCx, Rect, bool) + 'a>;
+type RenderPaint<'a> = Box<dyn Fn(&egui::Context, &ContentPainterCx, Rect, bool, Priority) + 'a>;
 
 /// Where a picture's content comes from.
 enum Source<'a> {
@@ -107,6 +107,9 @@ pub struct Picture<'a> {
     checker: bool,
     /// The caller's decoration painted over the picture's rect after the picture, whatever its source draws.
     over: Option<Paint<'a>>,
+    /// How urgently a rendered picture's render is asked for: `Priority::VISIBLE` by default; a picture that should
+    /// overtake the tiles around it (a hover preview) asks for more.
+    priority: Priority,
     /// Paints `text` muted, in the body type, centred in the picture's rect, over what the content paints, and gives it to a
     /// screen reader as the image's description: a picture with nothing of its own to show ("Audio only").
     #[prop(into)]
@@ -148,9 +151,9 @@ impl<'a> Picture<'a> {
         Picture::from_source(
             label,
             Source::Rendered {
-                paint: Box::new(move |ctx, painter, rect, checker| {
+                paint: Box::new(move |ctx, painter, rect, checker, priority| {
                     let request = ThumbRequest::for_cell(rect.width().max(rect.height()), ctx.pixels_per_point());
-                    let state = thumbnails.state(ctx, source, &key, &request, Priority::VISIBLE);
+                    let state = thumbnails.state(ctx, source, &key, &request, priority);
                     thumbnails.paint(painter, rect, &state, &ThumbPaint::default().checker(checker));
                 }),
             },
@@ -161,6 +164,14 @@ impl<'a> Picture<'a> {
     /// oversized SVG draws nothing. `label` names it for a screen reader; an empty one leaves it decorative.
     pub fn svg(label: impl Into<Label>, svg: &'static [u8]) -> Self {
         Picture::from_source(label, Source::Svg(svg))
+    }
+
+    /// Asks for a rendered picture's render at `priority` instead of `Priority::VISIBLE`, so it is made before the
+    /// pictures asked for at less: a hover preview over the tiles of its list. Other sources ignore it.
+    #[must_use]
+    pub fn priority(mut self, priority: Priority) -> Self {
+        self.priority = priority;
+        self
     }
 
     /// Paints `paint` over the picture's full rect after the picture, for every source, including an SVG that draws
@@ -180,6 +191,7 @@ impl<'a> Picture<'a> {
             extent: PictureSize::Icon,
             checker: true,
             over: None,
+            priority: Priority::VISIBLE,
             placeholder: None,
         }
         .label(label)
@@ -209,7 +221,7 @@ impl<'a> Picture<'a> {
             }
             Source::Painter(paint) => paint(&ui.content_painter(cx), rect),
             Source::Rendered { paint } => {
-                paint(&cx.ctx, &ui.content_painter(cx), rect, self.checker);
+                paint(&cx.ctx, &ui.content_painter(cx), rect, self.checker, self.priority);
             }
             Source::Svg(svg) => {
                 let ppp = cx.ctx.pixels_per_point();
