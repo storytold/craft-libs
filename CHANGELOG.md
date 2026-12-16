@@ -231,6 +231,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `PanelSpec::limits`. A minimized group, a group the host's `group_view` shows and a `host_body` panel are not
   measured, and a stepped column (one with steps and a valid `PanelSpec::grid`) keeps the widths of its steps.
 
+### craft-layers: a Selected filter type
+
+- `FilterBy::Selected`, after Smart Object in `FilterBy::ALL` and the filter bar's type select ("Selected", no
+  controls), lists the selected layers without the artboards and groups that hold them, also inside closed groups. It
+  is always active, so with nothing selected it lists no row. `LayerFilter::lists` reads the current selection; an app
+  that keeps the set selected when the type was picked answers from it in `LayerTree::listed`. `FilterBy::ALL` is now
+  an array of 11, and a bar or panel that offers the default types now offers Selected too.
+
 ### craft-color-ui, craft-ui-panels: a swatch pair can fill its width
 
 - `SwatchPair::fill_width(true)` grows the two wells, in proportion, to take the width of a room wider than their full
@@ -239,14 +247,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Round wells drawn smaller or larger than their full size keep corners of half their drawn side.
 - A `ToolRail` with `footer_scrolls` measures a footer item whose height follows its width, as this pair's does, at the
   width the rail gives it.
-
-### craft-layers: a Selected filter type
-
-- `FilterBy::Selected`, after Smart Object in `FilterBy::ALL` and the filter bar's type select ("Selected", no
-  controls), lists the selected layers without the artboards and groups that hold them, also inside closed groups. It
-  is always active, so with nothing selected it lists no row. `LayerFilter::lists` reads the current selection; an app
-  that keeps the set selected when the type was picked answers from it in `LayerTree::listed`. `FilterBy::ALL` is now
-  an array of 11, and a bar or panel that offers the default types now offers Selected too.
 
 ### X11 tool windows stay off the taskbar
 
