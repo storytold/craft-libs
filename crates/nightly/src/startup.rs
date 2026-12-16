@@ -321,7 +321,7 @@ mod tests {
 
     use crate::env::TestEnv;
     use crate::error::ProfileError;
-    use crate::protocol::{canonical_profile_root_with_env, launch_arguments};
+    use crate::protocol::{canonical_profile_root_with_env, launch_arguments, version_query_arguments};
     use crate::startup::{BuildFlavor, Profile, StartupOptions, parse_startup_with_env};
     use crate::validate::AppProfileSpec;
 
@@ -491,9 +491,7 @@ mod tests {
         let short = parse_startup_with_env(BuildFlavor::Stable, &spec, [OsString::from("-V")], &StartupOptions::default(), &env).expect("plain -V");
         assert!(short.is_version_query());
 
-        let mut via_launcher_args = launch_arguments(Path::new("/tmp/ver-prof"), &[]);
-        assert_eq!(via_launcher_args.pop(), Some(OsString::from("--")));
-        via_launcher_args.push(OsString::from("--version"));
+        let via_launcher_args = version_query_arguments(Path::new("/tmp/ver-prof"));
         let via_launcher =
             parse_startup_with_env(BuildFlavor::NightlyV1, &spec, via_launcher_args, &StartupOptions::default(), &env).expect("launcher --version");
         assert!(via_launcher.is_version_query());
