@@ -1,5 +1,16 @@
 # Attribution
 
+## IFF ANIM-5 animation controls
+
+`crates/image-codecs/tests/fixtures/iff-anim5/` contains original indexed
+animation controls by the PhotoCraft historical image recovery project with
+OpenAI Codex assistance, licensed MIT OR Apache-2.0. Run `python -I generate.py`
+there to reproduce `fixed.anim` and `palette.anim` from hand-authored bitplanes
+and vertical byte deltas. Separate row drawings and swatches produce the
+four concatenated reference frames in `frames.idx`, `fixed.rgb` and `palette.rgb`.
+`manifest.json` records their sizes, hashes and display ticks. The format
+reference is the [ANIM specification, June 6, 2013](https://wiki.amigaos.net/wiki/ANIM_IFF_CEL_Animations).
+
 ## Vendored bzip2 decoder
 
 `vendor/bzip2-rs` contains the production Rust modules and licence texts of
