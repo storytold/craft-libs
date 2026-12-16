@@ -113,6 +113,8 @@ pub(super) struct PageOutput {
 ///   arrow a `Set`.
 /// - `Angle`: an `AngleDial` beside a number field, −180..=180; with the instance's `useGlobalLight` on its edits go to
 ///   the shared light angle.
+/// - `GradientAngle`: the `Angle` row with a Reset Alignment `Button` right of the number field, always enabled; a click
+///   sets the `offset` point back to (0, 0) in one `Set`, and makes no edit when the shown point is there already.
 /// - `Color`: a `Swatch`; a click or Space reports `pick_color`.
 /// - `Blend`: a `Select` over `blend_modes`; a value missing from the list shows as its key.
 /// - `Choice`: a `Select` over the options; a missing value shows the first.
@@ -230,7 +232,12 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 }
             }
         }
-        FieldKind::Angle => {
+        FieldKind::Angle | FieldKind::GradientAngle { .. } => {
+            // Gradient Overlay's Angle row also carries Reset Alignment, for the point it names.
+            let reset_point = match &field.kind {
+                FieldKind::GradientAngle { offset } => Some(offset.as_ref()),
+                _ => None,
+            };
             let value = shown.number(key).unwrap_or(0.0);
             let edits = Field::new(label.clone())
                 .id_salt(key)
@@ -244,18 +251,29 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                                 .range(ANGLE_RANGE)
                                 .id_salt("field")
                                 .show(ui);
-                            (dial, number)
+                            // Right of the degree field on the same row, enabled whatever the other values are.
+                            let reset =
+                                reset_point.is_some() && clicked(&Button::new(words.reset_alignment.clone()).id_salt("resetAlignment").show(ui));
+                            (dial, number, reset)
                         })
                         .inner
                 })
                 .inner
                 .flatten();
-            if let Some((dial, number)) = edits {
+            if let Some((dial, number, reset)) = edits {
                 push_edit(&mut out.edit, style_edit(&dial, input.style, |v| param(StyleValue::Number(*v))));
                 if let Some(alert) = number.out_of_range {
                     out.range_alert = Some((alert, number.edit.response.id));
                 }
                 push_edit(&mut out.edit, style_edit(&number.edit.map(|v| v.unwrap_or(value)), input.style, |v| param(StyleValue::Number(*v))));
+                // Reset Alignment centres the point and leaves every other value alone. A point the page shows at the
+                // centre already (stored there, or absent over a centred default) has nothing to reset, so the click
+                // writes nothing, not even the default into a sparse instance.
+                let off_centre = reset_point.filter(|point| reset && shown.get(point).is_some_and(|at| *at != StyleValue::Point([0.0, 0.0])));
+                if let Some(point) = off_centre {
+                    let op = StyleOp::Param { id, key: point.to_owned(), value: StyleValue::Point([0.0, 0.0]) };
+                    push_edit(&mut out.edit, set_edit(input.style, &op, words.reset_alignment.as_str()));
+                }
             }
         }
         FieldKind::Color => {
@@ -421,7 +439,7 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
 fn first_invalid<'s>(spec: &'s EffectSpec, params: &StyleParams) -> Option<&'s EffectField> {
     let wrong = |key: &str, ok: fn(&StyleValue) -> bool| params.get(key).is_some_and(|v| !ok(v));
     spec.fields.iter().find(|field| match &field.kind {
-        FieldKind::Slider { .. } | FieldKind::Angle => wrong(&field.key, |v| matches!(v, StyleValue::Number(_))),
+        FieldKind::Slider { .. } | FieldKind::Angle | FieldKind::GradientAngle { .. } => wrong(&field.key, |v| matches!(v, StyleValue::Number(_))),
         FieldKind::Check => wrong(&field.key, |v| matches!(v, StyleValue::Bool(_))),
         FieldKind::Color => wrong(&field.key, |v| matches!(v, StyleValue::Color(_))),
         FieldKind::Gradient => wrong(&field.key, |v| matches!(v, StyleValue::Gradient(_))),
