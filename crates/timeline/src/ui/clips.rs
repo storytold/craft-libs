@@ -1538,7 +1538,31 @@ impl<'a> ClipLane<'a> {
                     draw.stroke(&PaintShape::Path(vec![body.left_top(), body.left_bottom()]), StrokeWidth::Hairline, look.separator);
                 }
                 if let Some(edge) = look.edge {
-                    draw.faded(Opacity::SPAN, |draw| draw.stroke(&PaintShape::Rect(*body, CornerRadius::ZERO), StrokeWidth::Hairline, edge));
+                    // A clip that runs on past an end of the lane has no side there, as it has no line at its start.
+                    let starts_in = geometry.axis.x_of(clip.range.start, lane.left()) >= lane.left();
+                    let ends_in = geometry.axis.x_of(clip.range.end(), lane.left()) <= lane.right();
+                    draw.faded(Opacity::SPAN, |draw| {
+                        if starts_in && ends_in {
+                            draw.stroke(&PaintShape::Rect(*body, CornerRadius::ZERO), StrokeWidth::Hairline, edge);
+                            return;
+                        }
+                        // The sides a rect's stroke would draw, inside the body.
+                        let inner = body.shrink(hairline / 2.0);
+                        let (top, bottom) = (inner.top(), inner.bottom());
+                        let path = match (starts_in, ends_in) {
+                            (true, _) => vec![pos2(body.right(), top), inner.left_top(), inner.left_bottom(), pos2(body.right(), bottom)],
+                            (_, true) => vec![pos2(body.left(), top), inner.right_top(), inner.right_bottom(), pos2(body.left(), bottom)],
+                            _ => {
+                                draw.stroke(
+                                    &PaintShape::Path(vec![pos2(body.left(), bottom), pos2(body.right(), bottom)]),
+                                    StrokeWidth::Hairline,
+                                    edge,
+                                );
+                                vec![pos2(body.left(), top), pos2(body.right(), top)]
+                            }
+                        };
+                        draw.stroke(&PaintShape::Path(path), StrokeWidth::Hairline, edge);
+                    });
                 }
                 if let Some(line) = face_lines[i] {
                     on_top.add(clip.range, line);

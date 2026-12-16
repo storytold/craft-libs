@@ -371,6 +371,39 @@ fn lit_clip_edges_run_round_every_clip() {
     assert_eq!(rects(ClipEdges::Lit), rects(ClipEdges::Flush) + clips);
 }
 
+/// The upright strokes painted in `band`: a stroked rect's two sides and each upright step of a line.
+fn upright_strokes(shapes: &[egui::Shape], band: Rect) -> usize {
+    let upright = |a: Pos2, b: Pos2| (a.x - b.x).abs() < 0.01 && (a.y - b.y).abs() > 0.01 && band.y_range().contains((a.y + b.y) / 2.0);
+    shapes
+        .iter()
+        .map(|shape| match shape {
+            egui::Shape::Rect(r) if r.stroke.width > 0.0 && band.y_range().intersects(r.rect.y_range()) => 2,
+            egui::Shape::Path(path) if path.stroke.width > 0.0 => path.points.windows(2).filter(|step| upright(step[0], step[1])).count(),
+            egui::Shape::LineSegment { points: [a, b], stroke } if stroke.width > 0.0 => usize::from(upright(*a, *b)),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// A clip that runs on past both ends of the lane gets its [`ClipEdges::Lit`] edge along its top and bottom only: no side
+/// stands at the lane's ends, where the clip goes on.
+#[trial]
+fn a_lit_edge_has_no_side_where_a_clip_runs_past_the_lane() {
+    let sides = |edges: ClipEdges| {
+        let mut panel = panel();
+        panel.fixture.root_value(edges);
+        panel.set(|sequence| {
+            sequence.clips = vec![(ClipId(1), V1, span(0.0, 1000.0))];
+            sequence.view = TimeView::new(secs(CLIP_START_SECONDS), PANEL_POINTS_PER_SECOND);
+        });
+        panel.fixture.idle(ZOOM_EASE_FRAMES);
+        let row = panel.shown_row(V1);
+        assert!(panel.at(V1, 0.0).x < row.lane_left, "the clip starts before the lane");
+        upright_strokes(&panel.fixture.frame_shapes(), row.rect)
+    };
+    assert_eq!(sides(ClipEdges::Lit), sides(ClipEdges::Flush));
+}
+
 /// The key that names one node on screen, as its target.
 fn keyed_target(fixture: &Fixture, key: &str) -> Target {
     let keyed = fixture.tree().find_key(key);
