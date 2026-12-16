@@ -2104,8 +2104,13 @@ mod native {
     }
 
     /// DXF text with the code-page escapes (`\U+XXXX`, `\M+`) of each line decoded, as acadrust's
-    /// reader decodes them in a DXF before 2007, or `None` when it has none. A line whose escapes
-    /// stand for a line break keeps them, so no value is cut in two.
+    /// reader decodes them in a DXF before 2007, or `None` when it has none.
+    ///
+    /// acadrust's reader decodes a line's code-page escapes and then its caret escapes (`^J`,
+    /// `^M`, `^I`, `^ `), and drops a carriage return that ends the line. A line feed that an
+    /// escape stands for is written as `^J`, and a carriage return that ends the decoded line as
+    /// `^M`, so no value is cut in two and the reader of a later DXF reads the same text. Each of
+    /// those escapes is at least 7 bytes, so the text does not get longer.
     pub(super) fn decode_escapes(s: &str) -> Option<String> {
         use acadrust::io::dxf::code_page::{decode_legacy_escapes, has_legacy_escape};
         if !has_legacy_escape(s) {
@@ -2114,15 +2119,20 @@ mod native {
         let mut out = String::with_capacity(s.len());
         for line in s.split_inclusive('\n') {
             let body = line.trim_end_matches(['\r', '\n']);
-            if has_legacy_escape(body) {
-                let decoded = decode_legacy_escapes(body);
-                if !decoded.contains(['\r', '\n']) {
-                    out.push_str(&decoded);
-                    out.push_str(line.get(body.len()..).unwrap_or_default());
-                    continue;
+            if !has_legacy_escape(body) {
+                out.push_str(line);
+                continue;
+            }
+            let decoded = decode_legacy_escapes(body);
+            let mut chars = decoded.chars().peekable();
+            while let Some(c) = chars.next() {
+                match c {
+                    '\n' => out.push_str("^J"),
+                    '\r' if chars.peek().is_none() => out.push_str("^M"),
+                    c => out.push(c),
                 }
             }
-            out.push_str(line);
+            out.push_str(line.get(body.len()..).unwrap_or_default());
         }
         Some(out)
     }
@@ -4713,6 +4723,51 @@ mod tests {
         }
     }
 
+    /// An older DXF saved as a newer kept version has its table styles' CADCraft strings decoded
+    /// once, a line feed escape included: they read back as from a DWG of the DXF's own version,
+    /// with the line feed and the character, and an escaped backslash stays a backslash.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn table_style_xdata_of_an_older_dxf_kept_newer_decodes_line_feeds_once() {
+        use acadrust::objects::ObjectType;
+        let head = "  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1032\n  0\nENDSEC\n  0\nEOF\n";
+        let mut doc = acadrust::DxfReader::from_reader(std::io::Cursor::new(head.as_bytes().to_vec())).unwrap().read().unwrap();
+        let mut app = acadrust::tables::AppId::new("CADCRAFT");
+        app.handle = doc.allocate_handle();
+        let _ = doc.app_ids.add(app);
+        let mut styles = 0;
+        for o in doc.objects.values_mut() {
+            let ObjectType::TableStyle(s) = o else { continue };
+            let codes = [(1001, "CADCRAFT"), (1000, "one\\U+000Atwo \\U+00E7|"), (1000, "\\U+005CU+0041")];
+            s.raw_dxf_codes = Some(codes.iter().map(|&(c, v)| (c, v.to_string())).collect());
+            styles += 1;
+        }
+        assert!(styles > 0, "the drawing has no table style");
+        doc.version = acadrust::DxfVersion::AC1018;
+        doc.header.code_page = "ANSI_1252".into();
+        let dxf = acadrust::DxfWriter::new(&doc).write_to_vec().unwrap();
+        assert!(dxf.windows(12).any(|w| w == b"one\\U+000Atw"), "{}", String::from_utf8_lossy(&dxf));
+        let text = |t: &craft_dxf::Tag| match &t.value {
+            craft_dxf::Value::Str(s) => s.clone(),
+            v => format!("{v:?}"),
+        };
+        // Kept as 2007 or later, the strings read back as they do from the DXF's own version.
+        for (dwg, form) in
+            [(dxf_to_dwg_kept_noted(&dxf, "AC1032", "AC1032").map(|(d, _)| d), "kept AC1032"), (dxf_to_dwg_as(&dxf, "AC1018"), "AC1018")]
+        {
+            let (ascii, _) = dwg_to_dxf_noted(&dwg.unwrap(), Limits::DEFAULT).unwrap();
+            let tags = craft_dxf::parse(&ascii).unwrap();
+            let mut checked = 0;
+            for (at, _) in tags.iter().enumerate().filter(|(_, t)| t.code == 1001 && text(t) == "CADCRAFT") {
+                let joined: String = tags.iter().skip(at + 1).take_while(|t| t.code == 1000).map(text).collect();
+                // The ASCII DXF writes the line feed as `^J`.
+                assert_eq!(joined, "one^Jtwo ç|\\U+0041", "{form}");
+                checked += 1;
+            }
+            assert_eq!(checked, styles, "{form}");
+        }
+    }
+
     #[test]
     fn garbage_is_an_error_not_a_crash() {
         assert!(dwg_to_dxf(b"AC1032 this is not a dwg file at all").is_err());
@@ -4956,19 +5011,20 @@ mod tests {
     /// Declared as 2007 or later, `declare_version` leaves the escapes CADCraft's R2000 DXF writes
     /// alone; `decode_escapes`, which `convert` runs on it, turns them into their characters (a
     /// surrogate pair into one), and an escaped backslash (`\U+005C`) gives back a literal
-    /// escape. A malformed escape stays as it is, and so does one for a line break, so no value is
-    /// cut in two; acadrust drops a lone surrogate.
+    /// escape. A malformed escape stays as it is, one for a line feed gives a line feed, and
+    /// acadrust drops a lone surrogate.
     #[cfg(not(no_dwg_bridge))]
     #[test]
     fn declare_version_decodes_escapes_for_utf8_versions() {
-        let cases: [(&[u8], &str); 7] = [
+        let cases: [(&[u8], &str); 8] = [
             (b"A\\U+00E7\\U+00E3o", "Ação"),
             (b"M\xe9dia \\U+03A9 \\U+6F22", "Média Ω 漢"),
             (b"\\U+D83D\\U+DE00!", "😀!"),
             (b"\\U+005CU+00E9", "\\U+00E9"),
             (b"\\U+00G9 \\U+12", "\\U+00G9 \\U+12"),
             (b"\\U+D800x", "x"),
-            (b"a\\U+000Ab", "a\\U+000Ab"),
+            (b"a\\U+000Ab", "a\nb"),
+            (b"a\\U+000D", "a\r"),
         ];
         for (value, want) in cases {
             let out = native::declare_version(&r2000(value), acadrust::DxfVersion::AC1032).unwrap();
@@ -4987,17 +5043,18 @@ mod tests {
     }
 
     /// The code-page escapes of each line are decoded as acadrust decodes them before 2007
-    /// (a surrogate pair into one character, `\M+` too); a line whose escapes stand for a line
-    /// break keeps them, and text without escapes gives nothing.
+    /// (a surrogate pair into one character, `\M+` too); a line feed they stand for is written as
+    /// `^J`, and a carriage return that ends the line as `^M`, so no value is cut in two; text
+    /// without escapes gives nothing.
     #[cfg(not(no_dwg_bridge))]
     #[test]
     fn decode_escapes_decodes_each_line_once_and_keeps_line_breaks() {
         let line = "A\\U+00E7\\U+00E3o \\U+D83D\\U+DE00 \\M+182A1 \\U+005CU+0041";
-        let text = format!("  1\r\n{line}\r\n  1\r\none\\U+000Atwo \\U+00E7\r\n");
+        let text = format!("  1\r\n{line}\r\n  1\r\none\\U+000Atwo \\U+00E7\r\n  1\nx\\U+000Dy\\U+000D\n");
         let out = native::decode_escapes(&text).unwrap();
         let want = acadrust::io::dxf::code_page::decode_legacy_escapes(line);
         assert!(want.starts_with("Ação 😀 ") && want.ends_with(" \\U+0041"), "{want}");
-        assert_eq!(out, format!("  1\r\n{want}\r\n  1\r\none\\U+000Atwo \\U+00E7\r\n"));
+        assert_eq!(out, format!("  1\r\n{want}\r\n  1\r\none^Jtwo ç\r\n  1\nx\ry^M\n"));
         assert_eq!(native::decode_escapes("  1\nplain\n"), None);
     }
 
