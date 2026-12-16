@@ -70,6 +70,13 @@ fn unpack_bits_with(bytes: &[u8], width: usize, height: usize, map: impl Fn(u8) 
 }
 
 /// Converts one plane of samples at `depth` to 8-bit.
+///
+/// At depth 1 this errors as [`unpack_bits`] does: [`PsdError::Invalid`] when `bytes` is shorter
+/// than the packed plane, [`PsdError::LimitExceeded`] when the expanded plane is over
+/// [`MAX_DECODED_BYTES`](crate::compression::MAX_DECODED_BYTES), and [`PsdError::OutOfMemory`]
+/// when it cannot be allocated. Other depths allocate the converted plane the same way and error
+/// with [`PsdError::OutOfMemory`] when they cannot, and an unsupported depth is
+/// [`PsdError::Unsupported`].
 pub fn plane_to_u8(bytes: &[u8], depth: u16, width: usize, height: usize) -> Result<Vec<u8>> {
     Ok(match depth {
         1 => unpack_bits_with(bytes, width, height, |b| if b == 1 { 0 } else { 255 })?,
@@ -274,6 +281,10 @@ impl<'a> Layer<'a> {
     /// Layer pixels as RGBA8 (transparency channel as alpha; the user mask is
     /// *not* applied, see [`Self::user_mask`]). Supports RGB, grayscale and
     /// CMYK at 8/16/32 bits.
+    ///
+    /// Errors with [`PsdError::Invalid`] for a record with a non-empty rectangle and no colour or
+    /// transparency channel (it used to convert to an opaque image); an empty rectangle still
+    /// gives an empty image.
     pub fn rgba8(&self) -> Result<RgbaImage> {
         let rect = self.record.rect;
         let (w, h) = rect.size()?;

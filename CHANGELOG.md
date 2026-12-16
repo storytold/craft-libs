@@ -4,6 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-psd: stricter 1-bit plane and layer RGBA conversion
+
+- `unpack_bits` and `plane_to_u8` at depth 1 now return `PsdError::Invalid` when the packed data is
+  shorter than the plane's rectangle (it used to be padded with black), and `PsdError::LimitExceeded`
+  when the expanded plane is over `MAX_DECODED_BYTES`, before allocating.
+- `Layer::user_mask` checks the packed source and the 8-bit output against `MAX_DECODED_BYTES`
+  before decoding.
+- Observable stricter rejection in the same change: `Layer::rgba8` returns `PsdError::Invalid` for
+  a record with a non-empty rectangle and no colour or transparency channel, which used to
+  convert to an opaque image (black for RGB, white for CMYK). An empty record still converts to
+  an empty image.
+
 ### craft-flow and craft-html
 
 - A text highlight is now a highlight rather than a background colour. `craft_flow::Fmt` gains a
