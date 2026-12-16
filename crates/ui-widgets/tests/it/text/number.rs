@@ -5676,3 +5676,121 @@ fn a_strict_field_that_cancels_a_rejected_enter_reports_text_that_is_no_number()
     let (_, reports) = rejected_entered("abc", false);
     assert!(reports.is_empty(), "a field that keeps the rejected draft reports nothing: {reports:?}");
 }
+
+#[trial]
+fn whole_popup_keys_preserve_additive_steps() {
+    for mode in 0..3 {
+        let model = std::rc::Rc::new(Cell::new(Some(3.0)));
+        let host = model.clone();
+        let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+            let mut value = host.get();
+            let field = NumberField::new("Amount", Bind::bound(&mut value)).range(0.0..=10.0).popup_slider(0.0..=10.0).step(2.0).whole_only(true);
+            match mode {
+                0 => field,
+                1 => field.dialog_step_keys(),
+                _ => field.bar_steps(),
+            }
+            .show(ui);
+            host.set(value);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Amount").expect("the field");
+        fixture.click(&field).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        assert_eq!(model.get(), Some(if mode == 0 { 4.0 } else { 5.0 }), "mode {mode}");
+    }
+}
+
+#[trial]
+fn whole_popup_reversed_chevron_scrubs_in_whole_shown_units_with_stored_offsets() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::pointer::moved;
+
+    let model = std::rc::Rc::new(Cell::new(Some(50.0)));
+    let host = model.clone();
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut value = host.get();
+        NumberField::new("Amount", Bind::bound(&mut value))
+            .range(0.0..=100.0)
+            .popup_slider(RangeInclusive::new(100.0, 0.0))
+            .whole_only(true)
+            .stored_offsets(Some(2))
+            .show(ui);
+        host.set(value);
+    });
+    fixture.settle();
+    let chevron = fixture.by_role(Role::BUTTON).first().expect("the chevron").center();
+    fixture.drag_hold_at(chevron, Vec2::new(10.0, 0.0)).settle();
+    for shift in [15.3, 20.7, 25.4] {
+        fixture.frame(vec![moved(chevron + Vec2::new(shift, 0.0))]).settle();
+        let value = model.get().expect("the scrubbed value");
+        assert!(value < 50.0, "a rightward drag decreases the reversed range");
+        assert_eq!(value.fract(), 0.0, "stored offsets preserve whole shown values");
+    }
+    fixture.release_at(chevron + Vec2::new(25.4, 0.0)).settle();
+}
+
+#[trial]
+fn whole_popup_losing_its_bounds_settles_the_active_edit() {
+    use craft_behavior::{CancelReason, EditEvent};
+    use craft_ui::contract::Role;
+
+    for restores in [false, true] {
+        let model = std::rc::Rc::new(Cell::new(Some(50.0)));
+        let narrow = std::rc::Rc::new(Cell::new(false));
+        let events = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let (host, host_narrow, host_events) = (model.clone(), narrow.clone(), events.clone());
+        let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+            let mut value = host.get();
+            let range = if host_narrow.get() { 20.2..=20.8 } else { 0.0..=100.0 };
+            let escape = if restores { PopupSliderEscape::Restore } else { PopupSliderEscape::KeepLast };
+            let edit = NumberField::new("Amount", Bind::bound(&mut value))
+                .range(0.0..=100.0)
+                .popup_slider(range)
+                .whole_only(true)
+                .popup_slider_escape(escape)
+                .show(ui)
+                .edit;
+            host_events.borrow_mut().extend(edit.events.iter().cloned());
+            host.set(value);
+        });
+        fixture.settle();
+        let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+        fixture.click(&chevron).settle();
+        let track = fixture.by_role(Role::SLIDER).first().expect("the popup slider").rect;
+        let from = egui::pos2(track.left() + track.width() * 0.6, track.center().y);
+        let by = Vec2::new(track.width() * 0.25, 0.0);
+        fixture.drag_hold_at(from, by).settle();
+        let held = model.get();
+        assert!(held.is_some_and(|value| value > 50.0));
+        let id = events
+            .borrow()
+            .iter()
+            .find_map(|event| match event {
+                EditEvent::Begin { id, .. } => Some(*id),
+                _ => None,
+            })
+            .expect("the number field started the popup edit");
+
+        narrow.set(true);
+        if restores {
+            fixture.key(Key::Escape, Modifiers::NONE).settle();
+        } else {
+            fixture.frame(Vec::new()).settle();
+        }
+        fixture.release_at(from + by).settle();
+        assert!(fixture.by_role(Role::SLIDER).is_empty(), "the popup closed");
+        assert_eq!(model.get(), if restores { Some(50.0) } else { held });
+        let events = events.borrow();
+        let terminal: Vec<_> = events
+            .iter()
+            .filter(|event| matches!(event, EditEvent::Commit { id: gesture, .. } | EditEvent::Cancel { id: gesture, .. } if *gesture == id))
+            .collect();
+        assert_eq!(terminal.len(), 1, "the field settles its popup edit once");
+        if restores {
+            assert!(matches!(terminal[0], EditEvent::Cancel { reason: CancelReason::Escape, .. }));
+        } else {
+            assert!(matches!(terminal[0], EditEvent::Commit { .. }));
+        }
+    }
+}

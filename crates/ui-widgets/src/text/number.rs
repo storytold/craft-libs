@@ -1268,14 +1268,15 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     }
 
     /// The built-in step for a whole-only popup, without moving to a fractional endpoint.
-    fn whole_popup_step(&self, rule: &Rule, from: f64, notches: i32, scale: f64) -> Option<f64> {
+    fn whole_popup_step(&self, rule: &Rule, from: f64, notches: i32, scale: f64, as_is: bool) -> Option<f64> {
         let (low, high) = whole_bounds(rule.low, rule.high);
         if low > high {
             return None;
         }
         let step = (whole_step(rule.step) * scale).round().max(1.0);
         let whole_rule = Rule { low, high, step };
-        let next = self.ruled_step(&whole_rule, from, notches, 1.0);
+        let next =
+            if as_is && !self.round_trip_f32 { whole_rule.added(from, notches, 1.0) } else { self.ruled_step(&whole_rule, from, notches, 1.0) };
         // Retain the original endpoint where conversion put it a few ulps from a whole unit.
         Some(rule.settle(next.round().clamp(low, high)))
     }
@@ -1298,7 +1299,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let from = applied.unwrap_or_else(|| rule.blank());
         let next = match &self.stepper {
             Some(stepper) => Some(rule.settle(stepper.next(from, notches, scale))),
-            None if self.whole_only && self.popup_slider.is_some() && !self.step_keeps_decimals => self.whole_popup_step(&rule, from, notches, scale),
+            None if self.whole_only && self.popup_slider.is_some() && !self.step_keeps_decimals => {
+                self.whole_popup_step(&rule, from, notches, scale, as_is)
+            }
             None if as_is && !self.round_trip_f32 => Some(rule.added(from, notches, scale)),
             None => Some(self.ruled_step(&rule, from, notches, scale)),
         };
@@ -1816,6 +1819,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let decimals = self.commit_places().map_or(decimals, |places| places.min(decimals));
         let offset_precision = self.offset_precision;
         let scale = self.scale;
+        let whole_only = self.whole_only;
         let shown_rule = rule.clone();
         let clamp_display = self.clamp_display;
         let exact = self.round_trip_f32;
@@ -1830,7 +1834,12 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             V::of_number(if exact {
                 in_f32_range(number / scale, range.as_ref()).unwrap_or(fallback)
             } else if let OffsetPrecision::Stored(places) = offset_precision {
-                stored_rule.store_offset_from(number, scale, places, truncate.then_some(start))
+                let shown = match (whole_only, truncate) {
+                    (false, _) => number,
+                    (true, true) => truncate_toward(start, number, 0),
+                    (true, false) => round_to(number, 0),
+                };
+                stored_rule.store_offset_from(shown, scale, places, truncate.then_some(start))
             } else {
                 let shown = field_rule.settle(if truncate { truncate_toward(start, number, decimals) } else { round_to(number, decimals) });
                 stored_rule.store_shown(shown, scale)
@@ -1853,12 +1862,13 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             let mut shown = range.start() * scale..=range.end() * scale;
             if self.whole_only {
                 let (low, high) = whole_bounds(shown.start().min(*shown.end()).max(rule.low), shown.start().max(*shown.end()).min(rule.high));
-                shown = low..=high;
+                if low > high {
+                    return Some(scrub);
+                }
+                shown = if shown.start() <= shown.end() { low..=high } else { high..=low };
             }
-            if !self.whole_only || !shown.is_empty() {
-                let rate = (shown.end() - shown.start()) / f64::from(self.track);
-                scrub = scrub.part(SLIDER, ValueDrag::relative(rate, shown).modifiers(self.pointer_modifiers));
-            }
+            let rate = (shown.end() - shown.start()) / f64::from(self.track);
+            scrub = scrub.part(SLIDER, ValueDrag::relative(rate, shown).modifiers(self.pointer_modifiers));
         }
         Some(scrub)
     }

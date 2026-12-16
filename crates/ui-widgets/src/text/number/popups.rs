@@ -22,7 +22,7 @@ use std::ops::RangeInclusive;
 #[derive(Clone, Copy, Default)]
 struct SliderOpening(f64);
 
-/// Whether an opted-in keep-last slider has an adopted gesture still running in its number field.
+/// Whether a keep-last slider has an adopted gesture still running in its number field.
 #[derive(Clone, Default)]
 struct AdoptedSliderGesture(bool);
 
@@ -106,7 +106,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let open = popup.is_open(cx);
         let held = cx.value().cloned();
         let session = cx.memory::<SliderStep<V>>();
-        if open && !session.open {
+        let opening = open && !session.open;
+        if opening {
             *session = SliderStep { open: true, gesture_from: None, before: None };
         } else if !open {
             *session = SliderStep::default();
@@ -123,22 +124,24 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let step = self.shown_step().filter(|_| self.snap_popup_slider);
         let restores = self.popup_slider_escape == PopupSliderEscape::Restore;
         let (mut rule, scale) = (self.rule(), self.scale);
-        let (range, step) = if self.whole_only {
+        let (range, step, bounds_lost) = if self.whole_only {
             let start = self.to_shown(*range.start());
             let end = self.to_shown(*range.end());
             (rule.low, rule.high) = (start.min(end).max(rule.low), start.max(end).min(rule.high));
             let (first, last) = whole_bounds(rule.low, rule.high);
             if first > last {
-                popup.close(cx);
-                if restores {
-                    Self::settle_slider_close(ui, cx, popup);
+                if !open || opening {
+                    popup.close(cx);
+                    return;
                 }
-                return;
+                // Let the open overlay and its child handle Escape before closing and settling the edit.
+                (range.clone(), step.map(|step| self.to_stored(step)), true)
+            } else {
+                let whole_step = whole_step(step.unwrap_or(1.0));
+                (self.to_stored(first)..=self.to_stored(last), Some(self.to_stored(whole_step)), false)
             }
-            let whole_step = whole_step(step.unwrap_or(1.0));
-            (self.to_stored(first)..=self.to_stored(last), Some(self.to_stored(whole_step)))
         } else {
-            (range.clone(), step.map(|step| self.to_stored(step)))
+            (range.clone(), step.map(|step| self.to_stored(step)), false)
         };
         let tooltip = self.popup_slider_tooltip.clone();
         let places = self.commit_places().filter(|_| !self.round_trip_f32 || self.whole_only);
@@ -203,6 +206,26 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         } else {
             ui.show(popup, overlay, slider)
         };
+        if bounds_lost {
+            let adopted = std::mem::take(&mut cx.memory::<AdoptedSliderGesture>().0);
+            let overlay_escape = ui.closing(popup) == Some(CloseReason::Escape);
+            let cancellation = edit.iter().flat_map(|edit| edit.events.iter()).find_map(|event| match event {
+                EditEvent::Cancel { reason, .. } => Some(*reason),
+                _ => None,
+            });
+            if (restores || adopted) && matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update)) {
+                if let Some(reason) = cancellation.or((restores && overlay_escape).then_some(CancelReason::Escape)) {
+                    cx.cancel(reason);
+                } else {
+                    cx.commit();
+                }
+            }
+            if overlay_escape && !restores {
+                self.restore_before_step(cx);
+            }
+            popup.close_and_refresh(cx);
+            return;
+        }
         let closes_on_enter = self.popup_slider_close_on_enter && ui.closing(popup) == Some(CloseReason::Enter);
         if closes_on_enter {
             // The field has already updated this pass. Return focus and select its text on the next pass.
@@ -216,29 +239,27 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 let shown = value * scale;
                 V::of_number(self.store_landing(rule.settle(if whole { shown.round() } else { shown })))
             };
-            if self.popup_slider_close_on_enter {
-                let running = match edit.as_ref().and_then(|edit| edit.events.last()) {
-                    Some(EditEvent::Begin { .. } | EditEvent::Update { .. }) => true,
-                    Some(_) => false,
-                    None => cx.memory::<AdoptedSliderGesture>().0,
-                };
-                if closes_on_enter {
-                    match edit.as_mut().map(|edit| &mut edit.events) {
-                        Some(events) if !events.is_empty() => {
-                            // Adopt a closing pass's newest proposal as the terminal event. The slider may already
-                            // have emitted a Commit, Cancel or Set of its own, which should pass through unchanged.
-                            if let Some(EditEvent::Update { id, value, .. }) = events.last() {
-                                events.push(EditEvent::commit(*id, start.into(), *value));
-                            }
+            let running = match edit.as_ref().and_then(|edit| edit.events.last()) {
+                Some(EditEvent::Begin { .. } | EditEvent::Update { .. }) => true,
+                Some(_) => false,
+                None => cx.memory::<AdoptedSliderGesture>().0,
+            };
+            if closes_on_enter {
+                match edit.as_mut().map(|edit| &mut edit.events) {
+                    Some(events) if !events.is_empty() => {
+                        // Adopt a closing pass's newest proposal as the terminal event. The slider may already
+                        // have emitted a Commit, Cancel or Set of its own, which should pass through unchanged.
+                        if let Some(EditEvent::Update { id, value, .. }) = events.last() {
+                            events.push(EditEvent::commit(*id, start.into(), *value));
                         }
-                        // The child won't see the eventual pointer release. Its last proposal was adopted earlier.
-                        _ if running && matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update)) => cx.commit(),
-                        _ => {}
                     }
+                    // The child won't see the eventual pointer release. Its last proposal was adopted earlier.
+                    _ if running && matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update)) => cx.commit(),
+                    _ => {}
                 }
-                let continues = running && !closes_on_enter && popup.is_open(cx);
-                cx.memory::<AdoptedSliderGesture>().0 = continues;
             }
+            let continues = running && !closes_on_enter && popup.is_open(cx);
+            cx.memory::<AdoptedSliderGesture>().0 = continues;
             let closing = ui.closing(popup);
             if let Some(mut edit) = edit {
                 if self.popup_slider_escape_undoes_step {
