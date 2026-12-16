@@ -11,7 +11,7 @@ use crate::runtime::requests::HostAnswer;
 
 use crate::dialog::{ButtonPlace, Dialog, DialogOutput, HeldAnswer};
 
-use crate::runtime::env::{Env, Label};
+use crate::runtime::env::{Env, EnvValue, Label, with_env};
 
 use crate::runtime::focus::Initial;
 use crate::runtime::overlay::CloseReason;
@@ -60,6 +60,16 @@ pub enum FormButtons {
 /// The dialog's own undo history of its value while it is open: made on the opening pass, stepped by Undo and Redo.
 #[derive(Clone)]
 struct History<V>(Option<EditHistory<V>>);
+
+/// The latest explicit Undo or Redo applied to a form's values.
+#[derive(Clone, Copy, Default, PartialEq, crate::contract::MemoProps)]
+pub(super) struct HistoryRevision(pub(super) u64);
+
+impl EnvValue for HistoryRevision {
+    fn root() -> Self {
+        Self::default()
+    }
+}
 
 impl<V> Default for History<V> {
     fn default() -> Self {
@@ -664,10 +674,14 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                 while let Some(step) = cx.take_step(can(&steps).0, can(&steps).1) {
                     if let Some(steps) = steps.as_mut() {
                         crate::runtime::edit::cancel_all(ui.ctx(), CancelReason::UndoDuringGesture);
-                        steps.step(&mut values, step);
+                        if steps.step(&mut values, step) {
+                            let revision = cx.memory::<HistoryRevision>();
+                            revision.0 = revision.0.wrapping_add(1);
+                        }
                     }
                 }
             }
+            let history_revision = if history { *cx.memory::<HistoryRevision>() } else { HistoryRevision::default() };
             let (ok, running, activated) = {
                 let mut requests = requests.borrow_mut();
                 let mut form = FormCx {
@@ -678,7 +692,15 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                     accept: false,
                 };
                 let ctx = ui.ctx().clone();
-                let (ok, running) = crate::runtime::edit::watch_gestures(&ctx, || body(ui, &mut form, &mut values));
+                let (ok, running) = crate::runtime::edit::watch_gestures(&ctx, || {
+                    with_env(
+                        ui,
+                        |scope| {
+                            scope.values.set(history_revision);
+                        },
+                        |ui| body(ui, &mut form, &mut values),
+                    )
+                });
                 (ok, running, form.accept && !measuring && !no_ok)
             };
             match &opening {
