@@ -1,6 +1,6 @@
 //! Stories of `ResponsePlot`: a parametric equaliser's plot, a graphic equaliser's and a transfer plot.
 
-use super::{NODE, PlotAxis, PlotCurve, PlotKind, PlotNode, ResponsePlot};
+use super::{NODE, PlotAxis, PlotCurve, PlotInk, PlotKind, PlotNode, ResponsePlot};
 use craft_behavior::Mixed;
 use craft_keymap::Mods;
 use craft_ui::contract::Show as _;
@@ -27,6 +27,13 @@ const FIXED: [usize; 2] = [0, 8];
 /// The curve of the plots: a bump of a few decibels around 1 kHz, none below 25 Hz.
 fn bump(frequency: f64) -> Option<f64> {
     (frequency > 25.0).then(|| 6.0 * (-(frequency / 1_000.0).ln().powi(2)).exp())
+}
+
+/// An effect editor's curve in the accent (`PlotInk::Accent`), as an equaliser draws the response the user shapes,
+/// rather than a series ink.
+#[story(ResponsePlot<'static>, covers = [], drive = Drive::Never, title = "Curve in the accent")]
+fn response_accent_curve(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
+    ResponsePlot::new("Response", PlotAxis::LogFrequency, -12.0..=12.0).curve(PlotCurve::new(bump, 0)).ink(PlotInk::Accent).show(ui).into()
 }
 
 /// The nine nodes of a parametric equaliser, two of them off, on the editor's taller plot (`PlotKind::Editor`); a drag

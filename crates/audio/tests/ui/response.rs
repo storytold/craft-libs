@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use craft_audio::ui::response::{PlotAxis, PlotCurve, PlotNode, ResponsePlot};
+use craft_audio::ui::response::{PlotAxis, PlotCurve, PlotInk, PlotNode, ResponsePlot};
 use craft_behavior::{EditEvent, Mixed};
 use craft_ui::contract::{Bind, Props as _, Show as _};
 use craft_ui::testing::{Fixture, Target, pointer, trial};
@@ -387,6 +387,35 @@ fn segments(shapes: &[Shape]) -> Vec<(egui::Color32, egui::Pos2, egui::Pos2)> {
             _ => None,
         })
         .collect()
+}
+
+/// The colours of the paths a plot of a flat curve in `ink` strokes: its curve's.
+fn curve_inks(ink: PlotInk) -> Vec<egui::Color32> {
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ResponsePlot::new("Response", PlotAxis::LogFrequency, -30.0..=30.0).curve(PlotCurve::new(|_| Some(0.0), 0)).ink(ink).show(ui);
+    });
+    fixture.room(vec2(700.0, 400.0));
+    fixture.settle();
+    fixture
+        .frame_shapes()
+        .into_iter()
+        .filter_map(|shape| match shape {
+            Shape::Path(path) if path.points.len() > 2 => match path.stroke.color {
+                egui::epaint::ColorMode::Solid(color) => Some(color),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// An equaliser draws the response the user shapes in the accent, as production's effect editors did: under
+/// `PlotInk::Accent` the curve takes an ink the default series ink's curve does not.
+#[trial]
+fn an_accent_plot_curve_paints_in_another_ink_than_the_series_curve() {
+    let (series, accent) = (curve_inks(PlotInk::Series), curve_inks(PlotInk::Accent));
+    assert!(!series.is_empty() && !accent.is_empty(), "premise: both plots stroke their curve");
+    assert!(accent.iter().any(|color| !series.contains(color)), "the accent curve takes its own ink: {accent:?} against {series:?}");
 }
 
 /// A plot's grid stands back from its curve as a panel's dividers do, not in the overlay grid drawn over a document:

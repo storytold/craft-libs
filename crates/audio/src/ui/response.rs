@@ -74,6 +74,8 @@ pub struct ResponsePlotStyle {
     caption: TextLook,
     /// The colours a curve paints with: `data.series`.
     series: [DataColor; 8],
+    /// The colour a curve paints with under [`PlotInk::Accent`]: `accent.solid`.
+    accent: DataColor,
     /// The room between the plot's edge and the area the axes span: half a node's hit square, so a node on an edge shows
     /// whole; a trace's tight gap.
     inset: f32,
@@ -111,9 +113,12 @@ pub struct ResponsePlot<'a> {
     /// The curve, sampled per device column.
     #[prop]
     curve: Option<PlotCurve<'a>>,
-    /// The `data.series` entry (0 to 7) the curve paints with.
+    /// The `data.series` entry (0 to 7) the curve paints with under [`PlotInk::Series`].
     #[prop]
     series: u8,
+    /// The curve's ink.
+    #[prop]
+    ink: PlotInk,
     /// Whether the diagonal shows.
     #[prop]
     diagonal: bool,
@@ -140,6 +145,7 @@ impl<'a> ResponsePlot<'a> {
             y_labels: true,
             curve: None,
             series: 0,
+            ink: PlotInk::Series,
             diagonal: false,
             corner_labels: None,
             kind: PlotKind::default(),
@@ -176,6 +182,19 @@ pub enum PlotKind {
     /// An axis-free compact trace: `size.control.md` high at the room's width, with no grid rules, labels, corner
     /// captions or nodes.
     Trace,
+}
+
+/// The ink of a plot's curve.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PlotInk {
+    /// The plot's `data.series` entry ([`ResponsePlot::series`]), as plots that stand side by side tell their curves
+    /// apart.
+    #[default]
+    Series,
+    /// The accent (`accent.solid`), as an effect editor draws the one curve the user shapes: an envelope, an
+    /// equaliser's response.
+    Accent,
 }
 
 /// The x axis of a plot.
@@ -437,6 +456,7 @@ impl Component for ResponsePlot<'_> {
             focus: cx.focus_look(),
             caption: TextLook::new(TypeRole::Caption, Stateful::new(cx.color(colors.text.faint))),
             series: colors.data.series.map(|color| DataColor::new(cx.color(color).egui())),
+            accent: DataColor::new(cx.color(colors.accent.solid).egui()),
             inset: if trace { cx.tokens.space.gap.tight } else { hit / 2.0 },
             hit,
             gap: cx.tokens.space.gap.inline,
@@ -472,7 +492,10 @@ impl Component for ResponsePlot<'_> {
             if self.kind != PlotKind::Trace {
                 self.paint_grid(&draw, cx, &map);
             }
-            let color = style.series[usize::from(self.series.min(7))];
+            let color = match self.ink {
+                PlotInk::Series => style.series[usize::from(self.series.min(7))],
+                PlotInk::Accent => style.accent,
+            };
             if let Some(curve) = &self.curve {
                 let pixel = draw.width(StrokeWidth::Hairline);
                 let x = map.x.range();
