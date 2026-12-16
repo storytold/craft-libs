@@ -499,6 +499,20 @@ fn keep_gesture_box(state: &mut HostState, requests: &mut ToolRequests, answered
     }
 }
 
+/// Applies what a tool asked for in a cancel made outside the canvas's run ([`ToolHost::cancel`],
+/// [`ToolHost::switch_from`]): a view it put back lands in the canvas's next run, and its announcements are said as a
+/// run says them. Returns its URL requests, in call order.
+fn apply_cancel_requests(ctx: &Context, canvas: Id, requests: ToolRequests) -> Vec<String> {
+    if let Some(view) = requests.view {
+        with_session(ctx, state_id(canvas), |state: &mut HostState| state.cancelled_view = Some(view));
+        frame::request_repaint(ctx);
+    }
+    for (text, politeness) in requests.announce {
+        access::announce(ctx, text, politeness);
+    }
+    requests.urls
+}
+
 fn state_id(canvas: Id) -> Id {
     global("craft-ui tool host", canvas)
 }
@@ -989,19 +1003,16 @@ impl<'m> ToolHost<'m> {
             .pointer(Some(active.last))
             .gesture(Some(active.id))
             .down(&down)
-            .caps_lock(lock_keys::caps_lock(ctx));
+            .caps_lock(lock_keys::caps_lock(ctx))
+            .in_pass(ctx);
         tool.cancel(reason, &mut cx);
         // The runtime ends a session only on its button's release, Escape or blur: a cancel made here ends it too. A
         // session another source ran when the tool asked for one is not the gesture's, and runs on.
         if active.started {
             drag::cancel_from(ctx, canvas, reason);
         }
-        let requests = cx.take_requests();
-        if let Some(view) = requests.view {
-            with_session(ctx, state_id(canvas), |state: &mut HostState| state.cancelled_view = Some(view));
-            frame::request_repaint(ctx);
-        }
-        ToolHostResponse { urls: requests.urls, cancelled: true, ..ToolHostResponse::default() }
+        let urls = apply_cancel_requests(ctx, canvas, cx.take_requests());
+        ToolHostResponse { urls, cancelled: true, ..ToolHostResponse::default() }
     }
 
     /// The app switches tools away from `leaving` on the canvas `canvas`: build the host as for [`ToolHost::cancel`].
@@ -1017,11 +1028,10 @@ impl<'m> ToolHost<'m> {
             return false;
         };
         let down = keys::held_keys(ctx);
-        let mut cx = ToolContext::new(rect.unwrap_or(Rect::NOTHING), Some(space)).down(&down).caps_lock(lock_keys::caps_lock(ctx));
+        let mut cx = ToolContext::new(rect.unwrap_or(Rect::NOTHING), Some(space)).down(&down).caps_lock(lock_keys::caps_lock(ctx)).in_pass(ctx);
         leaving.cancel(CancelReason::HostChanged, &mut cx);
-        if let Some(view) = cx.take_requests().view {
-            with_session(ctx, state_id(canvas), |state: &mut HostState| state.cancelled_view = Some(view));
-        }
+        // `switch_from` has no response to carry URLs in; only a cancelled gesture reports them.
+        apply_cancel_requests(ctx, canvas, cx.take_requests());
         // The tool's events land with the app in its next pass.
         frame::request_repaint(ctx);
         true
