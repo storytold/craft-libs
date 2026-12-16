@@ -29,6 +29,7 @@ pub(crate) mod paste;
 pub(crate) mod pen;
 pub(crate) mod pointer;
 pub(crate) mod popup_registry;
+pub(crate) mod record_clicks;
 pub(crate) mod repeats;
 pub(crate) mod theme_app;
 pub(crate) mod typed_keys;
