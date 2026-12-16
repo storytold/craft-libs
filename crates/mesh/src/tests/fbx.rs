@@ -1,8 +1,13 @@
 //! FBX: the same scene as ASCII and as every binary layout, textures, limits and hostile files.
 
 use super::hammer;
-use crate::fbx::{BINARY_MAGIC, Document, Prop, Record, is_binary, mesh_bytes, read, read_document, read_document_impl, value_bytes};
-use crate::{AlphaMode, Corner, Error, Limits, NONE, Scene, mat_mul, no_external, transform_point};
+use crate::fbx::{
+    BINARY_MAGIC, Document, Prop, Record, SceneOptions, is_binary, mesh_bytes, read, read_document, read_document_impl, read_document_strict,
+    value_bytes, write_binary,
+};
+use crate::{
+    AlphaMode, Corner, Error, IDENTITY, Image, Limits, Material, Mesh, NONE, Node, Part, Scene, TextureRef, mat_mul, no_external, transform_point,
+};
 
 /// A Z-up scene: a Null parent with a mesh child (rotated, scaled, with a geometric offset)
 /// holding a quad and a triangle with a material each.
@@ -98,6 +103,148 @@ Connections:  {
 
 fn parse(bytes: &[u8]) -> crate::Result<Scene> {
     read(bytes, &Limits::default(), &mut no_external)
+}
+
+/// Original synthetic geometry with a quad, a seam and a mirrored child placement.
+fn polygon_export_scene() -> Scene {
+    let mesh = Mesh {
+        name: "Panel".into(),
+        positions: vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+        normals: vec![[1.0, 0.0, 1.0], [0.0, 0.0, 1.0]],
+        uv_sets: vec![
+            vec![[0.125, 0.25], [0.625, 0.125], [0.75, 0.5], [0.0, 0.625], [0.5, 0.75]],
+            vec![[0.875, 0.75], [0.375, 0.875], [0.25, 0.5], [1.0, 0.375], [0.5, 0.25]],
+        ],
+        parts: vec![
+            Part {
+                material: Some(1),
+                face_sizes: vec![4],
+                corners: [0, 1, 2, 3].map(|position| Corner { position, normal: 0, uv: position }).to_vec(),
+                ..Part::default()
+            },
+            Part {
+                material: Some(0),
+                corners: vec![Corner { position: 0, normal: 1, uv: 4 }, Corner::at(2), Corner { position: 3, normal: 1, uv: 3 }],
+                ..Part::default()
+            },
+            Part { corners: [1, 2, 3].map(Corner::at).to_vec(), ..Part::default() },
+        ],
+        ..Mesh::default()
+    };
+    let mut scene =
+        Scene::from_meshes(vec![mesh], vec![Material::plain("Trim", [0.2, 0.4, 0.8, 1.0]), Material::plain("Coat", [0.8, 0.2, 0.4, 0.4])]);
+    let mut mirror = IDENTITY;
+    mirror[0] = -2.0;
+    mirror[5] = 3.0;
+    scene.nodes[0].transform[12] = 4.0;
+    scene.nodes[0].mesh = None;
+    scene.nodes[0].children.push(1);
+    scene.nodes.push(Node { mesh: Some(0), transform: mirror, ..Node::default() });
+    scene
+}
+
+#[test]
+fn binary_export_reopens_polygons_with_placed_normals_materials_and_uv_seams() {
+    let source = polygon_export_scene();
+    let limits = Limits::default();
+    let bytes = write_binary(&source, &limits).unwrap();
+    let document = read_document_strict(&bytes, &limits).unwrap();
+    assert_eq!(document.axes_to_y_up(), IDENTITY);
+    assert_eq!(document.unit_scale(), Some(100.0));
+    let restored =
+        document.scene_with_options(&limits, &mut no_external, &SceneOptions { strict_geometry: true, ..SceneOptions::default() }).unwrap();
+    restored.validate().unwrap();
+    assert_eq!(restored.instances(&limits).unwrap().len(), 1);
+    let mesh = &restored.meshes[0];
+    assert_eq!(mesh.name, "Panel");
+    assert_eq!(mesh.positions, [[4.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 3.0, 0.0], [4.0, 3.0, 0.0]]);
+    assert_eq!(mesh.uv_sets, source.meshes[0].uv_sets);
+    let quad = mesh.parts[0].faces().next().unwrap();
+    assert_eq!(quad.iter().map(|c| (c.position, c.uv)).collect::<Vec<_>>(), [(3, 3), (2, 2), (1, 1), (0, 0)]);
+    let n = mesh.normals[quad[0].normal as usize];
+    assert!((n[0] + 1.0 / 5.0_f64.sqrt()).abs() < 1e-12);
+    assert!((n[2] - 2.0 / 5.0_f64.sqrt()).abs() < 1e-12);
+    let triangle = mesh.parts[1].faces().next().unwrap();
+    assert_eq!(triangle.iter().map(|c| (c.position, c.uv)).collect::<Vec<_>>(), [(3, 3), (2, NONE), (0, 4)]);
+    assert_eq!(triangle[1].normal, NONE);
+    let coat = &restored.materials[mesh.parts[0].material.unwrap()];
+    let trim = &restored.materials[mesh.parts[1].material.unwrap()];
+    assert_eq!((&*coat.name, &*trim.name, mesh.parts[2].material), ("Coat", "Trim", None));
+    for (actual, expected) in coat.base_color.into_iter().zip(source.materials[1].base_color) {
+        assert!((actual - expected).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn binary_export_checks_geometry_and_limits_before_success() {
+    let mut scene = polygon_export_scene();
+    let limits = Limits::default();
+    for small in [
+        Limits { max_face_corners: 3, ..limits.clone() },
+        Limits { max_meshes: 0, ..limits.clone() },
+        Limits { max_vertices: 3, ..limits.clone() },
+        Limits { max_triangles: 3, ..limits.clone() },
+        Limits { max_parts: 2, ..limits.clone() },
+        Limits { max_materials: 1, ..limits.clone() },
+        Limits { max_data_bytes: 1024, ..limits.clone() },
+    ] {
+        assert!(matches!(write_binary(&scene, &small), Err(Error::TooLarge(_))));
+    }
+    scene.meshes[0].positions[0][0] = f64::NAN;
+    assert!(matches!(write_binary(&scene, &limits), Err(Error::Malformed(_))));
+    assert!(matches!(write_binary(&Scene::default(), &limits), Err(Error::Malformed(_))));
+}
+
+#[test]
+fn scene_omits_a_secondary_uv_set_with_incompatible_indices() {
+    let source = polygon_export_scene();
+    let limits = Limits::default();
+    let bytes = write_binary(&source, &limits).unwrap();
+    let mut document = read_document_strict(&bytes, &limits).unwrap();
+    let objects = document.records.iter_mut().find(|r| r.name == "Objects").unwrap();
+    let geometry = objects.children.iter_mut().find(|r| r.name == "Geometry").unwrap();
+    let secondary = geometry.children.iter_mut().filter(|r| r.name == "LayerElementUV").nth(1).unwrap();
+    let indices = secondary.children.iter_mut().find(|r| r.name == "UVIndex").unwrap();
+    let Prop::Ints(values) = &mut indices.props[0] else { panic!("not an integer array") };
+    values.swap(0, 1);
+    let restored = document.scene(&limits, &mut no_external).unwrap();
+    assert_eq!(restored.meshes[0].uv_sets, [source.meshes[0].uv_sets[0].clone()]);
+    assert!(restored.warnings.iter().any(|s| s.contains("UV layers")));
+}
+
+#[test]
+fn binary_export_reopens_named_diffuse_normal_and_emissive_images() {
+    let mut source = polygon_export_scene();
+    let paths = ["maps/coating.png", "maps/orientation.png", "maps/emission.png"];
+    // The FBX reader carries encoded image bytes without decoding them. Distinct synthetic
+    // payloads stand in for the sidecars so a miswired slot cannot pass.
+    let mut image_for = |path: &str| paths.iter().position(|&candidate| candidate == path).map(|index| vec![index as u8 + 1]);
+    source.images = paths.map(|path| Image { uri: Some(path.to_string()), ..Image::default() }).to_vec();
+    let material = &mut source.materials[1];
+    material.base_color_texture = Some(TextureRef { image: 0, ..TextureRef::default() });
+    material.normal_texture = Some(TextureRef { image: 1, ..TextureRef::default() });
+    material.emissive_texture = Some(TextureRef { image: 2, uv_set: 1, ..TextureRef::default() });
+    material.emissive = [1.0; 3];
+    let limits = Limits::default();
+    let bytes = write_binary(&source, &limits).unwrap();
+    let doc = read_document_strict(&bytes, &limits).unwrap();
+
+    let restored = doc.scene(&limits, &mut image_for).unwrap();
+    let material = restored.materials.iter().find(|m| m.name == "Coat").unwrap();
+    let slots = [material.base_color_texture, material.normal_texture, material.emissive_texture];
+    for (slot, path) in slots.into_iter().zip(paths) {
+        let image = &restored.images[slot.unwrap().image];
+        assert_eq!(image.uri.as_deref(), Some(path));
+        assert_eq!(image.data, image_for(path));
+    }
+    let diffuse = doc.diffuse_materials(&limits, &mut |candidates| candidates.iter().find_map(|path| image_for(path))).unwrap();
+    assert_eq!(diffuse.iter().find(|m| m.name == "Coat").unwrap().image, image_for(paths[0]));
+    assert!(diffuse.iter().find(|m| m.name == "Trim").unwrap().image.is_none());
+
+    source.images[0].uri = Some("../outside.png".into());
+    assert!(matches!(write_binary(&source, &limits), Err(Error::Malformed(_))));
+    source.images[0].uri = None;
+    assert!(matches!(write_binary(&source, &limits), Err(Error::Unsupported(_))));
 }
 
 fn within(bytes: &[u8], max_data_bytes: usize) -> crate::Result<Scene> {

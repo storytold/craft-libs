@@ -11,8 +11,8 @@
 //!   they are large enough (one after another in the web build).
 //! - **ASCII**: `Key: value, value { children }` with `;` comments and `*N { a: … }` arrays.
 //! - **Scene**: `Geometry` meshes (`Vertices`, `PolygonVertexIndex` polygons kept whole, the
-//!   first `LayerElementNormal`, `LayerElementUV` and `LayerElementMaterial` with every mapping
-//!   and reference mode), `Model` nodes with the SDK transform (translation, rotation offset and
+//!   first `LayerElementNormal` and `LayerElementMaterial` with every mapping and reference mode,
+//!   and UV layers that share one corner index), `Model` nodes with the SDK transform (translation, rotation offset and
 //!   pivot, pre/post rotation, Euler rotation in its order, scaling offset and pivot, scaling)
 //!   and geometric transforms (a child node named `<model> geometry`), `Material` (Lambert/Phong
 //!   mapped onto metallic-roughness), `Texture` and `Video` (embedded or named image files),
@@ -23,6 +23,7 @@
 //!
 //! [`read`] gives the [`Scene`]. [`read_document`] gives the record tree itself
 //! ([`Document`]), for callers that need what the scene does not carry;
+//! [`write_binary`] exports static polygon meshes as binary FBX 7.4.
 //! [`Document::axes_to_y_up`] and [`Document::unit_scale`] are the file's `GlobalSettings`, which
 //! the scene leaves alone like every reader here: positions stay in the file's axes and units.
 //!
@@ -61,6 +62,9 @@ use crate::{
 
 /// Bounded ZIP packages containing an FBX and its texture files.
 pub mod package;
+mod write;
+
+pub use write::write_binary;
 
 const KIND: &str = "FBX";
 
@@ -1404,6 +1408,10 @@ impl<'a> Layer<'a> {
     /// The layer and its flat array of `width` numbers per entry.
     fn of(geom: &'a Record, element: &str, data: &str, index: &[&str], width: usize) -> Option<(Layer<'a>, Cow<'a, [f64]>)> {
         let e = geom.children.iter().filter(|c| c.name == element).min_by_key(|e| e.props.first().and_then(Prop::as_i64) != Some(0))?;
+        Self::from_element(e, data, index, width)
+    }
+
+    fn from_element(e: &'a Record, data: &str, index: &[&str], width: usize) -> Option<(Layer<'a>, Cow<'a, [f64]>)> {
         let mapping = match e.child("MappingInformationType").and_then(|m| m.str_at(0)).unwrap_or("ByPolygonVertex") {
             "ByPolygonVertex" => Mapping::PolygonVertex,
             "ByVertex" | "ByVertice" | "ByControlPoint" => Mapping::Vertex,
@@ -1435,6 +1443,29 @@ impl<'a> Layer<'a> {
         };
         layer.and_then(entry).unwrap_or(NONE)
     }
+}
+
+/// The neutral model shares one UV index between sets. Keep other sets whose pools and
+/// corner mappings have the same layout as the primary set.
+fn uv_sets(geom: &Record, primary: Option<(Layer<'_>, Cow<'_, [f64]>)>) -> (Vec<Vec<[f32; 2]>>, bool) {
+    let Some((primary, data)) = primary else { return (vec![], false) };
+    let convert = |data: &[f64]| data.as_chunks::<2>().0.iter().map(|c| [finite(c[0]) as f32, (1.0 - finite(c[1])) as f32]).collect();
+    let mut sets = vec![convert(&data)];
+    let mut elements: Vec<_> = geom.children_named("LayerElementUV").collect();
+    elements.sort_by_key(|e| e.props.first().and_then(Prop::as_i64) != Some(0));
+    let mut skipped = false;
+    for element in elements.into_iter().skip(1) {
+        if let Some((layer, data)) = Layer::from_element(element, "UV", &["UVIndex"], 2)
+            && layer.len == primary.len
+            && layer.mapping == primary.mapping
+            && layer.index == primary.index
+        {
+            sets.push(convert(&data));
+        } else {
+            skipped = true;
+        }
+    }
+    (sets, skipped)
 }
 
 fn finite(v: f64) -> f64 {
@@ -1820,23 +1851,17 @@ impl<'a> Build<'a, '_> {
         let normals: Vec<[f64; 3]> = normals.map(|(_, d)| d.as_chunks::<3>().0.iter().map(|c| c.map(finite)).collect()).unwrap_or_default();
         pool("normals", normals.len())?;
         // FBX's v axis points up the image.
-        let uvs: Option<Vec<[f32; 2]>> =
-            uvs.map(|(_, d)| d.as_chunks::<2>().0.iter().map(|c| [finite(c[0]) as f32, 1.0 - finite(c[1]) as f32]).collect());
-        pool("UVs", uvs.as_ref().map_or(0, Vec::len))?;
+        pool("UVs", uvs.as_ref().map_or(0, |(layer, _)| layer.len))?;
+        let (uv_sets, omitted_uvs) = uv_sets(geom, uvs);
+        if omitted_uvs {
+            self.scene.warnings.push("FBX: UV layers with a different corner indexing layout were omitted".into());
+        }
         if !colors_complete {
             vertex_colors.clear();
             if colors.is_some() {
                 self.scene.warnings.push("FBX: incomplete vertex color layer was omitted".into());
             }
         }
-        Ok(Some(Mesh {
-            name: name.to_string(),
-            positions,
-            normals,
-            uv_sets: uvs.into_iter().collect(),
-            colors: vertex_colors,
-            parts,
-            ..Mesh::default()
-        }))
+        Ok(Some(Mesh { name: name.to_string(), positions, normals, uv_sets, colors: vertex_colors, parts, ..Mesh::default() }))
     }
 }
