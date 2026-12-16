@@ -245,7 +245,7 @@ fn startup_reply<T>(hello: &mpsc::Receiver<T>, cancelled: &impl Fn() -> bool) ->
     Ok(reply)
 }
 
-fn launch(source: Source, host: Host, cancelled: &impl Fn() -> bool) -> Result<Session> {
+fn launch(source: Source, host: Host, cancelled: &impl Fn() -> bool, reservation: Option<Lease>) -> Result<Session> {
     if cancelled() {
         return Err("linked setup cancelled".into());
     }
@@ -254,6 +254,9 @@ fn launch(source: Source, host: Host, cancelled: &impl Fn() -> bool) -> Result<S
     let process = match source {
         Source::Resident { open, adapter, project } => {
             std::thread::Builder::new().name("composition-renderer".into()).spawn(move || {
+                // Keep a second renderer charged even if its caller cancels
+                // while this worker is opening the scene.
+                let _reservation = reservation;
                 let mut renderer = match open(&project, &adapter, host.device(), host.queue()) {
                     Ok(renderer) => renderer,
                     Err(error) => {
@@ -497,6 +500,37 @@ impl Client {
         Self::start(host, command, Mode::ForegroundExport, double, cancelled, |(bytes, _), _, double| admit(bytes, double))
     }
 
+    /// Open an independent resident renderer per admitted export lane.
+    /// Use only for sources that can render any tick independently on the
+    /// same queue. Admission must cover the second scene and its caches.
+    /// Verify the source snapshot after setup, before publishing any job.
+    pub fn connect_parallel_foreground_export_cancellable(
+        mut host: Host,
+        source: Source,
+        cancelled: impl Fn() -> bool,
+        admit: impl FnOnce(u64) -> Admission,
+    ) -> Result<Vec<Self>> {
+        let Source::Resident { open, adapter, project } = &source else {
+            return Err("parallel export requires a resident renderer".into());
+        };
+        let other = Source::Resident { open: *open, adapter: adapter.clone(), project: project.clone() };
+        let mut clients = Self::connect_foreground_export_cancellable(host.clone(), source, true, &cancelled, |bytes, _| admit(bytes))?;
+        if let [first, second] = clients.as_mut_slice() {
+            // Give each producer its own trace series across repeated exports.
+            host.timing = host.timing.map(|path| path.with_extension("parallel.jsonl"));
+            let worker = launch(other, host, &cancelled, Some(second.images.lease.clone()))?;
+            if worker.extent != first.extent {
+                return Err("composition dimensions changed between renderer opens".into());
+            }
+            // No request can exist until all workers are ready. Each client
+            // owns its output and only its own renderer can write to it.
+            second.jobs = worker.jobs;
+            first.budget = wait::FRAME;
+            second.budget = wait::FRAME;
+        }
+        Ok(clients)
+    }
+
     fn start(
         host: Host,
         command: impl Into<Source>,
@@ -509,7 +543,7 @@ impl Client {
         if mode == Mode::ForegroundExport && !matches!(source, Source::Resident { .. }) {
             return Err("foreground export requires a resident renderer".into());
         }
-        let Session { process, jobs, extent, frames } = launch(source, host.clone(), &cancelled)?;
+        let Session { process, jobs, extent, frames } = launch(source, host.clone(), &cancelled, None)?;
         let bytes = capacity(extent, &host.device.limits())?;
         let export = mode != Mode::Preview;
         // A composite uses two shares of 1.5 images each. The foreground
