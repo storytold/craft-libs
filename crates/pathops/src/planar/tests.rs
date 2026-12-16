@@ -572,6 +572,122 @@ fn circle(cx: f64, cy: f64, r: f64, key: u64) -> Shape {
 }
 
 #[test]
+fn gap_detection_closes_between_closed_curves() {
+    // Own synthetic fixture: three circles almost touch, leaving the pocket
+    // between them connected to the outside until their small gaps are bridged.
+    let side = 20.02;
+    let height = side * 3f64.sqrt() / 2.0;
+    let s = [circle(0.0, 0.0, 10.0, 11), circle(side, 0.0, 10.0, 12), circle(side / 2.0, height, 10.0, 13)];
+    let middle = Point::new(side / 2.0, height / 3.0);
+    assert!(shape_builder_with_gap(&s, false, 0.005).regions.iter().all(|f| !f.contains(middle)));
+    let arr = shape_builder_with_gap(&s, true, 0.05);
+    let pocket = arr.regions.iter().find(|f| f.contains(middle)).expect("the closed gaps bound the pocket");
+    assert!(pocket.sources.is_empty(), "a temporary bridge adds no filled source");
+    assert!(arr.edges.iter().all(|e| e.key < s.len() as u64), "bridges are not returned as artwork");
+    let merged = crate::FaceMerger::with_gap(&s, 0.05).merge(&[pocket]);
+    assert_ne!(merged.to_bezpath().winding(middle), 0);
+    let (paint, _, gaps) = live_paint_with_gaps(&s, 0.05);
+    assert!(!gaps.is_empty());
+    assert!(paint.iter().any(|f| f.contains(middle) && f.sources.is_empty()));
+}
+
+#[test]
+fn gap_detection_separates_rotated_circles_in_a_ring() {
+    // Own synthetic geometry: nominally tangent four-cubic circles. Rotating
+    // the small circle puts its anchor against the outer circle off-anchor.
+    let r = 14.173228346456693;
+    let mut s = vec![circle(0.0, 0.0, 6.0 * r, 0), circle(0.0, 0.0, 8.0 * r, 1)];
+    for i in 0..6 {
+        let mut small = circle(7.0 * r, 0.0, r, (i + 2) as u64);
+        small.path.transform(Affine::rotate(f64::from(i) * std::f64::consts::PI / 3.0));
+        s.push(small);
+    }
+    let sample = |angle: f64| Point::new(7.0 * r * angle.to_radians().cos(), 7.0 * r * angle.to_radians().sin());
+    let same_region = |faces: &[Region]| faces.iter().any(|f| f.contains(sample(30.0)) && f.contains(sample(90.0)));
+    assert!(same_region(&shape_builder(&s, false).regions));
+    let closed = shape_builder_with_gap(&s, true, 0.05);
+    assert!(!same_region(&closed.regions), "the small circle divides the two ring wedges");
+    assert!(closed.regions.iter().any(|f| f.contains(sample(30.0))));
+    assert!(closed.regions.iter().any(|f| f.contains(sample(90.0))));
+    let mut wedges = std::collections::BTreeSet::new();
+    for i in 0..6 {
+        let p = sample(30.0 + f64::from(i) * 60.0);
+        let hits: Vec<_> = closed.regions.iter().enumerate().filter(|(_, f)| f.contains(p)).map(|(i, _)| i).collect();
+        assert_eq!(hits.len(), 1, "one region at wedge {i}");
+        wedges.insert(hits[0]);
+    }
+    assert_eq!(wedges.len(), 6, "all six ring wedges are separate");
+}
+
+#[test]
+fn closed_gap_search_reports_its_limit_without_partial_results() {
+    let mut shapes: Vec<_> = (0..80).map(|i| circle(0.0, 0.0, 10.0 + f64::from(i) * 0.0001, i as u64)).collect();
+    let outer = 10.0 + 79.0 * 0.0001;
+    shapes.push(line((outer + 0.04, 0.0), (20.0, 0.0), 80));
+    let loose_gaps = find_gaps(&shapes[shapes.len() - 2..], 0.05);
+    assert_eq!(loose_gaps.len(), 1);
+    assert_eq!(try_live_paint_with_gaps(&shapes, 0.05), Err(TooManyPieces));
+    assert_eq!(find_gaps(&shapes, 0.05), loose_gaps);
+
+    let mut bridged = shapes.clone();
+    let [from, to] = loose_gaps[0];
+    bridged.push(line((from.x, from.y), (to.x, to.y), u64::MAX));
+    assert_eq!(gap_inputs(&shapes, 0.05), bridged);
+    let mut expected = shape_builder(&bridged, true);
+    expected.lines.retain(|p| p.key < shapes.len() as u64);
+    let (arr, capped) = builder_capped(&shapes, true, 0.05, DEFAULT_PRECISION, false);
+    assert!(!capped);
+    assert!(!arr.lines.is_empty() && !arr.edges.is_empty());
+    assert_eq!(arr, expected);
+
+    let (faces, edges, gaps) = live_paint_with_gaps(&shapes, 0.05);
+    assert_eq!(gaps, loose_gaps);
+    assert_eq!(faces, live_paint(&bridged).0);
+    assert!(!edges.is_empty());
+    assert_eq!(edges, live_paint(&shapes).1);
+}
+
+#[test]
+fn shape_builder_keeps_a_line_that_coincides_with_a_gap_bridge() {
+    let triangle = |tip, base, key| {
+        let points = [Point::new(tip, 0.0), Point::new(base, -10.0), Point::new(base, 10.0)];
+        Shape::new(PathData::single(SubPath::polyline(&points, true)), FillRule::NonZero, key)
+    };
+    let s = [triangle(0.0, -10.0, 0), triangle(0.02, 10.0, 1), line((0.0, 0.0), (0.02, 0.0), 2)];
+    let gaps = find_gaps(&s, 0.05);
+    let near = |a: Point, b: Point| a.distance(b) < 1e-9;
+    assert!(
+        matches!(gaps.as_slice(), [[a, b]] if near(*a, Point::ZERO) && near(*b, Point::new(0.02, 0.0))),
+        "the bridge lies along the line: {gaps:?}"
+    );
+    let BuilderArrangement { lines, edges, lines_under, .. } = shape_builder_with_gap(&s, true, 0.05);
+    let along_line =
+        |p: &Shape| p.path.bounds().is_some_and(|b| near(Point::new(b.x0, b.y0), Point::ZERO) && near(Point::new(b.x1, b.y1), Point::new(0.02, 0.0)));
+    assert!(lines.iter().any(|p| p.key == 2 && along_line(p)), "{lines:?}");
+    assert!(lines_under.is_empty(), "{lines_under:?}");
+    assert!(lines.iter().chain(&edges).chain(&lines_under).all(|p| p.key < s.len() as u64));
+}
+
+#[test]
+fn closed_gap_detection_preserves_intersections_and_rejects_far_paths() {
+    for shapes in [vec![circle(0.0, 0.0, 10.0, 0), circle(15.0, 0.0, 10.0, 1)], vec![circle(0.0, 0.0, 10.0, 0), circle(25.0, 0.0, 10.0, 1)]] {
+        assert!(find_gaps(&shapes, 0.05).is_empty());
+        assert_eq!(shape_builder_with_gap(&shapes, true, 0.05), shape_builder(&shapes, true));
+    }
+}
+
+#[test]
+fn shallow_crossings_are_not_closed_contour_gaps() {
+    let tilted = SubPath::polyline(
+        &[Point::new(-100_000.0, -0.004), Point::new(1_100_000.0, 0.008), Point::new(1_100_000.0, 0.0082), Point::new(-100_000.0, -0.0038)],
+        true,
+    );
+    let s = [rect(0.0, 0.0, 1_000_000.0, 0.001, 0), Shape::new(PathData::single(tilted), FillRule::NonZero, 1)];
+    assert!(find_gaps(&s, 0.05).is_empty(), "the contours cross at a shallow angle");
+    assert_eq!(shape_builder_with_gap(&s, true, 0.05), shape_builder(&s, true));
+}
+
+#[test]
 fn shape_builder_offers_the_gaps_closed_shapes_enclose() {
     // Four circles in a 2×2 grid, each touching its neighbours (#1691): the four circles and
     // the diamond between them, which nothing fills.
