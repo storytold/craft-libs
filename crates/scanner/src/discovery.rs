@@ -619,12 +619,7 @@ fn on_link_checked(checks_on_link: bool) -> Result<(), crate::ScanError> {
 pub fn browse(cancelled: impl Fn() -> bool, changed: impl FnMut(Vec<Device>)) -> Result<(), crate::ScanError> {
     on_link_checked(transport::CHECKS_ON_LINK)?;
     #[cfg(windows)]
-    let _runtime = match crate::winrt::WinRtThread::enter() {
-        Ok(guard) => Some(guard),
-        // A caller already running in another apartment owns its initialization.
-        Err(error) if error.code() == windows::Win32::Foundation::RPC_E_CHANGED_MODE => None,
-        Err(error) => return Err(format!("Windows could not initialize scanner discovery: {error}").into()),
-    };
+    crate::winrt::ready().map_err(|error| crate::ScanError::from(format!("Windows could not initialize scanner discovery: {error}")))?;
     if cancelled() {
         return Ok(());
     }

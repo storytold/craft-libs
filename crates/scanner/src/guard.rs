@@ -126,7 +126,7 @@ pub(crate) fn hold(key: &str) -> Result<Hold, ScanError> {
 }
 
 /// Before any route takes a device: a Windows scan job no thread could watch keeps its device until someone sees it
-/// end, and a retry may come through another route (TWAIN for a device WIA scanned), so every route looks first.
+/// end, and a retry may come through another route, so every route looks first.
 fn look_in() {
     #[cfg(windows)]
     crate::windows_scan::look_in_on_unwatched();
@@ -167,12 +167,6 @@ impl Lease {
     /// End the lease without a job having been sent: no rest starts, and an earlier one is kept.
     pub(crate) fn unused(mut self) {
         self.unused = true;
-    }
-
-    /// Record how the job went without ending the lease, for a route that must close its own connection first.
-    #[cfg(windows)]
-    pub(crate) fn outcome(&mut self, clean: bool) {
-        self.clean = clean;
     }
 }
 

@@ -1092,22 +1092,3 @@ fn a_withdrawn_last_address_needs_a_fresh_record() {
     c.update(1, record(120), now);
     assert!(!c.devices()[0].addresses.is_empty());
 }
-
-#[cfg(windows)]
-#[test]
-fn browsing_initializes_a_fresh_thread_and_balances_it_on_cancel() {
-    std::thread::spawn(|| {
-        use crate::winrt::joined_the_multithreaded_apartment;
-        browse(
-            || {
-                assert!(joined_the_multithreaded_apartment());
-                true
-            },
-            |_| {},
-        )
-        .unwrap();
-        assert!(!joined_the_multithreaded_apartment());
-    })
-    .join()
-    .unwrap();
-}

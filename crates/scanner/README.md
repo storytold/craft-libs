@@ -26,24 +26,20 @@ through the system's `scanimage`. Not available on wasm32.
   that one reading confirms and the other leaves a document short keeps the PDFs, with a `warning` that the
   scan could not be confirmed complete. A count of pages needs the inspector's page counts; a count of
   documents (`ImageCount::Documents`) is checked against the documents received, with or without it.
-- A feeder pulls sheets slightly crooked. A TWAIN feeder scan asks the driver to straighten its pages
-  (`ICAP_AUTOMATICDESKEW`, counted only when the driver's setting reads back as on), and a SANE feeder scan
-  turns on the driver's own on/off deskew option when it lists one. Every result's `deskew` says whether the
-  pages were asked for straight. eSCL's scan request and `Windows.Devices.Scanners` have no such setting: their
-  feeder scans report `Deskew::Unavailable`, which an app should pass on to the user. This crate does not
-  straighten pages itself. `Settings::with_straightening(false)` turns the driver's straightening off, so the
-  pages arrive as fed; a TWAIN or SANE driver that keeps its straightening on anyway reports `Deskew::StillOn`.
+- A feeder pulls sheets slightly crooked. A SANE feeder scan turns on the driver's own on/off deskew option
+  when it lists one. Every result's `deskew` says whether the pages were asked for straight. eSCL's scan request
+  and `Windows.Devices.Scanners` have no such setting: their feeder scans report `Deskew::Unavailable`, which an
+  app should pass on to the user. This crate does not straighten pages itself.
+  `Settings::with_straightening(false)` turns the driver's straightening off, so the pages arrive as fed; a SANE
+  driver that keeps its straightening on anyway reports `Deskew::StillOn`.
 - `Source::Auto`, offered when a scanner has a glass and a feeder, scans the feeder when it holds paper and
-  the glass otherwise, with the settings both accept. eSCL asks the scanner's status first; Windows, TWAIN and
+  the glass otherwise, with the settings both accept. eSCL asks the scanner's status first; Windows and
   SANE try the feeder and turn to the glass only when it reports no paper before any page arrives. A jam or
   other fault is the scan's error. `Source::AutoDuplex`, offered when the feeder scans both sides, does the
   same with a two-sided feeder scan. Its resolutions are those both sources take; for a scanner that advertises
   very many resolution ranges, `Capabilities::resolutions_complete` says when that comparison hit its bound.
-- A TWAIN scan gives up when the driver reports no page ready within two minutes, and `cancelled` is checked
-  between pages. A page transfer in progress cannot be interrupted, since TWAIN offers no way to abort it. A caller
-  that needs a hard time bound runs the scan where it can abandon it, such as another process. The scan runs on a
-  thread of its own, which handles the driver's window messages, so the calling thread's own messages stay in its
-  queue. `report` and `cancelled` still run on the calling thread.
+- Windows scanners that only have a TWAIN driver are not reached: `windows_scan` covers the drivers
+  `Windows.Devices.Scanners` lists.
 - On Windows, mDNS shares UDP port 5353 with the Windows DNS Client through WinRT datagram sockets marked
   multicast-only, one per network adapter.
 

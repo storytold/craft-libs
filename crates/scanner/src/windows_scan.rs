@@ -292,8 +292,7 @@ pub struct WindowsScan {
     pub warning: Option<String>,
     pub pdf: bool,
     pub dpi: f64,
-    /// Windows.Devices.Scanners has no deskew setting, so a feeder scan reports [`Deskew::Unavailable`]; a
-    /// scanner's TWAIN driver may offer it ([`crate::twain`]).
+    /// Windows.Devices.Scanners has no deskew setting, so a feeder scan reports [`Deskew::Unavailable`].
     pub deskew: Deskew,
     /// The source the pages came from: for an automatic source, the feeder (one side or both) or the glass it
     /// turned to.
@@ -1164,21 +1163,18 @@ static UNWATCHED: std::sync::Mutex<Vec<Unwatched>> = std::sync::Mutex::new(Vec::
 
 /// Watch `pending`'s job on a thread `builder` makes, releasing it once `status` reports the job ended. If the system
 /// will not start the thread, the job is kept for [`look_in_on_unwatched`] instead, and the error says why.
-/// A watch thread's work. The thread reads the job's status, so `init` initializes the Windows Runtime first, for as
-/// long as it watches. If it cannot, the job is not polled from this thread at all: it joins the unwatched jobs, for a
-/// later scan to look in on from its own thread.
-fn watch_with_runtime<G>(
-    init: impl FnOnce() -> windows::core::Result<G>,
+/// A watch thread's work. The thread reads the job's status, so `init` makes the Windows Runtime ready on it first.
+/// If it cannot, the job is not polled from this thread at all: it joins the unwatched jobs, for a later scan to look
+/// in on from its own thread.
+fn watch_with_runtime(
+    init: impl FnOnce() -> windows::core::Result<()>,
     pending: Arc<std::sync::Mutex<Outstanding>>,
     status: JobStatus,
     deadline: Instant,
     interval: Duration,
 ) {
     match init() {
-        Ok(runtime) => {
-            watch_until_done(pending, || status(), interval, deadline);
-            drop(runtime);
-        }
+        Ok(()) => watch_until_done(pending, || status(), interval, deadline),
         Err(_) => UNWATCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(Unwatched { pending, status, deadline }),
     }
 }
@@ -1191,7 +1187,7 @@ fn watch_on(
 ) -> std::io::Result<()> {
     let deadline = Instant::now() + WATCH_LIMIT;
     let (watched, read) = (pending.clone(), status.clone());
-    match builder.spawn(move || watch_with_runtime(crate::winrt::WinRtThread::enter, watched, read, deadline, interval)) {
+    match builder.spawn(move || watch_with_runtime(crate::winrt::ready, watched, read, deadline, interval)) {
         Ok(_) => Ok(()),
         Err(e) => {
             UNWATCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(Unwatched { pending, status, deadline });
@@ -1700,7 +1696,7 @@ mod tests {
         });
         let (job, read) = (pending.clone(), status.clone());
         let watcher = std::thread::spawn(move || {
-            let refused = || Err::<(), _>(windows::core::Error::from(windows::Win32::Foundation::E_OUTOFMEMORY));
+            let refused = || Err(windows::core::Error::from(windows::Win32::Foundation::E_OUTOFMEMORY));
             watch_with_runtime(refused, job, read, Instant::now() + WATCH_LIMIT, Duration::ZERO);
             std::thread::current().id()
         });
@@ -1879,17 +1875,25 @@ mod tests {
     }
 
     #[test]
-    fn the_watch_reads_the_job_status_on_a_thread_that_initialized_the_windows_runtime() {
+    fn the_watch_makes_the_windows_runtime_ready_before_it_reads_the_job_status() {
         let key = format!("windows-test-{}", line!());
         let pending = Arc::new(std::sync::Mutex::new(Outstanding { folder: None, lease: Some((guard::lease(&key).unwrap(), None)) }));
-        let (seen, reads) = std::sync::mpsc::channel();
+        let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (made_ready, was_ready) = (ready.clone(), ready.clone());
+        let reads = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = reads.clone();
         let status: JobStatus = Arc::new(move || {
-            let _ = seen.send(crate::winrt::joined_the_multithreaded_apartment());
+            seen.lock().unwrap().push(was_ready.load(Ordering::Acquire));
             Ok(AsyncStatus::Completed)
         });
-        watch_on(std::thread::Builder::new(), pending, status, Duration::ZERO).unwrap();
-        let initialized = reads.recv_timeout(Duration::from_secs(10)).expect("the watch read the status");
-        assert!(initialized, "the watcher called the Windows Runtime without initializing it");
+        let init = move || {
+            made_ready.store(true, Ordering::Release);
+            Ok(())
+        };
+        watch_with_runtime(init, pending, status, Instant::now() + WATCH_LIMIT, Duration::ZERO);
+        let reads = reads.lock().unwrap();
+        assert!(!reads.is_empty(), "the watch never read the job's status");
+        assert!(reads.iter().all(|ready| *ready), "the watcher read the job's status before the Windows Runtime was ready");
     }
 
     #[test]
@@ -2084,7 +2088,7 @@ mod tests {
 
     #[test]
     fn a_retry_through_another_route_releases_an_unwatched_job_that_has_ended() {
-        // A WIA job no watcher could take holds the device; the retry comes through TWAIN, which takes only the lease.
+        // A WIA job no watcher could take holds the device; the retry comes through another route, which takes only the lease.
         let key = format!("windows-test-{}", line!());
         let pending = Arc::new(std::sync::Mutex::new(Outstanding { folder: None, lease: Some((guard::lease(&key).unwrap(), None)) }));
         let done = Arc::new(std::sync::atomic::AtomicBool::new(false));

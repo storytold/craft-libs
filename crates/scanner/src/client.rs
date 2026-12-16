@@ -823,14 +823,14 @@ impl Scanner {
         // The retry window is one deadline for every request and status read in it. Its last `reserve`
         // is kept for one final status read, so a job that finishes at the edge of the window is still
         // recognised without running past it.
-        let reserve = STATUS_READ.min(limits.retry / 4);
+        let reserve = limits.status_read.min(limits.retry / 4);
         let edge = |end: Instant| end.checked_sub(reserve).unwrap_or(end);
         // A status read inside the window gets only the time left before its edge; None when that time is
         // spent, before or during the read, so the final check decides.
         let expired = std::cell::Cell::new(false);
         let read_status = |retry_until: Option<Instant>| -> Option<State> {
             let Some(end) = retry_until else { return Some(self.job_status(job, feeder)) };
-            let state = retry_status(edge(end), Instant::now, |budget, timed_out| {
+            let state = retry_status(edge(end), limits.status_read, Instant::now, |budget, timed_out| {
                 self.read_xml("ScannerStatus", budget, timed_out).ok().map(|xml| read_status(&xml, Some(job), feeder))
             });
             expired.set(state.is_none());
@@ -1399,14 +1399,20 @@ fn retry_after(header: &str) -> Option<Duration> {
 /// A transport timeout may arrive before the local clock reaches the deadline.
 /// If the diagnostic had the entire remaining budget, go straight to the final
 /// check. A shorter status timeout still leaves room for document retries.
-fn retry_status(edge: Instant, now: impl Fn() -> Instant, read: impl FnOnce(Duration, &mut bool) -> Option<State>) -> Option<State> {
+/// `status_read` is the most one status read may take; the time left before `edge` bounds it further.
+fn retry_status(
+    edge: Instant,
+    status_read: Duration,
+    now: impl Fn() -> Instant,
+    read: impl FnOnce(Duration, &mut bool) -> Option<State>,
+) -> Option<State> {
     let remaining = edge.saturating_duration_since(now());
     if remaining.is_zero() {
         return None;
     }
     let mut timed_out = false;
-    let state = read(remaining.min(STATUS_READ), &mut timed_out);
-    if timed_out && remaining <= STATUS_READ {
+    let state = read(remaining.min(status_read), &mut timed_out);
+    if timed_out && remaining <= status_read {
         return None;
     }
     (now() < edge).then(|| state.unwrap_or_default())
@@ -1443,6 +1449,8 @@ struct TransferLimits {
     headers: Duration,
     body: Duration,
     retry: Duration,
+    /// The most one status read inside the retry window may take.
+    status_read: Duration,
     pdf_bytes: u64,
     job_bytes: u64,
 }
@@ -1454,6 +1462,7 @@ impl Default for TransferLimits {
             headers: Duration::from_secs(300),
             body: Duration::from_secs(300),
             retry: Duration::from_secs(40),
+            status_read: STATUS_READ,
             pdf_bytes: PDF_LIMIT,
             job_bytes: JOB_LIMIT,
         }
@@ -1834,9 +1843,9 @@ mod transfer_tests {
             *timeout = true;
             None
         };
-        assert!(retry_status(now + STATUS_READ / 2, || now, timed_out).is_none());
-        assert!(retry_status(now + STATUS_READ * 2, || now, timed_out).is_some());
-        assert!(retry_status(now + STATUS_READ / 2, || now, |_, _| None).is_some());
+        assert!(retry_status(now + STATUS_READ / 2, STATUS_READ, || now, timed_out).is_none());
+        assert!(retry_status(now + STATUS_READ * 2, STATUS_READ, || now, timed_out).is_some());
+        assert!(retry_status(now + STATUS_READ / 2, STATUS_READ, || now, |_, _| None).is_some());
     }
 
     #[test]
@@ -1974,6 +1983,7 @@ mod transfer_tests {
         // One two-page PDF arrives, then the feeder answers 503 and the retry window opens. From then on the
         // scanner says the job is complete, but only well after the window has ended. A status read held past
         // the window would take that late answer as success; one that ends with the window reports a timeout.
+        // A status read is allowed an hour here, so only the window can end one: no clock is read to tell.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap().with_pdf_inspector(|doc| Ok((doc, 2)));
@@ -2015,7 +2025,7 @@ mod transfer_tests {
                     let xml = "<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Processing</JobState></JobInfo></ScannerStatus>";
                     write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{xml}", xml.len()).unwrap();
                 } else {
-                    // Complete, with both pages counted, but only after the 600 ms window; STATUS_READ would wait.
+                    // Complete, with both pages counted, but only after the 600 ms window; a status read's own hour would wait.
                     let (returned, waited) = (returned_seen.clone(), waited.clone());
                     late.push(std::thread::spawn(move || {
                         let held = Instant::now();
@@ -2036,21 +2046,23 @@ mod transfer_tests {
             }
         });
         let mut output = Acquisition::default();
-        let started = Instant::now();
         let result = scanner.receive_with_limits(
             &job,
             true,
             &mut output,
             &|| false,
             &|_| {},
-            TransferLimits { inter_document: Duration::ZERO, retry: Duration::from_millis(600), ..Default::default() },
+            TransferLimits {
+                inter_document: Duration::ZERO,
+                retry: Duration::from_millis(600),
+                status_read: Duration::from_secs(3600),
+                ..Default::default()
+            },
         );
-        let took = started.elapsed();
         returned.store(true, Ordering::Release);
-        // The window, not a whole status read's budget, bounds the wait.
-        assert!(took < STATUS_READ, "the client returned after {took:?}, past its 600 ms window");
         stop.send(()).unwrap();
         worker.join().unwrap();
+        // The window, not a whole status read's budget, bounds the wait: the late answer was never waited for.
         assert!(!waited_for.load(Ordering::Acquire), "the client waited for the answer that came after the window");
         assert_eq!(output.documents, [b"%PDF-A"]);
         let error = result.expect_err("a completion confirmed only after the retry window was taken as success");
@@ -2119,6 +2131,7 @@ mod transfer_tests {
                 inter_document: Duration::ZERO,
                 headers: Duration::from_millis(180),
                 retry: Duration::from_millis(400),
+                status_read: STATUS_READ,
                 body: Duration::from_secs(3),
                 pdf_bytes: 6,
                 job_bytes: JOB_LIMIT,

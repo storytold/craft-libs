@@ -186,7 +186,7 @@ const MAX_MEMBERSHIP_CHECKS: usize = 1 << 20;
 
 impl DpiRange {
     /// The resolutions `first, first + stride, …, last`; `None` unless `0 < first <= last` and `stride > 0`.
-    #[cfg(any(target_os = "linux", windows, test))]
+    #[cfg(any(target_os = "linux", test))]
     pub(crate) fn new(first: u32, last: u32, stride: u64) -> Option<Self> {
         (first > 0 && first <= last && stride > 0).then_some(Self { first, last, stride })
     }
@@ -250,7 +250,7 @@ pub struct Settings {
     pub dpi: u32,
     pub colour: Colour,
     pub paper: Paper,
-    /// Ask a TWAIN or SANE driver to straighten a feeder's pages (on unless [`Settings::with_straightening`] turns it
+    /// Ask a SANE driver to straighten a feeder's pages (on unless [`Settings::with_straightening`] turns it
     /// off). Off requests that the driver disable straightening. The driver may keep it enabled.
     pub straighten: bool,
 }
