@@ -65,9 +65,11 @@
 //! to a [`MomentaryCommands`](super::MomentaryCommands) command runs that momentary tool as the real key does. The window
 //! host ends such keys where it drops injected input (a withdrawal, a focus loss, a cancel, the end of the session).
 //!
-//! Readouts: a tool's [`ToolContext::readout`] rows paint only while the root env's `ShowReadouts` holds; its
-//! [`ToolContext::hud`] rows always paint. A tool's [`ToolContext::tip`] from `hover` shows at the pointer through the
-//! framework tooltip, with its look and delay, while no gesture runs; the pointer leaving or a press drops it, and
+//! Readouts: a tool's [`ToolContext::readout`] rows paint only while the root env's `ShowReadouts` holds, at the root
+//! env's [`ReadoutCorner`] of the pointer; its [`ToolContext::hud`] rows always paint, beside the pointer or the point
+//! given to [`ToolContext::hud_at`]. A tool's
+//! [`ToolContext::tip`] from `hover` shows at the pointer through the framework tooltip, with its look and delay, while
+//! no gesture runs; the pointer leaving or a press drops it, and
 //! [`ToolHostResponse::tip`] repeats it as data. A secondary press the tool did not take is reported in
 //! [`ToolHostResponse::context`], and so are a secondary click with the momentary Hand (whose drag pans) and the Menu
 //! key.
@@ -91,12 +93,13 @@
 use super::frame_step;
 use super::momentary::{Momentary, MomentaryCommands, MomentaryTool};
 use super::navigate::{Autoscroll, NavigationOptions};
-use super::readout::shown as readouts_shown;
+use super::readout::{corner as readout_corner, shown as readouts_shown};
 use super::tool::{CanvasTool, DragRequest, HudRequest, March, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPointer, ToolRequests};
 use super::zoom_motion::{self, Steer};
 use super::{CanvasSpace, Snap, ToolPass, ViewTarget, context_click};
 use crate::canvas_controls::{Measure, SmartGuides, SmartLine};
 use crate::canvas_controls::{paint_lines, paint_measures};
+use crate::contract::ghost::ReadoutCorner;
 use crate::contract::{Component, Meta as _, Tooltip, tooltip};
 use crate::primitives::{ContentPainterCx, Draw, DrawEnv, PaintRecord};
 use crate::runtime::access::{self, Name, Role, SubDecl, SubNode};
@@ -302,6 +305,12 @@ pub struct ToolHostResponse {
     pub context: Option<ContextRequest>,
     /// The document distance the view centre moved this pass from a `pan_view`, after the Overscroll clamp.
     pub pan: Option<ViewPan>,
+    /// The absolute angle of a Rotate View drag this pass, including its release. A cancelled drag, Escape and
+    /// direct edits of a rotation field report none. For Rotate All Windows, an app retains each secondary view's
+    /// starting angle while following these updates, restores those angles on [`GesturePhase::Cancel`] (or
+    /// [`Self::cancelled`] from [`ToolHost::cancel`]), and discards them on [`GesturePhase::Commit`]. Idle Escape has
+    /// no gesture cancellation outcome and stays local.
+    pub rotation: Option<f64>,
     /// A valid discrete click of the selected Zoom tool, even when its view is at its limit.
     /// Its direction includes Alt. Not a wheel, command, drag, continuous hold, momentary/stand-in
     /// tool, or a tool the app marked temporary at the press.
@@ -768,6 +777,7 @@ impl<'m> ToolHost<'m> {
         let Run {
             mut response, mut requests, momentary: momentary_tool, lent, hovered, answered, gesture_lines, tool_moved_view, drag_saw_view, ..
         } = run;
+        response.rotation = requests.rotation.filter(|_| !response.cancelled);
         keep_gesture_box(&mut state, &mut requests, answered, gesture_lines);
         let before = space.map(|space| space.target());
         if let Some(past) = response.past_edge {
@@ -1077,16 +1087,17 @@ fn is_tool_step(request: &AccessRequest) -> bool {
 type ReadoutRows = Vec<(Label, String)>;
 
 /// Paints the box of rows a tool asked for and returns it: its hud, which replaces a readout asked for in the same pass
-/// (one box per pass), always paints and may name its own place, else its readout, which paints while readouts show.
-/// A box beside the `pointer` needs one; a hud at a named place shows without it.
+/// (one box per pass), always paints beside its point and may name its own place, else its readout, which paints while
+/// readouts show, at the readout corner of the pointer. A box at the `pointer` needs one; a hud at a named place shows
+/// without it.
 fn show_readout(ctx: &Context, env: &Env, pointer: Option<Pos2>, hud: Option<HudRequest>, readout: Option<ReadoutRows>) -> Option<ToolReadout> {
-    let (at, rows, paints) = match hud {
-        Some((rows, Some(at))) => (at, rows, true),
-        Some((rows, None)) => (pointer?, rows, true),
-        None => (pointer?, readout?, readouts_shown(ctx)),
+    let (at, rows, paints, corner) = match hud {
+        Some((rows, Some(at))) => (at, rows, true, ReadoutCorner::Beside),
+        Some((rows, None)) => (pointer?, rows, true, ReadoutCorner::Beside),
+        None => (pointer?, readout?, readouts_shown(ctx), readout_corner(ctx)),
     };
     if paints {
-        crate::contract::ghost::readout(ctx, &env.view(), at, &rows);
+        crate::contract::ghost::readout_at(ctx, &env.view(), at, &rows, corner);
     }
     Some(ToolReadout { at, rows })
 }
@@ -1351,6 +1362,8 @@ impl<'a, 't: 'a> Run<'a, 't> {
             self.scroll_past(at);
         }
         if let Some(view) = asked.view {
+            // The last view wins, including a local Escape/reset that supersedes a drag earlier in this pass.
+            self.requests.rotation = asked.rotation;
             if let Some(space) = self.space.as_mut() {
                 space.set_view(view);
             }

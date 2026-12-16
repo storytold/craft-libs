@@ -253,6 +253,7 @@ craft-nest = { workspace = true, optional = true }
 craft-naming = { workspace = true, optional = true }
 craft-preview-policy = { workspace = true, optional = true }
 craft-font-features = { workspace = true, optional = true }
+craft-insv = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -324,6 +325,7 @@ suite = [
     "craft-timeline?/suite",
     "craft-update?/suite",
 ]
+js = ["craft-host/js", "craft-i18n/js", "craft-platform?/js"]
 aaf = ["dep:craft-aaf"]
 
 aep = ["dep:craft-aep"]
@@ -653,6 +655,8 @@ image-codecs-xpm = ["image-codecs", "craft-image-codecs/xpm"]
 imaging = ["dep:craft-imaging", "color-ui", "develop-model", "keymap"]
 
 indd = ["dep:craft-indd"]
+
+insv = ["dep:craft-insv"]
 
 ipc = ["dep:craft-ipc"]
 

@@ -168,6 +168,9 @@ pub struct TitleOutput {
     /// The rect of the `HeaderAction::Menu` action part, in the row's layer space, for a container that hangs its
     /// menu under the button. `None` when the row has no menu action.
     pub menu_rect: Option<Rect>,
+    /// The room the row kept before its commands and actions ([`TitleRow::end_room`]), in the row's layer space, for a
+    /// control the caller shows there. `None` when the row keeps none.
+    pub room: Option<Rect>,
 }
 
 type MenuRowsFn<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
@@ -349,10 +352,15 @@ pub struct TitleRow<'a> {
     /// the shell the row heads, so the title lines up with its body. Unset, the dialog padding (`space.pad.dialog`).
     #[prop(into)]
     corner_pad: Option<crate::contract::Pad>,
+    /// The width of the room the row keeps empty before its commands and actions, a gap from them, for a control the
+    /// caller shows there (a dialog's search field): the title elides before the room narrows. Zero keeps none.
+    #[prop(quantity = "points, the room's width")]
+    end_room: f32,
     actions: Vec<HeaderAction>,
     commands: Vec<HeaderCommand>,
     taken: Option<HeaderAction>,
     menu_rect: Option<Rect>,
+    room: Option<Rect>,
     placed: Option<Placed>,
 }
 
@@ -399,10 +407,12 @@ impl<'a> TitleRow<'a> {
             bar: false,
             action_look: TitleActionLook::Plain,
             corner_pad: None,
+            end_room: 0.0,
             actions: Vec::new(),
             commands: Vec::new(),
             taken: None,
             menu_rect: None,
+            room: None,
             placed: None,
         }
         .label(title)
@@ -638,7 +648,8 @@ impl Component for TitleRow<'_> {
         let text = title.x + note + subtitle;
         let lead = if self.has_lead() { self.lead_side(height, cx.style.icon.side) - side } else { 0.0 };
         let indent = if corner { self.corner_indent(cx) } else { 0.0 };
-        let natural = text + (side + cx.gap()) * parts as f32 + (cx.style.icon.side + cx.gap()) * glyphs as f32 + lead + indent;
+        let room = if self.end_room > 0.0 { self.end_room + cx.gap() } else { 0.0 };
+        let natural = text + (side + cx.gap()) * parts as f32 + (cx.style.icon.side + cx.gap()) * glyphs as f32 + lead + indent + room;
         // A row takes the room it is offered, a filling row all of it, and never more: the title elides to what is left.
         let width = cx.room.map_or(natural, |room| if self.fill { room } else { natural.min(room) });
         Vec2::new(width, height)
@@ -694,6 +705,14 @@ impl Component for TitleRow<'_> {
             }
         }
         cx.roving(Roving::new(NavShape::Flat));
+        // The caller's room stands before the parts, a gap from them; on a narrow row the title elides first.
+        self.room = None;
+        if self.end_room > 0.0 {
+            let (_, rest) = flow.take_end(cx.gap());
+            let (room, rest) = rest.take_end(self.end_room);
+            self.room = Some(room);
+            flow = rest;
+        }
         let band = flow.rect();
         let mut placed = self.place(rect, flow, cx);
         placed.drop = capitals_drop(cx, cx.style.text.role);
@@ -820,7 +839,7 @@ impl Component for TitleRow<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> TitleOutput {
-        TitleOutput { edit: cx.edit_response(), action: self.taken, menu_rect: self.menu_rect }
+        TitleOutput { edit: cx.edit_response(), action: self.taken, menu_rect: self.menu_rect, room: self.room }
     }
 }
 

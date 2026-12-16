@@ -2,6 +2,7 @@
 //! that group's command scope.
 
 use craft_behavior::Axis;
+use craft_behavior::Mixed;
 use craft_behavior::PartKey;
 use craft_behavior::dock::{Action, Column, DockEdge, Group, Layout, Node, SplitSize, Workspace};
 use craft_ui::contract::{Bind, BodyCx, PlainData, Role, ShowContainer as _, Tracked};
@@ -66,6 +67,34 @@ fn a_dock_that_shows_the_panel_menu_always_gives_every_group_the_button() {
     assert_eq!(shown.len(), 2, "each group shows its panel menu button");
     fixture.click(&shown[0]).idle(2);
     assert!(fixture.by_label("Float").is_some(), "the menu holds the dock's own rows");
+}
+
+/// A host with no rows of its own that hides every dock row.
+struct NoRows;
+
+impl DockPanels<usize> for NoRows {
+    fn body(&mut self, _: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+    fn show_dock_menu_command(&self, _: &usize, _: craft_ui::docking::DockCommands) -> bool {
+        false
+    }
+}
+
+/// A group whose menu would have no rows shows no panel menu button, though the dock shows the button on every group,
+/// and a right click on its tab opens no menu.
+#[trial]
+fn a_group_whose_panel_menu_would_be_empty_has_no_menu() {
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![0usize, 1], 0)), Vec::new())));
+    let specs = Tracked::new(Specs);
+    let config = DockConfig::default().panel_menu_always(true);
+    let mut fixture = Fixture::new(move |ui| {
+        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut NoRows, config.clone()).show(ui);
+    });
+    fixture.room(Vec2::new(800.0, 600.0)).settle();
+    assert!(fixture.by_label("Panel Menu").is_none(), "no button for a menu without rows");
+    let tab = fixture.by_label("Panel 0").expect("the shown panel's tab");
+    right_click(&mut fixture, &tab);
+    assert!(fixture.by_role(Role::MENU).is_empty(), "the context request opened no menu");
 }
 
 /// With the first group's tabs focused, Float in the second group's panel menu floats the second group's panel.
@@ -165,6 +194,100 @@ fn a_dock_first_panel_menu_lists_the_hosts_closing_row_first() {
     let top = |label: &str| fixture.by_label(label).map(|row| row.rect.top()).unwrap_or_else(|| panic!("the menu lists {label}"));
     let (close, undock, host) = (top("Close Document"), top("Float"), top("Host Rows"));
     assert!(close < undock && undock < host, "the host's closing row, the dock's rows, then the host's others: {close} {undock} {host}");
+}
+
+/// A host whose panel 0 keeps only the dock's closing rows after its own row, a submenu named Host Rows; its other
+/// panels keep every dock row.
+struct ClosingRowsOnly;
+
+impl DockPanels<usize> for ClosingRowsOnly {
+    fn body(&mut self, _: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+    fn panel_rows(&mut self, _: &usize) -> Vec<PanelRow> {
+        vec![PanelRow::Submenu("Host Rows".into(), Vec::new())]
+    }
+
+    fn show_dock_menu_command(&self, panel: &usize, command: craft_ui::docking::DockCommands) -> bool {
+        use craft_ui::docking::DockCommands;
+        *panel != 0 || matches!(command, DockCommands::ClosePanel | DockCommands::CloseGroup)
+    }
+}
+
+/// A panel whose host keeps only Close and Close Tab Group lists its own rows and then those two, with none of the
+/// dock's floating, moving or framing rows, though the config shows them; a panel of another group keeps its Float,
+/// Float Tab Group, Move Panel To, Close and Close Tab Group rows. These groups are in no dock column, so they have no
+/// group-order rows.
+#[trial]
+fn a_panel_menu_the_host_keeps_to_its_closing_rows_ends_with_close_and_close_tab_group() {
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![0usize, 1], 0), Node::tabs(vec![2, 3], 0));
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+    let specs = Tracked::new(Specs);
+    let config = DockConfig::default().maximize_item(true).close_others_item(true).group_order_items(true);
+    let mut fixture = Fixture::new(move |ui| {
+        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut ClosingRowsOnly, config.clone()).show(ui);
+    });
+    fixture.room(Vec2::new(1200.0, 600.0)).settle();
+    let buttons = |fixture: &Fixture| -> Vec<Target> {
+        fixture.by_role(Role::BUTTON).into_iter().filter(|button| fixture.tree().name_of(button.node) == Some("Panel Menu")).collect()
+    };
+    let dock_rows = ["Float", "Float Tab Group", "Move Panel To", "Maximize Frame", "Close Other Panels in Group"];
+    let shown = buttons(&fixture);
+    assert_eq!(shown.len(), 2, "each group shows its panel menu button");
+    fixture.click(&shown[0]).idle(2);
+    let top = |fixture: &Fixture, label: &str| fixture.by_label(label).map(|row| row.rect.top()).unwrap_or_else(|| panic!("the menu lists {label}"));
+    let (host, close, group) = (top(&fixture, "Host Rows"), top(&fixture, "Close"), top(&fixture, "Close Tab Group"));
+    assert!(host < close && close < group, "the host's rows, then Close, then Close Tab Group: {host} {close} {group}");
+    for row in dock_rows {
+        assert!(fixture.by_label(row).is_none(), "panel 0's menu leaves out {row}");
+    }
+    fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+    assert!(fixture.by_label("Close Tab Group").is_none(), "Escape closed panel 0's menu");
+    let shown = buttons(&fixture);
+    fixture.click(&shown[1]).idle(2);
+    for row in ["Float", "Float Tab Group", "Move Panel To", "Close", "Close Tab Group"] {
+        assert!(fixture.by_label(row).is_some(), "panel 2's menu keeps {row}");
+    }
+}
+
+/// In a dock's column, where a group's menu also offers Minimize and Move Group Up and Down, a panel whose host keeps
+/// only Close and Close Tab Group leaves out those three as well; the column's other group keeps them.
+#[trial]
+fn a_docked_panel_menu_the_host_keeps_to_its_closing_rows_leaves_out_the_group_order_rows() {
+    let column = Column::new(vec![Group::new(vec![0usize, 1], 0), Group::new(vec![2, 3], 0)]);
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.4), Node::dock(DockEdge::Start, vec![column]), Node::tabs(vec![4], 0));
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+    let specs = Tracked::new(Specs);
+    let config = DockConfig::default().group_order_items(true);
+    let mut fixture = Fixture::new(move |ui| {
+        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut ClosingRowsOnly, config.clone()).show(ui);
+    });
+    fixture.room(Vec2::new(1200.0, 600.0)).settle();
+    // The column's panel menu buttons, upper group first: those left of the tab of panel 4, which sits beside the dock.
+    let column_buttons = |fixture: &Fixture| -> Vec<Target> {
+        let beside = fixture.by_label("Panel 4").expect("the tab of the group beside the dock").rect.left();
+        let mut buttons: Vec<Target> = fixture
+            .by_role(Role::BUTTON)
+            .into_iter()
+            .filter(|button| fixture.tree().name_of(button.node) == Some("Panel Menu") && button.rect.center().x < beside)
+            .collect();
+        buttons.sort_by(|a, b| a.rect.top().total_cmp(&b.rect.top()));
+        buttons
+    };
+    let order_rows = ["Minimize", "Move Group Up", "Move Group Down"];
+    let shown = column_buttons(&fixture);
+    assert_eq!(shown.len(), 2, "each group of the column shows its panel menu button");
+    fixture.click(&shown[0]).idle(2);
+    assert!(fixture.by_label("Close Tab Group").is_some(), "panel 0's menu keeps Close Tab Group");
+    for row in order_rows {
+        assert!(fixture.by_label(row).is_none(), "panel 0's menu leaves out {row}");
+    }
+    fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+    assert!(fixture.by_label("Close Tab Group").is_none(), "Escape closed panel 0's menu");
+    let shown = column_buttons(&fixture);
+    fixture.click(&shown[1]).idle(2);
+    for row in order_rows {
+        assert!(fixture.by_label(row).is_some(), "panel 2's menu keeps {row}");
+    }
 }
 
 /// The group's header parts at its end edge come after its tabs in Tab order, in the order they sit: the drag band,
@@ -535,4 +658,113 @@ fn a_dock_can_draw_its_panel_menu_glyph_at_the_icon_size() {
         size(DockConfig::default().panel_menu_glyphs(craft_ui::style::GlyphRole::Tool)),
         "the button keeps its size"
     );
+}
+
+/// The menu row named `name`, plain or checkable (the tabs of a group carry the same names).
+fn menu_row(fixture: &Fixture, name: &str) -> Option<Target> {
+    [Role::MENU_ITEM, Role::MENU_ITEM_CHECK_BOX, Role::MENU_ITEM_RADIO]
+        .into_iter()
+        .flat_map(|role| fixture.by_role(role))
+        .find(|row| fixture.tree().name_of(row.node) == Some(name))
+}
+
+/// With the Tab Group item on, the panel menu starts with the Tab Group submenu: it lists the group's tabs in tab
+/// order with only the active one checked, and picking a tab makes it the group's active panel (photocraft#19814).
+#[trial]
+fn the_tab_group_submenu_lists_the_groups_tabs_and_picking_one_shows_it() {
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![0, 1, 2], 1)), Vec::new())))));
+    let (held, specs) = (Rc::clone(&workspace), Tracked::new(Specs));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut shown = held.borrow().clone();
+        DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut Panels, DockConfig::default().tab_group_item(true)).show(ui);
+        *held.borrow_mut() = shown;
+    });
+    fixture.room(Vec2::new(800.0, 600.0)).settle();
+    let button = fixture.by_role(Role::BUTTON).into_iter().find(|button| fixture.tree().name_of(button.node) == Some("Panel Menu"));
+    fixture.click(&button.expect("the group's panel menu button")).idle(2);
+    let tab_group = menu_row(&fixture, "Tab Group").expect("the menu's Tab Group row");
+    let float = menu_row(&fixture, "Float").expect("the menu's Float row");
+    assert!(tab_group.rect.center().y < float.rect.center().y, "Tab Group comes before the dock's rows");
+    fixture.frame(vec![craft_ui::testing::pointer::moved(tab_group.rect.center())]).idle(2);
+    let rows: Vec<Target> = (0..3).map(|panel| menu_row(&fixture, &format!("Panel {panel}")).expect("a tab's submenu row")).collect();
+    assert!(rows.windows(2).all(|pair| pair[0].rect.center().y < pair[1].rect.center().y), "the rows follow the tab order");
+    let checked: Vec<bool> = rows.iter().map(|row| fixture.tree().toggled_of(row.node) == Some(Mixed::Same(true))).collect();
+    assert_eq!(checked, vec![false, true, false], "only the active tab is checked");
+    fixture.click(&rows[2]).idle(2);
+    let shown = workspace.borrow();
+    assert!(matches!(shown.layout().root, Some(Node::Tabs { active: 2, .. })), "the picked tab is the active one");
+}
+
+/// A host whose panel menu holds a plain row, a row the user hid and a row the user coloured.
+struct Customized;
+
+impl DockPanels<usize> for Customized {
+    fn body(&mut self, _: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+    fn panel_rows(&mut self, _: &usize) -> Vec<PanelRow> {
+        vec![
+            PanelRow::Command("Plain Row".into()),
+            PanelRow::Separator,
+            PanelRow::hidden(PanelRow::Command("Secret Row".into())),
+            PanelRow::Separator,
+            PanelRow::tinted(craft_theme::Rgba::rgb(190, 60, 60), PanelRow::Command("Coloured Row".into())),
+        ]
+    }
+}
+
+/// The fills painted as rects that span most of `row`'s height inside it: a row's highlight or tint.
+fn row_fills(fixture: &mut Fixture, row: egui::Rect) -> Vec<egui::Color32> {
+    let mut stack: Vec<egui::Shape> = fixture.frame_shapes();
+    let mut fills = Vec::new();
+    while let Some(shape) = stack.pop() {
+        match shape {
+            egui::Shape::Vec(nested) => stack.extend(nested),
+            egui::Shape::Rect(rect) if rect.fill.a() > 0 && row.expand(0.5).contains_rect(rect.rect) && rect.rect.height() > row.height() / 2.0 => {
+                fills.push(rect.fill);
+            }
+            _ => {}
+        }
+    }
+    fills
+}
+
+/// A row the host hid is left out of its panel menu, which then ends with Show All Menu Items after the dock's rows; a
+/// row it coloured is filled. Show All Menu Items keeps the menu open and shows the hidden row in its place, without
+/// itself, and the menu's next opening hides the row again (photocraft#14447).
+#[trial]
+fn a_hidden_row_leaves_the_panel_menu_until_show_all_menu_items_runs() {
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![0usize, 1], 0)), Vec::new())));
+    let specs = Tracked::new(Specs);
+    let mut fixture = Fixture::new(move |ui| {
+        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut Customized, DockConfig::default()).show(ui);
+    });
+    fixture.room(Vec2::new(800.0, 600.0)).settle();
+    let button = fixture.by_label("Panel Menu").expect("the panel menu button");
+    fixture.click(&button).idle(2);
+    assert!(menu_row(&fixture, "Secret Row").is_none(), "the hidden row is left out");
+    let show_all = menu_row(&fixture, "Show All Menu Items").expect("a menu with a hidden row ends with Show All Menu Items");
+    let last = [Role::MENU_ITEM, Role::MENU_ITEM_CHECK_BOX, Role::MENU_ITEM_RADIO]
+        .into_iter()
+        .flat_map(|role| fixture.by_role(role))
+        .map(|row| row.rect.center().y)
+        .fold(f32::MIN, f32::max);
+    assert!(show_all.rect.center().y >= last, "Show All Menu Items is the menu's last row, after the dock's");
+    let float = menu_row(&fixture, "Float").expect("the dock's Float row");
+    assert!(float.rect.center().y < show_all.rect.center().y, "the dock's rows come before Show All Menu Items");
+    let plain = menu_row(&fixture, "Plain Row").expect("the plain row").rect;
+    let coloured = menu_row(&fixture, "Coloured Row").expect("the coloured row").rect;
+    assert!(row_fills(&mut fixture, plain).is_empty(), "the plain row has no fill");
+    assert!(!row_fills(&mut fixture, coloured).is_empty(), "the coloured row is filled with its colour");
+
+    fixture.click(&show_all).idle(2);
+    let secret = menu_row(&fixture, "Secret Row").expect("Show All Menu Items shows the hidden row in the open menu");
+    assert!(plain.center().y < secret.rect.center().y, "the hidden row shows in its place");
+    assert!(menu_row(&fixture, "Show All Menu Items").is_none(), "with every row shown, Show All Menu Items goes");
+
+    fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+    assert!(menu_row(&fixture, "Plain Row").is_none(), "Escape closed the menu");
+    let button = fixture.by_label("Panel Menu").expect("the panel menu button");
+    fixture.click(&button).idle(2);
+    assert!(menu_row(&fixture, "Secret Row").is_none(), "the next opening hides the row again");
+    assert!(menu_row(&fixture, "Show All Menu Items").is_some(), "and ends with Show All Menu Items again");
 }
