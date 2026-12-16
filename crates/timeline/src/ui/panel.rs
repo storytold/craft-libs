@@ -1734,11 +1734,18 @@ fn moved_clips(edits: &[TimelineEdit], moving: Option<&(GestureId, ClipEdit)>) -
 
 /// Puts this pass's clip edits on the tracks of `target`. The lane reports a move only when its time shift changes, so
 /// a drag that only crosses rows reaches here with no event: the last update goes again with the new track fields.
-/// Whether the row under the pointer refuses the move.
+/// A drop keeps the tracks of the last update, so it lands where the drag showed even when the button comes up over
+/// another row. Whether the row under the pointer refuses the move.
 fn retarget_move(edits: &mut Vec<TimelineEdit>, moving: Option<&(GestureId, ClipEdit)>, target: MoveTarget) -> bool {
     for edit in edits.iter_mut() {
         if let TimelineEdit::Clip(event) = edit {
-            retarget(event, target);
+            let to = match (&*event, moving) {
+                (EditEvent::Commit { .. }, Some((_, ClipEdit::Move { track_delta, new_track, .. }))) => {
+                    MoveTarget { track_delta: *track_delta, new_track: *new_track, ..target }
+                }
+                _ => target,
+            };
+            retarget(event, to);
         }
     }
     let reported = edits.iter().any(|edit| matches!(edit, TimelineEdit::Clip(_)));

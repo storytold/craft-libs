@@ -9,6 +9,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A clip move the Timeline panel carries across rows drops what its last drag frame showed, as a move within one lane
   does. Before, the drop read the modifiers of the release frame, so a command key let go on that frame dropped an
   overwrite after the drag had shown an insert, and Alt let go dropped a move after it had shown a copy.
+- A clip move dropped with the button coming up over another row lands on the row its last drag frame showed. Before,
+  the drop took its track from the row under the release.
 
 ### craft-ui-widgets: semibold document tab titles can use the regular-width face
 

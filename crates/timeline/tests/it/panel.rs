@@ -1310,6 +1310,22 @@ fn a_move_whose_command_key_comes_up_with_the_button_still_inserts() {
     assert_eq!(insert, Some(true), "the drop inserts as the drag showed");
 }
 
+/// A drop lands on the track its last drag frame showed, when the button comes up over another row.
+#[trial]
+fn a_move_released_over_another_row_drops_on_the_row_it_showed() {
+    let mut panel = panel();
+    panel.set(|sequence| sequence.clips = vec![(ClipId(1), V1, span(2.0, 6.0))]);
+    let on_clip = panel.at(V1, 4.0);
+    let by = Vec2::new(MOVE_TRAVEL, 0.0);
+    panel.fixture.drag_hold_at(on_clip, by);
+    panel.fixture.release_at(panel.at(V2, 4.0) + by);
+    let tracks = panel.clip_events().into_iter().rev().find_map(|event| match event {
+        EditEvent::Commit { after: ClipEdit::Move { track_delta, new_track, .. }, .. } => Some((track_delta, new_track)),
+        _ => None,
+    });
+    assert_eq!(tracks, Some((0, false)), "the drop stays on V1, as the drag showed");
+}
+
 /// Track Select Forward picks, at the press, the clips from the press on across the tracks, skipping locked tracks,
 /// and that set moves with the drag; Shift limits it to the pressed track. The set is the press's: a release or an
 /// Escape forgets it, so the next press picks its own.
