@@ -157,6 +157,26 @@ fn resample_off() {
     assert!(fixed.resolution_changed());
 }
 
+/// PhotoCraft #24996: a percentage typed into either side makes both sides that percentage of their opening size, as
+/// a recorded percentage replays, not the other side scaled from the typed side's rounded pixels. A pixel side still
+/// scales the other from its whole pixels.
+#[trial]
+fn a_typed_percentage_scales_both_sides_by_itself() {
+    for width in [true, false] {
+        let mut size = LinkedSize::new(PixelSize::new(100, 10_000));
+        assert!(size.set_unit(UnitKind::Percent));
+        if width {
+            size.set_width(1.5);
+        } else {
+            size.set_height(1.5);
+        }
+        assert_eq!(pixels(&size), (2, 150), "1.5 % typed into the {}", if width { "width" } else { "height" });
+    }
+    let mut size = LinkedSize::new(PixelSize::new(100, 10_000));
+    size.set_width(2.0);
+    assert_eq!(pixels(&size), (2, 200), "2 px keeps the opening ratio");
+}
+
 /// PhotoCraft #11722, #15451, #11721: the side typed last is reported, with the value as typed, while the size it made
 /// stands, so a recorded step can keep what the user asked for. A value in pixels or percent stands through a
 /// resolution change, which keeps the pixels; another side, another unit, Resample off or Reset ends it.
@@ -175,7 +195,8 @@ fn the_side_typed_last_stands_until_the_size_changes_otherwise() {
     // A percentage is reported as typed, not worked back from the rounded pixels.
     assert!(size.set_unit(UnitKind::Percent));
     size.set_width(33.3);
-    assert_eq!(pixels(&size), (400, 267));
+    // 33.3 % of each side, as a recorded percentage replays: 399.6 and 266.4 px (#24996).
+    assert_eq!(pixels(&size), (400, 266));
     assert_eq!(typed(&size), Some((true, 33.3, UnitKind::Percent)));
     assert!(size.set_unit(UnitKind::Pixels));
     assert_eq!(typed(&size), None, "shown in another unit, the field no longer holds what was typed");
