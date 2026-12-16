@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-print: the print panel can ask for colour
+
+- New `PrintPanel::color_choice`, and `ui::State::color_choice` for apps that call `State::run`, off by default, so
+  existing panels are unchanged. With it on, a Color list (the printer's default, color, or black and white) takes the
+  place of the Grayscale check box, which can refuse colour but not ask for it: on a queue whose default is black and
+  white, an app could not print in colour.
+- `ui::Settings` gains `color`, `output_color()` and `set_output_color()`. `grayscale` wins when both are set. An app
+  that turns the choice on passes `Settings::output_color()` to `Job::set_output_color`. `Settings` and `State` are
+  `#[non_exhaustive]`, so the new fields do not break callers.
+
 ### craft-ui-canvas: a raster display that samples without filtering
 
 - New `RasterDisplay::unfiltered`, off by default, so existing displays are unchanged. With it on, a source picture's
