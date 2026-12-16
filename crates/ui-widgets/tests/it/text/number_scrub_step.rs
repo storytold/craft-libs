@@ -340,3 +340,14 @@ fn a_modifier_pressed_right_after_the_scrub_starts_keeps_the_value() {
         assert_eq!(held, plain, "pressing {mods:?} without moving keeps the plain value");
     }
 }
+
+/// Shift held for the first 2 points, still within the press's slop, and released before the scrub starts scales those
+/// 2 points: the drag ends past the same 7 points made with no modifier (photocraft#19750).
+#[trial]
+fn a_modifier_released_before_the_scrub_starts_scales_the_travel_made_while_it_was_down() {
+    let (mut fixture, value) = opacity_field(false);
+    let plain = scrub_segments(&mut fixture, &value, &[(Modifiers::NONE, 7.0)]);
+    let (mut fixture, value) = opacity_field(false);
+    let shifted = scrub_segments(&mut fixture, &value, &[(Modifiers::SHIFT, 2.0), (Modifiers::NONE, 5.0)]);
+    assert!(shifted > plain, "the 2 points under Shift moved faster: {shifted} vs {plain}");
+}
