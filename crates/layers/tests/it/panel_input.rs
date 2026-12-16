@@ -266,16 +266,19 @@ fn sublayer_center_drops_include_empty_sublayers_and_keep_sibling_edges() {
 /// asks to open or close the sub-row group it names, so the host can toggle the stack from the badge.
 #[trial]
 fn a_stack_thumbnail_click_opens_and_closes_its_group() {
-    use craft_layers::ui::tree::LayerTree as _;
-    let tree = FakeLayers::stacks();
-    let info = tree.info(&1);
-    let (mut fixture, app) = rig(tree);
+    let (mut fixture, app) = rig(FakeLayers::stacks());
     take(&app);
     let fx = |events: Vec<LayersEvent<u32>>| -> Vec<(u32, bool)> {
         events.into_iter().filter_map(|event| if let LayersEvent::FxOpen { layer, open, .. } = event { Some((layer, open)) } else { None }).collect()
     };
-    let rust = row(&fixture, "Rust").node.into();
-    let thumb = craft_layers::testing::thumb_rect(fixture.ctx(), rust, &info, LayerPart::Pixels).expect("Rust's thumbnail").center();
+    // The stack thumbnail is a button of its own, named for what a click on it selects and for its row.
+    let tree = fixture.tree();
+    let button = tree.keys().into_iter().find(|key| tree.name_of(*key).is_some_and(|name| name.starts_with("Select the layer content (Rust")));
+    let thumb = button.and_then(|key| fixture.target(key)).unwrap_or_else(|| {
+        let names: Vec<_> = tree.keys().into_iter().filter_map(|key| tree.name_of(key)).collect();
+        panic!("no content thumbnail button for Rust; the tree has {names:?}")
+    });
+    let thumb = thumb.center();
     fixture.click_at(thumb).settle();
     assert_eq!(fx(take(&app)), [(1, false)], "a click on the badged thumbnail closes the open stack");
     fixture.advance(2.0).settle();
