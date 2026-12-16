@@ -26,6 +26,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   pick ends it. A host that reuses `CharacterControls` across selections must set `CharacterControls::edit_target`:
   without it a size typed under a decimal comma and not yet committed can apply to the next selected text of the same
   size. While the selection mixes sizes, the report's `typed` and `kept` are NaN.
+- The scrub and preset behaviour above is in shared code, so it also holds for every other `NumberField` with
+  `commit_typed(true)` (the Layers Opacity and Fill fields, the color picker's channel fields, `SliderField` with
+  `commit_typed`): a drag that starts on a scrub source, such as the side label of a field with `scrub_by_label()`,
+  first applies a valid typed but uncommitted value as its own edit, so the scrub steps from it and not from the
+  applied value, and a preset pick ends a typed but uncommitted entry. Fields without `commit_typed` are unchanged.
 
 ### craft-ui-contract: a layer that resizes by its corners only
 
