@@ -1,7 +1,8 @@
 //! [`FontPicker`]: the font family field of the type tool, the Character panel, the style panels and the Glyphs
 //! panel. A text field that filters the installed families as the user types, with a list under it of family rows
-//! drawn in their own face, favourites (stars), recent families at the top, class, feature and Appearance filters
-//! above the list and a "similar fonts" filter. Behaviour follows Photoshop's font menu.
+//! drawn in their own face, favourites (stars), recent families at the top, an opt-in section for the emoji families,
+//! class, feature and Appearance filters above the list and a "similar fonts" filter. Behaviour follows Photoshop's
+//! font menu.
 
 pub(crate) mod banner;
 #[cfg(feature = "suite")]
@@ -160,6 +161,10 @@ craft_ui::words! {
         figures_oldstyle: "fontPicker.figuresOldstyle" = "Oldstyle";
         /// The similar-fonts chip, with `{family}` for the reference family.
         similar_to: template "fontPicker.similarTo" = "≈ {family}";
+        /// The `Toolbar` layout's line naming the reference family of Show Similar Fonts, with `{family}` for it.
+        similar_view: template "fontPicker.similarView" = "Similar to {family}…";
+        /// The same line when other filters are on too, with `{filtering}` for their "Filtering …" summary.
+        similar_view_filtering: template "fontPicker.similarViewFiltering" = "Similar to {family}… {filtering}";
         clear_similar: "fontPicker.clearSimilar" = "Clear Similar Fonts";
         /// The name of a row's show-similar action, with `{row}` for the row's label.
         show_similar: template "fontPicker.showSimilar" = "Show fonts similar to {row}";
@@ -655,6 +660,9 @@ pub struct FamilyRow {
     pub styles: usize,
     /// The row is in the Recent group at the top.
     pub recent: bool,
+    /// The row is in the emoji section after the recents ([`FontPicker`]'s `emoji_section`); the family is not listed
+    /// again below it.
+    pub(crate) emoji: bool,
 }
 
 /// The families `listing` would show, in list order: recents first (when the query is empty and no filter is on),
@@ -671,7 +679,7 @@ pub fn family_rows(
     language: &str,
 ) -> Vec<FamilyRow> {
     let (folder, collator) = (craft_i18n::Folder::new(language), craft_i18n::Collator::new(language));
-    let listing = rank::Listing { query, settings, filters, language, served: &[], sets };
+    let listing = rank::Listing { query, search_styles: false, settings, filters, language, served: &[], sets, emoji: false };
     rank::list(catalog, infos, &listing, &rank::Language { folder: &folder, collator: &collator }, true).0
 }
 
@@ -780,7 +788,10 @@ pub enum HostFontKind {
 pub struct FontPickerOutput {
     /// The field's edit: a pick commits the family.
     pub edit: EditResponse<String>,
-    /// The style picked in an expanded family's style rows.
+    /// The style a row pick picked: a style row's own style, or for a family row the family's first listed style
+    /// (the first style row under its chevron). `None` for a family picked any other way (a typed name, also when
+    /// Enter or Tab commits it on the list's lead row; the wheel or arrows on the closed field) and for a family the
+    /// catalog has no faces of.
     pub picked_style: Option<String>,
     /// The family the pointer or the keyboard has rested on, for the host to fetch it when it is served.
     pub rested: Option<String>,
@@ -912,9 +923,17 @@ struct Typing {
     lead_style: Option<String>,
     /// The lead's family was proposed by the pointer, so it ends when the pointer leaves the rows.
     lead_by_pointer: bool,
+    /// The family of the row the lead last moved to while the list is open, kept after its preview ends: the row the
+    /// pointer last hovered or the keys last reached, which Show Similar Fonts takes as its reference.
+    highlight: Option<String>,
     /// The pointer was over the open list's rows in the last pass.
     over_rows: bool,
     hide_classes: bool,
+    /// The room the class column took when it last showed, across (with the gap after it) and down: the similar view
+    /// gives it to the list, so collapsing the column there keeps the menu's rect.
+    classes_room: Option<egui::Vec2>,
+    /// How wide the class column and the list were together in the last pass: the toolbar's summary line is cut there.
+    rows_width: Option<f32>,
     /// The `Chips` layout's Appearance chip is on, so the property dropdowns show.
     properties_open: bool,
     expanded: Vec<String>,
@@ -1096,9 +1115,20 @@ pub struct FontPicker<'a> {
     /// Picks the layout of the filter area.
     #[prop]
     filter_layout: FilterLayout,
+    /// The library list shows the installed emoji families (a family whose name holds "emoji", ignoring case) in a
+    /// section of their own after the recents and before the other families, set apart by a gap, while nothing is
+    /// typed and no filter is on; each is not listed again among the families below, and a recent one also appears
+    /// in the recents. With a search or a filter they list like any other family, and the closed field's arrows and
+    /// wheel keep the families' own order. Off, and in the `Plain` box: no section.
+    #[prop]
+    emoji_section: bool,
     /// How the list is laid out: the library picker, or Word's plain font box.
     #[prop]
     kind: FontPickerKind,
+    /// Search the library list by family and style and offer individual faces as results. Hosts that apply the
+    /// reported `picked_style` can enable this while keeping the family list when no query is typed.
+    #[prop]
+    search_styles: bool,
     /// What a click on the closed field's name does.
     #[prop]
     name_click: NameClick,
@@ -1168,7 +1198,9 @@ impl<'a> FontPicker<'a> {
             scripts: &[],
             properties: false,
             filter_layout: FilterLayout::default(),
+            emoji_section: false,
             kind: FontPickerKind::default(),
+            search_styles: false,
             name_click: NameClick::default(),
             actions: &[],
             shown_as: None,
@@ -1415,14 +1447,16 @@ impl<'a> FontPicker<'a> {
     }
 
     /// The families in the list's narrowed order (the bound filters and the host's sets apply) without the Recent
-    /// group, which the arrows and the wheel step through. `None` while that order still waits on font information
-    /// reads.
+    /// group and without the emoji section, which the arrows and the wheel step through. `None` while that order still
+    /// waits on font information reads.
     fn ordered(&self, cx: &Cx<'_, Self>, settings: Option<&FontPickerSettings>, filters: &FontFilters) -> Option<Vec<FamilyRow>> {
         let infos = infos_of(&cx.response.ctx, cx.id, self.catalog);
         let (folder, collator) = (cx.env.folder(), cx.env.collator());
         let language = ui_language(&cx.env);
-        let listing = rank::Listing { query: "", settings, filters, language: &language, served: &[], sets: self.sets };
-        let (mut rows, _, pending) = rank::ui_list(self.catalog, &infos, &listing, &rank::Language { folder: &folder, collator: &collator }, cx);
+        let listing =
+            rank::Listing { query: "", search_styles: false, settings, filters, language: &language, served: &[], sets: self.sets, emoji: false };
+        let (found, _, pending) = rank::ui_list(self.catalog, &infos, &listing, &rank::Language { folder: &folder, collator: &collator }, cx);
+        let mut rows = found.families;
         if pending {
             return None;
         }

@@ -280,9 +280,13 @@ pub struct PreviewPane<'a> {
     common: Common,
     state: PreviewState,
     view: PreviewView,
+    fit_below_min_zoom: bool,
     /// Whether a click centres the view on the point clicked.
     #[prop]
     click_centres: bool,
+    /// Snaps only the painted picture origin to the device-pixel grid; the stored, bounded view stays unchanged.
+    #[prop]
+    pixel_aligned_origin: bool,
     /// Whether the picture has no transparency, so no checkerboard is drawn.
     #[prop]
     opaque: bool,
@@ -324,6 +328,12 @@ pub struct PreviewPane<'a> {
 }
 
 impl PreviewPane<'_> {
+    /// Lets a fitted view shrink past the minimum interactive zoom to show the full picture.
+    pub(super) fn fit_below_min_zoom(mut self) -> Self {
+        self.fit_below_min_zoom = true;
+        self
+    }
+
     /// A pane exactly `width` over `aspect` tall at the width its container gives: the aspect alone decides its height,
     /// with no floor of the plot height (a dialog's fixed preview box, production FilmCraft's Link Media 192 by 108).
     #[must_use]
@@ -345,7 +355,9 @@ impl PreviewPane<'_> {
             common: Common::new(),
             state,
             view: view.clone(),
+            fit_below_min_zoom: false,
             click_centres: true,
+            pixel_aligned_origin: false,
             opaque: false,
             aspect: None,
             thumbnail: false,
@@ -412,6 +424,22 @@ impl PreviewPane<'_> {
         CanvasTransform::new(scale.clamp(*range.start(), *range.end()), Vec2::ZERO)
     }
 
+    fn fitted(&self, picture: Vec2, well: Vec2) -> CanvasTransform {
+        if self.fit_below_min_zoom {
+            Self::fit_view(picture, well, &(f32::MIN_POSITIVE..=*self.view.range.end()))
+        } else {
+            Self::fit_view(picture, well, &self.view.range)
+        }
+    }
+
+    fn wheel_zoom(&self, view: CanvasTransform, factor: f32, about: Vec2) -> CanvasTransform {
+        // Clamping to the interactive minimum from a smaller fit would zoom in.
+        if self.fit_below_min_zoom && factor < 1.0 && view.scale <= *self.view.range.start() {
+            return view;
+        }
+        Self::rescaled(view, view.scale * factor, &self.view.range, about)
+    }
+
     /// The zoom levels inside `range`, ascending: its ends and the base levels between them.
     fn levels(range: &RangeInclusive<f32>) -> Vec<f32> {
         let inside = ZOOM_STEPS.iter().copied().filter(|step| *step > *range.start() + ZOOM_EPSILON && *step < *range.end() - ZOOM_EPSILON);
@@ -466,7 +494,7 @@ impl PreviewPane<'_> {
     /// fitting, and the given one as it is where there is no picture.
     fn shown(&self, well: Vec2) -> CanvasTransform {
         let Some(texture) = self.picture() else { return self.view.transform };
-        let view = if self.view.fit { Self::fit_view(texture.size, well, &self.view.range) } else { self.view.transform };
+        let view = if self.view.fit { self.fitted(texture.size, well) } else { self.view.transform };
         Self::settled(view, texture.size, well)
     }
 }
@@ -538,6 +566,10 @@ impl Component for PreviewPane<'_> {
         let Some(texture) = self.picture() else { return };
         let well = cx.rect;
         let shown = self.shown(well.size());
+        // The click results identify pixels in the picture as painted, including the device-pixel origin snap. Keep
+        // that display-only adjustment out of `self.view` and use the same transform as paint below.
+        let to_global = cx.core.ctx.layer_transform_to_global(cx.core.response.layer_id).unwrap_or(egui::emath::TSTransform::IDENTITY);
+        let (_, painted) = painted_picture(shown, well, texture.size, self.pixel_aligned_origin, cx.ctx.pixels_per_point(), to_global);
         let mut next = shown;
         // The second press of a double click returns to fit, as the other double-click readers detect it. The pane
         // reports a view only when the result differs from what it shows, so the press staying down changes nothing.
@@ -547,21 +579,26 @@ impl Component for PreviewPane<'_> {
                 next.offset += delta;
                 cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
                 if self.fixed && start.button == PointerButton::Primary && delta != Vec2::ZERO {
-                    self.pressed = Self::picture_point(pos, well, shown, texture.size);
+                    self.pressed = Self::picture_point(pos, well, painted, texture.size);
                 }
             }
+            PressPhase::DragStart { start, pos, .. } if !self.fixed => {
+                // The first drag phase carries the movement since the press; later Drag phases carry per-frame deltas.
+                next.offset += pos - start.origin;
+                cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
+            }
             PressPhase::DragStart { start, pos, .. } if self.fixed && start.button == PointerButton::Primary => {
-                self.pressed = Self::picture_point(pos, well, shown, texture.size);
+                self.pressed = Self::picture_point(pos, well, painted, texture.size);
             }
             PressPhase::Down { start, .. } if self.fixed && start.button == PointerButton::Primary => {
-                self.pressed = Self::picture_point(start.origin, well, shown, texture.size);
+                self.pressed = Self::picture_point(start.origin, well, painted, texture.size);
             }
             PressPhase::Down { start, .. } if start.clicks >= 2 && !self.fixed => {
                 refit = true;
                 self.double_clicked = true;
             }
             PressPhase::Release { start, pos, click: true, .. } if start.clicks < 2 => {
-                self.clicked = Self::picture_point(pos, well, shown, texture.size);
+                self.clicked = Self::picture_point(pos, well, painted, texture.size);
                 if self.click_centres {
                     next.offset += well.center() - pos;
                 }
@@ -598,18 +635,14 @@ impl Component for PreviewPane<'_> {
         if let Some(wheel) = cx.take_wheel() {
             if (wheel.zoom - 1.0).abs() > ZOOM_EPSILON {
                 let about = cx.hover_pos(WELL).map_or(Vec2::ZERO, |at| at - well.center());
-                next = Self::rescaled(next, next.scale * wheel.zoom, &self.view.range, about);
+                next = self.wheel_zoom(next, wheel.zoom, about);
             } else {
                 next.offset += wheel.scroll;
             }
         }
         let drawn = PreviewView { transform: shown, ..self.view.clone() };
         let after = if refit {
-            PreviewView {
-                transform: Self::settled(Self::fit_view(texture.size, well_size, &self.view.range), texture.size, well_size),
-                fit: true,
-                ..drawn.clone()
-            }
+            PreviewView { transform: Self::settled(self.fitted(texture.size, well_size), texture.size, well_size), fit: true, ..drawn.clone() }
         } else {
             let next = Self::settled(next, texture.size, well_size);
             if next == shown { drawn.clone() } else { PreviewView { transform: next, fit: false, ..drawn.clone() } }
@@ -624,8 +657,10 @@ impl Component for PreviewPane<'_> {
             match &self.state {
                 PreviewState::Ready(texture) => {
                     let view = self.shown(cx.rect.size());
+                    let to_global = cx.core.ctx.layer_transform_to_global(cx.core.response.layer_id).unwrap_or(egui::emath::TSTransform::IDENTITY);
+                    let (picture, painted) =
+                        painted_picture(view, cx.rect, texture.size, self.pixel_aligned_origin, painter.pixels_per_point(), to_global);
                     let size = texture.size * view.scale;
-                    let picture = Rect::from_center_size(cx.rect.center() + view.offset, size);
                     let visible = picture.intersect(inside);
                     if size.x > 0.0 && size.y > 0.0 && visible.width() > 0.0 && visible.height() > 0.0 {
                         if !self.opaque {
@@ -646,7 +681,7 @@ impl Component for PreviewPane<'_> {
                         }
                     }
                     if let Some(PaneOverlay(overlay)) = self.overlay.take() {
-                        overlay(&painter, view, picture);
+                        overlay(&painter, painted, picture);
                     }
                 }
                 PreviewState::Pending(_) if !self.opaque => painter.checker(inside),
@@ -692,6 +727,50 @@ impl Component for PreviewPane<'_> {
             pressed: self.pressed,
         }
     }
+}
+
+/// The picture's drawn bounds and transform. The well is the snap clip in both update and paint, so pointer
+/// results use exactly the origin the user sees.
+fn painted_picture(
+    view: CanvasTransform,
+    well: Rect,
+    picture_size: Vec2,
+    align: bool,
+    pixels_per_point: f32,
+    to_global: egui::emath::TSTransform,
+) -> (Rect, CanvasTransform) {
+    let size = picture_size * view.scale;
+    let mut picture = Rect::from_center_size(well.center() + view.offset, size);
+    if align {
+        // Layer transforms are applied by the painter after this component lays out its local geometry. Snap the
+        // final screen-space origin, then map it back so painting and pointer mapping share the same local transform.
+        let global_picture = to_global * picture;
+        let global_well = to_global * well;
+        picture = to_global.inverse() * align_picture_origin(global_picture, global_well, pixels_per_point);
+    }
+    let painted = CanvasTransform::new(view.scale, picture.center() - well.center());
+    (picture, painted)
+}
+
+/// Snaps the painted picture to the physical-pixel grid without changing the view transform. At a settled pan edge,
+/// bias the snap away from the clip edge so rounding cannot expose a background seam.
+fn align_picture_origin(picture: Rect, clip: Rect, pixels_per_point: f32) -> Rect {
+    let snap = |origin: f32, size: f32, min: f32, max: f32| {
+        let right = origin + size;
+        let nearest = (origin * pixels_per_point).round() / pixels_per_point;
+        if size > max - min && origin <= min && nearest > min {
+            // Rounding would newly uncover the leading edge; bias outwards only in that case.
+            (origin * pixels_per_point).floor() / pixels_per_point
+        } else if size > max - min && right >= max && nearest + size < max {
+            // Rounding would newly uncover the trailing edge; bias outwards only in that case.
+            (origin * pixels_per_point).ceil() / pixels_per_point
+        } else {
+            nearest
+        }
+    };
+    let origin =
+        egui::pos2(snap(picture.min.x, picture.width(), clip.min.x, clip.max.x), snap(picture.min.y, picture.height(), clip.min.y, clip.max.y));
+    Rect::from_min_size(origin, picture.size())
 }
 
 /// What a zoom row reports.

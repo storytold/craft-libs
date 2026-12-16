@@ -1,4 +1,4 @@
-use super::{Align, Arc, InlineObject, OBJ, REPORTED, Rgb, RubyAlign, VAlign, ruby_raise};
+use super::{Align, Arc, Highlight, InlineObject, OBJ, REPORTED, Rgb, RubyAlign, VAlign, ruby_raise};
 
 /// Font used for code spans and code blocks.
 pub const MONO_FONT: &str = "Courier New";
@@ -128,6 +128,10 @@ pub struct Fmt {
     pub font: Option<Arc<str>>,
     /// Background (highlight / shading).
     pub background: Option<Rgb>,
+    /// A highlighter colour, for the importers that tell a highlight from character shading
+    /// ([`Fmt::background`]). `from_doc` leaves it `None`: a document's highlight reaches the
+    /// text formats as `background`, which is what they write.
+    pub highlight: Option<Highlight>,
     /// Tracked insertion of this text (formats that keep revisions: RTF).
     pub ins: Option<RevMark>,
     /// Tracked deletion of this text. Only `from_doc_tracked` keeps deleted text in a flow.
@@ -491,6 +495,10 @@ pub struct FlowOpts {
     /// Lists with their identity and labels ([`ListInfo::list`], [`ListInfo::label`]; otherwise
     /// consecutive items form one list in the default look of its kind).
     pub lists: bool,
+    /// A text highlight stays a highlight ([`Fmt::highlight`) rather than becoming the
+    /// background colour the other formats write, for the formats that have one of their own
+    /// (HTML's `<mark>`).
+    pub highlights: bool,
     /// The numbering instance of each list paragraph ([`ListInfo::num`]), which
     /// [`ListLabels`](crate::ListLabels) needs to write the labels as the document's numbering
     /// shows them.

@@ -375,6 +375,8 @@ pub struct Scoped {
     /// The innermost scrolling body that encloses the scope: a collection under it owns no scroll of its own, and
     /// page and end moves a component leaves untaken go to it.
     pub(crate) scroll_owner: Option<ScrollOwner>,
+    /// The enclosing strip row's reveal geometry.
+    pub(crate) scroll_reveal_row: Option<crate::runtime::lazy::StripRow>,
     /// The enclosing region's fallback collection for unused moves.
     pub(crate) fallback_collection: Option<Id>,
     /// The axes (horizontal, vertical) the innermost scrolling body scrolls on: the room along them is unbounded, so
@@ -663,6 +665,7 @@ impl Scoped {
         self.roving = None;
         self.view_scale = 1.0;
         self.scroll_owner = None;
+        self.scroll_reveal_row = None;
         self.fallback_collection = None;
         self.wheel = WheelScope::Plain;
         self.wheel_area = None;
@@ -681,6 +684,15 @@ impl Scoped {
         self.footer_slot = None;
         self.inherited_mut().values.set(InBar(false));
         self.inherited_mut().values.set(windows::OnMoveBand(false));
+    }
+
+    /// Keep the outermost fitting row in this strip view as the reveal target, in the view's layer.
+    pub(crate) fn hold_strip_row(&mut self, view: crate::runtime::lazy::View, row: egui::Rect) {
+        if self.scroll_reveal_row.is_none_or(|held| held.owner != view.owner)
+            && let Some(row) = view.reveal_row(row)
+        {
+            self.scroll_reveal_row = Some(row);
+        }
     }
 
     /// Ends the layout room of the enclosing body: its flow grid and content column. The axes the body sizes from its
@@ -1086,6 +1098,7 @@ impl Env {
                 shown_least: None,
                 measure: None,
                 scroll_owner: None,
+                scroll_reveal_row: None,
                 fallback_collection: None,
                 unbounded: (false, false),
                 room_from_scroll_y: false,
