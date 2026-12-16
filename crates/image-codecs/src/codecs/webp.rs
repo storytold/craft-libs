@@ -178,7 +178,7 @@ pub(crate) fn encode(src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Ve
     riff(w, h, Picture::Lossless { frame: &frame, alpha: img.layout().has_alpha() }, &Extras::of(&img, opts))
 }
 
-/// Lossy: the picture as a VP8 key frame, alpha (when any pixel is translucent) as an `ALPH`
+/// Lossy: the picture as a VP8 key frame, alpha (when any pixel is not fully opaque) as an `ALPH`
 /// chunk, metadata as chunks.
 fn encode_lossy(img: &Image, opts: &EncodeOptions) -> Result<Vec<u8>, CodecError> {
     use super::vp8;

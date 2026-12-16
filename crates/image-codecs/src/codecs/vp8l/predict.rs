@@ -9,9 +9,8 @@
 //! independent and run in parallel; each converts its rows (and the one above) from the source
 //! itself, so no full-frame ARGB copy exists besides the residuals.
 
-use super::{Pixels, par_chunks_map};
+use super::{Pixels, alloc_zeroed, par_chunks_map};
 use crate::error::CodecError;
-use crate::options::alloc_zeroed;
 
 /// Predictor tiles are 32 × 32 pixels.
 pub(super) const TILE_BITS: u32 = 5;

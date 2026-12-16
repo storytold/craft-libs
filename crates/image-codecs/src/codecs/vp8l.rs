@@ -17,8 +17,10 @@
 //! It leaves out the cross-color and color-indexing (palette) transforms and meta prefix codes
 //! (per-region Huffman codes). The per-tile prediction, the match search and the color cache
 //! choice run in parallel on native targets, cut into pieces fixed by the image size alone, so
-//! the bytes do not depend on the number of threads. The only full-frame buffer is the residual
-//! image; the source is read row by row.
+//! the bytes do not depend on the number of threads. The source is read row by row. The buffers
+//! that grow with the whole image are the residual image, the match lists of all pieces (up to
+//! one 12-byte reference per 4 pixels) and, with a color cache, the pieces' cache-hit bitmaps
+//! (1 bit per pixel).
 
 mod backref;
 mod bits;
@@ -29,6 +31,24 @@ mod predict;
 use crate::Format;
 use crate::error::CodecError;
 use bits::BitWriter;
+
+/// Asked before each fallible allocation of the encoder; tests answer no to reach the error paths.
+#[cfg(not(test))]
+fn may_allocate() -> bool {
+    true
+}
+
+#[cfg(test)]
+fn may_allocate() -> bool {
+    tests::may_allocate()
+}
+
+fn alloc_zeroed<T: Copy + Default>(len: usize) -> Result<Vec<T>, CodecError> {
+    if !may_allocate() {
+        return Err(CodecError::LimitExceeded(format!("cannot allocate {len} elements for the image")));
+    }
+    crate::options::alloc_zeroed(len)
+}
 
 /// The largest width or height a VP8L header can hold (14 bits, plus one).
 const MAX_SIDE: u32 = 16384;
@@ -186,9 +206,25 @@ fn par_map<R: Send>(n: usize, f: impl Fn(usize) -> R + Sync + Send) -> Vec<R> {
 mod tests {
     use super::*;
 
+    thread_local! {
+        /// How many more allocations this thread may make before one is refused; `None` refuses
+        /// none.
+        static ALLOWED: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    }
+
+    pub(super) fn may_allocate() -> bool {
+        match ALLOWED.get() {
+            None => true,
+            Some(left) => {
+                ALLOWED.set(left.checked_sub(1));
+                left > 0
+            }
+        }
+    }
+
     /// Wraps a VP8L payload in the simple container and decodes it with `image-webp`, as RGBA
     /// when the header says alpha, else RGB.
-    fn decode(payload: &[u8]) -> Vec<u8> {
+    pub(super) fn decode(payload: &[u8]) -> Vec<u8> {
         let mut file = b"RIFF".to_vec();
         file.extend_from_slice(&(payload.len() as u32 + 12 + payload.len() as u32 % 2).to_le_bytes());
         file.extend_from_slice(b"WEBPVP8L");
@@ -260,6 +296,56 @@ mod tests {
         }
         let payload = encode_tuned(&src, 4, w as u32, h as u32, Tuning { predictor: Some(0), cache_bits: Some(10) }).unwrap();
         assert!(decode(&payload) == src);
+    }
+
+    /// Runs `f` with all of the encoder's work on one thread.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn on_one_worker(f: impl FnOnce() + Send) {
+        rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap().install(f);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn on_one_worker(f: impl FnOnce() + Send) {
+        f();
+    }
+
+    /// Refuses each allocation of the encoder in turn, the later ones succeeding: a lossless
+    /// export must return `LimitExceeded`, and a lossy one must store its alpha plane raw. One
+    /// worker thread, so the parallel pieces see the thread-local refusal.
+    #[test]
+    fn every_refused_allocation_is_an_error_or_raw_alpha() {
+        use crate::{ChannelLayout, EncodeOptions, Image};
+        let (w, h) = (96u32, 70u32);
+        let mut src = content(w as usize, h as usize);
+        // An alpha plane that compresses, so only a refusal leaves it raw.
+        for (i, px) in src.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            px[3] = (i / w as usize) as u8;
+        }
+        let plane: Vec<u8> = src.iter().skip(3).step_by(4).copied().collect();
+        let img = Image::from_u8(w, h, ChannelLayout::Rgba, src).unwrap();
+        on_one_worker(|| {
+            for lossless in [true, false] {
+                let opts = EncodeOptions { webp_lossless: lossless, ..Default::default() };
+                for allowed in 0.. {
+                    ALLOWED.set(Some(allowed));
+                    let result = crate::encode(&img, Format::WebP, &opts);
+                    let refused = ALLOWED.replace(None).is_none();
+                    if !refused {
+                        assert!(allowed > 0, "the encoder reached no refusal point");
+                        result.unwrap();
+                        break;
+                    }
+                    if lossless {
+                        assert!(matches!(result, Err(CodecError::LimitExceeded(_))), "allocation {allowed}: {result:?}");
+                    } else {
+                        let file = result.unwrap_or_else(|e| panic!("allocation {allowed}: {e}"));
+                        let at = file.windows(4).position(|id| id == b"ALPH").unwrap();
+                        assert_eq!(file[at + 8], 0, "allocation {allowed}: raw method");
+                        assert!(file[at + 9..at + 9 + plane.len()] == plane[..], "allocation {allowed}: alpha differs");
+                    }
+                }
+            }
+        });
     }
 
     /// The bytes must not depend on the number of threads: the match search is cut into pieces

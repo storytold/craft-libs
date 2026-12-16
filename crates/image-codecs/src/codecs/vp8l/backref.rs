@@ -6,9 +6,8 @@
 //! runs of four pixels. The image is cut into fixed pieces of [`PIECE`] pixels searched in
 //! parallel, each with its own hash table, so the output does not depend on the number of threads.
 
-use super::par_map;
+use super::{alloc_zeroed, may_allocate, par_map};
 use crate::error::CodecError;
-use crate::options::alloc_zeroed;
 
 /// The shortest match worth a length and a distance code.
 const MIN_MATCH: usize = 4;
@@ -33,8 +32,9 @@ const TRIAL_SHARE: usize = 50;
 const PROBE_STRIDE: usize = 8;
 /// A match this long ends the search: a longer one would save little.
 const GOOD_ENOUGH: usize = 64;
-/// Every position of a match up to this long goes into the hash table; of a longer one only
-/// the last [`INSERT_TAIL`], as the inside of a long run would only fill the chains.
+/// Every position after the first of a match up to this long goes into the hash table (the first
+/// only when the chain was searched there); of a longer one only the last [`INSERT_TAIL`], as the
+/// inside of a long run would only fill the chains.
 const INSERT_ALL_MAX: usize = 64;
 const INSERT_TAIL: usize = 16;
 /// The pixels one parallel search covers.
@@ -104,7 +104,9 @@ impl<'a> Matcher<'a> {
     fn new(px: &'a [u32], w: usize, codes: &'a [u8]) -> Result<Self, CodecError> {
         let table = |len| {
             let mut table = Vec::new();
-            table.try_reserve_exact(len).map_err(|_| CodecError::LimitExceeded("cannot allocate a WebP match table".into()))?;
+            if !may_allocate() || table.try_reserve_exact(len).is_err() {
+                return Err(CodecError::LimitExceeded("cannot allocate a WebP match table".into()));
+            }
             table.resize(len, NONE);
             Ok::<_, CodecError>(table)
         };
@@ -153,8 +155,8 @@ impl<'a> Matcher<'a> {
                 continue;
             }
             misses = 0;
-            if refs.len() == refs.capacity() {
-                refs.try_reserve(1).map_err(|_| CodecError::LimitExceeded("cannot grow the WebP match list".into()))?;
+            if refs.len() == refs.capacity() && (!may_allocate() || refs.try_reserve(1).is_err()) {
+                return Err(CodecError::LimitExceeded("cannot grow the WebP match list".into()));
             }
             refs.push(BackRef { pos: i as u32, len: len as u32, code: self.code(dist) });
             let skip = if len <= INSERT_ALL_MAX { 1 } else { len - INSERT_TAIL };
@@ -228,8 +230,9 @@ impl<'a> Matcher<'a> {
         best
     }
 
-    /// `best`, or a longer match at `i` from the hash chain of `h`; the nearer one on a tie. The
-    /// chain is not searched once a match is [`GOOD_ENOUGH`].
+    /// `best`, or a longer match at `i` from the hash chain of `h`. Only a strictly longer match
+    /// replaces the one held, so `best` wins a tie, and between chain matches the one met first
+    /// (the nearer). The chain is not searched once a match is [`GOOD_ENOUGH`].
     fn chained(&self, i: usize, h: usize, max: usize, mut best: (usize, usize)) -> (usize, usize) {
         let mut cand = self.head[h];
         for _ in 0..MAX_CHAIN {
@@ -264,14 +267,50 @@ pub(super) fn prefix(v: u32) -> (usize, u32, u32) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::bits::BitWriter;
+    use super::super::{SIGNATURE, entropy, tests::decode};
     use super::*;
 
     /// The longest backward reference (a 15-bit length symbol, its extra bits, a 15-bit distance
-    /// symbol and its extra bits) must fit the 56 bits the decoder holds while reading one.
+    /// symbol and its extra bits) must fit the 56 bits the decoder holds while reading one, and a
+    /// copy of the longest length from far back must come back through the decoder exactly.
     #[test]
     fn longest_backward_reference_fits_the_decoder() {
         let length_extra = prefix(MAX_LEN as u32).1;
         let distance_extra = prefix(WINDOW as u32 - 1 + 120).1;
         assert!(15 + length_extra + 15 + distance_extra <= 56);
+
+        // Noise, then its first pixels again.
+        let (w, distance) = (128usize, 3 * MAX_LEN);
+        let mut s = 0x2545_F491u32;
+        let mut px: Vec<u32> = (0..distance)
+            .map(|_| {
+                s ^= s << 13;
+                s ^= s >> 17;
+                s ^= s << 5;
+                s
+            })
+            .collect();
+        px.extend_from_within(..MAX_LEN);
+        let refs = find(&px, w).unwrap();
+        assert!(refs.iter().flatten().any(|r| r.len as usize == MAX_LEN && r.code as usize == distance + 120));
+
+        let mut bw = BitWriter::new();
+        bw.put(SIGNATURE, 8);
+        bw.put(w as u32 - 1, 14);
+        bw.put((px.len() / w) as u32 - 1, 14);
+        // Alpha, version 0, no transforms.
+        bw.put(1, 1);
+        bw.put(0, 3);
+        bw.put(0, 1);
+        entropy::write_image(&mut bw, &px, w, true, Some(0)).unwrap();
+        let rgba: Vec<u8> = px
+            .iter()
+            .flat_map(|p| {
+                let [b, g, r, a] = p.to_le_bytes();
+                [r, g, b, a]
+            })
+            .collect();
+        assert!(decode(&bw.finish().unwrap()) == rgba);
     }
 }

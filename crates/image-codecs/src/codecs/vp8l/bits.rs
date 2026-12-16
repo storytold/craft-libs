@@ -1,6 +1,7 @@
 //! The VP8L bit writer: values go out least significant bit first, packed into bytes from the
 //! lowest bit up (RFC 9649 §3.2 read in reverse).
 
+use super::may_allocate;
 use crate::error::CodecError;
 
 pub(super) struct BitWriter {
@@ -20,7 +21,10 @@ impl BitWriter {
     pub(super) fn reserve_bits(&mut self, bits: u64) -> Result<(), CodecError> {
         self.check_allocation()?;
         let bytes = usize::try_from(bits / 8 + 8).unwrap_or(usize::MAX);
-        self.out.try_reserve(bytes).map_err(|_| CodecError::LimitExceeded(format!("cannot allocate {bytes} bytes for the WebP bitstream")))
+        if !may_allocate() || self.out.try_reserve(bytes).is_err() {
+            return Err(CodecError::LimitExceeded(format!("cannot allocate {bytes} bytes for the WebP bitstream")));
+        }
+        Ok(())
     }
 
     /// Writes the low `n` bits of `value` (`n` ≤ 32).
@@ -31,7 +35,7 @@ impl BitWriter {
         self.n += n;
         if self.n >= 32 {
             // The piece estimate can undercount. Grow only when the next word needs room.
-            if self.out.capacity() - self.out.len() >= 4 || (!self.allocation_failed && self.out.try_reserve(4).is_ok()) {
+            if self.out.capacity() - self.out.len() >= 4 || (!self.allocation_failed && may_allocate() && self.out.try_reserve(4).is_ok()) {
                 self.out.extend_from_slice(&(self.acc as u32).to_le_bytes());
             } else {
                 self.allocation_failed = true;
@@ -67,7 +71,9 @@ impl BitWriter {
     pub(super) fn finish(mut self) -> Result<Vec<u8>, CodecError> {
         self.check_allocation()?;
         let bytes = self.n.div_ceil(8) as usize;
-        self.out.try_reserve(bytes).map_err(|_| CodecError::LimitExceeded("cannot finish the WebP bitstream".into()))?;
+        if !may_allocate() || self.out.try_reserve(bytes).is_err() {
+            return Err(CodecError::LimitExceeded("cannot finish the WebP bitstream".into()));
+        }
         self.out.extend_from_slice(&self.acc.to_le_bytes()[..bytes]);
         Ok(self.out)
     }

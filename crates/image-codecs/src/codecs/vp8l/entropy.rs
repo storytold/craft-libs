@@ -11,9 +11,8 @@
 use super::backref::{self, BackRef, PIECE, prefix};
 use super::bits::BitWriter;
 use super::huffman::{self, Code};
-use super::{par_map, par_map_owned};
+use super::{alloc_zeroed, par_map, par_map_owned};
 use crate::error::CodecError;
-use crate::options::alloc_zeroed;
 
 /// Color cache sizes (in bits; 0 is none) tried for the main image.
 pub(super) const CACHE_CANDIDATES: [u32; 3] = [0, 6, 10];

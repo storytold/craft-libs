@@ -259,7 +259,9 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   references, a color cache and Huffman codes, at one fixed effort). `webp_lossless: false`
   writes a lossy file with our own clean-room VP8 key-frame encoder (`codecs::vp8`, from
   RFC 6386; `webp_quality` 0–100 on libwebp's scale sets the quantizer). Alpha travels losslessly
-  in an `ALPH` chunk (compressed with the VP8L encoder, raw when that is not smaller) and
+  in an `ALPH` chunk (compressed with the VP8L encoder, raw when that is not smaller or when the
+  memory to compress it cannot be had; a lossless export that cannot have its memory returns
+  `CodecError::LimitExceeded`) and
   ICC/EXIF/XMP in their own chunks of the extended (`VP8X`) container. The lossy encoder makes no
   rate-distortion decisions yet, and a side longer than 16383 px (the VP8 frame header's limit)
   is refused with `CodecError::Encode`. We read both lossy and lossless files.

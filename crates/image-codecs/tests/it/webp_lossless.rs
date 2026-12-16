@@ -1,7 +1,7 @@
 //! Lossless WebP (our VP8L encoder) checked against an independent decoder (`image-webp`, through
-//! the crate's `decode`): every layout, size and kind of content comes back exactly; the files
-//! are no larger than `image-webp`'s own encoder writes; metadata and alpha travel in the
-//! container.
+//! the crate's `decode`): every layout, size and kind of content comes back exactly; files of
+//! compressible content are no larger than `image-webp`'s own encoder writes; metadata and alpha
+//! travel in the container.
 
 use crate::common;
 use common::*;
@@ -103,10 +103,11 @@ fn a_large_image_comes_back_exactly() {
     }
 }
 
-/// The file is never larger than `image-webp`'s encoder (subtract-green, the top predictor and
-/// one Huffman code per channel, no backward references or color cache) makes it.
+/// On these compressible pictures the file is no larger than `image-webp`'s encoder
+/// (subtract-green, the top predictor, one Huffman code per channel, backward references only for
+/// runs of one repeated pixel, no color cache) makes it. Noise can come out slightly larger.
 #[test]
-fn files_are_no_larger_than_image_webp_writes() {
+fn compressible_files_are_no_larger_than_image_webp_writes() {
     let (w, h) = (256u32, 192u32);
     let photo = synth(w, h, ChannelLayout::Rgba, SampleType::U8, 4, 0.08);
     let cases = [
