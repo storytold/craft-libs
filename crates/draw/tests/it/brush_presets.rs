@@ -1,7 +1,8 @@
 //! The Brush Preset picker: Rename Brush… in the gear opens the browser's name field on the current preset; the app
 //! opens the picker at a point without its field; a resized picker keeps its size; the head edits angle and
 //! roundness; Escape reverts the head's edits; a Size or Hardness typed out of range reports the range alert, and the
-//! picker stays open under the alert; a typed Size fraction is cut off; the recent row under the search row picks its
+//! picker stays open under the alert; a typed Size fraction is cut off; the head's Size slider follows the app's track
+//! curve; the recent row under the search row picks its
 //! presets and Show Recent Brushes hides it; the Brushes panel's Brush Settings button sits right of Size and picks
 //! Open Settings.
 
@@ -20,6 +21,7 @@ use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, trial};
 use craft_ui::text::RangeAlert;
+use craft_ui::value_drag::SliderScale;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -231,6 +233,8 @@ struct Opened {
     offset: f32,
     /// The range alerts the passes reported.
     alerts: Vec<RangeAlert>,
+    /// The Size track the app sets; `None` keeps the picker's own.
+    size_scale: Option<SliderScale>,
 }
 
 const POINT: Pos2 = Pos2::new(160.0, 120.0);
@@ -253,11 +257,12 @@ fn opened_rig_with_options(at_point: bool, remember: bool, compact: bool, close_
         at,
         offset: 0.0,
         alerts: Vec::new(),
+        size_scale: None,
     }));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
         let mut host = shown.borrow_mut();
-        let Opened { current, state, values, open, tip_edits, at, offset, alerts } = &mut *host;
+        let Opened { current, state, values, open, tip_edits, at, offset, alerts, size_scale } = &mut *host;
         ui.add_space(*offset);
         let rows = PresetSource::new(state.parts, PresetFns::new(two_rows));
         let mut picker = BrushPresetPicker::new("Brush Preset picker", Bind::bound(current), &rows, Bind::bound(state), *values)
@@ -265,6 +270,9 @@ fn opened_rig_with_options(at_point: bool, remember: bool, compact: bool, close_
             .close_on_enter(close_on_enter);
         if remember {
             picker = picker.resizable(SaveKey::new("craft_draw_tests.brush_picker"));
+        }
+        if let Some(scale) = *size_scale {
+            picker = picker.size_scale(scale);
         }
         if let Some(at) = *at {
             picker = picker.open_at(at, Bind::bound(open));
@@ -580,6 +588,31 @@ fn a_size_drag_runs_the_head_and_replays_the_preset_list() {
     }
     fixture.frame(vec![release(from + Vec2::new(32.0, 0.0))]);
     assert_ne!(host.borrow().values.diameter, OPENED.diameter, "the drag edited the size");
+}
+
+fn linear_position(value: f64, min: f64, max: f64) -> f64 {
+    (value - min) / (max - min)
+}
+
+fn linear_value(position: f64, min: f64, max: f64) -> f64 {
+    min + position * (max - min)
+}
+
+/// The app's track curve, as the Brushes panel takes it, sets where a click on the head's Size slider lands; without
+/// it the slider keeps its log track.
+#[trial]
+fn the_head_size_slider_follows_the_apps_track_curve() {
+    let mut middle = [0.0; 2];
+    for (n, scale) in [None, Some(SliderScale::custom(linear_position, linear_value))].into_iter().enumerate() {
+        let (mut fixture, host) = opened_rig(true, false);
+        host.borrow_mut().size_scale = scale;
+        fixture.settle();
+        let slider = fixture.by_role(Role::SLIDER).into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Size"));
+        fixture.click_at(slider.expect("the Size slider shows").rect.center()).settle();
+        middle[n] = host.borrow().values.diameter;
+    }
+    // The log track has about 70 px at its middle, a linear one about 2500.
+    assert!(middle[1] > middle[0] * 10.0, "log {} vs linear {}", middle[0], middle[1]);
 }
 
 /// The current preset goes to the front of the recent row once, a preset picked again moves there, the row keeps at
