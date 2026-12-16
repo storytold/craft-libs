@@ -398,3 +398,26 @@ fn host_rows_without_families_take_only_their_own_room() {
         assert!(menu.bottom() - last.bottom() < pitch, "{kind:?}: {menu:?} ends within a row of {last:?}");
     }
 }
+
+/// Each preview size draws its family samples taller than the size before it, Extra Large and Huge too, in rows at least
+/// as tall that hold them.
+#[trial]
+fn each_preview_size_draws_a_taller_sample_than_the_size_before_it() {
+    let faces: [&[u8]; 2] = [epaint_default_fonts::HACK_REGULAR, epaint_default_fonts::UBUNTU_LIGHT];
+    let sizes = [FontPreviewSize::Small, FontPreviewSize::Medium, FontPreviewSize::Large, FontPreviewSize::ExtraLarge, FontPreviewSize::Huge];
+    let shown: Vec<(FontPreviewSize, Rect, Rect)> = sizes
+        .into_iter()
+        .map(|preview| {
+            let of = Menu { family: "Hack", preview, scripts: &[], window: Vec2::new(1600.0, 1400.0), ..Menu::new(catalog_of(&faces)) };
+            let (fx, _) = of.open();
+            let row = fx.by_label("Hack").expect("the family's row").rect;
+            let sample = fx.by_label("Hack: Sample").expect("the family's sample").rect;
+            assert!(row.contains_rect(sample), "{preview:?}: the sample {sample:?} in its row {row:?}");
+            (preview, row, sample)
+        })
+        .collect();
+    for ((smaller, smaller_row, smaller_sample), (larger, row, sample)) in shown.iter().zip(&shown[1..]) {
+        assert!(sample.height() > smaller_sample.height(), "{larger:?}'s sample {sample:?} is taller than {smaller:?}'s {smaller_sample:?}");
+        assert!(row.height() >= smaller_row.height(), "{larger:?}'s row {row:?} is as tall as {smaller:?}'s {smaller_row:?}");
+    }
+}
