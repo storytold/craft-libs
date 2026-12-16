@@ -21,6 +21,12 @@ submits it one-sided, and asks the operator to reload. Track spooler replies wit
 `manual_duplex::Phase`: a known early back-pass failure offers the backs again. If any
 output may have been accepted, ask the operator to check the stack before another job.
 
+For **tests without a printer**, `record::Recorder` is a `spool::SpoolBackend`: give it to
+`Spool::with_backend` and each job is kept instead of sent, with its settings, its page sizes
+and its sheet plan (blank backs, collation). A recording is what the application submitted,
+not what a driver or printer did with it; it keeps no queue name, no job title and only page-layout option values, and it behaves
+the same on every platform. `Recorder::save` writes each PDF and a `recording.json`.
+
 The [print acceptance matrix](docs/acceptance.md) has repeatable queue cases and checks for
 captured output.
 

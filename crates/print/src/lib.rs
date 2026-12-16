@@ -24,13 +24,14 @@ mod image_tiles;
 pub mod manual_duplex;
 /// Print as image: the pixel grid a printed region is drawn on.
 pub mod raster;
+/// A print target that records submitted jobs instead of printing them.
+pub mod record;
 pub mod spool;
 pub mod submission;
 
 pub(crate) mod dev_mode;
 #[cfg(any(test, windows))]
 pub(crate) mod progress;
-#[cfg(any(test, windows))]
 pub(crate) mod sheets;
 #[cfg(test)]
 pub(crate) mod spool_tests;
@@ -1093,9 +1094,7 @@ pub struct Cancel(std::sync::Arc<std::sync::atomic::AtomicU8>);
 
 const PENDING: u8 = 0;
 const CANCELLED: u8 = 1;
-#[cfg(any(test, windows, all(unix, not(target_arch = "wasm32"))))]
 const SENDING: u8 = 2;
-#[cfg(any(test, windows, all(unix, not(target_arch = "wasm32"))))]
 const CANCELLED_MESSAGE: &str = "the print job was cancelled before anything was sent to the printer";
 
 impl Cancel {
@@ -1122,7 +1121,6 @@ impl Cancel {
 
     /// The last point before anything reaches the spooler: the job is being sent from here on,
     /// unless it was cancelled.
-    #[cfg(any(test, windows, all(unix, not(target_arch = "wasm32"))))]
     pub(crate) fn start_sending(&self) -> Result<(), Error> {
         use std::sync::atomic::Ordering::{AcqRel, Acquire};
         match self.0.compare_exchange(PENDING, SENDING, AcqRel, Acquire) {

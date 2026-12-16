@@ -36,6 +36,7 @@ impl Sheet {
 }
 
 /// A print-ready PDF's sheets, and what an update to it needs.
+#[cfg_attr(not(any(test, windows)), expect(dead_code, reason = "only the Windows path updates the PDF; elsewhere only `sheets` is read"))]
 pub(crate) struct Sheets<'a> {
     pub(super) data: &'a [u8],
     pub(crate) sheets: Vec<Sheet>,
