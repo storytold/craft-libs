@@ -320,7 +320,7 @@ In the attributed corpus revision
 above, the GIMP 3.2.6 file `gimp/text-unicode-fixed-markup.xcf` contains a
 `gimp-text-layer` payload with `markup`, `box-width`, `box-height` and
 `base-direction ltr`. The checked-in generator applies styled text and sets
-the fixed box to 120 Ã— 60 via public APIs. The GIMP 2.99.18 file
+the fixed box to 120 × 60 via public APIs. The GIMP 2.99.18 file
 `gimp/historical-2-99-18-text-path-u8.xcf` contains a plain `text` field and the
 same direction token. These files show specific field spellings and one
 direction form. The following parts are still unverified:
