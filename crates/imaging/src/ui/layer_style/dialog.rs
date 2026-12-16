@@ -279,22 +279,24 @@ impl<'a> LayerStyleDialog<'a> {
         let name = label.as_str().to_owned();
         let mut renamed = None;
         let shown = Row::new().label(label.clone()).show(ui, |ui, _| {
-            let list_column = |ui: &mut Ui| {
-                Stack::new().command_scope(LayerStyleCommand::SCOPE).show(ui, |ui, cx| effect_list(ui, cx, draft, specs, &words, &units)).inner
+            let list_column = |ui: &mut Ui, sizing: Sizing| {
+                let column = Stack::new().command_scope(LayerStyleCommand::SCOPE);
+                let column = if sizing.fills_width() { column.fill_width() } else { column };
+                column.show(ui, |ui, cx| effect_list(ui, cx, draft, specs, &words, &units, sizing)).inner
             };
             // The Name field stands above the list, outside the list's command scope, so the list's keys never take what
-            // is typed in it.
+            // is typed in it. The field can be wider than the list's content, so under it the list fills the column.
             let list = match draft.name.as_deref() {
                 Some(text) => Stack::new()
                     .show(ui, |ui, _| {
                         if let Some(typed) = name_field(ui, text, &words) {
                             renamed = Some(typed);
                         }
-                        list_column(ui)
+                        list_column(ui, Sizing::FillWidth)
                     })
                     .inner
                     .flatten(),
-                None => list_column(ui),
+                None => list_column(ui, Sizing::Content),
             };
             Divider::vertical().show(ui);
             Stack::new().label(title.clone()).show(ui, |ui, _| {

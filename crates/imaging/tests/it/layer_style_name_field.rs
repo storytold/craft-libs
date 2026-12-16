@@ -81,6 +81,12 @@ fn the_name_field_holds_the_layers_name_above_the_effect_list_on_every_page() {
         let list = effect_list(&fixture);
         assert!(field.rect.bottom() <= list.rect.top(), "{page:?}: the field {:?} stands above the effect list {:?}", field.rect, list.rect);
         assert!((list.rect.left()..list.rect.right()).contains(&field.rect.left()), "{page:?}: the field starts over the list's column");
+        assert!(
+            (list.rect.right() - field.rect.right()).abs() <= 1.0,
+            "{page:?}: the effect list {:?} is as wide as the Name field's {:?} column",
+            list.rect,
+            field.rect
+        );
     }
 
     let (fixture, host, _) = open(dialog(LayerStylePage::Styles, None));
