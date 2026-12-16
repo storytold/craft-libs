@@ -311,37 +311,40 @@ impl Header {
         }
     }
 
-    /// Reads the widest cell of each `Content` and `Fill` column the items' measure recorded in this pass under the
-    /// collection `id`.
+    /// Reads the widest cell of each `Content`, `Even` and `Fill` column the items' measure recorded in this pass under
+    /// the collection `id`; every `Even` column takes the widest of theirs.
     pub(super) fn read_content(&mut self, ctx: &Context, id: Id) {
         self.content = self
             .specs
             .iter()
             .map(|spec| {
-                if !matches!(spec.width, ColumnWidth::Content | ColumnWidth::Fill { .. }) {
+                if !(spec.width.from_cells() || matches!(spec.width, ColumnWidth::Fill { .. })) {
                     return 0.0;
                 }
                 layout_memory::measured(ctx, content_id(id, &spec.key)).map_or(0.0, |measured| measured.took.x).max(spec.min_width)
             })
             .collect();
+        let kinds: Vec<ColumnWidth> = self.specs.iter().map(|spec| spec.width).collect();
+        craft_behavior::grid::even_out(&kinds, &mut self.content);
     }
 
-    /// Whether some column takes the width of its widest cell.
+    /// Whether some column takes its width from its cells (`Content` or `Even`).
     pub(super) fn has_content_columns(&self) -> bool {
-        self.specs.iter().any(|spec| matches!(spec.width, ColumnWidth::Content))
+        self.specs.iter().any(|spec| spec.width.from_cells())
     }
 
-    /// The `Content` columns with their keys, in display order.
+    /// The `Content` and `Even` columns with their keys, in display order.
     pub(super) fn content_columns(&self) -> impl Iterator<Item = (usize, &ColumnKey)> + '_ {
-        self.specs.iter().enumerate().filter(|(_, spec)| matches!(spec.width, ColumnWidth::Content)).map(|(at, spec)| (at, &spec.key))
+        self.specs.iter().enumerate().filter(|(_, spec)| spec.width.from_cells()).map(|(at, spec)| (at, &spec.key))
     }
 
-    /// The columns whose widest cell the items' measure records, `Content` and `Fill`, with their keys, in display order.
+    /// The columns whose widest cell the items' measure records, `Content`, `Even` and `Fill`, with their keys, in
+    /// display order.
     pub(super) fn measured_columns(&self) -> impl Iterator<Item = (usize, &ColumnKey)> + '_ {
         self.specs
             .iter()
             .enumerate()
-            .filter(|(_, spec)| matches!(spec.width, ColumnWidth::Content | ColumnWidth::Fill { .. }))
+            .filter(|(_, spec)| spec.width.from_cells() || matches!(spec.width, ColumnWidth::Fill { .. }))
             .map(|(at, spec)| (at, &spec.key))
     }
 
@@ -364,7 +367,7 @@ impl Header {
             .zip(&self.content)
             .map(|(spec, wide)| match self.width_of(spec) {
                 ColumnWidth::Fixed(width) => width,
-                ColumnWidth::Content => wide.max(self.min),
+                ColumnWidth::Content | ColumnWidth::Even => wide.max(self.min),
                 _ => self.min,
             })
             .sum();
@@ -383,7 +386,7 @@ impl Header {
             .map(|(spec, wide)| match self.width_of(spec) {
                 ColumnWidth::Fixed(width) => width,
                 ColumnWidth::Content if spec.max_share.is_none() => wide.max(self.min),
-                ColumnWidth::Fill { .. } => wide.max(self.min),
+                ColumnWidth::Even | ColumnWidth::Fill { .. } => wide.max(self.min),
                 _ => self.min,
             })
             .sum();
