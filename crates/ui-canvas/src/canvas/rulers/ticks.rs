@@ -134,12 +134,9 @@ fn centimetre_step(points_per_cm: f64) -> (f64, u32) {
     (step, if step > 1.0 { 2 } else { 4 })
 }
 
-/// The ticks of one ruler over `values` (ruler units from the zero point): the one tick rule of every ruler, so a
-/// text ruler or a page view's ruler shows the same ticks as the canvas's. One labelled step beyond each end is
-/// included, since a label starts right of its tick. `zoom` is screen points per document unit along the axis, as
-/// [`RulerUnits::step`] takes it. Empty when the units are unusable or the span would need more than 20,000 ticks.
-pub fn ticks(units: &RulerUnits, rule: TickRule<'_>, zoom: f64, values: RangeInclusive<f64>) -> Vec<RulerTick> {
-    let (step, subdivisions) = match rule {
+/// The labelled step in ruler units and its subdivisions that `rule` gives at `zoom` screen points per document unit.
+fn labelled_step(units: &RulerUnits, rule: TickRule<'_>, zoom: f64) -> (f64, u32) {
+    match rule {
         TickRule::Metric => units.step(zoom, LABEL_STEP_MIN),
         TickRule::Centimetres => centimetre_step(zoom / units.per_doc),
         TickRule::Inches(finest) => inch_step(zoom / units.per_doc, finest),
@@ -147,7 +144,35 @@ pub fn ticks(units: &RulerUnits, rule: TickRule<'_>, zoom: f64, values: RangeInc
             let (tick, label) = ladder.steps(zoom / units.per_doc);
             (label as f64, u32::try_from(label / tick).unwrap_or(1))
         }
-    };
+    }
+}
+
+/// The distance between two neighbouring ticks that [`ticks`] gives for `rule` at `zoom` (screen points per document
+/// unit along the axis), in ruler units: the finest step a ruler drawn with that rule shows, which Shift snaps to. Not
+/// finite or not positive when the units are unusable.
+pub fn minor_step(units: &RulerUnits, rule: TickRule<'_>, zoom: f64) -> f64 {
+    let (step, subdivisions) = labelled_step(units, rule, zoom);
+    step / f64::from(subdivisions)
+}
+
+/// `position` (document units) moved to the nearest tick that [`ticks`] gives for `rule` at `zoom`, counting from
+/// `zero` (document units): the nearest multiple of [`minor_step`] from the zero point. `position` unchanged when the
+/// units are unusable.
+pub fn snap_to_minor_tick(units: &RulerUnits, rule: TickRule<'_>, position: f64, zero: f64, zoom: f64) -> f64 {
+    let minor = minor_step(units, rule, zoom);
+    if !(minor.is_finite() && minor > 0.0 && units.per_doc > 0.0) {
+        return position;
+    }
+    let along = units.distance(position, zero);
+    zero + (along / minor).round() * minor / units.per_doc
+}
+
+/// The ticks of one ruler over `values` (ruler units from the zero point): the one tick rule of every ruler, so a
+/// text ruler or a page view's ruler shows the same ticks as the canvas's. One labelled step beyond each end is
+/// included, since a label starts right of its tick. `zoom` is screen points per document unit along the axis, as
+/// [`RulerUnits::step`] takes it. Empty when the units are unusable or the span would need more than 20,000 ticks.
+pub fn ticks(units: &RulerUnits, rule: TickRule<'_>, zoom: f64, values: RangeInclusive<f64>) -> Vec<RulerTick> {
+    let (step, subdivisions) = labelled_step(units, rule, zoom);
     let minor = step / f64::from(subdivisions);
     if !(minor.is_finite() && minor > 0.0 && units.per_doc.is_finite() && units.per_doc > 0.0) {
         return Vec::new();

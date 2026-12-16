@@ -5,7 +5,7 @@
 //! control reads it with [`canvas_space`]; the canvas's tool reads it with `ToolContext::space`, handed over by
 //! `CanvasOutput::space`.
 
-use super::{CoveredEdges, EaseToken, PasteboardColor};
+use super::{CoveredEdges, EaseToken, PasteboardColor, TickRule};
 use crate::contract::{Component, Cx, Pointer as _};
 use crate::primitives::PaintSlot;
 use crate::runtime::env::{AppValues, EnvValue, EnvView, UnitKind, Units};
@@ -626,6 +626,10 @@ pub struct RulerText {
     pub units: RulerUnits,
     /// What the unit counts, which gives its spelling and default decimals.
     pub kind: UnitKind,
+    /// The tick rule the canvas's rulers draw this axis with, and whose ticks Shift snaps a guide or the zero point
+    /// to: [`TickRule::Metric`] (the units' own table) unless the host picks another with
+    /// [`with_tick_rule`](Self::with_tick_rule).
+    pub rule: TickRule<'static>,
 }
 
 impl PartialEq for RulerText {
@@ -635,14 +639,34 @@ impl PartialEq for RulerText {
             (Ticks::Custom(a), Ticks::Custom(b)) => std::ptr::fn_addr_eq(a, b),
             _ => false,
         };
-        self.kind == other.kind && self.units.per_doc == other.units.per_doc && same_ticks && self.units.labels == other.units.labels
+        self.kind == other.kind
+            && self.units.per_doc == other.units.per_doc
+            && same_ticks
+            && self.units.labels == other.units.labels
+            && self.rule == other.rule
     }
 }
 
 impl RulerText {
-    /// Ruler `units` written as `kind`.
+    /// Ruler `units` written as `kind`, drawn with [`TickRule::Metric`].
     pub const fn new(units: RulerUnits, kind: UnitKind) -> Self {
-        Self { units, kind }
+        Self { units, kind, rule: TickRule::Metric }
+    }
+
+    /// These units drawn with `rule` on the canvas's rulers, Shift snapping to its ticks. The host picks the rule
+    /// with the unit, so each unit can have its own: [`TickRule::of_unit`], inches in [`INCH_EIGHTHS`](super::INCH_EIGHTHS),
+    /// or [`TickRule::Metric`] over a host's [`Ticks::Custom`] table for a density no other rule gives.
+    #[must_use]
+    pub const fn with_tick_rule(mut self, rule: TickRule<'static>) -> Self {
+        self.rule = rule;
+        self
+    }
+
+    /// `position` (document units) moved to the nearest tick the canvas's rulers draw for these units with their
+    /// [`rule`](Self::rule), counting from `zero`, at `zoom` screen points per document unit along the axis: Shift's
+    /// snap of a guide and of the zero point ([`snap_to_minor_tick`](super::snap_to_minor_tick)).
+    pub fn snap_to_tick(&self, position: f64, zero: f64, zoom: f64) -> f64 {
+        super::snap_to_minor_tick(&self.units, self.rule, position, zero, zoom)
     }
 
     /// The distance of `position` (document units) from `zero`, with the unit and between the least and most digits

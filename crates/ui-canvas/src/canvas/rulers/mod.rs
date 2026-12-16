@@ -6,7 +6,9 @@
 pub(crate) mod stories;
 mod ticks;
 
-pub use ticks::{CENTIMETRE_LABEL_STEP_MIN, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, RulerTick, StepLadder, TickRule};
+pub use ticks::{
+    CENTIMETRE_LABEL_STEP_MIN, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, RulerTick, StepLadder, TickRule, minor_step, snap_to_minor_tick,
+};
 
 use super::words::CanvasWords;
 use super::{CanvasRulers, CanvasSpace, GuideDrag, RulerText, Snap, context_menu, readout};
@@ -521,10 +523,7 @@ impl<'a> Rulers<'a> {
         let rulers = self.counted(space);
         let snap = self.snap.as_ref();
         let (x, y) = if mods.shift {
-            (
-                rulers.x.units.snap_to_tick(doc.x, zero.x, space.view.zoom_x(), LABEL_STEP_MIN),
-                rulers.y.units.snap_to_tick(doc.y, zero.y, space.view.zoom, LABEL_STEP_MIN),
-            )
+            (rulers.x.snap_to_tick(doc.x, zero.x, space.view.zoom_x()), rulers.y.snap_to_tick(doc.y, zero.y, space.view.zoom))
         } else if let Some(snap) = snap {
             (snap.apply(Axis::Y, doc.x, mods), snap.apply(Axis::X, doc.y, mods))
         } else {
@@ -555,7 +554,7 @@ impl<'a> Rulers<'a> {
                     Axis::X => (zero.y, space.view.zoom),
                     _ => (zero.x, space.view.zoom_x()),
                 };
-                text.units.snap_to_tick(across, origin, zoom, LABEL_STEP_MIN)
+                text.snap_to_tick(across, origin, zoom)
             } else {
                 across
             }
@@ -581,7 +580,7 @@ impl<'a> Rulers<'a> {
         let (a, b) = if vertical { (strip.left_top(), strip.left_bottom()) } else { (strip.left_top(), strip.right_top()) };
         let (v0, v1) = (value_at(a), value_at(b));
         let zoom = if vertical { level.zoom } else { level.zoom_x() };
-        ticks::ticks(units, TickRule::Metric, zoom, v0.min(v1)..=v0.max(v1)).into_iter().map(|tick| (tick, screen_at(tick.value))).collect()
+        ticks::ticks(units, text.rule, zoom, v0.min(v1)..=v0.max(v1)).into_iter().map(|tick| (tick, screen_at(tick.value))).collect()
     }
 }
 

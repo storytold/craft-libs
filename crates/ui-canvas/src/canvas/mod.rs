@@ -90,7 +90,7 @@ pub(crate) mod rulers;
 pub(crate) mod scrollbars;
 pub use rulers::{
     CENTIMETRE_LABEL_STEP_MIN, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, LockedZeroMark, RulerCommands, RulerMargins, RulerNumbers, RulerPart,
-    RulerStrip, RulerTick, Rulers, RulersOutput, StepLadder, TickRule,
+    RulerStrip, RulerTick, Rulers, RulersOutput, StepLadder, TickRule, minor_step, snap_to_minor_tick,
 };
 pub use scrollbars::{CanvasScrollbars, CanvasScrollbarsOutput, ShownBars};
 

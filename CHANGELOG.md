@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-canvas: the host picks the canvas ruler's tick rule, and Shift snaps to its ticks
+
+- New `RulerText::with_tick_rule` and the `RulerText::rule` field: the canvas's rulers draw an axis with the host's
+  `TickRule` instead of always `TickRule::Metric`, which stays the default, so existing rulers are unchanged. The host
+  sets the rule with each unit, so each unit can have its own (inches in eighths or sixteenths, for one).
+- Shift's snap of a guide dragged out of a ruler, of a guide moved, and of the zero point dragged out of the corner
+  follows the same rule: it lands on the nearest tick the ruler draws. New `minor_step` (the step between the ticks
+  `Rulers::ticks` gives for a rule and zoom), `snap_to_minor_tick` and `RulerText::snap_to_tick`, which share the
+  ticks' own step, so the snap and the drawing cannot drift apart. `RulerUnits::snap_to_tick` is unchanged
+  (storytold/photocraft#19584).
+
 ### craft-ui-canvas: a raster display that samples without filtering
 
 - New `RasterDisplay::unfiltered`, off by default, so existing displays are unchanged. With it on, a source picture's

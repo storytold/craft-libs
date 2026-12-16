@@ -10,8 +10,7 @@ pub use reading::GuideReading;
 
 use super::words::CanvasControlWords;
 use crate::canvas::{
-    CanvasSpace, Guide, GuideDrag, GuideKey, GuideLine, LABEL_STEP_MIN, NUDGE, NUDGE_FAR, Snap, canvas_snap, canvas_space, context_menu, readout,
-    ruler_guide,
+    CanvasSpace, Guide, GuideDrag, GuideKey, GuideLine, NUDGE, NUDGE_FAR, Snap, canvas_snap, canvas_space, context_menu, readout, ruler_guide,
 };
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Numeric, Outcome, PaintUi, PartsCx,
@@ -233,7 +232,7 @@ impl<'a> Guides<'a> {
         if mods.shift && snap.is_none_or(|snap| snap.options().on) {
             let zoom = place::zoom_across(&space.view, along);
             let (ruler, zero) = space.rulers().across(along);
-            ruler.units.snap_to_tick(position, zero, zoom, LABEL_STEP_MIN)
+            ruler.snap_to_tick(position, zero, zoom)
         } else if let Some(snap) = snap {
             snap.apply(along, position, mods)
         } else {

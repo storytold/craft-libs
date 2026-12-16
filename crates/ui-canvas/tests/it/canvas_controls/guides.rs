@@ -2,14 +2,18 @@
 
 use craft_behavior::geometry::{SnapKind, SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
-use craft_behavior::{Axis, CancelReason, CanvasView};
-use craft_ui::canvas::{CanvasTool, Guide, GuideKey, Snap, ToolAction, ToolContext, ToolPath, ToolPointer};
+use craft_behavior::{Axis, CancelReason, CanvasView, RulerUnits, Ticks};
+use craft_ui::canvas::{
+    Canvas, CanvasTool, Guide, GuideKey, INCH_SIXTEENTHS, RulerText, Rulers, Snap, TickRule, ToolAction, ToolContext, ToolPath, ToolPointer,
+    minor_step,
+};
 use craft_ui::canvas_controls::reading::{GuideReading, running};
 use craft_ui::canvas_controls::{CanvasControlWords, GuideReadout, Guides, Measure, SmartGuides, SmartLine};
 use craft_ui::contract::{Bind, BodyCx, Props as _, Show as _, ShowContainer as _};
 use craft_ui::primitives::{Draw, StrokeWidth};
+use craft_ui::runtime::env::UnitKind;
 use craft_ui::style::{DataColor, StyleColor};
-use craft_ui::testing::{ToolFixture, pointer, tool_fixture, trial};
+use craft_ui::testing::{Fixture, ToolFixture, pointer, tool_fixture, trial};
 use egui::{Id, Key, Modifiers, Pos2, Rect, Vec2, pos2, vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -834,4 +838,116 @@ fn a_marked_distance_end_gets_an_open_arrowhead_of_one_size_at_every_zoom() {
         assert!(upright.iter().all(|back| back.y > 0.0) && upright[0].x * upright[1].x < 0.0, "{upright:?}");
     }
     assert!(reach.iter().all(|r| *r > 2.0 && (r - reach[0]).abs() < 0.05), "one size in points at every zoom and scale: {reach:?}");
+}
+
+/// A press at `from` with Shift held, one move to `to` and the release there, as separate frames.
+fn shift_drag(fixture: &mut Fixture, from: Pos2, to: Pos2) {
+    fixture.hold(Modifiers::SHIFT);
+    for event in [pointer::moved(from), pointer::press(from), pointer::moved(to), pointer::release(to)] {
+        fixture.frame(vec![event]);
+    }
+    fixture.hold(Modifiers::NONE);
+    fixture.settle();
+}
+
+// A host that draws inches in sixteenths ([`RulerText::with_tick_rule`]) gets Shift's snap on that rule's ticks: a
+// guide dragged out of a ruler, a guide moved, and the zero point dragged out of the corner each land on a multiple of
+// the rule's minor step that a strip draws a tick at, and that no metric (tenths) tick reaches.
+#[trial]
+fn shift_snaps_guides_and_the_zero_point_to_the_ticks_of_the_hosts_tick_rule() {
+    let rule = TickRule::Inches(&INCH_SIXTEENTHS);
+    let text = RulerText::new(RulerUnits::new(1.0 / 72.0, Ticks::decimal(false)), UnitKind::Inches).with_tick_rule(rule);
+    // Deep enough in that an inch takes sixteenths.
+    let zoom = 2.0;
+    let guides: Shared<Vec<Guide>> = Rc::default();
+    let zero = Rc::new(RefCell::new(Point::ZERO));
+    let (shown, held) = (Rc::clone(&guides), Rc::clone(&zero));
+    let (view, content) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(Rect::NOTHING)));
+    let (seen_view, seen_content) = (Rc::clone(&view), Rc::clone(&content));
+    // Where the rulers report the guide a drag out of a strip places, to the host and to the body.
+    let reported = Rc::new(Cell::new(None));
+    let seen_reported = Rc::clone(&reported);
+    let snap = Snap::new(Arc::new(SnapTargets::new()), SnapOptions::default());
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let at = CanvasView::new(room, Point::new(f64::from(room.center().x), f64::from(room.center().y)), zoom);
+        let mut zero = held.borrow_mut();
+        let strips = Rulers::new("Rulers", Bind::bound(&mut *zero));
+        let id = tool_fixture::canvas_id("Document");
+        let canvas = Canvas::new("Document").id(id).view(at).snap(snap.clone()).with_rulers(Some(strips)).rulers(text, text);
+        let shown_canvas = canvas.show(ui, |ui, cx| {
+            seen_view.set(craft_ui::canvas::canvas_space(&cx.env).map(|space| space.view));
+            let _ = Guides::new("Guides", id, Bind::bound(&mut *shown.borrow_mut())).interactive(true).show_at(ui, cx.rect);
+        });
+        if let Some(rulers) = shown_canvas.output.rulers {
+            seen_content.set(rulers.content_rect());
+            if let Some(at) = rulers.guide.and_then(|guide| guide.at) {
+                seen_reported.set(Some(at));
+            }
+        }
+    });
+    fixture.room(Vec2::new(700.0, 500.0)).settle();
+    let (document, content) = (view.get().expect("the body has a canvas view"), content.get());
+    let screen = |x: f64, y: f64| document.to_screen(Point::new(x, y));
+
+    // The ticks the strips draw before the pointer comes in, whose marker would read as one: the top strip's at their
+    // x, the left strip's at their y.
+    let lines: Vec<Rect> = fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::LineSegment { points, .. } => Some(Rect::from_two_pos(points[0], points[1])),
+            _ => None,
+        })
+        .collect();
+    let top_ticks: Vec<f32> = lines
+        .iter()
+        .filter(|line| line.max.y <= content.min.y + 0.5 && line.width() < 0.5 && line.min.x >= content.min.x)
+        .map(|line| line.min.x)
+        .collect();
+    let left_ticks: Vec<f32> = lines
+        .iter()
+        .filter(|line| line.max.x <= content.min.x + 0.5 && line.height() < 0.5 && line.min.y >= content.min.y)
+        .map(|line| line.min.y)
+        .collect();
+    assert!(!top_ticks.is_empty() && !left_ticks.is_empty(), "both strips draw ticks");
+    let drawn = |ticks: &[f32], at: f32| ticks.iter().any(|tick| (tick - at).abs() <= 0.75);
+
+    let (minor, metric) = (minor_step(&text.units, rule, zoom), minor_step(&text.units, TickRule::Metric, zoom));
+    let whole = |value: f64| (value - value.round()).abs() < 1e-3;
+    // `position` in document pixels from the zero point lies on the rule's ticks and off the metric ones.
+    let on_the_rule = |position: f64| {
+        let inches = text.units.distance(position, 0.0);
+        whole(inches / minor) && !whole(inches / metric)
+    };
+
+    // A guide dragged out of the top ruler: where the rulers report it and where the guides place it.
+    shift_drag(&mut fixture, pos2(screen(300.0, 0.0).x, content.min.y - 4.0), screen(300.0, 301.0));
+    let report = reported.get();
+    assert!(
+        report.is_some_and(|y| on_the_rule(y) && drawn(&left_ticks, screen(0.0, y).y)),
+        "the rulers report a Shift drag out on a drawn tick of the rule: {report:?}"
+    );
+    let out: Vec<f64> = guides.borrow().iter().map(|guide| guide.position).collect();
+    assert!(
+        matches!(out.as_slice(), [y] if on_the_rule(*y) && drawn(&left_ticks, screen(0.0, *y).y)),
+        "a Shift drag out of the ruler lands on a drawn tick of the rule ({minor} in), off the metric {metric} in: {out:?} over {left_ticks:?}"
+    );
+
+    // The same guide moved.
+    let from = out[0];
+    shift_drag(&mut fixture, screen(300.0, from), screen(300.0, 330.0));
+    let moved: Vec<f64> = guides.borrow().iter().map(|guide| guide.position).collect();
+    assert!(
+        matches!(moved.as_slice(), [y] if *y != from && on_the_rule(*y) && drawn(&left_ticks, screen(0.0, *y).y)),
+        "a Shift move of a guide lands on a drawn tick of the rule: {moved:?}"
+    );
+
+    // The zero point dragged out of the corner.
+    shift_drag(&mut fixture, content.min - Vec2::splat(4.0), screen(283.0, 283.0));
+    let landed = *zero.borrow();
+    assert!(
+        on_the_rule(landed.x) && on_the_rule(landed.y) && drawn(&top_ticks, screen(landed.x, 0.0).x) && drawn(&left_ticks, screen(0.0, landed.y).y),
+        "a Shift drag of the zero point lands on drawn ticks of the rule: {landed:?}"
+    );
 }
