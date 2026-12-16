@@ -11,9 +11,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   tag, the extensible sub-format GUID, channels, rate, container bits, the data offset, the declared data length and
   the data the file actually holds, and whether the file is integer PCM: tag 1, or `WAVE_FORMAT_EXTENSIBLE` with the
   whole PCM sub-format GUID (`wav_range::SUBTYPE_PCM`), not only its first two bytes.
-- Chunks are padded to even sizes. A `fmt ` chunk shorter than 16 bytes or running past the end of the file is a
-  truncation error, as are `data` before any `fmt `, a zero channel count, rate or sample size, and no `data` within
-  `wav_range::MAX_HEADER_CHUNKS` (4096) chunks. RF64 and RIFX are refused; `WavRange` still reads RF64.
+- Chunks are padded to even sizes. Malformed input is an `AudioError::Malformed`: a `fmt ` chunk shorter than 16 bytes
+  or running past the end of the file (reported as truncated), `data` before any `fmt `, a zero channel count, rate or
+  sample size, and no `data` within `wav_range::MAX_HEADER_CHUNKS` (4096) chunks. RF64 and RIFX are refused;
+  `WavRange` still reads RF64.
 - `WavHeader::frames()` and `frame_bytes()` are `None` for block-compressed formats such as ADPCM, whose frame count
   the header alone does not give; integer PCM and float (tag 3, or extensible with `SUBTYPE_IEEE_FLOAT`) have them.
   When `fmt ` repeats, these follow the last one, while `integer_pcm` holds only if every one was integer PCM.

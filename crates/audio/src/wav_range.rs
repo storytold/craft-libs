@@ -226,9 +226,9 @@ impl WavHeader {
 ///
 /// Accepts any format tag and reports [`WavHeader::integer_pcm`]; the caller decides what it
 /// plays. RF64 and RIFX are refused (use [`WavRange`] for RF64). Chunks are padded to even sizes.
-/// A `fmt ` chunk shorter than 16 bytes or running past the end of the source is a truncation
-/// error; `data` before any `fmt `, a zero channel count, rate or sample size, and no `data` within
-/// [`MAX_HEADER_CHUNKS`] chunks are errors too. A `data` chunk running past the end is reported,
+/// Malformed input is an [`AudioError::Malformed`]: a `fmt ` chunk shorter than 16 bytes or
+/// running past the end of the source (reported as truncated), `data` before any `fmt `, a zero
+/// channel count, rate or sample size, and no `data` within [`MAX_HEADER_CHUNKS`] chunks. A `data` chunk running past the end is reported,
 /// not refused: compare [`WavHeader::data_in_file`] with [`WavHeader::data_len`].
 pub fn probe_header<S: ByteSource + ?Sized>(source: &S) -> Result<WavHeader> {
     probe_header_with(source, ProbeOptions::default())
