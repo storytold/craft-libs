@@ -1,8 +1,14 @@
 //! Ask the OS which interface would carry a new connection. Do not send a probe to the scanner.
 use std::net::SocketAddr;
 
+// Only expose browsing where both a route lookup and TCP interface binding are available.
+pub(super) type Lookup = fn(SocketAddr) -> Option<u32>;
 #[cfg(any(target_os = "linux", target_os = "android"))]
-pub(super) use linux::output;
+pub(super) const LOOKUP: Option<Lookup> = Some(linux::output);
+#[cfg(target_os = "macos")]
+pub(super) const LOOKUP: Option<Lookup> = Some(output);
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+pub(super) const LOOKUP: Option<Lookup> = None;
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod linux {
@@ -124,7 +130,7 @@ mod linux {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
+#[cfg(target_os = "macos")]
 pub(super) fn output(address: SocketAddr) -> Option<u32> {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
@@ -159,7 +165,7 @@ pub(super) fn output(address: SocketAddr) -> Option<u32> {
     nix::net::if_::if_nametoindex(route_name(std::str::from_utf8(&result.stdout).ok()?)?).ok()
 }
 
-#[cfg(any(test, target_os = "macos", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
+#[cfg(any(test, target_os = "macos"))]
 fn route_name(reply: &str) -> Option<&str> {
     let mut names = reply.lines().filter_map(|line| line.trim().strip_prefix("interface:").map(str::trim));
     let name = names.next()?;
@@ -181,17 +187,4 @@ fn route_selection_rejects_unreadable_or_indirect_bsd_routes() {
     assert_eq!(route_name(" interface: en0\n flags: <UP,GATEWAY>"), None);
     assert_eq!(route_name(" interface: en0\n interface: tun0\n flags: <UP>"), None);
     assert_eq!(route_name(" interface: en0"), None);
-}
-
-#[cfg(not(any(
-    target_os = "linux",
-    target_os = "android",
-    target_os = "macos",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "dragonfly"
-)))]
-pub(super) fn output(_: SocketAddr) -> Option<u32> {
-    None
 }

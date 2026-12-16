@@ -4298,6 +4298,7 @@ dependencies = [
  "nix 0.31.3",
  "roxmltree 0.21.2",
  "rustix 1.1.6",
+ "socket2",
  "tempfile",
  "ureq",
  "url",

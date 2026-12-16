@@ -30,17 +30,8 @@ pub(super) fn record(sent: &mut Sent, posted: Posted, full: bool) {
     }
 }
 
-/// Whether this system's transport can tell each reply's receiving link and destination, which the on-link check of
-/// RFC 6762 §11 needs. Where it cannot, discovery is not offered.
-pub(super) const CHECKS_ON_LINK: bool = cfg!(any(
-    target_os = "linux",
-    target_os = "android",
-    target_vendor = "apple",
-    target_os = "netbsd",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "dragonfly"
-));
+/// A checked reply is useful only if the outgoing socket can also enforce its link.
+pub(super) const CHECKS_ON_LINK: bool = super::route::LOOKUP.is_some();
 
 /// No links are read where no transport can check replies.
 #[cfg(not(any(

@@ -136,6 +136,7 @@ pub(crate) struct Escl {
     pub(crate) version: Arc<str>,
     /// The service's base address; `None` for capabilities parsed on their own, which any service may use.
     pub(crate) service: Option<Arc<str>>,
+    pub(crate) peer: Option<std::net::SocketAddr>,
 }
 
 /// The square resolutions `first, first + stride, …, last` that both axes of an eSCL range allow.
@@ -232,7 +233,7 @@ impl Profile {
 #[derive(Eq, PartialEq, Hash)]
 enum Route<'a> {
     Native,
-    Service(&'a str),
+    Service(&'a str, Option<std::net::SocketAddr>),
     Reply(*const Escl),
 }
 
@@ -240,7 +241,7 @@ impl Profile {
     fn route(&self) -> Route<'_> {
         match &self.escl {
             None => Route::Native,
-            Some(e) => e.service.as_deref().map_or_else(|| Route::Reply(Arc::as_ptr(e)), Route::Service),
+            Some(e) => e.service.as_deref().map_or_else(|| Route::Reply(Arc::as_ptr(e)), |service| Route::Service(service, e.peer)),
         }
     }
 }
@@ -431,11 +432,16 @@ impl Capabilities {
     }
 
     /// Mark every eSCL profile as advertised by the service at `service`, so a ticket for that service uses only them.
-    pub(crate) fn served_by(mut self, service: &str) -> Self {
+    #[cfg(test)]
+    pub(crate) fn served_by(self, service: &str) -> Self {
+        self.served_by_peer(service, None)
+    }
+
+    pub(crate) fn served_by_peer(mut self, service: &str, peer: Option<std::net::SocketAddr>) -> Self {
         let service: Arc<str> = service.into();
         for p in &mut self.profiles {
             if let Some(escl) = &p.escl {
-                p.escl = Some(Arc::new(Escl { version: escl.version.clone(), service: Some(service.clone()) }));
+                p.escl = Some(Arc::new(Escl { version: escl.version.clone(), service: Some(service.clone()), peer }));
             }
         }
         self
@@ -455,7 +461,7 @@ impl Capabilities {
             })
             .ok_or("The scanner did not report a protocol version.")?
             .into();
-        let escl = Arc::new(Escl { version, service: None });
+        let escl = Arc::new(Escl { version, service: None, peer: None });
         let named: std::collections::BTreeMap<_, _> = root
             .descendants()
             .filter(|n| scan_node(*n, "SettingProfile"))
@@ -751,6 +757,19 @@ impl Capabilities {
     #[cfg(test)]
     pub(crate) fn ticket(&self, s: Settings) -> Result<String, ScanError> {
         self.ticket_where(s, |_| true)
+    }
+
+    /// A merged capability set cannot authorize a choice between different scanners behind one URL.
+    pub(crate) fn peer_for(&self, service: &str) -> Result<Option<std::net::SocketAddr>, ScanError> {
+        let mut peers = self.profiles.iter().filter_map(|p| p.escl.as_ref()).filter(|e| e.service.as_deref() == Some(service)).filter_map(|e| e.peer);
+        let peer = peers.next();
+        if peers.any(|other| Some(other) != peer) {
+            return Err(ScanError::new(
+                ErrorKind::Address,
+                "Different scanners supplied these settings. Refresh the scanner and confirm the settings again.",
+            ));
+        }
+        Ok(peer)
     }
 
     /// The eSCL ticket for `s` to send to the service at `service`, from its own profiles only: a merged set may hold

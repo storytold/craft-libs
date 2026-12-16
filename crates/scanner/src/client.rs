@@ -1,3 +1,6 @@
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+mod bound;
+
 use std::io::Read;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -9,7 +12,7 @@ use ureq::unversioned::transport::{ConnectionDetails, Connector, DefaultConnecto
 use ureq::{Agent, config::Config, http::Uri};
 use url::Url;
 
-use crate::{Capabilities, Deskew, ErrorKind, ScanError, Settings, Source, guard};
+use crate::{Capabilities, Deskew, DeviceCheck, ErrorKind, ScanError, Settings, Source, guard};
 
 pub(crate) const XML_LIMIT: u64 = 2 * 1024 * 1024;
 const PDF_LIMIT: u64 = 128 * 1024 * 1024;
@@ -26,8 +29,9 @@ const STATUS_READ: Duration = Duration::from_secs(2);
 struct Edge {
     deadline: std::sync::Arc<std::sync::Mutex<Option<Instant>>>,
     destination: Option<crate::discovery::Destination>,
-    // A discovered hostname keeps its first connected peer across capabilities and jobs.
-    // An explicit address gets an independent peer for each acquisition, including any glass retry.
+    // A new job uses a fresh agent. Without an opened connection its POST could not be sent.
+    opened: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    // Capability reads also pin explicit addresses so the confirmed scanner receives the job.
     peer: std::sync::Arc<std::sync::OnceLock<std::net::SocketAddr>>,
 }
 
@@ -99,6 +103,25 @@ struct EdgeConnector {
     edge: Edge,
 }
 
+impl EdgeConnector {
+    fn bound(
+        details: &ConnectionDetails,
+        destination: crate::discovery::Destination,
+        addr: std::net::SocketAddr,
+    ) -> Result<Option<Box<dyn Transport>>, ureq::Error> {
+        #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+        {
+            let (crate::discovery::Destination::Address(link, _) | crate::discovery::Destination::Link(link)) = destination;
+            bound::connect(details, addr, link)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+        {
+            let _ = (details, destination, addr);
+            Err(ureq::Error::ConnectionFailed)
+        }
+    }
+}
+
 impl Connector<()> for EdgeConnector {
     type Out = Box<dyn Transport>;
 
@@ -106,35 +129,43 @@ impl Connector<()> for EdgeConnector {
         let edge = *self.edge.deadline.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         // Try addresses individually even on the initial POST so we know which peer accepted it.
         let edge = edge.unwrap_or_else(|| Instant::now() + Duration::from_secs(5));
-        connect_before(&details.addrs, details.timeout, edge, Instant::now, |addr, start, timeout| {
-            // Check the actual socket candidate, including numeric URLs and reconnections to a pinned peer.
-            if self.edge.peer.get().is_some_and(|peer| *peer != addr) || self.edge.destination.is_some_and(|destination| !destination.verified(addr))
-            {
-                return Err(ureq::Error::ConnectionFailed);
-            }
-            // Charge route verification to this attempt before starting TCP.
-            let timeout =
-                if self.edge.destination.is_some() { cap_connect_at(timeout, Some(start + *timeout.after), Instant::now())? } else { timeout };
-            let mut addrs = details.resolver.empty();
-            addrs.push(addr);
-            let details = ConnectionDetails {
-                uri: details.uri,
-                addrs,
-                config: details.config,
-                request_level: details.request_level,
-                resolver: details.resolver,
-                now: ureq::unversioned::transport::time::Instant::Exact(start),
-                timeout,
-                current_time: details.current_time.clone(),
-                run_connector: details.run_connector.clone(),
-                register_shutdown: details.register_shutdown.clone(),
-            };
-            let stream = self.inner.connect(&details, chained)?;
-            if stream.is_some() && *self.edge.peer.get_or_init(|| addr) != addr {
-                return Err(ureq::Error::ConnectionFailed);
-            }
-            Ok(stream)
-        })
+        connect_before(
+            &details.addrs,
+            details.timeout,
+            edge,
+            Instant::now,
+            |addr| {
+                self.edge.peer.get().is_none_or(|peer| *peer == addr) && self.edge.destination.is_none_or(|destination| destination.verified(addr))
+            },
+            |addr, start, timeout| {
+                let mut addrs = details.resolver.empty();
+                addrs.push(addr);
+                let details = ConnectionDetails {
+                    uri: details.uri,
+                    addrs,
+                    config: details.config,
+                    request_level: details.request_level,
+                    resolver: details.resolver,
+                    now: ureq::unversioned::transport::time::Instant::Exact(start),
+                    timeout,
+                    current_time: details.current_time.clone(),
+                    run_connector: details.run_connector.clone(),
+                    register_shutdown: details.register_shutdown.clone(),
+                };
+                let stream = if let Some(destination) = self.edge.destination {
+                    Self::bound(&details, destination, addr)?
+                } else {
+                    self.inner.connect(&details, chained)?
+                };
+                if stream.is_some() {
+                    if *self.edge.peer.get_or_init(|| addr) != addr {
+                        return Err(ureq::Error::ConnectionFailed);
+                    }
+                    self.edge.opened.store(true, Ordering::Release);
+                }
+                Ok(stream)
+            },
+        )
     }
 }
 
@@ -145,14 +176,19 @@ fn connect_before<T>(
     timeout: NextTimeout,
     edge: Instant,
     now: impl Fn() -> Instant,
+    mut eligible: impl FnMut(std::net::SocketAddr) -> bool,
     mut connect: impl FnMut(std::net::SocketAddr, Instant, NextTimeout) -> Result<T, ureq::Error>,
 ) -> Result<T, ureq::Error> {
     use std::io::ErrorKind as Io;
     let end = if timeout.after.is_not_happening() { edge } else { now().checked_add(*timeout.after).unwrap_or(edge).min(edge) };
     let mut last = ureq::Error::ConnectionFailed;
     for (index, &address) in addresses.iter().enumerate() {
-        // TLS measures elapsed time from this attempt, whose budget already
-        // excludes the time spent on earlier addresses.
+        cap_connect_at(timeout, Some(end), now())?;
+        if !eligible(address) {
+            continue;
+        }
+        // Verification consumes the original deadline. TCP and TLS start their
+        // remaining budget at the same instant after that check.
         let start = now();
         let mut budget = cap_connect_at(timeout, Some(end), start)?;
         if index + 1 < addresses.len() {
@@ -281,14 +317,23 @@ pub struct Acquisition {
     /// The source the pages came from: for an automatic source, the feeder (one side or both) or the glass it
     /// turned to.
     pub source: Source,
+    check: Option<DeviceCheck>,
     /// What the transfer's status reads heard, kept however it ended, for the count check once every read is in.
     heard: Heard,
+}
+
+impl Acquisition {
+    /// The received documents are usable, but the scanner may still be busy.
+    /// Check independently before authorizing a new scan when this returns `Some`.
+    pub fn check_before_retry(&self) -> Option<&DeviceCheck> {
+        self.check.as_ref().filter(|check| check.required())
+    }
 }
 
 impl Default for Acquisition {
     /// Nothing scanned yet, from the glass.
     fn default() -> Self {
-        Self { documents: Vec::new(), warning: None, deskew: Deskew::default(), source: Source::Glass, heard: Heard::default() }
+        Self { documents: Vec::new(), warning: None, deskew: Deskew::default(), source: Source::Glass, check: None, heard: Heard::default() }
     }
 }
 
@@ -371,11 +416,8 @@ impl Scanner {
             .timeout_global(Some(Duration::from_secs(60)))
             .build();
         let edge = Edge { destination: crate::discovery::Destination::read(&base), ..Edge::default() };
-        let agent = if edge.destination.is_some() {
-            Agent::with_parts(config, EdgeConnector { inner: DefaultConnector::default(), edge: edge.clone() }, LanResolver { edge: edge.clone() })
-        } else {
-            Agent::with_parts(config, DefaultConnector::default(), LanResolver::default())
-        };
+        let agent =
+            Agent::with_parts(config, EdgeConnector { inner: DefaultConnector::default(), edge: edge.clone() }, LanResolver { edge: edge.clone() });
         Ok(Self { base, inspect_pdf: None, device: None, image_count: options.image_count, agent, edge })
     }
 
@@ -442,7 +484,14 @@ impl Scanner {
     }
 
     pub fn capabilities_with_timeout(&self, timeout: Duration) -> Result<Capabilities, ScanError> {
-        Ok(Capabilities::parse(&self.xml_with_timeout("ScannerCapabilities", timeout)?)?.served_by(self.base.as_str()))
+        let caps = Capabilities::parse(&self.xml_with_timeout("ScannerCapabilities", timeout)?)?;
+        let peer = self
+            .edge
+            .peer
+            .get()
+            .copied()
+            .ok_or_else(|| ScanError::new(ErrorKind::Address, "Could not identify the scanner that supplied these settings."))?;
+        Ok(caps.served_by_peer(self.base.as_str(), Some(peer)))
     }
 
     fn job_location(&self, location: &str) -> Result<JobLocation, ScanError> {
@@ -499,11 +548,15 @@ impl Scanner {
         self.acquire_inner(caps, settings, &cancelled, &progress, Some(&|n| progress(ScanEvent::ImagesScanned(n))), TransferLimits::default())
     }
 
-    // Each acquisition of a manual address starts with a fresh peer. Discovery may already
-    // have selected one during the capability query.
-    fn for_acquisition(&self) -> Self {
-        let edge = if self.edge.destination.is_some() { self.edge.independent_deadline() } else { Edge::default() };
-        self.with_edge(edge)
+    // An app can reconstruct the client after confirmation. Keep the capability peer
+    // in that case too, and refuse conflicting selections before reading status or submitting.
+    fn for_acquisition(&self, caps: &Capabilities) -> Result<Self, ScanError> {
+        if let Some(peer) = caps.peer_for(self.base.as_str())?
+            && *self.edge.peer.get_or_init(|| peer) != peer
+        {
+            return Err(ScanError::new(ErrorKind::Address, "The scanner changed. Refresh its capabilities and confirm the settings again."));
+        }
+        Ok(self.for_job())
     }
 
     // Status, feeder, glass and cleanup share the selected peer but have independent
@@ -559,7 +612,7 @@ impl Scanner {
         // out gives the lease back unused, a panic in `cancelled` included: the status read and the checks start no
         // job, so they start no rest.
         let mut lease = guard::lease(&self.device_key())?.before_sending();
-        let acquisition = self.for_acquisition();
+        let acquisition = self.for_acquisition(caps)?;
         let preflight = (|| {
             // A scan cancelled already reads no status: a fault the status reported would hide the cancel.
             if cancelled() {
@@ -588,6 +641,7 @@ impl Scanner {
         loop {
             let transfer = acquisition.for_job();
             let control = &transfer.for_job();
+            let check = DeviceCheck::pending();
             let mut create = |ticket: &str, feeder: bool| {
                 std::thread::scope(|scope| {
                     let (finished, stop) = mpsc::channel::<()>();
@@ -601,18 +655,18 @@ impl Scanner {
                         }
                     });
                     let result = if cancelled() {
+                        check.confirm_idle();
                         Err(ScanError::cancelled())
                     } else {
-                        // Only a POST can start a job and make the device need rest.
-                        lease.sent();
-                        transfer.create_job(ticket, feeder)
+                        lease.submitting(&check);
+                        transfer.create_job(ticket, feeder, &check)
                     };
                     drop(finished);
                     // The watchdog runs the app's cancel check, which can panic. A job the scanner confirmed is released
                     // before the panic goes on, as from every other way out once a job is held.
                     if let Err(panic) = watchdog.join() {
                         if let Ok(job) = &result {
-                            drop(HeldJob { scanner: control, endpoint: &job.endpoint, released: std::sync::OnceLock::new() });
+                            drop(HeldJob { scanner: control, check: &check, endpoint: &job.endpoint, released: std::sync::OnceLock::new() });
                         }
                         std::panic::resume_unwind(panic);
                     }
@@ -633,17 +687,18 @@ impl Scanner {
             let feeder = settings.source != Source::Glass;
             let job = match job {
                 Ok(job) => job,
-                Err(error) if error.kind() == ErrorKind::Cancelled => return Err(error),
+                Err(error) if error.kind() == ErrorKind::Cancelled => return Err(error.with_check(&check)),
                 Err(_) if cancelled() => {
                     return Err(ScanError::new(
                         ErrorKind::Cancelled,
                         "Scan cancelled before job creation could be confirmed. Check the scanner before retrying.",
-                    ));
+                    )
+                    .with_check(&check));
                 }
-                Err(error) => return Err(error),
+                Err(error) => return Err(error.with_check(&check)),
             };
             // From here the scanner holds a job: every way out releases it once, a panic in the app's callbacks included.
-            let held = HeldJob { scanner: control, endpoint: &job.endpoint, released: std::sync::OnceLock::new() };
+            let held = HeldJob { scanner: control, check: &check, endpoint: &job.endpoint, released: std::sync::OnceLock::new() };
             let release = || held.release();
             if cancelled() {
                 let message = if release() {
@@ -651,7 +706,7 @@ impl Scanner {
                 } else {
                     "Scan cancelled. Could not confirm the job was released. Check the scanner before retrying."
                 };
-                return Err(ScanError::new(ErrorKind::Cancelled, message));
+                return Err(ScanError::new(ErrorKind::Cancelled, message).with_check(&check));
             }
             progress(ScanEvent::Scanning);
             let mut output = Acquisition { deskew: Deskew::unavailable_for(feeder), source: settings.source, ..Acquisition::default() };
@@ -766,7 +821,10 @@ impl Scanner {
                 continue;
             }
             lease.finished(result.is_ok() && released);
-            return concluded(output, result, released, unsure);
+            if !released {
+                output.check = Some(check.clone());
+            }
+            return concluded(output, result, released, unsure).map_err(|error| error.with_check(&check));
         }
     }
 
@@ -786,13 +844,17 @@ impl Scanner {
         }
     }
 
-    fn create_job(&self, ticket: &str, feeder: bool) -> Result<JobLocation, ScanError> {
-        let res = self
-            .agent
-            .post(self.endpoint("ScanJobs")?.as_str())
-            .header("Content-Type", "text/xml; charset=utf-8")
-            .send(ticket.as_bytes())
-            .map_err(|e| format!("Could not confirm job creation: {e}. Check the scanner before retrying."))?;
+    fn create_job(&self, ticket: &str, feeder: bool, check: &DeviceCheck) -> Result<JobLocation, ScanError> {
+        let res =
+            self.agent.post(self.endpoint("ScanJobs")?.as_str()).header("Content-Type", "text/xml; charset=utf-8").send(ticket.as_bytes()).map_err(
+                |e| {
+                    if !self.edge.opened.load(Ordering::Acquire) {
+                        check.confirm_idle();
+                        return ScanError::new(reach_kind(&e), format!("Could not connect to the scanner: {e}"));
+                    }
+                    ScanError::from(format!("Could not confirm job creation: {e}. Check the scanner before retrying."))
+                },
+            )?;
         if res.status() != 201 {
             let status = res.status().as_u16();
             // A success other than 201 (202 Accepted, say) took the request without confirming a job: it may still
@@ -810,6 +872,7 @@ impl Scanner {
                     format!("Could not confirm job creation (HTTP {status}), so a job may have started. Check the scanner before retrying.").into()
                 );
             }
+            check.confirm_idle();
             return Err(self.explain(status, None, feeder));
         }
         let location =
@@ -822,6 +885,7 @@ impl Scanner {
 /// panic in the app's progress callback or PDF check does not leave the job on the scanner.
 struct HeldJob<'a> {
     scanner: &'a Scanner,
+    check: &'a DeviceCheck,
     endpoint: &'a Url,
     released: std::sync::OnceLock<bool>,
 }
@@ -829,7 +893,13 @@ struct HeldJob<'a> {
 impl HeldJob<'_> {
     /// Release the job, or give the result of the release already made.
     fn release(&self) -> bool {
-        *self.released.get_or_init(|| self.scanner.release(self.endpoint))
+        *self.released.get_or_init(|| {
+            let released = self.scanner.release(self.endpoint);
+            if released {
+                self.check.confirm_idle();
+            }
+            released
+        })
     }
 }
 
@@ -1686,6 +1756,51 @@ mod transfer_tests {
     }
 
     #[test]
+    fn candidate_specific_route_rejection_keeps_the_next_address_eligible() {
+        let peers = ["192.168.1.8:443".parse().unwrap(), "192.168.1.9:443".parse().unwrap()];
+        let start = Instant::now();
+        let mut attempted = Vec::new();
+        let result = connect_before(
+            &peers,
+            NextTimeout::default(),
+            start + Duration::from_secs(1),
+            || start,
+            |peer| peer == peers[1],
+            |peer, _, _| {
+                attempted.push(peer);
+                Ok(peer)
+            },
+        );
+        assert_eq!(result.unwrap(), peers[1]);
+        assert_eq!(attempted, [peers[1]]);
+        assert!(connect_before(&peers, NextTimeout::default(), start + Duration::from_secs(1), || start, |_| false, |_, _, _| Ok(())).is_err());
+    }
+
+    #[test]
+    fn verification_time_is_charged_once_to_the_tcp_and_tls_budget() {
+        let start = Instant::now();
+        let end = start + Duration::from_millis(100);
+        let clock = std::cell::Cell::new(start);
+        let peers = ["192.168.1.8:443".parse().unwrap()];
+        connect_before(
+            &peers,
+            NextTimeout::default(),
+            end,
+            || clock.get(),
+            |_| {
+                clock.set(start + Duration::from_millis(40));
+                true
+            },
+            |_, began, timeout| {
+                assert_eq!(began, clock.get());
+                assert_eq!(began + *timeout.after, end);
+                Ok(())
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn alternate_addresses_share_the_time_before_the_final_status_read() {
         let start = Instant::now();
         let addresses = [std::net::SocketAddr::from(([127, 0, 0, 1], 80)), std::net::SocketAddr::from(([127, 0, 0, 2], 80))];
@@ -1703,6 +1818,7 @@ mod transfer_tests {
                 timeout,
                 end,
                 || clock.get(),
+                |_| true,
                 |addr, attempt, budget| {
                     if addr == addresses[0] {
                         clock.set(end - left);
@@ -1730,7 +1846,7 @@ mod transfer_tests {
         assert!(!phase.expired(), "the phase was already settled, so the watchdog has nothing to stop");
     }
 
-    fn accept_request(listener: &TcpListener, path: &str) -> std::net::TcpStream {
+    pub(super) fn accept_request(listener: &TcpListener, path: &str) -> std::net::TcpStream {
         listener.set_nonblocking(true).unwrap();
         let end = Instant::now() + Duration::from_secs(5);
         loop {
@@ -1883,7 +1999,7 @@ mod transfer_tests {
             let scanner = Scanner::new(&format!("https://desk.local:8443/custom#{scope}")).unwrap();
             let manual = Scanner::new("https://desk.local:8443/custom").unwrap();
             assert_eq!(scanner.device_key(), manual.device_key());
-            for client in [&scanner, &scanner.for_acquisition(), &scanner.for_job()] {
+            for client in [&scanner, &scanner.for_job(), &scanner.for_job().for_job()] {
                 let resolver = LanResolver { edge: client.edge.clone() };
                 for blocked in [local, "[::1]:8443".parse().unwrap(), "[::ffff:127.0.0.1]:8443".parse().unwrap()] {
                     assert!(resolver.select(&[blocked]).is_err(), "{scope}: {blocked}");
@@ -1927,7 +2043,7 @@ mod transfer_tests {
                 write!(stream, "HTTP/1.1 {response}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
             }
         });
-        let job = transfer.create_job("", true).unwrap();
+        let job = transfer.create_job("", true, &DeviceCheck::pending()).unwrap();
         transfer.agent.clone().shutdown();
         assert_eq!(control.edge.peer.get(), Some(&peer));
         // Model a new lookup that would connect elsewhere. The control resolver must use the original socket.
@@ -1942,6 +2058,34 @@ mod transfer_tests {
         assert_eq!(&addresses[..], &[peer]);
         assert!(control.release(&job.endpoint));
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn capability_peer_survives_confirmation_and_client_recreation() {
+        for recreate in [false, true] {
+            let (scanner, settings, finish) = crate::tests::capability_fixture();
+            let url = format!("http://localhost:{}", scanner.base.port().unwrap());
+            let selected = Scanner::new(&url).unwrap();
+            LOOKUPS.set(0);
+            let caps = selected.capabilities().unwrap();
+            let confirmed = if recreate { Scanner::new(&url).unwrap() } else { selected };
+            let scan = confirmed.acquire(&caps, settings, || false, |_| {}).unwrap();
+            finish();
+            assert_eq!(scan.documents, [b"%PDF-scan"]);
+            assert_eq!(LOOKUPS.get(), 1, "submission resolved the confirmed scanner again");
+        }
+    }
+
+    #[test]
+    fn capability_peer_conflicts_require_reconfirmation() {
+        let scanner = Scanner::new("http://desk.local").unwrap();
+        let mut caps =
+            Capabilities::parse(&crate::tests::caps()).unwrap().served_by_peer(scanner.base.as_str(), Some("192.168.1.8:80".parse().unwrap()));
+        let other = "192.168.1.9:80".parse().unwrap();
+        scanner.edge.peer.set(other).unwrap();
+        assert!(scanner.for_acquisition(&caps).is_err_and(|e| e.kind() == ErrorKind::Address));
+        caps.include(&caps.clone().served_by_peer(scanner.base.as_str(), Some(other)));
+        assert!(caps.peer_for(scanner.base.as_str()).is_err());
     }
 
     #[test]

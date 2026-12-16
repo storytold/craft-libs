@@ -16,6 +16,9 @@ roxmltree = "0.21.2"
 ureq = { version = "3.5.0", default-features = false, features = ["rustls"] }
 url = "2.5.8"
 
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))'.dependencies]
+socket2 = { version = "0.6.5", features = ["all"] }
+
 [target.'cfg(windows)'.dependencies]
 # Scope the Windows scanner API to its calling apartment. Later releases exceed our Rust minimum.
 michiu_window = "=0.2.3"

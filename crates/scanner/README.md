@@ -12,13 +12,17 @@ only after the group is ready. Neither program ships with this crate.
   and lists them alongside installed scanners and printer queues. Advertised UUIDs apply only on the
   same link and host. Only an exact configured eSCL endpoint can join an installed scanner, and it does
   not bring other advertised addresses with it. Discovery excludes loopback routes. Browsing never
-  contacts a scan service. Windows has no multicast discovery here. On Windows, `browse` reports
-  `ErrorKind::Unsupported`. Use an installed scanner or pass a known local eSCL address to `Scanner::new`.
+  contacts a scan service. Multicast discovery requires both route lookup and interface binding.
+  It is available on Linux, Android and macOS. On other platforms, including iOS, BSD and Windows,
+  `browse` reports `ErrorKind::Unsupported`. Use an installed scanner where available or pass
+  a known local eSCL address to `Scanner::new`.
 - `Scanner`: an eSCL client. `capabilities` reads the scanner's sources, colour modes, resolutions and scan areas
   without starting a job; `acquire` and `acquire_with_progress` run one job with the caller's `Settings` and
   return the received PDFs. `ScannerOptions` carries a private CA certificate for an `https` address, and what a
-  model's finished-job image count counts (`ImageCount`), when the app knows it. Transfers, status reads
-  and cleanup use the peer that accepted the job, keeping the hostname for TLS.
+  model's finished-job image count counts (`ImageCount`), when the app knows it. The capabilities
+  retain the supplying peer through confirmation and acquisition, including when an app reconstructs
+  the client. If peers conflict, refresh capabilities and confirm the settings again. To select a
+  replacement scanner, start with a new client. The hostname remains available for TLS.
 - `windows_scan` and `linux_scan`: the same capabilities, settings and progress events for installed drivers.
   Windows uses the system scanner API. A driver available only through TWAIN is outside this crate.
   A Windows scanner stores the device ID. Inspection, preparation and acquisition each open it on the
@@ -47,14 +51,20 @@ milestone and admission exception await maintainer confirmation. No exception to
 
 - Routes using the same physical device ID through `with_device_id` share a lease and cooldown in this
   process. Other processes, including another instance of the same app, can still submit a scan.
+- Inspect `check_before_retry()` on both `Acquisition` and `ScanError`. A returned `DeviceCheck`
+  means the previous submission or release is unconfirmed. Keep the documents that arrived.
+  The same device key remains blocked after cooldown (`ErrorKind::CheckRequired`). Only after
+  independently verifying that the scanner is idle, call `DeviceCheck::confirm_idle()`. This
+  acknowledges that job only. It sends no request and does not shorten the cooldown. The check
+  lives in this process, so apps that restart must preserve their own recovery state.
 
 - Pass each discovered address intact from `Device::addresses` or `Device::services` to `Scanner::new`
   or `Scanner::with_options`. The local URL fragment identifies the receiving interface even on
   numeric addresses. Before connecting, the client checks the OS route for the destination. Both
-  IPv4 and IPv6 must use that interface exclusively. Linux and
-  Android query the kernel routing table. macOS and BSD use the system `/sbin/route` utility.
-  If the OS cannot identify one direct interface, the connection fails. Explicit addresses
-  remain available on platforms without a supported lookup.
+  IPv4 and IPv6 must use that interface exclusively. Linux and Android query the kernel routing table.
+  macOS uses the system `/sbin/route` utility. A rejected route leaves other eligible addresses
+  available within the original deadline. The TCP socket is bound to the checked interface before
+  connecting. No discovered connection can proceed without that binding.
 - For HTTPS, each screened address normally has a route using the certificate hostname. If the host
   advertises both a loopback address and a private address, discovery withholds the hostname and
   offers the private address only as a numeric route. The certificate must then cover that address.

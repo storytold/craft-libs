@@ -163,7 +163,7 @@ impl Destination {
     }
 
     pub(crate) fn verified(self, address: std::net::SocketAddr) -> bool {
-        self.exclusively_routed(address, &transport::subnets_by_link(), route::output)
+        route::LOOKUP.is_some_and(|lookup| self.exclusively_routed(address, &transport::subnets_by_link(), lookup))
     }
 
     fn exclusively_routed(self, address: std::net::SocketAddr, routes: &[Subnet], lookup: impl FnOnce(std::net::SocketAddr) -> Option<u32>) -> bool {
@@ -698,8 +698,8 @@ pub fn add_queues<'a>(mut devices: Vec<Device>, queues: impl IntoIterator<Item =
     devices
 }
 
-/// Why discovery is not offered where no transport can check that a reply came from the local link.
-const UNCHECKED: &str = "Scanner discovery is not supported on this system: it cannot check that replies come from the local network.";
+/// Discovery requires both a checked reply and an enforceable outgoing interface.
+const UNCHECKED: &str = "Scanner discovery is unavailable because this system cannot enforce the scanner’s network interface.";
 
 /// Whether a browse may run: only where replies can be checked as on-link (`checks_on_link`), which RFC 6762 §11
 /// asks of unicast replies. Elsewhere it is refused as unsupported, not run on trust in private source addresses.
@@ -708,7 +708,7 @@ fn on_link_checked(checks_on_link: bool) -> Result<(), crate::ScanError> {
 }
 
 /// Publish resolved devices as replies arrive, including details sent in separate datagrams.
-/// On Windows this returns [`crate::ErrorKind::Unsupported`]. Installed scanners and direct
+/// Without a checked and enforceable route this returns [`crate::ErrorKind::Unsupported`]. Installed scanners and direct
 /// eSCL addresses remain available without multicast discovery.
 pub fn browse(cancelled: impl Fn() -> bool, changed: impl FnMut(Vec<Device>)) -> Result<(), crate::ScanError> {
     on_link_checked(transport::CHECKS_ON_LINK)?;

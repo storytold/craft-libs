@@ -12,6 +12,8 @@ pub enum ErrorKind {
     Busy,
     /// The scanner is resting after a job that did not end cleanly; try again shortly.
     Resting,
+    /// A previous job may still be running. Inspect the scanner before retrying.
+    CheckRequired,
     /// The feeder holds no paper.
     FeederEmpty,
     /// The paper jammed.
@@ -33,17 +35,56 @@ pub enum ErrorKind {
     Other,
 }
 
+/// A single eSCL submission whose end could not be confirmed. Every copy identifies
+/// only this submission, so a late acknowledgement cannot clear a later job.
+#[derive(Clone, Debug)]
+pub struct DeviceCheck(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl DeviceCheck {
+    pub(crate) fn pending() -> Self {
+        Self(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)))
+    }
+
+    pub(crate) fn required(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Acknowledge an independent check that this scanner is idle. This sends no
+    /// request, never retries the job and does not shorten the normal cooldown.
+    pub fn confirm_idle(&self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+impl PartialEq for DeviceCheck {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for DeviceCheck {}
+
 /// A failed scanner operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ScanError {
     kind: ErrorKind,
     message: String,
+    check: Option<DeviceCheck>,
 }
 
 impl ScanError {
     pub(crate) fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
-        Self { kind, message: message.into() }
+        Self { kind, message: message.into(), check: None }
+    }
+
+    pub(crate) fn with_check(mut self, check: &DeviceCheck) -> Self {
+        self.check = check.required().then(|| check.clone());
+        self
+    }
+
+    /// If present, verify that the scanner is idle before attempting another job.
+    pub fn check_before_retry(&self) -> Option<&DeviceCheck> {
+        self.check.as_ref().filter(|check| check.required())
     }
 
     pub(crate) fn cancelled() -> Self {

@@ -14,7 +14,7 @@ fn fixture_scanner(listener: &TcpListener) -> Scanner {
     Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap().with_device_id(&format!("fixture-{id}"))
 }
 
-fn caps() -> String {
+pub(crate) fn caps() -> String {
     let mut result = String::from(
         r#"<s:ScannerCapabilities xmlns:s="http://schemas.hp.com/imaging/escl/2011/05/03" xmlns:p="http://www.pwg.org/schemas/2010/12/sm"><p:Version>2.62</p:Version><p:MakeAndModel>Office scanner</p:MakeAndModel>"#,
     );
@@ -255,6 +255,7 @@ fn cancelling_an_unconfirmed_creation_interrupts_the_single_post() {
     let (scanner, server) = serve_with_cancel(vec![Reply("POST", "/eSCL/ScanJobs", 201, "hold for cancel", Vec::new())], Some(stop.clone()));
     let error = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || stop.load(Ordering::Acquire), |_| {}).unwrap_err();
     assert!(error.message().contains("creation could be confirmed"), "{error}");
+    assert!(error.check_before_retry().is_some(), "cancelling an unanswered POST lost its recovery state");
     server.join().unwrap();
 }
 
@@ -421,6 +422,24 @@ fn both_sides_automatic_is_offered_only_with_a_glass_and_a_two_sided_feeder() {
     assert!(both.supports(Settings { source: Source::AutoDuplex, ..duplex() }));
     // Like the one-sided choice, it is decided before the scan and never sent to the scanner as is.
     assert!(both.ticket(Settings { source: Source::AutoDuplex, ..duplex() }).is_err());
+}
+
+pub(crate) fn capability_fixture() -> (Scanner, Settings, impl FnOnce()) {
+    let (scanner, server) = serve(vec![
+        Reply("GET", "/eSCL/ScannerCapabilities", 200, "", caps().into_bytes()),
+        create(),
+        Reply("GET", NEXT, 200, "", b"%PDF-scan".to_vec()),
+        Reply("GET", NEXT, 410, "", vec![]),
+        Reply(
+            "GET",
+            "/eSCL/ScannerStatus",
+            200,
+            "",
+            b"<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Completed</JobState></JobInfo></ScannerStatus>".to_vec(),
+        ),
+        Reply("DELETE", JOB, 204, "", vec![]),
+    ]);
+    (scanner, duplex(), move || server.join().unwrap())
 }
 
 #[test]
@@ -1514,7 +1533,8 @@ fn finding_which_offered_resolutions_both_sources_take_stops_within_its_budget()
     let mut caps = Capabilities { model: "Office scanner".into(), profiles: vec![profile(Source::Glass), profile(Source::Duplex)] };
     assert_eq!(caps.common_resolutions_within(Source::Duplex, Colour::Gray, 2), (vec![100], false), "the budget was renewed for each value");
     let mut other = caps.clone();
-    let network = std::sync::Arc::new(crate::capabilities::Escl { version: "2.62".into(), service: Some("http://192.168.1.20/eSCL/".into()) });
+    let network =
+        std::sync::Arc::new(crate::capabilities::Escl { version: "2.62".into(), service: Some("http://192.168.1.20/eSCL/".into()), peer: None });
     for p in &mut other.profiles {
         p.escl = Some(network.clone());
         p.resolutions = [600, 900].into();
@@ -1945,6 +1965,7 @@ fn an_accepted_feeder_job_that_finds_the_tray_empty_turns_an_automatic_scan_to_t
     ]);
     let empty = scanner.acquire(&caps, auto, || false, |_| {}).unwrap_err();
     assert_eq!(empty.kind(), ErrorKind::FeederEmpty, "{empty}");
+    assert!(empty.check_before_retry().is_some());
     server.join().unwrap();
 }
 
@@ -2178,10 +2199,14 @@ fn a_finished_job_whose_release_is_only_accepted_warns_and_rests_the_scanner() {
     let caps = Capabilities::parse(&caps()).unwrap();
     let scan = scanner.acquire(&caps, duplex(), || false, |_| {}).unwrap();
     assert_eq!(scan.documents, [b"%PDF-A"]);
+    let check = scan.check_before_retry().expect("unconfirmed release requires independent verification").clone();
     assert!(scan.warning.unwrap().contains("Could not confirm"));
     // The server fails on any request it was not scripted to expect, so a second job would show there too.
     let refused = scanner.acquire(&caps, duplex(), || false, |_| {}).unwrap_err();
     assert_eq!(refused.kind(), ErrorKind::Resting, "{refused}");
+    assert_eq!(refused.check_before_retry(), Some(&check));
+    check.confirm_idle();
+    assert!(refused.check_before_retry().is_none());
     server.join().unwrap();
 }
 

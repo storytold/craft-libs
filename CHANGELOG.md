@@ -798,12 +798,14 @@ Breaking (migrate as shown):
 - Move the reusable part of PdfCraft's scanner work (storytold/pdfcraft#9274) into a shared crate.
   Query capabilities before submitting a job. Acquire from a local eSCL address, an installed Windows
   scanner or a Linux SANE driver. Apps choose the scanner, confirm the scan and build the document.
-- Automatic network discovery requires a transport that can verify the receiving link and destination.
-  On Windows, use an installed scanner or a known local address. Automatic network discovery and
-  TWAIN are outside this extraction.
+- Linux, Android and macOS discovery checks the OS route and binds each TCP socket to the receiving
+  interface. Elsewhere use a known local address or an installed scanner where supported. TWAIN is
+  outside this extraction.
 - Retain completed transfers on cancellation and report partial results. Jobs sharing a device ID
   share a lease and cooldown within one process. A separate app can still submit a job.
-- Keep discovery routes scoped to their link and host. Use the accepting peer for eSCL job cleanup.
+- Keep discovery routes scoped to their link and host. Keep the capability peer through eSCL acquisition
+  and cleanup. Both documents and errors expose `check_before_retry()` when the job is unconfirmed.
+  The device stays reserved after cooldown until the caller independently checks and confirms it is idle.
   Report the source after an uncertain feeder check and preserve transfer counts and feeder faults.
 - Keep the device reserved during pending Linux cleanup. On Windows, retry completed files after a stop
   and tell the caller which temporary folder to check if cleanup is pending or fails.

@@ -25,6 +25,7 @@ struct Device {
     busy: bool,
     failures: u32,
     until: Option<Instant>,
+    check: Option<crate::DeviceCheck>,
 }
 
 #[derive(Default)]
@@ -35,6 +36,12 @@ impl Devices {
         let device = self.0.entry(key.to_owned()).or_default();
         if device.busy {
             return Err(ScanError::new(ErrorKind::Busy, "This scanner is already scanning. Wait for that scan to finish."));
+        }
+        if let Some(check) = device.check.as_ref().filter(|check| check.required()) {
+            let kind = if device.until.is_some_and(|until| now < until) { ErrorKind::Resting } else { ErrorKind::CheckRequired };
+            return Err(
+                ScanError::new(kind, "The previous scan may still be running. Check that the scanner is idle before retrying.").with_check(check)
+            );
         }
         if let Some(until) = device.until
             && now < until
@@ -158,6 +165,14 @@ impl Lease {
         self.clean = clean;
     }
 
+    /// Mark the attempt before POST so cancellation or unwinding cannot lose an uncertain job.
+    pub(crate) fn submitting(&mut self, check: &crate::DeviceCheck) {
+        self.sent();
+        if let Some(device) = devices().0.get_mut(&self.key) {
+            device.check = Some(check.clone());
+        }
+    }
+
     /// A job is being sent: from here the lease ends as a job does.
     pub(crate) fn sent(&mut self) {
         self.unused = false;
@@ -219,6 +234,26 @@ mod tests {
         kept.sort_unstable();
         assert_eq!(kept, ["b", "c"]);
         devices.begin("a", now).expect("a forgotten device takes a job as before");
+    }
+
+    #[test]
+    fn unconfirmed_job_requires_a_check_even_after_cooldown() {
+        let mut devices = Devices::default();
+        let now = Instant::now();
+        devices.begin("scanner", now).unwrap();
+        let first = crate::DeviceCheck::pending();
+        devices.0.get_mut("scanner").unwrap().check = Some(first.clone());
+        devices.end("scanner", false, now);
+        let later = now + MAX_REST;
+        let refused = devices.begin("scanner", later).unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::CheckRequired);
+        refused.check_before_retry().unwrap().confirm_idle();
+        devices.begin("scanner", later).unwrap();
+        let second = crate::DeviceCheck::pending();
+        devices.0.get_mut("scanner").unwrap().check = Some(second.clone());
+        devices.end("scanner", false, later);
+        first.confirm_idle();
+        assert_eq!(devices.begin("scanner", later + MAX_REST).unwrap_err().check_before_retry(), Some(&second));
     }
 
     #[test]

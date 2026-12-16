@@ -815,6 +815,14 @@ fn an_address_the_scanner_client_would_refuse_is_not_offered() {
     assert!(long.addresses.iter().any(|a| a.starts_with("https://192.168.1.9:8443/")), "{long:?}");
 }
 
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+#[test]
+fn discovery_without_socket_binding_keeps_only_manual_access() {
+    let result = browse(|| false, |_| panic!("published an unenforceable route"));
+    assert!(result.is_err_and(|e| e.kind() == crate::ErrorKind::Unsupported));
+    assert!(crate::Scanner::new("http://desk.local").is_ok());
+}
+
 #[test]
 fn a_browse_that_cannot_check_replies_are_on_link_is_refused_as_unsupported() {
     let refused = on_link_checked(false).expect_err("a browse that cannot check its replies ran");
@@ -1161,6 +1169,24 @@ fn each_screened_address_can_use_the_https_hostname() {
         assert!(!accepts(IpAddr::from([192, 168, 1, 10])));
     }
     assert_eq!(routes.len(), 2 * screened.len());
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn real_route_backend_identifies_a_direct_interface_without_sending_a_packet() {
+    let lookup = route::LOOKUP.expect("a supported desktop needs a route backend");
+    // Select another usable host number on a connected IPv4 network. No host
+    // need exist there: the kernel lookup never connects or sends a probe.
+    let links = transport::subnets_by_link();
+    let direct = links.iter().filter(|s| !s.address.is_loopback() && (1..=30).contains(&s.prefix)).any(|s| {
+        let network = u32::from(s.address) & (u32::MAX << (32 - s.prefix));
+        [1, 2]
+            .into_iter()
+            .map(|host| Ipv4Addr::from(network + host))
+            .filter(|ip| !links.iter().any(|local| local.address == *ip))
+            .any(|ip| lookup((ip, 443).into()) == Some(s.link))
+    });
+    assert!(direct, "no direct interface verified by the OS route backend");
 }
 
 #[test]
