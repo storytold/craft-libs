@@ -168,7 +168,9 @@ impl<'a> Xcf<'a> {
     /// the precision. Its transfer is an assumption for the effect mask, whose
     /// channel record has no independent transfer field. Logical decoded bytes are
     /// charged once before the first callback and never refunded after failure.
-    /// A callback may see a prefix: callers publishing atomically must stage it.
+    /// Raw tile extents are checked against the protected records before delivery.
+    /// Cancellation or compressed-data errors can still leave a partial result.
+    /// Callers publishing atomically must stage the callbacks.
     pub fn visit_effect_mask_tiles(
         &self,
         header: &EffectMaskHeader<'_>,

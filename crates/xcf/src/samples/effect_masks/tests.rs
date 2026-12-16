@@ -700,7 +700,7 @@ fn auxiliary_tiles_exclude_authenticated_effect_and_channel_spans_but_keep_adjac
 fn auxiliary_two_tile_stream_must_fit_before_the_effect_envelope() {
     // A linear image header still cannot establish an independent mask transfer.
     let mut file = W::new(22);
-    for word in [65, 1, 1, 100] {
+    for word in [66, 1, 1, 100] {
         file.u32(word);
     }
     file.prop(17, &[0]);
@@ -708,7 +708,7 @@ fn auxiliary_two_tile_stream_must_fit_before_the_effect_envelope() {
     for _ in 0..3 {
         file.ptr(0);
     }
-    let samples = std::array::from_fn::<_, 65, _>(|i| i as u8);
+    let samples = std::array::from_fn::<_, 66, _>(|i| i as u8);
     let start = file.out.len();
     file.out.extend(samples);
     let effect = file.out.len();
@@ -718,24 +718,26 @@ fn auxiliary_two_tile_stream_must_fit_before_the_effect_envelope() {
     file.end();
     let mask_slot = file.slot();
     file.patch(mask_slot, file.out.len());
-    file.u32(65);
+    file.u32(66);
     file.u32(1);
     file.string("");
     file.end();
     let hierarchy_slot = file.slot();
     file.patch(hierarchy_slot, file.out.len());
-    for word in [65, 1, 1] {
+    for word in [66, 1, 1] {
         file.u32(word);
     }
     let level_slot = file.slot();
     file.ptr(0);
     file.patch(level_slot, file.out.len());
-    file.u32(65);
+    file.u32(66);
     file.u32(1);
     let first = file.slot();
     let last = file.slot();
     file.ptr(0);
-    for shift in [0, 1] {
+    // The edge tile needs two bytes. Shift 1 leaves its pointer outside
+    // the envelope but its final sample inside. Shift 2 moves the pointer in.
+    for shift in [0, 1, 2] {
         file.patch(first, start + shift);
         file.patch(last, start + 64 + shift);
         let xcf = Xcf::parse(&file.out).unwrap();
@@ -753,8 +755,8 @@ fn auxiliary_two_tile_stream_must_fit_before_the_effect_envelope() {
             assert_eq!(info.precision.transfer, crate::samples::Transfer::Linear);
             assert!(info.transfer_is_assumed);
         } else {
-            assert!(result.is_err(), "the second pointer enters the effect");
-            assert!(delivered.is_empty(), "validate the pointer list before handing out its first tile");
+            assert!(result.is_err(), "the second tile enters the effect");
+            assert!(delivered.is_empty(), "validate raw extents before handing out its first tile");
         }
     }
 }
