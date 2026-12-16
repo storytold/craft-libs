@@ -59,12 +59,8 @@ impl<T: Pixel> SliceDecoder<'_, T> {
             self.pic.reserve_mbs(1)?;
             self.start_mb(addr);
             let skip = !intra_slice && self.decode_skip_flag(&mut c);
-            if skip {
-                self.decode_skip()?;
-            } else {
-                self.decode_mb_cabac(&mut c)?;
-            }
-            self.pic.mb_done(addr)?;
+            let decoded = if skip { self.decode_skip() } else { self.decode_mb_cabac(&mut c) };
+            self.end_mb(addr, decoded)?;
             ensure!(!c.overrun(), "CABAC read past end of slice data");
             if c.decode_terminate() == 1 {
                 break;

@@ -151,6 +151,7 @@ impl<T: Pixel> PicState<T> {
         let publish_limit = if finished { self.mb_h } else { self.rows_deblocked.saturating_sub(1) };
         while self.rows_published < publish_limit {
             let r = self.rows_published;
+            self.fill_missing_mbs(r);
             let slices = &self.slices;
             let ids = |st: &MbState, l: usize, ri: i8| {
                 slices.get(st.slice_num as usize).and_then(|s| s.ref_ids[l].get(ri as usize).copied()).unwrap_or(u32::MAX)
@@ -158,6 +159,39 @@ impl<T: Pixel> PicState<T> {
             let row = Frame::make_row(&self.planes, r, &self.mbs, &ids);
             self.frame.publish(r, row);
             self.rows_published += 1;
+        }
+    }
+
+    /// Set the macroblocks of row `r` that no slice decoded (slice data lost, cut short, or broken
+    /// off inside the macroblock: [`SliceDecoder::end_mb`]) to mid-gray, the decoder's placeholder
+    /// for missing samples. The picture's buffers may be recycled from an earlier picture, and which
+    /// one depends on when other pictures' jobs finished, so their old samples must not show.
+    /// Nothing reads these macroblocks before: intra prediction and deblocking treat a macroblock
+    /// without a slice as unavailable.
+    fn fill_missing_mbs(&mut self, r: usize) {
+        let fmt = self.planes.fmt;
+        let (width, cwidth, mbhc) = (self.planes.width, self.planes.cwidth, fmt.mbhc());
+        let luma = T::from_i32(1 << (fmt.bit_depth_luma - 1));
+        let chroma = T::from_i32(1 << (fmt.bit_depth_chroma - 1));
+        let row = self.mbs.get(r * self.mb_w..(r + 1) * self.mb_w).unwrap_or(&[]);
+        for (x, st) in row.iter().enumerate() {
+            if st.slice_num != u32::MAX {
+                continue;
+            }
+            for line in r * 16..(r + 1) * 16 {
+                let o = line * width + x * 16;
+                if let Some(s) = self.planes.y.get_mut(o..o + 16) {
+                    s.fill(luma);
+                }
+            }
+            for line in r * mbhc..(r + 1) * mbhc {
+                let o = line * cwidth + x * 8;
+                for plane in [&mut self.planes.cb, &mut self.planes.cr] {
+                    if let Some(s) = plane.get_mut(o..o + 8) {
+                        s.fill(chroma);
+                    }
+                }
+            }
         }
     }
 }
@@ -456,6 +490,20 @@ impl<'a, T: Pixel> SliceDecoder<'a, T> {
         ];
         self.mv_done = 0;
         self.pic.mbs[addr] = MbState { slice_num: sn, ..MbState::default() };
+    }
+
+    /// Finish macroblock `addr` started with [`Self::start_mb`]: count it as decoded, or, when its
+    /// data failed part way, forget it so that it reads as a macroblock no slice decoded (its
+    /// samples are not all written).
+    #[inline]
+    pub fn end_mb(&mut self, addr: usize, decoded: Result<()>) -> Result<()> {
+        if let Err(e) = decoded {
+            if let Some(st) = self.pic.mbs.get_mut(addr) {
+                *st = MbState::default();
+            }
+            return Err(e);
+        }
+        self.pic.mb_done(addr)
     }
 
     #[inline]
@@ -1631,8 +1679,8 @@ impl<'a, T: Pixel> SliceDecoder<'a, T> {
                 self.pic.reserve_mbs(run)?;
                 for _ in 0..run {
                     self.start_mb(addr);
-                    self.decode_skip()?;
-                    self.pic.mb_done(addr)?;
+                    let decoded = self.decode_skip();
+                    self.end_mb(addr, decoded)?;
                     addr += 1;
                 }
                 if run > 0 && !r.more_rbsp_data() {
@@ -1642,8 +1690,8 @@ impl<'a, T: Pixel> SliceDecoder<'a, T> {
             }
             self.pic.reserve_mbs(1)?;
             self.start_mb(addr);
-            self.decode_mb_cavlc(r)?;
-            self.pic.mb_done(addr)?;
+            let decoded = self.decode_mb_cavlc(r);
+            self.end_mb(addr, decoded)?;
             addr += 1;
             if !r.more_rbsp_data() {
                 break;
