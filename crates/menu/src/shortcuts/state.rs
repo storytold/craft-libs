@@ -7,8 +7,8 @@ use craft_keymap::editor::{self, ClickRecorded, DOUBLE_PRESS, EditSession, Recor
 use craft_keymap::import::{self, ForeignEntry, ForeignSet, ImportOptions, ImportPlan, ImportReport, Start};
 use craft_keymap::profiles::{Builtins, ProfileError, Profiles, set_name};
 use craft_keymap::{
-    AssignError, Assigned, Binding, BindingError, Chord, CommandKind, CommandRef, Holder, Key, Keymap, MAX_BINDINGS, Overrides, ParseError, Platform,
-    Policy, Scope, Trigger,
+    AssignError, Assigned, Binding, BindingError, Chord, CommandKind, CommandRef, Holder, Key, Keymap, Overrides, ParseError, Platform, Policy,
+    Scope, Trigger,
 };
 use craft_ui::primitives::ChordText;
 use craft_ui::runtime::pointer::RecordedClick;
@@ -1092,6 +1092,10 @@ impl DialogState {
 
     fn apply(&mut self, env: &mut Env, command: &CommandRef, old: Option<Binding>, binding: Binding, policy: Policy) -> Option<Assigned> {
         let chord = env.chord_text(&binding.trigger);
+        if old.is_none() && env.keymap.bindings(command).len() >= env.options.binding_cap() {
+            self.refuse_chord(assign_error(env, &AssignError::TooMany), chord);
+            return None;
+        }
         let session = self.session.get_or_insert_with(|| EditSession::begin(env.keymap));
         let result = of_command(env, command, |km| match &old {
             Some(o) => session.replace(km, command, o, binding, policy),
@@ -1834,7 +1838,7 @@ fn of_command<R>(env: &mut Env, command: &CommandRef, f: impl FnOnce(&mut Keymap
 fn assign_error(env: &Env, e: &AssignError) -> String {
     match e {
         AssignError::Reserved(t) => fill!(env, chord_is_reserved_by_the_system, ("chord", &env.chord_text(t))),
-        AssignError::TooMany => fill!(env, a_command_can_have_at_most, ("n", &MAX_BINDINGS.to_string())),
+        AssignError::TooMany => fill!(env, a_command_can_have_at_most, ("n", &env.options.binding_cap().to_string())),
         AssignError::UnknownScope(s) => fill!(env, the_scope_scope_is_unknown, ("scope", s.as_str())),
         AssignError::Full => word!(env, too_many_shortcuts_are_assigned),
         AssignError::Unstorable { command, trigger } => {
