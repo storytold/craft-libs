@@ -9,7 +9,7 @@
 //! [FBX scene objects]: https://fileformats.org/3d/scene/fbx/binary/scene/
 //! [relative texture fields]: https://forum.aspose.com/t/fbx-texture-relativefilename-access/230430
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use super::{BINARY_MAGIC, KIND, MAX_ARRAY_BYTES};
@@ -33,6 +33,7 @@ const FOOTER_SIGNATURE: [u8; 16] = [0xf8, 0x5a, 0x8c, 0x6a, 0xde, 0xf5, 0xd9, 0x
 /// name relative external files from their images' URIs. The caller supplies those files.
 /// A supported texture slot without a usable relative URI is an error.
 /// If images share a normalized URI, any supplied bytes must agree.
+/// A texture file cannot also be a parent directory of another texture file.
 /// Embedded image bytes, PBR-only texture slots, sampler wrap modes, UV transforms, group
 /// names, smoothing groups, vertex colours, tangents, hierarchy, rigging, animation, morphs,
 /// lights and cameras are omitted. Meshes without polygons are omitted.
@@ -393,7 +394,8 @@ struct ExternalTexture {
 
 fn external_textures(scene: &Scene, materials: impl Iterator<Item = (usize, i64)>, first_id: i64, limits: &Limits) -> Result<Vec<ExternalTexture>> {
     let mut out = Vec::new();
-    let mut uris = HashMap::new();
+    let mut uris = BTreeMap::new();
+    let mut checked_images = HashSet::new();
     let mut uri_bytes = 0usize;
     for (index, material) in materials {
         let m = &scene.materials[index];
@@ -408,10 +410,16 @@ fn external_textures(scene: &Scene, materials: impl Iterator<Item = (usize, i64)
                 return Err(too_large(KIND, "texture paths exceed the FBX byte limit"));
             }
             let known_data = uris.entry(uri.clone()).or_insert(None);
-            if let Some(bytes) = image.data.as_deref() {
-                let (previous_image, previous_bytes) = *known_data.get_or_insert((texture.image, bytes));
-                if previous_image != texture.image && previous_bytes != bytes {
-                    return Err(malformed(KIND, format!("texture file `{uri}` has conflicting image data")));
+            // An image index always refers to the same URI and bytes within this scene.
+            if let Some(bytes) = image.data.as_deref()
+                && checked_images.insert(texture.image)
+            {
+                match *known_data {
+                    Some(previous) if previous != bytes => {
+                        return Err(malformed(KIND, format!("texture file `{uri}` has conflicting image data")));
+                    }
+                    None => *known_data = Some(bytes),
+                    _ => {}
                 }
             }
             if uris.len() > limits.max_materials {
@@ -419,6 +427,13 @@ fn external_textures(scene: &Scene, materials: impl Iterator<Item = (usize, i64)
             }
             let id = first_id + 2 * i64::from(fbx_i32(out.len())?);
             out.push(ExternalTexture { id, material, property, uri, uv_set: texture.uv_set });
+        }
+    }
+    for uri in uris.keys() {
+        if let Some((nested, _)) = uris.range(format!("{uri}/")..).next()
+            && nested.strip_prefix(uri.as_str()).is_some_and(|suffix| suffix.starts_with('/'))
+        {
+            return Err(malformed(KIND, format!("texture file `{uri}` is also a parent directory of texture file `{nested}`")));
         }
     }
     Ok(out)

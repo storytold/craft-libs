@@ -323,17 +323,38 @@ fn binary_export_rejects_conflicting_bytes_at_one_texture_uri() {
     scene.images = vec![
         Image { uri: Some("maps/panel.png".into()), ..Image::default() },
         Image { uri: Some("./maps/panel.png".into()), data: Some(vec![1]), ..Image::default() },
+        Image { uri: Some("maps/panel.png".into()), data: Some(vec![1]), ..Image::default() },
         Image { uri: Some("maps/panel.png".into()), data: Some(vec![2]), ..Image::default() },
     ];
-    scene.materials[1].base_color_texture = Some(TextureRef { image: 0, ..TextureRef::default() });
-    scene.materials[1].normal_texture = Some(TextureRef { image: 1, ..TextureRef::default() });
-    scene.materials[1].emissive_texture = Some(TextureRef { image: 2, ..TextureRef::default() });
+    scene.materials[0].base_color_texture = Some(TextureRef { image: 0, ..TextureRef::default() });
+    scene.materials[0].normal_texture = Some(TextureRef { image: 1, ..TextureRef::default() });
+    scene.materials[1].base_color_texture = Some(TextureRef { image: 2, ..TextureRef::default() });
+    scene.materials[1].normal_texture = Some(TextureRef { image: 2, ..TextureRef::default() });
+    scene.materials[1].emissive_texture = Some(TextureRef { image: 3, ..TextureRef::default() });
     let limits = Limits::default();
     assert!(matches!(write_scene_binary(&scene, &limits), Err(Error::Malformed(e)) if e.contains("maps/panel.png")));
 
-    scene.images[2].data = scene.images[1].data.clone();
+    scene.images[3].data = scene.images[1].data.clone();
+    let bytes = write_scene_binary(&scene, &limits).unwrap();
+    let restored = read(&bytes, &limits, &mut no_external).unwrap();
+    let coat = restored.materials.iter().find(|m| m.name == "Coat").unwrap();
+    assert_eq!(coat.base_color_texture.unwrap().image, coat.normal_texture.unwrap().image);
+    scene.images[3].data = None;
     assert!(write_scene_binary(&scene, &limits).is_ok());
-    scene.images[2].data = None;
+}
+
+#[test]
+fn binary_export_rejects_a_texture_file_used_as_a_directory() {
+    let mut scene = polygon_export_scene();
+    scene.images = ["./maps", "maps.png", "maps/panel.png"].map(|path| Image { uri: Some(path.into()), ..Image::default() }).to_vec();
+    let coat = &mut scene.materials[1];
+    coat.base_color_texture = Some(TextureRef { image: 0, ..TextureRef::default() });
+    coat.normal_texture = Some(TextureRef { image: 1, ..TextureRef::default() });
+    coat.emissive_texture = Some(TextureRef { image: 2, ..TextureRef::default() });
+    let limits = Limits::default();
+    assert!(matches!(write_scene_binary(&scene, &limits), Err(Error::Malformed(e)) if e.contains("`maps`") && e.contains("`maps/panel.png`")));
+
+    scene.images[0].uri = Some("maps/overview.png".into());
     assert!(write_scene_binary(&scene, &limits).is_ok());
 }
 
