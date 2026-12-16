@@ -265,7 +265,7 @@ impl Recording {
         let settings = Settings::of(job);
         let pages = pages_of(pdf);
         let sheets = match &pages {
-            Pages::Read(pages) => match unplanned_layout(&job.options) {
+            Pages::Read(pages) => match unplanned_layout(&job.options).or_else(|| sides_conflict(job)) {
                 Some(why) => SheetPlan::Unknown(why),
                 None => plan(pages.len(), settings.sides, settings.copies, settings.collate),
             },
@@ -314,6 +314,23 @@ fn unplanned_layout(options: &[(String, String)]) -> Option<String> {
         };
         unmodelled.then(|| format!("the {name} option changes which pages print or how many go on a sheet, which the sheet plan does not model"))
     })
+}
+
+/// Why a `sides` option leaves the sheet plan unknowable: it names other sides than the job's
+/// duplex setting. lp sends the options after the duplex setting and CUPS keeps the last
+/// occurrence, so the driver, not `job.duplex`, decides. `None` when every `sides` option agrees,
+/// spelled exactly as lp spells the duplex setting (CUPS keyword values are case-sensitive). An
+/// option lp drops as malformed still counts: an unknown plan is never wrong.
+fn sides_conflict(job: &Job) -> Option<String> {
+    let duplex = match job.duplex? {
+        Duplex::Off => "one-sided",
+        Duplex::LongEdge => "two-sided-long-edge",
+        Duplex::ShortEdge => "two-sided-short-edge",
+    };
+    job.options
+        .iter()
+        .any(|(name, value)| name.trim().eq_ignore_ascii_case("sides") && value != duplex)
+        .then(|| "a sides option disagrees with the job's duplex setting, so the sheet plan does not know which applies".to_string())
 }
 
 /// The sheets of `pages` pages under the job's sides, copies and collation. A collated copy is a

@@ -173,6 +173,29 @@ fn an_option_that_puts_several_pages_on_a_side_or_skips_pages_leaves_the_plan_un
 }
 
 #[trial]
+fn a_sides_option_that_disagrees_with_duplex_leaves_the_plan_unknown() {
+    let pdf = test_pdf(&[LETTER; 4], false);
+    let with = |duplex: Duplex, sides: &str| {
+        let job = Job { options: vec![("sides".to_string(), sides.to_string())], ..two_sided(duplex, 1, true) };
+        Recording::of(&pdf, &job).unwrap().sheets
+    };
+    // lp sends the option after the duplex setting and CUPS keeps the last, so neither is trusted.
+    // CUPS keyword values are case-sensitive, so another spelling is not taken as agreeing.
+    let conflicts = [
+        (Duplex::Off, "two-sided-long-edge"),
+        (Duplex::LongEdge, "one-sided"),
+        (Duplex::ShortEdge, "two-sided-long-edge"),
+        (Duplex::LongEdge, "Two-Sided-Long-Edge"),
+    ];
+    for (duplex, sides) in conflicts {
+        assert!(matches!(with(duplex, sides), SheetPlan::Unknown(_)), "{duplex:?} + sides={sides}");
+    }
+    // An agreeing option keeps the plan: four one-sided sheets, or two two-sided ones.
+    assert_eq!(sheets(with(Duplex::Off, "one-sided")).len(), 4);
+    assert_eq!(sheets(with(Duplex::LongEdge, "two-sided-long-edge")).len(), 2);
+}
+
+#[trial]
 fn the_recorder_lists_a_default_printer_so_the_print_dialog_can_reach_it() {
     let recorder = Recorder::new();
     let spool = Spool::with_backend(Arc::new(InlineJobs), Arc::new(recorder.clone()));
