@@ -326,7 +326,9 @@ impl<'a> Menu<'a> {
     /// follow.
     #[must_use]
     pub fn wraps(mut self, wraps: bool) -> Self {
-        self.props.roving = self.props.roving.map(|roving| roving.wrap(wraps));
+        if let Some(roving) = self.props.roving.as_deref_mut() {
+            *roving = roving.wrap(wraps);
+        }
         self
     }
 
@@ -596,7 +598,9 @@ impl Component for Menu<'_> {
             level.follow_pointer(|row| crate::runtime::pointer::hovers(&ctx, row));
         }
         let keyboard = crate::runtime::focus::keyboard_in_menu(&cx.core.ctx);
-        self.props.roving = self.props.roving.map(|roving| roving.no_lead(!keyboard && !level.has_active()));
+        if let Some(roving) = self.props.roving.as_deref_mut() {
+            *roving = roving.no_lead(!keyboard && !level.has_active());
+        }
         if let Some(row) = level.active() {
             cx.roving_lead(row);
         }
@@ -627,7 +631,7 @@ impl Component for Menu<'_> {
     fn content_env(&self, cx: &Cx<'_, Self>, values: &mut crate::runtime::env::AppValues) {
         level_env(cx, values, self.submenu, self.values, self.is_context(), cx.style.pad, self.rows_key.clone());
         values.set(InMenu(true));
-        values.set(MenuWraps(self.props.roving.is_some_and(|roving| roving.wrap)));
+        values.set(MenuWraps(self.props.roving.as_deref().is_some_and(|roving| roving.wrap)));
     }
 
     /// A level whose rows changed their letters in this run (a submenu's first run registers its rows) asks for one

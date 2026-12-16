@@ -1128,11 +1128,11 @@ pub struct ContainerProps {
     pub end: Option<EndRegion>,
     /// The help line the footer shows under the control column of a label-scoped container; its text joins the
     /// control's description.
-    pub help: Option<Label>,
+    pub help: Option<Box<Label>>,
     /// The accessible name of each resize grip of a window or layer mount; its grips report no node without one.
-    pub resize_name: Option<Label>,
+    pub resize_name: Option<Box<Label>>,
     /// The accessible name of the move band of a window or layer mount; its band reports no node without one.
-    pub move_name: Option<Label>,
+    pub move_name: Option<Box<Label>>,
     /// The automation keys of the move band's and the resize grips' nodes of a window or layer mount.
     pub window_keys: WindowKeys,
     /// The container's place in its set, reported on its node.
@@ -1189,9 +1189,9 @@ pub struct ContainerProps {
     /// A live region.
     pub live: Option<Politeness>,
     /// A field label.
-    pub label: Option<SideLabel>,
+    pub label: Option<Box<SideLabel>>,
     /// The body's members are one roving stop.
-    pub roving: Option<Roving>,
+    pub roving: Option<Box<Roving>>,
     /// Placement, size and open state saved across runs.
     pub save: Option<SaveKey>,
     /// One outer gesture over the body's fields (`runtime::frame::OuterEdit`), from open to close. The dialog shells
@@ -1431,19 +1431,19 @@ impl ContainerProps {
     /// The help line the footer shows under the control column. Its text joins the description of the control the
     /// label scope names, as a validity message does; the footer draws the visible line.
     pub fn help(mut self, help: impl Into<Label>) -> Self {
-        self.help = Some(help.into());
+        self.help = Some(Box::new(help.into()));
         self
     }
 
     /// The accessible name of every resize grip of the container's window or layer.
     pub fn resize_name(mut self, name: impl Into<Label>) -> Self {
-        self.resize_name = Some(name.into());
+        self.resize_name = Some(Box::new(name.into()));
         self
     }
 
     /// The accessible name of the move band of the container's window or layer.
     pub fn move_name(mut self, name: impl Into<Label>) -> Self {
-        self.move_name = Some(name.into());
+        self.move_name = Some(Box::new(name.into()));
         self
     }
 
@@ -1587,13 +1587,13 @@ impl ContainerProps {
 
     /// A field label.
     pub fn label(mut self, label: SideLabel) -> Self {
-        self.label = Some(label);
+        self.label = Some(Box::new(label));
         self
     }
 
     /// Makes the body's members one roving stop.
-    pub const fn roving(mut self, roving: Roving) -> Self {
-        self.roving = Some(roving);
+    pub fn roving(mut self, roving: Roving) -> Self {
+        self.roving = Some(Box::new(roving));
         self
     }
 
