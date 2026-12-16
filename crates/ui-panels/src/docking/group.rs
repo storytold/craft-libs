@@ -570,7 +570,9 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
         self
     }
 
-    /// Centers the panel title over the whole group and puts Close at the trailing edge.
+    /// Centers the panel title over the whole group and puts Close at the trailing edge. When the host's items or the
+    /// panel menu leave the row too little room to center the whole heading, it uses the row that remains, and when
+    /// even that is too narrow it takes a line of its own under the controls.
     #[must_use]
     pub fn centered_title(mut self) -> Self {
         self.centered_title = true;
@@ -1000,8 +1002,8 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
     /// room the tabs leave at their ideal widths, held to their share of the line only where the tabs need more; then
     /// the shown panel's caption. The tab row is a memoized view
     /// (`tab_row`): it runs when its tabs, its room or the input on it change, else it replays, and what the user did
-    /// on it comes out of its outbox. A titled group shows the shown panel's title, count and close button in place of
-    /// the tab row.
+    /// on it comes out of its outbox. A titled group shows the shown panel's title and count in place of the tab row,
+    /// with its close button after them; a centered header leaves the close button to the header's own part.
     fn header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         // A measuring run of the header comes before the real one in some passes: both read the states.
         for (command, state) in &self.command_states {
