@@ -12,10 +12,12 @@ const MATERIAL_BINDING_DEPTH: usize = 8;
 /// Write static geometry in [COLLADA 1.4.1](https://www.khronos.org/files/collada_spec_1_4.pdf).
 ///
 /// The output preserves the node hierarchy, matrices, polygons, normals, aligned UV sets,
-/// and material assignments. The common material profile carries base colour or its named
-/// texture and wrap modes, emissive colour, and blended opacity. An image used by a base-colour
-/// texture must have a URI; the caller supplies those files. Alpha cutoffs, skinning, animation,
-/// cameras, lights and other material channels are outside this writer. Input is in Y-up metres.
+/// and material assignments. For each of normals and UVs, a face supplies the input on every
+/// corner or omits it entirely.
+/// The common material profile carries base colour or its named texture and wrap modes, emissive
+/// colour, and blended opacity. An image used by a base-colour texture must have a URI; the caller
+/// supplies those files. Alpha cutoffs, skinning, animation, cameras, lights and other material
+/// channels are outside this writer. Input is in Y-up metres.
 pub fn write(scene: &Scene, limits: &Limits) -> Result<Vec<u8>> {
     scene.validate()?;
     if scene.meshes.len() > limits.max_meshes || scene.materials.len() > limits.max_materials {
@@ -254,9 +256,6 @@ fn geometries(out: &mut Output, scene: &Scene, limits: &Limits) -> Result<()> {
             if triangles > limits.max_triangles {
                 return Err(too_large(KIND, "too many parts or triangles"));
             }
-            if part.faces().any(|face| face.len() > limits.max_face_corners) {
-                return Err(too_large(KIND, "face exceeds the corner limit"));
-            }
             primitives(out, scene, mesh, part, &id, limits, &mut parts)?;
         }
         out.xml.close();
@@ -308,13 +307,21 @@ fn source<const N: usize>(
 
 fn primitives(out: &mut Output, scene: &Scene, mesh: &Mesh, part: &Part, id: &str, limits: &Limits, parts: &mut usize) -> Result<()> {
     let texture = part.material.and_then(|index| scene.materials[index].base_color_texture);
-    // COLLADA inputs apply to every corner of a primitive. Keep adjacent faces with
-    // matching inputs together, and let a face lacking an input start a separate primitive.
-    let inputs = |face: &[Corner]| (face.iter().all(|c| c.normal != NONE), face.iter().all(|c| c.uv != NONE));
+    let inputs = |corner: &Corner| (corner.normal != NONE, corner.uv != NONE);
+    // COLLADA requires an index for each declared input at every corner.
+    for face in part.faces() {
+        if face.len() > limits.max_face_corners {
+            return Err(too_large(KIND, "face exceeds the corner limit"));
+        }
+        let attributes = inputs(&face[0]);
+        if face[1..].iter().any(|corner| inputs(corner) != attributes) {
+            return Err(malformed(KIND, "face has partially populated normals or UVs"));
+        }
+    }
     let mut faces = part.faces().peekable();
     let (mut first_face, mut first_corner) = (0, 0);
     while let Some(face) = faces.next() {
-        let attributes @ (_, has_uvs) = inputs(face);
+        let attributes @ (_, has_uvs) = inputs(&face[0]);
         if let Some(texture) = texture
             && (!has_uvs || texture.uv_set as usize >= mesh.uv_sets.len())
         {
@@ -325,7 +332,7 @@ fn primitives(out: &mut Output, scene: &Scene, mesh: &Mesh, part: &Part, id: &st
             return Err(too_large(KIND, "too many parts or triangles"));
         }
         let (mut end_face, mut end_corner) = (first_face + 1, first_corner + face.len());
-        while let Some(next) = faces.next_if(|next| inputs(next) == attributes) {
+        while let Some(next) = faces.next_if(|next| inputs(&next[0]) == attributes) {
             end_face += 1;
             end_corner += next.len();
         }

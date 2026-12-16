@@ -61,6 +61,20 @@ fn static_writer_rejects_unrepresentable_inputs_and_output_over_budget() {
 }
 
 #[test]
+fn static_writer_rejects_partially_populated_face_inputs() {
+    use crate::{Corner, NONE};
+
+    let limits = Limits::default();
+    let mut scene = read(DAE.as_bytes(), &limits).unwrap();
+    let original = scene.meshes[0].parts[0].corners[2];
+    for partial in [Corner { normal: NONE, ..original }, Corner { uv: NONE, ..original }] {
+        scene.meshes[0].parts[0].corners[2] = partial;
+        scene.validate().unwrap();
+        assert!(matches!(write(&scene, &limits), Err(Error::Malformed(reason)) if reason.contains("partially populated")));
+    }
+}
+
+#[test]
 fn static_writer_preserves_sampler_modes_and_blended_texture_alpha() {
     use crate::{AlphaMode, Image, Material, TextureRef, Wrap};
 
