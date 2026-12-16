@@ -286,6 +286,15 @@ pub(crate) fn runs_of(entry: Entry) -> Arc<[(u16, Class)]> {
     registry.runs_at(set, icon).map_or_else(|| Arc::from([]), |runs| Arc::clone(&runs.order))
 }
 
+/// The working point of `entry` in `set` (a pen's nib), in the 24-unit icon box as drawn unmirrored; `None` for an
+/// app icon and for a catalog icon the manifest names no tip for.
+pub(crate) fn entry_tip(entry: Entry, set: IconSet) -> Option<[f32; 2]> {
+    match entry {
+        Entry::Catalog(index) => tip(index, set),
+        Entry::App { .. } => None,
+    }
+}
+
 /// One run under its class sheet, or the whole icon as one silhouette.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Layer {

@@ -19,6 +19,7 @@ use craft_ui::canvas::{Canvas, CanvasTool, ToolAction, ToolContext, ToolHost, To
 use craft_ui::contract::{Bind, FacesCx as _, Props as _, Show as _, ShowContainer as _};
 use craft_ui::fonts::{FaceBytes, FaceState};
 use craft_ui::primitives::Draw;
+use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, Scope};
 use craft_ui::runtime::focus::FocusRequest;
 use craft_ui::testing::focus::key_release;
 use craft_ui::testing::input::key_press;
@@ -35,6 +36,8 @@ struct Host {
     styles: Vec<StyleKey>,
     /// The editor is shown with Esc cancelling (`TextEditor::esc_commits(false)`).
     esc_cancels: bool,
+    /// The editor is shown with a physical keypad Enter committing (`TextEditor::keypad_enter_commits(true)`).
+    keypad_commits: bool,
     /// The most chars the host keeps: it inserts the start of a text that fits, as a field with a maximum length.
     max_chars: Option<usize>,
     /// The host's text is set in a document face, which it asks for when it lays the text out.
@@ -49,6 +52,8 @@ struct Host {
     replacements: usize,
     /// A host may select text elsewhere after an accepted edit.
     replacement: Option<TextReplacement>,
+    /// The host lays a selection out as one box per char, ten units wide and the row high.
+    selection_boxes: bool,
     /// A replacement may retain a nonempty selection independently of its inserted range.
     replacement_selection: Option<TextSelection>,
     /// The host's own keys: Tab at a paragraph start, stops at spaces and line breaks, a word delete to the text's
@@ -164,8 +169,16 @@ impl TextEditorHost for Host {
         Some(CaretLine::new(Point::new(x, y), Point::new(x, y + 1.0)))
     }
 
-    fn selection_quads(&mut self, _: Range<usize>) -> Vec<[Point; 4]> {
-        Vec::new()
+    fn selection_quads(&mut self, range: Range<usize>) -> Vec<[Point; 4]> {
+        if !self.selection_boxes {
+            return Vec::new();
+        }
+        range
+            .map(|at| {
+                let (left, right) = (at as f64 * 10.0, (at + 1) as f64 * 10.0);
+                [Point::new(left, 0.0), Point::new(right, 0.0), Point::new(right, 10.0), Point::new(left, 10.0)]
+            })
+            .collect()
     }
 
     fn underline_segments(&mut self, _: Range<usize>) -> Vec<[Point; 2]> {
@@ -266,6 +279,8 @@ struct Session {
     contexts: Rc<RefCell<Vec<egui::Pos2>>>,
     /// The next pass asks egui for a second pass of its frame.
     discard: Rc<Cell<bool>>,
+    /// The `Update` events the editor reported.
+    updates: Rc<Cell<u32>>,
 }
 
 fn session(text: &str, quotes: Option<QuoteStyle>) -> Session {
@@ -285,6 +300,8 @@ fn session_on(host: Host, quotes: Option<QuoteStyle>, beside: bool, mode: Editor
     let shown_ends = Rc::clone(&ends);
     let contexts = Rc::new(RefCell::new(Vec::new()));
     let shown_contexts = Rc::clone(&contexts);
+    let updates = Rc::new(Cell::new(0));
+    let shown_updates = Rc::clone(&updates);
     let mut other = (Host { text: "xyz".to_owned(), ..Host::default() }, TextSelection::caret_at(0));
     let mut fixture = Fixture::new(move |ui| {
         if shown_discard.take() {
@@ -297,14 +314,21 @@ fn session_on(host: Host, quotes: Option<QuoteStyle>, beside: bool, mode: Editor
         Canvas::new("Document").view(view).show(ui, |ui, body| {
             let bounds = Rect::from_min_size(body.rect.min, vec2(200.0, (host.rows().len() as f32 * 10.0).max(20.0)));
             let esc_commits = !host.esc_cancels;
+            let keypad_commits = host.keypad_commits;
             let click_runs = host.click_runs;
-            let editor = TextEditor::new("Text", &mut *host, Bind::bound(&mut *selection)).esc_commits(esc_commits).mode(mode).click_runs(click_runs);
+            let editor = TextEditor::new("Text", &mut *host, Bind::bound(&mut *selection))
+                .esc_commits(esc_commits)
+                .keypad_enter_commits(keypad_commits)
+                .mode(mode)
+                .click_runs(click_runs);
             let editor = if masked { editor.masked() } else { editor };
             let output = if let Some(style) = quotes { editor.smart_quotes(style) } else { editor }.show_at(ui, bounds);
             let commits = output.edit.events.iter().filter(|event| matches!(event, craft_behavior::EditEvent::Commit { .. })).count() as u32;
             shown_commits.set(shown_commits.get() + commits);
             let cancels = output.edit.events.iter().filter(|event| matches!(event, craft_behavior::EditEvent::Cancel { .. })).count() as u32;
             shown_cancels.set(shown_cancels.get() + cancels);
+            let updates = output.edit.events.iter().filter(|event| matches!(event, craft_behavior::EditEvent::Update { .. })).count() as u32;
+            shown_updates.set(shown_updates.get() + updates);
             shown_contexts.borrow_mut().extend(output.context);
             shown_ends.borrow_mut().extend(output.ended);
             if beside {
@@ -314,7 +338,7 @@ fn session_on(host: Host, quotes: Option<QuoteStyle>, beside: bool, mode: Editor
         });
     });
     fixture.settle();
-    Session { fixture, host, selection, commits, cancels, ends, contexts, discard }
+    Session { fixture, host, selection, commits, cancels, ends, contexts, discard, updates }
 }
 
 impl Session {
@@ -327,6 +351,20 @@ impl Session {
     fn text(&self) -> String {
         self.host.borrow().text.clone()
     }
+}
+
+/// A composition that replaces its marked text with text of the same length changes the text and leaves the selection
+/// where it was: the editor still reports the change as an `Update` of the running gesture.
+#[trial]
+fn a_text_change_under_an_unmoved_selection_is_an_update() {
+    let mut editor = session("abc", None);
+    editor.focus();
+    editor.fixture.frame(vec![preedit("kz")]).settle();
+    let (text, selection, updates) = (editor.text(), *editor.selection.borrow(), editor.updates.get());
+    editor.fixture.frame(vec![preedit("qy")]).settle();
+    assert_ne!(editor.text(), text, "the marked text changed");
+    assert_eq!(*editor.selection.borrow(), selection, "the selection stayed");
+    assert!(editor.updates.get() > updates, "the change is reported as an Update");
 }
 
 #[trial]
@@ -369,6 +407,48 @@ fn hosts_may_keep_plain_page_keys_without_changing_modified_navigation() {
             }
         }
     }
+}
+
+/// A canvas editor whose host asks for it ends the edit on a separately reported physical keypad Enter. Without the
+/// request, a field's own Enter policy, IME confirmation and an explicitly remapped physical key keep their meaning.
+#[trial]
+fn keypad_enter_commits_a_canvas_editor_only_when_the_host_asks() {
+    let keypad = Key::from_name("NumpadEnter").unwrap();
+    let press = |logical, physical| Event::Key { key: logical, physical_key: physical, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    let host = |keypad_commits| Host { text: "abc".into(), keypad_commits, ..Host::default() };
+    for physical in [None, Some(Key::Enter), Some(Key::A), Some(keypad)] {
+        let mut editor = session_on(host(true), None, false, EditorMode::Canvas, false);
+        editor.focus();
+        editor.fixture.frame(vec![press(Key::Enter, physical)]).settle();
+        if physical == Some(keypad) && keypad != Key::Enter {
+            assert_eq!(*editor.ends.borrow(), [EditorEnd::Commit]);
+            assert_eq!(editor.text(), "abc");
+        } else {
+            assert!(editor.ends.borrow().is_empty());
+            assert_eq!(editor.text(), "abc\n");
+        }
+    }
+    let mut default = session_on(host(false), None, false, EditorMode::Canvas, false);
+    default.focus();
+    default.fixture.frame(vec![press(Key::Enter, Some(keypad))]).settle();
+    assert!(default.ends.borrow().is_empty());
+    assert_eq!(default.text(), "abc\n");
+
+    let mut composing = session_on(host(true), None, false, EditorMode::Canvas, false);
+    composing.focus();
+    composing.fixture.frame(vec![preedit("候")]).settle();
+    let marked = composing.text();
+    composing.fixture.frame(vec![press(Key::Enter, Some(keypad))]).settle();
+    assert!(composing.ends.borrow().is_empty());
+    assert_eq!(composing.text(), marked);
+    composing.fixture.frame(vec![Event::Ime(ImeEvent::Commit("字".into()))]).settle();
+    assert_eq!(composing.text(), "abc字");
+
+    let mut field = session_on(host(true), None, false, EditorMode::FieldLines, false);
+    field.focus();
+    field.fixture.frame(vec![press(Key::Enter, Some(keypad))]).settle();
+    assert!(field.ends.borrow().is_empty());
+    assert_eq!(field.text(), "abc\n");
 }
 
 /// Typing that comes after Cmd+Enter in the same frame is not the committed session's.
@@ -584,6 +664,16 @@ fn the_input_methods_byte_counts_delete_the_characters_around_the_caret() {
     assert_eq!(editor.text(), "xy", "two bytes before cover \"é\", three after cover \"€\"");
     assert_eq!(*editor.selection.borrow(), TextSelection::caret_at(1), "the caret stays between the neighbours");
 
+    let mut editor = session("aé😀z", None);
+    editor.focus();
+    *editor.selection.borrow_mut() = TextSelection::new(2, 1);
+    editor.fixture.settle();
+    // The host owns the selection after a replacement (`TextEditorHost::replace`): this one keeps "é" selected.
+    editor.host.borrow_mut().replacement_selection = Some(TextSelection::new(1, 0));
+    editor.fixture.frame(vec![Event::Ime(ImeEvent::DeleteSurroundingBytes { before_bytes: 1, after_bytes: 4 })]).settle();
+    assert_eq!(editor.text(), "éz", "surrounding deletion preserves the selected text");
+    assert_eq!(*editor.selection.borrow(), TextSelection::new(1, 0), "the caret stays before the anchor");
+
     let text = "xékeep€y";
     let start = text.chars().position(|c| c == 'k').unwrap();
     let end = text.chars().position(|c| c == '€').unwrap();
@@ -690,6 +780,31 @@ fn a_form_editor_commits_when_a_press_focuses_another_editor() {
     }
 }
 
+/// A field's session that a key ends in the frame a chord fires an app command ends as the key says: the chord's commit
+/// of the focused draft does not turn an Escape's cancel or a Tab's move into a commit end. The chord alone commits.
+#[trial]
+fn a_key_that_ends_a_field_session_outranks_a_chord_fired_in_the_same_frame() {
+    let save =
+        CommandDef::new(CommandRef::new("trial.save"), "Save", Scope::app()).with_default(Binding::parse("Cmd+S").expect("the trial's chord parses"));
+    let catalog = AppCatalog::new(vec![save], 1).expect("the trial's catalog is valid");
+    let save_chord = || [Event::ModifiersChanged(Modifiers::COMMAND), key_press(Key::S, Modifiers::COMMAND), key_release(Key::S, Modifiers::COMMAND)];
+    let cases: [(&str, Vec<Event>, EditorEnd); 3] = [
+        ("the chord alone", Vec::new(), EditorEnd::Commit),
+        ("Escape, then the chord", vec![key_press(Key::Escape, Modifiers::NONE), key_release(Key::Escape, Modifiers::NONE)], EditorEnd::Cancel),
+        ("Tab, then the chord", vec![key_press(Key::Tab, Modifiers::NONE), key_release(Key::Tab, Modifiers::NONE)], EditorEnd::Next),
+    ];
+    for (case, keys, end) in cases {
+        let mut editor = session_on(Host { text: "abc".to_owned(), esc_cancels: true, ..Host::default() }, None, false, EditorMode::FieldLine, false);
+        editor.fixture.commands(CommandInput::new().catalog(catalog.clone()));
+        editor.focus();
+        editor.fixture.frame(vec![Event::Text("d".to_owned())]).settle();
+        let mut events = keys;
+        events.extend(save_chord());
+        editor.fixture.frame(events).frame(vec![Event::ModifiersChanged(Modifiers::NONE)]).settle();
+        assert_eq!(*editor.ends.borrow(), [end], "{case}: the session ends once, as {end:?}");
+    }
+}
+
 /// A one-line field ends its session on Enter (commit), Tab (next) and Shift+Tab (previous) and pastes line breaks as
 /// spaces; a multi-line field takes Enter as a line break and ends on Tab; while a composition is open no key ends a
 /// field's session; the canvas editor still types Tab as a tab character.
@@ -721,6 +836,33 @@ fn field_modes_end_on_enter_tab_and_shift_tab_but_not_while_composing() {
     canvas.fixture.key(Key::Tab, Modifiers::NONE).settle();
     assert_eq!(canvas.text(), "abc\t", "the canvas editor types Tab");
     assert!(canvas.ends.borrow().is_empty(), "Tab does not end a canvas session");
+}
+
+/// Off the Mac a lone Alt tap in the canvas editor refuses nothing, so the app plays no alert, and the session goes on
+/// with the focus on the editor; in a form field, which holds its draft as the other fields do, the tap still alerts.
+#[trial]
+fn a_lone_alt_in_the_canvas_editor_plays_no_alert_but_a_form_fields_does() {
+    use craft_ui::runtime::frame::take_output;
+    for os in [craft_host::target::Os::Windows, craft_host::target::Os::Linux] {
+        for mode in [EditorMode::Canvas, EditorMode::FieldLine, EditorMode::FieldLines] {
+            let mut editor = session_on(Host { text: "abc".to_owned(), ..Host::default() }, None, false, mode, false);
+            editor.fixture.os(os);
+            editor.focus();
+            let _ = take_output(editor.fixture.ctx());
+            editor.fixture.frame(vec![Event::ModifiersChanged(Modifiers::ALT)]);
+            editor.fixture.frame(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+            editor.fixture.settle();
+            let alerted = take_output(editor.fixture.ctx()).refused;
+            if mode == EditorMode::Canvas {
+                assert!(!alerted, "{os:?}: a lone Alt in the canvas editor plays no alert");
+                editor.fixture.type_text("d").settle();
+                assert_eq!(editor.text(), "abcd", "{os:?}: the canvas editor keeps the focus after the tap");
+                assert!(editor.ends.borrow().is_empty(), "{os:?}: the tap does not end the canvas session");
+            } else {
+                assert!(alerted, "{os:?}: a lone Alt in a {mode:?} form field still alerts");
+            }
+        }
+    }
 }
 
 /// The canvas editor keeps Shift+Tab only for a host with its own Tab: on any other host Shift+Tab moves the focus out
@@ -996,6 +1138,113 @@ fn an_editor_that_does_not_return_focus_leaves_its_opener_alone() {
     }
 }
 
+/// A canvas editor at a rect with no width (a text box at a point, before its first character) is still an editor:
+/// it has its node, takes the focus, types, and draws its caret where it is not clipped away.
+#[trial]
+fn a_canvas_editor_at_a_zero_width_rect_keeps_its_node_focus_and_caret() {
+    const EDITOR: craft_behavior::DocKey = craft_behavior::DocKey::new("trial.point-editor");
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::testing::access::{focused_key, name};
+
+    let host = Rc::new(RefCell::new(Host::default()));
+    let shown_host = Rc::clone(&host);
+    let mut selection = TextSelection::caret_at(0);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown_host.borrow_mut();
+        let room = ui.available_rect_before_wrap();
+        // Document (0, 0) at the room's top left, at 100 %: the box's point, where the caret stands at the text's start.
+        let view = CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), 1.0);
+        Canvas::new("Document").view(view).show(ui, |ui, body| {
+            let point = Rect::from_min_size(body.rect.min, vec2(0.0, 20.0));
+            drop(TextEditor::new("Text", &mut *host, Bind::bound(&mut selection)).doc_key(EDITOR).show_at(ui, point));
+        });
+    });
+    fixture.room(vec2(400.0, 300.0)).settle();
+    assert!(fixture.by_label("Text").is_some(), "the editor has its node");
+    request(fixture.ctx(), FocusTarget::Doc(EDITOR));
+    fixture.settle();
+    assert_eq!(name(fixture.tree(), focused_key(fixture.tree())), Some("Text"), "the editor takes the focus");
+    fixture.type_text("a").settle();
+    assert_eq!(host.borrow().text, "a", "the focused editor types");
+    fixture.key(Key::Home, Modifiers::NONE).settle();
+    let shapes = fixture.frame_clipped_shapes();
+    let caret = shapes.iter().any(|(clip, shape)| match shape {
+        egui::Shape::Path(path) => {
+            path.points.len() == 2 && path.points[0].x == path.points[1].x && path.points.iter().all(|&p| clip.expand(0.5).contains(p))
+        }
+        _ => false,
+    });
+    assert!(caret, "the caret is drawn inside its clip");
+}
+
+/// A canvas editor opened at any moment draws its caret on its first frame: its blink starts with the session, not
+/// in whatever phase the pass clock is in (a new text box showed no caret until the next blink).
+#[trial]
+fn a_new_canvas_editor_shows_its_caret_on_its_first_frame() {
+    let mut hidden = Vec::new();
+    for tenth in 0..24 {
+        let open = Rc::new(Cell::new(false));
+        let shown = Rc::clone(&open);
+        let mut host = Host { text: "abcd".into(), ..Host::default() };
+        let mut selection = TextSelection::caret_at(0);
+        let mut fixture = Fixture::new(move |ui| {
+            let room = ui.available_rect_before_wrap();
+            let view = CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), 1.0);
+            Canvas::new("Document").view(view).show(ui, |ui, body| {
+                if shown.get() {
+                    let rect = Rect::from_min_size(body.rect.min, vec2(40.0, 20.0));
+                    drop(TextEditor::new("Text", &mut host, Bind::bound(&mut selection)).request_focus(FocusRequest::Take).show_at(ui, rect));
+                }
+            });
+        });
+        fixture.motion(craft_behavior::MotionMode::Full).room(vec2(400.0, 300.0)).settle();
+        fixture.advance(f64::from(tenth) / 10.0).settle();
+        open.set(true);
+        fixture.settle();
+        let caret = fixture.frame_clipped_shapes().iter().any(|(_, shape)| match shape {
+            egui::Shape::Path(path) => path.points.len() == 2 && path.points[0].x == path.points[1].x,
+            _ => false,
+        });
+        if !caret {
+            hidden.push(tenth);
+        }
+    }
+    assert!(hidden.is_empty(), "a new editor opened at these tenths of a second showed no caret: {hidden:?}");
+}
+
+/// An edit from outside the editor (an undo, a command setting the text) restarts the caret's blink as the editor's own
+/// edits do: the caret shows on the frame after the text changes, at any moment of the blink.
+#[trial]
+fn an_edit_from_outside_shows_the_caret_at_once() {
+    let mut hidden = Vec::new();
+    for tenth in 0..24 {
+        let host = Rc::new(RefCell::new(Host { text: "abcd".into(), ..Host::default() }));
+        let shown_host = Rc::clone(&host);
+        let mut selection = TextSelection::caret_at(0);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut host = shown_host.borrow_mut();
+            let room = ui.available_rect_before_wrap();
+            let view = CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), 1.0);
+            Canvas::new("Document").view(view).show(ui, |ui, body| {
+                let rect = Rect::from_min_size(body.rect.min, vec2(40.0, 20.0));
+                drop(TextEditor::new("Text", &mut *host, Bind::bound(&mut selection)).request_focus(FocusRequest::Take).show_at(ui, rect));
+            });
+        });
+        fixture.motion(craft_behavior::MotionMode::Full).room(vec2(400.0, 300.0)).settle();
+        fixture.advance(f64::from(tenth) / 10.0).settle();
+        host.borrow_mut().text = "abcd\nefgh".into();
+        fixture.settle();
+        let caret = fixture.frame_clipped_shapes().iter().any(|(_, shape)| match shape {
+            egui::Shape::Path(path) => path.points.len() == 2 && path.points[0].x == path.points[1].x,
+            _ => false,
+        });
+        if !caret {
+            hidden.push(tenth);
+        }
+    }
+    assert!(hidden.is_empty(), "the text changed from outside at these tenths of a second and showed no caret: {hidden:?}");
+}
+
 /// The screen point of document x `x` on the trial host's line: one char per document unit at 100 %.
 fn at_char(session: &Session, x: f32) -> egui::Pos2 {
     let origin = session.fixture.by_label("Document").map_or(pos2(0.0, 0.0), |canvas| canvas.rect.min);
@@ -1201,4 +1450,36 @@ fn a_host_replacement_and_line_navigation_keep_the_selected_side_of_a_soft_wrap(
     editor.discard.set(true);
     editor.fixture.type_text("z").settle();
     assert_eq!(*editor.selection.borrow(), result.selection, "the host owns the post-edit selection, independently of the inserted range");
+}
+
+/// The strongest alpha of the filled polygons (meshes) the latest frame painted: the editor's selection.
+fn selection_alpha(editor: &mut Session) -> u8 {
+    editor
+        .fixture
+        .frame_clipped_shapes()
+        .iter()
+        .filter_map(|(_, shape)| match shape {
+            egui::Shape::Mesh(mesh) => mesh.vertices.iter().map(|vertex| vertex.color.a()).max(),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// By default the selection is filled in the theme's text selection colour as it is; an app that asks for
+/// `EditorSelectionFill::ReadThrough` fills it fainter, so the host's letters read through it.
+#[trial]
+fn the_selection_fill_is_the_token_unless_the_app_asks_it_to_read_through() {
+    use craft_text::ui::editor::EditorSelectionFill;
+    let host = Host { text: "abcd".to_owned(), selection_boxes: true, ..Host::default() };
+    let mut editor = session_on(host, None, false, EditorMode::Canvas, false);
+    editor.focus();
+    *editor.selection.borrow_mut() = TextSelection::new(0, 4);
+    editor.fixture.settle();
+    let token = selection_alpha(&mut editor);
+    assert!(token > 0, "the selection is filled");
+    editor.fixture.root_value(EditorSelectionFill::ReadThrough).settle();
+    let read_through = selection_alpha(&mut editor);
+    assert!(read_through > 0, "the read-through selection is filled too");
+    assert!(read_through < token, "the read-through fill is fainter than the token: {read_through} vs {token}");
 }

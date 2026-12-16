@@ -3,16 +3,18 @@
 use craft_behavior::{DropOperation, PartKey, PressCancel, PressPhase};
 use craft_host::target::ShellInfo;
 use craft_ui::contract::{
-    Common, Component, Container, ContainerProps, Cx, DragPreview, DropMark, DropTarget, MeasureCx, Mount, OsFiles, Overlay, PartsCx, Pointer as _,
-    Props as _, Role, Show as _, ShowContainer as _, WindowDropTarget,
+    Common, Component, Container, ContainerProps, Cx, DragPreview, DropMark, DropTarget, MeasureCx, MemoProps, MemoView, Mount, NameBeside, OsFiles,
+    Overlay, PartsCx, Pointer as _, Props as _, Role, Show as _, ShowContainer as _, WindowDropTarget,
 };
+use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::drag;
-use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, StyleCx};
+use craft_ui::runtime::env::{Direction, Env, Label, RootEnv};
+use craft_ui::style::{ComponentStyle, RuleWidth, StyleCx};
+use craft_ui::testing::layout::in_region;
 use craft_ui::testing::pointer::{gone, moved, press, release};
 use craft_ui::testing::windows::FakeSystem;
-use craft_ui::testing::{Frames, trial};
+use craft_ui::testing::{Frames, MemoRun, last_frame_memo_runs, trial};
 use craft_ui_test_kit::windows::{FilesOver, Windows};
 use egui::{Pos2, Rect, Response, Shape, Ui, Vec2, ViewportBuilder, ViewportId, ViewportInfo};
 use std::cell::{Cell, RefCell};
@@ -169,9 +171,362 @@ fn a_named_drag_shows_its_name_inside_a_region_mark_and_nothing_without_a_mark()
     frames.frame(vec![moved(SLOT.center())], &mut show);
     frames.idle(1, &mut show);
     assert!(matches!(drag::mark(&frames.ctx), Some(DropMark::Region { .. })), "the slot marks the region a drop takes");
-    let over = texts(&frames.frame_shapes(&mut show));
+    let shapes = frames.frame_shapes(&mut show);
+    let over = texts(&shapes);
     assert!(over.len() == 1 && SLOT.contains_rect(over[0]), "the name shows once, inside the region: {over:?}");
+    let (_, chip) = name_chip(&shapes).expect("the name lies on a chip");
+    assert!(inside_outline(SLOT).contains_rect(chip), "the chip {chip:?} stays inside the outline of the region {SLOT:?}");
     frames.frame(vec![release(SLOT.center())], &mut show);
+}
+
+/// The name a drag shows and the chip under it: the smallest opaque fill painted before the name that holds it.
+fn name_chip(shapes: &[Shape]) -> Option<(Rect, Rect)> {
+    let at = shapes.iter().rposition(|shape| matches!(shape, Shape::Text(text) if text.galley.text().starts_with(char::is_alphabetic)))?;
+    let name = shapes[at].visual_bounding_rect();
+    let fills = shapes[..at].iter().filter_map(|shape| match shape {
+        Shape::Rect(rect) if rect.fill.is_opaque() && rect.rect.contains_rect(name) => Some(rect.rect),
+        _ => None,
+    });
+    fills.min_by(|a, b| a.area().total_cmp(&b.area())).map(|chip| (name, chip))
+}
+
+/// A target that keeps a drag's name off `clear`.
+#[derive(Component)]
+struct Strip {
+    #[common]
+    common: Common,
+    mark: DropMark,
+    beside: Option<NameBeside>,
+}
+
+impl Component for Strip {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: StripStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        cx.drop_target(&Keeps { mark: self.mark, beside: self.beside.clone() });
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// Takes every drop, marked with `mark` and the name beside `beside`.
+struct Keeps {
+    mark: DropMark,
+    beside: Option<NameBeside>,
+}
+
+impl DropTarget<Payload> for Keeps {
+    type Drop = ();
+
+    fn accept(&self, _: &Payload, _: Pos2, _: DropOperation) -> Option<()> {
+        Some(())
+    }
+
+    fn mark(&self, (): &()) -> DropMark {
+        self.mark
+    }
+
+    fn name_beside(&self, (): &()) -> Option<NameBeside> {
+        self.beside.clone()
+    }
+}
+
+/// The room a named drag's targets lie in.
+const ROOMY: Vec2 = Vec2::new(800.0, 600.0);
+
+/// What a drag named "Layers and channels", held over the middle of a target at `at`, paints in a window `window` large.
+fn named_over(window: Vec2, at: Rect, mark: DropMark, beside: Option<NameBeside>) -> Vec<Shape> {
+    named_over_in_direction(window, at, mark, beside, Direction::Ltr)
+}
+
+/// What `named_over` paints with the source and target in `direction`.
+fn named_over_in_direction(window: Vec2, at: Rect, mark: DropMark, beside: Option<NameBeside>, direction: Direction) -> Vec<Shape> {
+    let seen = RefCell::new(Seen::default());
+    let preview = DragPreview::Named(Label::Static("Layers and channels"));
+    let mut show = |ui: &mut Ui| {
+        Chip { common: Common::new(), seen: &seen, preview: preview.clone() }.id_salt("chip").show_at(ui, CHIP);
+        Strip { common: Common::new(), mark, beside: beside.clone() }.id_salt("strip").show_at(ui, at);
+    };
+    let mut frames = Frames::new();
+    frames.window(window);
+    frames.root(RootEnv::default().direction(direction));
+    let (from, to) = (CHIP.center(), at.center());
+    frames.frame(vec![moved(from)], &mut show);
+    frames.frame(vec![press(from)], &mut show);
+    for step in 1..=4 {
+        frames.frame(vec![moved(from + (to - from) * (step as f32 / 4.0))], &mut show);
+    }
+    frames.idle(1, &mut show);
+    assert_eq!(drag::mark(&frames.ctx), Some(mark), "the target takes the drag");
+    frames.frame_shapes(&mut show)
+}
+
+/// The drop mark's band width and halo in points, from the tokens and scale a frame resolves.
+fn mark_reach() -> (f32, f32) {
+    let mut frames = Frames::new();
+    frames.frame(vec![], &mut |_: &mut Ui| {});
+    let tokens = Env::of_root(&frames.ctx).tokens.clone();
+    let ppp = frames.ctx.pixels_per_point();
+    (RuleWidth::Points(tokens.stroke.thick).points(ppp), RuleWidth::Points(tokens.stroke.thin).points(ppp))
+}
+
+/// The part of `region` inside its mark's painted outline: the band and the halo on both sides of it.
+fn inside_outline(region: Rect) -> Rect {
+    let (band, halo) = mark_reach();
+    region.shrink(band + 2.0 * halo)
+}
+
+/// A target that keeps the name off an area shows it on a chip beside that area, level with the pointer, on the side
+/// with more room, for a region mark and for a line, with the target's icon before it. A line reaching past the clear
+/// area moves the chip off the line too.
+#[trial]
+fn a_named_drag_shows_its_name_beside_what_its_target_keeps_clear() {
+    let (band, halo) = mark_reach();
+    let reach = band / 2.0 + halo;
+    for left in [300.0, 700.0] {
+        let strip = Rect::from_min_size(Pos2::new(left, 100.0), Vec2::new(60.0, 300.0));
+        let line = DropMark::line(strip.left_center(), strip.right_center());
+        for mark in [DropMark::region(strip), line] {
+            let plain = named_over(ROOMY, strip, mark, Some(NameBeside::new(strip)));
+            let (name, chip) = name_chip(&plain).expect("the name lies on a chip");
+            assert!(!chip.intersects(strip), "{mark:?}: the chip {chip:?} stays off {strip:?}");
+            assert!(chip.y_range().contains(strip.center().y), "{mark:?}: the chip {chip:?} is level with the pointer");
+            assert_eq!(chip.center().x < strip.center().x, left > ROOMY.x / 2.0, "{mark:?}: the chip {chip:?} is on the roomier side");
+
+            let beside = NameBeside::new(strip).icon(IconSpec::initial("5"));
+            let shapes = named_over(ROOMY, strip, mark, Some(beside));
+            let (_, wider) = name_chip(&shapes).expect("the name lies on a chip");
+            let icon = texts(&shapes).into_iter().find(|text| text.width() < name.width()).expect("the icon's letter shows");
+            assert!(wider.contains_rect(icon) && wider.width() > chip.width(), "the icon {icon:?} lies on the chip {wider:?}");
+        }
+        let from = Pos2::new(0.0, strip.center().y);
+        let to = Pos2::new(ROOMY.x, strip.center().y);
+        for mark in [DropMark::line(from, to), DropMark::region_at(strip, from, to)] {
+            let shapes = named_over(ROOMY, strip, mark, Some(NameBeside::new(strip)));
+            let (_, chip) = name_chip(&shapes).expect("the name shows beside the clear area and off the line");
+            assert!(!chip.intersects(strip), "{mark:?}: the chip {chip:?} stays off {strip:?}");
+            let painted = Rect::from_two_pos(from, to).expand(reach);
+            assert!(!chip.intersects(painted), "{mark:?}: the chip {chip:?} stays off the line's band and halo {painted:?}");
+        }
+    }
+}
+
+/// A thick line through the clear area keeps the name's chip off its painted band and halo, beyond the inline gap.
+#[trial]
+fn a_named_drag_keeps_its_chip_off_a_thick_lines_band_and_halo() {
+    let sizes = craft_theme::AppSizes::parse(br#"{"all":{"stroke.thick":8.0,"stroke.heavy":8.0}}"#).expect("valid thick strokes");
+    let mut root = RootEnv::default();
+    root.sizes = Arc::new(sizes);
+    let mut frames = Frames::new();
+    frames.window(ROOMY);
+    frames.root(root);
+
+    let strip = Rect::from_min_size(Pos2::new(300.0, 100.0), Vec2::new(60.0, 300.0));
+    let from = Pos2::new(0.0, strip.center().y);
+    let to = Pos2::new(ROOMY.x, strip.center().y);
+    let mark = DropMark::line(from, to);
+    let seen = RefCell::new(Seen::default());
+    let mut widths = None;
+    let mut show = |ui: &mut Ui| {
+        let preview = DragPreview::Named(Label::Static("Layers and channels"));
+        Chip { common: Common::new(), seen: &seen, preview }.id_salt("chip").show_at(ui, CHIP);
+        let env = Env::of(ui);
+        let ppp = ui.ctx().pixels_per_point();
+        let band = RuleWidth::Points(env.tokens.stroke.thick).points(ppp);
+        let halo = RuleWidth::Points(env.tokens.stroke.thin).points(ppp);
+        widths = Some((band, halo, env.tokens.space.gap.inline));
+        Strip { common: Common::new(), mark, beside: Some(NameBeside::new(strip)) }.id_salt("strip").show_at(ui, strip);
+    };
+    drag_chip_to(&mut frames, strip.center(), &mut show);
+    frames.idle(1, &mut show);
+    assert_eq!(drag::mark(&frames.ctx), Some(mark), "the strip takes the named drag");
+    let shapes = frames.frame_shapes(&mut show);
+    let (band, halo, gap) = widths.expect("the target's environment was read");
+    let reach = band / 2.0 + halo;
+    assert!(reach > gap, "the painted reach {reach} exceeds the spacing left when the band is ignored: {gap}");
+    let (_, chip) = name_chip(&shapes).expect("the name shows beside the clear area and off the line");
+    assert!(!chip.intersects(strip), "the chip {chip:?} stays off the clear area {strip:?}");
+    let painted = Rect::from_two_pos(from, to).expand(reach);
+    assert!(!chip.intersects(painted), "the chip {chip:?} stays off the line's thick band and halo {painted:?}");
+}
+
+/// A line as tall as the window blocking the roomier side leaves the name on the other side of the clear area,
+/// or past the line when the clear area touches the window's left edge.
+#[trial]
+fn a_named_drag_shows_its_name_on_the_other_side_when_a_tall_line_blocks_the_roomier_side() {
+    let strip = Rect::from_min_size(Pos2::new(ROOMY.x / 3.0, ROOMY.y / 6.0), ROOMY / 10.0);
+    let shapes = named_over(ROOMY, strip, DropMark::region(strip), Some(NameBeside::new(strip)));
+    let (_, roomy) = name_chip(&shapes).expect("the name shows on the roomier side");
+    let from = Pos2::new(roomy.center().x, 0.0);
+    let to = Pos2::new(from.x, ROOMY.y);
+    let shapes = named_over(ROOMY, strip, DropMark::line(from, to), Some(NameBeside::new(strip)));
+    let (_, chip) = name_chip(&shapes).expect("the name shows on the other side of the clear area");
+    assert!(roomy.left() > strip.right() && chip.right() < strip.left(), "the chip {chip:?} switches sides from {roomy:?}");
+    assert!(!chip.intersects(Rect::from_two_pos(from, to)), "the chip {chip:?} stays off the tall line");
+
+    let strip = strip.translate(Vec2::new(-strip.left(), 0.0));
+    let from = Pos2::new(strip.right() + roomy.width() / 2.0, 0.0);
+    let to = Pos2::new(from.x, ROOMY.y);
+    let shapes = named_over(ROOMY, strip, DropMark::line(from, to), Some(NameBeside::new(strip)));
+    let (_, chip) = name_chip(&shapes).expect("the name shows past the line");
+    assert!(chip.left() > from.x, "the chip {chip:?} lies past the tall line");
+    assert!(!chip.intersects(strip), "the chip {chip:?} stays off the clear area {strip:?}");
+    assert!(!chip.intersects(Rect::from_two_pos(from, to)), "the chip {chip:?} stays off the tall line");
+}
+
+/// A tall line with no room past it leaves the name cut to the gap beside a clear area touching the window's left edge.
+#[trial]
+fn a_named_drag_shows_its_name_cut_between_the_clear_area_and_a_tall_line() {
+    let strip = Rect::from_min_size(Pos2::new(0.0, ROOMY.y / 6.0), ROOMY / 10.0);
+    let shapes = named_over(ROOMY, strip, DropMark::region(strip), Some(NameBeside::new(strip)));
+    let (_, whole) = name_chip(&shapes).expect("the whole name shows beside the clear area");
+    let window = Vec2::new(strip.right() + whole.width() * 0.75, ROOMY.y);
+    let from = Pos2::new(window.x, 0.0);
+    let to = Pos2::new(from.x, window.y);
+    let shapes = named_over(window, strip, DropMark::line(from, to), Some(NameBeside::new(strip)));
+    let (name, chip) = name_chip(&shapes).expect("the cut name shows in the gap");
+    assert!(chip.left() > strip.right() && chip.right() < from.x, "the chip {chip:?} lies between the strip {strip:?} and the line");
+    assert!(!chip.intersects(strip), "the chip {chip:?} stays off the clear area {strip:?}");
+    assert!(!chip.intersects(Rect::from_two_pos(from, to)), "the chip {chip:?} stays off the tall line");
+    assert!(chip.width() < whole.width() && chip.contains_rect(name), "the name {name:?} fits on the cut chip {chip:?}");
+}
+
+/// A region with no room for the whole name shows the chip beside it; with no room in the window either, the name is cut
+/// to the region; a window without room for either shows no name.
+#[trial]
+fn a_name_wider_than_its_region_shows_beside_it_or_cut_inside_it() {
+    let narrow = Rect::from_min_size(Pos2::new(300.0, 100.0), Vec2::new(30.0, 200.0));
+    let (_, chip) = name_chip(&named_over(ROOMY, narrow, DropMark::region(narrow), None)).expect("the name shows beside the region");
+    assert!(!chip.intersects(narrow), "the chip {chip:?} stays off the narrow region {narrow:?}");
+
+    let from = narrow.center();
+    let to = from + Vec2::new(chip.width(), 0.0);
+    let mark = DropMark::region_at(narrow, from, to);
+    let (_, beside) = name_chip(&named_over(ROOMY, narrow, mark, None)).expect("the name shows beside the region and line");
+    assert!(!beside.intersects(Rect::from_two_pos(from, to)), "the chip {beside:?} stays off the line from {from:?} to {to:?}");
+
+    // As wide as the chip inside the region's padding needs, less a little.
+    let cut = Rect::from_min_size(Pos2::new(0.0, 100.0), Vec2::new(chip.width(), 200.0));
+    let shapes = named_over(Vec2::new(cut.width(), 400.0), cut, DropMark::region(cut), None);
+    let (name, inside) = name_chip(&shapes).expect("the name shows cut inside the region");
+    let clear = inside_outline(cut);
+    assert!(clear.contains_rect(inside) && inside.contains_rect(name), "the name {name:?} and its chip {inside:?} stay in {clear:?}");
+
+    let strip = Rect::from_min_size(Pos2::new(0.0, 100.0), Vec2::new(60.0, 200.0));
+    let shapes = named_over(Vec2::new(strip.width(), 400.0), strip, DropMark::region(strip), Some(NameBeside::new(strip)));
+    assert!(texts(&shapes).is_empty(), "no name covers an area kept clear: {:?}", texts(&shapes));
+
+    // Room for the ellipsis alone beside the area names nothing, so nothing shows there.
+    let sliver = Vec2::new(strip.width() + 2.0 * name.height(), 400.0);
+    let shapes = named_over(sliver, strip, DropMark::region(strip), Some(NameBeside::new(strip)));
+    assert!(texts(&shapes).is_empty(), "a name cut past reading shows: {:?}", texts(&shapes));
+}
+
+/// A short region as wide as the window fits the chip clear of the mark's painted outline (its band and the halo on
+/// both sides of it) without adding the chip's padding again; a region a point shorter shows no name.
+#[trial]
+fn a_name_fits_in_a_short_region_with_room_for_its_chip_and_outline() {
+    let (band, halo) = mark_reach();
+    // The outline's centerline lies half a band and a halo inside the region, and its band and halo reach as far again.
+    let reach = band + 2.0 * halo;
+    let (_, whole) = name_chip(&named_over(ROOMY, SLOT, DropMark::region(SLOT), None)).expect("the whole name shows");
+    let region = Rect::from_min_size(Pos2::ZERO, Vec2::new(ROOMY.x, whole.height() + 2.0 * reach));
+    let shapes = named_over(ROOMY, SLOT, DropMark::region(region), None);
+    let (name, chip) = name_chip(&shapes).expect("the name shows inside the short region");
+    let clear = inside_outline(region);
+    assert!(clear.contains_rect(chip) && chip.contains_rect(name), "the name {name:?} and chip {chip:?} stay off the outline, in {clear:?}");
+
+    let shorter = Rect::from_min_size(Pos2::ZERO, region.size() - Vec2::new(0.0, 1.0));
+    let shapes = named_over(ROOMY, SLOT, DropMark::region(shorter), None);
+    assert!(texts(&shapes).is_empty(), "no name covers the outline of a region too short for it: {:?}", texts(&shapes));
+}
+
+/// A region too short for a chip shows its name cut beside it when neither side fits the whole name.
+#[trial]
+fn a_name_in_a_region_too_short_for_its_chip_shows_cut_beside_it() {
+    let (_, whole) = name_chip(&named_over(ROOMY, SLOT, DropMark::region(SLOT), None)).expect("the whole name shows");
+    let short = Rect::from_min_size(Pos2::new(0.0, CHIP.bottom() + whole.height()), Vec2::new(whole.width(), whole.height() / 2.0));
+    let window = Vec2::new(short.right() + whole.width() * 0.75, ROOMY.y);
+    let shapes = named_over(window, short, DropMark::region(short), None);
+    let (name, chip) = name_chip(&shapes).expect("the name shows cut beside the short region");
+    assert!(!chip.intersects(short), "the chip {chip:?} stays off the short region {short:?}");
+    assert!(chip.width() < whole.width() && chip.contains_rect(name), "the name {name:?} fits on the cut chip {chip:?}");
+    assert!(Rect::from_min_size(Pos2::ZERO, window).contains_rect(chip), "the chip {chip:?} stays in the window");
+}
+
+/// An area kept clear that reaches past the window's edge leaves the chip inside the window.
+#[trial]
+fn a_name_beside_an_area_past_the_windows_edge_stays_in_the_window() {
+    let strip = Rect::from_min_size(Pos2::new(300.0, 100.0), Vec2::new(60.0, 200.0));
+    let window = Rect::from_min_size(Pos2::ZERO, ROOMY);
+    for past in [strip.translate(Vec2::new(-700.0, 0.0)), strip.translate(Vec2::new(900.0, 0.0))] {
+        let shapes = named_over(ROOMY, strip, DropMark::region(strip), Some(NameBeside::new(past)));
+        let (_, chip) = name_chip(&shapes).expect("the name lies on a chip");
+        assert!(window.contains_rect(chip), "the chip {chip:?} beside {past:?} leaves the window");
+    }
+}
+
+/// The name in a region that shows where in it the payload goes in lies under that line, clear of what stands beside it.
+#[trial]
+fn a_name_in_a_region_lies_under_the_line_the_payload_goes_in_at() {
+    let region = Rect::from_min_size(Pos2::new(300.0, 100.0), Vec2::new(300.0, 300.0));
+    let to = Pos2::new(region.left() + 20.0, region.top() + 40.0);
+    let mark = DropMark::region_at(region, Pos2::new(to.x, region.top()), to);
+    let (_, chip) = name_chip(&named_over(ROOMY, region, mark, None)).expect("the name lies on a chip");
+    let clear = inside_outline(region);
+    assert!(clear.contains_rect(chip) && chip.top() >= to.y, "the chip {chip:?} lies under the line's end {to:?} in {clear:?}");
+
+    // A line down the whole region leaves no room under it: the chip goes past the line inside the region.
+    let foot = Pos2::new(to.x, region.bottom());
+    let mark = DropMark::region_at(region, Pos2::new(to.x, region.top()), foot);
+    let (_, chip) = name_chip(&named_over(ROOMY, region, mark, None)).expect("the name lies on a chip");
+    assert!(clear.contains_rect(chip) && chip.left() > foot.x, "the chip {chip:?} lies past the line at {foot:?} in {clear:?}");
+}
+
+/// A line down a region as wide as the window leaves the name inside on the roomier side of the line.
+#[trial]
+fn a_name_in_a_window_wide_region_lies_past_the_line() {
+    let (_, whole) = name_chip(&named_over(ROOMY, SLOT, DropMark::region(SLOT), None)).expect("the name lies on a chip");
+    let region = Rect::from_min_size(Pos2::new(0.0, CHIP.bottom() + whole.height()), Vec2::new(ROOMY.x, ROOMY.y / 2.0));
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let x = if direction.is_rtl() { region.right() - whole.width() / 2.0 } else { region.left() + whole.width() / 2.0 };
+        let mark = DropMark::region_at(region, Pos2::new(x, region.top()), Pos2::new(x, region.bottom()));
+        let shapes = named_over_in_direction(ROOMY, region, mark, None, direction);
+        let (name, chip) = name_chip(&shapes).expect("the name lies on a chip past the line");
+        let clear = inside_outline(region);
+        assert!(clear.contains_rect(chip) && chip.contains_rect(name), "{direction:?}: the name {name:?} and chip {chip:?} stay in {clear:?}");
+        let past = if direction.is_rtl() { chip.right() < x } else { chip.left() > x };
+        assert!(past, "{direction:?}: the chip {chip:?} lies past the line at {x}");
+
+        // Near the reading end, only the room before the line fits the cut name.
+        let region = Rect::from_min_size(region.min, Vec2::new(whole.width(), region.height()));
+        let x = if direction.is_rtl() { region.left() + whole.width() / 5.0 } else { region.right() - whole.width() / 5.0 };
+        let mark = DropMark::region_at(region, Pos2::new(x, region.top()), Pos2::new(x, region.bottom()));
+        let shapes = named_over_in_direction(Vec2::new(region.width(), ROOMY.y), region, mark, None, direction);
+        let (name, chip) = name_chip(&shapes).expect("the cut name lies on a chip before the line");
+        let clear = inside_outline(region);
+        assert!(clear.contains_rect(chip) && chip.contains_rect(name), "{direction:?}: the name {name:?} and chip {chip:?} stay in {clear:?}");
+        let before = if direction.is_rtl() { chip.left() > x } else { chip.right() < x };
+        assert!(before && chip.width() < whole.width(), "{direction:?}: the cut chip {chip:?} lies before the line at {x}");
+    }
+}
+
+/// The name in a region that begins above and past the window shows in the part of it the window shows.
+#[trial]
+fn a_name_in_a_region_past_the_windows_edge_stays_in_the_window() {
+    let at = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(200.0, 200.0));
+    let region = Rect::from_min_max(Pos2::new(-200.0, -200.0), at.max);
+    let (_, chip) = name_chip(&named_over(ROOMY, at, DropMark::region(region), None)).expect("the name lies on a chip");
+    let shown = region.intersect(Rect::from_min_size(Pos2::ZERO, ROOMY));
+    assert!(shown.contains_rect(chip), "the chip {chip:?} lies in the part of the region the window shows {shown:?}");
 }
 
 /// A drop lands where the button went up: the pointer moving on out of the target after the release, in the same
@@ -530,6 +885,75 @@ fn a_drag_crosses_windows_and_the_target_in_the_other_window_takes_the_drop() {
     assert_eq!(ops, vec![Some(DropOperation::Move)], "the source saw the operation once");
 }
 
+thread_local! {
+    /// What the slot in a `SlotView` saw.
+    static IN_VIEW: RefCell<Seen> = RefCell::default();
+}
+
+/// A memoized view that shows one slot, laid out in the view.
+#[derive(MemoProps)]
+struct SlotView {}
+
+fn slot_view(_: &mut SlotView, ui: &mut Ui) {
+    IN_VIEW.with(|seen| Slot { common: Common::new(), seen, mark: DropMark::Into(SLOT) }.id_salt("slot").show(ui));
+}
+
+/// A drag from another window reaches a target inside a memoized view that had settled: the other window gets no
+/// pointer input of its own while the source window holds the pointer, so the view runs for the desktop pointer over
+/// it, marks the drag and takes the drop.
+#[trial]
+fn a_drag_from_another_window_reaches_a_target_in_a_settled_memoized_view() {
+    IN_VIEW.with(|seen| *seen.borrow_mut() = Seen::default());
+    let seen = RefCell::new(Seen::default());
+    let windows = Windows::new();
+    let other = ViewportId::from_hash_of("other");
+    let at = |min: Pos2, size: Vec2| ViewportInfo { inner_rect: Some(Rect::from_min_size(min, size)), ..ViewportInfo::default() };
+    windows.root_info(at(Pos2::ZERO, Vec2::new(800.0, 600.0)));
+    windows.child_info(at(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0)));
+    let frame = |events: Vec<egui::Event>| {
+        windows.frame(events, vec![], |ui| {
+            Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+            ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |other_ui, _| {
+                in_region(other_ui, SLOT, |ui| {
+                    let _ = MemoView::new("slot view", SlotView {}, slot_view).show(ui);
+                });
+            });
+        });
+    };
+    // The slot's centre in the other window is (250, 35); that window sits at (100, 100) on the desktop.
+    let over = Pos2::new(350.0, 135.0);
+    let from = CHIP.center();
+    // The view settles before the drag: it replays from here on until something reaches it.
+    for _ in 0..5 {
+        frame(vec![]);
+    }
+    frame(vec![moved(from)]);
+    frame(vec![press(from)]);
+    for to in [from + Vec2::new(30.0, 0.0), from + Vec2::new(100.0, 0.0), over] {
+        frame(vec![moved(to)]);
+    }
+    frame(vec![]);
+    assert!(drag::mark(&windows.ctx).is_some(), "the slot in the view marks the drag over it");
+    // Still in the other window, below the slot (250, 200 there).
+    let off = Pos2::new(350.0, 300.0);
+    frame(vec![moved(off)]);
+    let runs: Vec<MemoRun> =
+        last_frame_memo_runs(&windows.ctx).into_iter().filter(|(name, _, _)| name.contains("SlotView")).map(|(_, _, run)| run).collect();
+    assert!(runs.contains(&MemoRun::Ran), "the view runs again once the pointer leaves it, so what it shows for the drag goes: {runs:?}");
+    frame(vec![]);
+    assert!(drag::mark(&windows.ctx).is_none(), "the mark goes once the pointer leaves the slot");
+    frame(vec![moved(over)]);
+    frame(vec![]);
+    assert!(drag::mark(&windows.ctx).is_some(), "the slot marks the drag again when the pointer comes back");
+    frame(vec![release(over)]);
+    for _ in 0..3 {
+        frame(vec![]);
+    }
+    IN_VIEW.with(|in_view| assert_eq!(in_view.borrow().dropped, vec![(7, DropOperation::Move)], "the slot in the view took the drop once"));
+    let ops: Vec<_> = seen.borrow().ended.iter().map(|(op, _)| *op).collect();
+    assert_eq!(ops, vec![Some(DropOperation::Move)], "the source saw the operation once");
+}
+
 /// A drag that starts in the frame after another window's target took the last drop runs: the taken session ends in
 /// the frame it was taken.
 #[trial]
@@ -845,6 +1269,39 @@ fn a_drag_released_with_no_taker_ends_at_its_release_point() {
     let (op, at) = seen.ended[0];
     assert_eq!(op, None, "no taker means no operation");
     assert!((at - open).length() < 0.5, "the end is where the button went up: {at:?}");
+}
+
+#[trial]
+fn a_finished_drag_releases_its_payload_after_the_reporting_frame() {
+    struct ReentrantPayload(egui::Context);
+
+    impl Drop for ReentrantPayload {
+        fn drop(&mut self) {
+            let _ = drag::started(&self.0);
+        }
+    }
+
+    let mut frames = Frames::new();
+    let payload = Arc::new(ReentrantPayload(frames.ctx.clone()));
+    let weak = Arc::downgrade(&payload);
+    let payload = Cell::new(Some(payload));
+    let mut show = |ui: &mut Ui| {
+        let tile = ui.interact(CHIP, ui.scope_id().with("tile"), egui::Sense::drag());
+        if tile.drag_started()
+            && let Some(payload) = payload.take()
+        {
+            let env = Env::of(ui);
+            drag::start(ui.ctx(), tile.id, &env.view(), payload, Vec::new(), DragPreview::None);
+        }
+    };
+    let open = Pos2::new(120.0, 200.0);
+    drag_chip_to(&mut frames, open, &mut show);
+    assert!(payload.take().is_none(), "the drag holds the only strong reference");
+    frames.frame(vec![release(open)], &mut show);
+    frames.idle(1, &mut show);
+    assert!(weak.upgrade().is_some(), "the drag result keeps its payload through the reporting frame");
+    frames.idle(1, &mut show);
+    assert!(weak.upgrade().is_none(), "the board releases the completed drag payload without another drag");
 }
 
 /// A drag let go with the pointer outside the window ends where the pointer last was in it, never at the origin.
@@ -1748,4 +2205,60 @@ fn files_over_the_window_are_targeted_at_the_desktop_pointer_while_the_frame_has
         frame(vec![moved(first)], hover(), vec![]);
     }
     assert_eq!(drag::mark(&windows.ctx), Some(DropMark::Into(row(0))), "without a platform pointer the frame's pointer targets");
+}
+
+/// A zone target that marks the upper half of the slot and names its mark as an access node.
+struct NamedMark;
+
+/// The script key the named mark's node takes.
+const MARK_KEY: &str = "script.dropPreview";
+
+impl DropTarget<Payload> for NamedMark {
+    type Drop = u32;
+
+    fn accept(&self, payload: &Payload, _: Pos2, _: DropOperation) -> Option<u32> {
+        Some(payload.0)
+    }
+
+    fn mark(&self, _: &u32) -> DropMark {
+        DropMark::Into(Rect::from_min_max(SLOT.min, Pos2::new(SLOT.max.x, SLOT.center().y)))
+    }
+
+    fn mark_node(&self, _: &u32) -> Option<(Arc<str>, Label)> {
+        Some((Arc::from(MARK_KEY), Label::Static("Drop preview")))
+    }
+}
+
+/// While a zone target's mark shows, its mark node is in the access tree under its key, at the mark's rect and offering
+/// no action; away from the zone the node goes.
+#[trial]
+fn a_zone_targets_shown_mark_is_a_keyed_read_only_node_at_the_mark() {
+    use craft_ui::testing::access::Declared;
+    let seen = RefCell::new(Seen::default());
+    let mut show = |ui: &mut Ui| {
+        Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+        let zone = craft_ui::contract::DropZone::new(ui.layer_id(), SLOT);
+        let _ = drag::zone_target(ui, egui::Id::unique("named zone"), zone, &NamedMark);
+    };
+    let mut frames = Frames::new();
+    let (from, open) = (CHIP.center(), Pos2::new(120.0, 200.0));
+    frames.frame(vec![moved(from)], &mut show);
+    frames.frame(vec![press(from)], &mut show);
+    for step in 1..=4 {
+        frames.frame(vec![moved(from + (SLOT.center() - from) * (step as f32 / 4.0))], &mut show);
+    }
+    frames.idle(1, &mut show);
+    let tree = frames.tree();
+    let nodes = tree.find_key(MARK_KEY);
+    assert_eq!(nodes.len(), 1, "the shown mark is one keyed node");
+    let mark = NamedMark.mark(&7);
+    let DropMark::Into(marked) = mark else { unreachable!("the target marks a rect") };
+    let bounds = tree.bounds_of(nodes[0]).expect("the mark node has bounds");
+    assert!(bounds.expand(0.5).contains_rect(marked) && marked.expand(0.5).contains_rect(bounds), "the node lies at the mark: {bounds:?}");
+    assert_eq!(tree.name_of(nodes[0]), Some("Drop preview"), "the node takes the target's name");
+    assert!(!tree.declares_key(nodes[0], Declared::Click) && !tree.declares_key(nodes[0], Declared::Focus), "the node offers no action");
+    frames.frame(vec![moved(open)], &mut show);
+    frames.idle(1, &mut show);
+    assert!(frames.tree().find_key(MARK_KEY).is_empty(), "away from the zone the mark node goes");
+    frames.frame(vec![release(open)], &mut show);
 }

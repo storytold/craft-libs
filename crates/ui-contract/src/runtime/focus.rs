@@ -28,7 +28,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use crate::runtime::keys::Intents;
 pub use craft_behavior::{Letters, Roving};
-pub use policy::{ActivateKeys, EditSet, EndKey, EnterRule, FocusPolicy, FocusRequest, FocusTarget, Initial, KeepKeys, KeyUse, NudgeMods, TabReach};
+pub use policy::{
+    ActivateKeys, DeleteRouting, DialogFocus, EditSet, EndKey, EnterRule, FocusPolicy, FocusRequest, FocusTarget, Initial, KeepKeys, KeyUse,
+    NudgeMods, TabReach,
+};
 
 /// Consumes one keyboard, request or opening arrival at the focused own stop.
 /// Measurement and held, pointer or removal focus do not consume an arrival.
@@ -111,11 +114,16 @@ pub(crate) struct FocusedRecord {
     pub(crate) menu: Option<Id>,
     /// The focused stop switches pages with Ctrl+Tab.
     pub(crate) pages: bool,
+    /// The focused stop reads what is typed: a text field, or a component with type-ahead or digits.
+    pub(crate) typed: bool,
     /// The component that registered as the window's menu bar (`register_menu_bar`) in the last pass: it takes the
     /// menu-bar keys, and its state-dependent claims (the letters keytips badges take) hold beside the focused one's.
     pub(crate) menu_bar: Option<Id>,
     /// The registered menu bar takes only the Alt+letter chords it claims as mnemonics (`register_menu_bar_by_claim`).
     pub(crate) menu_bar_by_claim: bool,
+    /// Alt does not reach the registered menu bar (`register_menu_bar_without_alt`): a lone Alt does not focus it and
+    /// Alt with a letter is no mnemonic.
+    pub(crate) menu_bar_without_alt: bool,
     /// The window's document canvas (`KeyUse::chrome_key`) the last pass registered, while no stop has focus and no
     /// modal layer is open: its state-dependent claims hold, as its tool takes the arrows, Enter and Escape with nothing
     /// focused.
@@ -156,7 +164,12 @@ pub(crate) struct BeginIn {
     pub(crate) tab_all_controls: bool,
     /// Which stops Tab visits inside a dialog's trap (`RootEnv::dialog_tab`).
     pub(crate) dialog_tab: TabReach,
+    /// Where a dialog with the default first focus puts it on open (`RootEnv::dialog_focus`).
+    pub(crate) dialog_focus: DialogFocus,
     pub(crate) frame: u64,
+    /// The egui roots of the last pass's stops whose layer lies behind egui's modal layer: an app's own modal area
+    /// (`egui::Modal`) set it, or a runtime modal did. Empty while no modal layer is set, and in a pass with no Tab move.
+    pub(crate) behind_modal: IdSet,
 }
 
 /// The row groups of one collection's visible rows in a pass: every one is a flat roving group of the same owner
@@ -190,6 +203,7 @@ pub(crate) struct SlotRec {
 
 #[derive(Default)]
 pub(crate) struct State {
+    passive_stops: usize,
     pub(crate) stops: Vec<StopRec>,
     /// The places reserved in `stops` and `scope_order` for runs later in the pass (`reserve_slot`), until filled.
     pub(super) slots: Vec<SlotRec>,
@@ -199,6 +213,8 @@ pub(crate) struct State {
     /// hook makes: a Tab that lands on a stop this pass does not show goes on through this pass's Tab entries.
     pub(crate) tab_all_controls: bool,
     pub(crate) dialog_tab: TabReach,
+    /// This pass's `BeginIn::dialog_focus`, which the end hook's initial focus reads.
+    pub(crate) dialog_focus: DialogFocus,
     stop_ids: IdSet,
     /// The egui roots of `stops`.
     stop_roots: IdSet,
@@ -224,6 +240,9 @@ pub(crate) struct State {
     /// Last pass's `docs`: a focus request made between passes resolves against the components that last showed.
     pub(super) last_docs: FastMap<DocKey, Id>,
     pub(super) revealed: Option<StopKey>,
+    /// The egui roots of the last pass's stops that lie behind egui's modal layer (`BeginIn::behind_modal`), as the
+    /// running pass's begin hook found them.
+    pub(super) behind_modal: IdSet,
     /// The stop a request of the running pass named before any pass registered it: it takes the focus when it
     /// registers later in the pass. A component asks for its own focus from `update`, and its stops register after.
     pub(super) awaited: Option<StopKey>,
@@ -232,11 +251,16 @@ pub(crate) struct State {
     pub(super) entered: bool,
     /// A component asked for the focus in the running pass (`request`), as an editor that appears under a press does.
     pub(super) asked: bool,
+    /// The last key or pointer press was a key, an app command's included.
+    pub(super) keyed: bool,
+    /// The focused stop shows its ring.
     pub(crate) visible: bool,
     pub(crate) record: FocusedRecord,
     pub(super) menu_bar: Option<Id>,
     /// The registered menu bar takes only the Alt+letter chords it claims as mnemonics.
     pub(super) menu_bar_by_claim: bool,
+    /// Alt does not reach the registered menu bar.
+    pub(super) menu_bar_without_alt: bool,
     /// The menu bar that took focus and the stop it took focus from, for the bar or a menu pick to give back.
     pub(super) bar_return: Option<(Id, StopKey)>,
     pub(crate) press: press::PressState,
@@ -310,11 +334,28 @@ pub(crate) fn apply(ctx: &Context, acts: Vec<Act>) {
     }
 }
 
+/// Runs a passive layer without registering focus stops for its content.
+pub(crate) fn without_stops<R>(ctx: &Context, run: impl FnOnce() -> R) -> R {
+    let viewport = crate::runtime::egui::pass::current_viewport(ctx);
+    with_viewport(ctx, viewport, |state| state.passive_stops += 1);
+    struct Restore<'a>(&'a Context, egui::ViewportId);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            with_viewport(self.0, self.1, |state| state.passive_stops -= 1);
+        }
+    }
+    let _restore = Restore(ctx, viewport);
+    run()
+}
+
 /// Registers a stop of the running pass in the innermost open scope, in registration order: after the app's own
 /// widgets drawn before it (`take_app_widgets`). The app's own widget `stop` names (`host_canvas`) takes the place of
 /// its stop as one of those widgets, if the pass took it already; focus the runtime gave that stop follows the canvas's
 /// keys from then on.
 pub(crate) fn register_stop(ctx: &Context, stop: Stop) {
+    if with(ctx, |state| state.passive_stops > 0) {
+        return;
+    }
     take_app_widgets(ctx, Some(stop.root));
     let held = stop.host && egui_focus::has_focus(ctx, stop.root);
     let acts = with(ctx, |state| {
@@ -784,6 +825,21 @@ pub(crate) fn end_body(ctx: &Context, container: Id) {
     });
 }
 
+/// Whether a container marked the body of the innermost open scope (`begin_body`).
+pub(crate) fn has_body_mark(ctx: &Context) -> bool {
+    with(ctx, |state| state.open.last().is_some_and(|(scope, _)| state.body_from.contains_key(scope)))
+}
+
+/// Removes the body mark of the innermost open scope and the end of that body: the next `begin_body` marks its body.
+pub(crate) fn clear_body_mark(ctx: &Context) {
+    with(ctx, |state| {
+        if let Some((scope, _)) = state.open.last().copied() {
+            state.body_from.remove(&scope);
+            state.body_end.remove(&scope);
+        }
+    });
+}
+
 /// Registers a roving group of the running pass.
 pub(crate) fn register_group(ctx: &Context, group: Group) {
     with(ctx, |state| {
@@ -918,11 +974,19 @@ pub(crate) fn pop_scope(ctx: &Context) {
 ///
 /// With `by_claim` the bar has no mnemonic letters of its own: an Alt+letter reaches it only as a chord it claims, and
 /// any other stays the app's shortcut. A menu bar's titles name their letters, so it registers without.
-pub(crate) fn register_menu_bar(ctx: &Context, id: Id, by_claim: bool) {
-    crate::runtime::replay::journal(ctx, || (id, by_claim), |ctx, &(id, by_claim)| register_menu_bar(ctx, id, by_claim));
+///
+/// With `without_alt` Alt does not reach the bar: a lone Alt does not focus it and an Alt+letter is no mnemonic. F10
+/// and the letters of the focused bar still do.
+pub(crate) fn register_menu_bar(ctx: &Context, id: Id, by_claim: bool, without_alt: bool) {
+    crate::runtime::replay::journal(
+        ctx,
+        || (id, by_claim, without_alt),
+        |ctx, &(id, by_claim, without_alt)| register_menu_bar(ctx, id, by_claim, without_alt),
+    );
     with(ctx, |state| {
         state.menu_bar = Some(id);
         state.menu_bar_by_claim = by_claim;
+        state.menu_bar_without_alt = without_alt;
     });
 }
 
@@ -1069,6 +1133,38 @@ pub fn request(ctx: &Context, target: FocusTarget) -> bool {
     with(ctx, |state| state.pending = Some(target));
     crate::runtime::egui::repaint::request_of(ctx, crate::runtime::egui::pass::current_viewport(ctx));
     true
+}
+
+/// Runs `content` and moves key focus, as [`request`] does, to one of the stops `content` registers in the running
+/// pass that Tab and a request reach and that is not a text entry: the region's default stop (`Props::default_stop`,
+/// the stop a region names as where its keys go, such as a timeline's track area under its toolbar), else the first
+/// such stop. A host that focuses a region it shows (a dock's panel body) wraps the region's content in it, so the
+/// keys of the next pass route through the region. A region's text entry (a panel's search field) is passed over, so
+/// focusing the region puts no caret in it and the region's keys and Paste reach the region, not the field. Returns
+/// `content`'s result and whether a stop took the focus; with no such stop, or in a measuring run, focus stays where
+/// it is.
+pub fn request_first_in<R>(ctx: &Context, content: impl FnOnce() -> R) -> (R, bool) {
+    let from = stop_count(ctx);
+    let out = content();
+    let to = stop_count(ctx);
+    let first = with(ctx, |state| {
+        let mut reached = state.stops.get(from..to)?.iter().filter(|rec| !rec.stop.press_only && !rec.stop.text);
+        let first = reached.clone().next();
+        reached.find(|rec| rec.stop.default).or(first).map(target_of)
+    });
+    let took = first.is_some_and(|target| request(ctx, target));
+    (out, took)
+}
+
+/// Runs `content` and returns its result and the focus ring state. The state is `Some(ring)` if focus is on a stop
+/// `content` registered in this pass, with `ring` true when the ring shows. Otherwise, it is `None`.
+pub fn focus_in_run<R>(ctx: &Context, content: impl FnOnce() -> R) -> (R, Option<bool>) {
+    let from = stop_count(ctx);
+    let out = content();
+    let to = stop_count(ctx);
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Focus);
+    let held = focus_in(ctx, from..to).then(|| with(ctx, |state| state.visible));
+    (out, held)
 }
 
 /// Takes the one-shot request of the component `id` (`Props::request_focus`) right after its stops registered in the
@@ -1359,9 +1455,13 @@ pub(crate) fn tabbed_off(ctx: &Context, widget: Id) -> Option<bool> {
     with(ctx, |state| state.press.tabbed_from.filter(|(from, _)| *from == widget).map(|(_, forward)| forward))
 }
 
-/// Sets modality: keyboard use shows focus rings, a pointer press hides them.
-pub(crate) fn set_visible(ctx: &Context, viewport: ViewportId, visible: bool) {
-    with_viewport(ctx, viewport, |state| state.visible = visible);
+/// Sets modality: whether the keyboard was used last (`keyed`), and whether the focus ring shows, unchanged with `None`.
+/// Keyboard use shows it and a pointer press hides it; an app command's key leaves it as it is.
+pub(crate) fn set_modality(ctx: &Context, viewport: ViewportId, keyed: bool, visible: Option<bool>) {
+    with_viewport(ctx, viewport, |state| {
+        state.keyed = keyed;
+        state.visible = visible.unwrap_or(state.visible);
+    });
 }
 
 /// What the input hook may read: the viewport's focus record from its last end hook.
@@ -1374,10 +1474,16 @@ pub(crate) fn menu_bar(ctx: &Context, viewport: ViewportId) -> Option<Id> {
     with_viewport(ctx, viewport, |state| state.record.menu_bar)
 }
 
-/// Whether a text field has the keys in `viewport`, as its last end hook recorded: the focused stop types text, or
-/// egui focus is on a text edit the app drew itself.
+/// Whether the focused owner in `viewport` takes text editing keys, including a document editor.
 pub(crate) fn typing(ctx: &Context, viewport: ViewportId) -> bool {
     with_viewport(ctx, viewport, |state| state.record.host_text || state.record.keys.is_some_and(|keys| keys.owner == OwnerClass::Text))
+}
+
+/// Whether native menu shortcuts should go to a text field in `viewport`.
+pub(crate) fn typing_in_field(ctx: &Context, viewport: ViewportId) -> bool {
+    with_viewport(ctx, viewport, |state| {
+        state.record.host_text || state.record.keys.is_some_and(|keys| keys.owner == OwnerClass::Text && !keys.is_document_editor())
+    })
 }
 
 /// Whether the last `request` or move of focus landed on component `id`, once, and on which of its parts: the
@@ -1404,14 +1510,19 @@ pub(crate) fn take_reveal(ctx: &Context) -> Option<StopKey> {
 }
 
 /// The begin hook: applies a pending request and this pass's Tab and F6 moves, then classifies the press.
-pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach) {
+pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach, dialog_focus: DialogFocus) {
+    let nav = crate::runtime::keys::take_nav(ctx);
+    // Only a Tab move reads which stops lie behind egui's modal layer.
+    let behind_modal = if nav.tabs.is_empty() { IdSet::default() } else { stops_behind_modal(ctx) };
     let input = BeginIn {
         focused: egui_focus::focused(ctx),
         press: press::press_at(ctx),
-        nav: crate::runtime::keys::take_nav(ctx),
+        nav,
         tab_all_controls,
         dialog_tab,
+        dialog_focus,
         frame: crate::runtime::egui::pass::frame_nr(ctx, viewport(ctx)),
+        behind_modal,
     };
     let focused = input.focused;
     let (acts, announcements, host_focus) = with(ctx, |state| {
@@ -1437,6 +1548,19 @@ pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach)
     for text in announcements {
         crate::runtime::frame::announce(ctx, text);
     }
+}
+
+/// The egui roots of the last pass's stops (still the running ones: the begin hook rotates them) whose layer lies
+/// behind egui's modal layer, which egui keeps from the last pass until the running one sets it again.
+fn stops_behind_modal(ctx: &Context) -> IdSet {
+    if !crate::runtime::egui::areas::modal_layer_set(ctx) {
+        return IdSet::default();
+    }
+    let roots: Vec<Id> = with(ctx, |state| state.stops.iter().map(|rec| rec.stop.root).collect());
+    roots
+        .into_iter()
+        .filter(|root| ctx.read_response(*root).is_some_and(|response| crate::runtime::egui::areas::layer_behind_modal(ctx, response.layer_id)))
+        .collect()
 }
 
 /// Takes the focus `focused` off egui's press rule while it is on the app's document canvas, as the last pass declared
@@ -1620,8 +1744,8 @@ pub fn focus_in_scope(ctx: &Context, scope: Id) -> Option<bool> {
 /// and which is the top layer, so the dialog's own Escape rule decides this pass's Escape. A text field holding a
 /// draft there passes Escape on: one Escape cancels the dialog and its typing goes with it, as Word's dialogs do. A
 /// field in a popup or menu inside the dialog, or in no dialog (a ribbon box), keeps the Escape to revert its draft.
-/// Only a modal dialog counts: a modeless window's edits belong to the app, so its field reverts its own draft first
-/// and the next Escape closes the window.
+/// Only a modal dialog counts, or a modeless one that holds its rows until OK (`FocusPolicy::holds_edits`): a modeless
+/// window's edits otherwise belong to the app, so its field reverts its own draft first and the next Escape closes it.
 pub(crate) fn escape_closes_dialog(ctx: &Context) -> bool {
     escaping_dialog(ctx, true).is_some()
 }
@@ -1657,9 +1781,20 @@ fn escaping_dialog(ctx: &Context, modal: bool) -> Option<FocusPolicy> {
         }
         None
     })?;
-    let on_top =
-        crate::runtime::overlay::top(ctx) == Some(id) && crate::runtime::overlay::entry(ctx, id).is_some_and(|entry| !modal || entry.rank.is_modal());
+    // A modeless dialog that holds its rows until OK (`FocusPolicy::holds_edits`) counts as a modal one: its typing is
+    // the dialog's draft, not the app's edit.
+    let on_top = crate::runtime::overlay::escape_reaches(ctx, id)
+        && crate::runtime::overlay::entry(ctx, id).is_some_and(|entry| !modal || entry.rank.is_modal() || policy.holds_edits);
     on_top.then_some(policy)
+}
+
+/// Whether the layer `layer` has a focus scope that leaves the focus where it was (`Initial::Keep`) and the focus is
+/// somewhere outside it: the layer holds no focus, so the keys are not its.
+pub(crate) fn keeps_focus_elsewhere(ctx: &Context, layer: Id) -> bool {
+    let keeps = with(ctx, |state| {
+        state.scopes.get(&layer).or_else(|| state.last_scopes.get(&layer)).is_some_and(|scope| scope.policy.initial == Initial::Keep)
+    });
+    keeps && focus_in_scope(ctx, layer) == Some(false)
 }
 
 /// Whether the focus is in the focus scope of the layer `layer`, or, for an `Initial::KeepAnchor` scope, on the stop

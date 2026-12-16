@@ -3,8 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
+use skrifa::MetadataProvider;
+use skrifa::raw::tables::name::{Name, NameRecord};
 use skrifa::raw::{FileRef, TableProvider};
-use skrifa::{MetadataProvider, string::StringId};
+use skrifa::string::{LocalizedString, StringId};
 
 /// Where a face comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -116,6 +118,49 @@ pub struct FaceInfo {
     pub source: Source,
     /// For a face added as bytes: which of the catalog's added blobs holds it.
     pub(crate) blob: Option<u64>,
+    pub(crate) indexed_stamp: IndexedStamp,
+    /// The platform does not list the face as available ([`FaceInfo::is_hidden`]).
+    pub(crate) hidden: bool,
+}
+
+impl FaceInfo {
+    /// Whether the platform leaves the face out of its list of available fonts: a face the scan found in a
+    /// font folder that no complete lister named ([`crate::Catalog::with_complete_lister`]). Font lists leave
+    /// it out ([`crate::Catalog::listed_families`]), while lookups by name still find it.
+    pub fn is_hidden(&self) -> bool {
+        self.hidden
+    }
+}
+
+/// The file version recorded by the catalog. `FaceInfo` equality compares the face's metadata.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) enum IndexedStamp {
+    #[default]
+    Unknown,
+    Changed(u64),
+    Verified(u64),
+}
+
+impl IndexedStamp {
+    pub(crate) fn observed(self) -> Option<u64> {
+        match self {
+            Self::Unknown => None,
+            Self::Changed(stamp) | Self::Verified(stamp) => Some(stamp),
+        }
+    }
+
+    pub(crate) fn for_fallback(self) -> Option<u64> {
+        match self {
+            Self::Verified(stamp) => Some(stamp),
+            Self::Unknown | Self::Changed(_) => None,
+        }
+    }
+}
+
+impl PartialEq for IndexedStamp {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// A face record with the normalized names it answers to.
@@ -201,8 +246,171 @@ fn width_class_percent(class: u16) -> Option<f32> {
     PERCENT.get(usize::from(class).checked_sub(1)?).copied()
 }
 
+/// The first of `ids` the font names: its best English string, else its first string (the order
+/// skrifa's `english_or_first` prefers), skipping records that read as empty. At most
+/// [`MAX_NAME_RECORDS`] records are decoded per ID, and past them one en-US record.
 fn name(font: &skrifa::FontRef<'_>, ids: &[StringId]) -> Option<String> {
-    ids.iter().find_map(|id| font.localized_strings(*id).english_or_first().map(|s| s.to_string()).filter(|s| !s.is_empty()))
+    ids.iter().find_map(|id| {
+        let mut best: Option<(u8, String)> = None;
+        // Records already read as empty, so records sharing their bytes and encoding are not
+        // decoded again, and the number of records decoded, which is capped.
+        let mut empty = std::collections::HashSet::new();
+        let mut decoded = 0usize;
+        for (language, record) in name_entries(font, *id) {
+            let rank = match language.as_deref() {
+                Some("en-US") => 4,
+                Some("en") => 3,
+                None => 2,
+                // Any other language counts only as the first non-empty record.
+                _ => 1,
+            };
+            // Decode a record only when it could beat the best so far: a hostile `name` table
+            // may point thousands of records at the same huge string.
+            if best.as_ref().is_some_and(|(b, _)| rank <= *b) {
+                continue;
+            }
+            // A record with no bytes reads as empty without decoding, so it costs nothing and
+            // does not count against the cap.
+            if record.record.length() == 0 {
+                continue;
+            }
+            let key = record.key();
+            if empty.contains(&key) {
+                continue;
+            }
+            // A hostile table can give each record its own overlapping long string. Past the cap
+            // only the next en-US record is decoded: the one record skrifa's `english_or_first`
+            // would read.
+            let past_cap = decoded == MAX_NAME_RECORDS;
+            if past_cap && rank < 4 {
+                continue;
+            }
+            if past_cap {
+                let text = record.text();
+                if text.is_empty() {
+                    break;
+                }
+                return Some(text);
+            }
+            decoded += 1;
+            let text = record.text();
+            if text.is_empty() {
+                empty.insert(key);
+                continue;
+            }
+            if rank == 4 {
+                return Some(text);
+            }
+            best = Some((rank, text));
+        }
+        best.map(|(_, text)| text)
+    })
+}
+
+/// One `name` record of a given name ID, not yet decoded.
+struct NameEntry<'a> {
+    table: Name<'a>,
+    record: NameRecord,
+}
+
+impl NameEntry<'_> {
+    /// What the record's text depends on: its platform, encoding and stored bytes.
+    fn key(&self) -> (u16, u16, u32, u16) {
+        (self.record.platform_id(), self.record.encoding_id(), self.record.string_offset().to_u32(), self.record.length())
+    }
+
+    /// The record's text. Unicode and Mac Roman records read through skrifa; records in the
+    /// legacy Chinese, Japanese and Korean encodings ([`legacy_encoding`]) are decoded here,
+    /// since skrifa reads them as empty (a Chinese font may name its Chinese family only in a
+    /// GBK record). A record in any other encoding, or with bytes its encoding doesn't allow,
+    /// reads as empty.
+    fn text(&self) -> String {
+        match legacy_encoding(self.record.platform_id(), self.record.encoding_id()) {
+            Some(encoding) => {
+                record_bytes(&self.table, &self.record).map(|bytes| decode_legacy(bytes, self.record.platform_id(), encoding)).unwrap_or_default()
+            }
+            None => LocalizedString::new(&self.table, &self.record).to_string(),
+        }
+    }
+}
+
+/// The records of name `id`, in table order, each as its BCP 47 language (when the font says)
+/// and the record, whose text is decoded only on request ([`NameEntry::text`]).
+fn name_entries<'a>(font: &skrifa::FontRef<'a>, id: StringId) -> impl Iterator<Item = (Option<String>, NameEntry<'a>)> {
+    let table = font.name().ok();
+    let records: &[NameRecord] = table.as_ref().map(|t| t.name_record()).unwrap_or_default();
+    records.iter().filter(move |r| r.name_id() == id).filter_map(move |r| {
+        let table = table.clone()?;
+        let language = LocalizedString::new(&table, r).language().map(str::to_owned);
+        Some((language, NameEntry { table, record: *r }))
+    })
+}
+
+/// The records of name `id`, in table order, each as its BCP 47 language (when the font says)
+/// and its decoded text.
+fn name_records<'a>(font: &skrifa::FontRef<'a>, id: StringId) -> impl Iterator<Item = (Option<String>, String)> {
+    name_entries(font, id).map(|(language, record)| (language, record.text()))
+}
+
+/// The encoding of a name record in one of the legacy double-byte encodings, from its platform
+/// and encoding IDs (OpenType `name` table: Macintosh 1, 2, 3 and 25; Windows 2 to 5). Johab
+/// (Windows 6) has no decoder here and reads as empty, as before.
+fn legacy_encoding(platform_id: u16, encoding_id: u16) -> Option<&'static encoding_rs::Encoding> {
+    match (platform_id, encoding_id) {
+        (1, 1) | (3, 2) => Some(encoding_rs::SHIFT_JIS),
+        (1, 2) | (3, 4) => Some(encoding_rs::BIG5),
+        (1, 3) | (3, 5) => Some(encoding_rs::EUC_KR),
+        (1, 25) | (3, 3) => Some(encoding_rs::GBK),
+        _ => None,
+    }
+}
+
+/// The stored bytes of `record`; `None` when they lie outside the table.
+fn record_bytes<'a>(table: &Name<'a>, record: &NameRecord) -> Option<&'a [u8]> {
+    let start = usize::try_from(record.string_offset().to_u32()).ok()?;
+    let end = start.checked_add(usize::from(record.length()))?;
+    table.string_data().as_bytes().get(start..end)
+}
+
+/// The text of a legacy-encoded record on `platform`. Windows stores each character as a 16-bit
+/// value, a single-byte character with a zero high byte, and some Windows records store the plain
+/// byte string: a record with no zero byte is read as that string, any other as 16-bit codes, each
+/// decoded on its own. No byte of a double-byte character is zero, so a code with a zero low byte,
+/// apart from trailing zero padding, a code that does not decode on its own, or half a code gives no
+/// name. Macintosh records store the plain byte string, read as stored apart from trailing
+/// zero padding: a zero byte inside one is no character, so the record reads as empty rather than
+/// joining the bytes around it into one. Empty when the bytes are not valid in `encoding`: a wrong
+/// guess shows no name rather than a garbled one.
+fn decode_legacy(bytes: &[u8], platform: u16, encoding: &'static encoding_rs::Encoding) -> String {
+    let decode = |bytes: &[u8]| encoding.decode_without_bom_handling_and_without_replacement(bytes).map(|text| text.into_owned());
+    if platform == 1 {
+        let end = bytes.iter().rposition(|b| *b != 0).map_or(0, |i| i + 1);
+        let text = &bytes[..end];
+        if text.contains(&0) {
+            return String::new();
+        }
+        return decode(text).unwrap_or_default();
+    }
+    if !bytes.contains(&0) {
+        return decode(bytes).unwrap_or_default();
+    }
+    let (codes, rest) = bytes.as_chunks::<2>();
+    if !rest.is_empty() {
+        return String::new();
+    }
+    // Each code is decoded on its own, so a code holding half a character (a lone lead byte such
+    // as 0081) gives no name instead of joining with the next code into a character.
+    let end = codes.iter().rposition(|code| *code != [0, 0]).map_or(0, |i| i + 1);
+    let mut text = String::with_capacity(end * 2);
+    for &[high, low] in &codes[..end] {
+        if low == 0 {
+            return String::new();
+        }
+        let code = [high, low];
+        let Some(decoded) = decode(if high == 0 { &code[1..] } else { &code[..] }) else { return String::new() };
+        text.push_str(&decoded);
+    }
+    text
 }
 
 /// Name records read per name ID. A font has one per platform and language, a few dozen at most;
@@ -219,8 +427,7 @@ const MAX_LEGACY_PAIRS: usize = 256;
 /// [`MAX_NAMES`], from the first [`MAX_NAME_RECORDS`] records).
 fn localized(font: &skrifa::FontRef<'_>, id: StringId) -> Vec<(Option<String>, String)> {
     let mut out: Vec<(Option<String>, String)> = Vec::new();
-    for s in font.localized_strings(id).take(MAX_NAME_RECORDS) {
-        let entry = (s.language().map(str::to_owned), s.to_string());
+    for entry in name_records(font, id).take(MAX_NAME_RECORDS) {
         if !entry.1.is_empty() && !out.contains(&entry) {
             out.push(entry);
             if out.len() == MAX_NAMES {
@@ -235,8 +442,7 @@ fn localized(font: &skrifa::FontRef<'_>, id: StringId) -> Vec<(Option<String>, S
 /// first [`MAX_NAME_RECORDS`] records), so many language tags sharing one text cannot crowd out another.
 fn all_names(font: &skrifa::FontRef<'_>, id: StringId) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for s in font.localized_strings(id).take(MAX_NAME_RECORDS) {
-        let text = s.to_string();
+    for (_, text) in name_records(font, id).take(MAX_NAME_RECORDS) {
         if !text.is_empty() && !out.contains(&text) {
             out.push(text);
             if out.len() == MAX_NAMES {
@@ -359,6 +565,8 @@ pub(crate) fn font_faces(font: &skrifa::FontRef<'_>, outlines: Outlines, index: 
         index,
         source,
         blob: None,
+        indexed_stamp: IndexedStamp::default(),
+        hidden: false,
     };
     let mut keys = Keys { families, styles, legacy, full_names, postscript };
     let instances = named_instances(font, &info, &mut keys);
@@ -381,12 +589,15 @@ fn named_instances(font: &skrifa::FontRef<'_>, face: &FaceInfo, keys: &mut Keys)
     let prefix = name(font, &[StringId::VARIATIONS_POSTSCRIPT_NAME_PREFIX]).unwrap_or_else(|| face.family.replace(' ', ""));
     let mut taken = vec![norm(&face.style)];
     let mut out = Vec::new();
+    // Instances may share name IDs, so each ID is looked up once for the face.
+    let mut named = std::collections::HashMap::new();
+    let mut instance_name = |id: StringId| named.entry(id.to_u16()).or_insert_with(|| name(font, &[id])).clone();
     for inst in font.named_instances().iter().take(MAX_INSTANCES) {
         let coords: Vec<f32> = inst.user_coords().take(MAX_AXES).collect();
         if coords.len() != tags.len() || coords.iter().any(|c| !c.is_finite()) {
             continue;
         }
-        let Some(style) = name(font, &[inst.subfamily_name_id()]) else { continue };
+        let Some(style) = instance_name(inst.subfamily_name_id()) else { continue };
         let ns = norm(&style);
         if ns.is_empty() || taken.contains(&ns) {
             continue;
@@ -402,7 +613,7 @@ fn named_instances(font: &skrifa::FontRef<'_>, face: &FaceInfo, keys: &mut Keys)
         let weight = axis(b"wght").map_or_else(|| style_weight(&style), |w| w.clamp(1.0, 1000.0));
         let width = axis(b"wdth").map_or_else(|| style_width(&style), |w| w.clamp(25.0, 400.0));
         let italic = style_italic(&style) || axis(b"ital").is_some_and(|v| v >= 0.5) || axis(b"slnt").is_some_and(|v| v != 0.0);
-        let own_ps = inst.postscript_name_id().and_then(|id| name(font, &[id]));
+        let own_ps = inst.postscript_name_id().and_then(&mut instance_name);
         let mut styles: Vec<String> = std::iter::once(style.clone()).chain(all_names(font, inst.subfamily_name_id())).map(|s| norm(&s)).collect();
         let mut postscript: Vec<String> =
             inst.postscript_name_id().map(|id| all_names(font, id)).unwrap_or_default().iter().map(|n| norm(n)).collect();
@@ -467,10 +678,55 @@ pub(crate) fn file_faces(path: &Path, max_read: u64, source: Source) -> Vec<Face
         }
         return faces;
     }
-    match std::fs::File::open(path) {
-        Ok(file) => reader_faces(file, MAX_FACES, max_read, path, source),
-        Err(_) => vec![],
+    // A path that names something other than a regular file now (a FIFO swapped in after the caller's check) is read
+    // as no font.
+    match open_nonblocking(path) {
+        Ok(file) if file.metadata().is_ok_and(|m| m.is_file()) => reader_faces(file, MAX_FACES, max_read, path, source),
+        _ => vec![],
     }
+}
+
+/// Opens `path` for reading without blocking on a FIFO (`O_NONBLOCK`; it changes nothing for a regular file).
+/// `O_NONBLOCK` has no std constant (no libc dependency here): it is 0o4000 on most Linux targets, 0x80 on Linux MIPS
+/// and on Haiku, 0x4000 on Linux SPARC and 4 on the BSD family, and the open stays a plain one on any other target.
+pub(crate) fn open_nonblocking(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        #[cfg(all(
+            any(target_os = "linux", target_os = "android"),
+            any(target_arch = "mips", target_arch = "mips32r6", target_arch = "mips64", target_arch = "mips64r6")
+        ))]
+        o.custom_flags(0x80);
+        #[cfg(target_os = "haiku")]
+        o.custom_flags(0x80);
+        #[cfg(all(any(target_os = "linux", target_os = "android"), any(target_arch = "sparc", target_arch = "sparc64")))]
+        o.custom_flags(0x4000);
+        #[cfg(all(
+            any(target_os = "linux", target_os = "android"),
+            not(any(
+                target_arch = "mips",
+                target_arch = "mips32r6",
+                target_arch = "mips64",
+                target_arch = "mips64r6",
+                target_arch = "sparc",
+                target_arch = "sparc64"
+            ))
+        ))]
+        o.custom_flags(0o4000);
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd",
+            target_os = "dragonfly"
+        ))]
+        o.custom_flags(0x4);
+    }
+    o.open(path)
 }
 
 fn reader_faces(mut file: impl std::io::Read + std::io::Seek, max_faces: u32, max_read: u64, path: &Path, source: Source) -> Vec<Face> {

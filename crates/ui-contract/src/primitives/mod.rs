@@ -63,7 +63,9 @@ pub use rule::{RectSide, Rule, RuleKind};
 pub use scroll_bar::{HiddenContent, ScrollBar};
 pub use sensing::{PartResult, TextOutcome, cancel_press_of, member_gesture_running};
 pub use state_layer::{StateLayer, StateLayerKind};
-pub(crate) use surface::{Frames as SurfaceFrames, SurfaceSlot, fit_to_frame};
+#[cfg(feature = "suite")]
+pub(crate) use surface::surface_limit;
+pub(crate) use surface::{Frames as SurfaceFrames, Limits as SurfaceLimits, SurfaceSlot, fit_to_frame, limit_surfaces};
 pub use surface::{Surface, frame_surfaces};
 pub use surround::paint_surround;
 #[cfg(feature = "suite")]
@@ -73,7 +75,8 @@ pub(crate) use svg_set::Layer;
 pub use svg_set::{AppIcons, register_app_icons};
 pub use text::{ChordText, HAlign, LayoutRun, LeastLayout, ReadingMeasure, Span, TextLayout, TextRun, Wrap};
 pub use text_input::{
-    Completer, Completion, EditorLine, EditorPurpose, EditorRun, EditorState, EditorSurrounding, ImeStamp, SubmitKey, TabKey, TextKey, TextOptions,
+    Completer, Completion, EditorLine, EditorPurpose, EditorRun, EditorState, EditorSurrounding, ImeStamp, LineBreak, LineBreaks, SubmitKey, TabKey,
+    TextKey, TextOptions,
 };
 pub use textures::TextureCache;
 pub use tool::ToolIcon;

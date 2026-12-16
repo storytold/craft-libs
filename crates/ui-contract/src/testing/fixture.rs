@@ -195,6 +195,7 @@ impl Fixture {
         let mut fixture = Fixture::new(move |ui| {
             let number = shared_pass.get() + 1;
             shared_pass.set(number);
+            shared_data.borrow_mut().sync_commands(ui.ctx());
             // What fired before the story's code ran (a shortcut the input hook took) is not the story's.
             crate::runtime::commands::observe_fired(ui.ctx());
             let mut output = if shared_probed.get() {
@@ -452,8 +453,8 @@ impl Fixture {
         self.frames.copied()
     }
 
-    /// Every URL the fixture's frames asked to open, in order, each with whether it asked for a new tab.
-    pub fn opened(&self) -> &[(String, bool)] {
+    /// Every open request the fixture's frames made, in order.
+    pub fn opened(&self) -> &[crate::runtime::open::OpenRequest] {
         self.frames.opened()
     }
 
@@ -476,6 +477,11 @@ impl Fixture {
     /// it asked for none.
     pub fn repaint_delay(&self) -> Option<std::time::Duration> {
         self.frames.repaint_delay()
+    }
+
+    /// Whether the latest frame asked for the next one: an immediate repaint, or a running animation's next frame.
+    pub fn next_frame_asked(&self) -> bool {
+        self.frames.next_frame_asked()
     }
 
     /// The system cursor the latest frame's output asked for.
@@ -777,7 +783,15 @@ impl Fixture {
         self.release_at(from + by)
     }
 
-    /// A key press and release with `modifiers` and the ones [`Fixture::hold`] keeps, as a keyboard reports them:
+    /// Presses and releases a shortcut using the fixture's active platform, including any OS set by [`Fixture::os`].
+    pub fn chord(&mut self, chord: craft_keymap::Chord) -> &mut Self {
+        let (key, modifiers) = chord.to_egui_input(craft_keymap::egui::platform(self.ctx()));
+        self.key(key, modifiers)
+    }
+
+    /// A raw egui key press and release. Use [`Fixture::chord`] for a platform-aware shortcut.
+    ///
+    /// The event carries `modifiers` and the ones [`Fixture::hold`] keeps, as a keyboard reports them:
     /// the modifiers `modifiers` adds go down in the press's frame, the key comes up in the next, and a last frame
     /// returns to the held ones when `modifiers` added any.
     pub fn key(&mut self, key: Key, modifiers: Modifiers) -> &mut Self {

@@ -1,7 +1,7 @@
 //! Docking render maths: divider travel with the shrink chain.
 
 use craft_behavior::Axis;
-use craft_behavior::dock::{Node, SplitSize};
+use craft_behavior::dock::{Column, DockEdge, Group, Node, SplitSize};
 use craft_ui::contract::SizeLimits;
 use craft_ui::docking::DockSizes;
 use craft_ui::docking::tree::{self, FrameRules};
@@ -59,4 +59,20 @@ fn a_divider_shrinks_the_groups_beyond_it_in_turn_down_to_their_minimum() {
         "both groups beyond the divider are at their minimum: {after:?}"
     );
     assert!((after.iter().sum::<f32>() - WIDTH).abs() < EPS, "the room they gave went to the group before the divider: {after:?}");
+}
+
+#[trial]
+fn docks_over_leave_the_node_beside_them_its_whole_rect() {
+    let rect = area(WIDTH);
+    let dock = Node::dock(DockEdge::End, vec![Column::new(vec![Group::new(vec![B], 0)]).with_width(LEAST_WIDTH * 2.0)]);
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.7), Node::tabs(vec![A], 0), dock);
+    let frames = |rules: &FrameRules<'_, usize>| {
+        let frames = tree::frames(&root, rect, &sizes(), rules, false);
+        frames.groups.iter().map(|group| group.rect).collect::<Vec<_>>()
+    };
+    let beside = frames(&FrameRules::new(&limits));
+    let over = frames(&FrameRules::new(&limits).docks_over());
+    assert!(beside[0].width() < rect.width(), "a dock takes its room from the node beside it");
+    assert_eq!(over[0], rect, "a dock over the node leaves it the whole rect");
+    assert_eq!(over[1], beside[1], "and keeps its own frame at the edge");
 }

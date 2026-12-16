@@ -3,14 +3,14 @@
 //! from CADCraft, MIT OR Apache-2.0). What the app's requests mean is the app's [`Protocol`]; the
 //! window answers them from the [`ControlRequest`]s it is sent.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use craft_control_protocol::ReadFailure;
+use craft_control_protocol::{ReadFailure, TOKEN_WAIT, send};
 use serde_json::{Value, json};
 
 use crate::Effect;
@@ -221,10 +221,6 @@ const MAX_BAD_LINES: usize = 8;
 /// How long a subscribed connection waits after a `design.changed` line before the next: what
 /// changes meanwhile (a parameter dragged) goes out as one line, the latest (#6985).
 const EVENT_GAP: Duration = Duration::from_millis(100);
-/// How long a new connection has to show the token. A client connects when it has a request to
-/// send, so this is plenty; one that doesn't send it loses the connection, and its seat among
-/// [`MAX_CONNECTIONS`] goes to someone else.
-const TOKEN_WAIT: Duration = Duration::from_secs(5);
 
 /// A new random token: 32 bytes from the operating system, as hex. The generator lives in
 /// [`craft_control_protocol`], so this crate and servers built on that crate make the same tokens.
@@ -244,15 +240,6 @@ fn read_line(r: &mut impl BufRead, max: usize) -> std::io::Result<Option<Vec<u8>
         Err(ReadFailure::Timeout) => Err(std::io::ErrorKind::TimedOut.into()),
         Err(ReadFailure::Rejected(e)) => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
     }
-}
-
-/// A reply line, written to the socket at once. `writeln!` with a JSON value hands the socket each
-/// of its pieces apart, a system call for every string, number and comma: half a second for a
-/// design's component tree when it has thousands of components.
-fn send(out: &mut impl Write, reply: &Value) -> std::io::Result<()> {
-    let mut line = serde_json::to_vec(reply).map_err(std::io::Error::other)?;
-    line.push(b'\n');
-    out.write_all(&line)
 }
 
 /// The `"token"` of a request line that is a JSON object, read without building the rest of it.
@@ -832,6 +819,7 @@ impl Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     /// The longest request line, as an app might accept.
     const MAX_LINE: usize = 16 << 20;
@@ -1540,17 +1528,20 @@ mod tests {
         assert!(read_line(&mut r, 1000).is_err());
     }
 
-    /// A large reply reaches the socket in one write, not one per JSON piece (a component tree of
-    /// thousands of components took half a second to send), and reads back as it was.
+    /// A large reply reaches the socket in a few buffered writes, not one per JSON piece (a
+    /// component tree of thousands of components took half a second to send) and not as one copy
+    /// of the whole line, and reads back as it was.
     #[test]
-    fn a_large_reply_is_written_at_once() {
+    fn a_large_reply_is_written_in_a_few_buffered_writes() {
         struct Counted {
             writes: usize,
+            largest: usize,
             bytes: Vec<u8>,
         }
         impl Write for Counted {
             fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
                 self.writes += 1;
+                self.largest = self.largest.max(buf.len());
                 self.bytes.extend_from_slice(buf);
                 Ok(buf.len())
             }
@@ -1560,9 +1551,14 @@ mod tests {
         }
         let components: Vec<Value> = (0..2000).map(|i| json!({"id": i, "name": format!("Part {i}"), "bodies": ["a", "b"], "parent": 0})).collect();
         let reply = json!({"ok": true, "id": 7, "result": {"components": components}});
-        let mut out = Counted { writes: 0, bytes: Vec::new() };
+        let mut out = Counted { writes: 0, largest: 0, bytes: Vec::new() };
         send(&mut out, &reply).unwrap();
-        assert_eq!(out.writes, 1);
+        const BUFFER: usize = 64 * 1024;
+        assert!(out.bytes.len() > BUFFER, "the reply must not fit in one buffer");
+        assert!(out.writes <= out.bytes.len().div_ceil(BUFFER) + 1, "{} writes for {} bytes", out.writes, out.bytes.len());
+        // Every JSON fragment in this fixture is shorter than the buffer.
+        // Fragments at least as large as the buffer can bypass it.
+        assert!(out.largest <= BUFFER);
         assert_eq!(out.bytes.last(), Some(&b'\n'));
         assert_eq!(serde_json::from_slice::<Value>(&out.bytes).unwrap(), reply);
     }

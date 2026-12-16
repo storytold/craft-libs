@@ -4,7 +4,7 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use super::recent::{RecentFile, RecentSort, RecentView, Template, ThumbKey, sort_recent};
+use super::recent::{RecentFile, RecentSort, RecentView, Template, ThumbKey, sort_by_shown_name, sort_recent};
 use super::recent_list::{RecentList, RecentRemove, RecentRows, recent_body};
 use super::words::ShellWords;
 use crate::buttons::button::ButtonStyleKey;
@@ -138,6 +138,21 @@ pub enum StartAction {
     ExpandPinned(PathBuf),
 }
 
+/// How far a [`StartLayout::Greeting`] page stands from its room's edges, app-wide. An app sets it once at its root
+/// (`RootEnv::values`); the default is `Regular`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui_macros::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum GreetingInset {
+    /// The regular padding (`space.pad.regular`), as the gallery's body beside its rail.
+    #[default]
+    Regular,
+    /// The roomy padding (`space.pad.roomy`): a page of its own with no rail beside it.
+    Roomy,
+    /// The page margin (`space.inset.page_margin`), as a Column page stands from its sides: FilmCraft's Import page.
+    PageMargin,
+}
+
 /// How the start screen is laid out.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -149,8 +164,8 @@ pub enum StartLayout {
     Greeting,
     /// One centred column, at most `size.page.column` wide and a page margin from every edge: the title and subtitle,
     /// New and Open, the recent files as rows when there are any, the app's section, the templates as cards that keep
-    /// their size and wrap, then the links, the call to action as a pill. It shows neither Pinned, the drop card nor
-    /// the recent files' view switch and sort.
+    /// their size and wrap, then the links, the call to action as a pill. It shows neither Pinned nor the drop card.
+    /// Use [`StartScreen::column_with_recent_views`] to offer both recent file views.
     Column,
 }
 
@@ -294,10 +309,10 @@ type AppSection<'a> = (Label, RefCell<&'a mut dyn FnMut(&mut Ui)>);
 ///   [`app_section`](StartScreen::app_section) when it gives one, Templates when it gives any, then the host's
 ///   [`StartPlace::AfterSections`] sections, in call order. The page scrolls as a whole, and each grid and list takes
 ///   the height of its rows.
-/// - **Greeting layout.** With `layout(StartLayout::Greeting)` the page shows the `title`, the templates (under
-///   `templates_title` when set), the `more_templates` link, then the recent files as rows in the order the app gave
-///   them (under `recent_title` when set), then the app's own section: no view switch, no sort, no Pinned Folders and
-///   no drop card.
+/// - **Greeting layout.** With `layout(StartLayout::Greeting)` the page, inset by the roomy padding, shows the `title`,
+///   the templates (under `templates_title` when set), the `more_templates` link, then the recent files as rows in the
+///   order the app gave them (under `recent_title` when set; omitted with `max_recent(0)`), then the app's own section:
+///   no view switch, no sort, no Pinned Folders and no drop card.
 /// - **Recent files.** A grid of cards or a list, by the `view` binding, in the order of the `sort` binding. A click or
 ///   Enter opens a file; arrows move; the context menu (secondary click, the menu key or Shift+F10) and the
 ///   [`StartRecentCommands`] remove it from the list, clear the list or show it in its folder. A file's
@@ -312,7 +327,7 @@ type AppSection<'a> = (Label, RefCell<&'a mut dyn FnMut(&mut Ui)>);
 ///   [`ThumbKey`] at the size it paints: a placeholder until the picture is ready, a failure mark when loading failed,
 ///   the file icon when the source has no picture for the key. Without it cards show the file icon.
 /// - **Links.** `links` adds a rail beside the page (New and Open, then the links) in a room that holds the rail and
-///   the sections' least width, host sections included, else the links follow the sections. A double click on the
+///   the sections' natural width, host sections included, else the links follow the sections. A double click on the
 ///   page's own room opens a file, as Open does.
 /// - **No recent files.** With a `drop_hint` the Recent section is a card that opens a file on a click, Enter or Space.
 /// - **State.** The app owns the list, the view and the sort. The screen writes a changed view or sort through its
@@ -336,7 +351,7 @@ pub struct StartScreen<'a> {
     /// The template cards; the section is left out when there are none.
     #[prop]
     templates: &'a [Template],
-    /// At most this many recent files show.
+    /// At most this many recent files show; zero omits the Recent section.
     #[prop]
     max_recent: usize,
     /// The time the age lines count from, in seconds since the Unix epoch. Without it the cards show no age.
@@ -355,6 +370,8 @@ pub struct StartScreen<'a> {
     /// How the page is laid out.
     #[prop]
     layout: StartLayout,
+    /// Shows the List and Grid switch for recent files in [`StartLayout::Column`].
+    column_recent_view_switch: bool,
     /// The page's heading.
     #[prop(into)]
     title: Option<Label>,
@@ -410,6 +427,10 @@ pub struct StartScreen<'a> {
     /// The icon of a recent row that shows no picture, a catalogue name, in place of `file`.
     #[prop]
     recent_icon: Option<IconId>,
+    /// The grid's cards show a recent file's name without its extension, and the extension in capitals as a badge on
+    /// the picture. By default a card shows the whole name.
+    #[prop(flag)]
+    recent_type_badges: bool,
     /// PdfCraft's section look: the Recent, Pinned Folders and Templates headings in the heading strength and quiet,
     /// a ghost Pin Folder button, and a Clear button among Recent's controls that reports
     /// [`StartAction::ClearRecent`]. By default the sections keep their plain titles and buttons and Recent has no
@@ -500,6 +521,7 @@ impl<'a> StartScreen<'a> {
             section: None,
             home: None,
             layout: StartLayout::default(),
+            column_recent_view_switch: false,
             title: None,
             subtitle: None,
             templates_title: None,
@@ -516,10 +538,19 @@ impl<'a> StartScreen<'a> {
             pinned_title: None,
             recent_rows: RecentRows::default(),
             recent_icon: None,
+            recent_type_badges: false,
             heading_sections: false,
             pinned_first: false,
             sections: Vec::new(),
         }
+    }
+
+    /// A [`StartLayout::Column`] screen with a List and Grid switch. The screen keeps the app's recent-file order
+    /// and writes the selected view to `view`.
+    pub fn column_with_recent_views(view: &'a mut RecentView, recent: &'a [RecentFile]) -> Self {
+        let mut screen = Self::new(Bind::bound(view), Bind::given(RecentSort::Opened), recent).layout(StartLayout::Column);
+        screen.column_recent_view_switch = true;
+        screen
     }
 
     /// The shape of the pictures of cards and rows, wide to high (default 16:9). A zero part keeps the default.
@@ -545,7 +576,7 @@ impl<'a> StartScreen<'a> {
     }
 
     /// Shows `body` as a host section at `place` on the start screen, after the sections given there before it. Its
-    /// least width counts in whether the rail fits beside the page.
+    /// natural width (a line of text at its full length) counts in whether the rail fits beside the page.
     pub fn section(mut self, place: StartPlace, body: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
         self.sections.push((place, RefCell::new(Box::new(body))));
         self
@@ -603,6 +634,8 @@ pub(super) struct Page<'p> {
     pub(super) recent_rows: RecentRows,
     /// The icon of a recent row without a picture, in place of `file`.
     pub(super) recent_icon: Option<&'p IconId>,
+    /// A recent card shows its name without the extension and the extension as a badge.
+    pub(super) recent_type_badges: bool,
 }
 
 impl<'p> Page<'p> {
@@ -743,6 +776,7 @@ impl StartScreen<'_> {
             drop_hint,
             section,
             layout,
+            column_recent_view_switch,
             title,
             subtitle,
             templates_title,
@@ -760,6 +794,7 @@ impl StartScreen<'_> {
             pinned_title,
             recent_rows,
             recent_icon,
+            recent_type_badges,
             heading_sections,
             pinned_first,
             sections,
@@ -788,6 +823,7 @@ impl StartScreen<'_> {
             recent_title: recent_title.as_ref(),
             recent_rows,
             recent_icon: recent_icon.as_ref(),
+            recent_type_badges,
             actions: &actions,
         };
         let view = RefCell::new(view);
@@ -809,10 +845,17 @@ impl StartScreen<'_> {
             }
             link_items(ui, links, false);
         };
-        let page_stack = || Stack::new().gap(Gap::Section).pad(Pad::Regular).fill_width();
+        // A Greeting page stands the padding its app's `GreetingInset` asks from the room's edges (the regular padding
+        // by default); the gallery keeps the regular padding of a body beside its rail.
+        let page_pad = match (layout, env.get::<GreetingInset>()) {
+            (StartLayout::Greeting, GreetingInset::PageMargin) => Pad::PageMargin,
+            (StartLayout::Greeting, GreetingInset::Roomy) => Pad::Roomy,
+            _ => Pad::Regular,
+        };
+        let page_stack = || Stack::new().gap(Gap::Section).pad(page_pad).fill_width();
         // The page stack fills its room, so its own measure is the room. The least width is that of the same body in a
         // content-sized column, where a fill-width child only follows the column.
-        let page_content = || Stack::new().gap(Gap::Section).pad(Pad::Regular);
+        let page_content = || Stack::new().gap(Gap::Section).pad(page_pad);
         // The host's sections at `place`, each one child of the page, so they stand one section gap apart.
         let host_sections = |ui: &mut Ui, place: StartPlace| {
             for (_, body) in sections.iter().filter(|(held, _)| *held == place) {
@@ -853,12 +896,22 @@ impl StartScreen<'_> {
                     let current_view = view.borrow_mut().reborrow().read(cx).and_then(|held| held.same().copied()).unwrap_or_default();
                     let current_sort = sort.borrow_mut().reborrow().read(cx).and_then(|held| held.same().copied()).unwrap_or_default();
                     let mut files: Vec<RecentFile> = recent.iter().take(max_recent).cloned().collect();
-                    sort_recent(&mut files, current_sort, &collator);
+                    // Badged cards and the table show names without their extensions, so their Name order goes by what
+                    // they show.
+                    let drops_extensions = match current_view {
+                        RecentView::Grid => page.recent_type_badges,
+                        RecentView::List => page.recent_rows == RecentRows::Columns,
+                    };
+                    if current_sort == RecentSort::Name && drops_extensions {
+                        sort_by_shown_name(&mut files, &collator);
+                    } else {
+                        sort_recent(&mut files, current_sort, &collator);
+                    }
                     if let (true, Some(hint), Some((center, wide))) = (files.is_empty(), page.drop_hint, drop_area) {
                         home_drop(&page, ui, hint, center, wide);
                     } else {
                         let desktop_home = drop_area.is_some_and(|(_, wide)| wide);
-                        recent_section(&page, ui, &view, &sort, current_view, &files, desktop_home);
+                        recent_section(&page, ui, &view, &sort, (current_view, current_sort), &files, desktop_home);
                     }
                 }
                 if let Some(pinned) = pinned.filter(|_| !pinned_first) {
@@ -881,7 +934,7 @@ impl StartScreen<'_> {
             // stands beside the column; `size.page.margin` above it and below it.
             let page_stack = Stack::new().fill().pad(Pad::Page).pad_edges(PadEdges::Inline).scroll(Scroll::vertical()).senses_surface();
             // The page pads only its sides, so its view is as high as its room.
-            let view = room.height();
+            let view_height = room.height();
             let shown = page_stack.show(ui, |ui, cx| {
                 if cx.surface_double_pressed() {
                     page.push(StartAction::Open);
@@ -893,12 +946,26 @@ impl StartScreen<'_> {
                     let _ = Stack::new().id_salt("start-column").gap(Gap::PageSection).fill_width().show(ui, |ui, _| {
                         column_heading(&page, ui, title.as_ref(), subtitle.as_ref());
                         host_sections(ui, StartPlace::BeforeRecent);
-                        // The recent files as rows in the app's order, only when there are any.
+                        // The recent files stay in the app's order.
                         let files: Vec<RecentFile> = recent.iter().take(max_recent).cloned().collect();
                         if !files.is_empty() {
-                            let _ = column_section(page.recent_title())
-                                .command_scope(StartRecentCommands::SCOPE)
-                                .show(ui, |ui, cx| recent_body(&page, ui, cx, &files, RecentView::List, &words.no_recent, false));
+                            let section = column_section(page.recent_title());
+                            let section = if column_recent_view_switch {
+                                section.controls(|ui, _| recent_view_switch(ui, &words, &view))
+                            } else {
+                                section.command_scope(StartRecentCommands::SCOPE)
+                            };
+                            let _ = section.show(ui, |ui, cx| {
+                                if column_recent_view_switch {
+                                    let current = view.borrow().value().copied().unwrap_or(RecentView::List);
+                                    let recent = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
+                                        recent_body(&page, ui, cx, &files, (current, None, true), &words.no_recent, false);
+                                    };
+                                    let _ = Stack::new().fill_width().command_scope(StartRecentCommands::SCOPE).show(ui, recent);
+                                } else {
+                                    recent_body(&page, ui, cx, &files, (RecentView::List, None, false), &words.no_recent, false);
+                                }
+                            });
                         }
                         app_section(ui, column_section);
                         if !templates.is_empty() {
@@ -913,7 +980,7 @@ impl StartScreen<'_> {
                 // Under a column that fits the view, the margin takes only the room left under it, so the page does not
                 // scroll to show empty room; under a column taller than the view it takes the whole margin. The room is
                 // measured from the column's bottom edge: the cursor stands an item gap below it.
-                let left = view - (column_rect.bottom() - room.top());
+                let left = view_height - (column_rect.bottom() - room.top());
                 let below = if left >= 0.0 { margin.min(left) } else { margin };
                 ui.expand_to_include_y(column_rect.bottom() + below);
             });
@@ -925,12 +992,14 @@ impl StartScreen<'_> {
             return StartOutput { response, actions: actions.into_inner() };
         }
 
-        // The rail stands beside the sections when the room holds the rail, the gap and the sections' least width; a
-        // narrower page keeps New and Open in its row and lists the links after the sections.
+        // The rail stands beside the sections when the room holds the rail, the gap and the width the sections take in a
+        // content-sized column, a line of text at its full length; a narrower page keeps New and Open in its row and
+        // lists the links after the sections. That is the sections' natural width (`Proposal::Ideal`), not their least,
+        // where a wrapping line counts as its longest word.
         let rail = !links.is_empty() && {
             let rail_width = rail_stack().measure_in(ui, Proposal::Ideal, |ui, _| rail_body(ui)).x;
-            let sections_least = page_content().measure_in(ui, Proposal::Min, |ui, cx| page_body(ui, cx, true, None)).x;
-            ui.available_width() >= rail_width + env.tokens.space.gap.section + sections_least
+            let sections_width = page_content().measure_in(ui, Proposal::Ideal, |ui, cx| page_body(ui, cx, true, None)).x;
+            ui.available_width() >= rail_width + env.tokens.space.gap.section + sections_width
         };
 
         // The page senses its own surface for the empty-room double click (`BodyCx::surface_double_pressed`). A pass reads
@@ -1200,7 +1269,7 @@ struct GreetingHeadings<'p> {
 /// do not apply to it.
 fn greeting_body(page: &Page<'_>, ui: &mut Ui, headings: GreetingHeadings<'_>, templates: &[Template], recent: &[RecentFile], max_recent: usize) {
     if let Some(title) = headings.title {
-        Text::new(title.clone()).role(TypeRole::Heading).show(ui);
+        Text::new(title.clone()).role(TypeRole::PageTitle).show(ui);
     }
     if !templates.is_empty() {
         match page.templates_title {
@@ -1216,6 +1285,9 @@ fn greeting_body(page: &Page<'_>, ui: &mut Ui, headings: GreetingHeadings<'_>, t
         if panel.show(ui, |ui, _| clicked(&Link::new(label.clone()).id_salt("more-templates").show(ui))).inner == Some(true) {
             page.push(StartAction::MoreTemplates);
         }
+    }
+    if max_recent == 0 {
+        return;
     }
     // The list draws its own section; the app's title heads it and names the list, in place of the built-in word.
     let mut list = RecentList::new(recent).max_recent(max_recent).now(page.now).rows(page.recent_rows);
@@ -1392,20 +1464,24 @@ fn link_rows(ui: &mut Ui, links: &[StartLink], home: bool) {
     }
 }
 
+fn recent_view_switch(ui: &mut Ui, words: &ShellWords, view: &RefCell<Bind<'_, RecentView>>) {
+    let modes = [
+        Entry::new(RecentView::Grid, words.grid_view.clone()).icon(IconId::new("layout_grid")),
+        Entry::new(RecentView::List, words.list_view.clone()).icon(IconId::new("list")),
+    ];
+    let _ = Segmented::new(words.view.clone(), view.borrow_mut().reborrowed(), &modes).show(ui);
+}
+
 fn recent_section(
     page: &Page<'_>,
     ui: &mut Ui,
     view: &RefCell<Bind<'_, RecentView>>,
     sort: &RefCell<Bind<'_, RecentSort>>,
-    current: RecentView,
+    (current, current_sort): (RecentView, RecentSort),
     files: &[RecentFile],
     desktop_home: bool,
 ) {
     let words = page.words;
-    let modes = [
-        Entry::new(RecentView::Grid, words.grid_view.clone()).icon(IconId::new("layout_grid")),
-        Entry::new(RecentView::List, words.list_view.clone()).icon(IconId::new("list")),
-    ];
     let orders = [
         Entry::new(RecentSort::Opened, words.sort_opened.clone()),
         Entry::new(RecentSort::Name, words.sort_name.clone()),
@@ -1416,7 +1492,7 @@ fn recent_section(
         .header_gap(Gap::Section)
         .command_scope(StartRecentCommands::SCOPE)
         .controls(|ui, _| {
-            let _ = Segmented::new(words.view.clone(), view.borrow_mut().reborrowed(), &modes).show(ui);
+            recent_view_switch(ui, words, view);
             let _ = Select::new(words.sort.clone(), sort.borrow_mut().reborrowed(), &orders).show(ui);
             // Clear empties the list, as the menu's Clear Recent Files does; with no files there is nothing to clear.
             if page.heading_sections {
@@ -1426,7 +1502,7 @@ fn recent_section(
                 }
             }
         })
-        .show(ui, |ui, cx| recent_body(page, ui, cx, files, current, &words.no_recent, desktop_home));
+        .show(ui, |ui, cx| recent_body(page, ui, cx, files, (current, Some(current_sort), false), &words.no_recent, desktop_home));
 }
 
 /// A row of the pinned folders' list.

@@ -5,8 +5,8 @@
 use super::radio::RadioKind;
 use super::words::ChoiceWords;
 use crate::contract::{
-    Access, Activation, Common, Component, Cx, DisabledLook, DragPreview, GroupHandle, MeasureCx, Meta as _, Outcome, PaintUi, Pointer as _,
-    Props as _, Role, Sizing, Styled as _, WordSetCx as _,
+    Access, Activation, Bind, BindMut, Common, Component, Cx, DisabledLook, DragPreview, Edit as _, GroupHandle, MeasureCx, Meta as _, Outcome,
+    PaintUi, Pointer as _, Props as _, Role, Sizing, Styled as _, WordSetCx as _,
 };
 use crate::primitives::textures::UNTINTED;
 use crate::primitives::{
@@ -14,9 +14,10 @@ use crate::primitives::{
 };
 use crate::runtime::focus::FocusShape;
 use crate::runtime::requests::ColorRequest;
-use crate::style::{ComponentStyle, DataColor, Flags, FocusLook, State, StateMix, StateSet, StyleColor, StyleCx, UiTokens, resolve_style};
-use craft_behavior::{IconId, Metrics, Mixed, PointerButton, PressPhase, Sense, Value};
+use crate::style::{ComponentStyle, DataColor, Flags, FocusLook, RuleWidth, State, StateMix, StateSet, StyleColor, StyleCx, UiTokens, resolve_style};
+use craft_behavior::{EditEvents, IconId, Metrics, Mixed, PointerButton, PressPhase, Sense, Value};
 use craft_theme::{Hsb, Rgba, Srgba, Stateful, States, over};
+use egui::emath::GuiRounding as _;
 use egui::{Color32, ColorImage, CornerRadius, Mesh, Pos2, Rect, Response, Shape, Vec2, pos2};
 use std::any::Any;
 use std::sync::Arc;
@@ -46,12 +47,31 @@ pub enum SwatchCorners {
     Square,
 }
 
+/// How wide a lone square colour well stands beside its height. Cells of a table, palette wells and round or hexagon
+/// wells keep their own shape.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum SwatchWidth {
+    /// As wide as it is high: a square a control high.
+    #[default]
+    Square,
+    /// Wider than it is high, [`WIDE_WELL`] times its height: a desktop colour button, whose colour reads as a bar beside
+    /// a row's fields rather than a dot.
+    Wide,
+}
+
+/// The width of a [`SwatchWidth::Wide`] well over its height.
+pub const WIDE_WELL: f32 = 5.0 / 3.0;
+
 /// The sizes of a swatch at a control size: what a composition that lays out wells reads.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct SwatchMetrics {
     /// The side of a square well: the control height.
     pub side: f32,
+    /// The width of a lone square well: `side`, or wider under [`SwatchWidth::Wide`].
+    pub width: f32,
     /// The side of a cell of a table of touching swatches.
     pub cell: f32,
     /// The corners of a well: `shape.radius.sm`.
@@ -66,7 +86,12 @@ impl SwatchMetrics {
             SwatchCorners::Themed => UiTokens::corner(tokens.shape.radius.sm),
             SwatchCorners::Square => CornerRadius::ZERO,
         };
-        SwatchMetrics { side: cx.control().height, cell: tokens.size.icon.md, radius }
+        let side = cx.control().height;
+        let width = match cx.env::<SwatchWidth>() {
+            SwatchWidth::Square => side,
+            SwatchWidth::Wide => (side * WIDE_WELL).round(),
+        };
+        SwatchMetrics { side, width, cell: tokens.size.icon.md, radius }
     }
 }
 
@@ -80,6 +105,8 @@ pub struct SwatchStyle {
     focus: FocusLook,
     /// The side of the square well, or of the cell.
     side: f32,
+    /// The width of a lone square well (`SwatchWidth`); a cell's is its side.
+    width: f32,
     /// The well's corners; square in a cell.
     radius: CornerRadius,
     /// The ring on the well's outline, which separates the well from the panel.
@@ -99,6 +126,8 @@ pub struct SwatchStyle {
     mixed_rgba: Rgba,
     /// The size of a [`SwatchShape::Bar`] well: `size.stroke.heavy` wide, `size.icon.md` high.
     bar: Vec2,
+    /// The side of a dot's round well (`size.icon.sm`), centred in its cell; zero for every other swatch.
+    dot: f32,
 }
 
 impl SwatchStyle {
@@ -228,6 +257,11 @@ pub struct SwatchOutput {
     pub activation: Option<Activation>,
     /// The request for the host's colour picker, set on a click of a `picker` swatch; it has no colour while the swatch is `Mixed`.
     pub pick_color: Option<ColorRequest>,
+    /// The state a toggle chip asks for on a click, Space or Enter: `Some(!on)`; `None` for a swatch that is not a
+    /// toggle chip, was not activated, or is read-only or disabled.
+    pub toggled: Option<bool>,
+    /// The toggle chip's edit of its shown `bool` this pass: one `Set` to the state in `toggled`; empty otherwise.
+    pub events: EditEvents<bool>,
     /// The enabled swatch was asked for its context menu this pass: a secondary click on it, Shift+F10 (or the Menu key off
     /// macOS) while it has focus, or an AccessKit `ShowContextMenu`. The swatch's access node offers `ShowContextMenu`
     /// only when a `Trigger::Context` opener is registered on it or the host calls `offer_context_menu` for its id in
@@ -237,10 +271,15 @@ pub struct SwatchOutput {
 }
 
 impl Outcome for SwatchOutput {
-    type Value = crate::contract::NoValue;
+    type Value = bool;
 
     fn response(&self) -> &Response {
         &self.response
+    }
+
+    #[cfg(feature = "testing")]
+    fn story_facts(&self) -> crate::testing::StoryOutput {
+        crate::testing::StoryOutput::of_edit(&self.response, &self.events)
     }
 }
 
@@ -272,13 +311,18 @@ impl<E> crate::contract::ItemOutput<E> for SwatchOutput {
 /// "Empty"; the hue wheel and a picture have no value, their label names them.
 /// `member` makes the swatch a member of the enclosing `RadioGroup`: a radio button, checked when the group holds its
 /// value, whose keys and focus are the group's. `cell` makes it a cell of a table of touching swatches, a list box
-/// option. The selected ring is `selected` or a checked radio. `marks` draws the cell marks (`CellMarks`): a thin edge
-/// in the text colour just inside the outline for a cell that stands out from its row, such as the harmony colour among
-/// its variations, and the locked, web-safe, transparent and source marks. `stroke` shows the colour as a ring and
+/// option. `toggled` makes it a toggle chip, a toggle button: the filled well with the accent ring when on, the
+/// colour as a ring when off. The accent ring is `selected`, a checked radio or an on chip. `marks` draws the cell
+/// marks (`CellMarks`): a thin edge in the text colour just inside the outline for a cell that stands out from its row,
+/// such as the harmony colour among its variations, and the locked, web-safe, transparent and source marks. `stroke` shows the colour as a ring and
 /// `face` replaces the fill with a host painter; both are drawn on a square or round well. `shape` makes the well
 /// round, or a hexagon, a cell of a honeycomb.
 #[derive(crate::contract::Component, crate::contract::Props)]
-#[component(content_painter, probe(Swatch<u8>))]
+#[component(
+    content_painter,
+    probe(Swatch<u8>),
+    exempt(case = "state:Invalid", reason = "A host refuses a chip by not applying `toggled`; production's filter chip has no refused look.")
+)]
 pub struct Swatch<T: Value + 'static = ()> {
     #[common]
     common: Common,
@@ -293,6 +337,11 @@ pub struct Swatch<T: Value + 'static = ()> {
     #[style_key]
     #[prop(flag)]
     well: bool,
+    /// A radio dot: a round `size.icon.sm` well centred in a `size.control.sm` square cell, the selection ring round
+    /// the cell's edge, clear of the dot: a row of channel dots.
+    #[style_key]
+    #[prop(flag)]
+    dot: bool,
     /// Paints these marks on the well: the edge mark, a locked corner square, a web-safe centre diamond, the
     /// transparent checker half and the source-colour corner triangle, each from tokens.
     #[prop]
@@ -315,6 +364,9 @@ pub struct Swatch<T: Value + 'static = ()> {
     picker: Option<String>,
     /// The glyph an icon cell paints over its empty well, in place of a colour.
     icon: Option<IconId>,
+    /// A toggle chip's shown state, a given `bool` as a `ToggleButton`'s is: on is the filled well with the checked
+    /// look, off the stroke ring.
+    toggle: Option<Bind<'static, bool>>,
     /// The payload a drag from the well carries, set by [`drag`](Swatch::drag).
     drag: Option<Arc<dyn Any + Send + Sync>>,
     checked: bool,
@@ -335,6 +387,7 @@ impl Swatch<()> {
             member: None,
             cell: false,
             well: false,
+            dot: false,
             marks: CellMarks::default(),
             stroke: false,
             face: None,
@@ -342,6 +395,7 @@ impl Swatch<()> {
             mixed_mark: MixedMark::default(),
             picker: None,
             icon: None,
+            toggle: None,
             drag: None,
             checked: false,
             activation: None,
@@ -361,14 +415,25 @@ impl Swatch<()> {
 }
 
 impl<T: Value + 'static> Swatch<T> {
+    /// A toggle chip: `Some(on)` shows the filled well with the accent ring when on and the stroke ring when off, is
+    /// a toggle button whose shown `bool` is `on`, and a click, Space or Enter sets it to `!on`, reported in
+    /// `SwatchOutput::toggled` and as a `Set` in `SwatchOutput::events`. Not combined with `member`.
+    #[must_use]
+    pub fn toggled(self, on: Option<bool>) -> Self {
+        debug_assert!(on.is_none() || self.member.is_none(), "a toggle chip is not a radio member");
+        Swatch { toggle: on.map(Bind::given), ..self }
+    }
+
     /// Makes the swatch the member standing for `value` of the enclosing `RadioGroup<U>`.
     pub fn member<U: Value + 'static>(self, value: U) -> Swatch<U> {
+        debug_assert!(self.toggle.is_none(), "a radio member is not a toggle chip");
         Swatch {
             common: self.common,
             fill: self.fill,
             member: Some(value),
             cell: self.cell,
             well: self.well,
+            dot: self.dot,
             marks: self.marks,
             stroke: self.stroke,
             face: self.face,
@@ -376,6 +441,7 @@ impl<T: Value + 'static> Swatch<T> {
             mixed_mark: self.mixed_mark,
             picker: self.picker,
             icon: self.icon,
+            toggle: self.toggle,
             drag: self.drag,
             checked: false,
             activation: None,
@@ -444,36 +510,123 @@ impl CellMarks {
 /// The share of a ring well's shorter side its band of colour takes.
 pub const RING_SHARE: f32 = 0.3;
 
-/// The thickness of a ring well's band of colour: [`RING_SHARE`] of the well's shorter side, the same on every side.
+/// [`RING_SHARE`] of the well's shorter side, before it is rounded to the whole pixels a ring's band is drawn with.
+#[deprecated(note = "use `RingWell::new(draw, well).band`, the band as it is drawn")]
 #[must_use]
 pub fn ring_band(well: Rect) -> f32 {
     well.width().min(well.height()) * RING_SHARE
 }
 
-/// Paints `color` as a ring in `well`: a band of the colour round the edge, open in the middle, each side with the
-/// edge and the inner edge (`SwatchStyle::inner_edge`) that stand out from the colour, in `state`.
+/// A ring well on the pixel grid: the well, the band of colour and the outlines lie on whole physical pixels, so the
+/// band is equally thick on every side and ends where the outline round the open middle does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct RingWell {
+    /// The well, its edges on whole pixels.
+    pub well: Rect,
+    /// The thickness of the band on every side, in points: [`RING_SHARE`] of the shorter side of the well as given to
+    /// [`RingWell::new`], rounded to whole pixels, at least one. Moving the well does not change it.
+    pub band: f32,
+    /// The open middle: the well less its band. `None` in a well so small that the band covers it.
+    pub hole: Option<Rect>,
+    /// The width of each outline, in points: the whole pixels `stroke.thin` covers, at least one. Rounded down, so at a
+    /// fractional scale the outlines take no more of the band than `stroke.thin` does.
+    line: f32,
+}
+
+impl RingWell {
+    /// The ring of `well` on the display `draw` paints to: `well` snapped to whole pixels, with a band taken from the
+    /// size of `well` alone, and an open middle when the snapped well has room inside the band.
+    #[must_use]
+    pub fn new(draw: &Draw<'_>, well: Rect) -> Self {
+        let pixel = draw.width(StrokeWidth::Hairline);
+        // To a thousandth of a pixel: the same size at another position can differ by a rounding error, which would
+        // tip a band of exactly half a pixel over (15 pixels at 0.3 is 4.5).
+        let side_pixels = (well.width().min(well.height()) / pixel * 1e3).round() / 1e3;
+        let well = well.round_to_pixels(1.0 / pixel);
+        let band = (side_pixels * RING_SHARE).round().max(1.0) * pixel;
+        let hole = well.shrink(band);
+        // Half a pixel: a hole of no pixels can come out a rounding error wide.
+        let open = hole.width() > 0.5 * pixel && hole.height() > 0.5 * pixel;
+        // A hair over, so a whole number of pixels does not round down by a rounding error.
+        let line = (draw.width(StrokeWidth::Thin) / pixel + 1e-3).floor().max(1.0) * pixel;
+        RingWell { well, band, hole: open.then_some(hole), line }
+    }
+
+    /// Returns the corners of the open middle, concentric with a well whose corners are `radius`.
+    pub fn hole_corners(&self, radius: CornerRadius) -> CornerRadius {
+        offset_corners(radius, -self.band)
+    }
+
+    /// The ring whose outer outline, which lies outside its well, ends at the edges of `cell`.
+    fn inside(draw: &Draw<'_>, cell: Rect) -> Self {
+        let outer = RingWell::new(draw, cell);
+        RingWell::new(draw, outer.well.shrink(outer.line))
+    }
+}
+
+/// Adds `amount` points to each corner, rounding and clamping each radius as [`UiTokens::corner`] does.
+fn offset_corners(radius: CornerRadius, amount: f32) -> CornerRadius {
+    let corner = |value: u8| UiTokens::corner(f32::from(value) + amount).nw;
+    CornerRadius { nw: corner(radius.nw), ne: corner(radius.ne), sw: corner(radius.sw), se: corner(radius.se) }
+}
+
+/// Paints `color` as a ring in `well` ([`RingWell`]): a band of the colour round the edge, open in the middle, each side
+/// with the edge and the inner edge (`SwatchStyle::inner_edge`) that stand out from the colour, in `state`.
 pub fn paint_ring(draw: &Draw<'_>, well: Rect, color: Srgba, style: &SwatchStyle, state: &StateSet, radius: CornerRadius) {
-    let band = ring_band(well);
-    let line = draw.width(StrokeWidth::Thin);
-    let contrast = style.inner_edge(Some(color));
+    let ring = RingWell::new(draw, well);
+    let fill = DataColor::new(Color32::from(color));
+    let pixel = draw.width(StrokeWidth::Hairline);
+    let (mut rect, mut corners, mut remaining) = (ring.well, radius, ring.band);
+    // Inside strokes widen nonzero corners smaller than their width. Each stroke ends at the tightest remaining
+    // corner or the band's inner edge, and the next starts there without overlapping it. Rounded corners may stay
+    // nonzero below one pixel per point, but each stroke consumes at least one pixel until the band is complete.
+    loop {
+        let smallest = [corners.nw, corners.ne, corners.sw, corners.se].into_iter().filter(|&corner| corner > 0).min();
+        let width = smallest.map_or(remaining, |corner| RuleWidth::Points(f32::from(corner)).points(1.0 / pixel).min(remaining));
+        draw.stroke(&PaintShape::Rect(rect, corners), DataWidth::points(width), fill);
+        remaining -= width;
+        // Half a pixel: the widths are whole pixels, so what is left is none or a pixel at least.
+        if remaining < 0.5 * pixel {
+            break;
+        }
+        rect = rect.shrink(width);
+        corners = offset_corners(corners, -width);
+    }
+    paint_ring_edges(draw, well, Some(color), style, state, radius);
+}
+
+/// Paints the outlines of a ring well: on each side of the band (round the well and round its open middle), the edge
+/// and the inner edge (`SwatchStyle::inner_edge`) that stand out from `color`, or from the mixed well for `None`, in
+/// `state`. [`paint_ring`] draws them over a solid band; a host that fills the band with another paint (a gradient,
+/// a pattern, No Color) draws them over its own band, as [`RingWell`] places it. A band too thin for both lines round the
+/// middle gets only the edge there, or neither.
+pub fn paint_ring_edges(draw: &Draw<'_>, well: Rect, color: Option<Srgba>, style: &SwatchStyle, state: &StateSet, radius: CornerRadius) {
+    let RingWell { well, band, hole, line } = RingWell::new(draw, well);
+    let width = DataWidth::points(line);
+    let contrast = style.inner_edge(color);
     let edge = state.resolve(&style.edge);
-    let shape = PaintShape::Rect(well, radius);
-    draw.stroke(&shape, DataWidth::points(band), DataColor::new(Color32::from(color)));
-    draw.stroke(&shape, StrokeWidth::Thin, contrast);
-    draw.stroke(&PaintShape::Rect(well.expand(line), UiTokens::corner(f32::from(radius.nw) + line)), StrokeWidth::Thin, edge);
-    let hole = well.shrink(band);
-    // The hole's corners are concentric with the well's: square for a square well, round for a round one.
-    let corner = |grow: f32| UiTokens::corner((f32::from(radius.nw) - band + grow).max(0.0));
-    draw.stroke(&PaintShape::Rect(hole.expand(2.0 * line), corner(2.0 * line)), StrokeWidth::Thin, contrast);
-    draw.stroke(&PaintShape::Rect(hole.expand(line), corner(line)), StrokeWidth::Thin, edge);
+    draw.stroke(&PaintShape::Rect(well, radius), width, contrast);
+    draw.stroke(&PaintShape::Rect(well.expand(line), offset_corners(radius, line)), width, edge);
+    let Some(hole) = hole else { return };
+    // Beside the line inside the well's edge, a thin band has room for fewer lines round the hole, or for none.
+    let room = (band / line + 1e-3).floor();
+    if room >= 3.0 {
+        draw.stroke(&PaintShape::Rect(hole.expand(2.0 * line), offset_corners(radius, -band + 2.0 * line)), width, contrast);
+    }
+    if room >= 2.0 {
+        draw.stroke(&PaintShape::Rect(hole.expand(line), offset_corners(radius, -band + line)), width, edge);
+    }
 }
 
 impl<T: Value + 'static> Component for Swatch<T> {
     const ROLE: Role = Role::COLOR_WELL;
     const PARTS: bool = false;
     const OVERLAYS: bool = false;
-    const ALT_ROLES: &'static [Role] = &[Role::RADIO_BUTTON, Role::LIST_BOX_OPTION];
+    const ALT_ROLES: &'static [Role] = &[Role::RADIO_BUTTON, Role::BUTTON, Role::LIST_BOX_OPTION];
     const DISABLED: DisabledLook = DisabledLook::Faded;
+    /// A toggle chip's state is one given `bool`, which has no mixed state.
+    const SINGLE_VALUE: bool = true;
     type Style = SwatchStyle;
     type Output = SwatchOutput;
 
@@ -486,7 +639,20 @@ impl<T: Value + 'static> Component for Swatch<T> {
         SwatchStyle {
             metrics: Metrics::new(),
             focus: cx.focus_look(),
-            side: if key.cell && !key.well { metrics.cell } else { metrics.side },
+            side: if key.dot {
+                cx.tokens.size.control.sm
+            } else if key.cell && !key.well {
+                metrics.cell
+            } else {
+                metrics.side
+            },
+            width: if key.dot {
+                cx.tokens.size.control.sm
+            } else if key.cell {
+                if key.well { metrics.side } else { metrics.cell }
+            } else {
+                metrics.width
+            },
             radius: if key.cell && !key.well { CornerRadius::ZERO } else { metrics.radius },
             edge: Stateful::new(rest),
             ring: Stateful::new(clear).on(States::new(accent, accent, accent, accent)).when(Flags::LEAD, cx.color(colors.line.focus)),
@@ -496,6 +662,7 @@ impl<T: Value + 'static> Component for Swatch<T> {
             checker: [colors.overlay.checker_light, colors.overlay.checker_dark],
             mixed_rgba: colors.surface.sunken,
             bar: Vec2::new(cx.tokens.stroke.heavy, cx.tokens.size.icon.md),
+            dot: if key.dot { cx.tokens.size.icon.sm } else { 0.0 },
         }
     }
 
@@ -504,10 +671,12 @@ impl<T: Value + 'static> Component for Swatch<T> {
             return cx.style.bar;
         }
         let side = cx.style.side;
+        // Only a lone square well widens; a round or hexagon well and a dot's cell keep their shape.
+        let least = if self.shape == SwatchShape::Square && !self.dot { cx.style.width } else { side };
         let width = if cx.resolved.sizing() == Some(Sizing::FillWidth) {
-            cx.room.filter(|room| room.is_finite()).map_or(side, |room| room.max(side))
+            cx.room.filter(|room| room.is_finite()).map_or(least, |room| room.max(least))
         } else {
-            side
+            least
         };
         Vec2::new(width, side)
     }
@@ -531,11 +700,21 @@ impl<T: Value + 'static> Component for Swatch<T> {
             self.checked = group.is(value);
         }
         match self.shape {
+            _ if self.dot => cx.focus_shape(FocusShape::Circle),
             SwatchShape::Square | SwatchShape::Bar => {}
             SwatchShape::Round => cx.focus_shape(FocusShape::Circle),
             SwatchShape::Hexagon => cx.focus_shape(FocusShape::Polygon(hexagon(cx.rect))),
         }
         self.activation = cx.activation().filter(|_| cx.resolved.enabled);
+        // A toggle chip's activation flips its shown bool, as a `ToggleButton`'s does; a read-only chip refuses it.
+        if self.activation.is_some() && self.toggle.is_some() {
+            let on = cx.value().copied().unwrap_or(false);
+            cx.set(!on);
+        }
+    }
+
+    fn bind(&mut self) -> Option<BindMut<'_, bool>> {
+        self.toggle.as_mut().map(Bind::reborrow)
     }
 
     fn flags(&self) -> Flags {
@@ -547,6 +726,9 @@ impl<T: Value + 'static> Component for Swatch<T> {
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         if self.member.is_some() {
             access.role(Role::RADIO_BUTTON);
+        } else if self.toggle.is_some() {
+            // A toggle button: AccessKit has no role of its own for one, so it is a button with a pressed state.
+            access.role(Role::BUTTON);
         } else if self.cell || self.icon.is_some() {
             access.role(Role::LIST_BOX_OPTION);
         }
@@ -582,10 +764,11 @@ impl<T: Value + 'static> Component for Swatch<T> {
             state: cx.state(),
             fill: &self.fill,
             face: self.face.as_ref(),
-            stroke: self.stroke,
+            // An off toggle chip shows its colour as the ring.
+            stroke: self.stroke || cx.value() == Some(&false),
             marks: self.marks,
             glyph: self.icon.as_ref(),
-            shape: self.shape,
+            shape: if self.dot { SwatchShape::Round } else { self.shape },
             mixed_mark: self.mixed_mark,
             rtl: cx.flow.is_rtl(),
         };
@@ -597,12 +780,16 @@ impl<T: Value + 'static> Component for Swatch<T> {
             SwatchFill::Color(color) => color.same().copied(),
             _ => None,
         };
+        let events = cx.edit_response().events;
+        let toggled = events.value().copied();
         let pick_color = self.picker.filter(|_| self.activation.is_some()).map(|key| ColorRequest::new(key, color).title(cx.label()));
         SwatchOutput {
             response: cx.response.clone(),
             clicked: self.activation.is_some(),
             activation: self.activation,
             pick_color,
+            toggled,
+            events,
             context: cx.resolved.enabled && cx.context_requested(),
         }
     }
@@ -626,8 +813,10 @@ struct Face<'a> {
 }
 
 impl Face<'_> {
-    fn paint(&self, painter: &ContentPainterCx<'_>, well: Rect) {
+    fn paint(&self, painter: &ContentPainterCx<'_>, cell: Rect) {
         let style = self.style;
+        // A dot's well is its small round centre; its selection ring goes round the cell, clear of the dot.
+        let well = if style.dot > 0.0 { Rect::from_center_size(cell.center(), Vec2::splat(style.dot)) } else { cell };
         let edge = self.outline(well);
         let ring = match self.fill {
             SwatchFill::Color(Mixed::Same(color)) if self.stroke && self.face.is_none() && self.glyph.is_none() => Some(*color),
@@ -661,13 +850,14 @@ impl Face<'_> {
             match ring {
                 // The ring's outline sits outside its well, so the well is taken in by one line to keep the outline in the rect.
                 Some(color) => {
-                    let inner = well.shrink(draw.width(StrokeWidth::Thin));
+                    let inner = RingWell::inside(draw, well).well;
                     paint_ring(draw, inner, color, style, self.state, self.radius(inner));
                 }
                 None => draw.stroke(&edge, StrokeWidth::Thin, self.state.resolve(&style.edge)),
             }
             self.paint_marks(draw, well);
-            draw.stroke(&edge, StrokeWidth::Thick, self.state.resolve(&style.ring));
+            let ring = if style.dot > 0.0 { self.outline(cell.shrink(draw.width(StrokeWidth::Thick) / 2.0)) } else { edge };
+            draw.stroke(&ring, StrokeWidth::Thick, self.state.resolve(&style.ring));
         });
     }
 

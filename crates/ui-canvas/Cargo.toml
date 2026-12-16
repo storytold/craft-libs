@@ -22,6 +22,7 @@ default = []
 testing = ["craft-ui-panels/testing", "dep:craft-font-catalog"]
 
 [dependencies]
+craft-texture = { workspace = true }
 craft-font-catalog = { workspace = true, optional = true }
 craft-ui-panels = { workspace = true }
 craft-behavior = { workspace = true }

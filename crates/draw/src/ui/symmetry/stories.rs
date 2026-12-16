@@ -36,7 +36,7 @@ const PAGE: Size = Size::new(640.0, 400.0);
 
 /// The symmetry of the stories: Dual Axis at the page centre, turned a little.
 fn sample(mode: SymmetryMode) -> Symmetry {
-    Symmetry { mode, center: SHOWN.centre(), rotation: 20.0 }
+    Symmetry { mode, center: SHOWN.centre(), rotation: 20.0, count: mode.default_count() }
 }
 
 /// The count of axes the symmetry draws over the page.
@@ -68,6 +68,13 @@ fn symmetry_on(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 fn symmetry_selected_path_menu(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let choice = SymmetryChoice::Mode(SymmetryMode::Dual);
     SymmetryMenu::new("Symmetry", &choice).selection_marks(false).selected_path(true).can_transform(true).show(ui);
+    StoryOutput::default()
+}
+
+#[story(SymmetryMenu<'static>, covers = [], drive = Drive::Never)]
+fn symmetry_last_used_and_hidden_menu(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let choice = SymmetryChoice::Mode(SymmetryMode::Vertical);
+    SymmetryMenu::new("Symmetry", &choice).selection_marks(false).last_used(false).selected_path(false).can_transform(true).hidden(true).show(ui);
     StoryOutput::default()
 }
 
@@ -119,11 +126,13 @@ fn handles_on_a_canvas(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 }
 
 /// The modes by their menu names.
-const MODES: [(&str, SymmetryMode); 4] = [
+const MODES: [(&str, SymmetryMode); 6] = [
     ("Vertical", SymmetryMode::Vertical),
     ("Horizontal", SymmetryMode::Horizontal),
     ("Dual Axis", SymmetryMode::Dual),
     ("Diagonal", SymmetryMode::Diagonal),
+    ("Radial", SymmetryMode::Radial),
+    ("Mandala", SymmetryMode::Mandala),
 ];
 
 /// The symmetry the story values describe: a mode, the centre moved from the page centre, and an angle.
@@ -132,7 +141,12 @@ fn described(data: &mut StoryData) -> Symmetry {
     let x = *data.ranged("centre x", 0.0_f64, -300.0..=300.0);
     let y = *data.ranged("centre y", 0.0_f64, -200.0..=200.0);
     let angle = *data.ranged("angle", 0.0_f64, 0.0..=360.0);
-    Symmetry::new(mode, SHOWN.centre() + Vec2::new(x, y), angle).unwrap_or(Symmetry { mode, center: SHOWN.centre(), rotation: 0.0 })
+    Symmetry::new(mode, SHOWN.centre() + Vec2::new(x, y), angle).unwrap_or(Symmetry {
+        mode,
+        center: SHOWN.centre(),
+        rotation: 0.0,
+        count: mode.default_count(),
+    })
 }
 
 /// The guides of each mode over the page, at the centre or off it and turned as the story values say; Handles shows the

@@ -9,7 +9,7 @@ use super::text::{TextEnv, TextLayout, TextRun};
 use crate::fonts::document::DocumentFaces;
 use crate::fonts::stack_facts;
 use crate::fonts::{FaceBytes, FaceState, FontRef};
-use crate::runtime::egui::memory;
+use crate::runtime::egui::{areas, memory};
 use crate::style::{Corners, DataColor, Ink, StyleColor, SurfaceKind, SurfaceStyle, TypeRole, UiTokens, ink_color, rule_look, surface_style};
 use craft_i18n::Direction;
 use craft_theme::Srgba;
@@ -20,6 +20,12 @@ use std::sync::Arc;
 
 /// The "no colour" diagonal of a well stops this share of the well's height short of its edges.
 const NONE_DIAGONAL_INSET: f32 = 0.15;
+
+/// The round well's own, larger inset: the diagonal's ends sit well inside the circle, clear of its edge.
+const NONE_DISC_DIAGONAL_INSET: f32 = 0.25;
+
+/// The corners of the polygon a round well's checkerboard is cut to.
+const DISC_CHECKER_CORNERS: usize = 32;
 
 /// How far a layer's zoom may be from 1 before its text is laid out again at the zoomed size: closer, the stretch is
 /// below a device pixel on a long label.
@@ -303,6 +309,8 @@ pub struct Draw<'a> {
     data: DataMode,
     /// The paragraph direction of text: the env's direction unless the caller sets the interface's.
     text_direction: Direction,
+    /// Paints for a part (`PaintUi::draw_part`): a run it cuts is the part's, not the component's tooltip text.
+    part: bool,
     /// The component painting, whose eviction drops the meshes [`Draw::kept_mesh`] keeps; `None` outside a
     /// component's paint.
     owner: Option<egui::Id>,
@@ -311,7 +319,13 @@ pub struct Draw<'a> {
 impl<'a> Draw<'a> {
     #[doc(hidden)]
     pub fn new(painter: &'a Painter, record: &'a RefCell<PaintRecord>, env: DrawEnv<'a>) -> Self {
-        Draw { painter, record, env, data: DataMode::Full, text_direction: env.direction, owner: None }
+        Draw { painter, record, env, data: DataMode::Full, text_direction: env.direction, part: false, owner: None }
+    }
+
+    /// The same painter painting for a part: the text it cuts is the part's.
+    pub(crate) fn for_part(mut self) -> Self {
+        self.part = true;
+        self
     }
 
     /// The same painter painting for the component `owner`: the meshes it keeps go when `owner` is evicted.
@@ -414,6 +428,12 @@ impl<'a> Draw<'a> {
         super::text::line_baseline(self.painter.ctx(), &self.text_env(), role, centre)
     }
 
+    /// Records the screen y `center` as the component's line, which a row label beside it lines up with. The text the
+    /// component paints then sets no baseline: a slider's captions stand under its track.
+    pub fn line_center(&self, center: f32) {
+        self.record.borrow_mut().line_center = Some(center);
+    }
+
     /// Lays `text` out in `rect`'s width and paints it top aligned, its block placed in `rect` by `text.align` (Start
     /// and End swap sides under right-to-left). Each run keeps its own font, size and colour; a disabled component's
     /// runs paint at `Opacity::DISABLED`, as `data_fill` does.
@@ -461,6 +481,11 @@ impl<'a> Draw<'a> {
         run.layout(self.painter.ctx(), &self.text_env(), max_width)
     }
 
+    /// The width of `run` at its readable least ([`TextRun::READABLE_CHARACTERS`]).
+    pub(crate) fn least_width(&self, run: &TextRun<'_>) -> f32 {
+        run.least(self.painter.ctx(), &self.text_env()).width
+    }
+
     /// Records that the face dropped its label, so the component's tooltip text does not count it.
     pub fn drop_label(&self) {
         self.record.borrow_mut().label_dropped = true;
@@ -471,11 +496,11 @@ impl<'a> Draw<'a> {
     pub fn galley(&self, pos: Pos2, layout: &TextLayout) {
         let mut record = self.record.borrow_mut();
         record.baseline.get_or_insert(pos.y + layout.first_baseline);
-        if layout.elided && record.elided.is_none() {
+        if layout.elided && !self.part && record.elided.is_none() {
             record.elided = Some(layout.full().to_owned());
         }
         drop(record);
-        super::text::note_painted(self.painter.ctx(), layout);
+        super::text::note_painted(self.painter.ctx(), self.painter.layer_id(), layout);
         // A run cut to nothing (an elided label in no room) has no glyphs, and egui gives it NaN bounds.
         if !layout.galley.mesh_bounds.is_finite() {
             return;
@@ -534,6 +559,17 @@ impl<'a> Draw<'a> {
                     if let super::IconSource::Swatch(color) = icon.source { color.map_or(WellFill::Mixed, WellFill::Color) } else { WellFill::None };
                 self.swatch_well(square, CornerRadius::ZERO, fill);
                 self.paint(&PaintShape::Rect(square, CornerRadius::ZERO), None, Some(Stroke::new(self.width(StrokeWidth::Thin), color)));
+                return;
+            }
+            super::IconSource::DiscSwatch(_) | super::IconSource::NoColorDisc => {
+                let fill = if let super::IconSource::DiscSwatch(color) = icon.source {
+                    color.map_or(WellFill::Mixed, WellFill::Color)
+                } else {
+                    WellFill::None
+                };
+                self.swatch_disc_well(square, fill);
+                let edge = Stroke::new(self.width(StrokeWidth::Thin), color);
+                self.paint_placed(&PaintShape::Circle(square.center(), side / 2.0), None, Some(edge), StrokePlace::Inside);
                 return;
             }
             super::IconSource::Initial(letter) => {
@@ -710,6 +746,11 @@ impl<'a> Draw<'a> {
         self.stroke_placed(shape, shape.stroke_place(), width, color);
     }
 
+    /// Move an open path into the painter with the same theme and data stroke as an ordinary path.
+    pub fn stroke_path(&self, points: Vec<Pos2>, width: impl Into<DataStrokeWidth>, color: impl Into<StrokeColor>) {
+        self.painter.add(Shape::line(points, self.line(width.into(), color.into())));
+    }
+
     /// Strokes `shape` as [`stroke`](Self::stroke) does, with the stroke `place`d against the shape's edge: an outline
     /// around a selected item that must not cover it strokes `Outside`.
     pub fn stroke_placed(&self, shape: &PaintShape, place: StrokePlace, width: impl Into<DataStrokeWidth>, color: impl Into<StrokeColor>) {
@@ -771,10 +812,25 @@ impl<'a> Draw<'a> {
     /// translucent; else the empty well in `surface.sunken`, with a `text.muted` dash for `Mixed` or question mark for
     /// `Question`, a `status.bad`
     /// diagonal from the bottom start to the top end for `None`, and nothing for `Empty`. An `Option<Srgba>` is a
-    /// colour or, for `None` (no colour of its own, or a mixed one), the dash. `Swatch`, swatch icons and the paint
-    /// chip paint their wells with it and add their own edges.
+    /// colour or, for `None` (no colour of its own, or a mixed one), the dash. `Swatch`, the square swatch icons and
+    /// the paint chip paint their wells with it and add their own edges; the round swatch icons use
+    /// [`swatch_disc_well`](Self::swatch_disc_well).
     pub fn swatch_well(&self, well: Rect, radius: CornerRadius, fill: impl Into<WellFill>) {
         self.well_of(&PaintShape::Rect(well, radius), well, fill.into(), |draw| draw.checker(&super::Checker::new(), well, radius));
+    }
+
+    /// [`Self::swatch_well`] over the circle that fills the square of `well`'s shorter side (a round label swatch): the
+    /// same parts, the checkerboard cut to the circle and the `None` diagonal kept inside it.
+    pub fn swatch_disc_well(&self, well: Rect, fill: impl Into<WellFill>) {
+        let radius = well.width().min(well.height()) / 2.0;
+        let center = well.center();
+        let bounds = Rect::from_center_size(center, Vec2::splat(2.0 * radius));
+        self.well_of(&PaintShape::Circle(center, radius), bounds, fill.into(), |draw| {
+            let corners: Vec<Pos2> = (0..DISC_CHECKER_CORNERS)
+                .map(|i| center + Vec2::angled(i as f32 * std::f32::consts::TAU / DISC_CHECKER_CORNERS as f32) * radius)
+                .collect();
+            data_polygon_checker(draw.painter, draw.env.tokens, draw.data, &super::Checker::new(), &corners, bounds.min);
+        });
     }
 
     /// [`Self::swatch_well`] over the convex polygon `corners` (a honeycomb cell): the same parts, the checkerboard and
@@ -811,7 +867,9 @@ impl<'a> Draw<'a> {
             }
             WellFill::None => {
                 self.paint(shape, sunken, None);
-                let inner = bounds.shrink(bounds.height() * NONE_DIAGONAL_INSET);
+                // A circle's diagonal stops further in, so its ends stay inside the edge.
+                let inset = if matches!(shape, PaintShape::Circle(..)) { NONE_DISC_DIAGONAL_INSET } else { NONE_DIAGONAL_INSET };
+                let inner = bounds.shrink(bounds.height() * inset);
                 let (from, to) = if self.env.direction == Direction::Rtl {
                     (inner.right_bottom(), inner.left_top())
                 } else {
@@ -855,6 +913,12 @@ impl<'a> Draw<'a> {
         Stroke::new(points, color)
     }
 
+    /// The rect painting is cut to: the part of the content in view. A mark placed at an edge of what shows (a name at
+    /// the end of a lane wider than its view) keeps inside it.
+    pub fn clip_rect(&self) -> Rect {
+        self.painter.clip_rect()
+    }
+
     /// Runs `paint` with a `Draw` whose painting is cut to `rect` (inside the clip already in force): scrolled content
     /// under a frozen band, a bracket cut at a lane's edge.
     pub fn clipped(&self, rect: Rect, paint: impl FnOnce(&Draw<'_>)) {
@@ -865,6 +929,7 @@ impl<'a> Draw<'a> {
             env: self.env,
             data: self.data,
             text_direction: self.text_direction,
+            part: self.part,
             owner: self.owner,
         });
     }
@@ -881,6 +946,7 @@ impl<'a> Draw<'a> {
             env: self.env,
             data: self.data,
             text_direction: self.text_direction,
+            part: self.part,
             owner: self.owner,
         });
     }
@@ -1021,10 +1087,15 @@ impl<'a> Draw<'a> {
         }
     }
 
+    /// How far in this painter's layer points a shape's feathered edge spans when tessellated into
+    /// [`kept_mesh`](Self::kept_mesh) (`0.0` when feathering is off).
+    pub fn feather_reach(&self) -> f32 {
+        areas::feather_reach(self.painter.ctx(), self.painter.layer_id())
+    }
+
     /// How much the context scales this painter's layer, 1 for a layer it does not transform.
     fn layer_scale(&self) -> f32 {
-        let transform = self.painter.ctx().layer_transform_to_global(self.painter.layer_id());
-        transform.map(|transform| transform.scaling).filter(|scale| scale.is_finite() && *scale > 0.0).unwrap_or(1.0)
+        areas::layer_scale(self.painter.ctx(), self.painter.layer_id())
     }
 }
 

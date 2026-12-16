@@ -2,7 +2,8 @@
 //! contributor, the Licenses tab, and an app tab.
 
 use super::{
-    AboutAppTab, AboutDialog, AboutImage, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutTab, Contributor, Credits, HostedAbout, ModelCredit,
+    AboutAppTab, AboutColumn, AboutDialog, AboutImage, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutTab, Contributor, Credits, HostedAbout,
+    ModelCredit,
 };
 use crate::contract::Show as _;
 use crate::dialog::stories::hosted;
@@ -74,6 +75,17 @@ fn about_dialog_column(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         let mut column = info(community, false).mark(AboutImage::svg("PhotoCraft", MARK));
         column.blurb = "An open-source, native image editor.\nWritten in Rust.".into();
         HostedAbout::new(column, CREDITS.clone()).layout(AboutLayout::Column)
+    })
+}
+
+/// The About tab in the column layout from the start edge ([`AboutColumn::Start`]): the mark, name, version and blurb,
+/// the community button across the body, the links one to a line with their icons, and Close.
+#[story(AboutDialog<'static>, covers = [], drive = Drive::Never)]
+fn about_dialog_column_start(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let community = *data.value("community_button", true);
+    let mark = *data.value("mark", true);
+    hosted(ui, data, (community, mark), || {
+        HostedAbout::new(info(community, mark), CREDITS.clone()).layout(AboutLayout::Column).column(AboutColumn::Start)
     })
 }
 

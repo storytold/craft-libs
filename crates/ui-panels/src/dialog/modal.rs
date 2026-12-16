@@ -1,12 +1,12 @@
 //! `Dialog` (16.5): `DialogFrame`'s chrome on an egui layer: modal or modeless, movable by its header, with a
 //! focus trap, placement and size remembered under a `SaveKey`.
 
-use super::frame::{self, DialogOutput, FOOTER, FooterCx, FooterFn, FooterHooks, HEADER, SIDE_BUTTONS};
+use super::frame::{self, DialogOutput, FOOTER, FooterCx, FooterFn, FooterHooks, HEADER, REGION_GAP, SIDE_BUTTONS};
 use crate::contract::Remember as _;
 use crate::contract::overlay::{DragBounds, FloatPlace, OverlayFit, Place};
 use crate::contract::{
-    Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, FooterPlace, FooterRegion, HeaderRegion, Mount, Overlay, Pad,
-    Props as _, Role, SaveKey, Show as _, ShowContainer as _,
+    Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, FooterPlace, FooterRegion, Gap, HeaderRegion, Mount, Overlay,
+    Pad, Props as _, Role, SaveKey, Show as _, ShowContainer as _,
 };
 use crate::edit::outer::{self, OuterEnd};
 use crate::notices::{Notice, NoticeLayout};
@@ -170,9 +170,20 @@ impl<'a> Dialog<'a> {
     /// Changes the layer the dialog shows in, for the settings without a setter of their own: the size a resizable
     /// dialog has until the user resizes it (`Overlay::size`) and the least it may be resized to (`Overlay::min_size`).
     #[must_use]
-    pub fn overlay(mut self, change: impl FnOnce(Overlay) -> Overlay) -> Self {
+    pub fn overlay(self, change: impl FnOnce(Overlay) -> Overlay) -> Self {
         let footer = self.props.footer.is_some();
-        let change = |overlay| escape_rule(change(overlay), footer);
+        self.map_overlay(|overlay| escape_rule(change(overlay), footer))
+    }
+
+    /// Leaves this dialog open when it owns Escape.
+    pub(super) fn ignore_escape(self) -> Self {
+        self.map_overlay(|mut overlay| {
+            overlay.focus = overlay.focus.cancel(CancelRule::Ignore);
+            overlay
+        })
+    }
+
+    fn map_overlay(mut self, change: impl FnOnce(Overlay) -> Overlay) -> Self {
         self.props = match std::mem::take(&mut self.props.mount) {
             Mount::Layer(overlay) => self.props.mount(Mount::Layer(change(overlay))),
             Mount::Viewport { fallback, spec } => self.props.mount(Mount::Viewport { fallback: change(fallback), spec }),
@@ -208,6 +219,14 @@ impl<'a> Dialog<'a> {
         self
     }
 
+    /// Whether a rule and the region gap under it separate the title row from the body (on by default): off for a body
+    /// whose own first row heads it at once, such as a row of tabs.
+    #[must_use]
+    pub fn title_rule(mut self, on: bool) -> Self {
+        self.props.header = self.props.header.map(|header| header.rule(on).gap(if on { REGION_GAP } else { Gap::None }));
+        self
+    }
+
     /// A tool window: no modal layer and no backdrop; its edits are the app's normal edits.
     #[must_use]
     pub fn modeless(self) -> Self {
@@ -233,7 +252,9 @@ impl<'a> Dialog<'a> {
         })
     }
 
-    /// Whether edge grips resize the dialog, and the size the user leaves it at is saved.
+    /// Whether edge grips resize the dialog, and the size the user leaves it at is saved. A dialog shown
+    /// in the window as a layer, with no size or position from its caller, opens from its content, up to the share of
+    /// the window's height every dialog is capped at; the user may resize it past that.
     #[must_use]
     pub fn resizable(self, on: bool) -> Self {
         self.overlay(|overlay| if on { overlay.resizable(true).fit(OverlayFit::Resizable) } else { overlay.resizable(false) })
@@ -255,6 +276,17 @@ impl<'a> Dialog<'a> {
     pub fn escape_keeps_typing(self, on: bool) -> Self {
         self.overlay(|overlay| {
             let focus = overlay.focus.escape_keeps_typing(on);
+            overlay.focus(focus)
+        })
+    }
+
+    /// The dialog holds its rows' values until OK (a form's draft): one Escape cancels the typing with the dialog, also
+    /// when it is modeless, as in a modal one (`FocusPolicy::holds_edits`). Off (the default), a modeless dialog's field
+    /// takes the first Escape back, since a tool window's edits are the app's.
+    #[must_use]
+    pub fn holds_edits(self, on: bool) -> Self {
+        self.overlay(|overlay| {
+            let focus = overlay.focus.holds_edits(on);
             overlay.focus(focus)
         })
     }
@@ -302,10 +334,27 @@ impl<'a> Dialog<'a> {
         self
     }
 
+    /// A message box's margins (`Pad::Message`).
+    #[must_use]
+    pub(super) fn message_margins(mut self) -> Self {
+        self.props = self.props.pad(crate::contract::Pad::Message);
+        self
+    }
+
     /// The larger frame margin.
     #[must_use]
     pub fn roomy(mut self, on: bool) -> Self {
         self.props = self.props.pad(if on { crate::contract::Pad::Roomy } else { crate::contract::Pad::Dialog });
+        self
+    }
+
+    /// A message prompt's width: at least a paragraph's line wide (`size.dialog.wrap`), its sentences breaking at
+    /// the message line (`size.dialog.message`), so a short message keeps a narrow prompt and a longer sentence stays
+    /// on one line up to the message line. `Prompt` takes it under `PromptLook::Message`; a prompt of its own build
+    /// (`Dialog::prompt`) takes it there too.
+    #[must_use]
+    pub fn message_line(mut self) -> Self {
+        self.props = self.props.least_width(crate::contract::LeastWidth::Line).wrap_width(crate::contract::WrapWidth::Message);
         self
     }
 
@@ -562,17 +611,22 @@ impl Container for Dialog<'_> {
         self.open.as_mut().map(Bind::reborrow)
     }
 
+    fn adapt(&mut self, env: &Env) {
+        frame::adapt_header(&mut self.props, env);
+    }
+
     fn header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         self.body_shown = true;
         if self.holds_outer_gesture() {
             outer::keep(ui.ctx(), cx);
         }
-        frame::header(
+        frame::header_in(
             ui,
             cx,
             frame::close_action(self.closable && frame::close_button(ui.ctx())),
             self.title_note.as_ref(),
             self.title_icon.as_ref(),
+            Some(self.props.pad),
         );
         self.keep_window_draggable(ui);
     }
@@ -590,10 +644,21 @@ impl Container for Dialog<'_> {
         let has_accept = self.buttons.iter().any(|button| button.role() == DialogRole::Accept);
         let close = cancel_at.filter(|_| self.close_unchanged && has_accept && cx.memory::<Reported>().unchanged);
         let closing;
+        let held;
+        // An Accept waits while a text draft in the dialog does not parse, replayed fields included, as a form dialog's
+        // OK does, so a half-typed value is never answered.
+        let parses = crate::runtime::focus::open_scope(ui.ctx()).is_none_or(|scope| crate::contract::drafts_parse(ui.ctx(), scope));
         let buttons = if close.is_some() {
             let label = Env::of(ui).words::<CommonWords>().close.clone();
             closing = [FooterButton::new(label, DialogRole::Cancel)];
             &closing[..]
+        } else if !parses {
+            held = self
+                .buttons
+                .iter()
+                .map(|button| if button.role() == DialogRole::Accept { button.clone().enabled(false) } else { button.clone() })
+                .collect::<Vec<_>>();
+            &held[..]
         } else {
             &self.buttons[..]
         };

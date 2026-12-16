@@ -12,7 +12,8 @@ use craft_behavior::IconId;
 use craft_keymap::Mods;
 use craft_theme::LabelColor;
 use craft_ui::contract::{Entry, PlainData, ReorderMove};
-use craft_ui::list::{LabelUnderline, ThumbTarget};
+use craft_ui::list::{LabelUnderline, ThumbAspect, ThumbTarget};
+use craft_ui::runtime::env::Label;
 use craft_ui::style::DataColor;
 
 use super::filter::{EffectKind, LayerFilter, SmartSource};
@@ -114,12 +115,36 @@ pub trait LayerTree: PlainData {
         true
     }
 
+    /// Whether the dragged `rows` may lie at the top level, beside its layers. Where they may not, a drop over any part
+    /// of a top-level row goes into that row, and one below the last row in it stays in it (VectorCraft: objects lie
+    /// only in layers). The mark is on the whole row, except over the lower edge of an open row, where it is the line
+    /// above its first child. A top-level leaf that cannot hold children shows no mark and takes no drop. A row that
+    /// takes nothing refuses the drop in [`accepts_drop`](Self::accepts_drop). By default every row may lie at the top
+    /// level. While a filter lists rows without the groups that hold them, a drop beside a top-level layer is refused
+    /// instead of going into it.
+    ///
+    /// A stacking key that would take such rows before a top-level row takes them first inside it, and one that would
+    /// take them to the end of the list takes them into the last top-level row: last when it is open, first when it is
+    /// closed. The move is refused when that end is below the last row's effects or Smart Filter rows. No drop or
+    /// stacking key takes them past those rows to a place beside their top-level layer.
+    fn top_level_takes(&self, rows: &[LayerRowKey<Self::Id>]) -> bool {
+        let _ = rows;
+        true
+    }
+
     /// Whether the mask `part` of layer `from`, dragged by its thumbnail, may drop onto the row of layer `to`, another
     /// layer. A row that refuses shows no marker and takes nothing. By default a layer takes a mask of a kind it does
     /// not have (Photoshop asks before it replaces one); PhotoCraft takes only layer masks.
     fn accepts_mask_drop(&self, from: &Self::Id, part: LayerPart, to: &Self::Id) -> bool {
         let _ = from;
         !self.info(to).masks.iter().any(|mask| mask.part == part)
+    }
+
+    /// Whether the row of layer `to` takes Smart Filter rows dragged from another layer. A row that refuses shows no
+    /// marker and takes nothing. By default only a smart object takes them; an app that converts a layer to a smart
+    /// object as the filters land on it (PhotoCraft: the layers its Convert to Smart Object takes) takes those too.
+    fn takes_smart_filters(&self, to: &Self::Id) -> bool {
+        self.info(to).kind == LayerKind::SmartObject
     }
 
     /// Whether the row menu opened at `target`, a layer row, ends with the Label Color submenu (the eye menu's
@@ -129,8 +154,30 @@ pub trait LayerTree: PlainData {
         target.part.is_none()
     }
 
+    /// The title of the label colour submenu that ends the row menu opened at `target`, where
+    /// [`label_colors_in_menu`](LayerTree::label_colors_in_menu) shows it. `None`, the default, keeps the panel's own
+    /// (Label Color); Photoshop's menus for a group and for a selection with a group call it Color.
+    fn label_color_menu_title(&self, target: &MenuTarget<Self::Id>) -> Option<Label> {
+        let _ = target;
+        None
+    }
+
     /// The layer under the pointer on the canvas, drawn with the list's hover look.
     fn hovered(&self) -> Option<Self::Id> {
+        None
+    }
+
+    /// The shape of the picture `key` shows, width to height: the document's (or the area it frames, as an artboard
+    /// does for its layers), or the layer's bounds under [`ThumbContents::LayerBounds`](super::thumbs::ThumbContents).
+    /// With one, the row's pictures keep their shape inside the size's square box, the frame hugs each picture, the row
+    /// stands as tall as its tallest picture (as tall as the box under Layer Bounds) and a clipped row's thumbnail
+    /// moves right by half the box. `None`, the default, keeps every thumbnail a square slot.
+    ///
+    /// A layer row asks for its frame content and mask pictures only once its layer picture
+    /// ([`LayerThumb::pixels`](super::thumbs::LayerThumb::pixels)) has a shape: while that is `None`, the row's other
+    /// pictures stay square too, whatever their own keys return. A Smart Filters mask row asks for its mask alone.
+    fn thumb_aspect(&self, key: &super::thumbs::LayerThumb<Self::Id>) -> Option<ThumbAspect> {
+        let _ = key;
         None
     }
 }
@@ -192,7 +239,8 @@ pub struct LayerInfo {
     /// Background, where Cmd-click is a plain click.
     pub thumb_loads_selection: bool,
     /// The mark in the layer thumbnail's corner that tells a smart object or a shape layer from a
-    /// pixel layer, whose pictures look alike; the app picks which layers carry one.
+    /// pixel layer, whose pictures look alike; the app picks which layers carry one. A frame's row shows the frame
+    /// badge on its shape cell and this badge, its content's, on the content cell.
     pub thumb_badge: Option<ThumbBadge>,
     /// The app's own words, added to the row's description for a screen reader.
     pub description: Option<String>,
@@ -302,6 +350,9 @@ pub enum ThumbBadge {
     SmartObject,
     /// A shape layer: a path with an anchor point on each corner, as Photoshop's.
     Shape,
+    /// A video layer: a film strip, so a blank video layer is told from an empty pixel layer
+    /// (photocraft#20359). The row's description names the layer a video layer.
+    Video,
 }
 
 /// What a layer is.
@@ -334,7 +385,7 @@ pub enum LayerKind {
     Object,
     /// A frame (PhotoCraft's Frame tool): one row with two thumbnails, the frame's shape
     /// ([`LayerPart::FrameShape`]) and its content ([`LayerPart::FrameContent`]); targeting
-    /// [`LayerPart::Pixels`] targets both. The app lists no children under it.
+    /// [`LayerPart::Pixels`] targets both, marked on the shape cell. The app lists no children under it.
     Frame,
     /// A VectorCraft layer or sublayer: the `folder` glyph.
     Layer,
@@ -446,7 +497,8 @@ pub struct LayerSelection<Id> {
     pub layers: Vec<Id>,
     /// The active layer: the one the property rows show and whose target is framed.
     pub active: Option<Id>,
-    /// The active layer's part edits go to: its thumbnail gets the target brackets.
+    /// The active layer's part edits go to: its thumbnail is framed as the target (a line all round the layer's own
+    /// picture, brackets round a mask).
     pub target: LayerPart,
     /// An effects or Smart Filter row selected on its own (PhotoCraft's selected Smart Filter, which Delete removes):
     /// highlighted beside its layer's row and holding the lead. `None` when only layers are selected.
@@ -568,12 +620,22 @@ pub struct LayerProperties {
     pub locks: LayerLocks,
     /// False for the Background: blend, Opacity and Fill grey out.
     pub editable: bool,
+    /// False where the document takes no locks (an Indexed Color document): the five lock buttons grey out.
+    pub locks_enabled: bool,
 }
 
 impl LayerProperties {
-    /// A Normal, 100 %, unlocked, editable layer whose blend mode has the key `blend_key`.
+    /// A Normal, 100 %, unlocked, editable layer whose blend mode has the key `blend_key`, its locks enabled.
     pub fn new(blend_key: impl Into<String>) -> Self {
-        Self { blend_key: blend_key.into(), group: false, opacity: 100.0, fill: 100.0, locks: LayerLocks::default(), editable: true }
+        Self {
+            blend_key: blend_key.into(),
+            group: false,
+            opacity: 100.0,
+            fill: 100.0,
+            locks: LayerLocks::default(),
+            editable: true,
+            locks_enabled: true,
+        }
     }
 }
 

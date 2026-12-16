@@ -4,7 +4,7 @@
 //! canvas's press, hover and keys to the trait's calls; pointer positions are screen points, and the tool maps
 //! them to document units with the canvas's view ([`ToolContext::space`]), so it holds no copy of the view.
 
-use super::{CanvasSpace, MARCH_SECONDS, MARCH_TICK, Snap, ToolPath, ViewCommands, ViewTarget, march_shift};
+use super::{CanvasSpace, EaseToken, MARCH_SECONDS, MARCH_TICK, NavigationOptions, Snap, ToolPath, ViewCommands, ViewTarget, march_shift};
 use crate::canvas_controls::Measure;
 use crate::contract::{DragPreview, Pattern, PatternKind, PatternProbe, Tooltip};
 use crate::primitives::{ContentPainterCx, Draw};
@@ -146,6 +146,8 @@ impl ToolKey {
 pub struct ViewEase {
     /// A document point and the screen point it stays at while the change eases, for a zoom about the pointer.
     pub anchor: Option<(Point, Pos2)>,
+    /// The ease's own token: [`CanvasSpace::ease_token`](super::CanvasSpace::ease_token) names it while it runs.
+    pub token: EaseToken,
 }
 
 /// What a tool is to assistive technology this pass: one graphics object over the tool's drawing, with a child for
@@ -245,8 +247,8 @@ pub(crate) struct ToolRequests {
     pub(crate) pan: Option<bool>,
     /// A valid discrete Zoom click, including a source view that is already at its limit.
     pub(crate) zoom_step: Option<super::ViewZoomStep>,
-    /// Rows the Show Transformation Values gate never silences, from [`ToolContext::hud`].
-    pub(crate) hud: Option<Vec<(Label, String)>>,
+    /// Rows the Show Transformation Values gate never silences, from [`ToolContext::hud`] or [`ToolContext::hud_at`].
+    pub(crate) hud: Option<HudRequest>,
     /// The content a tool handed to a drag session, from [`ToolContext::start_drag`].
     pub(crate) drag: Option<DragRequest>,
     /// The pointer tip, from [`ToolContext::tip`].
@@ -260,6 +262,9 @@ pub(crate) struct DragRequest {
     pub(crate) also: Option<Arc<dyn Any + Send + Sync>>,
     pub(crate) preview: DragPreview,
 }
+
+/// A hud's rows and the screen point they sit beside instead of the pointer, from [`ToolContext::hud_at`].
+pub(crate) type HudRequest = (Vec<(Label, String)>, Option<Pos2>);
 
 /// What a tool sees and may ask for during a call.
 #[non_exhaustive]
@@ -283,6 +288,7 @@ pub struct ToolContext<'a> {
     pub invert_wheel_zoom: bool,
     space: Option<CanvasSpace>,
     view_target: Option<ViewTarget>,
+    navigation: Option<NavigationOptions>,
     gesture: Option<GestureId>,
     down: &'a [Key],
     painter: Option<&'a ContentPainterCx<'a>>,
@@ -293,6 +299,8 @@ pub struct ToolContext<'a> {
     requests: ToolRequests,
     over_drop_target: bool,
     pointer_moved: bool,
+    /// How many eases the canvas's tools asked for before this call: the next ease's number.
+    eases: u64,
 }
 
 /// What a paint call needs to march ants: the motion mode and the ants' dash length.
@@ -341,6 +349,7 @@ impl<'a> ToolContext<'a> {
             slop: 0.0,
             space,
             view_target: None,
+            navigation: None,
             gesture: None,
             down: &[],
             caps_lock: false,
@@ -353,13 +362,14 @@ impl<'a> ToolContext<'a> {
             requests: ToolRequests::default(),
             over_drop_target: false,
             pointer_moved: false,
+            eases: 0,
         }
     }
 
     /// Fit on Screen under this canvas's fit policy, margins and zoom scheme.
     pub fn fit_view(&self) -> Option<CanvasView> {
         let space = self.space?;
-        let target = self.view_target.or_else(|| space.document().map(ViewTarget::new))?;
+        let target = self.view_target.or_else(|| space.document_bounds().map(ViewTarget::over))?;
         let mut view = space.target();
         ViewCommands::FitOnScreen.apply(&mut view, &target, None, space.pixels_per_point, &space.zoom_scheme());
         Some(view)
@@ -370,11 +380,28 @@ impl<'a> ToolContext<'a> {
         self
     }
 
+    /// The canvas's navigation choices, whose Overscroll [`limit_to_scroll_range`](Self::limit_to_scroll_range) reads.
+    pub(crate) fn navigation(mut self, navigation: NavigationOptions) -> Self {
+        self.navigation = Some(navigation);
+        self
+    }
+
     /// The pointer's last sample.
     #[must_use]
     pub fn pointer(mut self, pointer: Option<ToolPointer>) -> Self {
         self.pointer = pointer;
         self
+    }
+
+    /// How many eases the canvas's tools asked for before this call, so [`ease_view`](Self::ease_view) numbers the next.
+    pub(crate) fn eases(mut self, asked: u64) -> Self {
+        self.eases = asked;
+        self
+    }
+
+    /// How many eases the canvas's tools asked for, this call's included.
+    pub(crate) fn eases_asked(&self) -> u64 {
+        self.eases
     }
 
     /// The host's event-derived movement fact for this pass, independent of hover and held position.
@@ -485,11 +512,31 @@ impl<'a> ToolContext<'a> {
         }
     }
 
-    /// [`set_view`](Self::set_view) for a change that eases to `view` ([`ZoomAnimation`](super::ZoomAnimation)),
-    /// keeping `anchor` (a document point and the screen point it stays at) fixed on the way.
-    pub fn ease_view(&mut self, view: CanvasView, anchor: Option<(Point, Pos2)>) {
+    /// Keeps `view` inside the pasteboard range the scroll bars reach with Overscroll on, where a thumb at either end of
+    /// its track leaves 100 screen points of the document in view: for a tool that scrolls the view itself (the
+    /// Eyedropper's drag past the edge). With Overscroll off in the host it also applies the host's own clamp, so the
+    /// view the tool samples through is the one the host keeps. A canvas without a document, and a turned view, are left
+    /// as they are.
+    pub fn limit_to_scroll_range(&self, view: &mut CanvasView) {
+        if let Some(document) = self.space.and_then(|space| space.document_bounds()) {
+            super::CanvasScrollbars::clamp_overscroll(view, document);
+        }
+        if let Some(navigation) = &self.navigation {
+            *view = super::clamped(*view, self.view_target, navigation);
+        }
+    }
+
+    /// [`set_view`](Self::set_view) for a change that eases to `view` as a zoom step
+    /// ([`ZoomAnimation`](super::ZoomAnimation), [`spec::ZOOM_STEP`](crate::runtime::motion::spec::ZOOM_STEP)),
+    /// keeping `anchor` (a document point and the screen point it stays at) fixed on the way. Returns the ease's
+    /// token: [`CanvasSpace::ease_token`](super::CanvasSpace::ease_token) is it in the passes this ease runs, and no
+    /// longer once another ease replaced it or it ended.
+    pub fn ease_view(&mut self, view: CanvasView, anchor: Option<(Point, Pos2)>) -> EaseToken {
         self.set_view(view);
-        self.requests.ease = Some(ViewEase { anchor });
+        let token = EaseToken::numbered(self.eases);
+        self.eases += 1;
+        self.requests.ease = Some(ViewEase { anchor, token });
+        token
     }
 
     /// Records a valid discrete click of the built-in Zoom tool, including an unchanged bounded view.
@@ -678,7 +725,13 @@ impl<'a> ToolContext<'a> {
     /// Labelled values to show beside the pointer this pass, never gated by Show Transformation Values (brush size
     /// readouts). The last request of a pass wins. A hud asked for in the same pass as a readout replaces it.
     pub fn hud(&mut self, rows: Vec<(Label, String)>) {
-        self.requests.hud = Some(rows);
+        self.requests.hud = Some((rows, None));
+    }
+
+    /// [`hud`](Self::hud) beside the screen point `at` instead of the pointer: values tied to a place that stays put
+    /// while the pointer moves, such as a brush resize's circle.
+    pub fn hud_at(&mut self, at: Pos2, rows: Vec<(Label, String)>) {
+        self.requests.hud = Some((rows, Some(at)));
     }
 
     /// Hands `payload` to a drag session shown with `preview`: the content of the gesture the tool runs. The gesture
@@ -804,12 +857,23 @@ impl ToolClaims {
 pub struct ToolRegion {
     /// The corners in order, in document units.
     pub points: Vec<Point>,
+    /// A recorded primary-button qualifier. Hover follows held modifiers; presses use button-down modifiers.
+    pub primary_modifiers: Option<Mods>,
 }
 
 impl ToolRegion {
+    /// Qualifies this predeclared region for primary presses with exactly `mods`. Its geometry is recorded
+    /// before a press arrives; a same-batch modifier release cannot give that press to a canvas control.
+    /// Hover uses held modifiers. Other buttons and nonmatching presses keep the ordinary controls.
+    #[must_use]
+    pub fn primary_modifiers(mut self, mods: Mods) -> Self {
+        self.primary_modifiers = Some(mods);
+        self
+    }
+
     /// The polygon with the corners `points`, in document units.
     pub fn polygon(points: Vec<Point>) -> Self {
-        ToolRegion { points }
+        ToolRegion { points, primary_modifiers: None }
     }
 }
 
@@ -820,6 +884,11 @@ pub trait CanvasTool {
     /// Called first in every pass, whatever the pointer does: the tool takes this pass's app state and advances
     /// what runs without the pointer (an animation). Default: nothing.
     fn each_pass(&mut self, _cx: &mut ToolContext<'_>) {}
+
+    /// Called first in every pass a momentary tool stands in for this selected tool, in place of
+    /// [`each_pass`](Self::each_pass): the tool may end what it started before the lend once its keys say so. Default:
+    /// nothing.
+    fn each_pass_lent(&mut self, _cx: &mut ToolContext<'_>) {}
 
     /// A button the tool takes went down on the canvas away from every canvas control.
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction;
@@ -851,7 +920,8 @@ pub trait CanvasTool {
     /// reach). The app asks it before it shows the canvas and hands the result to
     /// [`Canvas::tool_regions`](super::Canvas::tool_regions); a press there is the canvas's background press. A tool
     /// that runs a gesture from a press in a region keeps claiming that region until the release: a region that is
-    /// gone in the next pass takes the press with it. Default: none.
+    /// gone in the next pass takes the press with it. For a modifier-dependent override, predeclare the geometry
+    /// with [`ToolRegion::primary_modifiers`] instead of adding it only after a modifier event arrives. Default: none.
     fn regions(&self) -> Vec<ToolRegion> {
         Vec::new()
     }
@@ -888,10 +958,28 @@ pub trait CanvasTool {
         button == PointerButton::Primary
     }
 
+    /// With a stand-in's key held ([`ToolHost::stand_in`](super::ToolHost::stand_in)) and no gesture running, whether
+    /// this tool, though it takes the primary press, lends hover, cursor and paint at `cx.pointer` to the stand-in:
+    /// where it would answer the press [`ToolAction::Ignored`], so the pointer shows what a press there does (the
+    /// Eyedropper takes a Command press on a colour sampler and leaves the rest to the Move stand-in). Asked once a
+    /// pass, after [`each_pass`](Self::each_pass), and only of a tool that takes the press; one that does not lends
+    /// always. While lent, the keys go to the stand-in too (Escape, Enter, the arrows and claimed chords), as for a tool
+    /// that does not take the press: a key the stand-in declines does not reach this tool. Default: `false`.
+    fn lends(&self, _cx: &ToolContext<'_>) -> bool {
+        false
+    }
+
     /// Whether a drag into the band inside the canvas edge or past it asks the app to scroll the view (marquees,
     /// lassos, brushes, crop: yes; the Hand and Zoom tools: no). Default: `true`.
     fn autoscrolls(&self) -> bool {
         true
+    }
+
+    /// The image area for drag autoscroll on pointer moves and release, instead of on the pass clock.
+    /// The host steps outside this area and delivers the drag with the resulting view, including a final drag if
+    /// release scrolls. Default: no event-driven autoscroll.
+    fn pointer_autoscroll_area(&self, _view: Rect, _env: &Env) -> Option<Rect> {
+        None
     }
 
     /// Whether, in its state after [`each_pass`](Self::each_pass), the tool asks the app to scroll the view while the
@@ -937,6 +1025,10 @@ pub trait CanvasTool {
 impl<T: CanvasTool + ?Sized> CanvasTool for &mut T {
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
         (**self).each_pass(cx);
+    }
+
+    fn each_pass_lent(&mut self, cx: &mut ToolContext<'_>) {
+        (**self).each_pass_lent(cx);
     }
 
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
@@ -987,8 +1079,16 @@ impl<T: CanvasTool + ?Sized> CanvasTool for &mut T {
         (**self).takes(button, mods)
     }
 
+    fn lends(&self, cx: &ToolContext<'_>) -> bool {
+        (**self).lends(cx)
+    }
+
     fn autoscrolls(&self) -> bool {
         (**self).autoscrolls()
+    }
+
+    fn pointer_autoscroll_area(&self, view: Rect, env: &Env) -> Option<Rect> {
+        (**self).pointer_autoscroll_area(view, env)
     }
 
     fn autoscrolls_on_hover(&self) -> bool {

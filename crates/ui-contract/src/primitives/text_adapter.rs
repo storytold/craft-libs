@@ -3,17 +3,17 @@
 
 mod completion;
 
-use crate::primitives::{SubmitKey, TabKey, TextLayout, TextOptions};
-use crate::runtime::access::text::{Line, Run};
+use crate::primitives::{LineBreak, LineBreaks, SubmitKey, TabKey, TextLayout, TextOptions};
+use crate::runtime::access::text::{Line, Run, Splice};
 use crate::runtime::egui::{clipboard, focus as egui_focus, input as egui_input, memory as egui_memory, repaint, text_edit};
 use crate::runtime::focus::{EditSet, KeepKeys, KeyUse};
 use crate::runtime::keys::{self, Intents};
 use crate::runtime::{commands, ime, wheel};
-use craft_behavior::{EditCommand, EditorInput, Intent, PartKey, TextPos};
+use craft_behavior::{EditCommand, EditorInput, EscapeRule, Intent, NavMove, PartKey, TextPos};
 use craft_keymap::Mods;
 use egui::{Context, Id, Pos2, Rect, Ui};
 use std::any::Any;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 /// How a typing run ended, as the adapter saw it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,10 +54,55 @@ pub(crate) struct Preedit {
 }
 
 impl Preedit {
+    fn span(&self, draft: &str) -> CompositionSpan {
+        CompositionSpan { start: self.at.min(draft.chars().count()), len: self.text.chars().count() }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CompositionSpan {
+    start: usize,
+    len: usize,
+}
+
+impl CompositionSpan {
     /// Character `at` of the text shown with the composing text in it, in the draft: a position inside the composing
     /// text goes to its place.
-    pub(crate) fn draft_at(&self, at: usize) -> usize {
-        if at > self.at { at.saturating_sub(self.text.chars().count()).max(self.at) } else { at }
+    fn draft_at(self, at: usize) -> usize {
+        if at > self.start { at.saturating_sub(self.len).max(self.start) } else { at }
+    }
+
+    fn display_at(self, at: usize) -> usize {
+        if at > self.start { at + self.len } else { at }
+    }
+}
+
+/// A widget selection in composing text, including positions that share one offset in the draft.
+#[derive(Clone, Copy)]
+struct ComposingSelection {
+    span: CompositionSpan,
+    caret: usize,
+    anchor: usize,
+}
+
+impl ComposingSelection {
+    fn matches_draft(self, selection: (usize, usize)) -> bool {
+        (self.span.draft_at(self.caret), self.span.draft_at(self.anchor)) == selection
+    }
+
+    /// Keeps the sides of the replaced marked text distinct and drops positions inside it.
+    fn after_preedit_replacement(self, edit: Splice) -> Option<Self> {
+        let old = CompositionSpan { start: edit.start, len: edit.removed };
+        if self.span != old || edit.removed == 0 || edit.inserted == 0 {
+            return None;
+        }
+        // A range selecting only old marked characters collapses at the insertion point.
+        if self.caret != self.anchor && self.matches_draft((old.start, old.start)) {
+            return None;
+        }
+        let span = CompositionSpan { start: old.start, len: edit.inserted };
+        let move_endpoint = |at: usize| if at >= old.start + old.len { at - old.len + span.len } else { at.min(old.start) };
+        Some(Self { span, caret: move_endpoint(self.caret), anchor: move_endpoint(self.anchor) })
     }
 }
 
@@ -65,6 +110,10 @@ impl Preedit {
 #[derive(Clone, Default)]
 pub(crate) struct TextState {
     pub edit_target: Option<egui::IdSalt>,
+    /// A composition started, changed or ended in this pass (the IME engine gave the part a preedit or a commit), so
+    /// the typed text of the pass may be the composition's own payload (the web host can deliver it as typed text). A
+    /// deletion alone is no composition.
+    pub ime_this_pass: bool,
     pub draft: Option<String>,
     /// The value when the run began (a `K::Value`).
     pub start: Option<Arc<dyn Any + Send + Sync>>,
@@ -80,6 +129,7 @@ pub(crate) struct TextState {
     /// The text a commit left, shown for the pass after it.
     pub normalised: Option<String>,
     pub preedit: Option<Preedit>,
+    composing_selection: Option<ComposingSelection>,
     /// The rows of last pass's text, for mapping an AccessKit selection back to characters; kept only while
     /// AccessKit runs.
     pub rows: Option<Rows>,
@@ -103,11 +153,33 @@ pub(crate) struct TextState {
     /// focus, and the menu's command acts on it once the focus is back, which reaches the widget the pass after the
     /// menu closes.
     pub held_selection: Option<(usize, usize)>,
+    /// The widget's undo history was cleared: the next pass starts it with the text and caret the pass begins with,
+    /// before it applies any edit, so an edit in that pass is a step Undo takes back.
+    pub seed_history: bool,
 }
 
 /// The id of a text part's egui widget, which holds key focus.
 pub(crate) fn text_id(id: Id, key: PartKey) -> Id {
     crate::runtime::memory::sub(id, ("text", key))
+}
+
+/// Starts the text widget `widget` afresh: it forgets its undo history and its composition, and the input events
+/// already queued for it are dropped, so nothing typed for an old target reaches a new one.
+pub(crate) fn restart(ctx: &Context, widget: Id) {
+    text_edit::discard_display_cursor(ctx, widget);
+    text_edit::clear_history(ctx, widget);
+    ime::request_interrupt(ctx, widget);
+    // Input was folded before the part ran; discard events already queued for the old target too.
+    let _ = ime::take(ctx, widget, false);
+    // A focus change may already have handed the old composition to this adapter.
+    let _ = ime::take_leaving(ctx, widget);
+}
+
+/// Discards the undo history of the text widget `widget`, keeping its text, caret and focus. The next pass of `state`'s
+/// part starts the history again from the text it begins with (`TextState::seed_history`).
+pub(crate) fn clear_history(ctx: &Context, widget: Id, state: &mut TextState) {
+    text_edit::clear_history(ctx, widget);
+    state.seed_history = true;
 }
 
 /// The keys the text part keeps, from its options and whether it holds a draft (`drafting`).
@@ -128,25 +200,30 @@ pub(crate) fn keys_of(base: KeyUse, options: &TextOptions, drafting: bool) -> Ke
     };
     let keys = keys.with_value(base.value || options.steps_value);
     let keys = if options.holds_drafts { keys.with_holds_drafts() } else { keys };
-    // A multi-line part makes a plain Enter a line break.
-    if options.submits || options.multiline() { keys.with_submits() } else { keys }
+    // A multi-line part makes a plain Enter a line break, and a host's line part reports it as one.
+    if options.submits || options.multiline() || host_breaks(options) { keys.with_submits() } else { keys }
 }
 
 /// `keys`, the text part's, with the edits its widget `widget` cannot run now inactive: with no selection Cut, Copy
-/// and Delete, and Undo and Redo while the widget has no step for them, so their keys and menu picks still reach the
-/// part and the edit menu shows them disabled. Cut, Copy and Delete then do nothing and never reach the app; an Undo
-/// or Redo with no step goes on to the app command (`commands::fall_through`), which the board resolves it to. The
-/// board reads the keys the stop registered, which reads them after the part applied the pass's edits, so a Select All
-/// of the pass makes Copy active. The selection is the one the part acts on: `held`, the one it kept while its edit
-/// menu or a menu bar has the focus (egui collapses the selection of a widget without focus), else its widget's.
+/// and Delete, with all the text selected already Select All, and Undo and Redo while the widget has no step for them,
+/// so their keys and menu picks still reach the part and the edit menu shows them disabled. Cut, Copy, Delete and
+/// Select All then do nothing and never reach the app; an Undo or Redo with no step goes on to the app command
+/// (`commands::fall_through`), which the board resolves it to. The board reads the keys the stop registered, which
+/// reads them after the part applied the pass's edits, so a Select All of the pass makes Copy active. The selection is
+/// the one the part acts on: `held`, the one it kept while its edit menu or a menu bar has the focus (egui collapses
+/// the selection of a widget without focus), else its widget's.
 /// `text` is the part's current text, which the widget's undo steps are judged against.
 pub(crate) fn with_idle(ctx: &Context, widget: Id, held: Option<(usize, usize)>, text: &str, keys: KeyUse) -> KeyUse {
-    let selected = held.or_else(|| selection(ctx, widget)).is_some_and(|(caret, anchor)| caret != anchor);
+    let range = held.or_else(|| selection(ctx, widget));
+    let selected = range.is_some_and(|(caret, anchor)| caret != anchor);
+    let all = (0, text.chars().count());
+    let all_selected = range.is_some_and(|(caret, anchor)| (caret.min(anchor), caret.max(anchor)) == all);
     let (undo, redo) = text_edit::history(ctx, widget, text);
     let idle = [
         (EditCommand::Cut, !selected),
         (EditCommand::Copy, !selected),
         (EditCommand::Delete, !selected),
+        (EditCommand::SelectAll, all_selected),
         (EditCommand::Undo, !undo),
         (EditCommand::Redo, !redo),
     ]
@@ -164,6 +241,9 @@ pub(crate) struct AdapterIn<'a> {
     pub rect: Rect,
     pub shown: &'a str,
     pub options: &'a TextOptions,
+    pub filter_draft: &'a dyn Fn(&str) -> String,
+    /// Whether a typed key reaches the text (`Codec::takes_key`), for `TextOptions::refuse_keys`.
+    pub takes_key: &'a dyn Fn(char) -> bool,
     pub keys: KeyUse,
     pub read_only: bool,
     pub enabled: bool,
@@ -182,6 +262,11 @@ pub(crate) struct AdapterIn<'a> {
     pub keeps_selection: bool,
     /// This pass's primary press on the component, on its text or the room around it, while the text takes the pointer.
     pub press: Option<Pos2>,
+    /// Where a click that brought the focus in this pass was, for a part that puts its caret there
+    /// (`TextOptions::pointer_caret_on_focus`) while the press itself went to the component.
+    pub caret_at: Option<Pos2>,
+    /// A press went down on one of the component's step parts (`TextOptions::step_parts`) this pass.
+    pub step_press: bool,
     pub ink: egui::Color32,
     pub intents: &'a mut Intents,
     /// A list the component opened on the text is shown (a dropdown, the completions): Escape is the list's, except
@@ -192,6 +277,8 @@ pub(crate) struct AdapterIn<'a> {
     pub caret_visible: bool,
     /// The width of the preedit underline.
     pub underline: f32,
+    /// Underline an inline scrub field while hovered or scrubbing, outside edit.
+    pub inline_underline: bool,
     pub now: f64,
     /// The app placed the caret this pass ([`place_caret`]): a multi-line part scrolls it into view.
     pub caret_placed: bool,
@@ -202,6 +289,8 @@ pub(crate) struct AdapterIn<'a> {
 
 pub(crate) struct AdapterOut {
     pub layout: TextLayout,
+    /// `(caret, anchor)` in the laid-out text, including any composing text.
+    pub selection: Option<(usize, usize)>,
     pub focused: bool,
     /// A `TabKey::Reports` part took Tab (`Some(true)`) or Shift+Tab (`Some(false)`) this pass.
     pub tab: Option<bool>,
@@ -209,22 +298,42 @@ pub(crate) struct AdapterOut {
     pub clicked: bool,
     /// The screen y of the first row's baseline; `None` while the text is empty.
     pub baseline: Option<f32>,
+    /// The line break a `LineBreaks::Host` part took this pass instead of applying it.
+    pub line_break: Option<LineBreak>,
     /// Where the laid-out text's origin sits on screen, after the multi-line scroll.
     pub origin: Pos2,
+}
+
+/// The part edits one line of its host's document (`LineBreaks::Host` on a single-line part).
+fn host_breaks(options: &TextOptions) -> bool {
+    options.breaks == LineBreaks::Host && !options.multiline()
 }
 
 /// The rows of a laid-out text as AccessKit lines, with the byte where each starts in the text.
 #[derive(Clone)]
 pub(crate) struct Rows {
-    pub lines: Vec<Line>,
+    pub lines: Arc<[Line]>,
     starts: Vec<usize>,
     /// The text the rows were laid out over: the text AccessKit last read.
     text: String,
+    galley: Weak<egui::Galley>,
+    origin: Pos2,
 }
 
 impl Rows {
+    /// Reuse the reported row geometry only while its layout, text and placement agree.
+    pub(crate) fn keep<'a>(cached: &'a mut Option<Self>, layout: &TextLayout, origin: Pos2) -> &'a Self {
+        if cached
+            .as_ref()
+            .is_some_and(|rows| !Weak::ptr_eq(&rows.galley, &Arc::downgrade(&layout.galley)) || rows.origin != origin || rows.text != layout.full())
+        {
+            *cached = None;
+        }
+        cached.get_or_insert_with(|| Self::of(layout, layout.full(), origin))
+    }
+
     /// The rows of `layout` over `text`, placed from `origin`. A newline between two rows belongs to neither.
-    pub(crate) fn of(layout: &TextLayout, text: &str, origin: Pos2) -> Rows {
+    fn of(layout: &TextLayout, text: &str, origin: Pos2) -> Rows {
         let (mut lines, mut starts, mut at) = (Vec::new(), Vec::new(), 0);
         for (row, rect, runs) in layout.row_lines() {
             starts.push(at);
@@ -235,7 +344,7 @@ impl Rows {
             let runs = runs.into_iter().map(|run| Run { bytes: run.bytes, rtl: run.rtl, positions: run.positions, widths: run.widths }).collect();
             lines.push(Line { text: row, rect: rect.translate(origin.to_vec2()), runs });
         }
-        Rows { lines, starts, text: text.to_owned() }
+        Rows { lines: lines.into(), starts, text: text.to_owned(), galley: Arc::downgrade(&layout.galley), origin }
     }
 
     /// The character index of `pos` in the text the rows were laid out over.
@@ -348,6 +457,7 @@ fn scroll_after(ui: &Ui, widget: Id, view: Rect, shown: &text_edit::Shown, ran: 
                 .gated(gated)
                 .notch(craft_behavior::WheelNotch::Points(line))
                 .room(craft_behavior::WheelRoom::new(egui::vec2(0.0, next), egui::vec2(0.0, max - next))),
+            Some(ui.clip_rect()),
         );
     }
 }
@@ -376,19 +486,101 @@ pub(crate) fn replace_selected(ctx: &Context, widget: Id, text: &str, insert: &s
     text
 }
 
-/// Applies the IME engine's edits `edits` to the draft `text`; returns whether the text changed.
-pub(crate) fn apply_ime(ctx: &Context, state: &mut TextState, text: &mut String, widget: Id, edits: Vec<EditorInput>) -> bool {
+/// Replaces a clipboard selection, spending only the room left by the filtered text around the insertion.
+fn paste(input: &AdapterIn<'_>, state: &mut TextState, text: &mut String, widget: Id, (a, b): (usize, usize), pasted: &str) {
+    let before = text.clone();
+    let end = before.chars().count();
+    let (lo, hi) = (a.min(b).min(end), a.max(b).min(end));
+    let inserted = pasted.chars().count();
+    let Some(limit) = input.options.limit.filter(|&limit| end - (hi - lo) + inserted > limit) else {
+        replace_selection(input.ctx, widget, text, (lo, hi), pasted);
+        record_access_edits(input.ctx, input.id, state, &before, text, &[(lo, hi - lo, inserted)]);
+        return;
+    };
+
+    let (start, stop) = (byte_of(&before, lo), byte_of(&before, hi));
+    let mut draft = before.clone();
+    draft.replace_range(start..stop, pasted);
+    let mut filtered = (input.filter_draft)(&draft);
+    if filtered.len() < draft.len() {
+        crate::runtime::frame::refuse(input.ctx);
+    }
+
+    // The filter only drops characters. Match the surrounding text from both ends, so recognized affixes
+    // count toward the limit and any shared characters are attributed to the surrounding text first.
+    let mut middle = filtered.chars();
+    for c in before[..start].chars() {
+        if middle.clone().next() == Some(c) {
+            let _ = middle.next();
+        }
+    }
+    let head = filtered.len() - middle.as_str().len();
+    for c in before[stop..].chars().rev() {
+        if middle.clone().next_back() == Some(c) {
+            let _ = middle.next_back();
+        }
+    }
+    let tail = head + middle.as_str().len();
+    let leading = filtered[..head].chars().count();
+    let room = limit.saturating_sub(leading + filtered[tail..].chars().count());
+    let kept = &middle.as_str()[..byte_of(middle.as_str(), room)];
+    let kept_end = head + kept.len();
+    let inserted = kept.chars().count();
+
+    // Keep the selection replacement in the edit history. Map any cleanup on the clipped draft, where the
+    // clipboard overflow is already gone.
+    text.replace_range(start..stop, kept);
+    filtered.replace_range(kept_end..tail, "");
+    filtered.truncate(byte_of(&filtered, limit));
+    let mut changes = vec![(lo, hi - lo, inserted)];
+    changes.extend(Splice::diff(text, &filtered).into_iter().map(|edit| (edit.start, edit.removed, edit.inserted)));
+    *text = filtered;
+    let caret = (leading + inserted).min(limit);
+    text_edit::select(input.ctx, widget, caret, caret);
+    record_access_edits(input.ctx, input.id, state, &before, text, &changes);
+}
+
+/// Applies the IME engine's edits to the draft, recording changes in displayed-text coordinates.
+pub(crate) fn apply_ime(
+    ctx: &Context,
+    state: &mut TextState,
+    text: &mut String,
+    widget: Id,
+    edits: Vec<EditorInput>,
+    changes: &mut Vec<Splice>,
+) -> bool {
     let mut changed = false;
-    let selection = |text: &str| text_edit::selection(ctx, widget).unwrap_or((text.chars().count(), text.chars().count()));
+    let selection = |text: &str| {
+        let end = text.chars().count();
+        text_edit::selection(ctx, widget).map_or((end, end), |(caret, anchor)| (caret.min(end), anchor.min(end)))
+    };
     for edit in edits {
         match edit {
             EditorInput::Preedit { text: composing, .. } => {
-                state.preedit = (!composing.is_empty())
-                    .then(|| Preedit { at: state.preedit.as_ref().map_or_else(|| selection(text).1, |p| p.at), text: composing.to_string() });
+                let old = state.preedit.as_ref();
+                let at = old.map_or_else(|| selection(text).1, |p| p.at);
+                if old.map_or("", |p| p.text.as_str()) != composing.as_ref() {
+                    let change =
+                        Splice::replacement(at.min(text.chars().count()), old.map_or(0, |p| p.text.chars().count()), composing.chars().count());
+                    changes.push(change);
+                    state.composing_selection = state
+                        .composing_selection
+                        .filter(|saved| saved.matches_draft(selection(text)))
+                        .and_then(|saved| saved.after_preedit_replacement(change));
+                    text_edit::discard_display_cursor(ctx, widget);
+                }
+                state.preedit = (!composing.is_empty()).then(|| Preedit { at, text: composing.to_string() });
             }
             EditorInput::ImeCommit => {}
             EditorInput::Text(typed) => {
-                let at = state.preedit.take().map_or_else(|| selection(text), |p| (p.at, p.at));
+                let preedit = state.preedit.take();
+                let at = preedit.as_ref().map_or_else(|| selection(text), |p| (p.at, p.at));
+                if preedit.as_ref().is_none_or(|p| p.text != typed.as_ref()) {
+                    let end = text.chars().count();
+                    let (lo, hi) = (at.0.min(at.1).min(end), at.0.max(at.1).min(end));
+                    let removed = preedit.as_ref().map_or(hi - lo, |p| p.text.chars().count());
+                    changes.push(Splice::replacement(lo, removed, typed.chars().count()));
+                }
                 replace_selection(ctx, widget, text, at, &typed);
                 changed = true;
             }
@@ -397,24 +589,30 @@ pub(crate) fn apply_ime(ctx: &Context, state: &mut TextState, text: &mut String,
             // marked text keep their place in what is left.
             EditorInput::DeleteSurrounding { before, after, unit, .. } => {
                 let (caret, anchor) = selection(text);
-                let (lo, hi) = state.preedit.as_ref().map_or((caret.min(anchor), caret.max(anchor)), |p| (p.at, p.at));
+                let (lo, hi) = state.preedit.as_ref().map_or((caret.min(anchor), caret.max(anchor)), |p| {
+                    let at = p.at.min(text.chars().count());
+                    (at, at)
+                });
                 let (lo_byte, hi_byte) = (byte_of(text, lo), byte_of(text, hi));
                 let gone_before = unit.chars_before(before, &text[..lo_byte]);
                 let gone_after = unit.chars_after(after, &text[hi_byte..]);
                 if gone_before + gone_after == 0 {
                     continue;
                 }
+                let saved = state.composing_selection.filter(|saved| {
+                    state.preedit.as_ref().is_some_and(|preedit| saved.span == preedit.span(text)) && saved.matches_draft((caret, anchor))
+                });
+                let first_change = changes.len();
                 // The input method deletes two stretches, not one: `[lo - gone_before, lo)` before the selection and
-                // `[hi, hi + gone_after)` after it. What lies between them is the selection itself, which the deletion
-                // leaves where it is.
+                // `[hi, hi + gone_after)` after it. The characters between the stretches remain selected.
                 let (before_from, after_to) = (lo - gone_before, hi + gone_after);
                 let end = byte_of(text, after_to);
                 text.replace_range(hi_byte..end, "");
                 let start = byte_of(text, before_from);
                 text.replace_range(start..lo_byte, "");
                 // A place in the text moves through both stretches: one before them stays, one in a stretch lands where
-                // that stretch began, and one beyond them loses the characters taken. Every place from `lo` to `hi`
-                // keeps its place, so the selection, and the marked text held at `lo`, still cover the same characters.
+                // that stretch began, and one beyond them loses the characters taken. A place from `lo` to `hi`
+                // shifts by the deletion before it, keeping the selection and marked text over the same characters.
                 let shift = |at: usize| {
                     if at <= before_from {
                         at
@@ -432,6 +630,19 @@ pub(crate) fn apply_ime(ctx: &Context, state: &mut TextState, text: &mut String,
                     preedit.at = shift(preedit.at);
                 }
                 text_edit::select(ctx, widget, shift(anchor), shift(caret));
+                if gone_before > 0 {
+                    changes.push(Splice::replacement(before_from, gone_before, 0));
+                }
+                if gone_after > 0 {
+                    let marked = state.preedit.as_ref().map_or(0, |preedit| preedit.text.chars().count());
+                    changes.push(Splice::replacement(shift(hi) + marked, gone_after, 0));
+                }
+                state.composing_selection = saved.map(|mut saved| {
+                    // These splices use displayed coordinates, so endpoints inside the marked text keep their offsets.
+                    (saved.anchor, saved.caret) = Splice::selection(&changes[first_change..], saved.anchor, saved.caret);
+                    saved.span.start = shift(saved.span.start);
+                    saved
+                });
                 changed = true;
             }
             _ => {}
@@ -440,8 +651,9 @@ pub(crate) fn apply_ime(ctx: &Context, state: &mut TextState, text: &mut String,
     changed
 }
 
-/// Applies the IME engine's edits and this pass's edit commands to the draft; returns whether the text changed.
-fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, widget: Id) -> bool {
+/// Applies the IME engine's edits and this pass's edit commands to the draft; returns whether the text changed. A
+/// host's line part leaves a paste that holds a line break to its host, in `line_break`.
+fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, widget: Id, line_break: &mut Option<LineBreak>) -> bool {
     let ctx = input.ctx;
     let mut changed = false;
     let selection = |text: &str| text_edit::selection(ctx, widget).unwrap_or((text.chars().count(), text.chars().count()));
@@ -455,10 +667,20 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
         changed = true;
     }
     let edits = ime::take(ctx, widget, input.read_only);
+    state.ime_this_pass = edits.iter().any(|edit| matches!(edit, EditorInput::Preedit { .. } | EditorInput::ImeCommit));
     if !input.focused {
         return changed;
     }
-    changed |= apply_ime(ctx, state, text, widget, edits);
+    let report = (!edits.is_empty()).then(|| crate::runtime::access::text::reported(ctx, crate::runtime::egui::access::node_key(input.id))).flatten();
+    let before = report.as_ref().map(|_| displayed_text(text, state.preedit.as_ref()));
+    let mut splices = Vec::new();
+    changed |= apply_ime(ctx, state, text, widget, edits, &mut splices);
+    if let (Some(report), Some(before)) = (report, before)
+        && !splices.is_empty()
+    {
+        let after = displayed_text(text, state.preedit.as_ref());
+        record_access_splices(state, &report, &before, &after, &splices);
+    }
     while let Some(command) = input.intents.take_edit() {
         if input.read_only && !EditorInput::Edit(command).is_read_only_safe() {
             continue;
@@ -485,18 +707,20 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
             }
             EditCommand::Paste => {
                 if let Some(pasted) = keys::pasted_text(ctx, input.id) {
-                    let before = text.clone();
+                    if host_breaks(input.options) && pasted.contains(['\n', '\r']) {
+                        // A host's line part leaves a paste that holds a line break to its host.
+                        let (a, b) = selection(text);
+                        let selection = byte_of(text, a.min(b))..byte_of(text, a.max(b));
+                        *line_break = Some(LineBreak::Paste { text: pasted.to_string(), selection });
+                        continue;
+                    }
                     let (range, pasted) = if input.options.whole_paste.as_ref().is_some_and(|whole| whole(&pasted)) {
                         ((0, text.chars().count()), pasted.trim().to_owned())
                     } else {
                         let pasted = if input.options.multiline() { pasted.to_string() } else { pasted.replace(['\n', '\r'], " ") };
                         (selection(text), pasted)
                     };
-                    let inserted = pasted.chars().count();
-                    replace_selection(ctx, widget, text, range, &pasted);
-                    let end = before.chars().count();
-                    let (lo, hi) = (range.0.min(range.1).min(end), range.0.max(range.1).min(end));
-                    record_access_edits(ctx, input.id, state, &before, text, &[(lo, hi - lo, inserted)]);
+                    paste(input, state, text, widget, range, &pasted);
                     changed = true;
                 }
             }
@@ -540,9 +764,31 @@ pub(crate) fn select(ctx: &Context, id: Id, anchor: usize, caret: usize) {
     text_edit::select(ctx, id, anchor, caret);
 }
 
-/// Forgets the Undo/Redo history of the text widget `id`.
-pub(crate) fn clear_history(ctx: &Context, id: Id) {
-    text_edit::clear_history(ctx, id);
+/// Selects characters in the text the part displays. While composing, keep the exact visual endpoints for drawing
+/// and put their draft offsets into the widget for any edits the part applies before drawing.
+pub(crate) fn select_displayed(ctx: &Context, state: &mut TextState, widget: Id, shown: &str, anchor: usize, caret: usize) {
+    let Some(span) = state.preedit.as_ref().map(|preedit| preedit.span(state.draft.as_deref().unwrap_or(shown))) else {
+        select(ctx, widget, anchor, caret);
+        return;
+    };
+    state.composing_selection = Some(ComposingSelection { span, caret, anchor });
+    select(ctx, widget, span.draft_at(anchor), span.draft_at(caret));
+}
+
+fn place_composing_selection(ctx: &Context, widget: Id, display: &str, span: CompositionSpan, kept: Option<ComposingSelection>) {
+    text_edit::place_display_selection(ctx, widget, display, |(caret, anchor)| {
+        let kept = kept.filter(|kept| kept.span == span && kept.matches_draft((caret, anchor)));
+        kept.map_or_else(|| ((span.display_at(caret), span.display_at(anchor)), false), |kept| ((kept.caret, kept.anchor), true))
+    });
+}
+
+/// Takes the typed characters the codec's `takes_key` refuses out of this pass's input before the widget sees them,
+/// when the part asks for it (`TextOptions::refuse_keys`). The keys go silently: the pass is not refused, so the app
+/// plays no alert (photocraft#17610 measured none). A composition and a paste keep their text.
+fn refuse_keys(ctx: &Context, input: &AdapterIn<'_>, composing: bool) {
+    if input.focused && !input.read_only && input.options.refuse_keys && !composing {
+        let _ = egui_input::take_refused(ctx, input.takes_key);
+    }
 }
 
 /// `TextOptions::arrows_from_end`: before the widget reads a plain Left or Right, a selection of the whole text
@@ -555,13 +801,39 @@ fn arrows_from_end(ctx: &Context, widget: Id, len: usize) {
     }
 }
 
+/// `PageUp`/`PageDown` on a multiline field move its caret to the start or the end, as the framework's own text
+/// editor does. `takes` holds only for a focused multiline field with no list, completion, step value or live
+/// composition; every other part keeps its own Page behavior. A Page is rewritten only when its own event carries
+/// no modifier, so a modified Page stays with the app or the framework. A plain Page is rewritten as Command+Up /
+/// Command+Down before the widget runs, so it keeps its place among the pass's other caret keys and the last Page
+/// in a pass wins.
+fn page_keys(ctx: &Context, takes: bool) {
+    if takes {
+        egui_input::translate_plain_pages_to_text_bounds(ctx);
+    }
+}
+
+/// Whether a Page on this part moves its caret: a focused multiline field with no list, completion, step value or
+/// live composition. The Page's own event decides whether it is plain; every other part keeps its own behavior.
+fn pages_move_caret(input: &AdapterIn<'_>, state: &TextState, multiline: bool) -> bool {
+    input.focused && multiline && state.preedit.is_none() && !input.list_open && !state.completions.open && !input.options.steps_value
+}
+
+/// A secondary press inside the selection keeps it for the edit menu it opens: egui's widget moves the caret to
+/// any press, so the selection from before the press is put back once the widget has run.
+fn restore_kept_selection(ctx: &Context, widget: Id, kept: Option<(usize, usize)>) {
+    let Some((caret, anchor)) = kept else { return };
+    if selection(ctx, widget).is_some_and(|(at, _)| (caret.min(anchor)..=caret.max(anchor)).contains(&at)) {
+        select(ctx, widget, anchor, caret);
+    }
+}
+
 /// The modifiers held in this pass, which are the Enter press's.
 fn held_mods(ctx: &Context) -> Mods {
     let os = crate::runtime::windows::os_of(ctx);
     ctx.input(|input| Mods::from_egui(&input.modifiers, os))
 }
 
-/// Runs the text widget for one pass.
 /// After egui's text edit ran: a focused widget keeps the runtime's rule that egui never surrenders its focus (egui's
 /// text edit asks for the focus again on its own click, which hands its surrender back to the app's rule, so a click in
 /// the field's padding would take the focus the runtime keeps, 8.3), and a primary press in the room around the text (the
@@ -586,9 +858,18 @@ fn keep_focus_and_place_caret(ctx: &Context, widget: Id, input: &AdapterIn<'_>, 
     }
 }
 
-pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut {
-    let (ctx, widget) = (input.ctx, text_id(input.id, input.key));
-    let focused_before = input.focused;
+/// Puts the caret of a focused part at `input.caret_at`, the click that brought the focus to a part that keeps a clicked
+/// caret (`TextOptions::pointer_caret_on_focus`) while the press itself went to its component.
+fn place_clicked_caret(ctx: &Context, widget: Id, input: &AdapterIn<'_>, shown: &text_edit::Shown) {
+    if let Some(at) = input.caret_at.filter(|_| shown.focused) {
+        let near = at.clamp(input.rect.min, input.rect.max);
+        let caret = shown.galley.cursor_from_pos(near - shown.galley_pos).index.0;
+        select(ctx, widget, caret, caret);
+    }
+}
+
+fn restore_held_selection(state: &mut TextState, input: &AdapterIn<'_>, widget: egui::Id) {
+    let ctx = input.ctx;
     if input.keeps_selection {
         if state.held_selection.is_none() {
             state.held_selection = selection(ctx, widget);
@@ -601,6 +882,57 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         // The menu closed a pass ago and the focus went elsewhere: nothing comes back to the held selection.
         state.held_selection = None;
     }
+}
+
+/// Applies the field and dialog Escape rules before the widget consumes input.
+fn handle_escape(state: &mut TextState, input: &mut AdapterIn<'_>, base: &str, widget: egui::Id, focused_before: bool) {
+    let ctx = input.ctx;
+    // A clearing field takes Escape while it shows text, with or without a draft, and passes it on once it is empty:
+    // a list open on it (a search box's results) then gets the Escape that finds the field empty and closes.
+    // A draft in a dialog whose Escape closes it does not take the Escape: the one Escape cancels the dialog and
+    // the typing with it (Word, and the old apps). Outside dialogs Escape reverts the draft first. In any modal dialog
+    // a draft leaves Escape to the dialog's Cancel, which discards it with the dialog's other edits. A field that keeps
+    // its text on Escape takes every Escape while editable and hands it on after committing (`keep_on_escape`).
+    let clear = input.options.escape == EscapeRule::Clear;
+    let keep = input.options.escape == EscapeRule::Keep;
+    let keep_on_escape = input.options.keep_on_escape && !clear && input.enabled && !input.read_only;
+    let closes_dialog = focused_before
+        && !keep_on_escape
+        && state.preedit.is_none()
+        && !clear
+        && input.intents.untaken(&Intent::Cancel)
+        && crate::runtime::focus::escape_closes_dialog(ctx);
+    let dialog_escape = closes_dialog && state.draft.is_some();
+    if dialog_escape {
+        // The draft ends as for Escape (its typing is dropped), and the Escape stays for the dialog. A dialog that keeps
+        // typing on Escape (`FocusPolicy::escape_keeps_typing`) commits the draft as leaving the field does.
+        state.end = Some(if keep || crate::runtime::focus::escape_keeps_typing(ctx) { End::Blur } else { End::Escape });
+    }
+    let draft_takes = state.draft.is_some() && !dialog_escape && !(focused_before && keys::focus_in_modal_dialog(ctx));
+    // With `RootEnv::escape_leaves_fields` a field takes Escape with nothing to revert too, and gives up the focus;
+    // A dialog reached by Escape keeps the field's focus, whether modal or modeless.
+    let in_closing_dialog = focused_before && crate::runtime::focus::escape_reaches_dialog(ctx);
+    let leaves = !clear && !in_closing_dialog && (keep || input.options.enter_leaves || crate::runtime::env::Env::of(input.ui).escape_leaves_fields);
+    let takes_escape =
+        keep_on_escape || if clear { !base.is_empty() || state.preedit.is_some() } else { draft_takes || state.preedit.is_some() || leaves };
+    let list_first = input.list_open && !clear;
+    if focused_before && takes_escape && !state.completions.open && !list_first && input.intents.take(Intent::Cancel) {
+        // Escape over a composition alone ends the composition and leaves the text.
+        if state.draft.is_some() || state.preedit.is_none() {
+            state.end = Some(if keep { End::Blur } else { End::Escape });
+            if leaves {
+                crate::runtime::focus::apply(ctx, vec![crate::runtime::focus::Act::Surrender(widget)]);
+            }
+        }
+        state.preedit = None;
+    }
+}
+
+/// Runs the text widget for one pass.
+pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut {
+    let (ctx, widget) = (input.ctx, text_id(input.id, input.key));
+    let focused_before = input.focused;
+    restore_held_selection(state, &input, widget);
     // An idle part shows its resting text, if it has one; focus (or the edit menu holding it) and any draft show the
     // value's own text. A pass that edits an idle part's text (the host replacing its selection, or putting a draft in)
     // edits the value's own text, not the resting text drawn in its place.
@@ -608,7 +940,15 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     let resting = input.options.resting.as_deref().filter(|_| !input.focused && !input.held && !edits_idle);
     let mut base =
         state.draft.clone().or_else(|| state.normalised.take()).or_else(|| resting.map(str::to_owned)).unwrap_or_else(|| input.shown.to_owned());
-    let mut edited = apply(&mut input, state, &mut base, widget);
+    // A cleared history starts at the text this pass begins with, so a paste or a typed text applied below, before the
+    // widget first records a step, is still a step Undo takes back. Resting text is not the value's, so the history
+    // waits for a pass that shows the value's own text.
+    if state.seed_history && resting.is_none() {
+        state.seed_history = false;
+        text_edit::seed_history(ctx, widget, &base);
+    }
+    let mut line_break = None;
+    let mut edited = apply(&mut input, state, &mut base, widget, &mut line_break);
     if let Some((range, insert)) = state.completions.take(&base) {
         let chars = |byte: usize| base.get(..byte).map_or_else(|| base.chars().count(), |head| head.chars().count());
         let selection = (chars(range.start), chars(range.end));
@@ -624,44 +964,12 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         Some(DraftChange::Revert) => state.end = Some(End::Revert),
         None => {}
     }
-    // A clearing field takes Escape while it shows text, with or without a draft, and passes it on once it is empty:
-    // a list open on it (a search box's results) then gets the Escape that finds the field empty and closes.
-    // A draft in a dialog whose Escape closes it does not take the Escape: the one Escape cancels the dialog and
-    // the typing with it (Word, and the old apps). Outside dialogs Escape reverts the draft first. In any modal dialog
-    // a draft leaves Escape to the dialog's Cancel, which discards it with the dialog's other edits. A field that keeps
-    // its text on Escape takes every Escape while editable and hands it on after committing (`keep_on_escape`).
-    let keep_on_escape = input.options.keep_on_escape && !input.options.clear_on_escape && input.enabled && !input.read_only;
-    let closes_dialog = focused_before
-        && !keep_on_escape
-        && state.preedit.is_none()
-        && !input.options.clear_on_escape
-        && input.intents.untaken(&Intent::Cancel)
-        && crate::runtime::focus::escape_closes_dialog(ctx);
-    let dialog_escape = closes_dialog && state.draft.is_some();
-    if dialog_escape {
-        // The draft ends as for Escape (its typing is dropped), and the Escape stays for the dialog. A dialog that keeps
-        // typing on Escape (`FocusPolicy::escape_keeps_typing`) commits the draft as leaving the field does.
-        state.end = Some(if crate::runtime::focus::escape_keeps_typing(ctx) { End::Blur } else { End::Escape });
-    }
-    let draft_takes = state.draft.is_some() && !dialog_escape && !(focused_before && keys::focus_in_modal_dialog(ctx));
-    // With `RootEnv::escape_leaves_fields` a field takes Escape with nothing to revert too, and gives up the focus;
-    // in a dialog that Escape closes, modal or modeless, the Escape stays the dialog's and the field keeps the focus.
-    let in_closing_dialog = focused_before && crate::runtime::focus::escape_reaches_dialog(ctx);
-    let leaves = !input.options.clear_on_escape && !in_closing_dialog && crate::runtime::env::Env::of(input.ui).escape_leaves_fields;
-    let takes_escape = keep_on_escape
-        || if input.options.clear_on_escape { !base.is_empty() || state.preedit.is_some() } else { draft_takes || state.preedit.is_some() || leaves };
-    let list_first = input.list_open && !input.options.clear_on_escape;
-    if focused_before && takes_escape && !state.completions.open && !list_first && input.intents.take(Intent::Cancel) {
-        // Escape over a composition alone ends the composition and leaves the text.
-        if state.draft.is_some() || state.preedit.is_none() {
-            state.end = Some(End::Escape);
-            if leaves {
-                crate::runtime::focus::apply(ctx, vec![crate::runtime::focus::Act::Surrender(widget)]);
-            }
-        }
-        state.preedit = None;
-    }
+    handle_escape(state, &mut input, &base, widget, focused_before);
     let mut display = base.clone();
+    let composition = state.preedit.as_ref().map(|preedit| preedit.span(&base));
+    if composition.is_none() && state.composing_selection.take().is_some() {
+        text_edit::discard_display_cursor(ctx, widget);
+    }
     let preedit = state.preedit.as_ref().map(|p| {
         let at = byte_of(&display, p.at);
         display.insert_str(at, &p.text);
@@ -671,6 +979,9 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         arrows_from_end(ctx, widget, base.chars().count());
     }
     let separated = input.focused && !input.read_only && state.preedit.is_none() && egui_input::take_separator(ctx, input.options.commit_on);
+    // A composition that starts or ends in this pass may deliver its text as a typed text (the web host can): that text
+    // is composed, so it is kept whole.
+    refuse_keys(ctx, &input, state.preedit.is_some() || state.ime_this_pass);
     // The part keeps Tab (`keys_of`), so the focus service left it here; it is taken before the widget would insert it.
     // Shift+Tab is `Some(false)` from the take itself, never read from held modifiers. The take reads the frame's
     // events, which only its first pass carries, so a second pass takes no Tab.
@@ -686,10 +997,28 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
             _ => {}
         }
     }
+    // A host's line part takes Enter, and Backspace at the start with nothing selected, before the widget reads them:
+    // the host splits or joins the lines, so the widget neither commits nor loses focus. As for Tab, the take reads
+    // the frame's events, which only its first pass carries, so a second pass reports no break.
+    if host_breaks(input.options) && input.focused && !input.read_only && state.preedit.is_none() && line_break.is_none() {
+        let held = selection(ctx, widget);
+        if egui_input::take_line_key(ctx, egui::Key::Enter) {
+            let caret = held.map_or_else(|| base.chars().count(), |(caret, _)| caret);
+            line_break = Some(LineBreak::Split { at: byte_of(&base, caret) });
+        } else if held.map_or(base.is_empty(), |(caret, anchor)| caret == 0 && anchor == 0) && egui_input::take_line_key(ctx, egui::Key::Backspace) {
+            line_break = Some(LineBreak::JoinPrevious);
+        }
+    }
     let env = crate::runtime::env::Env::of(input.ui);
     let multiline = input.options.multiline();
     let scroll = if multiline { scroll_before(ctx, widget) } else { 0.0 };
-    let filter = egui_focus::event_filter(input.keys.keep, false);
+    // A multiline field keeps Tab for the widget but needs all four arrows: KeepKeys::Tab sets both
+    // arrow flags false. BlockArrows already has them true.
+    let mut filter = egui_focus::event_filter(input.keys.keep, false);
+    if multiline {
+        filter.horizontal_arrows = true;
+        filter.vertical_arrows = true;
+    }
     // A single line sits on the baseline of its control's line, whatever its face: a number field's mono digits on
     // the body text's.
     let baseline = (!input.options.multiline()).then(|| {
@@ -724,6 +1053,8 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         hint: input.placeholder,
         muted_hint: input.options.look != crate::style::FieldLook::Normal,
         mono: input.options.mono,
+        tabular: input.options.tabular,
+        inline_underline: input.inline_underline,
         role: input.options.role,
         size: input.options.size,
         top: input.options.top,
@@ -739,23 +1070,27 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         galley: None,
         baseline,
         scroll,
-        line_break: line_break(input.options.submit_key),
+        line_break: self::line_break(input.options.submit_key),
         colors: input.options.color_ranges.as_deref(),
         idle,
     };
-    // A secondary press inside the selection keeps the selection for the edit menu it opens, as native fields do;
-    // egui's widget moves the caret to any press, so the selection from before the press is put back.
+    // A secondary press inside the selection keeps the selection for the edit menu it opens, as native fields do.
     let secondary = crate::runtime::pointer::frame_raw(ctx).press.is_some_and(|press| press.button == craft_behavior::PointerButton::Secondary);
+    if let Some(span) = composition {
+        place_composing_selection(ctx, widget, &before_widget, span, state.composing_selection);
+    }
     let kept = selection(ctx, widget).filter(|(caret, anchor)| secondary && caret != anchor);
+    // Page Up/Down move a multiline field's caret to the start/end, as the framework's own text editor does.
+    // egui's TextEdit has no Page handler, so a plain Page is rewritten as Command+Up / Command+Down before the
+    // widget runs; the widget's own caret handling then applies it in event order with the pass's other keys. A
+    // list, a step field, a live composition, or a modified Page (which belongs to the app/framework) keeps its behavior.
+    page_keys(ctx, pages_move_caret(&input, state, multiline));
     let shown = text_edit::show(input.ui, &env, edit);
     record_access_edits(ctx, input.id, state, &before_widget, &display, &shown.edits);
     crate::runtime::pointer::record_text_widget(ctx, widget, input.id);
     keep_focus_and_place_caret(ctx, widget, &input, &shown, focused_before && state.preedit.is_none());
-    if let Some((caret, anchor)) = kept
-        && selection(ctx, widget).is_some_and(|(at, _)| (caret.min(anchor)..=caret.max(anchor)).contains(&at))
-    {
-        select(ctx, widget, anchor, caret);
-    }
+    place_clicked_caret(ctx, widget, &input, &shown);
+    restore_kept_selection(ctx, widget, kept);
     // A single line keeps its caret in view through egui's own line offset; a multi-line part scrolls its text itself.
     // The caret is revealed only when it moved (against last pass's, `state.caret`), so a wheel that scrolled it out of
     // view stays where it put the text.
@@ -774,7 +1109,16 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         state.dirty = true;
         state.caret_moved = input.now;
     }
-    let caret = text_edit::selection(ctx, widget).map(|selection| selection.0);
+    let selection = text_edit::selection(ctx, widget);
+    state.composing_selection = match (composition, selection) {
+        (Some(span), Some((caret, anchor))) => {
+            let unchanged = (before_widget == display).then_some(before_widget);
+            text_edit::project_draft_selection(ctx, widget, unchanged, |(caret, anchor)| (span.draft_at(caret), span.draft_at(anchor)));
+            Some(ComposingSelection { span, caret, anchor })
+        }
+        _ => None,
+    };
+    let caret = selection.map(|(caret, _)| caret);
     if caret != state.caret {
         state.caret = caret;
         state.caret_moved = input.now;
@@ -782,15 +1126,42 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     let typing = shown.focused && state.preedit.is_none() && !input.read_only;
     let at = state.draft.as_deref().filter(|_| typing).map(|text| (text, caret.unwrap_or_else(|| text.chars().count())));
     state.completions.refresh(input.options.complete.as_deref(), at);
-    // An Arrow or Page key on a stepping field (`steps_value`) with an unapplied draft applies the draft in this pass,
-    // so the step the component takes next starts from the committed value, not from the value before the typing.
+    // Apply the draft before the component steps. Fields with a popup can opt in without changing key routing:
+    // Alt+Down arrives as Open, so it does not count as a value step.
+    let key_steps = || {
+        egui_input::step_key_pressed(ctx)
+            && (input.options.steps_value
+                || (input.options.commit_before_step
+                    && input
+                        .intents
+                        .clone()
+                        .take_move_where(|mv, _| matches!(mv, NavMove::Up | NavMove::Down | NavMove::PageUp | NavMove::PageDown))
+                        .is_some())
+                || (input.options.commit_before_arrow_step
+                    && input.intents.clone().take_move_where(|mv, _| matches!(mv, NavMove::Up | NavMove::Down)).is_some()))
+    };
+    // On a part that opts in (`commit_before_step`), a wheel notch on the component applies the draft first too, as an
+    // Arrow key does; the share with no scroll that ends a wheel run steps nothing and leaves the draft. Elsewhere the
+    // wheel steps the applied value under an open draft (photocraft#17612).
+    let wheel_steps = || {
+        input.options.commit_before_step
+            && wheel::peek(ctx, input.id).is_some_and(|share| share.scroll != egui::Vec2::ZERO || share.lines != egui::Vec2::ZERO)
+    };
+    // On a part that opts in, the other step sources apply the draft first as well: a press on a step part
+    // (`step_parts`) and an AccessKit Increment or Decrement, the Forward or Back move no Left or Right key gave.
+    let other_steps = || {
+        input.options.commit_before_step
+            && (input.step_press || {
+                let mut intents = input.intents.clone();
+                std::iter::from_fn(|| intents.take_keyed_move()).any(|(mv, _, keyed)| !keyed && matches!(mv, NavMove::Forward | NavMove::Back))
+            })
+    };
     let stepped = shown.focused
         && !input.read_only
-        && input.options.steps_value
         && !input.options.multiline()
         && state.preedit.is_none()
         && state.draft.is_some()
-        && egui_input::step_key_pressed(ctx);
+        && (key_steps() || wheel_steps() || other_steps());
     // `entered` is any Enter; which chord submits a multi-line text is decided here, from the held modifiers. Under
     // `Enter` the widget broke no line on a submitting chord (`text_edit::show` gives it Shift+Enter alone).
     let submit_key = input.options.submit_key;
@@ -817,7 +1188,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     let full = display;
     let layout = TextLayout::new(shown.galley, false, full);
     let baseline = (!layout.full().is_empty()).then_some(shown.galley_pos.y + layout.first_baseline);
-    AdapterOut { layout, focused: shown.focused, tab, clicked: shown.clicked, baseline, origin: shown.galley_pos }
+    AdapterOut { layout, selection, focused: shown.focused, tab, clicked: shown.clicked, baseline, line_break, origin: shown.galley_pos }
 }
 
 /// What [`show_selectable`] shows: the read-only text of a selection part.
@@ -833,14 +1204,16 @@ pub(crate) struct Selectable<'a> {
     pub at: Pos2,
     pub run: &'a crate::primitives::TextRun<'a>,
     pub enabled: bool,
+    /// The component is enabled and not read-only: a primary click on the text activates it.
+    pub can_activate: bool,
     /// The text colour.
     pub ink: egui::Color32,
 }
 
 /// Shows `text` as a read-only selectable widget over its painted lines: the selection behind the characters, the copy
-/// command and the pointer's selecting, without a caret.
-pub(crate) fn show_selectable(ui: &mut Ui, text: Selectable<'_>) {
-    let Selectable { widget, owner, rect, layout, at, run, enabled, ink } = text;
+/// command and the pointer's selecting, without a caret. Returns the primary click reported in this pass, if any.
+pub(crate) fn show_selectable(ui: &mut Ui, text: Selectable<'_>) -> Option<crate::runtime::pointer::SelectionClick> {
+    let Selectable { widget, owner, rect, layout, at, run, enabled, can_activate, ink } = text;
     let ctx = ui.ctx().clone();
     let multiline = run.wrap == crate::primitives::Wrap::Wrap;
     let keep = if multiline { KeepKeys::BlockArrows } else { KeepKeys::InlineArrows };
@@ -852,6 +1225,7 @@ pub(crate) fn show_selectable(ui: &mut Ui, text: Selectable<'_>) {
         cut.set_clip_rect(rect.intersect(cut.clip_rect()));
         cut
     });
+    let selection_before = text_edit::selection(&ctx, widget);
     text_edit::show(
         cut.as_mut().unwrap_or(&mut *ui),
         &env,
@@ -868,6 +1242,8 @@ pub(crate) fn show_selectable(ui: &mut Ui, text: Selectable<'_>) {
             hint: None,
             muted_hint: false,
             mono: false,
+            tabular: false,
+            inline_underline: false,
             role: run.role,
             size: None,
             top: false,
@@ -892,6 +1268,8 @@ pub(crate) fn show_selectable(ui: &mut Ui, text: Selectable<'_>) {
     if crate::runtime::egui::access::enabled(&ctx, widget) {
         crate::runtime::egui::access::fold_widget(&ctx, widget, owner);
     }
+    let selection = text_edit::selection(&ctx, widget);
+    crate::runtime::pointer::text_click(&ctx, widget, ui.layer_id(), can_activate, selection_before, selection)
 }
 
 /// The modifiers of the Enter chord that breaks the line under `submit_key`. egui inserts the line break itself before
@@ -911,9 +1289,55 @@ fn record_access_edits(ctx: &egui::Context, owner: egui::Id, state: &mut TextSta
         return;
     }
     let Some(report) = crate::runtime::access::text::reported(ctx, crate::runtime::egui::access::node_key(owner)) else { return };
+    let changes: Vec<_> = changes.iter().map(|&(start, removed, inserted)| Splice::replacement(start, removed, inserted)).collect();
+    record_access_splices(state, &report, before, after, &changes);
+}
+
+fn record_access_splices(state: &mut TextState, report: &Arc<crate::runtime::access::text::Report>, before: &str, after: &str, changes: &[Splice]) {
     let mut saved = state.access_edits.as_deref().cloned().unwrap_or_default();
-    let changes: Vec<_> =
-        changes.iter().map(|&(start, removed, inserted)| crate::runtime::access::text::Splice::replacement(start, removed, inserted)).collect();
-    saved.record(&report, before, after, &changes);
+    saved.record(report, before, after, changes);
     state.access_edits = Some(Arc::new(saved));
+}
+
+/// The draft with the composing text inserted at its display position.
+pub(crate) fn displayed_text(draft: &str, preedit: Option<&Preedit>) -> String {
+    let mut display = draft.to_owned();
+    if let Some(preedit) = preedit {
+        display.insert_str(byte_of(draft, preedit.at), &preedit.text);
+    }
+    display
+}
+
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod tests {
+    use super::{Arc, Context, Pos2, Rows, TextLayout, TextPos};
+    use crate::testing::trial;
+
+    #[trial]
+    fn accessible_rows_reuse_geometry_until_text_layout_or_origin_changes() {
+        let ctx = Context::default();
+        let mut output = ctx.run_pass(Default::default(), |ctx| {
+            let full = "First line\nمرحبا";
+            let galley = |width| ctx.fonts_mut(|fonts| fonts.layout(full.to_owned(), egui::FontId::default(), egui::Color32::PLACEHOLDER, width));
+            let layout = TextLayout::new(galley(f32::INFINITY), false, full.to_owned());
+            let mut cached = None;
+            let original = Rows::keep(&mut cached, &layout, Pos2::ZERO).lines.clone();
+            let repeated = Rows::keep(&mut cached, &layout, Pos2::ZERO);
+            assert!(Arc::ptr_eq(&original, &repeated.lines), "unchanged layout should reuse the same row geometry");
+            assert_eq!(repeated.reported_text(), full);
+            assert_eq!(repeated.reported_chars(TextPos::new(1, 'م'.len_utf8())), 12);
+
+            let origin = Pos2::new(10.0, 24.0);
+            let moved = Rows::keep(&mut cached, &layout, origin);
+            assert_eq!(moved.lines[0].rect.min, original[0].rect.min + origin.to_vec2());
+
+            let wrapped = TextLayout::new(galley(25.0), false, full.to_owned());
+            let reflowed = Rows::keep(&mut cached, &wrapped, Pos2::ZERO);
+            assert!(reflowed.lines.len() > original.len() && !Arc::ptr_eq(&original, &reflowed.lines));
+
+            let replaced = TextLayout::new(layout.galley.clone(), true, "Changed source".to_owned());
+            assert_eq!(Rows::keep(&mut cached, &replaced, Pos2::ZERO).reported_text(), "Changed source");
+        });
+        output.textures_delta.clear();
+    }
 }

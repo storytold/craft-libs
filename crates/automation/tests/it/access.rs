@@ -8,7 +8,8 @@ use std::rc::Rc;
 use craft_automation::access::{AMBIGUOUS, NO_CONTROL, NO_TREE, NodeTarget, access_method, inspect, resolve};
 use craft_automation::synthetic::input_method;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::choice::Segmented;
+use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::dialog::Dialog;
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::runtime::egui::access::Declared;
@@ -97,6 +98,28 @@ fn a_click_on_a_named_control_lands_on_it() {
     let (x, y) = (f64::from(at.x), f64::from(at.y));
     assert!(x >= rect[0] && x <= rect[0] + rect[2] && y >= rect[1] && y <= rect[1] + rect[3], "{at:?} lies in {rect:?}");
     assert_eq!(rig.find(json!({"name": "Name"})).expect("found")["focused"], json!(true), "the click focused the field");
+}
+
+/// A move to a node (`label`, or a fraction `fx`, `fy` of it) rests the pointer inside that node and not on another,
+/// and a click of a node with modifiers presses it at that place, as a user does, instead of being refused.
+#[trial]
+fn a_move_or_a_modified_click_at_a_node_lands_inside_it() {
+    let mut rig = Rig::kept(["Save", "Cancel"]);
+    let rect_of = |rig: &Rig, name: &str| -> egui::Rect {
+        let found = rig.find(json!({"name": name})).expect("found");
+        let r: Vec<f32> = found["rect"].as_array().expect("a rect").iter().map(|v| v.as_f64().expect("a number") as f32).collect();
+        egui::Rect::from_min_size(egui::pos2(r[0], r[1]), egui::vec2(r[2], r[3]))
+    };
+    let (save, cancel) = (rect_of(&rig, "Save"), rect_of(&rig, "Cancel"));
+    rig.send("ui.move", json!({"label": "Cancel"})).expect("valid");
+    let at = rig.pointer.get().expect("the pointer arrived");
+    assert!(cancel.contains(at) && !save.contains(at), "{at:?} rests on Cancel {cancel:?}");
+    rig.send("ui.move", json!({"label": "Cancel", "fx": 0.1})).expect("valid");
+    let near_start = rig.pointer.get().expect("the pointer arrived");
+    assert!(cancel.contains(near_start) && near_start.x < at.x, "a fraction 0.1 lies left of the centre: {near_start:?}");
+    rig.send("ui.click", json!({"label": "Save", "shift": true})).expect("valid");
+    assert_eq!(rig.counts(), [1, 0], "the modified click pressed Save");
+    assert!(save.contains(rig.pointer.get().expect("the pointer arrived")));
 }
 
 /// `ui.move {label}` puts the pointer inside the one widget with that label, ignoring case, and clicks nothing; a
@@ -345,4 +368,129 @@ fn click_and_focus_by_label_or_id_reach_the_widget_and_refuse_what_they_cannot_n
     send(&mut fx, "ui.click", json!({"label": "Layer", "button": "secondary"}));
     assert!(listed(&host, json!({"query": "Delete layer"}))["count"].as_u64().is_some_and(|n| n >= 1), "the context menu opened");
     assert_eq!(saves.get(), 1, "nothing else was clicked");
+}
+
+/// An `id` that is not a number is an automation key: a click by it reaches the one node reported with that key, and
+/// `ui.inspect` lists the key. A key two nodes share is refused with their count, a key no node has is refused, and
+/// neither queues anything; a decimal `id` still names the node by its id.
+#[trial]
+fn a_key_names_exactly_one_reported_node() {
+    let saves = Rc::new(Cell::new(0));
+    let counted = saves.clone();
+    let mut fx = Fixture::new(move |ui| {
+        if Button::new("Save").automation_key("save").show(ui).clicked() {
+            counted.set(counted.get() + 1);
+        }
+        Button::new("Copy").id_salt("first copy").automation_key("copy").show(ui);
+        Button::new("Copy").id_salt("second copy").automation_key("copy").show(ui);
+        Button::new("Plain").show(ui);
+    });
+    let (host, ctx) = (WindowHost::of(fx.ctx()), fx.ctx().clone());
+    host.keep_access_tree();
+    fx.settle();
+    let none = |_: usize, _: Pos2| None;
+    let click = |params: &Value| input_method("ui.click", params, &host, ViewportId::ROOT, &none).expect("an input method");
+
+    click(&json!({"id": "save"})).expect("the key names Save");
+    fx.run_injected().settle();
+    assert_eq!(saves.get(), 1, "the click by key activated Save once");
+
+    let all = listed(&host, json!({}));
+    let save = widget(&all, "Save");
+    assert_eq!(save["key"], "save", "inspect lists the key: {save}");
+    assert!(widget(&all, "Plain").get("key").is_none(), "a node with no key lists none: {all}");
+
+    click(&json!({"id": "copy"})).expect_err("two nodes share the key");
+    click(&json!({"id": "nothing"})).expect_err("no node has the key");
+    assert!(host.injected_idle(), "the refusals left nothing waiting");
+    assert!(hook_without_pass(&ctx, ViewportId::ROOT).is_empty(), "the refusals queued nothing");
+    fx.settle();
+    assert_eq!(saves.get(), 1, "no refused request clicked");
+
+    click(&json!({"id": save["id"].clone()})).expect("a decimal id names the node by id");
+    fx.run_injected().settle();
+    assert_eq!(saves.get(), 2, "the click by id activated Save");
+}
+
+/// A click by key on a disabled widget is delivered and the widget refuses it, as a user's click is: nothing acts,
+/// `ui.inspect` still reports it disabled, and a click by its label is still refused.
+#[trial]
+fn a_click_by_key_reaches_a_disabled_widget_which_refuses_it() {
+    let archives = Rc::new(Cell::new(0));
+    let counted = archives.clone();
+    let mut fx = Fixture::new(move |ui| {
+        if Button::new("Archive").automation_key("archive").enabled(false).show(ui).clicked() {
+            counted.set(counted.get() + 1);
+        }
+    });
+    let host = WindowHost::of(fx.ctx());
+    host.keep_access_tree();
+    fx.settle();
+    let none = |_: usize, _: Pos2| None;
+    let click = |params: &Value| input_method("ui.click", params, &host, ViewportId::ROOT, &none).expect("an input method");
+
+    click(&json!({"id": "archive"})).expect("a click by key is delivered to the disabled widget");
+    fx.run_injected().settle();
+    assert_eq!(archives.get(), 0, "the disabled widget refused the press");
+    assert_eq!(widget(&listed(&host, json!({})), "Archive")["enabled"], false, "inspect reports it disabled");
+    click(&json!({"label": "Archive"})).expect_err("a click by label is refused");
+}
+
+/// A part declared with `SubNode::automation_key` is keyed `<owner key>.<part>` once the owner has a key (a segment
+/// of a keyed `Segmented`, its entry keyed `ok`), and a click by that key resolves to the part; the same part under an
+/// owner with no key reports no key at all.
+#[trial]
+fn a_part_key_is_the_owner_key_and_the_part_name() {
+    let entries = [Entry::new(0_u8, "OK").key("ok"), Entry::new(1_u8, "Cancel")];
+    let mut fx = Fixture::new(move |ui| {
+        Segmented::new("Answer", Bind::given(1_u8), &entries).automation_key("dlg").show(ui);
+        Segmented::new("Unkeyed", Bind::given(1_u8), &entries).id_salt("unkeyed").show(ui);
+    });
+    let host = WindowHost::of(fx.ctx());
+    host.keep_access_tree();
+    fx.settle();
+    let tree = host.access_tree_view(ViewportId::ROOT).expect("the kept tree");
+
+    let keyed = tree.find_key("dlg.ok");
+    assert_eq!(keyed.len(), 1, "one node is keyed with the owner's key and the part name");
+    assert_eq!(tree.name_of(keyed[0]), Some("OK"), "it is the keyed segment");
+    assert_eq!(tree.find_key("dlg").len(), 1, "the owner keeps its own key");
+    assert!(tree.find_key("ok").is_empty(), "a part name is never a key alone");
+    let oks: Vec<_> = tree.keys().into_iter().filter(|key| tree.name_of(*key) == Some("OK")).collect();
+    assert_eq!(oks.len(), 2, "both owners show the part");
+    assert_eq!(oks.iter().filter(|key| tree.key_of(**key).is_some()).count(), 1, "the part of the unkeyed owner reports no key");
+    assert_eq!(resolve(&tree, &NodeTarget::Key("dlg.ok".into()), Declared::Click), Ok(keyed[0]), "a click by the part key reaches it");
+}
+
+/// A `ui.click` on a node is processed, as the control channel answers it at a pass end, only once a widget drawn
+/// before the node shows what the click changed. Guards the reply going out with the pass the click acted in, whose
+/// earlier widgets still drew the state before it, so a client reading the window after the reply saw a half-updated
+/// frame (a toolbar above a clicked list without the buttons the pick enables).
+#[trial]
+fn a_click_is_processed_once_widgets_drawn_before_its_node_show_it() {
+    let (adds, waiting) = (Rc::new(Cell::new(0_u32)), Rc::new(Cell::new(false)));
+    let processed: Rc<Cell<Option<(u32, u32)>>> = Rc::default();
+    let (count, wait, seen) = (adds.clone(), waiting.clone(), processed.clone());
+    let mut fx = Fixture::new(move |ui| {
+        let shown = count.get();
+        ui.label(format!("{shown} added"));
+        if Button::new("Add").show(ui).clicked() {
+            count.set(count.get() + 1);
+        }
+        if wait.get() && WindowHost::of(ui.ctx()).injected_idle_at_pass_end() {
+            wait.set(false);
+            seen.set(Some((shown, count.get())));
+        }
+    });
+    let host = WindowHost::of(fx.ctx());
+    host.keep_access_tree();
+    fx.settle();
+    input_method("ui.click", &json!({"label": "Add"}), &host, ViewportId::ROOT, &|_, _| None).expect("an input method").expect("Add is named");
+    waiting.set(true);
+    for _ in 0..8 {
+        fx.frame(Vec::new());
+    }
+    let (shown, added) = processed.get().expect("the click was processed");
+    assert_eq!(added, 1, "the click added once");
+    assert_eq!(shown, added, "the label drawn before Add showed the click when it was processed");
 }
