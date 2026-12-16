@@ -3,6 +3,8 @@
 //! `RadioGroup` and the channel rows share one label column.
 
 pub(crate) mod channel;
+#[cfg(all(test, feature = "screen-testing"))]
+pub(crate) mod cmyk_profile_tests;
 mod compact;
 mod full;
 #[cfg(all(test, feature = "screen-testing"))]

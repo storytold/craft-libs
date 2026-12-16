@@ -91,8 +91,9 @@ impl ColorModel for CmykModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use craft_ui::testing::trial;
 
-    #[test]
+    #[trial]
     fn retained_inks_use_display_profile_until_the_dialog_records_an_edit() {
         let display = CmykConverter::coated().clone();
         let profile = craft_cms::synth::cmyk_profile(&craft_cms::synth::CmykParams {
