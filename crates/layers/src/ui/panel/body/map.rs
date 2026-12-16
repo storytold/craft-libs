@@ -197,6 +197,21 @@ pub(super) fn map_events<T: LayerTree>(
             _ => {}
         }
     }
+    // A single unmodified click, key or Expand/Collapse on a thumbnail that carries a stack badge
+    // (`LayerInfo::stack_thumbs`) also opens or closes the sub-row group it names, as the `fx` disclosure does.
+    for (row, target, mods, count, _) in &clicks {
+        if *count != 1 || *mods != Mods::NONE || !row.is_layer() {
+            continue;
+        }
+        let info = tree.info(row.layer());
+        let group =
+            thumb_part(row, &info, *target).and_then(|part| info.stack_thumbs.iter().find(|(shown, _)| *shown == part).map(|(_, group)| *group));
+        if let Some(group) = group {
+            let layer = row.layer().clone();
+            let open = tree.sub_rows_open(&layer, group);
+            events.push(LayersEvent::FxOpen { open: !open, layer, all: false });
+        }
+    }
     // A thumbnail's double click activates it; any other click that selected nothing new still acts.
     for (i, (row, target, mods, count, rect)) in clicks.iter().enumerate() {
         if (used[i] && *count != 2) || (*count < 2 && activated.contains(row)) {

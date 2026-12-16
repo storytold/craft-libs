@@ -55,8 +55,10 @@ pub enum LayersEvent<K> {
     /// screen reader, or a reveal with its groups opened ([`LayersPanel::reveal`](super::LayersPanel::reveal)). A
     /// view change: no undo step.
     Open(OpenChange<K>),
-    /// A layer's effects and Smart Filter rows asked to open or close: the `fx` disclosure, or the
-    /// effects commands on the lead; `all` (Alt) for every layer.
+    /// A layer's effects and Smart Filter rows asked to open or close: the `fx` disclosure, the disclosure badge of a
+    /// thumbnail named in [`LayerInfo::stack_thumbs`](crate::ui::tree::LayerInfo::stack_thumbs) (a click, a key or
+    /// Expand and Collapse on it; `open` is the opposite of that group's state), or the effects commands on the lead;
+    /// `all` (Alt) for every layer.
     #[non_exhaustive]
     FxOpen {
         /// The layer.
