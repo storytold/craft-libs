@@ -41,6 +41,8 @@ pub use backend::*;
 pub use event::*;
 pub use facade::*;
 pub use memory::MemoryClipboard;
+#[cfg(all(feature = "clipboard-system", windows))]
+pub use offer::ClipboardSession;
 pub use probe::*;
 #[cfg(not(target_arch = "wasm32"))]
 pub use reopen::*;

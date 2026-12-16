@@ -9,9 +9,10 @@
 //! arboard, so the check and the copy happen in one opening of the clipboard; the list's names are
 //! counted in its block before any is copied.
 
-use std::path::PathBuf;
-
+use std::cell::Cell;
+use std::marker::PhantomData;
 use std::num::{NonZeroU32, NonZeroUsize};
+use std::path::PathBuf;
 
 use clipboard_win::{Clipboard, EnumFormats, formats as cf, raw};
 
@@ -43,8 +44,60 @@ impl State {
     }
 }
 
-fn open() -> Result<Clipboard, ClipboardError> {
-    Clipboard::new_attempts(10).map_err(|_| ClipboardError::Busy)
+thread_local! {
+    /// Whether a [`ClipboardSession`] holds the clipboard open on this thread.
+    static SESSION: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The clipboard opened for one call, closed when it is dropped; `None` while a [`ClipboardSession`] holds the
+/// clipboard open on this thread, and the call uses that opening.
+fn open() -> Result<Option<Clipboard>, ClipboardError> {
+    if in_session() {
+        return Ok(None);
+    }
+    Clipboard::new_attempts(10).map(Some).map_err(|_| ClipboardError::Busy)
+}
+
+/// Whether a [`ClipboardSession`] holds the clipboard open on this thread.
+pub(in crate::clipboard) fn in_session() -> bool {
+    SESSION.get()
+}
+
+/// The clipboard held open on the thread that opened it, until the session is dropped (Windows).
+///
+/// While it is held, every read and write of a [`SystemClipboard`](crate::clipboard::SystemClipboard) on that
+/// thread uses this opening instead of opening and closing the clipboard itself, and other apps can't open the
+/// clipboard, so the reads made in one session see one clipboard: no other copy lands between them. The owner can
+/// still render a format it offered when that format is read, which advances the clipboard's sequence number. The
+/// clipboard's own calls (`GetClipboardData`, `EnumClipboardFormats`) work for the caller too while the session
+/// lasts. Reads and clears that go through arboard (HTML, clearing the clipboard) open the clipboard themselves and
+/// would end the session's opening, so they fail as `Busy` while a session is held.
+///
+/// Keep a session short: no other app can copy or paste while it lasts.
+pub struct ClipboardSession {
+    _open: Clipboard,
+    /// A session belongs to the thread that opened it.
+    _thread: PhantomData<*const ()>,
+}
+
+impl ClipboardSession {
+    /// Opens the clipboard on this thread, trying as often as a single read does. `Busy` when another app holds it
+    /// open, or when this thread already holds a session.
+    pub fn open() -> Result<Self, ClipboardError> {
+        if in_session() {
+            return Err(ClipboardError::Busy);
+        }
+        let open = Clipboard::new_attempts(10).map_err(|_| ClipboardError::Busy)?;
+        SESSION.set(true);
+        Ok(Self { _open: open, _thread: PhantomData })
+    }
+}
+
+impl Drop for ClipboardSession {
+    fn drop(&mut self) {
+        // The clipboard closes after this, when `_open` drops.
+        SESSION.set(false);
+    }
 }
 
 fn register(name: &str) -> Option<u32> {

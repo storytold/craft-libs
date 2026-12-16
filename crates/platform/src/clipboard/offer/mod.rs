@@ -41,6 +41,10 @@ use self::macos as platform;
 use self::unix as platform;
 #[cfg(windows)]
 use self::windows as platform;
+#[cfg(windows)]
+pub use self::windows::ClipboardSession;
+#[cfg(windows)]
+pub(super) use self::windows::in_session;
 
 use std::path::PathBuf;
 

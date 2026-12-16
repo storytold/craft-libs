@@ -230,6 +230,9 @@ impl<B: ClipboardBackend + ?Sized> ClipboardBackend for Box<B> {
 /// A write puts every flavour it can hold on the clipboard as one offer, tagged with a token that
 /// is unique to this `SystemClipboard`, so [`owns`](ClipboardBackend::owns) can tell its copy from
 /// another app's.
+///
+/// On Windows each read opens and closes the clipboard; reads that must see one clipboard run while
+/// a `ClipboardSession` holds it open on their thread.
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 pub struct SystemClipboard {
     handle: Reopen<arboard::Clipboard>,
@@ -338,6 +341,11 @@ impl SystemClipboard {
             });
         }
         let _ = wait;
+        // arboard opens and closes the clipboard itself, which would end a session's opening.
+        #[cfg(windows)]
+        if offer::in_session() {
+            return Err(ClipboardError::Busy);
+        }
         present(read(self.open()?), unconvertible)
     }
 
@@ -463,6 +471,11 @@ impl ClipboardBackend for SystemClipboard {
         // A write with flavours is the platform's own offer; only clearing the clipboard needs arboard, so a failure
         // to open it doesn't fail a write that can be made without it.
         if flavors.is_empty() {
+            // arboard clears the clipboard, opening and closing it itself, which would end a session's opening.
+            #[cfg(windows)]
+            if offer::in_session() {
+                return Err(ClipboardError::Busy);
+            }
             self.open()?;
         }
         let Self { handle, offer, decode, owner, written_image, .. } = self;
