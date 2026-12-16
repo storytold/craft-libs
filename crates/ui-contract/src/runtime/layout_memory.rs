@@ -2341,6 +2341,7 @@ pub(crate) mod guard {
         ("layout::section_group::Open", "section groups: frames the run opens and closes; reports go through contribute"),
         ("access::scope::Stack", "label and merge scopes: opened and closed by the run; control minimums go through contribute"),
         ("layout::body::FillCounts", "fill counts: opened and closed by the body's own measuring sweep"),
+        ("layout::body::StackRanks", "stack ranks: opened and closed by the stack's own counting sweep; the drops go through emit_record"),
         ("layout::body::ContentFills", "content fills: opened and closed by the body's own measuring sweep; the count goes through emit_record"),
         ("layout::body::ViewContentFills", "view content fills: opened and closed by the memoized view's own run"),
         ("layout::body::ViewFills", "view fills: opened and closed by the memoized view's own run"),

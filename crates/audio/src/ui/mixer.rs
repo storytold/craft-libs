@@ -28,8 +28,9 @@ pub type Region<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
 
 /// One mixer channel. Its regions stand in the order of its [`StripLayout`]: the console's inserts, routing, pan, mode,
 /// switches, fader and meter over a footer of value and name; or the desk's head (the host's region, then the name),
-/// switches, pan, value, fader and meter over a footer of routing. The fader-and-meter region takes the remaining
-/// height; an absent region takes no room.
+/// switches, pan, value, fader and meter over a footer of routing. In both, the region under the pan (`under_pan`)
+/// follows the pan. The fader-and-meter region takes the remaining height; an absent region takes no room, and a strip
+/// too short for its fader's least length leaves out the region under the pan first.
 #[must_use = "show the strip with `show`"]
 #[derive(Pattern, Props)]
 pub struct ChannelStrip<'a> {
@@ -41,6 +42,7 @@ pub struct ChannelStrip<'a> {
     slots: Option<Region<'a>>,
     routing: Option<Region<'a>>,
     pan: Option<Region<'a>>,
+    under_pan: Option<Region<'a>>,
     mode: Option<Region<'a>>,
     switches: Option<Region<'a>>,
     fader_meter: Option<Region<'a>>,
@@ -80,6 +82,7 @@ impl<'a> ChannelStrip<'a> {
             slots: None,
             routing: None,
             pan: None,
+            under_pan: None,
             mode: None,
             switches: None,
             fader_meter: None,
@@ -129,6 +132,14 @@ impl<'a> ChannelStrip<'a> {
     /// Sets the pan region.
     pub fn pan(mut self, region: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
         self.pan = Some(Box::new(region));
+        self
+    }
+
+    /// Sets the region under the pan, in both layouts: a second dial beside the pan's purpose (a stereo width). It is
+    /// the first region a strip too short for the rest leaves out (`ContainerProps::fit_rank` in its stack), so the
+    /// fader keeps its least length and the value and routing stay; with room it stands right under the pan.
+    pub fn under_pan(mut self, region: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
+        self.under_pan = Some(Box::new(region));
         self
     }
 
@@ -216,6 +227,8 @@ impl<'a> ChannelStrip<'a> {
                 section(ui, "mode", self.mode.as_deref_mut());
             }
             section(ui, "pan", self.pan.as_deref_mut());
+            // The second dial under the pan is the first region a short strip leaves out.
+            ranked_section(ui, "under_pan", self.under_pan.as_deref_mut(), Some(1));
             if track {
                 section(ui, "mode", self.mode.as_deref_mut());
             }
@@ -269,6 +282,8 @@ impl<'a> ChannelStrip<'a> {
                 section(ui, "switches", Some(&mut switches));
             }
             section(ui, "pan", self.pan.as_deref_mut());
+            // The second dial under the pan is the first region a short strip leaves out.
+            ranked_section(ui, "under_pan", self.under_pan.as_deref_mut(), Some(1));
             // The value is a caption line over the fader: a button there (a peak that a press resets) stands as dense as a
             // rack's, so its number fits the narrowest strip.
             with_env(
@@ -398,10 +413,20 @@ pub struct StripRowOutput {
 /// `SectionGroup` around (a `StripRow`'s), so a strip whose section is shorter or empty (the Mix strip's routing and
 /// pan) keeps its room and the sections under it line up across the row. An absent region takes no room.
 fn section<F: FnMut(&mut Ui, &mut BodyCx<'_>) + ?Sized>(ui: &mut Ui, name: &'static str, region: Option<&mut F>) {
+    ranked_section(ui, name, region, None);
+}
+
+/// Shows `region` as `section` does; with a `rank` the section leaves a strip too short for it, lowest rank first
+/// (`ContainerProps::fit_rank` in the strip's stack).
+fn ranked_section<F: FnMut(&mut Ui, &mut BodyCx<'_>) + ?Sized>(ui: &mut Ui, name: &'static str, region: Option<&mut F>, rank: Option<u8>) {
     let Some(region) = region else { return };
     let least = SectionGroup::height(ui, name);
     let row = built_apart(|| {
         let row = Row::new().fill_width().gap(Gap::None);
+        let row = match rank {
+            Some(rank) => row.fit_rank(rank),
+            None => row,
+        };
         match least {
             Some(least) => row.least_height(LeastHeight::Points(least)),
             None => row,

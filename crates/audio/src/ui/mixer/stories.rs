@@ -48,6 +48,22 @@ fn turn_for(width: StripWidth) -> NameTurn {
 
 /// A desk strip numbered `number` with every desk region.
 fn desk_strip(ui: &mut Ui, number: &'static str, name: &'static str, width: StripWidth, selected: bool) -> egui::Response {
+    desk(number, name, width, selected).show(ui).response
+}
+
+/// A small dial labelled `label` at `value` in -1..=1, as a desk strip's pan and the dial under it stand.
+fn small_dial(ui: &mut Ui, label: &'static str, value: f64) {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(DialSize::Small);
+        },
+        |ui| AngleDial::new(Bind::given(value)).range(-1.0..=1.0).label(label).show(ui),
+    );
+}
+
+/// The desk strip `desk_strip` shows, not yet shown.
+fn desk(number: &'static str, name: &'static str, width: StripWidth, selected: bool) -> ChannelStrip<'static> {
     ChannelStrip::new(number, name)
         .layout(StripLayout::Desk)
         .width(width)
@@ -59,15 +75,7 @@ fn desk_strip(ui: &mut Ui, number: &'static str, name: &'static str, width: Stri
         .switches(|ui, _| {
             Switch::new(Bind::given(true)).look(SwitchLook::Lamp).label("Audible").show(ui);
         })
-        .pan(|ui, _| {
-            with_env(
-                ui,
-                |overrides| {
-                    overrides.values.set(DialSize::Small);
-                },
-                |ui| AngleDial::new(Bind::given(0.0)).range(-1.0..=1.0).label("Panning").show(ui),
-            );
-        })
+        .pan(|ui, _| small_dial(ui, "Panning", 0.0))
         .value(|ui, _| {
             Button::new("-6.0").tight().show(ui);
         })
@@ -88,8 +96,6 @@ fn desk_strip(ui: &mut Ui, number: &'static str, name: &'static str, width: Stri
         .routing(|ui, _| {
             Text::new("Out").show(ui);
         })
-        .show(ui)
-        .response
 }
 
 fn strip(ui: &mut Ui, label: &'static str, name: &'static str, kind: StripKind, channels: &'static [ChannelLevel], routing: bool) -> egui::Response {
@@ -202,6 +208,21 @@ fn channel_strip_desk_widths(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
             StripRow::new("Mixer").fixed(1).show(ui, &[0, 1, 2, 3, 4, 5], |ui, index| {
                 let (number, name, width) = DESK[index];
                 desk_strip(ui, number, name, width, false);
+            });
+        })
+        .into()
+}
+
+/// A docked desk that does not scroll along y, its strips carrying a second dial under the pan (a stereo width): a
+/// frame too short for the fader's least length, the value and the routing leaves the dial out first.
+#[story(ChannelStrip<'static>, covers = [], drive = Drive::Never)]
+fn channel_strip_desk_under_pan(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Stack::new()
+        .fill()
+        .show(ui, |ui, _| {
+            StripRow::new("Mixer").fixed(1).show(ui, &[0, 1, 2], |ui, index| {
+                let (number, name, width) = [DESK[0], DESK[3], DESK[4]][index];
+                desk(number, name, width, false).under_pan(|ui, _| small_dial(ui, "Stereo width", 0.0)).show(ui);
             });
         })
         .into()

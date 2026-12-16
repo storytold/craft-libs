@@ -1209,7 +1209,8 @@ pub struct ContainerProps {
     pub lead: bool,
     /// The rank by which a body unit of a shrinking row leaves whole; unranked units never leave by rank. Ranks count
     /// across nesting levels: a ranked unit of a shrinking row inside this one is ordered with this row's units, below
-    /// its group's rank it leaves first, and a group that leaves takes its nested units (`ContainerProps::fit_rank`).
+    /// its group's rank it leaves first, and a group that leaves takes its nested units (`ContainerProps::fit_rank`). A
+    /// direct child of a `Stack` too short for its children leaves the stack by the same order.
     pub fit_rank: Option<u8>,
     /// How the labelled rows under the container show their labels; `None` keeps the scheme of the scope.
     pub labels: Option<LabelScheme>,
@@ -1532,6 +1533,11 @@ impl ContainerProps {
     /// join the outer row's order. The lowest rank leaves first wherever it sits; a nested unit ranked below its group
     /// leaves before the group, and a group that leaves takes its nested units with it. Of one rank, the last in the row
     /// leaves first, a nested unit standing at its group's place. Unranked units never leave by rank.
+    ///
+    /// A direct child of a `Stack` that shares its height leaves the stack by the same order when the stack's children,
+    /// those that fill it at their least, are longer than its room: ranked children leave until what they free covers
+    /// the shortfall, and the children that fill share what they freed. Ranks count among the stack's own children
+    /// only; a stack whose room is unbounded keeps every child.
     pub const fn fit_rank(mut self, rank: u8) -> Self {
         self.fit_rank = Some(rank);
         self
