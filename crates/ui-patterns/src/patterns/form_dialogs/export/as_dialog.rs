@@ -6,8 +6,9 @@ use super::{
     ExportAsResult, ExportFormat, ExportFormatDefaults, ExportMetadata, ExportOptions, ExportPreview, ExportProfile, ExportSize, ExportWords,
     Revisions, ScaleRow, ScaleSize, SizeEstimate, export_file_name, size_error_label,
 };
-use crate::buttons::IconButton;
+use crate::buttons::{Button, IconButton};
 use crate::contract::clicked;
+use crate::contract::overlay::SizeLimits;
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field};
 use crate::patterns::form_dialogs::form::{read_bind, write_bind};
 use crate::patterns::presets::{
@@ -18,7 +19,7 @@ use crate::text::TextField;
 use craft_behavior::IconId;
 
 use crate::choice::{Checkbox, Radio, RadioGroup};
-use crate::contract::{Bind, Entry, NoValue, Outcome, Props as _, Remember as _, SaveKey, Show as _, ShowContainer as _};
+use crate::contract::{Bind, Entry, NoValue, Outcome, Props as _, Remember as _, SaveKey, Scroll, Show as _, ShowContainer as _, Sizing};
 
 use crate::display::{Shade, Text};
 
@@ -95,6 +96,10 @@ fn rounded(exact: f64) -> bool {
 fn inexact_scale(source: PixelSize, scale: f64) -> bool {
     rounded(f64::from(source.width.max(1)) * scale / PERCENT) || rounded(f64::from(source.height.max(1)) * scale / PERCENT)
 }
+/// The opening size of the resizable preview dialog.
+const OPEN_SIZE: egui::Vec2 = egui::vec2(840.0, 620.0);
+/// The smallest dialog size that leaves room for the preview and the independently scrolling settings.
+const LEAST_SIZE: egui::Vec2 = egui::vec2(520.0, 380.0);
 /// The key of the save request the dialog files at Export.
 const SAVE_KEY: &str = "export";
 
@@ -122,6 +127,8 @@ struct Held {
     revisions: Revisions<ExportOptions>,
     shown: Option<ExportPreview>,
     view: PreviewView,
+    /// Actual Pixels keeps its image origin on a device-pixel boundary while the pane is panned or resized.
+    actual_pixels: bool,
     error: Option<SizeError>,
     /// The last size edit was rounded to whole pixels or held to the limits: the warning shows until the next exact
     /// edit.
@@ -139,6 +146,7 @@ impl Default for Held {
             revisions: Revisions::default(),
             shown: None,
             view: PreviewView::fitting(),
+            actual_pixels: false,
             error: None,
             inexact: false,
             size_seen: None,
@@ -318,6 +326,11 @@ impl<'a> ExportAsDialog<'a> {
             events: &events,
         };
 
+        // Keep a remembered resize inside the current window after the host window itself shrinks.
+        let viewport = ui.ctx().viewport_rect();
+        let viewport_size = viewport.size();
+        let min_size = egui::vec2(LEAST_SIZE.x.min(viewport_size.x), LEAST_SIZE.y.min(viewport_size.y));
+
         let reset = ResetFooter::new(ui, None, true);
         let wanted = RefCell::new(None::<PreviewRequest<ExportOptions>>);
         let latest = RefCell::new(None::<ExportOptions>);
@@ -327,7 +340,14 @@ impl<'a> ExportAsDialog<'a> {
             .ok_enabled(!saving)
             .accept_stays_open(true)
             .enter_confirms(false)
-            .answers(answers);
+            .collection_body(true)
+            .outer_gesture(true)
+            .answers(answers)
+            .shaped(|dialog| {
+                dialog.resizable(true).overlay(|overlay| {
+                    overlay.size(OPEN_SIZE).size_limits(SizeLimits::new(min_size, viewport_size)).bounds(viewport).fit_saved_layer_size_to_room(true)
+                })
+            });
         if let Some(open) = open {
             dialog = dialog.opened(open);
         }
@@ -350,17 +370,22 @@ impl<'a> ExportAsDialog<'a> {
             }
             let mut held = form.memory::<Held>().clone();
             held.adopt(preview.as_ref());
-            Row::new().show(ui, |ui, _| {
-                Stack::new().show(ui, |ui, _| {
+            Row::new().fill().show(ui, |ui, _| {
+                Stack::new().sizing(Sizing::FillHeight).scroll(Scroll::vertical()).id_salt("settings").show(ui, |ui, _| {
                     FieldGroup::new(words.title.clone()).show(ui, |ui, _| pass.settings(ui, values, &mut held));
                 });
-                Stack::new().show(ui, |ui, _| pass.preview(ui, values, &mut held));
+                Stack::new().fill().id_salt("preview").show(ui, |ui, _| pass.preview(ui, values, &mut held));
             });
             let exportable = folder_export || values.scale_all.len() <= 1;
             if !exportable {
                 Text::new(words.folder_needed.clone()).role(TypeRole::Caption).tone(Tone::Bad).show(ui);
             }
-            *wanted.borrow_mut() = held.revisions.request(values);
+            // The layout can measure the row again. Publish the revision from the live form pass.
+            if !crate::runtime::measure::active(ui.ctx())
+                && let Some(request) = held.revisions.request(values)
+            {
+                *wanted.borrow_mut() = Some(request);
+            }
             *form.memory::<Held>() = held;
             *latest.borrow_mut() = Some(values.clone());
             exportable
@@ -1056,8 +1081,56 @@ impl Pass<'_> {
         let format = self.formats.iter().find(|format| format.id == options.format);
         // A file without transparency previews with no checkerboard, which would read as transparent parts it lacks.
         let opaque = !(options.transparency && format.is_some_and(|format| format.transparency));
-        let pane = PreviewPane::state(words.preview.clone(), state, &held.view).click_centres(true).opaque(opaque).aspect(1.0).show(ui);
+        let ready = matches!(&state, PreviewState::Ready(_));
+        let pane = PreviewPane::state(words.preview.clone(), state, &held.view)
+            .fit_below_min_zoom()
+            .click_centres(true)
+            .pixel_aligned_origin(held.actual_pixels)
+            .opaque(opaque)
+            .aspect(1.0)
+            .sizing(Sizing::Fill)
+            .show(ui);
         held.view = pane.view.unwrap_or(pane.shown);
+        let was_actual_pixels = held.actual_pixels;
+        if ready {
+            let exact = held.shown.as_ref().is_some_and(|shown| {
+                if let PreviewState::Ready(texture) = &shown.state {
+                    let size = options.output_size(self.source);
+                    shown.output_pixels
+                        && shown.revision == held.revisions.revision
+                        && held.revisions.requested.as_ref() == Some(options)
+                        && texture.size == egui::vec2(size.width as f32, size.height as f32)
+                } else {
+                    false
+                }
+            });
+            if !exact {
+                held.actual_pixels = false;
+            }
+            let actual_scale = ui.ctx().pixels_per_point().recip();
+            if held.actual_pixels && (held.view.transform.scale - actual_scale).abs() > f32::EPSILON * actual_scale {
+                // A wheel zoom or a display-scale change leaves the special one-device-pixel view.
+                held.actual_pixels = false;
+            }
+            if was_actual_pixels && !held.actual_pixels {
+                let view = held.view.clone().zoom_range(PreviewView::fitting().range);
+                let scale = view.transform.scale;
+                held.view = if view.fit { view } else { view.zoomed_to(scale) };
+            }
+            Row::new().show(ui, |ui, _| {
+                if clicked(&Button::new(words.fit_preview.clone()).show(ui)) {
+                    held.actual_pixels = false;
+                    held.view = PreviewView::fitting();
+                }
+                if exact && clicked(&Button::new(words.actual_pixels.clone()).show(ui)) {
+                    let scale = ui.ctx().pixels_per_point().recip();
+                    let min = (*held.view.range.start()).min(scale);
+                    let max = (*held.view.range.end()).max(scale);
+                    held.view = held.view.clone().zoom_range(min..=max).zoomed_to(scale);
+                    held.actual_pixels = true;
+                }
+            });
+        }
         let name = format.map_or("", |format| format.name).to_uppercase();
         let estimate = match held.shown.as_ref().and_then(|shown| shown.estimate) {
             Some(SizeEstimate::Proxy(bytes)) => words.estimate.fill(&[("size", self.units.file_size(bytes).as_str())]),

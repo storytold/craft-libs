@@ -94,7 +94,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let start = cx.value().and_then(NumberValue::number).unwrap_or_else(|| self.settle_stored((range.start() + range.end()) / 2.0));
         let mut shown = start;
         let name = cx.label();
-        let step = self.step.filter(|_| self.snap_popup_slider);
+        let step = self.shown_step().filter(|_| self.snap_popup_slider);
         let restores = self.popup_slider_escape == PopupSliderEscape::Restore;
         let (mut rule, scale) = (self.rule(), self.scale);
         let (range, step) = if self.whole_only {
@@ -131,6 +131,14 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             if let Some(tooltip) = &tooltip {
                 slider = slider.thumb_tooltip(tooltip.clone());
             }
+            let shows_decimals = self.codec.is_none()
+                && self.fixed_decimals.is_none()
+                && self.truncate_display.is_none()
+                && self.lengths.is_none()
+                && !self.round_trip_f32;
+            if let Some(decimals) = self.display_max_decimals.filter(|_| shows_decimals) {
+                slider = slider.text_decimals(decimals.min(12));
+            }
             let slider = match grid {
                 Some(grid) => slider.pointer_model_step(grid),
                 None => slider,
@@ -142,12 +150,15 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         });
         let whole = self.whole_only;
         if !restores {
+            // A whole-only slider hands back whole shown numbers.
             let to_field = |value: f64| {
                 let shown = value * scale;
-                V::of_number(rule.settle(if whole { shown.round() } else { shown }) / scale)
+                V::of_number(self.store_landing(rule.settle(if whole { shown.round() } else { shown })))
             };
             if let Some(edit) = edit {
-                cx.adopt(&edit, &V::of_number(start), |value, mine| *mine = to_field(*value));
+                cx.adopt(&edit, &V::of_number(start), |value, mine| {
+                    *mine = if whole { to_field(*value) } else { V::of_number(self.settle_stored(*value)) }
+                });
             }
             return;
         }
@@ -155,7 +166,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let to_field = |value: f64| {
             let shown = value * scale;
             let shown = if whole { shown.round() } else { shown };
-            V::of_number(rule.settle(places.map_or(shown, |places| round_to(shown, places))) / scale)
+            V::of_number(self.store_landing(rule.settle(places.map_or(shown, |places| round_to(shown, places)))))
         };
         // While the slider is open its changes are proposals of one gesture: Escape cancels it, putting back the value
         // from before the slider opened, and any other close (Enter, a press outside, the focus leaving) commits it.
