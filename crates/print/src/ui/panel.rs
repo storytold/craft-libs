@@ -288,7 +288,7 @@ impl<'a> PrintPanel<'a> {
         let pick_color = |ui: &mut Ui, now: &mut Settings, free: bool| {
             Field::new(words.color.clone()).id_salt("color").show(ui, |ui, _| {
                 let picked = Select::new(words.color.clone(), Bind::given(now.output_color()), &colors).enabled(free).id_salt("color").show(ui);
-                if let Some(color) = picked.value().copied() {
+                if let Some(color) = picked.events.landed().copied() {
                     now.set_output_color(color);
                 }
             });
