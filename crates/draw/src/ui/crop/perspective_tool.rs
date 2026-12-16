@@ -142,17 +142,17 @@ fn boxed(anchor: Point, to: Point) -> PerspectiveQuad {
 /// press, and every press on a document whose size is negative or not finite, starts where it was. Clicked corners
 /// don't come here: they keep their place.
 fn drag_start(press: Point, cx: &ToolContext<'_>) -> Point {
-    let size = cx.space().and_then(|space| space.document());
+    let document = cx.space().and_then(|space| space.document_bounds());
     // A size that is negative or not finite has no bounds to start on (and would make `clamp` panic): no snap at all.
-    if size.is_some_and(|size| !(size.width.is_finite() && size.height.is_finite() && size.width >= 0.0 && size.height >= 0.0)) {
+    if document.is_some_and(|document| !(document.is_finite() && document.x0 <= document.x1 && document.y0 <= document.y1)) {
         return press;
     }
-    if let Some(size) = size
+    if let Some(document) = document
         && cx.snaps_to_document_bounds()
-        && !(0.0..=size.width).contains(&press.x)
-        && !(0.0..=size.height).contains(&press.y)
+        && !(document.x0..=document.x1).contains(&press.x)
+        && !(document.y0..=document.y1).contains(&press.y)
     {
-        return Point::new(press.x.clamp(0.0, size.width), press.y.clamp(0.0, size.height));
+        return Point::new(press.x.clamp(document.x0, document.x1), press.y.clamp(document.y0, document.y1));
     }
     cx.snap_of(press, SnapKinds::only(SnapKind::Bounds))
 }

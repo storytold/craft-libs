@@ -4,7 +4,7 @@
 
 mod keys;
 mod parts;
-mod pointer;
+pub(crate) mod pointer;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
@@ -95,7 +95,8 @@ const TEAR_OFF: f32 = 36.0;
 ///   shows its opacity over a backing. Nothing mirrors in a right-to-left interface.
 /// - Pointer: the end, start, nearest stop, nearest midpoint and the line are parts in that priority. A drag begins past
 ///   the click slop. An end follows the pointer (Shift: 45 degree steps about the other end), the line moves both ends, a stop moves to the location under the pointer and is torn off, removed when
-///   the drag ends there, more than the style's tear-off distance from the line while its row is above `rules.min`, a
+///   the drag ends there, past the style's tear-off distance from the line, or at or past a finite positive
+///   [`tear_off_distance`](Self::tear_off_distance) when one is set, while its row is above `rules.min`, a
 ///   midpoint moves within its segment. Alt drags a copy of a stop with [`alt_copies`](Self::alt_copies). Every update is
 ///   the whole edit of the gradient at the press. Ends and the line snap through the canvas's `Snap`.
 /// - A press on a stop or midpoint selects it and the selection follows a dragged stop. A click on the line adds a colour
@@ -105,7 +106,9 @@ const TEAR_OFF: f32 = 36.0;
 /// - Keys (one Tab stop): Page Down and Page Up pick the next and previous part, Home and End the first and last: the
 ///   line, the start, the stops and midpoints in location order, the end. Picking a stop or midpoint selects it. The
 ///   arrows move a picked stop or midpoint by 1 %, 10 % with Shift, Left always lowering the location, and a picked end
-///   or the line by 1 document unit, 10 with Shift. Delete and Backspace remove a stop, Insert and Cmd/Ctrl+Enter add one
+///   or the line by 1 document unit, 10 with Shift. With [`arrows_turn`](Self::arrows_turn), Left and Right instead
+///   turn the line about its start, 1 degree (15 with Shift), Right clockwise on screen, and Up and Down do nothing,
+///   while the line, an end or a stop is picked; a picked midpoint keeps its arrows. Delete and Backspace remove a stop, Insert and Cmd/Ctrl+Enter add one
 ///   halfway after the picked stop. Enter and Space on a colour stop or an end set `color_requested`. Each change is one
 ///   Set.
 /// - With [`shared_selection`](Self::shared_selection) the overlay and a [`GradientEditor`](craft_color_ui::ui::gradient::GradientEditor) share one selected stop.
@@ -133,6 +136,16 @@ pub struct GradientOverlay<'a> {
     /// Whether an Alt-drag on a stop drags a copy of it; off, Alt is the tool's.
     #[prop(flag)]
     alt_copies: bool,
+    /// Whether Left and Right turn the line about its start (Shift: farther) and Up and Down do nothing, except on a
+    /// picked midpoint; off, the arrows move the picked part.
+    #[prop(flag)]
+    arrows_turn: bool,
+    /// The distance from the line, in screen points, at which a dragged stop tears off, in place of the style's
+    /// tear-off distance. A finite positive override includes its boundary: a stop exactly that far from the line tears
+    /// off. Without an override, or with an invalid one (zero, negative, NaN or infinite), the style's default applies
+    /// with its own boundary, which it excludes; an invalid override never disables tear-off.
+    #[prop(quantity = "the pointer travel threshold in screen points")]
+    tear_off_distance: Option<f32>,
     /// Decimals of a stop's location in its accessible value.
     #[prop(quantity = "decimals")]
     location_decimals: u8,
@@ -155,6 +168,8 @@ struct Report {
     selected: Option<StopRef>,
     /// The dragged stop is torn off the line: the drag's release removes it.
     torn: bool,
+    /// An arrow turned the line this pass.
+    turned: bool,
 }
 
 impl<'a> GradientOverlay<'a> {
@@ -169,6 +184,8 @@ impl<'a> GradientOverlay<'a> {
             reverse: false,
             style: GradientStyle::Linear,
             alt_copies: false,
+            arrows_turn: false,
+            tear_off_distance: None,
             location_decimals: 0,
             shared_selection: None,
             value_text: None,
@@ -258,6 +275,9 @@ pub struct GradientOverlayOutput {
     pub context: Option<LinePart>,
     /// The selected stop or midpoint after this pass.
     pub selected: Option<StopRef>,
+    /// An arrow turned the line about its start this pass, under [`arrows_turn`](GradientOverlay::arrows_turn): the
+    /// edit's `Set` is that turn.
+    pub turned: bool,
 }
 
 impl Outcome for GradientOverlayOutput {
@@ -306,7 +326,7 @@ impl Component for GradientOverlay<'_> {
         let (Some(space), Some(value)) = (canvas_space(&cx.env), cx.value().cloned()) else { return };
         let snap = canvas_snap(&cx.env);
         self.run_pointer(cx, &space, snap.as_ref(), &value);
-        self.run_keys(cx, &value);
+        self.run_keys(cx, &value, space.view.flip_x);
         self.report.selected = self.selection(cx);
         self.report.picked = cx.active_part().and_then(line_part);
     }
@@ -354,8 +374,8 @@ impl Component for GradientOverlay<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> GradientOverlayOutput {
-        let Report { color_requested, picked, hovered, context, selected, .. } = self.report;
-        GradientOverlayOutput { edit: cx.edit_response(), color_requested, picked, hovered, context, selected }
+        let Report { color_requested, picked, hovered, context, selected, turned, .. } = self.report;
+        GradientOverlayOutput { edit: cx.edit_response(), color_requested, picked, hovered, context, selected, turned }
     }
 }
 

@@ -1,8 +1,8 @@
 //! Stories of the buttons.
 
 use super::{
-    Arrangement, Button, ButtonChord, CommandSearch, ControlPlace, GroupLevel, IconButton, Link, LinkLook, PopupMark, PressFocus, PushButtonLook,
-    SplitButton, SplitMenu, SplitMenuEnablement, ToggleButton,
+    Arrangement, Button, ButtonChord, CommandSearch, ControlPlace, GroupLevel, IconButton, IconButtonShape, Link, LinkLook, PopupMark, PressFocus,
+    PushButtonLook, SplitButton, SplitMenu, SplitMenuEnablement, ToggleButton,
 };
 use crate::contract::{Bind, BodyCx, Entry, LeastWidth, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, Validity};
 use crate::display::{Picture, PictureSize, Shade, Text};
@@ -196,6 +196,13 @@ fn command_search_rtl(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 #[story(IconButton<'static>, covers = [Default])]
 fn icon_button(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     IconButton::new(IconId::new("settings")).label("Settings").show(ui).into()
+}
+
+/// The round shape: the fill under the pointer and while pressed is the button's inscribed circle, as on a title row's
+/// bare close x.
+#[story(IconButton<'static>, covers = [], drive = Drive::Never, title = "Round")]
+fn icon_button_round(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    IconButton::new(IconId::new("close")).label("Close").size(ControlSize::Md).shape(IconButtonShape::Round).show(ui).into()
 }
 
 /// A menu button that picks one of its menu's rows, as an Align To button does: it reads as a combo box named by its
@@ -604,7 +611,7 @@ fn toggle_button_stacked(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 }
 
 /// Dropdown buttons in a rack of dense rows, as a mixer strip's effect slots: a caption line high, an empty slot's
-/// box as tall as a named one.
+/// box as tall as a named one. The empty slot paints no label and keeps an accessible name.
 #[story(Button<'static>, covers = [], drive = Drive::Never, title = "In a rack")]
 fn button_in_rack(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
     let shown = with_env(
@@ -614,8 +621,9 @@ fn button_in_rack(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
         },
         |ui| {
             Stack::new().gap(crate::contract::Gap::Tight).show(ui, |ui, _| {
-                for (at, name) in ["Reverb", "Compressor", ""].into_iter().enumerate() {
-                    Button::new(name.to_owned())
+                for (at, (name, painted)) in [("Reverb", "Reverb"), ("Compressor", "Compressor"), ("Empty effect slot", "")].into_iter().enumerate() {
+                    Button::new(name)
+                        .painted(painted)
                         .frame(super::ButtonFrame::Dropdown)
                         .sizing(Sizing::FillWidth)
                         .trailing_icon(IconId::new("chevron_down"))

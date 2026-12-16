@@ -28,6 +28,19 @@ const EXIF_HEADER: &[u8] = b"Exif\0\0";
 const XMP_HEADER: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
 const ICC_HEADER: &[u8] = b"ICC_PROFILE\0";
 const PHOTOSHOP_HEADER: &[u8] = b"Photoshop 3.0\0";
+/// Resource bytes per APP13 segment: the most one segment holds after the identifier, so an
+/// ordinary block stays in one segment (readers that parse one APP13 segment at a time, like
+/// craft-metadata's, then see all of it). A larger block is split with the identifier again on
+/// every segment. That is the shape `scan_metadata` rejoins; it is NOT how Photoshop splits a
+/// large block, whose continuation segments repeat neither the identifier nor `8BIM` (exiv2
+/// bug #533).
+const PHOTOSHOP_APP13_CHUNK: usize = MAX_SEGMENT - PHOTOSHOP_HEADER.len();
+/// The largest resource block the encoder writes. [`scan_metadata`] stops appending APP13
+/// payloads at 16 MiB (its `photoshop.len() < 1 << 24` guard), so a larger block would be
+/// read back silently truncated. Like the "metadata too large for its one segment is left
+/// out" rule for EXIF/XMP, the writer leaves such a block out whole rather than writing
+/// something the reader cannot return intact.
+const PHOTOSHOP_APP13_MAX: usize = 1 << 24;
 
 #[derive(Default, Debug)]
 pub(crate) struct JpegMeta {
@@ -37,6 +50,8 @@ pub(crate) struct JpegMeta {
     pub dpi: Option<(f32, f32)>,
     /// The APP13 Photoshop image resource blocks (`8BIM` ...), segments joined, without the header.
     pub photoshop: Option<Vec<u8>>,
+    /// Whether an APP13 Photoshop segment was left out because `photoshop` had reached 16 MiB.
+    pub photoshop_cut: bool,
     /// Whether an Adobe APP14 marker identifies the four-component samples as inverted CMYK.
     pub adobe_marker: bool,
     pub adobe_transform: Option<u8>,
@@ -44,6 +59,9 @@ pub(crate) struct JpegMeta {
     pub frame: Option<(u32, u32, u8)>,
     /// [`crate::JpegInfo::held_coefficients`] of the first SOFn and the first scan.
     pub held_coefficients: u64,
+    /// Whether a component after the first in that frame has a larger horizontal or vertical
+    /// sampling factor than the first (#12588).
+    pub later_component_sampled_larger: bool,
 }
 
 /// Validate a JPEG by decoding the 8-bit RGBA output used by renderers.
@@ -96,7 +114,7 @@ pub(crate) fn info(b: &[u8]) -> Option<crate::JpegInfo> {
         _ => return None,
     };
     let held_coefficients = m.held_coefficients;
-    Some(crate::JpegInfo { width, height, layout, whole_coefficients: uses_craft_jpeg(b), held_coefficients })
+    Some(crate::JpegInfo { width, height, layout, whole_coefficients: uses_craft_jpeg(craft_jpeg::frame(b), &m), held_coefficients })
 }
 
 /// Bytes of the coefficients `zune-jpeg` holds beside its output for a frame it can't turn into
@@ -202,12 +220,58 @@ fn progressive_frame_coefficients(sof: &[u8]) -> Option<u64> {
     Some(factors.iter().fold(0u64, |sum, &(h, v)| sum.saturating_add(mcus.saturating_mul(2 * 64 * h * v))))
 }
 
+/// A JPEG's Photoshop image resource blocks (`8BIM` ...) from its APP13 segments, joined, without
+/// the identifier: what [`crate::Metadata::photoshop_resources`] holds after a decode, read from
+/// the marker segments alone. `Ok(None)` for a file with none, or one that isn't a JPEG. APP13
+/// segments are joined only while the blocks read so far are under 16 MiB; a file with more
+/// returns [`CodecError::LimitExceeded`] rather than a list cut short. A block continued in the
+/// APP13 segments right after it without the identifier is joined whole, as the decoder joins it.
+pub fn jpeg_photoshop_resources(b: &[u8]) -> Result<Option<Vec<u8>>, CodecError> {
+    if !b.starts_with(&[0xFF, 0xD8]) {
+        return Ok(None);
+    }
+    let m = scan_metadata(b);
+    if m.photoshop_cut {
+        return Err(CodecError::LimitExceeded("JPEG Photoshop image resources over 16 MiB".into()));
+    }
+    Ok(m.photoshop)
+}
+
+/// Whether `resources` ends partway through an `8BIM` image resource block. `walked` is where the
+/// first block not yet seen whole starts; it moves past every block that is, so joining many
+/// segments walks each block once.
+fn photoshop_ends_mid_block(resources: &[u8], walked: &mut usize) -> bool {
+    loop {
+        let Some(rest) = resources.get(*walked..).filter(|r| !r.is_empty()) else {
+            return false;
+        };
+        let block_end = (|| {
+            let name_len = usize::from(*rest.get(6)?);
+            let size_at = 6 + (name_len + 1).next_multiple_of(2);
+            let size = usize::try_from(u32::from_be_bytes(rest.get(size_at..size_at + 4)?.try_into().ok()?)).ok()?;
+            // Padding included: left in the next segment, it would shift every block after it.
+            let end = (size_at + 4).checked_add(size)?.checked_add(size % 2)?;
+            rest.get(..end)?;
+            Some(end)
+        })();
+        match block_end {
+            Some(end) => *walked = walked.saturating_add(end),
+            None => return b"8BIM".starts_with(&rest[..rest.len().min(4)]),
+        }
+    }
+}
+
 /// Walk the marker segments up to SOS and collect metadata.
 pub(crate) fn scan_metadata(b: &[u8]) -> JpegMeta {
     let mut m = JpegMeta::default();
     let mut icc_parts: Vec<(u8, u8, &[u8])> = Vec::new();
-    // Photoshop splits a large resource block over consecutive APP13 segments.
+    // One resource block can be spread over consecutive APP13 segments; join them back. The
+    // segments after the first may repeat the identifier, or carry only the rest of the block.
     let mut photoshop: Vec<u8> = Vec::new();
+    // Where in `photoshop` the first block not yet seen whole starts.
+    let mut photoshop_walked = 0usize;
+    // Whether the previous marker segment was a Photoshop APP13 one.
+    let mut after_photoshop = false;
     let mut jfif_dpi = None;
     // The first frame header and the number of components in the first scan.
     let mut sof: Option<(u8, &[u8])> = None;
@@ -235,6 +299,20 @@ pub(crate) fn scan_metadata(b: &[u8]) -> JpegMeta {
             break;
         }
         let seg = &b[i + 4..i + 2 + len];
+        let photoshop_part = match marker {
+            0xED if seg.starts_with(PHOTOSHOP_HEADER) => Some(&seg[PHOTOSHOP_HEADER.len()..]),
+            // Without the identifier, only the rest of a block cut short by the segment before.
+            0xED if after_photoshop && photoshop_ends_mid_block(&photoshop, &mut photoshop_walked) => Some(seg),
+            _ => None,
+        };
+        after_photoshop = photoshop_part.is_some();
+        if let Some(part) = photoshop_part {
+            if photoshop.len() < 1 << 24 {
+                photoshop.extend_from_slice(part);
+            } else if !part.is_empty() {
+                m.photoshop_cut = true;
+            }
+        }
         match marker {
             0xE0 if seg.len() >= 12 && seg.starts_with(b"JFIF\0") && jfif_dpi.is_none() => {
                 let unit = seg[7];
@@ -254,9 +332,6 @@ pub(crate) fn scan_metadata(b: &[u8]) -> JpegMeta {
             0xE1 if seg.starts_with(XMP_HEADER) && m.xmp.is_none() => {
                 m.xmp = std::str::from_utf8(&seg[XMP_HEADER.len()..]).ok().map(|s| s.trim_end_matches('\0').to_owned());
             }
-            0xED if seg.starts_with(PHOTOSHOP_HEADER) && photoshop.len() < 1 << 24 => {
-                photoshop.extend_from_slice(&seg[PHOTOSHOP_HEADER.len()..]);
-            }
             0xE2 if seg.len() >= 14 && seg.starts_with(ICC_HEADER) => {
                 icc_parts.push((seg[12], seg[13], &seg[14..]));
             }
@@ -265,6 +340,7 @@ pub(crate) fn scan_metadata(b: &[u8]) -> JpegMeta {
                 let w = u16::from_be_bytes([seg[3], seg[4]]) as u32;
                 m.frame = Some((w, h, seg[5]));
                 sof = Some((marker, seg));
+                m.later_component_sampled_larger = later_component_sampled_larger(seg);
             }
             0xEE if seg.starts_with(b"Adobe") => {
                 m.adobe_marker = true;
@@ -489,15 +565,48 @@ fn first_component_subsampled(b: &[u8]) -> bool {
     false
 }
 
+/// Whether a frame header's component list (`seg`, the SOFn segment after its length) gives a
+/// component after the first a larger H or V sampling factor than the first. `false` when the
+/// list is cut short.
+fn later_component_sampled_larger(seg: &[u8]) -> bool {
+    let n = usize::from(seg.get(5).copied().unwrap_or(0));
+    let Some(list) = seg.get(6..6 + 3 * n) else {
+        return false;
+    };
+    let mut factors = list.as_chunks::<3>().0.iter().map(|&[_, hv, _]| (hv >> 4, hv & 0x0F));
+    let Some((h0, v0)) = factors.next() else {
+        return false;
+    };
+    factors.any(|(h, v)| h > h0 || v > v0)
+}
+
 /// Whether `craft-jpeg` (rather than `zune-jpeg`) decodes the file: arithmetic coding
 /// (SOF9–SOF11), lossless (SOF3), or a DCT frame whose precision isn't 8 bits (#4934, #5003).
-/// This includes 12-bit progressive Huffman (SOF2), which `craft-jpeg` supports.
-fn uses_craft_jpeg(bytes: &[u8]) -> bool {
-    match craft_jpeg::frame(bytes) {
+/// This includes 12-bit progressive Huffman (SOF2), which `craft-jpeg` supports. So do the 8-bit
+/// sequential frames of [`sampled_larger_than_first`], which zune-jpeg 0.5.15 decodes with wrong colours (#12588).
+/// `frame` is the file's [`craft_jpeg::frame`].
+fn uses_craft_jpeg(frame: Option<craft_jpeg::FrameKind>, meta: &JpegMeta) -> bool {
+    not_sequential_8_bit(frame) || frame.is_some_and(|f| sampled_larger_than_first(f, meta))
+}
+
+/// Whether the frame is arithmetic-coded, lossless or a DCT frame whose precision isn't 8 bits: the frames
+/// [`uses_craft_jpeg`] routes for their coding, which [`JpegBands`] doesn't decode either.
+fn not_sequential_8_bit(frame: Option<craft_jpeg::FrameKind>) -> bool {
+    match frame {
         Some(f) if (0xC9..=0xCB).contains(&f.marker) || f.marker == 0xC3 => true,
         Some(f) if matches!(f.marker, 0xC0..=0xC2) => f.precision != 8,
         _ => false,
     }
+}
+
+/// An 8-bit Huffman sequential frame (SOF0, SOF1) of 3 or 4 components in which a component after
+/// the first has a larger horizontal or vertical sampling factor than the first (so also a first
+/// (2, 1) with a later (1, 2)). zune-jpeg 0.5.15 opens these with wrong colours (#12588;
+/// fixed on its 0.5.16 line, not yet released), so craft-jpeg decodes them until zune-jpeg is
+/// updated. Only the baseline and extended frames of the report are routed: 8-bit progressive
+/// (SOF2) and other component counts stay on zune-jpeg.
+fn sampled_larger_than_first(f: craft_jpeg::FrameKind, meta: &JpegMeta) -> bool {
+    matches!(f.marker, 0xC0 | 0xC1) && f.precision == 8 && matches!(meta.frame, Some((_, _, 3 | 4))) && meta.later_component_sampled_larger
 }
 
 fn craft_jpeg_error(e: craft_jpeg::Error) -> CodecError {
@@ -563,13 +672,16 @@ fn decode_whole(bytes: &[u8], limits: &Limits, meta: JpegMeta, end: DataEnd, sca
     if scan_bytes == 0 {
         return Err(err("the file has no scan data"));
     }
+    // Files routed here only for #12588 are 8-bit Huffman, which zune-jpeg checked whole.
+    let huffman_8 = craft_jpeg::frame(bytes).is_some_and(|f| sampled_larger_than_first(f, &meta));
     if let Some((w, h, _)) = meta.frame
-        && end == DataEnd::Truncated
-        // Only truncated scans: arithmetic coding (SOF9–SOF11) can spend well under a bit on
-        // a flat block, so a complete scan may be shorter than this bound.
+        // Otherwise only truncated scans: arithmetic coding (SOF9–SOF11) can spend well under
+        // a bit on a flat block, so a complete scan may be shorter than this bound.
+        && (end == DataEnd::Truncated || huffman_8)
         && u64::from(w) * u64::from(h) / MAX_PIXELS_PER_BYTE > scan_bytes
     {
-        return Err(err("the truncated scan is too short for the frame it declares"));
+        let what = if end == DataEnd::Truncated { "the truncated scan" } else { "the scan data" };
+        return Err(err(format!("{what} is too short for the frame it declares")));
     }
     let (mut img, damaged) = decode_craft_jpeg(bytes, limits, meta.adobe_transform, meta.adobe_marker)?;
     img.icc = meta.icc;
@@ -598,8 +710,9 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError>
     if let Some((w, h, nc)) = meta.frame {
         limits.check_bytes(w, h, u64::from(nc.max(1)))?;
     }
+    let frame = craft_jpeg::frame(bytes);
     // Where a panic aborts (wasm32), the frames zune-jpeg may panic on can't be caught below.
-    if uses_craft_jpeg(bytes) || (cfg!(panic = "abort") && first_component_subsampled(bytes)) {
+    if uses_craft_jpeg(frame, &meta) || (cfg!(panic = "abort") && first_component_subsampled(bytes)) {
         return decode_whole(bytes, limits, meta, end, scan_bytes);
     }
     let options = DecoderOptions::default().set_strict_mode(false).set_max_width(65535).set_max_height(65535);
@@ -721,7 +834,8 @@ impl<'a> JpegBands<'a> {
             4 => ChannelLayout::Cmyk,
             _ => return Ok(None),
         };
-        if uses_craft_jpeg(bytes) || meta.exif.as_deref().is_some_and(|e| (2..=8).contains(&crate::exif_orientation(e))) {
+        // The frames routed for #12588 stay here: the bands decode with craft-jpeg, not zune-jpeg.
+        if not_sequential_8_bit(craft_jpeg::frame(bytes)) || meta.exif.as_deref().is_some_and(|e| (2..=8).contains(&crate::exif_orientation(e))) {
             return Ok(None);
         }
         // Two passes over the scan data, side by side: where the data ends, and where its restart
@@ -1069,6 +1183,25 @@ pub(crate) fn encode(src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Ve
     {
         enc.add_icc_profile(icc).map_err(e)?;
     }
+    // Photoshop image resources, the exact shape `scan_metadata` rejoins: identifier, then the
+    // `8BIM` block, split over segments with the identifier on each one — not Photoshop's own
+    // continuation format, whose follow-up segments repeat neither identifier nor `8BIM`
+    // (exiv2 bug #533). The block also carries IPTC, thumbnails and EXIF/XMP copies, so with
+    // `embed_metadata` off only the document-content resources (Color Samplers) are written;
+    // with it on, ResolutionInfo is made to agree with `img.meta.dpi`. Never written when
+    // empty, and never past the bound `scan_metadata` could not read back whole (see
+    // `PHOTOSHOP_APP13_MAX`).
+    if let Some(resources) = img.meta.photoshop_resources.as_deref().filter(|r| !r.is_empty()) {
+        let resources = photoshop_resources_with_dpi(resources, img.meta.dpi, opts.embed_metadata);
+        if !resources.is_empty() && resources.len() <= PHOTOSHOP_APP13_MAX {
+            for chunk in resources.chunks(PHOTOSHOP_APP13_CHUNK) {
+                let mut seg = Vec::with_capacity(PHOTOSHOP_HEADER.len() + chunk.len());
+                seg.extend_from_slice(PHOTOSHOP_HEADER);
+                seg.extend_from_slice(chunk);
+                enc.add_app_segment(13, seg).map_err(e)?;
+            }
+        }
+    }
     enc.encode(img.data(), w16, h16, ct).map_err(e)?;
     if img.layout() == ChannelLayout::Cmyk {
         strip_jfif_app0(&mut out);
@@ -1120,6 +1253,82 @@ fn strip_jfif_app0(bytes: &mut Vec<u8>) {
 /// Return whether both resolution values are finite and within the supported metadata range.
 fn usable_dpi(dpi: Option<(f32, f32)>) -> bool {
     dpi.is_some_and(|(x, y)| x.is_finite() && y.is_finite() && (1.0..=1_000_000.0).contains(&x) && (1.0..=1_000_000.0).contains(&y))
+}
+
+/// Photoshop's ResolutionInfo image resource id.
+const PHOTOSHOP_RESOLUTION_INFO: u16 = 0x03ED;
+/// Photoshop resources that are document content (Color Samplers), written even without
+/// `embed_metadata`.
+const PHOTOSHOP_DOCUMENT_RESOURCES: [u16; 2] = [1038, 1073];
+/// Photoshop resources that hold a picture of the source image: the thumbnails (1033, 1036)
+/// and the EXIF copy (1058), which can carry its own thumbnail. Copied into an edited image
+/// they would keep showing it as it was before the edit, so they are never written (the EXIF
+/// segment drops its thumbnail for the same reason).
+const PHOTOSHOP_STALE_PICTURE_RESOURCES: [u16; 3] = [1033, 1036, 1058];
+
+/// The Photoshop resource block with its ResolutionInfo (1005) made to agree with `dpi`.
+/// `scan_metadata` reads 1005 before XMP, EXIF and JFIF, so a stale one would override the
+/// resolution the rest of the file records. The values are rewritten in place (units kept);
+/// with no usable `dpi`, or one a 16.16 fixed value cannot hold, the resource is dropped.
+/// Anything that does not parse as `8BIM` resources is copied through unchanged.
+///
+/// The thumbnail resources (1033, 1036) and the EXIF copy (1058) are always dropped: they show
+/// the source image, not the edited one.
+///
+/// With `embed_metadata` false only the resources that are document content, not metadata,
+/// are kept (the Color Sampler resources 1073 and 1038); everything
+/// else (IPTC, thumbnails, EXIF/XMP copies, ResolutionInfo, unparsed rest) is left out.
+fn photoshop_resources_with_dpi(resources: &[u8], dpi: Option<(f32, f32)>, embed_metadata: bool) -> Vec<u8> {
+    let fixed = |v: f32| (f64::from(v) * 65536.0).round() as u32;
+    let dpi = dpi.filter(|&(x, y)| usable_dpi(Some((x, y))) && x < 65535.0 && y < 65535.0);
+    let mut out = Vec::with_capacity(resources.len());
+    let mut i = 0usize;
+    while i < resources.len() {
+        let parsed = (|| {
+            let header = resources.get(i..i.checked_add(6)?)?;
+            let name_len = usize::from(*resources.get(i.checked_add(6)?)?);
+            let size_at = i.checked_add(6)?.checked_add((name_len + 1).next_multiple_of(2))?;
+            let size = usize::try_from(u32::from_be_bytes(resources.get(size_at..size_at.checked_add(4)?)?.try_into().ok()?)).ok()?;
+            let data = size_at.checked_add(4)?;
+            let end = data.checked_add(size)?;
+            resources.get(data..end)?;
+            Some((header, data, size, end))
+        })();
+        let Some((header, data, size, end)) = parsed else {
+            // A cut-short resource that starts a stale picture is dropped too: what is left of it
+            // still holds part of the old image.
+            let stale = resources
+                .get(i..i + 6)
+                .is_some_and(|h| &h[..4] == b"8BIM" && PHOTOSHOP_STALE_PICTURE_RESOURCES.contains(&u16::from_be_bytes([h[4], h[5]])));
+            if embed_metadata && !stale {
+                out.extend_from_slice(&resources[i..]);
+            }
+            return out;
+        };
+        let next = end.saturating_add(size % 2).min(resources.len());
+        let id = u16::from_be_bytes([header[4], header[5]]);
+        if !embed_metadata {
+            if &header[..4] == b"8BIM" && PHOTOSHOP_DOCUMENT_RESOURCES.contains(&id) {
+                out.extend_from_slice(&resources[i..next]);
+            }
+        } else if &header[..4] == b"8BIM" && id == PHOTOSHOP_RESOLUTION_INFO {
+            if let Some((x, y)) = dpi
+                && size >= 16
+            {
+                let mut res = resources[i..next].to_vec();
+                let at = data - i;
+                res[at..at + 4].copy_from_slice(&fixed(x).to_be_bytes());
+                res[at + 8..at + 12].copy_from_slice(&fixed(y).to_be_bytes());
+                out.extend_from_slice(&res);
+            }
+        } else if &header[..4] == b"8BIM" && PHOTOSHOP_STALE_PICTURE_RESOURCES.contains(&id) {
+            // A picture of the image as it was in the source file: dropped, like the EXIF thumbnail.
+        } else {
+            out.extend_from_slice(&resources[i..next]);
+        }
+        i = next;
+    }
+    out
 }
 
 /// The most data one APP segment holds (its 16-bit length counts its own two bytes).
@@ -1954,17 +2163,89 @@ mod tests {
         assert!(!first_component_subsampled(&[0xFF, 0xD8, 0, 0xFF]));
     }
 
+    fn routes(b: &[u8]) -> bool {
+        uses_craft_jpeg(craft_jpeg::frame(b), &scan_metadata(b))
+    }
+
     #[test]
     fn routing() {
-        assert!(!uses_craft_jpeg(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0]));
-        assert!(!uses_craft_jpeg(&[0xFF, 0xD8, 0xFF, 0xC1, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0]));
-        assert!(uses_craft_jpeg(&[0xFF, 0xD8, 0xFF, 0xC9, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0]));
-        assert!(uses_craft_jpeg(&[0xFF, 0xD8, 0xFF, 0xC1, 0, 11, 12, 0, 8, 0, 8, 1, 1, 0x11, 0]));
-        assert!(uses_craft_jpeg(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 12, 0, 8, 0, 8, 1, 1, 0x11, 0]));
-        assert!(!uses_craft_jpeg(&[0xFF, 0xD8]));
-        assert!(!uses_craft_jpeg(&[0xFF, 0xD8, 0xFF, 0xC2, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0]));
-        assert!(uses_craft_jpeg(&[0xFF, 0xD8, 0xFF, 0xC2, 0, 11, 12, 0, 8, 0, 8, 1, 1, 0x11, 0]));
-        assert!(uses_craft_jpeg(&[0xFF, 0xD8, 0xFF, 0xC3, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0]));
+        assert!(!routes(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0]));
+        assert!(!routes(&[0xFF, 0xD8, 0xFF, 0xC1, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0]));
+        assert!(routes(&[0xFF, 0xD8, 0xFF, 0xC9, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0]));
+        assert!(routes(&[0xFF, 0xD8, 0xFF, 0xC1, 0, 11, 12, 0, 8, 0, 8, 1, 1, 0x11, 0]));
+        assert!(routes(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 12, 0, 8, 0, 8, 1, 1, 0x11, 0]));
+        assert!(!routes(&[0xFF, 0xD8]));
+        assert!(!routes(&[0xFF, 0xD8, 0xFF, 0xC2, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0]));
+        assert!(routes(&[0xFF, 0xD8, 0xFF, 0xC2, 0, 11, 12, 0, 8, 0, 8, 1, 1, 0x11, 0]));
+        assert!(routes(&[0xFF, 0xD8, 0xFF, 0xC3, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0]));
+    }
+
+    /// A frame header with one component per (H, V) sampling factor pair.
+    fn sof_with_sampling(marker: u8, precision: u8, factors: &[(u8, u8)]) -> Vec<u8> {
+        let n = u8::try_from(factors.len()).unwrap();
+        let mut b = vec![0xFF, 0xD8, 0xFF, marker, 0, 8 + 3 * n, precision, 0, 8, 0, 8, n];
+        for (i, (h, v)) in factors.iter().enumerate() {
+            b.extend([u8::try_from(i).unwrap() + 1, (h << 4) | v, 0]);
+        }
+        b
+    }
+
+    #[test]
+    fn routes_a_later_component_with_the_largest_sampling_to_craft_jpeg() {
+        // #12588: zune-jpeg 0.5.15 decodes these with wrong colours.
+        assert!(routes(&sof_with_sampling(0xC0, 8, &[(1, 1), (2, 2), (1, 1)])));
+        assert!(routes(&sof_with_sampling(0xC1, 8, &[(1, 1), (1, 1), (1, 1), (2, 1)])));
+        assert!(routes(&sof_with_sampling(0xC0, 8, &[(2, 1), (1, 2), (1, 1)])));
+        // The first component has the largest factors: zune-jpeg is right.
+        assert!(!routes(&sof_with_sampling(0xC0, 8, &[(2, 2), (1, 1), (1, 1)])));
+        assert!(!routes(&sof_with_sampling(0xC0, 8, &[(1, 1), (1, 1), (1, 1)])));
+        assert!(!routes(&sof_with_sampling(0xC0, 8, &[(1, 1)])));
+        // craft-jpeg decodes 1, 3 or 4 components; zune-jpeg opens 2 as gray.
+        assert!(!routes(&sof_with_sampling(0xC0, 8, &[(1, 1), (2, 1)])));
+        // craft-jpeg doesn't decode 8-bit progressive, so it stays on zune-jpeg.
+        assert!(!routes(&sof_with_sampling(0xC2, 8, &[(1, 1), (2, 2), (1, 1)])));
+        // A frame header whose segment ends inside the component list it declares.
+        let mut cut = sof_with_sampling(0xC0, 8, &[(1, 1), (2, 2), (1, 1)]);
+        cut.truncate(cut.len() - 3);
+        cut[5] -= 3;
+        assert_eq!(scan_metadata(&cut).frame, Some((8, 8, 3)));
+        assert!(!routes(&cut));
+    }
+
+    /// #12588: CMYK 4:2:2 from jpeg-encoder gives K the 2×1 factor, and zune-jpeg 0.5.15 opened it
+    /// about 41 levels off the inks encoded.
+    #[test]
+    fn cmyk_with_k_sampled_largest_opens_with_the_inks_encoded() {
+        let (w, h) = (64u16, 48u16);
+        let mut inks = Vec::with_capacity(usize::from(w) * usize::from(h) * 4);
+        for y in 0..h {
+            for x in 0..w {
+                inks.extend([(x * 4) as u8, (y * 5) as u8, ((x + y) * 2) as u8, (255 - x * 3) as u8]);
+            }
+        }
+        let mut bytes = Vec::new();
+        let mut enc = jpeg_encoder::Encoder::new(&mut bytes, 95);
+        enc.set_sampling_factor(jpeg_encoder::SamplingFactor::R_4_2_2);
+        enc.encode(&inks, w, h, jpeg_encoder::ColorType::Cmyk).unwrap();
+        assert!(routes(&bytes), "the test file needs K sampled largest");
+        let img = crate::decode_as(Format::Jpeg, &bytes).unwrap();
+        assert_eq!(img.layout(), ChannelLayout::Cmyk);
+        let total: u64 = img.data().iter().zip(&inks).map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
+        let mean = total as f64 / inks.len() as f64;
+        assert!(mean < 2.0, "mean {mean} levels off the inks encoded");
+        // The bands decode with craft-jpeg, so the file still opens in bands, with the same inks.
+        let mut bands = JpegBands::open(&bytes, &Limits::banded()).unwrap().expect("the file opens in bands");
+        let mut got = Vec::new();
+        bands
+            .decode(|_, rows: &Image| -> Result<(), CodecError> {
+                got.extend_from_slice(rows.data());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(got.len(), inks.len());
+        let total: u64 = got.iter().zip(&inks).map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
+        let mean = total as f64 / inks.len() as f64;
+        assert!(mean < 2.0, "bands mean {mean} levels off the inks encoded");
     }
 
     #[test]
@@ -2048,14 +2329,14 @@ mod tests {
         let sof = marked.windows(2).position(|pair| pair == [0xFF, 0xC0]).expect("baseline SOF0");
         marked[sof + 1] = 0xC1;
         marked[sof + 4] = 12;
-        assert!(uses_craft_jpeg(&marked), "12-bit SOF1 routes through craft-jpeg");
+        assert!(routes(&marked), "12-bit SOF1 routes through craft-jpeg");
 
         let app14 = b"\xFF\xEE\x00\x0EAdobe";
         let start = marked.windows(app14.len()).position(|part| part == app14).expect("Adobe APP14 marker");
         let mut unmarked = Vec::with_capacity(marked.len() - 16);
         unmarked.extend_from_slice(&marked[..start]);
         unmarked.extend_from_slice(&marked[start + 16..]);
-        assert!(uses_craft_jpeg(&unmarked));
+        assert!(routes(&unmarked));
 
         let adobe = crate::decode(&marked).unwrap().to_u16_samples().unwrap();
         let direct_inks = crate::decode(&unmarked).unwrap().to_u16_samples().unwrap();
@@ -2075,7 +2356,7 @@ mod tests {
         let mut with = stream[..2].to_vec();
         segment(&mut with, 0xED, &app13);
         with.extend_from_slice(&stream[2..]);
-        assert!(uses_craft_jpeg(&with));
+        assert!(routes(&with));
         let img = crate::decode(&with).unwrap();
         assert_eq!(img.meta.photoshop_resources.as_deref(), Some(resources.as_slice()));
     }

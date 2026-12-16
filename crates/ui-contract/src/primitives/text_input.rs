@@ -113,6 +113,9 @@ pub struct TextOptions {
     /// value (`steps_value`) applies it before a key step anyway; without this its wheel steps the applied value and
     /// leaves the draft open.
     pub commit_before_step: bool,
+    /// Apply a pending draft before an Up or Down key step only, as `commit_before_step` does before every step: Page
+    /// keys, the wheel, AccessKit Increment and Decrement and presses on `step_parts` leave the draft open.
+    pub commit_before_arrow_step: bool,
     /// The parts of the component whose press steps the value (a number field's step halves): with
     /// `commit_before_step`, a press that goes down on one applies a pending draft first, as a step key does.
     pub step_parts: &'static [PartKey],
@@ -129,6 +132,10 @@ pub struct TextOptions {
     pub steps_value: bool,
     /// The whole text is selected when the field takes focus, whatever the codec's caret rule says.
     pub select_on_focus: bool,
+    /// With `select_on_focus`, only the name is selected, the text before its last dot: a file name's extension stays
+    /// as it is while typing replaces the name, as a file browser renames a file. A text with no dot, or with only a
+    /// leading one (".hidden"), is selected whole.
+    pub select_name_on_focus: bool,
     /// Pointer focus keeps the text adapter's click position instead of the codec's initial caret or selection.
     pub pointer_caret_on_focus: bool,
     /// A double-click anywhere on the part selects its whole text instead of the word under the pointer: a value that
@@ -278,11 +285,13 @@ impl Default for TextOptions {
             replace_selection: None,
             commit_on: &[],
             commit_before_step: false,
+            commit_before_arrow_step: false,
             step_parts: &[],
             refuse_keys: false,
             enabled: true,
             steps_value: false,
             select_on_focus: false,
+            select_name_on_focus: false,
             pointer_caret_on_focus: false,
             double_click_selects_all: false,
             keep_caret_on_open: false,

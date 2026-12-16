@@ -408,9 +408,10 @@ pub struct ParamDialog<'a> {
     /// Whether Cmd/Ctrl+Z and Shift+Cmd/Ctrl+Z step the dialog's own values ([`FormDialog::history`]).
     #[prop]
     history: bool,
-    /// Whether the body is one collection that owns the scroll (a browse list): the dialog's own body scroll is off.
+    /// Whether the body owns its scrolling. Defaults to true for tabbed forms. Pass false when the
+    /// tab contains ordinary form fields so the dialog scrolls them above the footer.
     #[prop]
-    collection_body: bool,
+    collection_body: Option<bool>,
     /// The values Reset sets over the values from when the dialog opened: keys it lacks take their opening value, and
     /// keys added since the open go.
     #[prop]
@@ -587,7 +588,7 @@ impl<'a> ParamDialog<'a> {
             alt_resets: true,
             outer_gesture: false,
             history: false,
-            collection_body: false,
+            collection_body: None,
             reset_to: None,
             layout: None,
             caption_column: false,
@@ -803,7 +804,7 @@ impl<'a> ParamDialog<'a> {
             .outer_gesture(outer_gesture)
             .history(history)
             // The tab strip is a collection in the body, as a browse list is.
-            .collection_body(collection_body || tabbed)
+            .collection_body(collection_body.unwrap_or(tabbed))
             .closable(closable)
             .close_unchanged(close_unchanged)
             .enter_confirms(enter_confirms)
@@ -1008,8 +1009,11 @@ impl<'a> ParamDialog<'a> {
                     .map(|param| (param.key.clone(), footer_toggle(param, values.bool(&param.key).unwrap_or(false), param.enabled(values))))
                     .collect(),
             };
-            // OK and Enter wait while a row's text does not parse.
-            rows.as_ref().is_none_or(|rows| !rows.unparsed) && scope.is_none_or(|scope| crate::contract::drafts_parse(ui.ctx(), scope))
+            // OK and Enter wait while a row's text does not parse, and in the pass a typed value past a row's range was
+            // clamped: the Enter or click that left the field shows the range alert over the open dialog, as the
+            // reference does, rather than also answering OK with the clamped value (and losing the alert with the dialog).
+            rows.as_ref().is_none_or(|rows| !rows.unparsed && rows.out_of_range.is_none())
+                && scope.is_none_or(|scope| crate::contract::drafts_parse(ui.ctx(), scope))
         });
 
         // dialog/frame.rs forwards FooterBar's per-pass pick; a second pass has no pick to report again.
@@ -2517,6 +2521,10 @@ impl StackDialog for HostedParamDialog {
 
     fn instance(&self) -> Option<DialogId> {
         self.instance
+    }
+
+    fn confirms_accepted(&self) -> bool {
+        true
     }
 
     fn held_state(&self) -> Option<HeldOk> {

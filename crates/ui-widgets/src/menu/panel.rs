@@ -44,6 +44,10 @@ pub enum PanelRow {
     Item(Entry<GroupItem>),
     /// A row that opens a submenu.
     Submenu(Label, Vec<PanelRow>),
+    /// A submenu row with its enabled state: with it false the row keeps its submenu arrow and menu-popup role but
+    /// draws disabled and does not open (a submenu none of whose rows can run now), as
+    /// [`Menu::submenu_row_enabled`] does. With it true the row is a [`PanelRow::Submenu`].
+    SubmenuEnabled(Label, bool, Vec<PanelRow>),
     /// A command row that runs its alternate's command while the alternate's modifiers are held, as the bar's rows do.
     Alternated(CommandRef, super::Alternate),
     /// A command row that shows the caller's shortcut text in place of its command's chord: a row that runs one
@@ -61,6 +65,15 @@ impl PanelRow {
     /// the group's menu key); with no menu key the row takes none, as an unkeyed row does. A separator takes no key.
     pub fn keyed(part: impl Into<Arc<str>>, row: PanelRow) -> PanelRow {
         PanelRow::Keyed(part.into(), Box::new(row))
+    }
+
+    fn is_separator(&self) -> bool {
+        match self {
+            Self::Separator => true,
+            Self::Item(entry) => entry.is_separator(),
+            Self::Keyed(_, row) => row.is_separator(),
+            _ => false,
+        }
     }
 }
 
@@ -89,17 +102,25 @@ impl PanelMenu {
     /// Shows the rows in the menu body `ui` and reports the dock row that ran.
     pub fn show(self, ui: &mut Ui) -> PanelMenuOutput {
         let mut picked = None;
-        Self::rows(ui, &self.host, &mut picked);
-        if !self.host.is_empty() && !self.group.is_empty() {
-            Divider::horizontal().show(ui);
-        }
-        Self::rows(ui, &self.group, &mut picked);
+        let boundary = PanelRow::Separator;
+        Self::rows(ui, self.host.iter().chain([&boundary]).chain(&self.group), &mut picked);
         PanelMenuOutput { picked }
     }
 
-    fn rows(ui: &mut Ui, rows: &[PanelRow], picked: &mut Option<GroupItem>) {
+    fn rows<'a>(ui: &mut Ui, rows: impl IntoIterator<Item = &'a PanelRow>, picked: &mut Option<GroupItem>) {
+        let mut has_row = false;
+        let mut separator = false;
         for row in rows {
+            if row.is_separator() {
+                separator = has_row;
+                continue;
+            }
+            if separator {
+                Divider::horizontal().show(ui);
+                separator = false;
+            }
             Self::row(ui, row, None, picked);
+            has_row = true;
         }
     }
 
@@ -129,14 +150,8 @@ impl PanelMenu {
                     *picked = entry.value().copied();
                 }
             }
-            PanelRow::Submenu(label, rows) => match key {
-                Some(key) => {
-                    Menu::submenu_row_keyed(ui, label.clone(), key, true, None, |ui, _| Self::rows(ui, rows, picked));
-                }
-                None => {
-                    Menu::submenu_row(ui, label.clone(), |ui, _| Self::rows(ui, rows, picked));
-                }
-            },
+            PanelRow::Submenu(label, rows) => Self::submenu(ui, label, true, rows, key, picked),
+            PanelRow::SubmenuEnabled(label, enabled, rows) => Self::submenu(ui, label, *enabled, rows, key, picked),
             PanelRow::Alternated(command, alternate) => {
                 // The alternate swaps the command only; the salt is the row's own command, so hover and focus stay
                 // on the row through the swap.
@@ -155,13 +170,23 @@ impl PanelMenu {
                 }
                 item.show(ui);
             }
-            PanelRow::Separator => {
-                Divider::horizontal().show(ui);
-            }
+            PanelRow::Separator => {}
             PanelRow::Keyed(part, row) => {
                 let owner = Env::of(ui).get::<MenuLevel>().owner_key();
                 let key = owner.map(|owner| part_key(&owner, part));
                 Self::row(ui, row, key, picked);
+            }
+        }
+    }
+
+    /// A submenu row of `rows`, enabled or not, its node keyed `key` when given.
+    fn submenu(ui: &mut Ui, label: &Label, enabled: bool, rows: &[PanelRow], key: Option<Arc<str>>, picked: &mut Option<GroupItem>) {
+        match key {
+            Some(key) => {
+                Menu::submenu_row_keyed(ui, label.clone(), key, enabled, None, |ui, _| Self::rows(ui, rows, picked));
+            }
+            None => {
+                Menu::submenu_row_enabled(ui, label.clone(), enabled, |ui, _| Self::rows(ui, rows, picked));
             }
         }
     }

@@ -2,7 +2,7 @@
 
 use super::value::NumberValue;
 use super::{DEFAULT_STEP, ON_GRID};
-use craft_behavior::nav::{LARGE_STEPS, snap_to_step};
+use craft_behavior::nav::{LARGE_STEPS, ValueSteps, snap_to_step};
 use craft_behavior::{Codec, MoveMods, NotAValue, NumberCodec, ParseNote, decimals_for_step};
 use std::borrow::Cow;
 use std::marker::PhantomData;
@@ -20,7 +20,9 @@ pub struct NumberStepper<'a>(Box<dyn Fn(f64, i32, f64) -> f64 + 'a>);
 
 impl<'a> NumberStepper<'a> {
     /// The stepper that runs `next(from, direction, scale)`: `scale` is 1 for a plain arrow, wheel notch or AccessKit
-    /// step, `LARGE_STEPS` with Shift or a Page key, and a tenth with Alt where the field has one.
+    /// step, `LARGE_STEPS` with Shift or a Page key, and a tenth with Alt where the field has one. A wheel share of
+    /// several notches runs it once per notch, up to 1000 times, and stops at the first run that leaves the value
+    /// where it was or gives a value that is not a number.
     pub fn new(next: impl Fn(f64, i32, f64) -> f64 + 'a) -> Self {
         NumberStepper(Box::new(next))
     }
@@ -28,6 +30,39 @@ impl<'a> NumberStepper<'a> {
     pub(crate) fn next(&self, from: f64, direction: i32, scale: f64) -> f64 {
         (self.0)(from, direction, scale)
     }
+}
+
+/// Keys and the wheel read in steps from zero, independently of a control's scale or grid, for a stepper.
+pub(crate) fn ladder_steps() -> ValueSteps {
+    ValueSteps::new(0.0, f64::NEG_INFINITY, f64::INFINITY, 1.0, LARGE_STEPS)
+}
+
+/// The most notches one wheel share steps a stepper by; a share that carries more steps this many.
+pub(crate) const MOST_WHEEL_NOTCHES: f64 = 1000.0;
+
+/// Walk at most [`MOST_WHEEL_NOTCHES`] notches. Each call returns the raw proposal and its checked stored value;
+/// only the checked value feeds the next notch. Keep the last raw proposal so the edit pipeline checks it once,
+/// even when a later notch cannot move. Preserve blank and named corrections for the next notch.
+/// Allow the first callback to recover an initial NaN, but stop after a NaN proposal or checked landing.
+/// `last` lets the final notch leave checking to that pipeline.
+pub(crate) fn walk_notches<V: NumberValue>(from: V, count: f64, mut notch: impl FnMut(V, bool) -> Option<(V, V)>) -> Option<V> {
+    let mut at = from;
+    let mut proposal = None;
+    let mut left = count.min(MOST_WHEEL_NOTCHES);
+    while left >= 1.0 {
+        match notch(at.clone(), left < 2.0) {
+            Some((raw, checked)) if raw != at && !raw.number().is_some_and(f64::is_nan) => {
+                proposal = Some(raw);
+                if checked == at || checked.number().is_some_and(f64::is_nan) {
+                    break;
+                }
+                at = checked;
+            }
+            _ => break,
+        }
+        left -= 1.0;
+    }
+    proposal
 }
 
 /// The most an f32 rounding may put a value off a multiple of the step, in steps, for the value to count as on it. A
@@ -53,6 +88,40 @@ impl Rule {
     /// `value` kept in the range.
     pub(super) fn settle(&self, value: f64) -> f64 {
         value.clamp(self.low, self.high)
+    }
+
+    /// Convert a landing in shown units, keeping the original stored bound when the landing reaches an endpoint.
+    pub(super) fn store_shown(&self, shown: f64, scale: f64) -> f64 {
+        if shown <= self.low * scale {
+            return self.low;
+        }
+        if shown >= self.high * scale {
+            return self.high;
+        }
+        shown / scale
+    }
+
+    /// Convert an offset to stored units, keeping exact endpoints and rounding interior values to the requested decimals.
+    pub(super) fn store_offset(&self, shown: f64, scale: f64, places: Option<usize>) -> f64 {
+        self.store_offset_from(shown, scale, places, None)
+    }
+
+    /// [`store_offset`](Self::store_offset), with interior values cut toward `start` at the requested decimals instead
+    /// of rounded when `start` is given.
+    pub(super) fn store_offset_from(&self, shown: f64, scale: f64, places: Option<usize>, start: Option<f64>) -> f64 {
+        let stored = self.store_shown(shown, scale);
+        if stored == self.low || stored == self.high {
+            return stored;
+        }
+        let value = match (start, places) {
+            (Some(start), Some(places)) => {
+                let cut = truncate_toward(self.store_shown(start, scale), stored, places);
+                if cut.is_finite() { cut } else { stored }
+            }
+            (None, places) => round_stored(stored, places),
+            _ => stored,
+        };
+        self.settle(value)
     }
 
     /// The visible/interaction origin may be bounded while the binding and edit history retain the stored value.
@@ -132,19 +201,46 @@ pub(super) fn in_f32_range(value: f64, range: Option<&RangeInclusive<f64>>) -> O
 
 /// `value` rounded to `decimals` decimal places.
 pub(super) fn round_to(value: f64, decimals: usize) -> f64 {
-    let scale = 10f64.powi(i32::try_from(decimals).unwrap_or(0));
-    (value * scale).round() / scale
+    let Ok(decimals) = i32::try_from(decimals) else { return value };
+    let scale = 10f64.powi(decimals);
+    let scaled = value * scale;
+    if !scale.is_finite() || scale == 0.0 || !scaled.is_finite() {
+        return value;
+    }
+    scaled.round() / scale
+}
+
+/// Round at the configured storage precision when that rounding can be represented.
+pub(super) fn round_stored(value: f64, places: Option<usize>) -> f64 {
+    let Some(places) = places.and_then(|places| i32::try_from(places).ok()) else { return value };
+    let scale = 10f64.powi(places);
+    let rounded = (value * scale).round() / scale;
+    if rounded.is_finite() { rounded } else { value }
 }
 
 /// `value` cut toward zero to `decimals` decimal places. A value already at that precision stays: 1.15 scaled by 100 is
 /// a hair under 115 in binary, and is still 1.15, while 1.159 is 1.15 and 2.5 at no decimals is 2. Only a few units of
 /// the last place count as "already there", so a fraction just past the precision is still cut at many decimals.
 fn truncate_to(value: f64, decimals: usize) -> f64 {
+    truncate_within(value, decimals, 0.0)
+}
+
+/// [`truncate_to`] for a `value` worked out from numbers as large as `magnitude`, whose rounding error it carries: the
+/// few units of the last place are those of the larger of the two.
+fn truncate_within(value: f64, decimals: usize, magnitude: f64) -> f64 {
     let scale = 10f64.powi(i32::try_from(decimals).unwrap_or(0));
     let scaled = value * scale;
     let nearest = scaled.round();
-    let cut = if (scaled - nearest).abs() <= 16.0 * f64::EPSILON * nearest.abs().max(1.0) { nearest } else { scaled.trunc() };
+    let tolerance = 16.0 * f64::EPSILON * nearest.abs().max(magnitude * scale).max(1.0);
+    let cut = if (scaled - nearest).abs() <= tolerance { nearest } else { scaled.trunc() };
     cut / scale
+}
+
+/// `value` cut toward `start` to `decimals` decimal places: the travel from `start` is cut toward zero and added back,
+/// so the cut goes the way the scrub came from whatever the sign of the values. A `start` that is not at that
+/// precision is rounded to it.
+pub(super) fn truncate_toward(start: f64, value: f64, decimals: usize) -> f64 {
+    round_to(start + truncate_within(value - start, decimals, start.abs().max(value.abs())), decimals)
 }
 
 /// The scale of a step by an arrow key: Shift moves `LARGE_STEPS` steps, Alt a share of one where the field's
@@ -178,11 +274,15 @@ pub(super) struct Ruled<V> {
     pub(super) round_trip_f32: bool,
     /// The original stored-unit range, before the display rule limits its samples to finite f32.
     pub(super) stored_range: Option<RangeInclusive<f64>>,
+    /// An unsnapped typed number at or past a range end keeps that exact end ([`super::NumberField::stored_offsets`]).
+    pub(super) exact_ends: bool,
     /// A typed number is cut toward zero to `decimals` instead of rounded.
     pub(super) truncate: bool,
     pub(super) decimals: Option<usize>,
     /// A typed number with a fraction is held like one past the range (`NumberField::whole_only`).
     pub(super) whole_only: bool,
+    /// A typed decimal separator never reaches the text (`NumberField::refuse_typed_decimal`).
+    pub(super) refuse_typed_decimal: bool,
     pub(super) clamp_display: bool,
     pub(super) numeric_only: bool,
     pub(super) mixed: bool,
@@ -208,9 +308,11 @@ impl<V> Clone for Ruled<V> {
             defer_plain: self.defer_plain,
             round_trip_f32: self.round_trip_f32,
             stored_range: self.stored_range.clone(),
+            exact_ends: self.exact_ends,
             truncate: self.truncate,
             decimals: self.decimals,
             whole_only: self.whole_only,
+            refuse_typed_decimal: self.refuse_typed_decimal,
             clamp_display: self.clamp_display,
             numeric_only: self.numeric_only,
             mixed: self.mixed,
@@ -233,13 +335,9 @@ impl<V: NumberValue> Ruled<V> {
     pub(super) fn samples(&self, current: &V, fit: super::NumberFit) -> impl Iterator<Item = String> {
         let ranged = fit == super::NumberFit::Range && self.rule.low.is_finite() && self.rule.high.is_finite();
         let samples: Vec<String> = if current.named().is_none() && ranged {
-            // A field that rounds what it commits shows no more places than that.
+            // Cap ordinary samples at the commit precision. A display override keeps its own precision.
             let codec = self.decimals.map_or_else(|| self.inner.clone(), |places| self.inner.clone().at_most(places));
-            let (low, high) = (self.rule.low, self.rule.high);
-            let place = 10f64.powi(-i32::try_from(codec.decimals()).unwrap_or(i32::MAX));
-            let inside = |end: f64, other: f64| (codec.decimals() > 0 && (other - end).abs() >= place).then(|| end + place.copysign(other - end));
-            let written = |number: f64| self.written(codec.format(&Some(number)));
-            [Some(low), Some(high), inside(low, high), inside(high, low)].into_iter().flatten().map(written).collect()
+            codec.range_samples(&(self.rule.low..=self.rule.high)).map(|text| self.written(text)).collect()
         } else {
             vec![self.format(current)]
         };
@@ -247,6 +345,16 @@ impl<V: NumberValue> Ruled<V> {
     }
 
     fn held(&self, number: f64) -> f64 {
+        // With exact ends, an unsnapped typed value at or past a range end keeps that exact end instead of rounding first.
+        if let Some(range) = self.stored_range.as_ref().filter(|_| self.exact_ends && !self.snap) {
+            if number <= self.rule.low || number >= self.rule.high {
+                return self.rule.settle(number);
+            }
+            let stored = number / self.scale;
+            if stored == *range.start() || stored == *range.end() {
+                return number;
+            }
+        }
         let number = match self.decimals {
             Some(decimals) if self.truncate => truncate_to(number, decimals),
             _ => number,
@@ -289,12 +397,19 @@ impl<V: NumberValue> Ruled<V> {
             && matches!(self.inner.parse(self.unwritten(text), &None), Ok(Some(number)) if !(self.rule.low..=self.rule.high).contains(&number))
     }
 
-    /// `text` without the unit written around it, where it is there. A suffix that is only the end of a longer unit
-    /// stays ("30mm" in a field written "30 m" keeps its millimetres).
+    /// `text` without display-only affixes. Keep a suffix registered with the reader: removing it would turn an
+    /// explicit unit into the bare-number unit. A suffix that only ends a longer unit stays too ("30mm" keeps mm).
+    /// The affixes with no number between them are empty text.
     fn unwritten<'a>(&self, text: &'a str) -> &'a str {
         let Some((before, after)) = &self.affixes else { return text };
         let text = text.trim();
         let text = text.strip_prefix(before.trim()).unwrap_or(text);
+        if text.trim() == after.trim() {
+            return "";
+        }
+        if matches!(self.inner.reader().read_tagged(&format!("1 {}", after.trim()), None), Ok((_, Some(_)))) {
+            return text;
+        }
         match text.strip_suffix(after.trim()) {
             Some(rest) if !rest.ends_with(char::is_alphabetic) => rest,
             _ => text,
@@ -356,8 +471,12 @@ impl<V: NumberValue> Codec for Ruled<V> {
                 }
                 let fraction = self.whole_only && number.fract() != 0.0;
                 note.held = (fraction || number < self.rule.low || number > self.rule.high).then_some(number);
-                let stored = self.held(number) / self.scale;
-                let stored = if self.round_trip_f32 { in_f32_range(stored, self.stored_range.as_ref()).ok_or(NotAValue)? } else { stored };
+                let shown = self.held(number);
+                let stored = if self.round_trip_f32 {
+                    in_f32_range(shown / self.scale, self.stored_range.as_ref()).ok_or(NotAValue)?
+                } else {
+                    Rule::new(self.stored_range.as_ref(), None).store_shown(shown, self.scale)
+                };
                 Ok((V::of_number(stored), note))
             }
             None => V::blank().map(|blank| (blank, ParseNote::default())).ok_or(NotAValue),
@@ -375,7 +494,17 @@ impl<V: NumberValue> Codec for Ruled<V> {
             Some(rest) if self.inner.writes_sign() || self.inner.reader().leading_plus_is_absolute() => rest,
             _ => text,
         };
-        !self.snap && !self.defer_plain && !self.mixed && is_plain(plain) && matches!(self.inner.parse(text, &None), Ok(Some(_)))
+        // Cleared text waits for the commit, also where the codec reads it as a number (`NumberCodec::empty_as`).
+        !self.snap
+            && !self.defer_plain
+            && !self.mixed
+            && !text.trim().is_empty()
+            && is_plain(plain)
+            && matches!(self.inner.parse(text, &None), Ok(Some(_)))
+    }
+
+    fn is_blank(&self, text: &str) -> bool {
+        self.unwritten(text).trim().is_empty()
     }
 
     /// A waiting entry stays as typed, so the commit after a Tab or a held press still clamps it and reports the range.
@@ -408,8 +537,10 @@ impl<V: NumberValue> Codec for Ruled<V> {
         filtered
     }
 
+    /// A field that refuses a typed decimal separator takes none of ".", "," and U+066B (the Arabic one), whatever the
+    /// locale writes; a pasted fraction keeps its separator.
     fn key_rule(&self, c: char) -> bool {
-        self.inner.key_rule(c)
+        !(self.refuse_typed_decimal && matches!(c, '.' | ',' | '\u{66b}')) && self.inner.key_rule(c)
     }
 
     fn normalise(&self, text: &str, v: &V) -> String {

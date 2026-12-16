@@ -6,8 +6,9 @@ mod parse;
 
 use super::fields::{DialogFields, FieldValue};
 use crate::contract::Tooltip;
+use crate::list::ThumbAspect;
 use crate::patterns::blend_keys::BlendKeyEntry;
-use crate::primitives::IconSpec;
+use crate::primitives::{ContentPainterCx, IconSpec};
 use crate::runtime::env::{Label, LengthUnits, UnitKind};
 use crate::runtime::requests::{ColorRequest, EyedropperRequest, ListingRequest, PathKind};
 use crate::text::StepArrows;
@@ -15,7 +16,7 @@ use crate::value_drag::SliderScale;
 use craft_behavior::{CancelReason, EditEvent, EditEvents, GestureId, GesturePhase, IconId, NumberCodec};
 use craft_host::PickRequest;
 use craft_theme::Srgba;
-use egui::{Response, Ui};
+use egui::{Rect, Response, Ui};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -610,10 +611,17 @@ pub(crate) struct RowOptions {
     /// The button after a read-only row's text, as its action id and label ([`Param::action`]).
     action: Option<(String, Label)>,
     range_decimals: Option<u32>,
+    pub(crate) truncated_range_display: Option<usize>,
     /// The step of a range row's slider and field ([`Param::step`]).
     range_step: Option<f64>,
+    /// Typed values keep the range row's decimals instead of snapping to its step ([`Param::arrow_step`]).
+    pub(crate) arrow_step: bool,
     pub(crate) popup_slider: bool,
+    /// A popup-slider row's Up and Down keys step from the typed text ([`Param::step_from_typed`]).
+    pub(crate) step_from_typed: bool,
     randomize: bool,
+    /// The value an int row takes when its text is emptied ([`Param::empty_value`]).
+    empty_value: Option<i64>,
     eyedropper: bool,
     eyedropper_armed: bool,
     full_width: bool,
@@ -667,6 +675,8 @@ pub(crate) struct RowOptions {
     option_descriptions: Vec<(String, Label)>,
     /// The icon of a choice row's option, by option id ([`Param::option_icon`]).
     option_icons: Vec<(String, IconSpec<'static>)>,
+    /// The painter of a choice row's option pictures and their shape ([`Param::option_pictures`]).
+    option_pictures: Option<OptionPictures>,
     /// The row's select has a search field.
     searchable: bool,
     /// The row's open list shows every option down to the screen's edge (`Select::lists_every_option`).
@@ -702,6 +712,8 @@ pub(crate) struct RowOptions {
     step_arrows: Option<StepArrows>,
     /// A number row takes whole numbers only ([`Param::whole_only`]).
     whole_only: bool,
+    /// A number row takes no typed decimal separator ([`Param::refuse_typed_decimal`]).
+    refuse_typed_decimal: bool,
     numeric_only: bool,
     clamp_display: bool,
     alert_decimals: Option<usize>,
@@ -782,6 +794,11 @@ impl RowOptions {
     /// Whether a number row takes whole numbers only.
     pub(crate) fn whole_only(&self) -> bool {
         self.whole_only
+    }
+
+    /// Whether a number row ignores a typed decimal separator.
+    pub(crate) fn refuses_typed_decimal(&self) -> bool {
+        self.refuse_typed_decimal
     }
 
     /// Whether a number row writes every decimal of its step, zeros included.
@@ -890,6 +907,29 @@ struct ChangeHook(ChangeRule);
 impl PartialEq for ChangeHook {
     fn eq(&self, other: &Self) -> bool {
         std::ptr::fn_addr_eq(self.0, other.0)
+    }
+}
+
+type PaintOption = dyn Fn(&str, &ContentPainterCx, Rect) + Send + Sync;
+
+/// The pictures of a choice row's options ([`Param::option_pictures`]). Equal only to a clone of itself.
+#[derive(Clone)]
+pub(crate) struct OptionPictures {
+    /// The width of each picture as a multiple of its height.
+    pub(crate) aspect: ThumbAspect,
+    /// Paints the picture of the option with the id into the rect.
+    pub(crate) paint: Arc<PaintOption>,
+}
+
+impl fmt::Debug for OptionPictures {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OptionPictures").field("aspect", &self.aspect).finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for OptionPictures {
+    fn eq(&self, other: &Self) -> bool {
+        self.aspect == other.aspect && Arc::ptr_eq(&self.paint, &other.paint)
     }
 }
 
@@ -1017,10 +1057,23 @@ impl Param {
         self
     }
 
-    /// Shows `icon` before the label of the choice option `id`. The icon does not change the option's stored value.
+    /// Shows `icon` before the label of the choice option `id`. The icon does not change the option's stored value. A row
+    /// with [pictures](Param::option_pictures) shows them instead.
     #[must_use]
     pub fn option_icon(mut self, id: impl Into<String>, icon: impl Into<IconSpec<'static>>) -> Self {
         keyed_value(&mut self.options.get_or_insert_default().option_icons, id.into(), icon.into());
+        self
+    }
+
+    /// Draws a picture before the label of every option of a choice row, in the open list and on the closed field, as
+    /// wide as `aspect` makes it. `paint` gets the option's id and the rect to paint into, and leaves the rect empty for
+    /// an id it has no picture for (the row also asks for a current value the list lacks). It runs in every pass that
+    /// shows the picture, so a costly one is kept in a texture store. The pictures change neither the options' names nor
+    /// the stored value. They take the place of the row's [option icons](Param::option_icon). A second call replaces the
+    /// first.
+    #[must_use]
+    pub fn option_pictures(mut self, aspect: ThumbAspect, paint: impl Fn(&str, &ContentPainterCx, Rect) + Send + Sync + 'static) -> Self {
+        self.options.get_or_insert_default().option_pictures = Some(OptionPictures { aspect, paint: Arc::new(paint) });
         self
     }
 
@@ -1064,8 +1117,11 @@ impl Param {
         self.options.as_deref()?.option_descriptions.iter().find(|(held, _)| held == id).map(|(_, text)| text)
     }
 
+    /// The icon of the option `id` of a choice row ([`option_icon`](Param::option_icon)); a row with
+    /// [pictures](Param::option_pictures) shows them instead.
     pub(crate) fn icon_of_option(&self, id: &str) -> Option<&IconSpec<'static>> {
-        self.options.as_deref()?.option_icons.iter().find(|(held, _)| held == id).map(|(_, icon)| icon)
+        let options = self.options.as_deref().filter(|options| options.option_pictures.is_none())?;
+        options.option_icons.iter().find(|(held, _)| held == id).map(|(_, icon)| icon)
     }
 
     /// Why the option `id` is disabled, while it is ([`disabled_option`](Param::disabled_option)).
@@ -1328,7 +1384,7 @@ impl Param {
     }
 
     /// Draws a `Number` or `Range` row as a length: the stored unit in the binding, the range and a range row's
-    /// slider, the shown unit in the field.
+    /// slider, the shown unit in the field. If the conversion is unavailable, the field uses the stored unit.
     #[must_use]
     pub fn length(mut self, lengths: LengthUnits) -> Self {
         self.options.get_or_insert_default().length = Some(lengths);
@@ -1378,6 +1434,22 @@ impl Param {
     #[must_use]
     pub fn whole_only(mut self) -> Self {
         self.options.get_or_insert_default().whole_only = true;
+        self
+    }
+
+    /// A number row (and a range row with a popup slider) ignores a typed ".", "," or the Arabic decimal separator
+    /// (`NumberField::refuse_typed_decimal`).
+    /// A pasted fraction keeps its separator, so with [`Param::whole_only`] it still rounds on commit with the range
+    /// alert. Not implied by `whole_only`: a whole-only row without this takes the typed separator and rounds it. It
+    /// applies to a plain number row, one shown in a shared unit ([`Param::number_in_units`]), a row with a unit
+    /// menu of its own ([`Param::number_with_units`], through `UnitSelect::refuse_typed_decimal`) and a range row with a
+    /// popup slider; a range row without a popup slider (a `SliderField`) does not take it. A unit-menu row refuses the
+    /// typed separator but still ignores [`Param::whole_only`], so a pasted fraction there is not rounded, and a popup
+    /// range row does not wire `whole_only` either, so the rounding of a pasted fraction above holds for plain and
+    /// shared-unit number rows only.
+    #[must_use]
+    pub fn refuse_typed_decimal(mut self) -> Self {
+        self.options.get_or_insert_default().refuse_typed_decimal = true;
         self
     }
 
@@ -1568,13 +1640,23 @@ impl Param {
 
     /// The most digits shown after the decimal mark on a [`ParamKind::OptionalNumber`] or [`ParamKind::Range`] row
     /// (`0` for an integer); other kinds are unchanged. A Range row stores its value rounded to these digits, and `0`
-    /// stores a [`FieldValue::Int`].
+    /// stores a [`FieldValue::Int`]. A row with an [`arrow_step`](Self::arrow_step) keeps exact endpoints, including
+    /// fractional endpoints when `places` is zero.
     #[must_use]
     pub fn decimals(mut self, places: u32) -> Self {
         match &mut self.kind {
             ParamKind::OptionalNumber { decimals, .. } => *decimals = places,
             ParamKind::Range { .. } => self.options.get_or_insert_default().range_decimals = Some(places),
             _ => {}
+        }
+        self
+    }
+
+    /// Cuts a range row's displayed decimals toward zero, leaving stored defaults, steps and typed-value rules unchanged.
+    #[must_use]
+    pub fn truncated_range_display(mut self, places: usize) -> Self {
+        if matches!(self.kind, ParamKind::Range { .. }) {
+            self.options.get_or_insert_default().truncated_range_display = Some(places.min(12));
         }
         self
     }
@@ -1586,7 +1668,33 @@ impl Param {
     #[must_use]
     pub fn step(mut self, step: f64) -> Self {
         if matches!(self.kind, ParamKind::Range { .. }) && step.is_finite() && step > 0.0 {
-            self.options.get_or_insert_default().range_step = Some(step);
+            let options = self.options.get_or_insert_default();
+            options.range_step = Some(step);
+            options.arrow_step = false;
+        }
+        self
+    }
+
+    /// The step of a [`ParamKind::Range`] row's arrow keys, wheel and scrub, as [`step`](Param::step), without snapping
+    /// typed values to it: a typed value keeps the row's [`decimals`](Param::decimals), or the step's when the row sets
+    /// none, and the field shows them; on a [`length`](Param::length) row a typed value is converted to the stored unit
+    /// and rounded to the row's decimals when it sets them. A row that keeps three decimals with an arrow step of 0.1
+    /// takes a typed 35.264 as it is, and Up moves it to the next tenth, 35.3, then on by 0.1. The field's wheel and
+    /// scrub add to the current value, keeping exact endpoints and rounding interior values when the row sets decimals.
+    /// On a slider row Alt with an arrow key moves by a tenth of the step where the field shows it.
+    /// On a [`popup_slider`](Param::popup_slider) row Alt with an arrow key opens
+    /// or closes the slider. Alt with the wheel uses a tenth of the step, rounded to any decimals the row sets.
+    /// The slider's track still uses the step grid. Typed values commit when the field does, as they do on a row with
+    /// a step. An arrow step replaces a step that [`step`](Param::step) set,
+    /// and a later `step` replaces it. A step that is not finite and positive leaves the row as it was; other kinds are
+    /// unchanged. If the arrow step is smaller than the value of the row's last stored decimal place, the row uses
+    /// that decimal place as the step.
+    #[must_use]
+    pub fn arrow_step(mut self, step: f64) -> Self {
+        if matches!(self.kind, ParamKind::Range { .. }) && step.is_finite() && step > 0.0 {
+            let options = self.options.get_or_insert_default();
+            options.range_step = Some(step);
+            options.arrow_step = true;
         }
         self
     }
@@ -1598,11 +1706,30 @@ impl Param {
         self
     }
 
+    /// On a [`popup_slider`](Param::popup_slider) row, Up and Down pressed over typed, uncommitted text step from the
+    /// typed number (from blank for an empty field, from the applied value for text that is no number), and the whole
+    /// text is selected after each step, as `NumberField::step_from_typed`; other rows are unchanged.
+    #[must_use]
+    pub fn step_from_typed(mut self) -> Self {
+        self.options.get_or_insert_default().step_from_typed = true;
+        self
+    }
+
     /// A Random button after the field of a [`ParamKind::Int`] row (a seed): it sets a random value within the row's
     /// bounds (an open side is `0` or `i32::MAX`); other kinds are unchanged.
     #[must_use]
     pub fn randomize(mut self) -> Self {
         self.options.get_or_insert_default().randomize = true;
+        self
+    }
+
+    /// The value a [`ParamKind::Int`] row takes when its text is emptied and the field is left, as a field whose empty
+    /// text counts as a number does (a starting serial number whose empty field is 0). A value past the row's range
+    /// is held to it, as a typed value is. Without it an emptied field keeps the row's value. Other kinds are
+    /// unchanged.
+    #[must_use]
+    pub fn empty_value(mut self, value: i64) -> Self {
+        self.options.get_or_insert_default().empty_value = Some(value);
         self
     }
 
@@ -1835,10 +1962,37 @@ impl Param {
     /// The value the row opens with: its kind's default, stored by the same rule as an edit (a Range row's
     /// [`decimals`](Param::decimals)).
     pub(crate) fn default_value(&self) -> Option<FieldValue> {
-        match (&self.kind, self.option().range_decimals) {
-            (ParamKind::Range { default, .. }, Some(places)) => Some(rounded(*default, Some(places))),
+        match self.kind {
+            ParamKind::Range { default, .. } => Some(self.range_value(default)),
             _ => self.kind.default_value(),
         }
+    }
+
+    /// Store a Range value at the row's decimals, keeping arrow-step rows within their exact stored bounds.
+    pub(crate) fn range_value(&self, value: f64) -> FieldValue {
+        let places = self.options.as_deref().and_then(RowOptions::range_places);
+        let bounds = match self.kind {
+            ParamKind::Range { min, max, .. } if self.options.as_deref().is_some_and(|option| option.arrow_step) => {
+                let (low, high) = (min.min(max), min.max(max));
+                (low <= high).then_some((low, high))
+            }
+            _ => None,
+        };
+        let bound = |value: f64| bounds.map_or(value, |(low, high)| value.clamp(low, high));
+        let value = bound(value);
+        let at_endpoint = bounds.is_some_and(|(low, high)| value == low || value == high);
+        let value = places.filter(|_| !at_endpoint).map_or(value, |places| {
+            let scale = 10f64.powi(places as i32);
+            bound((value * scale).round() / scale)
+        });
+        if places == Some(0) {
+            let whole = value as i64;
+            let at_endpoint = bounds.is_some_and(|(low, high)| value == low || value == high);
+            if !at_endpoint || whole as f64 == value {
+                return FieldValue::Int(whole);
+            }
+        }
+        FieldValue::Number(value)
     }
 
     /// The row's options, or the defaults.
@@ -1963,10 +2117,13 @@ impl RowOptions {
         self.range_decimals
     }
 
-    /// The step a range row's slider and field use: the one [`Param::step`] set, else the one its decimals imply, or
-    /// `None` for the controls' own.
+    /// The step a range row's slider and field use: the one [`Param::step`] or [`Param::arrow_step`] set (an arrow step
+    /// no finer than the row's last decimal), else the one its decimals imply, or `None` for the controls' own.
     pub(crate) fn range_step(&self) -> Option<f64> {
-        self.range_step.or_else(|| self.range_decimals.map(|places| 10f64.powi(-(places as i32))))
+        match (self.arrow_step, self.range_step, self.range_decimals) {
+            (true, Some(step), Some(places)) => Some(step.max(10f64.powf(-f64::from(places)))),
+            _ => self.range_step.or_else(|| self.range_decimals.map(|places| 10f64.powi(-(places as i32)))),
+        }
     }
 
     pub(crate) fn numeric_only(&self) -> bool {
@@ -1984,6 +2141,11 @@ impl RowOptions {
     /// Whether an int row has a Random button.
     pub(crate) fn randomize(&self) -> bool {
         self.randomize
+    }
+
+    /// The value an int row takes when its text is emptied ([`Param::empty_value`]).
+    pub(crate) fn empty_value(&self) -> Option<i64> {
+        self.empty_value
     }
 
     /// Whether a colour row has an eyedropper toggle.
@@ -2066,6 +2228,11 @@ impl RowOptions {
         self.searchable
     }
 
+    /// The pictures of a choice row's options, if it has them.
+    pub(crate) fn option_pictures(&self) -> Option<&OptionPictures> {
+        self.option_pictures.as_ref()
+    }
+
     /// Whether a choice row's open list shows every option.
     pub(crate) fn lists_every_option(&self) -> bool {
         self.lists_every_option
@@ -2106,18 +2273,6 @@ impl UnitChoices {
     /// The index of the unit chosen when nothing is stored.
     pub(crate) fn initial(&self) -> usize {
         self.initial
-    }
-}
-
-/// `value` rounded to `places` digits (`None`: as is); no digits stores an integer.
-pub(crate) fn rounded(value: f64, places: Option<u32>) -> FieldValue {
-    match places {
-        None => FieldValue::Number(value),
-        Some(0) => FieldValue::Int(value.round() as i64),
-        Some(n) => {
-            let scale = 10f64.powi(n as i32);
-            FieldValue::Number((value * scale).round() / scale)
-        }
     }
 }
 

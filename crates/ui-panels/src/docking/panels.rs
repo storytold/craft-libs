@@ -12,8 +12,9 @@ use egui::{Context, Id, Pos2, Ui};
 use std::hash::Hash;
 
 /// What a dock reads of the host's panels: each panel's spec and permissions. The host keeps an implementation in a
-/// [`Tracked`] and gives the dock a reference to it; the dock reads it only when the `Tracked`'s revision or the
-/// workspace changed, and keeps what it read otherwise. A host changes a label or a limit by editing its spec model,
+/// [`Tracked`] and gives the dock a reference to it; the dock reads it only when the `Tracked`'s revision, the
+/// workspace, the lock or a least width it measured ([`PanelSpec::least_width_from_content`]) changed, and keeps what
+/// it read otherwise. A host changes a label or a limit by editing its spec model,
 /// which moves the revision. The model is plain data, so nothing it answers can change without that edit; a spec
 /// needs no style either (a tool rail's grid is [`DockGrid::rail`](super::DockGrid::rail), which the dock sizes).
 pub trait PanelSpecs<P>: PlainData {
@@ -166,8 +167,12 @@ pub trait DockPanels<P> {
         Vec::new()
     }
 
-    /// Whether the dock includes a command in this panel's menu. A host that supplies its own
-    /// equivalent row can suppress the dock's row for that panel.
+    /// Whether the dock includes the row of `command` in `panel`'s menu (the default includes every row the dock's
+    /// config shows). It is asked for each of the dock's rows: Float, Dock Panel, Move Panel To (`MovePanelTo`),
+    /// Close, Close Tab Group, Minimize, Move Group Up and Down, Float Tab Group, Close Other Panels in Group and
+    /// Maximize Frame (`ToggleMaximize`), and for Close and Close Tab Group in a collapsed column's icon menu. A host
+    /// that supplies its own equivalent row can suppress the dock's row for that panel, and a panel whose menu ends
+    /// with only its closing rows answers `true` for `ClosePanel` and `CloseGroup` alone.
     fn show_dock_menu_command(&self, _panel: &P, _command: super::DockCommands) -> bool {
         true
     }

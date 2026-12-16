@@ -92,6 +92,32 @@ fn help_search_ignores_accents_and_matches_the_english_label_and_the_path() {
     }
 }
 
+/// craft-libs #9046: an entry's label is the text its menu row shows, not menu markup, so a help result paints and
+/// names an `&` in it as written and takes no letter from it. Read as markup, the `&` was dropped and marked the
+/// letter after it.
+#[trial]
+fn a_help_result_shows_the_ampersand_of_its_entrys_label() {
+    let mut fixture = Fixture::new(|ui| {
+        let titles = vec![MenuTitle::new("&Help", |ui| {
+            MenuItem::new("&About").show(ui);
+        })];
+        let help = || vec![HelpEntry::new(EditCommands::Cut, "R&D Notes").with_path(["Edit"])];
+        MenuBar::new("Main menu", titles).help(MenuHelp::new(0, &help)).show(ui);
+    });
+    fixture.os(Os::Linux);
+    fixture.settle();
+    let help = fixture.by_label("Help").expect("the Help title");
+    fixture.click(&help);
+    fixture.settle();
+    let search = fixture.by_label("Search menus").expect("the search field");
+    fixture.click(&search);
+    fixture.type_text("notes");
+    fixture.settle();
+    assert!(fixture.texts().iter().any(|run| run.text == "R&D Notes"), "the result paints its `&`: {:?}", fixture.texts());
+    let notes = fixture.by_label("R&D Notes").expect("the result is named with its `&`");
+    assert_ne!(fixture.tree().access_key_of(notes.node), Some('D'), "the `&` marks no letter");
+}
+
 /// A keyed title's key names that title's node: a click on it opens its own menu.
 #[trial]
 fn a_keyed_title_names_the_title_that_opens_its_menu() {
@@ -116,6 +142,37 @@ fn a_keyed_title_names_the_title_that_opens_its_menu() {
     fixture.click_at(edit.center());
     fixture.settle();
     assert!(fixture.by_label("Cut").is_some() && fixture.by_label("New").is_none(), "the keyed title opened its own menu");
+}
+
+/// A move from the menu body directly onto another title switches on that very frame.
+#[trial]
+fn a_pointer_moves_from_an_open_menu_to_another_title_in_one_event() {
+    use craft_ui::testing::pointer;
+
+    let mut rig = rig(Direction::Ltr);
+    rig.fixture.os(Os::Windows).settle();
+    let file = rig.fixture.by_label("File").expect("the File title");
+    let edit = rig.fixture.by_label("Edit").expect("the Edit title");
+    rig.fixture.click(&file);
+    rig.fixture.settle();
+    let save = rig.fixture.by_label("Save").expect("the File menu's Save row");
+    rig.fixture.frame(vec![pointer::moved(save.center())]).settle();
+    assert!(rig.open("Save") && !rig.open("Cut"), "the pointer in File leaves File open");
+    rig.fixture.frame(vec![pointer::moved(edit.center())]);
+    assert!(rig.open("Cut") && !rig.open("Save"), "one move onto Edit switches from File to Edit");
+}
+
+/// A pointer left on Edit does not steal a menu opened with the keyboard.
+#[trial]
+fn a_stationary_pointer_does_not_switch_a_menu_opened_from_the_keyboard() {
+    use craft_ui::testing::pointer;
+
+    let mut rig = rig(Direction::Ltr);
+    rig.fixture.os(Os::Windows).settle();
+    let edit = rig.fixture.by_label("Edit").expect("the Edit title");
+    rig.fixture.frame(vec![pointer::moved(edit.center())]).settle();
+    rig.fixture.key(Key::F, Modifiers::ALT).settle();
+    assert!(rig.open("Save") && !rig.open("Cut"), "Alt+F leaves File open while the pointer rests on Edit");
 }
 
 /// A menu a title click opened takes the letter a row marks: the row runs and the run closes the menu.
@@ -180,9 +237,59 @@ fn the_output_reports_the_width_every_title_takes_in_any_room() {
     assert!(narrow_titles < narrow, "a narrow bar draws titles {narrow_titles} narrower than its natural width {narrow}");
 }
 
+/// Alt draws a title's mnemonic as a separately styled text span. That span must fit in the same measured title
+/// width; otherwise a title that exactly fits with Alt up is elided while its access key is shown.
+#[trial]
+fn alt_mnemonics_do_not_elide_a_boundary_fit_title_or_change_overflow() {
+    let width = Rc::new(Cell::new(800.0));
+    let width_seen = Rc::clone(&width);
+    let natural = Rc::new(Cell::new(0.0));
+    let natural_seen = Rc::clone(&natural);
+    let button = Rc::new(Cell::new(None));
+    let button_seen = Rc::clone(&button);
+    let mut fixture = Fixture::new(move |ui| {
+        let top = ui.max_rect().left_top();
+        ui.add_space(60.0);
+        button_seen.set(Some(craft_ui::buttons::Button::new("Layer").show(ui).response.id));
+        let titles = vec![MenuTitle::new("File", |_| {}), MenuTitle::new("Type", |_| {}).mnemonic('y'), MenuTitle::new("Window", |_| {})];
+        let output = MenuBar::new("Main menu", titles).show_at(ui, egui::Rect::from_min_size(top, egui::vec2(width_seen.get(), 24.0)));
+        natural_seen.set(output.natural);
+    });
+    fixture.os(Os::Linux);
+    fixture.room(egui::vec2(800.0, 180.0)).settle();
+
+    let all_titles_width = natural.get();
+    width.set(all_titles_width);
+    fixture.frame(Vec::new()).settle();
+    let shown_whole = |fixture: &Fixture| fixture.texts().iter().any(|text| text.text == "Type" && !text.elided);
+    assert!(shown_whole(&fixture), "the title fits at its measured natural width without Alt");
+
+    // The bar gives the keyboard back to the widget that had it before the lone Alt.
+    focus_layer(&mut fixture, button.get().expect("the button ran"));
+    fixture.hold(Modifiers::ALT).settle();
+    assert!(shown_whole(&fixture), "the underlined mnemonic does not make the boundary-fit title elide");
+    assert!(underlines_text(&fixture.frame_shapes()), "Alt still underlines the mnemonic");
+    assert_eq!(fixture.by_label("Type").and_then(|node| fixture.tree().access_key_of(node.node)), Some('Y'));
+    assert!((natural.get() - all_titles_width).abs() < 0.5, "Alt does not change the natural title widths");
+
+    fixture.hold(Modifiers::NONE).settle();
+    assert!(shown_whole(&fixture), "releasing Alt keeps the title whole");
+    assert!(underlines_text(&fixture.frame_shapes()), "the lone Alt focuses the bar, so its mnemonic stays underlined");
+    leave_bar(&mut fixture);
+    assert!(!underlines_text(&fixture.frame_shapes()), "leaving the focused bar removes the mnemonic underline");
+
+    width.set(all_titles_width * 0.55);
+    fixture.frame(Vec::new()).settle();
+    assert!(fixture.by_label("Type").is_none(), "a title that no longer fits moves to the overflow menu");
+    assert!(fixture.by_label("…").is_some() || fixture.by_label("Menu").is_some(), "the bar shows its overflow menu");
+    fixture.hold(Modifiers::ALT).settle();
+    assert!(fixture.by_label("Type").is_none(), "Alt does not pull an overflowing title back into the bar");
+    assert!(fixture.by_label("…").is_some() || fixture.by_label("Menu").is_some(), "overflow remains visible while Alt is held");
+}
+
 /// The pass a pointer move over a menu's rows runs paints the row under the pointer as the active row and no other,
-/// moving down or up, at 1x and at a fractional scale. The two frames egui runs after any frame with input change
-/// nothing, and then the menu asks for none.
+/// entering the window or moving down or up, at 1x and at a fractional scale. The two frames egui runs after any
+/// frame with input change nothing, and then the menu asks for none.
 #[trial]
 fn a_pointer_move_over_menu_rows_lights_the_row_under_it_in_that_frame() {
     use craft_behavior::MotionMode;
@@ -216,6 +323,7 @@ fn a_pointer_move_over_menu_rows_lights_the_row_under_it_in_that_frame() {
         fixture.settle();
         let shown: Vec<(String, egui::Pos2)> =
             names.iter().map(|name| (name.clone(), fixture.by_label(name).expect("the File menu shows every row").center())).collect();
+        fixture.frame(vec![pointer::gone()]);
         let downward = shown.iter();
         let upward = shown.iter().rev().skip(1);
         for (name, center) in downward.chain(upward) {
@@ -230,6 +338,70 @@ fn a_pointer_move_over_menu_rows_lights_the_row_under_it_in_that_frame() {
                 assert_eq!(lit.borrow().get(name), Some(&true), "at {scale}x {name} stays lit with the pointer at rest");
             }
             assert!(!fixture.repaint_requested(), "at {scale}x a pointer at rest on {name} asks for no frame");
+        }
+    }
+}
+
+/// Repeated moves cannot replace keyboard selection, even in the key's frame. Entry at the old position and
+/// genuine movement still take over, while movement onto a disabled row leaves the selection alone.
+#[trial]
+fn repeated_pointer_positions_preserve_the_keyboard_menu_row() {
+    use craft_behavior::MotionMode;
+    use craft_ui::contract::Props as _;
+    use craft_ui::runtime::env::Scale;
+    use craft_ui::testing::pointer;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    for scale in [1.0, 1.5] {
+        for same_frame in [false, true] {
+            let lit = Rc::new(RefCell::new(HashMap::new()));
+            let seen = lit.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let seen = seen.clone();
+                MenuBar::new(
+                    "Main menu",
+                    vec![MenuTitle::new("&File", move |ui| {
+                        for (name, enabled) in [("Alpha", true), ("Bravo", true), ("Disabled", false)] {
+                            let row = MenuItem::new(name).enabled(enabled).show(ui);
+                            seen.borrow_mut().insert(name, (row.active, row.response.id));
+                        }
+                    })],
+                )
+                .show(ui);
+            });
+            fixture.os(Os::Linux);
+            fixture.scale(Scale::new(scale)).motion(MotionMode::Off).settle();
+            let file = fixture.by_label("File").expect("the File title");
+            fixture.click(&file);
+            fixture.settle();
+            let alpha = fixture.by_label("Alpha").expect("Alpha").center();
+            let bravo = fixture.by_label("Bravo").expect("Bravo").center();
+            let disabled = fixture.by_label("Disabled").expect("Disabled").center();
+            let active = || {
+                let rows = lit.borrow();
+                rows.iter().filter(|(_, (on, _))| *on).map(|(name, _)| *name).collect::<Vec<_>>()
+            };
+            fixture.frame(vec![pointer::moved(alpha)]);
+            assert_eq!(active(), ["Alpha"]);
+            let down = egui::Event::Key { key: Key::ArrowDown, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+            let mut events = Vec::new();
+            if same_frame {
+                events.push(down);
+            } else {
+                fixture.frame(vec![down]);
+            }
+            events.push(pointer::moved(alpha));
+            fixture.frame(events);
+            assert_eq!(active(), ["Bravo"], "a repeated position preserves the keyboard row at {scale}x, same frame {same_frame}");
+            assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(lit.borrow()["Bravo"].1), "keyboard focus follows the row");
+            fixture.frame(Vec::new());
+            assert_eq!(active(), ["Bravo"], "idle input preserves the row");
+            fixture.frame(vec![pointer::gone(), pointer::moved(alpha)]);
+            assert_eq!(active(), ["Alpha"], "entry at the old position takes over");
+            fixture.frame(vec![pointer::moved(bravo)]);
+            assert_eq!(active(), ["Bravo"], "a changed position takes over");
+            fixture.frame(vec![pointer::moved(disabled)]);
+            assert_eq!(active(), ["Bravo"], "a disabled row cannot take over");
         }
     }
 }

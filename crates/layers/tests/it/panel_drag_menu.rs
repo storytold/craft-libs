@@ -7,7 +7,7 @@ use craft_behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor, SelectionCh
 use craft_layers::testing;
 use craft_layers::ui::mock::FakeLayers;
 use craft_layers::ui::panel::{
-    LayerDrop, LayerPosition, LayerSelect, LayersDrag, LayersEvent, LayersFooterButton, LayersPanel, MaskMove, MenuTarget,
+    LayerDrop, LayerMove, LayerPosition, LayerSelect, LayersDrag, LayersEvent, LayersFooterButton, LayersPanel, MaskMove, MenuTarget,
 };
 use craft_layers::ui::tree::{LayerPart, LayerRowKey, LayerTree as _};
 use craft_theme::LabelColor;
@@ -88,6 +88,28 @@ fn drag_to(fixture: &mut Fixture, from: Pos2, to: Pos2) {
 fn drag_onto(fixture: &mut Fixture, from: Pos2, onto: &str) {
     let to = node(fixture, onto).center();
     drag_to(fixture, from, to);
+}
+
+/// Dragging a layer or group by its main thumbnail reorders the row as dragging its label does.
+#[trial]
+fn layer_and_group_thumbnails_drag_their_rows() {
+    for (id, target_id) in [(1, 8), (MASKED, 8), (8, 5)] {
+        let (mut fixture, seen, _) = rig();
+        let from = thumb(&fixture, id, LayerPart::Pixels);
+        let target = node(&fixture, &FakeLayers::sample().info(&target_id).name).rect;
+        let to = Pos2::new(target.center().x, target.top() + target.height() * 0.2);
+        drag_to(&mut fixture, from, to);
+
+        let moves: Vec<_> = seen
+            .borrow_mut()
+            .drain(..)
+            .filter_map(|event| match event {
+                LayersEvent::Drop(EditEvent::Set { after: LayerDrop::Layers(mv), .. }) => Some(mv),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(moves, [LayerMove::new(vec![id], target_id, LayerPosition::Before, false)]);
+    }
 }
 
 /// The host payload drops among the events reported since the last call: the layer, the place and the copy flag.
@@ -297,6 +319,62 @@ fn a_right_click_below_the_rows_opens_the_menu_of_the_empty_space() {
     right_click(&mut fixture, Pos2::new(last.center().x, last.bottom() + 20.0));
     assert_eq!(asked.borrow().last(), Some(&MenuTarget::new(None)), "the host's menu is asked for the empty space");
     assert!(!seen.borrow().iter().any(|event| matches!(event, LayersEvent::Select(_))), "the selection is left alone");
+}
+
+/// A right-click that moves before its release asks for no row's menu; the menu it still opens never acts on the row
+/// right-clicked before (photocraft#23501: a moved right-click on a layer opened its group's menu, whose Label Color
+/// coloured the group).
+#[trial]
+fn a_moved_right_click_never_opens_the_previous_rows_menu() {
+    let (mut fixture, seen, asked) = rig();
+    let group = node(&fixture, "Group 1").center();
+    right_click(&mut fixture, group);
+    assert_eq!(asked.borrow().last().and_then(|target| target.row.clone()), Some(LayerRowKey::Layer(1)), "the group's menu opened");
+    fixture.key(egui::Key::Escape, Modifiers::NONE).settle();
+    assert!(fixture.by_label("Rename Layer…").is_none(), "Escape closed the group's menu");
+    seen.borrow_mut().clear();
+
+    let title = node(&fixture, "Title").center();
+    let moved = title + Vec2::new(12.0, 0.0);
+    fixture.frame(vec![pointer::moved(title)]);
+    fixture.frame(vec![pointer::secondary(title, true)]);
+    fixture.frame(vec![pointer::moved(moved)]);
+    fixture.frame(vec![pointer::secondary(moved, false)]);
+    fixture.idle(3);
+    // Whatever menu the release opened, its colour must not reach the group.
+    if let Some(submenu) = fixture.by_label("Label Color") {
+        fixture.click(&submenu).idle(3);
+        let red = node(&fixture, "Red");
+        fixture.click(&red).idle(2);
+    }
+    assert!(
+        !seen.borrow().iter().any(|event| matches!(event, LayersEvent::LabelColor { rows, .. } if rows.contains(&1))),
+        "no colour reaches the group"
+    );
+}
+
+/// A right-click on another row while a row's menu is open opens that row's menu: the close of the menu it replaces
+/// doesn't drop the new row's target.
+#[trial]
+fn a_right_click_on_another_row_with_a_menu_open_opens_that_rows_menu() {
+    let (mut fixture, seen, _) = rig();
+    let group = node(&fixture, "Group 1").center();
+    right_click(&mut fixture, group);
+    let title = node(&fixture, "Title").center();
+    right_click(&mut fixture, title);
+    let submenu = node(&fixture, "Label Color");
+    fixture.click(&submenu).idle(3);
+    let red = node(&fixture, "Red");
+    fixture.click(&red).idle(2);
+    let picked: Vec<Vec<u32>> = seen
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            LayersEvent::LabelColor { rows, .. } => Some(rows.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(picked, [vec![4]], "the colour reaches the row right-clicked last");
 }
 
 /// The `fx` badge drags every effect of its layer onto another layer, Alt copies; a click on it selects the row.

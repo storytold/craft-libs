@@ -21,7 +21,7 @@ use crate::runtime::overlay::CloseReason;
 use crate::style::{ComponentStyle, StyleColor, StyleCx, SurfaceKind, UiTokens};
 use craft_behavior::kurbo::Point;
 use craft_behavior::overlay::{Align, PlaceRequest, Side};
-use craft_behavior::{EditEvent, GesturePhase, IconId, Metrics, Mixed, Sense};
+use craft_behavior::{EditEvent, GesturePhase, IconId, Metrics, Mixed, Proposal, Sense};
 use craft_theme::{Stateful, States};
 use egui::{Pos2, Rect, Response, Ui, Vec2};
 use std::sync::Arc;
@@ -284,7 +284,7 @@ impl MoreMenu {
 fn offered(row: &PanelRow) -> bool {
     match row {
         PanelRow::Item(_) => false,
-        PanelRow::Submenu(_, rows) => rows.iter().all(offered),
+        PanelRow::Submenu(_, rows) | PanelRow::SubmenuEnabled(_, _, rows) => rows.iter().all(offered),
         _ => true,
     }
 }
@@ -365,7 +365,7 @@ impl<'a> TaskBar<'a> {
         self
     }
 
-    /// Shows the bar inside `area`; `body` fills its members.
+    /// Shows the bar inside `area` when its wrapped rows fit; `body` fills its members.
     pub fn show<R>(self, ui: &mut Ui, area: Rect, mut body: impl FnMut(&mut Ui, &mut TaskBarCx<'_>) -> R) -> Inner<TaskBarOutput, R> {
         let TaskBar {
             label,
@@ -416,47 +416,48 @@ impl<'a> TaskBar<'a> {
                 room.then(|| Hung { rect: edge_rect(area, env.tokens.space.pad.regular), side, align: edge_align, clear: None })
             }
         };
-        let shows = hung.is_some();
         let held = match place.reborrow().get() {
             Some(Mixed::Same(held)) => held,
             _ => TaskBarPlace::default(),
         };
+        let mut menu = MoreMenu { words: Arc::clone(&words), offered: movable && more_menu, pinned: held.pinned, rows, placed: false, pick: None };
+        // Only the task bar moves, so only it starts with the grip.
+        let grip = movable.then(|| words.task_bar_move.clone());
+        let bar = || {
+            // The bar is the one surface: the grip is its first member, on the members' line inside its padding.
+            let bar = Bar::new(Label::Empty, BarKind::Tool).surface(SurfaceKind::Floating).wrap();
+            // A compact bar takes a popup's smaller corners and lighter shadow, as production's small frame.
+            let bar = if compact { bar.compact().surface(SurfaceKind::Popup) } else { bar };
+            match member_gap {
+                Some(gap) => bar.gap(gap),
+                None => bar,
+            }
+            .edge(edge)
+        };
+        let mut members = |ui: &mut Ui, moving| {
+            match (&grip, grip_look) {
+                (Some(grip), TaskBarGrip::Bar) => {
+                    let _ = GripBar { common: Common::new(), moving }.label(grip.clone()).show(ui);
+                }
+                (Some(grip), _) => {
+                    let _ = Icon::new(IconSpec::svg(IconId::new("grip"))).label(grip.clone()).show(ui);
+                }
+                (None, _) => {}
+            }
+            menu.placed = false;
+            let inner = body(ui, &mut TaskBarCx { menu: &mut menu });
+            menu.place(ui);
+            inner
+        };
+        // Placement can move an oversized bar but can't keep its rows clear of the canvas scrollbars.
+        let hung = hung.filter(|_| bar().measure_in(ui, Proposal::Width(area.width()), |ui, _| members(ui, false)).y <= area.height());
         let rtl = env.layer_direction().is_rtl();
         let overlay = match kind {
             TaskBarKind::Selection => selection_overlay(hung.as_ref(), area, dismiss),
             TaskBarKind::Task | TaskBarKind::Fixed => layer_overlay(&held, hung.as_ref(), area, movable),
         };
-        let layer = TaskBarLayer::new(label, overlay, shows, kind);
-        let mut menu = MoreMenu { words: Arc::clone(&words), offered: movable && more_menu, pinned: held.pinned, rows, placed: false, pick: None };
-        // Only the task bar moves, so only it starts with the grip.
-        let grip = movable.then(|| words.task_bar_move.clone());
-        let mut shown = layer.show(ui, |ui, layer| {
-            let moving = layer.moving();
-            // The bar is the one surface: the grip is its first member, on the members' line inside its padding.
-            let bar = Bar::new(Label::Empty, BarKind::Tool).surface(SurfaceKind::Floating).wrap();
-            // A compact bar takes a popup's smaller corners and lighter shadow, as production's small frame.
-            let bar = if compact { bar.compact().surface(SurfaceKind::Popup) } else { bar };
-            let bar = match member_gap {
-                Some(gap) => bar.gap(gap),
-                None => bar,
-            }
-            .edge(edge);
-            bar.show(ui, |ui, _| {
-                match (&grip, grip_look) {
-                    (Some(grip), TaskBarGrip::Bar) => {
-                        let _ = GripBar { common: Common::new(), moving }.label(grip.clone()).show(ui);
-                    }
-                    (Some(grip), _) => {
-                        let _ = Icon::new(IconSpec::svg(IconId::new("grip"))).label(grip.clone()).show(ui);
-                    }
-                    (None, _) => {}
-                }
-                menu.placed = false;
-                let inner = body(ui, &mut TaskBarCx { menu: &mut menu });
-                menu.place(ui);
-                inner
-            })
-        });
+        let layer = TaskBarLayer::new(label, overlay, hung.is_some(), kind);
+        let mut shown = layer.show(ui, |ui, layer| bar().show(ui, |ui, _| members(ui, layer.moving())));
         let rect = shown.output.response.rect;
         let pick = menu.pick;
         if let Some(hung) = hung.as_ref().filter(|_| movable) {

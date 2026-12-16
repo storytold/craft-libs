@@ -170,9 +170,20 @@ impl<'a> Dialog<'a> {
     /// Changes the layer the dialog shows in, for the settings without a setter of their own: the size a resizable
     /// dialog has until the user resizes it (`Overlay::size`) and the least it may be resized to (`Overlay::min_size`).
     #[must_use]
-    pub fn overlay(mut self, change: impl FnOnce(Overlay) -> Overlay) -> Self {
+    pub fn overlay(self, change: impl FnOnce(Overlay) -> Overlay) -> Self {
         let footer = self.props.footer.is_some();
-        let change = |overlay| escape_rule(change(overlay), footer);
+        self.map_overlay(|overlay| escape_rule(change(overlay), footer))
+    }
+
+    /// Leaves this dialog open when it owns Escape.
+    pub(super) fn ignore_escape(self) -> Self {
+        self.map_overlay(|mut overlay| {
+            overlay.focus = overlay.focus.cancel(CancelRule::Ignore);
+            overlay
+        })
+    }
+
+    fn map_overlay(mut self, change: impl FnOnce(Overlay) -> Overlay) -> Self {
         self.props = match std::mem::take(&mut self.props.mount) {
             Mount::Layer(overlay) => self.props.mount(Mount::Layer(change(overlay))),
             Mount::Viewport { fallback, spec } => self.props.mount(Mount::Viewport { fallback: change(fallback), spec }),
@@ -241,7 +252,9 @@ impl<'a> Dialog<'a> {
         })
     }
 
-    /// Whether edge grips resize the dialog, and the size the user leaves it at is saved.
+    /// Whether edge grips resize the dialog, and the size the user leaves it at is saved. A dialog shown
+    /// in the window as a layer, with no size or position from its caller, opens from its content, up to the share of
+    /// the window's height every dialog is capped at; the user may resize it past that.
     #[must_use]
     pub fn resizable(self, on: bool) -> Self {
         self.overlay(|overlay| if on { overlay.resizable(true).fit(OverlayFit::Resizable) } else { overlay.resizable(false) })

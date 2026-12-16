@@ -1607,3 +1607,30 @@ fn the_lossy_tile_limit_is_enforced() {
     limits.max_lossy_tile_samples = w * h * 3 - 1;
     assert!(matches!(craft_raw::decode_with(&file, &limits), Err(craft_raw::RawError::Corrupt(m)) if m.contains("would exceed")));
 }
+
+/// Set CRAFT_RAW_YI_DNG_DIR to the directory containing the CC0 raw.pixls.us files as
+/// `<id>.dng`. Reference hashes come from independently decoding every padded tile with
+/// signed category-16 payloads, then cropping to the sensor and hashing little-endian u16s.
+#[test]
+fn category_16_dng_corpus() {
+    use sha2::{Digest, Sha256};
+
+    let Some(dir) = std::env::var_os("CRAFT_RAW_YI_DNG_DIR") else { return };
+    for (id, w, h, white, hash) in [
+        (2061, 4000, 3000, 16383.0, "c59c8987a1f3f06c421d8eb2d26e0e0b3979309fabb559713271cdb09835d3dd"),
+        (2599, 3840, 2160, 16383.0, "0db1e193e6fbe2da1ff6b81f28ff083b3820a1142df2aa57283d694aea2586d4"),
+        (3229, 4000, 3000, 65535.0, "a4cd37c6efe11826996b4ce1f66ed27de0f84b1940251dbea9446be2bfcdc25b"),
+    ] {
+        let bytes = std::fs::read(std::path::Path::new(&dir).join(format!("{id}.dng"))).unwrap();
+        let image = decode(&bytes).unwrap();
+        image.validate().unwrap();
+        assert_eq!((image.width, image.height, image.cpp), (w, h, 1));
+        assert_eq!(image.black.mean(), 0.0);
+        assert_eq!(image.white, [white]);
+        let RawData::U16(pixels) = image.data else { panic!("expected integer sensor samples") };
+        assert_eq!(pixels.len(), w * h);
+        assert_eq!(format!("{:x}", Sha256::digest(u16_bytes(&pixels, ByteOrder::Little))), hash, "file {id}");
+        #[cfg(feature = "line-dng")]
+        assert_eq!(super::dng_lines::lines(&bytes).unwrap().data, pixels);
+    }
+}

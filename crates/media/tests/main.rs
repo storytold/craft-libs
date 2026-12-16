@@ -3,6 +3,8 @@
 #[cfg(any(feature = "isobmff", feature = "matroska", feature = "mpegts", feature = "mxf", feature = "ogg"))]
 mod common;
 #[cfg(feature = "isobmff")]
+mod decoded_entry;
+#[cfg(feature = "isobmff")]
 mod fragment_cut;
 #[cfg(feature = "isobmff")]
 mod fuzz;
