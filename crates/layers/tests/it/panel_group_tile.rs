@@ -134,7 +134,9 @@ fn a_group_with_a_picture_keeps_its_frame() {
     fixture.settle();
     let folder = cell(&fixture, &group, LayerPart::Pixels).unwrap_or_else(|| panic!("no group tile"));
     let curves = cell(&fixture, &adjustment, LayerPart::Pixels).unwrap_or_else(|| panic!("no adjustment tile"));
-    // What shows: a stroked rect that reaches past the clip it is painted under is cut away.
+    // What counts as shown: a rect that the clip it is painted under does not wholly contain is dropped, even though
+    // a stroke partly inside its clip would still show in part. Stricter than the screen, so a frame only counts when
+    // it lies inside its clip.
     let shapes: Vec<Shape> = fixture
         .frame_clipped_shapes()
         .into_iter()

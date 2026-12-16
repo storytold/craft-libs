@@ -131,7 +131,7 @@ impl ListRow<'_> {
     }
 
     /// Paints the thumbnails, their frames and the target marks in `ink`; an inked first thumbnail gets `icon_ink`, the
-    /// ink of the row's own icon.
+    /// ink the row's icon is drawn in unless the icon has a colour of its own.
     pub(super) fn paint_thumbs(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed, ink: StyleColor, icon_ink: StyleColor) {
         let style = cx.style;
         let frame = style.sizes.thumb_frame;

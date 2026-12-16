@@ -451,7 +451,8 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
             if !painted {
                 paint_kind_tile(painter, rect, kind, glyph.clone(), ink);
             } else if kind == LayerKind::Group {
-                // The row leaves a group's slot unframed for its glyph; a picture keeps the frame every picture has.
+                // The row leaves a group's slot unframed for its glyph, so a picture gets a frame here instead: on the
+                // picture's own edge, inside the thumbnail's clip, one frame width in from the frame other layers have.
                 paint_slot_frame(painter, rect);
             }
             if let Some(mark) = badge {

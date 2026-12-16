@@ -998,8 +998,9 @@ impl<'a> ListRow<'a> {
         self
     }
 
-    /// Like [`thumb`](Self::thumb), and `paint` also gets the row's icon ink as its row resolves it: the ink of the row's
-    /// own icon, which follows the selection and the row's state. A glyph painted in it reads on the row's fill.
+    /// Like [`thumb`](Self::thumb), and `paint` also gets the row's icon ink as its row resolves it: the ink the row's
+    /// icon is drawn in unless the icon has a colour of its own. It follows the selection and the row's state. A glyph
+    /// painted in it reads on the row's fill.
     #[must_use]
     pub fn thumb_inked(mut self, size: ThumbSize, paint: impl FnOnce(&ContentPainterCx, Rect, StyleColor) + 'a) -> Self {
         self = self.thumb(size, |_, _| {});
