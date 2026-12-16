@@ -17,6 +17,7 @@ use super::model::{CellShape, PresetListStyle, PresetRow, PresetRowMenu};
 use super::source::PresetSource;
 use super::state::{DefaultOpen, PresetState, PresetView};
 use super::words::PresetWords;
+use crate::contract::overlay::{Anchor, Place};
 use crate::contract::{
     Access, Bind, BindMut, BodyCx, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, MemoProps, Outcome, PaintUi, PartsCx,
     Pointer as _, Props as _, Remember as _, Role, SaveKey, Show as _, ShowContainer as _, Tooltip, WordSetCx as _,
@@ -31,13 +32,25 @@ use crate::runtime::memory::StageAccess;
 use crate::runtime::overlay::CloseReason;
 use crate::style::{ComponentStyle, FocusLook, StyleCx, SurfaceLook, UiTokens};
 use crate::tile_grid::TileZoom;
+use craft_behavior::overlay::{Align, Side};
 use craft_behavior::{
     EditEvent, EditEvents, HitLevel, HitPriority, Intent, Metrics, Mixed, NumberCodec, PartKey, PressPhase, Selection, Sense, Value,
 };
 use craft_keymap::Mods;
-use egui::{Pos2, Response, Ui, Vec2};
+use egui::{Pos2, Rect, Response, Ui, Vec2};
 use std::hash::Hash;
 use std::ops::RangeInclusive;
+
+/// The space between the point and the near edge of a picker opened at it (`open_at`).
+const POINT_GAP: f32 = 8.0;
+
+/// Where a picker opened at `at` sits: after the point in reading order, `POINT_GAP` from it, its top at the point's
+/// height, moved up only as far as the window needs. It never covers the point: where the gap would put it over the
+/// point (it took the other side at the window's edge), it stays without the gap.
+fn at_point_place(at: Pos2, rtl: bool) -> Place {
+    let gap = if rtl { -POINT_GAP } else { POINT_GAP };
+    Place::anchored(Anchor::Point(at), Side::End, Align::Start).offset(Vec2::new(gap, 0.0)).clear_of(Rect::from_min_max(at, at))
+}
 
 /// The face under the whole field.
 const FACE: PartKey = PartKey::new("face");
@@ -366,7 +379,8 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
     }
 
     /// Opens the popover at `at`, a point in the parent's layer space, while `open` is true, and shows no field: the
-    /// app opens it (a right-click on the canvas) and every close writes `false`.
+    /// app opens it (a right-click on the canvas) and every close writes `false`. The popover sits just after the point
+    /// in reading order, its top at the point's height, and moves up only as far as the window needs.
     pub fn open_at(mut self, at: Pos2, open: Bind<'a, bool>) -> Self {
         self.opened_at = Some((at, open));
         self
@@ -436,7 +450,10 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             // from the point instead of from the face.
             let mut open = session.open;
             let (popover, face_edit, edit_requested) = match opened_at.as_mut() {
-                Some((at, bind)) => (Popover::new(label.clone(), bind.reborrowed()).at_point(*at), None, false),
+                Some((at, bind)) => {
+                    let place = at_point_place(*at, Env::of(ui).layer_direction().is_rtl());
+                    (Popover::new(label.clone(), bind.reborrowed()).overlay(|overlay| overlay.place(place)), None, false)
+                }
                 None => {
                     let kept = source.rows(ui.ctx(), &Env::of(ui));
                     let face = PickerFace {

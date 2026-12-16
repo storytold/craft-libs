@@ -243,7 +243,12 @@ fn opened_rig(at_point: bool, remember: bool) -> (Fixture, Rc<RefCell<Opened>>) 
 }
 
 fn opened_rig_with_options(at_point: bool, remember: bool, compact: bool, close_on_enter: bool) -> (Fixture, Rc<RefCell<Opened>>) {
-    let at = at_point.then_some(POINT);
+    opened_rig_from(at_point.then_some(POINT), remember, compact, close_on_enter)
+}
+
+/// As [`opened_rig_with_options`], with the point the app opens the picker at (`None` shows the field).
+fn opened_rig_from(at: Option<Pos2>, remember: bool, compact: bool, close_on_enter: bool) -> (Fixture, Rc<RefCell<Opened>>) {
+    let at_point = at.is_some();
     let host = Rc::new(RefCell::new(Opened {
         current: Some(HARD),
         state: BrushPickerState::new(),
@@ -305,6 +310,23 @@ fn the_app_opens_the_picker_at_a_point_without_its_field() {
     fixture.idle(3);
     assert!(!host.borrow().open, "Escape writes the closed state back");
     assert!(fixture.by_role(Role::DIALOG).is_empty(), "the popover is gone");
+}
+
+/// The picker opened at a point sits just right of it, its top at the point's height; low in the window it moves up
+/// only as far as it needs to stay inside, and the point stays beside it, not under it.
+#[trial]
+fn the_picker_opened_at_a_point_sits_right_of_it_and_moves_up_only_as_needed() {
+    let (fixture, _host) = opened_rig_from(Some(POINT), false, false, false);
+    let rect = popover(&fixture);
+    assert!((rect.min.x - (POINT.x + 8.0)).abs() < 1.0, "its left edge is 8 px right of the point: {rect:?}");
+    assert!((rect.min.y - POINT.y).abs() < 1.0, "its top is at the point's height when it fits: {rect:?}");
+    let low = Pos2::new(160.0, 600.0);
+    let (fixture, _host) = opened_rig_from(Some(low), false, false, false);
+    let rect = popover(&fixture);
+    assert!((rect.min.x - (low.x + 8.0)).abs() < 1.0, "its left edge is 8 px right of the point: {rect:?}");
+    assert!(rect.max.y <= 760.0 + 1.0, "its bottom stays inside the window: {rect:?}");
+    assert!(rect.min.y <= low.y && rect.max.y >= low.y, "it moved up, not above the point: {rect:?}");
+    assert!(!rect.contains(low), "the point stays beside it: {rect:?}");
 }
 
 /// A resized popover keeps only its size: each opening places it from its field or point at that size. Its grips
