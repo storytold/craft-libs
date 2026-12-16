@@ -36,6 +36,8 @@ struct Model {
     over: Option<(f64, f64)>,
     /// A third clip, without a line, listed after the second, over this time.
     next: Option<(f64, f64)>,
+    /// What the host says about how much time a key may cover before the keys hide; `None`: it says nothing.
+    key_cover: Option<Option<f32>>,
 }
 
 impl Model {
@@ -102,7 +104,13 @@ impl TimelineModel for Model {
     }
 
     fn clip_line(&self, clip: ClipId) -> Option<ValueLineInfo<'_>> {
-        (clip == ALPHA && !self.on_track).then(|| ValueLineInfo::new(&self.points, &self.keys, "timeline.clip.1.volume").name("Volume"))
+        (clip == ALPHA && !self.on_track).then(|| {
+            let line = ValueLineInfo::new(&self.points, &self.keys, "timeline.clip.1.volume").name("Volume");
+            match self.key_cover {
+                Some(cover) => line.keys_hide_past(cover),
+                None => line,
+            }
+        })
     }
 
     fn track_line(&self, track: TrackId) -> Option<ValueLineInfo<'_>> {
@@ -132,6 +140,7 @@ fn panel_at(view: TimeView) -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>) 
         height: None,
         over: None,
         next: None,
+        key_cover: None,
     };
     model.redraw();
     let model = Rc::new(RefCell::new(model));
@@ -571,4 +580,77 @@ fn a_pen_click_beside_a_track_key_does_not_add_a_second_key_on_the_same_frame() 
     let edits = sets(&seen.borrow());
     assert!(matches!(edits.as_slice(), [ValueLineEdit::AddKey { at, .. }] if *at == seconds(7.0) + FrameRate::FPS_24.tick_of(1)), "{edits:?}");
     assert_eq!(model.borrow().keys.len(), 4);
+}
+
+/// Zoomed far out, a key's glyph covers seconds of time: keys stand on one another and over clips narrower than they
+/// are. Past a zoom the line then shows without its keys, and they are back when the view zooms in. The line itself
+/// stays, and the rule is the zoom's: a line with few keys hides them at that zoom as one with many does.
+#[trial]
+fn the_keys_of_a_line_hide_when_zoomed_far_out_and_come_back() {
+    let (mut fixture, model, _) = panel();
+    let keys_shown = |fixture: &Fixture, count: usize| {
+        let tree = fixture.tree();
+        (0..count).filter(|n| !tree.find_key(&format!("timeline.clip.1.volume.kf.{n}")).is_empty()).count()
+    };
+    let line_shown = |fixture: &Fixture| !fixture.tree().find_key("timeline.clip.1.volume").is_empty();
+    let zoom = |fixture: &mut Fixture, points_per_second: f64| {
+        model.borrow_mut().view = TimeView::new(Tick::ZERO, points_per_second);
+        fixture.settle();
+    };
+    // five keys, half a second apart
+    {
+        let mut model = model.borrow_mut();
+        model.keys = (0..5).map(|n| ValueKey::new(seconds(3.0 + 0.5 * f64::from(n)), LEVEL)).collect();
+        model.redraw();
+    }
+    fixture.settle();
+    assert_eq!(keys_shown(&fixture, 5), 5, "premise: with room between them every key shows");
+    zoom(&mut fixture, POINTS_PER_SECOND / 20.0);
+    assert!(line_shown(&fixture), "premise: zoomed out the clip still shows its line");
+    assert_eq!(keys_shown(&fixture, 5), 0, "zoomed far out no key is shown");
+    zoom(&mut fixture, POINTS_PER_SECOND);
+    assert_eq!(keys_shown(&fixture, 5), 5, "zoomed back in they are shown again");
+    // two keys only: the zoom hides them as it hides many
+    {
+        let mut model = model.borrow_mut();
+        model.keys.truncate(2);
+        model.redraw();
+    }
+    fixture.settle();
+    assert_eq!(keys_shown(&fixture, 2), 2, "premise: the two keys show at the working zoom");
+    zoom(&mut fixture, POINTS_PER_SECOND / 20.0);
+    assert_eq!(keys_shown(&fixture, 2), 0, "zoomed far out the two keys hide too");
+}
+
+/// The host says how far out the keys of a line stay. A line told to let one key cover less time loses its keys sooner
+/// on the way out than one the host says nothing about, a line told to let a key cover more keeps them longer, and a
+/// line told never to hide them shows them at every zoom.
+#[trial]
+fn the_host_sets_how_far_out_the_keys_of_a_line_stay() {
+    let (mut fixture, model, _) = panel();
+    const STEPS: i32 = 10;
+    // how many halvings of the zoom the two keys stay through
+    let mut steps_shown = |cover: Option<Option<f32>>| {
+        model.borrow_mut().key_cover = cover;
+        let mut shown = 0;
+        for step in 0..STEPS {
+            model.borrow_mut().view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND / f64::from(2_i32.pow(step.unsigned_abs())));
+            fixture.settle();
+            let tree = fixture.tree();
+            assert!(!tree.find_key("timeline.clip.1.volume").is_empty(), "premise: the line shows at step {step}");
+            if (0..2).any(|n| tree.find_key(&format!("timeline.clip.1.volume.kf.{n}")).is_empty()) {
+                break;
+            }
+            shown += 1;
+        }
+        shown
+    };
+    let unsaid = steps_shown(None);
+    assert!(unsaid > 0 && unsaid < STEPS, "premise: unsaid, the keys show zoomed in and hide on the way out ({unsaid} steps)");
+    let sooner = steps_shown(Some(Some(0.25)));
+    let later = steps_shown(Some(Some(4.0)));
+    let never = steps_shown(Some(None));
+    assert!(sooner < unsaid, "a key that may cover less time hides sooner: {sooner} steps, unsaid {unsaid}");
+    assert!(later > unsaid, "a key that may cover more time stays longer: {later} steps, unsaid {unsaid}");
+    assert_eq!(never, STEPS, "a line told never to hide its keys shows them at every zoom");
 }

@@ -374,6 +374,17 @@ impl<'a> ValueLine<'a> {
         Rect::from_center_size(self.key_center(axis, key), vec2(look.glyph, look.glyph))
     }
 
+    /// Whether the line shows its keys at this zoom. Zoomed far out a key's glyph covers seconds of time: the keys
+    /// stand on one another and over clips narrower than they are, and can be neither told apart nor grabbed where
+    /// they are. Past the zoom at which one glyph is as wide as the time the host lets a key cover
+    /// ([`ValueLineInfo::key_cover`]) the line shows without its keys (it still draws their levels), and they are back
+    /// when the view zooms in. A host that names no time shows them at every zoom.
+    fn keys_fit(&self, axis: &TimeAxis, look: &ValueLineLook) -> bool {
+        let Some(cover) = self.info.key_cover else { return true };
+        let points_per_second = axis.x_of(Tick::from_seconds_f64(1.0), 0.0) - axis.x_of(Tick::ZERO, 0.0);
+        points_per_second * cover >= look.glyph
+    }
+
     /// Whether a key's glyph shows in the band.
     fn key_shown(&self, rect: Rect) -> bool {
         rect.center().x >= self.band.left() - rect.width() / 2.0 && rect.center().x <= self.band.right() + rect.width() / 2.0
@@ -431,6 +442,9 @@ impl<'a> ValueLine<'a> {
                 .cursor(cursor)
                 .pointer_only("the host's level and keyframe commands change the line without the pointer");
         }
+        if !self.keys_fit(axis, look) {
+            return;
+        }
         for (n, key) in self.sorted().iter().enumerate().take(KEYS_PER_LINE as usize) {
             let rect = self.key_rect(axis, look, key);
             if !self.key_shown(rect) {
@@ -458,6 +472,9 @@ impl<'a> ValueLine<'a> {
             let level = first.filter(|first| values.all(|value| value == *first));
             node.numeric = Some(level.map_or_else(|| Numeric::empty(0.0..=1.0), |value| Numeric::new(f64::from(value.clamp(0.0, 1.0)), 0.0..=1.0)));
             node.full_key(self.info.key);
+        }
+        if !self.keys_fit(axis, look) {
+            return;
         }
         for (n, key) in self.sorted().iter().enumerate().take(KEYS_PER_LINE as usize) {
             if !self.key_shown(self.key_rect(axis, look, key)) {
@@ -655,6 +672,9 @@ impl<'a> ValueLine<'a> {
             let end = if self.band.right() < view { self.band.right() } else { view - look.bar };
             let at = pos2(end - look.pad - layout.size().x, self.band.top() + look.pad);
             draw.galley(at, &layout);
+        }
+        if !self.keys_fit(axis, look) {
+            return;
         }
         for (n, key) in self.sorted().iter().enumerate().take(KEYS_PER_LINE as usize) {
             let rect = self.key_rect(axis, look, key);
