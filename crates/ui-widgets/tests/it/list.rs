@@ -4211,3 +4211,45 @@ fn ruled_rows_draw_a_line_under_each_row() {
         assert!(ruled, "no line under {name}");
     }
 }
+
+/// A ruled row's line runs across a filled toggle cell too: the fill, which covers the cell's full height, paints
+/// before the line, not over it.
+#[trial]
+fn a_ruled_rows_line_runs_over_a_filled_toggle_cell() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::contract::{ColumnSpec, ToggleColumn};
+    use craft_ui::list::{ToggleCell, ToggleState};
+    use craft_ui::style::DataColor;
+    const CHECK: ColumnKey = ColumnKey::new("check");
+    const NAME: ColumnKey = ColumnKey::new("name");
+    let cell = Rc::new(RefCell::new(egui::Rect::NOTHING));
+    let held = cell.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let columns = vec![ColumnSpec::toggle(CHECK, "", ToggleColumn::sweepable()), ColumnSpec::new(NAME, "", ColumnWidth::fill(1.0))];
+        let keys = [0_usize, 1];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::new("Rows").columns(columns).show_items(ui, &source, &mut |key, icx| {
+            if *key == 0 {
+                held.replace(icx.cell(&CHECK).unwrap_or(egui::Rect::NOTHING));
+            }
+            let fill = DataColor::new(egui::Color32::from_rgb(200, 60, 60));
+            ListRow::new(NAMES[*key]).cells(icx.cells()).toggle(ToggleCell::check(CHECK, ToggleState::On, "{row}").fill(fill))
+        });
+    });
+    fixture.root_value(craft_ui::list::RowRules::All);
+    fixture.room(Vec2::new(320.0, 200.0));
+    fixture.settle();
+    let shapes = fixture.frame_shapes();
+    let cell = *cell.borrow();
+    let row = fixture.by_label(NAMES[0]).expect("the row is exposed").rect;
+    let filled = shapes.iter().rposition(|shape| {
+        let rect = shape.visual_bounding_rect();
+        rect.height() >= cell.height() - 1.0 && (rect.center() - cell.center()).length() <= 1.0 && rect.width() >= cell.width() - 1.0
+    });
+    let ruled = shapes.iter().rposition(|shape| {
+        let line = shape.visual_bounding_rect();
+        line.height() <= 2.0 && line.width() >= row.width() - 2.0 && (line.center().y - row.bottom()).abs() <= 2.0
+    });
+    let (Some(filled), Some(ruled)) = (filled, ruled) else { panic!("a fill {filled:?} and a line {ruled:?} under {cell:?}") };
+    assert!(ruled > filled, "the line paints after the fill: line {ruled}, fill {filled}");
+}

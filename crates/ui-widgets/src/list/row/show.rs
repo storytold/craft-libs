@@ -659,8 +659,7 @@ impl Component for ListRow<'_> {
             if let (Some(slot), Some((color, _))) = (placed.chip, &self.label_chip) {
                 draw.icon(Rect::from_center_size(slot.center(), Vec2::splat(sizes.mark)), &crate::primitives::IconSpec::swatch(*color));
             }
-            let ruled = self.layer || (!self.option && cx.env.get::<RowRules>() == RowRules::All);
-            if ruled && self.divider_below {
+            if self.layer && self.divider_below {
                 draw.edge_rule(RuleKind::Divider, rect, RectSide::Bottom);
             }
             if self.layer {
@@ -673,6 +672,10 @@ impl Component for ListRow<'_> {
         }
         let show_icon = self.shows_icon(sizes);
         self.paint_toggles(ui, cx, &placed);
+        if !self.layer && !self.option && self.divider_below && cx.env.get::<RowRules>() == RowRules::All {
+            // After the toggles, so a filled toggle cell does not cover the rule.
+            ui.draw().edge_rule(RuleKind::Divider, rect, RectSide::Bottom);
+        }
         let ink = cx.resolve(&style.text.color);
         self.paint_marks(&ui.draw(), cx, &placed, ink);
         let (label_hue, icon_hue) = (self.hued(ui, cx, HueTarget::Label), self.hued(ui, cx, HueTarget::Icon));
