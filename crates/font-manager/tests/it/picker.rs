@@ -1008,6 +1008,11 @@ fn a_languages_script_subtag_names_its_script() {
     assert_eq!(FontScript::of_language("ja_JP"), Some(FontScript::Japanese));
     assert_eq!(FontScript::of_language("sr-Latn"), None);
     assert_eq!(FontScript::of_language("pt-BR"), None);
+    assert_eq!(FontScript::of_language("ja-Hrkt"), Some(FontScript::Japanese));
+    assert_eq!(FontScript::of_language("zh-Hanb"), Some(FontScript::EastAsian));
+    assert_eq!(FontScript::of_language("en-u-nu-deva"), None, "an extension's subtag is no script");
+    assert_eq!(FontScript::of_language("ja-u-nu-thai"), Some(FontScript::Japanese), "an extension's subtag is no script");
+    assert_eq!(FontScript::of_language("en-x-deva"), None, "a private-use subtag is no script");
 }
 
 /// In a Japanese interface with `language_fonts_first`, the open list shows the CJK family above Inter, which sorts
@@ -1046,6 +1051,55 @@ fn the_open_list_shows_the_interface_languages_fonts_above_the_others() {
     }
     let (cjk_row, inter_row) = (fx.by_label(&cjk).expect("the CJK family row"), fx.by_label(&inter).expect("the Inter row"));
     assert!(cjk_row.rect.top() < inter_row.rect.top(), "the CJK family lists above Inter: {:?} {:?}", cjk_row.rect, inter_row.rect);
+}
+
+/// The `Plain` list names the language's group with a heading of its own, between the recents and all fonts, and it
+/// does not wait for the group: while the script reads are still to run it lists without loading.
+#[trial]
+fn a_plain_box_lists_at_once_and_heads_the_interface_languages_fonts() {
+    const CJK: &[u8] = include_bytes!("../../../ui-contract/tests/fonts/NotoSansCJKsc-test.otf");
+    let catalog = catalog_of(&[INTER_REGULAR, CJK]);
+    let (i18n, problems) = craft_i18n::I18n::new(craft_font_manager::CATALOGS, &["ja"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let lang = i18n.from_code("ja").expect("Japanese");
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" })
+        .i18n(Arc::new(i18n))
+        .lang(lang)
+        .jobs(jobs.clone())
+        .build();
+    let mut settings = FontPickerSettings::default();
+    settings.language_fonts_first = true;
+    settings.recent = vec!["Inter".to_owned()];
+    let mut family = String::new();
+    let mut fx = Fixture::new(move |ui| {
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
+            .settings(Bind::bound(&mut settings))
+            .kind(FontPickerKind::Plain)
+            .name_click(NameClick::OpensList)
+            .show(ui);
+    });
+    fx.host(Arc::new(host));
+    fx.in_room(Room::Window);
+    fx.settle();
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.click(&field);
+    fx.settle();
+
+    let words = FontPickerWords::default();
+    let heading = words.language_fonts.fill(&[("script", words.script_japanese.as_str())]);
+    let (recently, all) = (words.recently_used.as_str(), words.all_fonts.as_str());
+    assert!(present(&fx, all), "the families list while the script reads wait");
+    assert!(!present(&fx, words.information_loading.as_str()), "the list does not wait for the group");
+    assert!(!present(&fx, &heading), "no heading stands over a group with no rows");
+
+    for _ in 0..3 {
+        jobs.run_all();
+        fx.settle();
+    }
+    let top = |label: &str| fx.by_label(label).expect("a heading").rect.top();
+    assert!(top(recently) < top(&heading), "the group's heading follows the recents");
+    assert!(top(&heading) < top(all), "the group stands above all fonts");
 }
 
 #[trial]

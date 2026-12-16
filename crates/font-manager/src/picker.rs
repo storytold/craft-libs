@@ -61,6 +61,9 @@ craft_ui::words! {
         recently_used: "fontPicker.recentlyUsed" = "Recently Used Fonts";
         /// The `Plain` picker's heading over every family.
         all_fonts: "fontPicker.allFonts" = "All Fonts";
+        /// The `Plain` picker's heading over the families that cover the interface language's script, with `{script}` for
+        /// the script's name.
+        language_fonts: template "fontPicker.languageFonts" = "{script} Fonts";
         favorites: "fontPicker.favorites" = "Show favorite fonts";
         similar: "fontPicker.similar" = "Show similar fonts";
         variable: "fontPicker.variable" = "Show variable fonts";
@@ -324,12 +327,13 @@ impl FontScript {
     /// is written in: its script subtag when it has one, else its language's usual script. `None` for a language
     /// written in Latin or in a script the picker does not read.
     pub fn of_language(language: &str) -> Option<FontScript> {
-        let mut subtags = language.split(['-', '_']);
+        // A single-character subtag starts an extension or private use, whose subtags name no script.
+        let mut subtags = language.split(['-', '_']).take_while(|tag| tag.len() != 1);
         let primary = subtags.next().unwrap_or_default().to_ascii_lowercase();
         if let Some(script) = subtags.find(|tag| tag.len() == 4 && tag.chars().all(|c| c.is_ascii_alphabetic())) {
             return match script.to_ascii_lowercase().as_str() {
-                "hans" | "hant" | "hani" | "hang" | "kore" => Some(FontScript::EastAsian),
-                "jpan" | "hira" | "kana" => Some(FontScript::Japanese),
+                "hans" | "hant" | "hani" | "hanb" | "hang" | "kore" => Some(FontScript::EastAsian),
+                "jpan" | "hrkt" | "hira" | "kana" => Some(FontScript::Japanese),
                 "thai" => Some(FontScript::Thai),
                 "deva" => Some(FontScript::Devanagari),
                 "beng" => Some(FontScript::Bengali),
@@ -709,6 +713,11 @@ pub struct FamilyRow {
 /// matching families, the best match first and ties in the order of `language` (its code, `ja`, `pt-BR`).
 /// For apps that draw their own list from the picker's filtering. `infos` is [`FamilyInfos::of`] of `catalog`, built
 /// again by the app when the catalog's generation moves.
+///
+/// Font files the list needs read are read on the calling thread and kept in `infos`. With
+/// [`FontPickerSettings::language_fonts_first`] on, a `language` that has a script ([`FontScript::of_language`]) and
+/// nothing typed or filtered, the first call with `infos` reads the regular face of every listed family, so an app
+/// should not make that call on its UI thread.
 pub fn family_rows(
     catalog: &Arc<Catalog>,
     infos: &FamilyInfos,

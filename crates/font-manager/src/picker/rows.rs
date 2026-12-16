@@ -54,6 +54,8 @@ const SAMPLE: ColumnKey = ColumnKey::new("sample");
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Heading {
     Recent,
+    /// Over the group of the families that cover the interface language's script.
+    Language(FontScript),
     All,
 }
 
@@ -85,6 +87,8 @@ struct Layout {
     sections: bool,
     /// How many action rows follow the families.
     actions: usize,
+    /// The interface language's script, which names the language's group.
+    script: Option<FontScript>,
 }
 
 /// What names a slot across passes. A family opening shifts the positions after it, so the list keys its rows by what
@@ -220,8 +224,7 @@ fn listed_again(row: &FamilyRow) -> bool {
 
 /// The `shown` host rows (as `host_rows` lists them) by group, each under its group's heading, with a gap after each
 /// group that has rows; then the family rows with a gap after the recents and after the language's group (headings
-/// over the recents and the families under `layout.sections`, with a gap between the recents and the language's
-/// group), the styles of each expanded family under its row, and the action rows at the end.
+/// over the recents, the language's group and the families under `layout.sections`), the styles of each expanded family under its row, and the action rows at the end.
 fn slots(
     catalog: &Catalog,
     host: &[HostFontGroup<'_>],
@@ -255,7 +258,7 @@ fn slots(
     }
 
     for (at, row) in rows.into_iter().enumerate() {
-        slots.extend(dividers(at, recents, grouped, layout.sections));
+        slots.extend(dividers(at, recents, grouped, layout));
         let open = !listed_again(&row) && row.styles > 1 && expanded.contains(&row.family);
         let (family, shown) = (row.family.clone(), row.shown.clone());
         slots.push(Slot::Family { row, open });
@@ -276,23 +279,30 @@ fn slots(
 
 /// The gaps and headings before the family row at `at` of a list whose first `recents` rows are recents and the
 /// `grouped` rows after them the language's group: a gap after the recents and one after the language's group, or
-/// under `sections` the headings over the recents and over the families listed once, with a gap between the recents
-/// and the language's group.
-fn dividers(at: usize, recents: usize, grouped: usize, sections: bool) -> Vec<Slot> {
+/// under `layout.sections` the headings over the recents, over the language's group and over the families listed once.
+fn dividers(at: usize, recents: usize, grouped: usize, layout: &Layout) -> Vec<Slot> {
     let listed_from = recents + grouped;
     let mut dividers = Vec::new();
-    if at == recents && recents > 0 && (grouped > 0 || !sections) {
-        dividers.push(Slot::Gap(Gap::Recents));
-    }
-    if sections {
+    if layout.sections {
         if at == 0 && recents > 0 {
             dividers.push(Slot::Heading(Heading::Recent));
+        }
+        if let Some(script) = layout.script
+            && at == recents
+            && grouped > 0
+        {
+            dividers.push(Slot::Heading(Heading::Language(script)));
         }
         if at == listed_from {
             dividers.push(Slot::Heading(Heading::All));
         }
-    } else if at == listed_from && grouped > 0 {
-        dividers.push(Slot::Gap(Gap::Language));
+    } else {
+        if at == recents && recents > 0 {
+            dividers.push(Slot::Gap(Gap::Recents));
+        }
+        if at == listed_from && grouped > 0 {
+            dividers.push(Slot::Gap(Gap::Language));
+        }
     }
     dividers
 }
@@ -774,8 +784,8 @@ fn unfiltered_rows(
     let headings = usize::from(recents > 0) + usize::from(plain && families > 0);
     let script = settings.filter(|s| s.language_fonts_first).and_then(|_| FontScript::of_language(language));
     let grouped = script.map_or(0, |script| infos.held_covering(listed.iter(), script));
-    // The gap after the group, or in the `Plain` list the gap between the recents and the group.
-    let grouped = grouped + usize::from(grouped > 0 && (!plain || recents > 0));
+    // The gap after the group, or in the `Plain` list the heading over it.
+    let grouped = grouped + usize::from(grouped > 0);
     let actions = if plain { picker.actions.len() } else { 0 };
     host + recents + grouped + headings + families + actions + styles
 }
@@ -1058,7 +1068,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let language = Language { folder: &folder, collator: &collator };
     let (found, comparable, information_loading) =
         if open { ui_list(catalog, &infos, &listing, &language, cx) } else { closed_list(catalog, &infos, &listing, &language, cx) };
-    let layout = Layout { sections: plain && query.trim().is_empty(), actions: actions.len() };
+    let layout = Layout { sections: plain && query.trim().is_empty(), actions: actions.len(), script: FontScript::of_language(&language_code) };
     let shown_host = host_rows(picker.host, &query, &folder);
     let has_recents = !plain && found.first().is_some_and(listed_again);
     let slots = slots(catalog, picker.host, &shown_host, found, &expanded, &layout);
@@ -1172,6 +1182,10 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                             Slot::HostHeading { name, .. } => ListRow::new(name.clone()).heading(),
                             Slot::Host { row, .. } => host_line(row, current == Some(item.at), item.cells(), size, sample_size),
                             Slot::Heading(Heading::Recent) => ListRow::new(words.recently_used.clone()).section_heading(),
+                            Slot::Heading(Heading::Language(script)) => {
+                                let name = words.language_fonts.fill(&[("script", script_label(*script, &words).as_str())]);
+                                ListRow::new(Label::from(name)).section_heading()
+                            }
                             Slot::Heading(Heading::All) => ListRow::new(words.all_fonts.clone()).section_heading(),
                             Slot::Action(at) => ListRow::new(actions[*at].clone()).option().depth(0),
                             Slot::Style { family, shown, style, face } => {
