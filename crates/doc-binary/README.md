@@ -15,11 +15,11 @@ let doc = craft_doc_binary::read(&bytes).unwrap();
 assert_eq!(doc.body[0].as_para().map(|p| p.text.as_str()), Some("Hello"));
 ```
 
-- `read(bytes)`, `read_with_password(bytes, Option<&str>)`, `is_encrypted(bytes)`, `write(&document)`.
+- `read(bytes)`, `read_with_password(bytes, Option<&str>)`, `read_with_limits(bytes, Option<&str>, Limits)`, `is_encrypted(bytes)`, `write(&document)`.
 - Text in pieces (8-bit and UTF-16), paragraph and character formatting, styles, lists,
   tables, sections, headers and footers, notes, comments, fields, bookmarks, pictures and
   OfficeArt shapes, document properties.
-- XOR obfuscation, RC4 and RC4 CryptoAPI password protection.
+- XOR obfuscation, RC4 and RC4 CryptoAPI password protection (the RC4 schemes through `craft-offcrypto`).
 - Tracked insertions and deletions, with their author and time.
 
 `write` produces a Word 97-2003 file (nFib 0x00C1, a version 3 compound file): text, character
@@ -31,7 +31,8 @@ kind logged once per save. It never writes a password-protected file.
 
 ## Limits
 
-Streams (1 GiB each, refused by `craft-cfb` before anything is allocated), paragraphs, pieces,
-property counts, table nesting and drawing records are capped; the constants are in the source
-next to what they bound, and each has a test. Hostile input gives an error or a best-effort
-document, never a panic.
+Streams (1 GiB each, refused by `craft-cfb` before anything is allocated), characters, paragraphs,
+pieces, property counts, table nesting and drawing records are capped; the constants are in the
+source next to what they bound, and each has a test. Exhausting the character or paragraph budget
+fails with `DocbinError::Limit` rather than returning truncated text. Hostile input gives an error
+or a best-effort document, never a panic.

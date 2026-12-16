@@ -20,7 +20,7 @@ version 4, entries of `INLINE_MAX` (8 KiB) or more follow the JSON after `BLOB_M
 | Member | Type | Written |
 |---|---|---|
 | `format` | `String` | `"vectorcraft"`, or `"drawcraft"` in versions 1 and 2 |
-| `version` | `u32` | 1 to `VERSION` (4) |
+| `version` | `u32` | 1 to `VERSION` (5); live stars in the document from `LIVE_STAR_SINCE` (5) |
 | `generator` | `Option<String>` | `"VectorCraft <app version>"` |
 | `preview` | `Option<Image>` | a PNG of the first artboard, at most `PREVIEW_MAX` (256) pixels on its longer side |
 | `profiles` | `BTreeMap<String, Image>` | ICC files by profile name, when there are any |
@@ -97,7 +97,7 @@ let pdf = file.pdf.map(|p| entries.bytes(&p)).transpose()?.flatten();
 - `base64::decode` does not check the unused bits before the padding: `Zh==` decodes like `Zg==`,
   as in VectorCraft's own decoder.
 - `File::tail()`, or `Tail::new(version)`, places each entry with `Tail::image`: after the JSON
-  for version 4 and entries of at least `INLINE_MAX` bytes, inline otherwise. `Tail::write_to`
+  for version 4 or later and entries of at least `INLINE_MAX` bytes, inline otherwise. `Tail::write_to`
   writes the marker and the entries.
 - `base64::encode`, `decode` and `decoded_len` handle the `data` members.
 - `Image::len_with_check` and `bytes_at_most_with_check` accept a fallible checkpoint called

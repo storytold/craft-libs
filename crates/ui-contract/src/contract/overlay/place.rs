@@ -1,5 +1,6 @@
 //! Where a layer sits and how it sizes: anchors, places, viewport shares, fit, resize and size limits.
 
+use crate::style::UiTokens;
 use craft_behavior::overlay::{Align, Side};
 use egui::{Align2, Pos2, Rect, Vec2};
 
@@ -26,10 +27,14 @@ pub enum Anchor {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct FloatPlace {
-    /// Where the layer's `corner` sits, in the layer's parent space; `None` centres it in the viewport.
+    /// Where the layer's `corner` sits, in the layer's parent space; `None` centers it in the viewport as it opens
+    /// (unless `top` sets its top share).
     pub pos: Option<Pos2>,
     /// The corner of the layer that sits at `pos`.
     pub corner: Align2,
+    /// Without `pos`, the share of the viewport's height above the layer's top: the layer is centered across and its
+    /// top stays put as its height changes. `None` centers it on both axes.
+    pub top: Option<f32>,
 }
 
 impl Default for FloatPlace {
@@ -39,24 +44,101 @@ impl Default for FloatPlace {
 }
 
 impl FloatPlace {
-    /// Centred in the viewport.
+    /// Centered in the viewport as it opens. While it shows, a layer whose content grows or shrinks keeps its top edge
+    /// where it opened and stays centered across; it moves up only as far as its bottom edge needs to stay inside. It
+    /// is centered again when its available region changes.
     pub const fn centred() -> Self {
-        FloatPlace { pos: None, corner: Align2::LEFT_TOP }
+        FloatPlace { pos: None, corner: Align2::LEFT_TOP, top: None }
+    }
+
+    /// Centered across the viewport, with its top `share` of the viewport's height down from the viewport's top, so a
+    /// layer whose content grows or shrinks keeps its top edge where it is. The layer grows no taller than leaves the
+    /// same share below it. `share` is clamped to 0 to 0.5; a share that is not a number centers the layer.
+    pub const fn top_centered(share: f32) -> Self {
+        let top = if share.is_nan() { None } else { Some(share.clamp(0.0, 0.5)) };
+        FloatPlace { pos: None, corner: Align2::LEFT_TOP, top }
     }
 
     /// With its left-top at `pos`.
     pub const fn at(pos: Pos2) -> Self {
-        FloatPlace { pos: Some(pos), corner: Align2::LEFT_TOP }
+        FloatPlace { pos: Some(pos), corner: Align2::LEFT_TOP, top: None }
     }
 
     /// With its `corner` at `pos`.
     pub const fn corner_at(pos: Pos2, corner: Align2) -> Self {
-        FloatPlace { pos: Some(pos), corner }
+        FloatPlace { pos: Some(pos), corner, top: None }
+    }
+
+    /// Whether the layer is centered on both axes: it has no position and no top share.
+    pub(crate) fn is_centered(&self) -> bool {
+        self.pos.is_none() && self.top.is_none()
     }
 
     /// The top left of a layer `size` large whose `corner` sits at `pos`; `None` for a centred layer.
     pub(crate) fn top_left(&self, size: Vec2) -> Option<Pos2> {
         self.pos.map(|pos| pos - self.corner.pos_in_rect(&Rect::from_min_size(Pos2::ZERO, size)).to_vec2())
+    }
+
+    /// The top left of a layer `size` large placed in `region`: at its position, else centered across with its top at
+    /// its share of the region's height, else centered.
+    pub(crate) fn top_left_in(&self, region: Rect, size: Vec2) -> Pos2 {
+        self.top_left(size).unwrap_or_else(|| {
+            let centered = region.center() - size / 2.0;
+            self.top.map_or(centered, |share| Pos2::new(centered.x, region.min.y + region.height() * share))
+        })
+    }
+
+    /// `room` no taller than a layer placed by its top share may grow while the same share of `region` stays below it,
+    /// which holds the layer's frame: a layer as tall as it may grow keeps its top where the share puts it. `room`
+    /// unchanged for every other float.
+    pub(crate) fn room_in(&self, region: Rect, room: Vec2) -> Vec2 {
+        match (self.pos, self.top) {
+            (None, Some(share)) => Vec2::new(room.x, room.y.min(region.height() * (1.0 - 2.0 * share).max(0.0))),
+            _ => room,
+        }
+    }
+}
+
+impl Place {
+    /// `room` within what `region` leaves a layer at this place ([`FloatPlace::room_in`]); unchanged when anchored.
+    pub(crate) fn room_in(&self, region: Rect, room: Vec2) -> Vec2 {
+        match self {
+            Place::Float(float) => float.room_in(region, room),
+            Place::Anchored { .. } => room,
+        }
+    }
+}
+
+/// How much of a floating layer stays inside the window: the whole layer (`Inside`, the default) or a strip of its title.
+///
+/// It holds while the user moves the layer, when the layer is placed at a position, and when it shows at the placement
+/// a pass stored: the window's safe rect, cut to the overlay's [`bounds`](super::Overlay::bounds) when it sets them.
+/// Bounds of the overlay's own still hold the whole layer while the user moves it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DragBounds {
+    /// The whole layer: a move stops where an edge of the layer meets the window's.
+    #[default]
+    Inside,
+    /// A strip of its title: its top edge stays at or below the window's top, and at least `size.bar.title` of its
+    /// height and `size.dialog.button` of its width stay inside, so the user takes it back by its title band. The rest
+    /// may go past the window's edges: a dialog moved mostly aside shows what lies behind it, as InDesign's do. A layer
+    /// smaller than the strip on an axis stays whole inside on that axis.
+    TitleVisible,
+}
+
+impl DragBounds {
+    /// `rect` moved, at its size, the least distance that keeps what this rule keeps of it inside `bounds`.
+    pub(crate) fn keep(self, rect: Rect, bounds: Rect, tokens: &UiTokens) -> Rect {
+        match self {
+            DragBounds::Inside => crate::contract::body::keep_inside(rect, bounds),
+            DragBounds::TitleVisible => {
+                let strip = Vec2::new(tokens.size.dialog.button, tokens.size.bar.title).min(rect.size());
+                let x = rect.min.x.min(bounds.max.x - strip.x).max(bounds.min.x + strip.x - rect.width());
+                let y = rect.min.y.min(bounds.max.y - strip.y).max(bounds.min.y);
+                rect.translate(Pos2::new(x, y) - rect.min)
+            }
+        }
     }
 }
 
@@ -171,17 +253,21 @@ pub struct Resize {
     /// OS window the app runs the grips' drag, reports each step, and the OS offers no resize of its own; the window
     /// takes the size the caller places. A layer resizes as any other and reports the same steps.
     pub by_caller: bool,
+    /// Only the corner grips stand, never the grips along the edges: a layer with `RIGHT` and `BOTTOM` resizes by its
+    /// bottom right corner alone. Off by default. Keyboard Size mode still moves the edges, and an OS window that the
+    /// OS resizes keeps the OS's own edges.
+    pub corners_only: bool,
 }
 
 impl Resize {
     /// The layer keeps its size.
-    pub const NONE: Resize = Resize { edges: ResizeEdges::NONE, by_caller: false };
+    pub const NONE: Resize = Resize { edges: ResizeEdges::NONE, by_caller: false, corners_only: false };
     /// Grips on every free edge and corner.
-    pub const GRIPS: Resize = Resize { edges: ResizeEdges::ALL, by_caller: false };
+    pub const GRIPS: Resize = Resize { edges: ResizeEdges::ALL, by_caller: false, corners_only: false };
 
     /// Grips on the given edges only.
     pub fn edges(edges: ResizeEdges) -> Resize {
-        Resize { edges, by_caller: false }
+        Resize { edges, by_caller: false, corners_only: false }
     }
 }
 

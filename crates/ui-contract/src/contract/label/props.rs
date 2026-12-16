@@ -15,7 +15,8 @@ pub enum LabelKind {
     #[default]
     Text,
     /// No visible label: the text still names the control. In a body whose labelled rows share a label column, the
-    /// row keeps the column, so its control starts in the control column. A label given content
+    /// row keeps the column, so its control starts in the control column, unless the app sets
+    /// [`UncaptionedRows::Start`]. A label given content
     /// (`BodyCx::labelled_with`) shows the content alone, with the text as its tooltip.
     Hidden,
     /// An icon or a short text shown in place of the label; the text still names the control. Glyph labels share
@@ -121,6 +122,25 @@ impl crate::runtime::env::EnvValue for GlyphColon {
     }
 }
 
+/// Whether a form row's caption that stands over its options (a radio group's caption line) takes the colon a beside
+/// caption takes. An app sets it once at its root (`RootEnv::values`); the default is [`HeadCaptionColon::Bare`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum HeadCaptionColon {
+    /// The caption over the options reads as a heading, with no colon.
+    #[default]
+    Bare,
+    /// The caption over the options takes the language's caption colon ("Override media colour space:"), as an app
+    /// whose captions over a group read as field captions writes them.
+    Colon,
+}
+
+impl crate::runtime::env::EnvValue for HeadCaptionColon {
+    fn root() -> Self {
+        HeadCaptionColon::Bare
+    }
+}
+
 /// The ink of a field's label shown as a link ([`SideLabel::link`]), which opens its control's options. An app sets it
 /// once at its root (`RootEnv::values`); the default is the link look's accent. Either way it stays underlined, so
 /// colour is not its only cue. A free `Link` keeps the accent: one that opens options asks for `Tone::Neutral`.
@@ -128,7 +148,7 @@ impl crate::runtime::env::EnvValue for GlyphColon {
 #[env(style)]
 #[non_exhaustive]
 pub enum LinkLabelInk {
-    /// The link look (`StyleCx::link_look`): `accent.solid`, `accent.text` at high contrast.
+    /// The link look (`StyleCx::link_look`): `accent.text`.
     #[default]
     Accent,
     /// `text.normal`, the ink of a `Link` in `Tone::Neutral`: VectorCraft's "Opacity:" and "Stroke" labels, as
@@ -164,6 +184,25 @@ pub enum CaptionInk {
     /// `text.normal`, the ink of the values beside it: VectorCraft's field labels ("X:", "Angle:", "Opacity"), as
     /// production drew them.
     Normal,
+    /// `text.faint`, quieter than the muted ink, so a readout's captions stand back from its values: FilmCraft's Info
+    /// panel, as production drew it. A theme whose faint ink falls below text contrast on chrome, background, panel,
+    /// dialog or popup surfaces keeps `text.muted`.
+    Faint,
+}
+
+/// The ink of the text after a check box, a radio or a switch. An app sets it for the controls it wraps (`with_env`);
+/// the default is the full ink. A disabled control's text stays the disabled ink either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum AfterInk {
+    /// `text.normal`.
+    #[default]
+    Normal,
+    /// `text.muted`, the theme's secondary text ink: the label after a control that reads as secondary (an app sets it per control, for example while the control is off).
+    /// The label stays clickable, so a theme whose muted ink falls below text contrast on chrome, background, panel,
+    /// dialog or popup surfaces keeps `text.normal`.
+    Muted,
 }
 
 /// Whether the beside captions of a [`LabelScheme::Inline`] form share one column. Off (the default), each caption is
@@ -188,6 +227,159 @@ impl CaptionColumn {
 impl crate::runtime::env::EnvValue for CaptionColumn {
     fn root() -> Self {
         CaptionColumn::OWN
+    }
+}
+
+/// The least width of an inspector's shared label column ([`LabelScheme::Inspector`]), in points: the column is as wide
+/// as its widest shown label but no narrower than this, so the values keep one place whatever rows are shown (a
+/// section shut takes its labels out of the measure). Zero (the default) leaves the column measured from its labels.
+/// An app or a panel sets it in the env above its inspector. The column's cap (half the room) still applies.
+#[derive(Clone, Copy, Debug, Default, PartialEq, crate::contract::MemoProps)]
+pub struct InspectorLabelColumn(f32);
+
+impl InspectorLabelColumn {
+    /// The column measured from its labels alone (the default).
+    pub const MEASURED: InspectorLabelColumn = InspectorLabelColumn(0.0);
+
+    /// A column at least `points` wide; a negative or non-finite width is none.
+    pub fn at_least(points: f32) -> Self {
+        InspectorLabelColumn(if points.is_finite() { points.max(0.0) } else { 0.0 })
+    }
+
+    /// The least width in points.
+    pub const fn least(self) -> f32 {
+        self.0
+    }
+}
+
+impl crate::runtime::env::EnvValue for InspectorLabelColumn {
+    fn root() -> Self {
+        InspectorLabelColumn::MEASURED
+    }
+}
+
+/// The least width of a form's shared caption column ([`LabelScheme::Form`]), in points, as
+/// [`InspectorLabelColumn`] is an inspector's: the column is as wide as its widest shown caption but no narrower than
+/// this, so a form with short captions keeps its controls where a fixed-column form had them (FilmCraft's export
+/// settings). Zero (the default) leaves the column measured from its captions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, crate::contract::MemoProps)]
+pub struct FormLabelColumn(f32);
+
+impl FormLabelColumn {
+    /// The column measured from its captions alone (the default).
+    pub const MEASURED: FormLabelColumn = FormLabelColumn(0.0);
+
+    /// A column at least `points` wide; a negative or non-finite width is none.
+    pub fn at_least(points: f32) -> Self {
+        FormLabelColumn(if points.is_finite() { points.max(0.0) } else { 0.0 })
+    }
+
+    /// The least width in points.
+    pub const fn least(self) -> f32 {
+        self.0
+    }
+}
+
+impl crate::runtime::env::EnvValue for FormLabelColumn {
+    fn root() -> Self {
+        FormLabelColumn::MEASURED
+    }
+}
+
+/// Where a row that shows no caption before its control starts in a form ([`LabelScheme::Form`]) whose labelled rows
+/// share a label column: a check box row (its label after its mark) and a row whose label is hidden. An inspector's
+/// row whose label is hidden stays in its value column under either. An app sets it once at its root
+/// (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum UncaptionedRows {
+    /// Past the label column, so its control lines up with the labelled rows' controls.
+    #[default]
+    ControlColumn,
+    /// At the row's start, under the captions: FilmCraft's dialogs, as production drew them.
+    Start,
+}
+
+impl crate::runtime::env::EnvValue for UncaptionedRows {
+    fn root() -> Self {
+        UncaptionedRows::ControlColumn
+    }
+}
+
+/// Where a form's beside caption sits in the shared label column ([`LabelScheme::Form`]). A container sets it for what
+/// it holds (`with_env`); the default stands each caption against its control.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum CaptionAlign {
+    /// At the column's end, against the control.
+    #[default]
+    End,
+    /// In the column's middle: FilmCraft's export settings, as production centred them.
+    Centre,
+    /// At the column's start, the row's start: FilmCraft's AAF and OMF export settings, as production drew them.
+    Start,
+}
+
+impl crate::runtime::env::EnvValue for CaptionAlign {
+    fn root() -> Self {
+        CaptionAlign::End
+    }
+}
+
+/// Whether a form's word captions take the language's colon ([`LabelScheme::Form`]). A container sets it for what it
+/// holds (`with_env`); the default takes it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum CaptionColon {
+    /// "Format:".
+    #[default]
+    Colon,
+    /// "Format": FilmCraft's export settings, as production wrote them.
+    Bare,
+}
+
+impl crate::runtime::env::EnvValue for CaptionColon {
+    fn root() -> Self {
+        CaptionColon::Colon
+    }
+}
+
+/// The gap between a beside label's column and its control, outside a bar (a bar's labels keep `space.gap.item`). A
+/// container sets it for what it holds (`with_env`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum LabelGap {
+    /// `space.gap.inline`: the label reads with its control, as in a panel or a dialog.
+    #[default]
+    Inline,
+    /// `space.gap.section`: a page's property list, whose values stand in their own column apart from the names
+    /// (DeckCraft's Info page).
+    Section,
+}
+
+impl crate::runtime::env::EnvValue for LabelGap {
+    fn root() -> Self {
+        LabelGap::Inline
+    }
+}
+
+/// How wide the control beside a form's label is ([`LabelScheme::Form`]). An app sets it once at its root
+/// (`RootEnv::values`). An inspector's controls fill their rows whatever it says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum FormControls {
+    /// Each control keeps its own width.
+    #[default]
+    Own,
+    /// A select or a text field fills the width its label leaves, so a form's selects and text fields end at one
+    /// edge; a number field, a button and every other control keep their own width. FilmCraft's dialogs, as
+    /// production drew them.
+    Fill,
+}
+
+impl crate::runtime::env::EnvValue for FormControls {
+    fn root() -> Self {
+        FormControls::Own
     }
 }
 
@@ -308,6 +500,10 @@ pub struct SideLabel {
     pub tooltip: Option<Tooltip>,
     /// What a click on the label does.
     pub press: LabelPress,
+    /// The access key the text underlines while Alt is held, never on macOS: the letter, and the character index in
+    /// the shown text it sits on. Without an index, or where the character there does not type the letter (a
+    /// translated text), the first character that types it takes the underline; a text without one shows none.
+    pub access_key: Option<(char, Option<usize>)>,
 }
 
 impl SideLabel {
@@ -335,6 +531,7 @@ impl SideLabel {
             detail: None,
             tooltip: None,
             press: LabelPress::Focus,
+            access_key: None,
         }
     }
 
@@ -400,6 +597,15 @@ impl SideLabel {
         self.tooltip = Some(tooltip.into());
         self
     }
+
+    /// Underlines the access key `letter` while Alt is held, on the character `at` of the shown text or, without it,
+    /// the first that types the letter ([`SideLabel::access_key`]). The label only shows the letter; the host that
+    /// owns the form handles the key.
+    #[must_use]
+    pub const fn access_key(mut self, letter: char, at: Option<usize>) -> Self {
+        self.access_key = Some((letter, at));
+        self
+    }
 }
 
 /// How a drag changes a control's value: the drag maths over the control's number, and the sources a drag starts on
@@ -410,7 +616,8 @@ pub struct Scrub<V> {
     pub(crate) on_field: bool,
     pub(crate) parts: Vec<(PartRef, ValueDrag)>,
     pub(crate) read: Arc<dyn Fn(&V) -> f64 + Send + Sync>,
-    pub(crate) write: Arc<dyn Fn(f64) -> V + Send + Sync>,
+    /// Makes a value of the number the drag reached, given the number it started from.
+    pub(crate) write: Arc<dyn Fn(f64, f64) -> V + Send + Sync>,
 }
 
 impl<V> Clone for Scrub<V> {
@@ -430,7 +637,16 @@ impl<V> Scrub<V> {
     /// A scrub by `drag`, reading the number a value holds with `read` and making a value of a number with `write`.
     /// Both may capture the control's decimals and step, so a scrubbed value is rounded the way the control rounds.
     pub fn new(drag: ValueDrag, read: impl Fn(&V) -> f64 + Send + Sync + 'static, write: impl Fn(f64) -> V + Send + Sync + 'static) -> Self {
-        Scrub { drag, by_label: false, on_field: false, parts: Vec::new(), read: Arc::new(read), write: Arc::new(write) }
+        Scrub { drag, by_label: false, on_field: false, parts: Vec::new(), read: Arc::new(read), write: Arc::new(move |_, number| write(number)) }
+    }
+
+    /// Makes a value of a number with `write`, which also gets the number the drag started from as its first argument,
+    /// in place of the `write` given to `new`. For a write that rounds toward where the drag began rather than toward
+    /// a fixed point.
+    #[must_use]
+    pub fn write_from_start(mut self, write: impl Fn(f64, f64) -> V + Send + Sync + 'static) -> Self {
+        self.write = Arc::new(write);
+        self
     }
 
     /// A drag on the control's side label scrubs, with or without the focus in the control; the label senses the

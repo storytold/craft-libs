@@ -43,5 +43,7 @@ craft_ui::words! {
         menu_rename: "paths.menuRename" = "Rename Path…";
         /// The row menu's Delete Path.
         menu_delete: "paths.menuDelete" = "Delete Path";
+        /// What a screen reader adds to the row of the active symmetry path, which the thumbnail's badge shows.
+        symmetry_active: "paths.symmetryActive" = "Active symmetry path";
     }
 }

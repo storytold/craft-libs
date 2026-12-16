@@ -162,16 +162,20 @@ impl Chords {
         self.1
     }
 
-    /// The first chord with a binding, pressed twice when `double`.
+    /// The chord whose binding is nearest the focus ([`Scopes::rank_nested`](crate::Scopes::rank_nested)), pressed twice
+    /// when `double`; of chords bound at the same rank, the first. A twin of the press (`+` beside `=`) bound in an
+    /// outer scope does not beat the focused panel's own binding of the press.
     fn find(&self, m: &Match<'_>, double: bool) -> Option<Hit> {
         let first = self.first();
-        self.0.iter().find_map(|&chord| {
-            Hit::from_lookup(
-                m.keymap.lookup_where(&chord, double, m.active, m.outer, m.accept),
-                Trigger { chord, press: if double { PressKind::Double } else { PressKind::Single } },
-                chord == first,
-            )
-        })
+        let mut best: Option<(u8, Chord, Lookup)> = None;
+        for &chord in &self.0 {
+            let Some((rank, lookup)) = m.keymap.ranked_lookup(&chord, double, m.active, m.outer, m.accept) else { continue };
+            if best.as_ref().is_none_or(|(nearest, _, _)| rank < *nearest) {
+                best = Some((rank, chord, lookup));
+            }
+        }
+        let (_, chord, lookup) = best?;
+        Hit::from_lookup(lookup, Trigger { chord, press: if double { PressKind::Double } else { PressKind::Single } }, chord == first)
     }
 
     /// The first chord a hold is bound to.

@@ -13,6 +13,8 @@ craft_ui::words! {
     pub struct LayerStyleWords {
         /// The effect list's accessible name.
         effects: "layerStyle.effects" = "Effects";
+        /// The field above the effect list that holds the layer's name.
+        name: "layerStyle.name" = "Name";
         styles: "layerStyle.styles" = "Styles";
         blending_options: "layerStyle.blendingOptions" = "Blending Options";
         bevel_emboss: "layerStyle.effectBevelEmboss" = "Bevel & Emboss";
@@ -31,9 +33,19 @@ craft_ui::words! {
         remove_instance: template "layerStyle.removeInstance" = "Remove this {effect}";
         /// The name of the instance `{number}` of an effect that has several: "Drop Shadow 2".
         instance_name: template "layerStyle.instanceName" = "{effect} {number}";
+        /// The bar under the effect list: its fx button, the menu that adds an effect.
+        add_layer_style: "layerStyle.addLayerStyle" = "Add a layer style";
+        /// The bar's button that moves the selected effect up among the effects of its kind.
+        move_up: "layerStyle.moveEffectUp" = "Move effect up";
+        /// The bar's button that moves the selected effect down among the effects of its kind.
+        move_down: "layerStyle.moveEffectDown" = "Move effect down";
+        /// The bar's button that takes the selected effect out of the list.
+        delete_effect: "layerStyle.deleteEffect" = "Delete effect";
         new_style: "layerStyle.newStyle" = "New Style…";
         make_default: "layerStyle.makeDefault" = "Make Default";
         reset_to_default: "layerStyle.resetToDefault" = "Reset to Default";
+        /// The button right of Gradient Overlay's Angle that puts a gradient dragged on the image back in the centre.
+        reset_alignment: "layerStyle.resetAlignment" = "Reset Alignment";
         /// The colour picker's title for an effect colour.
         color_picker_title: "layerStyle.colorPickerTitle" = "Color Picker (Layer Style Color)";
         /// One line over a page whose host values have the wrong type; `{field}` names the first.
@@ -75,6 +87,10 @@ craft_ui::words! {
         shadow_color: "layerStyle.fieldShadowColor" = "Shadow Color";
         shadow_opacity: "layerStyle.fieldShadowOpacity" = "Shadow Opacity";
         invert: "layerStyle.fieldInvert" = "Invert";
+        structure: "layerStyle.groupStructure" = "Structure";
+        elements: "layerStyle.groupElements" = "Elements";
+        quality: "layerStyle.groupQuality" = "Quality";
+        group_gradient: "layerStyle.groupGradient" = "Gradient";
         softer: "layerStyle.choiceSofter" = "Softer";
         precise: "layerStyle.choicePrecise" = "Precise";
         edge: "layerStyle.choiceEdge" = "Edge";
@@ -90,6 +106,7 @@ craft_ui::words! {
         outer_bevel: "layerStyle.choiceOuter" = "Outer Bevel";
         emboss: "layerStyle.choiceEmboss" = "Emboss";
         pillow_emboss: "layerStyle.choicePillow" = "Pillow Emboss";
+        stroke_emboss: "layerStyle.choiceStrokeEmboss" = "Stroke Emboss";
         smooth: "layerStyle.choiceSmooth" = "Smooth";
         chisel_hard: "layerStyle.choiceChiselHard" = "Chisel Hard";
         chisel_soft: "layerStyle.choiceChiselSoft" = "Chisel Soft";
@@ -138,7 +155,8 @@ impl LayerStyleWords {
     /// The label of a built-in field key (`"distance"` → "Distance"); `None` for a key the
     /// built-in tables don't have, so the page shows the spec's own label. Bevel & Emboss's
     /// `contour` check is "Contour", its `contourName` row has no label, `contourRange` is
-    /// "Range".
+    /// "Range". The group headings `structure`, `elements`, `quality` and `gradient` are
+    /// "Structure", "Elements", "Quality" and "Gradient".
     pub fn field(&self, key: &str) -> Option<&Label> {
         let label = match key {
             "blend" => &self.blend_mode,
@@ -178,6 +196,10 @@ impl LayerStyleWords {
             "shadowColor" => &self.shadow_color,
             "shadowOpacity" => &self.shadow_opacity,
             "invert" => &self.invert,
+            "structure" => &self.structure,
+            "elements" => &self.elements,
+            "quality" => &self.quality,
+            "gradient" => &self.group_gradient,
             _ => return None,
         };
         Some(label)
@@ -202,6 +224,7 @@ impl LayerStyleWords {
             "outer" => &self.outer_bevel,
             "emboss" => &self.emboss,
             "pillow" => &self.pillow_emboss,
+            "stroke" => &self.stroke_emboss,
             "smooth" => &self.smooth,
             "chiselHard" => &self.chisel_hard,
             "chiselSoft" => &self.chisel_soft,

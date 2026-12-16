@@ -1,6 +1,5 @@
 //! [`GradientEditor`]: a gradient's stop bar with the fields of the selected marker under it.
 
-use std::marker::PhantomData;
 use std::sync::Arc;
 
 use crate::ui::{ColorPicker, ScreenPickGesture};
@@ -24,6 +23,18 @@ use bar::GradientBar;
 pub use bar::StopDrop;
 pub use bar::marker_texts;
 use fields::{FIRST_FIELD, PickerSetup, Row, stop_color};
+
+/// How the selected stop's fields read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StopFields {
+    /// An "Opacity" and a "Location" number field and a Delete icon button (a photo editor's gradient panel).
+    #[default]
+    Opacity,
+    /// A "Position" number field, a "Transparency" slider with its value (100 % less the opacity) and a "Remove stop"
+    /// text button (a slide editor's format pane).
+    Transparency,
+}
 
 /// The key of the colour request a stop's colour well files.
 const REQUEST_KEY: &str = "gradient-stop";
@@ -88,7 +99,8 @@ impl<P> Outcome for GradientEditorOutput<P> {
 /// for the colour, or opens the colour popover with `color_popover`) and, under `Combined`, an "Opacity"; an opacity
 /// stop has an "Opacity"; a stop has a "Location" and a Delete button, disabled at the row's minimum; a midpoint has a
 /// "Midpoint" in the rules' range. The number fields are percent, and their labels scrub them. A Location run that
-/// passes a neighbour keeps the selection on its stop.
+/// passes a neighbour keeps the selection on its stop. Under `StopFields::Transparency` a stop has a "Position" field,
+/// then a "Transparency" slider in place of the Opacity field, and a "Remove stop" text button.
 ///
 /// The selection is the host's `shared_selection` binding when given (the canvas gradient line shares it), else the editor's
 /// own: the first colour stop until set.
@@ -104,14 +116,16 @@ pub struct GradientEditor<'a, P: Clone + Send + Sync + 'static = ()> {
     sampler: Option<&'a Sampler>,
     location_decimals: usize,
     fields: bool,
+    stop_fields: StopFields,
     color_popover: bool,
     picker: Option<PickerSetup<'a>>,
     shared_selection: Option<Bind<'a, Option<StopRef>>>,
     sampled: Option<Srgba>,
-    drop_target: bool,
+    drop_filter: Option<Box<DropFilter<'a, P>>>,
     enabled: bool,
-    payload: PhantomData<fn() -> P>,
 }
+
+type DropFilter<'a, P> = dyn Fn(&P) -> bool + 'a;
 
 impl<'a> GradientEditor<'a> {
     /// An editor named `label` ("Gradient") of `stops`.
@@ -125,13 +139,13 @@ impl<'a> GradientEditor<'a> {
             sampler: None,
             location_decimals: 0,
             fields: true,
+            stop_fields: StopFields::Opacity,
             color_popover: false,
             picker: None,
             shared_selection: None,
             sampled: None,
-            drop_target: false,
+            drop_filter: None,
             enabled: true,
-            payload: PhantomData,
         }
     }
 }
@@ -175,6 +189,12 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
         self
     }
 
+    /// How the selected stop's fields read; `StopFields::Opacity` by default.
+    pub fn stop_fields(mut self, stop_fields: StopFields) -> Self {
+        self.stop_fields = stop_fields;
+        self
+    }
+
     /// Whether the editor edits a colour stop's colour in a colour popover itself, anchored on the Color well (on the bar
     /// without the fields); off by default, when the request goes to the host in `color_requested`.
     pub fn color_popover(mut self, popover: bool) -> Self {
@@ -210,6 +230,11 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
     /// Takes drops of `Q` payloads: while one hovers, a line marks the place; the release is reported in
     /// `dropped` and the host applies it.
     pub fn drop_target<Q: Clone + Send + Sync + 'static>(self) -> GradientEditor<'a, Q> {
+        self.drop_target_where(|_| true)
+    }
+
+    /// Takes only the `Q` payloads that `accepts` allows. The same rule controls the hover mark and the release.
+    pub fn drop_target_where<Q: Clone + Send + Sync + 'static>(self, accepts: impl Fn(&Q) -> bool + 'a) -> GradientEditor<'a, Q> {
         let GradientEditor {
             label,
             stops,
@@ -219,6 +244,7 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
             sampler,
             location_decimals,
             fields,
+            stop_fields,
             color_popover,
             picker,
             shared_selection,
@@ -235,13 +261,13 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
             sampler,
             location_decimals,
             fields,
+            stop_fields,
             color_popover,
             picker,
             shared_selection,
             sampled,
-            drop_target: true,
+            drop_filter: Some(Box::new(accepts)),
             enabled,
-            payload: PhantomData,
         }
     }
 
@@ -256,11 +282,12 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
             sampler,
             location_decimals,
             fields,
+            stop_fields,
             color_popover,
             picker,
             shared_selection: mut selected,
             sampled,
-            drop_target,
+            drop_filter,
             enabled,
             ..
         } = self;
@@ -283,8 +310,8 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
             if let Some(sampler) = sampler {
                 bar = bar.sampler(sampler);
             }
-            if drop_target {
-                bar = bar.drop_target();
+            if let Some(accepts) = drop_filter.as_deref() {
+                bar = bar.accepts_drop(accepts);
             }
             let bar = bar.show(ui);
             let mut edit = bar.edit;
@@ -298,6 +325,7 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
                     location_decimals,
                     enabled,
                     fields,
+                    stop_fields,
                     color_popover,
                     picker: &picker,
                     sampled,

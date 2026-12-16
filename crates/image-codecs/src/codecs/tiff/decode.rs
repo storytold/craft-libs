@@ -28,6 +28,9 @@ pub(crate) fn probe(bytes: &[u8], limits: &Limits) -> Result<(u32, u32, u16), Co
 /// carries the page's metadata, a [`DecodeWarning::MorePages`] when the file holds more
 /// full-resolution pages, and a [`DecodeWarning::Truncated`] when image data is cut off.
 pub(crate) fn decode_page(bytes: &[u8], page: Option<usize>, limits: &Limits) -> Result<Image, CodecError> {
+    if !cfg!(feature = "tiff") {
+        return Err(CodecError::feature_missing(F, "tiff"));
+    }
     let (file, dir, more) = open_page(bytes, page)?;
     let mut img = decode_ifd(&file, &dir, limits)?;
     let extra_samples = std::mem::take(&mut img.meta.extra_samples);
@@ -107,6 +110,9 @@ impl<'a> TiffBands<'a> {
     /// against `limits`; on 64-bit targets its `max_alloc` bounds each group of bands, not the
     /// whole image.
     pub fn open(bytes: &'a [u8], page: Option<usize>, limits: &Limits) -> Result<Self, CodecError> {
+        if !cfg!(feature = "tiff") {
+            return Err(CodecError::feature_missing(F, "tiff"));
+        }
         let (file, dir, more) = open_page(bytes, page)?;
         // On 32-bit targets the whole image must still fit `max_alloc`, as it did before: the
         // document holding it shares the same small address space (wasm32: 4 GiB).
@@ -490,9 +496,13 @@ fn sample_src(format: u64, bits: u64) -> Result<Src, CodecError> {
 }
 
 /// The ColorMap of a palette image as RGB entries.
-fn read_palette(f: &File<'_>, dir: &Ifd, spp: u64, bits: u64, src: Src) -> Result<Vec<[u16; 3]>, CodecError> {
-    if spp != 1 || !matches!(src, Src::Bits(_) | Src::U8 | Src::U16) {
-        return Err(CodecError::unsupported(F, format!("palette image with {spp} samples of {bits} bits")));
+/// An alpha sample after each 8-bit index (chunky only) is accepted; the plane of a planar
+/// palette image with alpha is refused rather than misread.
+fn read_palette(f: &File<'_>, dir: &Ifd, spp: u64, bits: u64, src: Src, planar: bool, extra: &[u64]) -> Result<Vec<[u16; 3]>, CodecError> {
+    let with_alpha = spp == 2 && matches!(src, Src::U8) && matches!(extra.first(), Some(1 | 2));
+    if (spp != 1 && !with_alpha) || planar && spp != 1 || !matches!(src, Src::Bits(_) | Src::U8 | Src::U16) {
+        let planar = if planar { ", planar" } else { "" };
+        return Err(CodecError::unsupported(F, format!("palette image with {spp} samples of {bits} bits{planar}")));
     }
     let n = 1u64 << bits;
     let map = dir.get(ifd::TAG_COLOR_MAP).filter(|e| e.ty == 3 && e.count == 3 * n).ok_or_else(|| err("palette image without a valid ColorMap"))?;
@@ -718,7 +728,7 @@ fn prepare(f: &File<'_>, dir: &Ifd, limits: &Limits, whole: bool) -> Result<Prep
     // returns the stored samples, and the interpretation is applied here (for every depth and
     // with alpha, which the crate's own inversion does not cover).
     let invert = photometric == 0;
-    let palette = if photometric == 3 { Some(read_palette(f, dir, spp, bits, src)?) } else { None };
+    let palette = if photometric == 3 { Some(read_palette(f, dir, spp, bits, src, planar, &extra)?) } else { None };
     // CIE L*a*b*: CIELab (8; a* and b* signed) and ICCLab (9; a* and b* offset) are handed to the
     // `tiff` crate as RGB, then labelled Lab with a* and b* in PhotoCraft's encoding
     // (`convert_ab`).
@@ -747,8 +757,8 @@ fn prepare(f: &File<'_>, dir: &Ifd, limits: &Limits, whole: bool) -> Result<Prep
     let tl = {
         let mut l = tiff::decoder::Limits::default();
         l.decoding_buffer_size = limits.alloc_usize();
-        // No compressed chunk can be larger than the file.
-        l.intermediate_buffer_size = f.b.len().max(1);
+        // Each compressed chunk must fit both the file and the allocation budget.
+        l.intermediate_buffer_size = f.b.len().max(1).min(limits.alloc_usize());
         l
     };
     let mut dec = Decoder::new(Patched { b: f.b, patches: &patches, pos: 0 }).map(|d| d.with_limits(tl.clone())).map_err(map_err)?;
@@ -758,6 +768,7 @@ fn prepare(f: &File<'_>, dir: &Ifd, limits: &Limits, whole: bool) -> Result<Prep
     let ct = dec.colortype().map_err(map_err)?;
     let gray_alpha = alpha_at.is_some() || (extra.is_empty() && spp == 2);
     let (out_layout, chunk_spp) = match ct {
+        _ if palette.is_some() && spp == 2 => (ChannelLayout::Rgba, 2),
         _ if palette.is_some() => (ChannelLayout::Rgb, 1),
         tiff::ColorType::Gray(_) => (ChannelLayout::Gray, 1),
         tiff::ColorType::Multiband { num_samples, .. } if all_samples => {
@@ -783,7 +794,7 @@ fn prepare(f: &File<'_>, dir: &Ifd, limits: &Limits, whole: bool) -> Result<Prep
     };
     let chunk_spp = if planar { 1 } else { chunk_spp };
     // The sample (chunky) or plane (planar) that holds the alpha: the colour samples come first.
-    let alpha_sample = out_layout.color_channels() + alpha_at.unwrap_or(0);
+    let alpha_sample = if palette.is_some() { 1 } else { out_layout.color_channels() + alpha_at.unwrap_or(0) };
     if out_layout.has_alpha() && (alpha_sample as u64 >= spp || (!planar && alpha_sample >= chunk_spp)) {
         return Err(err("the alpha sample is past the samples of a pixel"));
     }
@@ -911,7 +922,7 @@ fn prepare(f: &File<'_>, dir: &Ifd, limits: &Limits, whole: bool) -> Result<Prep
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "tiff"))]
 mod tests {
     use super::*;
     use crate::{EncodeOptions, ExtraSample, Format};

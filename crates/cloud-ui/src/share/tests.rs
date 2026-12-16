@@ -114,6 +114,24 @@ fn nothing_is_offered_until_the_service_says_sharing_exists() {
 }
 
 #[test]
+fn a_capabilities_answer_asked_before_a_refresh_is_ignored() {
+    let ctx = Context::default();
+    let backend = Silent::default();
+    let mut dialog = ShareDialog::new();
+    dialog.connect(backend.clone());
+    dialog.collect(&ctx);
+    dialog.refresh();
+    dialog.collect(&ctx);
+    assert_eq!(backend.seen(), vec![Request::Capabilities, Request::Capabilities], "the refresh asks again");
+
+    // The first question was about the account before the refresh.
+    dialog.receive(&ctx, 1, Ok(everything()));
+    assert!(!dialog.available(), "the old account's answer must not offer Share");
+    dialog.receive(&ctx, 2, Ok(everything()));
+    assert!(dialog.available());
+}
+
+#[test]
 fn an_unlinked_account_cannot_share_even_where_the_provider_can() {
     let ctx = Context::default();
     let mut dialog = ShareDialog::new();
@@ -287,6 +305,49 @@ fn a_link_granted_after_the_sheet_moved_on_is_not_copied() {
     dialog.close();
     dialog.receive(&ctx, granting, Ok(link("https://cloud.example/l/budget")));
     assert!(copied(&ctx).is_empty(), "nor after the sheet closed");
+}
+
+fn destinations_asked(backend: &Silent) -> usize {
+    backend.seen().iter().filter(|r| **r == Request::Destinations).count()
+}
+
+fn last_link(dialog: &ShareDialog) -> u64 {
+    dialog.open.as_ref().and_then(|s| s.linking.last().copied()).expect("asked")
+}
+
+#[test]
+fn an_account_linked_for_a_sheet_that_moved_on_asks_for_nothing() {
+    let (ctx, mut dialog, _) = ready();
+    dialog.apply(&ctx, vec![Act::Link("drive".into())]);
+    let first = last_link(&dialog);
+    // A second destination is clicked before the first one answers.
+    dialog.apply(&ctx, vec![Act::Link("mail".into())]);
+    let second = last_link(&dialog);
+    dialog.receive(&ctx, first, Ok(Answer::Linked));
+    let sheet = dialog.open.as_ref().expect("open");
+    assert!(sheet.destinations_seq.is_some(), "the sheet that asked fetches its destinations again");
+    assert_eq!(sheet.linking, [second], "the later link is still in flight");
+    dialog.receive(&ctx, second, Err("no account".into()));
+    let sheet = dialog.open.as_ref().expect("open");
+    assert!(sheet.linking.is_empty());
+    assert_eq!(sheet.save_error.as_deref(), Some("no account"));
+
+    let (ctx, mut dialog, backend) = ready();
+    dialog.apply(&ctx, vec![Act::Link("drive".into())]);
+    let linking = last_link(&dialog);
+    dialog.close();
+    dialog.open("files/plan.docx", "Plan");
+    let before = destinations_asked(&backend);
+    dialog.receive(&ctx, linking, Ok(Answer::Linked));
+    assert_eq!(destinations_asked(&backend), before, "the budget's link answer must not ask anything for the plan");
+
+    let (ctx, mut dialog, backend) = ready();
+    dialog.apply(&ctx, vec![Act::Link("drive".into())]);
+    let linking = last_link(&dialog);
+    dialog.signed_out();
+    let before = destinations_asked(&backend);
+    dialog.receive(&ctx, linking, Ok(Answer::Linked));
+    assert_eq!(destinations_asked(&backend), before, "nothing is asked for an account that signed out");
 }
 
 /// Whether one frame of the sheet offers "Get a link" as a button that can
@@ -578,6 +639,15 @@ fn a_closed_dialog_still_collects_and_reports_nothing() {
     dialog.receive(&ctx, 99, Err("gone".into()));
     let (shared, failed) = dialog.outcome();
     assert!(shared.is_empty() && failed.is_empty());
+}
+
+#[test]
+fn a_link_answer_arriving_with_no_sheet_open_asks_for_nothing() {
+    let (ctx, mut dialog, backend) = ready();
+    dialog.signed_out();
+    let before = backend.seen().len();
+    dialog.receive(&ctx, 99, Ok(Answer::Linked));
+    assert_eq!(backend.seen().len(), before);
 }
 
 #[test]
