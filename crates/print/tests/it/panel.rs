@@ -97,6 +97,18 @@ fn color_choice_in(layout: PrintPanelLayout) {
         assert_eq!(job.output_color(), asked, "the job asks for what was chosen");
         now = entry;
     }
+
+    // Arrow keys preview an entry while the list is open; Escape takes the preview back.
+    let list = fixture
+        .by_role(Role::COMBO_BOX)
+        .into_iter()
+        .find(|list| fixture.tree().name_of(list.node).is_some_and(|name| name.starts_with("Color")))
+        .expect("the colour choice");
+    fixture.click(&list).idle(3);
+    fixture.key(egui::Key::ArrowDown, egui::Modifiers::NONE).idle(3);
+    assert_eq!(settings.borrow().output_color(), Some(OutputColor::Color), "the arrow previews the next entry");
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).idle(3);
+    assert_eq!(settings.borrow().output_color(), None, "Escape keeps what was chosen before the list opened");
 }
 
 /// The long last queue of the trial fleet.
