@@ -1226,20 +1226,6 @@ fn claimed_chords(claims: ToolClaims, excluded: &[Chord], platform: craft_keymap
         .chain(claims.keys.iter().copied().filter(move |chord| !excluded_key_claim(*chord, excluded, platform)))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn key_claim_exclusions_follow_platform_shortcut_equivalence() {
-        let control = Chord::new(Mods::CTRL, Key::Num2);
-        let command = Chord::new(Mods::CMD, Key::Num2);
-        assert!(excluded_key_claim(control, &[command], craft_keymap::Platform::Windows));
-        assert!(excluded_key_claim(control, &[command], craft_keymap::Platform::Linux));
-        assert!(!excluded_key_claim(control, &[command], craft_keymap::Platform::Mac));
-    }
-}
-
 /// The sample of a press at `pos` taken at `time`: the button the press runs with, and its sample.
 fn press_pointer(start: PressStart, pos: Pos2, time: f64, press: &PressState, kind: PointerKind) -> ToolPointer {
     ToolPointer::new(pos, start.button, time).kind(kind).mods(press.mods).sample(press.sample.unwrap_or(PointerSample::new(1.0))).clicks(start.clicks)

@@ -12,6 +12,7 @@
 use craft_behavior::geometry::CropBox;
 use craft_behavior::kurbo::{Point, Rect, Size};
 use craft_behavior::{CancelReason, CanvasView};
+use craft_host::target::Os;
 use craft_keymap::{Chord, Key as ChordKey, Mods};
 use craft_ui::buttons::Button;
 use craft_ui::canvas::{
@@ -434,11 +435,12 @@ fn alt_two() -> &'static [Chord] {
 #[derive(Default)]
 struct DigitClaimer {
     seen: Vec<Chord>,
+    claims: &'static [Chord],
 }
 
 impl CanvasTool for DigitClaimer {
     fn claims(&self) -> ToolClaims {
-        ToolClaims::NONE.keys(alt_digit_claims())
+        ToolClaims::NONE.keys(if self.claims.is_empty() { alt_digit_claims() } else { self.claims })
     }
 
     fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
@@ -512,6 +514,31 @@ fn an_app_shortcut_can_exclude_one_tool_claim_without_changing_the_other_or_the_
     let mut defaults = ClaimFixture::new(&[], false);
     defaults.fixture.key(Key::Num1, Modifiers::ALT).key(Key::Num2, Modifiers::ALT).key(Key::Num3, Modifiers::ALT).settle();
     assert_eq!(defaults.tool.borrow().seen.as_slice(), alt_digit_claims(), "without opt-in, static key claims keep their existing behavior");
+}
+
+static COMMAND_TWO: &[Chord] = &[Chord::new(Mods::CMD, ChordKey::Num2)];
+static CONTROL_TWO: &[Chord] = &[Chord::new(Mods::CTRL, ChordKey::Num2)];
+
+/// Exclusions compare platform-effective chords: Ctrl/Cmd pairs off macOS and remain distinct on macOS.
+#[trial]
+fn key_claim_exclusions_follow_platform_shortcut_equivalence() {
+    for (os, pressed, expected_claimed) in
+        [(Os::Windows, Modifiers::CTRL, false), (Os::Linux, Modifiers::CTRL, false), (Os::Mac, Modifiers::COMMAND, true)]
+    {
+        let tool = Rc::new(RefCell::new(DigitClaimer { claims: COMMAND_TWO, ..DigitClaimer::default() }));
+        let shown = Rc::clone(&tool);
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = Canvas::new("Document").id(Id::unique("platform claim canvas")).document(Size::new(1200.0, 900.0)).show(ui, |ui, body| {
+                if let Some(pass) = tool_pass(&body.env) {
+                    let _ = ToolHost::new().exclude_key_claims(CONTROL_TWO).run(ui, &pass, &mut *shown.borrow_mut());
+                }
+            });
+        });
+        craft_ui::testing::windows::set_os(&fixture.ctx(), os);
+        fixture.settle();
+        fixture.key(Key::Num2, pressed).settle();
+        assert_eq!(tool.borrow().seen.contains(&COMMAND_TWO[0]), expected_claimed, "{os:?}: platform-effective claim routing");
+    }
 }
 
 /// A settings update carried through one mounted host pass removes the old canvas claim before the immediately
