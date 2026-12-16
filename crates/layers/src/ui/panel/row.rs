@@ -512,8 +512,8 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
         row = row.optional(label);
     }
     // Added after the label, so it sits just before it, and it stays when the label drops out.
-    if let Some((icon, name)) = info.blend_icon.clone() {
-        row = row.trailing_icon(IconSpec::svg(icon), name);
+    if let Some(blend) = info.blend_icon.clone() {
+        row = row.trailing_icon(IconSpec::svg(blend.icon), blend.name);
     }
     if let Some(warning) = info.warning.clone() {
         row = row.trailing_icon(IconSpec::svg(IconId::new("warning")), warning);

@@ -7,7 +7,7 @@ use craft_layers::testing;
 use craft_layers::ui::mock::{FakeLayers, sub_row};
 use craft_layers::ui::options::LayersSettings;
 use craft_layers::ui::panel::{ActivateOn, LayerDrop, LayersEvent, LayersPanel, MaskMove};
-use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerSelection, MaskInfo, SubRow, SubRowGroup, SubRows};
+use craft_layers::ui::tree::{BlendIcon, LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerSelection, MaskInfo, SubRow, SubRowGroup, SubRows};
 use craft_ui::contract::Tracked;
 use craft_ui::list::{ThumbPoints, ThumbSize};
 use craft_ui::testing::{Fixture, Target, pointer, trial};
@@ -527,7 +527,7 @@ fn a_blend_glyph_sits_just_before_the_blend_label_and_is_named() {
     };
     let mut tree = FakeLayers::default();
     let mut shading = blended("Shading", "overlay", "Overlay");
-    shading.blend_icon = Some((IconId::new("adjustments"), String::from("Contrast modes")));
+    shading.blend_icon = Some(BlendIcon::new(IconId::new("adjustments"), "Contrast modes"));
     tree.add(None, shading, false);
     tree.add(None, blended("Shadow", "multiply", "Multiply"), false);
     let (fixture, _) = rig(tree);

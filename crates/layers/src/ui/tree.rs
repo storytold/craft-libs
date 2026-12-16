@@ -213,7 +213,7 @@ pub struct LayerInfo {
     /// A glyph just before the blend label, and its name for a screen reader and its tooltip (the mode's group, such
     /// as "Darken modes"): `None` for none. Unlike the label it always shows, so a narrow panel keeps the mark of a
     /// blended layer; the name joins the row's description.
-    pub blend_icon: Option<(IconId, String)>,
+    pub blend_icon: Option<BlendIcon>,
     /// The kinds of the layer's effects that are on, for the Effect filter.
     pub effect_kinds: Vec<EffectKind>,
     /// Whether an Advanced Blending option is away from its default (a channel left out,
@@ -439,6 +439,24 @@ pub struct LayerLocks {
     pub artboard: bool,
     /// Lock all.
     pub all: bool,
+}
+
+/// The glyph a layer row shows just before its blend label ([`LayerInfo::blend_icon`]). Build it with
+/// [`BlendIcon::new`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PlainData)]
+#[non_exhaustive]
+pub struct BlendIcon {
+    /// The glyph.
+    pub icon: IconId,
+    /// Its name for a screen reader and its tooltip, such as "Darken modes".
+    pub name: String,
+}
+
+impl BlendIcon {
+    /// A glyph `icon` named `name`.
+    pub fn new(icon: IconId, name: impl Into<String>) -> Self {
+        Self { icon, name: name.into() }
+    }
 }
 
 impl MaskInfo {
