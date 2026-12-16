@@ -422,6 +422,7 @@ fn blank_core<'a>(
         claims: Vec::new(),
         strip_row: None,
         reveal: None,
+        forwarded_reveal: None,
         member_tip: None,
         header_stops: Vec::new(),
         roving_member: false,

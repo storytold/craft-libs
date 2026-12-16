@@ -308,7 +308,7 @@ impl PaintUi<'_> {
                 crate::layout::ColumnGroup::field(&mut *self.ui, |ui| label::leaf(ui, &env, &at, &mut child, None))
             };
             let mut control = placed.control;
-            if child.fills() != Some(craft_behavior::Axis::Y) {
+            if !env.lazy.is_some_and(|view| view.whole_rows) && child.fills() != Some(craft_behavior::Axis::Y) {
                 let ideal = run::measure_under(&mut child, &*self.ui, Some(id), craft_behavior::Proposal::Ideal, Some(&under));
                 control.max.y = control.max.y.min(control.min.y + ideal.y);
             }

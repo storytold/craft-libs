@@ -36,13 +36,16 @@ fn settle_in(v: &mut dyn ValueSteps<'_>, in_flow: bool, overlays: bool) -> Value
     // The owner is the innermost scrolling body or collection the component is shown in, as its scope names it: a
     // region beside it on screen holds none of it, and with no owner around it nothing scrolls. A component on its own
     // layer or window starts a scope with no owner, so its reveals end at it.
-    // An explicit reveal keeps its priority and the component's layer.
+    // An explicit reveal keeps its priority and the component's layer. A forwarded reveal uses the enclosing row.
+    let forwarded = core.forwarded_reveal.take().filter(|_| core.env.scroll_owner().is_none_or(|owner| !reset_in_pass(&core.ctx, owner)));
+    let reveals_row = core.strip_row.is_some() && (focus_target.is_some() || (core.reveal.is_none() && forwarded.is_some()));
     let reveal = core
         .reveal
         .take()
         .map(|rect| (rect, core.response.layer_id))
+        .or_else(|| forwarded.map(|rect| super::scroll_owner::strip_reveal_target(core, rect)))
         .or(focus_target)
-        .filter(|_| in_flow || (focus_target.is_some() && core.strip_row.is_some()));
+        .filter(|_| in_flow || reveals_row);
     if let Some((rect, layer)) = reveal
         && let Some(owner) = core.env.scroll_owner()
     {

@@ -3,7 +3,7 @@
 use craft_behavior::{CanvasTransform, DisplayOrder, ItemSource, Selection};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{
-    Bind, Common, Component, ContainerProps, Cx, FieldLayout, MeasureCx, Props as _, Role, STRIP_BACK, STRIP_FORWARD, Scroll, Show as _,
+    Bind, Common, Component, ContainerProps, Cx, FieldLayout, MeasureCx, PaintUi, Props as _, Role, STRIP_BACK, STRIP_FORWARD, Scroll, Show as _,
     ShowCollection as _, ShowContainer as _, SideLabel,
 };
 use craft_ui::form::SliderField;
@@ -149,6 +149,67 @@ fn scroll_into_view_on_the_caption_reveals_its_strip_row() {
         fixture.by_role(Role::LABEL).into_iter().find(|target| fixture.tree().name_of(target.node) == Some(CAPTION)).expect("the caption's node");
     fixture.access(AccessActionKind::ScrollIntoView, &caption).settle();
     assert!(paints_caption(&mut fixture), "revealing the caption also reveals its control's row");
+}
+
+#[derive(Component)]
+struct TallLabelSlot {
+    #[common]
+    common: Common,
+}
+
+impl Component for TallLabelSlot {
+    const ROLE: Role = Role::None;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: TallLabelSlotStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let side = SideLabel::new().layout(FieldLayout::Above);
+        ui.labelled("control", cx.rect, CAPTION.into(), side, Button::new("Short control"));
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+#[trial]
+fn a_short_labelled_control_paints_when_its_slot_crosses_a_strip() {
+    use craft_ui::runtime::env::Env;
+
+    let panel = Id::unique("label slot strip panel");
+    let composite = Id::unique("tall label slot");
+    let slot = Rc::new(Cell::new(Rect::NOTHING));
+    let observed = Rc::clone(&slot);
+    let mut fixture = Fixture::new(move |ui| {
+        let unit = Env::of(ui).tokens.size.control.md;
+        Stack::new().fill_width().room_height(10.0 * unit).show(ui, |ui, _| {
+            Stack::new().id(panel).fill_width().scroll(Scroll::vertical().strips()).show(ui, |ui, _| {
+                Block::new(Vec2::new(unit, 6.0 * unit)).show(ui);
+                let rect = Rect::from_min_size(ui.next_widget_position(), Vec2::new(8.0 * unit, 5.0 * unit));
+                TallLabelSlot { common: Common::new() }.id(composite).show_at(ui, rect);
+                if !ui.is_sizing_pass() {
+                    observed.set(rect);
+                }
+                Block::new(Vec2::new(unit, 10.0 * unit)).show(ui);
+            });
+        });
+    });
+    let unit = StyleCx::with_root(fixture.ctx(), |cx| cx.tokens.size.control.md);
+    fixture.room(Vec2::splat(12.0 * unit)).settle();
+    let back = fixture.part_rect(panel, STRIP_BACK).expect("the upper strip");
+    let forward = fixture.part_rect(panel, STRIP_FORWARD).expect("the lower strip");
+    let before = slot.get();
+    assert!(before.top() < forward.top() && before.bottom() > forward.top(), "the slot crosses the lower strip");
+    assert!(before.height() < forward.top() - back.bottom(), "the unshortened slot is subject to whole-row clipping");
+    assert!(paints_caption(&mut fixture), "the caption fits above the strip");
+    assert!(paints_text(&mut fixture, "Short control"), "the control fits at its ideal height");
+    let control = fixture.node_of(composite.with("control")).expect("the control's node");
+    fixture.access(AccessActionKind::ScrollIntoView, &control).settle();
+    assert_eq!(slot.get(), before, "revealing the visible control leaves the view in place");
 }
 
 #[trial]
@@ -655,6 +716,51 @@ fn focus_reveals_the_strip_row_of_a_control_in_a_nested_room() {
 #[trial]
 fn access_reveals_the_strip_row_of_a_control_in_a_nested_room() {
     reveal_nested_strip_row(AccessActionKind::ScrollIntoView);
+}
+
+#[trial]
+fn a_reveal_from_a_nested_scroller_shows_its_whole_strip_row() {
+    use craft_ui::runtime::env::Env;
+
+    for action in [AccessActionKind::Focus, AccessActionKind::ScrollIntoView] {
+        let panel = Id::unique("outer strip panel");
+        let control = Id::unique("nested scroller control");
+        let geometry = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING)));
+        let observed = Rc::clone(&geometry);
+        let mut fixture = Fixture::new(move |ui| {
+            let unit = Env::of(ui).tokens.size.control.md;
+            Stack::new().fill_width().room_height(10.0 * unit).show(ui, |ui, _| {
+                Stack::new().id(panel).fill_width().scroll(Scroll::vertical().strips()).show(ui, |ui, _| {
+                    Block::new(Vec2::new(unit, 6.0 * unit)).show(ui);
+                    let inner =
+                        ContainerProps::new().label(SideLabel::new().layout(FieldLayout::Above)).room_height(5.0 * unit).scroll(Scroll::vertical());
+                    let row = Slab::new(inner).label(CAPTION).show(ui, |ui, _| {
+                        let child = Button::new("Nested scroller control").id(control).show(ui).rect;
+                        Block::new(Vec2::new(unit, 10.0 * unit)).show(ui);
+                        child
+                    });
+                    if !ui.is_sizing_pass() {
+                        observed.set((row.output.rect, row.inner.unwrap_or_else(|| observed.get().1)));
+                    }
+                    Block::new(Vec2::new(unit, 10.0 * unit)).show(ui);
+                });
+            });
+        });
+        let unit = StyleCx::with_root(fixture.ctx(), |cx| cx.tokens.size.control.md);
+        fixture.room(Vec2::splat(12.0 * unit)).settle();
+        let back = fixture.part_rect(panel, STRIP_BACK).expect("the upper strip");
+        let forward = fixture.part_rect(panel, STRIP_FORWARD).expect("the lower strip");
+        let view = Rect::from_min_max(back.left_bottom(), forward.right_top());
+        let (row, child) = geometry.get();
+        assert!(shows(view, child), "the child's bounds already fit inside the outer view");
+        assert!(row.height() < view.height() && row.bottom() > view.bottom(), "the strip cuts the inner scroller's row");
+        assert!(!paints_caption(&mut fixture), "the cut row's caption starts hidden");
+        let target = fixture.node_of(control).expect("the nested control's node");
+        fixture.access(action, &target).settle();
+        assert!(shows(view, geometry.get().0), "{action:?} reveals the inner scroller's whole row");
+        assert!(paints_caption(&mut fixture), "{action:?} reveals the caption");
+        assert!(paints_text(&mut fixture, "Nested scroller control"), "{action:?} reveals the control");
+    }
 }
 
 fn reveal_nested_strip_row(action: AccessActionKind) {

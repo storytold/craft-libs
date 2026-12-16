@@ -1190,7 +1190,7 @@ impl BodyHooks<'_> {
             }
             let moved = Vec2::new((offset.x - from.x) as f32, (offset.y - from.y) as f32);
             let moved = Vec2::new(if rtl { -moved.x } else { moved.x }, moved.y);
-            crate::contract::Focus::reveal(core, rect.translate(-moved).intersect(view));
+            core.forwarded_reveal = Some(rect.translate(-moved).intersect(view));
         }
         // AccessKit Expand, Collapse and Click reach a collapsible container as an activation: it folds or unfolds.
         if props.collapse.is_some() && core.activation().is_some_and(|activation| activation.by_key) {

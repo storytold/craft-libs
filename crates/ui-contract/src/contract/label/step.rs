@@ -192,7 +192,12 @@ fn leaf_input<'a>(env: &Env, at: &LeafLabel<'a>, row: Rect, facts: LeafFacts, tr
 /// The label step for one leaf child in `at.row`, decided and shown where it was decided: returns the rect left for
 /// the child. The caller shows the child there and then calls `LeafPlaced::finish`.
 pub(crate) fn leaf<C: Show>(ui: &mut Ui, env: &Env, at: &LeafLabel<'_>, child: &mut C, trailing: Option<Trailing<'_>>) -> LeafPlaced {
-    let decided = decide_leaf(ui, env, at, child, trailing.as_ref().map_or(Vec2::ZERO, |trailing| trailing.size));
+    let mut decided = decide_leaf(ui, env, at, child, trailing.as_ref().map_or(Vec2::ZERO, |trailing| trailing.size));
+    if env.lazy.is_some_and(|view| view.whole_rows) && child.fills() != Some(craft_behavior::Axis::Y) {
+        let ideal = crate::contract::run::measure_under(child, &*ui, Some(at.id), craft_behavior::Proposal::Ideal, Some(at.under));
+        let control = &mut decided.placed.control;
+        control.max.y = control.max.y.min(control.min.y + ideal.y);
+    }
     show_leaf(ui, env, at, decided, 0.0, trailing)
 }
 
