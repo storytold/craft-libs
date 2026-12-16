@@ -371,25 +371,32 @@ fn lit_clip_edges_run_round_every_clip() {
     assert_eq!(rects(ClipEdges::Lit), rects(ClipEdges::Flush) + clips);
 }
 
-/// The upright strokes painted in `band`: a stroked rect's two sides and each upright step of a line.
-fn upright_strokes(shapes: &[egui::Shape], band: Rect) -> usize {
-    let upright = |a: Pos2, b: Pos2| (a.x - b.x).abs() < 0.01 && (a.y - b.y).abs() > 0.01 && band.y_range().contains((a.y + b.y) / 2.0);
+/// The strokes painted in `band`, as (upright, level): a stroked rect's two sides and its top and bottom, and each
+/// upright or level step of a line.
+fn strokes_in(shapes: &[egui::Shape], band: Rect) -> (usize, usize) {
+    let inside = |a: Pos2, b: Pos2| band.y_range().contains((a.y + b.y) / 2.0);
+    let upright = |a: Pos2, b: Pos2| (a.x - b.x).abs() < 0.01 && (a.y - b.y).abs() > 0.01 && inside(a, b);
+    let level = |a: Pos2, b: Pos2| (a.y - b.y).abs() < 0.01 && (a.x - b.x).abs() > 0.01 && inside(a, b);
+    let steps = |points: &[Pos2]| {
+        let count = |on: &dyn Fn(Pos2, Pos2) -> bool| points.windows(2).filter(|step| on(step[0], step[1])).count();
+        (count(&upright), count(&level))
+    };
     shapes
         .iter()
         .map(|shape| match shape {
-            egui::Shape::Rect(r) if r.stroke.width > 0.0 && band.y_range().intersects(r.rect.y_range()) => 2,
-            egui::Shape::Path(path) if path.stroke.width > 0.0 => path.points.windows(2).filter(|step| upright(step[0], step[1])).count(),
-            egui::Shape::LineSegment { points: [a, b], stroke } if stroke.width > 0.0 => usize::from(upright(*a, *b)),
-            _ => 0,
+            egui::Shape::Rect(r) if r.stroke.width > 0.0 && band.y_range().intersects(r.rect.y_range()) => (2, 2),
+            egui::Shape::Path(path) if path.stroke.width > 0.0 => steps(&path.points[..]),
+            egui::Shape::LineSegment { points, stroke } if stroke.width > 0.0 => steps(&points[..]),
+            _ => (0, 0),
         })
-        .sum()
+        .fold((0, 0), |(u, l), (du, dl)| (u + du, l + dl))
 }
 
 /// A clip that runs on past both ends of the lane gets its [`ClipEdges::Lit`] edge along its top and bottom only: no side
 /// stands at the lane's ends, where the clip goes on.
 #[trial]
 fn a_lit_edge_has_no_side_where_a_clip_runs_past_the_lane() {
-    let sides = |edges: ClipEdges| {
+    let strokes = |edges: ClipEdges| {
         let mut panel = panel();
         panel.fixture.root_value(edges);
         panel.set(|sequence| {
@@ -399,9 +406,11 @@ fn a_lit_edge_has_no_side_where_a_clip_runs_past_the_lane() {
         panel.fixture.idle(ZOOM_EASE_FRAMES);
         let row = panel.shown_row(V1);
         assert!(panel.at(V1, 0.0).x < row.lane_left, "the clip starts before the lane");
-        upright_strokes(&panel.fixture.frame_shapes(), row.rect)
+        strokes_in(&panel.fixture.frame_shapes(), row.rect)
     };
-    assert_eq!(sides(ClipEdges::Lit), sides(ClipEdges::Flush));
+    let ((lit_sides, lit_levels), (flush_sides, flush_levels)) = (strokes(ClipEdges::Lit), strokes(ClipEdges::Flush));
+    assert_eq!(lit_sides, flush_sides, "the lit edge adds no side");
+    assert!(lit_levels >= flush_levels + 2, "the lit edge runs along the top and the bottom: {lit_levels} level strokes, {flush_levels} without it");
 }
 
 /// The key that names one node on screen, as its target.
