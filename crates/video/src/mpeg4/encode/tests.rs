@@ -8,7 +8,7 @@ use craft_media::bitstream::BitWriter;
 
 use super::headers::{self, Sequence, Timing, VopHeader};
 use super::picture::{Mb, Mode, write_mb};
-use super::tables::{self, Tcoef, ZIGZAG};
+use crate::mpeg4::common::tables::{self, Tcoef, ZIGZAG};
 
 /// One `(last, run, level)` event of interest for each block: every table entry, every
 /// `LMAX + 1` (escape mode 1) and every `RMAX + 1` (escape mode 2), with alternating signs.

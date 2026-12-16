@@ -41,6 +41,8 @@ pub enum Codec {
     },
     /// `V_MJPEG`, or `V_MS/VFW/FOURCC` with an `MJPG` compression FourCC.
     Mjpeg,
+    /// `V_H263`.
+    H263,
     /// `V_MS/VFW/FOURCC` with any other FourCC; `bitmap_info_header` is the whole `CodecPrivate`.
     VfwFourcc {
         #[allow(missing_docs)]
@@ -116,6 +118,7 @@ impl Codec {
             Codec::Apv { .. } => "apv".into(),
             Codec::ProRes { .. } => "prores".into(),
             Codec::Mjpeg => "mjpeg".into(),
+            Codec::H263 => "h263".into(),
             Codec::VfwFourcc { fourcc, .. } => String::from_utf8_lossy(fourcc).trim().to_ascii_lowercase(),
             Codec::Aac { .. } => "aac".into(),
             Codec::Opus { .. } => "opus".into(),
@@ -201,10 +204,12 @@ pub(crate) fn map_codec(id: &str, private: &[u8], audio: Option<&crate::matroska
         "V_APV" => Codec::Apv { apvc: p },
         "V_PRORES" => Codec::ProRes { fourcc: private.get(..4).and_then(|f| f.try_into().ok()) },
         "V_MJPEG" => Codec::Mjpeg,
+        "V_H263" => Codec::H263,
         "V_MS/VFW/FOURCC" => {
             let fourcc: [u8; 4] = private.get(16..20).and_then(|f| f.try_into().ok()).unwrap_or(*b"    ");
             match &fourcc {
                 b"MJPG" | b"mjpg" | b"AVRn" | b"AVDJ" => Codec::Mjpeg,
+                b"H263" | b"s263" => Codec::H263,
                 b"H264" | b"h264" | b"avc1" | b"X264" | b"x264" => Codec::Avc { avcc: Vec::new() },
                 b"apch" | b"apcn" | b"apcs" | b"apco" | b"ap4h" | b"ap4x" => Codec::ProRes { fourcc: Some(fourcc) },
                 b"apv1" | b"APV1" => Codec::Apv { apvc: Vec::new() },
