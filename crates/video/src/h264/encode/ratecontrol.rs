@@ -532,12 +532,11 @@ pub struct RateControl {
     /// planned (the later last), and those of the frames before the one the rate model started over with.
     past: [(f64, f64); 2],
     past_from: (f64, f64),
-    /// 1-pass ABR: the summed terms and count of the frames in the lookahead, and the term of the frame, as given for
-    /// the last frame planned.
+    /// 1-pass ABR: the summed terms and count of the frames in the lookahead, and of the frames shown before the frame,
+    /// as given for the last frame planned.
     ahead: (f64, f64),
-    planned_term: f64,
-    /// 1-pass ABR: the summed terms and count of the frames shown before the one the rate model started over with,
-    /// among those before the lookahead (the B-frames shown before a P frame leave the lookahead with it).
+    shown_before: (f64, f64),
+    /// 1-pass ABR: `shown_before` of the frame the rate model started over with.
     restart_from: (f64, f64),
     /// 1-pass ABR: the plan of the whole clip from a pre-scan, when the application made one ([`Self::set_scan`]).
     plan: Option<ScanPlan>,
@@ -591,7 +590,7 @@ impl RateControl {
             past: [(0.0, 0.0); 2],
             past_from: (0.0, 0.0),
             ahead: (0.0, 0.0),
-            planned_term: 0.0,
+            shown_before: (0.0, 0.0),
             restart_from: (0.0, 0.0),
             plan: None,
         }
@@ -709,7 +708,7 @@ impl RateControl {
         self.prior = None;
         self.model_from = self.planned;
         self.past_from = self.past[0];
-        self.restart_from = (self.past[1].0 - self.planned_term, self.past[1].1 - 1.0);
+        self.restart_from = self.shown_before;
         self.credit = 0.0;
     }
 
@@ -876,10 +875,11 @@ impl RateControl {
     }
 
     /// 1-pass ABR: how many times what the frames since the rate model started over cost the virtual history is priced
-    /// at after it started over, until the lookahead's credit takes over (half a second of frames, at least
-    /// [`Self::min_past`]): how many times busier the frames in the lookahead are on average than the frame it started
-    /// over with and those shown after it, at least 1 and at most [`BUSIER_AHEAD_MAX`]. The B-frames shown before that
-    /// frame and planned after it do not count: they may still be black.
+    /// at after it started over, until the lookahead's credit takes over or half a second of frames (at least
+    /// [`Self::min_past`]) has been shown from the frame it started over with on: how many times busier the frames in
+    /// the lookahead are on average than that frame and those shown after it, at least 1 and at most
+    /// [`BUSIER_AHEAD_MAX`]. Only the frames shown from that frame on count, in whatever order they are planned: the
+    /// B-frames shown before a P frame it started over with, planned after it, may still be black.
     ///
     /// In a fade from black, the model starts over with one of the first, dim pictures, and the virtual history took
     /// every frame to come for as cheap as that one. The bits the opening left unspent then went to the first pictures
@@ -893,7 +893,8 @@ impl RateControl {
         let ahead = self.ahead;
         let started_over = self.model_from > 0;
         let measured = since.1 >= 1.0 && since.0 > 0.0 && ahead.1 >= 1.0 && ahead.0 > 0.0;
-        if !started_over || !measured || since.1 >= self.min_past() || self.first_pass || self.plan.is_some() {
+        let credited = self.past[1].1 - self.past_from.1 >= self.min_past();
+        if !started_over || !measured || since.1 >= self.min_past() || credited || self.first_pass || self.plan.is_some() {
             return 1.0;
         }
         ((ahead.0 / ahead.1) / (since.0 / since.1)).clamp(1.0, BUSIER_AHEAD_MAX)
@@ -901,7 +902,7 @@ impl RateControl {
 
     /// Before a one-pass frame is planned: the summed [`rate_term`]s and the count of the frames before the lookahead
     /// (`past`: coded or being coded) and of the frames in it (`ahead`), each by its complexity against the frame shown
-    /// before it, and the term of the frame to plan (`planned`, one of `past`).
+    /// before it, and those of the frames shown before the frame to plan (`shown_before`, all of them in `past`).
     ///
     /// At the rate factor the frames so far were coded at, a frame's size follows its term, so the frames in the
     /// lookahead are expected to leave unspent `1 - ahead mean / past mean` of their budgets. [`LOOKAHEAD_CREDIT`] times
@@ -911,10 +912,10 @@ impl RateControl {
     /// opening, every picture ahead looked busier, and the first seconds after it were coded far too coarsely to keep
     /// bits for them. Until there are enough of them, busier frames ahead price the virtual history instead
     /// ([`Self::busier_ahead`]).
-    pub fn set_lookahead(&mut self, past: (f64, f64), ahead: (f64, f64), planned: f64) {
+    pub fn set_lookahead(&mut self, past: (f64, f64), ahead: (f64, f64), shown_before: (f64, f64)) {
         self.past = [self.past[1], past];
         self.ahead = ahead;
-        self.planned_term = planned;
+        self.shown_before = shown_before;
         let past = (past.0 - self.past_from.0, past.1 - self.past_from.1);
         self.credit = if ahead.1 >= 1.0 && past.1 >= self.min_past() && past.0 > 0.0 && ahead.0 > 0.0 {
             let ratio = (ahead.0 / ahead.1) / (past.0 / past.1);
@@ -1100,7 +1101,8 @@ mod tests {
                 1 => SliceType::P,
                 _ => SliceType::B,
             };
-            rc.set_lookahead((past_term * n as f64, n as f64), (past_term * 24.0, 24.0), past_term);
+            let past = (past_term * n as f64, n as f64);
+            rc.set_lookahead(past, (past_term * 24.0, 24.0), past);
             let qp = rc.frame_qp(t, false, costs(2e6, 1e6), n, 1.0);
             let bits = match t {
                 SliceType::I => 4.0 * budget,
@@ -1109,7 +1111,7 @@ mod tests {
             };
             rc.update(t, false, qp, costs(1e6, 1e6), bits as u64, 1.0);
         }
-        rc.set_lookahead((past_term * 24.0, 24.0), (past_term * 24.0, 24.0), past_term);
+        rc.set_lookahead((past_term * 24.0, 24.0), (past_term * 24.0, 24.0), (past_term * 24.0, 24.0));
         rc
     }
 
@@ -1118,7 +1120,7 @@ mod tests {
     fn p_qp_with_lookahead(ahead: f64) -> f64 {
         let mut rc = one_pass_after_a_second();
         let past_term = rate_term(1e6);
-        rc.set_lookahead((past_term * 24.0, 24.0), (rate_term(1e6 * ahead) * 24.0, 24.0), past_term);
+        rc.set_lookahead((past_term * 24.0, 24.0), (rate_term(1e6 * ahead) * 24.0, 24.0), (past_term * 24.0, 24.0));
         rc.frame_qp(SliceType::P, false, costs(2e6, 1e6), 24, 1.0)
     }
 
@@ -1147,10 +1149,11 @@ mod tests {
                         0 | 24 => (SliceType::I, if n == 0 { black } else { picture }),
                         _ => (if n % 3 == 1 { SliceType::P } else { SliceType::B }, if n < 24 { black } else { picture }),
                     };
+                    let shown_before = seen;
                     seen = (seen.0 + rate_term(c.inter), seen.1 + 1.0);
                     // two seconds of the picture ahead
                     let ahead = if lookahead { (rate_term(picture.inter) * 48.0, 48.0) } else { (0.0, 0.0) };
-                    rc.set_lookahead(seen, ahead, rate_term(c.inter));
+                    rc.set_lookahead(seen, ahead, shown_before);
                     let qp = rc.frame_qp(t, false, c, n, 1.0);
                     rc.update(t, false, qp, c, (0.5 * c.of(t) / qp2qscale(qp)) as u64, 1.0);
                     qp
@@ -1163,46 +1166,97 @@ mod tests {
         assert!(apart < 0.1, "up to {apart:.2} QP from the plan without a lookahead: {with:.1?} and {without:.1?}");
     }
 
-    /// As above, with the picture starting at a P frame, which is planned before the two B-frames shown before it,
-    /// still black, that leave the lookahead with it: they are not counted among the frames since the model started
-    /// over, so the frames ahead, like the picture, are not taken for busier, and the half second before the
-    /// lookahead's credit takes over is coded as without the lookahead.
+    /// The display number of the frame coded at `k`: an I frame, then groups of a P frame and the two B-frames shown
+    /// before it, coded after it.
+    fn shown_at(k: usize) -> usize {
+        match k {
+            0 => 0,
+            _ if k % 3 == 1 => k + 2,
+            _ => k - 1,
+        }
+    }
+
+    /// A one-pass VBR at 8 Mbit/s over `n` frames coded as [`shown_at`] orders them: the frame coded at `k` costs
+    /// `coded(k)`, the frame shown at `d` has the term `shown(d)` against the frame before it, and a P frame's group
+    /// leaves the lookahead with it. With `lookahead`, two seconds of frames of the term `ahead` are in it. For each
+    /// frame, its QP, how many times the virtual history is priced at, and the lookahead's credit.
+    fn plan_groups(n: usize, coded: impl Fn(usize) -> FrameCosts, shown: impl Fn(usize) -> f64, ahead: f64, lookahead: bool) -> Vec<(f64, f64, f64)> {
+        let mut rc = RateControl::new(RcKind::Abr { kbps: 8_000 }, 24.0, None, None, 250, 2, TypeFactors::new(true));
+        let prefix = |d: usize| ((0..d).map(&shown).sum::<f64>(), d as f64);
+        let ahead = if lookahead { (ahead * 48.0, 48.0) } else { (0.0, 0.0) };
+        (0..n)
+            .map(|k| {
+                let t = match k {
+                    0 => SliceType::I,
+                    _ if k % 3 == 1 => SliceType::P,
+                    _ => SliceType::B,
+                };
+                let left = if k == 0 { 1 } else { 3 * ((k - 1) / 3) + 4 };
+                rc.set_lookahead(prefix(left), ahead, prefix(shown_at(k)));
+                let c = coded(k);
+                let qp = rc.frame_qp(t, false, c, k, 1.0);
+                let planned = (qp, rc.busier_ahead(), rc.credit);
+                rc.update(t, false, qp, c, (0.5 * c.of(t) / qp2qscale(qp)) as u64, 1.0);
+                planned
+            })
+            .collect()
+    }
+
+    /// After about a second of black, with the picture starting at a P frame (coded at 25, shown at 27), which is planned
+    /// before the two B-frames shown before it, still black, that leave the lookahead with it: they are not counted
+    /// among the frames since the model started over, so the frames ahead, like the picture, are not taken for busier,
+    /// and the half second before the lookahead's credit takes over is coded as without the lookahead.
     #[test]
     fn one_pass_does_not_count_black_b_frames_shown_before_the_picture_it_starts_over_with() {
         let (black, picture) = (costs(1_000.0, 500.0), costs(8e6, 1e6));
+        let coded = |k: usize| if shown_at(k) < 27 { black } else { picture };
+        let shown = |d: usize| rate_term(if d < 27 { black.inter } else { picture.inter });
         let qps = |lookahead: bool| {
-            let mut rc = RateControl::new(RcKind::Abr { kbps: 8_000 }, 24.0, None, None, 250, 2, TypeFactors::new(true));
-            let mut seen = (0.0, 0.0);
-            // In coding order an I frame, then groups of a P frame and the two B-frames shown before it. The picture
-            // starts at the P frame shown at 27 (coded 25); the B-frames coded after it, shown at 25 and 26, are black.
-            (0..37usize)
-                .map(|n| {
-                    let (t, c) = match n {
-                        0 => (SliceType::I, black),
-                        _ if n % 3 == 1 => (SliceType::P, if n < 25 { black } else { picture }),
-                        _ => (SliceType::B, if n < 28 { black } else { picture }),
-                    };
-                    // a P frame's group leaves the lookahead with it
-                    match t {
-                        SliceType::I => seen = (seen.0 + rate_term(c.inter), seen.1 + 1.0),
-                        SliceType::P => {
-                            let b = if n <= 25 { black } else { picture };
-                            seen = (seen.0 + rate_term(c.inter) + 2.0 * rate_term(b.inter), seen.1 + 3.0);
-                        }
-                        SliceType::B => {}
-                    }
-                    let ahead = if lookahead { (rate_term(picture.inter) * 48.0, 48.0) } else { (0.0, 0.0) };
-                    rc.set_lookahead(seen, ahead, rate_term(c.inter));
-                    let qp = rc.frame_qp(t, false, c, n, 1.0);
-                    rc.update(t, false, qp, c, (0.5 * c.of(t) / qp2qscale(qp)) as u64, 1.0);
-                    qp
-                })
-                .skip(25)
-                .collect::<Vec<f64>>()
+            plan_groups(37, coded, shown, rate_term(picture.inter), lookahead).into_iter().skip(25).map(|f| f.0).collect::<Vec<f64>>()
         };
         let (with, without) = (qps(true), qps(false));
         let apart = with.iter().zip(&without).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
         assert!(apart < 0.1, "up to {apart:.2} QP from the plan without a lookahead: {with:.1?} and {without:.1?}");
+    }
+
+    /// The model starts over with a B-frame (coded at 26, shown at 25), planned after the P frame shown after it (coded
+    /// at 25, not busy enough to): that P frame and the other B-frame, shown after it, count among the frames since.
+    /// They are busier than the frames ahead, so those are not taken for busier, and until the lookahead's credit takes
+    /// over the frames are coded as without the lookahead.
+    #[test]
+    fn one_pass_counts_the_frames_shown_after_a_b_frame_it_starts_over_with() {
+        let (black, picture) = (costs(1_000.0, 500.0), costs(8e6, 1e6));
+        let coded = |k: usize| if k < 26 { black } else { picture };
+        let shown = |d: usize| {
+            rate_term(match d {
+                _ if d < 25 => black.inter,
+                25 => 0.25e6,
+                26 | 27 => 4e6,
+                _ => picture.inter,
+            })
+        };
+        // the credit takes over at 37, once 12 frames shown after those three have left the lookahead
+        let qps = |lookahead: bool| {
+            plan_groups(37, coded, shown, rate_term(picture.inter), lookahead).into_iter().skip(26).map(|f| f.0).collect::<Vec<f64>>()
+        };
+        let (with, without) = (qps(true), qps(false));
+        let apart = with.iter().zip(&without).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+        assert!(apart < 0.1, "up to {apart:.2} QP from the plan without a lookahead: {with:.1?} and {without:.1?}");
+    }
+
+    /// Busier frames ahead price the virtual history after the model started over until the lookahead's credit takes
+    /// over, not beside it: with the picture starting at a P frame after two black B-frames shown before it, the credit
+    /// counts those two too, and takes over before half a second of frames has been shown from the P frame on.
+    #[test]
+    fn one_pass_prices_busier_frames_ahead_until_the_credit_takes_over() {
+        let (black, picture) = (costs(1_000.0, 500.0), costs(8e6, 1e6));
+        let coded = |k: usize| if shown_at(k) < 27 { black } else { picture };
+        let shown = |d: usize| rate_term(if d < 27 { black.inter } else { picture.inter });
+        let planned = plan_groups(48, coded, shown, rate_term(4e6), true);
+        assert!(planned[25].1 > 1.0 && planned[25].2 == 0.0, "after the model started over: {:?}", planned[25]);
+        assert!(planned[34].2 != 0.0, "no credit 12 frames after the model started over: {:?}", planned[34]);
+        let both: Vec<usize> = (0..48).filter(|&k| planned[k].1 != 1.0 && planned[k].2 != 0.0).collect();
+        assert!(both.is_empty(), "frames priced by the frames ahead and credited: {both:?}");
     }
 
     /// One pass codes a frame finer when calmer frames are coming (the bits they leave are spent ahead of them) and
