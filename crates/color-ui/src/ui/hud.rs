@@ -5,7 +5,7 @@ use super::{ColorArea, ColorStrip};
 use crate::AreaMode;
 use craft_behavior::geometry::geom::clip_segment;
 use craft_behavior::kurbo::{Point, Rect as PlaneRect};
-use craft_behavior::{EditEvent, EditEvents, GesturePhase, Metrics, PartKey, PointerButton, PointerEvent, Sense};
+use craft_behavior::{CancelReason, EditEvent, EditEvents, GesturePhase, Metrics, PartKey, PointerButton, PointerEvent, Sense};
 use craft_theme::{ModelValues, Srgba};
 use craft_ui::contract::{
     Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, EscapeEdit, MeasureCx, Outcome, POPOVER_PAD, PaintUi, PartsCx,
@@ -143,7 +143,8 @@ impl<'a> ColorHud<'a> {
     }
 
     /// Picks saturation and brightness where the pointer leaves the square. Hue picks only on the painted strip,
-    /// excluding its first and last screen pixel rows.
+    /// excluding its first and last screen pixel rows. This mode expects the host's press to be the secondary button,
+    /// pressed at `at`.
     pub fn with_edge_crossing(mut self) -> Self {
         self.edge_crossing = true;
         self
@@ -253,7 +254,7 @@ impl PickPath {
     }
 }
 
-/// The square is convex, so a segment starting in it has at most one exit.
+/// The square is convex, so a segment leaves it at most once: from inside, or after entering it.
 fn square_exit(area: Rect, from: Pos2, to: Pos2) -> Option<Pos2> {
     let point = |p: Pos2| Point::new(f64::from(p.x), f64::from(p.y));
     let rect = PlaneRect::new(f64::from(area.min.x), f64::from(area.min.y), f64::from(area.max.x), f64::from(area.max.y));
@@ -266,17 +267,23 @@ fn over_strip(painted: Rect, at: Pos2, ppp: f32) -> bool {
     at.x >= painted.left() && at.x < painted.right() && row > (painted.top() * ppp).floor() && row < (painted.bottom() * ppp).ceil() - 1.0
 }
 
+/// The span that maps to the hue range: the first and last rows [`over_strip`] accepts pick the range's ends.
+fn hue_span(painted: Rect, ppp: f32) -> Rect {
+    let (top, bottom) = (((painted.top() * ppp).floor() + 2.0) / ppp, ((painted.bottom() * ppp).ceil() - 2.0) / ppp);
+    Rect::from_x_y_ranges(painted.x_range(), top..=bottom)
+}
+
 fn pick_sample(area: Rect, strip: Rect, ppp: f32, previous: Option<Pos2>, at: Pos2, values: &mut ModelValues) -> bool {
     if previous == Some(at) {
         return false;
     }
-    let square = if area.contains(at) { Some(at) } else { previous.filter(|from| area.contains(*from)).and_then(|from| square_exit(area, from, at)) };
+    let square = if area.contains(at) { Some(at) } else { previous.and_then(|from| square_exit(area, from, at)) };
     if let Some(point) = square {
         *values = ColorArea::new("", MODE, Bind::given(*values)).value_at(area, values, point);
     }
     let hue = over_strip(strip, at, ppp);
     if hue {
-        *values = strip::value_at(strip, MODE, values, at);
+        *values = strip::value_at(hue_span(strip, ppp), MODE, values, at);
     }
     square.is_some() || hue
 }
@@ -378,7 +385,8 @@ impl Component for HudPick<'_> {
         let geometry = cx.style.geometry();
         let area = geometry.area(cx.rect.min);
         let strip = geometry.strip(cx.rect.min);
-        if self.edge_crossing && matches!(phase, Some(GesturePhase::Commit | GesturePhase::Cancel)) {
+        // A cancelled pass still samples its moves, as the default picker does.
+        if self.edge_crossing && phase == Some(GesturePhase::Commit) {
             return;
         }
         let model = MODE.model();
@@ -392,11 +400,12 @@ impl Component for HudPick<'_> {
             path.shown(self.at, frame.pass_nr, running);
             let mut values = path.values_for(current, stored);
             let picked = pointer::with_pass_pointer(&ctx, |pass| {
-                if pass.focus_lost {
+                let end_tracking = |path: &mut PickPath, values: &mut ModelValues| {
                     path.forget_pointer();
-                    values = stored;
-                    return false;
-                }
+                    // Reset the sampled color. A host that explicitly remembers hue keeps the last pick.
+                    let retained_hue = self.hue.map(|_| values.values[0]);
+                    *values = values_of(model.to_srgb(&values.values), retained_hue);
+                };
                 let mut picked = false;
                 // Reruns and modifier-only passes contain no moves. Keep the actual order when a frame has several.
                 for event in &pass.events {
@@ -410,14 +419,13 @@ impl Component for HudPick<'_> {
                             values = stored;
                             picked = false;
                         }
-                        PointerEvent::Released { button: PointerButton::Secondary, .. } | PointerEvent::Gone => {
-                            path.forget_pointer();
-                            // Reset the sampled color. A host that explicitly remembers hue keeps the last pick.
-                            let retained_hue = self.hue.map(|_| values.values[0]);
-                            values = values_of(model.to_srgb(&values.values), retained_hue);
-                        }
+                        PointerEvent::Released { button: PointerButton::Secondary, .. } | PointerEvent::Gone => end_tracking(path, &mut values),
                         _ => {}
                     }
+                }
+                // The flag has no place among the batch's events, so it ends tracking after the batch's picks.
+                if pass.focus_lost {
+                    end_tracking(path, &mut values);
                 }
                 picked
             });
@@ -463,8 +471,12 @@ impl Component for HudPick<'_> {
             let path = cx.core.memory.shown::<PickPath>(cx.core.id);
             if !self.live {
                 *path = PickPath::default();
-            } else if edit.events.ended().is_some() {
-                path.forget_pointer();
+            } else {
+                match edit.events.ended() {
+                    // A host that stores the colour rounded cancels after each pick: the pointer is still tracked.
+                    None | Some(EditEvent::Cancel { reason: CancelReason::HostChanged, .. }) => {}
+                    Some(_) => path.forget_pointer(),
+                }
             }
         }
         edit
@@ -494,6 +506,8 @@ pub(crate) mod tests {
             (CENTER, pos2(850.0, 450.0), 0.0, 50.0),
             (CENTER, pos2(960.0, 650.0), 41.0, 0.0),
             (pos2(940.0, 500.0), pos2(1040.0, 300.0), 52.0, 100.0),
+            // From outside, across the whole square, to outside.
+            (pos2(960.0, 650.0), pos2(960.0, 300.0), 24.0, 100.0),
         ] {
             let mut values = start();
             assert!(pick_sample(AREA, BAR, 1.0, Some(from), to, &mut values));
@@ -508,7 +522,7 @@ pub(crate) mod tests {
         let mut values = start();
         let strip_point = pos2(1117.0, 400.0);
         assert!(pick_sample(AREA, BAR, 1.0, Some(CENTER), strip_point, &mut values));
-        assert_eq!(values.values[0], strip::value_at(BAR, MODE, &start(), strip_point).values[0]);
+        assert_eq!(values.values[0], strip::value_at(hue_span(BAR, 1.0), MODE, &start(), strip_point).values[0]);
         assert!((values.values[1] - 100.0).abs() <= 1.0 && (values.values[2] - 71.0).abs() <= 1.0);
 
         let after_strip = values;
@@ -542,6 +556,23 @@ pub(crate) mod tests {
             assert!(pick_sample(AREA, BAR, 1.0, Some(CENTER), pos2(1117.0, y), &mut values));
             assert_eq!(values.values[0], start().values[0], "an end row only clips the square pick");
             assert_ne!(values, start());
+        }
+    }
+
+    #[trial]
+    fn the_strips_outermost_accepted_rows_pick_the_ends_of_the_hue_range() {
+        for ppp in [1.0, 2.0] {
+            let px = 1.0 / ppp;
+            let hue_at = |y: f32| {
+                let mut values = start();
+                values.values[0] = 180.0;
+                assert!(pick_sample(AREA, BAR, ppp, None, pos2(1117.0, y), &mut values));
+                values.values[0]
+            };
+            for within_row in [0.0, 0.9 * px] {
+                assert!(hue_at(BAR.top() + px + within_row) > 359.5);
+                assert!(hue_at(BAR.bottom() - 2.0 * px + within_row) < 0.5);
+            }
         }
     }
 

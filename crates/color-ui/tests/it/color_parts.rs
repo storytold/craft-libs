@@ -502,6 +502,39 @@ fn color_hud_keeps_earlier_picks_when_the_host_applies_only_the_commit() {
     );
 }
 
+/// A host that stores 8-bit colour cancels the gesture on the frame after each pick; the pointer's moves still pick.
+#[trial]
+fn color_hud_edge_crossing_keeps_tracking_when_the_host_rounds_the_colour() {
+    let mut rig = HudRig::with_edge_crossing(Srgba::rgb(0.4, 0.6, 0.8), true);
+    let area = rig.fixture.by_label(AreaMode::Hue.name()).expect("the area").rect;
+    let round = |color: Srgba| {
+        let byte = |channel: f32| (channel * 255.0).round() / 255.0;
+        Srgba::rgb(byte(color.r), byte(color.g), byte(color.b))
+    };
+    let above = pos2(area.center().x, area.top() - 40.0);
+    for to in [area.center(), area.center() + vec2(7.0, 9.0), above] {
+        rig.fixture.frame(vec![Event::PointerMoved(to)]);
+        rig.color.set(round(rig.color.get()));
+    }
+    assert_eq!(
+        rig.count(|event| matches!(event, EditEvent::Cancel { reason: CancelReason::HostChanged, .. })),
+        2,
+        "the host's rounding cancels the pass after each pick"
+    );
+    let [_, _, brightness] = rig.hsb();
+    assert!(brightness > 99.0, "the exit through the top edge picks full brightness: {brightness}");
+}
+
+#[trial]
+fn color_hud_edge_crossing_keeps_picks_made_before_a_focus_loss_in_the_same_frame() {
+    let mut rig = HudRig::with_edge_crossing(Srgba::rgb(0.4, 0.6, 0.8), true);
+    let area = rig.fixture.by_label(AreaMode::Hue.name()).expect("the area").rect;
+    rig.move_to(area.center());
+    rig.fixture.frame(vec![Event::PointerMoved(pos2(area.center().x, area.top() - 40.0)), Event::WindowFocused(false)]);
+    let [_, _, brightness] = rig.hsb();
+    assert!(brightness > 99.0, "the exit before the focus loss picks full brightness: {brightness}");
+}
+
 #[trial]
 fn color_hud_retires_only_unrepresentable_hue_on_pointer_loss_in_a_frame() {
     let black = Srgba::rgb(0.0, 0.0, 0.0);
