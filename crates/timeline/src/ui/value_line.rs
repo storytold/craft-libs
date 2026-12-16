@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use craft_behavior::hit::LINE_REACH;
 use craft_behavior::{
     CursorIcon, EditEvent, GestureId, Granularity, HitLevel, HitPriority, HitShape, Intent, Mixed, PartKey, PartRef, PointerButton, PressPhase, Sense,
 };
@@ -325,8 +326,8 @@ impl<'a> ValueLine<'a> {
         Some(a.1 + (b.1 - a.1) * share)
     }
 
-    /// Access needs only the presence of the same single point or clipped
-    /// segment that screen_points would emit, not its sampled geometry.
+    /// Whether screen_points would emit a single point or a clipped segment, found without placing them, so access
+    /// places a line's points only when it declares the line's node.
     fn has_screen_points(&self, axis: &TimeAxis) -> bool {
         let (left, right) = (self.band.left(), self.band.right());
         match self.info.points {
@@ -451,8 +452,12 @@ impl<'a> ValueLine<'a> {
             return;
         }
         if self.has_screen_points(axis) {
+            let points = self.screen_points(axis);
             let node = access.node(self.line_part(), Role::SLIDER);
             node.name = Name::Text(self.name().to_owned());
+            // The node spans the band a press takes the line in, as far above and below it as the line's hit reaches: a
+            // flat line's points alone are 0 tall, and a press aimed at the node would find no place on it.
+            node.bounds(Rect::from_points(&points).expand2(vec2(0.0, LINE_REACH)));
             let mut values = self.info.points.iter().map(|(_, value)| *value);
             let first = values.next().filter(|value| value.is_finite());
             let level = first.filter(|first| values.all(|value| value == *first));
