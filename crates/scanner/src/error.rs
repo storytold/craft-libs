@@ -63,6 +63,21 @@ impl PartialEq for DeviceCheck {
 }
 impl Eq for DeviceCheck {}
 
+/// What the backend reported after a stop request. A terminal job status
+/// describes the operation, not the position of the paper or scan head.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StopOutcome {
+    /// The backend acknowledged cancellation.
+    Cancelled,
+    /// The operation completed despite the request.
+    Completed,
+    /// The operation ended in error instead of reporting cancellation.
+    Failed,
+    /// The operation may still be running.
+    Unconfirmed,
+}
+
 /// A failed scanner operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -70,11 +85,29 @@ pub struct ScanError {
     kind: ErrorKind,
     message: String,
     check: Option<DeviceCheck>,
+    stop: Option<(crate::Source, StopOutcome)>,
 }
 
 impl ScanError {
     pub(crate) fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
-        Self { kind, message: message.into(), check: None }
+        Self { kind, message: message.into(), check: None, stop: None }
+    }
+
+    /// Actual source and stop outcome when a Windows scan ended without usable files.
+    /// Absence of a report is not evidence that a device stopped.
+    pub fn stop_outcome(&self) -> Option<(crate::Source, StopOutcome)> {
+        self.stop
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn with_stop(mut self, source: crate::Source, outcome: Option<StopOutcome>) -> Self {
+        self.stop = outcome.map(|state| (source, state));
+        self
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn append_detail(&mut self, note: &str) {
+        self.message = joined(&self.message, note);
     }
 
     pub(crate) fn with_check(mut self, check: &DeviceCheck) -> Self {

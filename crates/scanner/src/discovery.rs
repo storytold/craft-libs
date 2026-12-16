@@ -73,7 +73,26 @@ struct Service {
     txt: Option<BTreeMap<String, String>>,
 }
 
+fn local_hostname(host: &str) -> bool {
+    host.ends_with(".local")
+        && host.len() <= 253
+        && host.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
 impl Service {
+    // A temporary unavailable target and an expired SRV both leave the previous
+    // host's withdrawal history in effect until a valid target returns.
+    fn clear_target(&mut self) {
+        if let Some((host, _)) = self.target.take() {
+            self.expired_host = Some(host);
+        }
+    }
+
     fn uuid(&self) -> Option<String> {
         let id = self.txt.as_ref()?.get("uuid")?.trim().to_ascii_lowercase();
         let id = id.strip_prefix("urn:uuid:").unwrap_or(&id);
@@ -162,8 +181,19 @@ impl Destination {
         }
     }
 
-    pub(crate) fn verified(self, address: std::net::SocketAddr) -> bool {
-        route::LOOKUP.is_some_and(|lookup| self.exclusively_routed(address, &transport::subnets_by_link(), lookup))
+    pub(crate) fn verified(self, address: std::net::SocketAddr, deadline: Instant) -> bool {
+        let Some(lookup) = route::LOOKUP else { return false };
+        if Instant::now() >= deadline {
+            return false;
+        }
+        // Interface enumeration and process cleanup are not interruptible. Neither
+        // may hold the caller past the transfer's reserved final status window.
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        let task = std::thread::Builder::new().name("scanner-route".into()).spawn(move || {
+            let valid = self.exclusively_routed(address, &transport::subnets_by_link(), |peer| lookup(peer, deadline));
+            let _ = send.send(valid);
+        });
+        task.is_ok() && receive.recv_timeout(deadline.saturating_duration_since(Instant::now())) == Ok(true) && Instant::now() < deadline
     }
 
     fn exclusively_routed(self, address: std::net::SocketAddr, routes: &[Subnet], lookup: impl FnOnce(std::net::SocketAddr) -> Option<u32>) -> bool {
@@ -222,7 +252,7 @@ impl Catalog {
             if service.srv_until.is_some_and(|end| end <= now) {
                 service.srv_until = None;
                 service.withdrawing[1] = false;
-                service.expired_host = service.target.take().map(|(host, _)| host);
+                service.clear_target();
             }
             if service.txt_until.is_some_and(|end| end <= now) {
                 service.txt_until = None;
@@ -335,8 +365,12 @@ impl Catalog {
                             service.srv_until = service.srv_until.map(|end| end.min(until));
                         } else {
                             service.srv_until = Some(until);
-                            service.expired_host = None;
-                            service.target = (port > 0 && host.ends_with(".local")).then_some((host, port));
+                            if port > 0 && local_hostname(&host) {
+                                service.expired_host = None;
+                                service.target = Some((host, port));
+                            } else {
+                                service.clear_target();
+                            }
                         }
                     }
                     Data::Text(txt) => {
@@ -396,28 +430,31 @@ impl Catalog {
         unique_subnet(&self.routes, link, *ip)
     }
 
-    fn missing(&self) -> Vec<(String, u16)> {
+    fn missing(&self) -> Questions {
         let ip_links = self.ip_links();
-        let mut needed = BTreeSet::new();
+        let mut needed = Questions::new();
         for ((link, name), svc) in &self.services {
             if svc.instance.is_empty() {
                 continue;
             }
             if let Some((host, _)) = &svc.target {
-                // An address `devices` does not offer (a link-local IPv6 one, or one two links share) does not
-                // count: ask for both families.
-                if self.offered_ips(&ip_links, *link, host).next().is_none() {
-                    needed.insert((host.clone(), A));
-                    needed.insert((host.clone(), AAAA));
+                // An advertised IPv6 address may have no usable route at connection time.
+                // Keep asking for IPv4 until an eligible IPv4 address arrives.
+                let mut offered = self.offered_ips(&ip_links, *link, host).peekable();
+                if offered.peek().is_none() {
+                    needed.entry((host.clone(), AAAA)).or_default().insert(*link);
+                }
+                if !offered.any(IpAddr::is_ipv4) {
+                    needed.entry((host.clone(), A)).or_default().insert(*link);
                 }
             } else {
-                needed.insert((name.clone(), SRV));
+                needed.entry((name.clone(), SRV)).or_default().insert(*link);
             }
             if svc.txt.is_none() {
-                needed.insert((name.clone(), TXT));
+                needed.entry((name.clone(), TXT)).or_default().insert(*link);
             }
         }
-        needed.into_iter().collect()
+        needed
     }
 
     fn devices(&self) -> Vec<Device> {
@@ -475,7 +512,7 @@ impl Catalog {
                 || (printer && self.settled && txt("scan").eq_ignore_ascii_case("T"))
             {
                 let secure = service.kind == "_uscans._tcp.local";
-                let scheme = if secure { "https" } else { "http" };
+                let Ok(base) = Url::parse(if secure { "https://localhost/" } else { "http://localhost/" }) else { continue };
                 let resource = if printer || txt("rs").trim_matches('/').is_empty() { "eSCL" } else { txt("rs").trim_matches('/') };
                 let port = if printer { 80 } else { *port };
                 let mut names = Vec::new();
@@ -504,7 +541,8 @@ impl Catalog {
                     names.extend(hostnames);
                 }
                 for (name, restriction) in names {
-                    if let Ok(mut url) = Url::parse(&format!("{scheme}://{name}:{port}/")) {
+                    let mut url = base.clone();
+                    if url.set_host(Some(&name)).is_ok() && url.set_port(Some(port)).is_ok() {
                         url.set_path(resource);
                         url.set_fragment(restriction.as_deref());
                         // Only an address the scanner client takes is offered: a long host name and path can fit DNS
@@ -724,18 +762,16 @@ pub fn browse(cancelled: impl Fn() -> bool, changed: impl FnMut(Vec<Device>)) ->
 /// The most follow-up questions one browse round sends.
 const ROUND_QUESTIONS: usize = 64;
 
-/// The follow-up questions for the next round, out of those still `needed`: all of them when they fit in a round;
-/// otherwise those never sent come before retries, so hosts that never answer cannot take every slot round after
-/// round. `asked` collects what has been sent.
-fn next_round(needed: Vec<(String, u16)>, asked: &mut BTreeSet<(String, u16)>, room: usize) -> Vec<(String, u16)> {
-    let round: Vec<_> = if needed.len() <= room {
-        needed
-    } else {
-        let (fresh, again): (Vec<_>, Vec<_>) = needed.into_iter().partition(|q| !asked.contains(q));
-        fresh.into_iter().chain(again).take(room).collect()
-    };
-    asked.extend(round.iter().cloned());
-    round
+/// For each question, the links needing it or the links that actually sent it.
+type Questions = BTreeMap<(String, u16), BTreeSet<u32>>;
+
+fn next_round(needed: Questions, asked: &Questions, room: usize) -> Vec<(String, u16)> {
+    if needed.len() <= room {
+        return needed.into_keys().collect();
+    }
+    let (fresh, again): (Vec<_>, Vec<_>) =
+        needed.into_iter().partition(|(question, links)| asked.get(question).is_none_or(|sent| !links.is_subset(sent)));
+    fresh.into_iter().chain(again).take(room).map(|(q, _)| q).collect()
 }
 
 /// `routes` are the links' IPv4 subnets, which decide whether an address is routed through the link it was heard on.
@@ -762,7 +798,7 @@ fn browse_with(
     let mut catalog = Catalog { routes, ..Catalog::default() };
     let mut last = Vec::new();
     let mut questions = SERVICES.into_iter().map(|s| (s.to_owned(), PTR)).collect::<Vec<_>>();
-    let mut asked = BTreeSet::new();
+    let mut asked = Questions::new();
     let mut result = Ok(());
     for _ in 0..4 {
         if cancelled() {
@@ -774,18 +810,12 @@ fn browse_with(
             }
             questions = SERVICES.into_iter().map(|s| (s.to_owned(), PTR)).collect();
         }
-        // Each TXT question by its place among the packets, so what the exchange sent can be told by link.
-        let mut ptr_asked = Vec::new();
-        let mut txt_asked = Vec::new();
+        // Only successfully encoded questions have a position in the transport result.
+        let mut posted = Vec::new();
         let mut packets = Vec::new();
-        for (s, k) in &questions {
-            if let Some(packet) = dns::question(s, *k) {
-                if *k == PTR {
-                    ptr_asked.push((packets.len(), s.clone()));
-                }
-                if *k == TXT {
-                    txt_asked.push((packets.len(), s.clone()));
-                }
+        for question in &questions {
+            if let Some(packet) = dns::question(&question.0, question.1) {
+                posted.push(question);
                 packets.push(packet);
             }
         }
@@ -840,23 +870,24 @@ fn browse_with(
             continue;
         }
         result = Ok(());
-        for &(link, place) in sent.keys() {
-            if let Some((_, name)) = ptr_asked.iter().find(|(index, _)| *index == place) {
+        let mut queried = Vec::new();
+        for (&(link, place), &whole_window) in &sent {
+            let Some(&(name, kind)) = posted.get(place) else { continue };
+            if *kind == PTR {
                 covered.insert((link, name.clone()));
+            } else {
+                asked.entry((name.clone(), *kind)).or_default().insert(link);
+                if *kind == TXT && whole_window {
+                    queried.push((link, name.clone()));
+                }
             }
         }
         let ask_services = eligible.iter().any(|link| SERVICES.iter().any(|name| !covered.contains(&(*link, (*name).to_owned()))));
-        // A TXT question counts as asked only on the links it went out on.
-        let queried: Vec<(u32, String)> = sent
-            .iter()
-            .filter(|(_, whole_window)| **whole_window)
-            .filter_map(|((link, place), _)| txt_asked.iter().find(|(at, _)| at == place).map(|(_, name)| (*link, name.clone())))
-            .collect();
         catalog.txt_queried(&queried);
         // Records can lapse while no packet arrives: expire them before deciding what is still missing.
         catalog.expire(Instant::now());
         let services = if ask_services { SERVICES.len() } else { 0 };
-        questions = next_round(catalog.missing(), &mut asked, ROUND_QUESTIONS - services);
+        questions = next_round(catalog.missing(), &asked, ROUND_QUESTIONS - services);
         if ask_services {
             questions.splice(0..0, SERVICES.into_iter().map(|s| (s.to_owned(), PTR)));
         }

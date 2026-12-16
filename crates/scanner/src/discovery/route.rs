@@ -2,7 +2,7 @@
 use std::net::SocketAddr;
 
 // Only expose browsing where both a route lookup and TCP interface binding are available.
-pub(super) type Lookup = fn(SocketAddr) -> Option<u32>;
+pub(super) type Lookup = fn(SocketAddr, std::time::Instant) -> Option<u32>;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(super) const LOOKUP: Option<Lookup> = Some(linux::output);
 #[cfg(target_os = "macos")]
@@ -81,9 +81,14 @@ mod linux {
         link.filter(|&index| index != 0)
     }
 
-    pub(in crate::discovery) fn output(address: SocketAddr) -> Option<u32> {
+    pub(in crate::discovery) fn output(address: SocketAddr, deadline: std::time::Instant) -> Option<u32> {
         let fd = socket(AddressFamily::Netlink, SockType::Raw, SockFlag::SOCK_CLOEXEC, SockProtocol::NetlinkRoute).ok()?;
-        setsockopt(&fd, sockopt::ReceiveTimeout, &nix::sys::time::TimeVal::new(0, 100_000)).ok()?;
+        let micros = deadline.saturating_duration_since(std::time::Instant::now()).as_micros().min(100_000);
+        // A zero socket timeout means wait forever.
+        if micros == 0 {
+            return None;
+        }
+        setsockopt(&fd, sockopt::ReceiveTimeout, &nix::sys::time::TimeVal::new(0, micros as _)).ok()?;
         let query = request(address);
         sendto(fd.as_raw_fd(), &query, &NetlinkAddr::new(0, 0), MsgFlags::MSG_DONTWAIT).ok()?;
         let mut buf = [0; 4096];
@@ -131,11 +136,15 @@ mod linux {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn output(address: SocketAddr) -> Option<u32> {
+pub(super) fn output(address: SocketAddr, deadline: std::time::Instant) -> Option<u32> {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
     // The system route utility queries the routing socket. Only a numeric IP is
     // passed, without a shell or reverse lookup. A missing or slow utility fails closed.
+    let deadline = deadline.min(Instant::now() + Duration::from_millis(100));
+    if Instant::now() >= deadline {
+        return None;
+    }
     let mut child = Command::new("/sbin/route")
         .args(["-n", "get", if address.is_ipv4() { "-inet" } else { "-inet6" }])
         .arg(address.ip().to_string())
@@ -146,11 +155,12 @@ pub(super) fn output(address: SocketAddr) -> Option<u32> {
         .stdout(Stdio::piped())
         .spawn()
         .ok()?;
-    let deadline = Instant::now() + Duration::from_millis(100);
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(2)),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(2).min(deadline.saturating_duration_since(Instant::now())))
+            }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();

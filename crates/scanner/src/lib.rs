@@ -21,7 +21,7 @@ pub mod windows_scan;
 
 pub use capabilities::{Capabilities, Colour, Deskew, Paper, Settings, Source};
 pub use client::{Acquisition, ImageCount, InspectPdf, ScanEvent, Scanner, ScannerOptions};
-pub use error::{DeviceCheck, ErrorKind, ScanError};
+pub use error::{DeviceCheck, ErrorKind, ScanError, StopOutcome};
 
 #[cfg(test)]
 mod tests;

@@ -814,6 +814,14 @@ Breaking (migrate as shown):
   and retries on one peer. Withhold the HTTPS hostname when the host also advertises loopback.
   Windows retains the device and scan folder until the watcher confirms that the job ended. An unfinished
   feeder job blocks glass fallback.
+- Report whether Windows confirmed cancellation, completed the scan, returned an error or
+  left the stop unconfirmed. Preserve that outcome with recovered pages and on failure.
+- Check Windows scan limits during transfer and at completion, including pending files.
+  Apps can select a spool directory with `WindowsJob::acquire_in`. Windows can continue
+  writing after cancellation, so the scan limits cannot enforce a disk quota.
+- Keep IPv4 discovery active alongside IPv6, validate service hosts and retry missed questions on
+  the correct links. Bound route checks by the transfer deadline and retain independent diagnostics.
+  A missing completed Linux feeder page blocks automatic glass fallback.
 
 ## v0.1.0 — 2026-10-12
 

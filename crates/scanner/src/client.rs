@@ -134,8 +134,9 @@ impl Connector<()> for EdgeConnector {
             details.timeout,
             edge,
             Instant::now,
-            |addr| {
-                self.edge.peer.get().is_none_or(|peer| *peer == addr) && self.edge.destination.is_none_or(|destination| destination.verified(addr))
+            |addr, deadline| {
+                self.edge.peer.get().is_none_or(|peer| *peer == addr)
+                    && self.edge.destination.is_none_or(|destination| destination.verified(addr, deadline))
             },
             |addr, start, timeout| {
                 let mut addrs = details.resolver.empty();
@@ -176,7 +177,7 @@ fn connect_before<T>(
     timeout: NextTimeout,
     edge: Instant,
     now: impl Fn() -> Instant,
-    mut eligible: impl FnMut(std::net::SocketAddr) -> bool,
+    mut eligible: impl FnMut(std::net::SocketAddr, Instant) -> bool,
     mut connect: impl FnMut(std::net::SocketAddr, Instant, NextTimeout) -> Result<T, ureq::Error>,
 ) -> Result<T, ureq::Error> {
     use std::io::ErrorKind as Io;
@@ -184,7 +185,8 @@ fn connect_before<T>(
     let mut last = ureq::Error::ConnectionFailed;
     for (index, &address) in addresses.iter().enumerate() {
         cap_connect_at(timeout, Some(end), now())?;
-        if !eligible(address) {
+        // Leave the shortest usable TCP attempt inside the same deadline.
+        if !eligible(address, end.checked_sub(LEAST_CONNECT).unwrap_or(end)) {
             continue;
         }
         // Verification consumes the original deadline. TCP and TLS start their
@@ -484,13 +486,23 @@ impl Scanner {
     }
 
     pub fn capabilities_with_timeout(&self, timeout: Duration) -> Result<Capabilities, ScanError> {
-        let caps = Capabilities::parse(&self.xml_with_timeout("ScannerCapabilities", timeout)?)?;
-        let peer = self
+        // A failed first query has selected nothing. Publish its peer only once the
+        // full reply parses, without allowing concurrent queries to replace a selection.
+        let query = if self.edge.peer.get().is_some() {
+            self.for_job()
+        } else {
+            self.with_edge(Edge { destination: self.edge.destination, ..Edge::default() })
+        };
+        let caps = Capabilities::parse(&query.xml_with_timeout("ScannerCapabilities", timeout)?)?;
+        let peer = query
             .edge
             .peer
             .get()
             .copied()
             .ok_or_else(|| ScanError::new(ErrorKind::Address, "Could not identify the scanner that supplied these settings."))?;
+        if *self.edge.peer.get_or_init(|| peer) != peer {
+            return Err(ScanError::new(ErrorKind::Address, "The scanner changed during the capability query. Refresh the settings."));
+        }
         Ok(caps.served_by_peer(self.base.as_str(), Some(peer)))
     }
 
@@ -1548,7 +1560,17 @@ fn transfer_outcome(
     cancelled: bool,
 ) -> (Result<(), ScanError>, Option<bool>) {
     let (result, cleanup) = match fault {
-        Some((message, released)) => (Err(message), Some(released)),
+        Some((fault, released)) => {
+            // Interrupted I/O reports the monitor's cancellation. Independent errors
+            // (notably a rejected PDF) must still reach the caller with the fault.
+            let error = match result {
+                Err(error) if error != ScanError::cancelled() && error != fault => {
+                    ScanError::new(fault.kind(), crate::error::joined(fault.message(), error.message()))
+                }
+                _ => fault,
+            };
+            (Err(error), Some(released))
+        }
         None => (result, cleanup),
     };
     if !cancelled {
@@ -1765,7 +1787,7 @@ mod transfer_tests {
             NextTimeout::default(),
             start + Duration::from_secs(1),
             || start,
-            |peer| peer == peers[1],
+            |peer, _| peer == peers[1],
             |peer, _, _| {
                 attempted.push(peer);
                 Ok(peer)
@@ -1773,7 +1795,31 @@ mod transfer_tests {
         );
         assert_eq!(result.unwrap(), peers[1]);
         assert_eq!(attempted, [peers[1]]);
-        assert!(connect_before(&peers, NextTimeout::default(), start + Duration::from_secs(1), || start, |_| false, |_, _, _| Ok(())).is_err());
+        assert!(connect_before(&peers, NextTimeout::default(), start + Duration::from_secs(1), || start, |_, _| false, |_, _, _| Ok(())).is_err());
+    }
+
+    #[test]
+    fn retry_budget_includes_route_verification_and_leaves_time_for_tcp() {
+        let start = Instant::now();
+        let end = start + LEAST_CONNECT + Duration::from_millis(5);
+        let peers = ["192.168.1.8:443".parse().unwrap()];
+        let clock = std::cell::Cell::new(start);
+        let attempt = connect_before(
+            &peers,
+            NextTimeout::default(),
+            end,
+            || clock.get(),
+            |_, deadline| {
+                assert!(deadline < end && deadline > start);
+                clock.set(deadline);
+                false
+            },
+            |_, _, _| Ok(()),
+        );
+        assert!(attempt.is_err());
+        // The simulated verification deadline plus the reserved TCP window must
+        // reconstruct the original cutoff, independently of elapsed wall time.
+        assert_eq!(clock.get() + LEAST_CONNECT, end);
     }
 
     #[test]
@@ -1787,7 +1833,7 @@ mod transfer_tests {
             NextTimeout::default(),
             end,
             || clock.get(),
-            |_| {
+            |_, _| {
                 clock.set(start + Duration::from_millis(40));
                 true
             },
@@ -1818,7 +1864,7 @@ mod transfer_tests {
                 timeout,
                 end,
                 || clock.get(),
-                |_| true,
+                |_, _| true,
                 |addr, attempt, budget| {
                     if addr == addresses[0] {
                         clock.set(end - left);
@@ -2061,6 +2107,17 @@ mod transfer_tests {
     }
 
     #[test]
+    fn capability_peer_is_not_retained_after_an_invalid_reply() {
+        let (scanner, finish) = crate::tests::failed_capability_fixture();
+        let named = Scanner::new(&format!("http://localhost:{}", scanner.base.port().unwrap())).unwrap();
+        LOOKUPS.set(0);
+        assert!(named.capabilities().is_err());
+        assert!(named.capabilities().is_ok());
+        finish();
+        assert_eq!(LOOKUPS.get(), 2, "the first failed query pinned its peer");
+    }
+
+    #[test]
     fn capability_peer_survives_confirmation_and_client_recreation() {
         for recreate in [false, true] {
             let (scanner, settings, finish) = crate::tests::capability_fixture();
@@ -2120,6 +2177,22 @@ mod transfer_tests {
         finish();
         assert_eq!(scan.source, Source::Glass);
         assert_eq!(scan.documents, [b"%PDF-glass"]);
+    }
+
+    #[test]
+    fn inspection_failure_is_preserved_alongside_a_concurrent_jam() {
+        let fault = ScanError::new(ErrorKind::PaperJam, "Paper jam.");
+        for (error, rejected) in [(ScanError::from("Inspection failed."), true), (ScanError::cancelled(), false)] {
+            let (result, cleanup) = transfer_outcome(Err(error), None, Some((fault.clone(), true)), false);
+            let mut scan = Acquisition::default();
+            scan.documents.push(b"%PDF-kept".to_vec());
+            let scan = concluded(scan, result, cleanup.unwrap(), None).unwrap();
+            assert_eq!(scan.documents, [b"%PDF-kept"]);
+            let warning = scan.warning.unwrap();
+            assert!(warning.contains("Paper jam."));
+            assert_eq!(warning.contains("Inspection failed."), rejected);
+            assert!(!warning.contains("cancelled"));
+        }
     }
 
     #[test]

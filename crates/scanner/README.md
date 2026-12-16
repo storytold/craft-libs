@@ -27,11 +27,29 @@ only after the group is ready. Neither program ships with this crate.
   Windows uses the system scanner API. A driver available only through TWAIN is outside this crate.
   A Windows scanner stores the device ID. Inspection, preparation and acquisition each open it on the
   calling thread and release it before leaving that thread's apartment. Only acquisition submits a job.
+  `WindowsJob::acquire` creates a unique folder under the process temporary directory.
+  `WindowsJob::acquire_in` lets an app choose an existing parent directory, for example one
+  with an independently enforced storage quota. Keep it available until the driver stops.
+  The crate checks the spool during transfer and at completion. Its limits apply to returned
+  data. [Windows writes directly to the folder](https://learn.microsoft.com/en-us/uwp/api/windows.devices.scanners.imagescanner.scanfilestofolderasync)
+  and can exceed those limits between checks or keep writing after cancellation. Applications
+  that require a hard disk limit must enforce it separately for the process writing the files.
   If Windows still owns the job or cleanup fails, the warning or error names the scan folder under
-  `std::env::temp_dir()`. After the driver stops, delete that folder if it remains, including after
+  the selected directory. After the driver stops, delete that folder if it remains, including after
   a restart. It may contain document files. A later scan retries failed deletions in the same process.
+  Read `WindowsScan::stop` for retained pages and `ScanError::stop_outcome` for a failed scan.
+  The Windows job may finish, fail or remain unconfirmed after a cancellation request.
+  Only `StopOutcome::Cancelled` confirms cancellation of the operation. It does not prove
+  the paper has stopped moving. Check the actual source before giving device guidance.
   If Windows cannot confirm a stop, the watcher keeps the device and folder reserved. After ten
   minutes it polls less often. An unreadable status can keep the reservation for the life of the process.
+
+## Testing discovery
+
+The default tests use synthetic routing replies and loopback sockets. On Linux or macOS with a
+connected non-loopback IPv4 subnet of prefix length 1 through 30, run
+`cargo test -p craft-scanner --features route-tests real_route_backend` to exercise the system
+lookup. The route query does not require a scanner or send it a packet.
 
 ## Shared contract and maintenance
 

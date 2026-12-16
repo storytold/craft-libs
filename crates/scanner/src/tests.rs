@@ -424,6 +424,14 @@ fn both_sides_automatic_is_offered_only_with_a_glass_and_a_two_sided_feeder() {
     assert!(both.ticket(Settings { source: Source::AutoDuplex, ..duplex() }).is_err());
 }
 
+pub(crate) fn failed_capability_fixture() -> (Scanner, impl FnOnce()) {
+    let (scanner, server) = serve(vec![
+        Reply("GET", "/eSCL/ScannerCapabilities", 200, "", b"<invalid".to_vec()),
+        Reply("GET", "/eSCL/ScannerCapabilities", 200, "", caps().into_bytes()),
+    ]);
+    (scanner, move || server.join().unwrap())
+}
+
 pub(crate) fn capability_fixture() -> (Scanner, Settings, impl FnOnce()) {
     let (scanner, server) = serve(vec![
         Reply("GET", "/eSCL/ScannerCapabilities", 200, "", caps().into_bytes()),
@@ -1498,6 +1506,25 @@ fn a_resolution_domain_referenced_many_times_is_looked_through_once() {
 }
 
 #[test]
+fn explicit_sources_share_dpi_checks_but_keep_each_scan_area() {
+    use crate::capabilities::DOMAIN_READS;
+    let mut parsed = Capabilities::parse(&caps()).unwrap();
+    let good = parsed.profiles.iter().find(|p| p.mode == Source::Duplex).unwrap().clone();
+    let mut miss = good.clone();
+    miss.resolutions = vec![100, 200].into();
+    let mut small = good.clone();
+    small.max = (1, 1);
+    parsed.profiles = vec![miss; 100];
+    parsed.profiles.extend([small, good]);
+    DOMAIN_READS.set(0);
+    assert!(parsed.papers(Source::Duplex, Colour::Gray, 300).contains(&Paper::Letter));
+    assert!(DOMAIN_READS.get() < parsed.profiles.len());
+    DOMAIN_READS.set(0);
+    assert!(parsed.ticket(Settings { paper: Paper::Letter, ..duplex() }).is_ok());
+    assert!(DOMAIN_READS.get() < parsed.profiles.len());
+}
+
+#[test]
 fn finding_which_offered_resolutions_both_sources_take_stops_within_its_budget() {
     let range = |min: u32, max: u32, step: u32| {
         let axes = ["X", "Y"]
@@ -1820,13 +1847,14 @@ fn an_error_while_the_feeder_job_still_runs_is_not_an_empty_feeder() {
     let (scanner, server) = serve(vec![
         status("ScannerAdfLoaded"),
         create(),
-        Reply("GET", NEXT, 500, "", vec![]),
+        Reply("GET", NEXT, 502, "", vec![]),
         Reply("GET", "/eSCL/ScannerStatus", 200, "", running.as_bytes().to_vec()),
         Reply("DELETE", JOB, 204, "", vec![]),
     ]);
     let auto = Settings { source: Source::AutoDuplex, ..duplex() };
     let failed = scanner.acquire(&Capabilities::parse(&shared_caps()).unwrap(), auto, || false, |_| {}).unwrap_err();
     assert_ne!(failed.kind(), ErrorKind::FeederEmpty, "{failed}");
+    assert!(failed.message().contains("HTTP 502"), "{failed}");
     server.join().unwrap();
 }
 

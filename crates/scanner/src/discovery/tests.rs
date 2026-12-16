@@ -532,6 +532,43 @@ fn a_link_that_joins_after_the_first_exchange_is_asked_for_its_services() {
 }
 
 #[test]
+fn failed_followups_keep_priority_on_the_link_that_needs_them() {
+    let ty = SERVICES[0];
+    let wanted = dns::question("a31.local", A).unwrap();
+    for wrong_link in [false, true] {
+        let mut rounds = Vec::new();
+        browse_with(
+            Vec::new(),
+            &|| false,
+            |_| {},
+            |questions, _, _, receive| {
+                rounds.push(questions.contains(&wanted));
+                let mut sent = sent_on(1, questions);
+                if rounds.len() == 1 {
+                    for n in 0..65 {
+                        let full = format!("Desk {n}.{ty}");
+                        let mut srv = vec![0, 0, 0, 0, 0, 80];
+                        srv.extend(wire_name(&format!("a{n:02}.local")));
+                        for msg in [answer(ty, PTR, &wire_name(&full)), answer(&full, SRV, &srv), answer(&full, TXT, &[0])] {
+                            receive(1, &msg);
+                        }
+                    }
+                } else if rounds.len() == 2 {
+                    let place = questions.iter().position(|q| q == &wanted).unwrap();
+                    sent.remove(&(1, place));
+                    if wrong_link {
+                        sent.insert((2, place), true);
+                    }
+                }
+                Ok(sent)
+            },
+        )
+        .unwrap();
+        assert!(rounds[1] && rounds[2], "the missed question lost priority: {rounds:?}");
+    }
+}
+
+#[test]
 fn hosts_that_never_answer_cannot_keep_a_later_scanner_from_being_asked_for_its_address() {
     let ty = SERVICES[0];
     // 32 hosts that sort first and never answer fill a round's 64 address questions on their own.
@@ -571,10 +608,10 @@ fn split_replies_resolve_a_dotted_instance_and_its_service_path() {
     let mut c = Catalog::default();
     feed(&mut c, answer(ty, PTR, &wire_name(&full)));
     assert!(c.devices().is_empty());
-    assert!(c.missing().contains(&(full.to_lowercase(), SRV)));
+    assert!(c.missing().contains_key(&(full.to_lowercase(), SRV)));
     add_service(&mut c, ty, "Desk\\.A", "scan.local", 9090, &["rs=network/escl"]);
     assert_eq!(c.devices()[0].name, "Desk.A");
-    assert!(c.missing().contains(&("scan.local".into(), A)));
+    assert!(c.missing().contains_key(&("scan.local".into(), A)));
     feed(&mut c, answer("scan.local", A, &[192, 168, 2, 5]));
     assert_eq!(c.devices()[0].addresses[0], "http://192.168.2.5:9090/network/escl#mdns-link=1");
 }
@@ -686,7 +723,7 @@ fn a_pending_scanner_txt_cannot_be_selected_through_a_guessed_print_path() {
     c.settled = true;
     assert!(!c.devices()[0].can_scan(), "a scanner whose TXT was never asked is offered with a guessed path");
     // Its TXT question went unanswered for a whole window: the usual path is taken.
-    let asked: Vec<_> = c.missing().into_iter().filter(|(_, kind)| *kind == TXT).map(|(name, _)| (1, name)).collect();
+    let asked: Vec<_> = c.missing().into_keys().filter(|(_, kind)| *kind == TXT).map(|(name, _)| (1, name)).collect();
     c.txt_queried(&asked);
     assert_eq!(c.devices()[0].addresses, ["http://desk.local:8080/eSCL#mdns-link=1"]);
     // Settled, with the printer saying it scans, the print hint may be offered; but the scanner's TXT has expired,
@@ -845,9 +882,9 @@ fn a_host_known_only_by_a_link_local_ipv6_address_is_asked_for_ipv4() {
     add_service(&mut c, SERVICES[0], "Desk", "desk.local", 80, &[]);
     let link_local: std::net::Ipv6Addr = "fe80::1".parse().unwrap();
     feed(&mut c, answer("desk.local", AAAA, &link_local.octets()));
-    assert!(c.missing().contains(&("desk.local".into(), A)), "{:?}", c.missing());
+    assert!(c.missing().contains_key(&("desk.local".into(), A)), "{:?}", c.missing());
     feed(&mut c, answer("desk.local", A, &[192, 168, 1, 9]));
-    assert!(!c.missing().iter().any(|(name, _)| name == "desk.local"));
+    assert!(!c.missing().keys().any(|(name, _)| name == "desk.local"));
 }
 
 #[test]
@@ -887,7 +924,7 @@ fn an_address_two_links_share_does_not_end_the_search_for_one_the_scanner_can_us
     let rows = c.devices();
     assert_eq!(rows.len(), 2, "each link's scanner keeps its row: {rows:?}");
     assert!(rows.iter().all(|d| d.addresses.is_empty()), "a shared address names neither scanner");
-    assert!(c.missing().contains(&("office.local".into(), A)), "{:?}", c.missing());
+    assert!(c.missing().contains_key(&("office.local".into(), A)), "{:?}", c.missing());
     for (link, last) in [(1, 6), (2, 7)] {
         on(&mut c, link, answer("office.local", A, &[192, 168, 1, last]));
     }
@@ -897,7 +934,7 @@ fn an_address_two_links_share_does_not_end_the_search_for_one_the_scanner_can_us
     let (own, other) = ("http://192.168.1.6/eSCL#mdns-link=1", "http://192.168.1.7/eSCL#mdns-link=2");
     assert!(rows.iter().any(|d| d.addresses.iter().any(|a| a == own) && !d.addresses.iter().any(|a| a == other)), "{rows:?}");
     assert!(rows.iter().any(|d| d.addresses.iter().any(|a| a == other) && !d.addresses.iter().any(|a| a == own)), "{rows:?}");
-    assert!(!c.missing().iter().any(|(name, _)| name == "office.local"), "{:?}", c.missing());
+    assert!(!c.missing().keys().any(|(name, _)| name == "office.local"), "{:?}", c.missing());
 }
 
 #[test]
@@ -923,7 +960,7 @@ fn an_empty_txt_record_reads_as_one_empty_string() {
     let full = format!("Desk.{}", SERVICES[0]);
     feed(&mut c, answer(SERVICES[0], PTR, &wire_name(&full)));
     feed(&mut c, answer(&full, TXT, b"\x05ab"));
-    assert!(c.missing().contains(&(full.to_lowercase(), TXT)), "{:?}", c.missing());
+    assert!(c.missing().contains_key(&(full.to_lowercase(), TXT)), "{:?}", c.missing());
 }
 
 #[test]
@@ -1105,7 +1142,7 @@ fn service_records_expire_and_refresh_independently() {
     assert_eq!(c.devices()[0].addresses, ["http://x.local/custom#mdns-link=1"]);
     c.expire(start + Duration::from_secs(1));
     assert!(c.devices()[0].addresses.is_empty());
-    assert!(c.missing().contains(&(full.to_lowercase(), TXT)));
+    assert!(c.missing().contains_key(&(full.to_lowercase(), TXT)));
     c.expire(start + Duration::from_secs(2));
     assert!(c.devices().is_empty());
     put(&mut c, &full, srv, 6, 2);
@@ -1171,7 +1208,7 @@ fn each_screened_address_can_use_the_https_hostname() {
     assert_eq!(routes.len(), 2 * screened.len());
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(all(feature = "route-tests", any(target_os = "linux", target_os = "macos")))]
 #[test]
 fn real_route_backend_identifies_a_direct_interface_without_sending_a_packet() {
     let lookup = route::LOOKUP.expect("a supported desktop needs a route backend");
@@ -1184,7 +1221,7 @@ fn real_route_backend_identifies_a_direct_interface_without_sending_a_packet() {
             .into_iter()
             .map(|host| Ipv4Addr::from(network + host))
             .filter(|ip| !links.iter().any(|local| local.address == *ip))
-            .any(|ip| lookup((ip, 443).into()) == Some(s.link))
+            .any(|ip| lookup((ip, 443).into(), Instant::now() + Duration::from_secs(1)) == Some(s.link))
     });
     assert!(direct, "no direct interface verified by the OS route backend");
 }
@@ -1269,6 +1306,56 @@ fn a_loopback_record_disables_hostname_fallback_but_not_a_valid_numeric_route() 
         feed(&mut c, answer("desk.local", A, &[192, 168, 1, 8]));
         assert_eq!(c.devices()[0].addresses, ["http://192.168.1.8/eSCL#mdns-link=1"]);
     }
+}
+
+#[test]
+fn unavailable_srv_does_not_forget_a_withdrawn_address() {
+    let mut c = Catalog::default();
+    add_service(&mut c, SERVICES[0], "Desk", "desk.local", 80, &[]);
+    let now = Instant::now();
+    let srv = |host: &str, ttl| Record {
+        name: format!("Desk.{}", SERVICES[0]),
+        data: Data::Service { host: host.into(), port: 80 },
+        ttl,
+        cache_flush: false,
+    };
+    let address = |ttl| Record { name: "desk.local".into(), data: Data::Address(IpAddr::from([192, 168, 1, 8])), ttl, cache_flush: false };
+    c.update(1, address(120), now);
+    c.update(1, srv(".", 1), now);
+    assert!(c.devices().is_empty());
+    c.update(1, address(0), now);
+    let later = now + Duration::from_secs(2);
+    c.expire(later);
+    c.update(1, srv("desk.local", 120), later);
+    assert!(!c.devices()[0].can_scan());
+    c.update(1, address(120), later);
+    assert!(c.devices()[0].can_scan());
+}
+
+#[test]
+fn srv_target_cannot_change_the_service_authority() {
+    // Empty labels cannot be encoded by the DNS fixture. Exercise this form at validation.
+    assert!(!local_hostname("a..local"));
+    for host in ["other.local/path.local", "other.local#part.local", "user@desk.local", "desk.local:90.local", "a%2eb.local"] {
+        let mut c = Catalog::default();
+        add_service(&mut c, SERVICES[0], "Desk", host, 8443, &[]);
+        assert!(c.devices().iter().all(|device| !device.can_scan()), "{host}");
+    }
+    let mut c = Catalog::default();
+    add_service(&mut c, SERVICES[1], "Desk", "desk-1.local", 8443, &[]);
+    assert_eq!(c.devices()[0].addresses, ["https://desk-1.local:8443/eSCL#mdns-link=1"]);
+}
+
+#[test]
+fn ipv6_alone_does_not_end_the_ipv4_search() {
+    let mut c = Catalog::default();
+    add_service(&mut c, SERVICES[0], "Desk", "desk.local", 80, &[]);
+    let ip = "fd00::8".parse::<std::net::Ipv6Addr>().unwrap();
+    feed(&mut c, answer("desk.local", AAAA, &ip.octets()));
+    assert!(c.missing().contains_key(&("desk.local".into(), A)));
+    feed(&mut c, answer("desk.local", A, &[192, 168, 1, 8]));
+    assert!(!c.missing().contains_key(&("desk.local".into(), A)));
+    assert!(c.devices()[0].addresses.iter().any(|address| address.starts_with("http://192.168.1.8/")));
 }
 
 #[test]

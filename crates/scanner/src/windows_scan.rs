@@ -21,7 +21,7 @@ use windows::core::{HSTRING, Interface};
 use windows_future::{AsyncOperationProgressHandler, AsyncStatus};
 
 use crate::capabilities::Profile;
-use crate::{Capabilities, Colour, Deskew, ErrorKind, ScanError, ScanEvent, Settings, Source, guard};
+use crate::{Capabilities, Colour, Deskew, ErrorKind, ScanError, ScanEvent, Settings, Source, StopOutcome, guard};
 
 /// How long an operation may stay unstarted before it counts as refused.
 const START_WAIT: Duration = Duration::from_secs(10);
@@ -323,6 +323,8 @@ pub struct WindowsScan {
     /// The source the pages came from: for an automatic source, the feeder (one side or both) or the glass it
     /// turned to.
     pub source: Source,
+    /// The outcome of a stop requested during acquisition, even when pages survived.
+    pub stop: Option<StopOutcome>,
     /// The kind of the first failure, which a scan with no file reports.
     failure: Option<ErrorKind>,
 }
@@ -481,6 +483,7 @@ impl OpenDevice {
             } else {
                 let feeder = self.device.FeederConfiguration()?;
                 feeder_sides(s.source, || feeder.CanScanDuplex(), |both| feeder.SetDuplex(both))?;
+                // Scan until the feeder is empty. A fixed sheet count could truncate a job.
                 feeder.SetMaxNumberOfPages(0)?;
                 // The scan area read below is the selected page size's, so a fixed paper's size is selected first.
                 if s.paper == crate::Paper::Full {
@@ -621,21 +624,35 @@ fn file_counter(count: Arc<AtomicU32>) -> AsyncOperationProgressHandler<windows:
     })
 }
 
-fn spool_measurement(folder: &Path, files: &AtomicU32, previous_bytes: u64) -> (u32, u64) {
-    let bytes = fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .filter_map(|f| f.metadata().ok())
-        .filter(|m| m.is_file())
-        .fold(0u64, |n, m| n.saturating_add(m.len()));
-    (files.load(Ordering::Acquire), bytes.max(previous_bytes))
+struct SpoolSample {
+    progress: (u32, u64),
+    limited: bool,
 }
 
-/// The last transfer report of a finished job: Windows' final file `count`, with the spool's bytes measured now, as a
-/// job may finish before the first sample. The count of bytes never falls below one already reported (`last_bytes`).
-fn final_transfer(count: u32, folder: &Path, files: &AtomicU32, last_bytes: u64) -> ScanEvent {
-    ScanEvent::WindowsTransfer { files: count, bytes: spool_measurement(folder, files, last_bytes).1 }
+// Files still being written use space before Windows reports them as completed.
+// Never count those files as delivered pages or read them during recovery.
+fn measure_files(lengths: impl Iterator<Item = u64>, completed: u32, previous_bytes: u64) -> SpoolSample {
+    let mut bytes = 0u64;
+    let mut limited = completed > MOST_FILES as u32;
+    for (index, length) in lengths.take(MOST_FILES + 1).enumerate() {
+        bytes = bytes.saturating_add(length);
+        limited |= index >= MOST_FILES || length > MOST_FILE_BYTES;
+    }
+    let bytes = bytes.max(previous_bytes);
+    SpoolSample { progress: (completed, bytes), limited: limited || bytes > MOST_BYTES }
+}
+
+fn spool_measurement(folder: &Path, files: &AtomicU32, previous_bytes: u64) -> SpoolSample {
+    let lengths =
+        fs::read_dir(folder).into_iter().flatten().filter_map(Result::ok).filter_map(|f| f.metadata().ok()).filter(|m| m.is_file()).map(|m| m.len());
+    measure_files(lengths, files.load(Ordering::Acquire), previous_bytes)
+}
+
+/// A job can finish before the first sample. Report the final driver count and
+/// check both that count and the progress reported during transfer.
+fn final_transfer(count: u32, folder: &Path, files: &AtomicU32, last_bytes: u64) -> (ScanEvent, bool) {
+    let sample = spool_measurement(folder, files, last_bytes);
+    (ScanEvent::WindowsTransfer { files: count, bytes: sample.progress.1 }, sample.limited || count > MOST_FILES as u32)
 }
 
 /// One part of a file name for [`completed_paths`]' order: digits compare as a number, so `Scan (2)` comes before
@@ -988,10 +1005,29 @@ impl WindowsScan {
         });
     }
 
+    fn record_stop(&mut self, status: Option<AsyncStatus>) {
+        let outcome = match status {
+            Some(AsyncStatus::Canceled) => StopOutcome::Cancelled,
+            Some(AsyncStatus::Completed) => StopOutcome::Completed,
+            Some(AsyncStatus::Error) => StopOutcome::Failed,
+            _ => StopOutcome::Unconfirmed,
+        };
+        self.stop = Some(outcome);
+        if outcome != StopOutcome::Cancelled && self.failure == Some(ErrorKind::Cancelled) {
+            self.failure = Some(if outcome == StopOutcome::Unconfirmed { ErrorKind::Busy } else { ErrorKind::Other });
+        }
+        match outcome {
+            StopOutcome::Unconfirmed => self.warn("Windows did not confirm that the scanner stopped in time."),
+            StopOutcome::Failed => self.warn("Windows reported an error instead of confirming cancellation."),
+            StopOutcome::Completed => self.warn("Windows finished the scan despite the stop request."),
+            StopOutcome::Cancelled => self.warn("Windows reported the scan cancelled."),
+        }
+    }
+
     fn finish(self) -> Result<Self, ScanError> {
         if self.files.is_empty() {
             let message = self.warning.unwrap_or_else(|| "Windows returned no scanned files. Check the selected source and the feeder.".into());
-            Err(ScanError::new(self.failure.unwrap_or(ErrorKind::Other), message))
+            Err(ScanError::new(self.failure.unwrap_or(ErrorKind::Other), message).with_stop(self.source, self.stop))
         } else {
             Ok(self)
         }
@@ -1053,7 +1089,7 @@ fn lost(
         }
     }
     if !confirmed {
-        scan.warn("Windows did not confirm that the scanner stopped in time.");
+        scan.record_stop(None);
         unconfirmed(&mut scan);
     }
     scan.finish()
@@ -1067,16 +1103,16 @@ fn stop_reason(over_limit: bool, stalled: bool, cancelled: bool) -> (ScanError, 
     if over_limit {
         (ScanError::new(ErrorKind::Limit, "The scan reached the file or data limit."), false)
     } else if stalled && !cancelled {
-        (ScanError::new(ErrorKind::Other, "The scanner sent nothing for two minutes, so the scan was stopped."), false)
+        (ScanError::new(ErrorKind::Other, "The scanner sent nothing for two minutes. A stop was requested."), false)
     } else {
-        (ScanError::cancelled(), true)
+        (ScanError::new(ErrorKind::Cancelled, "Cancellation requested."), true)
     }
 }
 
 fn wait_for_stop(deadline: Instant, mut status: impl FnMut() -> windows::core::Result<AsyncStatus>) -> Option<AsyncStatus> {
     loop {
         if let Ok(state) = status()
-            && state != AsyncStatus::Started
+            && job_ended(Ok(state))
         {
             return Some(state);
         }
@@ -1131,7 +1167,7 @@ impl Outstanding {
 /// Spool folders a job's cleanup could not remove, such as one whose file the driver still held open when Windows
 /// reported the job done. Each later scan tries them again first.
 static LEFTOVER: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
-/// The most folders remembered; past it one is left where it is, in the system's temporary folder.
+/// The most folders remembered; past it one is left where it is, under the chosen spool directory.
 const MOST_LEFTOVER: usize = 64;
 
 /// Remove a spool folder, and remember it if it cannot be removed now: dropping the `TempDir` would not say.
@@ -1156,6 +1192,11 @@ struct Spool {
 }
 
 impl Spool {
+    fn create(parent: &Path) -> Result<Self, ScanError> {
+        let dir = tempfile::Builder::new().prefix("craft-scan-").tempdir_in(parent).map_err(|e| e.to_string())?;
+        Ok(Self::new(dir))
+    }
+
     fn new(dir: tempfile::TempDir) -> Self {
         Self { path: dir.path().to_owned(), dir: Some(dir) }
     }
@@ -1173,11 +1214,11 @@ impl Spool {
             }
             "Windows could not remove the scan folder."
         } else {
-            "Windows may still be writing scan files."
+            "Windows may still be writing scan files. The scan data limits cannot stop those writes."
         };
         let name = self.path.file_name()?.to_string_lossy();
         Some(format!(
-            "{reason} After the scanner stops, check the application temporary folder and delete {name} if it remains. It may contain scanned documents."
+            "{reason} After the scanner stops, check the selected scan folder and delete {name} if it remains. It may contain scanned documents."
         ))
     }
 
@@ -1306,8 +1347,9 @@ fn hold_ended(hold: JobHold, clean: bool) {
 
 /// Hold the device `key` and, when it differs, the WIA handle `handle`, while changing the handle's settings.
 fn settings_hold(key: &str, handle: &str) -> Result<(guard::Hold, Option<guard::Hold>), ScanError> {
-    let own = guard::hold(key)?;
-    Ok((own, (key != handle).then(|| guard::hold(handle)).transpose()?))
+    // Match job_hold: never occupy the physical key while competing for the WIA handle.
+    let handle = (key != handle).then(|| guard::hold(handle)).transpose()?;
+    Ok((guard::hold(key)?, handle))
 }
 
 fn remember_unwatched(pending: Arc<std::sync::Mutex<Outstanding>>, status: JobStatus) {
@@ -1422,7 +1464,22 @@ fn watch_until_done(
 }
 
 impl WindowsJob {
+    /// Use a unique folder under the process temporary directory. See [`Self::acquire_in`]
+    /// for applications that manage spool storage separately.
     pub fn acquire(self, cancelled: impl Fn() -> bool, report: impl Fn(ScanEvent)) -> Result<WindowsScan, ScanError> {
+        self.acquire_in(&std::env::temp_dir(), cancelled, report)
+    }
+
+    /// Create a unique scan folder under an existing directory chosen by the caller.
+    /// Windows writes directly into it and can keep writing after cancellation.
+    /// The returned data limits do not enforce a disk quota. Keep the directory
+    /// available until Windows confirms the job ended.
+    pub fn acquire_in(self, spool_root: &Path, cancelled: impl Fn() -> bool, report: impl Fn(ScanEvent)) -> Result<WindowsScan, ScanError> {
+        if cancelled() {
+            return Err(ScanError::cancelled());
+        }
+        // WinRT receives an absolute path even when the caller supplied a relative directory.
+        let spool_root = std::path::absolute(spool_root).map_err(|e| e.to_string())?;
         retry_leftovers();
         // Until a job is submitted, the lease ends without starting the device's rest. A feeder job's submission is
         // kept when an automatic scan goes on to the glass.
@@ -1431,7 +1488,7 @@ impl WindowsJob {
         // Windows says the feeder is empty only once asked to scan it.
         let mut cleanup = Vec::new();
         let mut result = crate::capabilities::feeder_then_glass(self.settings.source, |source| {
-            let mut folder = Spool::new(tempfile::Builder::new().prefix("craft-scan-").tempdir().map_err(|e| e.to_string())?);
+            let mut folder = Spool::create(&spool_root)?;
             let result = device.scan(self.settings.with_source(source), &cancelled, &report, &mut lease, &mut folder);
             if let Some(message) = folder.cleanup() {
                 cleanup.push(message);
@@ -1442,7 +1499,7 @@ impl WindowsJob {
         for note in cleanup {
             match &mut result {
                 Ok(scan) => scan.warn(&note),
-                Err(error) => *error = ScanError::new(error.kind(), crate::error::joined(error.message(), &note)),
+                Err(error) => error.append_detail(&note),
             }
         }
         // A job Windows did not confirm as stopped took the lease with it, to end when Windows reports it done.
@@ -1479,6 +1536,7 @@ impl OpenDevice {
             deskew,
             source: settings.source,
             warning: None,
+            stop: None,
             failure: None,
         };
         let job = submit(cancelled, lease, || self.device.ScanFilesToFolderAsync(source, &storage).map_err(|e| ScanError::from(e.to_string())))?;
@@ -1532,7 +1590,7 @@ impl OpenDevice {
                             ));
                         }
                     };
-                    if status != AsyncStatus::Started {
+                    if job_ended(Ok(status)) {
                         break status;
                     }
                     if cancelled() || over_limit || stalled {
@@ -1567,10 +1625,10 @@ impl OpenDevice {
                             arrived_before_cancel = None;
                             scan.warn(e.message());
                         }
+                        scan.record_stop(stopped);
                         if let Some(status) = stopped {
                             break status;
                         }
-                        scan.warn("Windows did not confirm that the scanner stopped in time.");
                         // The driver may still be writing, and the device may still be scanning. Completion releases the
                         // spool and the device, though the caller can already open the saved pages.
                         hand_over(&mut scan, folder.hand_over(), lease, release_on_completion, watch);
@@ -1578,8 +1636,9 @@ impl OpenDevice {
                     }
                     if checked.elapsed() >= Duration::from_millis(250) {
                         // Windows does not promise a final length for a file still being spooled.
-                        let now = spool_measurement(&pages, &files, last.1);
-                        over_limit |= now.0 > 512 || now.1 > 512 * 1024 * 1024;
+                        let sample = spool_measurement(&pages, &files, last.1);
+                        over_limit |= sample.limited;
+                        let now = sample.progress;
                         stalled = activity.stalled(now, Instant::now());
                         if now != last {
                             report(ScanEvent::WindowsTransfer { files: now.0, bytes: now.1 });
@@ -1602,6 +1661,7 @@ impl OpenDevice {
                     deskew: Deskew::Unavailable,
                     source: settings.source,
                     warning: None,
+                    stop: None,
                     failure: None,
                 };
                 hand_over(&mut abandoned, folder.hand_over(), lease, release_on_completion, watch);
@@ -1613,19 +1673,20 @@ impl OpenDevice {
         };
         match job.GetResults().and_then(|r| r.ScannedFiles()).and_then(|list| Ok((list.Size()?, list))) {
             Ok((count, ordered)) => {
-                report(final_transfer(count, &pages, &files, last.1));
+                let (final_event, limited) = final_transfer(count, &pages, &files, last.1);
+                report(final_event);
+                if limited {
+                    scan.fail(&stop_reason(true, false, false).0);
+                }
                 if count == 0 && status == AsyncStatus::Completed {
                     scan.nothing_delivered(files.load(Ordering::Acquire));
                 }
                 if count > 0 {
-                    if count > 512 {
-                        scan.warn("The scan reached the file limit.");
-                    }
-                    let paths = (0..count.min(512))
+                    let paths = (0..count.min(MOST_FILES as u32))
                         .map(|i| ordered.GetAt(i).and_then(|f| f.Path()).map(|p| p.to_os_string().into()).map_err(|e| e.to_string()));
                     if let Err(error) = read_files(paths, &root, &mut scan) {
                         scan.listing_failed(&error);
-                    } else if count <= 512
+                    } else if !limited
                         && status == AsyncStatus::Completed
                         && arrived_before_cancel.as_ref().is_some_and(|names| scan.all_files_arrived(names))
                     {
@@ -1770,11 +1831,11 @@ mod tests {
         fs::write(spool.path().join("Scan.png"), vec![7u8; 1000]).unwrap();
         let files = AtomicU32::new(1);
         // No sample was taken before the job finished: nothing was reported yet.
-        let ScanEvent::WindowsTransfer { files: count, bytes } = final_transfer(1, spool.path(), &files, 0) else { panic!("no transfer report") };
+        let ScanEvent::WindowsTransfer { files: count, bytes } = final_transfer(1, spool.path(), &files, 0).0 else { panic!("no transfer report") };
         assert_eq!(count, 1);
         assert!(bytes >= 1000, "a finished one-file job was reported with {bytes} bytes");
         // A count already reported is never taken back.
-        let ScanEvent::WindowsTransfer { bytes, .. } = final_transfer(1, spool.path(), &files, 5000) else { panic!("no transfer report") };
+        let ScanEvent::WindowsTransfer { bytes, .. } = final_transfer(1, spool.path(), &files, 5000).0 else { panic!("no transfer report") };
         assert_eq!(bytes, 5000);
     }
 
@@ -1868,7 +1929,16 @@ mod tests {
     }
     #[test]
     fn a_feeder_job_that_completes_with_no_file_is_an_empty_feeder() {
-        let scan = |source| WindowsScan { files: Vec::new(), pdf: false, dpi: 300.0, deskew: Deskew::NotAsked, source, warning: None, failure: None };
+        let scan = |source| WindowsScan {
+            files: Vec::new(),
+            pdf: false,
+            dpi: 300.0,
+            deskew: Deskew::NotAsked,
+            source,
+            warning: None,
+            stop: None,
+            failure: None,
+        };
         let mut feeder = scan(Source::Feeder);
         feeder.nothing_delivered(0);
         assert_eq!(feeder.finish().err().map(|e| e.kind()), Some(ErrorKind::FeederEmpty));
@@ -1899,6 +1969,41 @@ mod tests {
         });
         assert_eq!(tried, [Source::Feeder], "a lost feeder transfer was followed by a glass scan");
         assert!(lost.is_err_and(|e| e.kind() != ErrorKind::FeederEmpty && e.message().contains("1 transferred file")));
+    }
+
+    #[test]
+    fn spool_limit_checks_fast_jobs_before_accepting_the_result() {
+        let folder = tempfile::tempdir().unwrap();
+        let progress = AtomicU32::new(0);
+        assert!(final_transfer(1, folder.path(), &progress, MOST_BYTES + 1).1);
+        assert!(!final_transfer(1, folder.path(), &progress, MOST_BYTES).1);
+        assert!(final_transfer(MOST_FILES as u32 + 1, folder.path(), &progress, 0).1);
+        progress.store(MOST_FILES as u32 + 1, Ordering::Release);
+        assert!(final_transfer(1, folder.path(), &progress, MOST_BYTES).1);
+    }
+
+    #[test]
+    fn spool_limit_counts_pending_writes_without_claiming_completed_pages() {
+        let pending = measure_files(std::iter::once(MOST_FILE_BYTES + 1), 0, 0);
+        assert!(pending.limited);
+        assert_eq!(pending.progress, (0, MOST_FILE_BYTES + 1));
+        assert!(!measure_files(std::iter::once(MOST_FILE_BYTES), 0, 0).limited);
+        assert!(measure_files(std::iter::repeat_n(1, MOST_FILES + 1), 0, 0).limited);
+        assert!(!measure_files(std::iter::repeat_n(1, MOST_FILES), 0, 0).limited);
+    }
+
+    #[test]
+    fn spool_uses_the_selected_temporary_folder_and_cleans_only_its_own_files() {
+        let parent = tempfile::tempdir().unwrap();
+        let first = Spool::create(parent.path()).unwrap();
+        let second = Spool::create(parent.path()).unwrap();
+        assert_eq!(first.path().parent(), Some(parent.path()));
+        let path = first.path().to_owned();
+        fs::write(path.join("page"), b"scan").unwrap();
+        assert!(first.cleanup().is_none());
+        assert!(!path.exists());
+        assert!(second.path().is_dir());
+        assert!(second.cleanup().is_none());
     }
 
     #[test]
@@ -1970,6 +2075,7 @@ mod tests {
             deskew: Deskew::Unavailable,
             source: Source::Feeder,
             warning: None,
+            stop: None,
             failure: None,
         };
         let key = format!("windows-test-{}", line!());
@@ -2150,6 +2256,7 @@ mod tests {
                 deskew: Deskew::Unavailable,
                 source: Source::Feeder,
                 warning: None,
+                stop: None,
                 failure: None,
             };
             let report = |event: ScanEvent| assert!(matches!(event, ScanEvent::Scanning), "the host's progress callback failed");
@@ -2180,6 +2287,31 @@ mod tests {
         let mut abandoned = false;
         assert_eq!(while_active(&mut (), |_| 7, |_| abandoned = true), 7);
         assert!(!abandoned, "a job that ended was stopped");
+    }
+
+    #[test]
+    fn busy_wia_handle_prevents_probing_a_second_device_key() {
+        let key = "prepare-order-device";
+        let handle = "prepare-order-handle";
+        let lock = guard::hold(handle).unwrap();
+        let pending = Arc::new(std::sync::Mutex::new(Outstanding { folder: None, lease: Some((guard::lease(key).unwrap(), None)) }));
+        let reads = Arc::new(AtomicU32::new(0));
+        let polls = reads.clone();
+        remember_unwatched(
+            pending,
+            Arc::new(move || {
+                polls.fetch_add(1, Ordering::AcqRel);
+                Ok(AsyncStatus::Completed)
+            }),
+        );
+        let refused = settings_hold(key, handle);
+        let while_held = reads.load(Ordering::Acquire);
+        drop(lock);
+        look_in_on_unwatched(key);
+        assert!(refused.is_err_and(|e| e.kind() == ErrorKind::Busy));
+        assert_eq!(while_held, 0, "the second key was probed before taking the WIA handle");
+        assert_eq!(reads.load(Ordering::Acquire), 1);
+        assert!(settings_hold(handle, handle).is_ok());
     }
 
     #[test]
@@ -2269,6 +2401,44 @@ mod tests {
     }
 
     #[test]
+    fn an_unconfirmed_stop_preserves_source_and_pages_through_cleanup() {
+        for source in [Source::Glass, Source::Feeder, Source::Duplex] {
+            let mut scan = feeder_scan();
+            scan.source = source;
+            scan.fail(&stop_reason(false, false, true).0);
+            scan.record_stop(None);
+            let mut error = scan.finish().err().unwrap();
+            error.append_detail("A folder remains.");
+            assert_eq!(error.stop_outcome(), Some((source, StopOutcome::Unconfirmed)));
+            assert_ne!(error.kind(), ErrorKind::Cancelled);
+            assert!(error.message().contains("folder remains"));
+        }
+        let mut scan = feeder_scan();
+        scan.files.push(("page.png".into(), vec![42]));
+        scan.fail(&stop_reason(false, false, true).0);
+        scan.record_stop(Some(AsyncStatus::Started));
+        let kept = scan.finish().unwrap();
+        assert_eq!(kept.stop, Some(StopOutcome::Unconfirmed));
+        assert_eq!(kept.files[0].1, [42]);
+    }
+
+    #[test]
+    fn a_terminal_job_only_confirms_cancellation_when_windows_says_cancelled() {
+        for (status, outcome) in [
+            (AsyncStatus::Completed, StopOutcome::Completed),
+            (AsyncStatus::Error, StopOutcome::Failed),
+            (AsyncStatus::Canceled, StopOutcome::Cancelled),
+        ] {
+            let mut scan = feeder_scan();
+            scan.fail(&stop_reason(false, false, true).0);
+            scan.record_stop(Some(status));
+            let error = scan.finish().err().unwrap();
+            assert_eq!(error.stop_outcome(), Some((Source::Feeder, outcome)));
+            assert_eq!(error.kind() == ErrorKind::Cancelled, outcome == StopOutcome::Cancelled);
+        }
+    }
+
+    #[test]
     fn automatic_glass_requires_the_feeder_reservation_to_stay_with_the_caller() {
         let key = "unconfirmed-empty-feeder";
         let mut lease = Some(job_hold(key, key).unwrap());
@@ -2305,6 +2475,7 @@ mod tests {
             )
         });
         assert_eq!(tried, [Source::Feeder]);
+        assert_eq!(result.as_ref().err().and_then(ScanError::stop_outcome), Some((Source::Feeder, StopOutcome::Unconfirmed)));
         assert!(result.is_err_and(|e| e.kind() == ErrorKind::Busy && e.message().contains("did not confirm")));
         assert!(lease.is_none());
         assert!(guard::lease(key).is_err_and(|e| e.kind() == ErrorKind::Busy));
@@ -2374,6 +2545,7 @@ mod tests {
             deskew: Deskew::Unavailable,
             source: Source::Feeder,
             warning: None,
+            stop: None,
             failure: None,
         };
         let key = format!("windows-test-{}", line!());
@@ -2410,6 +2582,7 @@ mod tests {
             deskew: Deskew::Unavailable,
             source: Source::Feeder,
             warning: None,
+            stop: None,
             failure: None,
         };
         let offline = windows::core::Error::from(windows::Win32::Devices::ImageAcquisition::WIA_ERROR_OFFLINE);
@@ -2510,6 +2683,7 @@ mod tests {
             deskew: Deskew::Unavailable,
             source: Source::Feeder,
             warning: None,
+            stop: None,
             failure: None,
         };
         // A volume without hard links, and a driver that removes its file once cancelled.
@@ -2540,6 +2714,7 @@ mod tests {
             deskew: Deskew::Unavailable,
             source: Source::Feeder,
             warning: None,
+            stop: None,
             failure: None,
         };
         // As a driver may once cancelled: its completed file goes.
@@ -2564,6 +2739,7 @@ mod tests {
             deskew: Deskew::Unavailable,
             source: Source::Feeder,
             warning: None,
+            stop: None,
             failure: None,
         };
         // A volume without hard links, and a driver that removes its completed file once stopped while the device
@@ -2596,6 +2772,7 @@ mod tests {
             deskew: Deskew::Unavailable,
             source: Source::Feeder,
             warning: None,
+            stop: None,
             failure: None,
         };
         // A volume without hard links, and a driver that removes its completed file once stopped while the device
@@ -2629,7 +2806,16 @@ mod tests {
     }
 
     fn feeder_scan() -> WindowsScan {
-        WindowsScan { files: Vec::new(), pdf: false, dpi: 300.0, deskew: Deskew::Unavailable, source: Source::Feeder, warning: None, failure: None }
+        WindowsScan {
+            files: Vec::new(),
+            pdf: false,
+            dpi: 300.0,
+            deskew: Deskew::Unavailable,
+            source: Source::Feeder,
+            warning: None,
+            stop: None,
+            failure: None,
+        }
     }
 
     #[test]
@@ -2862,6 +3048,7 @@ mod tests {
             deskew: Deskew::Unavailable,
             source: Source::Feeder,
             warning: None,
+            stop: None,
             failure: None,
         };
         let detail = || Err(ScanError::new(ErrorKind::Limit, "The scan reached the data limit."));
@@ -2884,6 +3071,7 @@ mod tests {
             deskew: Deskew::NotAsked,
             source: Source::Glass,
             warning: None,
+            stop: None,
             failure: None,
         };
         assert!(read_files([Err("final list unavailable".into())], &root, &mut scan).is_err());
@@ -2911,6 +3099,7 @@ mod tests {
             deskew: Deskew::NotAsked,
             source: Source::Feeder,
             warning: None,
+            stop: None,
             failure: None,
         };
         fs::write(root.join("page-2.png"), [2]).unwrap();
@@ -2940,6 +3129,7 @@ mod tests {
             deskew: Deskew::Unavailable,
             source: Source::Feeder,
             warning: None,
+            stop: None,
             failure: None,
         };
         held.read(&mut scan).expect("the held bytes are read");
@@ -2979,6 +3169,7 @@ mod tests {
                 deskew: Deskew::Unavailable,
                 source: Source::Feeder,
                 warning: None,
+                stop: None,
                 failure: None,
             };
             held.read(&mut scan).expect("the held bytes are read");
@@ -3001,6 +3192,7 @@ mod tests {
             deskew: Deskew::NotAsked,
             source: Source::Glass,
             warning: None,
+            stop: None,
             failure: None,
         };
         let mut only = scan(Vec::new());
@@ -3032,11 +3224,11 @@ mod tests {
         let callback = file_counter(count.clone());
         let path = dir.path().join("first.tmp");
         fs::write(&path, vec![0; 2048]).unwrap();
-        assert_eq!(spool_measurement(dir.path(), &count, 0), (0, 2048));
+        assert_eq!(spool_measurement(dir.path(), &count, 0).progress, (0, 2048));
         callback.Invoke(None, 1).unwrap();
         let second = dir.path().join("second.tmp");
         fs::write(&second, vec![0; 512]).unwrap();
-        assert_eq!(spool_measurement(dir.path(), &count, 2048), (1, 2560));
+        assert_eq!(spool_measurement(dir.path(), &count, 2048).progress, (1, 2560));
         let created = fs::metadata(&second).unwrap().created().unwrap();
         let set_first_created = |time| {
             fs::File::options().write(true).open(&path).unwrap().set_times(fs::FileTimes::new().set_created(time)).unwrap();
@@ -3048,7 +3240,7 @@ mod tests {
         assert_eq!(completed.as_slice(), std::slice::from_ref(&path));
         callback.Invoke(None, 0).unwrap();
         fs::remove_file(path).unwrap();
-        assert_eq!(spool_measurement(dir.path(), &count, 2560), (1, 2560));
+        assert_eq!(spool_measurement(dir.path(), &count, 2560).progress, (1, 2560));
     }
 
     #[test]

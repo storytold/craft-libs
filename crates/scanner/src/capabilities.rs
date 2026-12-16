@@ -210,6 +210,7 @@ impl Profile {
         self.resolutions.contains(&dpi) || self.ranges.iter().any(|r| r.contains(dpi))
     }
 
+    #[cfg(any(target_os = "linux", test))]
     pub(crate) fn region(&self, settings: Settings) -> Option<(u32, u32)> {
         if self.mode != settings.source || !self.colours.contains(&settings.colour) || !self.accepts_dpi(settings.dpi) {
             return None;
@@ -725,25 +726,29 @@ impl Capabilities {
             .collect()
     }
 
+    // Shared resolution lists need one membership check per query. Scan areas remain profile-specific.
+    fn region_check(s: Settings) -> impl FnMut(&Profile) -> Option<(u32, u32)> {
+        let mut checked = HashMap::new();
+        move |p| {
+            if !p.colours.contains(&s.colour) {
+                return None;
+            }
+            let key = (Arc::as_ptr(&p.resolutions).cast::<u32>(), Arc::as_ptr(&p.ranges).cast::<DpiRange>());
+            if !*checked.entry(key).or_insert_with(|| p.accepts_dpi(s.dpi)) {
+                return None;
+            }
+            p.geometry(s.paper)
+        }
+    }
+
     fn region(&self, s: Settings) -> Option<(u32, u32)> {
+        let mut region = Self::region_check(s);
         // An automatic scan goes to one route, which must take the settings on its glass and on its feeder.
         if let Some(part) = s.source.feeder_part() {
-            // References can share resolution lists but carry different scan areas.
-            let mut checked = HashMap::new();
-            let mut region = |p: &Profile| {
-                if !p.colours.contains(&s.colour) {
-                    return None;
-                }
-                let key = (Arc::as_ptr(&p.resolutions).cast::<u32>(), Arc::as_ptr(&p.ranges).cast::<DpiRange>());
-                if !*checked.entry(key).or_insert_with(|| p.accepts_dpi(s.dpi)) {
-                    return None;
-                }
-                p.geometry(s.paper)
-            };
             let routes: HashSet<_> = self.profiles.iter().filter(|p| p.mode == Source::Glass && region(p).is_some()).map(Profile::route).collect();
             return self.profiles.iter().filter(|p| p.mode == part && routes.contains(&p.route())).find_map(region);
         }
-        self.profiles.iter().find_map(|p| p.region(s))
+        self.profiles.iter().filter(|p| p.mode == s.source).find_map(region)
     }
 
     pub fn papers(&self, source: Source, colour: Colour, dpi: u32) -> Vec<Paper> {
@@ -783,11 +788,13 @@ impl Capabilities {
         if s.source == Source::DeviceDefault || s.colour == Colour::DeviceDefault {
             return Err(ScanError::new(ErrorKind::Unsupported, "The eSCL scan ticket needs an advertised source and colour mode."));
         }
+        let mut region = Self::region_check(s);
         // Only an eSCL profile can back an eSCL ticket, with the version of the service that advertised it.
         let (version, (w, h)) = self
             .profiles
             .iter()
-            .find_map(|p| Some((p.escl.as_deref().filter(|escl| from(escl))?.version.as_ref(), p.region(s)?)))
+            .filter(|p| p.mode == s.source)
+            .find_map(|p| Some((p.escl.as_deref().filter(|escl| from(escl))?.version.as_ref(), region(p)?)))
             .ok_or_else(|| ScanError::new(ErrorKind::Unsupported, "The scanner does not support that combination of settings."))?;
         let input = if s.source == Source::Glass { "Platen" } else { "Feeder" };
         let duplex = match s.source {

@@ -82,7 +82,7 @@ impl<'a> Options<'a> {
             }
             let value = if self.writable(key) {
                 flags.push(key);
-                match line.split_whitespace().next().unwrap_or("").trim_end_matches("dpi") {
+                match line.trim_start_matches("auto|").split_whitespace().next().unwrap_or("").trim_end_matches("dpi") {
                     "<int>" | "<float>" => current,
                     _ => line,
                 }
@@ -580,7 +580,7 @@ mod tests {
 
     #[test]
     fn unconstrained_resolutions_keep_the_current_setting() {
-        for kind in ["<int>", "<float>"] {
+        for kind in ["<int>", "<float>", "auto|<int>", "auto|<float>"] {
             let listing = format!("--resolution {kind}dpi [325]");
             let (values, _, flags) = Options(&listing).resolutions();
             assert!(values.contains(&325) && flags.contains(&"--resolution"));

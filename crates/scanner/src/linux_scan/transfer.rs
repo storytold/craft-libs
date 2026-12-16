@@ -213,6 +213,7 @@ fn collect(folder: &Path, last: usize, completed: usize, cancelled: &dyn Fn() ->
                 break;
             }
             Ok(None) => {
+                *kind = Some(page_failure(*kind, ErrorKind::Other));
                 result.warn("A completed scan page was missing.".into());
                 break;
             }
@@ -1184,6 +1185,18 @@ mod tests {
         collect(spool.path(), PAGE_LIMIT, 1, &|| false, &mut result, &mut kind);
         assert_eq!(result.files.len(), 1, "a page past the driver's count was read after the cancel");
         assert_eq!(kind, Some(ErrorKind::Cancelled));
+    }
+
+    #[test]
+    fn missing_completed_page_prevents_glass_fallback() {
+        let spool = tempfile::tempdir().unwrap();
+        for (completed, expected) in [(0, ErrorKind::FeederEmpty), (1, ErrorKind::Other)] {
+            let mut result = SaneScan { files: Vec::new(), dpi: 300.0, warning: None, deskew: Deskew::Unavailable, source: Source::Feeder };
+            let mut kind = Some(ErrorKind::FeederEmpty);
+            collect(spool.path(), 1, completed, &|| false, &mut result, &mut kind);
+            assert_eq!(kind, Some(expected));
+            assert_eq!(result.warning.is_some(), completed > 0);
+        }
     }
 
     #[test]
