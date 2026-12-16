@@ -1819,6 +1819,7 @@ dependencies = [
  "craft-image-codecs",
  "craft-imaging",
  "craft-indd",
+ "craft-insv",
  "craft-ipc",
  "craft-ipp",
  "craft-java-class",
@@ -3258,6 +3259,13 @@ name = "craft-indd"
 version = "0.1.0"
 dependencies = [
  "indd",
+]
+
+[[package]]
+name = "craft-insv"
+version = "0.1.0"
+dependencies = [
+ "rayon",
 ]
 
 [[package]]
