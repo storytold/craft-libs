@@ -1325,7 +1325,7 @@ pub(crate) fn look_in_on_unwatched(key: &str) {
         jobs.swap_remove(index)
     };
     if let Ok(_apartment) = apartment()
-        && (job.status)().is_ok_and(|state| state != AsyncStatus::Started)
+        && job_ended((job.status)())
     {
         job.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).release();
     } else {
@@ -1333,18 +1333,12 @@ pub(crate) fn look_in_on_unwatched(key: &str) {
     }
 }
 
-/// Whether a job Windows did not confirm as stopped has ended: Windows reports it finished, failed or cancelled; or,
-/// past its watch limit (`past_limit`), its status cannot be read at all, so nothing says it still runs. A job
-/// Windows still reports as running keeps its device however long it runs: the limit is no sign that it ended.
-fn job_ended(status: windows::core::Result<AsyncStatus>, past_limit: bool) -> bool {
-    match status {
-        Ok(state) => state != AsyncStatus::Started,
-        Err(_) => past_limit,
-    }
+/// Only a terminal status confirms that the device and spool can be released.
+fn job_ended(status: windows::core::Result<AsyncStatus>) -> bool {
+    matches!(status, Ok(AsyncStatus::Completed | AsyncStatus::Canceled | AsyncStatus::Error))
 }
 
-/// How long a watch waits for a job whose status cannot be read before taking it as lost and releasing the device to
-/// rest; past it, a job still running is looked at less often.
+/// After this interval the watcher polls less often, still owning the job.
 const WATCH_LIMIT: Duration = Duration::from_secs(600);
 
 /// How long a started scan may go without its spool growing (a new file, or more bytes in one) before it is stopped
@@ -1405,8 +1399,7 @@ fn submit<T>(cancelled: &impl Fn() -> bool, lease: &mut Option<JobHold>, send: i
     send()
 }
 
-/// Release `pending` once the job has ended ([`job_ended`]). Until `deadline`, a status that cannot be read is waited
-/// out like a running one; a job Windows reports as running is waited out however long it runs.
+/// Keep the spool and leases through running or unreadable status, even past `deadline`.
 fn watch_until_done(
     pending: Arc<std::sync::Mutex<Outstanding>>,
     status: impl Fn() -> windows::core::Result<AsyncStatus>,
@@ -1415,7 +1408,7 @@ fn watch_until_done(
 ) {
     loop {
         let past_limit = Instant::now() >= deadline;
-        if job_ended(status(), past_limit) {
+        if job_ended(status()) {
             break;
         }
         // A job still running past the limit keeps its device, and is looked at less often.
@@ -2207,6 +2200,33 @@ mod tests {
         assert!(guard::hold(handle).is_err_and(|e| e.kind() == ErrorKind::Busy));
         assert!(guard::lease(device).is_err_and(|e| e.kind() == ErrorKind::Resting));
         assert_eq!(reads.load(Ordering::Acquire), 2);
+    }
+
+    #[test]
+    fn unreadable_status_after_the_watch_limit_keeps_the_spool_and_device() {
+        let key = "watch-unreadable-past-limit";
+        let folder = tempfile::tempdir().unwrap();
+        let spool = folder.path().to_owned();
+        let pending = Arc::new(std::sync::Mutex::new(Outstanding { folder: Some(folder), lease: Some((guard::lease(key).unwrap(), None)) }));
+        let reads = std::cell::Cell::new(0);
+        watch_until_done(
+            pending,
+            || {
+                assert!(spool.is_dir());
+                assert!(guard::lease(key).is_err_and(|e| e.kind() == ErrorKind::Busy));
+                reads.set(reads.get() + 1);
+                match reads.get() {
+                    1 | 3 => Err(windows::core::Error::empty()),
+                    2 => Ok(AsyncStatus::Started),
+                    _ => Ok(AsyncStatus::Error),
+                }
+            },
+            Duration::ZERO,
+            Instant::now(),
+        );
+        assert_eq!(reads.get(), 4, "the watcher released an unconfirmed job");
+        assert!(!spool.exists());
+        assert!(guard::lease(key).is_err_and(|e| e.kind() == ErrorKind::Resting));
     }
 
     #[test]

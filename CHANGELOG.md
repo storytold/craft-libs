@@ -807,6 +807,8 @@ Breaking (migrate as shown):
   Report the source after an uncertain feeder check and preserve transfer counts and feeder faults.
 - Keep the device reserved during pending Linux cleanup. On Windows, retry completed files after a stop
   and tell the caller which temporary folder to check if cleanup is pending or fails.
+- Pass discovered hostname routes intact to the scanner client so it can check the destination.
+  Windows retains the device and scan folder until the watcher confirms that the job ended.
 
 ## v0.1.0 — 2026-10-12
 

@@ -26,6 +26,8 @@ only after the group is ready. Neither program ships with this crate.
   If Windows still owns the job or cleanup fails, the warning or error names the scan folder under
   `std::env::temp_dir()`. After the driver stops, delete that folder if it remains, including after
   a restart. It may contain document files. A later scan retries failed deletions in the same process.
+  If Windows cannot confirm a stop, the watcher keeps the device and folder reserved. After ten
+  minutes it polls less often. An unreadable status can keep the reservation for the life of the process.
 
 ## Shared contract and maintenance
 
@@ -46,7 +48,12 @@ milestone and admission exception await maintainer confirmation. No exception to
 - Routes using the same physical device ID through `with_device_id` share a lease and cooldown in this
   process. Other processes, including another instance of the same app, can still submit a scan.
 
-- Scanner addresses must resolve to loopback, link-local or private addresses (RFC 1918, IPv6 unique local).
+- Pass each discovered address intact from `Device::addresses` or `Device::services` to `Scanner::new`
+  or `Scanner::with_options`. A hostname carries a local URL fragment that restricts resolution to a
+  screened address. Before an address record arrives, only a private or link-local IPv4 address routed
+  exclusively through the receiving interface qualifies. If that cannot be checked, the connection fails.
+  The fragment stays out of HTTP requests and the hostname remains available for TLS verification.
+- Explicit addresses may resolve to loopback, link-local or private addresses (RFC 1918, IPv6 unique local).
   Proxies are off, redirects are refused, and a job location must stay inside the scanner's scan service.
 - Capability XML is read up to 2 MiB, a document up to 128 MiB, a job up to 512 MiB and 512 documents.
 - A capability query never starts a job. Creating a job is never retried, since a timed-out request may

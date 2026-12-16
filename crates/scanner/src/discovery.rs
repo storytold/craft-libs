@@ -27,7 +27,10 @@ pub struct Device {
     pub name: String,
     pub model: String,
     pub printer: bool,
+    /// Pass each address intact to `crate::Scanner::new` or `crate::Scanner::with_options`. A discovered
+    /// hostname carries a local-only fragment restricting its permitted destinations.
     pub addresses: Vec<String>,
+    /// The same addresses grouped by service, including the same destination restrictions.
     pub services: Vec<Vec<String>>,
     pub windows_id: Option<String>,
     #[cfg(target_os = "linux")]
@@ -123,6 +126,47 @@ fn usable(ip: &IpAddr) -> bool {
         IpAddr::V4(v) => v.is_private() || v.is_link_local(),
         IpAddr::V6(v) => v.is_unique_local(),
     }
+}
+
+/// A discovered hostname may resolve only to the screened address, or, before an
+/// address record arrives, to an address routed exclusively through the receiving link.
+/// A fragment survives copying the URL between app and client without changing the HTTP request.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Destination {
+    Address(IpAddr),
+    Link(u32),
+}
+
+impl Destination {
+    pub(crate) fn read(url: &Url) -> Option<Self> {
+        let fragment = url.fragment()?;
+        if !url.domain()?.ends_with(".local") {
+            return None;
+        }
+        if let Some(value) = fragment.strip_prefix("mdns-ip=") {
+            return value.parse().ok().filter(usable).map(Self::Address);
+        }
+        fragment.strip_prefix("mdns-link=")?.parse().ok().filter(|&link| link != 0).map(Self::Link)
+    }
+
+    pub(crate) fn filter(self) -> impl Fn(IpAddr) -> bool {
+        // Judge every answer from one lookup against the same interface snapshot.
+        let routes = if matches!(self, Self::Link(_)) { transport::subnets_by_link() } else { Vec::new() };
+        move |ip| match self {
+            Self::Address(checked) => ip == checked,
+            Self::Link(link) => on_link(&routes, link, ip),
+        }
+    }
+}
+
+fn on_link(routes: &[Subnet], link: u32, ip: IpAddr) -> bool {
+    let IpAddr::V4(address) = ip else { return false };
+    usable(&ip) && exclusively_routed(routes, link, address)
+}
+
+fn exclusively_routed(routes: &[Subnet], link: u32, ip: std::net::Ipv4Addr) -> bool {
+    let mut links = routes.iter().filter(|s| s.contains(ip)).map(|s| s.link);
+    links.next() == Some(link) && links.all(|next| next == link)
 }
 
 fn kind(name: &str) -> Option<&'static str> {
@@ -332,8 +376,7 @@ impl Catalog {
         if self.routes.is_empty() {
             return true;
         }
-        let links: BTreeSet<u32> = self.routes.iter().filter(|s| s.contains(*ip)).map(|s| s.link).collect();
-        links.len() == 1 && links.contains(&link)
+        exclusively_routed(&self.routes, link, *ip)
     }
 
     fn missing(&self) -> Vec<(String, u16)> {
@@ -422,21 +465,33 @@ impl Catalog {
                 let local_ips = self.hosts.get(&(*link, host.clone()));
                 let hostname_usable = host_links.get(host).is_some_and(|links| links.len() == 1)
                     && local_ips.is_none_or(|ips| !ips.is_empty() && ips.keys().all(|ip| ip_links[ip].len() == 1 && self.routed_by(*link, ip)));
-                if secure && hostname_usable {
-                    names.push(host.clone());
+                let mut offered = self.offered_ips(&ip_links, *link, host).peekable();
+                let scope = if hostname_usable {
+                    match offered.peek() {
+                        Some(ip) => Some(format!("mdns-ip={ip}")),
+                        None if local_ips.is_none() => Some(format!("mdns-link={link}")),
+                        None => None,
+                    }
+                } else {
+                    None
+                };
+                if secure && scope.is_some() {
+                    names.push((host.clone(), scope.as_deref()));
                 }
-                for ip in self.offered_ips(&ip_links, *link, host) {
-                    names.push(match ip {
+                for ip in offered {
+                    let name = match ip {
                         IpAddr::V4(v) => v.to_string(),
                         IpAddr::V6(v) => format!("[{v}]"),
-                    });
+                    };
+                    names.push((name, None));
                 }
-                if !secure && hostname_usable {
-                    names.push(host.clone());
+                if !secure && scope.is_some() {
+                    names.push((host.clone(), scope.as_deref()));
                 }
-                for name in names {
+                for (name, restriction) in names {
                     if let Ok(mut url) = Url::parse(&format!("{scheme}://{name}:{port}/")) {
                         url.set_path(resource);
+                        url.set_fragment(restriction);
                         // Only an address the scanner client takes is offered: a long host name and path can fit DNS
                         // yet not the client's address limits, while a shorter numeric address still may.
                         let address = url.to_string();
@@ -532,7 +587,11 @@ fn merge_installed(mut devices: Vec<Device>, printers: &[String], scanners: &[(S
             Some(url)
         })
         .collect();
-    let matches_endpoint = |url: &Url, address: &str| address.trim_end_matches('/') == url.as_str().trim_end_matches('/');
+    let matches_endpoint = |url: &Url, address: &str| {
+        // Compare the configured service, retaining the restriction on the selected route.
+        let service = address.split_once('#').map_or(address, |(service, _)| service);
+        service.trim_end_matches('/') == url.as_str().trim_end_matches('/')
+    };
     let candidates: Vec<Vec<_>> = endpoints
         .iter()
         .map(|endpoint| {

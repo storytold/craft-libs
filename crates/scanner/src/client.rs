@@ -25,11 +25,17 @@ const STATUS_READ: Duration = Duration::from_secs(2);
 #[derive(Clone, Debug, Default)]
 struct Edge {
     deadline: std::sync::Arc<std::sync::Mutex<Option<Instant>>>,
-    // One socket address per job, shared with independent status and release connections.
+    destination: Option<crate::discovery::Destination>,
+    // A discovered hostname keeps its first connected peer across capabilities and jobs.
+    // An explicit address gets an independent peer for each job.
     peer: std::sync::Arc<std::sync::OnceLock<std::net::SocketAddr>>,
 }
 
 impl Edge {
+    fn independent_deadline(&self) -> Self {
+        Self { peer: self.peer.clone(), destination: self.destination, ..Self::default() }
+    }
+
     fn set(&self, edge: Option<Instant>) {
         *self.deadline.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = edge;
     }
@@ -175,17 +181,25 @@ struct LanResolver {
 impl Resolver for LanResolver {
     fn resolve(&self, uri: &Uri, config: &Config, timeout: NextTimeout) -> Result<ResolvedSocketAddrs, ureq::Error> {
         let timeout = self.edge.cap(timeout)?;
-        let mut addresses = self.empty();
         if let Some(peer) = self.edge.peer.get() {
+            let mut addresses = self.empty();
             addresses.push(*peer);
             return Ok(addresses);
         }
-        for addr in DefaultResolver::default().resolve(uri, config, timeout)?.iter() {
+        self.select(&DefaultResolver::default().resolve(uri, config, timeout)?)
+    }
+}
+
+impl LanResolver {
+    fn select(&self, candidates: &[std::net::SocketAddr]) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let mut addresses = self.empty();
+        let permits = self.edge.destination.map(crate::discovery::Destination::filter);
+        for addr in candidates {
             let local = match addr.ip().to_canonical() {
                 IpAddr::V4(ip) => ip.is_private() || ip.is_link_local() || ip.is_loopback(),
                 IpAddr::V6(ip) => ip.is_unique_local() || ip.is_unicast_link_local() || ip.is_loopback(),
             };
-            if local {
+            if local && permits.as_ref().is_none_or(|accept| accept(addr.ip())) {
                 addresses.push(*addr);
             }
         }
@@ -307,9 +321,12 @@ impl Scanner {
             || !base.username().is_empty()
             || base.password().is_some()
             || base.query().is_some()
-            || base.fragment().is_some()
+            || (base.fragment().is_some() && crate::discovery::Destination::read(&base).is_none())
         {
-            return Err(ScanError::new(ErrorKind::Address, "Use a local HTTP or HTTPS scanner address without credentials, a query or a fragment."));
+            return Err(ScanError::new(
+                ErrorKind::Address,
+                "Use a local HTTP or HTTPS scanner address without credentials, a query or a custom fragment.",
+            ));
         }
         let path = base.path().trim_end_matches('/');
         let service = if path.is_empty() { "/eSCL/".into() } else { format!("{path}/") };
@@ -338,14 +355,13 @@ impl Scanner {
             .timeout_resolve(Some(Duration::from_secs(5)))
             .timeout_global(Some(Duration::from_secs(60)))
             .build();
-        Ok(Self {
-            base,
-            inspect_pdf: None,
-            device: None,
-            image_count: options.image_count,
-            agent: Agent::with_parts(config, DefaultConnector::default(), LanResolver::default()),
-            edge: Edge::default(),
-        })
+        let edge = Edge { destination: crate::discovery::Destination::read(&base), ..Edge::default() };
+        let agent = if edge.destination.is_some() {
+            Agent::with_parts(config, EdgeConnector { inner: DefaultConnector::default(), edge: edge.clone() }, LanResolver { edge: edge.clone() })
+        } else {
+            Agent::with_parts(config, DefaultConnector::default(), LanResolver::default())
+        };
+        Ok(Self { base, inspect_pdf: None, device: None, image_count: options.image_count, agent, edge })
     }
 
     /// Name the physical device this service belongs to, such as a [`crate::discovery::Device`]'s `id`, so that it
@@ -357,7 +373,8 @@ impl Scanner {
     }
 
     pub(crate) fn device_key(&self) -> String {
-        self.device.clone().unwrap_or_else(|| format!("escl:{}", self.base))
+        // Learning an address after the first browse must not create a second device lease.
+        self.device.clone().unwrap_or_else(|| format!("escl:{}", &self.base[..url::Position::AfterPath]))
     }
 
     fn endpoint(&self, path: &str) -> Result<Url, ScanError> {
@@ -470,7 +487,7 @@ impl Scanner {
     /// Each job gets its own retry deadline and connections. Expiring the feeder
     /// request must not shut down a subsequent glass scan on the same lease.
     fn for_job(&self) -> Self {
-        let edge = Edge::default();
+        let edge = if self.edge.destination.is_some() { self.edge.independent_deadline() } else { Edge::default() };
         Self {
             base: self.base.clone(),
             inspect_pdf: self.inspect_pdf,
@@ -488,7 +505,7 @@ impl Scanner {
     // Preserve the URI for Host and TLS. A fresh agent can still reach the job's peer after
     // cancellation shuts down the transfer agent, without resolving the hostname again.
     fn control(&self) -> Self {
-        let edge = Edge { peer: self.edge.peer.clone(), ..Edge::default() };
+        let edge = self.edge.independent_deadline();
         Self {
             base: self.base.clone(),
             inspect_pdf: None,
@@ -1837,6 +1854,35 @@ mod transfer_tests {
             assert!(error.message().contains(if cancel { "cancelled" } else { "in time" }), "{error}");
             listener.set_nonblocking(true).unwrap();
             assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        }
+    }
+
+    #[test]
+    fn discovered_hostname_restricts_capabilities_and_submission_but_direct_loopback_still_works() {
+        let allowed = "192.168.1.9:8443".parse().unwrap();
+        let other = "192.168.1.10:8443".parse().unwrap();
+        let local = "127.0.0.1:8443".parse().unwrap();
+        let direct = Scanner::new("127.0.0.1:8443").unwrap();
+        assert!(LanResolver { edge: direct.edge }.select(&[local]).is_ok());
+        for scope in ["mdns-ip=192.168.1.9", "mdns-link=1"] {
+            let scanner = Scanner::new(&format!("https://desk.local:8443/custom#{scope}")).unwrap();
+            let manual = Scanner::new("https://desk.local:8443/custom").unwrap();
+            assert_eq!(scanner.device_key(), manual.device_key());
+            for client in [&scanner, &scanner.for_job(), &scanner.control()] {
+                let resolver = LanResolver { edge: client.edge.clone() };
+                for blocked in [local, "[::1]:8443".parse().unwrap(), "[::ffff:127.0.0.1]:8443".parse().unwrap()] {
+                    assert!(resolver.select(&[blocked]).is_err(), "{scope}: {blocked}");
+                }
+                if scope.starts_with("mdns-ip") {
+                    assert!(resolver.select(&[other]).is_err());
+                    assert_eq!(&resolver.select(&[local, other, allowed]).unwrap()[..], &[allowed]);
+                }
+                assert_eq!(client.endpoint("ScannerCapabilities").unwrap().as_str(), "https://desk.local:8443/custom/ScannerCapabilities");
+                assert_eq!(client.job_location("one").unwrap().endpoint.as_str(), "https://desk.local:8443/custom/ScanJobs/one");
+            }
+        }
+        for invalid in ["mdns-ip=127.0.0.1", "mdns-ip=::1", "mdns-ip=192.0.2.1", "mdns-link=0", "other"] {
+            assert!(Scanner::new(&format!("https://desk.local/#{invalid}")).is_err());
         }
     }
 
