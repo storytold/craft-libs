@@ -174,7 +174,11 @@ impl Strip<'_> {
                 let menu_keys = batch.menu.len();
                 // Text an input method commits for the press is typing, whatever the press's chord binds.
                 let shortcut_text = self.shortcut_text(&input) && !arrival.ime_next;
+                let shortcuts = batch.shortcuts.len();
                 let kept = self.press(batch, key, &input, repeat, at);
+                for shortcut in batch.shortcuts.iter_mut().skip(shortcuts) {
+                    shortcut.alt_command = shortcut_text;
+                }
                 // The canvas's Space keeps its text from every field, as a claim does.
                 let canvas = batch.presses.get(pushed).is_some_and(|press| press.canvas);
                 // Cmd and Ctrl chords (except Windows AltGr, Ctrl+Alt, and IME-committed presses) never type text, so a
@@ -225,7 +229,15 @@ impl Strip<'_> {
                     consumed.swap_remove(at);
                     return false;
                 }
-                batch.shortcuts.push(Shortcut { input, phase: FirePhase::Release, press: None, canvas: false, at, place: batch.place });
+                batch.shortcuts.push(Shortcut {
+                    input,
+                    phase: FirePhase::Release,
+                    press: None,
+                    canvas: false,
+                    alt_command: false,
+                    at,
+                    place: batch.place,
+                });
                 true
             }
             KeyEvent::Text(text) => {
@@ -284,7 +296,15 @@ impl Strip<'_> {
                 }
                 if !self.records {
                     if !sent {
-                        batch.shortcuts.push(Shortcut { input, phase: FirePhase::Press, press: None, canvas: false, at, place: batch.place });
+                        batch.shortcuts.push(Shortcut {
+                            input,
+                            phase: FirePhase::Press,
+                            press: None,
+                            canvas: false,
+                            alt_command: false,
+                            at,
+                            place: batch.place,
+                        });
                     }
                     // No component took it, so a host that reads what is left over (`leftover_events`) gets the event back,
                     // in its place among the events egui keeps. Every such event stays, whatever shortcut it shares with
@@ -361,7 +381,15 @@ impl Strip<'_> {
             press.text = Some(batch.texts.len());
             // The tap has no release event: it ends where it began.
             if !press.canvas {
-                batch.shortcuts.push(Shortcut { input, phase: FirePhase::Release, press: None, canvas: false, at: arrival.at, place: batch.place });
+                batch.shortcuts.push(Shortcut {
+                    input,
+                    phase: FirePhase::Release,
+                    press: None,
+                    canvas: false,
+                    alt_command: false,
+                    at: arrival.at,
+                    place: batch.place,
+                });
             }
         }
         batch.claimed.len() > claims || batch.menu.len() > menu_keys
@@ -518,6 +546,7 @@ impl Strip<'_> {
                         phase: FirePhase::Press,
                         press: Some(batch.presses.len() - 1),
                         canvas: true,
+                        alt_command: false,
                         at,
                         place: batch.place,
                     });
@@ -582,6 +611,7 @@ impl Strip<'_> {
                     phase: if repeat { FirePhase::Repeat } else { FirePhase::Press },
                     press: Some(batch.presses.len() - 1),
                     canvas: false,
+                    alt_command: false,
                     at,
                     place: batch.place,
                 });
@@ -1385,7 +1415,7 @@ pub(crate) fn take_nav(ctx: &Context) -> NavKeys {
             None if gate && fires(&press.input) => {
                 if !press.repeat {
                     let TabPress { input, at, place, .. } = press;
-                    let shortcut = Shortcut { input, phase: FirePhase::Press, press: None, canvas: false, at, place };
+                    let shortcut = Shortcut { input, phase: FirePhase::Press, press: None, canvas: false, alt_command: false, at, place };
                     current(ctx, |stage| stage.batch.shortcuts.push(shortcut));
                 }
             }

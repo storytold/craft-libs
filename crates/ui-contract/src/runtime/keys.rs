@@ -199,6 +199,9 @@ pub(crate) struct Shortcut {
     press: Option<usize>,
     /// The press is the canvas's Space ([`Press::canvas`]): it fires its command whatever the focused stop types.
     pub(crate) canvas: bool,
+    /// The press is a bound Alt chord's whose text is the shortcut's own (`Strip::shortcut_text`, S-L177): the key stage
+    /// read it as the command's, not typing, so a text field that has the keys does not keep it from the command.
+    pub(crate) alt_command: bool,
     /// The input time the event arrived at when an earlier frame held it back; `None` for the pass's own input, which
     /// arrived at the pass time.
     pub(crate) at: Option<f64>,

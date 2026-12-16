@@ -795,11 +795,13 @@ pub(crate) fn take_shortcuts(ctx: &Context) -> Shortcuts {
 }
 
 /// Whether a text component that has the keys keeps `shortcut`'s press from the app's commands, as the dispatcher's
-/// `typing_at` reads it: a press the window's canvas took is the canvas's, and the press's first chord candidate is the
-/// one the typing rule is asked about.
+/// `typing_at` reads it: a press the window's canvas took is the canvas's, a bound Alt chord the key stage read as the
+/// command's (`Shortcut::alt_command`, its key's text the shortcut's own, not an input method's commit) is the
+/// command's, and the press's first chord candidate is the one the typing rule is asked about.
 fn waits_for_text(ctx: &Context, shortcuts: &Shortcuts, shortcut: &Shortcut) -> bool {
     shortcuts.typing
         && !shortcut.canvas
+        && !shortcut.alt_command
         && shortcuts.layout.candidates(&shortcut.input).first().is_some_and(|chord| commands::typing_keeps(ctx, chord, shortcuts.command_keys))
 }
 
