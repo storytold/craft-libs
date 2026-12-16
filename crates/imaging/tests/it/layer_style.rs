@@ -31,7 +31,7 @@ struct Host {
 }
 
 fn spec(kind: EffectKind) -> EffectSpec {
-    EffectSpec { kind, label: Cow::Borrowed(""), fields: Vec::new(), defaults: StyleParams::default() }
+    EffectSpec { kind, label: Cow::Borrowed(""), fields: Vec::new(), defaults: StyleParams::default(), max_instances: None }
 }
 
 fn instance(id: u32, kind: EffectKind, on: bool) -> EffectInstance {
@@ -118,7 +118,7 @@ fn size_spec(kind: EffectKind) -> EffectSpec {
     let field = EffectField { key: "size".into(), label: "Size".into(), kind: FieldKind::Slider { min: 0.0, max: 250.0, unit: FieldUnit::Pixels } };
     let mut defaults = StyleParams::default();
     defaults.set("size", StyleValue::Number(5.0));
-    EffectSpec { kind, label: Cow::Borrowed(""), fields: vec![field], defaults }
+    EffectSpec { kind, label: Cow::Borrowed(""), fields: vec![field], defaults, max_instances: None }
 }
 
 /// Typing in Size and then clicking another effect's row commits the typing: the page the click leaves is drawn in the
@@ -217,6 +217,42 @@ fn outer_glow_shows_its_rows_in_titled_groups() {
     }
 }
 
+/// storytold/photocraft#16710: the Gradient Overlay page shows its controls in one group titled Gradient, as the
+/// reference application does; the page's Reset to Default and Make Default stay outside it.
+#[trial]
+fn gradient_overlay_shows_its_controls_in_one_gradient_group() {
+    let (fixture, _host) = page_rig(EffectKind::GradientOverlay, None);
+    let tree = fixture.tree();
+    let within = |child: &Target, group: &Target| {
+        std::iter::successors(tree.parent_of_key(child.node), |node| tree.parent_of_key(*node)).any(|node| node == group.node)
+    };
+    let heading = one(&fixture, Role::HEADING, "Gradient");
+    let group = named(&fixture, Role::GROUP, "Gradient").into_iter().find(|group| within(&heading, group)).expect("the Gradient title heads a group");
+    let angle = named(&fixture, Role::SPIN_BUTTON, "Angle")
+        .into_iter()
+        .next()
+        .or_else(|| named(&fixture, Role::TEXT_INPUT, "Angle").into_iter().next())
+        .expect("the Angle field");
+    let rows = [
+        one(&fixture, Role::COMBO_BOX, "Blend Mode"),
+        one(&fixture, Role::SLIDER, "Opacity"),
+        one(&fixture, Role::CHECK_BOX, "Reverse"),
+        one(&fixture, Role::COMBO_BOX, "Style"),
+        angle,
+        one(&fixture, Role::SLIDER, "Scale"),
+        one(&fixture, Role::COMBO_BOX, "Method"),
+    ];
+    for row in &rows {
+        let label = name(tree, row.node).unwrap_or_default();
+        assert!(within(row, &group), "{label} sits in the Gradient group");
+        assert!(heading.rect.bottom() <= row.rect.top(), "the Gradient title heads {label}");
+    }
+    for label in ["Reset to Default", "Make Default"] {
+        let button = fixture.by_label(label).expect(label);
+        assert!(!within(&button, &group), "{label} stays outside the Gradient group");
+    }
+}
+
 /// Bevel & Emboss offers the five styles in the reference application's menu order, and a stored Stroke Emboss shows
 /// by name rather than as a blank.
 #[trial]
@@ -258,6 +294,51 @@ fn page_shows_defaults_under_the_values_and_writes_only_edits() {
     let written = edit.value().and_then(|style| style.effect(EffectId(1))).map(|e| e.params.clone()).unwrap_or_default();
     assert!(written.number("distance") > defaults.number("distance"), "the arrow key steps the distance up from its default");
     assert_eq!(written.number("opacity"), None, "only the edited key is written");
+}
+
+/// The number of Drop Shadows in the host's draft.
+fn drop_shadows(host: &Rc<RefCell<Host>>) -> usize {
+    host.borrow().draft.style.instances(EffectKind::DropShadow).count()
+}
+
+/// photocraft#14891: eleven clicks on the first Drop Shadow's `+` stop at the spec's ten; at ten every Drop Shadow's
+/// `+` is greyed (no button left to press) and the `+` key adds none either. Removing one lets `+` add again.
+#[trial]
+fn the_plus_stops_at_ten_drop_shadows() {
+    let draft = LayerStyleDraft::new(LayerStyle { effects: vec![instance(1, EffectKind::DropShadow, true)], ..LayerStyle::default() });
+    let (mut fixture, host) = rig_of(host(draft, vec![EffectSpec::photoshop(EffectKind::DropShadow)]));
+    let plus = one(&fixture, Role::BUTTON, "Add another Drop Shadow");
+    for _ in 0..11 {
+        fixture.click_at(plus.center());
+        fixture.idle(2);
+    }
+    assert_eq!(drop_shadows(&host), 10, "eleven clicks on + give ten Drop Shadows");
+    let adders: Vec<_> =
+        fixture.by_role(Role::BUTTON).into_iter().filter(|b| name(fixture.tree(), b.node).is_some_and(|n| n.starts_with("Add another"))).collect();
+    assert!(adders.iter().all(|b| !is_interactive(fixture.tree(), b.node)), "no + is pressable at ten");
+
+    let row = one(&fixture, Role::LIST_ITEM, "Drop Shadow 1");
+    fixture.click(&row);
+    fixture.idle(2);
+    fixture.type_key(Key::Plus, "+");
+    fixture.idle(2);
+    assert_eq!(drop_shadows(&host), 10, "the + key adds none at ten");
+
+    fixture.click(&one(&fixture, Role::BUTTON, "Add a layer style"));
+    fixture.idle(2);
+    let entry = one(&fixture, Role::MENU_ITEM, "Drop Shadow");
+    assert!(!is_interactive(fixture.tree(), entry.node), "the fx menu's Drop Shadow is greyed at ten");
+    fixture.type_key(Key::Escape, "");
+    fixture.idle(2);
+
+    let minus = one(&fixture, Role::BUTTON, "Remove this Drop Shadow 1");
+    fixture.click(&minus);
+    fixture.idle(2);
+    assert_eq!(drop_shadows(&host), 9);
+    let plus = one(&fixture, Role::BUTTON, "Add another Drop Shadow 1");
+    fixture.click(&plus);
+    fixture.idle(2);
+    assert_eq!(drop_shadows(&host), 10, "at nine + adds one again");
 }
 
 /// A Drop Shadow with its own `size`, so an action that rewrote an effect's values shows up in the tests below.
@@ -544,5 +625,65 @@ fn the_inner_shadow_page_groups_its_rows_under_structure_and_quality() {
     for (role, label) in [(Role::CHECK_BOX, "Anti-aliased"), (Role::SLIDER, "Noise")] {
         let row = one(&fixture, role, label);
         assert!(quality.rect.contains_rect(row.rect), "{label} sits in Quality");
+    }
+}
+
+/// The painted run of `text` on the line of the check box `check` and after its start, nearest to it: the label the
+/// check box shows after its box. The run is painted whole, inside its clip.
+fn painted_after(fixture: &Fixture, check: &Target, text: &str) -> Option<egui::Rect> {
+    let mark = check.rect;
+    let found = fixture
+        .texts()
+        .iter()
+        .filter(|run| run.text == text)
+        .filter(|run| run.rect.left() > mark.left() && run.rect.center().y > mark.top() && run.rect.center().y < mark.bottom())
+        .min_by(|a, b| a.rect.left().total_cmp(&b.rect.left()))?;
+    assert!(!found.elided && found.clip.contains_rect(found.rect), "{text:?} is painted whole: {found:?}");
+    Some(found.rect)
+}
+
+/// photocraft#16342: the Channels checks of Blending Options stand side by side on one line, each with its channel's
+/// name painted after its box, for RGB, CMYK and Lab documents.
+#[trial]
+fn blending_channels_stand_in_one_row_each_named_after_its_box() {
+    for names in [&["R", "G", "B"][..], &["C", "M", "Y", "K"], &["L", "a", "b"]] {
+        let mut model = host(LayerStyleDraft::default(), Vec::new());
+        model.channels = names.iter().map(|name| (*name).to_owned()).collect();
+        let (fixture, _host) = rig_of(model);
+        let mut before: Option<(Target, egui::Rect)> = None;
+        for name in names {
+            let check = one(&fixture, Role::CHECK_BOX, name);
+            let label =
+                painted_after(&fixture, &check, name).unwrap_or_else(|| panic!("{names:?}: {name} is painted after its box: {:?}", fixture.texts()));
+            if let Some((previous, previous_label)) = &before {
+                assert!(check.rect.left() >= previous_label.right() - 0.5, "{names:?}: {name} stands after the name before it");
+                assert!(
+                    check.rect.top() < previous.rect.bottom() && check.rect.bottom() > previous.rect.top(),
+                    "{names:?}: {name} shares the line of the check before it"
+                );
+            }
+            before = Some((check, label));
+        }
+    }
+}
+
+/// photocraft#16342: every Anti-aliased check beside a contour picker paints its label after its box, on each page
+/// with a contour, Bevel & Emboss's Gloss Contour and Contour both.
+#[trial]
+fn each_anti_aliased_check_paints_its_label_after_its_box() {
+    for (kind, count) in [
+        (EffectKind::BevelEmboss, 2),
+        (EffectKind::InnerShadow, 1),
+        (EffectKind::InnerGlow, 1),
+        (EffectKind::Satin, 1),
+        (EffectKind::OuterGlow, 1),
+        (EffectKind::DropShadow, 1),
+    ] {
+        let (fixture, _host) = page_rig(kind, None);
+        let checks = named(&fixture, Role::CHECK_BOX, "Anti-aliased");
+        assert_eq!(checks.len(), count, "{kind:?}: one Anti-aliased check per contour picker");
+        for check in &checks {
+            assert!(painted_after(&fixture, check, "Anti-aliased").is_some(), "{kind:?}: Anti-aliased is painted after its box: {check:?}");
+        }
     }
 }

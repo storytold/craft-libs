@@ -500,6 +500,10 @@ pub struct SideLabel {
     pub tooltip: Option<Tooltip>,
     /// What a click on the label does.
     pub press: LabelPress,
+    /// The access key the text underlines while Alt is held, never on macOS: the letter, and the character index in
+    /// the shown text it sits on. Without an index, or where the character there does not type the letter (a
+    /// translated text), the first character that types it takes the underline; a text without one shows none.
+    pub access_key: Option<(char, Option<usize>)>,
 }
 
 impl SideLabel {
@@ -527,6 +531,7 @@ impl SideLabel {
             detail: None,
             tooltip: None,
             press: LabelPress::Focus,
+            access_key: None,
         }
     }
 
@@ -592,6 +597,15 @@ impl SideLabel {
         self.tooltip = Some(tooltip.into());
         self
     }
+
+    /// Underlines the access key `letter` while Alt is held, on the character `at` of the shown text or, without it,
+    /// the first that types the letter ([`SideLabel::access_key`]). The label only shows the letter; the host that
+    /// owns the form handles the key.
+    #[must_use]
+    pub const fn access_key(mut self, letter: char, at: Option<usize>) -> Self {
+        self.access_key = Some((letter, at));
+        self
+    }
 }
 
 /// How a drag changes a control's value: the drag maths over the control's number, and the sources a drag starts on
@@ -602,7 +616,8 @@ pub struct Scrub<V> {
     pub(crate) on_field: bool,
     pub(crate) parts: Vec<(PartRef, ValueDrag)>,
     pub(crate) read: Arc<dyn Fn(&V) -> f64 + Send + Sync>,
-    pub(crate) write: Arc<dyn Fn(f64) -> V + Send + Sync>,
+    /// Makes a value of the number the drag reached, given the number it started from.
+    pub(crate) write: Arc<dyn Fn(f64, f64) -> V + Send + Sync>,
 }
 
 impl<V> Clone for Scrub<V> {
@@ -622,7 +637,16 @@ impl<V> Scrub<V> {
     /// A scrub by `drag`, reading the number a value holds with `read` and making a value of a number with `write`.
     /// Both may capture the control's decimals and step, so a scrubbed value is rounded the way the control rounds.
     pub fn new(drag: ValueDrag, read: impl Fn(&V) -> f64 + Send + Sync + 'static, write: impl Fn(f64) -> V + Send + Sync + 'static) -> Self {
-        Scrub { drag, by_label: false, on_field: false, parts: Vec::new(), read: Arc::new(read), write: Arc::new(write) }
+        Scrub { drag, by_label: false, on_field: false, parts: Vec::new(), read: Arc::new(read), write: Arc::new(move |_, number| write(number)) }
+    }
+
+    /// Makes a value of a number with `write`, which also gets the number the drag started from as its first argument,
+    /// in place of the `write` given to `new`. For a write that rounds toward where the drag began rather than toward
+    /// a fixed point.
+    #[must_use]
+    pub fn write_from_start(mut self, write: impl Fn(f64, f64) -> V + Send + Sync + 'static) -> Self {
+        self.write = Arc::new(write);
+        self
     }
 
     /// A drag on the control's side label scrubs, with or without the focus in the control; the label senses the

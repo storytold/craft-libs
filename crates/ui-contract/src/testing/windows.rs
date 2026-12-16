@@ -75,6 +75,24 @@ fn a_dialog_opens_on_its_owners_monitor() {
 
 #[cfg(feature = "suite")]
 #[crate::testing::trial]
+fn a_saved_dialog_that_reopens_past_its_display_edge_moves_back_onto_it() {
+    use egui::{Rect, pos2, vec2};
+
+    let monitor = Rect::from_min_size(pos2(-1600.0, 0.0), vec2(1600.0, 900.0));
+    let owner = Rect::from_min_size(pos2(-1500.0, 80.0), vec2(1000.0, 700.0));
+    let place = |size, saved| crate::runtime::windows::dialog_position(Some(owner), Some(monitor), Some(size), Some(saved));
+    // Saved near the bottom-right corner, the dialog now runs 80 points past the bottom edge: it moves up by that much.
+    assert_eq!(place(vec2(600.0, 480.0), pos2(-700.0, 500.0)), Some(pos2(-700.0, 420.0)));
+    // With its middle below the display, it still keeps its horizontal place.
+    assert_eq!(place(vec2(600.0, 480.0), pos2(-700.0, 700.0)), Some(pos2(-700.0, 420.0)));
+    // A dialog larger than the display keeps its top-left corner on the display.
+    assert_eq!(place(vec2(1800.0, 1000.0), pos2(-1000.0, 100.0)), Some(pos2(-1600.0, 0.0)));
+    // A dialog that only touches the display's edge opens over its owner.
+    assert_eq!(place(vec2(600.0, 480.0), pos2(0.0, 120.0)), Some(pos2(-1300.0, 190.0)));
+}
+
+#[cfg(feature = "suite")]
+#[crate::testing::trial]
 fn tool_and_dialog_windows_carry_a_floating_x11_type() {
     use craft_host::target::WindowKind;
     use egui::X11WindowType;

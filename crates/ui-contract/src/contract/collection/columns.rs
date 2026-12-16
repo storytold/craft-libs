@@ -98,6 +98,8 @@ pub struct ColumnSpec {
     pub first_descending: bool,
     /// The icon the column's cells show: the name of a cell that has no header text.
     pub icon: Option<craft_behavior::IconId>,
+    /// An icon shown in place of the header text when available; the header name remains exposed to accessibility and its tooltip.
+    pub header_icon: Option<craft_behavior::IconId>,
     /// The header's tooltip: the column's long name where the header text abbreviates it. Without one the header shows
     /// the header row's help.
     pub tip: Option<Label>,
@@ -149,6 +151,7 @@ impl ColumnSpec {
             tabular: false,
             first_descending: false,
             icon: None,
+            header_icon: None,
             tip: None,
             max_share: None,
             min_width: 0.0,
@@ -260,6 +263,13 @@ impl ColumnSpec {
     #[must_use]
     pub fn icon(mut self, icon: craft_behavior::IconId) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// The icon shown in place of this column's header text when the icon is available.
+    #[must_use]
+    pub fn header_icon(mut self, icon: craft_behavior::IconId) -> Self {
+        self.header_icon = Some(icon);
         self
     }
 

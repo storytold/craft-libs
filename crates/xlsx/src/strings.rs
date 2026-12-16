@@ -39,10 +39,14 @@ const ALIGNMENTS: &[&str] = &["noControl", "left", "center", "distributed"];
 /// `<t>`, with `xml:space="preserve"` when the text has edge whitespace or a line break, and
 /// the text in `_xHHHH_` form ([`encode_xstring`]).
 pub fn t_el(text: &str) -> El {
+    t_el_with_tail(text, &[])
+}
+
+fn t_el_with_tail(text: &str, following: &[TextRun]) -> El {
     let t = El::new("t");
     let ws = [' ', '\t', '\n', '\r'];
     let t = if text.starts_with(ws) || text.ends_with(ws) || text.contains('\n') { t.with_attr("xml:space", "preserve") } else { t };
-    if text.is_empty() { t } else { t.with_text(encode_xstring(text)) }
+    if text.is_empty() { t } else { t.with_text(encode_xstring_with_tail(text, following, needs_escape)) }
 }
 
 /// One string item: a shared string (`<si>`), an inline string (`<is>`) or comment text.
@@ -99,13 +103,33 @@ impl StringItem {
         if self.runs.is_empty() {
             e.push(t_el(&self.text));
         }
-        for r in &self.runs {
+        // A real escape can span runs: rich_text decoded it, but the individual runs still
+        // contain its spelling. Don't shield it as literal when the stored text disagrees.
+        let literal_runs = self.text.is_empty() || self.runs.iter().flat_map(|r| r.text.bytes()).eq(self.text.bytes());
+        let mut runs = self.runs.iter();
+        while let Some(r) = runs.next() {
             let mut run = El::new("r");
             if let Some(f) = &r.font {
                 run.push(f.to_el("rPr", true));
             }
-            run.push(t_el(&r.text));
+            run.push(t_el_with_tail(&r.text, if literal_runs { runs.as_slice() } else { &[] }));
             e.push(run);
+        }
+        if !literal_runs && self.runs.iter().any(|r| r.text.contains('\r')) && rich_text(&e) != self.text.as_ref() {
+            // A split escape can already own the underscore we'd shield before a CR. Let the
+            // XML writer spell CR as &#13; instead, but only if that restores the joined text.
+            let mut alternative = e.clone();
+            for (run, r) in alternative.elements_mut().zip(&self.runs) {
+                if r.text.contains('\r')
+                    && let Some(t) = run.child_mut("t")
+                {
+                    let encoded = encode_xstring_with_tail(&r.text, &[], |c| c != '\r' && needs_escape(c));
+                    t.children = vec![encoded.into()];
+                }
+            }
+            if rich_text(&alternative) == self.text.as_ref() {
+                e = alternative;
+            }
         }
         let len = u32::try_from(self.text.encode_utf16().count()).unwrap_or(u32::MAX);
         for r in &self.phonetic_runs {
@@ -147,11 +171,18 @@ pub fn rich_text(e: &El) -> String {
     decode_xstring(&s)
 }
 
+/// The character following `_x` and four hexadecimal digits, if any.
+fn after_escape_prefix(chars: &[char], i: usize) -> Option<char> {
+    let ['_', 'x', hex @ .., next] = chars.get(i..i + 7)? else { return None };
+    hex.iter().all(char::is_ascii_hexdigit).then_some(*next)
+}
+
 fn is_escape(chars: &[char], i: usize) -> bool {
-    chars.get(i) == Some(&'_')
-        && chars.get(i + 1) == Some(&'x')
-        && chars.get(i + 6) == Some(&'_')
-        && (i + 2..i + 6).all(|k| chars.get(k).is_some_and(char::is_ascii_hexdigit))
+    after_escape_prefix(chars, i) == Some('_')
+}
+
+fn needs_escape(c: char) -> bool {
+    !craft_xml::is_xml_char(c) || (c.is_control() && !matches!(c, '\t' | '\n'))
 }
 
 fn escape_unit(chars: &[char], i: usize) -> Option<u32> {
@@ -163,12 +194,22 @@ fn escape_unit(chars: &[char], i: usize) -> Option<u32> {
 /// and line feed become `_xHHHH_`, and a literal `_xHHHH_` is protected with `_x005F_`. The
 /// result still needs XML escaping.
 pub fn encode_xstring(s: &str) -> String {
-    let chars: Vec<char> = s.chars().collect();
+    encode_xstring_with_tail(s, &[], needs_escape)
+}
+
+fn encode_xstring_with_tail(s: &str, following: &[TextRun], needs_escape: impl Fn(char) -> bool) -> String {
+    let mut chars: Vec<char> = s.chars().collect();
+    let len = chars.len();
+    // Look ahead to the end of a possible `_xHHHH_`, but emit only this run's characters.
+    if !following.is_empty() && chars.iter().rev().take(6).any(|&c| c == '_') {
+        chars.extend(following.iter().flat_map(|r| r.text.chars()).take(6));
+    }
     let mut o = String::with_capacity(s.len());
-    for (i, &c) in chars.iter().enumerate() {
-        if is_escape(&chars, i) {
+    for (i, &c) in chars.iter().take(len).enumerate() {
+        // An escape such as `_x000D_` for CR supplies the closing `_` of a preceding literal `_xHHHH`.
+        if after_escape_prefix(&chars, i).is_some_and(|next| next == '_' || needs_escape(next)) {
             o.push_str("_x005F_");
-        } else if !craft_xml::is_xml_char(c) || (c.is_control() && !matches!(c, '\t' | '\n')) {
+        } else if needs_escape(c) {
             o.push_str(&format!("_x{:04X}_", c as u32 & 0xFFFF));
         } else {
             o.push(c);
@@ -229,8 +270,47 @@ mod tests {
         }
     }
 
+    #[test]
+    fn escaping_a_character_does_not_complete_a_literal_escape() {
+        let text = "_x0009\r";
+        assert_eq!(decode_xstring(text), text); // A CR read from &#13; is not an underscore.
+        for s in [text, "_x0009_\r", "東_x00af\r\r", "_x0041\u{FFFF}"] {
+            assert_eq!(decode_xstring(&encode_xstring(s)), s);
+        }
+        let tab = "_x0009\t";
+        assert_eq!(encode_xstring(tab), tab);
+    }
+
     fn item(xml: &str) -> StringItem {
         StringItem::read(&craft_xml::Options::local().parse(xml.as_bytes()).unwrap_or_default())
+    }
+
+    #[test]
+    fn an_escape_at_a_run_boundary_preserves_both_text_and_formatting() {
+        for (left, right, expected) in [
+            ("_x0041", "&#13;", "_x0041\r"),
+            ("_x00", "41&#13;z", "_x0041\rz"),
+            ("_", "x0041&#13;", "_x0041\r"),
+            // The same decoded run texts can spell a protected literal or a real split escape.
+            ("_x005F_x00", "41_", "_x0041_"),
+            ("_x00", "41_", "A"),
+        ] {
+            let si = item(&format!(r#"<si><r><rPr><b/></rPr><t>{left}</t></r><r><t xml:space="preserve">{right}</t></r></si>"#));
+            assert_eq!(&*si.text, expected);
+            assert_eq!(item(&si.to_el("si").to_xml()), si);
+        }
+    }
+
+    #[test]
+    fn a_split_escape_and_a_literal_before_cr_both_survive_saving() {
+        for (runs, expected) in [
+            ("<r><t>_x00</t></r><r><t>41_</t></r><r><t>_x0041</t></r><r><t>&#13;</t></r>", "A_x0041\r"),
+            ("<r><t>_x005F</t></r><r><t>_x0041&#13;</t></r>", "_x0041\r"),
+        ] {
+            let si = item(&format!("<si>{runs}</si>"));
+            assert_eq!(&*si.text, expected);
+            assert_eq!(item(&si.to_el("si").to_xml()), si);
+        }
     }
 
     #[test]

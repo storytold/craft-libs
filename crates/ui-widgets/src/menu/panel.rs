@@ -4,13 +4,18 @@
 use super::MenuItem;
 use super::level::MenuLevel;
 use super::popup::{Menu, entry_rows};
+use super::words::MenuWords;
 use crate::contract::{Entry, Props as _, Show as _};
 use crate::display::Divider;
 use crate::runtime::access::part_key;
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::{Env, Label};
+use craft_theme::Rgba;
 use egui::Ui;
 use std::sync::Arc;
+
+/// The key part of a level's Show All Menu Items row, under the level's menu key.
+const SHOW_ALL_PART: &str = "showAllMenuItems";
 
 /// A dock row of a panel or column menu that a command cannot name: it goes back to the dock as the pick. The panel
 /// commands themselves are `PanelRow::Command` rows.
@@ -18,6 +23,8 @@ use std::sync::Arc;
 pub enum GroupItem {
     /// A target of the Move Panel To submenu, by its index in the dock's move targets.
     MoveTo(usize),
+    /// A tab of the Tab Group submenu, by its index in the panel's group: picking it makes that tab the active one.
+    ShowTab(usize),
     /// Collapse to Icons, or Expand Panels on an iconic column.
     CollapseToIcons,
     /// Auto-Collapse Iconic Panels.
@@ -44,6 +51,10 @@ pub enum PanelRow {
     Item(Entry<GroupItem>),
     /// A row that opens a submenu.
     Submenu(Label, Vec<PanelRow>),
+    /// A submenu row with its enabled state: with it false the row keeps its submenu arrow and menu-popup role but
+    /// draws disabled and does not open (a submenu none of whose rows can run now), as
+    /// [`Menu::submenu_row_enabled`] does. With it true the row is a [`PanelRow::Submenu`].
+    SubmenuEnabled(Label, bool, Vec<PanelRow>),
     /// A command row that runs its alternate's command while the alternate's modifiers are held, as the bar's rows do.
     Alternated(CommandRef, super::Alternate),
     /// A command row that shows the caller's shortcut text in place of its command's chord: a row that runs one
@@ -54,6 +65,13 @@ pub enum PanelRow {
     Separator,
     /// A row keyed `<menu key>.<part>` under the key of the menu that shows it ([`PanelRow::keyed`]).
     Keyed(Arc<str>, Box<PanelRow>),
+    /// A row with a user label colour behind it, as a customized menu colours its rows: a command row (plain,
+    /// labelled, alternated or with its own shortcut text) takes the tint, other rows show as they are.
+    Tinted(Rgba, Box<PanelRow>),
+    /// A row the user hid. The menu leaves it out, with the separators that would then stand at an end or twice in a
+    /// row, and ends that level with a separator and Show All Menu Items, which shows every hidden row of the menu
+    /// ([`PanelMenu::show_hidden`]; the dock's group menu does so until the menu closes).
+    Hidden(Box<PanelRow>),
 }
 
 impl PanelRow {
@@ -61,6 +79,64 @@ impl PanelRow {
     /// the group's menu key); with no menu key the row takes none, as an unkeyed row does. A separator takes no key.
     pub fn keyed(part: impl Into<Arc<str>>, row: PanelRow) -> PanelRow {
         PanelRow::Keyed(part.into(), Box::new(row))
+    }
+
+    /// `row` with the user label colour `tint` behind it ([`PanelRow::Tinted`]).
+    pub fn tinted(tint: impl Into<Rgba>, row: PanelRow) -> PanelRow {
+        PanelRow::Tinted(tint.into(), Box::new(row))
+    }
+
+    /// `row`, hidden by the user ([`PanelRow::Hidden`]).
+    pub fn hidden(row: PanelRow) -> PanelRow {
+        PanelRow::Hidden(Box::new(row))
+    }
+
+    /// Whether the user hid the row: it is [`PanelRow::Hidden`], also under a key or a tint.
+    pub fn is_hidden(&self) -> bool {
+        match self {
+            PanelRow::Hidden(_) => true,
+            PanelRow::Keyed(_, row) | PanelRow::Tinted(_, row) => row.is_hidden(),
+            _ => false,
+        }
+    }
+
+    /// Whether the row is a separator, also under a key, a tint or a hiding.
+    fn is_separator(&self) -> bool {
+        match self {
+            Self::Separator => true,
+            Self::Item(entry) => entry.is_separator(),
+            Self::Keyed(_, row) | Self::Tinted(_, row) => row.is_separator(),
+            Self::Hidden(row) => row.is_separator(),
+            _ => false,
+        }
+    }
+}
+
+/// The rows of one menu level as shown, and whether any row was left out. With `show_hidden`, or with no hidden row,
+/// the rows as the host gave them; else without the hidden rows and without the separators that hiding left at an end
+/// of the level or next to another separator.
+fn shown_rows(rows: &[&PanelRow], show_hidden: bool) -> (Vec<PanelRow>, bool) {
+    if show_hidden || !rows.iter().any(|row| row.is_hidden()) {
+        return (rows.iter().map(|row| (*row).clone()).collect(), false);
+    }
+    let mut shown: Vec<PanelRow> = Vec::with_capacity(rows.len());
+    for row in rows.iter().filter(|row| !row.is_hidden()) {
+        if row.is_separator() && shown.last().is_none_or(PanelRow::is_separator) {
+            continue;
+        }
+        shown.push((*row).clone());
+    }
+    while shown.last().is_some_and(PanelRow::is_separator) {
+        shown.pop();
+    }
+    (shown, true)
+}
+
+/// `item` with `tint` behind it, when there is one.
+fn with_tint(item: MenuItem<'_>, tint: Option<Rgba>) -> MenuItem<'_> {
+    match tint {
+        Some(color) => item.tint(color),
+        None => item,
     }
 }
 
@@ -70,51 +146,97 @@ impl PanelRow {
 pub struct PanelMenuOutput {
     /// The dock row that ran in this pass.
     pub picked: Option<GroupItem>,
+    /// Show All Menu Items ran in this pass: the caller shows the menu's hidden rows from the next pass
+    /// ([`PanelMenu::show_hidden`]). The menu stays open.
+    pub show_all: bool,
+}
+
+/// What a level's rows report while they are shown.
+#[derive(Default)]
+struct Ran {
+    picked: Option<GroupItem>,
+    show_all: bool,
 }
 
 /// The rows of one panel's menu: the host's rows, a separator, then the dock's rows. Menu-body content: show it in
-/// the body of a `Menu`.
+/// the body of a `Menu`. Rows the user hid ([`PanelRow::Hidden`]) are left out, and each level that had one ends with
+/// Show All Menu Items, unless the menu shows its hidden rows.
 #[derive(crate::contract::Pattern)]
 pub struct PanelMenu {
     host: Vec<PanelRow>,
     group: Vec<PanelRow>,
+    show_hidden: bool,
 }
 
 impl PanelMenu {
     /// A menu of the host's `host` rows followed by the dock's `group` rows.
     pub fn new(host: Vec<PanelRow>, group: Vec<PanelRow>) -> Self {
-        PanelMenu { host, group }
+        PanelMenu { host, group, show_hidden: false }
+    }
+
+    /// Show the rows the user hid as ordinary rows, without Show All Menu Items: the menu after its Show All Menu
+    /// Items ran.
+    #[must_use]
+    pub fn show_hidden(mut self, on: bool) -> Self {
+        self.show_hidden = on;
+        self
     }
 
     /// Shows the rows in the menu body `ui` and reports the dock row that ran.
     pub fn show(self, ui: &mut Ui) -> PanelMenuOutput {
-        let mut picked = None;
-        Self::rows(ui, &self.host, &mut picked);
-        if !self.host.is_empty() && !self.group.is_empty() {
+        let mut ran = Ran::default();
+        // The host's rows and the dock's are one level, a separator between them; the level drops a separator at an
+        // end, so hiding every host row, or a side with no rows, leaves no divider before the dock's.
+        let mut level: Vec<&PanelRow> = self.host.iter().collect();
+        level.push(&PanelRow::Separator);
+        level.extend(self.group.iter());
+        Self::level(ui, &level, self.show_hidden, &mut ran);
+        PanelMenuOutput { picked: ran.picked, show_all: ran.show_all }
+    }
+
+    /// One level's rows, then, when some of them are hidden, a separator and Show All Menu Items. A separator shows
+    /// only between two rows, once however many stand there.
+    fn level(ui: &mut Ui, rows: &[&PanelRow], show_hidden: bool, ran: &mut Ran) {
+        let (shown, hid) = shown_rows(rows, show_hidden);
+        let mut has_row = false;
+        let mut separator = false;
+        for row in &shown {
+            if row.is_separator() {
+                separator = has_row;
+                continue;
+            }
+            if separator {
+                Divider::horizontal().show(ui);
+                separator = false;
+            }
+            Self::row(ui, row, None, None, show_hidden, ran);
+            has_row = true;
+        }
+        if hid {
             Divider::horizontal().show(ui);
+            let words = Env::of(ui).words::<MenuWords>();
+            let mut item = MenuItem::new(words.panel_show_all.clone()).keep_open(true);
+            if let Some(owner) = Env::of(ui).get::<MenuLevel>().owner_key() {
+                item = item.automation_key(part_key(&owner, SHOW_ALL_PART));
+            }
+            if item.show(ui).ran {
+                ran.show_all = true;
+            }
         }
-        Self::rows(ui, &self.group, &mut picked);
-        PanelMenuOutput { picked }
     }
 
-    fn rows(ui: &mut Ui, rows: &[PanelRow], picked: &mut Option<GroupItem>) {
-        for row in rows {
-            Self::row(ui, row, None, picked);
-        }
-    }
-
-    /// One row, its node keyed `key` when given.
-    fn row(ui: &mut Ui, row: &PanelRow, key: Option<Arc<str>>, picked: &mut Option<GroupItem>) {
+    /// One row, its node keyed `key` and its command row tinted `tint` when given.
+    fn row(ui: &mut Ui, row: &PanelRow, key: Option<Arc<str>>, tint: Option<Rgba>, show_hidden: bool, ran: &mut Ran) {
         match row {
             PanelRow::Command(command) => {
-                let mut item = MenuItem::command(command.clone());
+                let mut item = with_tint(MenuItem::command(command.clone()), tint);
                 if let Some(key) = key {
                     item = item.automation_key(key);
                 }
                 item.show(ui);
             }
             PanelRow::Labelled(label, command) => {
-                let mut item = MenuItem::command(command.clone()).label(label.clone());
+                let mut item = with_tint(MenuItem::command(command.clone()).label(label.clone()), tint);
                 if let Some(key) = key {
                     item = item.automation_key(key);
                 }
@@ -126,42 +248,50 @@ impl PanelMenu {
                     None => entry.clone(),
                 };
                 if entry_rows(ui, std::slice::from_ref(&entry)).is_some() {
-                    *picked = entry.value().copied();
+                    ran.picked = entry.value().copied();
                 }
             }
-            PanelRow::Submenu(label, rows) => match key {
-                Some(key) => {
-                    Menu::submenu_row_keyed(ui, label.clone(), key, true, None, |ui, _| Self::rows(ui, rows, picked));
-                }
-                None => {
-                    Menu::submenu_row(ui, label.clone(), |ui, _| Self::rows(ui, rows, picked));
-                }
-            },
+            PanelRow::Submenu(label, rows) => Self::submenu(ui, label, true, rows, key, show_hidden, ran),
+            PanelRow::SubmenuEnabled(label, enabled, rows) => Self::submenu(ui, label, *enabled, rows, key, show_hidden, ran),
             PanelRow::Alternated(command, alternate) => {
                 // The alternate swaps the command only; the salt is the row's own command, so hover and focus stay
                 // on the row through the swap.
                 let held = crate::runtime::pointer::frame(ui.ctx()).mods;
                 let shown = if alternate.selected_by(held) { &alternate.command } else { command };
-                let mut item = MenuItem::command(shown.clone()).id_salt(command.key());
+                let mut item = with_tint(MenuItem::command(shown.clone()).id_salt(command.key()), tint);
                 if let Some(key) = key {
                     item = item.automation_key(key);
                 }
                 item.show(ui);
             }
             PanelRow::Shortcut(command, keys) => {
-                let mut item = MenuItem::command(command.clone()).shortcut(keys.clone());
+                let mut item = with_tint(MenuItem::command(command.clone()).shortcut(keys.clone()), tint);
                 if let Some(key) = key {
                     item = item.automation_key(key);
                 }
                 item.show(ui);
             }
-            PanelRow::Separator => {
-                Divider::horizontal().show(ui);
-            }
+            PanelRow::Separator => {}
             PanelRow::Keyed(part, row) => {
                 let owner = Env::of(ui).get::<MenuLevel>().owner_key();
                 let key = owner.map(|owner| part_key(&owner, part));
-                Self::row(ui, row, key, picked);
+                Self::row(ui, row, key, tint, show_hidden, ran);
+            }
+            PanelRow::Tinted(color, row) => Self::row(ui, row, key, Some(*color), show_hidden, ran),
+            // Shown only while the menu shows its hidden rows: `shown_rows` left it out otherwise.
+            PanelRow::Hidden(row) => Self::row(ui, row, key, tint, show_hidden, ran),
+        }
+    }
+
+    /// A submenu row of `rows` as one level, enabled or not, its node keyed `key` when given.
+    fn submenu(ui: &mut Ui, label: &Label, enabled: bool, rows: &[PanelRow], key: Option<Arc<str>>, show_hidden: bool, ran: &mut Ran) {
+        let level: Vec<&PanelRow> = rows.iter().collect();
+        match key {
+            Some(key) => {
+                Menu::submenu_row_keyed(ui, label.clone(), key, enabled, None, |ui, _| Self::level(ui, &level, show_hidden, ran));
+            }
+            None => {
+                Menu::submenu_row_enabled(ui, label.clone(), enabled, |ui, _| Self::level(ui, &level, show_hidden, ran));
             }
         }
     }
