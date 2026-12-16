@@ -537,3 +537,151 @@ fn a_well_named_a_glyph_shows_no_colour_and_still_files_its_request() {
         assert_eq!(asked[0].color.is_some(), glyph.is_none(), "a placeholder well's request carries no colour: {glyph:?}");
     }
 }
+
+/// The changes a pass of the Character controls reported, without their gesture framing.
+type Changes = std::rc::Rc<std::cell::RefCell<Vec<craft_text::ui::character::CharacterChange>>>;
+
+/// storytold/photocraft#18310: Japanese 78, Expert and Traditional are one choice per run. Only the run's form is
+/// pressed, a press on another form picks that form, and a press on the pressed one goes back to the default forms. An
+/// app that does not turn the row on keeps the controls it had.
+#[trial]
+fn the_japanese_form_buttons_are_one_choice_and_the_pressed_one_returns_the_default_forms() {
+    use craft_behavior::Mixed;
+    use craft_text::ui::character::{CharacterChange, JapaneseForm};
+
+    const FORMS: [&str; 3] = ["Japanese 78", "Japanese Expert", "Japanese Traditional"];
+
+    let mut plain = Fixture::new(|ui| {
+        let values = CharacterValues { japanese_form: Some(JapaneseForm::Expert), ..CharacterValues::default() };
+        CharacterControls::new("Character", &values, &[], &[]).show(ui);
+    });
+    plain.room(vec2(420.0, 900.0)).settle();
+    assert!(plain.by_label("Fractions").is_some(), "the OpenType buttons are shown by default");
+    for label in FORMS {
+        assert!(plain.by_label(label).is_none(), "{label} stays out of controls that do not ask for the Japanese forms");
+    }
+
+    for (form, pressed) in [(Some(JapaneseForm::Expert), Some("Japanese Expert")), (Some(JapaneseForm::Default), None), (None, None)] {
+        let edits: Changes = Changes::default();
+        let sink = edits.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let values = CharacterValues { japanese_form: form, ..CharacterValues::default() };
+            let out = CharacterControls::new("Character", &values, &[], &[])
+                .rows(CharacterRows::default().with(CharacterRows::JAPANESE_FORMS, true))
+                .show(ui);
+            sink.borrow_mut().extend(out.edits.iter().filter_map(|edit| edit.value().cloned()));
+        });
+        fixture.room(vec2(420.0, 900.0)).settle();
+        for label in FORMS {
+            let button = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown with the Japanese forms on"));
+            assert!(!fixture.tree().is_disabled_key(button.node), "{label} is editable while the host names no reason");
+            let expected = match (form, pressed) {
+                (None, _) => Mixed::Mixed,
+                (Some(_), Some(pressed)) => Mixed::Same(label == pressed),
+                (Some(_), None) => Mixed::Same(false),
+            };
+            assert_eq!(fixture.tree().toggled_of(button.node), Some(expected), "{label} with the run's form {form:?}");
+        }
+
+        let traditional = fixture.by_label("Japanese Traditional").expect("the traditional button");
+        fixture.click(&traditional).idle(2);
+        assert_eq!(
+            edits.borrow().as_slice(),
+            &[CharacterChange::JapaneseForm(JapaneseForm::Traditional)],
+            "a press on an unpressed form picks it, from {form:?}"
+        );
+        if let Some(pressed) = pressed {
+            edits.borrow_mut().clear();
+            let button = fixture.by_label(pressed).expect("the pressed form's button");
+            fixture.click(&button).idle(2);
+            assert_eq!(
+                edits.borrow().as_slice(),
+                &[CharacterChange::JapaneseForm(JapaneseForm::Default)],
+                "a press on the pressed form returns the default forms"
+            );
+        }
+    }
+}
+
+/// storytold/photocraft#18310: a host greys an OpenType button its font or language cannot apply, a Latin feature and a
+/// Japanese form alike. The greyed button keeps showing the stored value, gives the host's reason as its description,
+/// and a click, Space or an assistive-technology click changes nothing; the buttons the host names no reason for keep
+/// working, and a button the host stops naming works again.
+#[trial]
+fn an_opentype_button_the_host_cannot_apply_keeps_its_value_and_takes_no_action() {
+    use craft_behavior::Mixed;
+    use craft_text::ui::character::{CharacterChange, JapaneseForm};
+    use craft_ui::runtime::env::Label;
+    use craft_ui::testing::focus::AccessActionKind;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let edits: Changes = Changes::default();
+    let sink = edits.clone();
+    let restricted = Rc::new(Cell::new(false));
+    let restrict = restricted.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues { opentype: vec!["swsh"], japanese_form: Some(JapaneseForm::Expert), ..CharacterValues::default() };
+        let reasons: [(&str, Label); 3] = [
+            ("swsh", "The font has no swash forms".into()),
+            ("expt", "The text is not Japanese".into()),
+            ("jp78", "The font has no 78 forms".into()),
+        ];
+        let controls =
+            CharacterControls::new("Character", &values, &[], &[]).rows(CharacterRows::default().with(CharacterRows::JAPANESE_FORMS, true));
+        let controls = if restrict.get() { controls.disabled_opentype(&reasons) } else { controls };
+        let out = controls.show(ui);
+        sink.borrow_mut().extend(out.edits.iter().filter_map(|edit| edit.value().cloned()));
+    });
+    fixture.room(vec2(420.0, 900.0)).settle();
+
+    // Focus the pressed form while it is editable, then the host greys it under the focus.
+    let expert = fixture.by_label("Japanese Expert").expect("the expert button starts editable");
+    fixture.access(AccessActionKind::Focus, &expert);
+    restricted.set(true);
+    fixture.idle(2).key(egui::Key::Space, egui::Modifiers::NONE).idle(2);
+    assert!(edits.borrow().is_empty(), "Space changes no form once the host greys it: {:?}", edits.borrow());
+
+    for (label, pressed, reason) in [
+        ("Swash", true, "The font has no swash forms"),
+        ("Japanese Expert", true, "The text is not Japanese"),
+        ("Japanese 78", false, "The font has no 78 forms"),
+    ] {
+        let button = fixture.by_label(label).unwrap_or_else(|| panic!("the greyed {label} button is still shown"));
+        assert!(fixture.tree().is_disabled_key(button.node), "{label} is greyed for the host's reason");
+        assert_eq!(fixture.tree().toggled_of(button.node), Some(Mixed::Same(pressed)), "the greyed {label} keeps its stored value");
+        assert_eq!(fixture.tree().description_of(button.node), Some(reason), "the greyed {label} tells why");
+        fixture.click(&button).idle(2);
+        fixture.access(AccessActionKind::Click, &button).idle(2);
+        assert!(edits.borrow().is_empty(), "the greyed {label} takes no click: {:?}", edits.borrow());
+    }
+
+    let mut reported = Vec::new();
+    for label in ["Fractions", "Japanese Traditional"] {
+        let button = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
+        assert!(!fixture.tree().is_disabled_key(button.node), "{label} has no reason and stays editable");
+        assert_eq!(fixture.tree().description_of(button.node), None, "{label} has nothing to explain");
+        edits.borrow_mut().clear();
+        fixture.click(&button).idle(2);
+        reported.push(edits.borrow().clone());
+    }
+    assert!(
+        matches!(reported[0].as_slice(), [CharacterChange::OpenType { tag: "frac", on: true, .. }]),
+        "Fractions still reports its change: {:?}",
+        reported[0]
+    );
+    assert_eq!(reported[1], [CharacterChange::JapaneseForm(JapaneseForm::Traditional)], "Japanese Traditional still reports its form");
+
+    restricted.set(false);
+    edits.borrow_mut().clear();
+    fixture.idle(2);
+    let swash = fixture.by_label("Swash").expect("the swash button");
+    assert!(!fixture.tree().is_disabled_key(swash.node), "a button the host stops naming is editable again");
+    assert_eq!(fixture.tree().description_of(swash.node), None, "and explains nothing");
+    fixture.click(&swash).idle(2);
+    assert!(
+        matches!(edits.borrow().as_slice(), [CharacterChange::OpenType { tag: "swsh", on: false, .. }]),
+        "its press turns the stored feature off: {:?}",
+        edits.borrow()
+    );
+}

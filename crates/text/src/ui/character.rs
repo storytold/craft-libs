@@ -93,6 +93,10 @@ craft_ui::words! {
         titling_alternates: "character.titlingAlternates" = "Titling Alternates";
         ordinals: "character.ordinals" = "Ordinals";
         fractions: "character.fractions" = "Fractions";
+        japanese_forms: "character.japaneseForms" = "Japanese glyph forms";
+        japanese_78: "character.japanese78" = "Japanese 78";
+        japanese_expert: "character.japaneseExpert" = "Japanese Expert";
+        japanese_traditional: "character.japaneseTraditional" = "Japanese Traditional";
         digits: "character.digits" = "Digits";
         language: "character.language" = "Language";
         rotation: "character.rotation" = "Rotation";
@@ -161,6 +165,9 @@ impl CharacterRows {
     /// The Properties panel's Character section: family, style, the axes, size, leading, kerning and tracking, with
     /// no other group on.
     pub const PROPERTIES: CharacterRows = CharacterRows(1 << 12);
+    /// The Japanese glyph-form buttons (Japanese 78, Japanese Expert, Japanese Traditional) in a row of their own
+    /// under the OpenType buttons; shown only with [`OPENTYPE`](Self::OPENTYPE) on too. Off by default.
+    pub const JAPANESE_FORMS: CharacterRows = CharacterRows(1 << 13);
     /// The set `show` draws by default.
     pub const PHOTOSHOP: CharacterRows =
         CharacterRows(Self::COLOR.0 | Self::FAUX.0 | Self::SCALES.0 | Self::BASELINE.0 | Self::STYLE_TOGGLES.0 | Self::OPENTYPE.0);
@@ -217,6 +224,38 @@ pub const TRACKING_PRESETS: [&[f32]; 3] = [&[-100.0, -75.0, -50.0, -25.0, -10.0,
 /// The OpenType buttons' feature tags in Photoshop's order (PhotoCraft's `OPENTYPE_BUTTONS`);
 /// their names are the matching [`CharacterWords`] fields.
 pub const OPENTYPE_FEATURES: [&str; 8] = ["liga", "calt", "dlig", "swsh", "salt", "titl", "ordn", "frac"];
+
+/// Which Japanese glyph forms the text is drawn with: one choice per run, from the font's `jp78`, `expt` and `trad`
+/// OpenType features. The Character controls show it as three buttons of which at most one is pressed; pressing the
+/// pressed one returns [`Default`](Self::Default).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum JapaneseForm {
+    /// The font's default forms: none of the three features.
+    #[default]
+    Default,
+    /// The 1978 standard's forms (`jp78`).
+    Jis78,
+    /// The expert forms (`expt`).
+    Expert,
+    /// The traditional forms (`trad`).
+    Traditional,
+}
+
+impl JapaneseForm {
+    /// The forms other than the default, in the order the controls show their buttons.
+    pub const CHOICES: [JapaneseForm; 3] = [JapaneseForm::Jis78, JapaneseForm::Expert, JapaneseForm::Traditional];
+
+    /// The OpenType feature tag that draws the form; `None` for the default forms, which apply no feature.
+    pub const fn tag(self) -> Option<&'static str> {
+        match self {
+            JapaneseForm::Default => None,
+            JapaneseForm::Jis78 => Some("jp78"),
+            JapaneseForm::Expert => Some("expt"),
+            JapaneseForm::Traditional => Some("trad"),
+        }
+    }
+}
 
 /// The key of the colour request the swatch makes.
 pub const COLOR_KEY: &str = "character.color";
@@ -667,6 +706,8 @@ pub struct CharacterValues {
     pub strikethrough: Option<bool>,
     /// The [`OPENTYPE_FEATURES`] that are on, by tag.
     pub opentype: Vec<&'static str>,
+    /// The Japanese glyph forms (with [`CharacterRows::JAPANESE_FORMS`]).
+    pub japanese_form: Option<JapaneseForm>,
     /// The app's tag for the digits the text is drawn with (see [`CharacterControls::digits`]).
     pub digits: Option<String>,
     /// BCP 47 tag of the text's language (hyphenation, spelling, smart quotes).
@@ -748,6 +789,7 @@ impl CharacterValues {
             underline: agree(&self.underline, &other.underline),
             strikethrough: agree(&self.strikethrough, &other.strikethrough),
             opentype: self.opentype.iter().copied().filter(|tag| other.opentype.contains(tag)).collect(),
+            japanese_form: agree(&self.japanese_form, &other.japanese_form),
             digits: agree(&self.digits, &other.digits),
             language: agree(&self.language, &other.language),
             axes,
@@ -808,6 +850,9 @@ pub enum CharacterChange {
         /// On.
         on: bool,
     },
+    /// The Japanese glyph forms: the three buttons are one choice, and pressing the pressed one returns
+    /// [`JapaneseForm::Default`].
+    JapaneseForm(JapaneseForm),
     /// The digits, by the app's tag.
     Digits(String),
     /// Language.
@@ -944,6 +989,12 @@ pub struct CharacterControls<'a> {
     /// The row groups shown.
     #[prop]
     rows: CharacterRows,
+    /// OpenType buttons the host cannot apply now, by feature tag ([`OPENTYPE_FEATURES`], or a
+    /// [`JapaneseForm::tag`]) and the translated reason, such as "The font has no swash forms". Such a button is
+    /// greyed, keeps showing its value, takes no click, key or assistive-technology action, and shows the reason in
+    /// its tooltip and accessible description. Tags not listed stay editable. Default empty.
+    #[prop]
+    disabled_opentype: &'a [(&'a str, Label)],
     /// Opt into reversible pointer hover previews from the size presets and separate Style dropdown.
     #[prop]
     preview_font_choices: bool,
@@ -980,6 +1031,7 @@ impl<'a> CharacterControls<'a> {
             #[cfg(feature = "font-picker")]
             axes_layout: AxesLayout::default(),
             rows: CharacterRows::default(),
+            disabled_opentype: &[],
             preview_font_choices: false,
             anti_alias_methods: &TextAntiAlias::BAR,
             color_placeholder: None,
@@ -1004,6 +1056,7 @@ impl<'a> CharacterControls<'a> {
         let (families, styles, languages) = (self.families, self.styles, self.languages);
         let unit = self.unit;
         let (rows, anti_alias_methods) = (self.rows, self.anti_alias_methods);
+        let disabled_opentype = self.disabled_opentype;
         let placeholder = self.color_placeholder;
         #[cfg(feature = "font-picker")]
         let axes_layout = self.axes_layout;
@@ -1357,10 +1410,17 @@ impl<'a> CharacterControls<'a> {
                     .zip(OPENTYPE_ICONS)
                     .zip(names)
                     .map(|((&tag, icon), name)| {
-                        Toggle::new(name, icon, Some(values.opentype.contains(&tag)), Box::new(move |on| CharacterChange::OpenType { tag, on }))
+                        let toggle =
+                            Toggle::new(name, icon, Some(values.opentype.contains(&tag)), Box::new(move |on| CharacterChange::OpenType { tag, on }));
+                        unavailable_for(toggle, Some(tag), disabled_opentype)
                     })
                     .collect();
                 edits.extend(toggle_row(ui, None, &features));
+            }
+
+            if rows.contains(CharacterRows::OPENTYPE | CharacterRows::JAPANESE_FORMS) {
+                let forms = japanese_form_toggles(&words, values.japanese_form, disabled_opentype);
+                edits.extend(toggle_row(ui, Some(&words.japanese_forms), &forms));
             }
 
             if let Some(entries) = &digit_entries {
@@ -1406,3 +1466,33 @@ impl<'a> CharacterControls<'a> {
 /// features share the ligature icon, swash and stylistic alternates use the variable-font and similar-font icons,
 /// titling the type icon, ordinals the superscript icon and fractions the slash.
 const OPENTYPE_ICONS: [&str; 8] = ["ligature", "ligature", "ligature", "font_variable", "font_similar", "text", "text_superscript", "slash"];
+
+/// The Japanese glyph-form buttons' icons in [`JapaneseForm::CHOICES`] order. The sets have no marks for them: the 1978
+/// forms take the calendar (a dated standard), the expert forms the star and the traditional forms the clock.
+const JAPANESE_FORM_ICONS: [&str; 3] = ["calendar", "star", "clock"];
+
+/// The Japanese glyph-form buttons for the run's `form` (`None` while the selection mixes forms): at most one is
+/// pressed, a press on another picks its form, and a press on the pressed one returns [`JapaneseForm::Default`]. A
+/// form whose tag the host names in `reasons` is disabled for that reason.
+fn japanese_form_toggles(words: &CharacterWords, form: Option<JapaneseForm>, reasons: &[(&str, Label)]) -> Vec<Toggle<CharacterChange>> {
+    let names = [&words.japanese_78, &words.japanese_expert, &words.japanese_traditional];
+    JapaneseForm::CHOICES
+        .into_iter()
+        .zip(JAPANESE_FORM_ICONS)
+        .zip(names)
+        .map(|((choice, icon), name)| {
+            let pressed = form.map(|form| form == choice);
+            let toggle =
+                Toggle::new(name, icon, pressed, Box::new(move |on| CharacterChange::JapaneseForm(if on { choice } else { JapaneseForm::Default })));
+            unavailable_for(toggle, choice.tag(), reasons)
+        })
+        .collect()
+}
+
+/// `toggle`, disabled for the reason the host gives its feature `tag` in `reasons`; unchanged without one.
+fn unavailable_for<C>(toggle: Toggle<C>, tag: Option<&str>, reasons: &[(&str, Label)]) -> Toggle<C> {
+    match tag.and_then(|tag| reasons.iter().find(|(feature, _)| *feature == tag)) {
+        Some((_, reason)) => toggle.disabled(reason),
+        None => toggle,
+    }
+}
