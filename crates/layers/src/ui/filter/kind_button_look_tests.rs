@@ -63,9 +63,9 @@ fn kind_filter_paints_neutral_pressed_and_selected_plates_in_both_modes() {
         assert_eq!(paint(&mut fixture, PIXEL, vec![]), (Color32::TRANSPARENT, Stroke::NONE), "off has no box");
 
         // Hover matches this bar's dropdown, rather than the generic ghost toggle's accent style.
-        let dropdown = fixture.by_label("Filter type").expect("filter dropdown");
+        let dropdown = fixture.by_label("Kind filter type").expect("filter dropdown");
         fixture.frame(vec![moved(dropdown.rect.center())]).advance(1.0).settle();
-        let dropdown_hover = paint(&mut fixture, "Filter type", vec![]);
+        let dropdown_hover = paint(&mut fixture, "Kind filter type", vec![]);
         fixture.frame(vec![moved(pixel.rect.center())]).advance(1.0).settle();
         assert_eq!(paint(&mut fixture, PIXEL, vec![]), dropdown_hover);
 
