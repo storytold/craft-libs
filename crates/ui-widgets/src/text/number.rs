@@ -972,6 +972,17 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self.shown_unit(&cx.env.units(), cx.value()).filter(|_| cx.value().is_some_and(|value| !non_finite(Some(value))))
     }
 
+    /// The unit a plainly typed field (`plain_edit`) leaves out of its text while it is edited, for its value to read
+    /// after the number. `None` at rest, where the resting text carries it, and with no number shown.
+    fn bare_edit_unit(&self, cx: &Cx<'_, Self>) -> Option<String> {
+        let editing = cx.is_focused() || cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.draft.is_some());
+        if !self.plain_edit || !editing || cx.value().is_none_or(|value| non_finite(Some(value))) {
+            return None;
+        }
+        let (_, after) = self.affixes(&cx.env)?;
+        Some(after.trim().to_owned()).filter(|unit| !unit.is_empty())
+    }
+
     /// `stored` in the shown unit.
     fn to_shown(&self, stored: f64) -> f64 {
         stored * self.scale
@@ -1935,6 +1946,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         access.numeric(numeric.step(if access_step.is_finite() && access_step > 0.0 { access_step } else { rule.step }));
         if let Some(unit) = self.painted_unit(cx) {
             access.unit(cx.env.resolve(&unit).as_str());
+        } else if let Some(unit) = self.bare_edit_unit(cx) {
+            access.unit(unit);
         }
         for (key, shown) in [(PRESETS, self.presets.is_some()), (SLIDER, self.popup_slider.is_some())] {
             if shown {

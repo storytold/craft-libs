@@ -139,3 +139,37 @@ fn a_number_field_reads_its_unit_after_its_number() {
         }
     }
 }
+
+/// A plainly typed field (`plain_edit`) edits the number alone, and its value still reads the unit once: at rest, where
+/// the shown text carries it, while it is edited, and after a step puts a draft in.
+#[trial]
+fn a_plainly_typed_field_reads_its_unit_once_while_it_is_edited() {
+    use craft_ui::text::{FieldLook, NumberField};
+    use egui::{Key, Modifiers};
+
+    let field = Rc::new(Cell::new(egui::Id::NULL));
+    let seen = field.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut shown = Some(-6.0);
+        let out = NumberField::new("Level", Bind::bound(&mut shown))
+            .range(-96.0..=24.0)
+            .step(1.0)
+            .unit("dB")
+            .plain_edit(true)
+            .applies_on_commit()
+            .look(FieldLook::Inline)
+            .id_salt("level")
+            .show(ui);
+        seen.set(out.response.id);
+    });
+    fixture.settle();
+    let read = |fixture: &Fixture| fixture.tree().value(field.get()).unwrap_or_default().to_owned();
+    assert_eq!(read(&fixture).matches("dB").count(), 1, "at rest: {:?}", read(&fixture));
+    let target = fixture.by_label("Level").expect("the field");
+    fixture.click(&target).settle();
+    assert_eq!(read(&fixture).matches("dB").count(), 1, "edited: {:?}", read(&fixture));
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let stepped = read(&fixture);
+    assert_eq!(stepped.matches("dB").count(), 1, "stepped: {stepped:?}");
+    assert!(stepped.contains('5'), "the value reads the stepped number: {stepped:?}");
+}
