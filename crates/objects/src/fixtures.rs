@@ -4,12 +4,17 @@
 //! A reader that decodes [`VECTOR_V1_0`] to [`vector`] reads version 1.0. Every number in the
 //! samples is exact in binary, so they compare equal after a round trip through JSON.
 
+use std::collections::BTreeMap;
+use std::num::NonZeroU32;
+
 use craft_geom::{Anchor, AnchorKind, FillRule, SubPath};
 use kurbo::{Affine, Point, Rect, Size};
 
 use crate::model::{
-    Align, Arrowhead, Arrowheads, BlendMode, Cap, ClipPath, Colour, ColourSpace, Fallback, Font, Generator, Gradient, GradientShape, Group, Image,
-    ImageLink, Join, Node, NodeId, NodeKind, Paint, Path, Payload, Profile, ProfileId, Slope, Solid, Source, Stop, Stroke, Swatch, SwatchId,
+    Align, Arrowhead, Arrowheads, BlendMode, Cap, Caps, CharAttrs, CharStyle, CharStyleId, ClipPath, Colour, ColourSpace, Direction, Fallback,
+    FirstBaseline, Font, FontId, Frame, Generator, Gradient, GradientShape, Group, Image, ImageLink, Insets, Join, Kerning, Leading, Node, NodeId,
+    NodeKind, Paint, ParaAttrs, ParaStyle, ParaStyleId, Paragraph, Path, Payload, Position, Profile, ProfileId, Run, Slope, Solid, Source, Stop,
+    Story, StoryId, Stroke, Swatch, SwatchId, TabAlign, TabStop, Tag, Text, TextAlign, VerticalAlign,
 };
 
 /// [`vector`] encoded by craft-objects version 1.0 (`fixtures/v1.0-sample.craftobjects`).
@@ -218,9 +223,139 @@ fn hidden_group() -> Node {
     group
 }
 
+fn tags<T: Copy>(pairs: &[(&str, T)]) -> BTreeMap<Tag, T> {
+    pairs.iter().filter_map(|(tag, value)| Some((Tag::new(tag)?, *value))).collect()
+}
+
+/// Build a story from `(text, character style, attributes)` pieces, one run each.
+fn story(pieces: Vec<(&str, Option<CharStyleId>, CharAttrs)>, paragraphs: Vec<Paragraph>, frames: &[u32]) -> Story {
+    Story {
+        text: pieces.iter().map(|(text, _, _)| *text).collect(),
+        paragraphs,
+        runs: pieces.into_iter().map(|(text, style, attrs)| Run { len: text.len(), style, attrs }).collect(),
+        frames: frames.iter().map(|id| NodeId(*id)).collect(),
+    }
+}
+
+fn text_node(id: u32, story: u32, frame: Frame, at: (f64, f64)) -> Node {
+    let mut node = Node::new(NodeId(id), NodeKind::Text(Text::new(StoryId(story), frame)));
+    node.transform = Some(Affine::translate(at));
+    node
+}
+
+/// The bold run's attributes, which the `Emphasis` character style also gives.
+fn emphasis() -> CharAttrs {
+    CharAttrs {
+        tracking: 25.0,
+        fill: solid(rgb(0.875, 0.125, 0.25)),
+        features: tags(&[("liga", 1), ("ss01", 1)]),
+        variations: tags(&[("wght", 650.0)]),
+        language: "en-GB".into(),
+        ..CharAttrs::new(FontId(0), 14.0)
+    }
+}
+
+/// The first paragraph's attributes, which the `Body` paragraph style also gives.
+fn body() -> ParaAttrs {
+    ParaAttrs { align: TextAlign::JustifyStart, first_indent: 12.0, space_after: 6.0, hyphenation: true, ..ParaAttrs::default() }
+}
+
+/// Text: a point text with an outline fallback; a three-paragraph story threaded through two area
+/// frames, the first with two columns and insets; and an on-path text. The threaded story's runs
+/// differ in font, size, fill, stroke, tracking, kerning, baseline shift, scaling, decorations,
+/// caps, position, OpenType features, variation axes and language, and its paragraphs in
+/// alignment, indents, spacing, tab stops, direction and hyphenation. One character style and one
+/// paragraph style are linked.
+fn text(payload: &mut Payload) -> Vec<Node> {
+    payload.char_styles = vec![CharStyle { name: "Emphasis".into(), attrs: emphasis() }];
+    payload.para_styles = vec![ParaStyle { name: "Body".into(), attrs: body() }];
+    let en = |attrs: CharAttrs| CharAttrs { language: "en-GB".into(), ..attrs };
+
+    let headline = CharAttrs {
+        fill: Paint::Solid(Solid { colour: rgb(0.875, 0.125, 0.25), opacity: 1.0, swatch: Some(SwatchId(0)), tint: None }),
+        ..en(CharAttrs::new(FontId(0), 24.0))
+    };
+    let point = story(vec![("Point text", None, headline)], vec![Paragraph::default()], &[13]);
+
+    let lead = CharAttrs { leading: Leading::Points(14.5), features: tags(&[("liga", 0)]), ..en(CharAttrs::new(FontId(0), 12.0)) };
+    let light = CharAttrs {
+        fill: solid(cmyk(0.0, 0.25, 0.5, 0.125)),
+        stroke: solid(rgb(0.0, 0.25, 0.5)),
+        stroke_width: 0.5,
+        underline: true,
+        ..en(CharAttrs::new(FontId(1), 10.0))
+    };
+    let shifted = CharAttrs {
+        baseline_shift: 3.0,
+        horizontal_scale: 0.75,
+        vertical_scale: 1.25,
+        kerning: Kerning::Optical,
+        strikethrough: true,
+        caps: Caps::Small,
+        position: Position::Superscript,
+        ..en(CharAttrs::new(FontId(0), 12.0))
+    };
+    let table = CharAttrs { kerning: Kerning::None, caps: Caps::All, ..en(CharAttrs::new(FontId(0), 12.0)) };
+    let hebrew = CharAttrs { position: Position::Subscript, language: "he".into(), ..CharAttrs::new(FontId(1), 12.0) };
+    let tabs = vec![
+        TabStop { position: 72.0, align: TabAlign::Start, leader: Some(".".into()), decimal: None },
+        TabStop { position: 144.0, align: TabAlign::Decimal, leader: None, decimal: Some('.') },
+    ];
+    let paragraphs = vec![
+        Paragraph { style: Some(ParaStyleId(0)), attrs: body() },
+        Paragraph { style: None, attrs: ParaAttrs { align: TextAlign::Centre, start_indent: 18.0, end_indent: 9.0, tabs, ..ParaAttrs::default() } },
+        Paragraph { style: None, attrs: ParaAttrs { align: TextAlign::End, space_before: 4.0, direction: Direction::Rtl, ..ParaAttrs::default() } },
+    ];
+    let threaded = story(
+        vec![
+            ("Rich text: ", None, lead),
+            ("bold, ", Some(CharStyleId(0)), emphasis()),
+            ("light, ", None, light),
+            ("shifted.", None, shifted),
+            ("\nPrice\t12.50\n", None, table),
+            ("שלום עולם", None, hebrew),
+        ],
+        paragraphs,
+        &[15, 16],
+    );
+
+    let along = CharAttrs { variations: tags(&[("wdth", 87.5), ("wght", 300.0)]), ..en(CharAttrs::new(FontId(1), 9.0)) };
+    let on_path = story(vec![("Along a curve", None, along)], vec![Paragraph::default()], &[17]);
+    payload.stories = vec![point, threaded, on_path];
+
+    let mut point = text_node(13, 0, Frame::Point { origin: Point::new(0.0, 18.0) }, (36.0, 600.0));
+    point.name = "Point text with outlines".into();
+    let outlines = vec![rect(0.0, 0.0, 10.0, 18.0), rect(14.0, 4.0, 22.0, 18.0)];
+    point.fallback = Some(Fallback::Nodes(vec![path(14, outlines, vec![solid(rgb(0.875, 0.125, 0.25))], vec![])]));
+
+    let mut first = text_node(15, 1, Frame::Area { path: vec![rect(0.0, 0.0, 200.0, 100.0)] }, (36.0, 460.0));
+    if let NodeKind::Text(t) = &mut first.kind {
+        t.columns = NonZeroU32::new(2).unwrap_or(NonZeroU32::MIN);
+        t.gutter = 12.0;
+        t.insets = Insets { top: 6.0, right: 8.0, bottom: 6.0, left: 8.0 };
+        t.vertical_align = VerticalAlign::Centre;
+        t.first_baseline = FirstBaseline::CapHeight;
+    }
+    let mut second = text_node(16, 1, Frame::Area { path: vec![rect(0.0, 0.0, 120.0, 100.0)] }, (260.0, 460.0));
+    if let NodeKind::Text(t) = &mut second.kind {
+        t.vertical_align = VerticalAlign::Justify;
+        t.first_baseline = FirstBaseline::Fixed { offset: 10.5 };
+    }
+    let curve = SubPath::new(
+        vec![
+            Anchor { p: Point::new(0.0, 40.0), h_in: Point::new(0.0, 40.0), h_out: Point::new(40.0, 0.0), kind: AnchorKind::Corner },
+            Anchor { p: Point::new(160.0, 40.0), h_in: Point::new(120.0, 0.0), h_out: Point::new(160.0, 40.0), kind: AnchorKind::Corner },
+        ],
+        false,
+    );
+    let along = text_node(17, 2, Frame::OnPath { path: curve, start: 0.125, end: 0.875 }, (300.0, 600.0));
+    vec![point, first, second, along]
+}
+
 /// Every version 1.0 feature: nested and clip groups, compound paths with both fill rules, solid
 /// and gradient fills with swatches, dashed strokes with arrowheads, CMYK, spot, gray and Lab
-/// colours, a profile, an image with an asset, a fallback of each form, and the fonts table.
+/// colours, a profile, an image with an asset, a fallback of each form, the fonts table, and text
+/// with stories, frames of each kind and character and paragraph styles.
 pub fn vector() -> Payload {
     let mut payload = Payload::new(generator());
     payload.source = Some(Source { document_uid: "sample-document".into(), page_id: "page-1".into() });
@@ -246,5 +381,7 @@ pub fn vector() -> Payload {
     with_image.fallback = Some(Fallback::Image { asset: rendered, transform: Affine::new([40.0, 0.0, 0.0, 40.0, 120.0, 380.0]) });
 
     payload.nodes = vec![artwork, with_nodes, with_image];
+    let text = text(&mut payload);
+    payload.nodes.extend(text);
     payload
 }

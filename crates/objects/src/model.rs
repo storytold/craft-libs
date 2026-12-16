@@ -2,6 +2,14 @@
 //!
 //! Geometry is in points, `f64`, with y pointing down. Every node's geometry is in its own space;
 //! its [`Node::transform`] maps that space into its parent's (the page for a top-level node).
+//! Text nodes, stories and their attributes start at [`Story`].
+
+mod text;
+
+pub use text::{
+    Caps, CharAttrs, CharStyle, Direction, FirstBaseline, Frame, Insets, Kerning, Leading, ParaAttrs, ParaStyle, Paragraph, Position, Run, Story,
+    TabAlign, TabStop, Tag, Text, TextAlign, VerticalAlign,
+};
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap};
@@ -47,6 +55,18 @@ id_type!(
 id_type!(
     /// An index into [`Payload::profiles`].
     ProfileId
+);
+id_type!(
+    /// An index into [`Payload::stories`].
+    StoryId
+);
+id_type!(
+    /// An index into [`Payload::char_styles`].
+    CharStyleId
+);
+id_type!(
+    /// An index into [`Payload::para_styles`].
+    ParaStyleId
 );
 
 /// A format version. The major version names the format (it is in the MIME type); a minor version
@@ -192,6 +212,12 @@ pub struct Payload {
     pub swatches: Vec<Swatch>,
     /// Fonts, referred to by [`FontId`].
     pub fonts: Vec<Font>,
+    /// Character styles, referred to by [`CharStyleId`].
+    pub char_styles: Vec<CharStyle>,
+    /// Paragraph styles, referred to by [`ParaStyleId`].
+    pub para_styles: Vec<ParaStyle>,
+    /// The stories that text nodes show, referred to by [`StoryId`].
+    pub stories: Vec<Story>,
     /// The top-level nodes, bottom first.
     pub nodes: Vec<Node>,
     /// The embedded files.
@@ -210,6 +236,9 @@ impl Payload {
             profiles: Vec::new(),
             swatches: Vec::new(),
             fonts: Vec::new(),
+            char_styles: Vec::new(),
+            para_styles: Vec::new(),
+            stories: Vec::new(),
             nodes: Vec::new(),
             assets: Assets::default(),
         }
@@ -260,6 +289,8 @@ pub enum NodeKind {
     Path(Path),
     /// An embedded raster image.
     Image(Image),
+    /// A frame of a story.
+    Text(Text),
     /// A kind a later minor version added. Its common fields and fallback are read; the
     /// rest is skipped. It is written back with the type `unknown` and its name in `kind`.
     Unknown {
@@ -773,15 +804,67 @@ pub enum Feature {
     Swatch,
     /// A font.
     Font,
+    /// Editable text, kept as its fallback or not at all.
+    Text,
+    /// Text along a path.
+    TextOnPath,
+    /// A story that flows through more than one frame.
+    ThreadedText,
+    /// An area frame with more than one column.
+    TextColumns,
+    /// An area frame's insets.
+    TextInsets,
+    /// An area frame's vertical alignment.
+    VerticalAlign,
+    /// An area frame's first baseline rule.
+    FirstBaseline,
+    /// Tracking.
+    Tracking,
+    /// Kerning other than the font's pairs.
+    Kerning,
+    /// Baseline shift.
+    BaselineShift,
+    /// Horizontal or vertical scaling of characters.
+    CharScale,
+    /// A stroke on characters.
+    TextStroke,
+    /// Underline or strikethrough.
+    TextDecoration,
+    /// Small or all capitals.
+    Caps,
+    /// Superscript or subscript.
+    CharPosition,
+    /// OpenType features.
+    OpenTypeFeatures,
+    /// Font variation axes.
+    VariationAxes,
+    /// A paragraph's alignment.
+    TextAlign,
+    /// Paragraph indents or space before and after.
+    ParagraphSpacing,
+    /// Tab stops.
+    TabStops,
+    /// A tab stop's leader.
+    TabLeaders,
+    /// Right-to-left text.
+    RightToLeft,
+    /// Hyphenation.
+    Hyphenation,
+    /// A character style link.
+    CharStyle,
+    /// A paragraph style link.
+    ParaStyle,
     /// A node of a kind the reader does not know, with no fallback it could use.
     UnknownNodeKind,
     /// A paint the reader does not know.
     UnknownPaint,
+    /// A text frame the reader does not know, with no fallback it could use.
+    UnknownTextFrame,
     /// Anything else, named by the reader, or a feature a later version added.
     Other(String),
 }
 
-const FEATURE_NAMES: [(Feature, &str); 24] = [
+const FEATURE_NAMES: [(Feature, &str); 50] = [
     (Feature::BlendMode, "blend_mode"),
     (Feature::Opacity, "opacity"),
     (Feature::Isolate, "isolate"),
@@ -804,8 +887,34 @@ const FEATURE_NAMES: [(Feature, &str); 24] = [
     (Feature::ImageLink, "image_link"),
     (Feature::Swatch, "swatch"),
     (Feature::Font, "font"),
+    (Feature::Text, "text"),
+    (Feature::TextOnPath, "text_on_path"),
+    (Feature::ThreadedText, "threaded_text"),
+    (Feature::TextColumns, "text_columns"),
+    (Feature::TextInsets, "text_insets"),
+    (Feature::VerticalAlign, "vertical_align"),
+    (Feature::FirstBaseline, "first_baseline"),
+    (Feature::Tracking, "tracking"),
+    (Feature::Kerning, "kerning"),
+    (Feature::BaselineShift, "baseline_shift"),
+    (Feature::CharScale, "char_scale"),
+    (Feature::TextStroke, "text_stroke"),
+    (Feature::TextDecoration, "text_decoration"),
+    (Feature::Caps, "caps"),
+    (Feature::CharPosition, "char_position"),
+    (Feature::OpenTypeFeatures, "opentype_features"),
+    (Feature::VariationAxes, "variation_axes"),
+    (Feature::TextAlign, "text_align"),
+    (Feature::ParagraphSpacing, "paragraph_spacing"),
+    (Feature::TabStops, "tab_stops"),
+    (Feature::TabLeaders, "tab_leaders"),
+    (Feature::RightToLeft, "right_to_left"),
+    (Feature::Hyphenation, "hyphenation"),
+    (Feature::CharStyle, "char_style"),
+    (Feature::ParaStyle, "para_style"),
     (Feature::UnknownNodeKind, "unknown_node_kind"),
     (Feature::UnknownPaint, "unknown_paint"),
+    (Feature::UnknownTextFrame, "unknown_text_frame"),
 ];
 
 impl Feature {

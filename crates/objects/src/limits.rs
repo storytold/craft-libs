@@ -14,6 +14,10 @@ pub struct Limits {
     pub anchors: usize,
     /// Most embedded files.
     pub assets: usize,
+    /// Most UTF-8 bytes of text, over every story.
+    pub text_bytes: usize,
+    /// Most text runs and paragraphs, together, over every story.
+    pub runs: usize,
     /// The bundle's limits on JSON size, asset size and total expansion.
     pub bundle: ReadLimits,
 }
@@ -28,6 +32,8 @@ impl Limits {
         depth: 64,
         anchors: 10_000_000,
         assets: 10_000,
+        text_bytes: 64 << 20,
+        runs: 1_000_000,
         bundle: ReadLimits { json_bytes: 256 << 20, compressed_asset_bytes: 1 << 30, expansion_bytes: 4 << 30 },
     };
 }
@@ -49,6 +55,10 @@ pub enum Limit {
     Anchors,
     /// [`Limits::assets`].
     Assets,
+    /// [`Limits::text_bytes`].
+    TextBytes,
+    /// [`Limits::runs`].
+    Runs,
 }
 
 impl std::fmt::Display for Limit {
@@ -58,6 +68,8 @@ impl std::fmt::Display for Limit {
             Self::Depth => "nesting depth",
             Self::Anchors => "anchor",
             Self::Assets => "asset",
+            Self::TextBytes => "text byte",
+            Self::Runs => "text run and paragraph",
         })
     }
 }

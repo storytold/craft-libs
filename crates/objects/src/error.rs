@@ -1,7 +1,7 @@
 //! Why a payload could not be encoded or decoded.
 
 use crate::limits::Limit;
-use crate::model::{AssetId, ColourSpace, NodeId, ProfileId, SwatchId};
+use crate::model::{AssetId, CharStyleId, ColourSpace, FontId, NodeId, ParaStyleId, ProfileId, StoryId, SwatchId};
 
 /// Why a payload could not be encoded or decoded.
 #[derive(Clone, Debug, PartialEq)]
@@ -37,6 +37,43 @@ pub enum Error {
     MissingSwatch(SwatchId),
     /// A reference to a profile that is not in the payload.
     MissingProfile(ProfileId),
+    /// A reference to a font that is not in the payload.
+    MissingFont(FontId),
+    /// A reference to a character style that is not in the payload.
+    MissingCharStyle(CharStyleId),
+    /// A reference to a paragraph style that is not in the payload.
+    MissingParaStyle(ParaStyleId),
+    /// A text node names a story that is not in the payload.
+    MissingStory(StoryId),
+    /// A story's runs do not add up to its text's length.
+    RunLengths(StoryId),
+    /// A story's run ends inside a UTF-8 character.
+    RunBoundary(StoryId),
+    /// A story does not have one paragraph per line of its text.
+    Paragraphs {
+        /// The story.
+        story: StoryId,
+        /// How many paragraphs its text has: one more than its `\n` count.
+        expected: usize,
+        /// How many paragraphs it lists.
+        found: usize,
+    },
+    /// A story lists a frame that is not a text node of that story.
+    StoryFrame {
+        /// The story.
+        story: StoryId,
+        /// The node it lists.
+        node: NodeId,
+    },
+    /// A story lists the same frame more than once.
+    FrameListedTwice {
+        /// The story.
+        story: StoryId,
+        /// The node it lists again.
+        node: NodeId,
+    },
+    /// A text node is not in its story's frames.
+    UnlistedFrame(NodeId),
     /// A number that is infinite or NaN, which JSON cannot hold. `node` is the node it is in, or
     /// `None` for the header and resource tables.
     NonFinite {
@@ -68,6 +105,16 @@ impl std::fmt::Display for Error {
             Self::EmptyAsset(id) => write!(f, "asset {id} has no bytes"),
             Self::MissingSwatch(id) => write!(f, "no swatch has the index {id}"),
             Self::MissingProfile(id) => write!(f, "no profile has the index {id}"),
+            Self::MissingFont(id) => write!(f, "no font has the index {id}"),
+            Self::MissingCharStyle(id) => write!(f, "no character style has the index {id}"),
+            Self::MissingParaStyle(id) => write!(f, "no paragraph style has the index {id}"),
+            Self::MissingStory(id) => write!(f, "no story has the index {id}"),
+            Self::RunLengths(id) => write!(f, "the runs of story {id} do not add up to its text's length"),
+            Self::RunBoundary(id) => write!(f, "a run of story {id} ends inside a character"),
+            Self::Paragraphs { story, expected, found } => write!(f, "story {story} has {expected} paragraphs of text but lists {found}"),
+            Self::StoryFrame { story, node } => write!(f, "story {story} lists node {node}, which is not a text node of that story"),
+            Self::FrameListedTwice { story, node } => write!(f, "story {story} lists node {node} more than once"),
+            Self::UnlistedFrame(id) => write!(f, "text node {id} is not in its story's frames"),
             Self::NonFinite { node: Some(id) } => write!(f, "node {id} has a number that is infinite or NaN"),
             Self::NonFinite { node: None } => f.write_str("the header or a resource has a number that is infinite or NaN"),
             Self::Components { space, found } => write!(f, "a {space:?} colour has {found} components"),

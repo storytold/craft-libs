@@ -3,8 +3,9 @@ use craft_geom::{Anchor, Point, SubPath};
 use craft_objects::bundle::{decode, encode};
 use craft_objects::fixtures;
 use craft_objects::model::{
-    Arrowhead, AssetId, BlendMode, Cap, ColourSpace, Fallback, Feature, GradientShape, Group, Image, Node, NodeId, NodeKind, Paint, Path, Slope,
-    Version,
+    Arrowhead, AssetId, BlendMode, Cap, Caps, CharStyleId, ColourSpace, Direction, Fallback, Feature, FirstBaseline, FontId, Frame, GradientShape,
+    Group, Image, Kerning, Leading, Node, NodeId, NodeKind, Paint, ParaStyleId, Path, Position, Slope, StoryId, SwatchId, TabAlign, TextAlign,
+    Version, VerticalAlign,
 };
 use craft_objects::{Error, Limit, Limits, Payload, Report};
 use serde_json::{Value, json};
@@ -77,6 +78,8 @@ fn each_limit_refuses_a_payload_over_it() {
         (Limit::Depth, Limits { depth: 1, ..Limits::DEFAULT }),
         (Limit::Anchors, Limits { anchors: 12, ..Limits::DEFAULT }),
         (Limit::Assets, Limits { assets: 1, ..Limits::DEFAULT }),
+        (Limit::TextBytes, Limits { text_bytes: 10, ..Limits::DEFAULT }),
+        (Limit::Runs, Limits { runs: 3, ..Limits::DEFAULT }),
     ];
     for (limit, limits) in cases {
         assert_eq!(decode(&bytes, &limits), Err(Error::Limit { limit, max: limits_value(limit, &limits) }));
@@ -91,6 +94,8 @@ fn limits_value(limit: Limit, limits: &Limits) -> usize {
         Limit::Depth => limits.depth,
         Limit::Anchors => limits.anchors,
         Limit::Assets => limits.assets,
+        Limit::TextBytes => limits.text_bytes,
+        Limit::Runs => limits.runs,
     }
 }
 
@@ -140,7 +145,7 @@ fn a_later_minor_version_decodes_and_unknown_parts_land_in_catch_alls() {
             {
                 "id": 1, "name": "Caption", "opacity": 0.5, "blend": "plus_darker", "glow": {"radius": 4},
                 "fallback": {"nodes": [3]},
-                "kind": {"type": "text", "story": "Hello", "children": [4]},
+                "kind": {"type": "table", "rows": 2, "children": [4]},
             },
             {
                 "id": 2,
@@ -164,7 +169,7 @@ fn a_later_minor_version_decodes_and_unknown_parts_land_in_catch_alls() {
 
     assert_eq!(payload.version, Version { major: 1, minor: 7 });
     let text = &payload.nodes[0];
-    assert_eq!(text.kind, NodeKind::Unknown { kind: "text".into() });
+    assert_eq!(text.kind, NodeKind::Unknown { kind: "table".into() });
     assert_eq!((text.name.as_str(), text.opacity, text.blend), ("Caption", 0.5, BlendMode::Unknown));
     assert!(matches!(&text.fallback, Some(Fallback::Nodes(nodes)) if nodes[0].id == NodeId(3)));
     let NodeKind::Path(path) = &payload.nodes[1].kind else { panic!("node 2 is a path") };
@@ -263,6 +268,105 @@ fn encode_refuses_numbers_json_cannot_hold() {
     let mut payload = fixtures::vector();
     payload.page = Some(craft_geom::Size::new(f64::INFINITY, 792.0));
     assert_eq!(encode(&payload), Err(Error::NonFinite { node: None }));
+    let mut payload = fixtures::vector();
+    payload.stories[1].runs[0].attrs.size = f64::NAN;
+    assert_eq!(encode(&payload), Err(Error::NonFinite { node: None }));
+    let mut payload = fixtures::vector();
+    let text = payload.nodes.iter_mut().find(|n| n.id == NodeId(15)).unwrap();
+    let NodeKind::Text(t) = &mut text.kind else { panic!("node 15 is text") };
+    t.gutter = f64::INFINITY;
+    assert_eq!(encode(&payload), Err(Error::NonFinite { node: Some(NodeId(15)) }));
+}
+
+fn char_attrs() -> Value {
+    json!({
+        "font": 0, "size": 12, "leading": "auto", "tracking": 0, "kerning": "metrics", "baseline_shift": 0, "horizontal_scale": 1,
+        "vertical_scale": 1, "fill": {"type": "none"}, "stroke": {"type": "none"}, "stroke_width": 0, "underline": false,
+        "strikethrough": false, "caps": "normal", "position": "normal", "features": {}, "variations": {}, "language": "",
+    })
+}
+
+fn para() -> Value {
+    json!({"attrs": {
+        "align": "start", "first_indent": 0, "start_indent": 0, "end_indent": 0, "space_before": 0, "space_after": 0, "tabs": [],
+        "direction": "ltr", "hyphenation": false,
+    }})
+}
+
+fn text_node(id: u32, story: u32) -> Value {
+    json!({"id": id, "kind": {"type": "text", "story": story, "frame": {"type": "point", "origin": [0, 0]}}})
+}
+
+/// Two point-text frames of one story, `é\nb`, in two runs of two bytes.
+fn text_document() -> Value {
+    let mut doc = document(json!([1, 2]), json!([text_node(1, 0), text_node(2, 0)]));
+    doc["fonts"] = json!([{"family": "Example", "style": "Regular"}]);
+    doc["stories"] = json!([{
+        "text": "é\nb",
+        "paragraphs": [para(), para()],
+        "runs": [{"len": 2, "attrs": char_attrs()}, {"len": 2, "attrs": char_attrs()}],
+        "frames": [1, 2],
+    }]);
+    doc
+}
+
+#[test]
+fn text_that_does_not_hold_together_is_refused() {
+    assert_eq!(decode_json(&text_document()).unwrap().stories[0].text, "é\nb");
+    let story = StoryId(0);
+    let cases: [(fn(&mut Value), Error); 13] = [
+        (|d| d["stories"][0]["runs"][1]["len"] = json!(1), Error::RunLengths(story)),
+        (|d| d["stories"][0]["runs"][0]["len"] = json!(5), Error::RunLengths(story)),
+        (|d| d["stories"][0]["runs"] = json!([{"len": 1, "attrs": char_attrs()}, {"len": 3, "attrs": char_attrs()}]), Error::RunBoundary(story)),
+        (|d| d["stories"][0]["paragraphs"] = json!([para()]), Error::Paragraphs { story, expected: 2, found: 1 }),
+        (|d| d["stories"][0]["frames"] = json!([1, 2, 3]), Error::StoryFrame { story, node: NodeId(3) }),
+        (|d| d["stories"][0]["frames"] = json!([1, 2, 1]), Error::FrameListedTwice { story, node: NodeId(1) }),
+        (|d| d["stories"][0]["frames"] = json!([1]), Error::UnlistedFrame(NodeId(2))),
+        (|d| d["nodes"][1]["kind"]["story"] = json!(5), Error::MissingStory(StoryId(5))),
+        (|d| d["stories"][0]["runs"][0]["attrs"]["font"] = json!(3), Error::MissingFont(FontId(3))),
+        (|d| d["stories"][0]["runs"][0]["style"] = json!(0), Error::MissingCharStyle(CharStyleId(0))),
+        (|d| d["stories"][0]["paragraphs"][1]["style"] = json!(0), Error::MissingParaStyle(ParaStyleId(0))),
+        (
+            |d| d["stories"][0]["runs"][0]["attrs"]["fill"] = json!({"type": "solid", "colour": {"space": "gray", "components": [0]}, "swatch": 2}),
+            Error::MissingSwatch(SwatchId(2)),
+        ),
+        (|d| d["stories"][0]["runs"][0]["attrs"]["variations"] = json!({"wght": 1e39}), Error::NonFinite { node: None }),
+    ];
+    for (change, error) in cases {
+        let mut doc = text_document();
+        change(&mut doc);
+        assert_eq!(decode_json(&doc), Err(error));
+    }
+    let mut doc = text_document();
+    doc["stories"][0]["runs"][0]["attrs"]["features"] = json!({"kern1": 1});
+    assert!(matches!(decode_json(&doc), Err(Error::Json(_))), "an OpenType tag is four characters");
+}
+
+#[test]
+fn unknown_text_values_land_in_catch_alls() {
+    let mut doc = text_document();
+    doc["nodes"][0]["kind"] = json!({
+        "type": "text", "story": 0, "frame": {"type": "spiral", "turns": 3},
+        "vertical_align": "baseline_grid", "first_baseline": {"type": "em_box"},
+    });
+    let run = &mut doc["stories"][0]["runs"][0]["attrs"];
+    for (key, value) in [("leading", "proportional"), ("kerning", "contextual"), ("caps", "petite"), ("position", "ordinal")] {
+        run[key] = json!(value);
+    }
+    run["ruby"] = json!({"text": "e"});
+    let para = &mut doc["stories"][0]["paragraphs"][0]["attrs"];
+    para["align"] = json!("distributed");
+    para["direction"] = json!("ttb");
+    para["tabs"] = json!([{"position": 10, "align": "bar"}]);
+    let payload = decode_json(&doc).unwrap();
+
+    let NodeKind::Text(text) = &payload.nodes[0].kind else { panic!("node 1 is text") };
+    assert_eq!((&text.frame, text.vertical_align, text.first_baseline), (&Frame::Unknown, VerticalAlign::Unknown, FirstBaseline::Unknown));
+    let attrs = &payload.stories[0].runs[0].attrs;
+    assert_eq!((attrs.leading, attrs.kerning, attrs.caps, attrs.position), (Leading::Unknown, Kerning::Unknown, Caps::Unknown, Position::Unknown));
+    let para = &payload.stories[0].paragraphs[0].attrs;
+    assert_eq!((para.align, para.direction, para.tabs[0].align), (TextAlign::Unknown, Direction::Unknown, TabAlign::Unknown));
+    assert_eq!(decode(&encode(&payload).unwrap(), &Limits::DEFAULT).unwrap(), payload);
 }
 
 #[test]

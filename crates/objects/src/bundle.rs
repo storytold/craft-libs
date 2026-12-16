@@ -19,8 +19,9 @@ use serde_json::Value;
 use crate::error::Error;
 use crate::limits::{Limit, Limits};
 use crate::model::{
-    Asset, AssetId, Assets, BlendMode, Colour, Fallback, Font, Generator, Group, Image, Node, NodeId, NodeKind, Paint, Path, Payload, Profile,
-    Source, Swatch, SwatchId, VERSION, Version,
+    Asset, AssetId, Assets, BlendMode, CharAttrs, CharStyle, CharStyleId, Colour, Fallback, FirstBaseline, Font, FontId, Frame, Generator, Group,
+    Image, Leading, Node, NodeId, NodeKind, Paint, ParaAttrs, ParaStyle, ParaStyleId, Path, Payload, Profile, Source, Story, StoryId, Swatch,
+    SwatchId, Text, VERSION, Version,
 };
 use crate::wire::{is_default, is_false, is_one, is_true, one, yes};
 
@@ -39,7 +40,7 @@ const SPEC: Spec<'static> = Spec {
 /// Encode `payload` as a bundle. The same payload always gives the same bytes.
 ///
 /// The payload is checked as [`decode`] checks it (references, node ids, colour components,
-/// fallbacks), and every number must be finite, so what encodes also decodes; the decode limits
+/// fallbacks, stories and their frames), and every number must be finite, so what encodes also decodes; the decode limits
 /// are not applied.
 pub fn encode(payload: &Payload) -> Result<Vec<u8>, Error> {
     validate(payload)?;
@@ -61,6 +62,9 @@ pub fn encode(payload: &Payload) -> Result<Vec<u8>, Error> {
         profiles: &payload.profiles,
         swatches: &payload.swatches,
         fonts: &payload.fonts,
+        char_styles: &payload.char_styles,
+        para_styles: &payload.para_styles,
+        stories: &payload.stories,
         assets: payload.assets.iter().map(|(id, asset)| (id, AssetOut { mime: &asset.mime })).collect(),
         roots: payload.nodes.iter().map(|node| node.id).collect(),
         nodes,
@@ -77,8 +81,9 @@ pub fn encode(payload: &Payload) -> Result<Vec<u8>, Error> {
 ///
 /// A payload of a later minor version decodes: unknown fields are skipped, and unknown enum
 /// values and node kinds become their `Unknown` variants. Another major version, bytes that are
-/// not a craft-objects bundle, a payload over a limit, and a payload whose references do not
-/// resolve are refused.
+/// not a craft-objects bundle, a payload over a limit, a payload whose references do not resolve,
+/// a story whose runs, paragraphs or frames do not match its text and nodes, and a number too large
+/// for its type are refused.
 pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Payload, Error> {
     if !craft_document_bundle::starts_with_mimetype(bytes, SPEC) {
         return Err(Error::NotObjects);
@@ -99,8 +104,14 @@ pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Payload, Error> {
         Some(_) => return Err(Error::Json("nodes is not a list".into())),
     };
     within(Limit::Nodes, nodes.len(), limits.nodes)?;
+    let stories = match object.remove("stories") {
+        Some(Value::Array(stories)) => stories,
+        None => Vec::new(),
+        Some(_) => return Err(Error::Json("stories is not a list".into())),
+    };
     let header: DocumentIn = serde_json::from_value(document)?;
     within(Limit::Assets, header.assets.len(), limits.assets)?;
+    let stories = parse_stories(stories, limits)?;
     let table = parse_nodes(nodes, limits.anchors)?;
     let assets = collect_assets(header.assets, package.assets)?;
     let nodes = build_tree(table, &header.roots, limits.depth)?;
@@ -113,10 +124,14 @@ pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Payload, Error> {
         profiles: header.profiles,
         swatches: header.swatches,
         fonts: header.fonts,
+        char_styles: header.char_styles,
+        para_styles: header.para_styles,
+        stories,
         nodes,
         assets,
     };
     validate(&payload)?;
+    finite(&payload)?;
     Ok(payload)
 }
 
@@ -148,6 +163,12 @@ struct DocumentOut<'a> {
     swatches: &'a [Swatch],
     #[serde(skip_serializing_if = "none_in")]
     fonts: &'a [Font],
+    #[serde(skip_serializing_if = "none_in")]
+    char_styles: &'a [CharStyle],
+    #[serde(skip_serializing_if = "none_in")]
+    para_styles: &'a [ParaStyle],
+    #[serde(skip_serializing_if = "none_in")]
+    stories: &'a [Story],
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     assets: BTreeMap<AssetId, AssetOut<'a>>,
     roots: Vec<NodeId>,
@@ -190,6 +211,7 @@ impl<'a> NodeOut<'a> {
             NodeKind::Group(g) => KindOut::Group { children: ids(&g.children), clip: g.clip, isolate: g.isolate, knockout: g.knockout },
             NodeKind::Path(path) => KindOut::Path(path),
             NodeKind::Image(image) => KindOut::Image(image),
+            NodeKind::Text(text) => KindOut::Text(text),
             NodeKind::Unknown { kind } => KindOut::Unknown { kind },
         };
         Self {
@@ -231,6 +253,7 @@ enum KindOut<'a> {
     },
     Path(&'a Path),
     Image(&'a Image),
+    Text(&'a Text),
     Unknown {
         kind: &'a str,
     },
@@ -251,6 +274,10 @@ struct DocumentIn {
     swatches: Vec<Swatch>,
     #[serde(default)]
     fonts: Vec<Font>,
+    #[serde(default)]
+    char_styles: Vec<CharStyle>,
+    #[serde(default)]
+    para_styles: Vec<ParaStyle>,
     #[serde(default)]
     assets: BTreeMap<AssetId, AssetIn>,
     #[serde(default)]
@@ -308,6 +335,7 @@ enum KindIn {
     Group(GroupIn),
     Path(Path),
     Image(Image),
+    Text(Text),
     Unknown(String),
 }
 
@@ -333,6 +361,7 @@ impl Entry {
             "group" => KindIn::Group(serde_json::from_value(kind)?),
             "path" => KindIn::Path(serde_json::from_value(kind)?),
             "image" => KindIn::Image(serde_json::from_value(kind)?),
+            "text" => KindIn::Text(serde_json::from_value(kind)?),
             "unknown" => KindIn::Unknown(kind.get("kind").and_then(Value::as_str).unwrap_or("unknown").to_owned()),
             _ => KindIn::Unknown(name),
         };
@@ -351,6 +380,8 @@ impl Entry {
         let subpaths = match &self.kind {
             KindIn::Path(path) => path.subpaths.as_slice(),
             KindIn::Image(Image { clip: Some(clip), .. }) => clip.subpaths.as_slice(),
+            KindIn::Text(Text { frame: Frame::Area { path }, .. }) => path.as_slice(),
+            KindIn::Text(Text { frame: Frame::OnPath { path, .. }, .. }) => std::slice::from_ref(path),
             _ => &[],
         };
         subpaths.iter().map(|s| s.anchors.len()).sum()
@@ -379,6 +410,7 @@ impl Entry {
             }),
             KindIn::Path(path) => NodeKind::Path(path),
             KindIn::Image(image) => NodeKind::Image(image),
+            KindIn::Text(text) => NodeKind::Text(text),
             KindIn::Unknown(kind) => NodeKind::Unknown { kind },
         };
         let fallback = match self.fallback {
@@ -412,6 +444,23 @@ fn parse_nodes(nodes: Vec<Value>, max_anchors: usize) -> Result<Vec<Entry>, Erro
         table.push(entry);
     }
     Ok(table)
+}
+
+/// Parse the stories one at a time, refusing them once their text bytes pass
+/// [`Limits::text_bytes`] or their runs and paragraphs pass [`Limits::runs`]. Each story's counts
+/// are read from its JSON before the story is built.
+fn parse_stories(stories: Vec<Value>, limits: &Limits) -> Result<Vec<Story>, Error> {
+    let (mut text_bytes, mut runs) = (0usize, 0usize);
+    let mut parsed = Vec::with_capacity(stories.len());
+    for value in stories {
+        let len = |key: &str| value.get(key).and_then(Value::as_array).map_or(0, Vec::len);
+        text_bytes = text_bytes.saturating_add(value.get("text").and_then(Value::as_str).map_or(0, str::len));
+        runs = runs.saturating_add(len("runs")).saturating_add(len("paragraphs"));
+        within(Limit::TextBytes, text_bytes, limits.text_bytes)?;
+        within(Limit::Runs, runs, limits.runs)?;
+        parsed.push(serde_json::from_value(value)?);
+    }
+    Ok(parsed)
 }
 
 fn collect_assets(declared: BTreeMap<AssetId, AssetIn>, read: Vec<(String, Vec<u8>)>) -> Result<Assets, Error> {
@@ -488,7 +537,8 @@ fn walk<'a>(roots: &'a [Node], mut visit: impl FnMut(&'a Node, bool) -> Result<(
 }
 
 /// Check the references and rules that serde cannot: ids resolve, node ids are unique, colours
-/// have their space's component count, and fallback nodes have no fallback.
+/// have their space's component count, fallback nodes have no fallback, stories' runs and
+/// paragraphs match their text, and stories and text nodes list each other.
 fn validate(payload: &Payload) -> Result<(), Error> {
     let refs = Refs(payload);
     for profile in &payload.profiles {
@@ -499,7 +549,14 @@ fn validate(payload: &Payload) -> Result<(), Error> {
     for swatch in &payload.swatches {
         refs.paint(&swatch.paint)?;
     }
+    for style in &payload.char_styles {
+        refs.char_attrs(&style.attrs)?;
+    }
+    for (i, story) in payload.stories.iter().enumerate() {
+        check_story(table_id(i), story, &refs)?;
+    }
     let mut ids = HashSet::new();
+    let mut texts = Vec::new();
     walk(&payload.nodes, |node, in_fallback| {
         if !ids.insert(node.id) {
             return Err(Error::DuplicateNode(node.id));
@@ -515,10 +572,68 @@ fn validate(payload: &Payload) -> Result<(), Error> {
                 path.strokes.iter().try_for_each(|stroke| refs.paint(&stroke.paint))?;
             }
             NodeKind::Image(image) => refs.asset(image.asset)?,
+            NodeKind::Text(text) => {
+                refs.story(text.story)?;
+                texts.push((node.id, text.story));
+            }
             NodeKind::Group(_) | NodeKind::Unknown { .. } => {}
         }
         Ok(())
-    })
+    })?;
+    check_frames(&payload.stories, &texts)
+}
+
+fn table_id(index: usize) -> u32 {
+    u32::try_from(index).unwrap_or(u32::MAX)
+}
+
+/// Runs cover the text and end on character boundaries, there is one paragraph per line, and
+/// every attribute's references resolve.
+fn check_story(id: u32, story: &Story, refs: &Refs<'_>) -> Result<(), Error> {
+    let id = StoryId(id);
+    let mut end = 0usize;
+    for run in &story.runs {
+        end = end.saturating_add(run.len);
+        if end > story.text.len() {
+            return Err(Error::RunLengths(id));
+        }
+        if !story.text.is_char_boundary(end) {
+            return Err(Error::RunBoundary(id));
+        }
+        refs.char_style(run.style)?;
+        refs.char_attrs(&run.attrs)?;
+    }
+    if end != story.text.len() {
+        return Err(Error::RunLengths(id));
+    }
+    let expected = story.text.bytes().filter(|b| *b == b'\n').count() + 1;
+    if story.paragraphs.len() != expected {
+        return Err(Error::Paragraphs { story: id, expected, found: story.paragraphs.len() });
+    }
+    story.paragraphs.iter().try_for_each(|p| refs.para_style(p.style))
+}
+
+/// Every frame a story lists is a text node naming that story, listed once, and every text node
+/// (`texts`, in walk order) is listed.
+fn check_frames(stories: &[Story], texts: &[(NodeId, StoryId)]) -> Result<(), Error> {
+    let mut listed: HashMap<NodeId, (StoryId, bool)> = texts.iter().map(|(node, story)| (*node, (*story, false))).collect();
+    for (i, story) in stories.iter().enumerate() {
+        let id = StoryId(table_id(i));
+        for node in &story.frames {
+            match listed.get_mut(node) {
+                Some((named, seen)) if *named == id => {
+                    if std::mem::replace(seen, true) {
+                        return Err(Error::FrameListedTwice { story: id, node: *node });
+                    }
+                }
+                _ => return Err(Error::StoryFrame { story: id, node: *node }),
+            }
+        }
+    }
+    match texts.iter().find(|(node, _)| listed.get(node).is_some_and(|(_, seen)| !seen)) {
+        Some((node, _)) => Err(Error::UnlistedFrame(*node)),
+        None => Ok(()),
+    }
 }
 
 /// Refuse infinite and NaN numbers, which serde_json would write as `null`.
@@ -526,7 +641,13 @@ fn finite(payload: &Payload) -> Result<(), Error> {
     let header = payload.page.is_none_or(Size::is_finite)
         && payload.bounds.is_none_or(|b| b.is_finite())
         && payload.swatches.iter().all(|s| paint_finite(&s.paint))
-        && payload.fonts.iter().all(|f| f.weight.is_finite() && f.width.is_finite());
+        && payload.fonts.iter().all(|f| f.weight.is_finite() && f.width.is_finite())
+        && payload.char_styles.iter().all(|s| char_attrs_finite(&s.attrs))
+        && payload.para_styles.iter().all(|s| para_attrs_finite(&s.attrs))
+        && payload
+            .stories
+            .iter()
+            .all(|s| s.runs.iter().all(|r| char_attrs_finite(&r.attrs)) && s.paragraphs.iter().all(|p| para_attrs_finite(&p.attrs)));
     if !header {
         return Err(Error::NonFinite { node: None });
     }
@@ -547,6 +668,7 @@ fn node_finite(node: &Node) -> bool {
                 })
         }
         NodeKind::Image(image) => image.clip.as_ref().is_none_or(|clip| subpaths_finite(&clip.subpaths)),
+        NodeKind::Text(text) => text_finite(text),
         NodeKind::Group(_) | NodeKind::Unknown { .. } => true,
     };
     let fallback = match &node.fallback {
@@ -554,6 +676,38 @@ fn node_finite(node: &Node) -> bool {
         _ => true,
     };
     own && fallback && node.opacity.is_finite() && node.transform.is_none_or(|t| t.is_finite())
+}
+
+fn text_finite(text: &Text) -> bool {
+    let frame = match &text.frame {
+        Frame::Point { origin } => origin.is_finite(),
+        Frame::Area { path } => subpaths_finite(path),
+        Frame::OnPath { path, start, end } => subpaths_finite(std::slice::from_ref(path)) && start.is_finite() && end.is_finite(),
+        Frame::Unknown => true,
+    };
+    let i = &text.insets;
+    let baseline = match text.first_baseline {
+        FirstBaseline::Fixed { offset } => offset.is_finite(),
+        _ => true,
+    };
+    frame && baseline && text.gutter.is_finite() && [i.top, i.right, i.bottom, i.left].iter().all(|v| v.is_finite())
+}
+
+fn char_attrs_finite(a: &CharAttrs) -> bool {
+    let leading = match a.leading {
+        Leading::Points(pt) => pt.is_finite(),
+        Leading::Auto | Leading::Unknown => true,
+    };
+    leading
+        && [a.size, a.tracking, a.baseline_shift, a.horizontal_scale, a.vertical_scale, a.stroke_width].iter().all(|v| v.is_finite())
+        && paint_finite(&a.fill)
+        && paint_finite(&a.stroke)
+        && a.variations.values().all(|v| v.is_finite())
+}
+
+fn para_attrs_finite(a: &ParaAttrs) -> bool {
+    [a.first_indent, a.start_indent, a.end_indent, a.space_before, a.space_after].iter().all(|v| v.is_finite())
+        && a.tabs.iter().all(|t| t.position.is_finite())
 }
 
 fn subpaths_finite(subpaths: &[craft_geom::SubPath]) -> bool {
@@ -589,6 +743,34 @@ impl Refs<'_> {
             Some(id) if !in_table(id.0, self.0.swatches.len()) => Err(Error::MissingSwatch(id)),
             _ => Ok(()),
         }
+    }
+
+    fn font(&self, id: FontId) -> Result<(), Error> {
+        if in_table(id.0, self.0.fonts.len()) { Ok(()) } else { Err(Error::MissingFont(id)) }
+    }
+
+    fn story(&self, id: StoryId) -> Result<(), Error> {
+        if in_table(id.0, self.0.stories.len()) { Ok(()) } else { Err(Error::MissingStory(id)) }
+    }
+
+    fn char_style(&self, id: Option<CharStyleId>) -> Result<(), Error> {
+        match id {
+            Some(id) if !in_table(id.0, self.0.char_styles.len()) => Err(Error::MissingCharStyle(id)),
+            _ => Ok(()),
+        }
+    }
+
+    fn para_style(&self, id: Option<ParaStyleId>) -> Result<(), Error> {
+        match id {
+            Some(id) if !in_table(id.0, self.0.para_styles.len()) => Err(Error::MissingParaStyle(id)),
+            _ => Ok(()),
+        }
+    }
+
+    fn char_attrs(&self, attrs: &CharAttrs) -> Result<(), Error> {
+        self.font(attrs.font)?;
+        self.paint(&attrs.fill)?;
+        self.paint(&attrs.stroke)
     }
 
     fn colour(&self, colour: &Colour) -> Result<(), Error> {

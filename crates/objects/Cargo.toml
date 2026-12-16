@@ -1,6 +1,6 @@
 [package]
 name = "craft-objects"
-description = "The craft-objects clipboard payload: vector objects, images and their resources, copied from one Craft app and pasted into another."
+description = "The craft-objects clipboard payload: vector objects, text, images and their resources, copied from one Craft app and pasted into another."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

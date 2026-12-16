@@ -1,0 +1,490 @@
+//! Editable text: stories, the text nodes that show them, and character and paragraph attributes.
+//!
+//! A [`Story`] holds the text and its formatting; one or more [`Text`] nodes, its frames, show it.
+//! Text flows from one frame into the next in the order of [`Story::frames`]. Every run and
+//! paragraph carries its attributes in full, so a reader without style chains still gets the look;
+//! a style id is a hint for linking the text to a named style on paste.
+
+use std::collections::BTreeMap;
+use std::num::NonZeroU32;
+
+use craft_geom::SubPath;
+use kurbo::Point;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use super::{CharStyleId, Colour, ColourSpace, FontId, NodeId, Paint, ParaStyleId, Solid, StoryId};
+use crate::wire::{is_default, is_zero, point};
+
+/// A run of text and the frames that show it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Story {
+    /// The text, UTF-8. Paragraphs are separated by `\n`; the last paragraph has no separator.
+    pub text: String,
+    /// One entry per paragraph, so one more than the number of `\n` in [`Story::text`].
+    pub paragraphs: Vec<Paragraph>,
+    /// The character formatting, in text order. The runs cover the whole text, separators
+    /// included, and each ends on a character boundary.
+    pub runs: Vec<Run>,
+    /// The text nodes that show the story, in thread order. Each names this story, and each text
+    /// node is listed in its story's frames exactly once.
+    pub frames: Vec<NodeId>,
+}
+
+/// The formatting of one paragraph.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Paragraph {
+    /// The paragraph style the attributes came from, a hint for linking it on paste.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<ParaStyleId>,
+    /// The paragraph's attributes, every one resolved.
+    pub attrs: ParaAttrs,
+}
+
+/// A stretch of text with one set of character attributes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Run {
+    /// The run's length in UTF-8 bytes.
+    pub len: usize,
+    /// The character style the attributes came from, a hint for linking it on paste.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<CharStyleId>,
+    /// The run's attributes, every one resolved.
+    pub attrs: CharAttrs,
+}
+
+/// A named character style with every attribute resolved. On paste, a style of the same name in
+/// the destination wins.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CharStyle {
+    /// The style's name.
+    pub name: String,
+    /// The attributes the style gives.
+    pub attrs: CharAttrs,
+}
+
+/// A named paragraph style with every attribute resolved. On paste, a style of the same name in
+/// the destination wins.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ParaStyle {
+    /// The style's name.
+    pub name: String,
+    /// The attributes the style gives.
+    pub attrs: ParaAttrs,
+}
+
+/// A text node: one frame of a story. The node's transform places the frame.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Text {
+    /// The story the frame shows.
+    pub story: StoryId,
+    /// Where the text goes.
+    pub frame: Frame,
+    /// How many columns an area frame has.
+    #[serde(default = "one_column", skip_serializing_if = "is_one_column")]
+    pub columns: NonZeroU32,
+    /// The space between columns in points.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub gutter: f64,
+    /// The space between an area frame's edges and its text.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub insets: Insets,
+    /// Where the lines sit in an area frame.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub vertical_align: VerticalAlign,
+    /// Where an area frame's first baseline sits.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub first_baseline: FirstBaseline,
+}
+
+impl Text {
+    /// A frame of `story` with one column, no gutter or insets, top alignment and the first
+    /// baseline at the ascent.
+    pub fn new(story: StoryId, frame: Frame) -> Self {
+        Self {
+            story,
+            frame,
+            columns: one_column(),
+            gutter: 0.0,
+            insets: Insets::default(),
+            vertical_align: VerticalAlign::Top,
+            first_baseline: FirstBaseline::Ascent,
+        }
+    }
+}
+
+fn one_column() -> NonZeroU32 {
+    NonZeroU32::MIN
+}
+
+fn is_one_column(v: &NonZeroU32) -> bool {
+    *v == NonZeroU32::MIN
+}
+
+/// The shape text is set in. Columns, gutter, insets, vertical alignment and first baseline apply
+/// to area frames only.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Frame {
+    /// Point text: lines start at `origin`, the first line's baseline, and grow from it.
+    Point {
+        /// The first line's baseline origin.
+        #[serde(with = "point")]
+        origin: Point,
+    },
+    /// Area text: the text wraps inside the shape.
+    Area {
+        /// The shape's subpaths, in craft-geom's wire form.
+        path: Vec<SubPath>,
+    },
+    /// Text along a path, from `start` to `end`.
+    OnPath {
+        /// The path the baseline follows.
+        path: SubPath,
+        /// Where the text starts, as a fraction of the path's length, 0 to 1.
+        start: f64,
+        /// Where the text ends, as a fraction of the path's length, 0 to 1.
+        end: f64,
+    },
+    /// A frame a later minor version added; readers use the node's fallback.
+    #[serde(other)]
+    Unknown,
+}
+
+/// The space between an area frame's edges and its text, in points.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Insets {
+    /// At the top.
+    pub top: f64,
+    /// At the right.
+    pub right: f64,
+    /// At the bottom.
+    pub bottom: f64,
+    /// At the left.
+    pub left: f64,
+}
+
+/// Where the lines sit in an area frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerticalAlign {
+    /// At the top.
+    #[default]
+    Top,
+    /// Centred.
+    Centre,
+    /// At the bottom.
+    Bottom,
+    /// Spread to fill the frame's height.
+    Justify,
+    /// An alignment a later minor version added; readers use [`VerticalAlign::Top`].
+    #[serde(other)]
+    Unknown,
+}
+
+/// Where an area frame's first baseline sits below the top inset.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum FirstBaseline {
+    /// The font's ascent below the top.
+    #[default]
+    Ascent,
+    /// The font's cap height below the top.
+    CapHeight,
+    /// The font's x-height below the top.
+    XHeight,
+    /// The line's leading below the top.
+    Leading,
+    /// A fixed distance below the top.
+    Fixed {
+        /// The distance in points.
+        offset: f64,
+    },
+    /// A rule a later minor version added; readers use [`FirstBaseline::Ascent`].
+    #[serde(other)]
+    Unknown,
+}
+
+/// Character attributes, every one resolved.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CharAttrs {
+    /// The face, an index into [`crate::Payload::fonts`].
+    pub font: FontId,
+    /// The size in points.
+    pub size: f64,
+    /// The distance between baselines.
+    pub leading: Leading,
+    /// Extra space between characters, in 1/1000 em.
+    pub tracking: f64,
+    /// How pairs of characters are kerned.
+    pub kerning: Kerning,
+    /// How far the baseline is raised, in points.
+    pub baseline_shift: f64,
+    /// Horizontal scale; 1 is 100 %.
+    pub horizontal_scale: f64,
+    /// Vertical scale; 1 is 100 %.
+    pub vertical_scale: f64,
+    /// How the glyphs are filled.
+    pub fill: Paint,
+    /// How the glyph outlines are stroked.
+    pub stroke: Paint,
+    /// The glyph stroke's width in points.
+    pub stroke_width: f64,
+    /// Underlined.
+    pub underline: bool,
+    /// Struck through.
+    pub strikethrough: bool,
+    /// Capitals.
+    pub caps: Caps,
+    /// Superscript or subscript.
+    pub position: Position,
+    /// OpenType features and their values (1 on, 0 off, or an alternate's number).
+    pub features: BTreeMap<Tag, u32>,
+    /// Font variation axes and their values.
+    pub variations: BTreeMap<Tag, f32>,
+    /// The language as a BCP 47 tag, such as `en-GB`; empty when the text has none.
+    pub language: String,
+}
+
+impl CharAttrs {
+    /// `font` at `size` points: auto leading, metrics kerning, black fill, no stroke, no tracking,
+    /// shift or scaling, no decorations, features or variations, and no language.
+    pub fn new(font: FontId, size: f64) -> Self {
+        let black = Colour { space: ColourSpace::Rgb, components: vec![0.0, 0.0, 0.0], profile: None, spot: None };
+        Self {
+            font,
+            size,
+            leading: Leading::Auto,
+            tracking: 0.0,
+            kerning: Kerning::Metrics,
+            baseline_shift: 0.0,
+            horizontal_scale: 1.0,
+            vertical_scale: 1.0,
+            fill: Paint::Solid(Solid { colour: black, opacity: 1.0, swatch: None, tint: None }),
+            stroke: Paint::None,
+            stroke_width: 0.0,
+            underline: false,
+            strikethrough: false,
+            caps: Caps::Normal,
+            position: Position::Normal,
+            features: BTreeMap::new(),
+            variations: BTreeMap::new(),
+            language: String::new(),
+        }
+    }
+}
+
+/// The distance between baselines. Written as a number of points or the string `auto`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Leading {
+    /// The font's own line spacing for the size.
+    #[default]
+    Auto,
+    /// A distance in points.
+    Points(f64),
+    /// A leading a later minor version added; readers use [`Leading::Auto`]. Written as `unknown`.
+    Unknown,
+}
+
+impl Serialize for Leading {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Auto => s.serialize_str("auto"),
+            Self::Points(pt) => s.serialize_f64(*pt),
+            Self::Unknown => s.serialize_str("unknown"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Leading {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Wire {
+            Points(f64),
+            Name(String),
+        }
+        Ok(match Wire::deserialize(d)? {
+            Wire::Points(pt) => Self::Points(pt),
+            Wire::Name(name) if name == "auto" => Self::Auto,
+            Wire::Name(_) => Self::Unknown,
+        })
+    }
+}
+
+/// How pairs of characters are kerned.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kerning {
+    /// The font's kerning pairs.
+    #[default]
+    Metrics,
+    /// Spacing computed from the glyph shapes.
+    Optical,
+    /// No kerning.
+    None,
+    /// A method a later minor version added; readers use [`Kerning::Metrics`].
+    #[serde(other)]
+    Unknown,
+}
+
+/// Capitals.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Caps {
+    /// The text as typed.
+    #[default]
+    Normal,
+    /// Lowercase letters as small capitals.
+    Small,
+    /// Every letter as a capital.
+    All,
+    /// A setting a later minor version added; readers use [`Caps::Normal`].
+    #[serde(other)]
+    Unknown,
+}
+
+/// Superscript or subscript.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Position {
+    /// On the baseline.
+    #[default]
+    Normal,
+    /// Raised and smaller.
+    Superscript,
+    /// Lowered and smaller.
+    Subscript,
+    /// A position a later minor version added; readers use [`Position::Normal`].
+    #[serde(other)]
+    Unknown,
+}
+
+/// A four-character OpenType tag, such as `liga` or `wght`: four ASCII characters from space to `~`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Tag([u8; 4]);
+
+impl Tag {
+    /// The tag spelled `tag`, or `None` when it is not four printable ASCII characters.
+    pub fn new(tag: &str) -> Option<Self> {
+        let bytes: [u8; 4] = tag.as_bytes().try_into().ok()?;
+        bytes.iter().all(|b| (0x20..=0x7e).contains(b)).then_some(Self(bytes))
+    }
+
+    /// The tag as a string.
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.0).unwrap_or_default()
+    }
+}
+
+impl std::fmt::Display for Tag {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Serialize for Tag {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for Tag {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let tag = String::deserialize(d)?;
+        Self::new(&tag).ok_or_else(|| serde::de::Error::custom(format!("{tag:?} is not a four-character OpenType tag")))
+    }
+}
+
+/// Paragraph attributes, every one resolved.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ParaAttrs {
+    /// How lines are aligned.
+    pub align: TextAlign,
+    /// The first line's indent from the start indent, in points.
+    pub first_indent: f64,
+    /// The indent at the start side (left in left-to-right text), in points.
+    pub start_indent: f64,
+    /// The indent at the end side, in points.
+    pub end_indent: f64,
+    /// The space above the paragraph, in points.
+    pub space_before: f64,
+    /// The space below the paragraph, in points.
+    pub space_after: f64,
+    /// The tab stops, in position order.
+    pub tabs: Vec<TabStop>,
+    /// The writing direction.
+    pub direction: Direction,
+    /// Whether words are hyphenated.
+    pub hyphenation: bool,
+}
+
+/// How a paragraph's lines are aligned. Start and end follow the paragraph's direction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextAlign {
+    /// At the start.
+    #[default]
+    Start,
+    /// Centred.
+    Centre,
+    /// At the end.
+    End,
+    /// Justified, with the last line at the start.
+    JustifyStart,
+    /// Justified, with the last line centred.
+    JustifyCentre,
+    /// Justified, with the last line at the end.
+    JustifyEnd,
+    /// Justified, the last line too.
+    JustifyAll,
+    /// An alignment a later minor version added; readers use [`TextAlign::Start`].
+    #[serde(other)]
+    Unknown,
+}
+
+/// A tab stop.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TabStop {
+    /// The position from the start indent, in points.
+    pub position: f64,
+    /// How the text after the tab aligns to the stop.
+    pub align: TabAlign,
+    /// The characters repeated to fill the space before the stop, such as `.`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leader: Option<String>,
+    /// The character a decimal tab aligns on, when it is not the language's decimal separator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decimal: Option<char>,
+}
+
+/// How the text after a tab aligns to its stop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabAlign {
+    /// The text starts at the stop.
+    #[default]
+    Start,
+    /// The text is centred on the stop.
+    Centre,
+    /// The text ends at the stop.
+    End,
+    /// The text's decimal character sits at the stop.
+    Decimal,
+    /// An alignment a later minor version added; readers use [`TabAlign::Start`].
+    #[serde(other)]
+    Unknown,
+}
+
+/// The writing direction of a paragraph.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Direction {
+    /// Left to right.
+    #[default]
+    Ltr,
+    /// Right to left.
+    Rtl,
+    /// A direction a later minor version added; readers use [`Direction::Ltr`].
+    #[serde(other)]
+    Unknown,
+}

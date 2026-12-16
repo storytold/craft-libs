@@ -9,9 +9,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A crate for the `application/x-craft-objects-v1` payload: groups (with clip, isolate and knockout), paths with
   ordered fills and strokes, images with their bytes embedded, RGB, CMYK, gray, Lab and spot colours with profiles,
   solid and gradient paints, swatches and fonts by value, and a fallback of simpler nodes or a rendered PNG per node.
+- Editable text: stories of UTF-8 text with runs and paragraphs that carry every character and paragraph attribute
+  resolved, text nodes as point, area (with columns, gutter, insets, vertical alignment and first baseline) and on-path
+  frames, stories threaded through several frames, and character and paragraph styles by value.
 - `bundle::encode` writes a deterministic ZIP bundle through craft-document-bundle with each distinct asset once;
-  `bundle::decode` reads one within `Limits` (nodes, nesting depth, anchors, assets and the bundle's size limits) and
-  refuses unresolved references, duplicate node ids and colours with the wrong component count.
+  `bundle::decode` reads one within `Limits` (nodes, nesting depth, anchors, assets, text bytes, text runs and
+  paragraphs, and the bundle's size limits) and refuses unresolved references, duplicate node ids, colours with the
+  wrong component count, and stories whose runs, paragraphs or frames do not match their text and nodes.
 - A later minor version decodes: unknown fields are skipped, and unknown node kinds and enum values land in their
   `Unknown` variants. `Report` lists the features a paste dropped.
 - `fixtures` has sample payloads, and `fixtures/v1.0-sample.craftobjects` is the version 1.0 sample a test decodes.
