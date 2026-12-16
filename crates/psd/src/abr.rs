@@ -698,14 +698,13 @@ pub fn write_v6_folders(
         let n = id.len().min(255);
         e.push(n as u8);
         e.extend_from_slice(&id[..n]);
-        let mut body = Vec::new();
-        write_sample_body(&mut body, s, rle)?;
-        if subversion == 1 {
-            e.extend([0u8; 10]);
-            e.extend_from_slice(&body);
-        } else {
-            e.extend(tip_list_header(s, body.len()));
-            e.extend_from_slice(&body);
+        let header = e.len();
+        e.extend(std::iter::repeat_n(0u8, if subversion == 1 { 10 } else { 264 }));
+        let body = e.len();
+        write_sample_body(&mut e, s, rle)?;
+        if subversion == 2 {
+            let list = tip_list_header(s, e.len() - body);
+            e[header..body].copy_from_slice(&list);
             // The absent user and sheet mask arrays.
             e.extend([0u8; 8]);
         }
