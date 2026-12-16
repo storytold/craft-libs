@@ -219,12 +219,25 @@ pub struct ValueLineInfo<'a> {
     pub name: Option<&'a str>,
     /// The line's automation key.
     pub key: &'a str,
+    /// The time one key's glyph may cover, in seconds: zoomed out past it the line shows without its keys. `None`
+    /// shows the keys at every zoom.
+    pub key_cover: Option<f32>,
 }
 
 impl<'a> ValueLineInfo<'a> {
+    /// The time one key's glyph may cover, in seconds, unless the host says otherwise.
+    pub const KEY_COVER: f32 = 1.0;
+
     /// A line through `points` with `keys`, automation key `key`.
     pub const fn new(points: &'a [(Tick, f32)], keys: &'a [ValueKey], key: &'a str) -> Self {
-        ValueLineInfo { points, keys, name: None, key }
+        ValueLineInfo { points, keys, name: None, key, key_cover: Some(Self::KEY_COVER) }
+    }
+
+    /// Zoomed out until one key's glyph covers more than `seconds` of time the line shows without its keys; `None`
+    /// shows them at every zoom.
+    pub const fn keys_hide_past(mut self, seconds: Option<f32>) -> Self {
+        self.key_cover = seconds;
+        self
     }
 
     /// The line's accessible name.
