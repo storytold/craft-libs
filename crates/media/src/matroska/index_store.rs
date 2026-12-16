@@ -64,6 +64,10 @@ use crate::source::ByteSource;
 /// [`ByteSource::content_version`]. A source without a content version (an in-memory buffer) does
 /// not use the store, and an edit that changes none of these is not seen. Two files that have all
 /// of these in common are one file to the store.
+///
+/// The content version of a file on disk is local to its machine (a device and inode number, a
+/// path): a store kept for several machines keeps the indexes of each apart (a directory or a key
+/// prefix for each).
 pub trait IndexStore: Send + Sync {
     /// The index saved under `key`, when there is one.
     fn load(&self, key: &str) -> Option<Vec<u8>>;
