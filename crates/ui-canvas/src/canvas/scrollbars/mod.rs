@@ -638,6 +638,9 @@ impl<'a> CanvasScrollbars<'a> {
 impl Component for CanvasScrollbars<'_> {
     const ROLE: Role = Role::GROUP;
     const KEYS: KeyUse = KeyUse::CANVAS;
+    // The binding is the canvas's view, as the navigator's is: the bars are not a value control that takes the wheel
+    // over the whole canvas once pressed, so the wheel keeps reaching the canvas under them.
+    const BINDS_VIEW: bool = true;
     type Style = ScrollbarsStyle;
     type Output = CanvasScrollbarsOutput;
 

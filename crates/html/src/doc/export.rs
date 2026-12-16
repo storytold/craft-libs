@@ -140,11 +140,34 @@ fn fmt_tags(f: &Fmt) -> (String, Vec<&'static str>) {
     if f.code {
         tag("<code>", "</code>");
     }
+    // A highlight goes out as the `<mark>` that means one: HTML has no highlight of its own, and
+    // `<mark>` is what a highlight comes back as. Another colour needs its own background, since
+    // `<mark>` paints yellow, and `Highlight::None` is no highlight.
+    let mark = match f.highlight {
+        Some(craft_wordmodel::props::Highlight::Yellow) => Some("<mark>".to_string()),
+        Some(h) => h.rgb().map(|c| format!(r#"<mark style="background-color:#{}">"#, c.hex())),
+        None => None,
+    };
+    // Character shading paints under a highlight, so with both it goes on a span outside the
+    // `<mark>`: an inner background would paint over the highlight, and import would take it for
+    // the mark's own colour. The rest of the run's style goes inside the `<mark>`, since a
+    // browser's default `<mark>` style sets the text colour, which would override a `color`
+    // inherited from outside.
+    if let (Some(_), Some(c)) = (&mark, f.background) {
+        open.push_str(&format!("<span style=\"background-color:#{}\">", c.hex()));
+        close.push("</span>");
+    }
+    if let Some(m) = &mark {
+        open.push_str(m);
+        close.push("</mark>");
+    }
     let mut css = Vec::new();
     if let Some(c) = f.color {
         css.push(format!("color:#{}", c.hex()));
     }
-    if let Some(c) = f.background {
+    if mark.is_none()
+        && let Some(c) = f.background
+    {
         css.push(format!("background-color:#{}", c.hex()));
     }
     if let Some(s) = f.size {
@@ -595,7 +618,8 @@ fn close_list(stack: &mut Vec<(bool, u32, bool)>, out: &mut String) {
 
 /// A complete HTML document.
 pub fn export(doc: &Document) -> String {
-    let flow = model::from_doc_with(doc, model::FlowOpts { paras: true, lists: true, numbered_headings: true, ..Default::default() });
+    let flow =
+        model::from_doc_with(doc, model::FlowOpts { paras: true, highlights: true, lists: true, numbered_headings: true, ..Default::default() });
     export_flow(&flow, doc.styles.default_chr.lang.as_deref().unwrap_or("en"))
 }
 
@@ -605,7 +629,7 @@ pub fn export(doc: &Document) -> String {
 pub fn export_fragment(doc: &Document) -> String {
     let flow = model::from_doc_with(
         doc,
-        model::FlowOpts { paras: true, cell_paragraph_margins: true, lists: true, numbered_headings: true, ..Default::default() },
+        model::FlowOpts { paras: true, highlights: true, cell_paragraph_margins: true, lists: true, numbered_headings: true, ..Default::default() },
     );
     let mut out = String::from("<meta charset=\"utf-8\">");
     blocks_html(&flow.blocks, &mut out, 0, true);

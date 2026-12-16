@@ -5,6 +5,7 @@ use crate::isobmff::codec::{CodecConfig, SampleEntry, parse_sample_entry};
 use crate::isobmff::error::{Error, Result, invalid};
 use crate::source::ByteSource;
 use std::collections::HashMap;
+use std::ops::Range;
 
 /// Hard cap on the sample count of the whole file, all tracks and fragments (after PCM chunk merging).
 const MAX_SAMPLES: usize = 1 << 26;
@@ -109,6 +110,10 @@ pub struct SampleGroup {
     /// Raw description entries from `sgpd`.
     pub descriptions: Vec<Vec<u8>>,
 }
+
+/// Seconds from 1904-01-01, where the creation times of ISO BMFF and QuickTime files count from, to
+/// 1970-01-01, where Unix time does.
+pub const SECONDS_FROM_1904_TO_1970: u64 = 2_082_844_800;
 
 /// A demuxed track.
 #[derive(Clone, Debug, PartialEq)]
@@ -410,6 +415,61 @@ impl Mp4File {
         }
         Ok(out)
     }
+    /// When the movie was created (`mvhd`, read from `src`), in seconds since 1904-01-01 00:00 UTC
+    /// ([`SECONDS_FROM_1904_TO_1970`] earlier than Unix time); `None` when the file leaves it 0.
+    /// Some cameras store local time here. [`Mp4File::read_track_creation_time`] has the time of
+    /// each track.
+    pub fn read_creation_time<S: ByteSource + ?Sized>(&self, src: &S) -> Result<Option<u64>> {
+        for b in boxes_at(src, self.moov_payload(src)?) {
+            let (kind, payload) = b?;
+            if kind == b"mvhd" {
+                return Ok(read_header_start(src, payload, "mvhd")?.0);
+            }
+        }
+        Ok(None)
+    }
+    /// When the media of the track with the ID `track_id` ([`Track::id`]) was created (`mdhd`, else
+    /// the track's own time in `tkhd`, read from `src`), counted like
+    /// [`Mp4File::read_creation_time`]. `None` when the file leaves both 0 or has no such track; the
+    /// first track counts when several share the ID.
+    pub fn read_track_creation_time<S: ByteSource + ?Sized>(&self, src: &S, track_id: u32) -> Result<Option<u64>> {
+        for b in boxes_at(src, self.moov_payload(src)?) {
+            let (kind, trak) = b?;
+            if kind != b"trak" {
+                continue;
+            }
+            let (mut created, mut id, mut mdia) = (None, 0, None);
+            for b in boxes_at(src, trak) {
+                let (kind, payload) = b?;
+                match &kind.0 {
+                    b"tkhd" => (created, id) = read_header_start(src, payload, "tkhd")?,
+                    b"mdia" => mdia = Some(payload),
+                    _ => {}
+                }
+            }
+            if id != track_id {
+                continue;
+            }
+            if let Some(mdia) = mdia {
+                for b in boxes_at(src, mdia) {
+                    let (kind, payload) = b?;
+                    if kind == b"mdhd" {
+                        created = read_header_start(src, payload, "mdhd")?.0.or(created);
+                    }
+                }
+            }
+            return Ok(created);
+        }
+        Ok(None)
+    }
+    /// Where the payload of the `moov` box is in `src`.
+    fn moov_payload<S: ByteSource + ?Sized>(&self, src: &S) -> Result<Range<u64>> {
+        let (moov, end) = box_at(src, self.moov_offset, src.len())?;
+        if moov.kind != b"moov" {
+            return Err(Error::NoMoov);
+        }
+        Ok(self.moov_offset + moov.header_len..end)
+    }
     /// First track of the given kind.
     pub fn track_of_kind(&self, kind: TrackKind) -> Option<usize> {
         self.tracks.iter().position(|t| t.kind == kind)
@@ -419,6 +479,44 @@ impl Mp4File {
 /// Most of a chapter sample read for its title: its 16-bit length and far more title than is kept.
 /// A longer title is decoded from what this holds of it.
 const MAX_CHAPTER_SAMPLE_BYTES: u64 = 4098;
+
+/// Version, flags, the two 64-bit times and the 32-bit field that a version 1 `mvhd`, `tkhd` or
+/// `mdhd` starts with.
+const MAX_HEADER_START: u64 = 24;
+
+/// The header of the box at `offset`, and where the box ends: at `limit` at the latest.
+fn box_at<S: ByteSource + ?Sized>(src: &S, offset: u64, limit: u64) -> Result<(BoxHeader, u64)> {
+    let mut buf = [0u8; BoxHeader::MAX_LEN];
+    let n = limit.saturating_sub(offset).min(buf.len() as u64) as usize;
+    src.read_at(offset, &mut buf[..n])?;
+    let h = BoxHeader::parse(&buf[..n])?;
+    Ok((h, h.size.map_or(limit, |size| offset.saturating_add(size).min(limit))))
+}
+
+/// The kind and payload range of each box in the range `within` of `src`; only box headers are read.
+fn boxes_at<S: ByteSource + ?Sized>(src: &S, within: Range<u64>) -> impl Iterator<Item = Result<(FourCc, Range<u64>)>> {
+    let Range { start: mut offset, end } = within;
+    std::iter::from_fn(move || {
+        if end.saturating_sub(offset) < 8 {
+            return None;
+        }
+        let found = box_at(src, offset, end).map(|(b, next)| (b.kind, offset + b.header_len..next));
+        offset = found.as_ref().map_or(end, |(_, payload)| payload.end);
+        Some(found)
+    })
+}
+
+/// The creation time (`None` for 0) in the `mvhd`, `tkhd` or `mdhd` with this payload, and the 32-bit
+/// field after its two times: the track ID in `tkhd`, the timescale in the others. The times have 64
+/// bits in version 1 and 32 bits otherwise.
+fn read_header_start<S: ByteSource + ?Sized>(src: &S, payload: Range<u64>, name: &'static str) -> Result<(Option<u64>, u32)> {
+    let start = read_range(src, payload.start, (payload.end - payload.start).min(MAX_HEADER_START))?;
+    let mut c = Cur::labeled(&start, name);
+    let (version, _) = c.full_header()?;
+    let created = if version == 1 { c.u64()? } else { u64::from(c.u32()?) };
+    c.skip(if version == 1 { 8 } else { 4 })?;
+    Ok(((created != 0).then_some(created), c.u32()?))
+}
 
 fn read_range<S: ByteSource + ?Sized>(src: &S, offset: u64, size: u64) -> Result<Vec<u8>> {
     let end = offset.checked_add(size).ok_or(Error::Truncated("sample"))?;
@@ -910,7 +1008,9 @@ use stbl::parse_stbl;
 
 #[cfg(test)]
 mod track_title_tests {
-    use super::{track_title, track_title_3gp};
+    use super::{Track, open, track_title, track_title_3gp};
+    use crate::isobmff::{Brand, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
+    use std::io::Cursor;
 
     #[test]
     fn plain_and_structured_titles_decode() {
@@ -975,5 +1075,47 @@ mod track_title_tests {
         payload16.extend_from_slice(&[0x00, 0x00]);
         assert_eq!(track_title_3gp(&payload16, &mut left).as_deref(), Some("Mic"));
         assert_eq!(track_title_3gp(&payload[..5], &mut left), None);
+    }
+
+    /// A [`Track`] is still built from the fields it had before creation times were read: a new
+    /// field stops this from compiling. The private ones keep this test inside the module.
+    #[test]
+    fn a_track_can_be_built_field_by_field() {
+        let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
+        w.set_creation_time(Some(1));
+        let i = w.add_track(TrackConfig::new(SampleEntry::jpeg(64, 48), 1000)).unwrap();
+        w.write_sample(i, WriteSample { data: &[1; 8], duration: 40, composition_offset: 0, is_sync: true }).unwrap();
+        let f = open(w.finish().unwrap().into_inner()).unwrap();
+        let t = &f.tracks[0];
+        let mut built = Track {
+            id: t.id,
+            kind: t.kind,
+            handler: t.handler,
+            handler_name: t.handler_name.clone(),
+            name: t.name.clone(),
+            timescale: t.timescale,
+            duration: t.duration,
+            tkhd_duration: t.tkhd_duration,
+            language: t.language.clone(),
+            width: t.width,
+            height: t.height,
+            enabled: t.enabled,
+            alternate_group: t.alternate_group,
+            volume: t.volume,
+            matrix: t.matrix,
+            entries: t.entries.clone(),
+            samples: t.samples.clone(),
+            edits: t.edits.clone(),
+            edit_offset: t.edit_offset,
+            references: t.references.clone(),
+            sdtp: t.sdtp.clone(),
+            sample_groups: t.sample_groups.clone(),
+            pcm_chunked: t.pcm_chunked,
+            sync_index: Vec::new(),
+            pts_order: Vec::new(),
+            mpeg_audio: t.mpeg_audio.clone(),
+        };
+        built.finish_indexes();
+        assert_eq!(&built, t);
     }
 }
