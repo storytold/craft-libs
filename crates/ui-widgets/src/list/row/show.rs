@@ -6,7 +6,7 @@ use super::paint::draw_clip_arrow;
 use super::placement::{Placed, Sizes, StatusMeasure, action_link, lead_run};
 use super::style::{FillKey, ListRowStyle, RowForm, fill_of, hued_ink, quiet_row_ink, row_ink_of, selected_outline};
 use super::thumb::{RowThumb, target_at};
-use super::trailing::{HostedSize, TrailingFace, TrailingItem, TrailingPart, below_key, cell_key, field_key, label_key, lead_key};
+use super::trailing::{HostedSize, TrailingFace, TrailingItem, TrailingPart, below_key, cell_key, field_key, label_key, lead_key, progress_key};
 use super::{HueTarget, LeadAlign, LeadLine, ListRow, ProgressLayout, RowDragSpot, RowInk};
 use crate::buttons::ControlPlace;
 use crate::contract::{
@@ -90,8 +90,23 @@ impl Component for ListRow<'_> {
             surface = surface.border(edge, tokens.stroke.thin);
         }
         let ink = |base: Rgba| row_ink_of(cx, c(base), form);
+        // A status tone reads in its status ink on the neutral surface; any other tone in its own colour.
+        let toned = |tone: Tone| {
+            let status = &colors.status;
+            match tone {
+                Tone::Good => ink(status.good.on_neutral),
+                Tone::Warn => ink(status.warn.on_neutral),
+                Tone::Bad => ink(status.bad.on_neutral),
+                Tone::Info => ink(status.info.on_neutral),
+                tone => row_ink_of(cx, cx.tone(tone), form),
+            }
+        };
         let base = key.ink.color(text);
-        let label = if key.ink == RowInk::Accent { colors.accent.text } else { base };
+        let label = match key.label_tone {
+            Tone::Neutral if key.ink == RowInk::Accent => ink(colors.accent.text),
+            Tone::Neutral => ink(base),
+            tone => toned(tone),
+        };
         // A side menu's row names its place in the large body role, as the menu's buttons do.
         let role = key.role.unwrap_or(match () {
             _ if key.strong => TypeRole::BodyStrong,
@@ -109,7 +124,7 @@ impl Component for ListRow<'_> {
             // A separator is as high as its rule and the room around it.
             metrics: Metrics::new().min_size(Vec2::new(0.0, if key.separator { 0.0 } else { sizes.row })).gap(sizes.gap),
             focus: cx.focus_look(),
-            text: TextLook::new(role, ink(label)),
+            text: TextLook::new(role, label),
             icon: IconLook::new(
                 sizes.icon,
                 match key.tone {
@@ -132,11 +147,7 @@ impl Component for ListRow<'_> {
                 TypeRole::Caption,
                 match key.detail_tone {
                     Tone::Neutral => ink(text.faint),
-                    Tone::Good => ink(colors.status.good.on_neutral),
-                    Tone::Warn => ink(colors.status.warn.on_neutral),
-                    Tone::Bad => ink(colors.status.bad.on_neutral),
-                    Tone::Info => ink(colors.status.info.on_neutral),
-                    tone => row_ink_of(cx, cx.tone(tone), form),
+                    tone => toned(tone),
                 },
             ),
             cell: TextLook::new(role, ink(base)),
@@ -238,7 +249,12 @@ impl Component for ListRow<'_> {
             (None, Some(detail)) => label + sizes.gap + cx.layout(&self.detail_run(detail).role(cx.style.detail.role)).size().x,
             (None, None) => label,
         };
-        let label = label.max(self.below_width(sizes)).max(self.label_field.as_ref().and_then(|field| field.size).map_or(0.0, |size| size.ideal.x));
+        // A component beside the bar leaves the bar a label's least width.
+        let beside_bar = self.progress.map_or(0.0, |_| self.progress_field_width(sizes));
+        let label = label
+            .max(self.below_width(sizes))
+            .max(if beside_bar > 0.0 { beside_bar + sizes.min_label } else { 0.0 })
+            .max(self.label_field.as_ref().and_then(|field| field.size).map_or(0.0, |size| size.ideal.x));
         // A label laid out whole can be wider than any component may measure (a name of thousands of characters), and
         // a row measured past `MAX_EXTENT` shows nothing; the label is cut to the row's room anyway, so the row asks for
         // no more than that.
@@ -283,7 +299,9 @@ impl Component for ListRow<'_> {
                 let run = text.run().role(cx.style.detail.role).wrap(self.lines_wrap());
                 sizes.gap + cx.layout_at(&run, self.text_block(placed.label, sizes, 0.0).0.width()).size().y
             });
-            cx.part(PROGRESS, self.progress_band(placed.label, sizes, wrapped + self.below_height(sizes)));
+            let lines = wrapped + self.below_height(sizes);
+            cx.part(PROGRESS, self.progress_band(placed.label, sizes, lines, cx.flow.is_rtl()));
+            self.progress_field_at = self.progress_field_rect(placed.label, sizes, lines, cx.flow.is_rtl());
         }
         // Clamped lines that the clamp cuts show whole in a tooltip of their own, which a cut label's tooltip on the
         // row does not hide.
@@ -751,6 +769,11 @@ impl Component for ListRow<'_> {
             let face = if progress.tone == Tone::Neutral { face } else { face.variant(Variant::look(Emphasis::Solid, progress.tone)) };
             ui.face(PROGRESS, face);
         }
+        if let (Some(field), Some(at)) = (&mut self.progress_field, self.progress_field_at)
+            && let Some(item) = field.item.take()
+        {
+            item.show(ui, progress_key(), at);
+        }
         self.paint_cells(ui, cx, &placed);
         self.paint_statuses(ui, cx, &placed);
         self.paint_cell_fields(ui, cx, &placed);
@@ -898,6 +921,14 @@ impl ListRow<'_> {
                     field.size = Some(HostedSize { ideal, least });
                 }
             }
+        }
+        if let Some(field) = &mut self.progress_field
+            && field.size.is_none()
+            && let Some(item) = field.item.as_mut()
+        {
+            let ideal = item.measure(cx, progress_key(), Proposal::Ideal);
+            let least = item.measure(cx, progress_key(), Proposal::Min).x;
+            field.size = Some(HostedSize { ideal, least });
         }
         if let Some(field) = &mut self.label_field
             && field.size.is_none()

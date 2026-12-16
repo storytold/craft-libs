@@ -14,8 +14,8 @@ use craft_theme::{ControlSize, Variant, variant::Tone};
 use craft_ui::buttons::{Button, ButtonOutput, IconButton};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{
-    Bind, BindMut, BodyCx, CollectionEvent, Common, Component, Container, ContainerProps, Cx, Held, Mount, NoValue, Outcome, Overlay, Pad, Pattern,
-    Props, ReorderMove, ReorderRule, Role, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked, toast,
+    Bind, BindMut, BodyCx, CollectionEvent, Common, Component, Container, ContainerProps, Cx, Held, LeastWidth, Mount, NoValue, Outcome, Overlay,
+    Pad, Pattern, Props, ReorderMove, ReorderRule, Role, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked, toast,
 };
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
@@ -34,6 +34,8 @@ craft_ui::words! {
         encoding: template "renderQueue.encoding" = "Encoding {n}%";
         done: "renderQueue.done" = "Done";
         failed: template "renderQueue.failed" = "Failed: {e}";
+        /// A job strip's title of a job that failed, over the reason.
+        failed_title: template "renderQueue.failedTitle" = "{label} failed";
         cancelled: "renderQueue.cancelled" = "Cancelled";
         time_left: template "renderQueue.timeLeft" = "{time} left";
         seconds: count "renderQueue.seconds" = "{n} s" | "{n} s";
@@ -320,7 +322,12 @@ impl StripLayer {
     /// A layer at `toast::corner` of `body`, as the toasts stand, open when `open`.
     fn new(env: &Env, body: Rect, open: bool) -> Self {
         let overlay = Overlay::toast(body, toast::corner(env));
-        let props = ContainerProps::new().mount(Mount::Layer(overlay)).surface(SurfaceKind::Floating).pad(Pad::Control).sizing(Sizing::Content);
+        let props = ContainerProps::new()
+            .mount(Mount::Layer(overlay))
+            .surface(SurfaceKind::Floating)
+            .pad(Pad::Control)
+            .sizing(Sizing::Content)
+            .least_width(LeastWidth::Card);
         StripLayer { common: Common::new(), props, open: Bind::given(open) }
     }
 }
@@ -393,21 +400,19 @@ fn queue_row<'r>(rows: QueueRows<'_, 'r>, item: &RenderQueueItem, index: usize) 
     };
     // The strip is its own branch, ahead of `stacked`: the stacked look is the queue's and must not reach it.
     if style == RenderQueueStyle::Strip {
-        let mut row = ListRow::new(item.source.clone());
-        row = match &item.status {
-            // A running job: its state at the row's end, then Cancel outermost, and its bar under it.
+        let row = ListRow::new(item.source.clone());
+        let mut row = match &item.status {
+            // A running job on two lines: its name with its state after it, then its bar with Cancel at the bar's end.
             RenderStatus::Ready | RenderStatus::Encoding { .. } | RenderStatus::Working { .. } => {
-                let state = match &item.status {
-                    RenderStatus::Encoding { progress, .. } => encoding_text(env, words, *progress),
-                    RenderStatus::Working { detail, .. } => detail.clone(),
-                    _ => words.ready.as_str().to_owned(),
+                let (state, progress) = match &item.status {
+                    RenderStatus::Encoding { progress, .. } => (encoding_text(env, words, *progress), RowProgress::new(*progress)),
+                    RenderStatus::Working { detail, progress } => (detail.clone(), progress.map_or_else(RowProgress::unknown, RowProgress::new)),
+                    _ => (words.ready.as_str().to_owned(), RowProgress::new(0.0)),
                 };
-                let row = row.trailing_field(button(&words.cancel, "cancel"), on_click(RenderQueueEvent::Cancel(id))).trailing(state);
-                match &item.status {
-                    RenderStatus::Encoding { progress, .. } => row.progress(*progress),
-                    RenderStatus::Working { progress, .. } => row.progress(progress.map_or_else(RowProgress::unknown, RowProgress::new)),
-                    _ => row,
-                }
+                row.detail(state)
+                    .detail_after()
+                    .progress(progress)
+                    .progress_field(button(&words.cancel, "cancel"), on_click(RenderQueueEvent::Cancel(id)))
             }
             // A result: Done with the host's detail (the folder, or a warning), Show in file manager where the host has
             // one and the app can open this output, then Dismiss.
@@ -420,14 +425,16 @@ fn queue_row<'r>(rows: QueueRows<'_, 'r>, item: &RenderQueueItem, index: usize) 
                 }
                 row.below(button(&words.dismiss, "dismiss"), on_click(RenderQueueEvent::Remove(id)))
             }
-            // A job that stopped: the reason in the failure tone, then Dismiss. `show` leaves a cancelled job out.
-            RenderStatus::Failed { .. } | RenderStatus::Cancelled { .. } => {
-                let reason = match &item.status {
-                    RenderStatus::Failed { error, .. } => words.failed.fill(&[("e", error)]),
-                    _ => words.cancelled.as_str().to_owned(),
-                };
-                row.detail(reason).detail_tone(Tone::Bad).below(button(&words.dismiss, "dismiss"), on_click(RenderQueueEvent::Remove(id)))
-            }
+            // A job that failed names itself failed in the failure tone over the reason, then Dismiss.
+            RenderStatus::Failed { error, .. } => ListRow::new(words.failed_title.fill(&[("label", &item.source)]))
+                .label_tone(Tone::Bad)
+                .detail(error.clone())
+                .below(button(&words.dismiss, "dismiss"), on_click(RenderQueueEvent::Remove(id))),
+            // `show` leaves a cancelled job out of the strip.
+            RenderStatus::Cancelled { .. } => row
+                .detail(words.cancelled.as_str().to_owned())
+                .detail_tone(Tone::Bad)
+                .below(button(&words.dismiss, "dismiss"), on_click(RenderQueueEvent::Remove(id))),
         };
         if let Some(key) = &row_key {
             row = row.automation_key(key.clone());
@@ -724,10 +731,11 @@ impl<'a> RenderQueueList<'a> {
         };
 
         let response = match corner {
-            // Over a body the strip is a toast-cornered layer sized from its rows.
+            // Over a body the strip is a toast-cornered layer sized from its rows, at least a toast card wide, and its
+            // rows take its width.
             Some(body_rect) if strip => {
                 let layer = StripLayer::new(&env, body_rect, items.iter().any(in_strip))
-                    .show(ui, |ui, _| Stack::new().label(label.clone()).show(ui, &mut body).output);
+                    .show(ui, |ui, _| Stack::new().fill().label(label.clone()).show(ui, &mut body).output);
                 layer.inner.unwrap_or(layer.output)
             }
             _ => {

@@ -198,6 +198,7 @@ pub(crate) fn leaves(b: &mut Preset) -> Vec<Leaf<'_>> {
         "base.size.tag.notch" Num 0.0..=8.0 => s.tag.notch;
         "base.size.tag.pad_start" Num 0.0..=32.0 => s.tag.pad_start;
         "base.size.tag.pad_end" Num 0.0..=32.0 => s.tag.pad_end;
+        "base.size.card.width" Num 160.0..=960.0 => s.card.width;
     }
     let sp = &mut b.space;
     leaves! { out;

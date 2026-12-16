@@ -6,10 +6,10 @@
 use std::fmt::Write as _;
 
 use crate::{
-    BarSizes, ColorToken, ControlSizes, DialogSizes, DockColumnSizes, DropSizes, Easing, Edge, Elevation, ElevationTokens, FaderSizes, FloatSizes,
-    FontSlot, Gaps, HandleSizes, HitSizes, IconSizes, Insets, KnobShape, LengthSizes, Motion, MotionTokens, Pads, PageGaps, PageSizes, PaletteSizes,
-    PaneSizes, PlotSizes, RadiusSet, RailSizes, RampSizes, Rgba, RowSizes, ShapeTokens, SizeTokens, SpaceTokens, StrokeTokens, TagSizes, ThumbFits,
-    ThumbSamples, ThumbSizes, Tokens, TypeStyle, TypeTokens, WellShape, WindowSizes,
+    BarSizes, CardSizes, ColorToken, ControlSizes, DialogSizes, DockColumnSizes, DropSizes, Easing, Edge, Elevation, ElevationTokens, FaderSizes,
+    FloatSizes, FontSlot, Gaps, HandleSizes, HitSizes, IconSizes, Insets, KnobShape, LengthSizes, Motion, MotionTokens, Pads, PageGaps, PageSizes,
+    PaletteSizes, PaneSizes, PlotSizes, RadiusSet, RailSizes, RampSizes, Rgba, RowSizes, ShapeTokens, SizeTokens, SpaceTokens, StrokeTokens,
+    TagSizes, ThumbFits, ThumbSamples, ThumbSizes, Tokens, TypeStyle, TypeTokens, WellShape, WindowSizes,
 };
 
 /// The text of every token, one `key = value` line each, in a fixed order.
@@ -144,6 +144,7 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
         palette,
         page,
         tag,
+        card: cards,
     } = size;
     let ControlSizes { sm, md } = control;
     out.line("size.control.sm", len(*sm));
@@ -293,6 +294,8 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     out.line("size.tag.notch", len(*notch));
     out.line("size.tag.pad_start", len(*pad_start));
     out.line("size.tag.pad_end", len(*pad_end));
+    let CardSizes { width } = cards;
+    out.line("size.card.width", len(*width));
 }
 
 fn slot(s: FontSlot) -> &'static str {

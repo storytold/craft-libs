@@ -71,6 +71,25 @@ fn list_row_progress_cards(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     })
 }
 
+/// `progress_field`: a running job's Cancel at the end of its bar's line, its state after its name; `label_tone`: a
+/// failed job titled in the failure ink over its reason.
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_progress_field_and_label_tone(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    use crate::buttons::Button;
+    use crate::contract::Props as _;
+    use craft_theme::ControlSize;
+    show_rows(ui, || {
+        vec![
+            ListRow::new("Song.wav")
+                .detail("Rendering 40%")
+                .detail_after()
+                .progress(RowProgress::new(0.4))
+                .progress_field(Button::new("Cancel").size(ControlSize::Sm), |_| {}),
+            ListRow::new("Stems failed").label_tone(Tone::Bad).detail("The disk is full"),
+        ]
+    })
+}
+
 #[story(ListRow<'static>, covers = [], drive = Drive::Never)]
 fn list_row_detail_tones(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     show_rows(ui, || {
