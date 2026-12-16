@@ -1376,3 +1376,36 @@ fn a_nynorsk_te_or_de_word_is_a_past_tense_unless_it_is_an_a_verb_infinitive() {
     assert!(aa_og("Eg håpa og trudde det skulle gå bra.", nn()).is_empty());
     assert!(!aa_og("Ho prøvde og starte bilen.", nn()).is_empty());
 }
+
+#[test]
+fn round_thirty_five_false_positives_stay_quiet() {
+    for text in ["Bestemte og viktige regler gjelder her.", "Vi har de bestemte og viktige reglene.", "Men bestemte og viktige regler gjelder her."] {
+        quiet(text, nb());
+    }
+    for text in [
+        "Hehe ;p",
+        "Takk for i dag ;*",
+        "Rom for 4 pers. koster 1200 kr. pr. natt.",
+        "Vi booket et 2 pers. rom på hotellet.",
+        "Natta natta, sov godt.",
+    ] {
+        quiet(text, nb());
+    }
+    // Nynorsk is `av stad`, never `av sted`.
+    assert!(!marks("Dei reiste avsted tidleg.", nn()).iter().any(|(_, f)| f == "av sted"));
+    assert!(fixes("Han dro avsted.", nb(), "avsted", "av sted"));
+    assert!(fixes("Dei reiste avstad.", nn(), "avstad", "av stad"));
+}
+
+#[test]
+fn a_past_tense_opening_a_clause_is_the_noun_without_a_dictionary_too() {
+    // Without a dictionary only the clause-start guard keeps these quiet.
+    let bare = |text: &str| check_in_with(text, nb(), &AffixDict::default(), false);
+    assert!(bare("Hatet og sinne preger debatten.").is_empty());
+    assert!(bare("Vi snakket om det. Hatet og sinne var tydelig.").is_empty());
+    assert!(quiet_nn_utifraa());
+}
+
+fn quiet_nn_utifraa() -> bool {
+    ["Dei kom utifrå.", "Ho var heilt utifrå."].iter().all(|t| marks(t, nn()).is_empty())
+}

@@ -211,7 +211,6 @@ const WRITE_APART: &[(&str, &str)] = &[
     ("påny", "på ny"),
     ("tilslutt", "til slutt"),
     ("tilsist", "til sist"),
-    ("avsted", "av sted"),
 ];
 
 /// [`WRITE_APART`] entries of one variety only.
@@ -224,8 +223,10 @@ const WRITE_APART_NB: &[(&str, &str)] = &[
     ("utifra", "ut fra"),
     ("imellomtiden", "i mellomtiden"),
     ("istykker", "i stykker"),
+    ("avsted", "av sted"),
 ];
 const WRITE_APART_NN: &[(&str, &str)] = &[
+    ("avstad", "av stad"),
     ("imorgon", "i morgon"),
     ("etterkvart", "etter kvart"),
     ("etterhvert", "etter kvart"),
@@ -1077,7 +1078,12 @@ fn spaces(text: &str, v: Variety, lang: ProofLang, out: &mut Vec<Issue>) {
             && match p {
                 ',' => true,
                 // `;)` and `;-)` are emoticons.
-                ';' => !matches!(after, Some(')' | '(' | '-' | 'P' | 'D')),
+                // Also `;p`, `;*`, `;/` before a space or the end.
+                ';' => {
+                    let third = it.clone().next();
+                    !(matches!(after, Some(')' | '(' | '-' | 'P' | 'D' | '*' | '/' | ']' | '3'))
+                        || (matches!(after, Some('p' | 'd')) && third.is_none_or(char::is_whitespace)))
+                }
                 // ` ...` is an ellipsis, ` .5` a number, ` .no` a domain.
                 '.' => after.is_none_or(char::is_whitespace),
                 // ` :)`, ` :-)`, ` :D` are emoticons.
@@ -1102,7 +1108,7 @@ const ALLOWED_REPEATS: &[&str] = &[
     "ja", "nei", "jo", "så", "nå", "no", "ha", "he", "hei", "hå", "tja", "vel", "fort", "mer", "meir", "langt", "det", "den", "de", "dei", "der",
     "da", "bla", "stopp", "hallo", "hurra", "veldig", "mange", "lenge", "han", "hun", "vi", "du", "jeg", "eg", "me", "hipp", "takk", "ok", "okei",
     "oi", "bra", "greit", "men", "fy", "hopp", "joda", "bye", "som", "tusen", "lang", "sakte", "stor", "små", "ho", "hm", "hi", "uff", "au", "ta",
-    "pip", "mjau", "vov", "nam", "fint", "litt", "kjære", "snill", "pen",
+    "pip", "mjau", "vov", "nam", "natta", "fint", "litt", "kjære", "snill", "pen",
 ];
 
 /// A subordinating word that opens a clause: with one a few words back, a repeated verb is the end
@@ -1283,6 +1289,9 @@ const ABBREVIATIONS: &[&str] = &[
     "nov",
     "des",
     "bl",
+    "pers",
+    "co",
+    "fam",
     "mv",
     "ofl",
     "mfl",
