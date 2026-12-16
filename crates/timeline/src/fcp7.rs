@@ -1183,15 +1183,26 @@ impl Exp<'_, '_> {
     }
 
     /// The clips of `seq` whose two edges round to the same frame: written, they would be clip items with no length, which an importer drops without a word. They are left out,
-    /// and the report names each one.
+    /// and the report names each one. A nested sequence's clip stays: the sequence is written inside its first clip item, and
+    /// the importer still reads the sequence and its edits from there, though it drops the clip item itself.
     fn frameless_clips(&mut self, seq: &Sequence) -> HashSet<ClipId> {
         let rate = seq.settings.frame_rate;
         let mut left_out = HashSet::new();
         for c in seq.all_tracks().flat_map(|t| &t.items) {
-            if let Some(line) = crate::build::frameless_clip(rate, c) {
-                self.report.warn_limited(self.report_limit, line);
-                left_out.insert(c.id);
+            let Some(line) = crate::build::frameless_clip(rate, c) else { continue };
+            if matches!(self.p.item(base_item(self.p, c.item)).map(|i| &i.kind), Some(ItemKind::Sequence(_))) {
+                let at = frames_round(rate, c.start);
+                self.report.warn_limited(
+                    self.report_limit,
+                    format!(
+                        "clip \"{}\" at frame {at} is shorter than a frame: it is written for its nested sequence, and importers drop the clip",
+                        c.name
+                    ),
+                );
+                continue;
             }
+            self.report.warn_limited(self.report_limit, line);
+            left_out.insert(c.id);
         }
         left_out
     }

@@ -1161,6 +1161,79 @@ fn a_track_with_an_edit_grid_lands_its_drags_on_it() {
     }
 }
 
+/// On a track with an edit grid finer than the frames a clip can be shorter than a frame: a roll of its cut keeps it at
+/// least one step of that grid long, and a trim of its edge too, where the frames' minimum used to turn the drag around.
+#[trial]
+fn a_roll_or_trim_on_an_edit_grid_keeps_a_clip_shorter_than_a_frame() {
+    let samples = FrameRate::new(48_000, 1);
+    let step = samples.tick_of(1);
+    let (start, cut, end) = (2.0, 2.010, 2.3);
+    let mut panel = panel();
+    panel.set(|sequence| {
+        sequence.grids = vec![(A1, samples)];
+        sequence.view = TimeView::new(secs(1.9), 2000.0);
+        sequence.clips = vec![(ClipId(2), A1, span(start, cut)), (ClipId(4), A1, span(cut, end))];
+    });
+    let short = secs(cut) - secs(start);
+    assert!(short < RATE.tick_of(1), "the left clip is shorter than a frame");
+    for (tool, mods) in [(TimelineTool::Rolling, Modifiers::NONE), (TimelineTool::Selection, Modifiers::NONE)] {
+        panel.set(|sequence| {
+            sequence.tool = tool;
+            sequence.edits.clear();
+        });
+        panel.clear();
+        let from = panel.at(A1, cut) - Vec2::new(EDGE_INSET, 0.0);
+        panel.fixture.hold(mods);
+        panel.fixture.drag_at(from, Vec2::new(-40.0, 0.0));
+        panel.fixture.hold(Modifiers::NONE);
+        let delta = panel
+            .clip_events()
+            .iter()
+            .rev()
+            .find_map(|event| match event.value() {
+                Some(ClipEdit::Roll { delta, .. }) => Some(*delta),
+                Some(ClipEdit::Trim { clip: ClipId(2), edge: ClipEdge::Out, delta, .. }) => Some(*delta),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{tool:?}: the drag on the cut is reported"));
+        assert!(delta < Tick::ZERO, "{tool:?}: a drag to the left shortens the left clip: {delta:?}");
+        assert!(short + delta >= step, "{tool:?}: the left clip keeps one step of its grid: {:?} left", short + delta);
+        panel.escape();
+    }
+}
+
+/// Shift with the Razor cuts every track at one time: on a track with an edit grid of its own that cut still lands on a
+/// frame, which every track can be cut at; without Shift it lands on the track's grid.
+#[trial]
+fn a_razor_cut_on_every_track_lands_on_a_frame() {
+    let samples = FrameRate::new(48_000, 1);
+    let mut panel = panel();
+    panel.set(|sequence| {
+        sequence.grids = vec![(A1, samples)];
+        sequence.tool = TimelineTool::Razor;
+    });
+    for (mods, all) in [(Modifiers::SHIFT, true), (Modifiers::NONE, false)] {
+        panel.clear();
+        let at = panel.at(A1, 4.0) + Vec2::new(OFF_FRAME, 0.0);
+        panel.fixture.hold(mods);
+        panel.fixture.click_at(at);
+        panel.fixture.hold(Modifiers::NONE);
+        let (cut, all_tracks) = panel
+            .clip_events()
+            .iter()
+            .find_map(|event| match event.value() {
+                Some(ClipEdit::Cut { at, all_tracks, .. }) => Some((*at, *all_tracks)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the cut with {mods:?} is reported"));
+        assert_eq!(all_tracks, all, "{mods:?}");
+        assert_eq!(RATE.snap_nearest(cut) == cut, all, "the cut with {mods:?} at {cut:?}: on a frame only for every track");
+        if !all {
+            assert_eq!(samples.snap_nearest(cut), cut, "a cut of one track lands on the track's grid");
+        }
+    }
+}
+
 /// A click on an edge picks its edit point (Shift adds), a wobble inside the click threshold is still a click and
 /// trims nothing, and a click on the empty space between clips picks the gap there and clears the clip selection.
 #[trial]

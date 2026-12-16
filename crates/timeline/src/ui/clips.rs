@@ -1270,7 +1270,10 @@ impl<'a> ClipLane<'a> {
             let from = geometry.axis.tick_at(start.origin.x, geometry.lane.left());
             if self.tool == TimelineTool::Razor {
                 let Some(clip) = clip else { return };
-                let (at, snapped) = geometry.snapped(geometry.rate_snap(from), &[]);
+                // Shift cuts every track at one time: a frame, which every track can be cut at, whatever grid this
+                // lane's own drags land on.
+                let raw = if mods.shift { geometry.axis.format.rate.snap_nearest(from) } else { geometry.rate_snap(from) };
+                let (at, snapped) = geometry.snapped(raw, &[]);
                 events.snapped_at = snapped;
                 events.step = Some(LaneStep::Set(ClipEdit::Cut { clip, at, all_tracks: mods.shift }));
                 return;
@@ -2088,7 +2091,8 @@ impl Lane<'_> {
     fn edit(&self, pressed: &Pressed, x: f32, mods: craft_keymap::Mods) -> Option<(ClipEdit, Option<Tick>)> {
         let here = self.axis.tick_at(x, self.lane.left());
         let moved = here - pressed.from;
-        let frame = self.axis.frame();
+        // The shortest a clip gets: one step of the grid the lane's drags land on (a frame, or the track's own grid).
+        let frame = self.grid.unwrap_or(self.axis.format.rate).tick_of(1);
         // A clip as it stood at the press: the edit's deltas are from there, whatever the preview shows now.
         let held = |id: ClipId| {
             pressed
@@ -2147,8 +2151,9 @@ impl Lane<'_> {
                 let (left, right) = if edge == ClipEdge::Out { (held(clip)?, held(other)?) } else { (held(other)?, held(clip)?) };
                 let cut = left.range.end();
                 let (target, hit) = self.snapped(self.rate_snap(cut + moved), &[left.id, right.id]);
-                let mut lowest = -(left.range.duration - frame);
-                let mut highest = right.range.duration - frame;
+                // (A clip already shorter than that step, cut between frames, does not shrink.)
+                let mut lowest = -(left.range.duration - frame).max(Tick::ZERO);
+                let mut highest = (right.range.duration - frame).max(Tick::ZERO);
                 if let Some(source) = left.source {
                     highest = highest.min(source.end() - cut);
                 }
@@ -2166,9 +2171,9 @@ impl Lane<'_> {
                     ClipEdge::Out => info.range.end(),
                 };
                 let (target, hit) = self.snapped(self.rate_snap(base + moved), &[clip]);
-                // A clip keeps one frame, and a trim stops at the media's ends (a stretch changes the speed and a remix
-                // re-plans the music, so neither has one).
-                let shortest = info.range.duration - frame;
+                // A clip keeps one step of the grid, and a trim stops at the media's ends (a stretch changes the speed and a
+                // remix re-plans the music, so neither has one).
+                let shortest = (info.range.duration - frame).max(Tick::ZERO);
                 let (mut lowest, mut highest) = match edge {
                     ClipEdge::In => (Tick::MIN, shortest),
                     ClipEdge::Out => (-shortest, Tick::MAX),

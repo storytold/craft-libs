@@ -1023,7 +1023,8 @@ impl Component for TimelineRuler<'_> {
                     && start.button == PointerButton::Primary
                     && grab == RangeGrab::Move
                 {
-                    cx.set(rate.snap_nearest(time_at(&axis, pos.x, left)));
+                    let t = rate.snap_nearest(time_at(&axis, pos.x, left));
+                    cx.set(self.scrub_limits.map_or(t, |(lo, hi)| t.clamp(lo, hi.max(lo))));
                 }
                 if let Some((held, event)) = self.range_drag(cx, key, grab, range, &axis, Moving::InOut) {
                     self.in_out_drag = Some(in_out_event(held, event));

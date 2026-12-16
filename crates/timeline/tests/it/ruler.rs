@@ -436,6 +436,25 @@ fn a_scrub_past_its_limits_stays_inside_them() {
     assert!(ruler.playhead() >= first && ruler.playhead() < secs(6.0), "a scrub past the first time stops inside: {:?}", ruler.playhead());
 }
 
+/// A click on the monitor's In/Out band seeks inside [`TimelineRuler::scrub_limits`] too, as a scrub does.
+#[trial]
+fn a_click_on_the_monitor_band_stays_inside_the_scrub_limits() {
+    let (first, last) = (secs(4.0), secs(8.0));
+    let setup = Setup {
+        look: RulerLook::Monitor,
+        in_out: (Some(secs(4.0)), Some(secs(12.0))),
+        playhead: secs(6.0),
+        scrub_limits: Some((first, last)),
+        ..Setup::default()
+    };
+    let mut ruler = ruler_with(setup);
+    ruler.fixture.click_at(ruler.at(secs(10.0), 2.0));
+    assert_eq!(ruler.playhead(), last, "a click past the last time seeks to it");
+    ruler.fixture.advance(1.0);
+    ruler.fixture.click_at(ruler.at(secs(5.0), 2.0));
+    assert!(ruler.playhead() > first && ruler.playhead() < secs(6.0), "a click inside seeks there: {:?}", ruler.playhead());
+}
+
 /// The playhead's own targets ([`TimelineRuler::scrub_snap`]) are what it snaps to and hold no entry for the playhead
 /// itself. A scrub that has reached one of them stays on it while the pointer stays near: the entry at the playhead's
 /// time used to be taken for the playhead's own and left out, which let the playhead go at the next move.
