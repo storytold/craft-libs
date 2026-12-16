@@ -14731,7 +14731,7 @@ dependencies = [
 [[package]]
 name = "winprint"
 version = "0.2.1"
-source = "git+https://github.com/storytold/winprint.rs?rev=ec99944368d268c88e65fa9372312e7d89b3db2a#ec99944368d268c88e65fa9372312e7d89b3db2a"
+source = "git+https://github.com/storytold/winprint.rs?rev=953f1ae5e4316d864585b89f69fbf0fab57db7c5#953f1ae5e4316d864585b89f69fbf0fab57db7c5"
 dependencies = [
  "fmt-derive",
  "scopeguard",
