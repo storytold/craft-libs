@@ -339,8 +339,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-media-catalog`](crates/media-catalog/README.md) indexes designated folders and verifies OP-Atom and Broadcast Wave media by embedded identity.
 - [`craft-media`](crates/media/README.md): bit-level I/O (`bitstream`), clean-room MP4/MOV
   (`isobmff`), Matroska/WebM (`matroska`) and MXF (`mxf`) demuxers and muxers, Ogg (`ogg`), AVI (`avi`), Bink (`bink`) and
-  MPEG-TS/PS (`mpegts`) demuxers, from FilmCraft, a Sierra VMD (`vmd`) demuxer, and an ISO BMFF box reader. Containers only; codecs are in `craft-audio`, and
-  video codecs will go in a separate crate.
+  MPEG-TS/PS (`mpegts`) demuxers, from FilmCraft, Sierra VMD (`vmd`) and classic H.264/AAC FLV (`flv`) demuxers, and an ISO BMFF box reader.
+  Audio and video decoders are in `craft-audio` and `craft-video`.
 - [`craft-lottie`](crates/lottie/README.md): Lottie (Bodymovin) JSON: the document model of
   lottie-spec 1.0 (animation, assets, layers by type, shape items, masks, effects, text, markers)
   with a bounded reader and a writer that keep what they do not know, and the encodings of its

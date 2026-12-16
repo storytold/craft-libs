@@ -48,6 +48,8 @@ pub enum Container {
     Vmd,
     /// Bink (BIK).
     Bink,
+    /// Classic FLV (version 1).
+    Flv,
 }
 
 impl Container {
@@ -72,6 +74,7 @@ impl Container {
             Container::MpegPs => "MPEG-PS",
             Container::Vmd => "VMD",
             Container::Bink => "Bink",
+            Container::Flv => "FLV",
         }
     }
 }

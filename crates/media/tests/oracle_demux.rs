@@ -214,6 +214,7 @@ macro_rules! fixture_tests {
 }
 
 fixture_tests! {
+    f4v_avc_aac => "avc_aac.f4v",
     frag_mp4 => "frag.mp4",
 }
 
