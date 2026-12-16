@@ -362,7 +362,16 @@ impl<'a> ParamRows<'a> {
                 };
                 pass.begin(&filled, state, cx.keep::<Memo>().clone());
                 let scope = Env::of(ui);
-                pass.access_keys = !read_only && scope.enabled && !scope.read_only && params.iter().any(|param| param.access().is_some());
+                // On Windows and Linux, Alt with a row's access key reaches it while the rows are in the top modal
+                // dialog, whatever has the focus; on macOS Option types a character. Only then do the rows show or
+                // report their letters.
+                let os = crate::runtime::windows::os_of(ui.ctx());
+                pass.access_keys = !read_only
+                    && scope.enabled
+                    && !scope.read_only
+                    && !os.is_mac()
+                    && params.iter().any(|param| param.access().is_some())
+                    && crate::runtime::overlay::drawing_top_modal(ui.ctx());
                 if !read_only {
                     pass.blend_keys(cx, params);
                 }
@@ -373,12 +382,15 @@ impl<'a> ParamRows<'a> {
                     crate::runtime::keys::capture(ui.ctx(), cx.id, ESCAPE);
                     crate::runtime::keys::take_claimed(ui.ctx(), cx.id, ESCAPE)
                 };
-                // On Windows and Linux, Alt with a row's access key reaches it while the rows are in the top modal
-                // dialog, whatever has the focus; on macOS Option types a character. The capture holds the chord, so
-                // the focused field types nothing and the menu bar opens no menu.
-                let os = crate::runtime::windows::os_of(ui.ctx());
-                if pass.access_keys && !ui.is_sizing_pass() && !os.is_mac() && crate::runtime::overlay::drawing_top_modal(ui.ctx()) {
-                    pass.access_keys(ui.ctx(), cx.id.with("access-keys"), &name);
+                // The capture holds the chord, so the focused field types nothing and the menu bar opens no menu.
+                if !ui.is_sizing_pass() {
+                    if pass.access_keys {
+                        pass.access_keys(ui.ctx(), cx.id.with("access-keys"), &name);
+                    } else {
+                        // A deferred focus lasts one pass, whether or not the pass takes keys: a request a read-only
+                        // pass kept would move the focus later, with no press.
+                        pass.memo.deferred.clear();
+                    }
                 }
                 if escaped {
                     pass.memo.armed = None;
@@ -447,6 +459,22 @@ struct Memo {
     selected: BTreeMap<String, PathBuf>,
     /// An Escape ended sampling in the pass that kept this memo; the next pass tells its custom rows.
     ended: bool,
+    /// The presses that reached a row before its control could take them (a row an earlier press of the same frame
+    /// enabled, or a radio row whose selection an earlier press moved), in the order pressed. The next pass completes
+    /// each once its row shows: the last one that holds the focus moves it there, and one whose row shows with no stop
+    /// passes the press on to the next row with the letter. They last that one pass.
+    deferred: Vec<Deferred>,
+}
+
+/// A press of an access key that the next pass completes ([`Memo::deferred`]).
+#[derive(Clone)]
+struct Deferred {
+    /// The key of the row the press reached.
+    key: String,
+    /// The press's letter, upper case.
+    letter: char,
+    /// The press still holds the focus: no later press of its frame moved it.
+    focus: bool,
 }
 
 /// One pass over the rows: the working values, what the rows ask of the host, and what the pass reads.
@@ -514,21 +542,44 @@ struct Pass<'p> {
     shown_rows: usize,
     /// The place among the shown rows of the one that holds focus.
     focused_row: Option<usize>,
-    /// The shown, enabled rows with an access key, in the order shown.
+    /// The deferred presses whose rows showed enabled with no stop, each with its place in [`Memo::deferred`] and its
+    /// row's place among the shown rows: each goes on to the next row with the letter.
+    missed: Vec<(usize, usize, Deferred)>,
+    /// The shown rows with an access key, in the order shown: the enabled ones that a request can focus, and the
+    /// disabled ones.
     keyed: Vec<Keyed>,
+    /// The keys of the check heads whose rows the pass is showing.
+    gates: Vec<String>,
+    /// The rows and section heads the row being shown stands in: it shows only while each of them does.
+    shows: Vec<Param>,
 }
 
-/// A shown, enabled row with an access key, as the pass showed it.
+/// A shown row with an access key, as the pass showed it: an enabled one, or a disabled one that an earlier press of
+/// the frame may enable.
 struct Keyed {
     /// The letter, upper case.
     letter: char,
     param: Param,
     /// The row's place among the shown rows.
     at: usize,
-    /// The first stop the row's control registered.
+    /// Where a press moves the focus: the row's control, at the member Tab arrives at (a radio group's selected one).
+    /// `None` for a row that was disabled as the pass showed it: a press that finds it enabled moves the focus to it in
+    /// the next pass, once its control registers a stop.
     first: Option<crate::runtime::focus::FocusTarget>,
     /// A Bool row's default: the press toggles its check box too.
     check: Option<bool>,
+    /// A radio row's value as the pass showed it, which `first` stands for.
+    radio: Option<Option<FieldValue>>,
+    /// The keys of the check heads the row stands under: it takes input only while each is ticked.
+    gates: Vec<String>,
+    /// The rows and section heads the row stands in: it takes a press only while each of them is visible.
+    shows: Vec<Param>,
+}
+
+/// The key Alt takes with the access letter `letter`: an ASCII letter or digit, whatever its case. A letter no key types
+/// (an accented one) gives a row no access key.
+fn access_key_of(letter: char) -> Option<Key> {
+    letter.is_ascii_alphanumeric().then(|| Key::from_char(letter.to_ascii_uppercase())).flatten()
 }
 
 /// A parameter as the pass shows it: its key, its label without the colon, and whether it takes input.
@@ -553,6 +604,10 @@ struct Line<'r> {
     refused: Option<Label>,
     /// The row's label names its field without a caption, with the fields as they are ([`Param::hide_caption`]).
     caption_hidden: bool,
+    /// The row's access key where its key is live: the pass takes Alt with it (not a read-only form, a form outside
+    /// the top modal dialog or on macOS), the row is enabled and a key types the letter. Only then do the row's label
+    /// and its check box show or report it.
+    access: Option<(char, Option<usize>)>,
 }
 
 impl Line<'_> {
@@ -591,12 +646,12 @@ impl Line<'_> {
             if own_caption {
                 field = field.layout(FieldLayout::Above);
             }
-        } else if resettable || options.caption_icon.is_some() || self.param.access().is_some() {
+        } else if resettable || options.caption_icon.is_some() || self.access.is_some() {
             let mut side = SideLabel::new().reset_dot(resettable);
             if let Some(icon) = options.caption_icon.as_ref() {
                 side = side.icon(icon.clone());
             }
-            if let Some((letter, at)) = self.param.access() {
+            if let Some((letter, at)) = self.access {
                 side = side.access_key(letter, at);
             }
             field = field.side(side);
@@ -730,7 +785,10 @@ impl<'p> Pass<'p> {
             access_keys: false,
             shown_rows: 0,
             focused_row: None,
+            missed: Vec::new(),
             keyed: Vec::new(),
+            gates: Vec::new(),
+            shows: Vec::new(),
         }
     }
 
@@ -758,7 +816,10 @@ impl<'p> Pass<'p> {
         self.sampling = false;
         self.shown_rows = 0;
         self.focused_row = None;
+        self.missed.clear();
         self.keyed.clear();
+        self.gates.clear();
+        self.shows.clear();
     }
 
     /// The blend keys of the first visible Blend row: Shift+= and Shift+- step its mode, Shift+Alt and a letter pick
@@ -918,6 +979,17 @@ impl<'p> Pass<'p> {
 
     /// One section: its head, then its rows.
     fn section(&mut self, ui: &mut Ui, head: &Param, body: &[Param], repeat: usize) {
+        if self.access_keys {
+            self.shows.push(head.clone());
+        }
+        self.section_rows(ui, head, body, repeat);
+        if self.access_keys {
+            self.shows.pop();
+        }
+    }
+
+    /// The head and rows of one section, as [`section`](Self::section) shows them.
+    fn section_rows(&mut self, ui: &mut Ui, head: &Param, body: &[Param], repeat: usize) {
         let salt = (head.key.as_str(), repeat);
         let title = plain(&head.label);
         let outer = self.heading.replace(title.as_str().to_owned());
@@ -965,7 +1037,9 @@ impl<'p> Pass<'p> {
                     // The rows take input only while the head is checked.
                     let locked = self.locked;
                     self.locked |= !self.work.bool(&head.key).unwrap_or(false);
+                    self.gates.push(head.key.clone());
                     self.body(ui, body);
+                    self.gates.pop();
                     self.locked = locked;
                 });
             }
@@ -990,6 +1064,7 @@ impl<'p> Pass<'p> {
             bare,
             refused: self.refusals.iter().find(|(refused, _)| refused == key).map(|(_, reason)| reason.clone()),
             caption_hidden: param.option().hides_caption(&self.work),
+            access: None,
         }
     }
 
@@ -1010,6 +1085,17 @@ impl<'p> Pass<'p> {
         // An uncaptioned row beside others on a line has no caption to align with the form's: it is its control alone.
         let bare = bare || (self.beside_run && plain(&param.label).as_str().is_empty());
         let mut line = self.make_line(param, compact || self.beside_run, nested, bare);
+        // The row's key is live where the pass takes it, the row takes input and a control of the row can take the
+        // focus; a row of text with no stop (a note) and a heading have none.
+        // A disabled row shows no letter, but stays a candidate: an earlier press of the frame may enable it.
+        let scope = Env::of(ui);
+        let keyed =
+            if self.access_keys && scope.enabled && !scope.read_only && !matches!(param.kind, ParamKind::ReadOnlyText { .. } | ParamKind::Section) {
+                param.access().filter(|(letter, _)| access_key_of(*letter).is_some())
+            } else {
+                None
+            };
+        line.access = keyed.filter(|_| line.enabled);
         let held = self.work.get(line.key).cloned();
         // A disabled row shows its `disabled_value` over the values, which keep its own.
         let own = param.shown_disabled().filter(|_| !line.enabled).map(|shown| {
@@ -1024,17 +1110,47 @@ impl<'p> Pass<'p> {
             let at = self.shown_rows;
             self.shown_rows += 1;
             let ctx = ui.ctx().clone();
+            self.shows.push(param.clone());
             let ((), stops) = crate::runtime::focus::stops_in(&ctx, || param.with_draft_owner(ui, |ui| self.show_row(ui, &line)));
             if stops.focused && self.focused_row.is_none() {
                 self.focused_row = Some(at);
             }
-            let scope = Env::of(ui);
-            if let Some((letter, _)) = param.access().filter(|_| line.enabled && scope.enabled && !scope.read_only) {
+            // Presses of the last pass reached this row before its control could take them: the one that holds the focus
+            // moves it here, and a row that shows with no stop passes each press on. A row that no longer takes the
+            // press's letter takes none of them.
+            let letter_here = keyed.map(|(letter, _)| letter.to_ascii_uppercase());
+            if !ui.is_sizing_pass() && line.enabled {
+                for (order, deferred) in self.memo.deferred.iter().enumerate() {
+                    if deferred.key != param.key || letter_here != Some(deferred.letter) {
+                        continue;
+                    }
+                    match stops.first {
+                        Some(first) => {
+                            if deferred.focus {
+                                crate::runtime::focus::request(&ctx, first);
+                            }
+                        }
+                        None => self.missed.push((order, at, deferred.clone())),
+                    }
+                }
+                self.memo.deferred.retain(|deferred| deferred.key != param.key);
+            }
+            // An enabled row with no stop a request reaches takes no press: it would pick the row and move no focus. A
+            // disabled row stays a candidate only for a letter: Alt with a digit composes a character code, which a
+            // capture for a row that may never take the press would break.
+            if let Some((letter, _)) = keyed.filter(|(letter, _)| if line.enabled { stops.first.is_some() } else { letter.is_ascii_alphabetic() }) {
                 let check = match param.kind {
                     ParamKind::Bool { default } => Some(default),
                     _ => None,
                 };
-                self.keyed.push(Keyed { letter: letter.to_ascii_uppercase(), param: param.clone(), at, first: stops.first, check });
+                let letter = letter.to_ascii_uppercase();
+                let first = stops.first.filter(|_| line.enabled);
+                if let Some(crate::runtime::focus::FocusTarget::Id(id)) = first {
+                    crate::runtime::access::report_access_key(&ctx, id, letter);
+                }
+                let shows = self.shows[..self.shows.len() - 1].to_vec();
+                let radio = matches!(param.kind, ParamKind::Radio { .. }).then(|| self.work.get(line.key).cloned());
+                self.keyed.push(Keyed { letter, param: param.clone(), at, first, check, radio, gates: self.gates.clone(), shows });
             }
         } else {
             param.with_draft_owner(ui, |ui| self.show_row(ui, &line));
@@ -1055,6 +1171,9 @@ impl<'p> Pass<'p> {
         if matches!(param.kind, ParamKind::Bool { .. }) {
             self.under(ui, nested, line.key, false);
         }
+        if self.access_keys {
+            self.shows.pop();
+        }
     }
 
     /// Takes this pass's presses of Alt with the rows' access keys, captured for `owner`: each moves the focus to the
@@ -1066,30 +1185,80 @@ impl<'p> Pass<'p> {
         letters.sort_unstable();
         letters.dedup();
         let bindings: Vec<_> =
-            letters.into_iter().filter_map(|letter| Key::from_char(letter).map(|key| (Chord::new(Mods::ALT, key), letter))).collect();
+            letters.into_iter().filter_map(|letter| access_key_of(letter).map(|key| (Chord::new(Mods::ALT, key), letter))).collect();
         let chords: Vec<_> = bindings.iter().map(|(chord, _)| *chord).collect();
         for &chord in &chords {
             crate::runtime::keys::capture(ctx, owner, chord);
         }
+        // A deferred press lasts one pass: the row it names has shown by now, or will not. A row that showed with no
+        // stop passes each press on to the next row with the letter, in the order pressed; a press a later one took the
+        // focus from moves none.
+        self.memo.deferred.clear();
+        let mut missed = std::mem::take(&mut self.missed);
+        missed.sort_unstable_by_key(|(order, _, _)| *order);
+        for (_, at, deferred) in missed {
+            let focused = self.focused_row;
+            self.focused_row = Some(at);
+            self.press(ctx, deferred.letter, name, deferred.focus);
+            if !deferred.focus {
+                self.focused_row = focused;
+            }
+        }
         while let Some(chord) = crate::runtime::keys::take_first_claimed(ctx, owner, &chords) {
             let Some(letter) = bindings.iter().find_map(|(key, letter)| (*key == chord).then_some(*letter)) else { continue };
-            let eligible = || self.keyed.iter().filter(|row| row.letter == letter && row.param.visible(&self.work) && row.param.enabled(&self.work));
-            let Some(row) = eligible().find(|row| self.focused_row.is_none_or(|focused| row.at > focused)).or_else(|| eligible().next()) else {
-                continue;
-            };
-            if let Some(default) = row.check {
-                let key = &row.param.key;
-                let before = self.work.clone();
-                let on = self.work.bool(key).unwrap_or(default);
-                self.work.set(key, FieldValue::Bool(!on));
-                row.param.changed(before.get(key), &mut self.work);
-                self.events.push(EditEvent::set(Mixed::Same(before), self.work.clone(), name.clone(), None));
+            self.press(ctx, letter, name, true);
+        }
+    }
+
+    /// Takes one press of Alt with `letter`: it reaches the first eligible row with the letter after the focused row,
+    /// else the first with it, toggles a Bool row's value and, when it holds the `focus`, moves the focus to the row.
+    fn press(&mut self, ctx: &egui::Context, letter: char, name: &Arc<str>, focus: bool) {
+        // A row takes the press only while it and the rows and sections it stands in are shown, it is enabled and not
+        // locked by an unticked head, as the values stand now: an earlier press of the frame may have changed them.
+        let eligible = || {
+            self.keyed.iter().filter(|row| {
+                row.letter == letter
+                    && row.param.visible(&self.work)
+                    && row.shows.iter().all(|outer| outer.visible(&self.work))
+                    && row.param.enabled(&self.work)
+                    && row.gates.iter().all(|gate| self.work.bool(gate).unwrap_or(false))
+            })
+        };
+        let Some(row) = eligible().find(|row| self.focused_row.is_none_or(|focused| row.at > focused)).or_else(|| eligible().next()) else {
+            return;
+        };
+        if let Some(default) = row.check {
+            let key = &row.param.key;
+            let before = self.work.clone();
+            // A mixed box becomes checked, as a click makes it, whatever its default.
+            let on = !self.work.is_mixed(key) && self.work.bool(key).unwrap_or(default);
+            self.work.set(key, FieldValue::Bool(!on));
+            row.param.changed(before.get(key), &mut self.work);
+            self.events.push(EditEvent::set(Mixed::Same(before), self.work.clone(), name.clone(), None));
+        }
+        // A radio row's stop is the option selected as the pass showed it; once an earlier press moved the selection,
+        // the next pass finds the selected one.
+        let first = row.first.filter(|_| row.radio.as_ref().is_none_or(|shown| shown.as_ref() == self.work.get(&row.param.key)));
+        let (at, key) = (row.at, row.param.key.clone());
+        if focus {
+            // This press takes the focus from every earlier one; a deferred one still passes its press on.
+            for deferred in &mut self.memo.deferred {
+                deferred.focus = false;
             }
-            if let Some(target) = row.first {
-                crate::runtime::focus::request(ctx, target);
+        }
+        match first {
+            Some(first) => {
+                if focus {
+                    crate::runtime::focus::request(ctx, first);
+                }
             }
-            // Another press in the pass goes on from the row this one reached.
-            self.focused_row = Some(row.at);
+            // The row was disabled as the pass showed it, so its control has no stop yet, or its selection moved: the
+            // next pass completes the press.
+            None => self.memo.deferred.push(Deferred { key, letter, focus }),
+        }
+        // Another press in the pass goes on from the row this one reached.
+        if focus {
+            self.focused_row = Some(at);
         }
     }
 
@@ -1191,6 +1360,9 @@ impl<'p> Pass<'p> {
             }
             if layout == SliderFieldLayout::Stacked {
                 slider = slider.id_salt(line.key).enabled(line.enabled);
+                if let Some(access) = line.access {
+                    slider = slider.caption_access(access);
+                }
                 if let Some(tip) = line.param.tooltip_text() {
                     slider = slider.tooltip(tip.clone());
                 }
@@ -1452,7 +1624,7 @@ impl<'p> Pass<'p> {
             if let Some(tip) = line.param.tooltip_text() {
                 check = check.tooltip(tip.clone());
             }
-            match line.param.access() {
+            match line.access {
                 Some((letter, Some(at))) => check.access_key_at(letter, at),
                 Some((letter, None)) => check.access_key(letter),
                 None => check,
@@ -1561,6 +1733,7 @@ impl<'p> Pass<'p> {
         let enabled = line.enabled && current.is_some();
         let line = Line {
             enabled,
+            access: line.access.filter(|_| enabled),
             name: line.name.clone(),
             automation_key: line.automation_key.clone(),
             helped: Cell::new(false),

@@ -91,6 +91,13 @@ pub(crate) fn write_set_position(ctx: &Context, id: Id, index: usize, size: Opti
     });
 }
 
+/// Writes `key` as the access key of the node `id`, when the node reported itself in this pass.
+pub(crate) fn write_access_key(ctx: &Context, id: Id, key: char) {
+    if ctx.has_accesskit_node(id) {
+        ctx.accesskit_node_builder(id, |node| node.set_access_key(key.to_string()));
+    }
+}
+
 /// The status node `id`: one live node holding `text`, none while there is nothing to say.
 pub(crate) fn write_status(ctx: &Context, id: Id, text: &str, assertive: bool) {
     crate::runtime::egui::widgets::note_node(ctx, id);

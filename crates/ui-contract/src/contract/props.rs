@@ -207,9 +207,14 @@ pub trait Props: Meta + Sized {
     }
 
     /// The letter that activates the component from the keyboard, reported as its AccessKit `access_key`. The
-    /// component that owns the key handling reads the letter; the node only reports it.
+    /// component that owns the key handling reads the letter; the node only reports it. A control that shows its own
+    /// label after it (a check box, a radio button, a switch) also underlines the first character of the label that
+    /// types the letter while Alt is held, never on macOS; [`access_key_at`](Props::access_key_at) picks the character.
+    /// A later call replaces the character an earlier `access_key_at` set.
     fn access_key(mut self, key: char) -> Self {
-        self.common_mut(Internal::new()).access_key = Some(key);
+        let common = self.common_mut(Internal::new());
+        common.access_key = Some(key);
+        common.access_at = None;
         self
     }
 

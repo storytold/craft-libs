@@ -210,6 +210,23 @@ impl State {
         Lists { stops: &self.stops, groups: &self.groups, row_sets: &self.row_sets }
     }
 
+    /// The stop a request into the stops the running pass registered in `range` arrives at: the first one Tab and a
+    /// request reach, at its roving group's arrival member, as Tab arrives there. An arrival member outside `range` (a
+    /// group the region's control joined, whose earlier members belong to a region around it) leaves the first one.
+    pub(crate) fn arrival_in(&self, range: std::ops::Range<usize>) -> Option<StopRec> {
+        let region = self.stops.get(range.start..range.end.min(self.stops.len()))?;
+        let first = region.iter().find(|rec| !rec.stop.press_only)?;
+        let lists = self.this();
+        let arrival = first
+            .stop
+            .group
+            .and_then(|group| lists.group(group))
+            .filter(|group| !group.row)
+            .and_then(|group| lists.arrival(&group))
+            .filter(|arrival| region.iter().any(|rec| rec.stop.key() == arrival.stop.key()));
+        Some(arrival.unwrap_or_else(|| first.clone()))
+    }
+
     /// The registered roving group `id` of last pass: a plain group, else one of a collection's row groups.
     pub(crate) fn group(&self, id: Id) -> Option<super::Group> {
         self.last().group(id)

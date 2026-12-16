@@ -1585,10 +1585,16 @@ impl Param {
     }
 
     /// The row's access key, on Windows and Linux: while the form is in the top modal dialog, Alt with `letter` moves
-    /// the focus to the row's control, and a Bool row's check box also toggles. Its caption, or a check box's text,
-    /// underlines the first character that types the letter while Alt is held. Rows that share a letter take the press
-    /// in turn: it reaches the first enabled row with the letter after the focused row, else the first with it. A
-    /// hidden or disabled row takes none. On macOS, where Option types characters, the row has none.
+    /// the focus to the row's control (a radio group's selected option, as Tab arrives), and a Bool row's check box
+    /// also toggles (a mixed one becomes checked). The key is an ASCII letter or digit; any other character gives the
+    /// row no key and no underline. The row's caption, or a check box's text, underlines the first character that
+    /// types the letter while Alt is held, except a radio row's caption where it is a heading (the default, inline
+    /// and under-caption layouts) and a caption hidden with [`hide_caption`](Param::hide_caption): those show no
+    /// underline, and the key still works. A stacked slider row underlines its own caption. Rows that share a letter
+    /// take the press in turn: it reaches the first row with the letter after the focused row, else the first with
+    /// it. A hidden, disabled, read-only or locked row (under an unticked section head), a row of a read-only form or
+    /// of a form outside the top modal dialog, and a row with no control to focus take none, and show and report no
+    /// key. On macOS, where Option types characters, the row has none.
     #[must_use]
     pub fn access_key(mut self, letter: char) -> Self {
         self.options.get_or_insert_default().access_key = Some((letter, None));

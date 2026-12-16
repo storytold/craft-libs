@@ -17,7 +17,7 @@ use super::{memory, pass};
 
 pub use accesskit::TreeUpdate;
 pub(crate) use node::{NodeAction, NodeSpec, Toggle, write_node};
-pub(crate) use patch::{write_label_patch, write_merge_patch, write_set_position, write_status};
+pub(crate) use patch::{write_access_key, write_label_patch, write_merge_patch, write_set_position, write_status};
 pub(crate) use text::{
     NodeEnd, RunNode, TextNode, fold_widget, from_leading_edge, is_text_request, requested_insert, requested_selection, requested_value, write_run,
     write_selection, write_text,

@@ -61,6 +61,13 @@ pub(crate) fn write_set_position(ctx: &egui::Context, id: Id, position: SetPosit
     adapter::write_set_position(ctx, id, position.index, position.size);
 }
 
+/// Reports `key` as the access key of the node of the component `id`, which reported itself in this pass: a host whose
+/// controls do not know their key (a form row's, which a request for the row's stop reaches) tells assistive
+/// technology the key after the control showed. A component with no node this pass is left as it is.
+pub fn report_access_key(ctx: &egui::Context, id: Id, key: char) {
+    adapter::write_access_key(ctx, id, key);
+}
+
 /// Takes the node of `id` out of what assistive technology reports and keeps its children in their place: a
 /// component whose type has a node and that reports none this pass (`Access::role`), with children that have theirs.
 pub(crate) fn pass_through(ctx: &egui::Context, id: Id) {

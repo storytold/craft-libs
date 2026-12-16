@@ -1154,8 +1154,9 @@ pub fn request_first_in<R>(ctx: &Context, content: impl FnOnce() -> R) -> (R, bo
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RegionStops {
-    /// The first stop that Tab and a request reach, a text entry included: what [`request`] gives the focus to move it
-    /// into the region. `None` when the region registered no such stop (a disabled control).
+    /// The first stop that Tab and a request reach, a text entry included, or its roving group's arrival member (a
+    /// radio group's selected option, as Tab arrives): what [`request`] gives the focus to move it into the region.
+    /// `None` when the region registered no such stop (a disabled control).
     pub first: Option<FocusTarget>,
     /// Focus is on one of the region's stops.
     pub focused: bool,
@@ -1168,7 +1169,8 @@ pub fn stops_in<R>(ctx: &Context, content: impl FnOnce() -> R) -> (R, RegionStop
     let from = stop_count(ctx);
     let out = content();
     let to = stop_count(ctx);
-    (out, RegionStops { first: first_stop_in(ctx, from..to), focused: focus_in(ctx, from..to) })
+    let first = with(ctx, |state| state.arrival_in(from..to).map(|rec| target_of(&rec)));
+    (out, RegionStops { first, focused: focus_in(ctx, from..to) })
 }
 
 /// Takes the one-shot request of the component `id` (`Props::request_focus`) right after its stops registered in the

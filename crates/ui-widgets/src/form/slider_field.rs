@@ -199,6 +199,11 @@ pub struct SliderField<'a> {
     /// The bound value is retained and shown normally when the row is enabled again.
     #[prop(flag)]
     blank_when_disabled: bool,
+    /// The access key the `Stacked` caption underlines while Alt is held: the letter and the character of the caption
+    /// it sits on (`SideLabel::access_key`). A `Stacked` field's caption is its own; an `Inline` one is labelled by the
+    /// enclosing `Field`, which carries the key.
+    #[prop]
+    caption_access: Option<(char, Option<usize>)>,
     /// The number field's size from this pass's measure, which runs before `paint`.
     field_size: Vec2,
     /// The field's range alert of this pass, which `finish` reports.
@@ -278,6 +283,7 @@ impl<'a> SliderField<'a> {
             truncate_typed: false,
             edit_target: None,
             blank_when_disabled: false,
+            caption_access: None,
             field_size: Vec2::ZERO,
             out_of_range: None,
             rejected: false,
@@ -693,7 +699,12 @@ impl Component for SliderField<'_> {
                     Some(tooltip) => field_view.tooltip(tooltip.clone()),
                     None => field_view,
                 };
-                let typed = ui.labelled("field", place(field), name.clone(), SideLabel::new().layout(FieldLayout::Line).scrub(true), field_view);
+                let side = SideLabel::new().layout(FieldLayout::Line).scrub(true);
+                let side = match self.caption_access {
+                    Some((letter, at)) => side.access_key(letter, at),
+                    None => side,
+                };
+                let typed = ui.labelled("field", place(field), name.clone(), side, field_view);
                 (typed, ui.child("slider", place(track), slider))
             }
             SliderFieldLayout::Inline => {
