@@ -151,6 +151,6 @@ The unsuccessful prototype run encountered a source filename mismatch.
 
 The local Windows x64 prototype verified embedded release packages during preflight.
 The [Windows installation policy inventory](windows-installation-adoption.md)
-tracks release MSI coverage. Runtime qualification remains app-specific.\nSynthetic MSI cases covered upgrade,
-cancellation and rollback, removal and busy files. Linux and macOS runtime and
-benchmark results are pending.
+tracks release MSI coverage. Runtime qualification remains app-specific.
+Synthetic MSI cases covered upgrade, cancellation and rollback, removal and busy
+files. Linux and macOS runtime and benchmark results are pending.
