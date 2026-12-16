@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-draw: optional free dragging for selected anchors
+
+- With `BezierOverlay::free_anchor_drag(true)`, Direct Selection drags the selected anchors freely with Shift or Alt.
+  Shift-click still toggles an anchor. The default overlay behavior is unchanged.
+
 ### craft-flow and craft-html
 
 - A text highlight is now a highlight rather than a background colour. `craft_flow::Fmt` gains a

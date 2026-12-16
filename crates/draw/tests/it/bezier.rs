@@ -235,6 +235,7 @@ struct State {
     /// The Path Options the overlay draws with.
     options: PathOptionsSettings,
     body_drag: bool,
+    free_anchor_drag: bool,
     pressed_empty: bool,
     constrain: bool,
     rotation: f64,
@@ -328,6 +329,7 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
         segment_mark: SegmentMark::HandlesOnly,
         options: PathOptionsSettings::default(),
         body_drag: false,
+        free_anchor_drag: false,
         pressed_empty: false,
         constrain: false,
         rotation: 0.0,
@@ -411,6 +413,7 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
                 .segment_mark(st.segment_mark)
                 .path_options(&st.options)
                 .body_drag(st.body_drag)
+                .free_anchor_drag(st.free_anchor_drag)
                 .constrain_path_dragging(st.constrain);
             let output = match st.anchor_reach_px {
                 Some(px) => overlay.anchor_reach_px(px),
@@ -1521,6 +1524,53 @@ fn insert_on_a_picked_anchor_adds_one_halfway_along_the_segment_leaving_it() {
     // End picks the last anchor of path 2's open line: no segment leaves it.
     h.fixture.key(egui::Key::End, egui::Modifiers::NONE).key(egui::Key::Insert, egui::Modifiers::NONE).settle();
     assert_eq!(h.state.borrow().inserts.len(), 1, "nothing to insert after the last anchor of an open subpath");
+}
+
+#[trial]
+fn free_anchor_drags_preserve_the_selection_but_shift_click_still_toggles() {
+    for modifier in [egui::Modifiers::SHIFT, egui::Modifiers::ALT] {
+        let mut h = two_paths();
+        h.update(|st| {
+            st.free_anchor_drag = true;
+            st.selection = sel(1, &[(0, 1), (0, 2)]);
+        });
+        let anchor = h.screen(p(160.0, 60.0));
+        h.fixture.hold(modifier);
+        h.drag(anchor, vec2(30.0, 10.0));
+        let Some(PathEdit::MoveAnchors { path: 1, anchors, by }) = h.last_change() else {
+            panic!("move the selected anchors: {:?}", h.last_change())
+        };
+        assert_eq!(anchors, [kr(1), kr(2)]);
+        assert!(near(p(160.0, 60.0) + by, p(190.0, 70.0)));
+        assert_eq!(h.state.borrow().seen.last(), Some(&Seen::Commit));
+    }
+    let mut h = two_paths();
+    h.update(|st| {
+        st.free_anchor_drag = true;
+        st.selection = sel(1, &[(0, 1), (0, 2)]);
+    });
+    let anchor = h.screen(p(160.0, 60.0));
+    h.fixture.hold(egui::Modifiers::SHIFT);
+    h.press_at(anchor);
+    h.release_at(anchor);
+    assert_eq!(h.state.borrow().selection.anchors, [kr(2)]);
+    assert!(h.state.borrow().changes.is_empty());
+}
+
+#[trial]
+fn shift_release_keeps_anchors_added_during_the_press() {
+    let mut h = two_paths();
+    h.update(|st| {
+        st.free_anchor_drag = true;
+        st.selection = sel(1, &[(0, 1), (0, 2)]);
+    });
+    let anchor = h.screen(p(160.0, 60.0));
+    h.fixture.hold(egui::Modifiers::SHIFT);
+    h.press_at(anchor);
+    h.update(|st| st.selection = sel(1, &[(0, 0), (0, 1), (0, 2)]));
+    h.release_at(anchor);
+    assert_eq!(h.state.borrow().selection.anchors, [kr(0), kr(2)]);
+    assert!(h.state.borrow().changes.is_empty());
 }
 
 // ⇧ during an anchor drag: a 5:12 move stays on the horizontal, also with the f32 noise of the screen mapping, a 12:5
@@ -3089,6 +3139,18 @@ fn direct_anchor_drag_snaps_to_a_guide_but_not_a_layer_edge() {
     assert!(near(by_edge, raw), "a layer edge does not pull the anchor: {by_edge:?}");
     let by_guide = direct_anchor_drag_beside(SnapKind::Guide);
     assert!((by_guide.x - 183.0).abs() < 1e-9 && by_guide.x > raw.x, "the guide pulls the anchor onto it: {by_guide:?}");
+}
+
+#[trial]
+fn free_direct_anchor_drag_still_snaps_to_guides() {
+    let mut h = two_paths();
+    h.update(|st| {
+        st.free_anchor_drag = true;
+        st.snap = Some(snap_to_x(183.0, SnapKind::Guide));
+    });
+    h.drag(h.screen(p(160.0, 60.0)), vec2(FAR, 0.0));
+    let anchor = h.state.borrow().paths[0].subpaths[0].knots[1].anchor;
+    assert!(near(anchor, p(183.0, 60.0)), "the anchor should land on the guide: {anchor:?}");
 }
 
 // photocraft#19821 left handles as they were: a Direct Selection handle drag still snaps to a layer's edge.
