@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-print: a recording target for print tests without a printer
+
+- New `record::Recorder`, a `spool::SpoolBackend` that keeps each submitted job instead of sending it:
+  the PDF, the job settings, the page sizes and the sheet plan (collation, and the blank back an odd
+  two-sided set ends on). A recording is what the application submitted, not what a driver or a printer
+  did. It keeps no queue name, job title or driver-dialog bytes, and only page-layout option values.
+  A job the recorder has no room for (256 jobs or 512 MiB) is refused before its PDF is copied or read.
+  Each receipt names its recording (`submission::JobId::Recorded`, read back with `Recorder::recording`),
+  and reads share the kept recordings (`Arc<Recording>`) instead of copying their PDFs.
+  Additive; the page reader and `miniz_oxide` now build on every platform.
+
 ### craft-flow and craft-html
 
 - A text highlight is now a highlight rather than a background colour. `craft_flow::Fmt` gains a

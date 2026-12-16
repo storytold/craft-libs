@@ -10,13 +10,15 @@ pub enum JobId {
     Ipp(u32),
     /// A Windows spooler's numeric job identifier.
     Windows(u32),
+    /// A [`Recorder`](crate::record::Recorder)'s job number, from 1.
+    Recorded(u32),
 }
 
 impl std::fmt::Display for JobId {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Cups(id) => out.write_str(id),
-            Self::Ipp(id) | Self::Windows(id) => write!(out, "{id}"),
+            Self::Ipp(id) | Self::Windows(id) | Self::Recorded(id) => write!(out, "{id}"),
         }
     }
 }
