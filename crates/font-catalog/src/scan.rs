@@ -248,7 +248,7 @@ fn width_class_percent(class: u16) -> Option<f32> {
 
 /// The first of `ids` the font names: its best English string, else its first string (the order
 /// skrifa's `english_or_first` prefers), skipping records that read as empty. At most
-/// [`MAX_NAME_RECORDS`] records are decoded per ID.
+/// [`MAX_NAME_RECORDS`] records are decoded per ID, and past them one en-US record.
 fn name(font: &skrifa::FontRef<'_>, ids: &[StringId]) -> Option<String> {
     ids.iter().find_map(|id| {
         let mut best: Option<(u8, String)> = None;
@@ -278,9 +278,19 @@ fn name(font: &skrifa::FontRef<'_>, ids: &[StringId]) -> Option<String> {
             if empty.contains(&key) {
                 continue;
             }
-            // A hostile table can give each record its own overlapping long string.
-            if decoded == MAX_NAME_RECORDS {
-                break;
+            // A hostile table can give each record its own overlapping long string. Past the cap
+            // only the next en-US record is decoded: the one record skrifa's `english_or_first`
+            // would read.
+            let past_cap = decoded == MAX_NAME_RECORDS;
+            if past_cap && rank < 4 {
+                continue;
+            }
+            if past_cap {
+                let text = record.text();
+                if text.is_empty() {
+                    break;
+                }
+                return Some(text);
             }
             decoded += 1;
             let text = record.text();
@@ -364,8 +374,9 @@ fn record_bytes<'a>(table: &Name<'a>, record: &NameRecord) -> Option<&'a [u8]> {
 
 /// The text of a legacy-encoded record on `platform`. Windows stores each character as a 16-bit
 /// value, a single-byte character with a zero high byte, and some Windows records store the plain
-/// byte string; no byte of a character in these encodings is zero, so dropping the zero bytes
-/// reads both. Macintosh records store the plain byte string, read as stored apart from trailing
+/// byte string: a record with no zero byte is read as that string, any other as 16-bit codes. No
+/// byte of a double-byte character is zero, so a code with a zero low byte, apart from trailing
+/// zero padding, or half a code gives no name. Macintosh records store the plain byte string, read as stored apart from trailing
 /// zero padding: a zero byte inside one is no character, so the record reads as empty rather than
 /// joining the bytes around it into one. Empty when the bytes are not valid in `encoding`: a wrong
 /// guess shows no name rather than a garbled one.
@@ -377,8 +388,25 @@ fn decode_legacy(bytes: &[u8], platform: u16, encoding: &'static encoding_rs::En
             return String::new();
         }
         text.to_vec()
+    } else if !bytes.contains(&0) {
+        bytes.to_vec()
     } else {
-        bytes.iter().copied().filter(|b| *b != 0).collect()
+        let (codes, rest) = bytes.as_chunks::<2>();
+        if !rest.is_empty() {
+            return String::new();
+        }
+        let end = codes.iter().rposition(|code| *code != [0, 0]).map_or(0, |i| i + 1);
+        let mut packed = Vec::with_capacity(end * 2);
+        for &[high, low] in &codes[..end] {
+            if low == 0 {
+                return String::new();
+            }
+            if high != 0 {
+                packed.push(high);
+            }
+            packed.push(low);
+        }
+        packed
     };
     encoding.decode_without_bom_handling_and_without_replacement(&packed).map(|text| text.into_owned()).unwrap_or_default()
 }
@@ -559,12 +587,15 @@ fn named_instances(font: &skrifa::FontRef<'_>, face: &FaceInfo, keys: &mut Keys)
     let prefix = name(font, &[StringId::VARIATIONS_POSTSCRIPT_NAME_PREFIX]).unwrap_or_else(|| face.family.replace(' ', ""));
     let mut taken = vec![norm(&face.style)];
     let mut out = Vec::new();
+    // Instances may share name IDs, so each ID is looked up once for the face.
+    let mut named = std::collections::HashMap::new();
+    let mut instance_name = |id: StringId| named.entry(id.to_u16()).or_insert_with(|| name(font, &[id])).clone();
     for inst in font.named_instances().iter().take(MAX_INSTANCES) {
         let coords: Vec<f32> = inst.user_coords().take(MAX_AXES).collect();
         if coords.len() != tags.len() || coords.iter().any(|c| !c.is_finite()) {
             continue;
         }
-        let Some(style) = name(font, &[inst.subfamily_name_id()]) else { continue };
+        let Some(style) = instance_name(inst.subfamily_name_id()) else { continue };
         let ns = norm(&style);
         if ns.is_empty() || taken.contains(&ns) {
             continue;
@@ -580,7 +611,7 @@ fn named_instances(font: &skrifa::FontRef<'_>, face: &FaceInfo, keys: &mut Keys)
         let weight = axis(b"wght").map_or_else(|| style_weight(&style), |w| w.clamp(1.0, 1000.0));
         let width = axis(b"wdth").map_or_else(|| style_width(&style), |w| w.clamp(25.0, 400.0));
         let italic = style_italic(&style) || axis(b"ital").is_some_and(|v| v >= 0.5) || axis(b"slnt").is_some_and(|v| v != 0.0);
-        let own_ps = inst.postscript_name_id().and_then(|id| name(font, &[id]));
+        let own_ps = inst.postscript_name_id().and_then(&mut instance_name);
         let mut styles: Vec<String> = std::iter::once(style.clone()).chain(all_names(font, inst.subfamily_name_id())).map(|s| norm(&s)).collect();
         let mut postscript: Vec<String> =
             inst.postscript_name_id().map(|id| all_names(font, id)).unwrap_or_default().iter().map(|n| norm(n)).collect();

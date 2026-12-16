@@ -1454,6 +1454,35 @@ fn empty_name_records_do_not_hide_a_later_family_name() {
     assert_eq!(faces[0].family, "Test Song");
 }
 
+/// Records that read as empty use up the lookup's record budget when each has bytes of its own, but the English record
+/// after them still names the face.
+#[test]
+fn undecodable_name_records_do_not_hide_a_later_english_family_name() {
+    // A lone lead byte: no GBK character.
+    let mut records: Vec<(u16, u16, u16, u16, Vec<u8>)> = vec![(3, 3, 0x0804, 1, vec![0x81]); 600];
+    records.push((3, 1, 0x0409, 1, utf16("Test Song")));
+    records.push((3, 1, 0x0409, 2, utf16("Regular")));
+    let catalog = Catalog::new(linux_env(&temp("undecodable-name-records"))).with_font_service(false);
+    let faces = catalog.add_bytes(raw_name_font(&records), Source::User, &Limits::default()).expect("a face named after its undecodable records");
+    assert_eq!(faces[0].family, "Test Song");
+}
+
+/// A Windows record holding zero bytes is read as 16-bit codes: a code with a zero low byte is no character, so the
+/// record adds no name instead of joining the bytes around the zeros into one. Zero codes after the text still read.
+#[test]
+fn a_malformed_code_in_a_windows_legacy_record_gives_no_name() {
+    let names = |bytes: Vec<u8>, dir: &str| {
+        let font = raw_name_font(&[(3, 3, 0x0804, 1, bytes), (3, 1, 0x0409, 1, utf16("Test Song")), (3, 1, 0x0409, 2, utf16("Regular"))]);
+        let catalog = Catalog::new(linux_env(&temp(dir))).with_font_service(false);
+        let faces = catalog.add_bytes(font, Source::User, &Limits::default()).expect("a face named in English");
+        faces[0].localized_families.iter().map(|l| l.name.clone()).collect::<Vec<_>>()
+    };
+    // 81 41 is a GBK character; the codes 8100 and 0041 are not that character.
+    assert_eq!(names(windows_codes(&[0x8100, 0x0041]), "windows-split-code"), Vec::<String>::new());
+    assert_eq!(names(windows_codes(&[0x8141, 0]), "windows-trailing-zero"), ["\u{4e04}"]);
+    assert_eq!(names(vec![0x81, 0x41], "windows-plain-bytes"), ["\u{4e04}"]);
+}
+
 /// A Macintosh record stores its legacy-encoded bytes as they are: a zero byte inside them is no character, so the
 /// record adds no name instead of joining the bytes around it into one. Zero padding after the text still reads.
 #[test]
