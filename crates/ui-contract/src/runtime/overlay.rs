@@ -1426,11 +1426,15 @@ fn modals_among(ctx: &Context, open: Vec<ViewportId>) -> impl Iterator<Item = (V
 }
 
 /// The viewport whose modal blocks `viewport`: of the other viewports whose top modal opened in a later frame than
-/// `viewport`'s own (any, when it has none), the one that opened last, the window a blocked press raises.
+/// `viewport`'s own (any, when it has none), the one that opened last, the window a blocked press raises. A window
+/// beside its opener's modal (`Overlay::beside_modal`) is not blocked by the opener's top modal when that opened no
+/// later than the window.
 pub(crate) fn modal_viewport(ctx: &Context, viewport: ViewportId) -> Option<ViewportId> {
     let own = modal_viewports(ctx).find(|(shown, _)| *shown == viewport).map(|(_, opened)| opened);
+    let beside = crate::runtime::windows::beside_modal(ctx, viewport);
     modal_viewports(ctx)
         .filter(|(other, opened)| *other != viewport && own.is_none_or(|own| *opened > own))
+        .filter(|(other, opened)| beside.is_none_or(|(opener, since)| *other != opener || *opened > since))
         .max_by_key(|(_, opened)| *opened)
         .map(|(other, _)| other)
 }

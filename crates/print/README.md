@@ -354,6 +354,23 @@ makes the next `confirm` answer Done; any other value is refused. `held_ok` keep
 answers its Print or Done with `answer_ok`, and the Done button files its answer for `take_ok` as `choice: "done"`
 does; an `Err` shows its reason under the sections.
 
+`HostedPrint::set_preview_window` (or Open Preview Window under the preview, or automation `preview_window: true`)
+shows the sheet in a window of its own, zoomed by Zoom In / Zoom Out / Fit or `set_preview_zoom` (1–64, automation
+`preview_zoom`). With `set_match_printer(true)` and a printer resolution from `set_printer_resolution`, a view kept
+still for a moment asks for a finer picture of only the part in view: `take_detail_ask` returns
+`DetailAsk::Draw(DetailRequest)` (sheet, region in paper points, pixels per point, pixel size; never finer than the
+printer and never past 4096 pixels a side), and the app answers with `set_detail(Some(DetailPicture::new(..)))` for one
+picture of the region or `Some(DetailPicture::pages(..))` for the visible part of each page. A picture for an older ask is
+ignored; moved pages drop it. Automation lists `preview_detail_dpi`, the dots per inch of the finer picture shown
+(`null` without one). `DetailAsk::Stop` means the drawing is no longer needed; when the dialog itself closes the
+app drops its drawing. The window says the resolution it shows and whether it is below the printer's. Limitation: while the dialog is open,
+its modal layer blocks the window's own buttons, scrolling and close box in a native window; zoom through
+`set_preview_zoom` or automation until ui-contract lets a modal's own windows take input.
+
+`resolution::printer_resolution` reads a printer's default resolution (Windows: its default print ticket; CUPS: its
+`Resolution` option); it can be slow, so call it off the UI thread. `job_resolution` caps it and `detail_scale` picks the
+step a finer picture is drawn at.
+
 Apps render typed `Feedback` using their own translations. `poll` requests occasional repaints
 while work is pending. Refresh disables submission until the new printer list arrives, preserves
 a still-present selection, and otherwise chooses the system default or first available printer.

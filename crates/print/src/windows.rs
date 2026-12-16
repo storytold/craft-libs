@@ -75,6 +75,20 @@ pub(crate) fn two_sided_named(name: &str) -> Option<bool> {
     PrinterDevice::all().ok()?.iter().find(|d| d.name() == name).and_then(two_sided)
 }
 
+/// The page resolution of the default ticket of the queue `name`'s driver; `None` when no queue
+/// has that name or the ticket names none.
+pub(crate) fn resolution_named(name: &str) -> Option<crate::resolution::DeviceResolution> {
+    let device = PrinterDevice::all().ok()?.into_iter().find(|d| d.name() == name)?;
+    let ticket = {
+        let _provider = print_ticket_provider();
+        let mut builder = PrintTicketBuilder::new(&device).ok()?;
+        builder.merge(PrintTicket::default()).ok()?;
+        builder.build().ok()?
+    };
+    let (x, y) = ticket::page_resolution(std::str::from_utf8(ticket.get_xml()).ok()?)?;
+    crate::resolution::DeviceResolution::new(x, y)
+}
+
 /// Whether the driver of the queue `name` renders XPS itself (`PRINTER_DRIVER_XPS`); `None`
 /// when no queue has that name or its driver can't be read.
 pub(crate) fn xps_driver_named(name: &str) -> Option<bool> {

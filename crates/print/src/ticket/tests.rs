@@ -844,3 +844,34 @@ fn the_ticket_asks_the_driver_for_no_scaling() {
         assert!(xml.contains(no_scaling), "{scaling:?}: {xml}");
     }
 }
+
+/// The default ticket's page resolution reads as its two axes, from a value or a parameter it refers to; a ticket
+/// without one, or with an axis that is not a whole number, gives none.
+#[trial]
+fn the_page_resolution_reads_both_axes() {
+    let ticket = |body: &str| {
+        format!(
+            r#"<psf:PrintTicket version="1" xmlns:psf="{NS_PSF}" xmlns:psk="{NS_PSK}" xmlns:v="http://example.com/vendor" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">{body}</psf:PrintTicket>"#
+        )
+    };
+    let axes = |x: &str, y: &str| {
+        ticket(&format!(
+            r#"<psf:Feature name="psk:PageResolution"><psf:Option name="psk:Fine">
+<psf:ScoredProperty name="psk:ResolutionX"><psf:Value xsi:type="xsd:integer">{x}</psf:Value></psf:ScoredProperty>
+<psf:ScoredProperty name="psk:ResolutionY"><psf:Value xsi:type="xsd:integer">{y}</psf:Value></psf:ScoredProperty>
+</psf:Option></psf:Feature>"#
+        ))
+    };
+    let (x, y) = page_resolution(&axes("1200", "600")).expect("both axes are given");
+    assert!(x > y, "across and down stay apart: {x} × {y}");
+    assert_eq!(page_resolution(&axes("600", "fine")), None, "an axis that is no number");
+    assert_eq!(page_resolution(&ticket(r#"<psf:Feature name="psk:PageMediaSize"><psf:Option name="psk:ISOA4"/></psf:Feature>"#)), None);
+    let referred = ticket(
+        r#"<psf:Feature name="psk:PageResolution"><psf:Option name="v:Custom">
+<psf:ScoredProperty name="psk:ResolutionX"><psf:ParameterRef name="v:Dpi"/></psf:ScoredProperty>
+<psf:ScoredProperty name="psk:ResolutionY"><psf:ParameterRef name="v:Dpi"/></psf:ScoredProperty>
+</psf:Option></psf:Feature><psf:ParameterInit name="v:Dpi"><psf:Value xsi:type="xsd:integer">360</psf:Value></psf:ParameterInit>"#,
+    );
+    let (x, y) = page_resolution(&referred).expect("a parameter the option refers to");
+    assert_eq!(x, y);
+}
