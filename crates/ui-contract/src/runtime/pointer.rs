@@ -21,6 +21,8 @@ use egui::{Context, Id, IdMap, IdSet, Pos2, Rect, TouchId, TouchPhase, Vec2, Vie
 use smallvec::SmallVec;
 use std::sync::Arc;
 
+pub use crate::runtime::egui::input_filter::{RecordedClick, record_clicks, take_recorded_clicks};
+
 /// The key of a container's move band, the part a press-drag moves its layer or window by (the body step declares
 /// it). The press winners give it no drag from under a control over it ([`PressWinners`]).
 pub(crate) const MOVE_BAND: PartKey = PartKey::new("move_band");
