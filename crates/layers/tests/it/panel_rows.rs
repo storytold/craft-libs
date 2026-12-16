@@ -611,7 +611,7 @@ fn selected_fills(tint: Option<DataColor>) -> (Vec<Color32>, Vec<Color32>) {
     let shared = Rc::clone(&app);
     let mut fixture = Fixture::new(move |ui| {
         let mut app = shared.borrow_mut();
-        let mut panel = LayersPanel::new(&mut app.tree);
+        let mut panel = LayersPanel::new(&app.tree);
         if let Some(color) = tint {
             panel = panel.selected_tint(color);
         }

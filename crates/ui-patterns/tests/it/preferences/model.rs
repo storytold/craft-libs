@@ -263,7 +263,9 @@ fn untitled_groups_follow_their_first_row_and_second_column_rows_say_so() {
     let mut doc = SettingsDocument::new(ExportPrefs::default()).expect("serializes").rules(rules);
     let pages = PreferencesModel::pages(&doc);
     let page = pages.iter().find(|page| page.id == "export").expect("the export page");
-    let groups: Vec<(Option<&str>, Vec<(&str, bool)>)> =
+    /// A group's title and its rows' keys, each with whether it sits in the second column.
+    type Group<'a> = (Option<&'a str>, Vec<(&'a str, bool)>);
+    let groups: Vec<Group<'_>> =
         page.groups.iter().map(|group| (group.title, group.rows.iter().map(|row| (row.key, row.second_column)).collect())).collect();
     assert_eq!(
         groups,

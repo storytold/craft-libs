@@ -27,7 +27,7 @@ fn picker() -> (Fixture, Rc<RefCell<Edits>>) {
         include_bytes!("../../../ui-contract/fonts/inter/Inter-SemiBold.ttf").as_slice(),
         epaint_default_fonts::HACK_REGULAR,
     ] {
-        catalog.add_bytes(bytes.to_vec(), Source::Bundled, &Limits::default()).expect("bundled face");
+        assert!(catalog.add_bytes(bytes.to_vec(), Source::Bundled, &Limits::default()).is_ok(), "bundled face");
     }
     catalog.rescan();
     let mut family = String::new();
@@ -54,9 +54,11 @@ fn query(text: &str) -> (Fixture, Rc<RefCell<Edits>>) {
 #[trial]
 fn search_flattens_matching_faces_and_keeps_each_family_together() {
     let (fx, _) = query("e");
-    let hack = fx.by_label("Hack Regular").expect("a style-only substring match");
-    let regular = fx.by_label("Inter Regular").expect("the first matching Inter style");
-    let semibold = fx.by_label("Inter SemiBold").expect("the second matching Inter style");
+    let (hack, regular, semibold) = (fx.by_label("Hack Regular"), fx.by_label("Inter Regular"), fx.by_label("Inter SemiBold"));
+    assert!(hack.is_some(), "a style-only substring match");
+    assert!(regular.is_some(), "the first matching Inter style");
+    assert!(semibold.is_some(), "the second matching Inter style");
+    let (Some(hack), Some(regular), Some(semibold)) = (hack, regular, semibold) else { return };
     assert!(
         (hack.rect.top() < regular.rect.top() && hack.rect.top() < semibold.rect.top())
             || (hack.rect.top() > regular.rect.top() && hack.rect.top() > semibold.rect.top()),
@@ -75,7 +77,9 @@ fn search_flattens_matching_faces_and_keeps_each_family_together() {
 fn enter_and_click_each_pick_one_exact_matching_style() {
     for (text, keyboard) in [("Inter", false), ("bOlD tEr", true)] {
         let (mut fx, edits) = query(text);
-        let semibold = fx.by_label("Inter SemiBold").expect("matches words across the style and family names");
+        let semibold = fx.by_label("Inter SemiBold");
+        assert!(semibold.is_some(), "matches words across the style and family names");
+        let Some(semibold) = semibold else { return };
         assert_eq!(fx.by_label("Inter Regular").is_some(), text == "Inter", "only the family query matches both styles");
         assert!(edits.borrow().picks.is_empty(), "typing alone commits nothing");
         if keyboard {
