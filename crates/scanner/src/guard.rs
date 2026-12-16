@@ -105,7 +105,8 @@ pub(crate) struct Lease {
 
 /// Take the device named `key` for one job, or explain why it cannot take one now.
 pub(crate) fn lease(key: &str) -> Result<Lease, ScanError> {
-    look_in();
+    #[cfg(windows)]
+    crate::windows_scan::look_in_on_unwatched(key);
     devices().begin(key, Instant::now())?;
     Ok(Lease { key: key.to_owned(), clean: false, unused: false })
 }
@@ -120,16 +121,9 @@ pub(crate) struct Hold {
 /// Hold the device named `key` while changing its settings, or say that a job or another change has it now.
 #[cfg(windows)]
 pub(crate) fn hold(key: &str) -> Result<Hold, ScanError> {
-    look_in();
+    crate::windows_scan::look_in_on_unwatched(key);
     devices().hold(key)?;
     Ok(Hold { key: key.to_owned() })
-}
-
-/// Before any route takes a device: a Windows scan job no thread could watch keeps its device until someone sees it
-/// end, and a retry may come through another route (eSCL for a device WIA scanned), so every route looks first.
-fn look_in() {
-    #[cfg(windows)]
-    crate::windows_scan::look_in_on_unwatched();
 }
 
 #[cfg(windows)]
@@ -140,6 +134,11 @@ impl Drop for Hold {
 }
 
 impl Lease {
+    #[cfg(windows)]
+    pub(crate) fn key(&self) -> &str {
+        &self.key
+    }
+
     pub(crate) fn finished(mut self, clean: bool) {
         self.clean = clean;
         self.unused = false;

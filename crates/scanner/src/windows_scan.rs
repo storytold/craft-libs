@@ -146,7 +146,7 @@ fn extent(size: Size) -> (u32, u32) {
 /// The scan region in inches for a paper of `paper` three-hundredths of an inch, or `None` when it does not
 /// fit the driver's maximum area. A paper within one three-hundredth of an inch of the maximum (the rounding of
 /// `extent`) is taken at the maximum; anything larger would be cut off, not scanned.
-fn scan_region(paper: (u32, u32), maximum: Size) -> Option<(f32, f32)> {
+pub(crate) fn scan_region(paper: (u32, u32), maximum: Size) -> Option<(f32, f32)> {
     const ROUNDING: f32 = 1.0 / 300.0;
     let (w, h) = (paper.0 as f32 / 300.0, paper.1 as f32 / 300.0);
     (w <= maximum.Width + ROUNDING && h <= maximum.Height + ROUNDING).then(|| (w.min(maximum.Width), h.min(maximum.Height)))
@@ -187,8 +187,21 @@ fn select_page_size<E>(
 fn area_profiles(mode: Source, min: (u32, u32), areas: &[Size], colour: Colour, resolutions: Vec<u32>) -> Vec<Profile> {
     let mut profiles = Vec::new();
     let resolutions: Arc<[u32]> = resolutions.into();
-    for max in areas.iter().copied().map(extent).filter(|&(w, h)| w > 0 && h > 0) {
-        profiles.push(Profile { mode, min, max, colours: vec![colour], resolutions: resolutions.clone(), ranges: Arc::default(), escl: None });
+    for &area in areas {
+        let max = extent(area);
+        if max.0 == 0 || max.1 == 0 {
+            continue;
+        }
+        profiles.push(Profile {
+            mode,
+            min,
+            max,
+            colours: vec![colour],
+            resolutions: resolutions.clone(),
+            ranges: Arc::default(),
+            escl: None,
+            wia_area: Some(area),
+        });
     }
     profiles
 }
@@ -717,13 +730,16 @@ fn hold_completed(root: &Path, completed: u32) -> Result<HeldFiles, String> {
     Ok(HeldFiles { _dir: dir, root: held, identified: names.len() == completed as usize, names })
 }
 
-fn recover_during_stop(root: &Path, before: u32, total: u32, scan: &mut WindowsScan) -> Result<(), ScanError> {
-    if total <= before {
-        return Ok(());
-    }
-    let names: Vec<_> = scan.files.iter().map(|(name, _)| name.into()).collect();
-    let paths = identified_after(root, before, &names, &names, total)?;
-    read_each(paths, root, scan)
+fn recover_during_stop(root: &Path, before: u32, listed: &[std::ffi::OsString], total: u32, scan: &mut WindowsScan) -> Result<(), ScanError> {
+    // A file identified before the stop counts even if it disappeared. Only bytes already
+    // saved are excluded from the retry, including when the count did not advance.
+    let saved: Vec<std::ffi::OsString> = scan.files.iter().map(|(name, _)| name.into()).collect();
+    let more = identified_after(root, before, listed, &saved, total)?;
+    let order: Vec<std::ffi::OsString> =
+        listed.iter().cloned().chain(more.iter().filter_map(|path| path.file_name().map(std::ffi::OsStr::to_os_string))).collect();
+    let result = read_each(more, root, scan);
+    scan.files.sort_by_key(|(name, _)| order.iter().position(|known| known.as_os_str() == std::ffi::OsStr::new(name)));
+    result
 }
 
 /// Stop the job (`stop`) with its `completed` files kept in `scan`: held by `hold`'s links before the stop and read
@@ -735,12 +751,20 @@ fn stop_keeping_completed<T>(
     scan: &mut WindowsScan,
     hold: impl FnOnce(&Path, u32) -> Result<HeldFiles, String>,
     stop: impl FnOnce() -> T,
-) -> (T, Result<(), ScanError>) {
+) -> (T, Result<(), ScanError>, Vec<std::ffi::OsString>) {
     match hold(root, completed) {
-        Ok(held) => (stop(), held.read(scan)),
+        Ok(held) => {
+            let stopped = stop();
+            let names = held.names.clone();
+            (stopped, held.read(scan), names)
+        }
         Err(_) => {
-            let saved = completed_paths(root, completed).map_err(ScanError::from).and_then(|paths| read_each(paths, root, scan));
-            (stop(), saved)
+            let mut names = Vec::new();
+            let saved = completed_paths(root, completed).map_err(ScanError::from).and_then(|paths| {
+                names = paths.iter().filter_map(|path| path.file_name().map(std::ffi::OsStr::to_os_string)).collect();
+                read_each(paths, root, scan)
+            });
+            (stop(), saved, names)
         }
     }
 }
@@ -779,6 +803,18 @@ fn identified_after(
 ) -> Result<Vec<std::path::PathBuf>, String> {
     if listed.len() != before as usize {
         return Err("The files completed before the stop could not all be identified.".into());
+    }
+    if total <= before {
+        // With no new completions only those exact names are candidates. A later file can
+        // have the same timestamp as one of them and cannot take its place.
+        let mut retry = Vec::new();
+        for name in listed.iter().filter(|name| !saved.contains(name)) {
+            let path = root.join(name);
+            if path.try_exists().map_err(|e| e.to_string())? {
+                retry.push(path);
+            }
+        }
+        return Ok(retry);
     }
     completed_after(|| spool_listing(root), listed, saved, total)
 }
@@ -1006,15 +1042,7 @@ fn lost(
             // the read before the stop failed. Its reason is kept, and a different one from the later read is added.
             // Every file listed before the stop counts toward the completed total, but only those saved are left out
             // of the files read after it: one that could not be read then, as the driver still held it, is tried again.
-            let saved: Vec<std::ffi::OsString> = scan.files.iter().map(|(name, _)| name.into()).collect();
-            let after = identified_after(root, before, &listed, &saved, completed()).map_err(ScanError::from).and_then(|more| {
-                let order: Vec<std::ffi::OsString> =
-                    listed.iter().cloned().chain(more.iter().filter_map(|path| path.file_name().map(std::ffi::OsStr::to_os_string))).collect();
-                let result = read_each(more, root, &mut scan);
-                // A file read again after the stop goes back to its place in the driver's order.
-                scan.files.sort_by_key(|(name, _)| order.iter().position(|known| known.as_os_str() == std::ffi::OsStr::new(name)));
-                result
-            });
+            let after = recover_during_stop(root, before, &listed, completed(), &mut scan);
             let recovery = match (read_first, after) {
                 (Ok(()), after) => after,
                 (Err(first), Ok(())) => Err(first),
@@ -1107,14 +1135,16 @@ static LEFTOVER: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::n
 const MOST_LEFTOVER: usize = 64;
 
 /// Remove a spool folder, and remember it if it cannot be removed now: dropping the `TempDir` would not say.
-fn remove_spool(dir: tempfile::TempDir) {
+fn remove_spool(dir: tempfile::TempDir) -> bool {
     let path = dir.keep();
-    if fs::remove_dir_all(&path).is_err() && path.exists() {
+    if fs::remove_dir_all(&path).is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound) {
         let mut left = LEFTOVER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if left.len() < MOST_LEFTOVER && !left.contains(&path) {
             left.push(path);
         }
+        return false;
     }
+    true
 }
 
 /// A scan's spool folder. However the scan ends, it is removed with [`remove_spool`], so one that cannot be removed
@@ -1132,6 +1162,23 @@ impl Spool {
 
     fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Report cleanup to the caller even if the retry list is full or a job still
+    /// owns the folder. Name only the generated folder, never the user's profile.
+    fn cleanup(mut self) -> Option<String> {
+        let reason = if let Some(dir) = self.dir.take() {
+            if remove_spool(dir) {
+                return None;
+            }
+            "Windows could not remove the scan folder."
+        } else {
+            "Windows may still be writing scan files."
+        };
+        let name = self.path.file_name()?.to_string_lossy();
+        Some(format!(
+            "{reason} After the scanner stops, check the application temporary folder and delete {name} if it remains. It may contain scanned documents."
+        ))
     }
 
     /// The folder, for a job whose end will remove it.
@@ -1182,7 +1229,7 @@ type JobStatus = Arc<dyn Fn() -> windows::core::Result<AsyncStatus> + Send + Syn
 struct Unwatched {
     pending: Arc<std::sync::Mutex<Outstanding>>,
     status: JobStatus,
-    deadline: Instant,
+    keys: Vec<String>,
 }
 
 static UNWATCHED: std::sync::Mutex<Vec<Unwatched>> = std::sync::Mutex::new(Vec::new());
@@ -1204,7 +1251,7 @@ fn watch_with_runtime<G>(
             watch_until_done(pending, move || status(), interval, deadline);
             drop(runtime);
         }
-        Err(_) => UNWATCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(Unwatched { pending, status, deadline }),
+        Err(_) => remember_unwatched(pending, status),
     }
 }
 
@@ -1219,7 +1266,7 @@ fn watch_on(
     match builder.spawn(move || watch_with_runtime(apartment, watched, read, deadline, interval)) {
         Ok(_) => Ok(()),
         Err(e) => {
-            UNWATCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(Unwatched { pending, status, deadline });
+            remember_unwatched(pending, status);
             Err(e)
         }
     }
@@ -1258,22 +1305,32 @@ fn settings_hold(key: &str, handle: &str) -> Result<(guard::Hold, Option<guard::
     Ok((own, (key != handle).then(|| guard::hold(handle)).transpose()?))
 }
 
-/// Release each unwatched job that has ended ([`job_ended`]); the rest keep the device. Every route looks in before it
-/// takes a device ([`guard::lease`], [`guard::hold`]), so a job ended is released whichever route retries.
-pub(crate) fn look_in_on_unwatched() {
-    if UNWATCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty() {
-        return;
-    }
-    // A retry can arrive from a network client on a fresh thread. Keep the lease if it cannot poll.
-    let Ok(_apartment) = apartment() else { return };
-    let mut jobs = UNWATCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    jobs.retain(|job| {
-        let ended = job_ended((job.status)(), Instant::now() >= job.deadline);
-        if ended {
-            job.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).release();
+fn remember_unwatched(pending: Arc<std::sync::Mutex<Outstanding>>, status: JobStatus) {
+    let mut keys = Vec::new();
+    if let Some((device, handle)) = &pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).lease {
+        keys.push(device.key().to_owned());
+        if let Some(handle) = handle {
+            keys.push(handle.key().to_owned());
         }
-        !ended
-    });
+    }
+    UNWATCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(Unwatched { pending, status, keys });
+}
+
+/// A retry on either leased key can check this job. While it is out of the list the
+/// local owner still holds both leases, so concurrent admissions continue to see Busy.
+pub(crate) fn look_in_on_unwatched(key: &str) {
+    let job = {
+        let mut jobs = UNWATCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(index) = jobs.iter().position(|job| job.keys.iter().any(|k| k == key)) else { return };
+        jobs.swap_remove(index)
+    };
+    if let Ok(_apartment) = apartment()
+        && (job.status)().is_ok_and(|state| state != AsyncStatus::Started)
+    {
+        job.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).release();
+    } else {
+        UNWATCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(job);
+    }
 }
 
 /// Whether a job Windows did not confirm as stopped has ended: Windows reports it finished, failed or cancelled; or,
@@ -1375,9 +1432,22 @@ impl WindowsJob {
         let mut lease = Some(job_hold(&self.scanner.key, &self.scanner.handle)?);
         let device = OpenDevice::open(&self.scanner.id, &cancelled)?;
         // Windows says the feeder is empty only once asked to scan it.
-        let result = crate::capabilities::feeder_then_glass(self.settings.source, |source| {
-            device.scan(self.settings.with_source(source), &cancelled, &report, &mut lease)
+        let mut cleanup = Vec::new();
+        let mut result = crate::capabilities::feeder_then_glass(self.settings.source, |source| {
+            let mut folder = Spool::new(tempfile::Builder::new().prefix("craft-scan-").tempdir().map_err(|e| e.to_string())?);
+            let result = device.scan(self.settings.with_source(source), &cancelled, &report, &mut lease, &mut folder);
+            if let Some(message) = folder.cleanup() {
+                cleanup.push(message);
+            }
+            result
         });
+        // Keep the handoff even when an empty feeder led to a successful glass scan.
+        for note in cleanup {
+            match &mut result {
+                Ok(scan) => scan.warn(&note),
+                Err(error) => *error = ScanError::new(error.kind(), crate::error::joined(error.message(), &note)),
+            }
+        }
         // A job Windows did not confirm as stopped took the lease with it, to end when Windows reports it done.
         if let Some(hold) = lease {
             hold_ended(hold, result.as_ref().is_ok_and(|scan| scan.warning.is_none()));
@@ -1393,13 +1463,16 @@ impl OpenDevice {
         cancelled: &impl Fn() -> bool,
         report: &impl Fn(ScanEvent),
         lease: &mut Option<JobHold>,
+        folder: &mut Spool,
     ) -> Result<WindowsScan, ScanError> {
-        let folder = Spool::new(tempfile::Builder::new().prefix("craft-scan-").tempdir().map_err(|e| e.to_string())?);
-        let storage = storage_folder(folder.path(), cancelled)?;
+        // Keep the driver's files and our sibling hard links under one recoverable folder.
+        let pages = folder.path().join("pages");
+        fs::create_dir(&pages).map_err(|e| e.to_string())?;
+        let storage = storage_folder(&pages, cancelled)?;
         if cancelled() {
             return Err(ScanError::cancelled());
         }
-        let root = folder.path().canonicalize().map_err(|e| e.to_string())?;
+        let root = pages.canonicalize().map_err(|e| e.to_string())?;
         let (source, format, dpi) = self.configure(settings)?;
         let deskew = Deskew::unavailable_for(source == ImageScannerScanSource::Feeder);
         let mut scan = WindowsScan {
@@ -1481,7 +1554,7 @@ impl OpenDevice {
                         // The stop is asked for before the completed files are read: holding them by links reads nothing,
                         // and keeps their bytes if the driver removes its files once cancelled. Where links cannot be made,
                         // the files are read first, as the driver may remove them.
-                        let (cancel, saved) = stop_keeping_completed(&root, completed, &mut scan, hold_completed, || job.Cancel());
+                        let (cancel, saved, listed) = stop_keeping_completed(&root, completed, &mut scan, hold_completed, || job.Cancel());
                         scan.fail(&reason);
                         if let Err(e) = saved {
                             scan.warn(e.message());
@@ -1493,7 +1566,7 @@ impl OpenDevice {
                             scan.warn(&format!("Windows could not cancel the job: {e}"));
                         }
                         let stopped = wait_for_stop(Instant::now() + Duration::from_secs(3), || job.Status());
-                        if let Err(e) = recover_during_stop(&root, completed, files.load(Ordering::Acquire), &mut scan) {
+                        if let Err(e) = recover_during_stop(&root, completed, &listed, files.load(Ordering::Acquire), &mut scan) {
                             arrived_before_cancel = None;
                             scan.warn(e.message());
                         }
@@ -1508,7 +1581,7 @@ impl OpenDevice {
                     }
                     if checked.elapsed() >= Duration::from_millis(250) {
                         // Windows does not promise a final length for a file still being spooled.
-                        let now = spool_measurement(folder.path(), &files, last.1);
+                        let now = spool_measurement(&pages, &files, last.1);
                         over_limit |= now.0 > 512 || now.1 > 512 * 1024 * 1024;
                         stalled = activity.stalled(now, Instant::now());
                         if now != last {
@@ -1537,14 +1610,13 @@ impl OpenDevice {
                 hand_over(&mut abandoned, folder.hand_over(), lease, release_on_completion, watch);
             },
         );
-        let (folder, _) = held;
         let (status, mut scan, arrived_before_cancel, last) = match followed {
             Followed::Ended { status, scan, arrived_before_cancel, last } => (status, scan, arrived_before_cancel, last),
             Followed::Concluded(result) => return result,
         };
         match job.GetResults().and_then(|r| r.ScannedFiles()).and_then(|list| Ok((list.Size()?, list))) {
             Ok((count, ordered)) => {
-                report(final_transfer(count, folder.path(), &files, last.1));
+                report(final_transfer(count, &pages, &files, last.1));
                 if count == 0 && status == AsyncStatus::Completed {
                     scan.nothing_delivered(files.load(Ordering::Acquire));
                 }
@@ -1853,6 +1925,26 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_handoff_names_locked_and_pending_scan_folders() {
+        use std::os::windows::fs::OpenOptionsExt;
+        for pending in [false, true] {
+            let mut spool = Spool::new(tempfile::Builder::new().prefix("craft-scan-").tempdir().unwrap());
+            let path = spool.path().to_owned();
+            let held = fs::OpenOptions::new().write(true).create_new(true).share_mode(0).open(path.join("page.jpg")).unwrap();
+            let job = pending.then(|| spool.hand_over());
+            let note = spool.cleanup().expect("the operator needs a cleanup handoff");
+            assert!(note.contains(path.file_name().unwrap().to_str().unwrap()) && note.contains("delete"));
+            assert!(!note.contains(path.parent().unwrap().to_str().unwrap()));
+            assert!(path.exists());
+            drop(held);
+            drop(job);
+            retry_leftovers();
+            assert!(!path.exists());
+        }
+        assert!(Spool::new(tempfile::tempdir().unwrap()).cleanup().is_none());
+    }
+
+    #[test]
     fn a_finished_scans_spool_folder_still_in_use_is_remembered_and_a_handed_over_one_is_left_to_its_job() {
         use std::os::windows::fs::OpenOptionsExt;
         let spool = Spool::new(tempfile::tempdir().unwrap());
@@ -2094,6 +2186,30 @@ mod tests {
     }
 
     #[test]
+    fn unwatched_status_is_polled_only_for_a_held_key_outside_the_list_lock() {
+        let device = "unwatched-device";
+        let handle = "unwatched-handle";
+        let mut hold = job_hold(device, handle).unwrap();
+        hold_sent(&mut hold);
+        let pending = Arc::new(std::sync::Mutex::new(Outstanding { folder: None, lease: Some(hold) }));
+        let reads = Arc::new(AtomicU32::new(0));
+        let observed = reads.clone();
+        remember_unwatched(
+            pending,
+            Arc::new(move || {
+                // Admission can re-enter while the status read is in progress.
+                assert!(guard::lease(device).is_err_and(|e| e.kind() == ErrorKind::Busy));
+                Ok(if observed.fetch_add(1, Ordering::AcqRel) == 0 { AsyncStatus::Started } else { AsyncStatus::Canceled })
+            }),
+        );
+        drop(guard::hold("unrelated-unwatched").unwrap());
+        assert_eq!(reads.load(Ordering::Acquire), 0);
+        assert!(guard::hold(handle).is_err_and(|e| e.kind() == ErrorKind::Busy));
+        assert!(guard::lease(device).is_err_and(|e| e.kind() == ErrorKind::Resting));
+        assert_eq!(reads.load(Ordering::Acquire), 2);
+    }
+
+    #[test]
     fn a_job_windows_still_reports_running_keeps_its_device_past_the_watch_limit() {
         // Watched, with its limit already past: the device is let go only once the job ends.
         let key = format!("windows-test-{}", line!());
@@ -2110,18 +2226,22 @@ mod tests {
         watch_until_done(pending, status, Duration::ZERO, Instant::now());
         assert_eq!(reads.get(), 3, "the device was let go before the job ended");
         assert!(guard::lease(&key).is_err_and(|e| e.kind() == ErrorKind::Resting));
-        // Unwatched, past its limit: a running job keeps the device; one whose status cannot be read is taken as lost.
+        // An unwatched job can be checked later. Neither a running nor an unreadable status confirms its end.
         let key = format!("windows-test-{}", line!());
         let pending = Arc::new(std::sync::Mutex::new(Outstanding { folder: None, lease: Some((guard::lease(&key).unwrap(), None)) }));
-        let readable = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let reads = Arc::new(AtomicU32::new(0));
         let status: JobStatus = {
-            let readable = readable.clone();
-            Arc::new(move || if readable.load(Ordering::Acquire) { Ok(AsyncStatus::Started) } else { Err(windows::core::Error::empty()) })
+            let reads = reads.clone();
+            Arc::new(move || match reads.fetch_add(1, Ordering::AcqRel) {
+                0 => Ok(AsyncStatus::Started),
+                1 => Err(windows::core::Error::empty()),
+                _ => Ok(AsyncStatus::Completed),
+            })
         };
-        UNWATCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(Unwatched { pending, status, deadline: Instant::now() });
+        remember_unwatched(pending, status);
         assert!(guard::lease(&key).is_err_and(|e| e.kind() == ErrorKind::Busy), "a running job's device was let go");
-        readable.store(false, Ordering::Release);
-        assert!(guard::lease(&key).is_err_and(|e| e.kind() == ErrorKind::Resting), "a lost job kept its device");
+        assert!(guard::lease(&key).is_err_and(|e| e.kind() == ErrorKind::Busy), "an unreadable job's device was let go");
+        assert!(guard::lease(&key).is_err_and(|e| e.kind() == ErrorKind::Resting), "a completed job kept its device");
     }
 
     #[test]
@@ -2194,11 +2314,11 @@ mod tests {
         assert_eq!(scan.files.len(), 1);
         assert!(scan.warning.as_deref().is_some_and(|w| w.contains("Could not start watching")), "{:?}", scan.warning);
         assert!(guard::lease(&key).is_err_and(|e| e.kind() == ErrorKind::Busy), "the job may still run");
-        look_in_on_unwatched();
+        look_in_on_unwatched(&key);
         assert!(guard::lease(&key).is_err_and(|e| e.kind() == ErrorKind::Busy) && spool.is_dir(), "a running job keeps the device");
         // A later scan sees the job ended, and releases the device and the spool.
         done.store(true, Ordering::Release);
-        look_in_on_unwatched();
+        look_in_on_unwatched(&key);
         assert!(!spool.exists());
         assert!(guard::lease(&key).is_err_and(|e| e.kind() == ErrorKind::Resting));
     }
@@ -2281,6 +2401,26 @@ mod tests {
     }
 
     #[test]
+    fn normal_stop_retries_an_identified_file_without_another_completion() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        spool_file(&root, "page-1.png", &[1], 0, 0);
+        spool_file(&root, "page-2.png", &[2], 0, 1);
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(root.join("page-1.png")).unwrap();
+        let mut scan = feeder_scan();
+        let ((), saved, listed) = stop_keeping_completed(&root, 2, &mut scan, |_, _| Err("no links".into()), || drop(held));
+        assert!(saved.is_err());
+        scan.fail(&ScanError::cancelled());
+        fs::remove_file(root.join("page-2.png")).unwrap();
+        spool_file(&root, "unfinished.png", &[3], 0, 0);
+        recover_during_stop(&root, 2, &listed, 2, &mut scan).unwrap();
+        let kept = scan.finish().unwrap();
+        assert_eq!(kept.files, [("page-1.png".into(), vec![1]), ("page-2.png".into(), vec![2])]);
+        assert!(kept.warning.unwrap().contains("cancelled"));
+    }
+
+    #[test]
     fn a_stop_where_links_cannot_be_made_reads_the_completed_files_first() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
@@ -2297,12 +2437,12 @@ mod tests {
         // A volume without hard links, and a driver that removes its file once cancelled.
         let no_links = |_: &Path, _: u32| Err::<HeldFiles, _>("hard links are not supported".to_owned());
         let stop = || fs::remove_file(root.join("page-1.png")).is_ok();
-        let (stopped, saved) = stop_keeping_completed(&root, 1, &mut scan, no_links, stop);
+        let (stopped, saved, listed) = stop_keeping_completed(&root, 1, &mut scan, no_links, stop);
         assert!(stopped && saved.is_ok(), "{saved:?}");
         assert_eq!(scan.files, [("page-1.png".to_owned(), vec![1, 2, 3])], "the page went with the driver's file");
         fs::write(root.join("second.png"), [4]).unwrap();
         assert!(identified_after(&root, 1, &[], &[], 1).is_err());
-        recover_during_stop(&root, 1, 2, &mut scan).unwrap();
+        recover_during_stop(&root, 1, &listed, 2, &mut scan).unwrap();
         assert_eq!(scan.files[1].1, [4]);
     }
 
@@ -2561,6 +2701,18 @@ mod tests {
         );
         assert_eq!(largest.1, Some(PrintMediaSize::NorthAmericaLegal));
         assert!(largest.0.Height >= legal.Height, "the feeder's Legal area was left out: {largest:?}");
+    }
+
+    #[test]
+    fn fixed_paper_offers_use_the_unrounded_driver_limit() {
+        for width in [8.498, 8.496] {
+            let area = Size { Width: width, Height: 11.0 };
+            let caps = Capabilities { model: String::new(), profiles: area_profiles(Source::Glass, (1, 1), &[area], Colour::Gray, vec![300]) };
+            let offered = caps.papers(Source::Glass, Colour::Gray, 300);
+            assert_eq!(offered.contains(&crate::Paper::Letter), region_for(crate::Paper::Letter, area).is_some());
+            assert!(offered.contains(&crate::Paper::Full));
+            assert_eq!(caps.profiles[0].region(Settings::new(Source::Glass, 300, Colour::Gray, crate::Paper::Full)), Some(extent(area)));
+        }
     }
 
     #[test]

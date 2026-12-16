@@ -9,17 +9,23 @@ during cancellation by waiting on a private pipe. It receives no scanner data. T
 only after the group is ready. Neither program ships with this crate.
 
 - `discovery`: browses the DNS-SD scanner and printer services (`_uscan`, `_uscans`, `_ipp`, `_ipps`) over mDNS
-  and merges them with installed Windows or SANE scanners and printer queues into one `Device` list. Browsing
-  never contacts a scan service. Windows has no multicast discovery here. On Windows, `browse` reports
+  and lists them alongside installed scanners and printer queues. Advertised UUIDs apply only on the
+  same link and host. Only an exact configured eSCL endpoint can join an installed scanner, and it does
+  not bring other advertised addresses with it. Discovery excludes loopback routes. Browsing never
+  contacts a scan service. Windows has no multicast discovery here. On Windows, `browse` reports
   `ErrorKind::Unsupported`. Use an installed scanner or pass a known local eSCL address to `Scanner::new`.
 - `Scanner`: an eSCL client. `capabilities` reads the scanner's sources, colour modes, resolutions and scan areas
   without starting a job; `acquire` and `acquire_with_progress` run one job with the caller's `Settings` and
   return the received PDFs. `ScannerOptions` carries a private CA certificate for an `https` address, and what a
-  model's finished-job image count counts (`ImageCount`), when the app knows it.
+  model's finished-job image count counts (`ImageCount`), when the app knows it. Transfers, status reads
+  and cleanup use the peer that accepted the job, keeping the hostname for TLS.
 - `windows_scan` and `linux_scan`: the same capabilities, settings and progress events for installed drivers.
   Windows uses the system scanner API. A driver available only through TWAIN is outside this crate.
   A Windows scanner stores the device ID. Inspection, preparation and acquisition each open it on the
   calling thread and release it before leaving that thread's apartment. Only acquisition submits a job.
+  If Windows still owns the job or cleanup fails, the warning or error names the scan folder under
+  `std::env::temp_dir()`. After the driver stops, delete that folder if it remains, including after
+  a restart. It may contain document files. A later scan retries failed deletions in the same process.
 
 ## Shared contract and maintenance
 
@@ -58,9 +64,10 @@ milestone and admission exception await maintainer confirmation. No exception to
   straighten pages itself. `Settings::with_straightening(false)` turns the driver's straightening off, so the
   pages arrive as fed. A SANE driver that keeps straightening on anyway reports `Deskew::StillOn`.
 - `Source::Auto`, offered when a scanner has a glass and a feeder, scans the feeder when it holds paper and
-  the glass otherwise, with the settings both accept. eSCL asks the scanner's status first. Windows and
-  SANE try the feeder and turn to the glass only when it reports no paper before any page arrives. A jam or
-  other fault is the scan's error. `Source::AutoDuplex`, offered when the feeder scans both sides, does the
+  the glass otherwise, with the settings both accept. eSCL asks the scanner's status first. If the request fails
+  or the reply omits the feeder state, it scans the glass even when paper is loaded and returns a warning
+  identifying the glass as the source. Windows and SANE try the feeder and turn to the glass only when it
+  reports no paper before any page arrives. A jam or other fault is the scan's error. `Source::AutoDuplex`, offered when the feeder scans both sides, does the
   same with a two-sided feeder scan. Its resolutions are those both sources take; for a scanner that advertises
   very many resolution ranges, `Capabilities::resolutions_complete` says when that comparison hit its bound.
 

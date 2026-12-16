@@ -803,6 +803,10 @@ Breaking (migrate as shown):
   TWAIN are outside this extraction.
 - Retain completed transfers on cancellation and report partial results. Jobs sharing a device ID
   share a lease and cooldown within one process. A separate app can still submit a job.
+- Keep discovery routes scoped to their link and host. Use the accepting peer for eSCL job cleanup.
+  Report the source after an uncertain feeder check and preserve transfer counts and feeder faults.
+- Keep the device reserved during pending Linux cleanup. On Windows, retry completed files after a stop
+  and tell the caller which temporary folder to check if cleanup is pending or fails.
 
 ## v0.1.0 — 2026-10-12
 

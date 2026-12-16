@@ -86,13 +86,25 @@ fn queue_description_matches_a_unique_scanner_without_becoming_a_queue_key() {
     }
 }
 
+fn answered_custom_path(c: &mut Catalog, name: &str, port: u16) {
+    let full = format!("{name}.{}", SERVICES[0]);
+    feed(c, answer(SERVICES[0], PTR, &wire_name(&full)));
+    let mut srv = vec![0; 4];
+    srv.extend(port.to_be_bytes());
+    srv.extend(wire_name("desk.local"));
+    feed(c, answer(&full, SRV, &srv));
+    c.txt_queried(&[(1, full.to_ascii_lowercase())]);
+    feed(c, answer(&full, TXT, b"\x09rs=custom"));
+    assert_eq!(c.devices()[0].addresses, [format!("http://desk.local:{port}/custom")]);
+}
+
 #[test]
 fn a_failed_browse_expires_only_due_records_and_a_settled_browse_does_not_guess_after_txt_expiry() {
     let mut c = Catalog::default();
-    add_service(&mut c, SERVICES[0], "Desk", "desk.local", 80, &["rs=eSCL"]);
+    answered_custom_path(&mut c, "Desk", 8080);
     let now = Instant::now();
     let owner = format!("Desk.{}", SERVICES[0]);
-    c.update(1, Record { name: owner, data: Data::Text(BTreeMap::from([("rs".into(), "eSCL".into())])), ttl: 0, cache_flush: false }, now);
+    c.update(1, Record { name: owner, data: Data::Text(BTreeMap::from([("rs".into(), "custom".into())])), ttl: 0, cache_flush: false }, now);
     c.finish_browse(now + Duration::from_millis(250), false);
     assert!(c.devices()[0].can_scan());
     c.finish_browse(now + Duration::from_secs(2), false);
@@ -192,15 +204,55 @@ fn a_first_txt_value_that_is_not_text_still_hides_a_later_occurrence_of_its_key(
 }
 
 #[test]
+fn identical_uuids_cannot_join_routes_from_other_hosts_or_links() {
+    let mut c = Catalog::default();
+    for (link, name, host, last) in [(1, "East", "desk.local", 1), (2, "West", "desk.local", 2), (1, "South", "other.local", 3)] {
+        let full = format!("{name}.{}", SERVICES[0]);
+        let mut srv = vec![0, 0, 0, 0, 0, 80];
+        srv.extend(wire_name(host));
+        for message in [
+            answer(SERVICES[0], PTR, &wire_name(&full)),
+            answer(&full, SRV, &srv),
+            answer(&full, TXT, b"\x09UUID=same"),
+            answer(host, A, &[192, 168, 1, last]),
+        ] {
+            for record in dns::records(&message).unwrap() {
+                c.update(link, record, Instant::now());
+            }
+        }
+    }
+    let rows = c.devices();
+    assert_eq!(rows.len(), 3);
+    for (name, last) in [("East", 1), ("West", 2), ("South", 3)] {
+        let row = rows.iter().find(|row| row.name == name).unwrap();
+        assert_eq!(row.services.len(), 1);
+        assert!(row.addresses.contains(&format!("http://192.168.1.{last}/eSCL")));
+    }
+}
+
+#[test]
+fn installed_endpoint_does_not_inherit_advertised_aliases() {
+    let mut c = Catalog::default();
+    add_service(&mut c, SERVICES[0], "Desk", "desk.local", 80, &["UUID=same"]);
+    feed(&mut c, answer("desk.local", A, &[192, 168, 1, 9]));
+    let rows = with_installed(c.devices(), &[], &[("escl:http://desk.local".into(), "Desk".into())]);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].addresses, ["http://desk.local/eSCL"]);
+    assert_eq!(rows[0].services, [vec!["http://desk.local/eSCL"]]);
+}
+
+#[test]
 fn registered_scanners_merge_only_with_device_identity() {
     let mut c = Catalog::default();
     add_service(&mut c, SERVICES[0], "Office MFP series", "office.local", 80, &["UUID=12345678-aaaa-bbbb-cccc-111111111111"]);
     let queues = ["Office MFP".into(), "PDF writer".into()];
     let installed = [("WSD#urn:uuid:12345678-AAAA-BBBB-CCCC-111111111111".into(), "Office MFP".into()), ("usb1".into(), "Desk scanner".into())];
     let result = with_installed(c.devices(), &queues, &installed);
-    assert_eq!(result.len(), 3);
+    assert_eq!(result.len(), 5);
     let wifi = result.iter().find(|d| d.windows_id.as_deref() == Some(installed[0].0.as_str())).unwrap();
-    assert!(wifi.printer && !wifi.addresses.is_empty());
+    assert!(wifi.can_scan() && wifi.addresses.is_empty() && wifi.services.is_empty());
+    assert!(result.iter().any(|d| d.windows_id.is_none() && d.addresses == ["http://office.local/eSCL"]));
+    assert!(result.iter().any(|d| d.printer && d.name == "Office MFP" && !d.can_scan()));
     assert!(result.iter().any(|d| d.windows_id.as_deref() == Some("usb1") && d.can_scan() && !d.printer));
     assert!(result.iter().any(|d| d.name == "PDF writer" && !d.can_scan()));
     let single = with_installed(c.devices(), &[], &[("usb".into(), "Office MFP".into())]);
@@ -222,7 +274,7 @@ fn two_installed_ids_with_one_uuid_never_claim_the_advertised_row() {
     ];
     let rows = with_installed(c.devices(), &[], &installed);
     let advertised = rows.iter().find(|d| !d.addresses.is_empty()).expect("the advertised row stays");
-    assert_eq!(advertised.id, "uuid:12345678-aaaa-bbbb-cccc-111111111111");
+    assert!(advertised.id.ends_with(":12345678-aaaa-bbbb-cccc-111111111111"));
     assert_eq!(advertised.windows_id, None, "neither driver may take over the advertised row");
     for (id, _) in &installed {
         let row = rows.iter().find(|d| d.windows_id.as_ref() == Some(id)).expect("each driver keeps a row");
@@ -265,7 +317,7 @@ fn fourth_browse_round_requests_the_missing_address() {
         Vec::new(),
         &|| false,
         |devices| rows = devices,
-        |questions, _, receive| {
+        |questions, _, _, receive| {
             if round == 3 {
                 assert!(questions.contains(&dns::question("unit.local", A).unwrap()));
             }
@@ -296,7 +348,7 @@ fn a_scanner_whose_txt_was_never_asked_is_not_offered_with_a_guessed_path() {
         Vec::new(),
         &|| false,
         |devices| rows = devices,
-        |questions, _, receive| {
+        |questions, _, _, receive| {
             let messages = match round {
                 0 => found("Office", "office.local", [192, 168, 1, 3]).to_vec(),
                 3 => found("New", "new.local", [192, 168, 1, 4]).to_vec(),
@@ -336,7 +388,7 @@ fn a_txt_question_counts_as_unanswered_only_on_the_link_it_was_sent_on() {
             Vec::new(),
             &|| false,
             |devices| rows = devices,
-            |questions, _, receive| {
+            |questions, _, _, receive| {
                 if round == 0 {
                     for message in [answer(ty, PTR, &wire_name(&full)), answer(&full, SRV, &srv), answer("office.local", A, &[192, 168, 1, 3])] {
                         receive(2, &message);
@@ -373,7 +425,7 @@ fn a_txt_question_that_had_only_part_of_its_window_does_not_settle_the_path() {
             Vec::new(),
             &|| false,
             |devices| rows = devices,
-            |questions, _, receive| {
+            |questions, _, _, receive| {
                 if round == 0 {
                     for message in [answer(ty, PTR, &wire_name(&full)), answer(&full, SRV, &srv), answer("office.local", A, &[192, 168, 1, 3])] {
                         receive(2, &message);
@@ -416,7 +468,7 @@ fn a_link_that_comes_up_between_rounds_is_known_when_its_replies_arrive() {
         vec![wifi],
         &|| false,
         |devices| *rows.borrow_mut() = devices,
-        |questions, routes, receive| {
+        |questions, _, routes, receive| {
             round += 1;
             if round == 1 {
                 routes(vec![wifi], BTreeSet::from([1]));
@@ -454,7 +506,7 @@ fn a_link_that_joins_after_the_first_exchange_is_asked_for_its_services() {
         vec![wifi],
         &|| false,
         |_| {},
-        |questions, routes, receive| {
+        |questions, _, routes, receive| {
             rounds.push((questions.contains(&services), questions.contains(&address)));
             if rounds.len() == 1 {
                 routes(vec![wifi], BTreeSet::from([1]));
@@ -497,7 +549,7 @@ fn hosts_that_never_answer_cannot_keep_a_later_scanner_from_being_asked_for_its_
         Vec::new(),
         &|| false,
         |_| {},
-        |questions, _, receive| {
+        |questions, _, _, receive| {
             assert!(questions.len() <= 64, "{} questions in one round", questions.len());
             rounds.push(questions.contains(&wanted));
             if rounds.len() == 1 {
@@ -641,7 +693,7 @@ fn a_pending_scanner_txt_cannot_be_selected_through_a_guessed_print_path() {
     // and its own path, not the printer's guess, is what the device waits for.
     let mut c = Catalog::default();
     add_service(&mut c, SERVICES[2], "Office", "desk.local", 631, &["scan=T"]);
-    add_service(&mut c, SERVICES[0], "Office", "desk.local", 8080, &["rs=custom"]);
+    answered_custom_path(&mut c, "Office", 8080);
     let now = Instant::now();
     let txt = Data::Text(BTreeMap::from([("rs".into(), "custom".into())]));
     c.update(1, Record { name: full.clone(), data: txt, ttl: 0, cache_flush: false }, now);
@@ -888,7 +940,7 @@ fn an_address_that_lapses_between_rounds_is_asked_for_again() {
         Vec::new(),
         &|| false,
         |_| {},
-        |questions, _, receive| {
+        |questions, _, _, receive| {
             rounds.push(questions.contains(&dns::question("unit.local", A).unwrap()));
             if rounds.len() == 1 {
                 for message in [answer(ty, PTR, &wire_name(&full)), answer(&full, TXT, b"\x07rs=eSCL"), answer(&full, SRV, &srv), address.clone()] {
@@ -917,9 +969,10 @@ fn uuids_disambiguate_identical_advertised_names_and_hosts_in_any_order() {
         }
         add_service(&mut c, SERVICES[2], "Other name", "printer.local", 631, &["UUID=URN:UUID:FIRST"]);
         let d = c.devices();
-        assert_eq!(d.len(), 2);
-        assert!(d[0].printer && d[0].id == "uuid:first" && d[0].addresses == ["http://desk.local/eSCL"]);
-        assert!(!d[1].printer && d[1].id == "uuid:second" && d[1].addresses == ["https://desk.local/eSCL"]);
+        assert_eq!(d.len(), 3);
+        assert!(d.iter().any(|d| !d.printer && d.id.ends_with(":first") && d.addresses == ["http://desk.local/eSCL"]));
+        assert!(d.iter().any(|d| !d.printer && d.id.ends_with(":second") && d.addresses == ["https://desk.local/eSCL"]));
+        assert!(d.iter().any(|d| d.printer && d.id.ends_with(":first") && !d.can_scan()));
     }
 }
 
@@ -1067,7 +1120,7 @@ fn a_link_missing_its_initial_service_questions_gets_another_chance() {
         vec![link],
         &|| false,
         |_| {},
-        |questions, routes, _| {
+        |questions, _, routes, _| {
             // Loopback is still needed for route validation but cannot send these queries.
             routes(vec![link, Subnet { link: 3, address: Ipv4Addr::LOCALHOST, prefix: 8 }], BTreeSet::from([2]));
             rounds += 1;
@@ -1077,6 +1130,89 @@ fn a_link_missing_its_initial_service_questions_gets_another_chance() {
     )
     .unwrap();
     assert_eq!(rounds, 2);
+}
+
+#[test]
+fn a_loopback_record_disables_hostname_fallback_but_not_a_valid_numeric_route() {
+    for ip in ["127.0.0.2", "::1", "::ffff:127.0.0.1"] {
+        let mut c = Catalog::default();
+        add_service(&mut c, SERVICES[0], "Desk", "desk.local", 80, &[]);
+        assert!(c.devices()[0].can_scan());
+        let ip = ip.parse().unwrap();
+        assert!(!usable(&ip));
+        c.update(1, Record { name: "desk.local".into(), data: Data::Address(ip), ttl: 120, cache_flush: false }, Instant::now());
+        assert!(!c.devices()[0].can_scan());
+        feed(&mut c, answer("desk.local", A, &[192, 168, 1, 8]));
+        assert_eq!(c.devices()[0].addresses, ["http://192.168.1.8/eSCL"]);
+    }
+}
+
+#[test]
+fn srv_refresh_cannot_revive_a_withdrawn_address() {
+    let mut c = Catalog::default();
+    add_service(&mut c, SERVICES[0], "Desk", "desk.local", 80, &[]);
+    let now = Instant::now();
+    let srv =
+        |ttl| Record { name: format!("Desk.{}", SERVICES[0]), data: Data::Service { host: "desk.local".into(), port: 80 }, ttl, cache_flush: false };
+    let address = |ttl| Record { name: "desk.local".into(), data: Data::Address(IpAddr::from([192, 168, 1, 8])), ttl, cache_flush: false };
+    c.update(1, address(120), now);
+    c.update(1, address(0), now);
+    c.update(1, srv(1), now);
+    let later = now + Duration::from_secs(2);
+    c.expire(later);
+    c.update(1, srv(120), later);
+    assert!(!c.devices()[0].can_scan());
+    c.update(1, address(120), later);
+    assert!(c.devices()[0].can_scan());
+}
+
+#[test]
+fn a_cancel_seen_only_by_the_transport_stops_the_browse() {
+    let pulse = std::cell::Cell::new(false);
+    let mut rounds = 0;
+    browse_with(
+        Vec::new(),
+        &|| pulse.replace(false),
+        |_| panic!("published after cancellation"),
+        |questions, stopped, routes, receive| {
+            rounds += 1;
+            routes(Vec::new(), BTreeSet::from([1]));
+            pulse.set(true);
+            assert!(stopped());
+            assert!(stopped());
+            receive(1, &answer(SERVICES[0], PTR, &wire_name(&format!("Desk.{}", SERVICES[0]))));
+            Ok(sent_on(2, questions))
+        },
+    )
+    .unwrap();
+    assert_eq!(rounds, 1);
+}
+
+#[test]
+fn only_empty_sends_retry_and_exhaustion_is_an_error() {
+    for (recover, terminal, eligible, expected) in
+        [(true, false, true, 2), (false, false, true, 4), (false, true, true, 1), (true, false, false, 2), (false, false, false, 4)]
+    {
+        let mut rounds = 0;
+        let result = browse_with(
+            Vec::new(),
+            &|| false,
+            |_| {},
+            |questions, _, routes, _| {
+                rounds += 1;
+                routes(Vec::new(), if eligible || rounds > 1 { BTreeSet::from([1]) } else { BTreeSet::new() });
+                if terminal {
+                    return Err("receive failed".into());
+                }
+                if rounds > 1 && recover {
+                    return Ok(sent_on(1, questions));
+                }
+                Ok(transport::Sent::new())
+            },
+        );
+        assert_eq!(rounds, expected);
+        assert_eq!(result.is_ok(), recover);
+    }
 }
 
 #[test]

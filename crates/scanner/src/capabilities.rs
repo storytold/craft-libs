@@ -125,6 +125,9 @@ pub(crate) struct Profile {
     /// The eSCL service that advertised this profile; `None` for a native driver's. A merged set
     /// (`Capabilities::include`) keeps each profile's own, so a ticket never mixes transports or services.
     pub(crate) escl: Option<Arc<Escl>>,
+    /// Retain the unrounded driver limit for the same fixed-paper check as preparation.
+    #[cfg(windows)]
+    pub(crate) wia_area: Option<windows::Foundation::Size>,
 }
 
 /// The eSCL service a profile came from: its protocol version, and its address once a [`crate::Scanner`] read it.
@@ -215,6 +218,13 @@ impl Profile {
 
     fn geometry(&self, paper: Paper) -> Option<(u32, u32)> {
         let (w, h) = paper.dimensions(self.max);
+        #[cfg(windows)]
+        if let Some(area) = self.wia_area
+            && paper != Paper::Full
+        {
+            crate::windows_scan::scan_region((w, h), area)?;
+            return (w >= self.min.0 && h >= self.min.1).then_some((w.min(self.max.0), h.min(self.max.1)));
+        }
         ((self.min.0..=self.max.0).contains(&w) && (self.min.1..=self.max.1).contains(&h)).then_some((w, h))
     }
 }
@@ -271,6 +281,10 @@ impl Settings {
 }
 
 fn scan_node(node: Node<'_, '_>, name: &str) -> bool {
+    #[cfg(test)]
+    if name == "SupportedResolutions" {
+        GROUP_CHECKS.with(|checks| checks.set(checks.get() + 1));
+    }
     node.has_tag_name((SCAN, name))
 }
 
@@ -374,27 +388,32 @@ fn group_applies(group: Node<'_, '_>, colour: Colour) -> bool {
 #[cfg(test)]
 thread_local! {
     pub(crate) static DOMAIN_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static GROUP_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static GROUP_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn profile_dpi(profile: Node<'_, '_>, colour: Colour) -> (Vec<u32>, Vec<DpiRange>) {
-    // Each group's colours are read once, however many resolutions it lists: a reply may hold thousands of both.
-    let mut groups: HashMap<roxmltree::NodeId, bool> = HashMap::new();
-    let mut applies = |n: &Node<'_, '_>| {
-        let Some(group) = n.ancestors().find(|g| scan_node(*g, "SupportedResolutions")) else { return true };
-        *groups.entry(group.id()).or_insert_with(|| group_applies(group, colour))
-    };
-    let mut values: Vec<_> = profile
-        .descendants()
-        .filter(|n| scan_node(*n, "DiscreteResolution") && applies(n))
-        .filter_map(|n| {
-            let x = number(n, "XResolution")?;
-            (x > 0 && number(n, "YResolution") == Some(x)).then_some(x)
-        })
-        .collect();
+    // Keep the nearest group's applicability on the traversal stack. Deep wrappers are visited once,
+    // even when they enclose many resolutions. Outside a group every colour applies.
+    let mut values = Vec::new();
     let mut ranges = Vec::new();
-    for range in profile.descendants().filter(|n| scan_node(*n, "ResolutionRange") && applies(n)) {
-        square_resolutions(range, &mut values, &mut ranges);
+    let mut stack = vec![(profile.children(), true)];
+    while let Some((children, inherited)) = stack.last_mut() {
+        let Some(node) = children.next() else {
+            stack.pop();
+            continue;
+        };
+        let applies = if scan_node(node, "SupportedResolutions") { group_applies(node, colour) } else { *inherited };
+        if applies && scan_node(node, "DiscreteResolution") {
+            if let Some(x) = number(node, "XResolution").filter(|&x| x > 0 && number(node, "YResolution") == Some(x)) {
+                values.push(x);
+            }
+        } else if applies && scan_node(node, "ResolutionRange") {
+            square_resolutions(node, &mut values, &mut ranges);
+        }
+        if node.has_children() {
+            stack.push((node.children(), applies));
+        }
     }
     values.sort_unstable();
     values.dedup();
@@ -494,6 +513,8 @@ impl Capabilities {
                             resolutions: dpi.clone(),
                             ranges: ranges.clone(),
                             escl: Some(escl.clone()),
+                            #[cfg(windows)]
+                            wia_area: None,
                         });
                     }
                 }

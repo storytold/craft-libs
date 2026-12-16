@@ -64,6 +64,7 @@ struct Service {
     ptr_until: Option<Instant>,
     srv_until: Option<Instant>,
     txt_until: Option<Instant>,
+    expired_host: Option<String>,
     target: Option<(String, u16)>,
     txt: Option<BTreeMap<String, String>>,
 }
@@ -115,12 +116,12 @@ struct Catalog {
     routes: Vec<Subnet>,
 }
 
-/// An address a scan service can be reached at: private, link-local or loopback IPv4, or unique-local or
-/// loopback IPv6. A link-local IPv6 address needs a zone, which a URL here does not carry.
+/// Discovered services may advertise private or link-local IPv4 or unique-local IPv6.
+/// Link-local IPv6 needs a zone, which a URL here does not carry.
 fn usable(ip: &IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v) => v.is_private() || v.is_link_local() || v.is_loopback(),
-        IpAddr::V6(v) => v.is_unique_local() || v.is_loopback(),
+        IpAddr::V4(v) => v.is_private() || v.is_link_local(),
+        IpAddr::V6(v) => v.is_unique_local(),
     }
 }
 
@@ -158,7 +159,7 @@ impl Catalog {
             if service.srv_until.is_some_and(|end| end <= now) {
                 service.srv_until = None;
                 service.withdrawing[1] = false;
-                service.target = None;
+                service.expired_host = service.target.take().map(|(host, _)| host);
             }
             if service.txt_until.is_some_and(|end| end <= now) {
                 service.txt_until = None;
@@ -169,7 +170,14 @@ impl Catalog {
         });
         // An empty entry marks a previously addressed live service. Its hostname alone
         // must not bring a withdrawn endpoint back.
-        let live: BTreeSet<_> = self.services.iter().filter_map(|((link, _), svc)| Some((*link, svc.target.as_ref()?.0.as_str()))).collect();
+        let live: BTreeSet<_> = self
+            .services
+            .iter()
+            .filter_map(|((link, _), svc)| {
+                let host = svc.target.as_ref().map(|(host, _)| host).or(svc.expired_host.as_ref())?;
+                Some((*link, host.as_str()))
+            })
+            .collect();
         self.hosts.retain(|(link, host), addresses| {
             addresses.retain(|_, entry| entry.expires > now);
             !addresses.is_empty() || live.contains(&(*link, host.as_str()))
@@ -264,6 +272,7 @@ impl Catalog {
                             service.srv_until = service.srv_until.map(|end| end.min(until));
                         } else {
                             service.srv_until = Some(until);
+                            service.expired_host = None;
                             service.target = (port > 0 && host.ends_with(".local")).then_some((host, port));
                         }
                     }
@@ -315,6 +324,10 @@ impl Catalog {
     /// through another interface, so it is withheld. Where the transport could not read the subnets, and for IPv6,
     /// this is not known and the address is not withheld.
     fn routed_by(&self, link: u32, ip: &IpAddr) -> bool {
+        // Even when there is another usable address, the hostname could resolve to loopback.
+        if ip.to_canonical().is_loopback() {
+            return false;
+        }
         let IpAddr::V4(ip) = ip else { return true };
         if self.routes.is_empty() {
             return true;
@@ -392,7 +405,8 @@ impl Catalog {
             let name = service.instance.to_ascii_lowercase();
             let ids = identities.get(&(*link, name.clone(), host));
             let uuid = service.uuid().or_else(|| ids.filter(|s| s.len() == 1)?.first().cloned());
-            let id = uuid.map_or_else(|| format!("mdns:{link}:{}:{name}@{host}", name.len()), |id| format!("uuid:{id}"));
+            // Advertised UUIDs disambiguate services only within the same link and target host.
+            let id = uuid.map_or_else(|| format!("mdns:{link}:{}:{name}@{host}", name.len()), |id| format!("uuid:{link}:{}:{host}:{id}", host.len()));
             let printer = matches!(service.kind.as_str(), "_ipp._tcp.local" | "_ipps._tcp.local");
             let mut addresses = Vec::new();
             // Without a TXT record the usual path is taken only once a TXT question went unanswered for a whole
@@ -490,7 +504,8 @@ fn comparable(name: &str) -> String {
     name.strip_suffix(" series").unwrap_or(&name).to_owned()
 }
 
-/// Attach a native route only when its device identity matches the advertised scanner.
+/// Only a locally configured eSCL endpoint can identify an advertised route.
+/// A UUID in a multicast reply does not establish ownership of an installed scanner.
 pub fn with_installed(devices: Vec<Device>, printers: &[String], scanners: &[(String, String)]) -> Vec<Device> {
     merge_installed(devices, printers, scanners, |d, id| {
         d.id = format!("wia:{id}");
@@ -507,29 +522,24 @@ pub fn with_sane(devices: Vec<Device>, printers: &[String], scanners: &[(String,
 }
 
 fn merge_installed(mut devices: Vec<Device>, printers: &[String], scanners: &[(String, String)], assign: impl Fn(&mut Device, &str)) -> Vec<Device> {
-    let candidates: Vec<Vec<_>> = scanners
+    let endpoints: Vec<_> = scanners
         .iter()
         .map(|(id, _)| {
-            let normalized = id.to_ascii_lowercase();
-            let uuid = normalized.split(['#', '\\', '/']).find_map(|s| s.strip_prefix("urn:uuid:").or_else(|| s.strip_prefix("uuid:"))).filter(|u| {
-                u.len() == 36 && u.bytes().enumerate().all(|(i, b)| if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_hexdigit() })
-            });
-            let endpoint = id.strip_prefix("escl:").and_then(|value| {
-                let mut url = Url::parse(value).ok()?;
-                if url.path() == "/" {
-                    url.set_path("/eSCL");
-                }
-                Some(url)
-            });
+            let mut url = Url::parse(id.strip_prefix("escl:")?).ok()?;
+            if url.path() == "/" {
+                url.set_path("/eSCL");
+            }
+            Some(url)
+        })
+        .collect();
+    let matches_endpoint = |url: &Url, address: &str| address.trim_end_matches('/') == url.as_str().trim_end_matches('/');
+    let candidates: Vec<Vec<_>> = endpoints
+        .iter()
+        .map(|endpoint| {
             devices
                 .iter()
                 .enumerate()
-                .filter(|(_, d)| {
-                    uuid.is_some_and(|u| d.id.strip_prefix("uuid:") == Some(u))
-                        || endpoint
-                            .as_ref()
-                            .is_some_and(|url| d.addresses.iter().any(|s| s.trim_end_matches('/') == url.as_str().trim_end_matches('/')))
-                })
+                .filter(|(_, d)| endpoint.as_ref().is_some_and(|url| d.addresses.iter().any(|s| matches_endpoint(url, s))))
                 .map(|(i, _)| i)
                 .collect()
         })
@@ -541,14 +551,22 @@ fn merge_installed(mut devices: Vec<Device>, printers: &[String], scanners: &[(S
         }
     }
     let mut assigned = BTreeSet::new();
-    for ((id, name), matches) in scanners.iter().zip(&candidates) {
+    for (((id, name), matches), endpoint) in scanners.iter().zip(&candidates).zip(&endpoints) {
         if !assigned.insert(id) {
             continue;
         }
         if let [index] = matches.as_slice()
             && owners[*index].len() == 1
+            && let Some(url) = endpoint
         {
-            assign(&mut devices[*index], id);
+            // The configured endpoint does not vouch for other advertised aliases or services.
+            let device = &mut devices[*index];
+            device.addresses.retain(|s| matches_endpoint(url, s));
+            for service in &mut device.services {
+                service.retain(|s| matches_endpoint(url, s));
+            }
+            device.services.retain(|s| !s.is_empty());
+            assign(device, id);
         } else {
             let mut d = Device {
                 id: String::new(),
@@ -623,8 +641,8 @@ pub fn browse(cancelled: impl Fn() -> bool, changed: impl FnMut(Vec<Device>)) ->
     if cancelled() {
         return Ok(());
     }
-    browse_with(transport::subnets_by_link(), &cancelled, changed, |packets, routes, receive| {
-        transport::exchange(packets, &cancelled, routes, receive)
+    browse_with(transport::subnets_by_link(), &cancelled, changed, |packets, stopped, routes, receive| {
+        transport::exchange(packets, &stopped, routes, receive)
     })
     .map_err(crate::ScanError::from)
 }
@@ -653,8 +671,18 @@ fn browse_with(
     routes: Vec<Subnet>,
     cancelled: &impl Fn() -> bool,
     mut changed: impl FnMut(Vec<Device>),
-    mut exchange: impl FnMut(&[Vec<u8>], &mut dyn FnMut(Vec<Subnet>, BTreeSet<u32>), &mut dyn FnMut(u32, &[u8])) -> Result<transport::Sent, String>,
+    mut exchange: impl FnMut(
+        &[Vec<u8>],
+        &dyn Fn() -> bool,
+        &mut dyn FnMut(Vec<Subnet>, BTreeSet<u32>),
+        &mut dyn FnMut(u32, &[u8]),
+    ) -> Result<transport::Sent, String>,
 ) -> Result<(), String> {
+    let stopped = std::cell::Cell::new(false);
+    let cancelled = || {
+        stopped.set(stopped.get() || cancelled());
+        stopped.get()
+    };
     let mut covered = BTreeSet::new();
     let mut eligible = BTreeSet::new();
     let mut catalog = Catalog { routes, ..Catalog::default() };
@@ -676,13 +704,13 @@ fn browse_with(
         let mut ptr_asked = Vec::new();
         let mut txt_asked = Vec::new();
         let mut packets = Vec::new();
-        for (s, k) in questions {
-            if let Some(packet) = dns::question(&s, k) {
-                if k == PTR {
+        for (s, k) in &questions {
+            if let Some(packet) = dns::question(s, *k) {
+                if *k == PTR {
                     ptr_asked.push((packets.len(), s.clone()));
                 }
-                if k == TXT {
-                    txt_asked.push((packets.len(), s));
+                if *k == TXT {
+                    txt_asked.push((packets.len(), s.clone()));
                 }
                 packets.push(packet);
             }
@@ -690,11 +718,15 @@ fn browse_with(
         let snapshot = std::cell::RefCell::new(None);
         let exchanged = exchange(
             &packets,
+            &cancelled,
             &mut |subnets, links| {
                 eligible = links;
                 *snapshot.borrow_mut() = Some(subnets);
             },
             &mut |link, packet| {
+                if cancelled() {
+                    return;
+                }
                 let now = Instant::now();
                 // The exchange's own subnets, given before its replies, decide them; endpoints are judged again with them
                 // even if no record changes.
@@ -714,6 +746,9 @@ fn browse_with(
                 }
             },
         );
+        if cancelled() {
+            return Ok(());
+        }
         if let Some(subnets) = snapshot.into_inner() {
             catalog.routes = subnets;
         }
@@ -724,9 +759,13 @@ fn browse_with(
                 break;
             }
         };
-        // A complete bind failure leaves candidates uncovered. Let the normal
-        // bounded retry run, but do not report success if no exchange recovers.
-        result = if sent.is_empty() && !eligible.is_empty() && !cancelled() { Err("No active multicast interface.".into()) } else { Ok(()) };
+        // A transient send failure leaves every question outstanding, including follow-ups.
+        // Retry the same batch within the four rounds. Listener and receive errors are terminal.
+        if sent.is_empty() {
+            result = Err("No multicast query could be sent.".into());
+            continue;
+        }
+        result = Ok(());
         for &(link, place) in sent.keys() {
             if let Some((_, name)) = ptr_asked.iter().find(|(index, _)| *index == place) {
                 covered.insert((link, name.clone()));

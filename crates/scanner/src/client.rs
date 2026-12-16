@@ -23,16 +23,20 @@ const STATUS_READ: Duration = Duration::from_secs(2);
 /// progress. So the transfer agent's resolver and connector share this one deadline: together they never run past it,
 /// and the final status read keeps its reserved time.
 #[derive(Clone, Debug, Default)]
-struct Edge(std::sync::Arc<std::sync::Mutex<Option<Instant>>>);
+struct Edge {
+    deadline: std::sync::Arc<std::sync::Mutex<Option<Instant>>>,
+    // One socket address per job, shared with independent status and release connections.
+    peer: std::sync::Arc<std::sync::OnceLock<std::net::SocketAddr>>,
+}
 
 impl Edge {
     fn set(&self, edge: Option<Instant>) {
-        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = edge;
+        *self.deadline.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = edge;
     }
 
     /// `timeout`, cut to what is left before the edge; an error once the edge has passed.
     fn cap(&self, timeout: NextTimeout) -> Result<NextTimeout, ureq::Error> {
-        let edge = *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let edge = *self.deadline.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         cap_at(timeout, edge, Instant::now())
     }
 }
@@ -93,8 +97,9 @@ impl Connector<()> for EdgeConnector {
     type Out = Box<dyn Transport>;
 
     fn connect(&self, details: &ConnectionDetails, chained: Option<()>) -> Result<Option<Self::Out>, ureq::Error> {
-        let edge = *self.edge.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(edge) = edge else { return self.inner.connect(details, chained) };
+        let edge = *self.edge.deadline.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Try addresses individually even on the initial POST so we know which peer accepted it.
+        let edge = edge.unwrap_or_else(|| Instant::now() + Duration::from_secs(5));
         connect_before(&details.addrs, details.timeout, edge, Instant::now, |addr, start, timeout| {
             let mut addrs = details.resolver.empty();
             addrs.push(addr);
@@ -110,7 +115,11 @@ impl Connector<()> for EdgeConnector {
                 run_connector: details.run_connector.clone(),
                 register_shutdown: details.register_shutdown.clone(),
             };
-            self.inner.connect(&details, chained)
+            let stream = self.inner.connect(&details, chained)?;
+            if stream.is_some() && *self.edge.peer.get_or_init(|| addr) != addr {
+                return Err(ureq::Error::ConnectionFailed);
+            }
+            Ok(stream)
         })
     }
 }
@@ -167,6 +176,10 @@ impl Resolver for LanResolver {
     fn resolve(&self, uri: &Uri, config: &Config, timeout: NextTimeout) -> Result<ResolvedSocketAddrs, ureq::Error> {
         let timeout = self.edge.cap(timeout)?;
         let mut addresses = self.empty();
+        if let Some(peer) = self.edge.peer.get() {
+            addresses.push(*peer);
+            return Ok(addresses);
+        }
         for addr in DefaultResolver::default().resolve(uri, config, timeout)?.iter() {
             let local = match addr.ip().to_canonical() {
                 IpAddr::V4(ip) => ip.is_private() || ip.is_link_local() || ip.is_loopback(),
@@ -472,6 +485,20 @@ impl Scanner {
         }
     }
 
+    // Preserve the URI for Host and TLS. A fresh agent can still reach the job's peer after
+    // cancellation shuts down the transfer agent, without resolving the hostname again.
+    fn control(&self) -> Self {
+        let edge = Edge { peer: self.edge.peer.clone(), ..Edge::default() };
+        Self {
+            base: self.base.clone(),
+            inspect_pdf: None,
+            device: None,
+            image_count: self.image_count,
+            agent: Agent::with_parts(self.agent.config().clone(), DefaultConnector::default(), LanResolver { edge: edge.clone() }),
+            edge,
+        }
+    }
+
     fn acquire_inner(
         &self,
         caps: &Capabilities,
@@ -531,6 +558,7 @@ impl Scanner {
         let mut ticket = ticket;
         loop {
             let transfer = self.for_job();
+            let control = &transfer.control();
             let mut create = |ticket: &str, feeder: bool| {
                 std::thread::scope(|scope| {
                     let (finished, stop) = mpsc::channel::<()>();
@@ -555,7 +583,7 @@ impl Scanner {
                     // before the panic goes on, as from every other way out once a job is held.
                     if let Err(panic) = watchdog.join() {
                         if let Ok(job) = &result {
-                            drop(HeldJob { scanner: self, endpoint: &job.endpoint, released: std::sync::OnceLock::new() });
+                            drop(HeldJob { scanner: control, endpoint: &job.endpoint, released: std::sync::OnceLock::new() });
                         }
                         std::panic::resume_unwind(panic);
                     }
@@ -586,7 +614,7 @@ impl Scanner {
                 Err(error) => return Err(error),
             };
             // From here the scanner holds a job: every way out releases it once, a panic in the app's callbacks included.
-            let held = HeldJob { scanner: self, endpoint: &job.endpoint, released: std::sync::OnceLock::new() };
+            let held = HeldJob { scanner: control, endpoint: &job.endpoint, released: std::sync::OnceLock::new() };
             let release = || held.release();
             if cancelled() {
                 let message = if release() {
@@ -626,7 +654,7 @@ impl Scanner {
                 // Both acquisition calls poll for feeder faults; only the image count is optional.
                 let status_worker = scope.spawn(move || {
                     while matches!(status_stop.recv_timeout(Duration::from_millis(850)), Err(RecvTimeoutError::Timeout)) && !stopped() {
-                        if let Ok(xml) = self.xml_with_timeout("ScannerStatus", Duration::from_millis(1200)) {
+                        if let Ok(xml) = control.xml_with_timeout("ScannerStatus", Duration::from_millis(1200)) {
                             let state = read_status(&xml, Some(current), feeder);
                             // The count is kept before a fault is acted on, so the fault does not hide what was scanned;
                             // it is reported only once the fault, if any, has stopped the job.
@@ -914,6 +942,9 @@ impl Scanner {
                     if let Some(error) = state.problem {
                         return Err(error);
                     }
+                    if state.completed && state.empty_before_pages(output.documents.len(), scanned.get()) {
+                        return Err(ScanError::new(ErrorKind::FeederEmpty, "The document feeder is empty."));
+                    }
                     if state.completed && !output.documents.is_empty() {
                         if self.countable(verified_pages)
                             && state.images.is_some_and(|n| count(n, verified_pages, output.documents.len(), self.image_count) == Count::Complete)
@@ -1045,12 +1076,8 @@ impl Scanner {
                     }
                     // A finished job that counted images but sent none lost them: the tray being empty now does not
                     // mean it found no paper, so this is no reason to turn to the glass.
-                    if !have_pages
-                        && (state.completed || (state.empty && !state.processing))
-                        && let Some(scanned) = Some(scanned.get()).filter(|n| *n > 0)
-                    {
-                        let plural = if scanned == 1 { "" } else { "s" };
-                        return Err(format!("The scanner reported {scanned} scanned image{plural}, but sent no document.").into());
+                    if !have_pages && (state.completed || (state.empty && !state.processing)) && scanned.get() > 0 {
+                        return Err(format!("The scanner stopped the transfer (HTTP {status}).").into());
                     }
                     if state.empty && output.documents.is_empty() && !state.processing {
                         return Err(ScanError::new(ErrorKind::FeederEmpty, "The document feeder is empty."));
@@ -1129,14 +1156,7 @@ impl Scanner {
         scanned: &std::cell::Cell<u32>,
     ) -> Result<Option<u32>, ScanError> {
         // The transfer agent may have been shut down to end a request at the window's edge.
-        let fresh = Self {
-            base: self.base.clone(),
-            inspect_pdf: None,
-            device: None,
-            image_count: self.image_count,
-            agent: Agent::with_parts(self.agent.config().clone(), DefaultConnector::default(), LanResolver::default()),
-            edge: Edge::default(),
-        };
+        let fresh = self.control();
         self.final_verdict(end, received, scanned, |budget| fresh.status_within(job, feeder, budget), Instant::now)
     }
 
@@ -1160,7 +1180,7 @@ impl Scanner {
         if let Some(error) = state.problem {
             return Err(error);
         }
-        if documents == 0 && scanned.get() == 0 && state.empty && !state.processing && state.images.unwrap_or_default() == 0 {
+        if state.empty_before_pages(documents, scanned.get()) {
             return Err(ScanError::new(ErrorKind::FeederEmpty, "The document feeder is empty."));
         }
         if state.completed && documents > 0 {
@@ -1178,15 +1198,20 @@ impl Scanner {
     /// while the job ran (the transfer's own, and `polled` from the background reads): see [`Self::earlier_count`].
     /// A shortfall is said with the transfer's error, before a cancel and after any other error.
     fn counted(&self, result: Result<(), ScanError>, polled: u32, output: &mut Acquisition) -> Result<(), ScanError> {
-        // A cancel that leaves no document still says what the scanner counted; a scan that ended any other way with
-        // none is left to the empty-feeder and no-document handling.
+        // Keep positive counts even when the first document request fails. A background count that
+        // contradicts an empty tray is handled separately below the call to counted.
         let earlier = output.heard.scanned.max(polled);
         if output.documents.is_empty() {
             return match result {
-                Err(error) if error.kind() == ErrorKind::Cancelled && earlier > 0 => {
+                Err(error) if error.kind() != ErrorKind::FeederEmpty && earlier > 0 => {
                     let plural = if earlier == 1 { "" } else { "s" };
                     let counted = format!("The scanner reported {earlier} scanned image{plural}, but sent no document.");
-                    Err(ScanError::new(ErrorKind::Cancelled, crate::error::joined(&counted, error.message())))
+                    let message = if error.kind() == ErrorKind::Cancelled {
+                        crate::error::joined(&counted, error.message())
+                    } else {
+                        crate::error::joined(error.message(), &counted)
+                    };
+                    Err(ScanError::new(error.kind(), message))
                 }
                 result => result,
             };
@@ -1300,7 +1325,7 @@ fn explained(status: u16, state: Option<State>) -> ScanError {
             return reason;
         }
         // A job that counted scanned images found paper, whatever the tray reads now.
-        if state.empty && !state.processing && state.images.unwrap_or_default() == 0 {
+        if status != 500 && state.empty_before_pages(0, 0) {
             return ScanError::new(ErrorKind::FeederEmpty, "The document feeder is empty.");
         }
     }
@@ -1471,6 +1496,12 @@ struct State {
     problem: Option<ScanError>,
 }
 
+impl State {
+    fn empty_before_pages(&self, documents: usize, scanned: u32) -> bool {
+        documents == 0 && scanned == 0 && self.empty && !self.processing && self.images.unwrap_or_default() == 0
+    }
+}
+
 fn read_status(xml: &str, job: Option<&JobLocation>, feeder: bool) -> State {
     let Ok(doc) = roxmltree::Document::parse(xml) else { return State::default() };
     let nodes = doc.root_element().descendants();
@@ -1529,6 +1560,7 @@ fn read_status(xml: &str, job: Option<&JobLocation>, feeder: bool) -> State {
             match value("JobState") {
                 Some("Completed") => state.completed = true,
                 Some("Processing" | "Pending") => state.processing = true,
+                Some("Aborted") if state.problem.is_some() => {}
                 Some(s @ ("Canceled" | "Aborted")) => {
                     let kind = if s == "Canceled" { ErrorKind::Cancelled } else { ErrorKind::Other };
                     state.problem = Some(ScanError::new(kind, format!("The scanner reported that the job was {s}.")));
@@ -1809,8 +1841,54 @@ mod transfer_tests {
     }
 
     #[test]
+    fn cleanup_reconnects_to_the_peer_that_accepted_the_job() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let peer = listener.local_addr().unwrap();
+        let transfer = Scanner::new(&format!("http://localhost:{}", peer.port())).unwrap().for_job();
+        let control = transfer.control();
+        let worker = std::thread::spawn(move || {
+            for (method, response) in [("POST", "201 Created\r\nLocation: /eSCL/ScanJobs/one"), ("DELETE", "204 No Content")] {
+                let mut stream = accept_request(&listener, method);
+                let mut lines = BufReader::new(&stream).lines();
+                assert!(lines.next().unwrap().unwrap().starts_with(method));
+                for line in lines {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                write!(stream, "HTTP/1.1 {response}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            }
+        });
+        let job = transfer.create_job("", true).unwrap();
+        transfer.agent.clone().shutdown();
+        assert_eq!(control.edge.peer.get(), Some(&peer));
+        // Model a new lookup that would connect elsewhere. The control resolver must use the original socket.
+        let timeout = NextTimeout {
+            after: ureq::unversioned::transport::time::Duration::Exact(Duration::from_secs(1)),
+            reason: ureq::Timeout::Resolve,
+            per_read: None,
+            per_write: None,
+        };
+        let resolver = LanResolver { edge: control.edge.clone() };
+        let addresses = resolver.resolve(&"http://127.0.0.2/eSCL".parse().unwrap(), control.agent.config(), timeout).unwrap();
+        assert_eq!(&addresses[..], &[peer]);
+        assert!(control.release(&job.endpoint));
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn a_first_header_timeout_can_confirm_an_empty_feeder() {
+        let (scanner, caps, settings, finish) = crate::tests::held_feeder_then_glass(false);
+        let limits = TransferLimits { headers: Duration::from_millis(400), ..Default::default() };
+        let scan = scanner.acquire_inner(&caps, settings, &|| false, &|_| {}, None, limits).unwrap();
+        finish();
+        assert_eq!(scan.source, Source::Glass);
+        assert_eq!(scan.documents, [b"%PDF-glass"]);
+    }
+
+    #[test]
     fn the_glass_job_can_start_after_the_feeder_watchdog_closed_its_agent() {
-        let (scanner, caps, settings, finish) = crate::tests::held_feeder_then_glass();
+        let (scanner, caps, settings, finish) = crate::tests::held_feeder_then_glass(true);
         let limits = TransferLimits { retry: Duration::from_millis(800), ..Default::default() };
         let scan = scanner.acquire_inner(&caps, settings, &|| false, &|_| {}, None, limits).expect("a fresh glass job");
         finish();
@@ -2150,6 +2228,14 @@ mod transfer_tests {
         let options = ScannerOptions { ca_certificate_pem: Some(b"not a certificate".to_vec()), ..ScannerOptions::default() };
         assert!(Scanner::with_options("https://192.168.1.12", &options).is_err(), "an unreadable CA was ignored for https");
         assert!(Scanner::with_options("http://192.168.1.12", &options).is_ok(), "a CA was required for http");
+    }
+
+    #[test]
+    fn aborted_preserves_the_feeder_fault() {
+        let job = Scanner::new("scanner.local").unwrap().job_location("one").unwrap();
+        let xml = "<ScannerStatus><AdfState>ScannerAdfJam</AdfState><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Aborted</JobState></JobInfo></ScannerStatus>";
+        assert_eq!(read_status(xml, Some(&job), true).problem.unwrap().kind(), ErrorKind::PaperJam);
+        assert!(read_status(xml, Some(&job), false).problem.unwrap().message().contains("Aborted"));
     }
 
     #[test]

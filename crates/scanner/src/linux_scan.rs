@@ -444,6 +444,21 @@ fn duplex_args(opts: &Options<'_>) -> Option<(String, String)> {
 #[cfg(test)]
 mod geometry_tests {
     use super::*;
+    #[test]
+    fn normal_and_adf_front_offer_both_glass_and_feeder() {
+        // Synthetic source listing with the driver's glass and feeder labels.
+        let (_, caps) = SaneScanner::open_with(
+            "test",
+            "Test scanner",
+            || false,
+            |_, _| Ok("--source Normal|ADF Front|Transparency [Normal]\n--mode Gray [Gray]\n--resolution 300dpi [300]".into()),
+        )
+        .unwrap();
+        assert!(caps.sources().contains(&Source::Glass));
+        assert!(caps.sources().contains(&Source::Feeder));
+        assert_eq!(options::source("Transparency"), None);
+    }
+
     fn geometry_fixture() -> (SaneScanner, Settings) {
         let opts = Options("--source FB|ADF [FB]\n-x 0..216mm [210]\n-y 0..350.5mm [297.5]");
         let fb = opts.choices("--source")[0];

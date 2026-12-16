@@ -198,9 +198,7 @@ pub(in crate::discovery) fn exchange(
             drain(unicast, (&mut bytes, &mut control.0), MDNS_PORT, &subnets, (cancelled, deadline), &mut receive);
         }
     }
-    if sent.is_empty() && !cancelled() {
-        return Err("No active multicast interface could browse for scanners.".into());
-    }
+    // An empty send set is retryable by the browse loop, unlike a listener or receive error.
     Ok(sent)
 }
 

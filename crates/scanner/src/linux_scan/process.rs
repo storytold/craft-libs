@@ -31,6 +31,8 @@ fn start_anchor() -> io::Result<Child> {
     Command::new("/bin/cat").process_group(0).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
 }
 
+const CLEANUP_GRACE: Duration = Duration::from_millis(200);
+
 type Supervisor = (Child, std::sync::mpsc::Sender<Cleanup>);
 
 fn waiter() -> io::Result<Supervisor> {
@@ -84,8 +86,8 @@ pub(super) fn chunk(pipe: &mut impl Read, buf: &mut [u8]) -> io::Result<Option<u
 }
 
 /// A running driver in its own process group. If the work around it ends with it still running, as when a
-/// caller's callback panics, its process group is killed and it is reaped here, so it never runs unsupervised and
-/// the device lease never outlives it. The leader's exit is not the group's, and neither is the end of its pipes: a
+/// caller's callback panics, stop its process group. If cleanup is still pending after the grace period,
+/// the reserved worker keeps the lease until exit. Neither driver exit nor pipe closure ends the group: a
 /// helper it started may still hold them, or may have closed them and run on. So the group is killed unless the
 /// operation finished cleanly, its pipes at their end and the driver successful; a failed or stopped one has it
 /// killed too.
@@ -104,7 +106,7 @@ pub(super) struct Driver<'a> {
     group: Pid,
     anchor: Child,
     drained: bool,
-    /// The driver was reaped, here or by the system.
+    /// The driver was reaped here, reaped by the system, or handed to the reserved worker.
     reaped: bool,
     /// The anchor was killed or released: the group's number is no longer held, and no signal goes to it.
     ended: bool,
@@ -170,31 +172,52 @@ impl Driver<'_> {
         if self.ended {
             return Ok(());
         }
-        if let Err(error) = deliver(self.group, signal) {
-            if signal == Signal::KILL {
-                // No more signals. Keep the anchor alive until the driver exits, without
-                // blocking the cancelled caller on a process we could not stop.
-                let job = Cleanup {
-                    pid: self.pid,
-                    group: self.group,
-                    reaped: self.reaped,
-                    pipe: self.anchor.stdin.take(),
-                    lease: self.lease.as_deref_mut().and_then(Option::take),
-                };
-                // The receiver waits for this one message for the lifetime of the sender.
-                if let Err(failed) = self.cleanup.send(job) {
-                    self.anchor.stdin = failed.0.pipe;
-                    if let Some(slot) = self.lease.as_deref_mut() {
-                        *slot = failed.0.lease;
-                    }
-                    return Err(io::Error::other("The scanner cleanup worker stopped."));
-                }
-                self.ended = true;
-                self.reaped = true;
-            }
-            return Err(io::Error::other(format!("Could not stop the Linux scanner driver: {error}")));
+        let sent = deliver(self.group, signal).map_err(|error| io::Error::other(format!("Could not stop the Linux scanner driver: {error}")));
+        if signal != Signal::KILL {
+            return sent;
         }
-        self.ended = signal == Signal::KILL;
+        self.ended = true;
+        if sent.is_err() {
+            self.hand_off()?;
+            return sent;
+        }
+        // Delivery does not guarantee exit: a driver in kernel I/O may still own the device.
+        // Leave the status available for acquisition to inspect on the synchronous path.
+        let deadline = Instant::now() + CLEANUP_GRACE;
+        while !self.reaped {
+            match self.exited() {
+                Ok(Some(_)) => break,
+                // The system reaped the child between delivery and observation. Acquisition
+                // cannot poll for a status that will never become available.
+                Err(error) if lost(&error) => return Err(error),
+                _ => {}
+            }
+            if Instant::now() >= deadline {
+                self.hand_off()?;
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "The driver is still stopping in the background."));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
+    }
+
+    fn hand_off(&mut self) -> io::Result<()> {
+        let job = Cleanup {
+            pid: self.pid,
+            group: self.group,
+            reaped: self.reaped,
+            pipe: self.anchor.stdin.take(),
+            lease: self.lease.as_deref_mut().and_then(Option::take),
+        };
+        // The reserved receiver waits for this one message for the lifetime of the sender.
+        if let Err(failed) = self.cleanup.send(job) {
+            self.anchor.stdin = failed.0.pipe;
+            if let Some(slot) = self.lease.as_deref_mut() {
+                *slot = failed.0.lease;
+            }
+            return Err(io::Error::other("The scanner cleanup worker stopped."));
+        }
+        self.reaped = true;
         Ok(())
     }
 
@@ -209,7 +232,14 @@ impl Driver<'_> {
         }
         self.ended = true;
         drop(self.anchor.stdin.take());
-        let _ = self.anchor.wait();
+        let deadline = Instant::now() + CLEANUP_GRACE;
+        while matches!(self.anchor.try_wait(), Ok(None)) {
+            if Instant::now() >= deadline {
+                let _ = self.hand_off();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 
@@ -425,6 +455,29 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_delivered_kill_can_leave_the_driver_and_lease_pending() {
+        let key = "accepted-stop-pending";
+        let mut lease = Some(crate::guard::lease(key).unwrap());
+        let mut driver = Driver::spawn(Command::new("/bin/cat").stdin(Stdio::piped())).unwrap();
+        driver.lease = Some(&mut lease);
+        let input = driver.child.stdin.take();
+        let group = driver.group;
+        // Delivery succeeds, but the stand-in cannot exit until the test releases the input.
+        let result = driver.send(Signal::KILL, |_, _| Ok(()));
+        let handed_off = driver.anchor.stdin.is_none();
+        if !handed_off {
+            drop(input);
+            panic!("the pending driver was left with the caller");
+        }
+        assert!(result.is_err_and(|e| e.kind() == io::ErrorKind::TimedOut));
+        drop(driver);
+        assert!(lease.is_none());
+        assert!(crate::guard::lease(key).is_err_and(|e| e.kind() == ErrorKind::Busy));
+        drop(input);
+        assert!(!still_runs(&group.as_raw_nonzero().get().to_string()));
+    }
+
+    #[test]
     fn a_denied_stop_hands_the_running_driver_to_a_reaper() {
         let key = format!("denied-stop-{}", line!());
         let mut lease = Some(crate::guard::lease(&key).unwrap());
@@ -441,6 +494,18 @@ pub(super) mod tests {
         assert!(rustix::process::test_kill_process_group(group).is_ok());
         drop(input);
         assert!(!still_runs(&group.as_raw_nonzero().get().to_string()));
+    }
+
+    #[test]
+    fn a_driver_reaped_during_stop_cannot_leave_acquisition_polling() {
+        let mut driver = Driver::spawn(&mut Command::new("/bin/true")).unwrap();
+        let pid = driver.pid;
+        let result = driver.send(Signal::KILL, |group, signal| {
+            kill_process_group(group, signal)?;
+            waitid(WaitId::Pid(pid), WaitIdOptions::EXITED)?;
+            Ok(())
+        });
+        assert!(result.is_err_and(|error| lost(&error)));
     }
 
     #[test]

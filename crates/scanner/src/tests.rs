@@ -236,6 +236,8 @@ fn merged_capabilities_build_escl_tickets_only_from_escl_profiles() {
             resolutions: [600].into(),
             ranges: std::sync::Arc::default(),
             escl: None,
+            #[cfg(windows)]
+            wia_area: None,
         }],
     };
     merged.include(&escl);
@@ -333,9 +335,9 @@ fn nested_glass(blocks: usize, per_block: usize) -> String {
 #[test]
 fn a_profile_in_a_nested_source_block_is_expanded_once() {
     // Two hundred glass blocks nested in each other, one profile each: an outer block does not take its inner blocks'
-    // profiles again, so the reply expands to no more profiles than it holds.
+    // profiles again, and each enclosing block retains its own profile.
     let caps = Capabilities::parse(&nested_glass(200, 1)).unwrap();
-    assert!(caps.profiles.len() <= 200, "nested blocks expanded to {} profiles", caps.profiles.len());
+    assert_eq!(caps.profiles.len(), 200);
 }
 
 #[test]
@@ -445,6 +447,30 @@ fn capabilities_at_the_xml_limit_are_read_and_one_byte_more_is_refused() {
         assert_eq!(read.err().map(|e| e.kind()), (size > XML_LIMIT).then_some(ErrorKind::Limit), "{size} bytes");
         server.join().unwrap();
     }
+}
+
+#[test]
+fn deep_wrappers_are_not_revisited_for_each_resolution() {
+    use crate::capabilities::GROUP_CHECKS;
+    let discrete = "<s:DiscreteResolution><s:XResolution>150</s:XResolution><s:YResolution>150</s:YResolution></s:DiscreteResolution>";
+    let axes =
+        ["X", "Y"].map(|a| format!("<s:{a}ResolutionRange><s:Min>400</s:Min><s:Max>500</s:Max><s:Step>100</s:Step></s:{a}ResolutionRange>")).join("");
+    let inner = format!(
+        "<s:SupportedResolutions><s:ColorMode>Grayscale8</s:ColorMode>{}<s:ResolutionRange>{axes}</s:ResolutionRange></s:SupportedResolutions>",
+        discrete.repeat(40)
+    );
+    let nested = format!(
+        "<s:SupportedResolutions><s:ColorMode>RGB24</s:ColorMode>{}{inner}{}{}</s:SupportedResolutions>",
+        "<w>".repeat(80),
+        discrete.replace("150", "175").repeat(40),
+        "</w>".repeat(80)
+    );
+    let xml = caps().replace("<s:ColorMode>Grayscale8</s:ColorMode>", &format!("<s:ColorMode>Grayscale8</s:ColorMode>{nested}"));
+    GROUP_CHECKS.set(0);
+    let parsed = Capabilities::parse(&xml).unwrap();
+    assert_eq!(parsed.resolutions(Source::Duplex, Colour::Gray), [150, 300, 400, 500]);
+    let nodes = roxmltree::Document::parse(&xml).unwrap().descendants().count();
+    assert!(GROUP_CHECKS.get() <= 2 * nodes, "more than one walk per colour");
 }
 
 #[test]
@@ -1404,6 +1430,8 @@ fn a_range_list_profiles_share_is_expanded_once_and_equal_ranges_in_other_lists_
         resolutions: [100, 1200].into(),
         ranges: ranges.clone(),
         escl: None,
+        #[cfg(windows)]
+        wia_area: None,
     };
     let shared: std::sync::Arc<[crate::capabilities::DpiRange]> = [range].into();
     let separate: std::sync::Arc<[crate::capabilities::DpiRange]> = [range].into();
@@ -1431,6 +1459,8 @@ fn a_resolution_domain_referenced_many_times_is_looked_through_once() {
         resolutions: resolutions.clone(),
         ranges: std::sync::Arc::default(),
         escl: None,
+        #[cfg(windows)]
+        wia_area: None,
     };
     // The glass takes 100 and 300; the feeder 1,024 values from 300, in one list that 1,024 of its profiles share.
     let glass: std::sync::Arc<[u32]> = [100, 300].into();
@@ -1478,6 +1508,8 @@ fn finding_which_offered_resolutions_both_sources_take_stops_within_its_budget()
         resolutions: [100, 300].into(),
         ranges: std::sync::Arc::default(),
         escl: None,
+        #[cfg(windows)]
+        wia_area: None,
     };
     let mut caps = Capabilities { model: "Office scanner".into(), profiles: vec![profile(Source::Glass), profile(Source::Duplex)] };
     assert_eq!(caps.common_resolutions_within(Source::Duplex, Colour::Gray, 2), (vec![100], false), "the budget was renewed for each value");
@@ -1735,21 +1767,28 @@ fn a_scanned_image_reported_once_is_not_forgotten_when_a_later_status_leaves_the
 
 #[test]
 fn a_failed_document_request_from_a_job_that_scanned_a_page_is_not_an_empty_feeder() {
-    // The first document request fails with 500, and the status then shows the job done with one image scanned and
-    // the tray empty: the page is missing, not the paper, so no glass scan follows.
-    let finished = "<ScannerStatus><AdfState>ScannerAdfEmpty</AdfState><JobInfo><JobUri>/ScanJobs/one</JobUri>\
+    for images in [1, 2, 0] {
+        // A 500 remains a failed transfer even when the tray now reads empty. Only a positive count indicates lost images.
+        let finished = "<ScannerStatus><AdfState>ScannerAdfEmpty</AdfState><JobInfo><JobUri>/ScanJobs/one</JobUri>\
                     <JobState>Completed</JobState><ImagesCompleted>1</ImagesCompleted></JobInfo></ScannerStatus>";
-    let (scanner, server) = serve(vec![
-        status("ScannerAdfLoaded"),
-        create(),
-        Reply("GET", NEXT, 500, "", vec![]),
-        Reply("GET", "/eSCL/ScannerStatus", 200, "", finished.as_bytes().to_vec()),
-        Reply("DELETE", JOB, 204, "", vec![]),
-    ]);
-    let auto = Settings { source: Source::AutoDuplex, ..duplex() };
-    let failed = scanner.acquire(&Capabilities::parse(&shared_caps()).unwrap(), auto, || false, |_| {}).unwrap_err();
-    assert_ne!(failed.kind(), ErrorKind::FeederEmpty, "{failed}");
-    server.join().unwrap();
+        let (scanner, server) = serve(vec![
+            status("ScannerAdfLoaded"),
+            create(),
+            Reply("GET", NEXT, 500, "", vec![]),
+            Reply("GET", "/eSCL/ScannerStatus", 200, "", finished.replace(">1<", &format!(">{images}<")).into_bytes()),
+            Reply("DELETE", JOB, 204, "", vec![]),
+        ]);
+        let auto = Settings { source: Source::AutoDuplex, ..duplex() };
+        let failed = scanner.acquire(&Capabilities::parse(&shared_caps()).unwrap(), auto, || false, |_| {}).unwrap_err();
+        assert_ne!(failed.kind(), ErrorKind::FeederEmpty, "{failed}");
+        server.join().unwrap();
+        assert_eq!(failed.kind(), ErrorKind::Other);
+        assert!(failed.message().contains("HTTP 500"), "{failed}");
+        assert_eq!(failed.message().contains("scanned image"), images > 0, "{failed}");
+        if images > 0 {
+            assert!(failed.message().contains(&format!("{images} scanned image")), "{failed}");
+        }
+    }
 }
 
 #[test]
@@ -2334,13 +2373,23 @@ fn cancelling_during_release_keeps_the_diagnostic_image_count() {
     assert!(error.message().contains("reported 2 scanned images"), "{error}");
 }
 
-/// A held retry forces the header watchdog to close the feeder connection.
+/// Hold the first document request or a retry until its header deadline.
 /// The scripted server checks the DELETE and the following glass ticket in order.
-pub(crate) fn held_feeder_then_glass() -> (Scanner, Capabilities, Settings, impl FnOnce()) {
-    let (scanner,server)=serve(vec![
-        status("ScannerAdfLoaded"),create(),
-        Reply("GET",NEXT,503,"Retry-After: 0\r\n",vec![]),
-        Reply("GET","/eSCL/ScannerStatus",200,"",b"<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Processing</JobState></JobInfo></ScannerStatus>".to_vec()),
+pub(crate) fn held_feeder_then_glass(retry: bool) -> (Scanner, Capabilities, Settings, impl FnOnce()) {
+    let mut replies = vec![status("ScannerAdfLoaded"), create()];
+    if retry {
+        replies.extend([
+            Reply("GET", NEXT, 503, "Retry-After: 0\r\n", vec![]),
+            Reply(
+                "GET",
+                "/eSCL/ScannerStatus",
+                200,
+                "",
+                b"<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Processing</JobState></JobInfo></ScannerStatus>".to_vec(),
+            ),
+        ]);
+    }
+    replies.extend([
         Reply("GET",NEXT,200,"hold headers",vec![]),
         Reply("GET","/eSCL/ScannerStatus",200,"",b"<ScannerStatus><AdfState>ScannerAdfEmpty</AdfState><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Completed</JobState><ImagesCompleted>0</ImagesCompleted></JobInfo></ScannerStatus>".to_vec()),
         Reply("DELETE",JOB,204,"",vec![]),
@@ -2350,6 +2399,7 @@ pub(crate) fn held_feeder_then_glass() -> (Scanner, Capabilities, Settings, impl
         Reply("GET","/eSCL/ScannerStatus",200,"",b"<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Completed</JobState></JobInfo></ScannerStatus>".to_vec()),
         Reply("DELETE",JOB,204,"",vec![]),
     ]);
+    let (scanner, server) = serve(replies);
     (scanner, Capabilities::parse(&shared_caps()).unwrap(), Settings { source: Source::AutoDuplex, ..duplex() }, move || {
         server.join().unwrap();
     })
