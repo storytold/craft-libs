@@ -452,9 +452,11 @@ impl Place {
     /// - the clip moved with the room (`with_clip`): every rect and clip moves exactly, whatever the clip cut;
     /// - the run lay wholly inside its clip: nothing of it was culled (widgets skip paint outside the clip, and every
     ///   nested `Lazy` child in the scroll view around it ran), and every clip set inside it lies within the run's clip,
-    ///   so the run's clip becomes the clip now and inner clips move (`RecordShift::clip`).
+    ///   so the run's clip becomes the clip now and inner clips move (`RecordShift::clip`), as long as the clip now
+    ///   shows part of the moved interactive bounds.
     ///
-    /// Otherwise it runs: a run cut by its clip lacks what was culled.
+    /// Otherwise it runs: a run cut by its clip lacks what was culled, and a run under a clip that hides it paints
+    /// nothing. A record whose run or place has an empty clip always runs.
     fn shift_to(&self, rect: Rect, now: Place, record: &Record, transformed: bool) -> Option<Moved> {
         let offset = now.room.min - self.room.min;
         let same = now.room.size() == self.room.size()
@@ -468,17 +470,27 @@ impl Place {
             && now.overlay_exiting == self.overlay_exiting
             && now.env == self.env
             && now.flow == self.flow;
+        // A clip that shows nothing can hold NaN coordinates, which `Rect` equality rejects.
+        if !same || !self.clip.is_positive() || !now.clip.is_positive() {
+            return None;
+        }
         let placeable = if record.pinned() {
             offset == Vec2::ZERO && now.clip == self.clip
         } else {
             offset == Vec2::ZERO || (keeps_placement(rect.union(self.room), offset, now.pixels_per_point) && record.movable() && !transformed)
         };
-        if !same || !placeable {
+        if !placeable {
             return None;
         }
         let shift = RecordShift { offset, ran_clip: self.clip, clip: now.clip };
         let with_clip = now.clip == self.clip.translate(offset);
-        (with_clip || self.clip.contains_rect(self.interactive_rect(rect))).then_some(Moved { shift, with_clip })
+        if !with_clip {
+            let interactive = self.interactive_rect(rect);
+            if !self.clip.contains_rect(interactive) || !shift.rect(interactive).intersect(now.clip).is_positive() {
+                return None;
+            }
+        }
+        Some(Moved { shift, with_clip })
     }
 }
 

@@ -1330,7 +1330,8 @@ fn wheel_at_memo_field_after_clip_change(multiline: bool) {
     cut.set(true);
     frames.frame(vec![], &mut show);
     let runs = last_frame_memo_runs(&frames.ctx);
-    assert!(runs.iter().any(|(name, _, run)| name.contains("::MemoWheelField") && *run == MemoRun::Replayed), "{runs:?}");
+    let field_run = runs.iter().rfind(|(name, _, _)| name.ends_with("::MemoWheelField"));
+    assert_eq!(field_run.map(|(_, _, run)| *run), Some(MemoRun::Ran), "the newly hidden field runs: {runs:?}");
     assert!(field.get().contains(at), "the clipped field stays under the pointer");
     frames.frame(vec![pointer::moved(at), pointer::wheel(-STEP)], &mut show);
     assert!(scroll.get().is_some_and(|delta| delta.y < 0.0), "a newly clipped memoized field leaves the wheel to the enclosing view");
