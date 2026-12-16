@@ -2803,7 +2803,7 @@ fn a_bare_tab_never_hides_the_panels_while_a_modal_is_open() {
     use craft_ui::runtime::frame::ChromeToggle;
     let open = Rc::new(Cell::new(false));
     let shown = Rc::clone(&open);
-    let canvas = egui::Id::new("document canvas");
+    let canvas = egui::Id::unique("document canvas");
     let mut fixture = Fixture::new(move |ui| {
         ui.interact(ui.available_rect_before_wrap(), canvas, egui::Sense::click());
         host_canvas(ui.ctx(), canvas, KeyUse::CANVAS);
@@ -2837,8 +2837,8 @@ fn a_bare_tab_never_hides_the_panels_while_a_modal_is_open() {
 
 /// A dialog with an Ask button that asks the window to open a question (not a child of it), and finishes once told.
 struct Parent {
-    ask: Rc<Cell<bool>>,
-    close: Rc<Cell<bool>>,
+    ask: Arc<AtomicBool>,
+    close: Arc<AtomicBool>,
 }
 
 impl StackDialog for Parent {
@@ -2850,13 +2850,13 @@ impl StackDialog for Parent {
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
         use craft_ui::buttons::Button;
-        let ask = Rc::clone(&self.ask);
+        let ask = Arc::clone(&self.ask);
         Dialog::new("Project settings").id_salt("parent").show(ui, |ui, _| {
             if craft_ui::contract::clicked(&Button::new("Ask").show(ui)) {
-                ask.set(true);
+                ask.store(true, Ordering::Relaxed);
             }
         });
-        self.close.take().then_some(DialogResult::Cancel)
+        self.close.swap(false, Ordering::Relaxed).then_some(DialogResult::Cancel)
     }
 }
 
@@ -2868,14 +2868,14 @@ fn focus_return_skips_a_parent_dialog_that_closed_under_its_question() {
     use craft_ui::buttons::Button;
     use craft_ui::testing::focus::AccessActionKind;
     let host = Rc::new(RefCell::new(DialogHost::new()));
-    let (ask, close) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
-    let (shown, asked, closing) = (Rc::clone(&host), Rc::clone(&ask), Rc::clone(&close));
+    let (ask, close) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (shown, asked, closing) = (Rc::clone(&host), Arc::clone(&ask), Arc::clone(&close));
     let mut fixture = Fixture::new(move |ui| {
         let mut host = shown.borrow_mut();
         if craft_ui::contract::clicked(&Button::new("Settings").show(ui)) {
-            let _ = host.open_unless_open(Parent { ask: Rc::clone(&asked), close: Rc::clone(&closing) });
+            let _ = host.open_unless_open(Parent { ask: Arc::clone(&asked), close: Arc::clone(&closing) });
         }
-        if asked.take() {
+        if asked.swap(false, Ordering::Relaxed) {
             let _ = host.open_in(ui.ctx(), HostedAlert::new(Alert::new("Project replaced", "The open project changed.")));
         }
         host.run(ui);
@@ -2888,7 +2888,7 @@ fn focus_return_skips_a_parent_dialog_that_closed_under_its_question() {
     fixture.access(AccessActionKind::Focus, &ask_button).idle(2);
     fixture.key(egui::Key::Enter, Modifiers::NONE).settle();
     assert!(host.borrow().is_open::<HostedAlert>(), "Ask opens the question");
-    close.set(true);
+    close.store(true, Ordering::Relaxed);
     fixture.settle();
     assert!(!host.borrow().is_open::<Parent>(), "the parent dialog closed under the question");
     fixture.key(egui::Key::Enter, Modifiers::NONE).settle();
