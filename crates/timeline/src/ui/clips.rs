@@ -2117,8 +2117,10 @@ impl Lane<'_> {
                     let last = dragged.iter().map(|info| info.range.end()).max()?;
                     let raw = self.rate_snap(moved);
                     // The moved clips' own edges are no targets: they move with the drag.
+                    // A start that is on a target already has snapped, though it did not move: the end is tried only
+                    // where the start found none, else a cut near the end would pull the clips off it.
                     let (start, start_hit) = self.snapped(first + raw, &pressed.moving);
-                    let (offset, hit) = if start != first + raw {
+                    let (offset, hit) = if start_hit.is_some() {
                         (start - first, start_hit)
                     } else {
                         let (end, end_hit) = self.snapped(last + raw, &pressed.moving);
