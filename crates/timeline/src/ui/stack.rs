@@ -1404,8 +1404,8 @@ impl Component for TrackRow<'_> {
             }
         }
         if let (Some(lane), Some(axis)) = (self.cell(&LANE), time_axis(&cx.env)) {
-            rule_lane(ui, lane, video);
-            self.lane.lane_paint(ui, lane, &axis, &style.clip, cx);
+            // A video editor's tracks stay ruled apart across their lanes, under the clips.
+            self.lane.lane_paint(ui, lane, &axis, &style.clip, video, cx);
         }
     }
 
@@ -1421,13 +1421,6 @@ impl TrackRow<'_> {
     /// Whether the track's switch in `column` is on; `None` when the track has no such switch.
     fn switch(&self, column: &ColumnKey) -> Option<bool> {
         switch_of(self.track, column)
-    }
-}
-
-/// A video editor's tracks stay ruled apart where no clip is; the clips paint over the rule.
-fn rule_lane(ui: &mut PaintUi<'_>, lane: Rect, video: bool) {
-    if video {
-        ui.draw().edge_rule(RuleKind::Divider, lane, RectSide::Bottom);
     }
 }
 
