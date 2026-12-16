@@ -12,8 +12,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   writes a following group with the session defaults as its `attributes` (when the defaults are set), whatever its
   own list held.
 - Both are skipped when unset (`None`, `false`), so a session that uses neither saves exactly as before and keeps
-  declaring 1, 2 with an instrument route, or 3 with MXF or external media. A session using either new field declares `format_version` 4
-  (`Session::FORMAT_VERSION` is now 4), so readers up to v3 refuse it with `SessionError::Version` instead of opening
+  declaring 1, 2 with an instrument route, or 3 with MXF or external media. A session using either new field declares `format_version` 5
+  (`Session::FORMAT_VERSION` is now 5; v4 is reserved for the basic folder track kind, craft-libs#7273), so readers up to v4 refuse it with `SessionError::Version` instead of opening
   it and dropping the fields on their next save.
 - Breaking: `Group` and `Session` gain public fields, so struct literals and exhaustive destructuring patterns of
   them need the new field. Affected app: SoundCraft (a `Group` literal in `crates/engine/src/cmd/track.rs`, and an

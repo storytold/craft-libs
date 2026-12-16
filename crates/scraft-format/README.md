@@ -18,7 +18,8 @@ version: `Session::to_json` writes 1 unless the document holds a `Route::Instrum
 instrument's auxiliary output bus, used as a track input), which serializes an enum tag v1 cannot
 parse — those files declare 2. A document with session default group attributes
 (`Session::group_attribute_defaults`) or a group that follows them (`Group::use_defaults`) declares
-4: a reader through v3 would skip those fields and drop them on its next save. A reader refuses anything above `Session::FORMAT_VERSION` with
+5: a reader through v3 would skip those fields and drop them on its next save, and v4 is
+reserved for the basic folder track kind (craft-libs#7273). A reader refuses anything above `Session::FORMAT_VERSION` with
 `SessionError::Version`, so an older build fails such files with the newer-version message rather
 than a generic parse error. A source whose `format` is `Mxf` (audio read from an MXF file) is
 likewise unknown to v1 and v2 readers, so those files declare 3. A source linked in place

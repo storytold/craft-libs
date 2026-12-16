@@ -537,8 +537,10 @@ impl Session {
     /// rewrite or move.
     const EXTERNAL_SOURCE_VERSION: u32 = 3;
 
-    /// A reader through v3 otherwise drops the group-default relationship when it saves.
-    const GROUP_DEFAULTS_FORMAT_VERSION: u32 = 4;
+    /// A reader through v3 otherwise drops the group-default relationship when it saves. v4 is
+    /// reserved for the basic folder track kind (craft-libs#7273), so these take 5: a v4 reader
+    /// refuses them by version as well.
+    const GROUP_DEFAULTS_FORMAT_VERSION: u32 = 5;
 
     pub fn new(name: impl Into<String>, sample_rate: SampleRate) -> Self {
         let mut s = Session {
@@ -1456,7 +1458,7 @@ mod tests {
         let own = mix_group(&mut s, &["mute"], false);
         let text = s.to_json().unwrap();
         let head: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(head["format_version"], serde_json::json!(4), "readers up to v3 refuse it by version");
+        assert_eq!(head["format_version"], serde_json::json!(5), "readers up to v4 refuse it by version");
         let back = Session::from_json(&text).unwrap();
         assert_eq!(back.group_attribute_defaults, s.group_attribute_defaults);
         let follows = |id| back.groups.iter().find(|g| g.id == id).map(|g| g.use_defaults);
@@ -1485,20 +1487,20 @@ mod tests {
         assert_eq!(saved(&instrument), serde_json::json!(2), "instrument route only");
 
         let defaults = Session { group_attribute_defaults: Some(vec!["volume".into()]), ..Session::default() };
-        assert_eq!(saved(&defaults), serde_json::json!(4), "session defaults only");
+        assert_eq!(saved(&defaults), serde_json::json!(5), "session defaults only");
 
         let mut following = Session::default();
         mix_group(&mut following, &["volume"], true);
-        assert_eq!(saved(&following), serde_json::json!(4), "a following group only");
+        assert_eq!(saved(&following), serde_json::json!(5), "a following group only");
 
         instrument.group_attribute_defaults = Some(Vec::new());
-        assert_eq!(saved(&instrument), serde_json::json!(4), "defaults and instrument route");
+        assert_eq!(saved(&instrument), serde_json::json!(5), "defaults and instrument route");
 
         // Every group counts, not only the first.
         let mut later = Session::default();
         mix_group(&mut later, &["mute"], false);
         mix_group(&mut later, &["volume"], true);
-        assert_eq!(saved(&later), serde_json::json!(4), "a following group after a group of its own");
+        assert_eq!(saved(&later), serde_json::json!(5), "a following group after a group of its own");
     }
 
     /// A following group is written with the session defaults as its attributes, whatever its
@@ -1514,7 +1516,7 @@ mod tests {
         assert_eq!(attributes(own), Some(vec!["mute".to_string()]), "a group with its own set keeps it");
         assert_eq!(s.groups[0].attributes, ["volume"], "saving changes no group in the session");
 
-        // A session that is already v4 when read, whose defaults then change, writes the new set.
+        // A session that is already v5 when read, whose defaults then change, writes the new set.
         let mut reread = Session::from_json(&s.to_json().unwrap()).unwrap();
         reread.group_attribute_defaults = Some(vec!["mute".into()]);
         let again = Session::from_json(&reread.to_json().unwrap()).unwrap();
@@ -1528,12 +1530,12 @@ mod tests {
     /// The highest version this build reads is checked against literals, so raising the ceiling
     /// without a feature that needs it fails here.
     #[test]
-    fn this_build_reads_up_to_version_4_and_refuses_5() {
+    fn this_build_reads_up_to_version_5_and_refuses_6() {
         let mut v = serde_json::to_value(Session::default()).unwrap();
-        v["format_version"] = serde_json::json!(4);
-        assert_eq!(Session::from_json(&v.to_string()).map(|s| s.format_version), Ok(4));
         v["format_version"] = serde_json::json!(5);
-        assert_eq!(Session::from_json(&v.to_string()), Err(SessionError::Version(5)));
+        assert_eq!(Session::from_json(&v.to_string()).map(|s| s.format_version), Ok(5));
+        v["format_version"] = serde_json::json!(6);
+        assert_eq!(Session::from_json(&v.to_string()), Err(SessionError::Version(6)));
     }
 
     #[test]

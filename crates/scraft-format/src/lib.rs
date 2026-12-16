@@ -141,7 +141,7 @@ mod session_io_tests {
         session.sources[0].format = FileFormat::Mxf;
         assert_eq!(written(&session), Some(3), "an MXF source is v3 through the bounded writer");
         session.group_attribute_defaults = Some(vec!["volume".into()]);
-        assert_eq!(written(&session), Some(4), "group defaults raise the bounded writer to v4");
+        assert_eq!(written(&session), Some(5), "group defaults raise the bounded writer to v5");
     }
 
     /// Following groups with stale attributes are written with the defaults by every writer, and
@@ -158,7 +158,7 @@ mod session_io_tests {
             session.groups.push(serde_json::from_value(group).unwrap());
         }
         let mut expected = session.clone();
-        expected.format_version = 4;
+        expected.format_version = 5;
         for group in expected.groups.iter_mut().filter(|g| g.use_defaults) {
             group.attributes = vec!["volume".into(), "mute".into()];
         }
