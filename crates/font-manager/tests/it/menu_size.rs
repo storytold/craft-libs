@@ -405,12 +405,12 @@ fn host_rows_without_families_take_only_their_own_room() {
 fn hiding_the_class_column_gives_its_room_to_the_list() {
     for window in [WINDOW, Vec2::new(700.0, 500.0)] {
         let (mut fx, _filters) = Menu { window, ..Menu::new(families(12)) }.open();
-        let row = |fx: &Fixture| fx.by_label("Plain 03").expect("a family row").rect;
+        let row = |fx: &Fixture| fx.by_label("Plain 01").expect("a family row").rect;
         let (before, shown) = (row(&fx), menu(&fx));
-        assert!(fx.by_label("Handwritten").is_some(), "in {window:?}: the class column shows");
+        assert!(fx.by_label("All Classes").is_some(), "in {window:?}: the class column shows");
         let collapse = fx.by_label("Collapse Class and Tag List").expect("the class column's toggle");
         fx.click(&collapse).settle();
-        assert!(fx.by_label("Handwritten").is_none(), "in {window:?}: the class column is hidden");
+        assert!(fx.by_label("All Classes").is_none(), "in {window:?}: the class column is hidden");
         let (hidden, kept) = (row(&fx), menu(&fx));
         assert!(hidden.width() > before.width() + 0.5, "in {window:?}: {hidden:?} takes the class column's room past {before:?}");
         assert!(hidden.left() < before.left(), "in {window:?}: {hidden:?} starts where the class column was, left of {before:?}");
