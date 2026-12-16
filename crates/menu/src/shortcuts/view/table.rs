@@ -626,8 +626,8 @@ impl CommandRow<'_> {
                 (Some((_, shown)), true) => shown.clone(),
                 _ => chip.map_or_else(String::new, |chip| chip.text.clone()),
             };
-            let kind = if *recording_here { Shown::Recording } else { Shown::Chip };
-            let width = width_of(kind, &shown).min((chips_end - at).max(0.0));
+            let look = if *recording_here { Shown::Recording } else { Shown::Chip };
+            let width = width_of(look, &shown).min((chips_end - at).max(0.0));
             let rect = band(&flow, cell, at, width);
             at += width + gap;
             if *recording_here {
