@@ -1122,13 +1122,15 @@ impl StackDialog for ColorPickerDialog {
         self.sample = answered.or(self.sample.take());
 
         let title = self.title_label(&env, &words);
-        let cmyk = CmykModel::new(self.cmyk_edit.clone().or_else(|| self.cmyk.clone()).unwrap_or_else(|| CmykConverter::coated().clone()));
-        let display_cmyk = CmykModel::new(self.cmyk.clone().unwrap_or_else(|| CmykConverter::coated().clone()));
+        let display_converter = self.cmyk.clone().unwrap_or_else(|| CmykConverter::coated().clone());
+        let edit_converter = self.cmyk_edit.clone().unwrap_or_else(|| display_converter.clone());
+        let retained_values = self.opening.and_then(|opening| opening.model.filter(|model| model.model == "cmyk").map(|model| model.values));
+        let cmyk = CmykModel::with_edit_converter(display_converter.clone(), edit_converter, retained_values, self.cmyk_edited);
         let fallback;
         let gamut = match &self.gamut {
             Some(gamut) => gamut,
             None => {
-                fallback = Gamut::cmyk(display_cmyk.converter().clone());
+                fallback = Gamut::cmyk(cmyk.converter().clone());
                 &fallback
             }
         };
