@@ -77,6 +77,8 @@ struct FakeSystem {
     let_go_at: Option<Pos2>,
     /// How far short of its target a `CursorPosition` places the pointer: a screen edge clamps it.
     clamp: Vec2,
+    /// The system ignores `CursorPosition`, as a refused warp or a headless run does.
+    refuses: bool,
 }
 
 impl FakeSystem {
@@ -98,6 +100,7 @@ impl FakeSystem {
             placed: Vec::new(),
             let_go_at: None,
             clamp: Vec2::ZERO,
+            refuses: false,
         }
     }
 
@@ -111,6 +114,7 @@ impl FakeSystem {
         let sent = self.sent.lock().map(|mut sent| std::mem::take(&mut *sent)).unwrap_or_default();
         for command in sent {
             match command {
+                ViewportCommand::CursorPosition(_) if self.refuses => {}
                 ViewportCommand::CursorPosition(to) => {
                     // Wayland moves a locked pointer only by such a hint, which is why the hold sends it before the
                     // lock ends.
@@ -186,6 +190,11 @@ fn scrub(platform: Platform, window: Vec2, steps: u16, rerun: bool) -> Scrubbed 
 fn scrub_clamped(platform: Platform, window: Vec2, steps: u16, rerun: bool, clamp: Vec2) -> Scrubbed {
     let mut system = FakeSystem::new(platform, window);
     system.clamp = clamp;
+    scrub_on(system, &vec![STEP; usize::from(steps)], rerun)
+}
+
+/// A scrub on `system` whose hand makes `moves`, one a frame.
+fn scrub_on(mut system: FakeSystem, moves: &[Vec2], rerun: bool) -> Scrubbed {
     let side = SideLabel::new().scrub(true);
     let seen = RefCell::new(Seen::default());
     let again = Cell::new(false);
@@ -207,9 +216,9 @@ fn scrub_clamped(platform: Platform, window: Vec2, steps: u16, rerun: bool, clam
     system.frame(vec![moved(from)], |ui| show(ui, &mut value));
     system.frame(vec![press(from)], |ui| show(ui, &mut value));
     let (mut values, mut hidden, mut locked, mut passes) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    for step in 0..steps {
+    for (step, by) in moves.iter().enumerate() {
         again.set(rerun && step >= 2);
-        passes.push(system.move_by(STEP, |ui| show(ui, &mut value)));
+        passes.push(system.move_by(*by, |ui| show(ui, &mut value)));
         values.push(value);
         hidden.push(system.frames.cursor_icon() == CursorIcon::None);
         locked.push(system.locked);
@@ -308,4 +317,15 @@ fn a_put_back_that_lands_short_still_lets_the_next_ones_go() {
     assert!(run.farthest() <= STEP.length() + clamp.length() + REACH, "the system pointer stays within one move of the press point: {:?}", run.trail);
     assert!(run.values.windows(2).all(|pair| pair[1] > pair[0]), "every move changes the value: {:?}", run.values);
     assert!((run.released - carried(steps)).abs() < SAME, "the short landings add no motion: {}", run.released);
+}
+
+/// Guards a put-back the system never makes (a refused warp, a headless run): the hand's next move counts in full, one
+/// that crosses the press point too, where it was taken for the put-back arriving and lost.
+#[trial]
+fn a_put_back_the_system_never_makes_loses_no_motion() {
+    let mut system = FakeSystem::new(Platform::X11, WINDOW);
+    system.refuses = true;
+    let run = scrub_on(system, &[STEP, Vec2::new(-3.5 * STEP.x, 0.0)], false);
+    assert!(run.values[0] > START, "the first move raises the value: {:?}", run.values);
+    assert!(run.released < START, "the move back past the press point lowers it below the start: {}", run.released);
 }

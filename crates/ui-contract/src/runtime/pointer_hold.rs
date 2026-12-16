@@ -98,7 +98,7 @@ struct Held {
     at: Pos2,
     /// A put-back is on its way: the system pointer move that brings it back is no motion. It ends with that move, or
     /// with the first frame after it that reports moves, so a put-back the system refused or placed short of the
-    /// press point does not stop the later ones.
+    /// press point stops neither the later ones nor the hand's motion.
     putting_back: bool,
     /// The press let go: the next frame shows the pointer back at the anchor and drops the hold.
     let_go: bool,
@@ -118,6 +118,13 @@ impl Held {
             self.putting_back = true;
         }
     }
+}
+
+/// How far `at` is from the straight way from `from` to `to`.
+fn off_path(at: Pos2, from: Pos2, to: Pos2) -> f32 {
+    let way = to - from;
+    let along = if way.length_sq() > 0.0 { ((at - from).dot(way) / way.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
+    (from + way * along).distance(at)
 }
 
 /// The hold of the context: the last ask and the running hold.
@@ -184,10 +191,10 @@ impl Holds {
             match event {
                 Event::PointerMoved(to) => {
                     moved = true;
-                    // The put-back arrives at the press point, rounded or clamped short of it: nearer the press point
-                    // than where the pointer was. A move further off is the hand's, reported before the put-back.
-                    let near = to.distance(held.anchor);
-                    let put_back = held.putting_back && (near <= PUT_BACK_REACH || near < to.distance(held.seen));
+                    // The put-back arrives on its way from where the pointer was to the press point: there, rounded,
+                    // or clamped short of it. A move off that way is the hand's, reported before the put-back or in
+                    // place of one the system never made, and counts in full.
+                    let put_back = held.putting_back && off_path(to, held.seen, held.anchor) <= PUT_BACK_REACH;
                     held.putting_back &= !put_back;
                     if held.hold.puts_back() && !put_back {
                         held.at += to - held.seen;
