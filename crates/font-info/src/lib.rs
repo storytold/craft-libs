@@ -53,6 +53,9 @@ const MAX_NAME_CHARS: usize = 256;
 /// Most characters decoded and handed out as names for one face, all together. A name is copied
 /// into every axis, instance and feature that refers to it, so a small font whose thousands of
 /// instances share one long name would otherwise return many megabytes of strings.
+/// The name IDs a font defines for its own use: 256–32767 (`name` table spec).
+const MIN_FONT_NAME_ID: u16 = 256;
+const MAX_FONT_NAME_ID: u16 = 32767;
 const MAX_NAME_BUDGET: usize = 1 << 18;
 
 /// A variation axis of the face, from its `fvar` table.
@@ -104,7 +107,8 @@ pub struct FeatureDetail {
     /// least, when [`partial`](Self::partial).
     pub changed: usize,
     /// The read stopped before the end of the feature's substitutions (a cap on lookups or
-    /// coverage, or the face's budget, ran out), so `changed` and `sample` cover only what it read.
+    /// coverage, or the face's budget, ran out) or part of it couldn't be read (a lookup list,
+    /// lookup or feature record the font damaged), so `changed` and `sample` cover only what it read.
     pub partial: bool,
 }
 
@@ -114,7 +118,9 @@ pub struct FeatureDetail {
 #[non_exhaustive]
 pub struct StatAxisDetail {
     pub tag: [u8; 4],
-    /// This face's value on the axis: its first single-axis value record (formats 1–3), if any.
+    /// This face's value on an axis `fvar` lacks: its first single-axis value record (formats 1–3), if any.
+    /// `None` for an `fvar` axis: `STAT` lists every stop of the axis there (Thin, Light, Regular…), and the face's
+    /// value is its [`AxisDetail::default`] or an instance's coordinate.
     pub value: Option<f32>,
 }
 
@@ -131,7 +137,8 @@ pub struct FaceDetails {
     pub stat_axes: Vec<StatAxisDetail>,
     /// Sorted by tag, each tag once. See [`Self::features_partial`] before treating a missing tag as unsupported.
     pub features: Vec<FeatureDetail>,
-    /// More than 512 feature records occurred in either GSUB or GPOS; only the first 512 of each were read.
+    /// A layout table's feature list couldn't be read, or more than 512 feature records occurred in either GSUB or GPOS and
+    /// only the first 512 of each were read.
     pub features_partial: bool,
     /// A name was cut at 256 characters or shortened or omitted to stay within the face's name
     /// budget. Names are handed out in this order: the prefix, axes, features, then instances.
@@ -328,16 +335,22 @@ fn read_face(font: &FontRef) -> FaceDetails {
     let mut features: BTreeMap<[u8; 4], FeatureDetail> = BTreeMap::new();
     let mut ui_names: BTreeMap<[u8; 4], Vec<StringId>> = BTreeMap::new();
     let mut features_partial = false;
-    if let Ok(gsub) = font.gsub() {
-        let _ = gsub_features(font, &gsub, &mut ui_names, &mut features, &mut features_partial);
+    // A table the font doesn't have is a complete answer; one it has and that can't be read is not.
+    match font.gsub() {
+        Ok(gsub) => features_partial |= gsub_features(font, &gsub, &mut ui_names, &mut features, &mut features_partial).is_err(),
+        Err(e) => features_partial |= !matches!(e, ReadError::TableIsMissing(_)),
     }
-    if let Ok(gpos) = font.gpos()
-        && let Ok(list) = gpos.feature_list()
-    {
-        for record in capped_records(&list, &mut features_partial) {
-            let tag = record.feature_tag().to_be_bytes();
-            features.entry(tag).or_insert(FeatureDetail { tag, name: None, sample: String::new(), changed: 0, partial: false });
-        }
+    match font.gpos() {
+        Ok(gpos) => match gpos.feature_list() {
+            Ok(list) => {
+                for record in capped_records(&list, &mut features_partial) {
+                    let tag = record.feature_tag().to_be_bytes();
+                    features.entry(tag).or_insert(FeatureDetail { tag, name: None, sample: String::new(), changed: 0, partial: false });
+                }
+            }
+            Err(_) => features_partial = true,
+        },
+        Err(e) => features_partial |= !matches!(e, ReadError::TableIsMissing(_)),
     }
 
     // Only the names something refers to are looked for, and each is decoded as it's handed out.
@@ -363,15 +376,15 @@ fn read_face(font: &FontRef) -> FaceDetails {
         axes,
         instances: instance_details(&kept, &instances, &mut names),
         variations_prefix,
-        stat_axes: stat_axes(font),
+        stat_axes: stat_axes(font, &kept),
         features: features.into_values().collect(),
         features_partial,
         names_partial: names.partial,
     }
 }
 
-/// The `STAT` design axes with this face's value on each.
-fn stat_axes(font: &FontRef) -> Vec<StatAxisDetail> {
+/// The `STAT` design axes with this face's value on each axis `fvar` lacks.
+fn stat_axes(font: &FontRef, fvar_axes: &[Axis]) -> Vec<StatAxisDetail> {
     use skrifa::raw::tables::stat::AxisValue;
     let Ok(stat) = font.stat() else { return Vec::new() };
     let Ok(design) = stat.design_axes() else { return Vec::new() };
@@ -391,9 +404,11 @@ fn stat_axes(font: &FontRef) -> Vec<StatAxisDetail> {
         .iter()
         .take(MAX_STAT)
         .enumerate()
-        .map(|(i, a)| StatAxisDetail {
-            tag: a.axis_tag().to_be_bytes(),
-            value: u16::try_from(i).ok().and_then(|i| values.get(&i)).copied().filter(|v| v.is_finite()),
+        .map(|(i, a)| {
+            let tag = a.axis_tag().to_be_bytes();
+            let in_fvar = fvar_axes.iter().any(|f| f.tag().to_be_bytes() == tag);
+            let value = if in_fvar { None } else { u16::try_from(i).ok().and_then(|i| values.get(&i)).copied().filter(|v| v.is_finite()) };
+            StatAxisDetail { tag, value }
         })
         .collect()
 }
@@ -469,7 +484,8 @@ pub fn feature_name(tag: impl AsRef<[u8]>) -> Option<&'static str> {
 /// The limit is per table, before merging tags that repeat across scripts.
 fn capped_records<'a>(list: &FeatureList<'a>, partial: &mut bool) -> &'a [FeatureRecord] {
     let records = list.feature_records();
-    *partial |= records.len() > MAX_FEATURES;
+    // The count the list states against what could be read from it: a list running past the table yields fewer.
+    *partial |= records.len() > MAX_FEATURES || records.len() < usize::from(list.feature_count());
     records.get(..MAX_FEATURES).unwrap_or(records)
 }
 
@@ -495,16 +511,23 @@ fn gsub_features(
     for record in capped_records(&list, features_partial) {
         let tag = record.feature_tag().to_be_bytes();
         let entry = out.entry(tag).or_insert(FeatureDetail { tag, name: None, sample: String::new(), changed: 0, partial: false });
-        let Ok(feature) = record.feature(data) else { continue };
+        let Ok(feature) = record.feature(data) else {
+            entry.partial = true;
+            continue;
+        };
         let ui_name = match feature.feature_params() {
             Some(Ok(FeatureParams::StylisticSet(p))) => Some(p.ui_name_id()),
             Some(Ok(FeatureParams::CharacterVariant(p))) => Some(p.feat_ui_label_name_id()),
             _ => None,
         };
-        if let Some(id) = ui_name {
+        // Name IDs below 256 are the standard names (0 is the copyright notice) and `cvNN` uses 0 for "no label".
+        if let Some(id) = ui_name.filter(|id| (MIN_FONT_NAME_ID..=MAX_FONT_NAME_ID).contains(&id.to_u16())) {
             ui_names.entry(tag).or_default().push(id);
         }
-        let Some(lookups) = &lookups else { continue };
+        let Some(lookups) = &lookups else {
+            entry.partial = true;
+            continue;
+        };
         let set = glyphs.entry(tag).or_default();
         let seen = seen.entry(tag).or_default();
         let indices = feature.lookup_list_indices();
@@ -515,8 +538,14 @@ fn gsub_features(
             if !seen.insert(index.get()) {
                 continue;
             }
-            let Ok(lookup) = lookups.lookups().get(usize::from(index.get())) else { continue };
-            let Ok(subtables) = lookup.subtables() else { continue };
+            let Ok(lookup) = lookups.lookups().get(usize::from(index.get())) else {
+                entry.partial = true;
+                continue;
+            };
+            let Ok(subtables) = lookup.subtables() else {
+                entry.partial = true;
+                continue;
+            };
             if !collect_coverage(&subtables, set, &mut budget) {
                 entry.partial = true;
             }
@@ -594,21 +623,55 @@ where
         }
         let Ok(subtable) = subtable else { continue };
         let Ok(table) = coverage(subtable) else { continue };
-        let mut glyphs = table.iter();
-        for glyph in glyphs.by_ref().take(MAX_COVERAGE) {
-            if !budget.glyph() {
-                return false;
-            }
-            set.insert(glyph.to_u16());
-        }
-        if glyphs.next().is_some() {
-            complete = false;
+        match read_coverage(&table, set, budget) {
+            Some(whole) => complete &= whole,
+            None => return false,
         }
     }
     complete
 }
 
-/// Nominal glyph → its lowest character, for the Basic Multilingual Plane (enough for samples).
+/// Adds one coverage table's glyphs to `set`, at most [`MAX_COVERAGE`]. `None` when the budget ran
+/// out; otherwise whether the table was read whole. Each range record of a format 2 table costs the
+/// budget, empty or not: a table of 65,535 empty ranges yields no glyphs and still takes time to walk.
+fn read_coverage(table: &CoverageTable, set: &mut BTreeSet<u16>, budget: &mut Budget) -> Option<bool> {
+    let mut left = MAX_COVERAGE;
+    match table {
+        CoverageTable::Format1(t) => {
+            for glyph in t.glyph_array() {
+                if left == 0 {
+                    return Some(false);
+                }
+                if !budget.glyph() {
+                    return None;
+                }
+                left -= 1;
+                set.insert(glyph.get().to_u16());
+            }
+        }
+        CoverageTable::Format2(t) => {
+            for range in t.range_records() {
+                if !budget.glyph() {
+                    return None;
+                }
+                // An inverted range (start after end) is empty.
+                for glyph in range.start_glyph_id().to_u16()..=range.end_glyph_id().to_u16() {
+                    if left == 0 {
+                        return Some(false);
+                    }
+                    if !budget.glyph() {
+                        return None;
+                    }
+                    left -= 1;
+                    set.insert(glyph);
+                }
+            }
+        }
+    }
+    Some(true)
+}
+
+/// Nominal glyph → its lowest character (enough for samples), from the first 2^17 mappings.
 fn reverse_cmap(font: &FontRef) -> BTreeMap<u16, char> {
     let mut out = BTreeMap::new();
     for (cp, gid) in font.charmap().mappings().take(1 << 17) {

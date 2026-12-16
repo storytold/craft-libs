@@ -88,6 +88,9 @@ fn font() -> Vec<u8> {
             AxisValue::format_3(1, AxisValueTableFlags::ELIDABLE_AXIS_VALUE_NAME, NameId::new(263), Fixed::from_f64(0.0), Fixed::from_f64(1.0))
                 .into(),
             AxisValue::format_1(1, AxisValueTableFlags::empty(), NameId::new(263), Fixed::from_f64(1.0)).into(),
+            // The stops of an `fvar` axis aren't this face's value on it.
+            AxisValue::format_1(0, AxisValueTableFlags::empty(), NameId::new(258), Fixed::from_f64(100.0)).into(),
+            AxisValue::format_1(0, AxisValueTableFlags::empty(), NameId::new(258), Fixed::from_f64(400.0)).into(),
         ])
         .into(),
         elided_fallback_name_id: Some(NameId::new(2)),
@@ -123,7 +126,8 @@ fn reads_axes_instances_and_named_features() {
     let cv11 = d.feature("cv11").unwrap();
     assert_eq!((cv11.name.as_deref(), cv11.sample.as_str()), (Some("Single-story a"), "a"));
     assert_eq!((ss01.changed, cv11.changed, d.feature("kern").map(|f| f.changed)), (1, 1, Some(0)));
-    assert!(d.features.iter().all(|f| !f.partial), "everything was read");
+    // `ss01`'s second record names a lookup the list lacks.
+    assert!(d.features.iter().all(|f| f.partial == (f.tag == *b"ss01")), "everything else was read");
     let kern = d.feature(b"kern").unwrap();
     assert!(kern.name.is_none() && kern.sample.is_empty(), "positioning has no sample");
     assert_eq!(craft_font_info::feature_name(kern.tag), Some("Kerning"));
@@ -234,10 +238,22 @@ fn feature_names_are_capitalised_as_the_registry_writes_them() {
     assert_eq!(names.len(), n, "two tags share a label");
 }
 
+/// What the hostile `GSUB`'s subtables point at.
+#[derive(Clone, Copy)]
+enum Coverage {
+    /// Past the end of the table.
+    Unresolvable,
+    /// A format 1 coverage of glyph 3.
+    Glyph,
+    /// A format 2 coverage of this many ranges, none holding a glyph.
+    EmptyRanges(u16),
+}
+
 /// A `GSUB` shaped like an attack, which no font tool would build and `write-fonts` refuses to:
 /// one lookup holding `subtables` offsets that all point at the same 12-byte substitution, listed
 /// `indices` times in the lookup list, and named by `records` feature records with distinct tags.
-fn hostile_gsub(subtables: usize, indices: usize, records: usize, resolvable: bool) -> Vec<u8> {
+fn hostile_gsub(subtables: usize, indices: usize, records: usize, coverage: Coverage) -> Vec<u8> {
+    let resolvable = !matches!(coverage, Coverage::Unresolvable);
     let mut script = Vec::new();
     script.extend(1u16.to_be_bytes()); // ScriptList: one script,
     script.extend(b"DFLT");
@@ -275,7 +291,17 @@ fn hostile_gsub(subtables: usize, indices: usize, records: usize, resolvable: bo
     }
     if resolvable {
         lookups.extend([1u16.to_be_bytes(), 6u16.to_be_bytes(), 1i16.to_be_bytes()].concat()); // single: 3 → 4
-        lookups.extend([1u16.to_be_bytes(), 1u16.to_be_bytes(), 3u16.to_be_bytes()].concat()); // coverage: glyph 3
+        match coverage {
+            Coverage::Glyph => lookups.extend([1u16.to_be_bytes(), 1u16.to_be_bytes(), 3u16.to_be_bytes()].concat()), // glyph 3
+            Coverage::EmptyRanges(n) => {
+                lookups.extend([2u16.to_be_bytes(), n.to_be_bytes()].concat());
+                for _ in 0..n {
+                    // Start 1, end 0: a range of no glyphs.
+                    lookups.extend([1u16.to_be_bytes(), 0u16.to_be_bytes(), 0u16.to_be_bytes()].concat());
+                }
+            }
+            Coverage::Unresolvable => {}
+        }
     }
 
     let mut gsub = vec![0, 1, 0, 0];
@@ -337,7 +363,7 @@ fn one_glyph_font() -> Vec<u8> {
 /// build, from a font of 120 KB. No per-list cap sees that, so the read has a budget.
 #[test]
 fn repeated_lookup_references_stay_within_budget() {
-    let bytes = with_table(&one_glyph_font(), b"GSUB", &hostile_gsub(32_759, 48, 512, true));
+    let bytes = with_table(&one_glyph_font(), b"GSUB", &hostile_gsub(32_759, 48, 512, Coverage::Glyph));
     let d = craft_font_info::read(&bytes, 0).unwrap();
     // What the budget reads is still the right answer, but the read can't know it saw it all.
     let first = d.feature("0000").unwrap();
@@ -349,7 +375,7 @@ fn repeated_lookup_references_stay_within_budget() {
 /// what it changes.
 #[test]
 fn a_lookup_shared_by_two_tags_still_counts_for_both() {
-    let d = craft_font_info::read(&with_table(&one_glyph_font(), b"GSUB", &hostile_gsub(1, 1, 2, true)), 0).unwrap();
+    let d = craft_font_info::read(&with_table(&one_glyph_font(), b"GSUB", &hostile_gsub(1, 1, 2, Coverage::Glyph)), 0).unwrap();
     let tags: Vec<_> = d.features.iter().map(|f| f.tag).collect();
     assert_eq!(tags, [*b"0000", *b"0001"]);
     for feature in &d.features {
@@ -405,11 +431,43 @@ fn a_cut_coverage_table_marks_the_count_partial() {
 /// budget pays for each offset it resolves, successful or not.
 #[test]
 fn unresolvable_subtables_stay_within_budget() {
-    let bytes = with_table(&one_glyph_font(), b"GSUB", &hostile_gsub(16_000, 48, 512, false));
+    let bytes = with_table(&one_glyph_font(), b"GSUB", &hostile_gsub(16_000, 48, 512, Coverage::Unresolvable));
     let d = craft_font_info::read(&bytes, 0).unwrap();
     // Nothing resolved, so nothing changed; the tags are still listed.
     assert_eq!(d.features.len(), 512);
     assert!(d.features.iter().all(|f| f.changed == 0 && f.partial));
+}
+
+/// Ranges that hold no glyph yield nothing to count, so the budget charges each record: 8192 subtables
+/// sharing a coverage of 65,535 of them would otherwise be 5×10⁸ records walked free.
+#[test]
+fn empty_coverage_ranges_stay_within_budget() {
+    let bytes = with_table(&one_glyph_font(), b"GSUB", &hostile_gsub(8_192, 1, 1, Coverage::EmptyRanges(u16::MAX)));
+    let d = craft_font_info::read(&bytes, 0).unwrap();
+    let feature = d.feature("0000").unwrap();
+    assert_eq!((feature.changed, feature.partial), (0, true));
+}
+
+/// A `cvNN` feature without a label has name ID 0, which is the copyright notice, not its name.
+#[test]
+fn a_character_variant_without_a_label_has_no_name() {
+    let cmap = Cmap::from_mappings([('a', GlyphId::new(1))]).unwrap();
+    let names = Name::new(vec![name(0, "Copyright 2026"), name(260, "Single-story a")]);
+    let unlabelled =
+        FeatureParams::CharacterVariant(CharacterVariantParams::new(NameId::new(0), NameId::new(0), NameId::new(0), 0, NameId::new(0), vec![]));
+    let labelled =
+        FeatureParams::CharacterVariant(CharacterVariantParams::new(NameId::new(260), NameId::new(0), NameId::new(0), 0, NameId::new(0), vec![]));
+    let lookups = SubstitutionLookupList::new(vec![Lookup::new(LookupFlag::empty(), vec![single(1, 1)]).into()]);
+    let features = FeatureList::new(vec![
+        FeatureRecord::new(Tag::new(b"cv01"), Feature::new(Some(unlabelled), vec![0])),
+        FeatureRecord::new(Tag::new(b"cv02"), Feature::new(Some(labelled), vec![0])),
+    ]);
+    let scripts = ScriptList::new(vec![ScriptRecord::new(Tag::new(b"DFLT"), Script::new(Some(LangSys::new(vec![0, 1])), vec![]))]);
+    let mut b = FontBuilder::new();
+    b.add_table(&cmap).unwrap().add_table(&names).unwrap().add_table(&Gsub::new(scripts, features, lookups)).unwrap();
+    let d = craft_font_info::read(&b.build(), 0).unwrap();
+    assert_eq!(d.feature("cv01").unwrap().name, None);
+    assert_eq!(d.feature("cv02").unwrap().name.as_deref(), Some("Single-story a"));
 }
 
 /// `tag`'s table in `font`, as the table directory places it.
@@ -460,6 +518,7 @@ fn a_feature_list_pointing_past_its_end_is_left_out() {
     let d = craft_font_info::read(&with_table(&f, b"GSUB", &overcounted), 0).unwrap();
     let tags: Vec<_> = d.features.iter().map(|f| f.tag).collect();
     assert_eq!(tags, [*b"kern"], "only GPOS's feature is left");
+    assert!(d.features_partial, "an unlisted feature may still be present");
     assert_eq!(d.axes.len(), 2, "the axes still read");
 
     // The first record's offset, after the count and its tag.
@@ -467,6 +526,7 @@ fn a_feature_list_pointing_past_its_end_is_left_out() {
     let d = craft_font_info::read(&with_table(&f, b"GSUB", &gsub), 0).unwrap();
     let changed: Vec<_> = d.features.iter().map(|f| (f.tag, f.changed)).collect();
     assert_eq!(changed, [(*b"cv11", 1), (*b"kern", 0), (*b"ss01", 0)], "ss01's first record is skipped, its tag kept");
+    assert!(d.feature("ss01").unwrap().partial && !d.feature("cv11").unwrap().partial);
 }
 
 /// A `name` table of Windows English records, each distinct string stored once: records with the

@@ -8,14 +8,15 @@ font controls, OpenType feature toggles and their previews:
 - **Named instances**: name ("Bold Condensed"), PostScript name and coordinates. An instance keeps its coordinates even if its display name is empty.
 - **What naming variable instances takes** (PostScript names for instances, Adobe Tech Note
   #5902): the Variations PostScript Name Prefix (name ID 25) and the `STAT` design axes with the
-  face's value on each, including axes `fvar` lacks (Inter Variable's `ital`).
+  face's value on each axis `fvar` lacks (Inter Variable's `ital`; its upright and italic are two files).
 - **OpenType layout features** (`GSUB` and `GPOS`): every tag once, sorted; the font's UI name for
   stylistic sets (`ss01`–`ss20`) and character variants (`cv01`–`cv99`); and the characters each
-  substitution changes, for a preview that shows exactly those: how many in all, and a sample of
+  substitution changes (for a ligature, its first character), for a preview that shows exactly those: how many in all, and a sample of
   up to 24 taking a few of each kind in turn (`012ABCabc345…`), so even a short preview shows
   that a set changes letters as well as figures. The read is bounded, so a feature too large to
   read whole is marked `partial`: its count is then a lower bound. Separately, `features_partial`
-  means more feature records existed than were read: an unlisted feature may still be present.
+  means more feature records existed than were read, or a layout table's feature list couldn't be
+  read: an unlisted feature may still be present.
 
 Use `read_axes` or `read_named_instances` when that is all you need. They read `fvar` and the referenced names without scanning layout features or building samples; `read_axes` skips instances too. Each call budgets only the names it needs. Use `read` for all metadata and the `names_partial` flag.
 
