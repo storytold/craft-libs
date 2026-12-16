@@ -10,7 +10,7 @@
 //! output. Existing still-image callers are untouched: this is an additional entry point, and
 //! the still pipeline (`camera_raw`) does not call it.
 
-use super::{Mat3, RawDevelopExt, RawImage, Result, color};
+use super::{Mat3, RawImage, Result, color};
 use craft_color_transform::{REC2020, SRGB, Xy};
 use craft_raw::RawError;
 
@@ -77,7 +77,10 @@ pub fn develop_scene_linear(raw: &RawImage, method: super::Method, wb_xy: Xy, op
         return Err(RawError::Unsupported("scene-linear exposure must be finite".into()));
     }
     let t = color::camera_transform(raw, wb_xy);
-    let camera = raw.develop_balanced(method, t.wb)?;
+    // Scene-linear output normalises each site by its own local range: the sensor's black
+    // level can vary across the frame, and a site at the stated white must read as white
+    // wherever it sits. The still path keeps the common-range normalization.
+    let camera = super::develop_full(raw, super::normalized_with(raw, true)?, method, Some(t.wb));
     let gain = 2f64.powf((t.baseline_exposure + opts.extra_exposure_stops).clamp(-16.0, 16.0));
     // Fold white balance and exposure into one matrix: out = gain · P · M · diag(wb) · camera.
     let primaries = match opts.primaries {
@@ -91,7 +94,13 @@ pub fn develop_scene_linear(raw: &RawImage, method: super::Method, wb_xy: Xy, op
     for px in img.data.iter_mut() {
         let out = m.apply([f64::from(px[0]), f64::from(px[1]), f64::from(px[2])]);
         for c in 0..3 {
-            px[c] = if out[c].is_finite() { out[c] as f32 } else { 0.0 };
+            // The transform is finite in f64, but narrowing it can still overflow f32 (a
+            // huge float sample times a large exposure). Refuse that instead of writing
+            // ±Inf; normal scene-linear data is never clamped by this.
+            if !out[c].is_finite() || out[c].abs() > f64::from(f32::MAX) {
+                return Err(RawError::Unsupported("scene-linear value overflows f32".into()));
+            }
+            px[c] = out[c] as f32;
         }
     }
     Ok(img)
@@ -104,7 +113,7 @@ pub fn develop_scene_linear_as_shot(raw: &RawImage, method: super::Method, opts:
 
 #[cfg(test)]
 mod tests {
-    use super::super::{BlackLevel, ColorData, RawData, RawFormat, Rect};
+    use super::super::{BlackLevel, ColorData, RawData, RawDevelopExt, RawFormat, Rect};
     use super::*;
     use crate::raster::Rgb32f;
     use craft_color_transform::D65;
@@ -207,6 +216,44 @@ mod tests {
         }
         // The saturated red pixel lands outside the 709 gamut differently than in 2020.
         assert!((px(&r2020, 0)[0] - px(&r709, 0)[0]).abs() > 0.05, "{} vs {}", px(&r2020, 0)[0], px(&r709, 0)[0]);
+    }
+
+    /// Black level varying across the frame must not tint scene-linear output: both columns
+    /// sit at the stated white level and must both read white (1.0, or 2.0 at +1 EV), in both
+    /// primaries. With the still path's common-range denominator the second column would read
+    /// 0.9 / 1.8 here.
+    #[test]
+    fn a_varying_black_level_does_not_tint_the_scene_linear_output() {
+        let mut raw = raw_rgb([[1100, 1100, 1100], [1100, 1100, 1100]], 1100.0, 0.0);
+        raw.black = BlackLevel { repeat_rows: 1, repeat_cols: 1, values: vec![100.0], delta_h: vec![0.0, 100.0], delta_v: vec![] };
+        raw.color = ColorData::default();
+        for primaries in [ScenePrimaries::Rec709, ScenePrimaries::Rec2020] {
+            for (stops, expected) in [(0.0, 1.0f32), (1.0, 2.0)] {
+                let opts = SceneLinearOptions::new().with_primaries(primaries).with_extra_exposure_stops(stops);
+                let out = develop_scene_linear(&raw, super::super::Method::Bilinear, D65, &opts).unwrap();
+                for i in 0..2 {
+                    for c in 0..3 {
+                        let got = px(&out, i)[c];
+                        assert!((got - expected).abs() < 1e-3, "{primaries:?} pixel {i} channel {c} at {stops} EV: {got} (want {expected})");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A transform that is finite in `f64` can still overflow `f32`: that is rejected as an
+    /// error, never written as ±Inf, while ordinary huge values stay unclamped.
+    #[test]
+    fn a_value_that_overflows_f32_is_rejected_not_infinite() {
+        let mut raw = raw_rgb([[0; 3], [0; 3]], 1.0, 0.0);
+        raw.black = BlackLevel::default();
+        raw.white = vec![1.0; 3];
+        raw.data = RawData::F32(vec![1e36; 6]);
+        raw.linearized = true;
+        let out = develop_scene_linear(&raw, super::super::Method::Bilinear, D65, &SceneLinearOptions::default()).unwrap();
+        assert!(px(&out, 0).iter().all(|v| v.is_finite() && *v > 1e35), "{:?}", px(&out, 0));
+        let opts = SceneLinearOptions::new().with_extra_exposure_stops(16.0);
+        assert!(matches!(develop_scene_linear(&raw, super::super::Method::Bilinear, D65, &opts), Err(RawError::Unsupported(_))));
     }
 
     #[test]
