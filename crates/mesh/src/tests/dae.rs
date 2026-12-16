@@ -1,5 +1,64 @@
 use super::*;
-use crate::dae::{UpAxis, read, read_document, read_document_with_cameras};
+use crate::dae::{UpAxis, read, read_document, read_document_with_cameras, write};
+
+#[test]
+fn static_writer_preserves_polygons_material_slots_and_placed_geometry() {
+    use crate::{Corner, IDENTITY, Image, Material, Mesh, Part, TextureRef};
+
+    // Original synthetic polygon scene with separately named material slots and two UV sets.
+    let quad = Part { material: Some(0), face_sizes: vec![4], corners: (0..4).map(Corner::all).collect(), ..Part::default() };
+    let triangle = Part { material: Some(1), corners: [0, 2, 3].into_iter().map(Corner::all).collect(), ..Part::default() };
+    let uv = vec![[0.125, 0.25], [0.75, 0.25], [0.75, 0.75], [0.125, 0.75]];
+    let secondary = uv.iter().map(|&[u, v]| [u + 1.0, v]).collect();
+    let mesh = Mesh {
+        name: "Panel".into(),
+        positions: vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+        normals: vec![[0.0, 0.0, 1.0]; 4],
+        uv_sets: vec![uv.clone(), secondary],
+        parts: vec![quad, triangle],
+        ..Mesh::default()
+    };
+    let mut scene = Scene::from_meshes(
+        vec![mesh],
+        vec![
+            Material { base_color_texture: Some(TextureRef { uv_set: 1, ..TextureRef::default() }), ..Material::plain("Glaze", [1.0; 4]) },
+            Material::plain("Clay", [0.5, 0.25, 0.125, 1.0]),
+        ],
+    );
+    scene.images.push(Image { uri: Some("glaze.png".into()), ..Image::default() });
+    let mut placement = IDENTITY;
+    placement[12] = 2.5;
+    scene.nodes[0].transform = placement;
+
+    let bytes = write(&scene, &Limits::default()).unwrap();
+    let restored = read_document(&bytes, &Limits::default()).unwrap();
+    restored.scene.validate().unwrap();
+    assert_eq!((restored.meter, restored.up_axis), (1.0, UpAxis::YUp));
+    assert_eq!(restored.scene.instances(&Limits::default()).unwrap(), [(0, placement)]);
+    let mesh = &restored.scene.meshes[0];
+    assert_eq!(mesh.name, "Panel");
+    assert_eq!(mesh.parts[0].face_sizes, [4]);
+    assert_eq!(mesh.parts[1].triangle_count(), 1);
+    assert_eq!(restored.scene.materials.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["Glaze", "Clay"]);
+    let corner_uvs: Vec<_> = mesh.parts[0].corners.iter().map(|c| mesh.uv_sets[0][c.uv as usize]).collect();
+    assert_eq!(corner_uvs, uv);
+    let xml = String::from_utf8(bytes).unwrap();
+    // The current reader consumes the first UV set. The writer still exposes the second set
+    // to other consumers and binds the material's texture to it rather than silently using set 0.
+    assert!(xml.contains("source=\"#geometry-0-uv-1\" offset=\"2\" set=\"1\""));
+    assert!(xml.contains("<init_from>glaze.png</init_from>") && xml.contains("input_set=\"1\""));
+}
+
+#[test]
+fn static_writer_rejects_unrepresentable_inputs_and_output_over_budget() {
+    let limits = Limits::default();
+    let mut scene = read(DAE.as_bytes(), &limits).unwrap();
+    let output = write(&scene, &limits).unwrap();
+    let small = Limits { max_data_bytes: output.len() - 1, ..limits.clone() };
+    assert!(matches!(write(&scene, &small), Err(crate::Error::TooLarge(_))));
+    scene.meshes[0].positions[0][0] = f64::INFINITY;
+    assert!(matches!(write(&scene, &limits), Err(crate::Error::Malformed(_))));
+}
 
 const DAE: &str = r##"<?xml version="1.0" encoding="utf-8"?>
 <COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
