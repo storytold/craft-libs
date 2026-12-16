@@ -144,6 +144,22 @@ fn underline_document_tabs(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     )
 }
 
+/// PhotoCraft's tabs (`DocumentTabLook::Fitting`): whole titles while they fit; short of room the tabs shrink, each
+/// title cut with an ellipsis and a modified tab keeping its `*`, then the last tabs go to the overflow menu and the
+/// first of them peeks out before the overflow button.
+#[story(DocumentTabs<'static, usize>, covers = [], drive = Drive::Never, title = "Fitting")]
+fn fitting_document_tabs(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let tabs: Vec<_> = (0..9).map(|i| DocumentTab::new(i, format!("Scan_{i}.tif @ 55% (RGB/8)")).modified(i % 3 == 0)).collect();
+    let shown = *data.value("shown", 1_usize);
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(crate::tabs::DocumentTabLook::Fitting);
+        },
+        |ui| DocumentTabs::new("Documents", &tabs).selected(shown).reorderable(true).show(ui).response.into(),
+    )
+}
+
 /// VectorCraft's close buttons (`TabCloseLook::Glyph`): the × alone, a small muted glyph that turns to the text colour
 /// under the pointer, with no fill.
 #[story(DocumentTabs<'static, usize>, covers = [], drive = Drive::Never, title = "Close glyph")]
