@@ -41,7 +41,7 @@ pub enum ProfileError {
     ForbiddenEnvVar(&'static str),
     /// `FLATPAK_ID` is set to a value that does not match the app's nightly Flatpak ID.
     MismatchedFlatpakId { actual: String, expected: String },
-    /// A portable-mode marker was found next to the executable.
+    /// A portable-mode marker was found beside an application executable or bundle.
     PortableModeUnsupported { marker: &'static str, path: PathBuf },
     /// A path component of the profile root is a symlink.
     SymlinkInProfilePath(PathBuf),
