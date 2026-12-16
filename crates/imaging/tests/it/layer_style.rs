@@ -235,6 +235,7 @@ fn a_fill_type_choice_shows_only_the_rows_of_the_chosen_type() {
     let draft = LayerStyleDraft::new(LayerStyle { effects, ..LayerStyle::default() });
     let (mut fixture, host) = rig_of(host(draft, vec![fill_type_spec()]));
     assert!(named(&fixture, Role::COMBO_BOX, "Style").is_empty(), "the gradient rows are hidden while the fill is Color");
+    assert!(named(&fixture, Role::GROUP, "Gradient").is_empty(), "the Gradient row is hidden while the fill is Color");
     assert!(fixture.by_label("Color").is_some(), "a missing Fill Type shows its first option's rows");
     assert!(fixture.by_label("Size").is_some(), "a row without a rule always shows");
 
@@ -245,6 +246,7 @@ fn a_fill_type_choice_shows_only_the_rows_of_the_chosen_type() {
     let chosen = host.borrow().draft.style.effect(EffectId(1)).and_then(|e| e.params.get("fillType").cloned());
     assert_eq!(chosen, Some(StyleValue::Text("gradient".into())));
     assert!(!named(&fixture, Role::COMBO_BOX, "Style").is_empty(), "the gradient rows show once Gradient is picked");
+    assert!(!named(&fixture, Role::GROUP, "Gradient").is_empty(), "the Gradient row shows once Gradient is picked");
     assert!(fixture.by_label("Color").is_none(), "the Color row goes");
     assert!(fixture.by_label("Size").is_some());
 }

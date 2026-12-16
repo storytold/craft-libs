@@ -86,6 +86,7 @@ pub struct EffectField {
 /// gradient rows only while its Fill Type is Gradient. Rules are added with
 /// [`EffectSpec::show_when`].
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct ShowWhen {
     /// The key of the row the rule shows or hides.
     pub field: Cow<'static, str>,
@@ -471,16 +472,35 @@ impl EffectSpec {
     }
 
     /// Whether the row `field` shows for an instance with `params`: every rule for it holds. A rule
-    /// reads the instance's value, else the default, else, for a Choice row, its first option, as
-    /// the page shows it.
+    /// reads the instance's value, else the default, else the value the page shows for a missing
+    /// one (a Choice row's first option, an unchecked Check, a Slider's minimum). A Pattern row with
+    /// no value and no default never matches: what it shows depends on the host's patterns.
     pub fn shows(&self, field: &str, params: &StyleParams) -> bool {
         self.show_when.iter().filter(|rule| rule.field == field).all(|rule| {
-            let value = params.get(&rule.key).or_else(|| self.defaults.get(&rule.key)).cloned().or_else(|| match self.field(&rule.key) {
-                Some(EffectField { kind: FieldKind::Choice(options), .. }) => options.first().map(|first| StyleValue::Text(first.value.to_string())),
-                _ => None,
-            });
+            let value = params.get(&rule.key).or_else(|| self.defaults.get(&rule.key)).cloned().or_else(|| self.missing_value(&rule.key));
             value.is_some_and(|value| rule.values.contains(&value))
         })
+    }
+
+    /// The value the page shows for `key` when neither the instance nor the defaults hold one.
+    fn missing_value(&self, key: &str) -> Option<StyleValue> {
+        let Some(field) = self.field(key) else {
+            // A contour's Anti-aliased key has no row of its own; its check shows unchecked.
+            let anti_alias = |f: &EffectField| matches!(&f.kind, FieldKind::Contour { anti_alias: Some(k) } if k == key);
+            return self.fields.iter().any(anti_alias).then_some(StyleValue::Bool(false));
+        };
+        match &field.kind {
+            FieldKind::Slider { min, .. } => Some(num(*min)),
+            FieldKind::Angle => Some(num(0.0)),
+            FieldKind::Check => Some(StyleValue::Bool(false)),
+            FieldKind::Color => Some(StyleValue::Color(Srgba::BLACK)),
+            FieldKind::Blend => Some(text("Normal")),
+            FieldKind::Choice(options) => options.first().map(|first| text(&first.value)),
+            FieldKind::GradientMethod => Some(text("custom")),
+            FieldKind::Gradient => Some(StyleValue::Gradient(craft_color_ui::gradient::GradientStops::default())),
+            FieldKind::Contour { .. } => Some(linear()),
+            FieldKind::Pattern => None,
+        }
     }
 }
 
