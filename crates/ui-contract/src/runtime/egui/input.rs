@@ -90,6 +90,11 @@ impl HeldInput {
         !self.events.is_empty()
     }
 
+    /// The held events, for whichever frame takes them.
+    pub(crate) fn events(&self) -> Vec<Event> {
+        self.events.iter().map(|arrived| arrived.event.clone()).collect()
+    }
+
     /// The held events the frame `frame`'s input gets: none once that frame took them.
     pub(crate) fn delivered_in(&self, frame: u64) -> Vec<Event> {
         if self.frame == Some(frame) { Vec::new() } else { self.events.iter().map(|arrived| arrived.event.clone()).collect() }

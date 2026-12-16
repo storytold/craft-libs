@@ -152,7 +152,8 @@ enum Hold {
 }
 
 /// One step of injected input: a frame of events, how long the step stays in flight after its pass (a hover that
-/// rests before the reply), the pen's reading its pass reads, and the key it holds or lets go of with no event.
+/// rests before the reply), the pen's reading its pass reads, the key it holds or lets go of with no event, and the
+/// request that queued it ([`last_request`]).
 #[derive(Clone, Debug, Default)]
 struct Step {
     events: Frame,
@@ -320,7 +321,8 @@ struct Injected {
     /// pass) makes a lane that frame's first hook never saw. A hook whose pass the integration skipped ran no pass, so
     /// the next hook of that frame is still its first.
     hooked: HashMap<ViewportId, (u64, u64)>,
-    /// How many requests were queued: the serial of the latest.
+    /// How many requests were queued: the serial of the latest. Each request gets the next one, also one that
+    /// queues no step.
     requests: u64,
     withdrawn: bool,
     /// How a failure names the node of a node action withdrawn because its node is gone ([`take_gone`]).
@@ -344,11 +346,16 @@ impl Injected {
     }
 
     /// Drops the steps in flight whose pass has run and that do not rest, and the lanes left empty. `passes` holds
-    /// each lane's viewport pass count. A resting step ends in the input hook, which reads the input time.
-    fn settle(&mut self, passes: &[(ViewportId, u64)]) {
-        for (viewport, nr) in passes {
+    /// each lane's viewport pass count and the events its input holds for the next frame. A resting step ends in the
+    /// input hook, which reads the input time; so does a step whose events the frame it entered held back (behind a real
+    /// press there, H0): they run in the next frame, whose pass the step's request waits for.
+    fn settle(&mut self, passes: &[(ViewportId, u64, Vec<Event>)]) {
+        for (viewport, nr, held) in passes {
             if let Some(lane) = self.lanes.get_mut(viewport)
-                && lane.flight.as_ref().is_some_and(|flight| flight.pass < *nr && flight.until.is_none())
+                && lane
+                    .flight
+                    .as_ref()
+                    .is_some_and(|flight| flight.pass < *nr && flight.until.is_none() && !flight.step.events.iter().any(|event| held.contains(event)))
             {
                 lane.flight = None;
             }
@@ -510,7 +517,8 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> bool {
     follow
 }
 
-/// Queues the steps `request` writes from what `viewport` holds once its queue has run, and asks for a pass of it.
+/// Queues the steps `request` writes from what `viewport` holds once its queue has run, marked with the request's
+/// number, and asks for a pass of it.
 fn queue(ctx: &Context, viewport: ViewportId, request: impl FnOnce(&mut Request)) {
     Service::<Injected>::run(ctx, |injected| {
         let mut writing = Request::new(injected.projected(viewport));
@@ -889,6 +897,23 @@ pub(crate) fn in_pass(ctx: &Context) -> bool {
     with_running(ctx, |step| step.is_some())
 }
 
+/// The number of the request whose step the running pass's input carries, when it carries one ([`last_request`]).
+pub(crate) fn running_request(ctx: &Context) -> Option<u64> {
+    with_running(ctx, |step| step.map(|step| step.request))
+}
+
+/// Whether a step of request `request` is still queued in any viewport: a step handed to the input is not, so at the end
+/// of a pass whose step was its request's last the request has run.
+pub(crate) fn request_queued(ctx: &Context, request: u64) -> bool {
+    Service::<Injected>::run(ctx, |injected| injected.lanes.values().any(|lane| lane.queue.iter().any(|step| step.request == request)))
+}
+
+/// The number of the latest request queued: a request queued after it gets a higher one. Requests are numbered in
+/// the order they are queued, across viewports; a request that queues no step still takes its number.
+pub(crate) fn last_request(ctx: &Context) -> u64 {
+    Service::<Injected>::run(ctx, |injected| injected.requests)
+}
+
 /// The pen's reading the running pass's injected step carries: the pass reads it in place of the tablet's.
 pub(crate) fn pen(ctx: &Context) -> Option<PointerSample> {
     with_running(ctx, |step| step.and_then(|step| step.pen))
@@ -964,8 +989,13 @@ pub(crate) fn idle_at_pass_end(ctx: &Context) -> bool {
 /// following request read the app before the drop.
 fn settled(ctx: &Context, ending: Option<ViewportId>) -> bool {
     let viewports: Vec<ViewportId> = Service::<Injected>::run(ctx, |injected| injected.lanes.keys().copied().collect());
-    let passes: Vec<(ViewportId, u64)> =
-        viewports.into_iter().map(|viewport| (viewport, pass::pass_nr(ctx, viewport).saturating_add(u64::from(ending == Some(viewport))))).collect();
+    let passes: Vec<(ViewportId, u64, Vec<Event>)> = viewports
+        .into_iter()
+        .map(|viewport| {
+            let nr = pass::pass_nr(ctx, viewport).saturating_add(u64::from(ending == Some(viewport)));
+            (viewport, nr, crate::runtime::frame::held_events(ctx, viewport))
+        })
+        .collect();
     let empty = Service::<Injected>::run(ctx, |injected| {
         injected.settle(&passes);
         injected.lanes.is_empty()
