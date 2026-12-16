@@ -134,7 +134,19 @@ impl From<Command> for Source {
     }
 }
 
-fn launch(source: Source, host: Host) -> Result<Session> {
+fn startup_reply<T>(hello: &mpsc::Receiver<T>, cancelled: &impl Fn() -> bool) -> Result<T> {
+    let reply = wait::receive(hello, Instant::now(), Duration::from_secs(15), cancelled)?;
+    // Cancellation may race a successful open. Do not admit its buffers.
+    if cancelled() {
+        return Err("linked setup cancelled".into());
+    }
+    Ok(reply)
+}
+
+fn launch(source: Source, host: Host, cancelled: &impl Fn() -> bool) -> Result<Session> {
+    if cancelled() {
+        return Err("linked setup cancelled".into());
+    }
     let (setup, hello) = mpsc::sync_channel(1);
     let (tx, rx) = mpsc::sync_channel::<Job>(2);
     let process = match source {
@@ -240,7 +252,7 @@ fn launch(source: Source, host: Host) -> Result<Session> {
             Some(Arc::new(process))
         }
     };
-    let extent = hello.recv_timeout(Duration::from_secs(15))??;
+    let extent = startup_reply(&hello, cancelled)??;
     Ok(Session { frames: process.is_none(), process, jobs: tx, extent })
 }
 
@@ -285,7 +297,18 @@ pub struct Client {
 }
 impl Client {
     pub fn connect(host: Host, command: impl Into<Source>, admit: impl FnOnce((u64, u64), bool, bool) -> Admission) -> Result<Self> {
-        Self::start(host, command, false, false, admit)?.pop().ok_or_else(|| "missing preview lane".into())
+        Self::connect_cancellable(host, command, || false, admit)
+    }
+
+    /// Stop waiting if the monitor is superseded during project loading. A
+    /// renderer already opening may finish privately. Its result is discarded.
+    pub fn connect_cancellable(
+        host: Host,
+        command: impl Into<Source>,
+        cancelled: impl Fn() -> bool,
+        admit: impl FnOnce((u64, u64), bool, bool) -> Admission,
+    ) -> Result<Self> {
+        Self::start(host, command, false, false, cancelled, admit)?.pop().ok_or_else(|| "missing preview lane".into())
     }
     pub fn connect_export(
         host: Host,
@@ -293,16 +316,28 @@ impl Client {
         double: bool,
         admit: impl FnOnce((u64, u64), bool, bool) -> Admission,
     ) -> Result<Vec<Self>> {
-        Self::start(host, command, true, double, admit)
+        Self::connect_export_cancellable(host, command, double, || false, admit)
+    }
+
+    /// Cancel export setup without waiting for the full renderer startup timeout.
+    pub fn connect_export_cancellable(
+        host: Host,
+        command: impl Into<Source>,
+        double: bool,
+        cancelled: impl Fn() -> bool,
+        admit: impl FnOnce((u64, u64), bool, bool) -> Admission,
+    ) -> Result<Vec<Self>> {
+        Self::start(host, command, true, double, cancelled, admit)
     }
     fn start(
         host: Host,
         command: impl Into<Source>,
         export: bool,
         double: bool,
+        cancelled: impl Fn() -> bool,
         admit: impl FnOnce((u64, u64), bool, bool) -> Admission,
     ) -> Result<Vec<Self>> {
-        let Session { process, jobs, extent, frames } = launch(command.into(), host.clone())?;
+        let Session { process, jobs, extent, frames } = launch(command.into(), host.clone(), &cancelled)?;
         let bytes = capacity(extent, &host.device.limits())?;
         // Admission charges two equal shares per lane. A finished foreground
         // needs a third full-size buffer, retained only for this lane.
@@ -313,6 +348,9 @@ impl Client {
         }
         let mut result = Vec::new();
         for _ in 0..lanes {
+            if cancelled() {
+                return Err("linked setup cancelled".into());
+            }
             result.push(Self {
                 _process: process.clone(),
                 jobs: jobs.clone(),
@@ -423,5 +461,29 @@ impl Client {
 impl Drop for Client {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn cancellation_during_setup_discards_even_a_successful_reply() {
+        let (send, receive) = mpsc::channel();
+        let calls = Cell::new(0);
+        let result = startup_reply(&receive, &|| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 1 {
+                send.send("stale").unwrap();
+                return false;
+            }
+            true
+        });
+        assert!(result.is_err());
+        assert!(receive.try_recv().is_err());
+        send.send("current").unwrap();
+        assert_eq!(startup_reply(&receive, &|| false).unwrap(), "current");
     }
 }
