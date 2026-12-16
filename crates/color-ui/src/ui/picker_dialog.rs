@@ -1330,7 +1330,7 @@ impl StackDialog for ColorPickerDialog {
 
 #[cfg(any(test, feature = "suite"))]
 pub(crate) mod cmyk_edit_intent_tests {
-    use super::*;
+    use super::{ColorPickerDialog, Context, PickedColor, Srgba, StackDialog};
     use craft_ui::testing::trial;
 
     fn cyan() -> PickedColor {
