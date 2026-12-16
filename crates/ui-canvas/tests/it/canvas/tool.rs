@@ -8,8 +8,8 @@ use craft_keymap::{Chord, Key as ChordKey, Mods, Overrides};
 use craft_ui::buttons::Button;
 use craft_ui::canvas::{
     Autoscroll, Canvas, CanvasScrollbars, CanvasTool, ContextRequest, CropOverlay, HandTool, Momentary, MomentaryCommands, MomentaryKeys,
-    MomentaryTool, NavigationOptions, ScrollBounds, Snap, StandInKey, ToolAction, ToolClaims, ToolContext, ToolHost, ToolHostResponse, ToolInput,
-    ToolKey, ToolPath, ToolPointer, ToolRegion, ViewTarget, canvas_space, tool_pass,
+    MomentaryTool, NavigationOptions, ReadoutCorner, ScrollBounds, Snap, StandInKey, ToolAction, ToolClaims, ToolContext, ToolHost, ToolHostResponse,
+    ToolInput, ToolKey, ToolPath, ToolPointer, ToolRegion, ViewTarget, canvas_space, tool_pass,
 };
 use craft_ui::canvas_controls::Measure;
 use craft_ui::contract::tooltip::DELAY;
@@ -4145,6 +4145,46 @@ fn show_transformation_values_gates_the_readouts_paint_and_never_the_hud() {
         "Show Transformation Values off: nothing paints, the rows are still reported"
     );
     assert_eq!(readout_during_a_drag(true, Some(false)), (true, true), "a hud paints with Show Transformation Values off");
+}
+
+/// Where a drag of a `Measuring` tool paints its "123 px" under the root env's readout corner `corner`, and where the
+/// pointer is then.
+fn readout_rect_during_a_drag(hud: bool, corner: ReadoutCorner) -> (Rect, Pos2) {
+    let tool = RefCell::new(Measuring { hud });
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let _ = Canvas::new("Document").document(DOCUMENT).view(CanvasView::new(room, Point::new(600.0, 450.0), 0.5)).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                let _ = ToolHost::new().run(ui, &pass, &mut *tool.borrow_mut());
+            }
+        });
+    });
+    fixture.root_value(corner);
+    fixture.settle();
+    let centre = fixture.by_role(Role::CANVAS).into_iter().next().expect("a canvas").center();
+    fixture.frame(vec![pointer::moved(centre)]);
+    fixture.frame(vec![pointer::press(centre)]);
+    for step in 1..=4 {
+        fixture.frame(vec![pointer::moved(centre + BY * (step as f32 / 4.0))]);
+    }
+    let rect = fixture.texts().iter().find(|run| run.text.contains("123 px")).map(|run| run.rect).expect("the readout painted");
+    (rect, centre + BY)
+}
+
+#[trial]
+fn show_transformation_values_puts_the_readout_at_the_chosen_corner_and_leaves_the_hud_beside() {
+    let (rect, at) = readout_rect_during_a_drag(false, ReadoutCorner::Beside);
+    assert!(rect.min.x > at.x && rect.min.y > at.y, "by default the readout sits below right of the pointer: {rect:?} from {at:?}");
+    let (rect, at) = readout_rect_during_a_drag(false, ReadoutCorner::TopRight);
+    assert!(rect.min.x > at.x && rect.max.y < at.y, "Top Right: above, to the right: {rect:?} from {at:?}");
+    let (rect, at) = readout_rect_during_a_drag(false, ReadoutCorner::TopLeft);
+    assert!(rect.max.x < at.x && rect.max.y < at.y, "Top Left: above, to the left: {rect:?} from {at:?}");
+    let (rect, at) = readout_rect_during_a_drag(false, ReadoutCorner::BottomLeft);
+    assert!(rect.max.x < at.x && rect.min.y > at.y, "Bottom Left: below, to the left: {rect:?} from {at:?}");
+    let (rect, at) = readout_rect_during_a_drag(false, ReadoutCorner::BottomRight);
+    assert!(rect.min.x > at.x && rect.min.y > at.y, "Bottom Right: below, to the right: {rect:?} from {at:?}");
+    let (rect, at) = readout_rect_during_a_drag(true, ReadoutCorner::TopLeft);
+    assert!(rect.min.x > at.x && rect.min.y > at.y, "a hud keeps its place beside the pointer: {rect:?} from {at:?}");
 }
 
 /// The tip [`Tipping`] asks for.

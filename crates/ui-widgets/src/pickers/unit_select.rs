@@ -97,6 +97,10 @@ pub struct UnitSelect<'a> {
     /// separator. Off by default.
     #[prop]
     refuse_typed_decimal: bool,
+    /// The number field refuses a typed or pasted letter that none of its unit spellings has
+    /// ([`NumberCodec::refuse_letters_but_units`]): "12 cm" still types, a `q` never reaches the text. Off by default.
+    #[prop]
+    refuse_letters: bool,
     /// The unit child's event of this pass, kept from `paint` to `finish`.
     unit_event: EditEvents<UnitKind>,
     /// The number child's range alert of this pass, kept from `paint` to `finish`.
@@ -117,6 +121,7 @@ impl<'a> UnitSelect<'a> {
             cell_number: false,
             edit_target: None,
             refuse_typed_decimal: false,
+            refuse_letters: false,
             unit_event: EditEvents::new(),
             out_of_range: None,
         }
@@ -147,8 +152,12 @@ impl<'a> UnitSelect<'a> {
         };
         let field = if self.refuse_typed_decimal { field.refuse_typed_decimal(true) } else { field };
         match kind {
-            Some((kind, units)) => field.codec(NumberCodec::new(units.reader(Some(kind)), *kind.decimals().end())).step(kind.step()),
-            None => field,
+            Some((kind, units)) => {
+                let codec = NumberCodec::new(units.reader(Some(kind)), *kind.decimals().end());
+                let codec = if self.refuse_letters { codec.refuse_letters_but_units() } else { codec };
+                field.codec(codec).step(kind.step())
+            }
+            None => field.refuse_letters(self.refuse_letters),
         }
     }
 

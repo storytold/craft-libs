@@ -96,6 +96,9 @@ pub struct PathRow<'a> {
     browse_look: BrowseLook,
     /// The target of the text field's edit ([`TextField::edit_target`]), set by [`edit_target`](Self::edit_target).
     edit_target: Option<egui::IdSalt>,
+    /// Optional UTF-16 budget for edits to the text field. Defaults remain unbounded; picker answers stay whole paths.
+    #[prop]
+    max_utf16_units: Option<usize>,
 }
 
 /// The pick the row is waiting for, kept in the row's container while it is shown.
@@ -117,6 +120,7 @@ impl<'a> PathRow<'a> {
             sizing: Sizing::FillWidth,
             browse_look: BrowseLook::Text,
             edit_target: None,
+            max_utf16_units: None,
         }
     }
 
@@ -129,8 +133,20 @@ impl<'a> PathRow<'a> {
 
     /// Shows the row.
     pub fn show(self, ui: &mut Ui) -> PathRowOutput {
-        let PathRow { name, mut value, button, placeholder, pick, browse_reason, automation_key, browse_key, sizing, browse_look, edit_target } =
-            self;
+        let PathRow {
+            name,
+            mut value,
+            button,
+            placeholder,
+            pick,
+            browse_reason,
+            automation_key,
+            browse_key,
+            sizing,
+            browse_look,
+            edit_target,
+            max_utf16_units,
+        } = self;
         let browse_key = browse_key.or_else(|| automation_key.as_deref().map(|key| crate::runtime::access::part_key(key, "browse")));
         let button = button.unwrap_or_else(|| Env::of(ui).words::<PathRowWords>().browse.clone());
         let mut edit = EditEvents::new();
@@ -152,6 +168,9 @@ impl<'a> PathRow<'a> {
             }
             if let Some(target) = edit_target {
                 field = field.edit_target(target);
+            }
+            if let Some(limit) = max_utf16_units {
+                field = field.max_utf16_units(limit);
             }
             if let Some(key) = &automation_key {
                 field = field.automation_key(key.clone());

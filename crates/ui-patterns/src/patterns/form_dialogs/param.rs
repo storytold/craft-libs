@@ -614,9 +614,15 @@ pub(crate) struct RowOptions {
     pub(crate) truncated_range_display: Option<usize>,
     /// The step of a range row's slider and field ([`Param::step`]).
     range_step: Option<f64>,
+    /// Typed values keep the range row's decimals instead of snapping to its step ([`Param::arrow_step`]).
+    pub(crate) arrow_step: bool,
     pub(crate) popup_slider: bool,
+    pub(crate) popup_slider_under_thumb: bool,
+    pub(crate) popup_slider_close_on_enter: bool,
+    pub(crate) popup_slider_escape_undoes_step: bool,
     /// A popup-slider row's Up and Down keys step from the typed text ([`Param::step_from_typed`]).
     pub(crate) step_from_typed: bool,
+    pub(crate) dialog_step_keys: bool,
     randomize: bool,
     /// The value an int row takes when its text is emptied ([`Param::empty_value`]).
     empty_value: Option<i64>,
@@ -658,6 +664,8 @@ pub(crate) struct RowOptions {
     lines: Option<usize>,
     /// The most characters a text row takes ([`Param::max_chars`]).
     max_chars: Option<usize>,
+    /// An optional UTF-16 insertion budget for a text row.
+    max_utf16_units: Option<usize>,
     /// Whether a text row shows its text in the monospace face ([`Param::mono`]).
     mono: bool,
     /// Whether a text row selects its text when it takes the focus ([`Param::select_on_focus`]).
@@ -713,6 +721,7 @@ pub(crate) struct RowOptions {
     /// A number row takes no typed decimal separator ([`Param::refuse_typed_decimal`]).
     refuse_typed_decimal: bool,
     numeric_only: bool,
+    refuse_letters: bool,
     clamp_display: bool,
     alert_decimals: Option<usize>,
     /// A number row writes every decimal of its step, zeros included ([`Param::keep_decimals`]).
@@ -723,6 +732,8 @@ pub(crate) struct RowOptions {
     marks: Vec<(f64, Label)>,
     /// The link the row's help button reports ([`Param::help_link`]).
     help_link: Option<String>,
+    /// The row's access key and the character of its label it sits on ([`Param::access_key`]).
+    access_key: Option<(char, Option<usize>)>,
 }
 
 /// How a section head draws: a fixed title, a disclosure over its rows, or a check box that switches its rows.
@@ -1382,7 +1393,7 @@ impl Param {
     }
 
     /// Draws a `Number` or `Range` row as a length: the stored unit in the binding, the range and a range row's
-    /// slider, the shown unit in the field.
+    /// slider, the shown unit in the field. If the conversion is unavailable, the field uses the stored unit.
     #[must_use]
     pub fn length(mut self, lengths: LengthUnits) -> Self {
         self.options.get_or_insert_default().length = Some(lengths);
@@ -1407,6 +1418,14 @@ impl Param {
     #[must_use]
     pub fn numeric_only(mut self) -> Self {
         self.options.get_or_insert_default().numeric_only = true;
+        self
+    }
+
+    /// Limits plain number-row insertions to decimal digits, the locale decimal mark and `+ - * /`: letters are refused,
+    /// typed arithmetic such as `100/2` still reads. The parser is unchanged.
+    #[must_use]
+    pub fn refuse_letters(mut self) -> Self {
+        self.options.get_or_insert_default().refuse_letters = true;
         self
     }
 
@@ -1604,6 +1623,14 @@ impl Param {
         self
     }
 
+    /// The UTF-16 code-unit budget of a text row, including its editable field when it has Browse.
+    /// The field limits insertions and `accepts` refuses longer text; host picker answers are never truncated into another path.
+    #[must_use]
+    pub fn max_utf16_units(mut self, units: usize) -> Self {
+        self.options.get_or_insert_default().max_utf16_units = Some(units);
+        self
+    }
+
     /// Shows a [`ParamKind::Text`] row's text in the monospace face.
     #[must_use]
     pub fn mono(mut self) -> Self {
@@ -1629,6 +1656,31 @@ impl Param {
         self
     }
 
+    /// The row's access key, on Windows and Linux: while the form is in the top modal dialog, Alt with `letter` moves
+    /// the focus to the row's control, and a Bool row's check box also toggles. Its caption, or a check box's text,
+    /// underlines the first character that types the letter while Alt is held. Rows that share a letter take the press
+    /// in turn: it reaches the first enabled row with the letter after the focused row, else the first with it. A
+    /// hidden or disabled row takes none. On macOS, where Option types characters, the row has none.
+    #[must_use]
+    pub fn access_key(mut self, letter: char) -> Self {
+        self.options.get_or_insert_default().access_key = Some((letter, None));
+        self
+    }
+
+    /// [`access_key`](Param::access_key), underlined on the character `at` of the label, counted in characters from
+    /// 0: the letter where it is not the first that types it ("clipping" in "Use previous layer to create clipping
+    /// mask"). A translated label whose character there does not type the letter underlines its first that does.
+    #[must_use]
+    pub fn access_key_at(mut self, letter: char, at: usize) -> Self {
+        self.options.get_or_insert_default().access_key = Some((letter, Some(at)));
+        self
+    }
+
+    /// The row's access key and the character of its label it sits on ([`Param::access_key`]).
+    pub(crate) fn access(&self) -> Option<(char, Option<usize>)> {
+        self.options.as_deref().and_then(|options| options.access_key)
+    }
+
     /// Hover text for the whole row, label and control, of any kind.
     #[must_use]
     pub fn tooltip(mut self, text: impl Into<Tooltip>) -> Self {
@@ -1638,7 +1690,8 @@ impl Param {
 
     /// The most digits shown after the decimal mark on a [`ParamKind::OptionalNumber`] or [`ParamKind::Range`] row
     /// (`0` for an integer); other kinds are unchanged. A Range row stores its value rounded to these digits, and `0`
-    /// stores a [`FieldValue::Int`].
+    /// stores a [`FieldValue::Int`]. A row with an [`arrow_step`](Self::arrow_step) keeps exact endpoints, including
+    /// fractional endpoints when `places` is zero.
     #[must_use]
     pub fn decimals(mut self, places: u32) -> Self {
         match &mut self.kind {
@@ -1665,7 +1718,33 @@ impl Param {
     #[must_use]
     pub fn step(mut self, step: f64) -> Self {
         if matches!(self.kind, ParamKind::Range { .. }) && step.is_finite() && step > 0.0 {
-            self.options.get_or_insert_default().range_step = Some(step);
+            let options = self.options.get_or_insert_default();
+            options.range_step = Some(step);
+            options.arrow_step = false;
+        }
+        self
+    }
+
+    /// The step of a [`ParamKind::Range`] row's arrow keys, wheel and scrub, as [`step`](Param::step), without snapping
+    /// typed values to it: a typed value keeps the row's [`decimals`](Param::decimals), or the step's when the row sets
+    /// none, and the field shows them; on a [`length`](Param::length) row a typed value is converted to the stored unit
+    /// and rounded to the row's decimals when it sets them. A row that keeps three decimals with an arrow step of 0.1
+    /// takes a typed 35.264 as it is, and Up moves it to the next tenth, 35.3, then on by 0.1. The field's wheel and
+    /// scrub add to the current value, keeping exact endpoints and rounding interior values when the row sets decimals.
+    /// On a slider row Alt with an arrow key moves by a tenth of the step where the field shows it.
+    /// On a [`popup_slider`](Param::popup_slider) row Alt with an arrow key opens
+    /// or closes the slider. Alt with the wheel uses a tenth of the step, rounded to any decimals the row sets.
+    /// The slider's track still uses the step grid. Typed values commit when the field does, as they do on a row with
+    /// a step. An arrow step replaces a step that [`step`](Param::step) set,
+    /// and a later `step` replaces it. A step that is not finite and positive leaves the row as it was; other kinds are
+    /// unchanged. If the arrow step is smaller than the value of the row's last stored decimal place, the row uses
+    /// that decimal place as the step.
+    #[must_use]
+    pub fn arrow_step(mut self, step: f64) -> Self {
+        if matches!(self.kind, ParamKind::Range { .. }) && step.is_finite() && step > 0.0 {
+            let options = self.options.get_or_insert_default();
+            options.range_step = Some(step);
+            options.arrow_step = true;
         }
         self
     }
@@ -1677,12 +1756,44 @@ impl Param {
         self
     }
 
+    /// Shows the popup slider as an unframed strip, with its opening thumb under the field's chevron.
+    #[must_use]
+    pub fn popup_slider_under_thumb(mut self) -> Self {
+        let options = self.options.get_or_insert_default();
+        options.popup_slider = true;
+        options.popup_slider_under_thumb = true;
+        self
+    }
+
+    /// Makes Enter close this row's open slider popup and return to its number field.
+    /// Use with [`Self::popup_slider`]. Enter still reaches the form while the popup is closed.
+    #[must_use]
+    pub fn popup_slider_close_on_enter(mut self) -> Self {
+        self.options.get_or_insert_default().popup_slider_close_on_enter = true;
+        self
+    }
+
+    /// Makes Escape in this row's open slider popup close it and put back only the value from before the slider's
+    /// last drag or arrow step; with no step since it opened the value stays. Use with [`Self::popup_slider`].
+    #[must_use]
+    pub fn popup_slider_escape_undoes_step(mut self) -> Self {
+        self.options.get_or_insert_default().popup_slider_escape_undoes_step = true;
+        self
+    }
+
     /// On a [`popup_slider`](Param::popup_slider) row, Up and Down pressed over typed, uncommitted text step from the
     /// typed number (from blank for an empty field, from the applied value for text that is no number), and the whole
     /// text is selected after each step, as `NumberField::step_from_typed`; other rows are unchanged.
     #[must_use]
     pub fn step_from_typed(mut self) -> Self {
         self.options.get_or_insert_default().step_from_typed = true;
+        self
+    }
+
+    /// Popup-range number rows use additive arrow steps (Shift ten, Alt/Ctrl one), no Page stepping, and
+    /// Alt+Down steps instead of opening the popup. Other row kinds and existing callers are unchanged.
+    pub fn dialog_step_keys(mut self) -> Self {
+        self.options.get_or_insert_default().dialog_step_keys = true;
         self
     }
 
@@ -1933,10 +2044,37 @@ impl Param {
     /// The value the row opens with: its kind's default, stored by the same rule as an edit (a Range row's
     /// [`decimals`](Param::decimals)).
     pub(crate) fn default_value(&self) -> Option<FieldValue> {
-        match (&self.kind, self.option().range_decimals) {
-            (ParamKind::Range { default, .. }, Some(places)) => Some(rounded(*default, Some(places))),
+        match self.kind {
+            ParamKind::Range { default, .. } => Some(self.range_value(default)),
             _ => self.kind.default_value(),
         }
+    }
+
+    /// Store a Range value at the row's decimals, keeping arrow-step rows within their exact stored bounds.
+    pub(crate) fn range_value(&self, value: f64) -> FieldValue {
+        let places = self.options.as_deref().and_then(RowOptions::range_places);
+        let bounds = match self.kind {
+            ParamKind::Range { min, max, .. } if self.options.as_deref().is_some_and(|option| option.arrow_step) => {
+                let (low, high) = (min.min(max), min.max(max));
+                (low <= high).then_some((low, high))
+            }
+            _ => None,
+        };
+        let bound = |value: f64| bounds.map_or(value, |(low, high)| value.clamp(low, high));
+        let value = bound(value);
+        let at_endpoint = bounds.is_some_and(|(low, high)| value == low || value == high);
+        let value = places.filter(|_| !at_endpoint).map_or(value, |places| {
+            let scale = 10f64.powi(places as i32);
+            bound((value * scale).round() / scale)
+        });
+        if places == Some(0) {
+            let whole = value as i64;
+            let at_endpoint = bounds.is_some_and(|(low, high)| value == low || value == high);
+            if !at_endpoint || whole as f64 == value {
+                return FieldValue::Int(whole);
+            }
+        }
+        FieldValue::Number(value)
     }
 
     /// The row's options, or the defaults.
@@ -1999,6 +2137,20 @@ impl Param {
         }
     }
 
+    /// With a UTF-16 budget, a Browse answer may exceed typing budgets without changing its filename. Remember
+    /// the whole accepted path, but keep the type checks and automation's [`Param::accepts`] budget checks intact.
+    /// Rows without that opt-in retain their existing scalar-limit validation when remembering text.
+    pub(crate) fn accepts_remembered(&self, key: &str, value: &FieldValue) -> bool {
+        if self.key == key
+            && self.browse.is_some()
+            && self.options.as_deref().and_then(|options| options.max_utf16_units).is_some()
+            && matches!(self.kind, ParamKind::Text { .. })
+        {
+            return self.kind.fits(value);
+        }
+        self.accepts(key, value)
+    }
+
     /// The key a [`Param::files`] row stores its folder under: `"{key}.folder"`.
     pub(crate) fn folder_key(&self) -> String {
         format!("{}.folder", self.key)
@@ -2030,6 +2182,7 @@ impl Param {
         match (&self.kind, value) {
             (ParamKind::Text { .. }, FieldValue::Text(text)) => {
                 self.options.as_deref().and_then(|options| options.max_chars).is_none_or(|max| text.chars().count() <= max)
+                    && self.options.as_deref().and_then(|options| options.max_utf16_units).is_none_or(|max| text.encode_utf16().count() <= max)
             }
             (ParamKind::Radio { .. } | ParamKind::Choice { .. } | ParamKind::Blend { .. }, FieldValue::Text(id)) => self.option_enabled(id),
             _ => true,
@@ -2061,14 +2214,21 @@ impl RowOptions {
         self.range_decimals
     }
 
-    /// The step a range row's slider and field use: the one [`Param::step`] set, else the one its decimals imply, or
-    /// `None` for the controls' own.
+    /// The step a range row's slider and field use: the one [`Param::step`] or [`Param::arrow_step`] set (an arrow step
+    /// no finer than the row's last decimal), else the one its decimals imply, or `None` for the controls' own.
     pub(crate) fn range_step(&self) -> Option<f64> {
-        self.range_step.or_else(|| self.range_decimals.map(|places| 10f64.powi(-(places as i32))))
+        match (self.arrow_step, self.range_step, self.range_decimals) {
+            (true, Some(step), Some(places)) => Some(step.max(10f64.powf(-f64::from(places)))),
+            _ => self.range_step.or_else(|| self.range_decimals.map(|places| 10f64.powi(-(places as i32)))),
+        }
     }
 
     pub(crate) fn numeric_only(&self) -> bool {
         self.numeric_only
+    }
+
+    pub(crate) fn refuse_letters(&self) -> bool {
+        self.refuse_letters
     }
 
     pub(crate) fn clamp_display(&self) -> bool {
@@ -2149,6 +2309,10 @@ impl RowOptions {
         self.max_chars
     }
 
+    pub(crate) fn max_utf16_units(&self) -> Option<usize> {
+        self.max_utf16_units
+    }
+
     /// Whether a text row shows its text in the monospace face.
     pub(crate) fn mono(&self) -> bool {
         self.mono
@@ -2214,18 +2378,6 @@ impl UnitChoices {
     /// The index of the unit chosen when nothing is stored.
     pub(crate) fn initial(&self) -> usize {
         self.initial
-    }
-}
-
-/// `value` rounded to `places` digits (`None`: as is); no digits stores an integer.
-pub(crate) fn rounded(value: f64, places: Option<u32>) -> FieldValue {
-    match places {
-        None => FieldValue::Number(value),
-        Some(0) => FieldValue::Int(value.round() as i64),
-        Some(n) => {
-            let scale = 10f64.powi(n as i32);
-            FieldValue::Number((value * scale).round() / scale)
-        }
     }
 }
 

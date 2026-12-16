@@ -705,7 +705,7 @@ impl<'a> ParamDialog<'a> {
                 values.set(param.key.as_str(), FieldValue::Rgba(rgba));
             }
         }
-        values.retain_fitting(&keys, |key, value| params.iter().any(|param| param.accepts(key, value)));
+        values.retain_fitting(&keys, |key, value| params.iter().any(|param| param.accepts_remembered(key, value)));
         values
     }
 
