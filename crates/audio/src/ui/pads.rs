@@ -86,7 +86,6 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> PadGrid<'a, K> {
     }
 
     /// Takes the drops of `kind` from drags that did not start in the grid; kinds given earlier come first.
-    #[must_use]
     pub fn takes_drop(mut self, kind: DropKind<'a, K>) -> Self {
         self.drops.push(kind);
         self

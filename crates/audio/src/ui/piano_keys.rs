@@ -279,7 +279,7 @@ pub(crate) struct PitchRows {
 // `RangeInclusive` has no `Default`: the root value is no rows over an empty range.
 impl Default for PitchRows {
     fn default() -> Self {
-        Self { top_key: 0.0, key_height: 0.0, keys: 1..=0 }
+        Self { top_key: 0.0, key_height: 0.0, keys: RangeInclusive::new(1, 0) }
     }
 }
 

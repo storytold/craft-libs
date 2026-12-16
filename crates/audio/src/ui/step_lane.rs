@@ -467,7 +467,7 @@ fn crossing(from: Pos2, to: Pos2, rect: Rect) -> Option<f32> {
         return None;
     }
     let along = (rect.center().x - from.x) / across;
-    (0.0..1.0).contains(&along).then(|| from.y + (to.y - from.y) * along)
+    (0.0..1.0).contains(&along).then_some(from.y + (to.y - from.y) * along)
 }
 
 /// Where the steps stand in the lane's rect: `count` steps `width` wide with `gap` between them, from the left edge (the

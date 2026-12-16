@@ -155,7 +155,7 @@ fn show_roll(ui: &mut egui::Ui, setup: &Setup, held: &Rc<RefCell<Host>>, divisio
             let size = &env.tokens.tokens().size;
             host.sizes = (size.row.item, size.plot.height);
             let mut targets = SnapTargets::new();
-            targets.grid(Arc::clone(&divisions));
+            targets.grid(Arc::clone(divisions));
             for n in 0..64 {
                 targets.push(beats(n));
             }
@@ -164,7 +164,7 @@ fn show_roll(ui: &mut egui::Ui, setup: &Setup, held: &Rc<RefCell<Host>>, divisio
             let view = view.get_or_insert_with(|| TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
             let mut ran = Vec::new();
             let mut shown = TimelineView::new("Time", Bind::bound(view), TimeFormat::timecode(FrameRate::FPS_24), BAR * 16)
-                .divisions(Arc::clone(&divisions))
+                .divisions(Arc::clone(divisions))
                 .time_keys(TimeKeys::Cells)
                 .show(ui, |ui, _| {
                     let mut roll = |ui: &mut egui::Ui| {
