@@ -7,8 +7,8 @@ use std::hash::Hash;
 use craft_behavior::{Codec as _, EditEvent, EditEvents, IconId, Mixed, NumberCodec, Selection, Value};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
-    Bind, BodyCx, EditResponse, MemoKey, MemoProps, MemoView, Outbox, Outcome, Props as _, Remember as _, SaveKey, Show as _, ShowContainer as _,
-    TooltipSpec, Trigger, clicked,
+    Bind, BodyCx, EditResponse, MemoProps, MemoView, Outbox, Outcome, Props as _, Remember as _, SaveKey, Show as _, ShowContainer as _, TooltipSpec,
+    Trigger, clicked,
 };
 use craft_ui::display::Divider;
 use craft_ui::form::SliderField;
@@ -483,7 +483,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
             let browser_id = ui.scope_id().with("browser");
             let head = |ui: &mut Ui, _: &mut BodyCx<'_>| {
                 let mut sent = Vec::new();
-                let props = HeadProps { values, max_diameter, size_scale: size_scale.map(HeadScale), sent: Outbox::new(&mut sent) };
+                let props = HeadProps { values, max_diameter, size_scale: size_scale.map(HeadScale::of), sent: Outbox::new(&mut sent) };
                 let _ = MemoView::new("head", props, head_view).show(ui);
                 for edits in sent {
                     (diameter, hardness, tip, out_of_range) = (edits.diameter, edits.hardness, edits.tip, edits.out_of_range);
@@ -649,28 +649,46 @@ struct HeadProps<'a> {
 
 /// The Size track as a head prop: the key follows the variant and what it holds, a custom curve by its functions'
 /// addresses, as [`SliderScale`]'s own equality compares them.
-#[derive(Clone, Copy)]
-struct HeadScale(SliderScale);
+#[derive(Clone, Copy, MemoProps)]
+enum HeadScale {
+    Linear,
+    Log,
+    Power(f32),
+    Table(&'static [(f64, f64)]),
+    Custom {
+        #[memo_props(hash = "a fn pointer: its address names the code, which captures nothing")]
+        position: fn(f64, f64, f64) -> f64,
+        #[memo_props(hash = "a fn pointer: its address names the code, which captures nothing")]
+        value_at: fn(f64, f64, f64) -> f64,
+    },
+    Other(OtherScale),
+}
 
-impl MemoProps for HeadScale {
-    fn key(&self, key: &mut MemoKey) {
-        match self.0 {
-            SliderScale::Linear => key.write_u32(0),
-            SliderScale::Log => key.write_u32(1),
-            SliderScale::Power(k) => {
-                key.write_u32(2);
-                k.key(key);
-            }
-            SliderScale::Table(table) => {
-                key.write_u32(3);
-                table.key(key);
-            }
-            SliderScale::Custom { position, value_at, .. } => {
-                key.write_u32(4);
-                (position as usize, value_at as usize).key(key);
-            }
-            // A track this head does not know how to key: run the head every pass rather than miss a change.
-            _ => key.changes_every_pass(),
+/// A track [`HeadScale`] has no variant for.
+#[derive(Clone, Copy, MemoProps)]
+#[memo_props(every_pass = "a track the head does not know how to key: the head runs every pass rather than miss a change")]
+struct OtherScale(SliderScale);
+
+impl HeadScale {
+    fn of(scale: SliderScale) -> Self {
+        match scale {
+            SliderScale::Linear => HeadScale::Linear,
+            SliderScale::Log => HeadScale::Log,
+            SliderScale::Power(k) => HeadScale::Power(k),
+            SliderScale::Table(table) => HeadScale::Table(table),
+            SliderScale::Custom { position, value_at, .. } => HeadScale::Custom { position, value_at },
+            other => HeadScale::Other(OtherScale(other)),
+        }
+    }
+
+    fn scale(self) -> SliderScale {
+        match self {
+            HeadScale::Linear => SliderScale::Linear,
+            HeadScale::Log => SliderScale::Log,
+            HeadScale::Power(k) => SliderScale::Power(k),
+            HeadScale::Table(table) => SliderScale::Table(table),
+            HeadScale::Custom { position, value_at } => SliderScale::custom(position, value_at),
+            HeadScale::Other(OtherScale(scale)) => scale,
         }
     }
 }
@@ -695,8 +713,8 @@ fn head_view(props: &mut HeadProps<'_>, ui: &mut Ui) {
         }
         Stack::new().show(ui, |ui, _| {
             let mut size = BrushSizeField::new(words.size.clone(), Bind::given(values.diameter), max_diameter);
-            if let Some(HeadScale(scale)) = size_scale {
-                size = size.scale(scale);
+            if let Some(scale) = size_scale {
+                size = size.scale(scale.scale());
             }
             let size = size.show(ui);
             edits.diameter = size.edit.events;
