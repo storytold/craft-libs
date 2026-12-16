@@ -3,7 +3,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use craft_print::ui::{Destination, PrintPanel, Printer, Settings};
+use craft_print::ui::{Destination, PrintPanel, PrintPanelLayout, Printer, Settings};
+use craft_print::{Job, OutputColor};
 use craft_ui::contract::{Bind, Role};
 use craft_ui::testing::{Fixture, trial};
 use egui::Vec2;
@@ -52,6 +53,50 @@ fn a_printer_with_its_own_dialog_disables_the_job_controls() {
 
     pick(&mut fixture, "Browser", "Office");
     assert_eq!(disabled(&fixture), [false; 4], "a printer without its own dialog enables them again");
+}
+
+/// With `color_choice`, colour is a choice of three in place of the Grayscale check box, and each choice is what the job
+/// asks the printer for: nothing, colour, or black and white.
+#[trial]
+fn the_color_choice_asks_for_color_and_for_black_and_white() {
+    for layout in [PrintPanelLayout::Full, PrintPanelLayout::Columns] {
+        color_choice_in(layout);
+    }
+}
+
+fn color_choice_in(layout: PrintPanelLayout) {
+    let settings = Rc::new(RefCell::new(Settings::default()));
+    settings.borrow_mut().destination = Destination::Printer("Office".into());
+    let shown = Rc::clone(&settings);
+    let printers = vec![Printer::new("Office")];
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = PrintPanel::new(Bind::bound(&mut *shown.borrow_mut()), &printers).layout(layout).color_choice(true).show(ui);
+    });
+    fixture.room(Vec2::new(900.0, 700.0));
+    fixture.settle();
+    assert!(fixture.by_label("Grayscale").is_none(), "the choice takes the check box's place");
+    assert_eq!(settings.borrow().output_color(), None, "the printer's default until something is chosen");
+
+    let mut now = "Printer default";
+    for (entry, asked) in [("Color", Some(OutputColor::Color)), ("Black and white", Some(OutputColor::Monochrome)), ("Printer default", None)] {
+        let list = fixture
+            .by_role(Role::COMBO_BOX)
+            .into_iter()
+            .find(|list| fixture.tree().name_of(list.node).is_some_and(|name| name.starts_with("Color")))
+            .unwrap_or_else(|| panic!("the colour choice shows {now}"));
+        fixture.click(&list).idle(3);
+        let row = fixture
+            .by_role(Role::LIST_BOX_OPTION)
+            .into_iter()
+            .find(|row| fixture.tree().name_of(row.node).is_some_and(|name| name == entry))
+            .unwrap_or_else(|| panic!("{entry} is in the list"));
+        fixture.click(&row).idle(3);
+        assert_eq!(settings.borrow().output_color(), asked, "{entry}");
+        let mut job = Job::default();
+        job.set_output_color(settings.borrow().output_color());
+        assert_eq!(job.output_color(), asked, "the job asks for what was chosen");
+        now = entry;
+    }
 }
 
 /// The long last queue of the trial fleet.
