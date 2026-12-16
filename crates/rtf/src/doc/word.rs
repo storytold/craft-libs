@@ -26,6 +26,15 @@ impl Reader {
         }
     }
 
+    fn start_old_char_props(&mut self) {
+        self.st.old_words.clear();
+        // Replay starts in a fresh state; preserve the inherited script selector.
+        if self.st.ltrch {
+            self.st.old_words.push(("ltrch".to_string(), None));
+        }
+        self.st.old_rev = (None, None);
+    }
+
     pub(super) fn word(&mut self, w: &str, p: Option<i32>, starred: bool, first_in_group: bool) {
         // Every control word ends a multibyte run: the code page it is read in may change here
         // (`\f`, `\fcharset`, `\cpg`, `\ansicpg`, `\pard`), and `\par` must see the text before it.
@@ -71,14 +80,7 @@ impl Reader {
                 Dest::FldInst if self.st.field.is_none() => self.start_field(),
                 // Old character formatting holds the properties that changed (Word) or, after a
                 // `\plain`, all of them; old paragraph formatting is complete from `\pard`.
-                Dest::OldProps(false) => {
-                    self.st.old_words.clear();
-                    // Replay starts in a fresh state; preserve the inherited script selector.
-                    if self.st.ltrch {
-                        self.st.old_words.push(("ltrch".to_string(), None));
-                    }
-                    self.st.old_rev = (None, None);
-                }
+                Dest::OldProps(false) => self.start_old_char_props(),
                 Dest::OldProps(true) => self.word("pard", None, false, false),
                 _ => {}
             }
