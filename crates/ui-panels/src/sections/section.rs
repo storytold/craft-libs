@@ -88,6 +88,8 @@ pub struct Section<'a> {
     nudged: Option<reorder::ItemMove>,
     /// The section's resolved key, which its header's disclosure carries under `SectionKeyOn::Disclosure`.
     key: Option<std::sync::Arc<str>>,
+    /// The access key the title underlines while Alt is held ([`Section::access_key`]).
+    access_key: Option<(char, Option<usize>)>,
 }
 
 impl<'a> Section<'a> {
@@ -116,8 +118,17 @@ impl<'a> Section<'a> {
             menu_opener: None,
             nudged: None,
             key: None,
+            access_key: None,
         }
         .label(title)
+    }
+
+    /// The title underlines the character that types `letter` while Alt is held ([`TitleRow::access_key`]). The section
+    /// only shows the hint; the app takes the key.
+    #[must_use]
+    pub fn access_key(mut self, letter: char, at: Option<usize>) -> Self {
+        self.access_key = Some((letter, at));
+        self
     }
 
     /// Whether the section starts open (the default). The state lives in the container unless `open` binds it.
@@ -259,6 +270,10 @@ impl Container for Section<'_> {
 
     fn header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         let row = TitleRow::new(cx.label()).heads_section().strength(self.strength).level(SECTION_LEVEL).actions(self.actions.iter().copied());
+        let row = match self.access_key {
+            Some((letter, at)) => row.access_key(letter, at),
+            None => row,
+        };
         // Under `SectionKeyOn::Disclosure` a collapsible section's key names its disclosure, the part a click opens and
         // closes it by.
         let row = match (self.collapsible, self.key.clone()) {

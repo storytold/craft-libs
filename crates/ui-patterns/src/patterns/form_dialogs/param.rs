@@ -1588,9 +1588,9 @@ impl Param {
     /// the focus to the row's control (a radio group's selected option, as Tab arrives), and a Bool row's check box
     /// also toggles (a mixed one becomes checked). The key is an ASCII letter or digit; any other character gives the
     /// row no key and no underline. The row's caption, or a check box's text, underlines the first character that
-    /// types the letter while Alt is held, except a radio row's caption where it is a heading (the default, inline
-    /// and under-caption layouts) and a caption hidden with [`hide_caption`](Param::hide_caption): those show no
-    /// underline, and the key still works. A stacked slider row underlines its own caption. Rows that share a letter
+    /// types the letter while Alt is held, in a radio row's heading too (the default, inline and under-caption
+    /// layouts), except a caption hidden with [`hide_caption`](Param::hide_caption) or a radio row with no name:
+    /// those show no underline, and the key still works. A stacked slider row underlines its own caption. Rows that share a letter
     /// take the press in turn: it reaches the first row with the letter after the focused row, else the first with
     /// it. A hidden, disabled, read-only or locked row (under an unticked section head), a row of a read-only form or
     /// of a form outside the top modal dialog, and a row with no control to focus take none, and show and report no

@@ -272,6 +272,25 @@ fn rows_report_their_access_key_only_where_it_works() {
 }
 
 #[trial]
+fn a_radio_rows_heading_caption_underlines_its_letter_while_alt_is_held() {
+    let options = || ParamKind::radio(vec![("first".into(), "First choice".into()), ("second".into(), "Second choice".into())], Some("first".into()));
+    for under_caption in [false, true] {
+        let radio = Param::new("choice", "Choice", options()).access_key('C');
+        let radio = if under_caption { radio.options_under_caption() } else { radio };
+        let params = vec![Param::new("name", "Name", ParamKind::text("Layer")), radio];
+        let (_host, mut fixture) = open_rows(DialogFields::new(), params, Os::Windows, false);
+        assert!(underlined(&fixture.frame_shapes()).is_empty(), "no underline without Alt");
+        fixture.hold(Modifiers::ALT);
+        let shown = underlined(&fixture.frame_shapes());
+        let caption = shown.iter().find(|(_, text)| text.trim_end_matches(':') == "Choice");
+        assert!(
+            caption.is_some_and(|(letter, _)| letter == "C"),
+            "the radio row's caption underlines its C (under caption {under_caption}): {shown:?}"
+        );
+    }
+}
+
+#[trial]
 fn a_stacked_slider_rows_caption_underlines_its_letter() {
     let params = vec![Param::new("amount", "Amount", ParamKind::range(0.0, 100.0, 50.0, SliderScale::Linear)).access_key('A')];
     let (_host, mut fixture) = open_laid(DialogFields::new(), params, Os::Windows, false, ParamLayout::Stacked);

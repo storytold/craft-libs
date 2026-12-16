@@ -23,6 +23,7 @@ use crate::form::{Field, FieldGroup, Help, SliderField, SliderFieldLayout};
 use crate::layout_components::{Row, Stack};
 
 use crate::pickers::{Select, UnitSelect};
+use crate::primitives::Span;
 
 use crate::runtime::env::{Env, Label, Message, UnitKind, Units, with_env};
 
@@ -1825,7 +1826,11 @@ impl<'p> Pass<'p> {
         // The title over options that stand in a row under it reads as a group's title, as a framed group's does: it
         // takes no caption colon (`HeadCaptionColon`).
         if line.param.option().options_under_caption() && !plain(&line.name).as_str().is_empty() {
-            Section::fixed(plain(&line.name)).strength(heading(ui, HeaderStrength::Caption)).id_salt(line.key).show(ui, |ui, _| {
+            let mut section = Section::fixed(plain(&line.name)).strength(heading(ui, HeaderStrength::Caption)).id_salt(line.key);
+            if let Some((letter, at)) = line.access {
+                section = section.access_key(letter, at);
+            }
+            section.show(ui, |ui, _| {
                 line.show_uncaptioned(ui, |ui| self.radio_group(ui, line, options, details, true));
             });
             return;
@@ -1841,13 +1846,17 @@ impl<'p> Pass<'p> {
             let caption = self.heading.as_deref() != Some(plain(&line.name).as_str());
             Row::new().wrap(true).show(ui, |ui, _| {
                 if caption {
-                    Text::new(head_caption(ui, &line.name)).show(ui);
+                    captioned(ui, line, head_caption(ui, &line.name)).show(ui);
                 }
                 self.radio_group(ui, line, options, details, true);
             });
             return;
         }
-        Section::fixed(head_caption(ui, &line.name)).strength(heading(ui, HeaderStrength::Caption)).id_salt(line.key).show(ui, |ui, _| {
+        let mut section = Section::fixed(head_caption(ui, &line.name)).strength(heading(ui, HeaderStrength::Caption)).id_salt(line.key);
+        if let Some((letter, at)) = line.access {
+            section = section.access_key(letter, at);
+        }
+        section.show(ui, |ui, _| {
             line.show_uncaptioned(ui, |ui| self.radio_group(ui, line, options, details, false));
         });
     }
@@ -2482,6 +2491,26 @@ fn text_of(value: FieldValue) -> Option<String> {
         FieldValue::Text(text) => Some(text),
         _ => None,
     }
+}
+
+/// `caption` as text that underlines the character of the row's access key while Alt is held, as a label does: the
+/// character `at` where it types the letter, else the first that does. Plain where the row has no live key, Alt is up,
+/// or on macOS, whose Option types characters.
+fn captioned(ui: &Ui, line: &Line<'_>, caption: Label) -> Text {
+    let ctx = ui.ctx();
+    let Some((letter, at)) = line.access.filter(|_| crate::runtime::pointer::mods(ctx).alt && !crate::runtime::windows::os_of(ctx).is_mac()) else {
+        return Text::new(caption);
+    };
+    let text = Env::of(ui).view().resolve(&caption).as_str().to_owned();
+    let types = |c: char| c.to_uppercase().eq(letter.to_uppercase());
+    let Some((start, under)) =
+        at.and_then(|at| text.char_indices().nth(at)).filter(|(_, c)| types(*c)).or_else(|| text.char_indices().find(|(_, c)| types(*c)))
+    else {
+        return Text::new(caption);
+    };
+    let end = start + under.len_utf8();
+    let spans = [Span::new(text[..start].to_owned()), Span::new(text[start..end].to_owned()).underline(), Span::new(text[end..].to_owned())];
+    Text::styled(spans.into_iter().filter(|span| !span.text.is_empty()).collect())
 }
 
 /// The caption a row shows over its options: its plain label, with the language's caption colon after it where the app
