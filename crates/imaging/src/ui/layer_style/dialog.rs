@@ -137,6 +137,7 @@ pub struct LayerStyleDialog<'a> {
     draft: &'a LayerStyleDraft,
     channel_names: &'a [String],
     blend_if_names: Option<&'a [String]>,
+    blend_if_entries: Option<&'a [Entry<usize>]>,
     specs: Option<&'a [EffectSpec]>,
     blend_keys: Option<&'a HashMap<String, String>>,
     blend_modes: &'a [Entry<String>],
@@ -150,14 +151,16 @@ pub struct LayerStyleDialog<'a> {
 
 impl<'a> LayerStyleDialog<'a> {
     /// The body named `label` over `draft`; `channel_names` are the document's colour channels ("R", "G", "B"; "C", "M",
-    /// "Y", "K"; "L", "a", "b"; "Gray") for the Channels checks, and for Blend If without
-    /// [`blend_if_names`](Self::blend_if_names).
+    /// "Y", "K"; "L", "a", "b"; "Gray") for the Channels checks, one check each, and for Blend If without
+    /// [`blend_if_names`](Self::blend_if_names) and [`blend_if_entries`](Self::blend_if_entries). An empty list draws
+    /// the "Channels:" label with no check.
     pub fn new(label: impl Into<Label>, draft: &'a LayerStyleDraft, channel_names: &'a [String]) -> Self {
         LayerStyleDialog {
             label: label.into(),
             draft,
             channel_names,
             blend_if_names: None,
+            blend_if_entries: None,
             specs: None,
             blend_keys: None,
             blend_modes: &[],
@@ -177,6 +180,20 @@ impl<'a> LayerStyleDialog<'a> {
     /// there draws the Channels label with no check box.
     pub fn blend_if_names(mut self, names: &'a [String]) -> Self {
         self.blend_if_names = Some(names);
+        self
+    }
+
+    /// The Blend If entries the select lists, in this order and shown as given: each [`Entry`]'s value is the
+    /// [`BlendIf::channel`](crate::layer_style::BlendIf::channel) it stands for (`Entry::new(0, "Gray")`,
+    /// `Entry::new(1, "Red")`, …; for Lab `Entry::new(1, "Lightness")`, `Entry::new(2, "a")`, `Entry::new(3, "b")`).
+    /// An entry of the style that none of them names is not listed and keeps its ranges; an entry whose channel the
+    /// style lacks is skipped, and of several with one channel only the first is listed. When
+    /// [`LayerStyleDraft::blend_if_channel`] is not a listed entry, the page shows the first listed one. Without this
+    /// the select lists every entry, named from the channel names with Gray first unless there are as many entries as
+    /// names, or by [`blend_if_names`](Self::blend_if_names) when given; these entries take its place. The Channels
+    /// checks keep the channel names either way.
+    pub fn blend_if_entries(mut self, entries: &'a [Entry<usize>]) -> Self {
+        self.blend_if_entries = Some(entries);
         self
     }
 
@@ -247,6 +264,7 @@ impl<'a> LayerStyleDialog<'a> {
             draft,
             channel_names,
             blend_if_names,
+            blend_if_entries,
             specs,
             blend_keys,
             blend_modes,
@@ -311,6 +329,7 @@ impl<'a> LayerStyleDialog<'a> {
                     gradient_presets,
                     channel_names,
                     blend_if_names,
+                    blend_if_entries,
                     words: &words,
                     units: &units,
                 };
@@ -424,6 +443,7 @@ struct PageEnv<'a> {
     gradient_presets: &'a [(String, GradientStops)],
     channel_names: &'a [String],
     blend_if_names: Option<&'a [String]>,
+    blend_if_entries: Option<&'a [Entry<usize>]>,
     words: &'a LayerStyleWords,
     units: &'a craft_ui::runtime::env::Units,
 }
@@ -529,6 +549,7 @@ impl Work {
                     blend_if_channel: self.next.blend_if_channel,
                     channel_names: env.channel_names,
                     blend_if_names: env.blend_if_names,
+                    blend_if_entries: env.blend_if_entries,
                     blend_modes: env.blending_options_modes,
                 };
                 let out = blending_page(ui, &input);

@@ -179,6 +179,7 @@ pub struct HostedLayerStyle {
     draft: LayerStyleDraft,
     channel_names: Vec<String>,
     blend_if_names: Option<Vec<String>>,
+    blend_if_entries: Option<Vec<Entry<usize>>>,
     specs: Option<Vec<EffectSpec>>,
     blend_keys: Option<HashMap<String, String>>,
     blend_modes: Vec<Entry<String>>,
@@ -212,6 +213,7 @@ impl HostedLayerStyle {
             draft,
             channel_names,
             blend_if_names: None,
+            blend_if_entries: None,
             specs: None,
             blend_keys: None,
             blend_modes: Vec::new(),
@@ -236,6 +238,13 @@ impl HostedLayerStyle {
     #[must_use]
     pub fn blend_if_names(mut self, names: Vec<String>) -> Self {
         self.blend_if_names = Some(names);
+        self
+    }
+
+    /// [`LayerStyleDialog::blend_if_entries`].
+    #[must_use]
+    pub fn blend_if_entries(mut self, entries: Vec<Entry<usize>>) -> Self {
+        self.blend_if_entries = Some(entries);
         self
     }
 
@@ -386,6 +395,7 @@ impl StackDialog for HostedLayerStyle {
             draft,
             channel_names,
             blend_if_names,
+            blend_if_entries,
             specs,
             blend_keys,
             blend_modes,
@@ -436,6 +446,9 @@ impl StackDialog for HostedLayerStyle {
                     .gradient_presets(gradient_presets.as_slice());
                 if let Some(names) = blend_if_names.as_deref() {
                     body = body.blend_if_names(names);
+                }
+                if let Some(entries) = blend_if_entries.as_deref() {
+                    body = body.blend_if_entries(entries);
                 }
                 if let Some(modes) = blending_options_modes.as_deref() {
                     body = body.blending_options_modes(modes);
