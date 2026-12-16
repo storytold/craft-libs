@@ -126,6 +126,23 @@ fn equivalent_wrappers_continue_to_the_same_parse_and_plain_input_is_borrowed() 
 }
 
 #[test]
+fn strict_hints_do_not_override_the_detected_wrapper() {
+    let plain = image();
+    let compressed = gzip(&plain);
+    for (bytes, actual) in [(&plain, None), (&compressed, Some(Wrapper::Gzip))] {
+        let strict = Some(Wrapper::Xz);
+        let opened = source(bytes, strict, Limits::default(), &|| true);
+        assert_eq!(opened.wrapper(), actual);
+        assert_eq!(&*opened.read().unwrap(), plain);
+        let PrefixProbe::Xcf(prefix) = probe_prefix(bytes, strict, Limits::default(), &|| true).unwrap() else {
+            panic!("valid XCF rejected under a different wrapper hint");
+        };
+        assert_eq!(prefix.wrapper(), actual);
+        assert_eq!(&*prefix.read().unwrap(), plain);
+    }
+}
+
+#[test]
 fn unrelated_wrappers_are_not_claimed_but_explicit_hints_reject_bad_content() {
     for (wrapper, bytes) in wrappers(b"unrelated drawing bytes, not XCF") {
         assert!(matches!(probe(&bytes, None, Limits::default(), &|| true), Ok(Probe::Unrelated)));
