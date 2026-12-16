@@ -192,3 +192,64 @@ fn step_write_rejects_scenes_without_triangles() {
     cloud.roots.clear();
     assert!(matches!(step::write(&cloud, "cloud", &Limits::default()), Err(Error::Malformed(_))));
 }
+
+#[test]
+fn step_normalizes_declared_length_units_across_import_and_export() {
+    // 1000 mm x 2000 mm right triangle -> 1.0 m x 2.0 m (physical area = 1.0 m^2).
+    let mm_step = b"ISO-10303-21;HEADER;ENDSEC;DATA;\
+        #1=CARTESIAN_POINT('',(0.,0.,0.));\
+        #2=CARTESIAN_POINT('',(1000.,0.,0.));\
+        #3=CARTESIAN_POINT('',(0.,2000.,0.));\
+        #4=POLY_LOOP('',(#1,#2,#3));\
+        #5=FACE_OUTER_BOUND('',#4,.T.);\
+        #6=ADVANCED_FACE('',(#5),#7,.T.);\
+        #10=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\
+        #11=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));\
+        #12=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#10,#11))REPRESENTATION_CONTEXT('Context','3D'));\
+        ENDSEC;END-ISO-10303-21;";
+    let imported = step::read(mm_step, &Limits::default()).unwrap();
+    assert!((area(&imported) - 1.0).abs() < 1e-9, "imported area in m^2: {}", area(&imported));
+
+    let exported = step::write(&imported, "mm_part", &Limits::default()).unwrap();
+    assert!(exported.contains("SI_UNIT($,.METRE.)"), "export must declare metres");
+    let reimported = step::read(exported.as_bytes(), &Limits::default()).unwrap();
+    assert!((area(&reimported) - 1.0).abs() < 1e-9, "round-tripped physical area in m^2: {}", area(&reimported));
+
+    // 10 in x 20 in right triangle -> 0.254 m x 0.508 m (physical area = 0.064516 m^2).
+    let inch_step = b"ISO-10303-21;HEADER;ENDSEC;DATA;\
+        #1=CARTESIAN_POINT('',(0.,0.,0.));\
+        #2=CARTESIAN_POINT('',(10.,0.,0.));\
+        #3=CARTESIAN_POINT('',(0.,20.,0.));\
+        #4=POLY_LOOP('',(#1,#2,#3));\
+        #10=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\
+        #11=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#10);\
+        #12=(CONVERSION_BASED_UNIT('INCH',#11)LENGTH_UNIT()NAMED_UNIT(#13));\
+        #14=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#12))REPRESENTATION_CONTEXT('Context','3D'));\
+        ENDSEC;END-ISO-10303-21;";
+    let imported_in = step::read(inch_step, &Limits::default()).unwrap();
+    let expected_area = 0.5 * (10.0 * 0.0254) * (20.0 * 0.0254);
+    assert!((area(&imported_in) - expected_area).abs() < 1e-9, "inch area: {}", area(&imported_in));
+    let exported_in = step::write(&imported_in, "in_part", &Limits::default()).unwrap();
+    let reimported_in = step::read(exported_in.as_bytes(), &Limits::default()).unwrap();
+    assert!((area(&reimported_in) - expected_area).abs() < 1e-9, "round-tripped inch area: {}", area(&reimported_in));
+}
+
+#[test]
+fn step_rejects_unsupported_and_conflicting_length_units() {
+    let unknown_unit = b"ISO-10303-21;DATA;\
+        #1=CARTESIAN_POINT('',(0.,0.,0.));#2=CARTESIAN_POINT('',(1.,0.,0.));#3=CARTESIAN_POINT('',(0.,1.,0.));\
+        #4=POLY_LOOP('',(#1,#2,#3));\
+        #10=(CONVERSION_BASED_UNIT('FURLONG',#999)LENGTH_UNIT()NAMED_UNIT(*));\
+        #11=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#10))REPRESENTATION_CONTEXT('Context','3D'));\
+        ENDSEC;END-ISO-10303-21;";
+    assert!(matches!(step::read(unknown_unit, &Limits::default()), Err(Error::Unsupported(_))));
+
+    let conflicting = b"ISO-10303-21;DATA;\
+        #1=CARTESIAN_POINT('',(0.,0.,0.));#2=CARTESIAN_POINT('',(1.,0.,0.));#3=CARTESIAN_POINT('',(0.,1.,0.));\
+        #4=POLY_LOOP('',(#1,#2,#3));\
+        #10=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\
+        #11=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.CENTI.,.METRE.));\
+        #12=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#10,#11))REPRESENTATION_CONTEXT('Context','3D'));\
+        ENDSEC;END-ISO-10303-21;";
+    assert!(matches!(step::read(conflicting, &Limits::default()), Err(Error::Unsupported(_))));
+}

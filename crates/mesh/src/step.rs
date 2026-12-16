@@ -2,10 +2,13 @@
 //!
 //! Reads `CARTESIAN_POINT`, `POLY_LOOP`, and linear boundary-representation faces
 //! (`VERTEX_POINT`, `EDGE_CURVE`, `ORIENTED_EDGE`, `EDGE_LOOP`, `FACE_OUTER_BOUND`) into a
-//! [`Scene`] within [`Limits`]. Curved B-Rep edges that require analytic surface tessellation are
-//! refused with [`Error::Unsupported`]. [`write`] serializes every mesh of a [`Scene`] into an
-//! ISO 10303-21 ASCII stream: each triangle becomes a `POLY_LOOP` inside a `FACE_OUTER_BOUND` and
-//! `ADVANCED_FACE` on a `PLANE`, and the faces form an `OPEN_SHELL` in a
+//! [`Scene`] within [`Limits`]. Declared STEP length units (SI prefixes and conversion-based
+//! units such as inches) are normalized to metres on read so round-trips through [`write`]
+//! (which declares `SI_UNIT($,.METRE.)`) preserve physical size; unsupported or conflicting
+//! length units are refused with [`Error::Unsupported`]. Curved B-Rep edges that require analytic
+//! surface tessellation are refused with [`Error::Unsupported`]. [`write`] serializes every mesh
+//! of a [`Scene`] into an ISO 10303-21 ASCII stream: each triangle becomes a `POLY_LOOP` inside a
+//! `FACE_OUTER_BOUND` and `ADVANCED_FACE` on a `PLANE`, and the faces form an `OPEN_SHELL` in a
 //! `SHELL_BASED_SURFACE_MODEL` with its shape representation.
 //!
 //! Moved from `encoderCraft`'s `encodercraft-spatial-io::step` module.
@@ -47,6 +50,9 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Scene> {
     let mut plain_bounds: HashMap<u64, (u64, bool)> = HashMap::new();
     let mut faces: Vec<Vec<u64>> = Vec::new();
     let mut curve_types: HashMap<u64, String> = HashMap::new();
+    let mut length_units: HashMap<u64, LengthUnitDecl> = HashMap::new();
+    let mut measures: HashMap<u64, (f64, u64)> = HashMap::new();
+    let mut unit_contexts: Vec<Vec<u64>> = Vec::new();
     let mut entity_count = 0usize;
 
     for_each_statement(text, |statement| {
@@ -59,10 +65,31 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Scene> {
             return Err(too_large(KIND, format!("more than {max_entities} entities")));
         }
         let entity_body = entity_body.trim();
+        if entity_body.starts_with('(') {
+            record_complex_unit_entity(id, entity_body, &mut length_units, &mut unit_contexts);
+            return Ok(());
+        }
         let entity_name = entity_body.split_once('(').map(|(name, _)| name.trim().to_ascii_uppercase()).unwrap_or_default();
         curve_types.insert(id, entity_name.clone());
         let args = step_arguments(entity_body);
         match entity_name.as_str() {
+            "SI_UNIT" => {
+                if let Some(scale) = parse_si_length_unit(&args) {
+                    length_units.insert(id, LengthUnitDecl::Si(scale));
+                }
+            }
+            "LENGTH_MEASURE_WITH_UNIT" | "MEASURE_WITH_UNIT" => {
+                if let (Some(value), Some(unit_id)) =
+                    (args.first().and_then(|arg| parse_length_measure(arg)), args.get(1).and_then(|arg| step_references(arg).first().copied()))
+                {
+                    measures.insert(id, (value, unit_id));
+                }
+            }
+            "GLOBAL_UNIT_ASSIGNED_CONTEXT" => {
+                if let Some(arg) = args.first() {
+                    unit_contexts.push(step_references(arg));
+                }
+            }
             "CARTESIAN_POINT" => {
                 let coords = args.get(1).map(|v| v.trim().trim_start_matches('(').trim_end_matches(')'));
                 let Some(coords) = coords else {
@@ -149,6 +176,18 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Scene> {
 
     if points.is_empty() {
         return Err(malformed(KIND, "no 3D coordinate points found"));
+    }
+
+    let unit_to_metres = resolve_file_length_scale(&length_units, &measures, &unit_contexts)?;
+    if unit_to_metres != 1.0 {
+        for point in points.values_mut() {
+            for coord in point.iter_mut() {
+                *coord *= unit_to_metres;
+                if !coord.is_finite() {
+                    return Err(malformed(KIND, "scaled Cartesian coordinate is not finite"));
+                }
+            }
+        }
     }
 
     // A face with more than one bound has holes (or several outer rings); filling them would be
@@ -493,4 +532,203 @@ fn real(v: f64) -> String {
     let (mantissa, exponent) = s.split_once('e').unwrap_or((&s, "0"));
     let mantissa = if mantissa.contains('.') { mantissa.to_string() } else { format!("{mantissa}.") };
     if exponent == "0" { mantissa } else { format!("{mantissa}E{exponent}") }
+}
+
+enum LengthUnitDecl {
+    Si(f64),
+    Conversion(u64),
+    Unsupported,
+}
+
+fn si_prefix_scale(prefix: &str) -> Option<f64> {
+    match prefix.trim().to_ascii_uppercase().as_str() {
+        "$" | "*" => Some(1.0),
+        ".EXA." => Some(1e18),
+        ".PETA." => Some(1e15),
+        ".TERA." => Some(1e12),
+        ".GIGA." => Some(1e9),
+        ".MEGA." => Some(1e6),
+        ".KILO." => Some(1e3),
+        ".HECTO." => Some(1e2),
+        ".DECA." => Some(1e1),
+        ".DECI." => Some(1e-1),
+        ".CENTI." => Some(1e-2),
+        ".MILLI." => Some(1e-3),
+        ".MICRO." => Some(1e-6),
+        ".NANO." => Some(1e-9),
+        ".PICO." => Some(1e-12),
+        ".FEMTO." => Some(1e-15),
+        ".ATTO." => Some(1e-18),
+        _ => None,
+    }
+}
+
+/// Parse `SI_UNIT(prefix, name)` arguments, returning `Some(metres_per_unit)` when `name` is `.METRE.`.
+fn parse_si_length_unit(args: &[&str]) -> Option<f64> {
+    let prefix = args.first()?;
+    let unit = args.get(1)?.trim();
+    if !unit.eq_ignore_ascii_case(".METRE.") {
+        return None;
+    }
+    si_prefix_scale(prefix)
+}
+
+/// Parse `LENGTH_MEASURE(25.4)` or a plain positive finite float.
+fn parse_length_measure(arg: &str) -> Option<f64> {
+    let trimmed = arg.trim();
+    let number = if let Some((kind, rest)) = trimmed.split_once('(')
+        && kind.trim().eq_ignore_ascii_case("LENGTH_MEASURE")
+    {
+        rest.rsplit_once(')')?.0.trim()
+    } else {
+        trimmed
+    };
+    number.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0)
+}
+
+/// Split a complex entity body `(A(...)B(...)C(...))` into `(UPPER_NAME, inner_args)` pairs.
+fn complex_components(body: &str) -> Vec<(String, &str)> {
+    let Some(inner) = body.strip_prefix('(').and_then(|s| s.strip_suffix(')')) else {
+        return Vec::new();
+    };
+    let bytes = inner.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let name_start = i;
+        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+            i += 1;
+        }
+        if name_start == i {
+            i += 1;
+            continue;
+        }
+        let name = inner[name_start..i].to_ascii_uppercase();
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if bytes.get(i) != Some(&b'(') {
+            continue;
+        }
+        let args_start = i + 1;
+        let mut depth = 1usize;
+        let mut in_string = false;
+        i += 1;
+        while i < bytes.len() && depth > 0 {
+            if bytes[i] == b'\'' {
+                if in_string && bytes.get(i + 1) == Some(&b'\'') {
+                    i += 2;
+                    continue;
+                }
+                in_string = !in_string;
+            } else if !in_string {
+                match bytes[i] {
+                    b'(' => depth += 1,
+                    b')' => depth -= 1,
+                    _ => {}
+                }
+            }
+            i += 1;
+        }
+        if depth == 0 && i > args_start {
+            out.push((name, &inner[args_start..i - 1]));
+        }
+    }
+    out
+}
+
+fn record_complex_unit_entity(id: u64, entity_body: &str, length_units: &mut HashMap<u64, LengthUnitDecl>, unit_contexts: &mut Vec<Vec<u64>>) {
+    let components = complex_components(entity_body);
+    let mut is_length = false;
+    let mut si_scale: Option<f64> = None;
+    let mut conversion_measure: Option<u64> = None;
+    for (name, raw_args) in &components {
+        match name.as_str() {
+            "LENGTH_UNIT" => is_length = true,
+            "SI_UNIT" => {
+                let args = step_arguments(raw_args);
+                si_scale = parse_si_length_unit(&args);
+            }
+            "CONVERSION_BASED_UNIT" => {
+                let args = step_arguments(raw_args);
+                conversion_measure = args.get(1).and_then(|arg| step_references(arg).first().copied());
+            }
+            "GLOBAL_UNIT_ASSIGNED_CONTEXT" => {
+                unit_contexts.push(step_references(raw_args));
+            }
+            _ => {}
+        }
+    }
+    if is_length {
+        let decl = if let Some(scale) = si_scale {
+            LengthUnitDecl::Si(scale)
+        } else if let Some(measure_id) = conversion_measure {
+            LengthUnitDecl::Conversion(measure_id)
+        } else {
+            LengthUnitDecl::Unsupported
+        };
+        length_units.insert(id, decl);
+    }
+}
+
+fn resolve_length_unit(id: u64, length_units: &HashMap<u64, LengthUnitDecl>, measures: &HashMap<u64, (f64, u64)>, depth: u8) -> Result<f64> {
+    if depth == 0 {
+        return Err(Error::Unsupported("STEP: cyclic or deeply nested length unit conversion".into()));
+    }
+    match length_units.get(&id) {
+        Some(LengthUnitDecl::Si(scale)) => Ok(*scale),
+        Some(LengthUnitDecl::Conversion(measure_id)) => {
+            let Some(&(factor, base_id)) = measures.get(measure_id) else {
+                return Err(Error::Unsupported("STEP: conversion-based length unit is missing its measure".into()));
+            };
+            let base = resolve_length_unit(base_id, length_units, measures, depth - 1)?;
+            let scale = factor * base;
+            if scale.is_finite() && scale > 0.0 {
+                Ok(scale)
+            } else {
+                Err(Error::Unsupported("STEP: conversion-based length unit scale is not valid".into()))
+            }
+        }
+        Some(LengthUnitDecl::Unsupported) | None => Err(Error::Unsupported("STEP: unsupported length unit".into())),
+    }
+}
+
+fn resolve_file_length_scale(
+    length_units: &HashMap<u64, LengthUnitDecl>,
+    measures: &HashMap<u64, (f64, u64)>,
+    unit_contexts: &[Vec<u64>],
+) -> Result<f64> {
+    let mut chosen: Option<f64> = None;
+    let mut record = |scale: f64| -> Result<()> {
+        if let Some(prev) = chosen {
+            if (prev - scale).abs() > 1e-12 * prev.max(scale) {
+                return Err(Error::Unsupported("STEP: multiple conflicting length units are not supported".into()));
+            }
+        } else {
+            chosen = Some(scale);
+        }
+        Ok(())
+    };
+
+    if !unit_contexts.is_empty() {
+        for context in unit_contexts {
+            for &unit_id in context {
+                if length_units.contains_key(&unit_id) {
+                    record(resolve_length_unit(unit_id, length_units, measures, 8)?)?;
+                }
+            }
+        }
+    } else if !length_units.is_empty() {
+        let base_ids: std::collections::HashSet<u64> = measures.values().map(|&(_, base_id)| base_id).collect();
+        for &unit_id in length_units.keys() {
+            if !base_ids.contains(&unit_id) {
+                record(resolve_length_unit(unit_id, length_units, measures, 8)?)?;
+            }
+        }
+    }
+
+    Ok(chosen.unwrap_or(1.0))
 }
