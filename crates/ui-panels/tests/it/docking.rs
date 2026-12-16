@@ -236,6 +236,43 @@ fn a_divider_dragged_out_and_back_in_one_press_gives_every_pane_its_size_back() 
     }
 }
 
+/// A divider stays under the pointer when the area grows during its drag: the drag starts over from the divider's place
+/// in the grown area, not from where it was before the area grew.
+#[trial]
+fn a_divider_stays_under_the_pointer_when_the_area_grows_during_its_drag() {
+    use craft_ui::contract::Bind;
+    use craft_ui::testing::pointer;
+
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![0usize], 0), Node::tabs(vec![1usize], 0));
+    let layout = Rc::new(RefCell::new(Layout::new(Some(root), Vec::new())));
+    let rects = Rc::new(RefCell::new(Vec::<(usize, Rect)>::new()));
+    let mut fixture = Fixture::new({
+        let (layout, rects, revision) = (layout.clone(), rects.clone(), Rc::new(Cell::new(0u128)));
+        move |ui| {
+            let floor = Env::of(ui).tokens.size.control.md;
+            let limits = move |_: &usize| SizeLimits::at_least(vec2(floor, floor));
+            let mut layout = layout.borrow_mut();
+            let before = layout.clone();
+            SplitArea::new("Panels", Bind::bound(&mut *layout), FrameRules::new(&limits), revision.get()).show(ui, |_, body| {
+                *rects.borrow_mut() = body.group_frames::<usize>();
+            });
+            if *layout != before {
+                revision.set(revision.get() + 1);
+            }
+        }
+    });
+    fixture.room(vec2(600.0, 200.0)).settle();
+    let start = fixture.by_role(Role::SPLITTER).first().expect("the divider is exposed").rect.center();
+    fixture.drag_hold_at(start, vec2(20.0, 0.0));
+    fixture.room(vec2(800.0, 200.0));
+    fixture.frame(Vec::new());
+    let to = start + vec2(21.0, 0.0);
+    fixture.frame(vec![pointer::moved(to)]);
+    let first = rects.borrow().iter().find(|(key, _)| *key == 0).map(|(_, rect)| rect.right()).expect("the first pane is shown");
+    assert!((first - to.x).abs() <= 8.0, "the divider stays under the pointer: the first pane ends at {first}, the pointer at {}", to.x);
+    fixture.release_at(to).settle();
+}
+
 #[trial]
 fn dock_panel_returns_a_closed_and_reopened_float_to_its_own_split() {
     let mut workspace = workspace();
