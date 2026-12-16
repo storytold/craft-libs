@@ -30,6 +30,21 @@ establishing how they were authored. The available migration record
 supports reviewing the wrapper adapters separately. It cannot certify
 the original authors' complete reading history or clear tile lineage.
 
+### Decoder origin evidence
+
+The verified crabz2 0.7.0 archive has SHA-256
+`2f77ccd2dfd6403f3ff2c5764e49471f390c2a3700777a15bebd88c9606292bd`.
+Its `.cargo_vcs_info.json` names revision
+`4293f7c99750fba9b2306343e0548a08721d15f2`. The packaged README has
+SHA-256 `177a792f3e8330e448928250183f3da5b0483df6e320af3c3367c6d39ec33779`.
+The [publisher's version history](https://github.com/jwmurray/crabz2/blob/4293f7c99750fba9b2306343e0548a08721d15f2/README.md#L44)
+describes an original streaming decoder from version 0.2 and byte comparisons
+against bzip2. The [benchmark account](https://github.com/jwmurray/crabz2/blob/4293f7c99750fba9b2306343e0548a08721d15f2/README.md#L342)
+also identifies the decoder as original. The package, licence and publisher
+statement support submitting this exact version for acceptance. They do
+not independently establish everything the author consulted. No third-party
+decoder implementation was opened for this check.
+
 ### External wrapper check
 
 The [pinned corpus manifest](https://github.com/storytold/photocraft-corpus/blob/c08e9b5af6d2d222d8c76582e9549b434fd5932c/SHA256SUMS)
