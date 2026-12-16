@@ -86,7 +86,10 @@ pub struct SourceDrawable {
     pub sample_order: SampleOrder,
 }
 
-/// Borrowed interleaved source bytes, valid only during this tile's callback.
+/// Interleaved samples borrowed for the duration of the callback.
+/// A zero first tile pointer represents an empty level. Its tiles contain
+/// generated zero bytes, including edge tiles, with no backing sample range
+/// in the file. Other tiles contain the decoded source samples.
 #[derive(Clone, Copy, Debug)]
 pub struct SourceTile<'a> {
     /// Coordinates within the drawable, before its layer offset is applied.
@@ -205,7 +208,9 @@ impl Xcf<'_> {
         }
     }
 
-    /// Deliver original source tiles; no full-image sample buffer is allocated.
+    /// Deliver decoded tiles without allocating a full-image sample buffer.
+    /// A zero first tile pointer generates zero-filled [`SourceTile`]s for the
+    /// entire level. These count against the same budget as stored samples.
     /// `budget` charges logical decoded source bytes once before the first callback.
     /// Pointer tables and one tile's scratch are separately bounded by file/tile limits.
     /// Charges are not refunded after errors. Callbacks may observe a prefix before
@@ -248,6 +253,8 @@ impl Xcf<'_> {
         .map(Some)
     }
 
+    /// As with [`Self::visit_layer_tiles`], a zero first tile pointer yields
+    /// generated zero-filled tiles for the entire level.
     pub fn visit_layer_mask_tiles(
         &self,
         index: usize,
@@ -266,6 +273,8 @@ impl Xcf<'_> {
         self.visit_channel_at(layer.mask, Some((layer.width, layer.height)), options, budget, keep_going, visit).map(Some)
     }
 
+    /// As with [`Self::visit_layer_tiles`], a zero first tile pointer yields
+    /// generated zero-filled tiles for the entire level.
     pub fn visit_channel_tiles(
         &self,
         index: usize,
