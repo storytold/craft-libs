@@ -34,7 +34,7 @@ use super::{TimeAxis, label_palette};
 use crate::clips::{ClipEdge, ClipEdit, EdgeHit, EdgeZones, SnapTargets, TrimKind, edge_at, edge_zone, selection_trim, snap_time_except};
 use crate::markers::MarkerColor;
 use crate::model::{ClipId, ClipInfo, EditPointInfo, TrackId, ValueLineInfo};
-use crate::time::{Tick, TimeRange};
+use crate::time::{FrameRate, Tick, TimeRange};
 use crate::timecode::append_time;
 
 /// The locked hatch's line spacing, as a share of the control height.
@@ -670,6 +670,8 @@ pub(super) struct MoveStart {
     pressed: Pressed,
     pub origin: Pos2,
     tool: TimelineTool,
+    /// The grid of the lane the move began in: the move lands on it whatever rows the pointer crosses.
+    grid: Option<FrameRate>,
 }
 
 impl MoveStart {
@@ -686,7 +688,7 @@ impl MoveStart {
         x: f32,
         mods: craft_keymap::Mods,
     ) -> Option<(ClipEdit, Option<Tick>)> {
-        let clip_lane = ClipLane::new(&[]).tool(self.tool).snap(snap);
+        let clip_lane = ClipLane::new(&[]).tool(self.tool).snap(snap).grid(self.grid);
         clip_lane.geometry(axis, lane, look).edit(&self.pressed, x, mods)
     }
 }
@@ -758,6 +760,11 @@ pub struct ClipLane<'a> {
     /// Premiere's Trim setting "Allow Selection tool to choose Roll and Ripple trims without modifier key".
     #[prop]
     no_modifier_trims: bool,
+    /// The grid the lane's clip drags land on, in place of the view's frames ([`TimelineModel::edit_grid`]).
+    ///
+    /// [`TimelineModel::edit_grid`]: crate::TimelineModel::edit_grid
+    #[prop(optional)]
+    grid: Option<FrameRate>,
     /// The snap targets for drags; `None` turns snapping off.
     #[prop(optional)]
     snap: Option<&'a SnapTargets>,
@@ -885,6 +892,7 @@ impl<'a> ClipLane<'a> {
             track: None,
             tool: TimelineTool::Selection,
             no_modifier_trims: false,
+            grid: None,
             snap: None,
             locked: false,
             selection: &[],
@@ -936,6 +944,7 @@ impl<'a> ClipLane<'a> {
             lane,
             zones: look.zones,
             no_modifier_trims: self.no_modifier_trims,
+            grid: self.grid,
             tool: self.tool,
             snap: self.snap,
             tolerance: look.snap_reach,
@@ -1297,7 +1306,7 @@ impl<'a> ClipLane<'a> {
         match phase {
             PressPhase::DragStart { .. } => {
                 if matches!(rest, ClipEdit::Move { .. }) {
-                    events.move_start = Some(MoveStart { pressed: pressed.clone(), origin: start.origin, tool: self.tool });
+                    events.move_start = Some(MoveStart { pressed: pressed.clone(), origin: start.origin, tool: self.tool, grid: self.grid });
                 }
                 // With Shift held a drag leaves the selection alone: only a click changes it.
                 if let Grab::Body(clip) = pressed.grab
@@ -1860,6 +1869,8 @@ struct Lane<'a> {
     lane: Rect,
     zones: EdgeZones,
     no_modifier_trims: bool,
+    /// The grid drags land on, when not the view's frames.
+    grid: Option<FrameRate>,
     tool: TimelineTool,
     snap: Option<&'a SnapTargets>,
     tolerance: f32,
@@ -1883,7 +1894,7 @@ impl Lane<'_> {
     }
 
     fn rate_snap(&self, t: Tick) -> Tick {
-        self.axis.format.rate.snap_nearest(t)
+        self.grid.unwrap_or(self.axis.format.rate).snap_nearest(t)
     }
 
     /// A clip's block over the lane's full height, whole.

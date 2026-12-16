@@ -125,6 +125,8 @@ struct Sequence {
     snap: bool,
     /// Whether the playhead snaps too.
     snap_playhead: bool,
+    /// The tracks whose clip drags land on a grid of their own, and that grid.
+    grids: Vec<(TrackId, FrameRate)>,
 }
 
 impl TimelineModel for Sequence {
@@ -155,6 +157,10 @@ impl TimelineModel for Sequence {
     fn transitions(&self, track: TrackId, visible: TimeRange) -> Vec<craft_timeline::ui::TransitionInfo> {
         let shown = |info: &&craft_timeline::ui::TransitionInfo| track == V1 && (!self.cull || info.span.overlaps(&visible));
         self.transitions.iter().filter(shown).cloned().collect()
+    }
+
+    fn edit_grid(&self, track: TrackId) -> Option<FrameRate> {
+        self.grids.iter().find(|(on, _)| *on == track).map(|(_, grid)| *grid)
     }
 
     fn through_edits(&self, track: TrackId, _: TimeRange) -> Vec<ClipId> {
@@ -357,6 +363,7 @@ fn panel_with(tracks: Vec<(TrackId, TrackKind, String)>, master: Option<f32>) ->
         detail: None,
         snap: false,
         snap_playhead: true,
+        grids: Vec::new(),
     }));
     let shown = sequence.clone();
     let mut fixture = Fixture::new(move |ui| show(&shown, ui));
@@ -1113,6 +1120,44 @@ fn each_tool_starts_its_trim_at_an_edge() {
         panel.fixture.hold(Modifiers::NONE);
         let got = panel.clip_events().iter().find_map(|event| event.value().and_then(started));
         assert_eq!(got, Some(want), "{tool:?} with {mods:?} at {at:?}");
+    }
+}
+
+/// A track whose model gives an edit grid finer than the frames (an audio track edited in audio time units) lands
+/// its clip drags on that grid, between frames; a track without one keeps the frames.
+#[trial]
+fn a_track_with_an_edit_grid_lands_its_drags_on_it() {
+    let samples = FrameRate::new(48_000, 1);
+    let mut panel = panel();
+    panel.set(|sequence| sequence.grids = vec![(A1, samples)]);
+    for (track, clip, fine) in [(A1, ClipId(2), true), (V1, ClipId(1), false)] {
+        for (name, from, by) in [
+            ("trim", panel.at(track, 6.0) - Vec2::new(EDGE_INSET, 0.0), -TRIM_TRAVEL - OFF_FRAME),
+            ("move", panel.at(track, 4.0), MOVE_TRAVEL + OFF_FRAME),
+        ] {
+            panel.clear();
+            panel.fixture.drag_at(from, Vec2::new(by, 0.0));
+            let delta = panel
+                .clip_events()
+                .iter()
+                .rev()
+                .find_map(|event| match event.value() {
+                    Some(ClipEdit::Trim { clip: trimmed, delta, .. }) if *trimmed == clip => Some(*delta),
+                    Some(ClipEdit::Move { clips, delta, .. }) if clips.contains(&clip) => Some(*delta),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("the {name} on {track:?} is reported"));
+            assert_ne!(delta, Tick::ZERO, "the {name} on {track:?} goes somewhere");
+            // A trim lands its edge, which began at 6 s, and a move travels a distance: each is what the grid holds.
+            let landed = if name == "trim" { secs(6.0) + delta } else { delta };
+            let on_frames = RATE.snap_nearest(landed) == landed;
+            assert_eq!(on_frames, !fine, "the {name} on {track:?} by {delta:?}: on a frame only without a grid of its own");
+            if fine {
+                assert_eq!(samples.snap_nearest(landed), landed, "the {name} on {track:?} lands on its track's grid");
+            }
+            // back where it was for the next drag
+            panel.escape();
+        }
     }
 }
 
