@@ -172,10 +172,10 @@ fn a_plainly_typed_field_reads_its_unit_once_while_it_is_edited() {
     let stepped = read(&fixture);
     assert_eq!(stepped.matches("dB").count(), 1, "stepped: {stepped:?}");
     assert!(stepped.contains('5'), "the value reads the stepped number: {stepped:?}");
-    // a unit typed by hand is read as typed, not twice
-    for typed in ["-3", "-3 dB"] {
+    // a unit typed by hand, in any case, is read as typed, not twice; a typed sum gets the unit
+    for typed in ["-3", "-3 dB", "-3 DB", "-3+1"] {
         fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
         let read = read(&fixture);
-        assert_eq!(read.matches("dB").count(), 1, "{typed:?} typed: {read:?}");
+        assert_eq!(read.to_lowercase().matches("db").count(), 1, "{typed:?} typed: {read:?}");
     }
 }
