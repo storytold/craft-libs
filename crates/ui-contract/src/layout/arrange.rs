@@ -94,8 +94,9 @@ impl<'c> Placed<'c> {
     }
 
     /// A keyed container child for `arrange`, shown with `body`: a memoized view or a group of children placed as one.
-    /// The body runs once for the sizing and once for the real show, so it never acts on the app itself;
-    /// a body with a result uses [`container_with_output`](Self::container_with_output).
+    /// The body runs for the sizing, once or more (again for a room smaller than it measured), and once for the real
+    /// show, so it never acts on the app itself; a body with a result uses
+    /// [`container_with_output`](Self::container_with_output).
     pub fn container<C: ShowContainer + 'c>(key: impl Hash + Debug + 'c, container: C, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'c) -> Self {
         let body = move |ui: &mut Ui, cx: &mut BodyCx<'_>| -> Option<()> {
             body(ui, cx);
@@ -106,12 +107,12 @@ impl<'c> Placed<'c> {
     }
 
     /// A keyed container child for `arrange` whose body's result the caller reads from `out` after `arrange` returns.
-    /// The body runs once for the sizing and once for the real show; `out` holds the real run's result, and is `None`
-    /// when the body returned `None` or did not run. A container that never shows leaves `out` as it was.
+    /// The body runs for the sizing, once or more (again for a room smaller than it measured), and once for the real
+    /// show; `out` holds the real run's result, and is `None` when the body returned `None` or did not run. A container that never shows leaves `out` as it was.
     ///
     /// The body is a `move` closure that owns what it binds (the caller's copies), since a borrow of a caller's local
     /// cannot live as long as the `Placed`. It reports through its result, which the caller applies after `arrange`,
-    /// never from inside the body: the sizing run would apply it a second time.
+    /// never from inside the body: each sizing run would apply it again.
     pub fn container_with_output<C: ShowContainer + 'c, R: 'c>(
         key: impl Hash + Debug + 'c,
         container: C,

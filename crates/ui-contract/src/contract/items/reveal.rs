@@ -33,7 +33,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             return;
         }
         if self.scrolls && !self.in_view {
-            self.revealing = Some(Revealing::Row(at));
+            // A span of the body below the rows that a control asked to show in the last pass was taken once this
+            // pass: it stays, so the row does not drop it. A row asked for earlier in the pass gives way to this one.
+            if !matches!(self.revealing, Some(Revealing::Tail(..))) {
+                self.revealing = Some(Revealing::Row(at));
+            }
         } else {
             self.page_reveal = Some(at);
         }

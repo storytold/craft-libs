@@ -555,8 +555,9 @@ impl SideLabel {
 
     /// Makes the row a child `level` levels under the row it belongs to: its label starts [`child_inset`] in from
     /// where its neighbours' labels start, and a label after its control (a check box row) moves the control in with
-    /// it. A shared label column grows to hold the inset, so the controls of a group stay in one column. A form that
-    /// sets its labels against their controls ([`LabelScheme::Form`]) shows no inset on a beside label.
+    /// it. A shared label column grows to hold the inset, so the controls of a group stay in one column. In a form
+    /// ([`LabelScheme::Form`]) a beside label at the default [`CaptionAlign::End`] sits against its control, so the
+    /// inset does not show; at [`CaptionAlign::Centre`] or [`CaptionAlign::Start`] its text still starts the inset in.
     #[must_use]
     pub const fn level(mut self, level: u8) -> Self {
         self.level = level;

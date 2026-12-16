@@ -1646,7 +1646,6 @@ impl BodyHooks<'_> {
         // The stops of the parts at the header's end edge come after the header's children.
         let after_header = std::mem::take(&mut core.header_stops);
         let share = plan.share(true);
-        // PLAN: the `BodyCx::new` in `contract/items/hooks.rs` needs the container id too; owner controls-w1.
         let mut bcx = BodyCx::new(
             plan.body_id,
             plan.region_env.view(),
