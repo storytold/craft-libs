@@ -141,7 +141,7 @@ fn a_number_field_reads_its_unit_after_its_number() {
 }
 
 /// A plainly typed field (`plain_edit`) edits the number alone, and its value still reads the unit once: at rest, where
-/// the shown text carries it, while it is edited, and after a step puts a draft in.
+/// the shown text carries it, while it is edited, after a step puts a draft in, and with the unit typed by hand.
 #[trial]
 fn a_plainly_typed_field_reads_its_unit_once_while_it_is_edited() {
     use craft_ui::text::{FieldLook, NumberField};
@@ -172,4 +172,10 @@ fn a_plainly_typed_field_reads_its_unit_once_while_it_is_edited() {
     let stepped = read(&fixture);
     assert_eq!(stepped.matches("dB").count(), 1, "stepped: {stepped:?}");
     assert!(stepped.contains('5'), "the value reads the stepped number: {stepped:?}");
+    // a unit typed by hand is read as typed, not twice
+    for typed in ["-3", "-3 dB"] {
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+        let read = read(&fixture);
+        assert_eq!(read.matches("dB").count(), 1, "{typed:?} typed: {read:?}");
+    }
 }
