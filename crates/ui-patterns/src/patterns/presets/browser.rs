@@ -1435,9 +1435,9 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             .can_drag(can_drag)
             .accepts(accepts)
             .card_columns(usize::from(columns));
-        if label_double_click_rename {
-            grid = grid.can_rename_groups();
-        }
+        // A group header renames from the row menu in the grid as in the list; a double click renames it only when
+        // opted in.
+        grid = if label_double_click_rename { grid.can_rename_groups() } else { grid.can_rename_groups_on_request() };
         if reorder.is_some() {
             grid = grid.reorder(ReorderRule::new());
         }
@@ -1781,7 +1781,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         let at = row_of(&target).unwrap_or_default();
         let group = rows[at].is_group();
         let deletable = source.can_delete(&target);
-        let renamable = source.can_rename(&target) && (!group || view == PresetView::List);
+        let renamable = source.can_rename(&target);
         let movable = !group && source.can_move(&target);
         let home = rows[..at].iter().rposition(|row| row.is_group() && row.depth < rows[at].depth);
         let destinations: Vec<usize> = (0..rows.len()).filter(|&to| rows[to].is_group() && Some(to) != home).collect();
