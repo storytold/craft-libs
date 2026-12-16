@@ -56,7 +56,7 @@ pub enum FilterBy {
     Attribute,
     /// One label colour (or none), picked in a select.
     Color,
-    /// Smart objects by source, toggled with three buttons.
+    /// Smart objects by source, toggled with four buttons.
     SmartObject,
     /// The artboards that hold the selected layers; no controls.
     Artboard,
@@ -458,6 +458,9 @@ pub enum SmartSource {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum SmartKind {
+    /// Linked to a file in a shared library: no [`SmartSource`] says so, so only the app knows
+    /// ([`LayerTree::listed`]); the generic rule lists none.
+    Library,
     /// Linked to a file.
     Linked,
     /// Linked to a file that is not there: only the app knows ([`LayerTree::listed`]); the generic
@@ -469,7 +472,7 @@ pub enum SmartKind {
 
 impl SmartKind {
     /// Every kind, in the filter bar's order.
-    pub const ALL: [SmartKind; 3] = [SmartKind::Linked, SmartKind::Missing, SmartKind::Embedded];
+    pub const ALL: [SmartKind; 4] = [SmartKind::Library, SmartKind::Linked, SmartKind::Missing, SmartKind::Embedded];
 }
 
 /// The filter's criteria. The app stores it (PhotoCraft: in `UiState`, not saved with the
@@ -558,8 +561,8 @@ impl LayerFilter {
     /// group matches none). Name: `info.name` lowercased contains the trimmed `name` lowercased.
     /// Effect: `effect` is one of its [`effect_kinds`](LayerInfo::effect_kinds). Mode:
     /// `info.blend_key == mode`. Attribute: [`LayerAttribute::shows`]. Color: its label is
-    /// `color`. Smart Object: its [`smart`](LayerInfo::smart) source is toggled on (Missing lists
-    /// none here). Artboard and Group read the tree, so this lists every layer for them; use
+    /// `color`. Smart Object: its [`smart`](LayerInfo::smart) source is toggled on (Library and
+    /// Missing list none here). Artboard and Group read the tree, so this lists every layer for them; use
     /// [`LayerFilter::lists`]. Objects: one of the ticked `objects` and one of the ticked `states` (each
     /// group takes every row while nothing is ticked in it) and the name, all AND-ed.
     pub fn shows(&self, info: &LayerInfo) -> bool {
@@ -744,6 +747,7 @@ craft_ui::words! {
         /// The colour select's name.
         filter_color: "layerFilterBar.filterColor" = "Filter color";
         /// The smart object toggles' tooltips and names.
+        smart_library: "layerFilterBar.smartLibrary" = "Filter for smart objects linked to a library";
         smart_linked: "layerFilterBar.smartLinked" = "Filter for smart objects linked locally";
         smart_missing: "layerFilterBar.smartMissing" = "Filter for linked smart objects that are missing";
         smart_embedded: "layerFilterBar.smartEmbedded" = "Filter for embedded smart objects";
@@ -788,7 +792,7 @@ craft_ui::words! {
 ///   [`LayerAttribute::ALL`], or None and the label colours.
 /// - **Mode**: a [`Select`] with `blend_modes` (the layer modes, without Pass Through: a group set
 ///   to Pass Through is never listed by Mode).
-/// - **Smart Object**: three icon toggle buttons in [`SmartKind::ALL`] order, as Kind's.
+/// - **Smart Object**: four icon toggle buttons in [`SmartKind::ALL`] order, as Kind's.
 /// - **Artboard**, **Group**: no controls.
 /// - **Objects**: a search field and a Filter button whose popover ticks object kinds and row states;
 ///   Clear All unticks both. The type select shows only when more than one type is offered.
@@ -981,6 +985,7 @@ impl<'a> LayerFilterBar<'a> {
                 }
                 FilterBy::SmartObject => {
                     let kinds = [
+                        (SmartKind::Library, "cloud", &words.smart_library),
                         (SmartKind::Linked, "link", &words.smart_linked),
                         (SmartKind::Missing, "unlink", &words.smart_missing),
                         (SmartKind::Embedded, smart_icon, &words.smart_embedded),
@@ -1061,6 +1066,7 @@ fn type_label(by: FilterBy, words: &LayerFilterWords) -> &Label {
 
 const fn smart_salt(kind: SmartKind) -> &'static str {
     match kind {
+        SmartKind::Library => "library",
         SmartKind::Linked => "linked",
         SmartKind::Missing => "missing",
         SmartKind::Embedded => "embedded",
