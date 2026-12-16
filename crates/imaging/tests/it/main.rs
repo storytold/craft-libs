@@ -28,6 +28,7 @@ pub(crate) mod layer_style_blend_list;
 pub(crate) mod layer_style_blend_wheel;
 pub(crate) mod layer_style_channel_names;
 pub(crate) mod layer_style_gradient_method;
+pub(crate) mod layer_style_gradient_overlay_reset;
 pub(crate) mod layer_style_inner_shadow_copy;
 pub(crate) mod layer_style_opacity_alert;
 pub(crate) mod layer_style_plus_copy;
