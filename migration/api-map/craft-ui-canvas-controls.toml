@@ -652,8 +652,9 @@ status = "moved"
 [[type]]
 name = "GridSegment"
 old = "craft_ui::canvas::pixel_grid::GridSegment"
-new = "craft_ui::canvas_controls::GridSegment"
-status = "moved"
+new = ""
+status = "removed"
+note = "The pixel grid no longer draws merged segments: `PixelGrid::line_colors` gives the colour of each pixel's left and top lines, which the control draws as one textured quad per line in view."
 
 [[setter]]
 type = "Marquee"
@@ -799,7 +800,7 @@ new = "PixelGrid::new(label, source).show_at(ui, canvas_rect)"
 [[setter]]
 type = "PixelGrid"
 old = "MIN_ZOOM, STRENGTH, LIGHT_SCALE, REGION_SNAP, MAX_SEGMENTS"
-new = "the same associated constants"
+new = "the same associated constants, without MAX_SEGMENTS: the grid draws every line in view"
 
 # Brush overlays (canvas-controls-c): craft_ui::canvas_controls::brush
 [[type]]
