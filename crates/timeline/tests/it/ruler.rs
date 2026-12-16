@@ -139,6 +139,48 @@ fn a_fitted_strips_frame_zero_head_and_flag_are_drawn_whole() {
     }
 }
 
+/// A scrub held a few points inside the end of a fitted monitor strip moves no view: the strip shows its whole span,
+/// so nothing past its end scrolls in, and the strip stays fitted through the hold and after the release.
+#[trial]
+fn a_scrub_held_at_a_fitted_strips_end_scrolls_nothing() {
+    let view = Rc::new(RefCell::new(TimeView::new(Tick::ZERO, POINTS_PER_SECOND)));
+    let fitted = Rc::new(Cell::new(true));
+    let (shown, fit) = (view.clone(), fitted.clone());
+    let playhead = Rc::new(Cell::new(Tick::ZERO));
+    let at = playhead.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut view = shown.borrow_mut();
+        let (mut fitted, mut playhead) = (fit.get(), at.get());
+        let format = TimeFormat::timecode(FrameRate::FPS_30);
+        TimelineView::new("Time", Bind::bound(&mut *view), format, secs(20.0)).strip().fitted(Bind::bound(&mut fitted)).fit_origin(Tick::ZERO).show(
+            ui,
+            |ui, _| {
+                TimelineRuler::new("Time ruler", Bind::bound(&mut playhead)).look(RulerLook::Monitor).show(ui);
+            },
+        );
+        fit.set(fitted);
+        at.set(playhead);
+    });
+    fixture.room(vec2(600.0, 120.0));
+    fixture.settle();
+    let before = *view.borrow();
+    let ruler = fixture.by_label("Time ruler").expect("the ruler").rect;
+    let from = ruler.center();
+    let edge = pos2(ruler.right() - 3.0, ruler.center().y);
+    fixture.drag_hold_at(from, edge - from);
+    for frame in 0..30 {
+        // A real hand trembles: the pointer reports, a hair apart.
+        fixture.frame(vec![pointer::moved(edge + vec2(0.0, (frame % 2) as f32 * 0.5))]);
+        let now = *view.borrow();
+        assert!(now == before, "frame {frame}: the fitted strip scrolled from {before:?} to {now:?}");
+        assert!(fitted.get(), "frame {frame}: the strip stays fitted");
+    }
+    assert!(playhead.get() > secs(10.0), "premise: the scrub reached the strip's end half: {:?}", playhead.get());
+    fixture.release_at(edge);
+    assert!(*view.borrow() == before, "the release leaves the fitted view: {:?}", *view.borrow());
+    assert!(fitted.get(), "the strip stays fitted after the release");
+}
+
 #[trial]
 fn split_edit_marks_sit_under_the_tick_labels_video_above_audio() {
     let mut fixture = Fixture::new(|ui| {
