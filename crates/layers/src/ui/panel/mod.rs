@@ -206,6 +206,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     settings: Option<&'a LayersSettings>,
     thumbnails: Option<ThumbHost<'a, T::Id>>,
     filter: Option<Bind<'a, LayerFilter>>,
+    filter_switch: Option<Bind<'a, bool>>,
     lock_column: bool,
     visibility_key: Option<craft_keymap::Chord>,
     blend_rows: bool,
@@ -270,6 +271,8 @@ pub struct LayersOutput<Id> {
     pub hovered: Option<Id>,
     /// Key focus is in the rows this pass.
     pub focused: bool,
+    /// The filter switch's new state when it was turned on or off this pass ([`LayersPanel::filter_switch`]).
+    pub filter_switched: Option<bool>,
     /// The pass's real run applied its one-time requests ([`start_rename`](LayersPanel::start_rename),
     /// [`reveal`](LayersPanel::reveal), [`focus_filter_name`](LayersPanel::focus_filter_name)). A measuring run or a
     /// replay applies none, so the host keeps them and passes them again until this is set.
@@ -295,6 +298,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             settings: None,
             thumbnails: None,
             filter: None,
+            filter_switch: None,
             lock_column: false,
             visibility_key: None,
             blend_rows: true,
@@ -350,6 +354,15 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
     /// keeps its own.
     pub fn filter(mut self, filter: Bind<'a, LayerFilter>) -> Self {
         self.filter = Some(filter);
+        self
+    }
+
+    /// The filter bar's on/off switch ([`LayerFilterBar::switch`]), which the app stores; without it the bar draws none
+    /// and the filter is always on. Switched off, the rows list every layer while the bar keeps the criteria; switched
+    /// on, the filter deselects the layers it hides, as an edit in the bar does. A greyed bar
+    /// ([`filter_enabled`](Self::filter_enabled)) shows the switch and takes no toggle.
+    pub fn filter_switch(mut self, on: Bind<'a, bool>) -> Self {
+        self.filter_switch = Some(on);
         self
     }
 
@@ -529,6 +542,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             settings,
             thumbnails,
             mut filter,
+            mut filter_switch,
             lock_column,
             visibility_key,
             blend_rows,
@@ -588,6 +602,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         let events = RefCell::new(Vec::new());
         let current = RefCell::new(LayerFilter::default());
         let filter_focused = Cell::new(!filter_bar && external_filter_search_focused);
+        let filter_switched = Cell::new(None);
         let unlock_label = words.unlock_layer.clone();
 
         let mut shown = Stack::new()
@@ -600,8 +615,12 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                 };
                 let before = held(&mut filter, stack);
                 let mut edited = false;
+                let switch_on = |switch: &mut Option<Bind<'_, bool>>, stack: &mut craft_ui::contract::BodyCx<'_>| {
+                    switch.as_mut().and_then(|on| on.reborrow().read(stack)).and_then(|on| on.same().copied())
+                };
                 if filter_bar && settings.show_filters && !filter_types.is_empty() {
                     let modes = tree.blend_modes(false, before.same().map_or("normal", |filter| &filter.mode));
+                    let shown_switch = switch_on(&mut filter_switch, stack);
                     if !filter_enabled {
                         // A greyed bar shows the filter and writes nothing back: no edit, no Find Layers switch and
                         // no fallback to an offered type (the rows below still list by that fallback).
@@ -609,32 +628,47 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                             ui,
                             |set| set.enabled = Some(false),
                             |ui| {
-                                let _ = LayerFilterBar::new(Bind::given(before)).filter_types(filter_types.as_slice()).blend_modes(&modes).show(ui);
+                                let bar = LayerFilterBar::new(Bind::given(before)).filter_types(filter_types.as_slice()).blend_modes(&modes);
+                                let _ = match shown_switch {
+                                    Some(on) => bar.switch(Bind::given(on)),
+                                    None => bar,
+                                }
+                                .show(ui);
                             },
                         );
                     } else {
                         match filter.as_mut() {
                             Some(bind) => {
-                                let out = LayerFilterBar::new(bind.reborrowed())
+                                let bar = LayerFilterBar::new(bind.reborrowed())
                                     .filter_types(filter_types.as_slice())
                                     .blend_modes(&modes)
                                     .focus_name(find_name)
-                                    .enabled(filter_controls_enabled)
-                                    .show(ui);
+                                    .enabled(filter_controls_enabled);
+                                let out = match filter_switch.as_mut() {
+                                    Some(on) => bar.switch(on.reborrowed()),
+                                    None => bar,
+                                }
+                                .show(ui);
                                 filter_focused.set(out.search_focused);
-                                edited = out.edit.is_some();
+                                edited = out.edit.is_some() || out.switched == Some(true);
+                                filter_switched.set(out.switched);
                                 events.borrow_mut().extend(out.edit.map(|edit| LayersEvent::Filter(Box::new(edit))));
                             }
                             None => {
                                 let own = &mut stack.memory::<Session<T::Id>>().filter;
-                                let out = LayerFilterBar::new(Bind::bound(own))
+                                let bar = LayerFilterBar::new(Bind::bound(own))
                                     .filter_types(filter_types.as_slice())
                                     .blend_modes(&modes)
                                     .focus_name(find_name)
-                                    .enabled(filter_controls_enabled)
-                                    .show(ui);
+                                    .enabled(filter_controls_enabled);
+                                let out = match filter_switch.as_mut() {
+                                    Some(on) => bar.switch(on.reborrowed()),
+                                    None => bar,
+                                }
+                                .show(ui);
                                 filter_focused.set(out.search_focused);
-                                edited = out.changed;
+                                edited = out.changed || out.switched == Some(true);
+                                filter_switched.set(out.switched);
                             }
                         }
                     }
@@ -642,6 +676,10 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                 let mut listed = held(&mut filter, stack).same().cloned().unwrap_or_default();
                 if !filter_types.is_empty() {
                     listed.by = listed.by.among(&filter_types);
+                }
+                // Switched off, the bar keeps the criteria and the rows list every layer.
+                if switch_on(&mut filter_switch, stack) == Some(false) {
+                    listed = LayerFilter::default();
                 }
                 // A filter the bar just applied deselects the layers it hides; the list picks no row in their place.
                 if edited && let Some(select) = listed.deselect_hidden(tree) {
@@ -710,7 +748,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         let mut events = events.into_inner();
         let (body, drop_preview, hovered, focused) = shown.inner.unwrap_or_default();
         events.extend(body);
-        LayersOutput { events, drop_preview, hovered, focused, requests_taken, response: shown.output }
+        LayersOutput { events, drop_preview, hovered, focused, filter_switched: filter_switched.get(), requests_taken, response: shown.output }
     }
 }
 
