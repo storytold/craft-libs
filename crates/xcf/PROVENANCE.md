@@ -194,6 +194,35 @@ ownership, release licence or the observations supporting the precision facts
 above. It therefore does not repeat that claim as verified. The original-file
 provenance and original-author reading declaration remain outstanding.
 
+## Metadata and path disposition
+
+Retain the bounded property and path readers and the original text payload.
+Typed text, direction and markup interpretation remain withdrawn because
+of the source exposures recorded below. No path geometry requires that grammar.
+The [transfer replay](#transfer-disposition-and-public-api-replay) supports
+reporting image precision separately from coverage. It cannot certify
+the historical implementation or determine a general mask transfer.
+
+On Windows with Rust 1.100.0 at `fbb183ba5050`, verify the inputs against
+the [pinned corpus hashes](https://github.com/storytold/photocraft-corpus/blob/c08e9b5af6d2d222d8c76582e9549b434fd5932c/SHA256SUMS),
+parse each with `Xcf::parse` and call `Xcf::paths` with default limits,
+default budget and an always-true continuation. All scans completed without
+a stop diagnostic. These are original MIT OR Apache-2.0 corpus assets.
+
+| File under `gimp/` | Version | Observed strokes |
+| --- | --- | --- |
+| historical-2-10-32-legacy-text-path.xcf | 0 | one closed, two knots |
+| paths-fractional-open-closed.xcf | 11 | one closed and one open, three knots each |
+| historical-2-99-18-text-path-u8.xcf | 19 | one closed, two knots |
+
+These observations cover intact files. No GIMP behavior is claimed for an
+unterminated pointer list. Reserving distinct forward slots until the first
+invalid or repeated target is a local recovery decision. The synthetic
+`path_slots_and_pointer_shaped_tiles_have_explicit_recovery_boundaries`
+case exercises both pixel readers and the metadata scan. Ambiguous bytes
+that look like a new valid offset can be refused as pixels. A repeated
+target does not extend the reserved prefix.
+
 ## Legacy path point codes
 
 The public [XCF PROP_PATHS table](https://developer.gimp.org/core/standards/xcf/#image-properties)
