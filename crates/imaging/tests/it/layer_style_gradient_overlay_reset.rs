@@ -5,8 +5,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft_behavior::EditEvent;
+use craft_color_ui::gradient::{ColorStop, GradientStops};
 use craft_imaging::layer_style::{EffectId, EffectInstance, EffectKind, EffectSpec, LayerStyle, LayerStyleDraft, StyleParams, StyleValue};
 use craft_imaging::ui::layer_style::{HostedLayerStyle, LayerStyleDialog};
+use craft_theme::Srgba;
 use craft_ui::contract::Role;
 use craft_ui::dialog::DialogHost;
 use craft_ui::testing::access::{is_interactive, name};
@@ -15,7 +17,7 @@ use egui::Vec2;
 
 const CENTRE: StyleValue = StyleValue::Point([0.0, 0.0]);
 
-/// What the host saw: the draft it keeps, and the style edits the dialog reported since the count was last cleared.
+/// What the host saw: the draft it keeps, and the style edits the dialog reported since `edits` was last cleared.
 struct Host {
     draft: LayerStyleDraft,
     edits: Vec<EditEvent<LayerStyle>>,
@@ -54,6 +56,8 @@ fn edited_overlay() -> StyleParams {
     params.set("reverse", StyleValue::Bool(true));
     params.set("method", StyleValue::Text("linear".to_owned()));
     params.set("opacity", StyleValue::Number(60.0));
+    let stop = |at, hex: &str| ColorStop::new(at, Srgba::from_hex(hex).unwrap_or(Srgba::BLACK));
+    params.set("stops", StyleValue::Gradient(GradientStops::new(vec![stop(0.0, "#ff0000"), stop(1.0, "#0000ff")])));
     params
 }
 
@@ -118,11 +122,16 @@ fn reset_alignment_after_a_canvas_drag_centres_the_offset_and_keeps_everything_e
 
 #[trial]
 fn reset_alignment_with_the_gradient_centred_makes_no_edit() {
-    // Stored at the centre, and not stored at all (an instance shown over the centred default).
+    // Stored at the centre, not stored at all (an instance shown over the centred default), and stored as no finite
+    // point (shown as that default).
     let stored = edited_overlay();
     let mut sparse = edited_overlay();
     sparse.0.remove("offset");
-    for params in [stored, sparse] {
+    let mut infinite = edited_overlay();
+    infinite.set("offset", StyleValue::Point([f64::INFINITY, 0.0]));
+    let mut no_point = edited_overlay();
+    no_point.set("offset", StyleValue::Number(1.0));
+    for params in [stored, sparse, infinite, no_point] {
         let (mut fixture, host) = rig(EffectKind::GradientOverlay, params.clone());
         let button = reset_button(&fixture);
         fixture.click(&button).idle(2);

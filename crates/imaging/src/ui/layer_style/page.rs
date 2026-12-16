@@ -25,7 +25,8 @@ use super::blending::BlendingOp;
 use super::contour::{ContourAction, ContourField, ContourKey, ContourRequest, ContourSampler, contour_source};
 use super::labels::LayerStyleWords;
 use crate::layer_style::{
-    Contour, EffectField, EffectId, EffectInstance, EffectSpec, FieldKind, FieldUnit, LayerStyle, LayerStyleDraft, StyleParams, StyleValue,
+    Contour, EffectField, EffectId, EffectInstance, EffectSpec, FieldKind, FieldUnit, GradientOffsetDrag, LayerStyle, LayerStyleDraft, StyleParams,
+    StyleValue,
 };
 
 /// The angle field shows whole degrees.
@@ -114,7 +115,8 @@ pub(super) struct PageOutput {
 /// - `Angle`: an `AngleDial` beside a number field, −180..=180; with the instance's `useGlobalLight` on its edits go to
 ///   the shared light angle.
 /// - `GradientAngle`: the `Angle` row with a Reset Alignment `Button` right of the number field, always enabled; a click
-///   sets the `offset` point back to (0, 0) in one `Set`, and makes no edit when the shown point is there already.
+///   sets the `offset` point back to (0, 0) in one `Set`, and makes no edit when the shown point is there already (a
+///   value that is no finite point shows as the default, and a missing default as (0, 0)).
 /// - `Color`: a `Swatch`; a click or Space reports `pick_color`.
 /// - `Blend`: a `Select` over `blend_modes`; a value missing from the list shows as its key.
 /// - `Choice`: a `Select` over the options; a missing value shows the first.
@@ -269,7 +271,14 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 // Reset Alignment centres the point and leaves every other value alone. A point the page shows at the
                 // centre already (stored there, or absent over a centred default) has nothing to reset, so the click
                 // writes nothing, not even the default into a sparse instance.
-                let off_centre = reset_point.filter(|point| reset && shown.get(point).is_some_and(|at| *at != StyleValue::Point([0.0, 0.0])));
+                let off_centre = reset_point.filter(|point| {
+                    // The point as the drag on the image reads it: a value that is no finite point shows as the default.
+                    let default = match input.spec.defaults.get(point) {
+                        Some(StyleValue::Point(at)) => *at,
+                        _ => [0.0, 0.0],
+                    };
+                    reset && GradientOffsetDrag::shown(input.instance.params.get(point), default) != [0.0, 0.0]
+                });
                 if let Some(point) = off_centre {
                     let op = StyleOp::Param { id, key: point.to_owned(), value: StyleValue::Point([0.0, 0.0]) };
                     push_edit(&mut out.edit, set_edit(input.style, &op, words.reset_alignment.as_str()));
