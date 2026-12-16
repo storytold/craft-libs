@@ -362,7 +362,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// and not implied by `whole_only`.
     #[prop]
     refuse_typed_decimal: bool,
-    /// Limit inserted text to decimal digits, the locale decimal mark and minus; parsing remains unchanged.
+    /// Limit inserted text to decimal digits, the locale decimal mark and minus; parsing remains unchanged. A typed key
+    /// outside that set never reaches the text, so it neither replaces the selection nor moves the caret
+    /// (`TextOptions::refuse_keys`); a codec set with `NumberCodec::numeric_only` does the same.
     #[prop]
     numeric_only: bool,
     /// Show, step and scrub from the bounded number without changing the binding or the gesture's original stored value.
@@ -1307,12 +1309,14 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         self.options.commit_before_step = self.commit_typed;
         self.options.commit_before_arrow_step = self.step_from_typed;
         self.options.step_parts = STEP_HALVES;
-        self.options.refuse_keys = self.whole_percent_typing || self.refuse_typed_decimal;
         self.options.submits |= cx.env.get::<NumberEnter>() == NumberEnter::Commits;
         let shown = cx.value();
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));
         let blank = V::blank().unwrap_or_else(|| V::of_number(self.rule().blank()));
         let ruled = self.ruled(&cx.env, shown.is_none(), names);
+        // A numeric-only field, by its own option or its codec's, refuses a typed key it would filter out before the key
+        // reaches the text, so a letter typed over a selection leaves the selection as it was.
+        self.options.refuse_keys = self.whole_percent_typing || self.refuse_typed_decimal || ruled.numeric_only;
         // A derived value shows in parentheses until the field is edited; the text part keeps the plain number for the
         // edit to start from.
         self.options.resting = self

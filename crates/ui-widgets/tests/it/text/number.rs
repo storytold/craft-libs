@@ -108,6 +108,34 @@ fn numeric_only_inline_affixes_preserve_caret_input_without_restoring_deleted_te
     }
 }
 
+/// A letter typed over the selected value of a numeric-only field, by the field's option or its codec's, is refused
+/// before it reaches the text: the value stays as it was, still selected, so a digit typed next replaces all of it.
+#[trial]
+fn numeric_only_refuses_a_typed_letter_over_the_selection_and_keeps_it() {
+    use craft_behavior::NumberCodec;
+    use craft_ui::testing::Fixture;
+
+    for by_codec in [false, true] {
+        let value = std::rc::Rc::new(Cell::new(Some(100.0)));
+        let shown = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = shown.get();
+            let field = NumberField::new("Opacity", Bind::bound(&mut now)).range(0.0..=100.0);
+            let field = if by_codec { field.codec(NumberCodec::default().numeric_only()) } else { field.numeric_only(true) };
+            field.show(ui);
+            shown.set(now);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Opacity").expect("the number field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("q").settle();
+        assert_eq!(fixture.tree().value_of(field.node), Some("100"), "a letter leaves the selected text (by codec: {by_codec})");
+        fixture.type_text("7").settle();
+        assert_eq!(fixture.tree().value_of(field.node), Some("7"), "the selection held, so a digit replaces it (by codec: {by_codec})");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(value.get(), Some(7.0), "by codec: {by_codec}");
+    }
+}
+
 #[trial]
 fn numeric_only_draft_does_not_mistake_input_digits_for_a_unit_without_its_separator() {
     use craft_ui::testing::Fixture;
