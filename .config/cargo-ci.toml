@@ -30,6 +30,18 @@ opt-level = 1
 [profile.dev.package.craft-cms]
 opt-level = 1
 
+# craft-trace (pixel and path loops over every traced image), craft-pathops (curve fitting and planar maps) and
+# craft-mesh-ops (unwrap and overlap queries over meshes of tens of thousands of faces) ran 1,143 of the 2,510 test
+# seconds of the gate's first test shard at opt-level 0 (run 47732428456).
+[profile.dev.package.craft-trace]
+opt-level = 1
+
+[profile.dev.package.craft-pathops]
+opt-level = 1
+
+[profile.dev.package.craft-mesh-ops]
+opt-level = 1
+
 # The runtime under every screen test: each frame of a fixture runs its pass, layout, focus and access tree. At
 # opt-level 2 a suite trial runs about 40 percent fewer instructions than at 0 (Table activation 19.8 G to 11.9 G);
 # opt-level 1 gives about 30 percent. Every UI crate waits for its compile, which grows by about a minute.

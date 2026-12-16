@@ -133,21 +133,30 @@ pub(crate) fn wgpu_choice(candidates: &[Candidate], power: PowerPreference) -> O
 }
 
 /// A wgpu instance over the native backends (Vulkan, Metal, DirectX 12), and OpenGL except on
-/// Windows. On Windows, OpenGL starts a WGL context thread inside the vendor driver (NVIDIA's
-/// `nvoglv64` is both its OpenGL driver and its Vulkan driver), and instances created and devices
-/// dropped at the same time can then deadlock in that driver.
+/// Windows, unless OpenGL is the only compiled native backend. On Windows, OpenGL starts a WGL
+/// context thread inside the vendor driver (NVIDIA's `nvoglv64` is both its OpenGL driver and its
+/// Vulkan driver), and instances created and devices dropped at the same time can then deadlock
+/// in that driver.
 ///
 /// On native targets, the first call creates one shared instance and reads wgpu's environment
 /// settings for flags and backend options. Later calls return clones of that instance.
-pub fn native_instance() -> wgpu::Instance {
+/// Returns [`crate::OpenError::NoAdapter`] when no wgpu backend is compiled for this target.
+pub fn native_instance() -> Result<wgpu::Instance, crate::OpenError> {
+    native_instance_with_backends(wgpu::Instance::enabled_backend_features())
+}
+
+fn native_instance_with_backends(backends: wgpu::Backends) -> Result<wgpu::Instance, crate::OpenError> {
+    if backends.is_empty() {
+        return Err(crate::OpenError::NoAdapter);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         static SHARED: std::sync::OnceLock<wgpu::Instance> = std::sync::OnceLock::new();
-        SHARED.get_or_init(|| wgpu::Instance::new(native_descriptor())).clone()
+        Ok(SHARED.get_or_init(|| wgpu::Instance::new(native_descriptor())).clone())
     }
     #[cfg(target_arch = "wasm32")]
     {
-        wgpu::Instance::new(native_descriptor())
+        Ok(wgpu::Instance::new(native_descriptor()))
     }
 }
 
@@ -162,8 +171,15 @@ pub fn native_instance() -> wgpu::Instance {
 /// or pass the descriptor to egui-wgpu as `WgpuSetupCreateNew::instance_descriptor`, where eframe
 /// fills in the window's display handle.
 pub fn native_descriptor() -> wgpu::InstanceDescriptor {
+    native_descriptor_with_backends(wgpu::Instance::enabled_backend_features())
+}
+
+fn native_descriptor_with_backends(backends: wgpu::Backends) -> wgpu::InstanceDescriptor {
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
     desc.backends = if cfg!(windows) { wgpu::Backends::PRIMARY } else { wgpu::Backends::PRIMARY | wgpu::Backends::GL };
+    if backends.contains(wgpu::Backends::GL) && !backends.intersects(wgpu::Backends::PRIMARY) {
+        desc.backends |= wgpu::Backends::GL;
+    }
     desc.flags = desc.flags.with_env();
     desc.backend_options = desc.backend_options.with_env();
     desc
@@ -245,13 +261,14 @@ pub fn intel_gen9_to_gen11(device: u32) -> bool {
 
 /// Whether `c` is an Intel Gen 9 to Gen 11 integrated GPU listed through Intel's Windows Vulkan
 /// driver ([`intel_gen9_to_gen11`]). Mesa's Vulkan driver for the same GPUs on Linux reports a
-/// driver name with "Mesa" in it and is not included.
+/// driver name or driver information with "Mesa" in it and is not included.
 pub(crate) fn intel_vulkan_crashes(c: &Candidate) -> bool {
     c.backend == Backend::Vulkan
         && c.device_type == DeviceType::IntegratedGpu
         && c.vendor == INTEL
         && intel_gen9_to_gen11(c.device)
         && !c.driver.to_ascii_lowercase().contains("mesa")
+        && !c.driver_info.to_ascii_lowercase().contains("mesa")
 }
 
 /// For an Intel Gen 9 to Gen 11 integrated GPU listed through Intel's Windows Vulkan driver, the
@@ -506,6 +523,16 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn mesa_driver_info_keeps_dozen_eligible() {
+        let adapters = vec![gpu("Intel(R) UHD Graphics 630", Vulkan, IntegratedGpu, INTEL, 0x3e91, "", "Dozen", "Mesa 26.1.0", 44)];
+        for power in POWERS {
+            assert_eq!(choose(&adapters, power), Some(0));
+        }
+        assert!(!intel_vulkan_crashes(&adapters[0]));
+        assert!(intel_vulkan_crashes(&uhd_630()[0]), "the Intel Windows driver remains excluded");
+    }
+
+    #[test]
     fn gen9_to_gen11_ids() {
         for id in [0x1916, 0x0a84, 0x5a85, 0x3184, 0x5917, 0x87c0, 0x3e91, 0x3ea0, 0x9b41, 0x5a52, 0x8a5a, 0x4571, 0x4e61] {
             assert!(intel_gen9_to_gen11(id), "{id:#06x}");
@@ -576,17 +603,35 @@ pub(crate) mod tests {
         std::thread::scope(|scope| {
             let first = scope.spawn(|| {
                 gate.wait();
-                native_instance()
+                native_instance().unwrap()
             });
             let second = scope.spawn(|| {
                 gate.wait();
-                native_instance()
+                native_instance().unwrap()
             });
             gate.wait();
             let first = first.join().unwrap();
             assert_eq!(first, second.join().unwrap());
-            assert_eq!(first, native_instance());
+            assert_eq!(first, native_instance().unwrap());
         });
+    }
+
+    #[test]
+    fn no_compiled_backend_returns_an_error() {
+        assert_eq!(native_instance_with_backends(wgpu::Backends::empty()), Err(crate::OpenError::NoAdapter));
+    }
+
+    #[test]
+    fn gles_is_selected_when_it_is_the_only_compiled_native_backend() {
+        let desc = native_descriptor_with_backends(wgpu::Backends::GL | wgpu::Backends::NOOP);
+        assert!(desc.backends.contains(wgpu::Backends::GL));
+        if cfg!(windows) {
+            for other in [wgpu::Backends::DX12, wgpu::Backends::VULKAN, wgpu::Backends::METAL] {
+                let desc = native_descriptor_with_backends(wgpu::Backends::GL | other);
+                assert!(!desc.backends.contains(wgpu::Backends::GL));
+            }
+            assert!(!native_descriptor_with_backends(wgpu::Backends::NOOP).backends.contains(wgpu::Backends::GL));
+        }
     }
 
     /// The instance reads wgpu's flag variables and keeps its own backends whatever `WGPU_BACKEND`
@@ -608,7 +653,11 @@ pub(crate) mod tests {
         }
         let desc = native_descriptor();
         assert!(desc.flags.contains(wgpu::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER), "{:?}", desc.flags);
-        let backends = if cfg!(windows) { wgpu::Backends::PRIMARY } else { wgpu::Backends::PRIMARY | wgpu::Backends::GL };
+        let mut backends = if cfg!(windows) { wgpu::Backends::PRIMARY } else { wgpu::Backends::PRIMARY | wgpu::Backends::GL };
+        let compiled = wgpu::Instance::enabled_backend_features();
+        if compiled.contains(wgpu::Backends::GL) && !compiled.intersects(wgpu::Backends::PRIMARY) {
+            backends |= wgpu::Backends::GL;
+        }
         assert_eq!(desc.backends, backends);
     }
 

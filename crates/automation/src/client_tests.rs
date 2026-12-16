@@ -128,9 +128,35 @@ fn a_refusal_waiting_at_sign_in_is_the_reason_connect_gives() {
         reader.read_line(&mut line).ok().filter(|&read| read > 0).map(|_| line)
     });
     let stream = std::net::TcpStream::connect(addr).unwrap();
-    stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+    // A hang guard only: the server thread writes the refusal without waiting on a timer, so a run that works never
+    // reaches the limit.
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(60))).unwrap();
     assert!(stream.peek(&mut [0]).unwrap() > 0, "the refusal is waiting before the sign-in");
     let signed = ControlClient::over(stream).unwrap().sign_in(TOKEN);
     assert_eq!(signed.err(), Some(ConnectError::Refused("connection limit reached".into())));
     assert_eq!(server.join().unwrap(), None, "the sign-in sent nothing");
+}
+
+// Even complete JSON cannot confirm a mutation when the peer closes before the frame's newline.
+#[trial]
+fn a_reply_cut_off_before_its_newline_is_a_lost_reply() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        say(&mut stream, json!({"id": 1, "ok": true})).unwrap();
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let reply = json!({"id": request["id"], "ok": true, "result": "completed"});
+        stream.write_all(reply.to_string().as_bytes()).unwrap();
+    });
+    let mut client = ControlClient::connect(addr, TOKEN).unwrap();
+    assert!(client.call("engine.execute", json!({})).is_err(), "a cut-off reply cannot confirm the mutation");
+    assert!(client.is_broken(), "the incomplete frame invalidates the connection");
+    server.join().unwrap();
 }

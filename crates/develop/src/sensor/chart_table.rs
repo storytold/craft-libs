@@ -5,7 +5,7 @@
 use craft_color_transform::Mat3;
 
 /// Measured dual-illuminant colour calibration for a camera model.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
     pub make: &'static str,
     pub model: &'static str,

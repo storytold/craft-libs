@@ -23,7 +23,8 @@ const fn ccc_bucket(c: char) -> Option<(usize, u8)> {
 /// Covers all 132 precomposed Vietnamese vowel+diacritic combinations (structural marks
 /// `\u{0302}`, `\u{0306}`, `\u{031B}` and tone marks `\u{0300}`, `\u{0301}`, `\u{0309}`,
 /// `\u{0303}`, `\u{0323}`), including both CP1258 sequences and NFD canonical ordering
-/// (where `U+0323` dot-below precedes circumflex/breve/horn).
+/// (where horn `U+031B` (ccc 216) and `U+0323` dot-below (ccc 220) precede circumflex/breve
+/// `U+0302`/`U+0306` (ccc 230)).
 #[inline]
 const fn compose_vietnamese_pair(base: char, mark: char) -> Option<char> {
     Some(match (base, mark) {
@@ -40,7 +41,7 @@ const fn compose_vietnamese_pair(base: char, mark: char) -> Option<char> {
         ('O', '\u{031B}') => 'Ơ',
         ('u', '\u{031B}') => 'ư',
         ('U', '\u{031B}') => 'Ư',
-        // NFD canonical order: dot-below (ccc=220) before circumflex/breve/horn (ccc=230)
+        // NFD canonical order: horn (ccc=216) and dot-below (ccc=220) before circumflex/breve (ccc=230)
         ('ạ', '\u{0302}') => 'ậ',
         ('Ạ', '\u{0302}') => 'Ậ',
         ('ạ', '\u{0306}') => 'ặ',
@@ -602,7 +603,10 @@ fn flush_cluster(starter: &mut Option<char>, buckets: &mut [Vec<char>; 4], remai
 /// *O*(*n*) time and *O*(*n*) worst-case space.
 ///
 /// Returns `Cow::Borrowed(s)` with zero allocations when `s` is pure ASCII or contains no
-/// combining marks from the Vietnamese / Windows-1258 repertoire.
+/// combining marks from the Vietnamese / Windows-1258 repertoire. A borrowed result does not
+/// mean the string is NFC for pairs outside that repertoire: for example `c` + `U+0302` or
+/// Cyrillic `и` + `U+0306` are left untouched because those marks are outside this normalizer's
+/// buckets.
 ///
 /// # Scope
 /// This targets Vietnamese text and Windows-1258 combining sequences; it is not a

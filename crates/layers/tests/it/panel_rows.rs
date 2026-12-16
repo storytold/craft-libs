@@ -4,9 +4,11 @@
 use craft_behavior::{EditEvent, Mixed, SelectionChange};
 use craft_layers::testing;
 use craft_layers::ui::mock::{FakeLayers, sub_row};
+use craft_layers::ui::options::LayersSettings;
 use craft_layers::ui::panel::{ActivateOn, LayerDrop, LayersEvent, LayersPanel, MaskMove};
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerSelection, MaskInfo, SubRow, SubRowGroup, SubRows};
 use craft_ui::contract::Tracked;
+use craft_ui::list::{ThumbPoints, ThumbSize};
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Key, Modifiers, Vec2};
 use std::cell::RefCell;
@@ -59,12 +61,21 @@ fn apply(tree: &mut FakeLayers, event: &LayersEvent<u32>) {
 }
 
 fn rig(tree: FakeLayers) -> (Fixture, Shared) {
+    rig_with(tree, None)
+}
+
+/// [`rig`] with the panel's saved `settings`, when given.
+fn rig_with(tree: FakeLayers, settings: Option<LayersSettings>) -> (Fixture, Shared) {
     let app = Rc::new(RefCell::new(App { tree: Tracked::new(tree), events: Vec::new(), hovered: None }));
     let shared = Rc::clone(&app);
     let mut fixture = Fixture::new(move |ui| {
         let mut app = shared.borrow_mut();
         let App { tree, events, hovered } = &mut *app;
-        let out = LayersPanel::new(tree).show(ui);
+        let panel = LayersPanel::new(tree);
+        let out = match &settings {
+            Some(settings) => panel.settings(settings).show(ui),
+            None => panel.show(ui),
+        };
         for event in &out.events {
             apply(tree, event);
         }
@@ -267,6 +278,61 @@ fn a_double_click_on_a_thumbnail_activates_it_once() {
     assert!(thumb_activations(&named).is_empty(), "a double click on the name is no thumbnail activation: {named:?}");
 }
 
+/// Whether a rename field is open in the panel.
+fn renaming(fixture: &Fixture) -> bool {
+    !fixture.by_role(craft_ui::runtime::access::Role::TEXT_INPUT).is_empty()
+}
+
+/// A double click on a layer's name opens its rename field; one on the empty part of the row after the name activates
+/// the row instead (the app opens Layer Style there), as in the reference application.
+#[trial]
+fn a_double_click_renames_only_on_the_name_and_activates_the_row_elsewhere() {
+    let (mut fixture, app) = rig(tree());
+    take(&app);
+    let row = node(&fixture, "Background").rect;
+    let text = fixture.texts().iter().find(|run| run.text == "Background").map(|run| run.rect).expect("the layer's name is painted");
+    let blank = egui::pos2((text.right() + row.right()) / 2.0, text.center().y);
+    assert!(blank.x > text.right() + 20.0 && row.contains(blank), "room after the name: {text:?} in {row:?}");
+
+    fixture.click_at(blank).settle();
+    fixture.click_at(blank).settle();
+    let events = take(&app);
+    assert!(!renaming(&fixture), "no rename field after a double click beside the name");
+    assert!(
+        events.iter().any(|event| matches!(event, LayersEvent::Activate { row: LayerRowKey::Layer(3), on: ActivateOn::Row, .. })),
+        "the double click beside the name activates the row: {events:?}"
+    );
+
+    fixture.click_at(text.center()).settle();
+    fixture.click_at(text.center()).settle();
+    let events = take(&app);
+    assert!(renaming(&fixture), "a double click on the name opens its rename field");
+    assert!(!events.iter().any(|event| matches!(event, LayersEvent::Activate { .. })), "and activates nothing: {events:?}");
+}
+
+/// In a row taller than the name's line (a large thumbnail size), a double click above the name, over its text,
+/// activates the row: only the name's line renames.
+#[trial]
+fn a_double_click_above_the_name_in_a_tall_row_activates_the_row() {
+    let mut settings = LayersSettings::default();
+    settings.options.thumbnail_size = ThumbSize::Custom(ThumbPoints::new(72));
+    let (mut fixture, app) = rig_with(tree(), Some(settings));
+    take(&app);
+    let row = node(&fixture, "Background").rect;
+    let text = fixture.texts().iter().find(|run| run.text == "Background").map(|run| run.rect).expect("the layer's name is painted");
+    let above = egui::pos2(text.center().x, row.top() + 2.0);
+    assert!(text.top() > above.y + 20.0, "room above the name: {text:?} in {row:?}");
+
+    fixture.click_at(above).settle();
+    fixture.click_at(above).settle();
+    let events = take(&app);
+    assert!(!renaming(&fixture), "no rename field after a double click above the name");
+    assert!(
+        events.iter().any(|event| matches!(event, LayersEvent::Activate { row: LayerRowKey::Layer(3), on: ActivateOn::Row, .. })),
+        "the double click above the name activates the row: {events:?}"
+    );
+}
+
 /// A double click whose two clicks arrive in one frame, on a Smart Filter row of a smart object that is not active,
 /// selects the row and then activates it, as two clicks in two frames do. No selection follows the activation: the app
 /// opens the filter's editor on the selection the activation found.
@@ -368,6 +434,44 @@ fn a_smart_filter_row_dragged_onto_another_smart_object_moves_there() {
         })
         .collect();
     assert_eq!(moved, [vec![SMART]], "{events:?}");
+}
+
+/// The transfers a drag of the "Gaussian Blur" Smart Filter row reports when released over the lower part of the row
+/// named `onto`.
+fn filter_transfers_onto(fixture: &mut Fixture, app: &Shared, onto: &str) -> Vec<(Vec<LayerRowKey<u32>>, u32, bool)> {
+    take(app);
+    let from = node(fixture, "Gaussian Blur").center();
+    let onto = node(fixture, onto).rect;
+    let to = egui::pos2(onto.center().x, onto.bottom() - onto.height() / 4.0);
+    fixture.drag_hold_at(from, to - from).release_at(to).idle(2);
+    take(app)
+        .into_iter()
+        .filter_map(|event| match event {
+            LayersEvent::Drop(EditEvent::Set { after: LayerDrop::Transfer(t), .. }) => Some((t.rows, t.to, t.copy)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A Smart Filter row dropped onto a pixel layer moves there only when the tree says that layer takes Smart Filters,
+/// as an app that converts the layer to a smart object on the drop does (photocraft#12991); by default a pixel layer
+/// takes nothing.
+#[trial]
+fn a_smart_filter_row_drops_onto_a_pixel_layer_only_where_the_tree_takes_smart_filters() {
+    let mut tree = tree();
+    let plain = tree.add(None, LayerInfo::new("Plain", LayerKind::Pixel), false);
+    {
+        let (mut fixture, app) = rig(tree.clone());
+        let transfers = filter_transfers_onto(&mut fixture, &app, "Plain");
+        assert!(transfers.is_empty(), "a pixel layer takes no Smart Filters by default: {transfers:?}");
+    }
+    tree.takes_filters = vec![plain];
+    let (mut fixture, app) = rig(tree);
+    assert_eq!(
+        filter_transfers_onto(&mut fixture, &app, "Plain"),
+        [(vec![LayerRowKey::Filters(SMART, Some(0))], plain, false)],
+        "a pixel layer the tree says takes Smart Filters takes the dragged row"
+    );
 }
 
 /// A stacking key on a selected Smart Filter row, selected beside its layer, moves that filter within its stack.
