@@ -1,12 +1,16 @@
 //! The filter's on/off switch: a small vertical pill with a round knob, at the top while filtering is on and at the
-//! bottom while it is off. The knob takes the bad status colour while the filter has a criterion, the normal ink
-//! otherwise; hovering does not change the look.
+//! bottom while it is off, and halfway while the value is mixed (the controls stay live then, as while on). The knob
+//! takes the bad status colour, adjusted where needed to contrast with the track, while the switch is on and the
+//! filter has a criterion, the normal ink otherwise; hovering does not change the look. A disabled switch fades
+//! its track, border and knob.
 
 use craft_behavior::{Metrics, Sense};
-use craft_theme::{ensure_contrast, non_text_contrast_min};
-use craft_ui::contract::{Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, PaintUi, Pointer as _, Props as _, Role};
+use craft_theme::{Opacity, ensure_contrast, non_text_contrast_min};
+use craft_ui::contract::{
+    Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, PaintUi, Pointer as _, Props as _, Role, Styled as _,
+};
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, FocusLook, StyleCx, SurfaceEdge, SurfaceStyle};
+use craft_ui::style::{ComponentStyle, FocusLook, Mix as _, StyleCx, SurfaceEdge, SurfaceStyle, UiTokens};
 use egui::{Color32, CornerRadius, Rect, Stroke, Vec2};
 
 /// The pill at 100 % UI scale.
@@ -20,12 +24,17 @@ pub(crate) struct FilterSwitchStyle {
     focus: FocusLook,
     /// The pill: the track with its border.
     track: SurfaceStyle,
+    /// The pill while disabled.
+    track_disabled: SurfaceStyle,
     /// Between the pill's edge and the knob.
     inset: f32,
     /// The knob while filtering by a criterion.
     knob_on: Color32,
     /// The knob otherwise: darker than the track in a light theme, lighter in a dark one.
     knob_neutral: Color32,
+    /// The knobs while disabled: the criterion's, then the neutral one.
+    knob_on_disabled: Color32,
+    knob_neutral_disabled: Color32,
 }
 
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
@@ -54,20 +63,27 @@ impl Component for FilterSwitch<'_> {
 
     fn style(cx: &StyleCx<'_>, _: FilterSwitchStyleKey) -> FilterSwitchStyle {
         let colors = &cx.tokens.color;
-        let track = colors.surface.sunken;
+        let sunken = colors.surface.sunken;
         let border = Stroke::new(cx.tokens.stroke.thin, cx.color(colors.line.control_edge).egui());
+        let track = SurfaceStyle {
+            fill: cx.color(sunken).egui(),
+            radius: UiTokens::corner(cx.tokens.shape.radius.pill),
+            edge: SurfaceEdge::Border(border),
+            shadow: None,
+        };
+        let (disabled_fill, disabled_edge) = (cx.color(colors.state.disabled_fill).egui(), cx.color(colors.line.divider).egui());
+        let knob_on = cx.color(ensure_contrast(colors.status.bad.solid, sunken, non_text_contrast_min(cx.contrast()))).egui();
+        let knob_neutral = cx.color(colors.text.normal).egui();
         FilterSwitchStyle {
             metrics: Metrics::new().min_size(PILL),
             focus: cx.focus_look(),
-            track: SurfaceStyle {
-                fill: cx.color(track).egui(),
-                radius: CornerRadius::same(u8::MAX),
-                edge: SurfaceEdge::Border(border),
-                shadow: None,
-            },
+            track_disabled: track.disabled(disabled_fill, disabled_edge),
+            track,
             inset: cx.tokens.stroke.thin,
-            knob_on: cx.color(ensure_contrast(colors.status.bad.solid, track, non_text_contrast_min(cx.contrast()))).egui(),
-            knob_neutral: cx.color(colors.text.normal).egui(),
+            knob_on,
+            knob_neutral,
+            knob_on_disabled: knob_on.mix(disabled_fill, Opacity::DISABLED),
+            knob_neutral_disabled: knob_neutral.mix(disabled_fill, Opacity::DISABLED),
         }
     }
 
@@ -92,12 +108,26 @@ impl Component for FilterSwitch<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let style = cx.style;
         let pill = Rect::from_center_size(cx.rect.center(), PILL);
-        ui.draw().surface_styled(pill, &style.track);
+        let disabled = cx.state().is_disabled();
+        ui.draw().surface_styled(pill, if disabled { &style.track_disabled } else { &style.track });
         let on = cx.value().copied().unwrap_or(false);
         let side = pill.width() - style.inset * 2.0;
-        let y = if on { pill.top() + style.inset + side / 2.0 } else { pill.bottom() - style.inset - side / 2.0 };
+        let (up, down) = (pill.top() + style.inset + side / 2.0, pill.bottom() - style.inset - side / 2.0);
+        // Mixed reads as neither: the knob rests halfway, as the general switch's thumb does.
+        let y = if cx.mixed {
+            (up + down) / 2.0
+        } else if on {
+            up
+        } else {
+            down
+        };
         let knob = Rect::from_center_size(egui::pos2(pill.center().x, y), Vec2::splat(side));
-        let fill = if on && self.armed { style.knob_on } else { style.knob_neutral };
+        let fill = match (on && self.armed, disabled) {
+            (true, false) => style.knob_on,
+            (true, true) => style.knob_on_disabled,
+            (false, false) => style.knob_neutral,
+            (false, true) => style.knob_neutral_disabled,
+        };
         ui.draw().surface_styled(knob, &SurfaceStyle { fill, radius: CornerRadius::same(u8::MAX), edge: SurfaceEdge::None, shadow: None });
     }
 
