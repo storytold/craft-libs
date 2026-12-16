@@ -779,8 +779,8 @@ where
         self
     }
 
-    /// Bins take files and folders dropped on them from the OS, reported as [`BinEvent::FileDrop`]; a closed bin
-    /// held under them opens.
+    /// Bins take files and folders dropped on them from the OS, reported as [`BinEvent::FileDrop`]. A closed bin
+    /// held under them stays closed: a slow drag opens nothing on its way.
     pub fn takes_files(mut self, on: bool) -> Self {
         self.takes_files = on;
         self

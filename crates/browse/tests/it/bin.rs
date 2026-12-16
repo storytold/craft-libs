@@ -220,35 +220,34 @@ fn os_files_dropped_on_a_bin_go_into_it() {
     }
 }
 
-/// A closed bin opens once under OS files that rest on it, not under files that only pass over.
+/// A closed bin under OS files that rest on it stays closed, so a slow drag opens nothing on its way; the files still
+/// go into it when they drop.
 #[trial]
-fn a_closed_bin_opens_under_os_files_held_over_it() {
+fn a_closed_bin_under_resting_os_files_stays_closed() {
     let mut seen: Vec<BinEvent<u32>> = Vec::new();
     let mut state = BinState::<u32>::default();
     state.settings.view = BinView::List;
-    let opened = {
-        let seen = std::cell::RefCell::new(&mut seen);
+    {
         let mut show = |ui: &mut egui::Ui| {
-            let out = MediaBin::new("Project", Bind::bound(&mut state), &Project).takes_files(true).show(ui);
-            seen.borrow_mut().extend(out.events);
+            seen.extend(MediaBin::new("Project", Bind::bound(&mut state), &Project).takes_files(true).show(ui).events);
         };
-        let opens = || seen.borrow().iter().filter(|event| matches!(event, BinEvent::Open(change) if change.key == 1 && change.open)).count();
         let mut frames = Frames::new();
         frames.still_clock();
         frames.idle(3, &mut show);
         let at = painted_at(&frames, "Footage").expect("the closed bin is shown");
         frames.hover_files(&["take.mov"]);
-        for _ in 0..3 {
-            frames.frame(vec![pointer::moved(at)], &mut show);
-        }
-        let passing = opens();
         for _ in 0..4 {
             frames.advance(1.0);
             frames.frame(vec![pointer::moved(at)], &mut show);
         }
-        (passing, opens())
-    };
-    assert_eq!(opened, (0, 1), "opens before and after the files rest on the bin");
+        frames.drop_files(&["take.mov"]);
+        frames.frame(vec![pointer::moved(at)], &mut show);
+        frames.idle(2, &mut show);
+    }
+    let opened = seen.iter().any(|event| matches!(event, BinEvent::Open(change) if change.open));
+    let dropped = seen.iter().any(|event| matches!(event, BinEvent::FileDrop { into: 1, .. }));
+    assert!(!opened, "no bin opens under resting files: {seen:?}");
+    assert!(dropped, "the files rested where the drop goes into the bin: {seen:?}");
 }
 
 /// A drag in the Icon view begun in the space beside the first tile selects the tiles its rectangle sweeps, and only

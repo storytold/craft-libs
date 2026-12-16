@@ -8,8 +8,8 @@ use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, EditEvent, GesturePha
 use craft_i18n::Collator;
 use craft_theme::variant::Tone;
 use craft_ui::contract::{
-    CollectionEvent, ColumnSort, ColumnSpec, DropAt, DropKind, DropPlace, ListDrag, OpenChange, OsFiles, PendingDrop, Props as _, Rename,
-    ReorderMove, ReorderRule, SelectMode, ShowCollection as _, request_rename,
+    CollectionEvent, ColumnSort, ColumnSpec, DropAt, DropKind, DropPlace, ListDrag, OpenChange, OsFiles, Props as _, Rename, ReorderMove,
+    ReorderRule, SelectMode, ShowCollection as _, request_rename,
 };
 use craft_ui::display::Badge;
 use craft_ui::list::{ListRow, ThumbAspect, ThumbSize};
@@ -233,13 +233,6 @@ where
     });
 
     let mut events: Vec<BinEvent<K>> = Vec::new();
-    if takes_files {
-        let over = match &out.pending_drop {
-            Some(PendingDrop::Drop(DropAt::Onto(bin))) if craft_ui::runtime::drag::active::<OsFiles>(ui.ctx()).is_some() => Some(bin),
-            _ => None,
-        };
-        events.extend(open_under_files(ui, id, over).map(|bin| BinEvent::Open(OpenChange::new(bin, true))));
-    }
     if let Some(drag) = craft_ui::runtime::drag::active::<ListDrag<K>>(ui.ctx()).filter(|drag| drag.list == id) {
         events.push(BinEvent::Drag((*drag).clone()));
     }
@@ -301,30 +294,6 @@ pub(super) fn files_dropped<K: Clone>(at: &DropAt<K>, files: Option<&OsFiles>) -
     let DropAt::Onto(into) = at else { return None };
     let paths: Vec<std::path::PathBuf> = files?.files.iter().filter_map(|file| file.path.as_ref()).map(std::convert::Into::into).collect();
     (!paths.is_empty()).then(|| BinEvent::FileDrop { paths, into: into.clone() })
-}
-
-/// How long OS files rest on a bin before it opens.
-const OPEN_AFTER: f64 = 0.7;
-
-/// The bin to open now: the one OS files have rested on for [`OPEN_AFTER`] seconds, once.
-pub(super) fn open_under_files<K>(ui: &Ui, id: egui::Id, over: Option<&K>) -> Option<K>
-where
-    K: Clone + PartialEq + Send + Sync + 'static,
-{
-    let held = id.with("files-over");
-    let Some(over) = over else {
-        ui.data_mut(|data| data.remove::<(K, f64, bool)>(held));
-        return None;
-    };
-    let now = ui.input(|input| input.time);
-    let (key, since, opened) =
-        ui.data(|data| data.get_temp::<(K, f64, bool)>(held)).filter(|(key, ..)| key == over).unwrap_or_else(|| (over.clone(), now, false));
-    let open = !opened && now - since >= OPEN_AFTER;
-    ui.data_mut(|data| data.insert_temp(held, (key.clone(), since, opened || open)));
-    if !opened && !open {
-        ui.ctx().request_repaint();
-    }
-    open.then_some(key)
 }
 
 /// The bin event a reorder of the table or the grid means. A move into another bin, or out to the shown bin, is
