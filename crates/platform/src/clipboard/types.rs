@@ -37,6 +37,155 @@ pub const BITMAP: &str = "image/*";
 /// the straight RGBA8 pixels. The form an `RGBA8` flavour carries.
 pub const RGBA8: &str = "image/x-rgba8";
 
+/// A clipboard format an app or the suite owns (WordCraft's fragment, an app's private flavour, [`CRAFT_OBJECTS`]),
+/// under each platform's name for it. Wayland and X11 name it by `mime`.
+///
+/// Apps declare their formats once at startup ([`register`](Self::register), or [`flavor`](Self::flavor) at the first
+/// copy); every read and write then goes by `mime` through the usual calls (`write`, `read`, `try_read_later`, `has`,
+/// `formats`). The registry is process-wide, so every `SystemClipboard`, the one a deferred read opens included, uses
+/// the same names.
+///
+/// Any MIME type this crate does not name itself is an app type, registered or not. An unregistered one goes under
+/// its MIME type on every platform, so it still round-trips between processes that agree on it. App types are written
+/// as given, on every desktop platform, beside the copy's other flavours or alone, and are limited by
+/// [`ClipboardLimits::app_bytes`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ClipFormat {
+    /// The MIME type, such as `application/x-craft-objects-v1`.
+    pub mime: &'static str,
+    /// The macOS pasteboard type, a UTI-style name such as `com.storytold.craft-objects.v1`.
+    pub macos: &'static str,
+    /// The Windows registered clipboard format name, readable to people who list the clipboard's formats, such as
+    /// `WordCraft Fragment`.
+    pub windows: &'static str,
+}
+
+/// The Craft apps' shared format for copied objects. Always registered.
+pub const CRAFT_OBJECTS: ClipFormat =
+    ClipFormat { mime: "application/x-craft-objects-v1", macos: "com.storytold.craft-objects.v1", windows: "Craft Objects v1" };
+
+/// The formats registered with [`ClipFormat::register`], besides [`CRAFT_OBJECTS`].
+static REGISTERED: std::sync::Mutex<Vec<&'static ClipFormat>> = std::sync::Mutex::new(Vec::new());
+
+impl ClipFormat {
+    /// Adds this format to the process-wide registry, so the system clipboard writes and reads it under its native
+    /// names. Registering a format twice does nothing; the first format registered for a MIME type keeps it.
+    pub fn register(&'static self) {
+        if Self::named(self.mime).is_some() {
+            return;
+        }
+        let mut registered = REGISTERED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !registered.iter().any(|format| format.mime.eq_ignore_ascii_case(self.mime)) {
+            registered.push(self);
+        }
+    }
+
+    /// A flavour of `data` in this format, which is registered first ([`register`](Self::register)).
+    pub fn flavor(&'static self, data: Vec<u8>) -> Flavor {
+        self.register();
+        Flavor::new(self.mime, data)
+    }
+
+    /// The registered format whose field `name` (one of the format's three names) equals `wanted`, matched in any
+    /// letter case.
+    fn find(wanted: &str, name: impl Fn(&ClipFormat) -> &'static str) -> Option<&'static ClipFormat> {
+        if name(&CRAFT_OBJECTS).eq_ignore_ascii_case(wanted) {
+            return Some(&CRAFT_OBJECTS);
+        }
+        let registered = REGISTERED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        registered.iter().copied().find(|format| name(format).eq_ignore_ascii_case(wanted))
+    }
+
+    /// The registered format of the MIME type `mime`.
+    pub(crate) fn named(mime: &str) -> Option<&'static ClipFormat> {
+        Self::find(mime, |format| format.mime)
+    }
+
+    /// The registered format whose macOS pasteboard type is `name`.
+    #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32"), any(target_os = "macos", test)))]
+    pub(crate) fn of_macos(name: &str) -> Option<&'static ClipFormat> {
+        Self::find(name, |format| format.macos)
+    }
+
+    /// The registered format whose Windows clipboard format name is `name`.
+    #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32"), any(windows, test)))]
+    pub(crate) fn of_windows(name: &str) -> Option<&'static ClipFormat> {
+        Self::find(name, |format| format.windows)
+    }
+}
+
+/// The types this crate names itself, and the names platforms give them or its own markers, none of which is an app
+/// type.
+const NOT_APP_TYPES: [&str; 44] = [
+    TEXT,
+    HTML,
+    RTF,
+    MATHML,
+    PNG,
+    SVG,
+    PDF,
+    EMF,
+    EPS,
+    URI_LIST,
+    GNOME_COPIED_FILES,
+    PORTAL_FILE_TRANSFER,
+    BITMAP,
+    RGBA8,
+    // Plain text, HTML, RTF and bitmaps as Wayland and X11 offer them.
+    "text/plain;charset=utf-8",
+    "UTF8_STRING",
+    "STRING",
+    "TEXT",
+    "text/html;charset=utf-8",
+    "application/rtf",
+    "text/richtext",
+    "image/bmp",
+    "image/x-bmp",
+    // Windows registered formats.
+    "HTML Format",
+    "Rich Text Format",
+    "PNG",
+    "Portable Document Format",
+    "Encapsulated PostScript",
+    "MathML",
+    "MathML Presentation",
+    // macOS pasteboard types.
+    "public.utf8-plain-text",
+    "public.html",
+    "public.rtf",
+    "public.png",
+    "public.tiff",
+    "public.svg-image",
+    "com.adobe.pdf",
+    "Apple PDF pasteboard type",
+    "com.adobe.encapsulated-postscript",
+    "public.mathml.presentation",
+    "public.mathml",
+    "public.file-url",
+    // The owner markers: the Wayland MIME type and the Windows registered format.
+    "application/x-craft-clipboard-owner",
+    "Craft Clipboard Owner",
+];
+
+/// The longest app type: a Windows registered clipboard format name has at most 255 characters.
+const MAX_APP_TYPE: usize = 255;
+
+/// Whether `mime` is an app type ([`ClipFormat`]): a name no platform's own formats or this crate's types use, not
+/// empty, at most 255 bytes and without control characters.
+pub(crate) fn is_app_type(mime: &str) -> bool {
+    !mime.is_empty()
+        && mime.len() <= MAX_APP_TYPE
+        && !mime.chars().any(char::is_control)
+        && !NOT_APP_TYPES.iter().any(|name| name.eq_ignore_ascii_case(mime))
+}
+
+/// The name an app type goes under where the platform's name comes from `name`: the registered format's, else the
+/// MIME type itself.
+#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32"), any(windows, target_os = "macos", test)))]
+pub(crate) fn app_type_name<'a>(mime: &'a str, name: impl Fn(&ClipFormat) -> &'static str) -> &'a str {
+    ClipFormat::named(mime).map_or(mime, |format| name(format))
+}
+
 /// One representation of the clipboard's contents: its MIME type and bytes. A copy offers
 /// several, best first (VectorCraft: SVG, PDF, PNG, then text).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,11 +266,16 @@ pub struct ClipboardLimits {
     pub text_bytes: u64,
     /// Paths in one list of copied files: 10,000. A longer list reads as too large.
     pub files: usize,
+    /// Bytes of one flavour of an app type ([`ClipFormat`]): 128 MiB, room for a 64 MiB fragment with its encoding
+    /// overhead. A write with a larger app flavour fails with [`ClipboardError::TooLarge`] before anything is written,
+    /// so no reader meets it.
+    pub app_bytes: u64,
 }
 
 impl ClipboardLimits {
-    /// The limits used when none are set: 1 GiB of image data, 128 MiB of text, 10,000 files.
-    pub const DEFAULT: ClipboardLimits = ClipboardLimits { image_bytes: 4 * 16384 * 16384, text_bytes: 128 << 20, files: 10_000 };
+    /// The limits used when none are set: 1 GiB of image data, 128 MiB of text, 10,000 files, 128 MiB of an app type.
+    pub const DEFAULT: ClipboardLimits =
+        ClipboardLimits { image_bytes: 4 * 16384 * 16384, text_bytes: 128 << 20, files: 10_000, app_bytes: 128 << 20 };
 }
 
 impl Default for ClipboardLimits {

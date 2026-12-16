@@ -21,6 +21,17 @@
 //! `text/plain` and `text/plain;charset=utf-8`). A bitmap given as pixels only is offered as PNG
 //! on Windows, Wayland and X11 (encoded here) and as TIFF on macOS. Reading another program's RTF, SVG and PDF works
 //! on all four.
+//!
+//! App types ([`ClipFormat`](crate::clipboard::ClipFormat): any MIME type this crate doesn't name) are parts like the
+//! others, written as given, in the caller's order, and alone too: a copy of app types only is a whole write. Each
+//! goes under one name, the same for a write and a read:
+//!
+//! - macOS: the registered format's pasteboard type (`ClipFormat::macos`, a UTI-style name), else the MIME type.
+//! - Windows: the registered format's clipboard format name (`ClipFormat::windows`), else the MIME type. A read may
+//!   get a few zero bytes past the bytes written, where Windows rounds up the block.
+//! - Wayland and X11: the MIME type, served by the native X11 owner as a target.
+//!
+//! `formats` lists a registered format's native name and its MIME type.
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -51,7 +62,7 @@ use std::path::PathBuf;
 use super::backend::{Decode, system_error};
 use super::convert::{parse_uri_list, rgba8_image};
 use super::facade::image_signature;
-use super::types::{ClipboardError, ClipboardImage, EMF, EPS, Flavor, HTML, MATHML, PDF, PNG, RGBA8, RTF, SVG, TEXT, URI_LIST};
+use super::types::{ClipboardError, ClipboardImage, EMF, EPS, Flavor, HTML, MATHML, PDF, PNG, RGBA8, RTF, SVG, TEXT, URI_LIST, is_app_type};
 
 #[cfg(target_os = "linux")]
 pub(super) type WaylandClient = std::sync::Arc<craft_wayland::clipboard::WaylandClipboard>;
@@ -119,7 +130,7 @@ const BYTE_TYPES: [&str; 7] = [TEXT, HTML, RTF, MATHML, SVG, PDF, EMF];
 
 /// What one part of a write holds.
 enum Content<'a> {
-    /// The bytes of one of [`BYTE_TYPES`], as the caller gave them.
+    /// The bytes of one of [`BYTE_TYPES`] or of an app type, as the caller gave them.
     Bytes { mime: &'a str, data: &'a [u8] },
     /// The bitmap.
     Picture(Picture<'a>),
@@ -160,8 +171,8 @@ struct Part<'a> {
     content: Content<'a>,
 }
 
-/// What a write puts on the clipboard: a part for the first flavour of each type the platforms carry, in the caller's
-/// order (the first is the one the caller prefers). The bitmap is one part, made of the first PNG and the first
+/// What a write puts on the clipboard: a part for the first flavour of each type the platforms carry (app types
+/// among them, matched in any letter case), in the caller's order (the first is the one the caller prefers). The bitmap is one part, made of the first PNG and the first
 /// pixels (an [`RGBA8`] flavour, or a PNG the app's decoder reads), at the place of the first of the two; each
 /// platform format made from it counts as written from the flavour of its own source. Only
 /// `file:` URIs of existing files become files; a list that names none is left out, as is a flavour of any other type or with no bytes
@@ -181,7 +192,9 @@ impl<'a> Plan<'a> {
         let mut parts: Vec<Part<'a>> = Vec::new();
         for (index, flavor) in offered() {
             let mime = &*flavor.mime;
-            if BYTE_TYPES.contains(&mime) && !parts.iter().any(|part| matches!(part.content, Content::Bytes { mime: held, .. } if held == mime)) {
+            if (BYTE_TYPES.contains(&mime) || is_app_type(mime))
+                && !parts.iter().any(|part| matches!(part.content, Content::Bytes { mime: held, .. } if held.eq_ignore_ascii_case(mime)))
+            {
                 parts.push(Part { index, content: Content::Bytes { mime, data: &flavor.data } });
             }
         }
@@ -394,6 +407,15 @@ pub(super) fn read_encoded(offer: &mut Offer, mime: &str, limit: u64, offered: &
     platform::encoded(&mut offer.state, mime, limit, offered)
 }
 
+/// The clipboard's bytes of the app type `mime`, as the clipboard holds them under the platform's name for it, at most
+/// `limit` of them. `None` for any other type.
+pub(super) fn read_app(offer: &mut Offer, mime: &str, limit: u64, offered: &mut Option<Offered>) -> Result<Option<Vec<u8>>, ClipboardError> {
+    if !is_app_type(mime) {
+        return Ok(None);
+    }
+    platform::app(&mut offer.state, mime, limit, offered)
+}
+
 /// The clipboard's text, at most `limit` bytes of UTF-8, read in one opening of the clipboard with the size of its
 /// block checked before the copy (Windows). `None` where arboard reads the text.
 pub(super) fn read_text(offer: &mut Offer, limit: u64) -> Option<Result<Option<String>, ClipboardError>> {
@@ -580,7 +602,7 @@ pub(super) fn has(offer: &mut Offer, mimes: &[&str]) -> bool {
     })
 }
 
-/// Whether the offer holds `mime`. [`RTF`], [`SVG`], [`PDF`] and [`PNG`] on Windows and macOS, are looked up by the one format [`read_rtf`] or [`read_encoded`] reads, so a bitmap in another format does not count as PNG, and a
+/// Whether the offer holds `mime`. [`RTF`], [`SVG`], [`PDF`], [`PNG`] and app types on Windows and macOS, are looked up by the one format [`read_rtf`], [`read_encoded`] or [`read_app`] reads, so a bitmap in another format does not count as PNG, and a
 /// format past the fixed count [`formats`] lists is still found. Any other type is looked up in [`formats`], which
 /// is asked once and kept in `offered` for the next lookup.
 pub(super) fn holds(offer: &mut Offer, mime: &str, offered: &mut Option<Offered>) -> bool {

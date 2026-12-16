@@ -17,7 +17,7 @@ use super::offer;
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 use super::reopen::{Asker, Reopen};
 #[cfg(any(test, all(feature = "clipboard-system", not(target_arch = "wasm32"))))]
-use super::types::{BITMAP, EMF, EPS, PDF, PNG, RGBA8, RTF, SVG, URI_LIST};
+use super::types::{BITMAP, EMF, EPS, PDF, PNG, RGBA8, RTF, SVG, URI_LIST, is_app_type};
 use super::types::{ClipboardError, ClipboardImage, Flavor};
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 use super::types::{ClipboardLimits, HTML, TEXT};
@@ -41,10 +41,11 @@ pub struct FlavorWithText {
 pub type TryLaterReadWithText = Box<dyn FnOnce() -> Result<Option<FlavorWithText>, ClipboardError> + Send>;
 
 /// [`ClipboardBackend::try_read_later`] for a backend whose bitmap read is slow (a full decode and an RGBA copy), and
-/// whose RTF, SVG, PDF, PNG, EMF and EPS reads wait for the source to send every byte.
-/// URI-list reads on Linux and the BSDs are deferred the same way.
+/// whose RTF, SVG, PDF, PNG, EMF, EPS and app type ([`ClipFormat`](crate::clipboard::ClipFormat)) reads wait for the
+/// source to send every byte. URI-list reads on Linux and the BSDs are deferred the same way.
 ///
-/// The formats before the first bitmap or encoded type (RTF, SVG, PDF, PNG, EMF or EPS) in `mimes` are read now. When `holds` says the clipboard has
+/// The formats before the first bitmap or encoded type (RTF, SVG, PDF, PNG, EMF, EPS or an app type) in `mimes` are
+/// read now. When `holds` says the clipboard has
 /// that type, the returned closure opens a backend with `fresh` and reads `mimes` from that type on, so the transfer
 /// runs on the thread that calls the closure, and returns that read's error. An encoded type the clipboard does not
 /// have is skipped. A bitmap it does not have is still read now, as [`ClipboardBackend::read`] does, and the formats
@@ -62,7 +63,9 @@ pub(crate) fn read_later_deferring_bitmaps<B: ClipboardBackend + 'static>(
     loop {
         let rest = &mimes[start..];
         let Some(at) = rest.iter().position(|&mime| {
-            matches!(mime, BITMAP | RGBA8 | RTF | SVG | PDF | PNG | EMF | EPS) || (cfg!(all(unix, not(target_os = "macos"))) && mime == URI_LIST)
+            matches!(mime, BITMAP | RGBA8 | RTF | SVG | PDF | PNG | EMF | EPS)
+                || (cfg!(all(unix, not(target_os = "macos"))) && mime == URI_LIST)
+                || is_app_type(mime)
         }) else {
             return Ok(read_now(backend.read(rest, limit)?));
         };
@@ -529,6 +532,10 @@ impl ClipboardBackend for SystemClipboard {
                         }
                         files.map(|files| Flavor::new(URI_LIST, uri_list(&files, cfg!(windows)).into_bytes()))
                     }
+                    // An app's own type, as given, under the name the platform gives it.
+                    app if is_app_type(app) => {
+                        offer::read_app(&mut self.offer, app, limit, &mut offered)?.map(|data| Flavor::new(app.to_owned(), data))
+                    }
                     _ => None,
                 };
                 if let Some(flavor) = found {
@@ -582,8 +589,8 @@ impl ClipboardBackend for SystemClipboard {
         offer::has(&mut self.offer, mimes)
     }
 
-    // arboard's get_image decodes the whole bitmap and copies it, and an RTF, SVG, PDF or PNG read waits for the source
-    // to send all of its bytes, so these are read in the closure. The check opens the handle first, as `read_image` does, so a missing backend answers Unavailable and sets
+    // arboard's get_image decodes the whole bitmap and copies it, and an RTF, SVG, PDF, PNG or app type read waits for
+    // the source to send all of its bytes, so these are read in the closure. The check opens the handle first, as `read_image` does, so a missing backend answers Unavailable and sets
     // `unreadable`. When the offer lists no bitmap, the bitmap is still tried now, as `read` does, so a bitmap that
     // arboard decodes but the offer misses still pastes, and an empty clipboard gives no closure.
     fn try_read_later(&mut self, mimes: &[&str], limit: u64) -> Result<Option<TryLaterRead>, ClipboardError> {

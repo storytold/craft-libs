@@ -123,11 +123,12 @@ fn a_file_list_is_written_as_files() {
 }
 
 // A write keeps every flavour the platforms carry, in the caller's order, whichever comes first: text and a bitmap
-// both stay, as do the SVG and PDF beside them. Only the first flavour of each type is taken, and a type no platform
-// carries, an app's own among them, is left out without stopping the write.
+// both stay, as do the SVG and PDF beside them and an app's own type. Only the first flavour of each type is taken (an
+// app type's in any letter case), and a type the crate only reads (EPS) is left out without stopping the write. App
+// types alone are a whole write.
 #[test]
 fn every_flavour_is_kept_in_the_callers_order() {
-    use crate::clipboard::types::{EMF, PDF, PNG, SVG, TEXT};
+    use crate::clipboard::types::{EMF, EPS, PDF, PNG, SVG, TEXT};
 
     let svg = Flavor::new(SVG, b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec());
     let pdf = Flavor::new(PDF, b"%PDF-1.7\n".to_vec());
@@ -143,9 +144,20 @@ fn every_flavour_is_kept_in_the_callers_order() {
     assert_eq!(plan.written(0).image_signature, Some(super::image_signature(image.width, image.height, &image.rgba)));
     assert!(matches!(&plan.parts[2].content, Content::Bytes { data, .. } if *data == svg.data.as_slice()));
 
-    let flavors = [Flavor::new("application/x-app-fragment", b"{}".to_vec()), Flavor::new(EMF, b"emf".to_vec()), Flavor::text("x")];
-    assert_eq!(parts(&Plan::new(&flavors, None)), [(1, EMF), (2, TEXT)]);
-    let flavors = [Flavor::new("application/x-app-fragment", b"{}".to_vec())];
+    const FRAGMENT: &str = "application/x-app-fragment";
+    let flavors = [
+        Flavor::new(FRAGMENT, b"{}".to_vec()),
+        Flavor::new(EPS, b"%!PS".to_vec()),
+        Flavor::new(EMF, b"emf".to_vec()),
+        Flavor::text("x"),
+        Flavor::new(FRAGMENT.to_uppercase(), b"second".to_vec()),
+    ];
+    let plan = Plan::new(&flavors, None);
+    assert_eq!(parts(&plan), [(0, FRAGMENT), (2, EMF), (3, TEXT)]);
+    assert!(matches!(&plan.parts[0].content, Content::Bytes { data, .. } if *data == b"{}"));
+    let flavors = [Flavor::new(FRAGMENT, b"{}".to_vec())];
+    assert_eq!(parts(&Plan::new(&flavors, None)), [(0, FRAGMENT)]);
+    let flavors = [Flavor::new(EPS, b"%!PS".to_vec())];
     assert!(Plan::new(&flavors, None).parts.is_empty());
 }
 
@@ -593,8 +605,9 @@ fn a_unix_copy_offers_every_part() {
     let file = dir.path().join("a b.txt");
     std::fs::write(&file, "x").unwrap();
     let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec();
+    const FRAGMENT: &str = "application/x-app-fragment";
     let flavors = [
-        Flavor::new("application/x-app-fragment", b"{}".to_vec()),
+        Flavor::new(FRAGMENT, b"{}".to_vec()),
         Flavor::text("<svg/>"),
         Flavor::new(HTML, b"<b>x</b>".to_vec()),
         Flavor::new(RTF, b"{\\rtf1 x}".to_vec()),
@@ -608,31 +621,42 @@ fn a_unix_copy_offers_every_part() {
     let served = |offer: &[(&str, Vec<u8>)], name: &str| offer.iter().find(|&&(held, _)| held == name).map(|(_, data)| data.clone());
     let plain = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", "TEXT"];
     // X11 does not serve the UTF-8 text under the Latin-1 names `STRING` and `TEXT`.
-    let x11: Vec<&str> = plain[..3].iter().copied().chain([HTML, RTF, MATHML, PNG, SVG, PDF, URI_LIST]).collect();
+    let x11: Vec<&str> = [FRAGMENT].into_iter().chain(plain[..3].iter().copied()).chain([HTML, RTF, MATHML, PNG, SVG, PDF, URI_LIST]).collect();
 
     let (first, offer) = wayland_offer(&plan, b"owner").unwrap().expect("a Wayland offer");
-    assert_eq!(first, 1);
-    let wayland: Vec<&str> =
-        plain.into_iter().chain(x11[3..].iter().copied()).chain([GNOME_COPIED_FILES, "application/x-craft-clipboard-owner"]).collect();
+    assert_eq!(first, 0);
+    let wayland: Vec<&str> = [FRAGMENT]
+        .into_iter()
+        .chain(plain)
+        .chain(x11[4..].iter().copied())
+        .chain([GNOME_COPIED_FILES, "application/x-craft-clipboard-owner"])
+        .collect();
     assert_eq!(names(&offer), wayland);
     for name in plain {
         assert_eq!(served(&offer, name).as_deref(), Some(&b"<svg/>"[..]), "{name}");
     }
     assert_eq!(served(&offer, SVG), Some(svg.clone()));
+    assert_eq!(served(&offer, FRAGMENT).as_deref(), Some(&b"{}"[..]));
     assert_eq!(served(&offer, PNG).and_then(|png| decode(&png)), Some(pixels()));
 
     let (first, offer, files) = x11_offer(&plan).unwrap();
-    assert_eq!(first, 1);
+    assert_eq!(first, 0);
+    assert_eq!(served(&offer, FRAGMENT).as_deref(), Some(&b"{}"[..]));
     assert_eq!(names(&offer), x11);
     assert_eq!(served(&offer, SVG), Some(svg));
     assert_eq!(files, Some(vec![file.canonicalize().unwrap()]));
 
-    // Without text, a copy that holds a bitmap offers no plain text, and one holding only types no platform carries
-    // offers nothing.
+    // Without text, a copy that holds a bitmap offers no plain text, and one of app types alone offers them, with no
+    // plain text either; a copy holding only types no platform carries offers nothing.
     let flavors = [Flavor::rgba8(&pixels()), Flavor::new(PDF, b"%PDF".to_vec())];
     let (_, offer) = wayland_offer(&Plan::new(&flavors, None), b"owner").unwrap().expect("a Wayland offer");
     assert_eq!(names(&offer), [PNG, PDF, "application/x-craft-clipboard-owner"]);
-    let flavors = [Flavor::new("application/x-app-fragment", b"{}".to_vec())];
+    let flavors = [Flavor::new(FRAGMENT, b"{}".to_vec())];
+    let (_, offer) = wayland_offer(&Plan::new(&flavors, None), b"owner").unwrap().expect("a Wayland offer");
+    assert_eq!(names(&offer), [FRAGMENT, "application/x-craft-clipboard-owner"]);
+    let (first, offer, _) = x11_offer(&Plan::new(&flavors, None)).unwrap();
+    assert_eq!((first, names(&offer)), (0, vec![FRAGMENT]));
+    let flavors = [Flavor::new(crate::clipboard::types::EPS, b"%!PS".to_vec())];
     assert!(wayland_offer(&Plan::new(&flavors, None), b"owner").unwrap().is_none());
     assert!(matches!(x11_offer(&Plan::new(&flavors, None)), Err(crate::clipboard::types::ClipboardError::NoFormat)));
 }
@@ -1145,4 +1169,84 @@ fn a_write_reports_its_first_flavour_written() {
 
     assert!(matches!(check_settable(0), Err(ClipboardError::NoFormat)));
     assert!(check_settable(1).is_ok());
+}
+
+/// An app's format with names of its own on macOS and Windows, registered by the tests that use it.
+static TEST_FRAGMENT: crate::clipboard::types::ClipFormat =
+    crate::clipboard::types::ClipFormat { mime: "application/x-test-fragment", macos: "com.example.test-fragment", windows: "Test Fragment" };
+/// An app type nobody registers.
+const PRIVATE: &str = "application/x-test-private";
+
+// A copy of app types alone is a whole write on every platform. A registered format goes under its macOS and
+// Windows names (Craft Objects without being registered), an unregistered one under its MIME type, and both under
+// their MIME types on Wayland and X11; the bytes are the caller's.
+#[test]
+fn app_types_alone_go_under_each_platforms_names() {
+    use super::pasteboard::{Item, plan_items};
+    use super::win_formats::{Format, plan_formats};
+    use crate::clipboard::types::CRAFT_OBJECTS;
+
+    let flavors = [TEST_FRAGMENT.flavor(b"f".to_vec()), Flavor::new(PRIVATE, b"p".to_vec()), Flavor::new(CRAFT_OBJECTS.mime, b"o".to_vec())];
+    let plan = Plan::new(&flavors, None);
+
+    let macos: Vec<(usize, &str, Item<'_>)> = plan_items(&plan);
+    let data = |bytes: &'static [u8]| Item::Data(std::borrow::Cow::Borrowed(bytes));
+    assert_eq!(macos, [(0, "com.example.test-fragment", data(b"f")), (1, PRIVATE, data(b"p")), (2, "com.storytold.craft-objects.v1", data(b"o"))]);
+
+    let windows: Vec<(usize, Format<'_>, Vec<u8>)> =
+        plan_formats(&plan).into_iter().map(|(index, format, bytes)| (index, format, bytes.into_owned())).collect();
+    assert_eq!(
+        windows,
+        [
+            (0, Format::Registered("Test Fragment"), b"f".to_vec()),
+            (1, Format::Registered(PRIVATE), b"p".to_vec()),
+            (2, Format::Registered("Craft Objects v1"), b"o".to_vec()),
+        ]
+    );
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use super::unix::{wayland_offer, x11_offer};
+        let unix = [(TEST_FRAGMENT.mime, b"f".to_vec()), (PRIVATE, b"p".to_vec()), (CRAFT_OBJECTS.mime, b"o".to_vec())];
+        let (first, offer) = wayland_offer(&plan, b"owner").unwrap().expect("a Wayland offer");
+        assert_eq!((first, &offer[..3]), (0, &unix[..]));
+        assert_eq!(offer.len(), 4, "and the owner marker");
+        let (first, offer, _) = x11_offer(&plan).unwrap();
+        assert_eq!((first, offer), (0, unix.to_vec()));
+    }
+}
+
+// `formats` lists a registered format's macOS type or Windows name as its MIME type too; an unregistered app type's
+// name is its MIME type already, so nothing is added for it. A read looks for the type the format goes under.
+#[test]
+fn a_registered_native_name_lists_as_its_mime() {
+    use super::pasteboard::{mime, read_types};
+    use super::win_formats::{app_format, app_mime};
+    use crate::clipboard::types::CRAFT_OBJECTS;
+
+    TEST_FRAGMENT.register();
+    assert_eq!(mime("com.example.test-fragment"), Some(TEST_FRAGMENT.mime));
+    assert_eq!(app_mime("Test Fragment"), Some(TEST_FRAGMENT.mime));
+    assert_eq!(app_mime("Craft Objects v1"), Some(CRAFT_OBJECTS.mime));
+    assert_eq!((mime(PRIVATE), app_mime(PRIVATE)), (None, None));
+    assert_eq!(read_types(TEST_FRAGMENT.mime), ["com.example.test-fragment"]);
+    assert_eq!((read_types(PRIVATE), app_format(PRIVATE)), (vec![PRIVATE], PRIVATE));
+}
+
+// On Linux and the BSDs an app type is on offer under its MIME type in any letter case, and a registered one past the
+// types a Wayland offer keeps is still found.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn an_app_type_is_found_on_offer_by_its_mime() {
+    use super::unix::{limit_types, offered_has};
+
+    TEST_FRAGMENT.register();
+    assert!(offered_has(&["Application/X-Test-Private".to_owned()], PRIVATE, false));
+    assert!(!offered_has(&["text/plain".to_owned()], PRIVATE, false));
+    let mut long: Vec<String> = (0..200).map(|i| format!("application/x-type-{i}")).collect();
+    long[150] = TEST_FRAGMENT.mime.to_owned();
+    long[160] = PRIVATE.to_owned();
+    let kept = limit_types(long);
+    assert!(offered_has(&kept, TEST_FRAGMENT.mime, false));
+    assert!(!offered_has(&kept, PRIVATE, false), "an unregistered type past the cap is not kept");
 }

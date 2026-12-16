@@ -4,7 +4,7 @@ use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 
 use super::backend::{ClipboardBackend, LaterRead, TryLaterRead, TryLaterReadWithText, Written};
-use super::types::{ClipboardError, ClipboardImage, ClipboardLimits, Flavor, SVG, TEXT};
+use super::types::{ClipboardError, ClipboardImage, ClipboardLimits, Flavor, SVG, TEXT, is_app_type};
 
 /// The app's clipboard: one per window, on the UI thread.
 ///
@@ -81,6 +81,11 @@ impl Clipboard {
         if self.synthetic {
             return Ok(Written::Fenced);
         }
+        // An app flavour over its limit would be refused by every reader of this crate, so nothing is written.
+        let app_bytes = self.limits.app_bytes;
+        if flavors.iter().any(|flavor| is_app_type(&flavor.mime) && flavor.data.len() as u64 > app_bytes) {
+            return Err(ClipboardError::TooLarge { limit: app_bytes });
+        }
         let wrote = self.backend.write(flavors)?;
         self.ours = self.backend.written_image_signature().map(Ours::Image).or_else(|| match image {
             Some(image) => Some(Ours::Image(image_signature(image.width, image.height, &image.rgba))),
@@ -95,8 +100,10 @@ impl Clipboard {
         Ok(self.read(&[TEXT])?.and_then(|flavor| String::from_utf8(flavor.data).ok()))
     }
 
-    /// The first of `mimes` the clipboard holds, within [`ClipboardLimits::text_bytes`] for text
-    /// types and [`ClipboardLimits::image_bytes`] for the rest.
+    /// The first of `mimes` the clipboard holds, within [`ClipboardLimits::app_bytes`] for app types
+    /// ([`ClipFormat`](crate::clipboard::ClipFormat)), [`ClipboardLimits::text_bytes`] for text types and
+    /// [`ClipboardLimits::image_bytes`] for the rest. The backend reads under the largest limit of `mimes`, and the
+    /// flavour it answers is checked against its own.
     ///
     /// Runs synchronously on the calling thread. Prefer [`try_read_later`](Self::try_read_later)
     /// on the UI thread for large or encoded formats. With `SystemClipboard` on X11, RTF, encoded
@@ -108,7 +115,7 @@ impl Clipboard {
     /// made after a file list arrives.
     pub fn read(&mut self, mimes: &[&str]) -> Result<Option<Flavor>, ClipboardError> {
         let Some(flavor) = self.backend.read(mimes, read_limit(&self.limits, mimes))? else { return Ok(None) };
-        let cap = read_limit(&self.limits, &[&*flavor.mime]);
+        let cap = limit_for(&self.limits, &flavor.mime);
         if flavor.data.len() as u64 > cap {
             return Err(ClipboardError::TooLarge { limit: cap });
         }
@@ -120,7 +127,7 @@ impl Clipboard {
     pub fn read_later(&mut self, mimes: &[&str]) -> Result<Option<LaterRead>, ClipboardError> {
         let Some(make) = self.backend.read_later(mimes, read_limit(&self.limits, mimes))? else { return Ok(None) };
         let limits = self.limits;
-        Ok(Some(Box::new(move || make().filter(|flavor| flavor.data.len() as u64 <= read_limit(&limits, &[&*flavor.mime])))))
+        Ok(Some(Box::new(move || make().filter(|flavor| flavor.data.len() as u64 <= limit_for(&limits, &flavor.mime)))))
     }
 
     /// As [`read_later`](Self::read_later), but the closure returns the read's error (a busy clipboard, an OS
@@ -132,7 +139,7 @@ impl Clipboard {
         let limits = self.limits;
         Ok(Some(Box::new(move || {
             let Some(flavor) = make()? else { return Ok(None) };
-            let cap = read_limit(&limits, &[&*flavor.mime]);
+            let cap = limit_for(&limits, &flavor.mime);
             if flavor.data.len() as u64 > cap {
                 return Err(ClipboardError::TooLarge { limit: cap });
             }
@@ -147,7 +154,7 @@ impl Clipboard {
         let Some(make) = self.backend.try_read_later_with_text(mimes, read_limit(&limits, mimes), limits.text_bytes)? else { return Ok(None) };
         Ok(Some(Box::new(move || {
             let Some(mut read) = make()? else { return Ok(None) };
-            let cap = read_limit(&limits, &[&*read.flavor.mime]);
+            let cap = limit_for(&limits, &read.flavor.mime);
             if read.flavor.data.len() as u64 > cap {
                 return Err(ClipboardError::TooLarge { limit: cap });
             }
@@ -227,7 +234,7 @@ impl Clipboard {
             }
             Some(Ours::Flavor { mime, hash }) => {
                 let (mime, hash) = (mime.clone(), *hash);
-                let limit = if is_text(&mime) { self.limits.text_bytes } else { self.limits.image_bytes };
+                let limit = limit_for(&self.limits, &mime);
                 matches!(self.backend.read(&[mime.as_str()], limit), Ok(Some(flavor)) if hash_bytes(&flavor.data) == hash)
             }
         }
@@ -276,9 +283,21 @@ pub(super) fn is_text(mime: &str) -> bool {
     mime.starts_with("text/") || mime == SVG
 }
 
-/// The byte limit a read of `mimes` runs under: text's when every type is text, else the image limit.
+/// The byte limit of one flavour of `mime`: [`ClipboardLimits::app_bytes`] for an app type, text's for a text type
+/// ([`is_text`]) and the image limit for the rest.
+fn limit_for(limits: &ClipboardLimits, mime: &str) -> u64 {
+    if is_app_type(mime) {
+        limits.app_bytes
+    } else if is_text(mime) {
+        limits.text_bytes
+    } else {
+        limits.image_bytes
+    }
+}
+
+/// The byte limit a read of `mimes` runs under: the largest of their limits ([`limit_for`]).
 fn read_limit(limits: &ClipboardLimits, mimes: &[&str]) -> u64 {
-    if mimes.iter().all(|mime| is_text(mime)) { limits.text_bytes } else { limits.image_bytes }
+    mimes.iter().map(|mime| limit_for(limits, mime)).max().unwrap_or(limits.text_bytes)
 }
 
 pub(super) fn hash_bytes(bytes: &[u8]) -> u64 {

@@ -25,8 +25,8 @@ use crate::clipboard::convert::{FILE_LIST_BYTES, uri_list};
 use crate::clipboard::facade::hash_bytes;
 use crate::clipboard::reopen::{Asker, Reopen};
 use crate::clipboard::types::{
-    BITMAP, ClipboardError, ClipboardImage, EMF, EPS, GNOME_COPIED_FILES, HTML, MATHML, PDF, PNG, PORTAL_FILE_TRANSFER, RGBA8, RTF, SVG, TEXT,
-    URI_LIST,
+    BITMAP, ClipFormat, ClipboardError, ClipboardImage, EMF, EPS, GNOME_COPIED_FILES, HTML, MATHML, PDF, PNG, PORTAL_FILE_TRANSFER, RGBA8, RTF, SVG,
+    TEXT, URI_LIST, is_app_type,
 };
 
 /// The Wayland text type the copy's text goes under.
@@ -334,7 +334,8 @@ pub(super) fn offered_has(offered: &[String], mime: &str, data_device: bool) -> 
         BITMAP | RGBA8 | PNG => any(&[PNG]),
         // GNOME Files' own list and Flatpak FileTransfer portal keys read as copied files too.
         URI_LIST => any(&[URI_LIST, GNOME_COPIED_FILES, PORTAL_FILE_TRANSFER]),
-        _ => false,
+        // An app type goes under its MIME type.
+        mime => is_app_type(mime) && any(&[mime]),
     }
 }
 
@@ -456,14 +457,16 @@ fn wayland_types(state: &mut State) -> Option<Vec<String>> {
 }
 
 /// The first [`MAX_TYPES`] of a Wayland offer's `types`, followed by the file-list and owner
-/// types ([`URI_LIST`], [`GNOME_COPIED_FILES`], [`PORTAL_FILE_TRANSFER`], [`OWNER_MIME`], in any
-/// letter case) the offer lists after them, deduplicated case-insensitively.
+/// types ([`URI_LIST`], [`GNOME_COPIED_FILES`], [`PORTAL_FILE_TRANSFER`], [`OWNER_MIME`]) and the
+/// registered app types ([`ClipFormat::register`]), in any letter case, that the offer lists after
+/// them, deduplicated case-insensitively and at most [`MAX_TYPES`] of them.
 pub(super) fn limit_types(mut types: Vec<String>) -> Vec<String> {
     let mut later: Vec<String> = Vec::new();
     for name in types.iter().skip(MAX_TYPES) {
-        if RESERVED_MIMES.iter().any(|mime| name.eq_ignore_ascii_case(mime)) && !later.iter().any(|seen| seen.eq_ignore_ascii_case(name)) {
+        let kept = RESERVED_MIMES.iter().any(|mime| name.eq_ignore_ascii_case(mime)) || ClipFormat::named(name).is_some();
+        if kept && !later.iter().any(|seen| seen.eq_ignore_ascii_case(name)) {
             later.push(name.clone());
-            if later.len() == RESERVED_MIMES.len() {
+            if later.len() == MAX_TYPES {
                 break;
             }
         }
@@ -511,12 +514,13 @@ fn encode_png(pixels: &ClipboardImage) -> Result<Vec<u8>, ClipboardError> {
 /// A Wayland offer's MIME types, or an X11 offer's targets, with their bytes, in the order offered.
 pub(super) type UnixOffer<'a> = Vec<(&'a str, Vec<u8>)>;
 
-/// The MIME type (X11 target) the bytes of `mime`, one of the write's byte types, go under on Wayland and X11. Text
-/// goes under every plain-text name ([`TEXT_ALIASES`], on X11 [`X11_TEXT_ALIASES`]), this one first.
+/// The MIME type (X11 target) the bytes of `mime`, one of the write's byte types or an app type, go under on Wayland
+/// and X11. Text goes under every plain-text name ([`TEXT_ALIASES`], on X11 [`X11_TEXT_ALIASES`]), this one first.
 fn unix_name(mime: &str) -> Option<&str> {
     match mime {
         TEXT => Some(UTF8_TEXT),
         HTML | RTF | MATHML | SVG | PDF => Some(mime),
+        mime if is_app_type(mime) => Some(mime),
         _ => None,
     }
 }
@@ -883,6 +887,11 @@ pub(super) fn file_list(state: &mut State, mime: &str, limit: u64) -> Result<Opt
 /// target name; a copy from this process there holds its writer's targets.
 pub(super) fn encoded(state: &mut State, mime: &str, limit: u64, offered: &mut Option<Offered>) -> Result<Option<Vec<u8>>, ClipboardError> {
     read_offered(state, offered, limit, |formats| offered_name(formats, mime).map(str::to_owned))
+}
+
+/// The bytes of the app type `mime`, read by the name the source offers it under, as [`encoded`] reads a type.
+pub(super) fn app(state: &mut State, mime: &str, limit: u64, offered: &mut Option<Offered>) -> Result<Option<Vec<u8>>, ClipboardError> {
+    encoded(state, mime, limit, offered)
 }
 
 fn offered_for(state: &mut State, asker: Asker) -> Offered {

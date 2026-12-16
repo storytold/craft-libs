@@ -16,10 +16,10 @@ use std::path::PathBuf;
 
 use clipboard_win::{Clipboard, EnumFormats, formats as cf, raw};
 
-use super::win_formats::{self, Format, HTML_FORMAT, MATHML_FORMATS, PDF_FORMATS, PNG_FORMAT, RTF_FORMAT, SVG_FORMAT};
+use super::win_formats::{self, Format, HTML_FORMAT, MATHML_FORMATS, PDF_FORMATS, PNG_FORMAT, RTF_FORMAT, SVG_FORMAT, app_format, app_mime};
 use super::{MAX_FILE_LIST_BYTES, Plan, drop_files_within, read_enhmetafile_with, read_padded, read_stable, utf16_prefix, utf16_text};
 use crate::clipboard::dib::{Copied, Decoded, png_image, read_dibs, read_result};
-use crate::clipboard::types::{ClipboardError, ClipboardImage, EMF, EPS, HTML, MATHML, PDF, PNG, RTF, SVG, TEXT, URI_LIST};
+use crate::clipboard::types::{ClipboardError, ClipboardImage, EMF, EPS, HTML, MATHML, PDF, PNG, RTF, SVG, TEXT, URI_LIST, is_app_type};
 
 /// The registered format the owner marker goes under.
 const OWNER_FORMAT: &str = "Craft Clipboard Owner";
@@ -158,6 +158,12 @@ pub(super) fn encoded(_state: &mut State, mime: &str, limit: u64, _offered: &mut
         _ => return Ok(None),
     };
     read_padded(mime, limit, |padded| read_registered(name, padded))
+}
+
+/// The bytes of the app type `mime` under its registered format ([`app_format`]), at most `limit` of them, as the
+/// block holds them.
+pub(super) fn app(_state: &mut State, mime: &str, limit: u64, _offered: &mut Option<super::Offered>) -> Result<Option<Vec<u8>>, ClipboardError> {
+    read_registered(app_format(mime), limit)
 }
 
 /// Reads PNG, then `CF_DIBV5` and `CF_DIB`, with at most `limit` bytes of RGBA pixels.
@@ -331,7 +337,7 @@ fn mime(format: u32, name: Option<&str>) -> Option<&'static str> {
             SVG_FORMAT => Some(SVG),
             RTF_FORMAT => Some(RTF),
             name if MATHML_FORMATS.contains(&name) => Some(MATHML),
-            _ => None,
+            name => app_mime(name),
         },
     }
 }
@@ -364,6 +370,7 @@ pub(super) fn holds_encoded(_state: &mut State, mime: &str) -> Option<bool> {
         EMF => return Some(raw::is_format_avail(cf::CF_ENHMETAFILE)),
         EPS => return Some(EPS_FORMATS.into_iter().any(|name| register(name).is_some_and(raw::is_format_avail))),
         PDF => return Some(PDF_FORMATS.into_iter().any(|name| register(name).is_some_and(raw::is_format_avail))),
+        mime if is_app_type(mime) => app_format(mime),
         _ => return None,
     };
     let Some(format) = register(name) else { return Some(false) };

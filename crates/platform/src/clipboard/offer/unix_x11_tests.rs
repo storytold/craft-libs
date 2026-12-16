@@ -1173,7 +1173,24 @@ fn native_x11_formats_and_grab_recovery() {
     assert_eq!(reader.read(&[crate::clipboard::PDF], 100), Ok(None), "a repeated failed target must retain its retry wait");
     conn.send_event(false, window, EventMask::NO_EVENT, ClientMessageEvent::new(32, window, quit, [0; 5])).unwrap().check().unwrap();
     worker.join().unwrap();
+    native_app_type_is_served();
     native_concurrent_publication();
+}
+
+/// A copy of an app type alone is offered by the native owner under its MIME type and read back by another handle,
+/// now and off the calling thread.
+fn native_app_type_is_served() {
+    use crate::clipboard::{CRAFT_OBJECTS, Clipboard, SystemClipboard, Written};
+
+    let mut app = Clipboard::new(SystemClipboard::new());
+    assert_eq!(app.write(&[CRAFT_OBJECTS.flavor(b"objects".to_vec())]), Ok(Written::Written));
+    assert!(app.holds_ours());
+    let mut reader = Clipboard::new(SystemClipboard::new());
+    assert!(reader.formats().iter().any(|mime| mime == CRAFT_OBJECTS.mime));
+    assert!(reader.has(&[CRAFT_OBJECTS.mime]));
+    assert_eq!(reader.read(&[CRAFT_OBJECTS.mime]).unwrap().map(|flavor| flavor.data), Some(b"objects".to_vec()));
+    let make = reader.try_read_later(&[CRAFT_OBJECTS.mime]).unwrap().expect("a deferred read");
+    assert_eq!(std::thread::spawn(make).join().unwrap().unwrap().map(|flavor| flavor.data), Some(b"objects".to_vec()));
 }
 
 fn native_concurrent_publication() {
@@ -1641,7 +1658,7 @@ fn native_in_progress_transfer_survives_new_copy() {
 fn native_write_limits() -> crate::clipboard::Clipboard {
     use crate::clipboard::{Clipboard, ClipboardImage, ClipboardLimits, Flavor, SystemClipboard, URI_LIST};
     let dir = crate::temp::TempDir::new("craft-x11-content").unwrap();
-    let mut app = Clipboard::new(SystemClipboard::new()).limits(ClipboardLimits { text_bytes: 1, image_bytes: 1, files: 1 });
+    let mut app = Clipboard::new(SystemClipboard::new()).limits(ClipboardLimits { text_bytes: 1, image_bytes: 1, files: 1, app_bytes: 1 });
     assert_eq!(app.write_text("ab").unwrap(), crate::clipboard::Written::Written);
     let unchanged_text = app.holds_ours();
     assert_eq!(app.read_text(), Err(crate::clipboard::ClipboardError::TooLarge { limit: 1 }));

@@ -86,6 +86,11 @@ pub(super) fn rtf(_state: &mut State, limit: u64, _offered: &mut Option<super::O
     read_type(RTF_TYPE, limit)
 }
 
+/// The pasteboard's data of the app type `mime`, under the pasteboard type it goes under, at most `limit` bytes of it.
+pub(super) fn app(state: &mut State, mime: &str, limit: u64, offered: &mut Option<super::Offered>) -> Result<Option<Vec<u8>>, ClipboardError> {
+    encoded(state, mime, limit, offered)
+}
+
 pub(super) fn encoded(_state: &mut State, mime: &str, limit: u64, _offered: &mut Option<super::Offered>) -> Result<Option<Vec<u8>>, ClipboardError> {
     let types = NSPasteboard::generalPasteboard().types();
     let held = |name: &str| types.as_ref().is_some_and(|types| types.iter().any(|offered| offered.to_string() == name));

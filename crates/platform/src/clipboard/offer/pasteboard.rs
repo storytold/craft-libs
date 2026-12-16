@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 
 use super::{Content, Part, Picture, Plan};
-use crate::clipboard::types::{ClipboardImage, EPS, HTML, MATHML, PDF, PNG, RTF, SVG, TEXT, URI_LIST};
+use crate::clipboard::types::{ClipFormat, ClipboardImage, EPS, HTML, MATHML, PDF, PNG, RTF, SVG, TEXT, URI_LIST, app_type_name, is_app_type};
 
 /// RTF's pasteboard type (`NSPasteboardTypeRTF`, whose extern static needs `unsafe` to read,
 /// which this crate forbids). The other standard types are named the same way.
@@ -29,26 +29,29 @@ pub(super) const EPS_TYPE: &str = "com.adobe.encapsulated-postscript";
 /// readers that only know that one.
 pub(super) const MATHML_TYPES: [&str; 2] = ["public.mathml.presentation", "public.mathml"];
 
-/// The pasteboard type the bytes of `mime` ([`SVG`], [`PDF`], [`PNG`], [`EPS`]) go under.
-pub(super) fn pasteboard_type(mime: &str) -> Option<&'static str> {
+/// The pasteboard type the bytes of `mime` ([`SVG`], [`PDF`], [`PNG`], [`EPS`] or an app type) go under. An app type
+/// goes under its registered [`ClipFormat`]'s `macos` type, else its MIME type.
+pub(super) fn pasteboard_type(mime: &str) -> Option<&str> {
     match mime {
         SVG => Some(SVG_TYPE),
         PDF => Some(PDF_TYPE),
         PNG => Some(PNG_TYPE),
         EPS => Some(EPS_TYPE),
+        mime if is_app_type(mime) => Some(app_type_name(mime, |format| format.macos)),
         _ => None,
     }
 }
 
 /// The pasteboard types a read of `mime` takes its bytes from, the first one held first.
-pub(super) fn read_types(mime: &str) -> Vec<&'static str> {
+pub(super) fn read_types(mime: &str) -> Vec<&str> {
     match mime {
         PDF => vec![PDF_TYPE, APPLE_PDF_TYPE],
         mime => pasteboard_type(mime).into_iter().collect(),
     }
 }
 
-/// The MIME type a pasteboard type is read as, for `formats`; `None` for types nothing reads.
+/// The MIME type a pasteboard type is read as, for `formats`; `None` for types nothing reads. A registered app type's
+/// pasteboard type is read as its MIME type; an unregistered one's type is its MIME type already.
 pub(super) fn mime(name: &str) -> Option<&'static str> {
     match name {
         TEXT_TYPE => Some(TEXT),
@@ -60,7 +63,7 @@ pub(super) fn mime(name: &str) -> Option<&'static str> {
         "public.file-url" => Some(URI_LIST),
         RTF_TYPE => Some(RTF),
         name if MATHML_TYPES.contains(&name) => Some(MATHML),
-        _ => None,
+        name => ClipFormat::of_macos(name).map(|format| format.mime),
     }
 }
 

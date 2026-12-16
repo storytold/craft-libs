@@ -23,6 +23,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `CharacterControls::language_mixed_label` sets the word the Language select shows, and reads as its value, while
   the selected text mixes languages; the other selects keep theirs.
 
+### craft-platform: app-owned clipboard types
+
+- `clipboard::ClipFormat` names a format an app or the suite owns, with its MIME type, a macOS pasteboard type and a
+  Windows registered format name; `CRAFT_OBJECTS` is the suite's shared format for copied objects. `register` adds
+  one to a process-wide registry and `flavor` makes a flavour in it; reads and writes then go by MIME type through the
+  usual calls.
+- Any MIME type the crate doesn't name is an app type. `SystemClipboard` writes it as given, on macOS, Windows, Wayland
+  and X11, beside the copy's other flavours or alone, under the registered format's names or else its MIME type, and
+  reads it back by MIME type through `read`, `read_later`, `try_read_later`, `has` and `formats`. A deferred read
+  leaves it to the closure, as it does SVG and PDF. `formats` lists a registered format's native name as its MIME
+  type too. On Windows a read may give a few zero bytes past the bytes written.
+- `ClipboardLimits::app_bytes` (128 MiB) limits one app flavour: a larger one fails a write with `TooLarge` before
+  anything is written, and a read with `TooLarge`. A read of several types runs under the largest of their limits,
+  and the flavour it gives is checked against its own.
+
 ### craft-platform: a system clipboard copy carries every flavour
 
 - `SystemClipboard::write` puts every flavour it has a format for on the clipboard as one offer, in the caller's

@@ -57,8 +57,8 @@ fn a_fallible_later_read_over_a_limit_is_too_large() {
     assert!(matches!(make(), Err(ClipboardError::TooLarge { limit: 16 })), "over the image limit");
 }
 
-/// A clipboard shared by every handle made from it, counting the bitmap reads and the RTF, SVG, PDF, PNG, EMF and EPS
-/// reads that reach it.
+/// A clipboard shared by every handle made from it, counting the bitmap reads and the RTF, SVG, PDF, PNG, EMF, EPS and
+/// app type reads that reach it.
 #[derive(Clone)]
 struct CountedClipboard {
     held: Arc<std::sync::Mutex<MemoryClipboard>>,
@@ -80,7 +80,7 @@ impl ClipboardBackend for CountedClipboard {
                     return Err(ClipboardError::Busy);
                 }
             }
-            if matches!(mime, RTF | SVG | PDF | PNG | EMF | EPS | URI_LIST) {
+            if matches!(mime, RTF | SVG | PDF | PNG | EMF | EPS | URI_LIST) || is_app_type(mime) {
                 self.encoded_reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
             if let Some(flavor) = self.held.lock().unwrap().read(&[mime], limit)? {
@@ -227,6 +227,17 @@ fn a_later_read_leaves_eps_before_a_bitmap_to_the_closure() {
     let flavor = std::thread::spawn(make).join().unwrap().unwrap().unwrap();
     assert_eq!((flavor.mime.as_ref(), flavor.data.as_slice()), (EPS, eps.as_slice()));
     assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+// Paste of an app's own type: the call on the UI thread transfers none of its bytes, as for the encoded types; the
+// closure, run on another thread, reads it.
+#[test]
+fn a_later_read_leaves_an_app_type_to_the_closure() {
+    let mut clipboard = counted(&[Flavor::new(FRAGMENT, b"{}".to_vec()), Flavor::text("words")]);
+    let make = read_later_counted(&mut clipboard, &[FRAGMENT, TEXT]).unwrap();
+    assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 0, "read on the calling thread");
+    let flavor = std::thread::spawn(make).join().unwrap().unwrap().unwrap();
+    assert_eq!((flavor.mime.as_ref(), flavor.data.as_slice()), (FRAGMENT, b"{}".as_slice()));
 }
 
 // Paste of copied rich text: the call on the UI thread reads no RTF, which an X11 owner may send in pieces; the
@@ -689,4 +700,74 @@ mod reopen {
         assert_eq!(cb.get(Asker::User, || clock.now(), || Ok(3), name).copied(), Some(3));
         assert!(!LOGGED.load(Ordering::Relaxed));
     }
+}
+
+const FRAGMENT: &str = "application/x-wordcraft-fragment";
+
+// An app's own type is written with the other flavours of a copy, or alone, and read back by its MIME type; the
+// copy's text stays readable, and `has` and `formats` list the type.
+#[test]
+fn an_app_type_round_trips_beside_the_text_and_alone() {
+    let mut clipboard = Clipboard::new(MemoryClipboard::default());
+    assert_eq!(clipboard.write(&[Flavor::text("hi"), Flavor::new(FRAGMENT, b"{\"v\":1}".to_vec())]).unwrap(), Written::Written);
+    assert_eq!(clipboard.read(&[FRAGMENT]).unwrap().map(|flavor| flavor.data), Some(b"{\"v\":1}".to_vec()));
+    assert_eq!(clipboard.read_text().unwrap().as_deref(), Some("hi"));
+    assert!(clipboard.has(&[FRAGMENT]));
+    assert!(clipboard.formats().iter().any(|mime| mime == FRAGMENT));
+    assert_eq!(clipboard.write(&[CRAFT_OBJECTS.flavor(b"objects".to_vec())]).unwrap(), Written::Written);
+    assert_eq!(clipboard.read(&[FRAGMENT, CRAFT_OBJECTS.mime]).unwrap().map(|flavor| flavor.data), Some(b"objects".to_vec()));
+}
+
+// An app flavour over `app_bytes` is refused on a write before anything is written, so no reader of this crate meets
+// it, and on every read path, so another owner's block is never handed on. Its limit is its own: the text and image
+// limits don't apply to it.
+#[test]
+fn an_app_flavour_over_its_limit_is_refused_on_write_and_on_every_read() {
+    let limits = ClipboardLimits { text_bytes: 4, image_bytes: 4, app_bytes: 8, ..ClipboardLimits::DEFAULT };
+    let mut clipboard = Clipboard::new(MemoryClipboard::default()).limits(limits);
+    assert_eq!(clipboard.write(&[Flavor::new(FRAGMENT, vec![b'x'; 8])]).unwrap(), Written::Written);
+    assert_eq!(clipboard.read(&[FRAGMENT]).unwrap().map(|flavor| flavor.data.len()), Some(8), "within its own limit");
+    let over = [Flavor::text("hi"), Flavor::new(FRAGMENT, vec![b'y'; 9])];
+    assert_eq!(clipboard.write(&over), Err(ClipboardError::TooLarge { limit: 8 }));
+    assert_eq!(clipboard.read(&[FRAGMENT]).unwrap().map(|flavor| flavor.data), Some(vec![b'x'; 8]), "the refused write wrote nothing");
+
+    // Another app's copy, past the facade.
+    clipboard.backend_mut().write(&over).unwrap();
+    assert_eq!(clipboard.read(&[FRAGMENT]), Err(ClipboardError::TooLarge { limit: 8 }));
+    assert!(clipboard.read_later(&[FRAGMENT]).unwrap().unwrap()().is_none());
+    assert_eq!(clipboard.try_read_later(&[FRAGMENT]).unwrap().unwrap()(), Err(ClipboardError::TooLarge { limit: 8 }));
+    assert!(matches!(clipboard.try_read_later_with_text(&[FRAGMENT]).unwrap().unwrap()(), Err(ClipboardError::TooLarge { limit: 8 })));
+}
+
+// A read of several types asks the backend under the largest of their limits, and the flavour that comes back is
+// checked against its own.
+#[test]
+fn a_mixed_read_runs_under_the_largest_limit_and_checks_the_flavour_against_its_own() {
+    struct Asked(Arc<std::sync::Mutex<Vec<u64>>>, MemoryClipboard);
+    impl ClipboardBackend for Asked {
+        fn write(&mut self, flavors: &[Flavor]) -> Result<usize, ClipboardError> {
+            self.1.write(flavors)
+        }
+        fn read(&mut self, mimes: &[&str], limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+            self.0.lock().unwrap().push(limit);
+            self.1.read(mimes, limit)
+        }
+        fn read_image(&mut self, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+            self.1.read_image(limit)
+        }
+        fn read_files(&mut self, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+            self.1.read_files(limit)
+        }
+        fn has(&mut self, mimes: &[&str]) -> bool {
+            self.1.has(mimes)
+        }
+    }
+    let asked = Arc::default();
+    let limits = ClipboardLimits { text_bytes: 16, image_bytes: 32, app_bytes: 8, ..ClipboardLimits::DEFAULT };
+    let mut clipboard = Clipboard::new(Asked(Arc::clone(&asked), MemoryClipboard::default())).limits(limits);
+    clipboard.backend_mut().write(&[Flavor::new(FRAGMENT, vec![b'x'; 12])]).unwrap();
+    assert_eq!(clipboard.read(&[FRAGMENT, TEXT]), Err(ClipboardError::TooLarge { limit: 8 }), "the fragment's own limit");
+    assert!(clipboard.try_read_later(&[PNG, FRAGMENT]).unwrap().is_some());
+    assert!(clipboard.read(&[FRAGMENT]).is_err());
+    assert_eq!(*asked.lock().unwrap(), [16, 32, 8]);
 }
