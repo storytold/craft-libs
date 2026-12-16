@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use craft_behavior::geometry::{Constraint, SnapKind, SnapKinds};
+use craft_behavior::geometry::{Constraint, SnapKind, SnapKinds, SnapTargets};
 use craft_behavior::kurbo::Point;
 use craft_behavior::{CancelReason, CanvasView, Cursor, CursorIcon, EditEvent, GestureId, IconId, Mixed, PaintedCursor, PointerGlyph};
 use craft_theme::variant::Tone;
@@ -141,7 +141,7 @@ fn boxed(anchor: Point, to: Point) -> PerspectiveQuad {
 /// corner, and one within the snap distance of an edge starts on the nearest edge ([`ToolContext::snap_of`]). Any other
 /// press, and every press on a document whose size is negative or not finite, starts where it was. Clicked corners
 /// don't come here: they keep their place.
-fn drag_start(press: Point, cx: &ToolContext<'_>) -> Point {
+fn drag_start(press: Point, cx: &ToolContext<'_>, targets: Option<&SnapTargets>) -> Point {
     let document = cx.space().and_then(|space| space.document_bounds());
     // A size that is negative or not finite has no bounds to start on (and would make `clamp` panic): no snap at all.
     if document.is_some_and(|document| !(document.is_finite() && document.x0 <= document.x1 && document.y0 <= document.y1)) {
@@ -154,7 +154,7 @@ fn drag_start(press: Point, cx: &ToolContext<'_>) -> Point {
     {
         return Point::new(press.x.clamp(document.x0, document.x1), press.y.clamp(document.y0, document.y1));
     }
-    cx.snap_of(press, SnapKinds::only(SnapKind::Bounds))
+    targets.map_or_else(|| cx.snap_of(press, SnapKinds::only(SnapKind::Bounds)), |targets| cx.snap_targets(press, targets, SnapKinds::ALL))
 }
 
 /// What the host hands the perspective crop pass each frame.
@@ -168,6 +168,11 @@ pub struct PerspectiveInput<'a> {
     pub show_grid: bool,
     /// The shield over the area outside the quad; `None` shows none.
     pub shield: Option<&'a CropShield>,
+    /// Optional targets for box-drag starts only, replacing the canvas's bounds-only target set.
+    /// The host includes any document bounds it wants to retain, and filters these targets by its
+    /// Snap To options. Canvas tolerance and suspend-key policy still apply. Clicks, release ends
+    /// and quad handles keep their existing behavior. `None` retains bounds-only starts.
+    pub drag_start_targets: Option<&'a SnapTargets>,
 }
 
 /// This pass's perspective crop tool for the host, borrowing its input; it is the canvas tool while the pass lives.
@@ -234,7 +239,12 @@ impl CanvasTool for PerspectiveCropPass<'_> {
         }
         if press.began {
             // The snapped start shapes the box from its first move, so the drag shows where its release puts it.
-            let (a, b) = Constraint::Free.corners(drag_start(press.anchor, cx), space.view.to_doc(pointer.pos), pointer.mods.shift, pointer.mods.alt);
+            let (a, b) = Constraint::Free.corners(
+                drag_start(press.anchor, cx, self.input.drag_start_targets),
+                space.view.to_doc(pointer.pos),
+                pointer.mods.shift,
+                pointer.mods.alt,
+            );
             self.tool.quad = boxed(a, b);
             if self.tool.quad.is_some() {
                 // A drag that makes no box keeps the corners clicked so far.

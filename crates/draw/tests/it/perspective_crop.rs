@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use craft_behavior::CanvasView;
-use craft_behavior::geometry::{Constraint, SnapOptions, SnapTargets};
+use craft_behavior::geometry::{Constraint, SnapKind, SnapOptions, SnapTargets};
 use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
 use craft_draw::ui::crop::{
     CropDocKey, PerspectiveCropEvent, PerspectiveCropQuad, PerspectiveCropTool, PerspectiveInput, grid_lines, grid_steps, is_valid,
@@ -69,6 +69,10 @@ impl Rig {
     /// A rig whose canvas snaps with `options` to its document's bounds (the targets an app builds for View > Snap To),
     /// in a room with a pasteboard of 100 points around the document.
     fn snapping(options: Option<SnapOptions>) -> Self {
+        Self::with_start_targets(options, None)
+    }
+
+    fn with_start_targets(options: Option<SnapOptions>, drag_start_targets: Option<Arc<SnapTargets>>) -> Self {
         let snap = options.map(|options| {
             let bounds = DocRect::from_origin_size(Point::ZERO, SIZE);
             Snap::new(Arc::new(SnapTargets::new().with_document(&options, bounds, std::iter::empty(), None)), options)
@@ -82,7 +86,7 @@ impl Rig {
             let mut tool = shown.borrow_mut();
             let room = ui.available_rect_before_wrap();
             let view = CanvasView::new(room, Point::new(200.0, 150.0), 1.0);
-            let input = PerspectiveInput { document: active.get(), ..Default::default() };
+            let input = PerspectiveInput { document: active.get(), drag_start_targets: drag_start_targets.as_deref(), ..Default::default() };
             let mut pass = tool.pass(input);
             let mut canvas = Canvas::new("Document").document(SIZE).view(view);
             if let Some(snap) = snap.clone() {
@@ -387,7 +391,7 @@ fn a_session_starts_once_and_a_document_switch_discards_it() {
 }
 
 /// photocraft#11803: with Snap To Document Bounds on, a box drag started on the pasteboard starts on the document.
-#[test]
+#[trial]
 fn a_box_drag_starts_on_the_document_bounds_the_canvas_snaps_to() {
     let box_from = |rig: &mut Rig, press: (f64, f64), to: (f64, f64)| {
         rig.tool.borrow_mut().clear();
@@ -433,4 +437,48 @@ fn a_box_drag_starts_on_the_document_bounds_the_canvas_snaps_to() {
         assert!(near(box_from(&mut rig, (-50.0, -40.0), (100.0, 100.0)), [(-50.0, -40.0), (100.0, -40.0), (100.0, 100.0), (-50.0, 100.0)]));
         assert!(near(box_from(&mut rig, (3.0, 4.0), (100.0, 100.0)), [(3.0, 4.0), (100.0, 4.0), (100.0, 100.0), (3.0, 100.0)]));
     }
+}
+
+/// A host can offer board edges just for box starts, without changing the canvas's other targets.
+fn board_start_targets() -> Arc<SnapTargets> {
+    let mut targets = SnapTargets::new().reach_past_spans();
+    targets.add(craft_behavior::geometry::SnapTarget::new(craft_behavior::Axis::Y, 190.0, SnapKind::LayerEdge));
+    Arc::new(targets)
+}
+
+#[trial]
+fn extra_start_targets_snap_only_the_box_start() {
+    let mut rig = Rig::with_start_targets(Some(SnapOptions::default()), Some(board_start_targets()));
+    rig.drag((196.0, 60.0), (280.0, 170.0), Modifiers::NONE);
+    assert!(near(rig.quad(), [(190.0, 60.0), (280.0, 60.0), (280.0, 170.0), (190.0, 170.0)]), "{:?}", rig.quad());
+    // A corner handle close to the same board edge keeps the canvas's original snapping.
+    rig.drag((190.0, 60.0), (196.0, 60.0), Modifiers::NONE);
+    assert!(rig.quad().is_some_and(|q| (q[0].x - 196.0).abs() < 1e-3), "handle: {:?}", rig.quad());
+    rig.tool.borrow_mut().clear();
+    rig.drag((80.0, 60.0), (196.0, 170.0), Modifiers::NONE);
+    assert!(near(rig.quad(), [(80.0, 60.0), (196.0, 60.0), (196.0, 170.0), (80.0, 170.0)]), "release: {:?}", rig.quad());
+}
+
+#[trial]
+fn extra_start_targets_respect_snap_off_distance_and_clicks() {
+    let mut options = SnapOptions::default();
+    options.on = false;
+    let mut rig = Rig::with_start_targets(Some(options), Some(board_start_targets()));
+    rig.drag((196.0, 60.0), (280.0, 170.0), Modifiers::NONE);
+    assert!(rig.quad().is_some_and(|q| (q[0].x - 196.0).abs() < 1e-3), "snap off: {:?}", rig.quad());
+    let mut rig = Rig::with_start_targets(Some(SnapOptions::default()), Some(board_start_targets()));
+    rig.drag((210.0, 60.0), (280.0, 170.0), Modifiers::NONE);
+    assert!(rig.quad().is_some_and(|q| (q[0].x - 210.0).abs() < 1e-3), "far: {:?}", rig.quad());
+    rig.tool.borrow_mut().clear();
+    for at in [(196.0, 60.0), (280.0, 60.0), (280.0, 170.0), (196.0, 170.0)] {
+        rig.click(at);
+    }
+    assert!(near(rig.quad(), [(196.0, 60.0), (280.0, 60.0), (280.0, 170.0), (196.0, 170.0)]), "clicks: {:?}", rig.quad());
+}
+
+#[trial]
+fn absent_start_targets_preserve_bounds_only_behavior() {
+    let mut rig = Rig::snapping(Some(SnapOptions::default()));
+    rig.drag((196.0, 60.0), (280.0, 170.0), Modifiers::NONE);
+    assert!(near(rig.quad(), [(196.0, 60.0), (280.0, 60.0), (280.0, 170.0), (196.0, 170.0)]), "{:?}", rig.quad());
 }
