@@ -37,28 +37,40 @@ impl FacesCx for Loads {
     }
 }
 
+/// `value`, after asserting it is there: the crate denies `expect`, and the test stops at the failed assertion.
+fn present<T>(value: Option<T>, what: &str) -> Option<T> {
+    assert!(value.is_some(), "{what}");
+    value
+}
+
 /// Whether `face` maps every character of `text`.
 fn maps(face: &FaceBytes, text: &str) -> bool {
-    let font = skrifa::FontRef::from_index(&face.bytes, face.index).expect("an sfnt");
-    text.chars().all(|c| font.charmap().map(c).is_some())
+    let font = skrifa::FontRef::from_index(&face.bytes, face.index).ok();
+    present(font, "an sfnt").is_some_and(|font| text.chars().all(|c| font.charmap().map(c).is_some()))
 }
 
 #[trial]
 fn a_face_of_a_file_too_large_to_draw_whole_draws_each_sample_from_its_own_cut() {
+    assert!(each_sample_is_drawn_from_its_own_cut().is_some());
+}
+
+fn each_sample_is_drawn_from_its_own_cut() -> Option<()> {
     let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
-    let faces = catalog.add_file(Path::new(SARABUN), Source::Bundled, &Limits::default()).expect("the test face");
-    let face = faces.first().expect("a face");
-    let file = face.file_bytes.expect("the file's size");
+    let faces = catalog.add_file(Path::new(SARABUN), Source::Bundled, &Limits::default()).ok();
+    let faces = present(faces, "the test face")?;
+    let face = present(faces.first(), "a face")?;
+    let file = present(face.file_bytes, "the file's size")?;
     let registry = Loads::default();
     let drawn = |text: &str, whole_file_max: u64| {
         let shown = shown_within(&registry, &catalog, Owner::Installed, face, text, whole_file_max);
         assert!(matches!(shown, FaceState::Ready(_)), "{text:?} is drawn");
-        bytes_within(&registry, Owner::Installed, face, text, whole_file_max).expect("the drawn face's bytes")
+        present(bytes_within(&registry, Owner::Installed, face, text, whole_file_max), "the drawn face's bytes")
     };
     let (thai, latin) = ("สวัสดีครับ", "Hamburg");
-    let (thai_cut, latin_cut) = (drawn(thai, file - 1), drawn(latin, file - 1));
+    let (thai_cut, latin_cut) = (drawn(thai, file - 1)?, drawn(latin, file - 1)?);
     assert!(maps(&thai_cut, thai) && maps(&latin_cut, latin), "each cut draws its sample");
     assert!(!maps(&thai_cut, latin), "another text gets a cut of its own");
     assert!(thai_cut.bytes.len() as u64 * 4 < file && latin_cut.bytes.len() as u64 * 4 < file, "the registry holds far less than the file");
-    assert_eq!(drawn(thai, file).bytes.len() as u64, file, "a file at the limit is drawn whole");
+    assert_eq!(drawn(thai, file)?.bytes.len() as u64, file, "a file at the limit is drawn whole");
+    Some(())
 }
