@@ -284,17 +284,17 @@ pub(crate) struct TextClip {
     pub(crate) path: BezPath,
 }
 
-/// Craft patch (marked text once): most property lists one [`MarkedTextCache`] keeps, together
-/// with those of the content streams it is nested in. A page names a few hundred property lists
+/// Craft patch (marked text once): most property lists all the [`MarkedTextCache`]s alive on a
+/// thread keep together: those of a page's content streams and of every pattern cell, Type 3
+/// glyph, soft mask or group painted inside it, each of which has a context of its own. A page names a few hundred property lists
 /// at most in practice (one per optional content group or tagged span), so this only stops a
 /// file from growing the map without end.
 pub(crate) const MAX_MARKED_TEXT_ENTRIES: usize = 4096;
 /// Craft patch (marked text once): most bytes of names and decoded `/ActualText` and `/Lang`
-/// strings a [`MarkedTextCache`] keeps, together with those of the content streams it is nested
-/// in. Real replacement text is a few words; this keeps the cost of one page's cache well under
+/// strings all the [`MarkedTextCache`]s alive on a thread keep together. Real replacement text is a few words; this keeps the cost of one page's cache well under
 /// what its content may already decode to, while a string longer than this is decoded at each
 /// use as before.
-const MAX_MARKED_TEXT_BYTES: usize = 16 << 20;
+pub(crate) const MAX_MARKED_TEXT_BYTES: usize = 16 << 20;
 
 /// Craft patch (marked text once): the `/ActualText` and `/Lang` of a property list.
 struct MarkedText {
@@ -302,10 +302,27 @@ struct MarkedText {
     lang: Option<Vec<u8>>,
 }
 
+thread_local! {
+    /// Craft patch (marked text once): the property lists and bytes all the caches alive on this
+    /// thread keep. A nested context (a pattern cell, a Type 3 glyph, a soft mask, a group) is
+    /// built where the device paints it, apart from the context it is painted in, so the limits
+    /// are counted here rather than passed down.
+    static MARKED_TEXT_HELD: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
 #[cfg(test)]
 thread_local! {
     /// Craft patch (marked text once): how many named property lists this thread decoded.
     static NAMED_MARKED_TEXT_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Craft patch (marked text once): the most bytes [`MARKED_TEXT_HELD`] counted at once.
+    static MARKED_TEXT_PEAK_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Craft patch (marked text once): the most bytes this thread's caches kept at once since the
+/// last call, for tests.
+#[cfg(test)]
+pub(crate) fn take_marked_text_peak_bytes() -> usize {
+    MARKED_TEXT_PEAK_BYTES.with(|peak| peak.replace(0))
 }
 
 /// Craft patch (marked text once): how many named property lists this thread decoded, for tests.
@@ -331,28 +348,24 @@ pub(crate) fn send_marked_text<'a>(props: &Dict<'_>, device: &mut impl Device<'a
 /// with a long `/ActualText` from many `BDC` operators decoded it at each of them, before any
 /// device budget could stop it. A stream has one resources dictionary, and each content stream
 /// gets its own cache (see [`Context::enter_stream`]), so a name in a form's `/Properties` is
-/// never answered with the page's list of that name.
+/// never answered with the page's list of that name. What a cache keeps counts in
+/// [`MARKED_TEXT_HELD`] until it is dropped.
 #[derive(Default)]
 pub(crate) struct MarkedTextCache {
     entries: HashMap<Vec<u8>, MarkedText>,
     bytes: usize,
-    /// The entries and bytes the caches of the enclosing streams hold, which count against the
-    /// same limits.
-    outer_entries: usize,
-    outer_bytes: usize,
+}
+
+impl Drop for MarkedTextCache {
+    fn drop(&mut self) {
+        MARKED_TEXT_HELD.with(|held| {
+            let (entries, bytes) = held.get();
+            held.set((entries.saturating_sub(self.entries.len()), bytes.saturating_sub(self.bytes)));
+        });
+    }
 }
 
 impl MarkedTextCache {
-    /// An empty cache for a stream nested in the one this cache belongs to.
-    fn nested(&self) -> Self {
-        Self {
-            entries: HashMap::new(),
-            bytes: 0,
-            outer_entries: self.outer_entries.saturating_add(self.entries.len()),
-            outer_bytes: self.outer_bytes.saturating_add(self.bytes),
-        }
-    }
-
     /// Hand `device` the `/ActualText` and `/Lang` of the property list `name` in `properties`
     /// (the `/Properties` of this stream's resources), decoding them only the first time. Past
     /// the limits a list is decoded at each use, as without the cache.
@@ -370,9 +383,12 @@ impl MarkedTextCache {
         let text = MarkedText { actual_text: read(ACTUAL_TEXT), lang: read(LANG) };
         text.send(device);
         let cost = name.len().saturating_add(text.actual_text.as_ref().map_or(0, Vec::len)).saturating_add(text.lang.as_ref().map_or(0, Vec::len));
-        let bytes = self.outer_bytes.saturating_add(self.bytes).saturating_add(cost);
-        let entries = self.outer_entries.saturating_add(self.entries.len());
+        let (entries, bytes) = MARKED_TEXT_HELD.with(std::cell::Cell::get);
+        let bytes = bytes.saturating_add(cost);
         if entries < MAX_MARKED_TEXT_ENTRIES && bytes <= MAX_MARKED_TEXT_BYTES {
+            MARKED_TEXT_HELD.with(|held| held.set((entries.saturating_add(1), bytes)));
+            #[cfg(test)]
+            MARKED_TEXT_PEAK_BYTES.with(|peak| peak.set(peak.get().max(bytes)));
             self.bytes = self.bytes.saturating_add(cost);
             self.entries.insert(name.to_vec(), text);
         }
@@ -776,11 +792,10 @@ impl<'a> Context<'a> {
     /// Start page or nested content with its own pending text clip and graphics-state floor.
     pub(crate) fn enter_stream(&mut self) -> StreamState {
         let depth = self.num_states();
-        let nested = self.marked_text.nested();
         StreamState {
             floor: std::mem::replace(&mut self.stream_floor, depth),
             text_clip: std::mem::take(&mut self.text_clip),
-            marked_text: std::mem::replace(&mut self.marked_text, nested),
+            marked_text: std::mem::take(&mut self.marked_text),
         }
     }
 

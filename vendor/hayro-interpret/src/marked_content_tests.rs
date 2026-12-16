@@ -50,7 +50,14 @@ impl<'a> Device<'a> for Marks {
 
     fn set_blend_mode(&mut self, _: BlendMode) {}
 
-    fn draw_path(&mut self, _: &BezPath, _: Affine, _: &Paint<'a>, _: &PathDrawMode) {}
+    fn draw_path(&mut self, _: &BezPath, _: Affine, paint: &Paint<'a>, _: &PathDrawMode) {
+        // Paint a tiling pattern's cell, as a rendering device does, so its content runs too.
+        if let Paint::Pattern(pattern) = paint
+            && let crate::pattern::Pattern::Tiling(tiling) = pattern.as_ref()
+        {
+            tiling.interpret(self, Affine::IDENTITY, false);
+        }
+    }
 
     fn push_clip_path(&mut self, _: &ClipPath) {}
 
@@ -180,4 +187,31 @@ fn property_lists_past_the_cache_limit_still_reach_the_device() {
     let expected: Vec<String> =
         (0..names).chain(0..names).flat_map(|i| ["begin Span".to_string(), format!("text t{i}"), "end".to_string()]).collect();
     assert_eq!(marks, expected);
+}
+
+#[test]
+fn a_pattern_painted_inside_a_page_shares_the_pages_cache_limit() {
+    // The page keeps one list with replacement text a little over half the byte limit, then
+    // fills with a tiling pattern whose own list is as long. Together they are over the limit,
+    // so the pattern's list is decoded at each use instead of kept beside the page's.
+    let long = |c: char| c.to_string().repeat(crate::context::MAX_MARKED_TEXT_BYTES / 2 + 1);
+    let cell = "/Span /Q BDC EMC /Span /Q BDC EMC";
+    let extra = [format!(
+        "<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources << /Properties << /Q << /ActualText ({}) >> >> >> /Length {} >>\nstream\n{cell}\nendstream",
+        long('b'),
+        cell.len()
+    )];
+    let pdf = pdf_with(
+        "/Span /P BDC EMC /Pattern cs /Pt0 scn 0 0 10 10 re f /Span /P BDC EMC",
+        &format!("<< /Pattern << /Pt0 5 0 R >> /Properties << /P << /ActualText ({}) >> >> >>", long('a')),
+        &extra,
+    );
+    crate::context::take_marked_text_peak_bytes();
+    let marks = marks(&pdf);
+    let peak = crate::context::take_marked_text_peak_bytes();
+    // Every sequence, the pattern's too, still gets its text...
+    let texts: Vec<char> = marks.iter().filter_map(|m| m.strip_prefix("text ")).filter_map(|t| t.chars().next()).collect();
+    assert_eq!(texts, ['a', 'b', 'b', 'a']);
+    // ...and the page's and the pattern's caches together kept no more than the limit.
+    assert!(peak <= crate::context::MAX_MARKED_TEXT_BYTES, "kept {peak} bytes at once");
 }
