@@ -13,9 +13,11 @@ use super::{
 
 /// The sample entry type a Dolby Vision entry is derived from, whose codec configuration it
 /// carries for its base layer (mp4ra.org): `dvh1` from `hvc1`, `dvhe` from `hev1`, `dva1` from
-/// `avc1`, `dvav` from `avc3` and `dav1` from `av01`. Any other type is its own base.
+/// `avc1`, `dvav` from `avc3` and `dav1` from `av01`. An AVC-Intra entry with an `avcC` reads as
+/// `avc1`. Any other type is its own base.
 fn base_video_fourcc(f: &[u8; 4]) -> &[u8; 4] {
     match f {
+        _ if is_avc_intra_fourcc(f) => b"avc1",
         b"dvh1" => b"hvc1",
         b"dvhe" => b"hev1",
         b"dva1" => b"avc1",
@@ -23,6 +25,13 @@ fn base_video_fourcc(f: &[u8; 4]) -> &[u8; 4] {
         b"dav1" => b"av01",
         _ => f,
     }
+}
+
+/// The QuickTime codec types of AVC-Intra (SMPTE RP 2027), H.264 that only has intra pictures:
+/// `ai5?` is class 50, `ai1?` class 100, and the last character names the picture format. These
+/// are the twelve of Softron's public "List of FourCC codes for video codecs".
+pub(super) fn is_avc_intra_fourcc(f: &[u8; 4]) -> bool {
+    matches!(f, [b'a', b'i', b'5' | b'1', b'p' | b'q' | b'2' | b'3' | b'5' | b'6'])
 }
 
 fn is_video_fourcc(f: &[u8; 4]) -> bool {
