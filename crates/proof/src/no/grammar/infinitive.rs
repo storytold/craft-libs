@@ -238,6 +238,11 @@ const SHORT_INFINITIVES: &[&str] = &[
     "så",
 ];
 
+/// Is `w` one of the short infinitives (`gå`, `se`), which a bare verb before a noun (`gå tur`) is.
+pub(super) fn is_short_infinitive(w: &str) -> bool {
+    SHORT_INFINITIVES.contains(&w)
+}
+
 /// Does `w`, after `og`, look like an infinitive in `v`, and (with a dictionary) is it a word?
 fn looks_infinitive(w: &str, v: Variety, d: &AffixDict) -> bool {
     if !w.chars().all(char::is_lowercase) || w.chars().count() < 2 {

@@ -155,11 +155,24 @@ fn lower_case_names(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLa
             CURRENCIES.contains(&lower.as_str()) && after_number && !gap.contains('.')
         };
         // `Mandag@firma.no`: a word inside an address is part of it.
-        if flag && !crate::enclosing_token(text, *a, *b).2 {
+        if flag && !crate::enclosing_token(text, *a, *b).2 && !in_name(text, *a, *b) {
             let message = say(v, "Liten forbokstav i navn på dager, måneder og valutaer", "Liten forbokstav i namn på dagar, månader og valutaer");
             out.push(issue(*a, *b, message, vec![lower], lang));
         }
     }
+}
+
+/// Is the word at `a..b` part of a file name, path, hashtag or bare domain (`idag.txt`,
+/// `notater_idag.docx`, `/home/ola/idag/`, `#idag`, `idag.no`)? A separator joins it, with no
+/// space, to what stands before or after it; a sentence-final `idag.` before a space is no name.
+fn in_name(text: &str, a: usize, b: usize) -> bool {
+    let joiner = |c: char| matches!(c, '_' | '/' | '\\' | '#' | '@');
+    let before = text.get(..a).and_then(|t| t.chars().next_back());
+    let mut after = text.get(b..).unwrap_or("").chars();
+    let first_after = after.next();
+    let dot_after = first_after == Some('.') && after.next().is_some_and(char::is_alphanumeric);
+    let dot_before = before == Some('.') && text.get(..a.saturating_sub(1)).and_then(|t| t.chars().next_back()).is_some_and(char::is_alphanumeric);
+    before.is_some_and(joiner) || first_after.is_some_and(joiner) || dot_after || dot_before
 }
 
 /// `17 mai` without the period after the day.
@@ -266,7 +279,7 @@ fn fixed_expressions(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofL
             if *a < token.0 || *b > token.1 {
                 token = crate::enclosing_token(text, *a, *b);
             }
-            if token.2 {
+            if token.2 || in_name(text, *a, *b) {
                 continue;
             }
             let fixed = same_case(w, fixed);
@@ -287,7 +300,7 @@ fn fixed_expressions(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofL
             if *a0 < token.0 || *b1 > token.1 {
                 token = crate::enclosing_token(text, *a0, *b1);
             }
-            if token.2 {
+            if token.2 || in_name(text, *a0, *b1) {
                 continue;
             }
             let fixed = same_case(w0, fixed);
@@ -1013,6 +1026,8 @@ fn split_compounds(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLan
             || FUNCTION_WORDS.contains(&w1)
             || PHRASE_ADJECTIVES.contains(&lower0.as_str())
             || infinitive_follows_modal(text, ws, k)
+            || infinitive::is_short_infinitive(&lower0)
+            || infinitive::is_verb_infinitive(&lower0, v, d)
             || is_inflected_adjective(&lower0, prev.as_deref(), d)
         {
             // The last: after an article a word with an inflected `-e` form is an adjective

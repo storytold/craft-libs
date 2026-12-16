@@ -77,7 +77,18 @@ pub(super) fn adjective_position(text: &str, ws: &[(usize, usize)], i: usize, d:
     if matches!(n, "og" | "eller") {
         return gap(i + 1) == Some(" ") && content(i + 2);
     }
-    gender(n, d).is_some() || indefinite_form(n, d).is_some()
+    gender(n, d).is_some() || indefinite_form(n, d).is_some() || unreadable_noun(n, d)
+}
+
+/// A word `gender` can't read for its form, not a function word or a verb: a hyphenated word,
+/// a capitalised one, an acronym or one with a digit (`e-post`, `SMS`, `4K-skjerm`). After
+/// `en kort` it is a noun the adjective stands before, as a lowercase dictionary noun is.
+fn unreadable_noun(n: &str, d: &AffixDict) -> bool {
+    let lower = n.to_lowercase();
+    n.chars().next().is_some_and(char::is_alphanumeric)
+        && !FUNCTION_WORDS.contains(&lower.as_str())
+        && (n.contains('-') || n.chars().any(|c| c.is_uppercase() || c.is_ascii_digit()))
+        && !is_present_verb(&lower, d)
 }
 
 /// Is `w` a superlative or an ordinal (`beste`, `neste`, `femte`, `tiende`), which stand before a
@@ -548,6 +559,10 @@ fn possessives(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, d
         // After an auxiliary `w0` is a participle (`har kastet min`), not a definite noun.
         let before = k.checked_sub(1).and_then(|p| ws.get(p)).and_then(|(s, e)| text.get(*s..*e));
         if before.is_some_and(|b| AUXILIARIES.contains(&b.to_lowercase().as_str())) {
+            continue;
+        }
+        // A past tense that is also a definite form (`kastet min`) is a verb with an object.
+        if w0.to_lowercase().strip_suffix("et").is_some_and(|b| d.check(&format!("{b}e")) && d.check(b)) {
             continue;
         }
         // `Huset min` at the start of a sentence.

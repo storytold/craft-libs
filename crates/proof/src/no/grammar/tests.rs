@@ -1142,7 +1142,7 @@ fn a_fixed_expression_reaching_into_an_address_is_left_alone() {
         let issues = check_in(text, nb(), false);
         assert!(issues.iter().all(|i| i.end <= in_address), "{text}: {issues:?}");
     }
-    assert!(fixes("i mot/i mot@example.no", nb(), "i mot", "imot"));
+    assert!(fixes("i mot, i mot@example.no", nb(), "i mot", "imot"));
 }
 
 #[test]
@@ -1204,4 +1204,50 @@ fn a_present_tense_after_aa_is_told_before_a_noun_object_that_is_also_an_infinit
 #[test]
 fn som_anywhere_earlier_in_the_sentence_keeps_a_doubled_auxiliary() {
     quiet("De som til tross for alt har den har fått beskjed.", nb());
+}
+
+#[test]
+fn an_adjective_before_a_hyphenated_capitalised_or_numbered_noun_keeps_its_article() {
+    for text in [
+        "Jeg sendte en kort e-post.",
+        "Jeg sendte en kort SMS.",
+        "Han skrev en kort Oslo-tur.",
+        "Vi tok en kort 5-minutters pause.",
+        "Han kjøpte en dyr TV.",
+        "Hun har en dyr 4K-skjerm.",
+    ] {
+        assert!(agreement(text, nb()).is_empty(), "{text:?}: {:?}", agreement(text, nb()));
+    }
+}
+
+#[test]
+fn a_bare_verb_before_a_noun_is_not_joined_into_a_compound() {
+    for text in ["Gå tur med hunden i dag.", "La oss gå tur.", "Jeg gidder ikke gå tur.", "Etter middag skal vi alle gå tur."] {
+        assert!(!marks_with_dict(text, nb()).iter().any(|(c, _)| c.to_lowercase().contains("gå tur")), "{text:?}");
+    }
+    assert!(marks_with_dict("Vi liker fot ball.", nb()).iter().any(|(_, f)| f == "fotball"));
+}
+
+#[test]
+fn a_file_name_path_or_hashtag_is_left_alone() {
+    for text in [
+        "Åpne filen idag.txt og les den.",
+        "Filen heter notater_idag.docx.",
+        "Se mappen /home/ola/idag/ferdig for mer.",
+        "Bruk #idag som emneknagg.",
+        "Hashtaggen #etterhvert er populær.",
+        "Det ble sagt at idag.no er ledig.",
+        "Se vedlegg Mandag.pdf.",
+        "Last ned Januar.xlsx i dag.",
+    ] {
+        quiet(text, nb());
+    }
+    assert!(fixes("Vi kommer idag.", nb(), "idag", "i dag"));
+}
+
+#[test]
+fn a_past_tense_before_a_possessive_is_a_verb_with_an_object() {
+    for text in ["Han kastet min i søpla.", "Hun kastet din."] {
+        assert!(agreement(text, nb()).is_empty(), "{text:?}: {:?}", agreement(text, nb()));
+    }
 }
