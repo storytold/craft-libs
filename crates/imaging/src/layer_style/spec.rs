@@ -93,6 +93,20 @@ pub struct EffectField {
     pub kind: FieldKind,
 }
 
+/// A rule that shows a row only while another parameter holds one of some values: a Stroke's
+/// gradient rows only while its Fill Type is Gradient. Rules are added with
+/// [`EffectSpec::show_when`].
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ShowWhen {
+    /// The key of the row the rule shows or hides.
+    pub field: Cow<'static, str>,
+    /// The parameter the rule reads (`"fillType"`).
+    pub key: Cow<'static, str>,
+    /// The values of `key` that show the row.
+    pub values: Vec<StyleValue>,
+}
+
 /// An effect's page: its fields in order and its factory defaults. An app with effects of its
 /// own builds its specs by hand; Photoshop's ten come from [`EffectSpec::photoshop`].
 #[derive(Clone, Debug, PartialEq)]
@@ -106,6 +120,9 @@ pub struct EffectSpec {
     pub fields: Vec<EffectField>,
     /// The values a new instance starts from.
     pub defaults: StyleParams,
+    /// Rows shown only for some values of another parameter; a row without a rule always shows.
+    /// The page reads them on every pass, so a row appears or goes as soon as the value changes.
+    pub show_when: Vec<ShowWhen>,
     /// The most instances the dialog adds to a layer: at this count every `+` of the kind is
     /// greyed and [`LayerStyleDraft::try_add_instance`](super::LayerStyleDraft::try_add_instance)
     /// adds none. `None` sets no limit. A style that already holds more keeps them all; only adding
@@ -473,12 +490,51 @@ impl EffectSpec {
         let defaults = StyleParams(defaults.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
         // Photoshop's dialog adds at most ten Drop Shadows (photocraft#14891).
         let max_instances = (kind == EffectKind::DropShadow).then_some(10);
-        EffectSpec { kind, label: Cow::Borrowed(label), fields, defaults, max_instances }
+        EffectSpec { kind, label: Cow::Borrowed(label), fields, defaults, show_when: Vec::new(), max_instances }
     }
 
     /// The field with `key`.
     pub fn field(&self, key: &str) -> Option<&EffectField> {
         self.fields.iter().find(|f| f.key == key)
+    }
+
+    /// The spec with the row `field` shown only while parameter `key` holds one of `values`. Several
+    /// rules for one row must all hold.
+    pub fn show_when(mut self, field: impl Into<Cow<'static, str>>, key: impl Into<Cow<'static, str>>, values: Vec<StyleValue>) -> Self {
+        self.show_when.push(ShowWhen { field: field.into(), key: key.into(), values });
+        self
+    }
+
+    /// Whether the row `field` shows for an instance with `params`: every rule for it holds. A rule
+    /// reads the instance's value, else the default, else the value the page shows for a missing
+    /// one (a Choice row's first option, an unchecked Check, a Slider's minimum). A Pattern row with
+    /// no value and no default never matches: what it shows depends on the host's patterns.
+    pub fn shows(&self, field: &str, params: &StyleParams) -> bool {
+        self.show_when.iter().filter(|rule| rule.field == field).all(|rule| {
+            let value = params.get(&rule.key).or_else(|| self.defaults.get(&rule.key)).cloned().or_else(|| self.missing_value(&rule.key));
+            value.is_some_and(|value| rule.values.contains(&value))
+        })
+    }
+
+    /// The value the page shows for `key` when neither the instance nor the defaults hold one.
+    fn missing_value(&self, key: &str) -> Option<StyleValue> {
+        let Some(field) = self.field(key) else {
+            // A contour's Anti-aliased key has no row of its own; its check shows unchecked.
+            let anti_alias = |f: &EffectField| matches!(&f.kind, FieldKind::Contour { anti_alias: Some(k) } if k == key);
+            return self.fields.iter().any(anti_alias).then_some(StyleValue::Bool(false));
+        };
+        match &field.kind {
+            FieldKind::Slider { min, .. } => Some(num(*min)),
+            FieldKind::Angle | FieldKind::GradientAngle { .. } => Some(num(0.0)),
+            FieldKind::Check => Some(StyleValue::Bool(false)),
+            FieldKind::Color => Some(StyleValue::Color(Srgba::BLACK)),
+            FieldKind::Blend => Some(text("Normal")),
+            FieldKind::Choice(options) => options.first().map(|first| text(&first.value)),
+            FieldKind::GradientMethod => Some(text("custom")),
+            FieldKind::Gradient => Some(StyleValue::Gradient(craft_color_ui::gradient::GradientStops::default())),
+            FieldKind::Contour { .. } => Some(linear()),
+            FieldKind::Pattern | FieldKind::Heading => None,
+        }
     }
 }
 
