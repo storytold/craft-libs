@@ -1602,7 +1602,8 @@ pub(crate) fn layer_under(ctx: &Context, at: Pos2) -> Option<Under> {
 /// Whether `layer`, or the layer it is a transformed body of, stands below the running pass's top live modal layer over
 /// the whole window, by egui's tier and then the order `end_pass` handed egui. A layer of the last pass's stack that the
 /// order does not list (a dialog that finished in this pass, a floating window) stands below it too when it is in the
-/// modal's tier or a lower one: egui puts the listed layers above the unlisted ones of their tier. `None` before
+/// modal's tier or a lower one: egui puts the listed layers above the unlisted ones of their tier. Any layer of a lower
+/// tier than the modal (the window's own content) stands below it, from the pass the modal first shows in. `None` before
 /// `end_pass`, without such a modal, and for any other layer the order does not list. egui reads its own modal and area
 /// order from the last pass until the pass ends, and a layer that first shows in this pass is not in that order yet.
 /// Whether `layer`, egui's modal layer as of the last pass, is an overlay layer that this pass shows no modal over:
@@ -1626,6 +1627,12 @@ pub(crate) fn below_pass_modal(ctx: &Context, layer: Layer) -> Option<bool> {
         if let Some(at) = order.iter().position(|listed| *listed == layer) {
             // egui orders by tier first and by the handed order inside one tier, as `compare_order` does.
             return Some(layer.order.cmp(&modal.order).then(at.cmp(top)).is_lt());
+        }
+        // egui orders by tier first, so a layer of a lower tier than the modal (the window's own panels and central
+        // content) stands below it whatever the order lists, also in the pass the modal first shows in, where egui's
+        // own modal record is still the last pass's.
+        if layer.order < modal.order {
+            return Some(true);
         }
         let was_shown = pass.last.iter().any(|entry| !entry.window && (entry.layer == layer || entry.cover == Some(layer)));
         (was_shown && layer.order <= modal.order).then_some(true)
