@@ -42,7 +42,7 @@ pub use placement::indent_steps;
 pub use placement::placement_under_fixed_sizes;
 pub use placement::{TreeLeaves, tree_steps};
 pub(crate) use placement::{chip_column_width, chip_strip_width};
-pub use style::{ChosenOption, CommandHighlight, ListRowStyle, RowStyleCx, ThumbRows, TreeIndent};
+pub use style::{ChosenOption, CommandHighlight, HoverTint, ListRowStyle, RowStyleCx, ThumbRows, TreeIndent};
 pub(crate) use thumb::RowThumb;
 pub(super) use thumb::Thumb;
 use thumb::ThumbPayload;
