@@ -4888,6 +4888,43 @@ fn changing_a_number_fields_edit_target_discards_the_old_objects_undo_history() 
     assert_eq!((values[0].get(), values[1].get()), (Some(START), Some(13.0)), "the new object still accepts a fresh edit");
 }
 
+/// The app's Undo puts back the value a committed edit replaced. That is a host write, so it ends the field's typed
+/// history: refocused, Undo and Redo in the field cannot bring the reverted text back, and Enter commits nothing of it.
+#[trial]
+fn an_app_undo_then_refocus_cannot_reapply_the_reverted_value() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let model = Rc::new(Cell::new(Some(20.0)));
+    let shown = model.clone();
+    let mut other = Some(5.0);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut value = shown.get();
+        NumberField::new("Size", Bind::bound(&mut value)).id_salt("size").show(ui);
+        shown.set(value);
+        // Somewhere for Tab to take the focus.
+        NumberField::new("Other", Bind::bound(&mut other)).id_salt("other").show(ui);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Size").expect("the number field");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("9+9").advance(2.0).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(model.get(), Some(18.0), "the focus loss commits the sum");
+    // The app's Undo takes the commit back.
+    model.set(Some(20.0));
+    fixture.advance(2.0).settle();
+    fixture.click(&field).settle();
+    for modifiers in [Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT] {
+        fixture.key(Key::Z, modifiers).settle();
+        assert!(
+            !fixture.texts().iter().any(|text| text.text == "18" || text.text.starts_with("9+9")),
+            "the field's Undo and Redo do not bring back the reverted value ({modifiers:?})"
+        );
+    }
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(model.get(), Some(20.0), "the app's Undo stands");
+}
+
 /// Reappearing after a hidden pass forgets the old object's editor history and composition, even for equal values.
 #[trial]
 fn a_hidden_number_field_discards_the_old_objects_history_when_switching_targets() {
