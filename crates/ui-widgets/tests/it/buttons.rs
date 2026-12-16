@@ -2017,3 +2017,20 @@ fn a_page_commit_button_is_taller_than_a_standard_one() {
     assert!(commit.height() >= standard.height() + 4.0, "taller: {commit:?} against {standard:?}");
     assert!(commit.width() >= standard.width(), "no narrower: {commit:?} against {standard:?}");
 }
+
+/// A read-out button reports the figure it shows as its node's value (`Button::value`), as a read-out field does, so a
+/// script reading a mixer strip's peak finds the level on the button it clicks to reset it; a plain button reports none.
+/// Guards against a button that could carry no value (L-223).
+#[trial]
+fn a_read_out_button_reports_its_value() {
+    let mut fixture = Fixture::new(|ui| {
+        let _ = Button::new("Peak").value("-3.0 dB").automation_key("peak").show(ui);
+        let _ = Button::new("Reset").automation_key("reset").show(ui);
+    });
+    fixture.settle();
+    let tree = fixture.tree();
+    let node = |key: &str| *tree.find_key(key).first().unwrap_or_else(|| panic!("{key} is shown"));
+    assert_eq!(tree.role_of(node("peak")), Some(Role::BUTTON), "the read-out stays a button");
+    assert_eq!(tree.value_of(node("peak")), Some("-3.0 dB"), "the read-out reports its figure");
+    assert_eq!(tree.value_of(node("reset")), None, "a plain button reports no value");
+}

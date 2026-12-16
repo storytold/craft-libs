@@ -43,6 +43,25 @@ fn a_submenu_opens_as_soon_as_the_pointer_is_on_its_row() {
     assert!(fixture.by_label("Report.txt").is_some(), "the submenu opens without the pointer resting on its row");
 }
 
+/// A click on a submenu's row opens its submenu and leaves it open, as production's menus did: a pointer click after the
+/// pointer already opened it, and a script's click with no pointer over the menu. Guards against a click that toggled
+/// the submenu the hover had opened shut again, so a script never reached its rows (LoopCraft journeys 2 and 18).
+#[trial]
+fn a_click_on_a_submenu_row_leaves_its_submenu_open() {
+    use craft_ui::testing::focus::AccessActionKind;
+    for by_script in [false, true] {
+        let mut fixture = open_menu();
+        let recent = fixture.by_label("Recent").expect("the menu is open");
+        if by_script {
+            fixture.access(AccessActionKind::Click, &recent).settle();
+        } else {
+            fixture.frame(vec![pointer::moved(recent.center())]).idle(1);
+            fixture.click(&recent).settle();
+        }
+        assert!(fixture.by_label("Report.txt").is_some(), "the submenu is open after the click (script: {by_script})");
+    }
+}
+
 #[trial]
 fn a_submenu_remains_clickable_when_its_parent_fills_the_window_width() {
     let picked = Rc::new(Cell::new(false));

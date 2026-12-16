@@ -324,6 +324,10 @@ pub struct FloatingGroup<'a> {
     titled: bool,
     /// The window's title, shown by a [`titled`](Self::titled) title row.
     title: Label,
+    /// The script name of the title row's Menu action, which a dock area asks its host's `menu_key` for; `None` leaves
+    /// it unkeyed.
+    #[prop(optional)]
+    menu_key: Option<std::sync::Arc<str>>,
     /// Always open: the caller shows the group while its window exists, and a close comes out as the Close action.
     open: Bind<'a, bool>,
     taken: Option<HeaderAction>,
@@ -408,6 +412,7 @@ impl<'a> FloatingGroup<'a> {
             rounded_body: false,
             titled: false,
             title: title.clone(),
+            menu_key: None,
             open: Bind::given(true),
             taken: None,
             menu_opener: None,
@@ -734,7 +739,7 @@ impl Container for FloatingGroup<'_> {
         } else {
             TitleRow::new("").strength(HeaderStrength::Bar)
         };
-        let shown = row.actions(actions.iter().copied()).show(ui);
+        let shown = row.actions(actions.iter().copied()).menu_key(self.menu_key.clone()).show(ui);
         self.taken = shown.action.or(self.taken);
         if let Some(rows) = self.menu.as_mut() {
             self.menu_opener = rows.hang(ui, &shown, cx.words::<DockWords>().panel_menu.clone());

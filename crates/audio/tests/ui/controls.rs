@@ -305,8 +305,8 @@ fn surround_speakers_are_dim_dots() {
     assert!(dots >= 5, "the five speakers are dots in the names' dim ink {name_ink:?}: {dots} found");
 }
 
-/// A script drags a fader from the middle of its keyed node, as production keyed the cap: the node is the part a press
-/// grabs, not the slider with its scale labels beside the track.
+/// A script drags a fader from the middle of its keyed cap (`<key>.thumb`, L-222): the node is the part a press grabs,
+/// not the slider with its scale labels beside the track, and it reads the fader's value.
 #[trial]
 fn a_drag_from_the_keyed_fader_node_moves_the_fader() {
     use craft_ui::contract::Bind;
@@ -323,19 +323,19 @@ fn a_drag_from_the_keyed_fader_node_moves_the_fader() {
             .show(ui);
     });
     fixture.room(Vec2::new(300.0, 400.0)).settle();
-    let node = *fixture.tree().find_key("volume").first().expect("the keyed fader");
+    let node = *fixture.tree().find_key("volume.thumb").first().expect("the keyed cap");
     let before = fixture.tree().value_of(node).map(str::to_owned);
     assert!(before.is_some(), "the keyed node reads the fader's value");
-    let target = fixture.target(node).expect("the keyed fader's bounds");
+    let target = fixture.target(node).expect("the keyed cap's bounds");
     fixture.drag(&target, Vec2::new(0.0, 60.0)).settle();
     assert!(*volume.borrow() < 0.0, "a drag down from the keyed node lowers the fader");
-    let node = *fixture.tree().find_key("volume").first().expect("the keyed fader");
+    let node = *fixture.tree().find_key("volume.thumb").first().expect("the keyed cap");
     assert_ne!(fixture.tree().value_of(node).map(str::to_owned), before, "the keyed node reads the lowered value");
 }
 
-/// A script's double click on the keyed fader resets it, also for a host that gives the value and applies the fader's
-/// edits. The injected double click sends the first release and the second press in one frame, as a host's paced
-/// click does (`HostWindow::inject_click` with a count of two).
+/// A script's double click on the keyed fader's cap (`<key>.thumb`) resets it, also for a host that gives the value and
+/// applies the fader's edits. The injected double click sends the first release and the second press in one frame, as
+/// a host's paced click does (`HostWindow::inject_click` with a count of two).
 #[trial]
 fn a_double_click_on_the_keyed_fader_resets_it_when_the_second_press_shares_a_frame() {
     use craft_ui::contract::Bind;
@@ -354,8 +354,8 @@ fn a_double_click_on_the_keyed_fader_resets_it_when_the_second_press_shares_a_fr
         }
     });
     fixture.room(Vec2::new(300.0, 400.0)).settle();
-    let node = *fixture.tree().find_key("volume").first().expect("the keyed fader");
-    let at = fixture.target(node).expect("the keyed fader's bounds").center();
+    let node = *fixture.tree().find_key("volume.thumb").first().expect("the keyed fader's cap");
+    let at = fixture.target(node).expect("the cap's bounds").center();
     // A paced client's steps, a quarter second apart, the presses within the double-click time.
     fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]).advance(0.25);
     fixture.frame(vec![pointer::release(at), pointer::press(at)]).advance(0.25).frame(vec![pointer::release(at)]).settle();
@@ -454,6 +454,22 @@ fn a_steps_cell_cycles_both_ways_and_wraps() {
     assert_eq!(click(&mut fixture), start, "the click after the last choice wraps to the start");
 }
 
+/// Tab onto a keyed fader focuses the node its key names, so a script that reads the focused node's key finds the
+/// fader. Guards against a key that named only the cap, which never takes focus, so the focused node read unkeyed
+/// (L-222).
+#[trial]
+fn tab_onto_a_keyed_fader_focuses_the_node_its_key_names() {
+    use craft_ui::contract::Bind;
+    use egui::{Key, Modifiers};
+    let mut fixture = Fixture::new(|ui| {
+        Fader::new("Volume", Bind::given(0.0), -96.0..=15.0).automation_key("volume").show(ui);
+    });
+    fixture.room(Vec2::new(300.0, 400.0)).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    let tree = fixture.tree();
+    assert_eq!(tree.key_of(tree.focused_key()), Some("volume"), "the focused node is the one the fader's key names");
+}
+
 #[trial]
 fn audio_controls_expose_their_own_automation_nodes() {
     use craft_audio::ui::{controls::PanKnob, panner::SurroundPanner};
@@ -469,7 +485,7 @@ fn audio_controls_expose_their_own_automation_nodes() {
             .show(ui);
     });
     fixture.settle();
-    for key in ["volume", "pan", "surround", "surround.center", "surround.lfe"] {
+    for key in ["volume", "volume.thumb", "pan", "surround", "surround.center", "surround.lfe"] {
         assert_eq!(fixture.tree().find_key(key).len(), 1, "{key}");
     }
 }

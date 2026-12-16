@@ -179,10 +179,6 @@ pub struct Slider<'a> {
     #[style_key]
     #[prop]
     short: bool,
-    /// Keys the thumb's node with this key as a whole: the part a press grabs and drags, for a host whose key names the
-    /// thumb rather than the whole slider (a mixer's fader key names its cap).
-    #[prop(into)]
-    thumb_key: Option<std::sync::Arc<str>>,
 }
 
 /// When a press on a slider's track sets the value.
@@ -250,7 +246,6 @@ impl<'a> Slider<'a> {
             track_face: None,
             trim: None,
             short: false,
-            thumb_key: None,
         }
     }
 
@@ -697,18 +692,17 @@ impl Component for Slider<'_> {
                 access.numeric(numeric.step(step));
             }
         }
-        // A keyed slider names its track `<key>.track`, where a script presses to set the value.
+        // The key names the slider's own node, the one that takes focus. A keyed slider also names its track
+        // `<key>.track`, where a script presses to set the value, and its thumb `<key>.thumb`, which a script grabs and
+        // drags; the thumb reads the slider's value as the slider does.
         if cx.resolved.automation_key.is_some() {
             let node = access.node(TRACK, Role::GRAPHICS_OBJECT);
             node.name = crate::runtime::access::Name::Text(cx.resolved.label.to_owned());
             node.automation_key("track");
-        }
-        // A keyed thumb is what a script finds by the key, so it reads the slider's value as the slider does.
-        if let Some(key) = &self.thumb_key {
             let text = self.value_text(cx);
             let node = access.node(Self::THUMB, Role::GRAPHICS_OBJECT);
             node.name = crate::runtime::access::Name::Text(cx.resolved.label.to_owned());
-            node.full_key(key.clone());
+            node.automation_key("thumb");
             if let Some(text) = text {
                 node.value(text);
             }
