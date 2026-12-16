@@ -372,6 +372,11 @@ pub trait Files: Send + Sync {
     }
     /// The folder the last answered pick of `purpose` chose.
     fn last_folder(&self, purpose: &str) -> Option<PathBuf>;
+    /// The folder chosen by the most recent successful path-based pick in this session.
+    /// Implementations without native path answers may keep the default None.
+    fn last_chosen_folder(&self) -> Option<PathBuf> {
+        None
+    }
     /// Queues a save of `bytes` as ticket `request`'s answer, taken with
     /// [`take_answer`](Files::take_answer): the desktop service asks for the path, then writes
     /// atomically; the browser service opens the save picker or makes one download. Counted in
