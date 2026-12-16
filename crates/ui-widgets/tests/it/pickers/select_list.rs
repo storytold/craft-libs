@@ -326,7 +326,7 @@ fn an_app_alt_digit_keeps_its_paired_text_from_focused_select_type_ahead() {
 /// Without an app binding, a plain paired digit still belongs to Select type-ahead.
 #[trial]
 fn an_unbound_paired_digit_still_reaches_focused_select_type_ahead() {
-    let mut fixture = Fixture::story(&Story::new("select_digits", select_digits));
+    let mut fixture = Fixture::story(&Story::new("select_digits_in_app", select_digits_in_app));
     fixture.settle();
     fixture.key(Key::Tab, Modifiers::NONE);
     fixture.settle();
