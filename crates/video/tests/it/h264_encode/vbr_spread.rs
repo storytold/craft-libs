@@ -107,3 +107,44 @@ fn one_pass_vbr_does_not_spend_seconds_of_bits_on_the_first_picture_after_black(
         assert!(file < 1.1, "{rate:?}: the file is {file:.2} times its target");
     }
 }
+
+/// Thirteen pictures of black, then [`synth`] fading in from black over two seconds and at full brightness for a
+/// second and a half, at 640x360 and 24 fps with two B-frames, one-pass VBR at 800 kbit/s (peak 1,200) and an IDR at
+/// the start and where the fade begins: the size of each coded picture in bytes, in display order.
+fn encode_fade_from_black() -> Vec<usize> {
+    let (w, h, black, fade, n) = (640usize, 360usize, 13usize, 48usize, 96usize);
+    let mut c = EncoderConfig::new(w as u32, h as u32, 24, 1);
+    c.rate = RateControl::Vbr { target_kbps: 800, max_kbps: 1200 };
+    c.keyint = 250;
+    c.bframes = 2;
+    c.slices = 1;
+    let mut enc = Encoder::new(c).unwrap();
+    let mut packets = Vec::new();
+    for t in 0..n {
+        let a = ((t + 1).saturating_sub(black) as f32 / fade as f32).min(1.0);
+        let s = synth(w, h, t);
+        let fade_in = |p: &[u8], c: f32| p.iter().map(|&x| (c + (f32::from(x) - c) * a).round() as u8).collect();
+        let f = Yuv { w, h, y: fade_in(&s.y, 16.0), u: fade_in(&s.u, 128.0), v: fade_in(&s.v, 128.0) };
+        packets.extend(enc.encode(&f.frame(), t as i64).unwrap());
+    }
+    packets.extend(enc.flush());
+    packets.sort_by_key(|p| p.pts);
+    assert_eq!(packets.len(), n);
+    let idrs: Vec<i64> = packets.iter().filter(|p| p.frame_type == FrameType::Idr).map(|p| p.pts).collect();
+    assert_eq!(idrs, [0, black as i64]);
+    packets.iter().map(|p| p.data.len()).collect()
+}
+
+#[test]
+fn one_pass_vbr_keeps_bits_for_the_brighter_pictures_of_a_fade_from_black() {
+    let bytes = encode_fade_from_black();
+    let per_picture = |r: std::ops::Range<usize>| bytes[r.clone()].iter().sum::<usize>() as f64 / r.len() as f64;
+    // The rate model starts over with the fade's first, dim picture. Taking the pictures to come for as cheap, it
+    // spent what the black left unspent on the fade's first half second: 2.2 times the bytes per picture of the next
+    // second and a half, which are brighter and need more (1.36 times with the lookahead's prices).
+    let (first, next) = (per_picture(13..25), per_picture(25..61));
+    assert!(first < 1.8 * next, "the fade's first half second takes {:.2} times the bytes per picture of the next second and a half", first / next);
+    // Nothing more is spent for it.
+    let file = bytes.iter().sum::<usize>() as f64 / 400_000.0;
+    assert!(file < 1.05, "the file is {file:.3} times its target");
+}

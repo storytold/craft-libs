@@ -89,6 +89,12 @@ const FIRST_PASS_STEP: f64 = 2.0;
 /// shown twice 0.1 dB less: the calm frames at the end of a clip pay back what was spent ahead of them.
 const LOOKAHEAD_CREDIT: f64 = 1.0;
 
+/// At most how many times what the frames since it started over cost one-pass rate control prices its virtual history
+/// at for busier frames in its lookahead (see [`RateControl::busier_ahead`]). At 2, a 2 s fade from black at
+/// 800 kbit/s CBR overran a buffer like the encoder's (a second at the rate, 90% full at the start) at three pictures,
+/// at 3 at five and coded no better; at 1.5 at none.
+const BUSIER_AHEAD_MAX: f64 = 1.5;
+
 /// The term a frame's size follows at a given rate factor: its complexity to the power [`QCOMP`].
 pub fn rate_term(cplx: f64) -> f64 {
     cplx.max(1.0).powf(QCOMP)
@@ -526,6 +532,8 @@ pub struct RateControl {
     /// planned (the later last), and those of the frames before the one the rate model started over with.
     past: [(f64, f64); 2],
     past_from: (f64, f64),
+    /// 1-pass ABR: the summed terms and count of the frames in the lookahead, as given for the last frame planned.
+    ahead: (f64, f64),
     /// 1-pass ABR: the plan of the whole clip from a pre-scan, when the application made one ([`Self::set_scan`]).
     plan: Option<ScanPlan>,
 }
@@ -577,6 +585,7 @@ impl RateControl {
             credit: 0.0,
             past: [(0.0, 0.0); 2],
             past_from: (0.0, 0.0),
+            ahead: (0.0, 0.0),
             plan: None,
         }
     }
@@ -735,13 +744,14 @@ impl RateControl {
                 // first of a type, a frame of half the first frame's complexity under the current model. Re-estimated
                 // every frame: the initial guess of `coef` can be several times off, and a history frozen at that
                 // guess starves the opening second of bits. Pricing every virtual frame as a P frame did that too:
-                // with B-frames, most inter frames cost a fraction of a P frame.
+                // with B-frames, most inter frames cost a fraction of a P frame. In the half second after the model
+                // started over, busier frames in the lookahead raise the price (see `busier_ahead`).
                 let fps = self.fps;
                 let (pn0, c0) = *self.prior.get_or_insert_with(|| (fps.max(1.0), if t == SliceType::I { 0.5 * cplx } else { cplx }));
                 let per_frame = self.inter_term(c0);
                 let coded = self.frames.saturating_sub(self.model_from) as f64;
                 let fade = (1.0 - coded / pn0).max(0.0);
-                let (pn, ps) = (pn0 * fade, pn0 * fade * per_frame);
+                let (pn, ps) = (pn0 * fade, pn0 * fade * per_frame * self.busier_ahead());
                 let s = self.sum_s + s_here + ps;
                 // With a plan of the whole clip, the frames so far (those since the model started over, after a flat
                 // opening) are to take their planned budgets (and the virtual frames, like the first second's, the
@@ -851,6 +861,34 @@ impl RateControl {
         qp
     }
 
+    /// 1-pass ABR: how many frames since the rate model started over the lookahead's credit waits for (see
+    /// [`Self::set_lookahead`]).
+    fn min_past(&self) -> f64 {
+        (self.fps * 0.5).max(4.0)
+    }
+
+    /// 1-pass ABR: how many times what the frames since the rate model started over cost the virtual history is priced
+    /// at, in the half second after it started over, before the lookahead's credit takes over: how many times busier
+    /// the frames in the lookahead are on average than those frames, at least 1 and at most [`BUSIER_AHEAD_MAX`].
+    ///
+    /// In a fade from black, the model starts over with one of the first, dim pictures, and the virtual history took
+    /// every frame to come for as cheap as that one. The bits the opening left unspent then went to the first pictures
+    /// of the fade at the finest quantisers, and its brighter pictures were coded coarser to pay for them (on a 2 s fade
+    /// at 800 kbit/s, its first half second took 2.2 times the bytes per picture of the next second and a half; 1.4
+    /// times priced by the lookahead). Frames ahead no busier than those since change nothing: after a cut from black
+    /// to a scene they are alike, after a cut to a still calmer. Nor does anything change without a flat opening, with
+    /// a plan of the whole clip (which covers what the lookahead finds), or in a first pass.
+    fn busier_ahead(&self) -> f64 {
+        let since = (self.past[1].0 - self.past_from.0, self.past[1].1 - self.past_from.1);
+        let ahead = self.ahead;
+        let started_over = self.model_from > 0;
+        let measured = since.1 >= 1.0 && since.0 > 0.0 && ahead.1 >= 1.0 && ahead.0 > 0.0;
+        if !started_over || !measured || since.1 >= self.min_past() || self.first_pass || self.plan.is_some() {
+            return 1.0;
+        }
+        ((ahead.0 / ahead.1) / (since.0 / since.1)).clamp(1.0, BUSIER_AHEAD_MAX)
+    }
+
     /// Before a one-pass frame is planned: the summed [`rate_term`]s and the count of the frames before the lookahead
     /// (`past`: coded or being coded) and of the frames in it (`ahead`), each by its complexity against the frame shown
     /// before it.
@@ -861,12 +899,13 @@ impl RateControl {
     /// calm codes the end of its busy part finer, instead of the calm part, where the bits buy less, at a quantiser
     /// far below. After the model started over, only the frames since count as those so far: measured against a black
     /// opening, every picture ahead looked busier, and the first seconds after it were coded far too coarsely to keep
-    /// bits for them.
+    /// bits for them. Until there are half a second of them, busier frames ahead price the virtual history instead
+    /// ([`Self::busier_ahead`]).
     pub fn set_lookahead(&mut self, past: (f64, f64), ahead: (f64, f64)) {
         self.past = [self.past[1], past];
+        self.ahead = ahead;
         let past = (past.0 - self.past_from.0, past.1 - self.past_from.1);
-        let min_past = (self.fps * 0.5).max(4.0);
-        self.credit = if ahead.1 >= 1.0 && past.1 >= min_past && past.0 > 0.0 && ahead.0 > 0.0 {
+        self.credit = if ahead.1 >= 1.0 && past.1 >= self.min_past() && past.0 > 0.0 && ahead.0 > 0.0 {
             let ratio = (ahead.0 / ahead.1) / (past.0 / past.1);
             LOOKAHEAD_CREDIT * ahead.1 * (1.0 - ratio).clamp(-1.0, 1.0)
         } else {
