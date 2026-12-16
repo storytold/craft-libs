@@ -70,14 +70,14 @@ fn stroke_pluses(fixture: &Fixture) -> Vec<Target> {
     found
 }
 
-/// The `+` of the ninth Stroke makes ten; from then on every Stroke `+` is greyed, and a click on any of them adds
-/// nothing.
+/// With nine Strokes, the `+` of the first Stroke makes ten; from then on every Stroke `+` is greyed, and a click on
+/// any of them adds nothing.
 #[trial]
 fn at_ten_strokes_every_stroke_plus_is_greyed_and_adds_nothing() {
     let (mut fixture, draft) = rig(strokes(9));
     fixture.click(&one(&fixture, Role::BUTTON, "Add another Stroke 1"));
     fixture.idle(2);
-    assert_eq!(count(&draft, EffectKind::Stroke), 10, "the + of the ninth Stroke adds the tenth");
+    assert_eq!(count(&draft, EffectKind::Stroke), 10, "the + of the first Stroke adds the tenth");
 
     let pluses = stroke_pluses(&fixture);
     assert_eq!(pluses.len(), 10, "every Stroke row keeps its + at ten");

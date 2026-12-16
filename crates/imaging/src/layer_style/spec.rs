@@ -98,11 +98,11 @@ pub struct EffectSpec {
     pub fields: Vec<EffectField>,
     /// The values a new instance starts from.
     pub defaults: StyleParams,
-    /// The most instances of the kind the dialog adds to a layer: at this count every `+` of the
-    /// kind and its fx menu entry are greyed and
-    /// [`LayerStyleDraft::try_add_instance`](super::LayerStyleDraft::try_add_instance) adds none.
-    /// `None` sets no limit. A style that already holds more (from a file) keeps them all; only
-    /// adding stops.
+    /// The most instances of the kind the dialog adds to a layer: at this count
+    /// [`LayerStyleDraft::try_add_instance`](super::LayerStyleDraft::try_add_instance) adds none
+    /// and, for a kind that takes several, every `+` of the kind and its fx menu entry are greyed
+    /// (a kind that takes one has no `+`, and its fx menu entry stays live). `None` sets no limit.
+    /// A style that already holds more (from a file) keeps them all; only adding stops.
     pub max_instances: Option<usize>,
 }
 

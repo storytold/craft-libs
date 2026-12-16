@@ -103,7 +103,8 @@ impl LayerStyleDraft {
 
     /// Opens on `kind`'s page (Layer › Layer Style › Drop Shadow…): its first instance, turned on,
     /// or a new instance when the layer has none. It never adds one beside an instance, so a kind
-    /// at its [`max_instances`](EffectSpec::max_instances) gets no more from here.
+    /// at a [`max_instances`](EffectSpec::max_instances) of one or more gets no more from here; it
+    /// does not read the limit, so a kind limited to zero still gets its first instance.
     // pc: crates/ui-egui/src/dialogs/layer_style.rs:549-567 (`select` names a kind).
     pub fn open_on(&mut self, kind: EffectKind) {
         let first = self.style.instances(kind).next();
@@ -132,10 +133,12 @@ impl LayerStyleDraft {
         spec.max_instances.is_none_or(|max| self.style.instances(spec.kind).count() < max)
     }
 
-    /// The dialog's add (`+`, the `+` key, the fx menu, a click on an absent effect's row): an
-    /// [`add_instance`](Self::add_instance) of `spec`'s kind with the spec's defaults while
-    /// [`can_add`](Self::can_add) holds. At the limit it adds nothing, leaves the page alone and
-    /// returns `None`; a style that already holds more keeps them all.
+    /// The dialog's add of a new instance (the fx menu, a click on an absent effect's row, and a
+    /// `+` or the `+` key where it does not copy): an [`add_instance`](Self::add_instance) of
+    /// `spec`'s kind with the spec's defaults while [`can_add`](Self::can_add) holds. On the
+    /// selected Stroke, Inner Shadow or Drop Shadow row, `+` and the `+` key copy that instance
+    /// instead and do not come through here. At the limit it adds nothing, leaves the page alone
+    /// and returns `None`; a style that already holds more keeps them all.
     pub fn try_add_instance(&mut self, spec: &EffectSpec) -> Option<EffectId> {
         if !self.can_add(spec) {
             return None;
