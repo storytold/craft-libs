@@ -35,7 +35,7 @@ SFX E 0 ene .
 SFX E 0 er .
 ";
 
-const DIC: &str = "188
+const DIC: &str = "195
 fot/AZ
 ball/AZ
 fotball/A
@@ -224,6 +224,13 @@ løp/B
 gode/D
 venn/A
 gamle
+skrev
+skrevet
+varme
+varmer
+varmet
+varmere
+klær
 ";
 
 pub(super) fn dictionary() -> AffixDict {

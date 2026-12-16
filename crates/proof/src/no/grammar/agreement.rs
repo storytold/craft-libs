@@ -12,7 +12,9 @@
 //!   dictionary that records no `-a` forms at all can't tell, and `ei` stands before any
 //!   common-gender noun there. A feminine noun the dictionary knows only in `-a` has no gender
 //!   here and stays quiet. A word that is also a present-tense verb (`en bor i Oslo`, "one lives
-//!   in Oslo") stays quiet.
+//!   in Oslo") stays quiet, and so does `en`/`ein` ("one") before an infinitive with a word after it
+//!   (`kan en hente det`) or a word with a participle in `-et` after a subordinator (`når en kom
+//!   hjem`).
 //! - **A possessive after a definite noun** (`bilen ditt` → `bilen din`, `huset min` → `huset
 //!   mitt`, `bilene min` → `bilene mine`), where the possessive ends the phrase: one before
 //!   another noun belongs to that noun (`kastet min ball`).
@@ -181,7 +183,18 @@ fn articles(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, d: &
         // an infinitive or a bare stem, that only looks like a neuter noun by its participle.
         let verb =
             super::infinitive::is_verb_infinitive(w1, v, d) || (!w1.ends_with('e') && super::infinitive::is_verb_infinitive(&format!("{w1}e"), v, d));
-        if matches!(article.as_str(), "en" | "ein") && verb {
+        // Only with a word after it (`Han fikk en mål.` is a noun), and `en` after a subordinator
+        // before any `-et` word is "one" with a strong past tense (`Når en kom hjem`).
+        let word_follows = ws.get(k + 2).is_some_and(|(s, _)| text.get(*b1..*s) == Some(" "));
+        let subordinated = k.checked_sub(1).and_then(|p| ws.get(p)).and_then(|(s, e)| text.get(*s..*e)).is_some_and(|b| {
+            matches!(
+                b.to_lowercase().as_str(),
+                "da" | "når" | "hvis" | "før" | "som" | "at" | "mens" | "siden" | "fordi" | "dersom" | "ifall" | "om" | "naar"
+            )
+        });
+        if matches!(article.as_str(), "en" | "ein")
+            && ((verb && word_follows) || (subordinated && w1.chars().all(char::is_lowercase) && d.check(&format!("{w1}et"))))
+        {
             continue;
         }
         let Some(g) = gender(w1, d) else { continue };
@@ -363,7 +376,9 @@ fn definite_noun(w: &str, d: &AffixDict) -> Option<(String, Gender, bool)> {
             continue;
         }
         // `kastet` is also the past tense of `kaste` (a verb the dictionary knows).
-        let past_tense = g == Gender::Neuter && suffix == "et" && d.check(&format!("{base}e"));
+        // `åpnet` is the same for a verb in `-e` (`åpne`, `åpner`) whose participle `-et` reads as `base` + `-t`.
+        let participle = g == Gender::Neuter && suffix == "t" && base.ends_with('e') && d.check(&format!("{base}r"));
+        let past_tense = (g == Gender::Neuter && suffix == "et" && d.check(&format!("{base}e"))) || participle;
         return Some((base.to_string(), g, past_tense));
     }
     None

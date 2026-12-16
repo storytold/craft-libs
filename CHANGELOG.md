@@ -195,8 +195,9 @@ even when the embedding binary disables defaults.
 - Norwegian agreement in noun phrases: the indefinite article takes the gender of its noun, read from the dictionary's
   definite forms (`en hus` → `et hus`, `et bil` → `en bil`, `ei eple` → `et eple`; Nynorsk `ein`/`ei`/`eit`), and a
   possessive after a definite noun agrees with it when it ends the phrase (`bilen ditt` → `bilen din`, `huset min` →
-  `huset mitt`, `bilene min` → `bilene mine`). A noun of both genders or neither, a present-tense verb, or a function
-  word stays quiet. Off without a dictionary.
+  `huset mitt`, `bilene min` → `bilene mine`). A noun of both genders or neither, a present-tense verb, `en`/`ein`
+  ("one") before an infinitive with a word after it (`kan en hente det`) or after a subordinator before a word with
+  a participle in `-et` (`når en kom hjem`), or a function word stays quiet. Off without a dictionary.
 - Norwegian noun-phrase agreement, two more cases: a definite noun can't follow an indefinite article (`et huset` → `et
   hus`, `en bilen` → `en bil`, read from the same definite forms as the gender check), and the article and a closed
   list of common regular adjectives (`ny`/`nytt`, `stor`/`stort`...) agree with the noun's gender together (`et ny

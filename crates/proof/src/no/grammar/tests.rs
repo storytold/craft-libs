@@ -1064,6 +1064,8 @@ fn english_possessive_brand_names_keep_their_apostrophe() {
 #[test]
 fn an_adjective_plural_that_is_also_an_infinitive_stays_before_a_noun() {
     assert!(aa_og("Vi trenger åpne dører.", nb()).is_empty());
+    // `varme` is a verb as well as an adjective plural, and `klær` has no gender to read.
+    assert!(marks_with_dict("Vi trenger varme klær.", nb()).is_empty());
 }
 
 #[test]
@@ -1316,4 +1318,22 @@ fn one_before_a_verb_and_a_row_of_adjectives_keep_their_article() {
 fn for_og_after_a_verb_joins_two_verbs() {
     assert!(aa_og("Vi må lese for og lese mer.", nb()).is_empty());
     assert!(!aa_og("Hun dro dit for og lese boka.", nb()).is_empty());
+}
+
+#[test]
+fn round_thirty_false_positives_stay_quiet() {
+    // A participle in `-et` of a verb in `-e` is no definite noun (`åpnet`, `åpne`/`åpner`).
+    assert!(agreement("Vi har et åpnet rom.", nb()).is_empty());
+    // `en` is still a wrong article before a noun with no word after it.
+    assert!(!agreement("Han fikk en kast.", nb()).is_empty());
+    // After a subordinator `en` before a word with a participle is "one" (`kaste`/`kastet`).
+    assert!(agreement("Når en kastet ballen, ble det stille.", nb()).is_empty());
+    // A strong past tense with a participle in `-et` (`skrev`, `skrevet`).
+    assert!(agreement("Hvis en skrev feil, ble det stille.", nb()).is_empty());
+}
+
+#[test]
+fn an_adjective_plural_before_a_plain_noun_gets_no_aa() {
+    // `åpne` is an adjective plural before `dører`, and `dører` has no gender the rule can read here.
+    assert!(aa_og("Vi trenger åpne dører.", nb()).is_empty());
 }

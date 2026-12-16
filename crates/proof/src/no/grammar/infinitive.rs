@@ -502,6 +502,18 @@ fn missing_aa(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, d:
         if comparative && !coordinated_verb && super::agreement::adjective_position(text, ws, k + 1, d) {
             continue;
         }
+        // `trenger varme klær`: a noun the dictionary can't read a gender for (a plural only)
+        // after an adjective plural: a plain word that is no verb or function word.
+        let plain_noun_follows = word(k + 2).is_some_and(|n| {
+            n.chars().all(char::is_lowercase)
+                && !FUNCTION_WORDS.contains(&n)
+                && !is_verb_infinitive(n, v, d)
+                && !n.strip_suffix('r').is_some_and(|stem| d.check(stem) && is_verb_infinitive(stem, v, d))
+                && ws.get(k + 1).zip(ws.get(k + 2)).is_some_and(|((_, e), (s, _))| text.get(*e..*s) == Some(" "))
+        });
+        if comparative && !coordinated_verb && plain_noun_follows {
+            continue;
+        }
         let fixed = format!("å {w1}");
         let message = say(v, &format!("Infinitiv etter «{w0}» tar «å»: «{w0} {fixed}»"), &format!("Infinitiv etter «{w0}» tek «å»: «{w0} {fixed}»"));
         out.push(issue(*a1, *b1, message, vec![fixed], lang));
