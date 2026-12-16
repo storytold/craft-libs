@@ -95,33 +95,37 @@ impl Lengths<'_> {
     /// never for an arrow, wheel or scrub step). The row itself shows nothing for the clamp: it hands the report
     /// to the host to word as an alert. `decimals` writes the field's number at up to that many decimals, without
     /// trailing zeros ([`NumberField::max_decimals`]: "12 pt", "0.01 pt"), and the report names its range's ends at
-    /// exactly that many; `None` keeps the unit's own display. The field fills its grid cell.
+    /// `report_decimals` many; `None` keeps the unit's own display. The two counts are separate: the report names both
+    /// ends at one count that keeps them inside the range, which can be more than the field paints. The field fills
+    /// its grid cell.
     pub(crate) fn row_with_alert(
         &self,
         ui: &mut Ui,
         spec: LengthRow<'_>,
         decimals: Option<usize>,
+        report_decimals: Option<usize>,
     ) -> (EditEvents<Option<f64>>, Option<NumberPick>, Option<RangeAlert>) {
-        self.row_keyed_alert(ui, spec, None, decimals)
+        self.row_keyed_alert(ui, spec, None, decimals, report_decimals)
     }
 
     /// As [`row`](Self::row), the field carrying the document `key` a host focuses it by.
     pub(crate) fn row_keyed(&self, ui: &mut Ui, spec: LengthRow<'_>, key: Option<DocKey>) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
-        let (events, picked, _) = self.row_keyed_alert(ui, spec, key, None);
+        let (events, picked, _) = self.row_keyed_alert(ui, spec, key, None, None);
         (events, picked)
     }
 
     /// Both knobs: the field carries `key` and, with `decimals`, writes up to that many decimals and reports the
-    /// clamped out-of-range value with its ends at exactly that many.
+    /// clamped out-of-range value with its ends at exactly `report_decimals`.
     fn row_keyed_alert(
         &self,
         ui: &mut Ui,
         spec: LengthRow<'_>,
         key: Option<DocKey>,
         decimals: Option<usize>,
+        report_decimals: Option<usize>,
     ) -> (EditEvents<Option<f64>>, Option<NumberPick>, Option<RangeAlert>) {
         let Some(out) = self.row_output(ui, spec, key, decimals, false) else { return Default::default() };
-        let alert = at_decimals(out.out_of_range, decimals);
+        let alert = at_decimals(out.out_of_range, report_decimals);
         (out.edit.events, out.preset, alert)
     }
 

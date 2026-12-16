@@ -14,7 +14,7 @@ use craft_font_manager::picker::{FamilySet, FilterLayout, FontFilters, FontPicke
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use crate::ui::length::{DocUnit, fraction_decimals};
+use crate::ui::length::{DocUnit, fraction_decimals, report_decimals};
 use crate::ui::type_options::{TextAntiAlias, TypeOptionWords};
 use craft_behavior::{ColumnWidth, EditEvent, IconId, Preview};
 use craft_theme::{Rgba, Srgba};
@@ -1065,8 +1065,8 @@ impl<'a> CharacterControls<'a> {
         // The clamp report of size and leading names its ends at the decimals that write them nonzero and inside the
         // range, in every unit; the field itself paints at `size_decimals` / `leading_decimals` (the unit's display
         // outside fine points).
-        let size_report_decimals = fraction_decimals(&units, unit, size_range.clone());
-        let leading_report_decimals = fraction_decimals(&units, leading_unit, leading_range.clone());
+        let size_report_decimals = report_decimals(&units, unit, size_range.clone());
+        let leading_report_decimals = report_decimals(&units, leading_unit, leading_range.clone());
 
         let size_presets = size_menu(&units, unit);
         // The menus write in the shown unit, so a leading unit that differs only in its bare-number unit shares them.
@@ -1305,7 +1305,7 @@ impl<'a> CharacterControls<'a> {
                             presets: &[],
                             disabled: None,
                         };
-                        let (event, _, alert) = lengths.row_with_alert(ui, shift, None);
+                        let (event, _, alert) = lengths.row_with_alert(ui, shift, None, None);
                         out_of_range = out_of_range.take().or(alert);
                         edits.extend(number_change(event, CharacterChange::BaselineShift));
                     }

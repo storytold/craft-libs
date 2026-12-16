@@ -69,7 +69,7 @@ pub(crate) fn shown(units: &Units, unit: DocUnit, points: f64) -> f64 {
 /// the type bar's 0.01 pt minimum needs (PhotoCraft #12053).
 const MIN_FRACTION_DECIMALS: usize = 2;
 
-/// The most decimals [`fraction_decimals`] asks for, the most a number field writes.
+/// The most decimals [`fraction_decimals`] and [`report_decimals`] ask for, the most a number field writes.
 const MAX_FRACTION_DECIMALS: usize = 12;
 
 /// The decimals a field over `range` (points) writes at most, when the two ends of that range are not whole numbers
@@ -77,8 +77,28 @@ const MAX_FRACTION_DECIMALS: usize = 12;
 /// ends write as nonzero numbers inside the range (0.01 pt is about 0.000139 in: "0.0001" would be below it, so
 /// "0.00014"). A field at its unit's own decimals rounds such an end away, so the value it keeps shows as a number
 /// outside its own range (measured at 0.01 pt: the field painted 0). `None` when both ends are whole, which leaves the field at its unit's display; there the unit's
-/// decimals can be 0, which is what tells a range message its whole ends are whole.
+/// decimals can be 0, which is what tells a range message its whole ends are whole. Each end gets the count it needs
+/// alone, so the field paints no more decimals than its own numbers need (a repeating end such as 0.0833 px at 600 ppi
+/// stays at two); a clamp report that names both ends at one count uses [`report_decimals`] instead.
 pub(crate) fn fraction_decimals(units: &Units, unit: DocUnit, range: RangeInclusive<f64>) -> Option<usize> {
+    let ends = [shown(units, unit, *range.start()), shown(units, unit, *range.end())];
+    if ends.iter().all(|end| end.fract() == 0.0) {
+        return None;
+    }
+    let visible = [(ends[0], true), (ends[1], false)]
+        .into_iter()
+        .filter(|(end, _)| *end != 0.0)
+        .map(|(end, low)| (0..=MAX_FRACTION_DECIMALS).find(|&d| writes_inside(end, low, d)).unwrap_or(MAX_FRACTION_DECIMALS))
+        .max()
+        .unwrap_or(0);
+    Some(MIN_FRACTION_DECIMALS.max(*unit.kind.decimals().end()).max(visible))
+}
+
+/// The one count of decimals a clamp report names both ends of `range` (points) at, in `unit`: the first count from
+/// the field's own minimum up at which both ends write as nonzero numbers inside the range, so a message built on it
+/// never names an end below its range. `None` when both ends are whole in `unit`. It can be higher than what the field
+/// paints ([`fraction_decimals`]): the report names an end exactly, the field only writes the numbers it shows.
+pub(crate) fn report_decimals(units: &Units, unit: DocUnit, range: RangeInclusive<f64>) -> Option<usize> {
     let ends = [shown(units, unit, *range.start()), shown(units, unit, *range.end())];
     if ends.iter().all(|end| end.fract() == 0.0) {
         return None;
