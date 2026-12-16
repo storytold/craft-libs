@@ -1354,3 +1354,19 @@ fn round_thirty_one_false_positives_stay_quiet() {
         quiet(text, nb());
     }
 }
+
+#[test]
+fn round_thirty_two_false_positives_stay_quiet() {
+    // Nynorsk past tenses in `-de`/`-te` after a past-tense trigger are not infinitives.
+    for text in ["Eg håpa og trudde det skulle gå bra.", "Ho prøvde og kjøpte ein ny bil.", "Ho slutta og meinte noko anna."] {
+        assert!(aa_og(text, nn()).is_empty(), "{text:?}: {:?}", aa_og(text, nn()));
+        quiet(text, nn());
+    }
+    // List labels are no sentence starts.
+    for text in
+        ["Oppgave 1. a) Beregn arealet. b) Beregn omkretsen. c) Tegn figuren.", "Punkt i) første. ii) andre.", "Kapittel 3. (a) første. (b) andre."]
+    {
+        quiet(text, nb());
+    }
+    quiet("Ho miste håpa og draumane sine.", nn());
+}

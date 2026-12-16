@@ -1406,6 +1406,8 @@ fn sentence_capitals(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofL
             && w.chars().next().is_some_and(char::is_lowercase)
             && ends_sentence(gap, prev, w, dialogue)
             && !crate::enclosing_token(text, *a1, *b1).2
+            // `a) Beregn arealet. b) Beregn omkretsen.`: a list label is no sentence start.
+            && !(w.chars().count() <= 3 && text.get(*b1..).is_some_and(|t| t.starts_with(')')))
         {
             let message = say(v, "Stor forbokstav i starten av setningen", "Stor forbokstav i starten av setninga");
             out.push(issue(*a1, *b1, message, vec![capitalized(w)], lang));

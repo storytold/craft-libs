@@ -353,7 +353,7 @@ fn aa_before_infinitive(text: &str, ws: &[(usize, usize)], v: Variety, lang: Pro
         // `venter`: `prøvde og vente`).
         let past_trigger = PAST_TRIGGERS.contains(&lower0.as_str());
         let past_after_past = past_trigger
-            && (if v == Variety::Nynorsk { w2.ends_with('a') } else { (w2.ends_with("te") || w2.ends_with("de")) && !d.check(&format!("{w2}r")) });
+            && ((v == Variety::Nynorsk && w2.ends_with('a')) || ((w2.ends_with("te") || w2.ends_with("de")) && !d.check(&format!("{w2}r"))));
         if finite || past_after_past {
             continue;
         }
