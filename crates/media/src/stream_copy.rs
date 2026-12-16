@@ -87,7 +87,8 @@ fn invalid<T>(msg: impl Into<String>) -> Result<T> {
 }
 
 /// One packet's timing, for planning. Built by the container helpers
-/// ([`SmartRemuxer::mp4_packets`], [`SmartRemuxer::matroska_packets`]) or by hand from any demuxer.
+/// (`SmartRemuxer::mp4_packets`, `SmartRemuxer::matroska_packets`, behind their container
+/// features) or by hand from any demuxer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PacketTiming {
     /// Index of the track in the source file.
