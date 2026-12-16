@@ -974,8 +974,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     /// The unit a plainly typed field (`plain_edit`) leaves out of its text while it is edited, for its value to read
     /// after `number`, the number the text reads as. `None` at rest, where the resting text carries it, with no
-    /// finite number, and when the draft does not end in a number: a unit typed by hand, in any spelling the reader
-    /// takes ("3 MM", "3 in"), is read as typed.
+    /// finite number, and when the draft does not end in a number (in any script's digits) or ends with the field's
+    /// own unit: a unit typed by hand, in any spelling the reader takes ("3 MM", "3 in", "3 m2"), is read as typed.
     fn bare_edit_unit(&self, cx: &Cx<'_, Self>, number: Option<f64>) -> Option<String> {
         let draft = cx.text(&text_part::<V>()).and_then(|outcome| outcome.draft.as_deref());
         if !self.plain_edit || !(cx.is_focused() || draft.is_some()) || !number.is_some_and(f64::is_finite) {
@@ -983,8 +983,11 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         }
         let (_, after) = self.affixes(&cx.env)?;
         let unit = after.trim();
-        let ends_in_number = |draft: &str| draft.trim_end().ends_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | ',' | ')'));
-        (!unit.is_empty() && draft.is_none_or(ends_in_number)).then(|| unit.to_owned())
+        let bare = |draft: &str| {
+            let draft = draft.trim_end();
+            draft.ends_with(|c: char| c.is_numeric() || matches!(c, '.' | ',' | ')')) && !draft.to_lowercase().ends_with(&unit.to_lowercase())
+        };
+        (!unit.is_empty() && draft.is_none_or(bare)).then(|| unit.to_owned())
     }
 
     /// `stored` in the shown unit.
