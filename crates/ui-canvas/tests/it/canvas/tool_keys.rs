@@ -534,7 +534,7 @@ fn key_claim_exclusions_follow_platform_shortcut_equivalence() {
                 }
             });
         });
-        craft_ui::testing::windows::set_os(&fixture.ctx(), os);
+        craft_ui::testing::windows::set_os(fixture.ctx(), os);
         fixture.settle();
         fixture.key(Key::Num2, pressed).settle();
         assert_eq!(tool.borrow().seen.contains(&COMMAND_TWO[0]), expected_claimed, "{os:?}: platform-effective claim routing");
