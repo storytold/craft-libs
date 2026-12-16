@@ -73,12 +73,62 @@ byte up to the next pointer. The zlib decoder checks the first complete stream
 within its supplied slice. This pass does not validate unrelated XCF records
 or independently establish interoperability with other programs.
 
-## Local checks
+## Test counts by revision
 
-On Windows, `cargo test -p craft-xcf` passed all 53 tests with none ignored.
-`cargo clippy -p craft-xcf --all-targets -- -D warnings` and
-`cargo fmt --check -p craft-xcf` both passed. The single workspace-wide
-`cargo fmt --check` invocation exceeded the Windows command-line limit
-(OS error 206).
-Before the input limit change, `cargo fmt --check` in five package batches
-covered all 260 workspace members and passed in every batch.
+Fresh Windows runs with Rust 1.100.0 and `cargo test --locked --offline -p craft-xcf`
+gave the following results, with no ignored tests.
+
+| Revision | XCF tests passed | Scope |
+| --- | ---: | --- |
+| `4128a394ff57` | 49 | Initial tile framing |
+| `56a9fd307fc7` | 53 | Adds one grayscale boundary test and three zlib tests |
+
+The [Ubuntu gate](https://github.com/storytold/craft-libs/actions/runs/48963004936/job/150596447925)
+checked out merge commit `8ffd8107b8ee` (head `56a9fd307fc7` over base
+`2276bff63e69`). Its 59 passing tests comprise 53 from `craft-xcf` and six
+from `craft` covering dependency pins, family boundaries and manifests.
+The earlier workspace-wide formatting invocation exceeded the Windows
+command-line limit (OS error 206). The five successful formatting batches
+predated the input limit change.
+
+## Pixel comparison against GIMP exports
+
+After the implementation, the [standalone comparison](compare-previews.rs)
+ran against `56a9fd307fc7` on Windows with Rust 1.100.0. The six inputs match
+the [pinned SHA-256 manifest](https://github.com/storytold/photocraft-corpus/blob/c08e9b5af6d2d222d8c76582e9549b434fd5932c/SHA256SUMS).
+The [corpus record](https://github.com/storytold/photocraft-corpus/tree/c08e9b5af6d2d222d8c76582e9549b434fd5932c#gimp-gimp-xcf-oracles)
+describes the original procedural assets, stock producers and exported PNGs
+(MIT OR Apache-2.0). No corpus files are included here.
+
+| XCF and matching PNG in `gimp/` | GIMP | XCF | Canvas | Exact RGBA8 pixels |
+| --- | --- | --- | --- | ---: |
+| `historical-2-10-32-legacy-text-path` | 2.10.32 | 0 | 64 x 32 | 2,048 / 2,048 |
+| `text-named-markup-colors` | 3.2.6 | 19 | 300 x 70 | 21,000 / 21,000 |
+| `paths-fractional-open-closed` | 3.2.6 | 11 | 64 x 48 | 3,071 / 3,072 |
+
+Each file contains one visible, unmasked RGBA layer at full opacity.
+The comparison places the stored layer at its offset on transparent black,
+clips to the canvas and rounds normalized samples to eight bits. The legacy
+layer extends past the right edge. The current text layer spans four tile
+columns. Both match every channel of the PNG decoded by `png` 0.18.1.
+In the path case only pixel (0, 0) differs. XCF retains (238, 15, 48, 0)
+where the PNG stores (0, 0, 0, 0). The check requires that exact difference.
+Every alpha value and every RGB value at nonzero alpha matched.
+
+These are RLE samples covering both pointer widths. They do not exercise
+real-file zlib compression, layer blending or text rendering. Independent
+maintainer provenance review and sign-off remain outstanding.
+
+To reproduce, check out the pinned corpus and verify the six files against
+its manifest. Create a temporary Cargo binary outside this workspace, copy
+`compare-previews.rs` to its `src/main.rs`, and use Rust edition 2024 with
+these dependencies (replace the path with this checkout's crate directory).
+
+```toml
+[dependencies]
+craft-xcf = { path = "/path/to/craft-libs/crates/xcf" }
+png = "=0.18.1"
+```
+
+Run `cargo run -- /path/to/photocraft-corpus/gimp` in the temporary package.
+The comparison exits unsuccessfully on any unexpected pixel difference.
