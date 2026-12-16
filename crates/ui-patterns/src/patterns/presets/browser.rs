@@ -1781,7 +1781,8 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         let at = row_of(&target).unwrap_or_default();
         let group = rows[at].is_group();
         let deletable = source.can_delete(&target);
-        let renamable = source.can_rename(&target) && (!group || view == PresetView::List);
+        let grid_group_renamable = label_double_click_rename && group_heads == GroupHeads::Titled && !rows[at].label.trim().is_empty();
+        let renamable = source.can_rename(&target) && (!group || view == PresetView::List || grid_group_renamable);
         let movable = !group && source.can_move(&target);
         let home = rows[..at].iter().rposition(|row| row.is_group() && row.depth < rows[at].depth);
         let destinations: Vec<usize> = (0..rows.len()).filter(|&to| rows[to].is_group() && Some(to) != home).collect();

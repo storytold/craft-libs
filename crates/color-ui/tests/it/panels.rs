@@ -2507,6 +2507,44 @@ fn opt_in_reports_only_rejected_swatch_and_group_renames() {
     }
 }
 
+/// In the default grid view, a custom swatch group can be renamed both from its context menu ("Rename Group…")
+/// and by double-clicking its header.
+#[trial]
+fn swatches_panel_renames_a_group_from_its_grid_context_menu_and_double_click() {
+    use craft_color_ui::palette::{SwatchColor, SwatchEntry, SwatchGroup};
+    use egui::{Event, PointerButton};
+
+    let groups = vec![SwatchGroup { name: "Group".to_owned(), entries: vec![SwatchEntry::new("Red", SwatchColor::Rgb([1.0, 0.0, 0.0]))] }];
+    let run = |groups: Vec<SwatchGroup>, via_menu: bool, new_name: &str| {
+        let state = Rc::new(RefCell::new(SwatchesState::default()));
+        let edits = Rc::new(RefCell::new(Vec::new()));
+        let (held, seen_edits) = (Rc::clone(&state), Rc::clone(&edits));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut current = held.borrow_mut();
+            let out = SwatchesPanel::new(&groups, Bind::bound(&mut *current), RED).show(ui);
+            seen_edits.borrow_mut().extend(out.edits);
+        });
+        fixture.room(Vec2::new(320.0, 400.0)).record_paint().settle();
+        let at = fixture.texts().iter().find(|run| run.text == "Group").expect("the Group header is painted").rect.center();
+        if via_menu {
+            let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+            fixture.frame(vec![Event::PointerMoved(at)]);
+            fixture.frame(vec![button(true)]);
+            fixture.frame(vec![button(false)]);
+            fixture.idle(2);
+            let item = fixture.by_label("Rename Group…").expect("Rename Group… is shown in the context menu");
+            fixture.click(&item).settle();
+        } else {
+            fixture.click_at(at).click_at(at).settle();
+        }
+        fixture.type_text(new_name).key(Key::Enter, Modifiers::NONE).settle();
+        edits.borrow().clone()
+    };
+
+    assert_eq!(run(groups.clone(), true, "Brand"), vec![SwatchEdit::RenameGroup { group: "Group".to_owned(), name: "Brand".to_owned() }]);
+    assert_eq!(run(groups, false, "Warm"), vec![SwatchEdit::RenameGroup { group: "Group".to_owned(), name: "Warm".to_owned() }]);
+}
+
 fn table_entries(count: usize) -> Vec<(Label, Srgba)> {
     (0..count).map(|i| (Label::from(format!("Index {i}")), Srgba::rgb(i as f32 / count as f32, 0.5, 0.25))).collect()
 }
