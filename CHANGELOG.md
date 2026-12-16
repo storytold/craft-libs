@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-manager: the font list can show the interface language's fonts first
+
+- New `FontPickerSettings::language_fonts_first`, off by default, so existing pickers list as before. With it on, the
+  browse list (nothing typed, no filter on) shows the families that cover the interface language's script as a group
+  under the recents, then every family as before; the arrows and the wheel on the closed field step through the
+  families as before. New `FontScript::of_language` names that script for a language code (Chinese, Japanese, Korean,
+  Thai and the Indic scripts the picker reads); a language written in Latin has none, so its list is unchanged. New
+  `FamilyRow::language_group` marks the group's rows for apps that draw their own list (storytold/photocraft#15305).
+
 ### craft-ui-canvas: a raster display that samples without filtering
 
 - New `RasterDisplay::unfiltered`, off by default, so existing displays are unchanged. With it on, a source picture's
