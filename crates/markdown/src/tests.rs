@@ -1047,6 +1047,11 @@ fn footnote_syntax_that_makes_no_note_stays_text() {
     // After a note's code block, only an indented line goes on with the note.
     keeps("a[^n]\n\n[^n]: ```\n    code\n    ```\nAfter\n", &["a", "After"], &["code"]);
     keeps("a[^n]\n\n[^n]: | A |\n    |---|\n    | x |\nAfter\n", &["a", "After"], &["<table>"]);
+    // Nor does a list item or a quote that ends in no paragraph take the next line.
+    for (last, text) in [("- # H", "H"), ("> # H", "H"), ("- ```\n      code\n      ```", "code"), ("| A |\n    |---|\n    - # H | x", "H | x")] {
+        keeps(&format!("a[^n]\n\n[^n]: {last}\nAfter\n"), &["a", "After"], &[if last.starts_with('|') { "<table>|H | x" } else { text }]);
+    }
+    keeps("a[^n]\n\n[^n]: - text\nafter\n", &["a"], &["text after"]);
     let heading = "a[^n]\n\n[^n]: | A |\n    |---|\n    # H | title\n    prose | x\nAfter\n";
     keeps(heading, &["a"], &["<table>|H | title|prose | x After"]);
     keeps("a[^n]\n\n[^n]: B\n\n    <!--\n    hidden\n    -->\nAfter\n", &["a", "After"], &["B"]);

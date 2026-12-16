@@ -239,6 +239,22 @@ fn closes(open: Option<(char, usize)>, marker: Option<(char, usize)>, t: &str) -
     open.zip(marker).is_some_and(|((c, n), (with, len))| with == c && len >= n && t.trim_start_matches(c).trim().is_empty())
 }
 
+/// `line` without the list markers and quote marks it starts with.
+fn inner_text(line: &str) -> &str {
+    let mut text = line;
+    while indent(text) < 4 && !thematic_break(text.trim_start_matches(' ')) {
+        let t = text.trim_start_matches(' ');
+        let len = match list_marker(t) {
+            Some(m) => m.len,
+            None if t.starts_with('>') => 1,
+            None => break,
+        };
+        let after = t.get(len..).unwrap_or("");
+        text = after.strip_prefix(' ').unwrap_or(after);
+    }
+    text
+}
+
 /// Make the label a line starts with plain text.
 fn escape_label(lines: &mut [String]) {
     if let Some(first) = lines.first_mut() {
@@ -258,8 +274,10 @@ fn continuation(lines: &[String], mut i: usize, content: &mut Vec<String>) -> us
     let mut read = 0;
     while let Some(line) = lines.get(i) {
         for (k, l) in content.iter().enumerate().skip(read) {
-            let t = l.trim_start_matches(' ');
-            let marker = (indent(l) < 4).then(|| fence(t)).flatten();
+            // In a list item or a quote, what its text is.
+            let inner = if comment || open.is_some() { l } else { inner_text(l) };
+            let t = inner.trim_start_matches(' ');
+            let marker = (indent(inner) < 4).then(|| fence(t)).flatten();
             table = !is_blank(l)
                 && (table && l.contains('|') && !interrupts(l)
                     || !lazy && paragraph && k.checked_sub(1).and_then(|k| content.get(k)).is_some_and(|head| table_starts(head, l)));
@@ -272,9 +290,9 @@ fn continuation(lines: &[String], mut i: usize, content: &mut Vec<String>) -> us
                 }
             } else {
                 open = marker;
-                comment = indent(l) < 4 && t.starts_with("<!--") && !l.contains("-->");
+                comment = indent(inner) < 4 && t.starts_with("<!--") && !l.contains("-->");
                 let block = table || marker.is_some() || atx_heading(t).is_some() || thematic_break(t) || t.starts_with("<!--");
-                paragraph = !is_blank(l) && !block && (paragraph || indent(l) < 4);
+                paragraph = !is_blank(inner) && !block && (paragraph || indent(inner) < 4);
             }
         }
         read = content.len();

@@ -287,7 +287,7 @@ pub(super) struct Marker {
     /// Bullet char or ordered delimiter.
     ch: char,
     /// Bytes of the marker itself (after the indent).
-    len: usize,
+    pub(super) len: usize,
     start: u32,
 }
 
