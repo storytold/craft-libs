@@ -502,6 +502,14 @@ fn zero_first_tile_delivers_bounded_zero_source_tiles_without_following_later_by
     hierarchy.take(12).unwrap();
     let level = hierarchy.ptr().unwrap();
     let first = level + 8;
+    let mut stored = Vec::new();
+    parsed
+        .visit_layer_tiles(0, SampleOptions::default(), &mut 65, GO, |tile| {
+            stored.extend_from_slice(tile.data);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(stored, [7; 65]);
     bytes[first..first + 8].fill(0);
     let reader = Xcf::parse(&bytes).unwrap();
     let mut budget = 65;
