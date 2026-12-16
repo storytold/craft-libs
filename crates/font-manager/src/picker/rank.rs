@@ -1012,13 +1012,15 @@ pub(super) struct Listing<'a> {
     pub(super) served: &'a [String],
     /// The host's family sets; those whose key is in the filters and that are enabled narrow the list.
     pub(super) sets: &'a [FamilySet<'a>],
-    /// The emoji families form their own section after the recents (the picker's `emoji_section`).
+    /// The installed emoji families form a section after the recents while nothing is typed and no filter is on.
     pub(super) emoji: bool,
 }
 
-/// Whether `family` is an emoji family: its name says so (`Noto Color Emoji`, `Segoe UI Emoji`, `Twemoji`).
-fn is_emoji_family(family: &str) -> bool {
-    family.to_ascii_lowercase().contains("emoji")
+/// Whether `family` is an emoji family: its name holds "emoji", ignoring ASCII case (Noto Color Emoji, Segoe UI Emoji,
+/// Apple Color Emoji, Twemoji). The catalog's scan records no colour tables, so the name is what tells. It allocates
+/// nothing, as the popup asks it of every listed family each pass.
+pub(super) fn emoji_family(family: &str) -> bool {
+    family.as_bytes().windows(5).any(|word| word.eq_ignore_ascii_case(b"emoji"))
 }
 
 /// The sets that filter: their key is in `filters.sets` and they are enabled. A key naming a disabled set or no set
@@ -1034,9 +1036,9 @@ pub(super) struct Language<'a> {
 }
 
 /// The rows the list shows for `listing` and whether Show Similar Fonts had a reference to compare with: recents
-/// first (when the query is empty and no filter is on), then, in the same case and when `listing.emoji` asks for it,
-/// the emoji families, then the matching families, the best match first and ties in the interface language's order.
-/// A list that is not `narrowed` has no filters, no recents and no emoji section.
+/// first (when the query is empty and no filter is on), then in that same case, when `listing.emoji` asks for it, the
+/// installed emoji families in their order, then the matching families, the best match first and ties in the interface
+/// language's order. A list that is not `narrowed` has no filters, no recents and no emoji section.
 pub(super) fn list(
     catalog: &Arc<Catalog>,
     infos: &FamilyInfos,
@@ -1196,9 +1198,15 @@ fn list_with_read(
     let narrowing = !on.is_empty() || (FontFilters { sets: Vec::new(), ..filters.clone() }).any();
     let browsing = narrowed && matcher.is_empty() && !narrowing;
     if browsing && listing.emoji {
-        // Moved, not copied: the emoji families are listed in their section only, in the families' order.
-        let (emoji, others): (Vec<FamilyRow>, Vec<FamilyRow>) = rows.into_iter().partition(|r| is_emoji_family(&r.family));
-        rows = emoji.into_iter().map(|r| FamilyRow { emoji: true, ..r }).chain(others).collect();
+        // Moved, not copied: each installed emoji family is listed in the section only, in the families' order. A
+        // served family is not installed and keeps its place.
+        let (mut emoji, others): (Vec<FamilyRow>, Vec<FamilyRow>) =
+            rows.into_iter().partition(|r| infos.families.contains_key(&r.family) && emoji_family(&r.family));
+        for row in &mut emoji {
+            row.emoji = true;
+        }
+        emoji.extend(others);
+        rows = emoji;
     }
     if browsing && let Some(settings) = settings {
         let recent: Vec<FamilyRow> = settings

@@ -1,12 +1,10 @@
 //! [`FontPicker`]: the font family field of the type tool, the Character panel, the style panels and the Glyphs
 //! panel. A text field that filters the installed families as the user types, with a list under it of family rows
-//! drawn in their own face, favourites (stars), recent families at the top, class, feature and Appearance filters
-//! above the list and a "similar fonts" filter. Behaviour follows Photoshop's font menu.
+//! drawn in their own face, favourites (stars), recent families at the top, an opt-in section for the emoji families,
+//! class, feature and Appearance filters above the list and a "similar fonts" filter. Behaviour follows Photoshop's
+//! font menu.
 
 pub(crate) mod banner;
-#[cfg(feature = "suite")]
-#[path = "picker/emoji_section_tests.rs"]
-pub(crate) mod emoji_section_tests;
 #[cfg(feature = "suite")]
 #[path = "picker/empty_text_tests.rs"]
 pub(crate) mod empty_text_tests;
@@ -662,8 +660,9 @@ pub struct FamilyRow {
     pub styles: usize,
     /// The row is in the Recent group at the top.
     pub recent: bool,
-    /// The row is in the emoji group after the recents (the picker's `emoji_section`).
-    pub emoji: bool,
+    /// The row is in the emoji section after the recents ([`FontPicker`]'s `emoji_section`); the family is not listed
+    /// again below it.
+    pub(crate) emoji: bool,
 }
 
 /// The families `listing` would show, in list order: recents first (when the query is empty and no filter is on),
@@ -1116,9 +1115,11 @@ pub struct FontPicker<'a> {
     /// Picks the layout of the filter area.
     #[prop]
     filter_layout: FilterLayout,
-    /// Lists the emoji families (a family whose name says "emoji") in their own section after the recents and before
-    /// the other families, set apart by a gap, while nothing is typed and no filter is on. With a search or a filter
-    /// they match like any other family. Off: they keep their place among the families.
+    /// The library list shows the installed emoji families (a family whose name holds "emoji", ignoring case) in a
+    /// section of their own after the recents and before the other families, set apart by a gap, while nothing is
+    /// typed and no filter is on; each is not listed again among the families below, and a recent one also appears
+    /// in the recents. With a search or a filter they list like any other family, and the closed field's arrows and
+    /// wheel keep the families' own order. Off, and in the `Plain` box: no section.
     #[prop]
     emoji_section: bool,
     /// How the list is laid out: the library picker, or Word's plain font box.
@@ -1196,8 +1197,8 @@ impl<'a> FontPicker<'a> {
             sets: &[],
             scripts: &[],
             properties: false,
-            emoji_section: false,
             filter_layout: FilterLayout::default(),
+            emoji_section: false,
             kind: FontPickerKind::default(),
             search_styles: false,
             name_click: NameClick::default(),
@@ -1446,22 +1447,14 @@ impl<'a> FontPicker<'a> {
     }
 
     /// The families in the list's narrowed order (the bound filters and the host's sets apply) without the Recent
-    /// group, which the arrows and the wheel step through. `None` while that order still waits on font information
-    /// reads.
+    /// group and without the emoji section, which the arrows and the wheel step through. `None` while that order still
+    /// waits on font information reads.
     fn ordered(&self, cx: &Cx<'_, Self>, settings: Option<&FontPickerSettings>, filters: &FontFilters) -> Option<Vec<FamilyRow>> {
         let infos = infos_of(&cx.response.ctx, cx.id, self.catalog);
         let (folder, collator) = (cx.env.folder(), cx.env.collator());
         let language = ui_language(&cx.env);
-        let listing = rank::Listing {
-            query: "",
-            search_styles: false,
-            settings,
-            filters,
-            language: &language,
-            served: &[],
-            sets: self.sets,
-            emoji: self.emoji_section,
-        };
+        let listing =
+            rank::Listing { query: "", search_styles: false, settings, filters, language: &language, served: &[], sets: self.sets, emoji: false };
         let (found, _, pending) = rank::ui_list(self.catalog, &infos, &listing, &rank::Language { folder: &folder, collator: &collator }, cx);
         let mut rows = found.families;
         if pending {
