@@ -1370,3 +1370,9 @@ fn round_thirty_two_false_positives_stay_quiet() {
     }
     quiet("Ho miste håpa og draumane sine.", nn());
 }
+
+#[test]
+fn a_nynorsk_te_or_de_word_is_a_past_tense_unless_it_is_an_a_verb_infinitive() {
+    assert!(aa_og("Eg håpa og trudde det skulle gå bra.", nn()).is_empty());
+    assert!(!aa_og("Ho prøvde og starte bilen.", nn()).is_empty());
+}

@@ -348,12 +348,16 @@ fn aa_before_infinitive(text: &str, ws: &[(usize, usize)], v: Variety, lang: Pro
         // Nynorsk `-a` word, which is the past tense as much as the infinitive (`prøvde og dansa`):
         // `og` may join two past-tense verbs.
         let finite = infinitive_of(w2, v, d).is_some() && !d.check(&format!("{w2}r"));
-        // After a past tense a Bokmål `-te`/`-de` word is a past tense too (`husket og fortalte`),
+        // After a past tense a `-te`/`-de` word is a past tense too (`husket og fortalte`),
         // unless the dictionary knows its present tense, which makes it an infinitive (`vente`,
         // `venter`: `prøvde og vente`).
         let past_trigger = PAST_TRIGGERS.contains(&lower0.as_str());
         let past_after_past = past_trigger
-            && ((v == Variety::Nynorsk && w2.ends_with('a')) || ((w2.ends_with("te") || w2.ends_with("de")) && !d.check(&format!("{w2}r"))));
+            && ((v == Variety::Nynorsk && w2.ends_with('a'))
+                || ((w2.ends_with("te") || w2.ends_with("de"))
+                    && !d.check(&format!("{w2}r"))
+                    // A Nynorsk `a`-verb's infinitive has no `-er` (`starte`, `startar`).
+                    && !(v == Variety::Nynorsk && w2.strip_suffix('e').is_some_and(|stem| d.check(&format!("{stem}ar"))))));
         if finite || past_after_past {
             continue;
         }
