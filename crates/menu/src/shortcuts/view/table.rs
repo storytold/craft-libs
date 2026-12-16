@@ -581,21 +581,7 @@ impl CommandRow<'_> {
             let rect = band(&flow, cell, at, width);
             at += width + gap;
             if *recording_here {
-                let label = words.label_press_keys.fill(&[("label", &line.label)]);
-                let start = self.env.start;
-                let recorder = ChordRecorder::new(label, true, shown).take_focus(self.env.focus).tooltip(words.record_hint.clone());
-                let recorder = match cell_key.clone() {
-                    Some(key) => recorder.automation_key(key),
-                    None => recorder,
-                };
-                let out: RecorderOutput = recorder.child(ui, ("record", line.key.as_str()), rect);
-                if !out.chords.is_empty() {
-                    act = Some(RowAct::Chords(out.chords));
-                } else if out.response.lost_focus() {
-                    act = Some(RowAct::Stopped);
-                } else if start {
-                    act = Some(RowAct::Started);
-                }
+                act = self.paint_recorder(ui, line, rect, shown, cell_key.clone()).or(act);
                 continue;
             }
             let Some(chip) = chip else { continue };
@@ -652,27 +638,50 @@ impl CommandRow<'_> {
                 act = Some(record(None));
             }
         }
-        if editable && !hold {
-            let rect = band(&flow, cell, reset_at, height);
-            let name = words.restore_the_default_for_label.fill(&[("label", &line.label)]);
-            let reset = IconButton::new(IconSpec::svg(craft_behavior::IconId::new("reset")))
-                .id_salt(("reset", line.key.as_str()))
-                .label(name.clone())
-                .tooltip(name)
-                .enabled(line.changed);
-            let reset = match self.env.cells_key.as_deref() {
-                Some(cells) => {
-                    reset.automation_key(craft_ui::runtime::access::part_key(&craft_ui::runtime::access::part_key(cells, &line.key), "reset"))
-                }
-                None => reset,
-            };
-            if clicked(&ui.child(("reset", line.key.as_str()), rect, reset)) {
-                act = Some(RowAct::Reset);
-            }
+        if editable && !hold && self.paint_reset(ui, line, band(&flow, cell, reset_at, height)) {
+            act = Some(RowAct::Reset);
         }
         if act.is_some() {
             self.act = act;
         }
+    }
+
+    /// The recorder at `rect`, in place of the chip it replaces or after the chips when it adds one, showing `shown`
+    /// and keyed `cell_key` when the cell has a key: the chords it took, its stop when it lost focus, or its start.
+    fn paint_recorder(&self, ui: &mut PaintUi<'_>, line: &Row, rect: Rect, shown: String, cell_key: Option<std::sync::Arc<str>>) -> Option<RowAct> {
+        let words = self.env.words;
+        let label = words.label_press_keys.fill(&[("label", &line.label)]);
+        let recorder = ChordRecorder::new(label, true, shown).take_focus(self.env.focus).tooltip(words.record_hint.clone());
+        let recorder = match cell_key {
+            Some(key) => recorder.automation_key(key),
+            None => recorder,
+        };
+        let out: RecorderOutput = recorder.child(ui, ("record", line.key.as_str()), rect);
+        if !out.chords.is_empty() {
+            Some(RowAct::Chords(out.chords))
+        } else if out.response.lost_focus() {
+            Some(RowAct::Stopped)
+        } else if self.env.start {
+            Some(RowAct::Started)
+        } else {
+            None
+        }
+    }
+
+    /// The restore button at `rect`, the end of the row's shortcut cell, enabled while the command is overridden:
+    /// whether it was clicked.
+    fn paint_reset(&self, ui: &mut PaintUi<'_>, line: &Row, rect: Rect) -> bool {
+        let name = self.env.words.restore_the_default_for_label.fill(&[("label", &line.label)]);
+        let reset = IconButton::new(IconSpec::svg(craft_behavior::IconId::new("reset")))
+            .id_salt(("reset", line.key.as_str()))
+            .label(name.clone())
+            .tooltip(name)
+            .enabled(line.changed);
+        let reset = match self.env.cells_key.as_deref() {
+            Some(cells) => reset.automation_key(craft_ui::runtime::access::part_key(&craft_ui::runtime::access::part_key(cells, &line.key), "reset")),
+            None => reset,
+        };
+        clicked(&ui.child(("reset", line.key.as_str()), rect, reset))
     }
 }
 

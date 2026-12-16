@@ -392,7 +392,6 @@ pub struct TimelineRow {
 impl TimelineRow {
     /// The row of `track`, a track of `kind`, laid out at `rect`, of which `visible` is inside its pane, its lane
     /// starting at `lane_left`: what a host of a [`TimelineDropLayer`] passes for each row it shows.
-
     pub fn new(track: TrackId, kind: TrackKind, rect: Rect, visible: Rect, lane_left: f32) -> Self {
         TimelineRow { track, kind, rect, visible, lane_left }
     }

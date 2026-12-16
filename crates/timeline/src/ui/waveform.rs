@@ -88,7 +88,10 @@ pub enum WaveData<'a> {
 
 /// The host's painter of a [`WaveData::Painted`] strip: it gets the painter's context, the lane and the lane's rect.
 #[derive(Clone)]
-pub struct WaveContent<'a>(Rc<dyn Fn(&ContentPainterCx<'_>, usize, Rect) + 'a>);
+pub struct WaveContent<'a>(Rc<PaintLane<'a>>);
+
+/// Paints one lane: the painter's context, the lane and the lane's rect.
+type PaintLane<'a> = dyn Fn(&ContentPainterCx<'_>, usize, Rect) + 'a;
 
 impl<'a> WaveContent<'a> {
     /// A painter that draws each lane with `paint`.
@@ -594,10 +597,8 @@ impl<'a> WaveformStrip<'a> {
                     self.events.selection = Some(DragEvent::Set(None));
                 }
             }
-            PressPhase::Cancel { .. } => {
-                if cx.press_slot::<SelectDrag>().take().is_some() {
-                    self.events.selection = Some(DragEvent::Cancel);
-                }
+            PressPhase::Cancel { .. } if cx.press_slot::<SelectDrag>().take().is_some() => {
+                self.events.selection = Some(DragEvent::Cancel);
             }
             _ => {}
         }
@@ -634,10 +635,8 @@ impl<'a> WaveformStrip<'a> {
                     self.events.stroke = Some(DragEvent::Commit(stroke));
                 }
             }
-            PressPhase::Cancel { .. } => {
-                if cx.press_slot::<StrokeDrag>().take().is_some() {
-                    self.events.stroke = Some(DragEvent::Cancel);
-                }
+            PressPhase::Cancel { .. } if cx.press_slot::<StrokeDrag>().take().is_some() => {
+                self.events.stroke = Some(DragEvent::Cancel);
             }
             _ => {}
         }

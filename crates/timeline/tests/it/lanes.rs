@@ -452,8 +452,10 @@ fn a_clips_hint_is_the_hovered_hint_over_it() {
 fn a_secondary_click_reports_its_time_under_every_tool() {
     use craft_timeline::ui::{ClipLane, ContextTarget, TimelineTool};
     use craft_timeline::{ClipId, ClipInfo, TrackId};
+    /// Each secondary click's target and the time it reported.
+    type Reports = Rc<RefCell<Vec<(ContextTarget, Option<Tick>)>>>;
     for tool in [Some(TimelineTool::Selection), None] {
-        let seen: Rc<RefCell<Vec<(ContextTarget, Option<Tick>)>>> = Rc::new(RefCell::new(Vec::new()));
+        let seen: Reports = Rc::new(RefCell::new(Vec::new()));
         let shown: Rc<std::cell::Cell<Rect>> = Rc::new(std::cell::Cell::new(Rect::NOTHING));
         let (captured, placed) = (seen.clone(), shown.clone());
         let mut fixture = Fixture::new(move |ui| {
@@ -570,8 +572,7 @@ fn the_axis_publishes_the_times_its_time_area_shows() {
             });
         });
         fixture.room(vec2(600.0, 200.0)).settle();
-        let last = *seen.borrow().last().expect("the lane showed in the view");
-        last
+        *seen.borrow().last().expect("the lane showed in the view")
     };
     let frame = format().rate.tick_of(1);
     let (plain, time) = shown(false);

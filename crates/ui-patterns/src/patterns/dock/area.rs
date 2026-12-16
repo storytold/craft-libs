@@ -2966,6 +2966,24 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         ColumnArrow::of(column, &scene.sizes, &spec, column.panels().all(|panel| scene.permissions(panel).collapses))
     }
 
+    /// The shape of a window's `column` kept to `edge`, with its double arrow: collapsed to its icons, as wide as its
+    /// steps (`width`) and as tall as their `content`, its minimized groups' strips, or expanded.
+    fn window_shape(&self, ctx: &Context, column: &Column<P>, edge: DockEdge, width: f32, content: Option<f32>) -> WindowColumn {
+        let scene = self.scene;
+        let spec_of = |panel: &P| scene.spec(panel).clone();
+        let shape = if column.iconic {
+            let size = Vec2::new(scene.sizes.width(column, &spec_of), IconicSizes::of(ctx).icons_height(column));
+            WindowColumn::collapsed(edge, size, scene.sizes.iconic_bounds(column, &spec_of))
+        } else if let Some(content) = content {
+            WindowColumn::fitted(edge, Vec2::new(width, content))
+        } else if let Some(strips) = scene.sizes.minimized_height(column) {
+            WindowColumn::minimized(edge, strips)
+        } else {
+            WindowColumn::expanded(edge)
+        };
+        shape.arrow(self.arrow_of(column))
+    }
+
     /// What a click on the double arrow of `column`, whose first panel is `first`, asks for when it reports
     /// `iconic`: the steps it switches to, or the collapse or expansion of the column; nothing for a column with no
     /// double arrow, whose bar's double click reports the same.
@@ -3339,17 +3357,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let in_app = opening.spec.as_ref().and_then(|_| native::in_app(&ctx, opening.rect)).unwrap_or(opening.rect);
             let (began_rect, began_edge) = began.map_or((in_app, window.edge), |began| (began.rect, began.edge));
             let edge = began_edge.unwrap_or_else(|| WindowColumn::nearer_edge(began_rect, scene.bounds, scene.rtl));
-            let shape = if window.column.iconic {
-                let size = Vec2::new(scene.sizes.width(&window.column, &spec_of), IconicSizes::of(&ctx).icons_height(&window.column));
-                WindowColumn::collapsed(edge, size, scene.sizes.iconic_bounds(&window.column, &spec_of))
-            } else if let Some(content) = content {
-                WindowColumn::fitted(edge, Vec2::new(width, content))
-            } else if let Some(strips) = scene.sizes.minimized_height(&window.column) {
-                WindowColumn::minimized(edge, strips)
-            } else {
-                WindowColumn::expanded(edge)
-            }
-            .arrow(self.arrow_of(&window.column));
+            let shape = self.window_shape(&ctx, &window.column, edge, width, content);
             // The host's keys of the window's move band and resize grips, resolved here: the window's body step, which
             // emits their nodes, takes them as keys.
             let window_keys = {

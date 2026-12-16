@@ -74,6 +74,9 @@ fn musical(id: TrackId, name: &'static str, height: f32, locked: bool) -> TrackI
     }
 }
 
+/// A shown row: its track, its rect and the rect of each header column.
+type SeenRow = (TrackId, Rect, Vec<(ColumnKey, Rect)>);
+
 /// What the stack reported and where it showed its rows.
 #[derive(Default)]
 struct Seen {
@@ -81,7 +84,7 @@ struct Seen {
     menus: Vec<TrackId>,
     /// The rows whose lane asked for a clip's menu.
     clip_menus: Vec<TrackId>,
-    rows: Vec<(TrackId, Rect, Vec<(ColumnKey, Rect)>)>,
+    rows: Vec<SeenRow>,
     /// Where the stack sits inside the view.
     stack: Option<Rect>,
 }
@@ -316,7 +319,7 @@ fn every_control_of_a_tracks_header_is_hinted() {
     let parts: Vec<(String, bool)> = tree
         .keys()
         .into_iter()
-        .filter(|node| is_control(&tree, *node))
+        .filter(|node| is_control(tree, *node))
         .filter_map(|node| Some((tree.key_of(node)?.to_owned(), tree.hinted(node))))
         .filter(|(key, _)| key.strip_prefix("track.Bass.").is_some())
         .collect();

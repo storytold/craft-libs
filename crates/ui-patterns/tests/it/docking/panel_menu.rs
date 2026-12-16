@@ -451,8 +451,7 @@ fn a_floating_windows_panel_menu_minimizes_it() {
     let window_menu = fixture
         .by_role(Role::BUTTON)
         .into_iter()
-        .filter(|button| fixture.tree().name_of(button.node) == Some("Panel Menu"))
-        .last()
+        .rfind(|button| fixture.tree().name_of(button.node) == Some("Panel Menu"))
         .expect("the window's panel menu button");
     fixture.click(&window_menu).idle(2);
     let minimize = fixture.by_label("Minimize").expect("the window's menu offers Minimize");
