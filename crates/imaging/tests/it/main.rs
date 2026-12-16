@@ -35,6 +35,7 @@ pub(crate) mod layer_style_name_field;
 pub(crate) mod layer_style_opacity_alert;
 pub(crate) mod layer_style_plus_copy;
 pub(crate) mod layer_style_range_alerts;
+pub(crate) mod layer_style_stroke_max_ten;
 pub(crate) mod liquify;
 pub(crate) mod live_preview;
 pub(crate) mod marquee_shift_shorter_side;
