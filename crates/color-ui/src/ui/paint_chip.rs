@@ -696,7 +696,7 @@ impl Component for PaintChip<'_> {
             swatch_most: rail_button,
             radius: metrics.radius,
             edge: cx.color(colors.line.control_edge),
-            none_fill: StyleColor(Color32::WHITE),
+            none_fill: StyleColor(Color32::WHITE), // design: allow(No Color is the conventional white swatch in every theme)
             placeholder_fill: cx.color(colors.surface.sunken),
             none_mark: StyleColor(Color32::from_rgb(0xe0, 0x20, 0x20)),
             swatch: Swatch::style(cx, Swatch::new(Label::default(), Srgba::BLACK).style_key()),

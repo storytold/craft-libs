@@ -516,7 +516,7 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
             outline: cx.tokens.stroke.thin,
             frame: cx.color(colors.text.muted),
             mark: cx.color(colors.text.normal),
-            none_fill: StyleColor(Color32::WHITE),
+            none_fill: StyleColor(Color32::WHITE), // design: allow(No Color is the conventional white swatch in every theme)
             placeholder_fill: cx.color(colors.surface.sunken),
             none_mark: StyleColor(Color32::from_rgb(0xe0, 0x20, 0x20)),
             swatch: Swatch::style(cx, Swatch::new(Label::default(), Srgba::BLACK).style_key()),
