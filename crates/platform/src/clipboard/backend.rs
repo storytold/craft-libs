@@ -237,6 +237,9 @@ pub struct SystemClipboard {
     offer: offer::Offer,
     owner: [u8; 16],
     written_image: Option<u64>,
+    /// The time limit on arboard reads; `None` for the clipboard a deferred read opens, which already runs off the UI thread.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    bounded: Option<super::bounded::Bounded>,
 }
 
 /// The app's decoder for encoded bitmaps ([`SystemClipboard::decoder`]).
@@ -260,11 +263,26 @@ fn owner_token() -> [u8; 16] {
     token
 }
 
+/// How long a text or HTML read waits for the clipboard owner on Linux and the BSDs.
+#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+const TEXT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+/// As [`TEXT_WAIT`], for a bitmap, which decodes and copies the whole image.
+#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+const IMAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 impl SystemClipboard {
     /// A clipboard that connects to the system clipboard on first use.
     pub fn new() -> Self {
-        Self { handle: Reopen::new(&UNAVAILABLE_LOGGED), decode: None, offer: offer::Offer::new(), owner: owner_token(), written_image: None }
+        Self {
+            handle: Reopen::new(&UNAVAILABLE_LOGGED),
+            decode: None,
+            offer: offer::Offer::new(),
+            owner: owner_token(),
+            written_image: None,
+            #[cfg(all(unix, not(target_os = "macos")))]
+            bounded: Some(super::bounded::Bounded::default()),
+        }
     }
 
     /// Decodes a `image/png` flavor to pixels for [`ClipboardBackend::write`](crate::clipboard::ClipboardBackend::write), which makes
@@ -301,6 +319,26 @@ impl SystemClipboard {
     /// True when the last attempt to open the clipboard found no backend at all.
     pub fn unreadable(&self) -> bool {
         self.handle.failed()
+    }
+
+    /// One arboard read. On Linux and the BSDs it runs on a worker with a time limit ([`Bounded`](super::bounded::Bounded)),
+    /// so a clipboard owner that never answers can't freeze the caller; elsewhere it runs here.
+    fn read_arboard<T: Send + 'static>(
+        &mut self,
+        wait: std::time::Duration,
+        unconvertible: bool,
+        read: impl FnOnce(&mut arboard::Clipboard) -> Result<T, arboard::Error> + Send + 'static,
+    ) -> Result<Option<T>, ClipboardError> {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if let Some(bounded) = self.bounded.clone() {
+            self.open()?;
+            return bounded.run(wait, move || {
+                let mut clipboard = arboard::Clipboard::new().map_err(system_error)?;
+                present(read(&mut clipboard), unconvertible)
+            });
+        }
+        let _ = wait;
+        present(read(self.open()?), unconvertible)
     }
 
     fn open(&mut self) -> Result<&mut arboard::Clipboard, ClipboardError> {
@@ -427,7 +465,7 @@ impl ClipboardBackend for SystemClipboard {
         if flavors.is_empty() {
             self.open()?;
         }
-        let Self { handle, offer, decode, owner, written_image } = self;
+        let Self { handle, offer, decode, owner, written_image, .. } = self;
         let written = offer::write(handle.opened(), offer, flavors, decode.as_ref(), owner)?;
         *written_image = written.image_signature;
         Ok(written.index)
@@ -448,7 +486,7 @@ impl ClipboardBackend for SystemClipboard {
                                 // On Windows read with its size checked first; elsewhere through arboard.
                                 match offer::read_text(&mut self.offer, limit) {
                                     Some(text) => text?,
-                                    None => present(self.open()?.get().text(), true)?,
+                                    None => self.read_arboard(TEXT_WAIT, true, |clipboard| clipboard.get().text())?,
                                 }
                             }
                         };
@@ -457,7 +495,7 @@ impl ClipboardBackend for SystemClipboard {
                     HTML => {
                         let html = match offer::read_wayland_html(&mut self.offer, limit) {
                             Some(html) => html?,
-                            None => present(self.open()?.get().html(), true)?,
+                            None => self.read_arboard(TEXT_WAIT, true, |clipboard| clipboard.get().html())?,
                         };
                         html.map(|html| Flavor::new(HTML, html.into_bytes()))
                     }
@@ -503,7 +541,7 @@ impl ClipboardBackend for SystemClipboard {
         if let Some(read) = offer::read_image(&mut self.offer, limit) {
             return read;
         }
-        let Some(image) = present(self.open()?.get_image(), false)? else { return Ok(None) };
+        let Some(image) = self.read_arboard(IMAGE_WAIT, false, |clipboard| clipboard.get_image())? else { return Ok(None) };
         if image.bytes.len() as u64 > limit {
             return Err(ClipboardError::TooLarge { limit });
         }
@@ -556,6 +594,10 @@ impl ClipboardBackend for SystemClipboard {
             },
             move || {
                 let mut clipboard = SystemClipboard::new();
+                #[cfg(all(unix, not(target_os = "macos")))]
+                {
+                    clipboard.bounded = None;
+                }
                 clipboard.offer.set_deferred(true);
                 if let Some(client) = wayland_client {
                     clipboard.offer.attach_wayland_client(client);

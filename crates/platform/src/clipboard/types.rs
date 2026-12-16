@@ -140,6 +140,9 @@ pub enum ClipboardError {
     Unavailable,
     /// Another read or write holds the clipboard handle (a re-entrant call).
     Busy,
+    /// The clipboard owner didn't answer in time (an X11 client that never replies), or an earlier read that
+    /// timed out is still waiting for it. The read gives up instead of freezing the app.
+    TimedOut,
     /// The contents are larger than the limit for their kind, in bytes.
     TooLarge {
         /// The limit that was exceeded, in bytes.
@@ -171,6 +174,7 @@ impl ClipboardError {
         match self {
             Self::Unavailable => Some(CLIPBOARD_UNREACHABLE),
             Self::Busy => Some(CLIPBOARD_BUSY),
+            Self::TimedOut => Some(CLIPBOARD_TIMED_OUT),
             Self::TooLarge { .. } | Self::TooManyFiles { .. } => Some(CLIPBOARD_TOO_LARGE),
             Self::NoFormat => Some(CLIPBOARD_NO_FORMAT),
             Self::BadImage => Some(CLIPBOARD_BAD_IMAGE),
@@ -203,6 +207,8 @@ pub const CLIPBOARD_TOO_LARGE: PlatformText =
 pub const CLIPBOARD_UNREACHABLE: PlatformText = PlatformText { id: "clipboard.unreachable", english: "the system clipboard can't be reached" };
 /// [`ClipboardError::Busy`] as the `{error}` of [`CLIPBOARD_FAILED`].
 pub const CLIPBOARD_BUSY: PlatformText = PlatformText { id: "clipboard.busy", english: "the clipboard is busy" };
+/// [`ClipboardError::TimedOut`] as the `{error}` of [`CLIPBOARD_FAILED`].
+pub const CLIPBOARD_TIMED_OUT: PlatformText = PlatformText { id: "clipboard.timedOut", english: "the app that copied it didn't answer in time" };
 /// [`ClipboardError::NoFormat`] as the `{error}` of [`CLIPBOARD_FAILED`].
 pub const CLIPBOARD_NO_FORMAT: PlatformText = PlatformText { id: "clipboard.noFormat", english: "none of the formats can be put on the clipboard" };
 /// [`ClipboardError::BadImage`] as the `{error}` of [`CLIPBOARD_FAILED`].
@@ -218,6 +224,7 @@ pub const TEXTS: &[PlatformText] = &[
     CLIPBOARD_TOO_LARGE,
     CLIPBOARD_UNREACHABLE,
     CLIPBOARD_BUSY,
+    CLIPBOARD_TIMED_OUT,
     CLIPBOARD_NO_FORMAT,
     CLIPBOARD_BAD_IMAGE,
     CLIPBOARD_UNDECODABLE,
