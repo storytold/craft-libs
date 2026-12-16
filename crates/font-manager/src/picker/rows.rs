@@ -20,6 +20,7 @@ use craft_ui::contract::{
     Remember as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn, WordSetCx as _, clicked,
 };
 use craft_ui::display::{Divider, Elide, Text};
+use craft_ui::layout::measure_slot;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::{List, ListRow, RowEvent, ThumbSize, ToggleCell, ToggleFace, ToggleState, TrailingFace, TreeLeaves};
 use craft_ui::pickers::Select;
@@ -388,10 +389,10 @@ fn filter_summary(ui: &mut egui::Ui, filters: &FontFilters, sets: &[FamilySet<'_
 }
 
 /// The toolbar's active filters, below its controls, without changing which optional axes the host offers: one line,
-/// cut at the menu's width, whose room, `line` points high, stays while no filter is on. In the similar view the line
-/// starts with "Similar to {family}…", naming the reference family, followed by the other active filters. `width` is
-/// the width of the class column and the list in the last pass: the line is cut there, so a long reference family
-/// does not widen the menu.
+/// whose room, `line` points high, stays while no filter is on. In the similar view the line starts with
+/// "Similar to {family}…", naming the reference family, followed by the other active filters. The line is cut at
+/// `width`, the width of the class column and the list in the last pass, when there is one, so a long reference family
+/// or filter text does not widen the menu; with no width it is cut at the menu's.
 fn summary_line(ui: &mut egui::Ui, filters: &FontFilters, sets: &[FamilySet<'_>], (words, line, width): (&FontPickerWords, f32, Option<f32>)) {
     let env = Env::of(ui);
     let sets: Vec<Label> =
@@ -1211,6 +1212,17 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                 if let (Some(filters), false, false, false) = (filters.as_mut(), hide_classes, similar_collapse, chips) {
                     let column = class_column(ui, filters, &words);
                     classes_room = Some(egui::Vec2::new(before.x - ui.available_size().x, column.height()));
+                }
+                if similar_collapse && classes_room.is_none() {
+                    // The view began before the column ever showed: measure it unseen, under the same height, so the
+                    // list's room is the same as after the column has shown once. In the row the column also takes
+                    // the item gap after it.
+                    let mut measured = filters.clone().unwrap_or_default();
+                    let took = measure_slot(ui, before.x, |unseen| {
+                        unseen.set_max_height(before.y);
+                        class_column(unseen, &mut measured, &words);
+                    });
+                    classes_room = Some(egui::Vec2::new(took.x + ui.spacing().item_spacing.x, took.y));
                 }
                 let room = ui.available_size();
                 let kept = classes_room.filter(|_| similar_collapse).unwrap_or(egui::Vec2::ZERO);

@@ -84,7 +84,7 @@ craft_ui::words! {
         list: "fontPicker.list" = "Fonts";
         hide_classes: "fontPicker.hideClasses" = "Hide Font Classes";
         show_classes: "fontPicker.showClasses" = "Show Font Classes";
-        no_similar: "fontPicker.noSimilar" = "No similar fonts: the current font doesn't say what it looks like.";
+        no_similar: "fontPicker.noSimilar" = "No similar fonts: that font doesn't say what it looks like.";
         no_favorites: "fontPicker.noFavorites" = "No favorite fonts yet: click the star beside a font to add it.";
         no_match_filters: "fontPicker.noMatchFilters" = "No matches found.";
         information_loading: "fontPicker.informationLoading" = "Font information is loading.";
@@ -912,7 +912,8 @@ impl Codec for Loading {
 
 /// What the picker keeps between passes: the draft the list was last filtered for, the family the list previews,
 /// whether the class column is hidden, the watch that reports a preview the picker stopped showing, and, for the open
-/// list only, the families whose styles show and the families already reported as rested.
+/// list only, the highlighted family, the families whose styles show and the families already reported as rested. The
+/// room the class column took and the width of the column and list are kept for the picker's lifetime.
 #[derive(Clone, Default)]
 struct Typing {
     /// Armed while a preview shows: the picker's eviction then ends the preview it proposed.
@@ -923,8 +924,9 @@ struct Typing {
     lead_style: Option<String>,
     /// The lead's family was proposed by the pointer, so it ends when the pointer leaves the rows.
     lead_by_pointer: bool,
-    /// The family of the row the lead last moved to while the list is open, kept after its preview ends: the row the
-    /// pointer last hovered or the keys last reached, which Show Similar Fonts takes as its reference.
+    /// The family of the last family row the lead moved to while the list is open, kept after its preview ends: the
+    /// family row the pointer last hovered or the keys last reached, which Show Similar Fonts takes as its reference.
+    /// A host or action row leaves it on the earlier family.
     highlight: Option<String>,
     /// The pointer was over the open list's rows in the last pass.
     over_rows: bool,
@@ -1732,6 +1734,7 @@ impl Component for FontPicker<'_> {
         // The one place the picker forgets what belongs to an open list.
         rows::end_preview(self, cx);
         let typing = cx.memory::<Typing>();
+        typing.highlight = None;
         typing.expanded.clear();
         typing.rested.clear();
         // Collect stepping input before building the sorted stop list: idle frames carry neither arrow moves nor
