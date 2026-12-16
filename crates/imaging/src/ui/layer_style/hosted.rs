@@ -188,6 +188,7 @@ pub struct HostedLayerStyle {
     sampler: Option<ContourSampler>,
     styles: Option<PresetSource<'static, String>>,
     gradient_presets: Vec<(String, GradientStops)>,
+    blend_if_ramp_ends: Vec<Srgba>,
     canvas: Option<egui::Id>,
     preview_thumb: Option<Arc<PreviewPaint>>,
     asks: Vec<LayerStyleAsk>,
@@ -221,6 +222,7 @@ impl HostedLayerStyle {
             sampler: None,
             styles: None,
             gradient_presets: Vec::new(),
+            blend_if_ramp_ends: Vec::new(),
             canvas: None,
             preview_thumb: None,
             asks: Vec::new(),
@@ -305,6 +307,13 @@ impl HostedLayerStyle {
     #[must_use]
     pub fn gradient_presets(mut self, presets: Vec<(String, GradientStops)>) -> Self {
         self.gradient_presets = presets;
+        self
+    }
+
+    /// [`LayerStyleDialog::blend_if_ramp_ends`].
+    #[must_use]
+    pub fn blend_if_ramp_ends(mut self, colors: Vec<Srgba>) -> Self {
+        self.blend_if_ramp_ends = colors;
         self
     }
 
@@ -395,6 +404,7 @@ impl StackDialog for HostedLayerStyle {
             sampler,
             styles,
             gradient_presets,
+            blend_if_ramp_ends,
             canvas,
             preview_thumb,
             asks,
@@ -433,7 +443,8 @@ impl StackDialog for HostedLayerStyle {
                 let mut body = LayerStyleDialog::new(label.clone(), draft, channel_names.as_slice())
                     .blend_modes(blend_modes.as_slice())
                     .user_contours(user_contours.as_slice())
-                    .gradient_presets(gradient_presets.as_slice());
+                    .gradient_presets(gradient_presets.as_slice())
+                    .blend_if_ramp_ends(blend_if_ramp_ends.as_slice());
                 if let Some(names) = blend_if_names.as_deref() {
                     body = body.blend_if_names(names);
                 }

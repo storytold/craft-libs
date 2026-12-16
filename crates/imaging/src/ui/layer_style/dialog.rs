@@ -146,6 +146,7 @@ pub struct LayerStyleDialog<'a> {
     sampler: Option<ContourSampler>,
     style_presets: Option<&'a PresetSource<'a, String>>,
     gradient_presets: &'a [(String, GradientStops)],
+    blend_if_ramp_ends: &'a [Srgba],
 }
 
 impl<'a> LayerStyleDialog<'a> {
@@ -167,6 +168,7 @@ impl<'a> LayerStyleDialog<'a> {
             sampler: None,
             style_presets: None,
             gradient_presets: &[],
+            blend_if_ramp_ends: &[],
         }
     }
 
@@ -177,6 +179,14 @@ impl<'a> LayerStyleDialog<'a> {
     /// there draws the Channels label with no check box.
     pub fn blend_if_names(mut self, names: &'a [String]) -> Self {
         self.blend_if_names = Some(names);
+        self
+    }
+
+    /// The colour each Blend If entry's bars ramp to from black, by the entry's position in the style's Blend If
+    /// list, the position its label in the "Blend If:" select goes by (white, red, green, blue for Gray, Red, Green,
+    /// Blue in an RGB document). An entry past the end of `colors` ramps to white, as every entry does by default.
+    pub fn blend_if_ramp_ends(mut self, colors: &'a [Srgba]) -> Self {
+        self.blend_if_ramp_ends = colors;
         self
     }
 
@@ -256,6 +266,7 @@ impl<'a> LayerStyleDialog<'a> {
             sampler,
             style_presets,
             gradient_presets,
+            blend_if_ramp_ends,
         } = self;
         let env = Env::of(ui);
         let words = env.words::<LayerStyleWords>();
@@ -311,6 +322,7 @@ impl<'a> LayerStyleDialog<'a> {
                     gradient_presets,
                     channel_names,
                     blend_if_names,
+                    blend_if_ramp_ends,
                     words: &words,
                     units: &units,
                 };
@@ -424,6 +436,7 @@ struct PageEnv<'a> {
     gradient_presets: &'a [(String, GradientStops)],
     channel_names: &'a [String],
     blend_if_names: Option<&'a [String]>,
+    blend_if_ramp_ends: &'a [Srgba],
     words: &'a LayerStyleWords,
     units: &'a craft_ui::runtime::env::Units,
 }
@@ -530,6 +543,7 @@ impl Work {
                     channel_names: env.channel_names,
                     blend_if_names: env.blend_if_names,
                     blend_modes: env.blending_options_modes,
+                    blend_if_ramp_ends: env.blend_if_ramp_ends,
                 };
                 let out = blending_page(ui, &input);
                 push_edit(&mut self.edit, out.edit);
