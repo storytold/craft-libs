@@ -1,4 +1,3 @@
-use super::live_paint::find_gaps_checked;
 use super::map::build;
 use super::*;
 
@@ -78,27 +77,26 @@ pub const SHAPE_BUILDER_MAX_GAP: f64 = 72.0;
 /// Original inputs and the shared detector's temporary, unfilled bridges. Keep the originals'
 /// order and keys so only their split pieces can be returned as art.
 pub(crate) fn gap_inputs(shapes: &[Shape], gap: f64) -> Vec<Shape> {
-    try_gap_inputs(shapes, gap).unwrap_or_else(|_| shapes.to_vec())
-}
-
-fn try_gap_inputs(shapes: &[Shape], gap: f64) -> Result<Vec<Shape>, TooManyPieces> {
     let mut closed = shapes.to_vec();
-    let segments: usize = shapes.iter().flat_map(|s| &s.path.subpaths).map(|sp| sp.segment_count()).sum();
-    if segments <= SHAPE_BUILDER_MAX_SEGMENTS && gap.is_finite() && gap > 0.0 {
-        let gaps = find_gaps_checked(shapes, gap.min(SHAPE_BUILDER_MAX_GAP))?;
+    if gap.is_finite()
+        && gap > 0.0
+        && shapes.iter().flat_map(|s| &s.path.subpaths).map(|sp| sp.segment_count()).sum::<usize>() <= SHAPE_BUILDER_MAX_SEGMENTS
+    {
+        let gaps = find_gaps(shapes, gap.min(SHAPE_BUILDER_MAX_GAP));
         if !gaps.is_empty() {
             let path = PathData::new(gaps.iter().map(|g| SubPath::polyline(g, false)).collect());
             closed.push(Shape::new(path, FillRule::NonZero, u64::MAX));
         }
     }
-    Ok(closed)
+    closed
 }
 
 /// [`shape_builder`] with Gap Detection: loose ends and near approaches between
 /// disjoint closed contours within `gap` (document units) are bridged for the regions
 /// they bound, so a region left open by a small gap is found. A `gap` of 0 is
 /// [`shape_builder`]. The bridges are in no region's sources and in no piece
-/// of `lines` or `edges`.
+/// of `lines` or `edges`. If the closed-contour search exceeds its work budget,
+/// only loose-end gaps are used.
 pub fn shape_builder_with_gap(shapes: &[Shape], edges: bool, gap: f64) -> BuilderArrangement {
     builder(shapes, edges, gap, DEFAULT_PRECISION)
 }
@@ -120,18 +118,15 @@ pub(crate) fn builder_capped(shapes: &[Shape], edges: bool, gap: f64, precision:
     let inputs = if capped {
         vec![]
     } else {
-        let keyed: Vec<Shape> = shapes.iter().enumerate().map(|(i, s)| Shape::new(s.path.clone(), s.rule, i as u64)).collect();
-        match if gap.is_finite() && gap > 0.0 { try_gap_inputs(&keyed, gap) } else { Ok(keyed) } {
-            Ok(inputs) => inputs,
-            Err(TooManyPieces) => {
-                capped = true;
-                vec![]
-            }
+        let mut inputs = gap_inputs(shapes, gap);
+        for (i, s) in inputs.iter_mut().take(shapes.len()).enumerate() {
+            s.key = i as u64;
         }
+        inputs
     };
     let bridged = inputs.len() > shapes.len();
     let planar = (!capped)
-        .then(|| match build(&inputs, precision) {
+        .then(|| match build(&inputs, precision, shapes.len()) {
             Ok(b) => b.unwrap_or_default(),
             Err(TooManyPieces) => {
                 capped = true;
@@ -146,8 +141,7 @@ pub(crate) fn builder_capped(shapes: &[Shape], edges: bool, gap: f64, precision:
         return (BuilderArrangement { regions: filled_regions(shapes, precision), ..Default::default() }, capped);
     };
     let is_line = |i: u64| shapes.get(i as usize).is_some_and(|s| !s.path.subpaths.iter().any(|sp| sp.closed));
-    let art = |p: &Shape| p.key < shapes.len() as u64;
-    let (lines, outline): (Vec<Shape>, Vec<Shape>) = pieces.into_iter().filter(art).partition(|e| is_line(e.key));
+    let (lines, outline): (Vec<Shape>, Vec<Shape>) = pieces.into_iter().partition(|e| is_line(e.key));
     // The bridges split filled faces too: a near-tangent circle inside a larger
     // one divides its annulus even though the larger circle fills that space.
     let regions = if has_open || bridged {
@@ -162,7 +156,7 @@ pub(crate) fn builder_capped(shapes: &[Shape], edges: bool, gap: f64, precision:
         regions,
         lines: if has_open { lines } else { Vec::new() },
         edges: if edges { outline } else { Vec::new() },
-        lines_under: if has_open { under.into_iter().filter(art).collect() } else { Vec::new() },
+        lines_under: if has_open { under } else { Vec::new() },
     };
     (arrangement, false)
 }

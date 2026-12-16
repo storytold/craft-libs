@@ -17,7 +17,7 @@ pub fn live_paint(shapes: &[Shape]) -> (Vec<Region>, Vec<Shape>) {
 /// [`SHAPE_BUILDER_MAX_MAP_EDGES`] pieces or the inputs exceed the sweep's work budget.
 /// No faces or edges are built in either case.
 pub fn try_live_paint(shapes: &[Shape]) -> Result<(Vec<Region>, Vec<Shape>), TooManyPieces> {
-    Ok(build(shapes, DEFAULT_PRECISION)?.map(|(faces, edges, _)| (faces, edges)).unwrap_or_default())
+    Ok(build(shapes, DEFAULT_PRECISION, shapes.len())?.map(|(faces, edges, _)| (faces, edges)).unwrap_or_default())
 }
 
 /// Faces, edges and gaps, as [`live_paint_with_gaps`] gives them.
@@ -29,7 +29,8 @@ type CappedWithGaps = (Capped<Vec<Region>>, Capped<Vec<Shape>>, Vec<[Point; 2]>)
 
 /// [`live_paint`] with Gap Detection: the faces are those of `shapes` with a line across each gap
 /// [`find_gaps`] finds up to `max_gap`, so paint stops at the gaps, and the edges are those of
-/// `shapes` alone (the lines add none). Also returns the gaps.
+/// `shapes` alone (the lines add none). Also returns the gaps. If the closed-contour search
+/// exceeds its work budget, only loose-end gaps are used.
 pub fn live_paint_with_gaps(shapes: &[Shape], max_gap: f64) -> (Vec<Region>, Vec<Shape>, Vec<[Point; 2]>) {
     let (faces, edges, gaps) = faces_and_edges_with_gaps(shapes, max_gap);
     (faces.unwrap_or_default(), edges.unwrap_or_default(), gaps)
@@ -37,10 +38,10 @@ pub fn live_paint_with_gaps(shapes: &[Shape], max_gap: f64) -> (Vec<Region>, Vec
 
 /// [`live_paint_with_gaps`], or [`TooManyPieces`] when the sweep cuts the paths, or the paths with
 /// the lines across their gaps, into more than [`SHAPE_BUILDER_MAX_MAP_EDGES`] pieces, or either
-/// set of paths exceeds the sweep's work budget, or the closed-contour gap search
-/// exceeds its work budget.
+/// set of paths exceeds the sweep's work budget. This also returns [`TooManyPieces`] if the
+/// closed-contour gap search exceeds its work budget, before building any faces or edges.
 pub fn try_live_paint_with_gaps(shapes: &[Shape], max_gap: f64) -> Result<WithGaps, TooManyPieces> {
-    let gaps = find_gaps_checked(shapes, max_gap)?;
+    let gaps = find_gaps_with_limit(shapes, max_gap, true)?;
     let Some(closed) = with_gap_lines(shapes, &gaps) else {
         let (faces, edges) = try_live_paint(shapes)?;
         return Ok((faces, edges, gaps));
@@ -52,10 +53,7 @@ pub fn try_live_paint_with_gaps(shapes: &[Shape], max_gap: f64) -> Result<WithGa
 
 /// The faces and the edges of [`live_paint_with_gaps`], each built on its own, and the gaps.
 fn faces_and_edges_with_gaps(shapes: &[Shape], max_gap: f64) -> CappedWithGaps {
-    let gaps = match find_gaps_checked(shapes, max_gap) {
-        Ok(gaps) => gaps,
-        Err(e) => return (Err(e), Err(e), vec![]),
-    };
+    let gaps = find_gaps(shapes, max_gap);
     let Some(closed) = with_gap_lines(shapes, &gaps) else {
         return match try_live_paint(shapes) {
             Ok((faces, edges)) => (Ok(faces), Ok(edges), gaps),
@@ -307,19 +305,23 @@ fn gap_from(tracks: &[Track], grid: &SegGrid, own: usize, e: Point, from: f64, m
 /// between two loose ends that close to each other is listed once. Disjoint closed
 /// contours are also joined at a near approach found by sampling and refinement
 /// of their curves, at most one bridge per pair. Already touching contours need
-/// no bridge. Returns no gaps when the closed-contour search exceeds its work
-/// budget; [`try_live_paint_with_gaps`] reports that limit instead.
+/// no bridge. If the closed-contour search exceeds its work budget, this returns
+/// only loose-end gaps. [`try_live_paint_with_gaps`] reports that limit.
 pub fn find_gaps(shapes: &[Shape], max_gap: f64) -> Vec<[Point; 2]> {
-    find_gaps_checked(shapes, max_gap).unwrap_or_default()
+    find_gaps_with_limit(shapes, max_gap, false).unwrap_or_default()
 }
 
-pub(super) fn find_gaps_checked(shapes: &[Shape], max_gap: f64) -> Result<Vec<[Point; 2]>, TooManyPieces> {
+fn find_gaps_with_limit(shapes: &[Shape], max_gap: f64, checked: bool) -> Result<Vec<[Point; 2]>, TooManyPieces> {
     if !(max_gap.is_finite() && max_gap > 0.0) {
         return Ok(vec![]);
     }
     let tracks: Vec<Track> = shapes.iter().flat_map(|s| &s.path.subpaths).filter_map(Track::new).collect();
     let eps = (max_gap * 1e-4).max(1e-6);
-    let mut gaps = closed_gaps(&tracks, max_gap, eps)?;
+    let mut gaps = match closed_gaps(&tracks, max_gap, eps) {
+        Ok(gaps) => gaps,
+        Err(e) if checked => return Err(e),
+        Err(TooManyPieces) => Vec::new(),
+    };
     if tracks.iter().all(|t| t.closed) {
         return Ok(gaps);
     }
