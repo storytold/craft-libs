@@ -105,7 +105,9 @@ pub struct Precision {
     pub bytes: usize,
     /// Floating point (16, 32 or 64 bit) rather than unsigned integer.
     pub float: bool,
-    /// The values are linear light; otherwise gamma-encoded (the profile's own curve).
+    /// True for linear-light image samples. False covers both profile-encoded
+    /// and perceptual samples. Use [`Xcf::source_precision`] to distinguish them
+    /// before applying a colour transform, including after [`Xcf::layer_pixels`].
     pub linear: bool,
 }
 
@@ -878,6 +880,8 @@ impl<'a> Xcf<'a> {
     /// Decodes the pixels of layer `index` of [`Image::layers`]; `None` for a layer that has
     /// none (a group). The decoded samples (4 bytes each) are taken from `budget` before
     /// anything is allocated. `keep_going` is checked before work and during tile traversal.
+    /// Normalization does not apply a transfer curve. Read [`Self::source_precision`]
+    /// for the image transfer. [`Precision::linear`] alone cannot identify it.
     pub fn layer_pixels(&self, index: usize, budget: &mut usize, keep_going: &dyn Fn() -> bool) -> Result<Option<Pixels>> {
         let layer = self.image.layers.get(index).ok_or_else(|| invalid("no such layer"))?;
         if layer.hierarchy == 0 {
