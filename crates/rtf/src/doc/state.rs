@@ -239,8 +239,9 @@ pub(super) struct St {
     pub(super) widctlpar: Option<bool>,
     /// The document-level `\widowctrl`, which `\pard` leaves alone like the other defaults.
     pub(super) widow_doc: bool,
-    /// `\noline`: the paragraph's lines are left out of line numbering.
-    pub(super) noline: bool,
+    /// `\noline` (`Some(true)`) or `\noline0`: whether the paragraph's lines are left out of
+    /// line numbering; `None` follows its style.
+    pub(super) noline: Option<bool>,
     pub(super) field: Option<usize>,
     /// Inside a group of shapes (`\shpgrp`), whose members are not read as shapes of their own.
     pub(super) in_shpgrp: bool,
@@ -286,7 +287,7 @@ impl Default for St {
             pagebb: false,
             widctlpar: None,
             widow_doc: false,
-            noline: false,
+            noline: None,
             field: None,
             in_shpgrp: false,
             cp: None,
@@ -462,7 +463,8 @@ impl SecFmt {
             s.line_numbers = Some(craft_wordmodel::section::LineNumbering {
                 count_by: count_by.min(100) as u32,
                 start: self.linestarts.unwrap_or(1).clamp(1, 32_767) as u32,
-                distance: (self.linex.unwrap_or(0) as f32 / 20.0).clamp(0.0, 1584.0),
+                // Unsaid, a quarter inch (RTF 1.9.1: `\linex` defaults to 360).
+                distance: (self.linex.unwrap_or(360) as f32 / 20.0).clamp(0.0, 1584.0),
                 restart: self.line_restart,
             });
         }

@@ -303,11 +303,14 @@ impl Reader {
         use craft_wordmodel::section::{NumFormat, SectionStart};
         let on = p != Some(0);
         let pv = p.unwrap_or(0);
-        // Shape text also uses the body reader, but its column controls are local to the box.
-        let shape_column_word = matches!(w, "colno" | "colw" | "colsr") && self.in_shape_text();
+        // Shape text also uses the body reader, but its column and line numbering controls are
+        // local to the box.
+        let shape_local_word =
+            matches!(w, "colno" | "colw" | "colsr" | "linemod" | "linex" | "linestarts" | "lineppage" | "linerestart" | "linecont")
+                && self.in_shape_text();
         // Section words in a header, footer or note must not change the body's section.
         let mut scratch;
-        let sec = if self.hf.is_some() || self.sub.is_some() || shape_column_word {
+        let sec = if self.hf.is_some() || self.sub.is_some() || shape_local_word {
             scratch = SecFmt::default();
             &mut scratch
         } else {

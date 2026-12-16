@@ -3101,6 +3101,18 @@ fn line_numbering_restart_words_and_off() {
     assert_eq!(restart(r"\linemod3\sectd"), None);
 }
 
+/// `\linex` unsaid is 360 twips (RTF 1.9.1), not automatic; `\linex0` stays automatic.
+#[test]
+fn line_numbering_distance_defaults_to_360_twips() {
+    let distance = |words: &str| {
+        let rtf = format!(r"{{\rtf1\ansi\sectd{words}\pard x\par}}");
+        import(rtf.as_bytes()).unwrap().last_section.line_numbers.map(|l| l.distance)
+    };
+    assert_eq!(distance(r"\linemod1"), Some(18.0), "a quarter inch");
+    assert_eq!(distance(r"\linemod1\linex0"), Some(0.0));
+    assert_eq!(distance(r"\linemod1\linex720"), Some(36.0));
+}
+
 /// A paragraph left out of line numbering by its style writes `\noline` (the RTF writer doesn't
 /// carry paragraph styles), and one turning its style's exclusion off writes none.
 #[test]
@@ -3127,6 +3139,20 @@ fn an_exclusion_from_the_style_writes_noline() {
     let back = import(rtf.as_bytes()).unwrap();
     let excluded: Vec<_> = doc_paras(&back).iter().map(|p| p.props.suppress_line_numbers).collect();
     assert_eq!(excluded, [Some(true), None]);
+}
+
+/// A stylesheet style's `\noline` holds for its paragraphs and the styles based on it, unless a
+/// paragraph's own `\noline0` turns it off.
+#[test]
+fn a_stylesheet_noline_holds_through_sbasedon() {
+    let rtf = br"{\rtf1\ansi{\stylesheet{Normal;}{\s1\noline Verse;}{\s2\sbasedon1 Child;}}\sectd\linemod1
+\pard\s1 A\par
+\pard\s2 B\par
+\pard\s2\noline0 C\par
+\pard D\par}";
+    let d = import(rtf).unwrap();
+    let excluded: Vec<_> = doc_paras(&d).iter().map(|p| p.props.suppress_line_numbers).collect();
+    assert_eq!(excluded, [Some(true), Some(true), None, None]);
 }
 
 /// A tracked change of the exclusion keeps the old one, so Reject can restore it.
