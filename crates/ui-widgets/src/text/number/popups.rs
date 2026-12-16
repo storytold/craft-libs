@@ -114,6 +114,14 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             if let Some(tooltip) = &tooltip {
                 slider = slider.thumb_tooltip(tooltip.clone());
             }
+            let shows_decimals = self.codec.is_none()
+                && self.fixed_decimals.is_none()
+                && self.truncate_display.is_none()
+                && self.lengths.is_none()
+                && !self.round_trip_f32;
+            if let Some(decimals) = self.display_max_decimals.filter(|_| shows_decimals) {
+                slider = slider.text_decimals(decimals.min(12));
+            }
             let slider = match grid {
                 Some(grid) => slider.pointer_model_step(grid),
                 None => slider,

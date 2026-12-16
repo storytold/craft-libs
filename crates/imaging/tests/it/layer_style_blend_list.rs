@@ -8,8 +8,8 @@ use craft_imaging::ui::layer_style::HostedLayerStyle;
 use craft_ui::contract::{Entry, Role};
 use craft_ui::dialog::{DialogHost, DialogResult};
 use craft_ui::testing::access::name;
-use craft_ui::testing::{Fixture, Target, trial};
-use egui::Vec2;
+use craft_ui::testing::{Fixture, Target, pointer, trial};
+use egui::{Key, Modifiers, Vec2};
 
 fn mode(label: &str) -> Entry<String> {
     Entry::new(label.to_owned(), label.to_owned())
@@ -98,4 +98,99 @@ fn switching_pages_keeps_the_dialog_size() {
     }
     let page = host.borrow().get::<HostedLayerStyle>().map(|dialog| dialog.draft().page);
     assert_eq!(page, Some(LayerStylePage::Blending), "the clicks switched pages");
+}
+
+fn draft_blend(host: &Rc<RefCell<DialogHost>>) -> Option<String> {
+    host.borrow().get::<HostedLayerStyle>().map(|dialog| dialog.draft().style.blending.blend.clone())
+}
+
+/// The mode under the pointer in the open Blend Mode list is the draft's while it rests there, so the host previews it;
+/// Escape closes the list and puts the draft's mode back, and a click keeps the hovered mode.
+#[trial]
+fn a_hovered_blend_mode_previews_in_the_draft_until_the_list_closes() {
+    let (mut fixture, host) = fixture(dialog(LayerStylePage::Blending, "Normal"));
+    open_modes(&mut fixture);
+    let multiply = option(&fixture, "Multiply").expect("the Multiply row");
+    fixture.frame(vec![pointer::moved(multiply.rect.center())]).idle(4);
+    assert_eq!(draft_blend(&host).as_deref(), Some("Multiply"), "the hovered mode previews");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(option(&fixture, "Multiply").is_none(), "Escape closes the list");
+    assert_eq!(draft_blend(&host).as_deref(), Some("Normal"), "and puts the mode back");
+
+    open_modes(&mut fixture);
+    let multiply = option(&fixture, "Multiply").expect("the Multiply row");
+    fixture.frame(vec![pointer::moved(multiply.rect.center())]).idle(4);
+    fixture.click(&multiply).settle();
+    assert_eq!(draft_blend(&host).as_deref(), Some("Multiply"), "a click keeps the hovered mode");
+}
+
+/// A mode the keys reach in the open list previews as a hovered one does, and Escape puts the draft's mode back.
+#[trial]
+fn escape_puts_back_the_mode_the_keys_previewed() {
+    let (mut fixture, host) = fixture(dialog(LayerStylePage::Blending, "Normal"));
+    open_modes(&mut fixture);
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(draft_blend(&host).as_deref(), Some("Multiply"), "the key's mode previews");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(draft_blend(&host).as_deref(), Some("Normal"), "Escape puts the mode back");
+}
+
+/// The layer's own mode, which the list lacks, stays a row of the open list while another mode previews, so the
+/// pointer can still pick it; after a pick of a listed mode and a new list, the row is gone.
+#[trial]
+fn the_layers_unlisted_mode_stays_in_the_open_list_while_another_previews() {
+    let (mut fixture, host) = fixture(dialog(LayerStylePage::Blending, "Pass Through"));
+    open_modes(&mut fixture);
+    assert!(option(&fixture, "Pass Through").is_some(), "the layer's mode is offered");
+    let multiply = option(&fixture, "Multiply").expect("the Multiply row");
+    fixture.frame(vec![pointer::moved(multiply.rect.center())]).idle(4);
+    assert_eq!(draft_blend(&host).as_deref(), Some("Multiply"), "the hovered mode previews");
+    let own = option(&fixture, "Pass Through").expect("the layer's mode stays in the open list");
+    fixture.click(&own).settle();
+    assert_eq!(draft_blend(&host).as_deref(), Some("Pass Through"), "and a click on it picks it");
+
+    open_modes(&mut fixture);
+    let normal = option(&fixture, "Normal").expect("the Normal row");
+    fixture.click(&normal).settle();
+    assert_eq!(draft_blend(&host).as_deref(), Some("Normal"));
+    open_modes(&mut fixture);
+    assert!(option(&fixture, "Pass Through").is_none(), "a mode no longer in the draft is not offered");
+}
+
+/// After Escape puts the layer's unlisted mode back, a host that sets the field to the mode just previewed (a Reset to
+/// Default) does not leave the old mode in the next list.
+#[trial]
+fn a_cancelled_preview_does_not_keep_the_unlisted_mode_after_the_host_sets_the_previewed_one() {
+    let (mut fixture, host) = fixture(dialog(LayerStylePage::Blending, "Pass Through"));
+    open_modes(&mut fixture);
+    let multiply = option(&fixture, "Multiply").expect("the Multiply row");
+    fixture.frame(vec![pointer::moved(multiply.rect.center())]).idle(4);
+    assert_eq!(draft_blend(&host).as_deref(), Some("Multiply"), "the hovered mode previews");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(draft_blend(&host).as_deref(), Some("Pass Through"), "Escape puts the layer's mode back");
+
+    host.borrow_mut().get_mut::<HostedLayerStyle>().expect("the dialog").draft_mut().style.blending.blend = "Multiply".to_owned();
+    fixture.idle(4);
+    open_modes(&mut fixture);
+    assert!(option(&fixture, "Multiply").is_some(), "the list shows");
+    assert!(option(&fixture, "Pass Through").is_none(), "the old mode is forgotten");
+}
+
+/// The layer's own mode that the list lacks does not outlive its dialog: after OK, another layer's dialog in the same
+/// host does not offer it.
+#[trial]
+fn a_closed_dialogs_unlisted_mode_is_not_offered_to_the_next_layer() {
+    let (mut fixture, host) = fixture(dialog(LayerStylePage::Blending, "Pass Through"));
+    open_modes(&mut fixture);
+    assert!(option(&fixture, "Pass Through").is_some(), "the layer's mode is offered");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    let ok = fixture.by_label("OK").expect("the OK button");
+    fixture.click(&ok).idle(4);
+    host.borrow_mut().take::<HostedLayerStyle>().and_then(DialogResult::ok).expect("the dialog returns the style");
+
+    host.borrow_mut().open(dialog(LayerStylePage::Blending, "Normal"));
+    fixture.idle(10);
+    open_modes(&mut fixture);
+    assert!(option(&fixture, "Multiply").is_some(), "the new dialog's list shows");
+    assert!(option(&fixture, "Pass Through").is_none(), "another layer's mode is not offered");
 }
