@@ -433,6 +433,47 @@ fn value_line_drags_levels_keys_and_ranks_between_body_and_edges() {
     assert!(model.borrow().keys.iter().all(|key| key.at != seconds(5.0)), "the host removed it");
 }
 
+/// Regression: an audio clip edited on samples starts or ends between two frames, and a Pen click on its line within
+/// half a frame of that end rounded the key to the frame outside the line, where the host hides it: the clip turned
+/// animated with no key to see or remove. The key lands on a frame inside the line.
+#[trial]
+fn a_pen_click_near_a_line_end_between_frames_adds_its_key_on_the_line() {
+    let (mut fixture, model, seen) = panel();
+    let rate = FrameRate::FPS_24;
+    let frame = rate.tick_of(1);
+    // Both ends between frames: 0.4 of a frame and 6.6 frames after the clip's start.
+    let first = seconds(CLIP_START) + Tick(frame.0 * 2 / 5);
+    let last = seconds(CLIP_START) + Tick(frame.0 * 33 / 5);
+    // Zoomed in to tens of points a frame, so a click lands within a part of one.
+    let points_per_second = POINTS_PER_SECOND * 40.0;
+    seen.borrow_mut().tool = TimelineTool::Pen;
+    // A twentieth of a frame inside each end, where the nearest frame lies outside the line.
+    for inside in [first + Tick(frame.0 / 20), last - Tick(frame.0 / 20)] {
+        {
+            let mut model = model.borrow_mut();
+            model.view = TimeView::new(seconds(CLIP_START - 0.05), points_per_second);
+            model.keys.clear();
+            model.points = vec![(first, LEVEL), (last, LEVEL)];
+        }
+        // the zoom eases in: let it finish before the click is aimed
+        fixture.settle().advance(1.0).settle();
+        seen.borrow_mut().edits.clear();
+        let place = Place::of(&fixture);
+        // where the line is drawn, from its first point to its last
+        let line = fixture.by_label("Volume").expect("the clip's line is shown").rect;
+        let share = ((inside - first).seconds() / (last - first).seconds()) as f32;
+        let x = line.left() + share * line.width();
+        fixture.click_at(pos2(x, place.line_y));
+        match sets(&seen.borrow()).as_slice() {
+            [ValueLineEdit::AddKey { at, .. }] => {
+                assert!(*at >= first && *at <= last, "the key is on the line, {first:?} to {last:?}: {at:?}");
+                assert_eq!(rate.snap_nearest(*at), *at, "the key is on a frame: {at:?}");
+            }
+            other => panic!("the click at {inside:?} adds one key: {other:?}"),
+        }
+    }
+}
+
 /// The painted shapes in order, one by one.
 fn painted(shapes: &[Shape]) -> Vec<Shape> {
     let each = |shape: &Shape| match shape {
