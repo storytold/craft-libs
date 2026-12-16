@@ -61,6 +61,10 @@ struct ClickRecording {
     taken: HashMap<ViewportId, (Id, Vec<RecordedClick>)>,
     /// Per viewport: the buttons whose press was taken, so their release is taken as well.
     down: HashMap<ViewportId, Vec<egui::PointerButton>>,
+    /// Per viewport: the keys other than modifiers that the window's input holds down, read from every input before
+    /// any stage takes key events out of it. egui's own `keys_down` misses a key the runtime's key stage gave a
+    /// recording field, which is the key a click recorder needs to see held.
+    keys: HashMap<ViewportId, Vec<Key>>,
 }
 
 /// Asks for the button presses of the current viewport's next input to come to `owner` instead of the window: the
@@ -98,16 +102,16 @@ const fn button_of(button: egui::PointerButton) -> Button {
 /// releases of presses it took, out of `input`.
 fn take_recorded_presses(ctx: &Context, input: &mut egui::RawInput) {
     let viewport = input.viewport_id;
-    let (asked, mut down) = Service::<ClickRecording>::run(ctx, |recording| {
-        recording.taken.remove(&viewport);
-        (recording.asked.remove(&viewport), recording.down.remove(&viewport).unwrap_or_default())
-    });
-    if asked.is_none() && down.is_empty() {
-        return;
-    }
-    let platform = craft_keymap::egui::platform(ctx);
     // The keys down before this input, then as its key events change them.
-    let mut held: Vec<Key> = ctx.input_for(viewport, |i| i.keys_down.iter().filter_map(|key| Key::from_egui(*key)).collect());
+    let (asked, mut down, mut held) = Service::<ClickRecording>::run(ctx, |recording| {
+        recording.taken.remove(&viewport);
+        (
+            recording.asked.remove(&viewport),
+            recording.down.remove(&viewport).unwrap_or_default(),
+            recording.keys.remove(&viewport).unwrap_or_default(),
+        )
+    });
+    let platform = craft_keymap::egui::platform(ctx);
     let mut taken = Vec::new();
     for event in &mut input.events {
         match event {
@@ -123,6 +127,7 @@ fn take_recorded_presses(ctx: &Context, input: &mut egui::RawInput) {
                 let mut keys = held.clone();
                 keys.sort();
                 let click = RecordedClick { button: button_of(button), mods: Mods::from_egui(&modifiers, platform), held: keys, passed_on: false };
+                eprintln!("DIAG record_clicks: took {click:?} in viewport {viewport:?}");
                 if plain_passes && click.button == Button::Primary && click.mods.is_none() && click.held.is_empty() {
                     taken.push(RecordedClick { passed_on: true, ..click });
                     continue;
@@ -147,6 +152,9 @@ fn take_recorded_presses(ctx: &Context, input: &mut egui::RawInput) {
     Service::<ClickRecording>::run(ctx, |recording| {
         if !down.is_empty() {
             recording.down.insert(viewport, down);
+        }
+        if !held.is_empty() {
+            recording.keys.insert(viewport, held);
         }
         if let Some((owner, _)) = asked {
             recording.taken.insert(viewport, (owner, taken));
