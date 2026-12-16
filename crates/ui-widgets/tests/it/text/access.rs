@@ -144,6 +144,15 @@ fn a_number_field_reads_its_unit_after_its_number() {
 /// the shown text carries it, while it is edited, after a step puts a draft in, and with the unit typed by hand.
 #[trial]
 fn a_plainly_typed_field_reads_its_unit_once_while_it_is_edited() {
+    // a unit typed by hand, in any case, is read as typed, not twice; a typed sum and digits of another script get
+    // the unit
+    reads_its_unit_once_while_edited("dB", &["-3", "-3 dB", "-3 DB", "-3+1", "-\u{663}"]);
+    // a custom unit that ends in a digit or a parenthesis is still a unit typed by hand
+    reads_its_unit_once_while_edited("m2", &["3", "3 m2"]);
+    reads_its_unit_once_while_edited("dB(A)", &["3", "3 dB(A)"]);
+}
+
+fn reads_its_unit_once_while_edited(unit: &'static str, typed: &[&str]) {
     use craft_ui::text::{FieldLook, NumberField};
     use egui::{Key, Modifiers};
 
@@ -154,7 +163,7 @@ fn a_plainly_typed_field_reads_its_unit_once_while_it_is_edited() {
         let out = NumberField::new("Level", Bind::bound(&mut shown))
             .range(-96.0..=24.0)
             .step(1.0)
-            .unit("dB")
+            .unit(unit)
             .plain_edit(true)
             .applies_on_commit()
             .look(FieldLook::Inline)
@@ -164,18 +173,17 @@ fn a_plainly_typed_field_reads_its_unit_once_while_it_is_edited() {
     });
     fixture.settle();
     let read = |fixture: &Fixture| fixture.tree().value(field.get()).unwrap_or_default().to_owned();
-    assert_eq!(read(&fixture).matches("dB").count(), 1, "at rest: {:?}", read(&fixture));
+    assert_eq!(read(&fixture).matches(unit).count(), 1, "at rest: {:?}", read(&fixture));
     let target = fixture.by_label("Level").expect("the field");
     fixture.click(&target).settle();
-    assert_eq!(read(&fixture).matches("dB").count(), 1, "edited: {:?}", read(&fixture));
+    assert_eq!(read(&fixture).matches(unit).count(), 1, "edited: {:?}", read(&fixture));
     fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
     let stepped = read(&fixture);
-    assert_eq!(stepped.matches("dB").count(), 1, "stepped: {stepped:?}");
+    assert_eq!(stepped.matches(unit).count(), 1, "stepped: {stepped:?}");
     assert!(stepped.contains('5'), "the value reads the stepped number: {stepped:?}");
-    // a unit typed by hand, in any case, is read as typed, not twice; a typed sum gets the unit
-    for typed in ["-3", "-3 dB", "-3 DB", "-3+1"] {
+    for typed in typed {
         fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
         let read = read(&fixture);
-        assert_eq!(read.to_lowercase().matches("db").count(), 1, "{typed:?} typed: {read:?}");
+        assert_eq!(read.to_lowercase().matches(&unit.to_lowercase()).count(), 1, "{unit:?} field, {typed:?} typed: {read:?}");
     }
 }
