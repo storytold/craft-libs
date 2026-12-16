@@ -7,8 +7,8 @@
 //! [`Reencode`](PlannedKind::Reencode) — a partial GOP cannot be copied halfway, because its
 //! frames may reference pictures outside the copied range.
 //!
-//! [`SmartRemuxer`] executes a plan against an [`isobmff`](crate::isobmff) MP4/MOV or a
-//! [`matroska`](crate::matroska) MKV/WebM file: packets in verbatim ranges are copied without
+//! [`SmartRemuxer`] executes a plan against an `isobmff` MP4/MOV or a
+//! `matroska` MKV/WebM file: packets in verbatim ranges are copied without
 //! decoding, with presentation/decode timestamps and durations rebased onto the output timeline;
 //! packets in re-encode ranges are handed to the caller's callback (this crate does not encode),
 //! which returns the replacement bytes for the same timestamps.
