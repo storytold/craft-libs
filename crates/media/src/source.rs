@@ -37,6 +37,13 @@ pub trait ByteSource {
     /// Unix also its device, inode number and status change time, and on Windows also its creation
     /// time. A write that leaves all of these as they were is not seen: on Windows, one that sets
     /// the modification time back. In-memory buffers and [`ReadSeekSource`] give `None`.
+    ///
+    /// The device and inode number tell one file from another. Outside Unix the metadata names no
+    /// file (on Windows, stable Rust has no file index), so a `FileReader` there also gives the
+    /// absolute path it was opened by. A `std::fs::File` has no path: there, two files with the
+    /// same length and times give the same value, and a store can take one for the other when the
+    /// rest of what it compares agrees too. Outside Unix, open the files a store keeps through a
+    /// `FileReader`, or through a source of your own that adds the path.
     fn content_version(&self) -> Option<Vec<u8>> {
         None
     }
@@ -150,7 +157,8 @@ impl ByteSource for std::fs::File {
         self.metadata().map(|m| m.len()).unwrap_or(0)
     }
     /// The file's length, modification time… as the file system reports them now; `None` when
-    /// it cannot.
+    /// it cannot. Outside Unix this does not tell the file from another with the same length and
+    /// times (see [`ByteSource::content_version`]).
     fn content_version(&self) -> Option<Vec<u8>> {
         file_version(&self.metadata().ok()?)
     }

@@ -24,6 +24,8 @@
 //! differ only between those 64 KiB and have the same content version are one file to it, and the
 //! second is given the index of the first. A source of an app's own whose versions are not unique
 //! to the file (a revision number, a counter) must add to them what names the file (a path, an id).
+//! Outside Unix a `std::fs::File`'s are not unique to the file either; a `FileReader`'s are, as
+//! it adds its path there.
 //!
 //! The content version is read before anything else of the file, and again before a saved index
 //! is used: that of a file written while it was loaded is not, and the file is read anew from its
