@@ -116,7 +116,37 @@ impl PreviewDiscard {
     }
 }
 
+type PreviewPass = Box<dyn FnOnce(&wgpu::Buffer) -> bool + Send>;
+
+struct WorkerPreview {
+    write: PreviewPass,
+    finish: PreviewPass,
+}
+
+// Each pass submits to the same queue. Cancellation skips later stages
+// without interrupting an active callback or waiting for the device.
+fn worker_preview(
+    stale: impl Fn() -> bool,
+    write: impl FnOnce() -> bool,
+    compose: impl FnOnce() -> Result<(Instant, Instant, Transfers)>,
+    finish: impl FnOnce() -> bool,
+) -> Result<(Instant, Instant, Transfers)> {
+    if !stale() && !write() {
+        return Err("linked preview source submission failed".into());
+    }
+    if stale() {
+        let now = Instant::now();
+        return Ok((now, now, Transfers::default()));
+    }
+    let (rendered, _, transfers) = compose()?;
+    if !stale() && !finish() {
+        return Err("linked preview display submission failed".into());
+    }
+    Ok((rendered, Instant::now(), transfers))
+}
+
 struct Job {
+    preview: Option<WorkerPreview>,
     tick: i64,
     revision: u64,
     size: (u32, u32),
@@ -208,11 +238,14 @@ fn launch(source: Source, host: Host, cancelled: &impl Fn() -> bool) -> Result<S
                 }
                 let mut timing = Timing::new(host.device(), host.queue(), host.timing.clone());
                 let mut composite = None;
-                while let Ok(job) = rx.recv() {
+                while let Ok(mut job) = rx.recv() {
                     if job.cancelled.load(Ordering::Acquire) {
                         continue;
                     }
-                    let result = job.discard.evaluate(|| {
+                    let preview = job.preview.take();
+                    let deferred = preview.is_some();
+                    let stale = || job.cancelled.load(Ordering::Acquire) || job.discard.0.load(Ordering::Acquire);
+                    let compose = || -> Result<_> {
                         let picture = job.images.picture.as_ref().ok_or("missing resident foreground")?;
                         let mut transfers = Transfers::default();
                         if job.reuse {
@@ -222,7 +255,11 @@ fn launch(source: Source, host: Host, cancelled: &impl Fn() -> bool) -> Result<S
                             transfers.renderer_gpu_frames = 1;
                         }
                         let rendered = Instant::now();
-                        if job.cancelled.load(Ordering::Acquire) {
+                        if deferred && stale() {
+                            timing.record_control(0, 0, transfers);
+                            return Ok((rendered, rendered, transfers));
+                        }
+                        if !deferred && job.cancelled.load(Ordering::Acquire) {
                             return Err("cancelled composition".into());
                         }
                         if composite.is_none() {
@@ -233,7 +270,19 @@ fn launch(source: Source, host: Host, cancelled: &impl Fn() -> bool) -> Result<S
                         timing.record_control(0, 0, transfers);
                         timing.submit(|ts| stage.submit([&job.images.source, picture, &job.images.output], [w, h, extent[0], extent[1]], ts))?;
                         Ok((rendered, Instant::now(), transfers))
-                    });
+                    };
+                    let result = match preview {
+                        Some(WorkerPreview { write, finish }) => {
+                            // A failed pass retires the renderer. Still send its
+                            // terminal reply so the monitor wakes to see it.
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                worker_preview(stale, || write(&job.images.source), compose, || finish(&job.images.output))
+                            }))
+                            .map_err(|_| "linked preview worker panicked".to_string())
+                            .and_then(|result| result.map_err(|e| e.to_string()))
+                        }
+                        None => job.discard.evaluate(compose),
+                    };
                     if job.complete(result) {
                         break;
                     }
@@ -451,10 +500,42 @@ impl Client {
     /// The callback must submit its writes before returning. Do not retain
     /// either buffer for future submissions outside its callback.
     pub fn begin(&mut self, tick: i64, revision: u64, write: impl FnOnce(&wgpu::Buffer) -> Option<(u32, u32)>) -> Result<(u32, u32)> {
+        self.ensure_idle()?;
+        let size = write(&self.images.source).ok_or("missing composition source")?;
+        self.enqueue(tick, revision, size, None)?;
+        Ok(size)
+    }
+
+    /// Queue the host input and display passes on the resident preview worker.
+    /// Both callbacks must submit their work on the host queue before returning
+    /// true. Neither buffer may be retained. Returning false fails the job.
+    /// A discarded request can skip either callback. Only publish the display
+    /// result when the read callback of poll_timed runs for this request.
+    /// Poll times include input preparation before rendering and display
+    /// submission after composition.
+    pub fn begin_preview_on_worker(
+        &mut self,
+        tick: i64,
+        revision: u64,
+        size: (u32, u32),
+        write: impl FnOnce(&wgpu::Buffer) -> bool + Send + 'static,
+        finish: impl FnOnce(&wgpu::Buffer) -> bool + Send + 'static,
+    ) -> Result<()> {
+        if self.export || !self.receives_frames() {
+            return Err("worker passes require a resident preview lane".into());
+        }
+        self.ensure_idle()?;
+        self.enqueue(tick, revision, size, Some(WorkerPreview { write: Box::new(write), finish: Box::new(finish) }))
+    }
+
+    fn ensure_idle(&self) -> Result<()> {
         if self.pending.is_some() || self.cancelled.load(Ordering::Acquire) {
             return Err("busy or retired lane".into());
         }
-        let (w, h) = write(&self.images.source).ok_or("missing composition source")?;
+        Ok(())
+    }
+
+    fn enqueue(&mut self, tick: i64, revision: u64, (w, h): (u32, u32), preview: Option<WorkerPreview>) -> Result<()> {
         let [cw, ch] = self.extent;
         if w == 0
             || h == 0
@@ -469,6 +550,7 @@ impl Client {
         let start = Instant::now();
         self.jobs
             .try_send(Job {
+                preview,
                 tick,
                 revision,
                 size: (w, h),
@@ -481,7 +563,7 @@ impl Client {
             })
             .map_err(|_| "composition evaluator unavailable")?;
         self.pending = Some(Pending { start, reply, key: (tick, revision) });
-        Ok((w, h))
+        Ok(())
     }
 
     /// Discard this pending preview, skipping work that has not started yet.
@@ -580,6 +662,32 @@ mod tests {
                 })
                 .is_err()
         );
+    }
+
+    #[test]
+    fn worker_preview_orders_submissions_and_stops_at_the_next_cancelled_stage() {
+        for cancel_after in [None, Some("queued"), Some("input"), Some("composition")] {
+            let phase = Cell::new("queued");
+            let (_, _, counts) = worker_preview(
+                || cancel_after == Some(phase.get()),
+                || phase.replace("input") == "queued",
+                || {
+                    assert_eq!(phase.replace("composition"), "input");
+                    Ok((Instant::now(), Instant::now(), Transfers { renderer_gpu_frames: 1, ..Transfers::default() }))
+                },
+                || phase.replace("display") == "composition",
+            )
+            .unwrap();
+            assert_eq!(phase.get(), cancel_after.unwrap_or("display"));
+            assert_eq!(counts.renderer_gpu_frames > 0, matches!(phase.get(), "composition" | "display"));
+        }
+    }
+
+    #[test]
+    fn failed_worker_pass_does_not_publish_a_picture() {
+        assert!(worker_preview(|| false, || false, || panic!("render after failed input"), || panic!("display after failed input")).is_err());
+        assert!(worker_preview(|| false, || true, || Err("lost device".into()), || panic!("display after failed render")).is_err());
+        assert!(worker_preview(|| false, || true, || Ok((Instant::now(), Instant::now(), Transfers::default())), || false).is_err());
     }
 
     #[test]
