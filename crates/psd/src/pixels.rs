@@ -302,27 +302,17 @@ impl<'a> Layer<'a> {
         if n > 0 && (0..cc as i16).chain([CHANNEL_TRANSPARENCY]).all(|id| self.record.channel(id).is_none()) {
             return Err(PsdError::invalid("layer has no colour or transparency channel"));
         }
-        let mut color = Vec::with_capacity(cc);
+        // Decode every channel the record has before synthesizing the ones it lacks: filling a
+        // missing plane writes every byte, so a channel that fails to decode must be found first.
+        let mut present = Vec::with_capacity(cc);
         for id in 0..cc as i16 {
-            let plane = if self.record.channel(id).is_some() {
-                let bytes = self.channel_bytes(id)?;
-                if depth == 8 { bytes } else { plane_to_u8(&bytes, depth, w, h)? }
-            } else {
-                // A missing channel is no ink in CMYK and neutral (128) for Lab's a and b.
-                // `try_buffer` returns an empty buffer, so `resize` writes the fill into every sample.
-                let fill = match (mode, id) {
-                    (ColorMode::Cmyk, _) => 255,
-                    (ColorMode::Lab, 1 | 2) => 128,
-                    _ => 0,
-                };
-                let mut plane = try_buffer(n)?;
-                plane.resize(n, fill);
-                plane
-            };
-            if plane.len() != n {
-                return Err(PsdError::invalid("channel size mismatch"));
-            }
-            color.push(Cow::Owned(plane));
+            present.push(match self.record.channel(id) {
+                Some(_) => {
+                    let bytes = self.channel_bytes(id)?;
+                    Some(if depth == 8 { bytes } else { plane_to_u8(&bytes, depth, w, h)? })
+                }
+                None => None,
+            });
         }
         let alpha = match self.record.channel(CHANNEL_TRANSPARENCY) {
             Some(_) => {
@@ -331,6 +321,28 @@ impl<'a> Layer<'a> {
             }
             None => None,
         };
+        if present.iter().flatten().chain(&alpha).any(|plane| plane.len() != n) {
+            return Err(PsdError::invalid("channel size mismatch"));
+        }
+        let mut color = Vec::with_capacity(cc);
+        for (id, plane) in present.into_iter().enumerate() {
+            let plane = match plane {
+                Some(plane) => plane,
+                None => {
+                    // A missing channel is no ink in CMYK and neutral (128) for Lab's a and b.
+                    // `try_buffer` returns an empty buffer, so `resize` writes the fill into every sample.
+                    let fill = match (mode, id) {
+                        (ColorMode::Cmyk, _) => 255,
+                        (ColorMode::Lab, 1 | 2) => 128,
+                        _ => 0,
+                    };
+                    let mut plane = try_buffer(n)?;
+                    plane.resize(n, fill);
+                    plane
+                }
+            };
+            color.push(Cow::Owned(plane));
+        }
         let data = interleave(mode, &color, alpha.as_deref(), &[], n, None)?;
         Ok(RgbaImage { left: rect.left, top: rect.top, width: w as u32, height: h as u32, data })
     }
@@ -538,6 +550,19 @@ mod tests {
         let layers: Vec<_> = file.iter_layers().collect();
         assert!(matches!(layers[layers.len() - 2].rgba8(), Err(PsdError::Invalid(_))));
         assert!(layers[layers.len() - 1].rgba8().is_ok_and(|image| image.data.is_empty()));
+    }
+
+    /// A layer with a large rectangle and only an empty transparency channel fails on that channel,
+    /// not after the colour planes it lacks were allocated and filled.
+    #[test]
+    fn layer_rgba8_decodes_its_channels_before_filling_missing_planes() {
+        let mut file = crate::testgen::small(Version::Psb, crate::Compression::Raw);
+        file.layers_mut().push(LayerRecord {
+            rect: Rect::from_xywh(0, 0, 30_000, 30_000),
+            channels: vec![crate::layer::ChannelData::new(CHANNEL_TRANSPARENCY, Some(crate::Compression::Raw), Vec::new())],
+            ..Default::default()
+        });
+        assert!(matches!(file.iter_layers().last().unwrap().rgba8(), Err(PsdError::UnexpectedEof { .. })));
     }
 
     /// A CMYK layer without its black channel converts as if the channel held no ink.
