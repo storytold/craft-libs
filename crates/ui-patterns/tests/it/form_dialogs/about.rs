@@ -214,10 +214,17 @@ fn every_about_layout_lets_the_whole_version_line_be_selected_and_copied() {
 }
 
 // In every layout the tab strip stands apart from the first line of the About tab by more than the gap between two
-// lines of one block.
+// lines of one block: the version and the blurb, or in the branded layout, whose blurb is a block of its own, the name
+// and the version.
 #[trial]
 fn every_about_layout_sets_its_tabs_apart_from_the_content() {
-    for (layout, first) in [(AboutLayout::Centred, "An image editor."), (AboutLayout::Listed, "PhotoCraft"), (AboutLayout::Column, "PhotoCraft")] {
+    const BLURB: (&str, &str) = ("Version 1.0", "An image editor.");
+    for (layout, first, (above, below)) in [
+        (AboutLayout::Centred, "An image editor.", BLURB),
+        (AboutLayout::Listed, "PhotoCraft", BLURB),
+        (AboutLayout::Branded, "PhotoCraft", ("PhotoCraft", "Version 1.0")),
+        (AboutLayout::Column, "PhotoCraft", BLURB),
+    ] {
         let mut fixture = Fixture::new(move |ui| {
             let _ = AboutDialog::new(&INFO, &CREDITS).layout(layout).show(ui);
         });
@@ -228,9 +235,8 @@ fn every_about_layout_sets_its_tabs_apart_from_the_content() {
         };
         let line = painted(first).expect("the first line shows under the tabs");
         let gap = line.top() - tabs.bottom();
-        let row = painted("Version 1.0").expect("the version shows");
-        let blurb = painted("An image editor.").expect("the blurb shows");
-        let step = (row.top() - blurb.bottom()).abs().min((blurb.top() - row.bottom()).abs());
+        let (above, below) = (painted(above).expect("the first line of the block shows"), painted(below).expect("its second line shows"));
+        let step = (above.top() - below.bottom()).abs().min((below.top() - above.bottom()).abs());
         assert!(gap > step + 1.0, "{layout:?}: the tabs stand apart from the content: {gap} against {step}");
     }
 }
