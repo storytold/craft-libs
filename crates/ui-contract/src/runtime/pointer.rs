@@ -1708,19 +1708,32 @@ fn find_under(ctx: &Context, viewport: ViewportId, at: Pos2, targets: PressTarge
         }
         let shown = stack.iter().any(|(_, _, entry, point)| entry.placed.iter().any(|placed| placed.clip.contains(*point)));
         // Native hit testing already gives a caption button precedence over a resize grip or
-        // move band. For app-side hits, skip those competing parts only when a live caption
-        // actually lies on the hit layer. Other overlays and controls keep their paint order.
-        let caption = !context
-            && exclusive.iter().any(|(_, _, hit)| matches!(hit, WindowHit::Caption(_)))
-            && stack.iter().any(|(_, root, entry, point)| {
-                entry.shapes.iter().zip(&entry.placed).any(|(shape, placed)| {
-                    (!withheld.contains(root) || shape.owner == *root)
-                        && placed.clip.contains(*point)
-                        && shape.sense.contains(craft_behavior::Sense::CLICK)
-                        && shape.hits(*point)
-                        && matches!(window_hit(shape), Some(WindowHit::Caption(_)))
+        // move band. For app-side hits, skip those competing parts only when an eligible live
+        // caption actually lies on the hit layer. Other overlays and controls keep their paint order.
+        let caption_eligible = |shape: &Shape<Id>, kind: ResolveFor| {
+            shape.primary_modifiers.is_none_or(|required| match kind {
+                ResolveFor::Hover => required == held,
+                ResolveFor::Press => button == PointerButton::Primary && required == pressed_mods,
+                _ => false,
+            })
+        };
+        let caption_for = |kind: ResolveFor| {
+            !context
+                && exclusive.iter().any(|(_, _, hit)| matches!(hit, WindowHit::Caption(_)))
+                && stack.iter().any(|(_, root, entry, point)| {
+                    entry.shapes.iter().zip(&entry.placed).any(|(shape, placed)| {
+                        (!withheld.contains(root) || shape.owner == *root)
+                            && placed.clip.contains(*point)
+                            && shape.sense.contains(craft_behavior::Sense::CLICK)
+                            && shape.hits(*point)
+                            && matches!(window_hit(shape), Some(WindowHit::Caption(_)))
+                            && caption_eligible(shape, kind)
+                    })
                 })
-            });
+        };
+        let caption_hover = caption_for(ResolveFor::Hover);
+        let caption_press = caption_for(ResolveFor::Press);
+        let suppressed = |shape: &Shape<Id>, caption: bool| caption && matches!(window_hit(shape), Some(WindowHit::Resize(_) | WindowHit::Move));
         let click = targets.click.filter(|widget| !record.last_grounds.contains(widget));
         let text_of = click.and_then(|widget| record.last_texts.get(&widget).copied());
         let foreign = text_of.is_none() && click.is_some_and(|widget| !registered_in(&record.last, widget));
@@ -1742,7 +1755,7 @@ fn find_under(ctx: &Context, viewport: ViewportId, at: Pos2, targets: PressTarge
                     (members || shape.owner == root)
                         && shape.hits(point)
                         && shows(index)
-                        && !(caption && matches!(window_hit(shape), Some(WindowHit::Resize(_) | WindowHit::Move)))
+                        && !(caption_hover && caption_press && matches!(window_hit(shape), Some(WindowHit::Resize(_) | WindowHit::Move)))
                 })
                 .collect();
             if kept.is_empty() {
@@ -1753,7 +1766,7 @@ fn find_under(ctx: &Context, viewport: ViewportId, at: Pos2, targets: PressTarge
             }
             for &index in &kept {
                 let shape = &entry.shapes[index];
-                if shape.primary_modifiers.is_some_and(|required| required != held) {
+                if suppressed(shape, caption_hover) || shape.primary_modifiers.is_some_and(|required| required != held) {
                     continue;
                 }
                 if !under.owners.contains(&shape.owner) {
@@ -1800,12 +1813,17 @@ fn find_under(ctx: &Context, viewport: ViewportId, at: Pos2, targets: PressTarge
                 })
             };
             let owned: Vec<usize>;
-            let hovering: &[usize] = match text_of {
-                Some(owner) => {
-                    owned = kept.iter().copied().filter(|&index| entry.shapes[index].owner == owner).collect();
-                    &owned
-                }
-                None => &kept,
+            let hovering: &[usize] = if text_of.is_some() || caption_hover != caption_press {
+                owned = kept
+                    .iter()
+                    .copied()
+                    .filter(|&index| {
+                        text_of.is_none_or(|owner| entry.shapes[index].owner == owner) && !suppressed(&entry.shapes[index], caption_hover)
+                    })
+                    .collect();
+                &owned
+            } else {
+                &kept
             };
             if let Some((rank, winner)) = pick(hovering, ResolveFor::Hover)
                 && top.as_ref().is_none_or(|(best, ..)| rank > *best)
@@ -1816,10 +1834,14 @@ fn find_under(ctx: &Context, viewport: ViewportId, at: Pos2, targets: PressTarge
                 let sense = entry.shapes[*index].sense;
                 !sense.takes_press() || sense.contains(craft_behavior::Sense::CONTEXT_CLICK)
             };
-            let context_kept: Vec<usize>;
-            let pressable: &[usize] = if context {
-                context_kept = kept.iter().copied().filter(takes_context).collect();
-                &context_kept
+            let press_kept: Vec<usize>;
+            let pressable: &[usize] = if context || caption_hover != caption_press {
+                press_kept = kept
+                    .iter()
+                    .copied()
+                    .filter(|&index| (!context || takes_context(&index)) && !suppressed(&entry.shapes[index], caption_press))
+                    .collect();
+                &press_kept
             } else {
                 &kept
             };
