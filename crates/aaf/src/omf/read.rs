@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use craft_timeline::{FrameRate, Tick};
 
-use super::bento::Container;
+use super::bento::{Container, resolve_key};
 use crate::model::{CClip, CItem, CKind, CTrack, CTransition, Composition, Document, Gain, Source, units_to_ticks};
 use crate::{Error, Report, Result};
 
@@ -28,8 +28,18 @@ fn ref_keys(value: &[u8]) -> impl ExactSizeIterator<Item = &[u8; 4]> {
     value.get(2..).unwrap_or_default().as_chunks::<4>().0.iter().take(count)
 }
 
-fn refs(c: &Container<'_>, o: u32, p: &str, budget: Option<(&mut usize, &str)>) -> Result<Vec<u32>> {
-    let Some(v) = c.get(o, p) else { return Ok(Vec::new()) };
+// Only recovery mode can treat an unreadable property as absent or fall
+// back to interpreting a reference key as the object ID.
+fn reference_data<T: Default>(value: std::result::Result<T, String>, strict: bool, object: u32, property: &str) -> Result<T> {
+    match value {
+        Ok(value) => Ok(value),
+        Err(reason) if strict => Err(traversal_error(&format!("cannot decode {property}: {reason}"), object)),
+        Err(_) => Ok(T::default()),
+    }
+}
+
+fn refs(c: &Container<'_>, o: u32, p: &str, strict: bool, budget: Option<(&mut usize, &str)>) -> Result<Vec<u32>> {
+    let Some(v) = reference_data(c.try_get(o, p), strict, o, p)? else { return Ok(Vec::new()) };
     let keys = ref_keys(&v);
     // Resolving one key can scan a whole Bento table. Reserve every complete
     // entry before resolving any key, even for lists with a first-match lookup.
@@ -37,7 +47,11 @@ fn refs(c: &Container<'_>, o: u32, p: &str, budget: Option<(&mut usize, &str)>) 
     if let Some((remaining, reason)) = budget {
         *remaining = remaining.checked_sub(keys.len()).ok_or_else(|| traversal_error(reason, o))?;
     }
-    Ok(keys.map(|key| c.resolve(o, u32::from_be_bytes(*key))).collect())
+    if keys.len() == 0 {
+        return Ok(Vec::new());
+    }
+    let table = reference_data(c.reference_table(o), strict, o, "reference table")?;
+    Ok(keys.map(|key| resolve_key(&table, u32::from_be_bytes(*key))).collect())
 }
 
 fn check_path(seg: u32, path: &[u32]) -> Result<()> {
@@ -120,7 +134,7 @@ fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize, strict: bo
         clip_search: HashMap::new(),
         search_budget: MAX_DOCUMENT_SEARCH_WORK,
     };
-    let mob_list = refs(&c, head, "OMFI:HEAD:Mobs", None)?;
+    let mob_list = refs(&c, head, "OMFI:HEAD:Mobs", strict, None)?;
     let mob_list = if mob_list.is_empty() {
         c.objects.keys().copied().filter(|&o| matches!(class_of(o).as_ref(), Some(b"CMOB" | b"MMOB" | b"SMOB"))).collect()
     } else {
@@ -131,7 +145,7 @@ fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize, strict: bo
             r.mobs.insert(id, m);
         }
     }
-    let md = refs(&c, head, "OMFI:HEAD:MediaData", None)?;
+    let md = refs(&c, head, "OMFI:HEAD:MediaData", strict, None)?;
     let md =
         if md.is_empty() { c.objects.keys().copied().filter(|&o| matches!(class_of(o).as_ref(), Some(b"WAVE" | b"AIFC"))).collect() } else { md };
     for m in md {
@@ -152,7 +166,7 @@ fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize, strict: bo
     // The set is for membership only. Both the explicit primary list and the
     // fallback below must retain file order and repeated compositions.
     let composition_ids: HashSet<_> = cmobs.iter().copied().collect();
-    let primary: Vec<u32> = refs(&c, head, "OMFI:HEAD:PrimaryMobs", None)?.into_iter().filter(|m| composition_ids.contains(m)).collect();
+    let primary: Vec<u32> = refs(&c, head, "OMFI:HEAD:PrimaryMobs", strict, None)?.into_iter().filter(|m| composition_ids.contains(m)).collect();
     let top: Vec<u32> = if !primary.is_empty() {
         primary
     } else {
@@ -208,13 +222,15 @@ impl R<'_, '_> {
     fn uid(&self, o: u32, p: &str) -> Option<Uid> {
         self.c.get(o, p).and_then(|v| v.get(..12).and_then(|b| b.try_into().ok()))
     }
-    fn r#ref(&self, o: u32, p: &str) -> Option<u32> {
-        let v = self.c.get(o, p)?;
-        let key = u32::from_be_bytes(v.get(..4)?.try_into().ok()?);
-        Some(self.c.resolve(o, key))
+    fn r#ref(&self, o: u32, p: &str) -> Result<Option<u32>> {
+        let Some(v) = reference_data(self.c.try_get(o, p), self.strict, o, p)? else { return Ok(None) };
+        let Some(&key) = v.first_chunk::<4>() else { return Ok(None) };
+        let table = reference_data(self.c.reference_table(o), self.strict, o, "reference table")?;
+        Ok(Some(resolve_key(&table, u32::from_be_bytes(key))))
     }
+
     fn expansion_refs(&mut self, o: u32, p: &str) -> Result<Vec<u32>> {
-        refs(self.c, o, p, self.strict.then_some((&mut self.budget, EXPANSION_LIMIT)))
+        refs(self.c, o, p, self.strict, self.strict.then_some((&mut self.budget, EXPANSION_LIMIT)))
     }
 
     fn visit(&mut self, object: u32) -> Result<()> {
@@ -222,8 +238,8 @@ impl R<'_, '_> {
         Ok(())
     }
 
-    fn data_kind(&self, o: u32) -> String {
-        self.r#ref(o, "OMFI:CPNT:DataKind").and_then(|d| self.string(d, "OMFI:DDEF:DataKindID")).unwrap_or_default()
+    fn data_kind(&self, o: u32) -> Result<String> {
+        Ok(self.r#ref(o, "OMFI:CPNT:DataKind")?.and_then(|d| self.string(d, "OMFI:DDEF:DataKindID")).unwrap_or_default())
     }
     fn len(&self, o: u32) -> i64 {
         self.i32(o, "OMFI:CPNT:Length").unwrap_or(0).max(0)
@@ -258,12 +274,12 @@ impl R<'_, '_> {
             out.insert(id);
         }
         for p in ["OMFI:MOBJ:Slots", "OMFI:SEQU:Components", "OMFI:EFFE:EffectSlots"] {
-            for c in refs(self.c, o, p, self.strict.then_some((remaining, DISCOVERY_LIMIT)))? {
+            for c in refs(self.c, o, p, self.strict, self.strict.then_some((remaining, DISCOVERY_LIMIT)))? {
                 self.discover(c, out, visited, remaining, depth + 1)?;
             }
         }
         for p in ["OMFI:MSLT:Segment", "OMFI:ESLT:ArgValue"] {
-            if let Some(c) = self.r#ref(o, p) {
+            if let Some(c) = self.r#ref(o, p)? {
                 self.collect_refs(c, out, visited, remaining, depth + 1)?;
             }
         }
@@ -298,9 +314,9 @@ impl R<'_, '_> {
                 // Skipped slots still cost work on every repeated composition.
                 self.budget -= 1;
             }
-            let Some(seg) = self.r#ref(s, "OMFI:MSLT:Segment") else { continue };
+            let Some(seg) = self.r#ref(s, "OMFI:MSLT:Segment")? else { continue };
             let rate = self.rational(s, "OMFI:MSLT:EditRate").filter(|r| r.0 > 0 && r.1 > 0).unwrap_or((25, 1));
-            let kind = self.data_kind(seg);
+            let kind = self.data_kind(seg)?;
             if self.class(seg) == *b"TCCP" || kind == "omfi:data:Timecode" {
                 comp.rate = FrameRate::new(rate.0, rate.1);
                 if self.class(seg) == *b"TCCP" {
@@ -326,7 +342,7 @@ impl R<'_, '_> {
             }
             let items = self.segment(seg, rate, &mut Vec::new())?;
             na += 1;
-            let td = self.r#ref(s, "OMFI:MSLT:TrackDesc");
+            let td = self.r#ref(s, "OMFI:MSLT:TrackDesc")?;
             let tname = td.and_then(|t| self.string(t, "OMFI:TRKD:TrackName")).unwrap_or_else(|| format!("A{na}"));
             let number = td.and_then(|t| self.u32(t, "OMFI:TRKD:PhysicalTrack")).unwrap_or(na);
             let channels = items
@@ -393,23 +409,28 @@ impl R<'_, '_> {
             b"TRAN" => {
                 let cut = units_to_ticks(self.i32(seg, "OMFI:TRAN:CutPoint").unwrap_or(0), rate.0, rate.1);
                 let effect = self
-                    .r#ref(seg, "OMFI:TRAN:Effect")
+                    .r#ref(seg, "OMFI:TRAN:Effect")?
                     .and_then(|e| self.string(e, "FilmCraft:EFFE:EffectID"))
                     .unwrap_or_else(|| "constant_power".into());
                 vec![CItem::Transition(CTransition { len, cut: cut.clamp(Tick::ZERO, len), effect })]
             }
             b"EFFE" => {
-                let kind = self.r#ref(seg, "OMFI:EFFE:EffectKind").and_then(|k| self.string(k, "OMFI:EDEF:EffectID")).unwrap_or_default();
+                let kind = self.r#ref(seg, "OMFI:EFFE:EffectKind")?.and_then(|k| self.string(k, "OMFI:EDEF:EffectID")).unwrap_or_default();
                 let slots = self.expansion_refs(seg, "OMFI:EFFE:EffectSlots")?;
-                let arg = |r: &Self, id: i64| {
-                    slots.iter().copied().find(|&s| r.i32(s, "OMFI:ESLT:ArgID") == Some(id)).and_then(|s| r.r#ref(s, "OMFI:ESLT:ArgValue"))
+                let arg = |id: i64| {
+                    let Some(&slot) = slots.iter().find(|&&s| self.i32(s, "OMFI:ESLT:ArgID") == Some(id)) else { return Ok(None) };
+                    self.r#ref(slot, "OMFI:ESLT:ArgValue")
                 };
-                let Some(input) = arg(self, -1).or_else(|| arg(self, 1).filter(|_| kind != "omfi:effect:MonoAudioGain")) else {
+                let input = match arg(-1)? {
+                    None if kind != "omfi:effect:MonoAudioGain" => arg(1)?,
+                    input => input,
+                };
+                let Some(input) = input else {
                     path.pop();
                     return Ok(vec![CItem::Filler(len)]);
                 };
                 let gain = if kind == "omfi:effect:MonoAudioGain" {
-                    arg(self, 1).map(|v| self.gain(v, len)).transpose()?.flatten()
+                    arg(1)?.map(|v| self.gain(v, len)).transpose()?.flatten()
                 } else {
                     self.report.warn("OMF effects other than audio gain are not imported (their input is used)");
                     None
@@ -471,7 +492,12 @@ impl R<'_, '_> {
 
     fn slot_of(&mut self, mob: u32, track: u32) -> Result<Option<u32>> {
         let slots = self.expansion_refs(mob, "OMFI:MOBJ:Slots")?;
-        Ok(slots.into_iter().find(|&s| self.r#ref(s, "OMFI:MSLT:TrackDesc").and_then(|t| self.u32(t, "OMFI:TRKD:TrackID")) == Some(track)))
+        for s in slots {
+            if self.r#ref(s, "OMFI:MSLT:TrackDesc")?.and_then(|t| self.u32(t, "OMFI:TRKD:TrackID")) == Some(track) {
+                return Ok(Some(s));
+            }
+        }
+        Ok(None)
     }
 
     /// A root always yields the same first clip. Cache its result, including
@@ -528,11 +554,12 @@ impl R<'_, '_> {
                 b"SCLP" => return Ok(Some(seg)),
                 b"SEQU" => {
                     let mut remaining = max_pending.saturating_sub(*queued);
-                    let comps = refs(self.c, seg, "OMFI:SEQU:Components", Some((&mut remaining, "clip search limit"))).map_err(|_| {
-                        // A rejected queue must still exhaust this search's allowance.
-                        *queued = max_pending;
-                        SearchLimit
-                    })?;
+                    let comps =
+                        refs(self.c, seg, "OMFI:SEQU:Components", self.strict, Some((&mut remaining, "clip search limit"))).map_err(|_| {
+                            // A rejected queue must still exhaust this search's allowance.
+                            *queued = max_pending;
+                            SearchLimit
+                        })?;
                     // sequences may share one component list, so queued references grow with expansions, not visits
                     *queued = queued.saturating_add(comps.len());
                     todo.extend(comps.into_iter().rev());
@@ -583,17 +610,22 @@ impl R<'_, '_> {
         let Some(clip) = self.source_clip(seg, false)? else { return Ok(None) };
         let Some(tape) = self.uid(clip, "OMFI:SCLP:SourceID").and_then(|id| self.mobs.get(&id)).copied() else { return Ok(None) };
         let slots = self.expansion_refs(tape, "OMFI:MOBJ:Slots")?;
-        let Some((start_tc, fps, trate)) = slots.into_iter().find_map(|s| {
-            let g = self.r#ref(s, "OMFI:MSLT:Segment")?;
-            (self.class(g) == *b"TCCP").then(|| {
-                (self.i32(g, "OMFI:TCCP:Start").unwrap_or(0), self.u16(g, "OMFI:TCCP:FPS").unwrap_or(25), self.rational(s, "OMFI:MSLT:EditRate"))
-            })
-        }) else {
-            return Ok(None);
-        };
-        let tcr = trate.filter(|r| r.0 > 0 && r.1 > 0).map(|r| FrameRate::new(r.0, r.1)).unwrap_or_else(|| FrameRate::new(fps.max(1) as i64, 1));
-        let off = units_to_ticks(self.i32(clip, "OMFI:SCLP:StartTime").unwrap_or(0), rate.0, rate.1);
-        Ok(Some((start_tc.saturating_add(tcr.frame_at(off)), tcr)))
+        for s in slots {
+            let Some(g) = self.r#ref(s, "OMFI:MSLT:Segment")? else { continue };
+            if self.class(g) != *b"TCCP" {
+                continue;
+            }
+            let start_tc = self.i32(g, "OMFI:TCCP:Start").unwrap_or(0);
+            let fps = self.u16(g, "OMFI:TCCP:FPS").unwrap_or(25);
+            let tcr = self
+                .rational(s, "OMFI:MSLT:EditRate")
+                .filter(|r| r.0 > 0 && r.1 > 0)
+                .map(|r| FrameRate::new(r.0, r.1))
+                .unwrap_or_else(|| FrameRate::new(fps.max(1) as i64, 1));
+            let off = units_to_ticks(self.i32(clip, "OMFI:SCLP:StartTime").unwrap_or(0), rate.0, rate.1);
+            return Ok(Some((start_tc.saturating_add(tcr.frame_at(off)), tcr)));
+        }
+        Ok(None)
     }
 
     fn resolve(&mut self, id: Uid, track: u32, start: Tick, master: Option<String>, depth: usize) -> Result<Option<(usize, Tick)>> {
@@ -610,7 +642,7 @@ impl R<'_, '_> {
         };
         let Some(slot) = self.slot_of(mob, track)? else { return Ok(None) };
         let rate = self.rational(slot, "OMFI:MSLT:EditRate").filter(|r| r.0 > 0 && r.1 > 0).unwrap_or((48_000, 1));
-        let Some(seg) = self.r#ref(slot, "OMFI:MSLT:Segment") else { return Ok(None) };
+        let Some(seg) = self.r#ref(slot, "OMFI:MSLT:Segment")? else { return Ok(None) };
         match &self.class(mob) {
             b"MMOB" => {
                 let key = master.unwrap_or_else(|| id.iter().map(|b| format!("{b:02x}")).collect());
@@ -628,7 +660,7 @@ impl R<'_, '_> {
                 Ok(Some(r))
             }
             b"SMOB" => {
-                let Some(desc) = self.r#ref(mob, "OMFI:SMOB:MediaDescription") else { return Ok(None) };
+                let Some(desc) = self.r#ref(mob, "OMFI:SMOB:MediaDescription")? else { return Ok(None) };
                 let sr = self.rational(desc, "OMFI:MDFL:SampleRate");
                 if sr.is_none() && !self.media.contains_key(&id) {
                     return Ok(None); // a tape / physical source

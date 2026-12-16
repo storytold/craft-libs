@@ -77,7 +77,9 @@ path, a source chain over 16 edges or a segment path over 32 edges. Discovery
 allows 64 edges and 65,536 visits. Composition expansion, source lookups and
 gain automation share a separate 1,048,576 visits per document. Lists reserve
 their complete declared references before any key is resolved, including
-lookups that stop at the first match. Shared edits retain file order and
+lookups that stop at the first match. Missing optional references are allowed.
+If Bento cannot decode a present reference, list or reference table, the error
+names the owning object. Shared edits retain file order and
 multiplicity. The default `omf::read` keeps its existing recovery policy.
 
 ## Origin

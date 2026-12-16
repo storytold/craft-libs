@@ -253,29 +253,31 @@ fn source_chain_cycles_return_an_error_instead_of_filler() {
 
 #[test]
 fn budget_is_shared_across_tracks_and_compositions() {
-    for compositions in [false, true] {
+    for (compositions, slots) in [(1, 1), (1, 2), (2, 1)] {
         let mut g = Graph::new();
         let mut seg = g.component(b"FILL");
-        // Each expansion fits individually, but the whole document does not.
+        // One expansion takes 524,287 visits. Either a second slot or a
+        // second composition puts the document just over the allowance.
         for _ in 0..18 {
             seg = g.sequence(&[seg, seg]);
         }
         let slot = g.slot(seg);
-        if compositions {
-            g.refs(g.mob, "OMFI:MOBJ:Slots", &[slot]);
+        if compositions == 2 {
             let second = g.obj(b"CMOB");
             g.mobs.push(second);
-            g.mob = second;
-        } else {
-            g.refs(g.mob, "OMFI:MOBJ:Slots", &[slot, slot, slot]);
         }
-        // Write the fixture directly so every property has only one value.
         let mobs = g.mobs.clone();
-        g.refs(g.head, "OMFI:HEAD:Mobs", &mobs);
-        if compositions {
-            g.refs(g.mob, "OMFI:MOBJ:Slots", &[slot, slot]);
+        for &mob in &mobs {
+            g.refs(mob, "OMFI:MOBJ:Slots", &vec![slot; slots]);
         }
-        rejected(&g.w.finish(), "budget");
+        g.refs(g.head, "OMFI:HEAD:Mobs", &mobs);
+        let bytes = g.w.finish();
+        if compositions == 1 && slots == 1 {
+            let doc = read_strict(&bytes, &mut Report::default()).unwrap();
+            assert_eq!(doc.compositions[0].tracks[0].items.len(), 1 << 18);
+        } else {
+            rejected(&bytes, "expansion budget");
+        }
     }
 }
 

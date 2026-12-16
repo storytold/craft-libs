@@ -39,7 +39,8 @@ pub fn read(bytes: &[u8], report: &mut Report) -> Result<Document> {
 }
 
 /// Read an OMF file, failing with an [`Error::Parse`](crate::Error::Parse) on
-/// traversal cycles or limits that would otherwise yield an incomplete edit.
+/// traversal cycles, limits or undecodable reference values that would otherwise
+/// yield an incomplete edit.
 /// Unsupported media and missing sources retain [`fn@read`]'s gap policy.
 pub fn read_strict(bytes: &[u8], report: &mut Report) -> Result<Document> {
     read::read_strict(bytes, report)

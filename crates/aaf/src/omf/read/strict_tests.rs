@@ -175,7 +175,7 @@ fn reference_budget_counts_only_complete_declared_entries() {
         let mut w = Writer::new();
         w.set(FILE, "OMFI:MOBJ:Slots", "omfi:ObjRefArray", &value);
         with_reader(&w.finish(), expected.len(), |r| {
-            assert_eq!(refs(r.c, FILE, "OMFI:MOBJ:Slots", None).unwrap(), expected);
+            assert_eq!(refs(r.c, FILE, "OMFI:MOBJ:Slots", r.strict, None).unwrap(), expected);
             assert_eq!(r.expansion_refs(FILE, "OMFI:MOBJ:Slots").unwrap(), expected);
             assert_eq!(r.budget, 0);
             assert!(r.expansion_refs(FILE, "OMFI:MDES:Locator").unwrap().is_empty());
