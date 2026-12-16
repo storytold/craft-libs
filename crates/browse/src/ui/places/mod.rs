@@ -697,7 +697,7 @@ impl MenuRows<'_> {
                 }
                 for entry in self.host {
                     if entry.is_separator() {
-                        Divider::horizontal().show(ui);
+                        Divider::horizontal().strong(entry.is_strong_separator()).show(ui);
                     } else if let Some(command) = entry.value()
                         && MenuItem::new(entry.label().clone()).enabled(entry.is_enabled()).show(ui).ran
                     {

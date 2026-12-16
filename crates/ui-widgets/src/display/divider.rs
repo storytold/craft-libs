@@ -50,7 +50,8 @@ enum Axis {
     Vertical,
 }
 
-/// A separator line in the divider colour, snapped to the pixel grid. A horizontal line takes the width it is
+/// A separator line in the divider colour (or, once [`Divider::strong`] asks for it, in that colour moved to the
+/// non-text contrast minimum), snapped to the pixel grid. A horizontal line takes the width it is
 /// offered (at least one control height; in a content-sized column it never widens the column) and a vertical one the height of its row, at least a control's height. In a bar it
 /// shows only with the member after it. Decoration: it is not in the AccessKit tree.
 #[derive(crate::contract::Component)]

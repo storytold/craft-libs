@@ -1802,7 +1802,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             }
             for entry in &host_rows {
                 if entry.is_separator() {
-                    Divider::horizontal().show(ui);
+                    Divider::horizontal().strong(entry.is_strong_separator()).show(ui);
                 } else if entry.is_heading() {
                     MenuItem::heading(entry.label().clone()).show(ui);
                 } else if let Some(value) = entry.value() {

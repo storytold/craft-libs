@@ -13,7 +13,7 @@ Grouped by gallery level, then shape, then name.
 | `CanvasGrid` | Leaf | `craft_ui_canvas::canvas_controls::grid` | Major and minor grid lines over a document, counted from `origin` |
 | `CanvasScrollbars` | Leaf | `craft_ui_canvas::canvas::scrollbars` | The scroll bars of a canvas |
 | `CropOverlay` | Leaf | `craft_ui_canvas::canvas::crop` | The crop frame of a document, edited by dragging it as Photoshop's Classic crop does (or moving and turning the image behind it in image mode) and by the keyboard |
-| `Divider` | Leaf | `craft_ui_widgets::display::divider` | A separator line in the divider colour, snapped to the pixel grid |
+| `Divider` | Leaf | `craft_ui_widgets::display::divider` | A separator line in the divider colour (or, once [`Divider::strong`] asks for it, in that colour moved to the non-text contrast minimum), snapped to the pixel grid |
 | `FaceRuns` | Leaf | `craft_ui_contract::testing::face_runs` | Three runs in a document face, as an input method's composition is drawn in the text's own font: at its own size, with kana the face lacks drawn by the interface fonts, and a run asked at 4,000 points drawn at the atlas's cap |
 | `FalloffPreview` | Leaf | `craft_ui_canvas::canvas_controls::brush::falloff` | A tip's falloff centred at a document point, with the circle of the brush's size round it: the preview a brush resize and a hover show |
 | `FooterSlot` | Leaf | `craft_ui_contract::contract::footer_slot` | The cell where a container whose footer stands in its body (`FooterPlace::Body`) draws that footer: a dialog's buttons in the cell its body's arrangement keeps for them, as the Color Picker keeps one above its second field group |

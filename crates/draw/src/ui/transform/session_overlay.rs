@@ -267,7 +267,7 @@ fn splice_rows(mut entries: Vec<Entry<TransformChoice>>, rows: &[Entry<String>])
     let after_warp = entries.iter().position(|entry| entry.value() == Some(&TransformChoice::Warp)).map_or(entries.len(), |at| at + 1);
     let app_rows = std::iter::once(Entry::separator()).chain(rows.iter().enumerate().map(|(i, row)| {
         if row.is_separator() {
-            return Entry::separator();
+            return if row.is_strong_separator() { Entry::strong_separator() } else { Entry::separator() };
         }
         if row.is_heading() {
             return Entry::heading(row.label().clone());

@@ -71,6 +71,14 @@ impl PanelRow {
             _ => false,
         }
     }
+
+    fn is_strong_separator(&self) -> bool {
+        match self {
+            Self::Item(entry) => entry.is_strong_separator(),
+            Self::Keyed(_, row) => row.is_strong_separator(),
+            _ => false,
+        }
+    }
 }
 
 /// What a [`PanelMenu`] reports.
@@ -106,14 +114,17 @@ impl PanelMenu {
     fn rows<'a>(ui: &mut Ui, rows: impl IntoIterator<Item = &'a PanelRow>, picked: &mut Option<GroupItem>) {
         let mut has_row = false;
         let mut separator = false;
+        let mut strong = false;
         for row in rows {
             if row.is_separator() {
+                strong = (separator && strong) || row.is_strong_separator();
                 separator = has_row;
                 continue;
             }
             if separator {
-                Divider::horizontal().show(ui);
+                Divider::horizontal().strong(strong).show(ui);
                 separator = false;
+                strong = false;
             }
             Self::row(ui, row, None, picked);
             has_row = true;

@@ -26,8 +26,8 @@ fn a_strong_divider_reaches_the_non_text_minimum_on_the_popup_surface_of_every_t
                 if strong_ratio < minimum {
                     short.push(format!("{theme} {contrast:?}: {strong_ratio:.2}:1 (the plain divider {plain_ratio:.2}:1)"));
                 }
-                // A divider that already reaches the minimum is left as it is; 0.01 of slack for 8-bit rounding.
-                assert!(strong_ratio + 0.01 >= plain_ratio.min(minimum), "{theme} {contrast:?}: the strong divider reads fainter than the plain one");
+                // 0.01 of slack for 8-bit rounding.
+                assert!(strong_ratio + 0.01 >= plain_ratio, "{theme} {contrast:?}: the strong divider reads fainter than the plain one");
                 assert_eq!(strong.width, plain.width, "{theme} {contrast:?}: the strong divider changes the rule's width");
             });
         }
