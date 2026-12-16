@@ -66,6 +66,28 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A `ThumbRow` with several `Order::Free` split thumbs presses the one nearest the pointer. Where two share a place
   they draw on one side of the tip each, and a press takes the one on its side.
 
+### Breaking change for Wasm embedders — browser clocks and locale
+
+On `wasm32-unknown-unknown`, clock and locale services previously pulled in JavaScript
+even for standalone engines. Browser embedders using these services now need the `js`
+feature on `craft` or the relevant direct dependency (`craft-platform`, `craft-host`,
+`craft-i18n`). `craft/platform-browser`, `craft-platform/browser` and the Wasm UI contract
+already enable it. Cargo combines features from every dependency path. Making `js` a
+default on the shared crates would let an indirect dependency re-enable browser imports
+even when the embedding binary disables defaults.
+
+- Without `js`, elapsed time stays zero and logs read the Unix epoch. A scheduled autosave
+  never comes due from that clock. Use `Autosave::autosave_now` to request a save explicitly.
+  `Autosave::due` and `Autosave::deadline` now take or return `craft_host::time::Instant`,
+  and `logs::timestamp` takes `craft_host::time::SystemTime`. With `js`, these remain the
+  original `web_time` types. Standalone callers should use the Craft types.
+- VectorCraft's web editor and CadCraft's web UI reach the browser feature through
+  `craft-ui-contract`. AniCraft's web autosave uses its own timer. Check non-UI binaries
+  separately when updating the pin, especially workers built without the editor.
+- Standalone Wasm defaults to English and UTC. WASI keeps its system clocks, but no longer
+  selects the JavaScript locale provider by default. Enabling `js` also selects that provider
+  on WASI and requires a JavaScript host for locale lookup. Native behavior is unchanged.
+
 ### craft-i18n: upper case that keeps Georgian as written
 
 - New `to_display_upper`, `str::to_uppercase` with Georgian left as written, and `Folder::to_upper` uses it. Unicode maps
