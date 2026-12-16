@@ -410,6 +410,39 @@ fn host_index_read() -> Index {
     Index::from_host_bytes(host_index().to_string().as_bytes(), "page").unwrap()
 }
 
+#[test]
+fn a_named_instance_selects_a_unique_file_after_existing_matches() {
+    let mut raw = host_index();
+    raw["version"] = json!("1.2");
+    let files = &mut raw["families"][1]["files"];
+    let mut italic = file_entry(
+        "apache/testvar/TestVar-Italic[wdth,wght].ttf",
+        &font("Test Var", "Italic", 400),
+        "italic",
+        400,
+        json!([{"tag": "wght", "min": 300, "max": 700}, {"tag": "wdth", "min": 75, "max": 100}]),
+        &["TestVar-Italic"],
+    );
+    italic["instances"] = json!([
+        {"name": "Condensed Bold Italic", "coordinates": {"wght": 700, "wdth": 75}},
+        {"name": "Display", "coordinates": {"wght": 400, "wdth": 100}},
+        {"name": "Text", "coordinates": {"wght": 500, "wdth": 100}},
+        {"name": "Book", "coordinates": {"wght": 450, "wdth": 100}}
+    ]);
+    files[0]["postscript"] = json!(["TestVar-Text"]);
+    files[0]["instances"] = json!([{"name": "Display", "coordinates": {"wght": 400}}]);
+    files.as_array_mut().unwrap().push(italic);
+    let index = Index::from_host_bytes(raw.to_string().as_bytes(), "page").unwrap();
+    let family = index.family("Test Var").unwrap();
+    assert!(index.find_face("Test Var", "Condensed Bold Italic").unwrap().file.is_italic());
+    // Weight and PostScript matches still win over another file's instances.
+    assert!(!family.face("Book").unwrap().is_italic());
+    assert!(!family.face("Text").unwrap().is_italic());
+    assert!(matches!(family.face("Display"), Err(Unavailable::NoStyle { .. })));
+    assert!(matches!(family.face("condensed bold italic"), Err(Unavailable::NoStyle { .. })));
+    assert!(matches!(family.face("Condensed Light Italic"), Err(Unavailable::NoStyle { .. })));
+}
+
 // Invariant: a host's index is its own source, `host:<id>`, and never curated, whatever its file
 // declares, so it can't stand in for a built-in source (breaks if: the file's ID or `curated` is
 // kept, or `host:` is dropped from the ID). `host_index_read` and the `verify_face` tests below

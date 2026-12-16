@@ -82,6 +82,8 @@ Reading checks every entry: the version (a major version other than 1 is refused
 | `index.find_face(family, style)` | A style name (`Bold Italic`, `SemiBold`), a CSS weight (`700`) or a PostScript style (`BoldItalic`, `CondensedBold`). A variable file has every weight its `wght` axis reaches. A file of normal width is preferred. |
 | `index.find_postscript(name)` | The PostScript name, case included. A name that families of different names share is `Unavailable::Ambiguous`; look it up in the document's family with `Family::face_by_postscript`. |
 
+If these style checks find no file, `Family::face` also checks the named instances in a 1.2 index. For example, `Condensed Bold Italic` can identify a file even when its PostScript names omit that style. The instance name must match exactly, including case and spacing, in just one file of the family.
+
 A family without the style asked for is `Unavailable::NoStyle`: the store never offers a nearer weight or a similar family. Substitution stays a separate choice in each app.
 
 ## Installing
