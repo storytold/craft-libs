@@ -1,6 +1,6 @@
 //! Stories of the mixer controls.
 
-use super::{Fader, PanKnob, ParamCell, ParamControl};
+use super::{Fader, PanKnob, ParamCell, ParamControl, ParamLayout};
 use craft_behavior::{ColumnWidth, PartKey};
 use craft_ui::contract::ShowContainer as _;
 use craft_ui::layout_components::Grid;
@@ -70,6 +70,16 @@ fn pan_knob(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(ParamCell<'static>, covers = [], drive = Drive::DragChild(Grip::new(PartKey::new("face"))))]
 fn param_cell_dial(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     ParamCell::new("Mix", ParamControl::Dial(data.bind("mix", 0.5), 0.0..=1.0)).tooltip("Drag up or down to set the mix").show(ui).into()
+}
+
+/// An instrument's knob cell (`ParamLayout::CaptionBelow`): the knob, the parameter's name under it, then its value.
+#[story(ParamCell<'static>, covers = [], drive = Drive::DragChild(Grip::new(PartKey::new("face"))), title = "Caption below the dial")]
+fn param_cell_caption_below(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    ParamCell::new("Attack", ParamControl::Dial(data.bind("attack", 0.3), 0.0..=1.0))
+        .value_text("120 ms")
+        .layout(ParamLayout::CaptionBelow)
+        .show(ui)
+        .into()
 }
 
 /// The lowest frequency of the log range story, in Hz.
