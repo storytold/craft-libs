@@ -204,7 +204,12 @@ impl ItemSource<SlotKey> for Slots<'_> {
 /// The faces of the style rows of `family` opened in the list, and those a style search tries: the first face of each
 /// style name, without the hidden styles of a family with listed ones.
 pub(super) fn style_faces(catalog: &Catalog, family: &str) -> Vec<FaceInfo> {
-    let mut styles = catalog.styles(family);
+    distinct_styles(catalog.styles(family))
+}
+
+/// `styles` (a family's faces) as the family's style rows list them: without the hidden faces of a family with listed
+/// ones, and the first face of each style name.
+pub(super) fn distinct_styles(mut styles: Vec<FaceInfo>) -> Vec<FaceInfo> {
     if styles.iter().any(|face| !face.is_hidden()) {
         styles.retain(|face| !face.is_hidden());
     }
@@ -1288,7 +1293,11 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     // however it was led.
     let (by_pointer, led, lead_gone) = {
         let typing = cx.memory::<Typing>();
-        let gone = typing.lead.as_deref().is_some_and(|lead| !slots.iter().any(|slot| slot.family() == Some(lead)));
+        // A found face leaves a family's other faces listed, and the collection's lead resets without a move event,
+        // so the lead is gone when no row lists its family in its style.
+        let gone = typing.lead.as_deref().is_some_and(|lead| {
+            !slots.iter().any(|slot| slot.pick().is_some_and(|(family, style)| family == lead && style == typing.lead_style.as_deref()))
+        });
         (typing.lead_by_pointer, typing.lead.is_some(), gone)
     };
     if lead_gone || (by_pointer && !over_rows) {

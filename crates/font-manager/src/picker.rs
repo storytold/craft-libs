@@ -1098,7 +1098,8 @@ pub struct FontPicker<'a> {
     #[prop]
     kind: FontPickerKind,
     /// A typed query also searches the style names: every word of it must occur in a face's "Family Style" name,
-    /// ignoring case and accents, and the list shows each matching face as a row of its own, named "Family Style",
+    /// ignoring case and accents, where the family may go by any of its names (the one the row shows, the catalogue's
+    /// or a localized one), and the list shows each matching face as a row of its own, named "Family Style",
     /// with the faces of one family together and no disclosures. A pick reports the face's family as `picked` and its
     /// style as `picked_style`, as a style row under an expanded family does. The list without a query is unchanged.
     #[prop]

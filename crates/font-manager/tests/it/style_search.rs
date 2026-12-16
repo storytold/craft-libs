@@ -8,12 +8,12 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use craft_behavior::EditEvent;
+use craft_behavior::{EditEvent, Preview};
 use craft_font_manager::Catalog;
 use craft_font_manager::picker::{FontPicker, FontPickerSettings};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::testing::{Fixture, Room, trial};
-use egui::{Key, Modifiers};
+use egui::{Event, Key, Modifiers};
 
 use crate::picker::{catalog_of, classified_face};
 
@@ -43,6 +43,8 @@ struct Seen {
     picks: Vec<(String, Option<String>)>,
     /// The family each committed or set edit of the field wrote.
     edits: Vec<String>,
+    /// The style the live preview shows, while one runs.
+    preview_style: Option<String>,
 }
 
 fn rig(search_styles: bool) -> (Fixture, Rc<RefCell<Seen>>) {
@@ -66,6 +68,11 @@ fn rig(search_styles: bool) -> (Fixture, Rc<RefCell<Seen>>) {
             })
             .collect();
         seen.edits.extend(edits);
+        match out.preview {
+            Preview::Shows(_) => seen.preview_style = out.preview_style,
+            Preview::Ended => seen.preview_style = None,
+            _ => {}
+        }
         if let Some(family) = out.picked {
             seen.picks.push((family, out.picked_style));
         }
@@ -159,4 +166,20 @@ fn a_picker_that_does_not_search_styles_lists_families_as_before() {
     type_in(&mut fx, "tarvel");
     assert!(listed(&fx, "Favorite Tarvel") && listed(&fx, "Expand Tarvel"), "the family's row with its disclosure");
     assert!(!listed(&fx, "Tarvel Bold"), "no face rows while the family is closed");
+}
+
+#[trial]
+fn a_preview_of_a_found_face_ends_when_a_longer_query_drops_it_and_keeps_its_family() {
+    let (mut fx, seen) = rig(true);
+    type_in(&mut fx, "tarvel bold");
+    let bold = fx.by_label("Tarvel Bold").expect("the Tarvel Bold row");
+    fx.frame(vec![Event::PointerMoved(bold.center())]);
+    fx.settle();
+    assert_eq!(seen.borrow().preview_style.as_deref(), Some("Bold"), "the hovered face previews its style");
+
+    fx.type_text(" ital");
+    fx.settle();
+    assert!(!listed(&fx, "Tarvel Bold"), "the longer query drops the face");
+    assert!(listed(&fx, "Tarvel Bold Italic"), "another face of the family stays listed");
+    assert_ne!(seen.borrow().preview_style.as_deref(), Some("Bold"), "the preview does not keep a style no row lists");
 }

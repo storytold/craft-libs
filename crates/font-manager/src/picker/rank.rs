@@ -10,7 +10,7 @@ use craft_host::Wake;
 use craft_host::queue::{JobQueue, Priority, QueueOptions};
 use craft_host::target::Runtime;
 use craft_i18n::matcher::{Matcher, Rank};
-use craft_i18n::{Collator, Folder};
+use craft_i18n::{Collator, Folded, Folder};
 use craft_ui::contract::Cx;
 use craft_ui::fonts::FaceBytes;
 use skrifa::MetadataProvider as _;
@@ -19,7 +19,7 @@ use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::raw::{FontRef, TableProvider};
 use skrifa::{GlyphId, Tag};
 
-use super::rows::style_faces;
+use super::rows::distinct_styles;
 use super::{
     FamilyRow, FamilySet, FontCase, FontClass, FontFigures, FontFilters, FontFormat, FontPicker, FontPickerSettings, FontProperties, FontScript,
     Grade, HostFontGroup, HostFontKind, SIMILAR_COUNT,
@@ -39,6 +39,8 @@ pub(super) struct Info {
     pub(super) styles: usize,
     /// The upright face nearest weight 400: the one that stands for the family.
     pub(super) regular: FaceInfo,
+    /// The faces a style search tries: the first face of each style name, as the family's style rows list them.
+    pub(super) style_faces: Arc<[FaceInfo]>,
     /// The weight grades of the family's faces, by [`Grade`] order.
     pub(super) weights: [bool; 3],
     /// The width grades of the family's faces, by [`Grade`] order.
@@ -233,7 +235,8 @@ pub struct FamilyInfos {
 /// How many rankings [`FamilyInfos`] keeps.
 const RANKINGS_HELD: usize = 2;
 
-/// What the ranked candidates depend on: the catalog, the query, the name language and the stars and served families.
+/// What the ranked candidates depend on: the catalog, the query, whether styles are searched, the name language and the
+/// stars and served families.
 #[derive(PartialEq)]
 struct RankKey {
     /// The catalog's id and generation: a reallocated catalog at the same address never matches.
@@ -278,7 +281,8 @@ impl FamilyInfos {
             };
             let weights = grades(&faces, |face| weight_grade(face.weight));
             let widths = grades(&faces, |face| width_grade(face.width));
-            let info = Info { localized, format, styles: faces.len(), regular, weights, widths };
+            let style_faces: Arc<[FaceInfo]> = Arc::from(distinct_styles(faces.clone()));
+            let info = Info { localized, format, styles: faces.len(), regular, style_faces, weights, widths };
             for spelling in spellings {
                 families.insert(spelling, info.clone());
             }
@@ -313,7 +317,7 @@ impl FamilyInfos {
         }
         let matcher = Matcher::new(language.folder, listing.query);
         let words = if listing.search_styles { style_words(language.folder, listing.query) } else { Vec::new() };
-        let mut ranked: Vec<(Rank, FamilyRow)> = catalog
+        let mut ranked: Vec<((bool, Rank), FamilyRow)> = catalog
             .listed_families()
             .iter()
             .filter_map(|family| {
@@ -321,15 +325,16 @@ impl FamilyInfos {
                 let shown = shown_name(info, family, listing.language, english);
                 let names: Vec<&str> = [family.as_str(), shown.as_str()].into_iter().chain(info.localized.iter().map(|n| n.name.as_str())).collect();
                 let named = names.iter().filter_map(|name| matcher.score(name)).map(|m| m.rank).min();
-                let (rank, matched) = if words.is_empty() {
-                    (named?, MatchedFaces::none())
+                let (order, matched) = if words.is_empty() {
+                    ((false, named?), MatchedFaces::none())
                 } else {
-                    let matched = MatchedFaces::of(catalog, family, &names, &words, language.folder);
+                    let matched = MatchedFaces::of(&info.style_faces, &names, &words, language.folder);
                     if matched.is_empty() {
                         return None;
                     }
-                    // A family whose name matches the query keeps its place; the families only a style name finds follow.
-                    (named.unwrap_or(Rank::AllWords), matched)
+                    // A family whose name matches the query keeps its place; the families only a style name finds
+                    // follow them all, whatever rank a name gets.
+                    (named.map_or((true, Rank::Whole), |rank| (false, rank)), matched)
                 };
                 let row = FamilyRow {
                     family: family.clone(),
@@ -341,7 +346,7 @@ impl FamilyInfos {
                     shown,
                     matched,
                 };
-                Some((rank, row))
+                Some((order, row))
             })
             .collect();
         for name in listing.served {
@@ -360,7 +365,7 @@ impl FamilyInfos {
                     recent: false,
                     matched: MatchedFaces::none(),
                 };
-                ranked.push((found.rank, row));
+                ranked.push(((false, found.rank), row));
             }
         }
         // In the browse list the name-language preference changes the caption, not the family's place.
@@ -544,56 +549,56 @@ impl FamilyInfos {
     }
 }
 
-/// The faces of one family a style search found, in the family's style order ([`style_faces`]). Two are equal when they
+/// The faces of one family a style search found, in the family's style order ([`distinct_styles`]). Two are equal when they
 /// name the same styles.
 #[derive(Clone, Debug)]
-pub(super) struct MatchedFaces(Arc<[FaceInfo]>);
+pub(super) struct MatchedFaces(Option<Arc<[FaceInfo]>>);
 
 impl MatchedFaces {
     /// No faces: the list does not search styles, or the row is a served family.
     pub(super) fn none() -> MatchedFaces {
-        MatchedFaces(Arc::from(Vec::new()))
+        MatchedFaces(None)
     }
 
-    /// The faces of `family` whose name, one of the family's `names` and the style after it, holds every one of
-    /// `words` (folded by `folder`). Each name is tried on its own, so the words of one query never combine two
-    /// spellings of the family.
-    fn of(catalog: &Catalog, family: &str, names: &[&str], words: &[String], folder: &Folder) -> MatchedFaces {
-        let names: Vec<String> = names.iter().map(|name| folder.key(name)).collect();
-        let found: Vec<FaceInfo> = style_faces(catalog, family)
-            .into_iter()
+    /// The faces among `faces` (a family's [`Info::style_faces`]) whose name, one of the family's `names` and the
+    /// style after it, holds every one of `words` (folded by `folder`). Each name is tried on its own, so the words
+    /// of one query never combine two spellings of the family. A word matches as the family-name search matches: it
+    /// does not leave out a mark that follows a letter.
+    fn of(faces: &[FaceInfo], names: &[&str], words: &[Folded], folder: &Folder) -> MatchedFaces {
+        let found: Vec<FaceInfo> = faces
+            .iter()
             .filter(|face| {
-                let style = folder.key(&face.style);
                 names.iter().any(|name| {
-                    let whole = format!("{name} {style}");
-                    words.iter().all(|word| whole.contains(word.as_str()))
+                    let whole = folder.fold(&format!("{name} {}", face.style));
+                    words.iter().all(|word| whole.find(word).is_some())
                 })
             })
+            .cloned()
             .collect();
-        MatchedFaces(Arc::from(found))
+        if found.is_empty() { MatchedFaces::none() } else { MatchedFaces(Some(Arc::from(found))) }
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.0.is_none()
     }
 
     /// The faces, in the family's style order.
     pub(super) fn faces(&self) -> &[FaceInfo] {
-        &self.0
+        self.0.as_deref().unwrap_or_default()
     }
 }
 
 impl PartialEq for MatchedFaces {
     fn eq(&self, other: &MatchedFaces) -> bool {
-        self.0.iter().map(|face| &face.style).eq(other.0.iter().map(|face| &face.style))
+        self.faces().iter().map(|face| &face.style).eq(other.faces().iter().map(|face| &face.style))
     }
 }
 
 impl Eq for MatchedFaces {}
 
 /// The words of `query`, folded by `folder`, that a style search requires of a face's "Family Style" name.
-fn style_words(folder: &Folder, query: &str) -> Vec<String> {
-    query.split_whitespace().map(|word| folder.key(word)).filter(|word| !word.is_empty()).collect()
+fn style_words(folder: &Folder, query: &str) -> Vec<Folded> {
+    query.split_whitespace().map(|word| folder.fold(word)).filter(|word| !word.as_str().is_empty()).collect()
 }
 
 fn draws(face: &FaceBytes, sample: &str, shown: &str) -> Option<String> {
