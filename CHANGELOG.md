@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-canvas: `ToolContext::ease_view_token`
+
+- New `ToolContext::ease_view_token` returns the `EaseToken` of the ease it starts. `ToolContext::ease_view` keeps its
+  signature and returns `()`, so existing callers are unchanged (storytold/craft-libs#6841).
+
 ### craft-ui-canvas: a raster display that samples without filtering
 
 - New `RasterDisplay::unfiltered`, off by default, so existing displays are unchanged. With it on, a source picture's
