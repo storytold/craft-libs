@@ -594,12 +594,12 @@ fn a_host_adds_opentype_rows_after_the_framework_eight() {
     let mut fixture = Fixture::new(move |ui| {
         let values = CharacterValues { opentype: vec!["liga"], ..CharacterValues::default() };
         let rows = vec![
-            OpenTypeRow::new("Kana", "text", Some(false), |on| {
-                CharacterChange::Digits(if on { "devanagari".to_owned() } else { "western".to_owned() })
-            }),
-            OpenTypeRow::new("Roman Italics", "text_italic", Some(true), |on| CharacterChange::opentype("ital", on)),
+            OpenTypeRow::new("hkna", "Kana", "text")
+                .on(Some(false))
+                .change(|on| CharacterChange::Digits(if on { "devanagari".to_owned() } else { "western".to_owned() })),
+            OpenTypeRow::new("ital", "Roman Italics", "text_italic").on(Some(true)),
         ];
-        let out = CharacterControls::new("Character", &values, &[], &[]).opentype_rows(rows).show(ui);
+        let out = CharacterControls::new("Character", &values, &[], &[]).opentype_rows(&rows).show(ui);
         sink.borrow_mut().extend(out.edits.into_iter().filter_map(|event| event.value().cloned()));
     });
     fixture.room(vec2(800.0, 900.0)).settle();
@@ -642,10 +642,12 @@ fn a_host_opentype_row_with_a_mixed_state_shows_mixed_and_presses_to_on() {
     let sink = edits.clone();
     let mut fixture = Fixture::new(move |ui| {
         let values = CharacterValues::default();
-        let rows = vec![OpenTypeRow::new("Kana", "text", None, |on| {
-            CharacterChange::Digits(if on { "devanagari".to_owned() } else { "western".to_owned() })
-        })];
-        let out = CharacterControls::new("Character", &values, &[], &[]).opentype_rows(rows).show(ui);
+        let rows = vec![
+            OpenTypeRow::new("hkna", "Kana", "text")
+                .on(None)
+                .change(|on| CharacterChange::Digits(if on { "devanagari".to_owned() } else { "western".to_owned() })),
+        ];
+        let out = CharacterControls::new("Character", &values, &[], &[]).opentype_rows(&rows).show(ui);
         sink.borrow_mut().extend(out.edits.iter().filter_map(|event| event.value().cloned()));
     });
     fixture.room(vec2(800.0, 900.0)).settle();
@@ -676,10 +678,10 @@ fn a_disabled_host_opentype_row_takes_no_keyboard_or_access_action() {
     let mut fixture = Fixture::new(move |ui| {
         let values = CharacterValues::default();
         let rows = vec![
-            OpenTypeRow::new("Kana", "text", Some(false), |on| CharacterChange::opentype("hkna", on)),
-            OpenTypeRow::new("Proportional Metrics", "text", Some(true), |on| CharacterChange::opentype("palt", on)).disabled("Not available"),
+            OpenTypeRow::new("hkna", "Kana", "text").on(Some(false)),
+            OpenTypeRow::new("palt", "Proportional Metrics", "text").on(Some(true)).disabled("Not available"),
         ];
-        let out = CharacterControls::new("Character", &values, &[], &[]).opentype_rows(rows).show(ui);
+        let out = CharacterControls::new("Character", &values, &[], &[]).opentype_rows(&rows).show(ui);
         sink.borrow_mut().extend(out.edits.iter().filter_map(|event| event.value().cloned()));
     });
     fixture.room(vec2(800.0, 900.0)).settle();
@@ -711,9 +713,8 @@ fn a_disabled_host_opentype_row_shows_its_state_and_reports_nothing() {
     let sink = edits.clone();
     let mut fixture = Fixture::new(move |ui| {
         let values = CharacterValues::default();
-        let rows =
-            vec![OpenTypeRow::new("Proportional Metrics", "text", Some(true), |on| CharacterChange::opentype("palt", on)).disabled("Not available")];
-        let out = CharacterControls::new("Character", &values, &[], &[]).opentype_rows(rows).show(ui);
+        let rows = vec![OpenTypeRow::new("palt", "Proportional Metrics", "text").on(Some(true)).disabled("Not available")];
+        let out = CharacterControls::new("Character", &values, &[], &[]).opentype_rows(&rows).show(ui);
         sink.borrow_mut().extend(out.edits.into_iter().filter_map(|event| event.value().cloned()));
     });
     fixture.room(vec2(800.0, 900.0)).settle();
@@ -1259,4 +1260,113 @@ fn the_panel_well_of_a_mixed_colour_named_the_question_on_white_is_black_on_whit
         assert_eq!(asked.len(), 1, "the click files one request: {color:?} {mark:?}");
         assert_eq!(asked[0].color.is_some(), color.is_some(), "a mixed well's request carries no colour: {color:?} {mark:?}");
     }
+}
+
+/// Why the host greys its Proportional Metrics button in the trials below.
+const PALT_REASON: &str = "Proportional Metrics is always on for this text";
+
+/// The East Asian OpenType buttons a host adds after the eight (storytold/photocraft#21404): Proportional Metrics shown
+/// on and greyed, Kana and Roman Italics pressed by the values' tags.
+fn east_asian_opentype_rows() -> Vec<craft_text::ui::character::OpenTypeRow> {
+    use craft_text::ui::character::OpenTypeRow;
+    vec![
+        OpenTypeRow::new("palt", "Proportional Metrics", "text").on(Some(true)).disabled(PALT_REASON),
+        OpenTypeRow::new("hkna", "Kana", "text"),
+        OpenTypeRow::new("ital", "Roman Italics", "text_italic"),
+    ]
+}
+
+/// The changes a fixture's controls reported, in order.
+type Changes = std::rc::Rc<std::cell::RefCell<Vec<craft_text::ui::character::CharacterChange>>>;
+
+/// Character controls with the host's East Asian OpenType buttons over text with Standard Ligatures and Kana on; the
+/// edits the controls report land in the returned list.
+fn character_with_host_opentype() -> (Fixture, Changes) {
+    use std::{cell::RefCell, rc::Rc};
+
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let sink = edits.clone();
+    let rows = east_asian_opentype_rows();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues { opentype: vec!["liga", "hkna"], ..CharacterValues::default() };
+        let output = CharacterControls::new("Character", &values, &[], &[]).opentype_rows(&rows).show(ui);
+        sink.borrow_mut().extend(output.edits.iter().filter_map(|edit| edit.value().cloned()));
+    });
+    fixture.room(vec2(402.0, 1000.0)).settle();
+    (fixture, edits)
+}
+
+/// The pressed state the accessibility tree reports for the control named `label`.
+fn toggled_state(fixture: &Fixture, label: &str) -> Option<craft_behavior::Mixed<bool>> {
+    let target = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
+    fixture.tree().toggled_of(target.node)
+}
+
+/// Whether `first` comes before `second` in reading order: on an earlier line of a wrapped row, or to its left on the
+/// same line.
+fn reads_before(first: Rect, second: Rect) -> bool {
+    let same_line = (first.center().y - second.center().y).abs() < first.height().min(second.height()) / 2.0;
+    if same_line { first.center().x < second.center().x } else { first.center().y < second.center().y }
+}
+
+#[trial]
+fn a_host_adds_opentype_buttons_after_the_eight_and_they_report_their_tag() {
+    use craft_behavior::Mixed;
+    use craft_text::ui::character::CharacterChange;
+
+    let (mut fixture, edits) = character_with_host_opentype();
+
+    let order = ["Standard Ligatures", "Fractions", "Proportional Metrics", "Kana", "Roman Italics"];
+    let rects: Vec<Rect> = order.iter().map(|label| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect).collect();
+    for (pair, labels) in rects.windows(2).zip(order.windows(2)) {
+        assert!(reads_before(pair[0], pair[1]), "{} comes before {}: {pair:?}", labels[0], labels[1]);
+    }
+
+    // A host button is pressed by its tag in the values, like the eight.
+    assert!(matches!(toggled_state(&fixture, "Standard Ligatures"), Some(Mixed::Same(true))), "liga is on in the values");
+    assert!(matches!(toggled_state(&fixture, "Fractions"), Some(Mixed::Same(false))), "frac is off in the values");
+    assert!(matches!(toggled_state(&fixture, "Kana"), Some(Mixed::Same(true))), "hkna is on in the values");
+    assert!(matches!(toggled_state(&fixture, "Roman Italics"), Some(Mixed::Same(false))), "ital is off in the values");
+
+    for label in ["Kana", "Roman Italics"] {
+        let target = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
+        assert!(!fixture.tree().is_disabled_key(target.node), "{label} takes input");
+        fixture.click(&target).settle();
+    }
+    let changes = edits.borrow().clone();
+    assert!(changes.contains(&CharacterChange::OpenType { tag: "hkna", on: false }), "a press turns the pressed Kana off: {changes:?}");
+    assert!(changes.contains(&CharacterChange::OpenType { tag: "ital", on: true }), "a press turns Roman Italics on: {changes:?}");
+}
+
+#[trial]
+fn a_disabled_host_opentype_button_keeps_its_state_takes_no_input_and_says_why() {
+    use craft_behavior::Mixed;
+    use craft_text::ui::character::CharacterChange;
+    use craft_ui::contract::tooltip::DELAY;
+    use craft_ui::testing::pointer::moved;
+
+    let (mut fixture, edits) = character_with_host_opentype();
+
+    let proportional = fixture.by_label("Proportional Metrics").expect("Proportional Metrics is shown");
+    assert!(fixture.tree().is_disabled_key(proportional.node), "the host greyed Proportional Metrics");
+    assert!(matches!(toggled_state(&fixture, "Proportional Metrics"), Some(Mixed::Same(true))), "it shows the host's state, not the values'");
+
+    fixture.click(&proportional).settle();
+    let refused = edits.borrow().clone();
+    assert!(
+        !refused.iter().any(|change| matches!(change, CharacterChange::OpenType { tag: "palt", .. })),
+        "a greyed button takes no click: {refused:?}"
+    );
+
+    // The same click reaches an enabled host button: the click above was refused, not lost.
+    let italics = fixture.by_label("Roman Italics").expect("Roman Italics is shown");
+    fixture.click(&italics).settle();
+    let changes = edits.borrow().clone();
+    assert!(changes.contains(&CharacterChange::OpenType { tag: "ital", on: true }), "an enabled host button reports its click: {changes:?}");
+
+    fixture.frame(vec![moved(proportional.center())]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+    assert!(texts.iter().any(|text| text.contains(PALT_REASON)), "the greyed button's tooltip says why: {texts:?}");
 }

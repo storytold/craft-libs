@@ -12,6 +12,7 @@ use craft_font_manager::axes::{AxesButton, AxisSliders};
 #[cfg(feature = "font-picker")]
 use craft_font_manager::picker::{FamilySet, FilterLayout, FontFilters, FontPickerSettings, FontScript, HostFontGroup};
 use std::ops::RangeInclusive;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::ui::length::{DocUnit, fraction_decimals};
@@ -221,39 +222,107 @@ pub const TRACKING_PRESETS: [&[f32]; 3] = [&[-100.0, -75.0, -50.0, -25.0, -10.0,
 /// their names are the matching [`CharacterWords`] fields.
 pub const OPENTYPE_FEATURES: [&str; 8] = ["liga", "calt", "dlig", "swsh", "salt", "titl", "ordn", "frac"];
 
-/// One OpenType row a host adds after the framework's [`OPENTYPE_FEATURES`] buttons: its name, icon,
-/// state, why it is unavailable, and the change a press makes. The host decides which features it
-/// offers and what pressing one does; the framework decides nothing about them.
-#[derive(Clone)]
-#[non_exhaustive]
+/// An OpenType button the host adds after the [`OPENTYPE_FEATURES`] buttons
+/// ([`CharacterControls::opentype_rows`]), for a feature the fixed eight do not cover, such as the East Asian `palt`,
+/// `hkna` or `ital`. Like the eight, it is an icon-only toggle named `name`, and a press reports
+/// [`CharacterChange::OpenType`] with its tag. It is pressed while its tag is in [`CharacterValues::opentype`] unless
+/// the host gives its state with [`on`](Self::on); a [`disabled`](Self::disabled) button takes no input and its
+/// tooltip says why. A host whose press must make some other change names it with [`change`](Self::change).
+///
+/// The button is icon-only, so `name` is the only thing it carries: an empty name leaves an interactive node with no
+/// name.
+#[derive(Clone, Debug, PartialEq)]
 pub struct OpenTypeRow {
-    /// The button's name: its label, tooltip and accessible name. The row is icon-only, like the
-    /// framework's own OpenType buttons, so this word is the only thing the button carries: an empty
-    /// name leaves an interactive node with no name. The host supplies it.
-    pub name: Label,
-    /// The button's icon, named as the framework names its own OpenType icons. A name the theme has
-    /// no glyph for paints nothing: the button keeps its place and works, and the missing glyph is
-    /// reported once; nothing panics.
-    pub icon: &'static str,
-    /// Whether the feature is on at the target; `None` while the selection mixes values, which shows
-    /// an unpressed, mixed button: pressing such a row calls `change` with `true`.
-    pub on: Option<bool>,
-    /// Why the button is disabled, which its tooltip shows; `None` while a press makes the change.
-    pub disabled: Option<Label>,
-    /// The change a press makes, taking the new state.
-    pub change: std::rc::Rc<dyn Fn(bool) -> CharacterChange>,
+    tag: &'static str,
+    name: Label,
+    icon: &'static str,
+    on: OpenTypeState,
+    disabled: Option<Label>,
+    change: Option<RowChange>,
+}
+
+/// The change a host's [`OpenTypeRow`] reports in place of its tag's [`CharacterChange::OpenType`].
+#[derive(Clone)]
+struct RowChange(Rc<dyn Fn(bool) -> CharacterChange>);
+
+impl std::fmt::Debug for RowChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RowChange(..)")
+    }
+}
+
+impl PartialEq for RowChange {
+    /// Two changes are equal when they are the same function.
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// Where an [`OpenTypeRow`]'s pressed state comes from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum OpenTypeState {
+    /// Pressed while the tag is in [`CharacterValues::opentype`].
+    FromValues,
+    /// The host's state; `None` shows the button mixed.
+    Given(Option<bool>),
 }
 
 impl OpenTypeRow {
-    /// A row named `name` with the icon `icon`, shown for `on`, that makes `change` when pressed.
-    pub fn new(name: impl Into<Label>, icon: &'static str, on: Option<bool>, change: impl Fn(bool) -> CharacterChange + 'static) -> Self {
-        OpenTypeRow { name: name.into(), icon, on, disabled: None, change: std::rc::Rc::new(change) }
+    /// The button for the feature `tag` (four letters, such as "hkna"), named `name` (its tooltip and accessible name)
+    /// with the theme's icon `icon`. An icon the theme has no glyph for paints nothing; the button still works.
+    pub fn new(tag: &'static str, name: impl Into<Label>, icon: &'static str) -> Self {
+        OpenTypeRow { tag, name: name.into(), icon, on: OpenTypeState::FromValues, disabled: None, change: None }
     }
 
-    /// The row is unavailable for `reason`, which its tooltip shows; pressing it makes no change.
+    /// Shows the button pressed (`Some(true)`), unpressed (`Some(false)`) or mixed (`None`), whatever
+    /// [`CharacterValues::opentype`] holds: a feature the text always has shows pressed and [`disabled`](Self::disabled).
+    #[must_use]
+    pub fn on(mut self, on: Option<bool>) -> Self {
+        self.on = OpenTypeState::Given(on);
+        self
+    }
+
+    /// Disables the button for `reason`, which its tooltip shows: for example the font has no such feature, or the
+    /// feature applies to one language only. It keeps showing its state.
+    #[must_use]
     pub fn disabled(mut self, reason: impl Into<Label>) -> Self {
         self.disabled = Some(reason.into());
         self
+    }
+
+    /// Makes a press report `change` of the new state in place of [`CharacterChange::OpenType`] with the row's tag, for
+    /// a host that applies the feature its own way. A press on a mixed button passes `true`. The state shown still
+    /// comes from [`on`](Self::on) or the values.
+    #[must_use]
+    pub fn change(mut self, change: impl Fn(bool) -> CharacterChange + 'static) -> Self {
+        self.change = Some(RowChange(Rc::new(change)));
+        self
+    }
+
+    /// The feature's tag.
+    pub fn tag(&self) -> &'static str {
+        self.tag
+    }
+
+    /// The toggle the row shows for `values`.
+    fn toggle(&self, values: &CharacterValues) -> Toggle<CharacterChange> {
+        let tag = self.tag;
+        let on = match self.on {
+            OpenTypeState::FromValues => Some(values.opentype.contains(&tag)),
+            OpenTypeState::Given(on) => on,
+        };
+        let change: Box<dyn Fn(bool) -> CharacterChange> = match &self.change {
+            Some(RowChange(change)) => {
+                let change = change.clone();
+                Box::new(move |on| change(on))
+            }
+            None => Box::new(move |on| CharacterChange::OpenType { tag, on }),
+        };
+        let toggle = Toggle::new(&self.name, self.icon, on, change);
+        match &self.disabled {
+            Some(reason) => toggle.disabled(reason),
+            None => toggle,
+        }
     }
 }
 
@@ -739,7 +808,9 @@ pub struct CharacterValues {
     pub underline: Option<bool>,
     /// The strikethrough.
     pub strikethrough: Option<bool>,
-    /// The [`OPENTYPE_FEATURES`] that are on, by tag.
+    /// The OpenType features that are on, by tag: the [`OPENTYPE_FEATURES`] and the tags of the host's
+    /// [`CharacterControls::opentype_rows`], whose button is pressed while its tag is here unless the host gives
+    /// that row's state with [`OpenTypeRow::on`].
     pub opentype: Vec<&'static str>,
     /// The app's tag for the digits the text is drawn with (see [`CharacterControls::digits`]).
     pub digits: Option<String>,
@@ -1068,16 +1139,16 @@ pub struct CharacterControls<'a> {
     /// does not say, and every row stays enabled.
     #[prop]
     editing_text: Option<bool>,
-    /// The OpenType rows the host contributes, drawn after the framework's [`OPENTYPE_FEATURES`]
-    /// buttons in this order. Empty draws exactly the framework's rows.
-    #[prop]
-    opentype_rows: Vec<OpenTypeRow>,
     /// Opt into reversible pointer hover previews from the size presets and separate Style dropdown.
     #[prop]
     preview_font_choices: bool,
     /// The methods the Anti-aliasing select offers (with `CharacterRows::ANTI_ALIAS`).
     #[prop]
     anti_alias_methods: &'a [TextAntiAlias],
+    /// The host's OpenType buttons, drawn in this order after the [`OPENTYPE_FEATURES`] buttons (with
+    /// [`CharacterRows::OPENTYPE`]). Default none: the eight alone.
+    #[prop]
+    opentype_rows: &'a [OpenTypeRow],
     /// The glyph the colour well shows in place of a colour, because the host's target has no colour to change, as
     /// [`TypeBar::color_placeholder`](crate::ui::type_bar::TypeBar) does for the bar's well: PhotoCraft names the suite's
     /// `question_mark` while a Type Mask is edited. Default `None`, which shows the colour. The placeholder well reports
@@ -1119,9 +1190,9 @@ impl<'a> CharacterControls<'a> {
             rows: CharacterRows::default(),
             grouped_menus: false,
             editing_text: None,
-            opentype_rows: Vec::new(),
             preview_font_choices: false,
             anti_alias_methods: &TextAntiAlias::BAR,
+            opentype_rows: &[],
             color_placeholder: None,
             mixed_mark: MixedMark::default(),
             edit_target: None,
@@ -1146,8 +1217,8 @@ impl<'a> CharacterControls<'a> {
         let language_mixed_label = self.language_mixed_label;
         let unit = self.unit;
         let (rows, anti_alias_methods) = (self.rows, self.anti_alias_methods);
+        let opentype_rows = self.opentype_rows;
         let placeholder = self.color_placeholder;
-        let host_rows = self.opentype_rows;
         let mixed_mark = self.mixed_mark;
         #[cfg(feature = "font-picker")]
         let axes_layout = self.axes_layout;
@@ -1564,28 +1635,16 @@ impl<'a> CharacterControls<'a> {
                     &words.ordinals,
                     &words.fractions,
                 ];
-                let framework: Vec<Toggle<CharacterChange>> = OPENTYPE_FEATURES
+                let features: Vec<Toggle<CharacterChange>> = OPENTYPE_FEATURES
                     .iter()
                     .zip(OPENTYPE_ICONS)
                     .zip(names)
                     .map(|((&tag, icon), name)| {
                         Toggle::new(name, icon, Some(values.opentype.contains(&tag)), Box::new(move |on| CharacterChange::OpenType { tag, on }))
                     })
+                    .chain(opentype_rows.iter().map(|row| row.toggle(values)))
                     .collect();
-                let host: Vec<Toggle<CharacterChange>> = host_rows
-                    .iter()
-                    .map(|row| {
-                        let change = row.change.clone();
-                        Toggle {
-                            name: row.name.clone(),
-                            icon: row.icon,
-                            on: row.on,
-                            change: Box::new(move |on| change(on)),
-                            disabled: row.disabled.clone(),
-                        }
-                    })
-                    .collect();
-                edits.extend(toggle_row(ui, None, &framework.into_iter().chain(host).collect::<Vec<_>>()));
+                edits.extend(toggle_row(ui, None, &features));
             }
 
             if let Some(entries) = &digit_entries {
