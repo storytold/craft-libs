@@ -210,6 +210,8 @@ pub struct BarSizes {
     pub options_narrow: f32,
     /// A dock column's bar, with its collapse chevron: a small control's height in the built-in sets.
     pub column: f32,
+    /// A timeline's overview strip: the whole timeline in miniature, with the shown window on it.
+    pub overview: f32,
 }
 
 /// Fixed sizes of controls and chrome.

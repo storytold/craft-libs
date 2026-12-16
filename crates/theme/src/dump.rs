@@ -158,7 +158,7 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     let RailSizes { width, button } = rail;
     out.line("size.rail.width", len(*width));
     out.line("size.rail.button", len(*button));
-    let BarSizes { title, dialog_title, tab, tab_large, status, options, options_narrow, column } = bar;
+    let BarSizes { title, dialog_title, tab, tab_large, status, options, options_narrow, column, overview } = bar;
     for (k, v) in [
         ("title", title),
         ("dialog_title", dialog_title),
@@ -168,6 +168,7 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
         ("options", options),
         ("options_narrow", options_narrow),
         ("column", column),
+        ("overview", overview),
     ] {
         out.line(&format!("size.bar.{k}"), len(*v));
     }
