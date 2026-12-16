@@ -627,6 +627,7 @@ fn closed_gap_search_reports_its_limit_without_partial_results() {
     let loose_gaps = find_gaps(&shapes[shapes.len() - 2..], 0.05);
     assert_eq!(loose_gaps.len(), 1);
     assert_eq!(try_live_paint_with_gaps(&shapes, 0.05), Err(TooManyPieces));
+    assert_eq!(try_find_gaps(&shapes, 0.05), Err(TooManyPieces));
     assert_eq!(find_gaps(&shapes, 0.05), loose_gaps);
 
     let mut bridged = shapes.clone();
@@ -657,12 +658,61 @@ fn shape_builder_keeps_a_line_that_coincides_with_a_gap_bridge() {
     let gaps = find_gaps(&s, 0.05);
     let near = |a: Point, b: Point| a.distance(b) < 1e-9;
     assert!(
-        matches!(gaps.as_slice(), [[a, b]] if near(*a, Point::ZERO) && near(*b, Point::new(0.02, 0.0))),
-        "the bridge lies along the line: {gaps:?}"
+        matches!(find_gaps(&s[..2], 0.05).as_slice(), [[a, b]] if near(*a, Point::ZERO) && near(*b, Point::new(0.02, 0.0))),
+        "without the line, the tips have a gap"
     );
+    assert!(gaps.is_empty(), "the line runs across the gap already: {gaps:?}");
     let BuilderArrangement { lines, edges, lines_under, .. } = shape_builder_with_gap(&s, true, 0.05);
     let along_line =
         |p: &Shape| p.path.bounds().is_some_and(|b| near(Point::new(b.x0, b.y0), Point::ZERO) && near(Point::new(b.x1, b.y1), Point::new(0.02, 0.0)));
+    assert!(lines.iter().any(|p| p.key == 2 && along_line(p)), "{lines:?}");
+    assert!(lines_under.is_empty(), "{lines_under:?}");
+    assert!(lines.iter().chain(&edges).chain(&lines_under).all(|p| p.key < s.len() as u64));
+}
+
+/// A line drawn across each closed-contour gap, as Close Gaps With Paths adds, closes it: the
+/// gaps are not found again. A line that reaches only one end of a gap leaves it open.
+#[test]
+fn lines_across_closed_contour_gaps_close_them() {
+    let s = vec![circle(0.0, 0.0, 10.0, 0), circle(20.03, 0.0, 10.0, 1)];
+    let gaps = find_gaps(&s, 0.05);
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    assert_eq!(try_find_gaps(&s, 0.05), Ok(gaps.clone()));
+    let [a, b] = gaps[0];
+    let mut closed = s.clone();
+    closed.push(line((a.x, a.y), (b.x, b.y), 2));
+    assert!(find_gaps(&closed, 0.05).is_empty(), "the line closes the gap");
+    assert_eq!(try_find_gaps(&closed, 0.05), Ok(vec![]));
+    let mut short = s.clone();
+    short.push(line((a.x, a.y), (a.x, a.y + 5.0), 2));
+    assert_eq!(find_gaps(&short, 0.05), gaps, "a line from one end only");
+    let detour = [a, Point::new(a.x, a.y - 20.0), Point::new(b.x, b.y - 20.0), b];
+    let mut round = s.clone();
+    round.push(Shape::new(PathData::single(SubPath::polyline(&detour, false)), FillRule::NonZero, 2));
+    assert_eq!(find_gaps(&round, 0.05), gaps, "a path that joins the ends the long way round");
+    for back in
+        [[a, Point::new(a.x, a.y - 20.0), Point::new(b.x, b.y - 20.0), b, a], [b, Point::new(b.x, b.y - 20.0), Point::new(a.x, a.y - 20.0), a, b]]
+    {
+        let mut across = s.clone();
+        across.push(Shape::new(PathData::single(SubPath::polyline(&back, false)), FillRule::NonZero, 2));
+        assert!(find_gaps(&across, 0.05).is_empty(), "the way round, then straight back across the gap");
+    }
+}
+
+#[test]
+fn shape_builder_keeps_a_line_along_part_of_a_gap_bridge() {
+    let triangle = |tip, base, key| {
+        let points = [Point::new(tip, 0.0), Point::new(base, -10.0), Point::new(base, 10.0)];
+        Shape::new(PathData::single(SubPath::polyline(&points, true)), FillRule::NonZero, key)
+    };
+    // The line runs along the first half of the bridge between the tips; the tips still need it.
+    let s = [triangle(0.0, -10.0, 0), triangle(0.02, 10.0, 1), line((0.0, 0.0), (0.01, 0.0), 2)];
+    let near = |a: Point, b: Point| a.distance(b) < 1e-9;
+    let gaps = find_gaps(&s, 0.05);
+    assert!(gaps.iter().any(|[a, b]| near(*a, Point::ZERO) && near(*b, Point::new(0.02, 0.0))), "{gaps:?}");
+    let BuilderArrangement { lines, edges, lines_under, .. } = shape_builder_with_gap(&s, true, 0.05);
+    let along_line =
+        |p: &Shape| p.path.bounds().is_some_and(|b| near(Point::new(b.x0, b.y0), Point::ZERO) && near(Point::new(b.x1, b.y1), Point::new(0.01, 0.0)));
     assert!(lines.iter().any(|p| p.key == 2 && along_line(p)), "{lines:?}");
     assert!(lines_under.is_empty(), "{lines_under:?}");
     assert!(lines.iter().chain(&edges).chain(&lines_under).all(|p| p.key < s.len() as u64));
