@@ -292,9 +292,9 @@ pub(super) fn try_wayland_write(
             return None;
         }
         let plan = Plan::new(flavors, decode);
-        let signature = picture_signature(&plan);
+        // The pixels are hashed only after the Wayland write succeeded; the arboard fallback hashes its own plan.
         platform::try_wayland_write(&mut offer.state, &plan, owner)
-            .map(|result| result.map(|index| WrittenOffer { index, image_signature: signature }))
+            .map(|result| result.map(|index| WrittenOffer { index, image_signature: picture_signature(&plan) }))
     }
     #[cfg(not(all(unix, not(target_os = "macos"))))]
     {

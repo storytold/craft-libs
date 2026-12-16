@@ -947,11 +947,14 @@ struct Look {
     flyout: bool,
 }
 
-/// What a group's header shows besides its panels' bodies: the tab titles, the panel menu's rows and whether the host
-/// gave any, and the panel commands' states.
+/// What a group's header shows besides its panels' bodies: the tab titles, whether the host gave any panel menu rows,
+/// whether the panel menu has any row at all, the tab menu's rows when the dock shows one, and the panel commands'
+/// states.
 struct GroupParts {
     titles: Titles,
     hosted: bool,
+    menu: bool,
+    tab: Vec<PanelRow>,
     states: Vec<(DockCommands, CommandState)>,
 }
 
@@ -1669,49 +1672,30 @@ fn float_space<P: Clone + PartialEq>(
 }
 
 /// The rows of the menu of `panel`'s group, and whether the host gave any (only then does the group show a menu
-/// button; a context request opens the menu either way): the host's rows, then the panel commands the config shows, with
-/// the Move Panel To submenu of the groups the panel can move to.
+/// button; a context request opens the menu either way): with `DockConfig::tab_group_item` the Tab Group submenu of the
+/// group's tabs and a separator, then the host's rows, then the panel commands the config shows and the host's
+/// `show_dock_menu_command` keeps for `panel`, with the Move Panel To submenu of the groups the panel can move to.
 fn panel_menu_rows<P: Clone + Eq + Hash>(
     scene: &Scene<'_, P>,
     panels: &mut dyn DockPanels<P>,
     words: &MenuWords,
     panel: &P,
 ) -> (Vec<PanelRow>, bool) {
+    let mut group = dock_menu_rows(scene, &*panels, words, panel);
     let config = scene.config;
-    // Each dock row is keyed `<menu key>.<part>` under the group's panel-menu key.
-    let command = |command: DockCommands| PanelRow::keyed(dock_row_part(command), PanelRow::Command(CommandRef::from(command)));
-    let floating = matches!(scene.layout.place(panel), Some(PanelPlace::Floating { .. }));
-    let mut group = vec![command(DockCommands::FloatPanel)];
-    if floating {
-        group.push(command(DockCommands::DockPanel));
+    let host = panels.panel_rows(panel);
+    let hosted = !host.is_empty();
+    // With the Tab Group item on, the menu starts with Tab Group > and a separator in either order (photocraft#19814).
+    let mut rows = Vec::new();
+    if config.tab_group_item {
+        let (tabs, active) = group_tabs(scene.layout, panel);
+        let tabs = tabs
+            .iter()
+            .enumerate()
+            .map(|(at, tab)| PanelRow::Item(Entry::new(GroupItem::ShowTab(at), scene.spec(tab).label.clone()).checked(at == active)));
+        rows.push(PanelRow::keyed("tabGroup", PanelRow::Submenu(Label::from(words.panel_tab_group.as_str().to_owned()), tabs.collect())));
+        rows.push(PanelRow::Separator);
     }
-    let targets = scene.layout.move_targets(panel, |other| scene.permissions(other));
-    if scene.permissions(panel).movable && !targets.is_empty() {
-        let rows = targets.iter().enumerate().map(|(at, target)| PanelRow::Item(Entry::new(GroupItem::MoveTo(at), scene.spec(target).label.clone())));
-        let name = Label::from(words.panel_move_to.as_str().to_owned());
-        group.push(PanelRow::keyed("moveTo", PanelRow::Submenu(name, rows.collect())));
-    }
-    if config.close_menu_items {
-        if panels.show_dock_menu_command(panel, DockCommands::ClosePanel) {
-            group.push(command(DockCommands::ClosePanel));
-        }
-        group.push(command(DockCommands::CloseGroup));
-    }
-    if config.group_order_items && matches!(scene.layout.place(panel), Some(PanelPlace::Dock { .. })) {
-        group.extend([command(DockCommands::ToggleMinimized), command(DockCommands::StepGroupUp), command(DockCommands::StepGroupDown)]);
-    }
-    group.push(command(DockCommands::FloatGroup));
-    if config.close_others_item && panels.show_dock_menu_command(panel, DockCommands::CloseOthers) {
-        group.push(command(DockCommands::CloseOthers));
-    }
-    if config.maximize_item {
-        // The row names what it does now: Restore Frame on the maximized panel's menu. A floating frame never maximizes.
-        let word = if scene.maximized == Some(panel) { &words.panel_restore_frame } else { &words.panel_maximize_frame };
-        let row = Entry::new(GroupItem::Maximize, Label::from(word.as_str().to_owned())).enabled(!floating);
-        group.push(PanelRow::keyed(dock_row_part(DockCommands::ToggleMaximize), PanelRow::Item(row)));
-    }
-    let mut rows = panels.panel_rows(panel);
-    let hosted = !rows.is_empty();
     if config.menu_order == crate::docking::DockMenuOrder::DockFirst {
         // Closing first, then floating and moving, then the rest, as the order they were pushed in. A host row keyed
         // as a closing row (a panel that closes its own document in place of itself) takes the closing rows' place.
@@ -1720,15 +1704,17 @@ fn panel_menu_rows<P: Clone + Eq + Hash>(
             PanelRow::Keyed(part, _) if &**part == dock_row_part(DockCommands::CloseOthers) => 1,
             _ => 2,
         };
-        let (closing, rest): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| rank(row) < 2);
+        let (closing, rest): (Vec<_>, Vec<_>) = host.into_iter().partition(|row| rank(row) < 2);
         group.extend(closing);
         group.sort_by_key(rank);
         if !rest.is_empty() {
             group.push(PanelRow::Separator);
         }
         group.extend(rest);
-        return (group, hosted);
+        rows.extend(group);
+        return (rows, hosted);
     }
+    rows.extend(host);
     if hosted {
         rows.push(PanelRow::Separator);
     }
@@ -1736,8 +1722,97 @@ fn panel_menu_rows<P: Clone + Eq + Hash>(
     (rows, hosted)
 }
 
+/// The dock's own rows of the menu of `panel`'s group, in the order the dock lists them: each one the config shows and
+/// the host's `show_dock_menu_command` keeps for `panel`. Close and Close Tab Group show only with
+/// `DockConfig::close_menu_items` on: with it on, a host that hides every row but those two gets a menu of its own rows
+/// and those two.
+fn dock_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &dyn DockPanels<P>, words: &MenuWords, panel: &P) -> Vec<PanelRow> {
+    let config = scene.config;
+    let shows = |command: DockCommands| panels.show_dock_menu_command(panel, command);
+    // Each dock row is keyed `<menu key>.<part>` under the group's panel-menu key.
+    let command = |command: DockCommands| PanelRow::keyed(dock_row_part(command), PanelRow::Command(CommandRef::from(command)));
+    let floating = matches!(scene.layout.place(panel), Some(PanelPlace::Floating { .. }));
+    let mut group = Vec::new();
+    if shows(DockCommands::FloatPanel) {
+        group.push(command(DockCommands::FloatPanel));
+    }
+    if floating && shows(DockCommands::DockPanel) {
+        group.push(command(DockCommands::DockPanel));
+    }
+    if shows(DockCommands::MovePanelTo) {
+        let targets = scene.layout.move_targets(panel, |other| scene.permissions(other));
+        if scene.permissions(panel).movable && !targets.is_empty() {
+            let rows =
+                targets.iter().enumerate().map(|(at, target)| PanelRow::Item(Entry::new(GroupItem::MoveTo(at), scene.spec(target).label.clone())));
+            let name = Label::from(words.panel_move_to.as_str().to_owned());
+            group.push(PanelRow::keyed("moveTo", PanelRow::Submenu(name, rows.collect())));
+        }
+    }
+    if config.close_menu_items {
+        if shows(DockCommands::ClosePanel) {
+            group.push(command(DockCommands::ClosePanel));
+        }
+        if shows(DockCommands::CloseGroup) {
+            group.push(command(DockCommands::CloseGroup));
+        }
+    }
+    if config.group_order_items && matches!(scene.layout.place(panel), Some(PanelPlace::Dock { .. })) {
+        let order = [DockCommands::ToggleMinimized, DockCommands::StepGroupUp, DockCommands::StepGroupDown];
+        group.extend(order.into_iter().filter(|&row| shows(row)).map(command));
+    }
+    if shows(DockCommands::FloatGroup) {
+        group.push(command(DockCommands::FloatGroup));
+    }
+    if config.close_others_item && shows(DockCommands::CloseOthers) {
+        group.push(command(DockCommands::CloseOthers));
+    }
+    if config.maximize_item && shows(DockCommands::ToggleMaximize) {
+        // The row names what it does now: Restore Frame on the maximized panel's menu. A floating frame never maximizes.
+        let word = if scene.maximized == Some(panel) { &words.panel_restore_frame } else { &words.panel_maximize_frame };
+        let row = Entry::new(GroupItem::Maximize, Label::from(word.as_str().to_owned())).enabled(!floating);
+        group.push(PanelRow::keyed(dock_row_part(DockCommands::ToggleMaximize), PanelRow::Item(row)));
+    }
+    group
+}
+
+/// The Auto-Collapse Iconic Panels row of a tab menu: the dock's own item row, checked from the dock's Auto-Collapse
+/// setting, which its pick reports back as the host's toggle event.
+fn auto_collapse_row(words: &MenuWords, on: bool) -> PanelRow {
+    let name = Label::from(words.panel_auto_collapse.as_str().to_owned());
+    PanelRow::Item(Entry::new(GroupItem::AutoCollapse, name).checked(on))
+}
+
+/// The rows of the tab menu of a docked group's shown panel, with `DockConfig::tab_context_menu`: the Close rows the
+/// config shows first (each only where the host's `show_dock_menu_command` shows it, as in the group menu), then the
+/// Minimize row it shows, a separator, the column's Collapse to Icons row and the Auto-Collapse Iconic Panels row, and
+/// the host's `tab_rows` rows after them. The command rows reach the group's
+/// command scope, whose published states enable and check the Close and Collapse rows.
+fn panel_tab_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &mut dyn DockPanels<P>, words: &MenuWords, panel: &P) -> Vec<PanelRow> {
+    let config = scene.config;
+    let command = |command: DockCommands| PanelRow::Command(CommandRef::from(command));
+    let mut rows = Vec::new();
+    if config.close_menu_items {
+        if panels.show_dock_menu_command(panel, DockCommands::ClosePanel) {
+            rows.push(command(DockCommands::ClosePanel));
+        }
+        if panels.show_dock_menu_command(panel, DockCommands::CloseGroup) {
+            rows.push(command(DockCommands::CloseGroup));
+        }
+    }
+    if config.group_order_items {
+        rows.push(command(DockCommands::ToggleMinimized));
+    }
+    if !rows.is_empty() {
+        rows.push(PanelRow::Separator);
+    }
+    rows.push(command(DockCommands::CollapseToIcons));
+    rows.push(auto_collapse_row(words, scene.auto_collapse));
+    rows.extend(panels.tab_rows(panel));
+    rows
+}
+
 /// The dock's rows at the top of the menu of `panel`'s icon in a collapsed column: Close and Close Tab Group when the
-/// config shows them. Close shows where the host's `show_dock_menu_command` shows it and is enabled when the panel may
+/// config shows them, each where the host's `show_dock_menu_command` shows it. Close is enabled when the panel may
 /// close; Close Tab Group is enabled when every panel of the group may close, the panels the host hides included, as
 /// the workspace closes the whole group. The icon menu is outside the group's command scope, so they are item rows that
 /// [`Pass::pick`] runs as the commands.
@@ -1754,7 +1829,9 @@ fn icon_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &dyn DockP
     if panels.show_dock_menu_command(panel, DockCommands::ClosePanel) {
         rows.push(row(GroupItem::ClosePanel, words.panel_close.as_str(), scene.permissions(panel).closable));
     }
-    rows.push(row(GroupItem::CloseGroup, words.panel_close_group.as_str(), group_closes));
+    if panels.show_dock_menu_command(panel, DockCommands::CloseGroup) {
+        rows.push(row(GroupItem::CloseGroup, words.panel_close_group.as_str(), group_closes));
+    }
     rows
 }
 
@@ -1778,6 +1855,18 @@ fn dock_row_part(command: DockCommands) -> &'static str {
         DockCommands::AutoCollapse => "autoCollapse",
         _ => "command",
     }
+}
+
+/// The tabs of `panel`'s group in tab order and the index of the active one: a tab group's, a floating or dock
+/// column group's, else `panel` alone, as an accordion section is.
+fn group_tabs<P: Clone + Eq + Hash>(layout: &Layout<P>, panel: &P) -> (Vec<P>, usize) {
+    let place = layout.place(panel);
+    let group = place.as_ref().and_then(|place| layout.group(place)).map(|group| (group.panels.clone(), group.active));
+    let node = || match place.as_ref().and_then(|place| layout.node_of(place)) {
+        Some(Node::Tabs { panels, active, .. }) => Some((panels.clone(), *active)),
+        _ => None,
+    };
+    group.or_else(node).unwrap_or_else(|| (vec![panel.clone()], 0))
 }
 
 /// Whether `spec` is a document's: its group shows its body edge to edge. Every other docked body fills its group's
@@ -1870,6 +1959,13 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     fn pick(&mut self, panel: &P, item: GroupItem) {
         match item {
             GroupItem::MoveTo(at) => self.move_to(panel, at),
+            GroupItem::ShowTab(at) => {
+                // The user's pick of a tab, as a click on it is.
+                if let Some(tab) = group_tabs(self.scene.layout, panel).0.get(at) {
+                    self.report.picked = Some(tab.clone());
+                    self.report.actions.push(Action::activate(tab.clone()));
+                }
+            }
             GroupItem::CollapseToIcons => self.run(panel, DockCommands::CollapseToIcons, None),
             GroupItem::AutoCollapse => self.run(panel, DockCommands::AutoCollapse, None),
             GroupItem::ClosePanel => self.run(panel, DockCommands::ClosePanel, None),
@@ -1982,10 +2078,18 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 });
                 let titles = Titles::clone(&titles);
                 let hosted = !panels.borrow_mut().panel_rows(shown).is_empty();
+                let tab = if scene.config.tab_context_menu && !look.flyout && matches!(scene.layout.place(shown), Some(PanelPlace::Dock { .. })) {
+                    panel_tab_menu_rows(scene, &mut **panels.borrow_mut(), &words, shown)
+                } else {
+                    Vec::new()
+                };
+                // A menu with no rows never opens, so its group takes none, and shows no button for it. The Tab Group
+                // submenu is a row of its own.
+                let menu = hosted || scene.config.tab_group_item || !dock_menu_rows(scene, &**panels.borrow(), &words, shown).is_empty();
                 let permissions = |panel: &P| scene.permissions(panel);
                 let mut states = dock_states(&DockScene::new(scene.layout, scene.space, false, &permissions).floated(scene.floated), shown);
                 names.retitle(&mut states, &command_words);
-                GroupParts { titles, hosted, states }
+                GroupParts { titles, hosted, menu, tab, states }
             })
         };
         // The host's key of each source the group emits (its tabs and its bar), asked while the group reports its nodes:
@@ -1995,7 +2099,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let make = |at: usize, minimized: bool| {
             let panels = &panels;
             let words = &words;
-            let GroupParts { titles, hosted, states } = parts_of();
+            let GroupParts { titles, hosted, menu, tab, states } = parts_of();
             let (place, menu_key, menu_rows_key, panel_key) = {
                 let host = panels.borrow();
                 let panel = &members[at];
@@ -2011,12 +2115,15 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .dock(self.dock)
                 .zones(scene.config.zone_rule())
                 .movable(scene.permissions(shown).movable)
-                .menu(move || panel_menu_rows(scene, &mut **panels.borrow_mut(), words, shown).0)
+                .tab_menu(tab.clone())
                 .panel_menu_shown(*hosted || scene.config.panel_menu_always)
                 .panel_menu_icon(scene.config.panel_menu_icon.clone())
                 .panel_menu_glyphs(scene.config.panel_menu_glyphs)
                 .tab_look(scene.config.tab_look)
                 .command_states(states.clone());
+            if *menu {
+                group = group.menu(move || panel_menu_rows(scene, &mut **panels.borrow_mut(), words, shown).0);
+            }
             if let Some(id) = look.id {
                 group = group.id(id);
             }
@@ -2886,6 +2993,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let words = Env::of(ui).words::<MenuWords>();
         let panels = self.panels;
         let icon_rows = |panel: &P| icon_menu_rows(scene, &**panels.borrow(), &words, panel);
+        // With the tab menu on, a docked icon's menu ends with the host's tab rows, as the docked tab's menu does.
+        let icon_after = |panel: &P| panels.borrow_mut().tab_rows(panel);
         let mut icons = |cell: Rect, open: Option<P>, card: Option<CardInset>| {
             let footer = scene.rail_footer.filter(|panel| mode == IconicMode::Rail && column.panels().any(|item| item == *panel));
             let pass = RefCell::new(&mut *self);
@@ -2901,6 +3010,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     .tab_look(scene.config.tab_look)
                     .framed(scene.config.flush_docks && !in_window)
                     .icon_menu(&icon_rows);
+                let shown = if scene.config.tab_context_menu && !in_window { shown.icon_menu_after(&icon_after) } else { shown };
                 // The rail look is a docked rail's, as `framed` and the rail mode are: a floating window's icons keep
                 // the look around the dock.
                 let shown = match scene.config.rail_active_look.filter(|_| !in_window) {

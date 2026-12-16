@@ -4,7 +4,7 @@ use craft_behavior::Axis;
 use craft_behavior::geometry::{SnapKind, SnapKinds, SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{ParamCurve as _, Point, Rect, Vec2};
 use craft_behavior::{CanvasView, EditEvent};
-use craft_draw::geometry::shape::ShapeGeometry;
+use craft_draw::geometry::shape::{BoxPixels, ShapeGeometry};
 use craft_draw::ui::shape::VectorMode;
 use craft_draw::ui::shape_drag::{
     BoxConstraint, BoxConstraints, CreateShapeDialog, CreateShapeOptions, CreatedShape, ShapeDragEvent, ShapeDragOptions, ShapeDragTool, ShapeKind,
@@ -189,6 +189,45 @@ fn shift_squares_the_box_from_the_shorter_side() {
     assert_eq!(shapes.committed(), Some(ShapeGeometry::Ellipse { rect: Rect::new(100.0, 100.0, 120.0, 120.0) }), "a circle of the shorter side");
 }
 
+/// A drag of `kind` from `from` to `to` with the box landing on the pixel grid as `pixels` says; the box it commits
+/// and the box of its last proposal.
+fn pixel_box(kind: ShapeKind, pixels: BoxPixels, from: Point, to: Point) -> (Option<Rect>, Option<Rect>) {
+    let mut shapes = Shapes::new(ShapeDragOptions::new(kind));
+    shapes.fixture.tool_mut().box_pixels(pixels);
+    shapes.drag(from, to, Modifiers::NONE);
+    (shapes.committed_box(), shapes.proposed().map(|shape| shape.bounds()))
+}
+
+/// Outward grows a box to the whole pixels around it (left and top down, right and bottom up) where Nearest rounds its
+/// top left and size, which can shrink it; an edge on a whole pixel stays; Exact keeps the fractions; a square keeps
+/// Nearest's rounding.
+#[trial]
+fn an_outward_box_grows_to_the_whole_pixels_around_it() {
+    let (from, to) = (Point::new(73.75, 66.5), Point::new(124.125, 88.75));
+    let dragged = Rect::from_points(from, to);
+    for kind in [ShapeKind::Rectangle, ShapeKind::Ellipse, ShapeKind::Triangle, ShapeKind::Polygon, ShapeKind::Star] {
+        let (outward, proposed) = pixel_box(kind, BoxPixels::Outward, from, to);
+        let outward = outward.unwrap_or_else(|| panic!("{kind:?} draws"));
+        assert_eq!(proposed, Some(outward), "{kind:?}: the proposal is the committed box");
+        assert_eq!(outward, Rect::new(73.0, 66.0, 125.0, 89.0), "{kind:?}: left and top down, right and bottom up");
+        assert!(outward.contains(dragged.origin()) && outward.contains(Point::new(dragged.x1, dragged.y1)), "{kind:?}: the dragged box is inside");
+        let nearest = pixel_box(kind, BoxPixels::Nearest, from, to).0.unwrap();
+        assert!(nearest.width() < dragged.width(), "{kind:?}: Nearest rounds the size on its own and can shrink the box");
+        assert_eq!(pixel_box(kind, BoxPixels::Exact, from, to).0, Some(dragged), "{kind:?}: Exact keeps the fractions");
+    }
+    let whole = Rect::new(70.0, 60.0, 130.0, 90.0);
+    assert_eq!(
+        pixel_box(ShapeKind::Rectangle, BoxPixels::Outward, whole.origin(), Point::new(whole.x1, whole.y1)).0,
+        Some(whole),
+        "edges on whole pixels stay"
+    );
+    let mut shapes = Shapes::new(ShapeDragOptions::new(ShapeKind::Rectangle));
+    shapes.fixture.tool_mut().box_pixels(BoxPixels::Outward);
+    shapes.drag(from, to, Modifiers::SHIFT);
+    let square = shapes.committed_box().unwrap();
+    assert_eq!(square.width(), square.height(), "a ⇧ square stays square");
+}
+
 /// A Rectangle drag under the gear `constraint` with `change` applied to the gear's values.
 fn gear(constraint: BoxConstraint, change: impl FnOnce(&mut BoxConstraints)) -> Shapes {
     let mut constraints = BoxConstraints { constraint, ..Default::default() };
@@ -258,6 +297,30 @@ fn a_triangle_fills_its_box_and_shift_makes_it_equilateral() {
     assert!((centre.to_point() - PRESS).hypot() < 1e-9, "⇧⌥ puts the centre on the press, got {centre:?}");
 }
 
+/// A box drag lands on whole pixels by default; with `whole_pixels` off (Photoshop's Align Edges off) the box keeps
+/// the drag's fractions, the preview the same as the commit, and a side under a pixel still draws nothing.
+#[trial]
+fn whole_pixels_off_keeps_the_drags_fractions() {
+    let (from, to) = (PRESS + Vec2::new(0.25, 0.75), PRESS + Vec2::new(30.5, 20.25));
+    let mut shapes = Shapes::new(ShapeDragOptions::new(ShapeKind::Rectangle));
+    shapes.drag(from, to, Modifiers::NONE);
+    assert_eq!(shapes.committed_box(), Some(Rect::new(100.0, 101.0, 130.0, 121.0)), "whole pixels by default");
+
+    for kind in [ShapeKind::Rectangle, ShapeKind::Ellipse, ShapeKind::Triangle, ShapeKind::Custom] {
+        let mut shapes = Shapes::new(ShapeDragOptions::new(kind).whole_pixels(false));
+        shapes.drag(from, to, Modifiers::NONE);
+        assert_eq!(shapes.committed_box(), Some(Rect::new(100.25, 100.75, 130.5, 120.25)), "{kind:?} keeps the fractions");
+        assert_eq!(shapes.proposed(), shapes.committed(), "{kind:?}: the preview is the commit");
+        shapes.forget();
+        shapes.drag(from, from + Vec2::new(0.75, 20.0), Modifiers::NONE);
+        assert_eq!(shapes.committed(), None, "{kind:?}: a side under a pixel draws nothing");
+    }
+
+    let mut shapes = Shapes::new(ShapeDragOptions::new(ShapeKind::Rectangle).whole_pixels(false));
+    shapes.drag(from, to, Modifiers::SHIFT | Modifiers::ALT);
+    assert_eq!(shapes.committed_box(), Some(Rect::new(80.75, 81.25, 119.75, 120.25)), "⇧⌥ squares and centres before keeping the fractions");
+}
+
 /// A press moved 2 × 1 points and released: a Rectangle in Shape mode draws it, in Path mode it is a click, and an
 /// Ellipse in Shape mode keeps the press slop.
 #[trial]
@@ -296,6 +359,45 @@ fn space_moves_the_box_by_the_full_motion() {
     shapes.move_to(end, Modifiers::NONE);
     shapes.release(end, Modifiers::NONE);
     assert_eq!(shapes.committed_box(), Some(Rect::new(110.0, 105.0, 170.0, 155.0)), "without Space the drag resizes from the moved press");
+}
+
+/// The modifiers held at the press stay with the gesture: [`press_mods`](ShapeDragTool::press_mods) reads them back
+/// after the commit, while the shape goes on following the modifiers held during the drag.
+#[trial]
+fn the_press_modifiers_stay_with_the_drag_while_the_shape_follows_the_ones_held_now() {
+    let mut shapes = Shapes::new(ShapeDragOptions::new(ShapeKind::Rectangle));
+    let to = PRESS + Vec2::new(60.0, 20.0);
+
+    // Shift only at the press: the gesture keeps it, and the box is not squared.
+    shapes.press(PRESS, Modifiers::SHIFT);
+    shapes.move_to(PRESS + Vec2::new(40.0, 30.0), Modifiers::NONE);
+    shapes.move_to(to, Modifiers::NONE);
+    shapes.release(to, Modifiers::NONE);
+    assert!(shapes.fixture.tool().press_mods().shift, "the press held Shift");
+    assert_eq!(shapes.committed_box(), Some(Rect::new(100.0, 100.0, 160.0, 120.0)), "the shape follows the modifiers held now, not the press's");
+
+    // The other way round: nothing at the press, Shift held for the drag: the box squares as it always did.
+    shapes.forget();
+    shapes.press(PRESS, Modifiers::NONE);
+    shapes.move_to(PRESS + Vec2::new(40.0, 30.0), Modifiers::SHIFT);
+    shapes.move_to(to, Modifiers::SHIFT);
+    shapes.release(to, Modifiers::SHIFT);
+    assert!(!shapes.fixture.tool().press_mods().shift, "the press held nothing");
+    assert_eq!(shapes.committed_box(), Some(Rect::new(100.0, 100.0, 120.0, 120.0)), "Shift held during the drag squares the box");
+
+    // Alt at the press and held on: Alt shows in the press, and the drag draws from the centre.
+    shapes.forget();
+    shapes.press(PRESS, Modifiers::ALT);
+    shapes.move_to(PRESS + Vec2::new(40.0, 30.0), Modifiers::ALT);
+    shapes.move_to(to, Modifiers::ALT);
+    shapes.release(to, Modifiers::ALT);
+    let mods = shapes.fixture.tool().press_mods();
+    assert!(mods.alt && !mods.shift, "the press held Alt alone");
+    assert_eq!(shapes.committed_box(), Some(Rect::new(40.0, 80.0, 160.0, 120.0)), "Alt draws from the press as the centre");
+
+    // A tool that has seen no press holds nothing.
+    let fresh = tool(ShapeKind::Rectangle);
+    assert!(!(fresh.press_mods().shift || fresh.press_mods().alt), "before the first press nothing is held");
 }
 
 #[trial]

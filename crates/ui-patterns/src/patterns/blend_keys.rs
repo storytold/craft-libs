@@ -13,6 +13,7 @@
 //! }
 //! ```
 
+use craft_behavior::IconId;
 use craft_ui::contract::{CommandSet, Entry};
 use craft_ui::runtime::commands::{CommandRef, FirePhase, Fired};
 use craft_ui::runtime::env::Label;
@@ -144,14 +145,19 @@ impl BlendShortcut {
 /// The entries of a blend mode list, with a separator above each group head and none first. A group head is a
 /// lettered mode that [`BlendShortcut::starts_group`], or any entry marked with
 /// [`BlendKeyEntry::heads_group`]. An unlettered mode heads a group only when it is marked. `label` gives each
-/// mode's text. One rule for every blend list: the Layers panel, tool modes, parameter dialogs and Layer Style.
+/// mode's text; an entry given an [`icon`](BlendKeyEntry::icon()) shows it before the label. One rule
+/// for every blend list: the Layers panel, tool modes, parameter dialogs and Layer Style.
 pub fn blend_entries<K: Clone>(modes: &[BlendKeyEntry<K>], label: impl Fn(&BlendKeyEntry<K>) -> Label) -> Vec<Entry<K>> {
     let mut entries = Vec::with_capacity(modes.len() + 5);
     for (at, mode) in modes.iter().enumerate() {
         if at > 0 && mode.is_group_head() {
             entries.push(Entry::separator());
         }
-        entries.push(Entry::new(mode.key.clone(), label(mode)));
+        let entry = Entry::new(mode.key.clone(), label(mode));
+        entries.push(match &mode.icon {
+            Some(icon) => entry.icon(icon.clone()),
+            None => entry,
+        });
     }
     entries
 }
@@ -180,18 +186,20 @@ pub struct BlendKeyEntry<K> {
     pub shortcut: Option<BlendShortcut>,
     /// Whether this entry starts a group of its own list, whatever its letter ([`heads_group`](Self::heads_group)).
     pub group_head: bool,
+    /// The icon [`blend_entries`] shows before the mode's label ([`icon`](Self::icon())); `None` for none.
+    pub icon: Option<IconId>,
 }
 
 impl<K> BlendKeyEntry<K> {
     /// The mode `key` at letter position `shortcut`.
     pub fn new(key: K, shortcut: BlendShortcut) -> Self {
-        Self { key, shortcut: Some(shortcut), group_head: false }
+        Self { key, shortcut: Some(shortcut), group_head: false, icon: None }
     }
 
     /// A mode without a letter (Darker Color, Lighter Color, Subtract, Divide): Shift+= and Shift+- reach
     /// it, no letter does.
     pub fn unlettered(key: K) -> Self {
-        Self { key, shortcut: None, group_head: false }
+        Self { key, shortcut: None, group_head: false, icon: None }
     }
 
     /// This entry starts a group in its list: [`blend_entries`] puts a separator above it (unless it is first). For
@@ -200,6 +208,14 @@ impl<K> BlendKeyEntry<K> {
     #[must_use]
     pub fn heads_group(mut self) -> Self {
         self.group_head = true;
+        self
+    }
+
+    /// An icon before the mode's label in the list [`blend_entries`] gives, such as one glyph per group of modes so a
+    /// mode's kind reads at a glance. The label stays the entry's name; letters, steps and groups are unchanged.
+    #[must_use]
+    pub fn icon(mut self, icon: IconId) -> Self {
+        self.icon = Some(icon);
         self
     }
 
