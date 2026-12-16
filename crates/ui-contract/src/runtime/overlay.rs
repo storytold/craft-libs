@@ -1605,6 +1605,34 @@ pub(crate) fn layer_under(ctx: &Context, at: Pos2) -> Option<Under> {
 /// or a lower one: egui puts the listed layers above the unlisted ones of their tier. `None` before `end_pass` and
 /// without such a modal. egui reads its own modal and area
 /// order from the last pass until the pass ends, and a layer that first shows in this pass is not in that order yet.
+/// The overlay's entries this pass and the order `end_pass` handed egui with its top modal, for a diagnosis.
+pub(crate) fn diag_order(ctx: &Context) -> String {
+    with_pass(ctx, |pass| {
+        let entries: Vec<String> = pass
+            .current
+            .iter()
+            .map(|entry| {
+                format!(
+                    "{{id {:?} layer {:?} tier {:?} rank {:?} role {:?} modal {} exiting {} window {}}}",
+                    entry.id,
+                    entry.layer.id,
+                    entry.layer.order,
+                    entry.rank,
+                    entry.role,
+                    entry.blocks_window(),
+                    entry.exiting,
+                    entry.window
+                )
+            })
+            .collect();
+        let order = pass.modal_order.as_ref().map(|(top, order)| {
+            let layers: Vec<String> = order.iter().map(|layer| format!("{:?}/{:?}", layer.id, layer.order)).collect();
+            format!("top {top} of [{}]", layers.join(", "))
+        });
+        format!("entries [{}]; modal order {}", entries.join(", "), order.unwrap_or_else(|| "none".to_owned()))
+    })
+}
+
 /// Whether `layer`, egui's modal layer as of the last pass, is an overlay layer that this pass shows no modal over:
 /// the overlay showed it last pass and ordered no modal now, so the modal closed in this pass and egui's record of it
 /// is a pass old.

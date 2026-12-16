@@ -414,28 +414,61 @@ pub(crate) fn order_children(ctx: &Context) -> IdSet {
 /// first shows over a modal, or as the modal under it finishes, is in the tree in its first frame.
 pub(crate) fn hide_behind_modal(ctx: &Context, written: &IdSet) {
     let viewport = pass::current_viewport(ctx);
+    let diag = DIAG_INERT.load(std::sync::atomic::Ordering::Relaxed);
+    if diag {
+        diag_pass(ctx, viewport);
+    }
     // Without a modal nothing is behind one; this spares reading every written node's response.
     if !modal_open(ctx, viewport) {
         return;
     }
-    let mut hidden = 0;
+    let (mut hidden, mut disabled) = (0, 0);
     for id in written {
         let Some(layer) = ctx.read_response(*id).map(|response| response.layer_id) else { continue };
         // With an overlay modal the pass's own order judges every layer; a modal egui alone shows is judged by egui's gate.
-        let behind =
-            crate::runtime::overlay::below_pass_modal(ctx, layer).unwrap_or_else(|| !ctx.memory(|memory| memory.is_above_modal_layer(layer)));
+        let judged = crate::runtime::overlay::below_pass_modal(ctx, layer);
+        let behind = judged.unwrap_or_else(|| !ctx.memory(|memory| memory.is_above_modal_layer(layer)));
         if behind {
             make_inert(ctx, *id);
             crate::runtime::keys::mark_inert(ctx, *id);
             hidden += 1;
         }
+        if diag {
+            let (label, is_hidden, is_disabled) = ctx
+                .accesskit_node_builder(*id, |node| (node.label().map(str::to_owned), node.is_hidden(), node.is_disabled()))
+                .unwrap_or((None, false, false));
+            disabled += usize::from(is_disabled && behind);
+            if label.as_deref().is_some_and(|label| ["Add paint layer", "Discard", "Cancel"].iter().any(|start| label.starts_with(start))) {
+                eprintln!(
+                    "DIAG inert node {label:?}: layer {:?} tier {:?} below_pass_modal {judged:?} behind {behind} hidden {is_hidden} disabled {is_disabled}",
+                    layer.id, layer.order
+                );
+            }
+        }
     }
-    if hidden > 0 && hidden == written.len() {
-        eprintln!(
-            "DIAG hide_behind_modal: every written node ({hidden}) is behind a modal; top {:?} modal_root {:?}",
-            crate::runtime::overlay::top(ctx),
-            crate::runtime::commands::modal_root(ctx, viewport)
-        );
+    if diag {
+        eprintln!("DIAG inert marked: {hidden} hidden, {disabled} disabled of {} written", written.len());
+    }
+}
+
+/// Turns the inert marking's diagnostics on or off (`testing::diag_inert`).
+pub(crate) static DIAG_INERT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The pass's facts the inert marking reads, for a diagnosis: the pass, the overlay's order and its modal, egui's own
+/// modal record.
+fn diag_pass(ctx: &Context, viewport: ViewportId) {
+    let egui_modal = ctx.memory(|memory| memory.top_modal_layer());
+    let overlay_root = crate::runtime::commands::modal_root(ctx, viewport);
+    let order = crate::runtime::overlay::diag_order(ctx);
+    eprintln!(
+        "DIAG inert pass {} viewport {viewport:?}: modal_open {} overlay modal_root {overlay_root:?} egui modal layer {egui_modal:?} (closed this pass {})",
+        pass::pass_nr(ctx, viewport),
+        modal_open(ctx, viewport),
+        egui_modal.is_some_and(|layer| crate::runtime::overlay::modal_closed_this_pass(ctx, layer)),
+    );
+    eprintln!("DIAG inert order: {order}");
+    if overlay_root.is_none() && egui_modal.is_some() {
+        eprintln!("DIAG inert: egui's modal record names a modal the overlay does not have this pass");
     }
 }
 
