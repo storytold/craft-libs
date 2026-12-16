@@ -187,7 +187,7 @@ pub enum NoteTool {
     Mute,
     /// Selects the notes in a swept box.
     Select,
-    /// Cuts a note at the snapped time.
+    /// Cuts the note a click lands on, or every note of the rows a vertical drag spans, at the snapped time.
     Slice,
 }
 
@@ -200,7 +200,7 @@ impl NoteTool {
     /// Whether the tool acts on what a drag crosses. Its press lands on the grid, so a note the host removes under the
     /// pointer does not end the press.
     fn sweeps(self) -> bool {
-        matches!(self, NoteTool::Delete | NoteTool::Mute)
+        matches!(self, NoteTool::Delete | NoteTool::Mute | NoteTool::Slice)
     }
 }
 
@@ -384,6 +384,13 @@ enum Hold {
         /// The notes the drag already erased or muted.
         crossed: Vec<u64>,
     },
+    /// A Slice press: a cut from the row pressed at `origin` to the pointer's, made on the release.
+    Slice {
+        /// Where the press began.
+        origin: Pos2,
+        /// Where the pointer is.
+        now: Pos2,
+    },
     /// A lane press editing one note's level.
     Level {
         /// The gesture.
@@ -413,7 +420,7 @@ struct Events {
     open: Option<u64>,
     erase: Vec<u64>,
     mute: Option<u64>,
-    slice: Option<(u64, Tick)>,
+    slice: Option<(Vec<u64>, Tick)>,
     ghost: Option<u64>,
     level: Option<EditEvent<(u64, f32)>>,
     audition: Option<Option<(u8, Option<u64>)>>,
@@ -510,6 +517,8 @@ pub struct PianoRoll<'a> {
     band: Option<(Pos2, Pos2)>,
     /// The running resize this pass, which `paint` previews: the notes it holds, the change of length and the shortest.
     resizing: Option<(Vec<u64>, Tick, Tick)>,
+    /// The held slice this pass, which `paint` draws as its cut line: where it began and where the pointer is.
+    slicing: Option<(Pos2, Pos2)>,
     /// Whether the keyboard cursor shows this pass (focus shown by keyboard use), as `update` read it.
     cursor_shown: bool,
 }
@@ -547,6 +556,7 @@ impl<'a> PianoRoll<'a> {
             top: None,
             band: None,
             resizing: None,
+            slicing: None,
             cursor_shown: false,
         }
         .label(label)
@@ -704,12 +714,8 @@ impl<'a> PianoRoll<'a> {
                             self.out.open = Some(note.id);
                         }
                     }
-                    (Some(note), NoteTool::Slice) => {
-                        // On the grid when that falls inside the note, where the pointer is otherwise.
-                        let snapped = self.snapped(t, axis, seen.reach, &[]);
-                        let at = if snapped > note.start && snapped < note.start + note.len { snapped } else { t };
-                        self.out.slice = Some((note.id, at));
-                    }
+                    // The cut is made on the release (`sliced`): a click cuts the note under it, a drag the rows it spans.
+                    (None, NoteTool::Slice) => *cx.press_slot::<Hold>() = Some(Hold::Slice { origin, now: origin }),
                     (None, NoteTool::Draw | NoteTool::Paint) => {
                         let key = layout.rows.key_at(origin.y);
                         let at = self.floored(t);
@@ -764,6 +770,7 @@ impl<'a> PianoRoll<'a> {
                         let before = NoteEdit::Resize { note, notes: notes.clone(), dlen: Tick::ZERO, least };
                         self.out.edit = Some(EditEvent::commit(id, Mixed::Same(before), NoteEdit::Resize { note, notes, dlen, least }));
                     }
+                    Hold::Slice { .. } | Hold::Idle if self.tool == NoteTool::Slice => self.out.slice = self.sliced(origin, pos, click, seen),
                     _ => {}
                 }
                 // A click moves nothing: only a drag reports an edit.
@@ -891,8 +898,41 @@ impl<'a> PianoRoll<'a> {
                     _ => {}
                 }
             }
+            Hold::Slice { .. } => {
+                if let Some(Hold::Slice { now, .. }) = cx.press_slot::<Hold>().as_mut() {
+                    *now = pos;
+                }
+            }
             Hold::Idle | Hold::Level { .. } => {}
         }
+    }
+
+    /// The cut a Slice press from `origin` released at `to` makes, if any: a click cuts the note under it (on the grid
+    /// when that falls inside the note, where the pointer is otherwise); a drag cuts the notes `cut` finds.
+    fn sliced(&self, origin: Pos2, to: Pos2, click: bool, seen: &Seen) -> Option<(Vec<u64>, Tick)> {
+        if click {
+            let note = self.note_at(origin, &seen.axis, &seen.layout)?;
+            let t = seen.axis.tick_at(origin.x, seen.layout.grid.left());
+            let snapped = self.snapped(t, &seen.axis, seen.reach, &[]);
+            return Some((vec![note.id], if cuts(note, snapped) { snapped } else { t }));
+        }
+        let (at, notes) = self.cut(origin, to, seen);
+        (!notes.is_empty()).then_some((notes, at))
+    }
+
+    /// Where a slice drawn from `from` to `to` cuts and the notes it cuts: those of every key between the two rows whose
+    /// row shows in the grid, that the time falls inside. The time is `to`'s, on the grid when that falls inside one of
+    /// those notes.
+    fn cut(&self, from: Pos2, to: Pos2, seen: &Seen) -> (Tick, Vec<u64>) {
+        let (rows, grid) = (seen.layout.rows, seen.layout.grid);
+        let (a, b) = (rows.key_at(from.y), rows.key_at(to.y));
+        let keys = a.min(b)..=a.max(b);
+        let shows = |key: u8| rows.y_of(key) < grid.bottom() && rows.y_of(key) + rows.height > grid.top();
+        let crossed: Vec<&PianoNote> = self.notes.iter().filter(|note| keys.contains(&note.key) && shows(note.key)).collect();
+        let t = seen.axis.tick_at(to.x, grid.left());
+        let snapped = self.snapped(t, &seen.axis, seen.reach, &[]);
+        let at = if crossed.iter().any(|note| cuts(note, snapped)) { snapped } else { t };
+        (at, crossed.into_iter().filter(|note| cuts(note, at)).map(|note| note.id).collect())
     }
 
     /// Ends the running gesture without a commit: Escape and the other cancels restore the notes as they were.
@@ -1172,6 +1212,15 @@ impl<'a> PianoRoll<'a> {
             draw.faded(Opacity::TINT, |draw| draw.fill(&band, style.marquee));
             draw.stroke(&band, StrokeWidth::Hairline, style.marquee);
         }
+        // A held slice cuts nothing yet: its cut line runs from the pressed row to the pointer, at the time it would cut.
+        if let Some((origin, now)) = self.slicing {
+            let seen = Seen { axis: *axis, layout: *layout, reach: style.reach, zones: style.zones };
+            let x = axis.x_of(self.cut(origin, now, &seen).0, grid.left());
+            let (top, bottom) = (origin.y.min(now.y).max(grid.top()), origin.y.max(now.y).min(grid.bottom()));
+            if (grid.left()..=grid.right()).contains(&x) && top < bottom {
+                draw.stroke(&PaintShape::Path(vec![pos2(x, top), pos2(x, bottom)]), StrokeWidth::Medium, style.cursor);
+            }
+        }
         if let Some((at, key)) = self.cursor.as_ref().and_then(|cursor| cursor.value().copied())
             && cx.focus_visible()
             && time_keys(&cx.env) == TimeKeys::Cells
@@ -1210,6 +1259,11 @@ impl<'a> PianoRoll<'a> {
             if note.muted { draw.faded(style.dim, stem) } else { stem(draw) }
         }
     }
+}
+
+/// Whether a slice at `at` cuts `note` in two: a note that starts or ends there keeps its length.
+fn cuts(note: &PianoNote, at: Tick) -> bool {
+    note.start < at && at < note.start + note.len
 }
 
 /// The least length an end drag leaves a note at `start`: its grid cell, or one tick without divisions.
@@ -1288,8 +1342,10 @@ pub struct PianoRollOutput {
     pub erase: Vec<u64>,
     /// The note a mute press hit.
     pub mute: Option<u64>,
-    /// The note a slice cut, and where.
-    pub slice: Option<(u64, Tick)>,
+    /// The notes a Slice release cuts, and the one time it cuts them at: the note a click lands on, or every note of the
+    /// rows a drag spans that shows in the grid and that the time falls inside. Escape reports nothing; neither does a
+    /// release that cuts no note.
+    pub slice: Option<(Vec<u64>, Tick)>,
     /// A press on a pickable ghost.
     pub ghost: Option<u64>,
     /// An edit of a note's level.
@@ -1511,8 +1567,10 @@ impl Component for PianoRoll<'_> {
             }
             self.press_lane(cx, &seen);
         }
-        if let Some(Hold::Resize { notes, dlen, least, .. }) = cx.press_slot::<Hold>().clone() {
-            self.resizing = Some((notes, dlen, least));
+        match cx.press_slot::<Hold>().clone() {
+            Some(Hold::Resize { notes, dlen, least, .. }) => self.resizing = Some((notes, dlen, least)),
+            Some(Hold::Slice { origin, now }) => self.slicing = Some((origin, now)),
+            _ => {}
         }
         self.wheel(cx, &layout, &style);
         if self.cursor.is_some() {
