@@ -16,6 +16,7 @@ use egui::{Response, Ui};
 
 use super::blending::{BlendingInput, blending_page};
 use super::contour::{ContourAction, ContourRequest, ContourSampler};
+use super::gradient::{GradientAction, GradientPresetGroup, GradientRequest};
 use super::labels::LayerStyleWords;
 use super::list::{LayerStyleCommand, ListAction, effect_list};
 use super::page::{PageInput, effect_page, push_edit};
@@ -60,6 +61,12 @@ pub struct LayerStyleOutput {
     /// over the request as a child of the Layer Style dialog, previews from its current contour and answers with
     /// [`LayerStyleDialog::set_contour`].
     pub edit_contour: Option<ContourRequest>,
+    /// A gradient field's thumbnail was clicked (with [`LayerStyleDialog::gradient_dialog`]): the host opens its
+    /// Gradient Editor over the request as a child of the Layer Style dialog and answers with
+    /// [`LayerStyleDialog::set_gradient`] (OK), or leaves the gradient as it was (Cancel).
+    pub edit_gradient: Option<GradientRequest>,
+    /// A request for the host's gradient presets from a gradient field's gear menu or New button.
+    pub gradient_action: Option<GradientAction>,
     /// A parameter value the page shows from a default the draft lacks (a Pattern Overlay with no pattern shows the
     /// first one): the instance, the parameter's key and the value. It is not an edit:
     /// [`apply_view`](LayerStyleOutput::apply_view) writes it into the draft without an undo step.
@@ -133,6 +140,8 @@ pub struct LayerStyleDialog<'a> {
     sampler: Option<ContourSampler>,
     style_presets: Option<&'a PresetSource<'a, String>>,
     gradient_presets: &'a [(String, GradientStops)],
+    gradient_groups: &'a [GradientPresetGroup],
+    gradient_dialog: bool,
 }
 
 impl<'a> LayerStyleDialog<'a> {
@@ -152,12 +161,29 @@ impl<'a> LayerStyleDialog<'a> {
             sampler: None,
             style_presets: None,
             gradient_presets: &[],
+            gradient_groups: &[],
+            gradient_dialog: false,
         }
     }
 
     /// The gradient presets a Gradient field's select offers, by name. Without presets the field shows only the editor.
     pub fn gradient_presets(mut self, presets: &'a [(String, GradientStops)]) -> Self {
         self.gradient_presets = presets;
+        self
+    }
+
+    /// The gradient presets in folders, for the popup of a gradient field ([`gradient_dialog`](Self::gradient_dialog));
+    /// without folders the popup lists [`gradient_presets`](Self::gradient_presets) at its top level.
+    pub fn gradient_groups(mut self, groups: &'a [GradientPresetGroup]) -> Self {
+        self.gradient_groups = groups;
+        self
+    }
+
+    /// The host opens a Gradient Editor dialog for [`LayerStyleOutput::edit_gradient`]: each Gradient field shows as a
+    /// [`GradientField`](super::GradientField), a thumbnail with the arrow to the presets and the Check field that
+    /// follows it in the spec (Gradient Overlay's Reverse) beside it, instead of the preset select over the stop bar.
+    pub fn gradient_dialog(mut self, on: bool) -> Self {
+        self.gradient_dialog = on;
         self
     }
 
@@ -230,6 +256,8 @@ impl<'a> LayerStyleDialog<'a> {
             sampler,
             style_presets,
             gradient_presets,
+            gradient_groups,
+            gradient_dialog,
         } = self;
         let env = Env::of(ui);
         let words = env.words::<LayerStyleWords>();
@@ -264,6 +292,8 @@ impl<'a> LayerStyleDialog<'a> {
                     user_contours,
                     sampler,
                     gradient_presets,
+                    gradient_groups,
+                    gradient_dialog,
                     channel_names,
                     words: &words,
                     units: &units,
@@ -307,6 +337,8 @@ impl<'a> LayerStyleDialog<'a> {
             reset_to_default: extras.reset_to_default,
             contour_action: extras.contour_action,
             edit_contour: extras.edit_contour,
+            edit_gradient: extras.edit_gradient,
+            gradient_action: extras.gradient_action,
             fill_default: extras.fill_default,
             range_alert: extras.range_alert,
         }
@@ -348,6 +380,12 @@ impl<'a> LayerStyleDialog<'a> {
         Self::set_param_by_key(draft, key, StyleValue::Contour(contour))
     }
 
+    /// Answers a [`GradientRequest`] the dialog made: sets the gradient parameter its key names to `stops`. Returns
+    /// false, changing nothing, for a key that names no instance of `draft`.
+    pub fn set_gradient(draft: &mut LayerStyleDraft, key: &str, stops: GradientStops) -> bool {
+        Self::set_param_by_key(draft, key, StyleValue::Gradient(stops))
+    }
+
     fn set_param_by_key(draft: &mut LayerStyleDraft, key: &str, value: StyleValue) -> bool {
         let Some((id, field)) = key.split_once('/') else { return false };
         let Some(id) = EffectId::from_key(id).filter(|id| draft.style.effect(*id).is_some()) else { return false };
@@ -374,6 +412,8 @@ struct PageEnv<'a> {
     user_contours: &'a [Contour],
     sampler: Option<ContourSampler>,
     gradient_presets: &'a [(String, GradientStops)],
+    gradient_groups: &'a [GradientPresetGroup],
+    gradient_dialog: bool,
     channel_names: &'a [String],
     words: &'a LayerStyleWords,
     units: &'a craft_ui::runtime::env::Units,
@@ -388,6 +428,8 @@ struct Extras {
     reset_to_default: Option<EffectId>,
     contour_action: Option<ContourAction>,
     edit_contour: Option<ContourRequest>,
+    edit_gradient: Option<GradientRequest>,
+    gradient_action: Option<GradientAction>,
     fill_default: Option<(EffectId, String, StyleValue)>,
     range_alert: Option<(RangeAlert, egui::Id)>,
 }
@@ -478,6 +520,8 @@ impl Work {
                     user_contours: env.user_contours,
                     sampler: env.sampler,
                     gradient_presets: env.gradient_presets,
+                    gradient_groups: env.gradient_groups,
+                    gradient_dialog: env.gradient_dialog,
                     words,
                     units: env.units,
                 };
@@ -486,6 +530,8 @@ impl Work {
                 self.extras.pick_color = out.pick_color;
                 self.extras.contour_action = out.contour_action;
                 self.extras.edit_contour = out.edit_contour;
+                self.extras.edit_gradient = out.edit_gradient;
+                self.extras.gradient_action = out.gradient_action;
                 self.extras.make_default = out.make_default.map(|params| (instance.kind, params));
                 self.extras.reset_to_default = out.reset_to_default.then_some(id);
                 self.extras.fill_default = out.fill_default.map(|(key, value)| (id, key, value));
