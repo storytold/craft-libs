@@ -1,0 +1,427 @@
+//! One bounded worker renders on the host device and submits the final
+//! composite off the window thread.
+use crate::{
+    BufferEffects, Result, Transfers,
+    composite::Composite,
+    effects::init_resource,
+    protocol::{self, Request},
+    timing::Timing,
+    wait,
+};
+use std::io::BufReader;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
+use std::time::{Duration, Instant};
+
+type Lease = Arc<dyn Send + Sync>;
+type Wake = Arc<dyn Fn() + Send + Sync>;
+type Admission = std::result::Result<(usize, Lease), String>;
+type Times = (Instant, Instant, Instant);
+
+/// Device and queue must be the same pair used by the source and consumer.
+#[derive(Clone)]
+pub struct Host {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    timing: Option<PathBuf>,
+}
+impl Host {
+    pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
+        Self { device, queue, timing: None }
+    }
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+    pub fn with_timing(mut self, path: Option<PathBuf>) -> Self {
+        self.timing = path;
+        self
+    }
+
+    fn allocate(&self, bytes: u64, lease: Lease, frames: bool) -> Result<Arc<Images>> {
+        let buffer = || {
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("local linked image"),
+                size: bytes,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            })
+        };
+        Ok(Arc::new(init_resource(&self.device, "local linked buffers", || Images {
+            source: buffer(),
+            output: buffer(),
+            picture: frames.then(buffer),
+            lease,
+            queue: self.queue.clone(),
+        })?))
+    }
+}
+struct Images {
+    source: wgpu::Buffer,
+    output: wgpu::Buffer,
+    picture: Option<wgpu::Buffer>,
+    lease: Lease,
+    queue: wgpu::Queue,
+}
+impl Drop for Images {
+    fn drop(&mut self) {
+        // Keep the reservation through the consumer's last submit. No device
+        // or queue handle is captured by the completion callback.
+        let lease = self.lease.clone();
+        self.queue.on_submitted_work_done(move || drop(lease));
+    }
+}
+
+struct Process(Child);
+impl Drop for Process {
+    fn drop(&mut self) {
+        // A blocked evaluator must never keep the session or its GPU lease alive.
+        if !matches!(self.0.try_wait(), Ok(Some(_))) {
+            let _ = self.0.kill();
+        }
+        let _ = self.0.wait();
+    }
+}
+
+struct Job {
+    tick: i64,
+    revision: u64,
+    size: (u32, u32),
+    reuse: bool,
+    images: Arc<Images>,
+    cancelled: Arc<AtomicBool>,
+    wake: Option<Wake>,
+    complete: mpsc::SyncSender<JobResult>,
+}
+type JobResult = std::result::Result<(Instant, Instant, Transfers), String>;
+struct Pending {
+    key: (i64, u64),
+    start: Instant,
+    reply: mpsc::Receiver<JobResult>,
+}
+
+struct Session {
+    process: Option<Arc<Process>>,
+    jobs: mpsc::SyncSender<Job>,
+    extent: [u32; 2],
+    frames: bool,
+}
+/// A renderer is created, called and dropped on the same worker. Every
+/// successful render submits a complete linear, premultiplied RGBA32F frame
+/// into the supplied storage buffer on the caller's queue. No host mapping.
+pub trait Renderer {
+    fn extent(&self) -> [u32; 2];
+    /// Return the number of source image bytes uploaded by the renderer.
+    fn render(&mut self, tick: i64, revision: u64, out: &wgpu::Buffer) -> std::result::Result<u64, String>;
+}
+pub type OpenRenderer = fn(&std::path::Path, &wgpu::Adapter, &wgpu::Device, &wgpu::Queue) -> std::result::Result<Box<dyn Renderer>, String>;
+
+/// The application selects the renderer. Projects cannot specify a program.
+pub enum Source {
+    Resident { open: OpenRenderer, adapter: wgpu::Adapter, project: PathBuf },
+    Parameters(Command),
+}
+impl From<Command> for Source {
+    fn from(command: Command) -> Self {
+        Self::Parameters(command)
+    }
+}
+
+fn launch(source: Source, host: Host) -> Result<Session> {
+    let (setup, hello) = mpsc::sync_channel(1);
+    let (tx, rx) = mpsc::sync_channel::<Job>(2);
+    let process = match source {
+        Source::Resident { open, adapter, project } => {
+            std::thread::Builder::new().name("composition-renderer".into()).spawn(move || {
+                let mut renderer = match open(&project, &adapter, host.device(), host.queue()) {
+                    Ok(renderer) => renderer,
+                    Err(error) => {
+                        let _ = setup.send(Err(error));
+                        return;
+                    }
+                };
+                let extent = renderer.extent();
+                if setup.send(Ok(extent)).is_err() {
+                    return;
+                }
+                let mut timing = Timing::new(host.device(), host.queue(), host.timing.clone());
+                let mut composite = None;
+                while let Ok(job) = rx.recv() {
+                    if job.cancelled.load(Ordering::Acquire) {
+                        continue;
+                    }
+                    let result = (|| -> Result<_> {
+                        let picture = job.images.picture.as_ref().ok_or("missing resident foreground")?;
+                        let mut transfers = Transfers::default();
+                        if job.reuse {
+                            transfers.frame_cache_hits = 1;
+                        } else {
+                            transfers.renderer_upload_bytes = renderer.render(job.tick, job.revision, picture)?;
+                            transfers.renderer_gpu_frames = 1;
+                        }
+                        let rendered = Instant::now();
+                        if job.cancelled.load(Ordering::Acquire) {
+                            return Err("cancelled composition".into());
+                        }
+                        if composite.is_none() {
+                            composite = Some(Composite::new(host.device(), host.queue())?);
+                        }
+                        let stage = composite.as_ref().ok_or("missing composite")?;
+                        let (w, h) = job.size;
+                        timing.record_control(0, 0, transfers);
+                        timing.submit(|ts| stage.submit([&job.images.source, picture, &job.images.output], [w, h, extent[0], extent[1]], ts))?;
+                        Ok((rendered, Instant::now(), transfers))
+                    })()
+                    .map_err(|e| e.to_string());
+                    if job.complete(result) {
+                        break;
+                    }
+                }
+            })?;
+            None
+        }
+        Source::Parameters(mut command) => {
+            let mut process = Process(command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?);
+            let mut pipe = process.0.stdin.take().ok_or("missing evaluator input")?;
+            let mut reader = BufReader::new(process.0.stdout.take().ok_or("missing evaluator output")?);
+            let pid = process.0.id();
+            std::thread::Builder::new().name("composition-parameters".into()).spawn(move || {
+                let (extent, bytes) = match protocol::connect(&mut reader, pid) {
+                    Ok(hello) => hello,
+                    Err(error) => {
+                        let _ = setup.send(Err(error.to_string()));
+                        return;
+                    }
+                };
+                if setup.send(Ok(extent)).is_err() {
+                    return;
+                }
+                let mut received_bytes = bytes as u64;
+                let mut sent_bytes = 0u64;
+                let mut timing = Timing::new(host.device(), host.queue(), host.timing.clone());
+                let mut effects = None;
+                let mut id = 0u64;
+                while let Ok(job) = rx.recv() {
+                    if job.cancelled.load(Ordering::Acquire) {
+                        continue;
+                    }
+                    let result = (|| -> Result<_> {
+                        id = id.checked_add(1).ok_or("request counter exhausted")?;
+                        let key = Request { id, tick: job.tick, revision: job.revision };
+                        let (stack, sent, reply) = protocol::evaluate(&mut reader, &mut pipe, key)?;
+                        sent_bytes = sent_bytes.saturating_add(sent as u64);
+                        received_bytes = received_bytes.saturating_add(reply as u64);
+                        let received = Instant::now();
+                        if job.cancelled.load(Ordering::Acquire) {
+                            return Err("cancelled composition".into());
+                        }
+                        if effects.is_none() {
+                            effects = Some(BufferEffects::new(host.device(), host.queue())?);
+                        }
+                        let stage = effects.as_mut().ok_or("missing GPU stage")?;
+                        let (w, h) = job.size;
+                        timing.record_control(sent_bytes, received_bytes, Transfers::default());
+                        timing.submit(|ts| stage.apply_with_timestamps(&job.images.source, &job.images.output, w, h, &stack, ts))?;
+                        Ok((received, Instant::now(), Transfers::default()))
+                    })()
+                    .map_err(|e| e.to_string());
+                    if job.complete(result) {
+                        break;
+                    }
+                }
+            })?;
+            Some(Arc::new(process))
+        }
+    };
+    let extent = hello.recv_timeout(Duration::from_secs(15))??;
+    Ok(Session { frames: process.is_none(), process, jobs: tx, extent })
+}
+
+impl Job {
+    fn complete(self, result: JobResult) -> bool {
+        let failed = result.is_err();
+        let _ = self.complete.send(result);
+        if let Some(wake) = self.wake {
+            wake();
+        }
+        failed
+    }
+}
+
+fn capacity([w, h]: [u32; 2], limits: &wgpu::Limits) -> Result<u64> {
+    let bytes = u64::from(w).checked_mul(u64::from(h)).and_then(|n| n.checked_mul(16)).ok_or("image dimensions overflow")?;
+    if bytes == 0
+        || bytes > limits.max_buffer_size.min(limits.max_storage_buffer_binding_size)
+        || w.max(h) > limits.max_texture_dimension_2d
+        || w.max(h).div_ceil(16) > limits.max_compute_workgroups_per_dimension
+    {
+        return Err("unsupported composition dimensions".into());
+    }
+    Ok(bytes)
+}
+
+/// One ordered export lane or one latest-picture monitor. A lane can have
+/// only one pending frame. Reusing the buffers relies on the same queue.
+pub struct Client {
+    _process: Option<Arc<Process>>,
+    jobs: mpsc::SyncSender<Job>,
+    images: Arc<Images>,
+    cancelled: Arc<AtomicBool>,
+    extent: [u32; 2],
+    export: bool,
+    pending: Option<Pending>,
+    wake: Option<Wake>,
+    budget: Duration,
+    cached: Option<(i64, u64)>,
+    transfers: Transfers,
+    last: Transfers,
+}
+impl Client {
+    pub fn connect(host: Host, command: impl Into<Source>, admit: impl FnOnce((u64, u64), bool, bool) -> Admission) -> Result<Self> {
+        Self::start(host, command, false, false, admit)?.pop().ok_or_else(|| "missing preview lane".into())
+    }
+    pub fn connect_export(
+        host: Host,
+        command: impl Into<Source>,
+        double: bool,
+        admit: impl FnOnce((u64, u64), bool, bool) -> Admission,
+    ) -> Result<Vec<Self>> {
+        Self::start(host, command, true, double, admit)
+    }
+    fn start(
+        host: Host,
+        command: impl Into<Source>,
+        export: bool,
+        double: bool,
+        admit: impl FnOnce((u64, u64), bool, bool) -> Admission,
+    ) -> Result<Vec<Self>> {
+        let Session { process, jobs, extent, frames } = launch(command.into(), host.clone())?;
+        let bytes = capacity(extent, &host.device.limits())?;
+        // Admission charges two equal shares per lane. A finished foreground
+        // needs a third full-size buffer, retained only for this lane.
+        let share = if frames { bytes.checked_add(bytes / 2).ok_or("image budget overflow")? } else { bytes };
+        let (lanes, lease) = admit((bytes, share), export, double)?;
+        if lanes == 0 || lanes > 1 + usize::from(double) {
+            return Err("invalid resource admission".into());
+        }
+        let mut result = Vec::new();
+        for _ in 0..lanes {
+            result.push(Self {
+                _process: process.clone(),
+                jobs: jobs.clone(),
+                images: host.allocate(bytes, lease.clone(), frames)?,
+                cached: None,
+                transfers: Transfers::default(),
+                last: Transfers::default(),
+                cancelled: Arc::new(AtomicBool::new(false)),
+                extent,
+                export,
+                pending: None,
+                wake: None,
+                budget: wait::FRAME * lanes as u32,
+            });
+        }
+        Ok(result)
+    }
+    pub fn receives_frames(&self) -> bool {
+        self.images.picture.is_some()
+    }
+    pub fn transfers(&self) -> Transfers {
+        self.transfers
+    }
+    pub fn last_transfers(&self) -> Transfers {
+        self.last
+    }
+
+    fn record(&mut self, key: (i64, u64), transfers: Transfers) {
+        self.last = transfers;
+        self.transfers.add(transfers);
+        if self.receives_frames() {
+            self.cached = Some(key);
+        }
+    }
+    pub fn on_preview_ready(&mut self, notify: impl Fn() + Send + Sync + 'static) {
+        if !self.export {
+            self.wake = Some(Arc::new(notify));
+        }
+    }
+
+    /// The callback must submit its writes before returning. Do not retain
+    /// either buffer for future submissions outside its callback.
+    pub fn begin(&mut self, tick: i64, revision: u64, write: impl FnOnce(&wgpu::Buffer) -> Option<(u32, u32)>) -> Result<(u32, u32)> {
+        if self.pending.is_some() || self.cancelled.load(Ordering::Acquire) {
+            return Err("busy or retired lane".into());
+        }
+        let (w, h) = write(&self.images.source).ok_or("missing composition source")?;
+        let [cw, ch] = self.extent;
+        if w == 0
+            || h == 0
+            || w > cw
+            || h > ch
+            || (self.export && [w, h] != self.extent)
+            || (u64::from(w) * u64::from(ch)).abs_diff(u64::from(h) * u64::from(cw)) > u64::from(cw.max(ch))
+        {
+            return Err("linked composition dimensions do not match sequence".into());
+        }
+        let (complete, reply) = mpsc::sync_channel(1);
+        let start = Instant::now();
+        self.jobs
+            .try_send(Job {
+                tick,
+                revision,
+                size: (w, h),
+                reuse: self.cached == Some((tick, revision)),
+                images: self.images.clone(),
+                cancelled: self.cancelled.clone(),
+                wake: self.wake.clone(),
+                complete,
+            })
+            .map_err(|_| "composition evaluator unavailable")?;
+        self.pending = Some(Pending { start, reply, key: (tick, revision) });
+        Ok((w, h))
+    }
+
+    /// No fence wait. The consuming pass follows the submitted compute work
+    /// in queue order. Times measure evaluation and CPU submission only.
+    pub fn poll_timed(&mut self, read: impl FnOnce(&wgpu::Buffer), ready: impl FnOnce(Times)) -> Result<bool> {
+        let p = self.pending.as_ref().ok_or("no pending frame")?;
+        let Some(reply) = wait::poll(&p.reply, p.start.elapsed(), self.budget)? else {
+            return Ok(false);
+        };
+        let (received, submitted, transfers) = reply?;
+        ready((p.start, received, submitted));
+        read(&self.images.output);
+        self.record(p.key, transfers);
+        self.pending = None;
+        Ok(true)
+    }
+
+    pub fn finish_cancellable(&mut self, cancelled: impl Fn() -> bool, read: impl FnOnce(&wgpu::Buffer)) -> Result<(Duration, Duration)> {
+        let p = self.pending.take().ok_or("no pending export")?;
+        let result = wait::receive(&p.reply, p.start, self.budget, &cancelled).and_then(|value| Ok(value?));
+        match result {
+            Ok((received, submitted, transfers)) if !cancelled() => {
+                self.record(p.key, transfers);
+                read(&self.images.output);
+                Ok((received.duration_since(p.start), submitted.duration_since(received)))
+            }
+            other => {
+                self.cancelled.store(true, Ordering::Release);
+                Err(other.err().unwrap_or_else(|| "linked frame cancelled".into()))
+            }
+        }
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+}
