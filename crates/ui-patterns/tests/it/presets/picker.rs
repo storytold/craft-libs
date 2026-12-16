@@ -361,3 +361,29 @@ fn edit_face_exposes_a_keyboard_reachable_edit_button() {
     assert_eq!(edits.get(), 3, "a click on the edit button requests the editor");
     assert!(!opened.get(), "a click on the edit button does not open the presets popover");
 }
+
+/// Escape in the popover's search field does not stop at clearing the text: one Escape closes the picker, and the next
+/// opening starts with an empty search.
+#[trial]
+fn escape_in_the_search_field_closes_the_popover_and_the_next_opening_has_no_search() {
+    let rows = PresetSource::new((), PresetFns::new(|_, _| (100..110).map(|key| PresetRow::item(key, format!("Preset {key}"), 0)).collect()));
+    let host = Rc::new(RefCell::new((Some(100u32), PresetState::<u32>::new())));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        let (value, state) = &mut *host;
+        let _ = PresetPicker::new("Preset", Bind::bound(value), &rows, Bind::bound(state)).view(PresetView::List).toolbar(true).show(ui);
+    });
+    fixture.room(Vec2::new(1200.0, 800.0)).settle();
+    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the field shows");
+    fixture.click(&field);
+    fixture.idle(3);
+    fixture.type_text("Preset 10");
+    fixture.idle(3);
+    assert_eq!(host.borrow().1.filter, "Preset 10", "the search field has the typed text");
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.idle(3);
+    assert!(fixture.by_role(Role::DIALOG).is_empty(), "one Escape closes the popover");
+    assert_eq!(host.borrow().1.filter, "", "and the search is empty for the next opening");
+    assert_eq!(host.borrow().0, Some(100), "the value stays");
+}

@@ -140,7 +140,8 @@ impl<K: Value> Outcome for PresetPickerOutput<K> {
 /// - **Popover.** A `Popover` container: it hangs from the field, as tall as its presets up to a dropdown's share of
 ///   the window (a select's list), or from a point with [`open_at`](Self::open_at), and with
 ///   [`resizable`](Self::resizable) its edge grips resize it and the size is saved. It opens with the focus
-///   in the toolbar's search field, so typing filters the presets; without one, on its first stop.
+///   in the toolbar's search field, so typing filters the presets; without one, on its first stop. Escape in the
+///   search field closes the popover too, text or not, and the next opening starts with an empty search.
 ///
 /// ```ignore
 /// let out = PresetPicker::new("Contour", Bind::bound(&mut shape), &rows, Bind::bound(&mut state)).field(PickerField::ThumbnailAndName).show(ui);
@@ -516,7 +517,8 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                     .thumb_range(thumb_range)
                     .columns(columns)
                     .actions(action_labels.clone())
-                    .search_first();
+                    .search_first()
+                    .search_passes_escape();
                 if let Some(options) = footer.as_ref() {
                     browser = browser.footer(options.clone());
                 }
@@ -565,6 +567,15 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                 Some(out)
             });
             let closed_as = popup.output.closed;
+            // Escape closes the popover with the search kept by the field; the next opening starts with an empty search.
+            if closed_as == Some(CloseReason::Escape)
+                && let Some(Mixed::Same(mut held)) = state.reborrow().read(cx)
+                && !held.filter.is_empty()
+            {
+                let before = held.clone();
+                held.filter.clear();
+                let _ = state.reborrow().write(cx, &EditEvent::set(Mixed::Same(before), held, Arc::clone(&name), None));
+            }
             let open_after = popup.output.open;
             // The dropdown is as tall as it is less the room its presets' view had to spare around the row it keeps
             // (the one being renamed, else the lead): where its fixed parts leave the presets less than that row, the
