@@ -54,6 +54,8 @@ pub(crate) struct SaveRequest {
     /// When neither rule keeps the whole name, the picked-type hint allows the longest offered
     /// literal suffix to be hidden if it has no ASCII uppercase letters. A nonempty suffix with
     /// no ASCII uppercase letters can also be hidden if the stem has no extension of its own.
+    /// Unless the dialog keeps the extension, [`options`] sends it with a trailing space so
+    /// GTK's save entry does not complete it from the folder's files.
     pub name: Option<String>,
     /// The folder the dialog opens in.
     pub folder: Option<PathBuf>,
@@ -63,6 +65,9 @@ pub(crate) struct SaveRequest {
     pub current: Option<usize>,
     /// The suffix removed from the shown name, when the recipient settles the picked type.
     omitted_suffix: Option<String>,
+    /// The dialog keeps the extension: it is asked for the exact name, which the document portal
+    /// grants, so [`options`] does not add the completion guard space.
+    keeps_extension: bool,
 }
 
 impl SaveRequest {
@@ -109,12 +114,17 @@ impl SaveRequest {
             filters: dialog.filters.clone(),
             current: current.filter(|_| !dialog.filters.is_empty()),
             omitted_suffix: stripped.map(|(_, suffix)| suffix),
+            keeps_extension: hint.keeps_extension,
         }
     }
 
     /// Records the portal's raw answer and the chosen name when a suffix was hidden and
     /// the submitted basename still matches the name shown.
     fn answer(&self, saved: Saved) -> SaveOutcome {
+        // The completion guard space [`options`] adds may come back from a backend that keeps
+        // trailing whitespace (GTK strips it): `003.2 ` is the stem `003.2`, not an extension
+        // `2 `, and `poster .png` is `poster.png`. Trim it before comparing with the shown name.
+        let saved = Saved { path: if self.keeps_extension { saved.path } else { without_trailing_space(&saved.path) }, filter: saved.filter };
         let filter = saved.filter.as_deref().and_then(|label| {
             let mut matches = self.filters.iter().enumerate().filter(|(_, filter)| filter.name == label);
             let (index, _) = matches.next()?;
@@ -172,6 +182,29 @@ fn with_untouched_suffix(answered: &Path, original: &str, chosen: &[String]) -> 
     path.push(".");
     path.push(own.as_deref().unwrap_or(original));
     PathBuf::from(path)
+}
+
+/// `path` with trailing whitespace trimmed from the whole file name, and from the stem before its
+/// extension. The portal's Save dialog starts on a name that ends in a space (see [`options`]);
+/// GTK strips it from the file it saves, and a backend that keeps it (`poster `, `003.2 `) or
+/// appends the type's extension after it (`poster .png`) gets it trimmed here too. The whole name
+/// goes first: `003.2 ` is the stem `003.2` with a space, not an extension `2 `.
+fn without_trailing_space(path: &Path) -> PathBuf {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return path.to_path_buf() };
+    let trimmed = name.trim_end();
+    if trimmed.is_empty() {
+        return path.to_path_buf();
+    }
+    let path = path.with_file_name(trimmed);
+    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { return path };
+    let trimmed = stem.trim_end();
+    if trimmed.is_empty() {
+        return path;
+    }
+    match path.extension().and_then(|e| e.to_str()) {
+        Some(ext) => path.with_file_name(format!("{trimmed}.{ext}")),
+        None => path.with_file_name(trimmed),
+    }
 }
 
 /// What the user chose: the path, as typed, and the label of the file type picked.
@@ -383,7 +416,15 @@ fn wire(filter: &Filter) -> (String, Vec<(u32, String)>) {
 fn options<'a>(req: &'a SaveRequest, token: &'a str) -> HashMap<&'static str, Value<'a>> {
     let mut o: HashMap<&'static str, Value<'a>> = HashMap::from([("handle_token", Value::from(token)), ("modal", Value::from(true))]);
     if let Some(name) = &req.name {
-        o.insert("current_name", Value::from(name.as_str()));
+        // GTK's save entry completes the name from the folder as it loads (`finished_loading_cb`
+        // inserts the common prefix of the files matching the text), also in Save mode: opened on
+        // the stem `poster` with `poster.png` in the folder, the entry became `poster.png`, and the
+        // extension shown stayed the opened file's whatever type was picked. A trailing space
+        // matches no file, so nothing is inserted; a backend that hands it back gets it trimmed in
+        // [`SaveRequest::answer`]. A dialog that keeps the extension is asked for the exact name,
+        // which the document portal grants.
+        let shown = if req.keeps_extension { name.clone() } else { format!("{name} ") };
+        o.insert("current_name", Value::from(shown));
     }
     if let Some(folder) = &req.folder {
         // A byte string with its terminating NUL, as the portal specifies.

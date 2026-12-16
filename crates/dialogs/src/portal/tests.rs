@@ -111,6 +111,47 @@ fn a_save_dialog_shows_the_stem_unless_it_keeps_the_extension() {
     assert_eq!(SaveRequest::new(&dialog, out_of_range, String::new()).current, Some(1));
 }
 
+/// The save name sent to the portal ends in a space so GTK's completion, which runs when the
+/// folder loads, finds no file to extend the stem with; a dialog that keeps the extension is
+/// asked for the exact name the document portal grants.
+#[trial]
+fn the_portal_save_name_ends_in_a_space_unless_it_keeps_the_extension() {
+    let mut dialog = FileDialog::save();
+    dialog.filters = vec![Filter::new("PNG", &["png"]), Filter::new("SVG", &["svg"])];
+    dialog.file_name = Some("poster.png".into());
+    let hint = SaveHint { picked_type: true, ..SaveHint::default() };
+    let stem = SaveRequest::new(&dialog, hint, String::new());
+    assert_eq!((stem.name.as_deref(), stem.keeps_extension), (Some("poster"), false));
+    assert_eq!(options(&stem, "token").get("current_name"), Some(&Value::from("poster ")));
+    let kept = SaveRequest::new(&dialog, SaveHint { keeps_extension: true, ..hint }, String::new());
+    assert_eq!((kept.name.as_deref(), kept.keeps_extension), (Some("poster.png"), true));
+    assert_eq!(options(&kept, "token").get("current_name"), Some(&Value::from("poster.png")));
+}
+
+/// A backend that hands the guard space back, or appends the picked extension after it, gets
+/// trimmed before the name is compared and settled; a dotted stem is a stem, not an extension.
+#[trial]
+fn a_returned_guard_space_is_trimmed_before_the_name_is_settled() {
+    let mut dialog = FileDialog::save();
+    dialog.filters = vec![Filter::new("PNG", &["png"]), Filter::new("JPEG", &["jpg"])];
+    let hint = SaveHint { picked_type: true, ..SaveHint::default() };
+    let folder = Path::new("/run/user/1000/doc/a1b2c3d4");
+    for (suggested, returned, chosen, saved, settled) in [
+        ("poster.png", "poster ", 1, "poster", Some("poster.jpg")),
+        ("003.2.png", "003.2 ", 1, "003.2", Some("003.2.jpg")),
+        ("poster.png", "poster .png", 0, "poster.png", None),
+    ] {
+        dialog.file_name = Some(suggested.into());
+        let request = SaveRequest::new(&dialog, hint, String::new());
+        let uri = format!("file://{}", folder.join(returned).to_string_lossy().replace(' ', "%20"));
+        let SaveOutcome::Saved(DialogAnswer { answer, settled_portal_path }) = request.answer(portal_reply(&uri, dialog.filters.get(chosen))) else {
+            panic!("the portal saved {suggested} as {returned}");
+        };
+        assert_eq!(answer, Answer::Saved { path: folder.join(saved), filter: Some(chosen) }, "{suggested} as {returned}");
+        assert_eq!(settled_portal_path, settled.map(|name| folder.join(name)), "{suggested} as {returned}");
+    }
+}
+
 #[trial]
 fn the_name_box_omits_an_offered_suffix_after_a_dotted_stem() {
     let mut dialog = FileDialog::save();
