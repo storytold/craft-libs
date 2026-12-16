@@ -1190,6 +1190,7 @@ impl StackDialog for ColorPickerDialog {
         let held_now = std::cell::Cell::new(false);
         let mut clicked = None;
         let mut restored = false;
+        let mut cmyk_field_edited = false;
         let mut sample_processed = false;
         let dialog = Dialog::new(title.clone());
         let picker_dialog = match placement {
@@ -1267,6 +1268,7 @@ impl StackDialog for ColorPickerDialog {
                 picker = picker.compare_none(*no_current);
                 let output = picker.show(ui);
                 restored = output.restored;
+                cmyk_field_edited |= output.cmyk_field_edited;
                 if let Some(gesture) = output.screen_pick {
                     *pending_screen = Some(gesture);
                 }
@@ -1277,10 +1279,8 @@ impl StackDialog for ColorPickerDialog {
             });
         let after = held.same().copied();
         let constrained = after.and_then(|picked| self.constrain_color(picked));
+        self.cmyk_edited |= cmyk_field_edited;
         if after.is_none() || constrained.is_some() {
-            if constrained != self.current && constrained.is_some_and(|picked| picked.model.as_ref().is_some_and(|model| model.model == "cmyk")) {
-                self.cmyk_edited = true;
-            }
             // A swatch click names the swatch; any other change to the colour leaves it picked from no swatch.
             if clicked.is_some() {
                 self.picked_swatch = clicked;

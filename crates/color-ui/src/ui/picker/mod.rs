@@ -146,6 +146,9 @@ pub struct ColorPickerOutput {
     pub held: Option<HeldInput>,
     /// The compare block's current half was activated this pass.
     pub restored: bool,
+    /// A CMYK channel field produced a value edit this pass. This records field provenance even when a later
+    /// constraint (such as Only Web Colors) changes the resulting colour model.
+    pub cmyk_field_edited: bool,
 }
 
 impl Outcome for ColorPickerOutput {
@@ -242,6 +245,7 @@ struct Collected {
     /// Colours the compare swatch and the warning chips set.
     clicks: Vec<PickedColor>,
     restored: bool,
+    cmyk_field_edited: bool,
     screen_pick: Option<ScreenPickGesture>,
     model_pick: Option<&'static str>,
     /// The mode the "Field shows" group picked.
@@ -617,8 +621,8 @@ impl<'a> ColorPicker<'a> {
             stack = stack.automation_key(key);
         }
         let shown = stack.show(ui, |ui, body| run.show(ui, body));
-        let (events, screen_pick, choose, held, restored) = shown.inner.unwrap_or_default();
-        ColorPickerOutput { response: shown.output, events, screen_pick, choose, held, restored }
+        let (events, screen_pick, choose, held, restored, cmyk_field_edited) = shown.inner.unwrap_or_default();
+        ColorPickerOutput { response: shown.output, events, screen_pick, choose, held, restored, cmyk_field_edited }
     }
 }
 
@@ -679,7 +683,11 @@ impl<'a> Run<'_, 'a> {
         }
     }
 
-    fn show(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>) -> (EditEvents<PickedColor>, Option<ScreenPickGesture>, bool, Option<HeldInput>, bool) {
+    fn show(
+        &mut self,
+        ui: &mut Ui,
+        body: &mut BodyCx<'_>,
+    ) -> (EditEvents<PickedColor>, Option<ScreenPickGesture>, bool, Option<HeldInput>, bool, bool) {
         let memo = body.memory::<Memo>().clone();
         let held_mode = self.mode.as_ref().and_then(|held| held.read(&mut *body)).and_then(|held| held.same().copied());
         let mut mode = held_mode.unwrap_or(memo.mode);
@@ -809,7 +817,7 @@ impl<'a> Run<'_, 'a> {
                 None => body.memory::<Memo>().model = Some(next),
             }
         }
-        (std::mem::take(&mut self.events), got.screen_pick, got.choose, got.held, got.restored)
+        (std::mem::take(&mut self.events), got.screen_pick, got.choose, got.held, got.restored, got.cmyk_field_edited)
     }
 
     /// Lands `event`, an edit of the colour: a gesture's end takes the colour it began from, the binding takes the

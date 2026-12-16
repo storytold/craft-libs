@@ -1,6 +1,6 @@
 //! The Full layout of `ColorPicker`: the Color Picker dialog's fixed arrangement.
 
-use craft_behavior::{ColumnWidth, Mixed, NavShape};
+use craft_behavior::{ColumnWidth, EditEvent, Mixed, NavShape};
 use craft_theme::{ColorModel, HsbModel, LabModel, RgbModel};
 use craft_ui::choice::{Checkbox, Radio, RadioGroup};
 use craft_ui::contract::{Bind, FieldLayout, FooterSlot, Gap, GlyphLabel, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
@@ -211,6 +211,14 @@ impl<'a> Body<'a> {
                     Text::new(Label::from(unit.clone())).shade(Shade::Muted).show(ui);
                 }
                 if let Some((edit, held)) = edit.inner {
+                    if model.id() == "cmyk"
+                        && edit
+                            .events
+                            .iter()
+                            .any(|event| matches!(event, EditEvent::Update { .. } | EditEvent::Commit { .. } | EditEvent::Set { .. }))
+                    {
+                        got.cmyk_field_edited = true;
+                    }
                     if let Some(mut alert) = held {
                         // The reference names the range without the unit: "between 0 and 360", "between 0 and 100".
                         alert.unit = None;
