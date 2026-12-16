@@ -39,6 +39,13 @@ is not decided here. There is no writer, layer-effect evaluator or native text l
   evidence and explicit partial-scan diagnostics.
 - `Xcf::paths` and `records::paths` expose bounded legacy/vector/standalone source
   path geometry, not native paint or shape policy.
+  In version 18 and later, a zero terminator protects the complete pointer
+  table from tile reads. Without it, both pixel readers reserve the initial
+  slots whose targets are distinct and inside the file beyond the scanned
+  slots. A distinct forward offset can therefore displace ambiguous pixel
+  data. The first invalid or repeated target ends that protection, preserving
+  a tile that repeats an earlier pointer. The metadata scan still reports
+  an incomplete table.
 - Text-related layer parasites remain available as original bytes through
   `Xcf::layer_properties` and `records::parasites`. Typed interpretation
   is deferred until a separately reviewed clean-room record establishes the

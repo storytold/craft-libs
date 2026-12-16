@@ -575,7 +575,9 @@ impl<'a> Xcf<'a> {
             return Ok(None);
         }
         let mut frames = crate::tile_framing::read(self.c.b, head.header.clone(), head.level, pointer_bytes, count, keep_going)?;
-        let image_header = 0..self.c.pos;
+        // A missing path-table zero leaves the general cursor at the channel
+        // boundary. Tiles must still stay out of the recovered path slots.
+        let image_header = 0..self.path_sources.map_or(self.c.pos, |table| table.tile_start);
         frames.exclude_owner(&image_header)?;
         for span in excluded {
             frames.exclude_owner(span)?;
