@@ -978,6 +978,24 @@ fn a_gamut_chip_pick_undoes_to_the_hosts_native_color() {
     assert_eq!(last_before(&edits), picked, "the chip's pick undoes to the host's color and model");
 }
 
+/// The RGB Spectrum ramp picks the full-strength hue on its middle row, as the reference application shows it; only
+/// the CMYK Spectrum maps it into the CMYK gamut (photocraft#24952).
+#[trial]
+fn the_rgb_spectrum_ramp_is_not_clipped_to_the_cmyk_gamut() {
+    let pick = |ramp: ColorPanelRamp| {
+        let mut rig = PanelRig::with_state(ColorPanelState { mode: ColorPanelMode::RgbSliders, ramp, ..Default::default() }, COLOR_ROOM, true, false);
+        let bar = rig.fixture.by_label("Color Ramp").expect("the ramp").rect;
+        // A blue on the middle row, well inside the bar and clear of the end boxes.
+        rig.fixture.click_at(egui::pos2(bar.left() + bar.width() * 0.6, bar.center().y)).settle();
+        rig.edits.borrow().iter().rev().find_map(|(_, e)| e.value().map(|v| v.color)).expect("a picked colour")
+    };
+    let (rgb, cmyk) = (pick(ColorPanelRamp::RgbSpectrum), pick(ColorPanelRamp::CmykSpectrum));
+    let (high, low) = (rgb.r.max(rgb.g).max(rgb.b), rgb.r.min(rgb.g).min(rgb.b));
+    assert!(high > 0.95 && low < 0.05, "the RGB Spectrum picks a full-strength hue: {rgb:?}");
+    assert!(rgb.b > rgb.r, "the pick is a blue: {rgb:?}");
+    assert!((cmyk.r - rgb.r).abs() + (cmyk.g - rgb.g).abs() + (cmyk.b - rgb.b).abs() > 0.1, "the CMYK Spectrum stays in the CMYK gamut: {cmyk:?}");
+}
+
 /// The rect of the FillStroke spectrum in Web Color for a foreground of `color`.
 fn spectrum_rect(color: Srgba) -> egui::Rect {
     let mut fixture = Fixture::new(move |ui| {
