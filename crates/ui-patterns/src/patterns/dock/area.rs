@@ -19,7 +19,7 @@ use crate::docking::{
     PanelSpecs, PanelTitle, Placing, SourceKind, SpecSource, SplitArea, Titles, WindowColumn, actions, dock_states, fit_widths, frame, move_actions,
     stacked_height,
 };
-use crate::layout_components::Stack;
+use crate::layout_components::{Row, Stack};
 use crate::menu::{GroupItem, MenuWords, PanelMenu, PanelRow};
 use crate::primitives::HostStyle;
 use crate::runtime::Shift;
@@ -2041,8 +2041,16 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 let panel = &members[at];
                 (host.header_place(members, at), host.menu_key(panel), host.menu_rows_key(panel), host.panel_key(panel))
             };
+            // The shown panel's header tools are an instance of its command scope, as its body is: a tool that takes key
+            // focus keeps the panel's bindings, and the panel's commands reach the tools.
+            let scope = scene.spec(&members[at]).command_scope;
             let mut group = DockGroup::new(anchor.clone(), titles.clone(), PanelKey::of(&members[at]))
-                .extra(move |ui, body| panels.borrow_mut().group_header(members, at, ui, body))
+                .extra(move |ui, body| match scope {
+                    Some(scope) => {
+                        Row::new().gap(Gap::Item).command_scope(scope).show(ui, |ui, inner| panels.borrow_mut().group_header(members, at, ui, inner));
+                    }
+                    None => panels.borrow_mut().group_header(members, at, ui, body),
+                })
                 .header_place(place)
                 .menu_key(menu_key)
                 .menu_rows_key(menu_rows_key)

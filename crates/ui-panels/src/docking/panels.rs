@@ -127,7 +127,9 @@ pub trait DockPanels<P> {
 
     /// Shows the host's controls in the header of the group holding `panels`, whose tab `active` is selected,
     /// before its tab strip for [`HeaderPlace::Start`] and after it for [`HeaderPlace::End`] (`header_place`); the
-    /// default shows none. It does not run for a group whose `group_view` took it.
+    /// default shows none. It does not run for a group whose `group_view` took it. Where the shown panel's spec names a
+    /// command scope, the controls are an instance of it, as its body is: the scope's bindings match while one of them
+    /// has key focus, and the commands they fire reach `cx` (`take_command`), not the body's instance.
     fn group_header(&mut self, _panels: &[P], _active: usize, _ui: &mut Ui, _cx: &mut BodyCx<'_>) {}
 
     /// The script name the host gives the access node of `source` (a tab, a group bar, a grip, a divider); the default
