@@ -14,8 +14,8 @@ use craft_theme::Srgba;
 use craft_ui::buttons::{IconButton, ToggleButton};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{
-    clicked, Bind, BodyCx, CanvasGesture, CommandSet as _, Commands as _, Entry, FieldLayout, LabelKind, NoValue, Outcome, Pattern, Props,
-    Remember as _, Sampler as _, Show as _, ShowContainer as _, SideLabel,
+    Bind, BodyCx, CanvasGesture, CommandSet as _, Commands as _, Entry, FieldLayout, LabelKind, NoValue, Outcome, Pattern, Props, Remember as _,
+    Sampler as _, Show as _, ShowContainer as _, SideLabel, clicked,
 };
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
@@ -55,11 +55,7 @@ fn smoothed(outputs: &[f32]) -> Vec<f32> {
 /// The curves the editor overlays on the shown channel: every channel's on a composite
 /// (Photoshop), none on a single channel or an isolated one.
 pub(super) fn overlays_for<'a>(channels: &ToneChannels, shown: usize, curves: &'a [Curve]) -> &'a [Curve] {
-    if channels.is_composite(shown) && !channels.is_isolated() {
-        curves
-    } else {
-        &[]
-    }
+    if channels.is_composite(shown) && !channels.is_isolated() { curves } else { &[] }
 }
 
 /// The modifier words of `mods` in the platform's notation (`⌘`, `Ctrl`, `Shift`).
