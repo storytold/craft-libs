@@ -3,7 +3,7 @@
 use super::hammer;
 use crate::fbx::{
     BINARY_MAGIC, Document, Prop, Record, SceneOptions, is_binary, mesh_bytes, read, read_document, read_document_impl, read_document_strict,
-    value_bytes, write_binary,
+    value_bytes, write_binary as write_scene_binary,
 };
 use crate::{
     AlphaMode, Corner, Error, IDENTITY, Image, Limits, Material, Mesh, NONE, Node, Part, Scene, TextureRef, mat_mul, no_external, transform_point,
@@ -147,7 +147,7 @@ fn polygon_export_scene() -> Scene {
 fn binary_export_reopens_polygons_with_placed_normals_materials_and_uv_seams() {
     let source = polygon_export_scene();
     let limits = Limits::default();
-    let bytes = write_binary(&source, &limits).unwrap();
+    let bytes = write_scene_binary(&source, &limits).unwrap();
     let document = read_document_strict(&bytes, &limits).unwrap();
     assert_eq!(document.axes_to_y_up(), IDENTITY);
     assert_eq!(document.unit_scale(), Some(100.0));
@@ -188,18 +188,18 @@ fn binary_export_checks_geometry_and_limits_before_success() {
         Limits { max_materials: 1, ..limits.clone() },
         Limits { max_data_bytes: 1024, ..limits.clone() },
     ] {
-        assert!(matches!(write_binary(&scene, &small), Err(Error::TooLarge(_))));
+        assert!(matches!(write_scene_binary(&scene, &small), Err(Error::TooLarge(_))));
     }
     scene.meshes[0].positions[0][0] = f64::NAN;
-    assert!(matches!(write_binary(&scene, &limits), Err(Error::Malformed(_))));
-    assert!(matches!(write_binary(&Scene::default(), &limits), Err(Error::Malformed(_))));
+    assert!(matches!(write_scene_binary(&scene, &limits), Err(Error::Malformed(_))));
+    assert!(matches!(write_scene_binary(&Scene::default(), &limits), Err(Error::Malformed(_))));
 }
 
 #[test]
 fn scene_omits_a_secondary_uv_set_with_incompatible_indices() {
     let source = polygon_export_scene();
     let limits = Limits::default();
-    let bytes = write_binary(&source, &limits).unwrap();
+    let bytes = write_scene_binary(&source, &limits).unwrap();
     let mut document = read_document_strict(&bytes, &limits).unwrap();
     let objects = document.records.iter_mut().find(|r| r.name == "Objects").unwrap();
     let geometry = objects.children.iter_mut().find(|r| r.name == "Geometry").unwrap();
@@ -226,7 +226,7 @@ fn binary_export_reopens_named_diffuse_normal_and_emissive_images() {
     material.emissive_texture = Some(TextureRef { image: 2, uv_set: 1, ..TextureRef::default() });
     material.emissive = [1.0; 3];
     let limits = Limits::default();
-    let bytes = write_binary(&source, &limits).unwrap();
+    let bytes = write_scene_binary(&source, &limits).unwrap();
     let doc = read_document_strict(&bytes, &limits).unwrap();
 
     let restored = doc.scene(&limits, &mut image_for).unwrap();
@@ -242,9 +242,9 @@ fn binary_export_reopens_named_diffuse_normal_and_emissive_images() {
     assert!(diffuse.iter().find(|m| m.name == "Trim").unwrap().image.is_none());
 
     source.images[0].uri = Some("../outside.png".into());
-    assert!(matches!(write_binary(&source, &limits), Err(Error::Malformed(_))));
+    assert!(matches!(write_scene_binary(&source, &limits), Err(Error::Malformed(_))));
     source.images[0].uri = None;
-    assert!(matches!(write_binary(&source, &limits), Err(Error::Unsupported(_))));
+    assert!(matches!(write_scene_binary(&source, &limits), Err(Error::Unsupported(_))));
 }
 
 fn within(bytes: &[u8], max_data_bytes: usize) -> crate::Result<Scene> {
