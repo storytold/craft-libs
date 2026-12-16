@@ -456,10 +456,6 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// nothing.
     #[prop]
     row_menu: PresetRowMenu,
-    /// A secondary click that lands on no row opens no row menu, even while a preset is selected. Off by default: the
-    /// menu then acts on the selection's lead.
-    #[prop]
-    row_menu_needs_row: bool,
     /// Accepts an exactly empty inline name for preset items. Off by default; groups and whitespace-only input
     /// still keep their old names. The host remains responsible for identity uniqueness and a meaningful
     /// accessible name on rows whose visible label is empty. `PresetLibrary` refuses an empty name
@@ -475,6 +471,10 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// default.
     #[prop]
     label_double_click_rename: bool,
+    /// A secondary click that lands on no row opens no row menu, even while a preset is selected. Off by default: the
+    /// menu then acts on the selection's lead.
+    #[prop]
+    row_menu_needs_row: bool,
     /// The host's rows of the row menu for a target, after the standard ones (or alone with `PresetRowMenu::Host`).
     /// Items, separators and headings show only when one of the rows is an item; with `PresetRowMenu::Host`, a
     /// target with none opens no menu.
@@ -549,6 +549,12 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// List view: a leading toggle column that shows each row's `PresetRow::mark` and reports `PresetEvent::Mark`.
     #[prop]
     mark: Option<PresetMark>,
+    /// The list view's rows flow into columns of cells `aspect` times as wide as a row is high, a tight token gap
+    /// apart, once the list is as wide as two of them: they keep that width and fill a column as tall as the list shows
+    /// before the next one to the right (`List::flow_columns`). A list with groups, and a narrower one, keeps one
+    /// column across its width.
+    #[prop(quantity = "aspect ratio: a cell's width over the row height")]
+    list_columns: Option<f32>,
 }
 
 impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'a, K> {
@@ -578,10 +584,10 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             tools_at_start: false,
             band: None,
             row_menu: PresetRowMenu::Standard,
-            row_menu_needs_row: false,
             allow_empty_inline_rename: false,
             delete_keys: true,
             label_double_click_rename: false,
+            row_menu_needs_row: false,
             row_items: None,
             drags: false,
             group_heads: GroupHeads::Titled,
@@ -604,6 +610,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             empty: None,
             no_match: None,
             mark: None,
+            list_columns: None,
         }
     }
 
@@ -976,10 +983,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             tools_at_start,
             mut band,
             row_menu,
-            row_menu_needs_row,
             allow_empty_inline_rename,
             delete_keys,
             label_double_click_rename,
+            row_menu_needs_row,
             row_items,
             drags,
             group_heads,
@@ -1002,6 +1009,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             empty: empty_text,
             no_match,
             mark,
+            list_columns,
         } = self;
 
         let env = Env::of(ui);
@@ -1138,16 +1146,17 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 list_style,
                 card_mark,
                 columns,
+                list_columns,
                 max_rows,
                 min_rows,
                 reorder,
                 drop_zone,
                 actions: &actions,
                 row_menu,
-                row_menu_needs_row,
                 allow_empty_inline_rename,
                 delete_keys,
                 label_double_click_rename,
+                row_menu_needs_row,
                 drags,
                 group_heads,
                 host: (tip_painter.is_some() || row_items.is_some() || !drops.is_empty() || !payloads.is_empty()).then(|| {
@@ -1296,16 +1305,17 @@ struct ListProps<'p, 'a, K: 'static> {
     list_style: PresetListStyle,
     card_mark: CardMark,
     columns: u16,
+    list_columns: Option<f32>,
     max_rows: Option<u16>,
     min_rows: u16,
     reorder: Option<PresetReorder>,
     drop_zone: Option<DropZone>,
     actions: &'p [Label],
     row_menu: PresetRowMenu,
-    row_menu_needs_row: bool,
     allow_empty_inline_rename: bool,
     delete_keys: bool,
     label_double_click_rename: bool,
+    row_menu_needs_row: bool,
     drags: bool,
     group_heads: GroupHeads,
     /// The host's closures; `None` without any, so the view keys on its plain props alone.
@@ -1566,6 +1576,9 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         }
         if props.list_style == PresetListStyle::TextOnly {
             list = list.row_height(RowHeight::Text);
+        }
+        if let Some(aspect) = props.list_columns {
+            list = list.flow_columns(aspect);
         }
         if reorder.is_some() {
             list = list.reorder(ReorderRule::new().into_groups());

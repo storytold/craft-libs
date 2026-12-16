@@ -262,7 +262,7 @@ pub struct Menu<'a> {
     /// The Left or Right key a top-level level left unhandled.
     step: Option<MenuStep>,
     /// The mnemonic letters the level claimed in this run, read from the rows of the run before.
-    lettered: Vec<(char, egui::Id)>,
+    lettered: Vec<(char, egui::Id, bool)>,
     /// The bar shown above the menu in its own modeless layer.
     companion: Option<&'a mut dyn FnMut(&mut Ui)>,
     /// The key the menu's keyed rows are keyed under (`<key>.<row key>`), for a menu whose opener carries the key and
@@ -418,6 +418,19 @@ impl<'a> Menu<'a> {
         self.with_layer(|mut overlay| {
             if let Place::Anchored { align: at, .. } = &mut overlay.place {
                 *at = align;
+            }
+            overlay
+        })
+    }
+
+    /// The side of where it hangs that the menu opens on: [`Side::Below`] by default. [`Side::Above`] opens it upward: a
+    /// context menu the pointer opened has its bottom-left corner at the pointer (bottom-right right to left). A menu
+    /// with no room on that side still moves to fit, as on the default side.
+    #[must_use]
+    pub fn side(self, side: Side) -> Self {
+        self.with_layer(|mut overlay| {
+            if let Place::Anchored { side: hung, .. } = &mut overlay.place {
+                *hung = side;
             }
             overlay
         })
@@ -588,13 +601,14 @@ impl Component for Menu<'_> {
             self.step = level.take_step();
         }
         // The letters the rows' mnemonics name are the level's claims while focus is in it; any other key reaches the
-        // app.
+        // app. A greyed row's letter is claimed too and does nothing: the menu stays open and no shortcut runs behind
+        // it.
         self.lettered = level.lettered_rows();
-        for &(letter, row) in &self.lettered {
+        for &(letter, row, enabled) in &self.lettered {
             let Some(key) = Key::from_char(letter) else { continue };
             let chord = Chord::plain(key);
             cx.claim(chord);
-            if cx.take_claimed(chord) {
+            if cx.take_claimed(chord) && enabled {
                 level.run(row);
                 frame::request_repaint(&cx.core.ctx);
             }

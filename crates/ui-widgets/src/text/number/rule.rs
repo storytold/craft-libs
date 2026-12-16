@@ -160,6 +160,24 @@ impl Rule {
         self.settle(round_to(multiple * size, decimals_for_step(size)))
     }
 
+    /// The value `notches` steps of `scale` times the step from `from` as it is, without going to a multiple first (an
+    /// options bar's field: 53 up by ten steps of 1 goes to 63), kept in the range. The sum is rounded to
+    /// [`ADDED_DECIMALS`] places, so a step of 0.1 adds no float noise, unless that rounding would move the sum by more
+    /// than noise: a step with digits past those places (1e-13 or 1.5e-12), or a value with them (1.4e-12 up by 1e-12
+    /// stays 2.4e-12, so the step back returns to where it started). That sum stays as it is, so the step still moves
+    /// the value by its size. A sum too large to round (1e300) stays as it is too, and so does a sum whose rounding is not
+    /// past `from` in the step's direction (1.0000000000000002 up by 2e-16 would round back to 1).
+    pub(super) fn added(&self, from: f64, notches: i32, scale: f64) -> f64 {
+        let size = self.step * scale;
+        let sum = from + f64::from(notches) * size;
+        let rounded = round_to(sum, ADDED_DECIMALS);
+        // Noise is a share of the step, or a few units in the last place of a large sum (1234567.1 + 0.1).
+        let noise = (size * ADDED_TOLERANCE).max(sum.abs() * 4.0 * f64::EPSILON);
+        // Rounding must not undo or reverse the step: the rounded sum lies past `from` on the sum's side.
+        let forward = (rounded - from) * (sum - from) > 0.0;
+        self.settle(if rounded.is_finite() && forward && (rounded - sum).abs() <= noise { rounded } else { sum })
+    }
+
     /// The value `notches` steps of `scale` times the step from `from` as it is, its decimals kept (by 1, 2.5 goes up
     /// to 3.5 and down to 1.5), held to the range.
     pub(super) fn offset(&self, from: f64, notches: i32, scale: f64) -> f64 {
@@ -176,6 +194,15 @@ impl Rule {
         round_to(snap_to_step(value, self.step, 0.0, f64::NEG_INFINITY..=f64::INFINITY), decimals_for_step(self.step))
     }
 }
+
+/// The places [`Rule::added`] rounds its sum to: the most places a step's decimals are counted to (12), short of float
+/// noise.
+const ADDED_DECIMALS: usize = 12;
+
+/// How far, relative to the step, rounding to [`ADDED_DECIMALS`] places may move a sum for [`Rule::added`] to round
+/// it: float noise (0.001 × 10 is 0.010000000000000002) or a step with no finite decimal form (1/3) passes, a step or
+/// a value with digits past those places (1.5e-12) does not.
+const ADDED_TOLERANCE: f64 = 1e-9;
 
 /// Round to a finite stored f32, choosing the adjacent representable value inward at a range edge.
 /// A range narrower than the gap between f32 values may have no representable value.
@@ -262,7 +289,8 @@ fn is_plain(text: &str) -> bool {
 
 /// The field's codec with what a committed value is held to: the range, the step grid when typed values snap, and
 /// the decimals a committed value is rounded to. A plain number applies as it is typed unless typed values snap or
-/// the inline look defers them, which apply on commit only. While the field shows no value (a mixed binding) typed numbers apply on commit only,
+/// the inline look defers them, which apply on commit only, and unless the field applies on commit
+/// (`NumberField::applies_on_commit`). While the field shows no value (a mixed binding) typed numbers apply on commit only,
 /// and empty text is not a value: it would clear every target, so the draft stays open until Escape or a focus
 /// loss restores the mixed display. Text that spells a name of the presets (case ignored) is that name.
 pub(super) struct Ruled<V> {
@@ -271,6 +299,11 @@ pub(super) struct Ruled<V> {
     pub(super) snap: bool,
     pub(super) commit_typed: bool,
     pub(super) defer_plain: bool,
+    /// Typed text applies on commit only (`NumberField::applies_on_commit`).
+    pub(super) on_commit: bool,
+    /// The text a focused step put in the draft and the stored number it stands for: that text reads as that number,
+    /// without the rounding or snapping of typed text, while the number is in the range (`SteppedDraft`).
+    pub(super) stepped: Option<(String, f64)>,
     pub(super) round_trip_f32: bool,
     /// The original stored-unit range, before the display rule limits its samples to finite f32.
     pub(super) stored_range: Option<RangeInclusive<f64>>,
@@ -285,6 +318,9 @@ pub(super) struct Ruled<V> {
     pub(super) refuse_typed_decimal: bool,
     pub(super) clamp_display: bool,
     pub(super) numeric_only: bool,
+    /// A typed number that would round on commit keeps the field's value instead, and notes the hold; see
+    /// `NumberField::keeps_on_rounding`.
+    pub(super) keeps_on_rounding: bool,
     pub(super) mixed: bool,
     pub(super) positive_only: bool,
     /// A typed number outside the range is not applied as typed; it waits for the commit.
@@ -306,6 +342,8 @@ impl<V> Clone for Ruled<V> {
             snap: self.snap,
             commit_typed: self.commit_typed,
             defer_plain: self.defer_plain,
+            on_commit: self.on_commit,
+            stepped: self.stepped.clone(),
             round_trip_f32: self.round_trip_f32,
             stored_range: self.stored_range.clone(),
             exact_ends: self.exact_ends,
@@ -315,6 +353,7 @@ impl<V> Clone for Ruled<V> {
             refuse_typed_decimal: self.refuse_typed_decimal,
             clamp_display: self.clamp_display,
             numeric_only: self.numeric_only,
+            keeps_on_rounding: self.keeps_on_rounding,
             mixed: self.mixed,
             positive_only: self.positive_only,
             outside_waits: self.outside_waits,
@@ -442,11 +481,19 @@ impl<V: NumberValue> Codec for Ruled<V> {
     }
 
     /// The inner codec's note, with `held` set to the number read (in shown units) when it lies outside the range, or
-    /// has a fraction in a field that takes whole numbers only; snapping and other rounding are not holding. A name or
-    /// a blank gives the default note.
+    /// has a fraction in a field that takes whole numbers only; snapping and rounding are not holding, except in a
+    /// field that keeps on rounding: a number there that would round in place keeps the value the field held, and the
+    /// read number stands in the note as a hold. A name or a blank gives the default note.
     fn parse_tagged(&self, text: &str, start: &V) -> Result<(V, ParseNote), NotAValue> {
         if let Some(name) = self.name_of(text) {
             return Ok((name, ParseNote::default()));
+        }
+        // A range that changed since the step no longer holds the stepped number: the text reads as typed text then.
+        if let Some((stepped, number)) = &self.stepped
+            && stepped == text
+            && (self.rule.low..=self.rule.high).contains(&(number * self.scale))
+        {
+            return Ok((V::of_number(*number), ParseNote::default()));
         }
         if text.trim().is_empty() && (self.mixed || V::blank().is_none()) {
             return Err(NotAValue);
@@ -469,13 +516,15 @@ impl<V: NumberValue> Codec for Ruled<V> {
                 if self.positive_only && number <= 0.0 {
                     return Err(NotAValue);
                 }
+                let outside = number < self.rule.low || number > self.rule.high;
                 let fraction = self.whole_only && number.fract() != 0.0;
-                note.held = (fraction || number < self.rule.low || number > self.rule.high).then_some(number);
-                let shown = self.held(number);
+                let rounds = self.keeps_on_rounding && !outside && self.decimals.is_some_and(|places| round_to(number, places) != number);
+                note.held = (outside || fraction || rounds).then_some(number);
+                let kept = if rounds { self.shown(start) } else { None }.unwrap_or_else(|| self.held(number));
                 let stored = if self.round_trip_f32 {
-                    in_f32_range(shown / self.scale, self.stored_range.as_ref()).ok_or(NotAValue)?
+                    in_f32_range(kept / self.scale, self.stored_range.as_ref()).ok_or(NotAValue)?
                 } else {
-                    Rule::new(self.stored_range.as_ref(), None).store_shown(shown, self.scale)
+                    Rule::new(self.stored_range.as_ref(), None).store_shown(kept, self.scale)
                 };
                 Ok((V::of_number(stored), note))
             }
@@ -494,13 +543,15 @@ impl<V: NumberValue> Codec for Ruled<V> {
             Some(rest) if self.inner.writes_sign() || self.inner.reader().leading_plus_is_absolute() => rest,
             _ => text,
         };
-        // Cleared text waits for the commit, also where the codec reads it as a number (`NumberCodec::empty_as`).
+        // Cleared text waits for the commit, also where the codec reads it as a number (`NumberCodec::empty_as`). A
+        // strict field's wrong decimal mark is an invalid entry: it waits for the commit, which reports it.
         !self.snap
             && !self.defer_plain
+            && !self.on_commit
             && !self.mixed
             && !text.trim().is_empty()
             && is_plain(plain)
-            && matches!(self.inner.parse(text, &None), Ok(Some(_)))
+            && matches!(self.inner.parse_tagged(text, &None), Ok((Some(_), note)) if !note.wrong_decimal)
     }
 
     fn is_blank(&self, text: &str) -> bool {

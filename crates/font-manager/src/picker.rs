@@ -161,6 +161,10 @@ craft_ui::words! {
         figures_oldstyle: "fontPicker.figuresOldstyle" = "Oldstyle";
         /// The similar-fonts chip, with `{family}` for the reference family.
         similar_to: template "fontPicker.similarTo" = "≈ {family}";
+        /// The `Toolbar` layout's line naming the reference family of Show Similar Fonts, with `{family}` for it.
+        similar_view: template "fontPicker.similarView" = "Similar to {family}…";
+        /// The same line when other filters are on too, with `{filtering}` for their "Filtering …" summary.
+        similar_view_filtering: template "fontPicker.similarViewFiltering" = "Similar to {family}… {filtering}";
         clear_similar: "fontPicker.clearSimilar" = "Clear Similar Fonts";
         /// The name of a row's show-similar action, with `{row}` for the row's label.
         show_similar: template "fontPicker.showSimilar" = "Show fonts similar to {row}";
@@ -675,7 +679,7 @@ pub fn family_rows(
     language: &str,
 ) -> Vec<FamilyRow> {
     let (folder, collator) = (craft_i18n::Folder::new(language), craft_i18n::Collator::new(language));
-    let listing = rank::Listing { query, settings, filters, language, served: &[], sets, emoji: false };
+    let listing = rank::Listing { query, search_styles: false, settings, filters, language, served: &[], sets, emoji: false };
     rank::list(catalog, infos, &listing, &rank::Language { folder: &folder, collator: &collator }, true).0
 }
 
@@ -919,9 +923,17 @@ struct Typing {
     lead_style: Option<String>,
     /// The lead's family was proposed by the pointer, so it ends when the pointer leaves the rows.
     lead_by_pointer: bool,
+    /// The family of the row the lead last moved to while the list is open, kept after its preview ends: the row the
+    /// pointer last hovered or the keys last reached, which Show Similar Fonts takes as its reference.
+    highlight: Option<String>,
     /// The pointer was over the open list's rows in the last pass.
     over_rows: bool,
     hide_classes: bool,
+    /// The room the class column took when it last showed, across (with the gap after it) and down: the similar view
+    /// gives it to the list, so collapsing the column there keeps the menu's rect.
+    classes_room: Option<egui::Vec2>,
+    /// How wide the class column and the list were together in the last pass: the toolbar's summary line is cut there.
+    rows_width: Option<f32>,
     /// The `Chips` layout's Appearance chip is on, so the property dropdowns show.
     properties_open: bool,
     expanded: Vec<String>,
@@ -1113,6 +1125,10 @@ pub struct FontPicker<'a> {
     /// How the list is laid out: the library picker, or Word's plain font box.
     #[prop]
     kind: FontPickerKind,
+    /// Search the library list by family and style and offer individual faces as results. Hosts that apply the
+    /// reported `picked_style` can enable this while keeping the family list when no query is typed.
+    #[prop]
+    search_styles: bool,
     /// What a click on the closed field's name does.
     #[prop]
     name_click: NameClick,
@@ -1184,6 +1200,7 @@ impl<'a> FontPicker<'a> {
             filter_layout: FilterLayout::default(),
             emoji_section: false,
             kind: FontPickerKind::default(),
+            search_styles: false,
             name_click: NameClick::default(),
             actions: &[],
             shown_as: None,
@@ -1436,8 +1453,10 @@ impl<'a> FontPicker<'a> {
         let infos = infos_of(&cx.response.ctx, cx.id, self.catalog);
         let (folder, collator) = (cx.env.folder(), cx.env.collator());
         let language = ui_language(&cx.env);
-        let listing = rank::Listing { query: "", settings, filters, language: &language, served: &[], sets: self.sets, emoji: false };
-        let (mut rows, _, pending) = rank::ui_list(self.catalog, &infos, &listing, &rank::Language { folder: &folder, collator: &collator }, cx);
+        let listing =
+            rank::Listing { query: "", search_styles: false, settings, filters, language: &language, served: &[], sets: self.sets, emoji: false };
+        let (found, _, pending) = rank::ui_list(self.catalog, &infos, &listing, &rank::Language { folder: &folder, collator: &collator }, cx);
+        let mut rows = found.families;
         if pending {
             return None;
         }

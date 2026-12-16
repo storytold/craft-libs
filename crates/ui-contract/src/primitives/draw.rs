@@ -41,6 +41,9 @@ pub enum WellFill {
     Mixed,
     /// The mixed mark as a question mark in `text.muted`: the values differ.
     Question,
+    /// The mixed mark as a black question mark on a white well, painted as data so it reads the same in every theme:
+    /// the values differ, and a pick starts from white.
+    QuestionOnWhite,
     /// The sunken "no colour" diagonal in `status.bad`.
     None,
     /// The sunken well with no mark: the base of a swatch icon.
@@ -56,6 +59,9 @@ pub enum MixedMark {
     Dash,
     /// A question mark in the middle of the well.
     Question,
+    /// A black question mark on a white well, whatever the theme: a host whose picker opens a mixed value at white
+    /// shows the well it starts from.
+    QuestionOnWhite,
 }
 
 impl MixedMark {
@@ -64,6 +70,7 @@ impl MixedMark {
         match self {
             MixedMark::Dash => WellFill::Mixed,
             MixedMark::Question => WellFill::Question,
+            MixedMark::QuestionOnWhite => WellFill::QuestionOnWhite,
         }
     }
 
@@ -812,8 +819,9 @@ impl<'a> Draw<'a> {
     /// translucent; else the empty well in `surface.sunken`, with a `text.muted` dash for `Mixed` or question mark for
     /// `Question`, a `status.bad`
     /// diagonal from the bottom start to the top end for `None`, and nothing for `Empty`. An `Option<Srgba>` is a
-    /// colour or, for `None` (no colour of its own, or a mixed one), the dash. `Swatch`, the square swatch icons and
-    /// the paint chip paint their wells with it and add their own edges; the round swatch icons use
+    /// colour or, for `None` (no colour of its own, or a mixed one), the dash. `QuestionOnWhite` paints a black question
+    /// mark on a white well as data, the same in every theme. `Swatch`, the square swatch icons and the paint chip paint
+    /// their wells with it and add their own edges; the round swatch icons use
     /// [`swatch_disc_well`](Self::swatch_disc_well).
     pub fn swatch_well(&self, well: Rect, radius: CornerRadius, fill: impl Into<WellFill>) {
         self.well_of(&PaintShape::Rect(well, radius), well, fill.into(), |draw| draw.checker(&super::Checker::new(), well, radius));
@@ -862,6 +870,13 @@ impl<'a> Draw<'a> {
             WellFill::Question => {
                 self.paint(shape, sunken, None);
                 let run = TextRun::new("?").role(TypeRole::Caption).color(StyleColor(crate::style::rgba_color(colors.text.muted)));
+                let layout = self.layout(&run, f32::INFINITY);
+                self.galley(bounds.center() - layout.size() / 2.0, &layout);
+            }
+            WellFill::QuestionOnWhite => {
+                self.data_fill(shape, DataColor::new(Color32::from(Srgba::WHITE)));
+                let ink = DataColor::new(self.data_color(DataColor::new(Color32::from(Srgba::BLACK))));
+                let run = TextRun::new("?").role(TypeRole::Caption).data_color(ink);
                 let layout = self.layout(&run, f32::INFINITY);
                 self.galley(bounds.center() - layout.size() / 2.0, &layout);
             }

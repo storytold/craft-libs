@@ -358,6 +358,9 @@ pub enum ThumbBadge {
     /// A video layer: a film strip, so a blank video layer is told from an empty pixel layer
     /// (photocraft#20359). The row's description names the layer a video layer.
     Video,
+    /// A type layer set in a font that is not installed: a warning triangle in the theme's warning colour
+    /// (photocraft#18326). The row's description says the font is missing, so the badge is not colour alone.
+    MissingFont,
 }
 
 /// What a layer is.

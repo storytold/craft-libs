@@ -221,6 +221,7 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     out.line("size.ramp.groove", len(*ramp_groove));
     out.line("size.pointer_tip.x", len(pointer_tip.x));
     out.line("size.pointer_tip.y", len(pointer_tip.y));
+    out.line("size.pointer_tip.corner", len(pointer_tip.corner));
     let FloatSizes { width, height } = float;
     out.line("size.float.width", len(*width));
     out.line("size.float.height", len(*height));

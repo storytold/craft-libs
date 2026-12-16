@@ -101,6 +101,14 @@ impl<'a> Alert<'a> {
         Alert::new(title, range_sentence(alert, env, sentences))
     }
 
+    /// The alert that reports an entry a strict field refused, the field keeping the number in front of the fault
+    /// ("Invalid numeric entry. A number between ... is required. Restored last valid value."), its range worded and
+    /// written as [`Alert::range`] writes it.
+    pub fn restored(title: impl Into<Label>, alert: &crate::text::RangeAlert, env: &Env) -> Alert<'static> {
+        let words = env.words::<crate::text::TextWords>();
+        Alert::new(title, range_sentence(alert, env, [&words.restored_number; 3]))
+    }
+
     /// Shows the alert.
     pub fn show(self, ui: &mut Ui) -> AlertOutput {
         let (content, open) = self.split();

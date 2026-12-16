@@ -36,7 +36,7 @@ pub use held::{HeldAnswer, HeldOk, HoldsOk};
 pub use host::dialog_probe;
 pub use host::{ChildDialog, DialogHost, DialogResult, FieldRefusal, OpenDialog, Opening, StackDialog, StartupStage};
 pub use job_progress::{JobAnswer, JobProgress, JobProgressOutput};
-pub use modal::{ButtonPlace, Dialog, DialogStyle};
+pub use modal::{ButtonPlace, Dialog, DialogStyle, TitleSlot};
 pub use prompt::{Prompt, PromptLook, PromptOutput};
 pub use prompts::{PromptAnswer, PromptChoice, PromptKind, StandardPrompt, StandardPromptOutput};
 pub use recovery::{RecoveredDocument, RecoveryAnswer, RecoveryChoice, RecoveryDialog, RecoveryOutput};

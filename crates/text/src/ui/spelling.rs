@@ -33,6 +33,7 @@ use craft_ui::form::{Field, FieldGroup};
 use craft_ui::list::{List, ListRow};
 use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::focus::{self, FocusTarget};
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::style::{SurfaceKind, TypeRole};
@@ -224,10 +225,12 @@ pub enum SpellingScope {
 }
 
 /// Edit › Check Spelling. Photoshop's layout: at the left, "Not in Dictionary:" with the word (read only),
-/// "Change To:" (a text field, opening with the first suggestion), "Suggestions:" (a list), Check All Layers, and
-/// "Spell check complete." once the list is empty; at the right, a column of Done and the buttons Ignore, Ignore All,
-/// Change, Change All and Add, which are disabled when the list is empty.
+/// "Change To:" (a text field, opening with the first suggestion, or with the word itself when it has none),
+/// "Suggestions:" (a list), Check All Layers, and "Spell check complete." once the list is empty; at the right, a column
+/// of Done and the buttons Ignore, Ignore All, Change, Change All and Add, which are disabled when the list is empty.
 ///
+/// - Each time a word comes up (when the dialog opens and each time it moves on), Change To takes the keyboard with its
+///   whole text selected, so typing replaces it.
 /// - A click on a suggestion puts it in Change To; a double click or Enter on the list also changes.
 /// - Done is the default button: Enter runs it, also from Change To (where it does not change the word), and a
 ///   focused button keeps its own Enter. Escape and the close action are Done too (nothing to undo: every change was
@@ -254,6 +257,19 @@ pub struct CheckSpellingDialog {
     modeless: bool,
     action: Option<SpellingAction>,
     open: bool,
+    /// The item Change To last took the keyboard for: a different current item takes it again.
+    focused_for: Option<SpellingItem>,
+}
+
+/// What Change To opens with for `item`: its first suggestion, or the word itself when it has none. A repeated word
+/// (Delete) keeps an empty field without suggestions.
+fn change_to_for(item: Option<&SpellingItem>) -> String {
+    let Some(item) = item else { return String::new() };
+    match item.suggestions.first() {
+        Some(first) => first.clone(),
+        None if item.delete.is_none() => item.word.clone(),
+        None => String::new(),
+    }
 }
 
 impl CheckSpellingDialog {
@@ -306,7 +322,7 @@ impl CheckSpellingDialog {
 
     /// Over `items` from a first search (the current layer: Check All Layers off).
     pub fn new(items: Vec<SpellingItem>) -> Self {
-        let change_to = items.first().and_then(|i| i.suggestions.first()).cloned().unwrap_or_default();
+        let change_to = change_to_for(items.first());
         CheckSpellingDialog {
             key: None,
             items,
@@ -320,6 +336,7 @@ impl CheckSpellingDialog {
             modeless: false,
             action: None,
             open: true,
+            focused_for: None,
         }
     }
 
@@ -369,7 +386,7 @@ impl CheckSpellingDialog {
     /// current item's first suggestion.
     pub fn set_items(&mut self, items: Vec<SpellingItem>) {
         self.items = items;
-        self.change_to = self.items.get(self.index).and_then(|i| i.suggestions.first()).cloned().unwrap_or_default();
+        self.change_to = change_to_for(self.items.get(self.index));
     }
 
     /// Whether Check All Layers is on: the remembered state, also while
@@ -401,6 +418,8 @@ impl CheckSpellingDialog {
         let repeated = item.as_ref().is_some_and(|item| item.delete.is_some());
         let word_label = if repeated { &words.repeated } else { &words.not_in_dictionary };
         let body_press = Cell::new(None::<Press>);
+        let focus_change_to = item.is_some() && item != self.focused_for;
+        let focused_change_to = Cell::new(false);
         let CheckSpellingDialog { change_to, all_layers, all_layers_locked, scope, note, modeless, open, .. } = self;
         let all_layers_locked = *all_layers_locked;
 
@@ -435,7 +454,14 @@ impl CheckSpellingDialog {
                     }
                 });
                 Field::new(words.change_to.clone()).id_salt("change-to").show(ui, |ui, _| {
-                    TextField::new(words.change_to.clone(), Bind::bound(&mut *change_to)).enabled(has_item).show(ui);
+                    let field =
+                        TextField::new(words.change_to.clone(), Bind::bound(&mut *change_to)).enabled(has_item).select_all(focus_change_to).show(ui);
+                    if focus_change_to {
+                        // Asked each pass until the field holds the keyboard, so the dialog's own first focus and a
+                        // measuring pass do not drop it.
+                        focus::request(ui.ctx(), FocusTarget::Id(field.response.id));
+                        focused_change_to.set(focus::is_focused(ui.ctx(), field.response.id));
+                    }
                 });
             });
             Text::new(words.suggestions.clone()).show(ui);
@@ -487,6 +513,9 @@ impl CheckSpellingDialog {
             }
         });
         let DialogOutput { response, closed, picked } = shown.output;
+        if focused_change_to.get() {
+            self.focused_for.clone_from(&item);
+        }
         let button_press = picked.and_then(|at| actions.get(at.checked_sub(1)?)).map(|(_, which)| *which);
 
         match body_press.get().or(button_press) {
@@ -495,7 +524,7 @@ impl CheckSpellingDialog {
                     self.action = Some(SpellingAction::Ignore(item));
                 }
                 self.index = (self.index + 1).min(self.items.len());
-                self.change_to = self.items.get(self.index).and_then(|i| i.suggestions.first()).cloned().unwrap_or_default();
+                self.change_to = change_to_for(self.items.get(self.index));
             }
             Some(Press::IgnoreAll) => {
                 if let Some(item) = &item {

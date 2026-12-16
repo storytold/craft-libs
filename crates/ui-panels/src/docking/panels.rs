@@ -167,6 +167,14 @@ pub trait DockPanels<P> {
         Vec::new()
     }
 
+    /// The host's rows of `panel`'s tab menu, shown after the dock's own tab rows (the default has none): the menu a
+    /// right click opens on `panel`'s tab in a docked group, with
+    /// [`DockConfig::tab_context_menu`](super::DockConfig::tab_context_menu) on, and the rows a docked column's icon
+    /// menu ends with. Command rows run by themselves.
+    fn tab_rows(&mut self, _panel: &P) -> Vec<PanelRow> {
+        Vec::new()
+    }
+
     /// Whether the dock includes the row of `command` in `panel`'s menu (the default includes every row the dock's
     /// config shows). It is asked for each of the dock's rows: Float, Dock Panel, Move Panel To (`MovePanelTo`),
     /// Close, Close Tab Group, Minimize, Move Group Up and Down, Float Tab Group, Close Other Panels in Group and
