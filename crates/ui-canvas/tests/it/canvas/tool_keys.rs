@@ -10,11 +10,13 @@
 //! arrow toward or away from the reading end does. A key the tool claims, pressed under a held pointer, drags again.
 
 use craft_behavior::geometry::CropBox;
-use craft_behavior::kurbo::{Point, Rect};
+use craft_behavior::kurbo::{Point, Rect, Size};
 use craft_behavior::{CancelReason, CanvasView};
 use craft_keymap::{Chord, Key as ChordKey, Mods};
 use craft_ui::buttons::Button;
-use craft_ui::canvas::{CanvasTool, CropOverlay, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
+use craft_ui::canvas::{
+    Canvas, CanvasTool, CropOverlay, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolHost, ToolKey, ToolPath, ToolPointer, tool_pass,
+};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::dialog::Dialog;
 use craft_ui::display::Text;
@@ -25,8 +27,8 @@ use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::{AccessActionKind, key_release};
 use craft_ui::testing::input::key_press;
-use craft_ui::testing::{ToolFixture, pointer, trial};
-use egui::{Key, Modifiers};
+use craft_ui::testing::{Fixture, ToolFixture, pointer, trial};
+use egui::{Id, Key, Modifiers};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -417,6 +419,107 @@ fn an_open_layer_takes_enter_and_escape_before_a_tools_claim() {
     canvas.fixture().key(Key::Enter, Modifiers::NONE).key(Key::Escape, Modifiers::NONE).settle();
     let kept = canvas.tool().seen.iter().filter(|key| matches!(key, ToolKey::Kept(_))).count();
     assert_eq!(kept, 2, "with the layer closed both chords reach the tool as Kept: {:?}", canvas.tool().seen);
+}
+
+fn alt_digit_claims() -> &'static [Chord] {
+    static KEYS: std::sync::OnceLock<[Chord; 3]> = std::sync::OnceLock::new();
+    KEYS.get_or_init(|| [Chord::new(Mods::ALT, ChordKey::Num1), Chord::new(Mods::ALT, ChordKey::Num2), Chord::new(Mods::ALT, ChordKey::Num3)])
+}
+
+fn alt_two() -> &'static [Chord] {
+    static KEYS: std::sync::OnceLock<[Chord; 1]> = std::sync::OnceLock::new();
+    KEYS.get_or_init(|| [Chord::new(Mods::ALT, ChordKey::Num2)])
+}
+
+#[derive(Default)]
+struct DigitClaimer {
+    seen: Vec<Chord>,
+}
+
+impl CanvasTool for DigitClaimer {
+    fn claims(&self) -> ToolClaims {
+        ToolClaims::NONE.keys(alt_digit_claims())
+    }
+
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Ignored
+    }
+
+    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn key(&mut self, key: &ToolKey, _: &mut ToolContext<'_>) -> bool {
+        let ToolKey::Kept(chord) = key else { return false };
+        self.seen.push(*chord);
+        true
+    }
+
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the digit claimer's form")
+    }
+}
+
+struct ClaimFixture {
+    fixture: Fixture,
+    tool: Rc<RefCell<DigitClaimer>>,
+    text_has_focus: Option<Rc<Cell<bool>>>,
+}
+
+impl ClaimFixture {
+    fn new(excluded: &'static [Chord], with_text: bool) -> Self {
+        let tool = Rc::new(RefCell::new(DigitClaimer::default()));
+        let shown = Rc::clone(&tool);
+        let text = Rc::new(RefCell::new(String::new()));
+        let value = Rc::clone(&text);
+        let text_has_focus = with_text.then(|| Rc::new(Cell::new(false)));
+        let focus = text_has_focus.clone();
+        let text_id = Id::new("claim fixture text field");
+        let mut fixture = Fixture::new(move |ui| {
+            let canvas = Canvas::new("Document").id(Id::new("claim fixture canvas")).document(Size::new(1200.0, 900.0));
+            let _ = canvas.show(ui, |ui, body| {
+                if with_text {
+                    ui.ctx().memory_mut(|memory| memory.request_focus(text_id));
+                    let response = ui.add(egui::TextEdit::singleline(&mut *value.borrow_mut()).id(text_id));
+                    if let Some(focus) = &focus {
+                        focus.set(response.has_focus());
+                    }
+                }
+                if let Some(pass) = tool_pass(&body.env) {
+                    ToolHost::new().exclude_key_claims(excluded).run(ui, &pass, &mut *shown.borrow_mut());
+                }
+            });
+        });
+        fixture.settle();
+        ClaimFixture { fixture, tool, text_has_focus }
+    }
+}
+
+#[trial]
+fn an_app_shortcut_can_exclude_one_tool_claim_without_changing_the_other_or_the_default() {
+    let mut excluded = ClaimFixture::new(alt_two(), false);
+    excluded.fixture.key(Key::Num1, Modifiers::ALT).key(Key::Num2, Modifiers::ALT).key(Key::Num3, Modifiers::ALT).settle();
+    assert_eq!(
+        excluded.tool.borrow().seen.as_slice(),
+        [alt_digit_claims()[0], alt_digit_claims()[2]],
+        "only the app-owned chord is left out of the tool claims"
+    );
+
+    let mut defaults = ClaimFixture::new(&[], false);
+    defaults.fixture.key(Key::Num1, Modifiers::ALT).key(Key::Num2, Modifiers::ALT).key(Key::Num3, Modifiers::ALT).settle();
+    assert_eq!(defaults.tool.borrow().seen.as_slice(), alt_digit_claims(), "without opt-in, static key claims keep their existing behavior");
+}
+
+#[trial]
+fn text_focus_still_owns_alt_digits_when_tool_claims_are_excluded_dynamically() {
+    let mut canvas = ClaimFixture::new(alt_two(), true);
+    assert_eq!(canvas.text_has_focus.as_ref().map(|focus| focus.get()), Some(true), "the text field has focus");
+    canvas.fixture.key(Key::Num1, Modifiers::ALT).key(Key::Num2, Modifiers::ALT).key(Key::Num3, Modifiers::ALT).settle();
+    assert!(canvas.tool.borrow().seen.is_empty(), "the focused text field keeps every Alt+digit from the tool");
 }
 
 /// A marker the arrows move one unit along x while `held`; it describes itself as `Marker` at its place.
