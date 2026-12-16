@@ -65,6 +65,8 @@ struct Press {
 ///   the fourth makes the quad, corners put in order. A drag that makes a box clears the clicks; one that makes none
 ///   keeps them.
 /// - Shift makes the box square and Alt draws it from its centre.
+/// - While the canvas snaps to document bounds, the moving end of a new box within eight screen points of a document
+///   edge lands on that edge.
 /// - After two or three clicks a quad to the pointer previews the corners to come.
 /// - Esc drops the pending clicks. Once a quad exists, the quad's control takes Enter, Esc and the arrows
 ///   ([`PerspectiveCropOutput::apply`](super::PerspectiveCropOutput::apply) and
@@ -184,6 +186,17 @@ impl PerspectiveCropTool {
 }
 
 impl PerspectiveCropPass<'_> {
+    fn place_drag_box(&mut self, press: Press, pointer: &ToolPointer, space: &craft_ui::canvas::CanvasSpace, cx: &ToolContext<'_>) {
+        let end = space.view.to_doc(pointer.pos);
+        let end = if cx.snaps_to_document_bounds() { super::perspective_crop::snap_dragged_corner(end, space.document(), &space.view) } else { end };
+        let (a, b) = Constraint::Free.corners(drag_start(press.anchor, cx), end, pointer.mods.shift, pointer.mods.alt);
+        self.tool.quad = boxed(a, b);
+        if self.tool.quad.is_some() {
+            // A drag that makes no box keeps the corners clicked so far.
+            self.tool.clicks.clear();
+        }
+    }
+
     /// Shows the quad over the canvas at `canvas_rect` and reports its edits.
     pub fn show_quad(&mut self, ui: &mut egui::Ui, canvas_rect: egui::Rect) -> PerspectiveCropOutput {
         let label = Env::of(ui).words::<CropWords>().perspective_group.clone();
@@ -233,21 +246,18 @@ impl CanvasTool for PerspectiveCropPass<'_> {
             self.tool.events.push(PerspectiveCropEvent::Edit(EditEvent::begin(press.id, Mixed::Same(press.before), label, None)));
         }
         if press.began {
-            // The snapped start shapes the box from its first move, so the drag shows where its release puts it.
-            let (a, b) = Constraint::Free.corners(drag_start(press.anchor, cx), space.view.to_doc(pointer.pos), pointer.mods.shift, pointer.mods.alt);
-            self.tool.quad = boxed(a, b);
-            if self.tool.quad.is_some() {
-                // A drag that makes no box keeps the corners clicked so far.
-                self.tool.clicks.clear();
-            }
+            self.place_drag_box(press, pointer, &space, cx);
             self.tool.events.push(PerspectiveCropEvent::Edit(EditEvent::update(press.id, self.tool.quad)));
         }
         self.tool.press = Some(press);
     }
 
-    fn release(&mut self, _: &ToolPointer, cx: &mut ToolContext<'_>) {
+    fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let Some(press) = self.tool.press.take() else { return };
         if press.began {
+            if let Some(space) = cx.space() {
+                self.place_drag_box(press, pointer, &space, cx);
+            }
             self.tool.events.push(PerspectiveCropEvent::Edit(EditEvent::commit(press.id, Mixed::Same(press.before), self.tool.quad)));
             return;
         }
