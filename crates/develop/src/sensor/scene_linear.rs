@@ -14,8 +14,10 @@ use super::{Mat3, RawDevelopExt, RawImage, Result, color};
 use craft_color_transform::{REC2020, SRGB, Xy};
 use craft_raw::RawError;
 
-/// Linear primaries a scene-linear frame can be delivered in.
+/// Linear primaries a scene-linear frame can be delivered in. `#[non_exhaustive]`: new
+/// primaries may be added without breaking downstream matches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
 pub enum ScenePrimaries {
     /// Linear Rec. 709 (BT.709 primaries, D65) — what `filmcraft-dng` emits today.
     Rec709,
