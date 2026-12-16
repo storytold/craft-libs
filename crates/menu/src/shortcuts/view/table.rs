@@ -702,7 +702,8 @@ impl CommandRow<'_> {
                 act = Some(record(None));
             }
         }
-        if editable && !hold {
+        // Restore belongs to the row: a gesture's Shortcut cell records nothing, and its clicks still restore here.
+        if self.env.editable && !hold {
             let rect = band(&flow, cell, reset_at, height);
             let name = words.restore_the_default_for_label.fill(&[("label", &line.label)]);
             let reset = IconButton::new(IconSpec::svg(craft_behavior::IconId::new("reset")))
