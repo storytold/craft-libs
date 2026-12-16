@@ -150,6 +150,9 @@ pub struct Settings {
     pub duplex: Option<Duplex>,
     /// Print in grayscale.
     pub grayscale: bool,
+    /// Ask the printer for colour outright. `grayscale` wins when both are set; with neither, the printer's own default
+    /// stands, which on many office queues is black and white.
+    pub color: bool,
     /// Where the job goes: a printer by its [`Printer::name`], or Save as PDF.
     pub destination: Destination,
     /// Collate the copies.
@@ -158,7 +161,25 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { copies: 1, duplex: None, grayscale: false, destination: Destination::Printer(String::new()), collate: true }
+        Self { copies: 1, duplex: None, grayscale: false, color: false, destination: Destination::Printer(String::new()), collate: true }
+    }
+}
+
+impl Settings {
+    /// The colour a job asks the printer for ([`crate::Job::set_output_color`]); `None` keeps the printer's default.
+    #[must_use]
+    pub fn output_color(&self) -> Option<crate::OutputColor> {
+        match (self.grayscale, self.color) {
+            (true, _) => Some(crate::OutputColor::Monochrome),
+            (false, true) => Some(crate::OutputColor::Color),
+            (false, false) => None,
+        }
+    }
+
+    /// Chooses the colour a job asks the printer for; `None` keeps the printer's default.
+    pub fn set_output_color(&mut self, choice: Option<crate::OutputColor>) {
+        self.grayscale = choice == Some(crate::OutputColor::Monochrome);
+        self.color = choice == Some(crate::OutputColor::Color);
     }
 }
 
@@ -199,6 +220,9 @@ pub struct State {
     pub printers: Vec<Printer>,
     /// The latest feedback for the app to show, if any.
     pub message: Option<Feedback>,
+    /// [`State::run`] offers colour, black and white or the printer's default ([`PrintPanel::color_choice`]). For an app
+    /// whose jobs take [`Settings::output_color`].
+    pub color_choice: bool,
     discovery: Option<Receiver<Vec<Printer>>>,
     submission: Option<Submission>,
     loaded: bool,
@@ -316,6 +340,7 @@ impl State {
         let output = PrintPanel::new(Bind::bound(&mut self.settings), &self.printers)
             .discovering(self.discovery.is_some())
             .busy(self.submission.is_some())
+            .color_choice(self.color_choice)
             .show(ui);
         if output.refresh {
             self.refresh(discover);
