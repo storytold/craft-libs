@@ -81,6 +81,21 @@ pub fn margins_from_imageable_mm(size: (u32, u32), origin: (u32, u32), extent: (
     Some([origin.0, bottom, right, origin.1].map(|um| f64::from(um) / 1000.0))
 }
 
+/// The PageOrientation a job asks for: Landscape only when the sheet's shape differs from the
+/// paper as the driver lists it (`listed`, width × height in micrometres). Papers are usually
+/// listed portrait, but label stock is often listed wider than tall; a wide sheet on it prints
+/// Portrait, as listed, and Landscape would turn it a quarter and clip it. A paper with a side
+/// unknown, or a paper or `sheet` (points) square within the paper tolerance, leaves the sheet's
+/// own shape (`sheet_landscape`) to decide.
+#[cfg(any(test, windows))]
+pub(crate) fn ticket_landscape(sheet: (f64, f64), sheet_landscape: bool, listed: Option<(u32, u32)>) -> bool {
+    let square = (sheet.0 - sheet.1).abs() * 25_400.0 / 72.0 <= f64::from(PAPER_TOLERANCE);
+    match listed {
+        Some((w, h)) if !square && w > 0 && h > 0 && w > h.saturating_add(PAPER_TOLERANCE) => !sheet_landscape,
+        _ => sheet_landscape,
+    }
+}
+
 #[cfg(any(test, windows))]
 pub(crate) fn reported_margins(requested: (u32, u32), reported: (u32, u32), origin: (u32, u32), extent: (u32, u32)) -> Option<[f64; 4]> {
     if sizes_match(requested, reported) {
