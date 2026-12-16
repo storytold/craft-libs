@@ -17,7 +17,7 @@ use crate::contract::{
 use crate::display::{Shade, Text};
 use crate::layout_components::Row;
 use crate::menu::{GroupItem, Menu, PanelMenu, PanelRow};
-use crate::primitives::{IconSpec, PaintShape, StrokeWidth};
+use crate::primitives::{IconSpec, PaintShape, StrokeWidth, TextRun};
 use crate::runtime::commands::{self, CommandSet as _, CommandState, Commands as _};
 use crate::runtime::env::{EnvValue, Label};
 use crate::runtime::focus::{self, FocusRequest, FocusTarget};
@@ -963,14 +963,24 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
             .with_layout(layout, |ui| {
                 ui.spacing_mut().item_spacing.x = gap; // design: allow[style-mutation](the header lays its title cells with an egui layout and sets that layout's gap)
                 let shown = self.panels.as_slice().iter().find(|panel| panel.key == self.active);
+                // Each member's title is its tab, the shown panel's first, as production's title bars were: a click on
+                // one brings its panel forward, and the host's tab key names it.
                 if titled && let Some(panel) = shown {
-                    Text::new(panel.title.clone()).role(TypeRole::Title).show(ui);
+                    let (keys, words) = (self.tab_keys(), cx.words::<DockWords>());
+                    if title_tab(ui, panel, true, &keys, &words) {
+                        sent.push(TabEvent::Picked(panel.key));
+                    }
                     if let Some(document) = panel.documents.iter().find(|document| document.shown) {
                         Text::new(document.label.clone()).role(TypeRole::Title).shade(Shade::Faint).show(ui);
                     }
                     if let Some(count) = panel.count {
                         let count = env.format().integer(u64::try_from(count).unwrap_or(u64::MAX));
                         Text::new(count).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+                    }
+                    for other in self.panels.as_slice().iter().filter(|other| other.key != panel.key) {
+                        if title_tab(ui, other, false, &keys, &words) {
+                            sent.push(TabEvent::Picked(other.key));
+                        }
                     }
                 }
                 // A titled group has no tab row to follow, so its items stay before the close button. Placed at the end,
@@ -1292,6 +1302,76 @@ fn strip_tab<'t>(
     match mark.and_then(|(_, hint)| hint.clone()) {
         Some(hint) => shown.tooltip(hint),
         None => shown.tooltip(env.words::<DockWords>().panel_tab.fill(&[("panel", title.as_str())])),
+    }
+}
+
+/// Shows `panel`'s title in a titled header as its tab, `front` for the shown panel, keyed with the host's tab key
+/// (`keys`) and saying what a click does. Returns whether it was clicked.
+fn title_tab(ui: &mut Ui, panel: &PanelTitle, front: bool, keys: &[(PanelKey, Arc<str>)], words: &DockWords) -> bool {
+    let tab = TitleTab { common: Common::new() }
+        .label(panel.title.clone())
+        .selected(front)
+        .tooltip(words.panel_tab.fill(&[("panel", panel.title.as_str())]));
+    let tab = match keys.iter().find(|(keyed, _)| *keyed == panel.key) {
+        Some((_, key)) => tab.automation_key(key.clone()),
+        None => tab,
+    };
+    crate::contract::clicked(&tab.show(ui))
+}
+
+/// The style of a titled header's panel title: the shown panel's ink and the other members'.
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[non_exhaustive]
+struct TitleTabStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+    shown: StyleColor,
+    other: StyleColor,
+}
+
+/// A member panel's title in a titled group's header ([`DockGroup::titled`]): its name in the title type, the shown
+/// panel's in the text colour and the others' muted, a tab that a click picks. It is no Tab stop: the header's drag
+/// band is the group's stop, and F6 lands there. Shown only by `DockGroup`.
+#[derive(crate::contract::Component)]
+#[component(unregistered)]
+struct TitleTab {
+    #[common]
+    common: Common,
+}
+
+/// A title's run: one line in the title type.
+fn title_run(title: &str) -> TextRun<'_> {
+    TextRun::new(title).role(TypeRole::Title)
+}
+
+impl Component for TitleTab {
+    const ROLE: Role = Role::TAB;
+    const PARTS: bool = false;
+    const STOPS: bool = false;
+    const OVERLAYS: bool = false;
+    type Style = TitleTabStyle;
+    type Output = Response;
+
+    fn style(cx: &StyleCx<'_>, _: TitleTabStyleKey) -> TitleTabStyle {
+        let text = &cx.tokens.color.text;
+        TitleTabStyle { metrics: Metrics::new(), shown: cx.color(text.normal), other: cx.color(text.muted) }
+    }
+
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        cx.layout(&title_run(cx.resolved.label)).size()
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::CLICK
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let ink = if cx.resolved.selected == Some(true) { cx.style.shown } else { cx.style.other };
+        ui.draw().text(cx.content_rect, &title_run(cx.resolved.label).color(ink));
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
     }
 }
 

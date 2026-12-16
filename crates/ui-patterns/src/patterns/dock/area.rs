@@ -3306,10 +3306,19 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             // The title row is the column's bar: its double arrow and Close; the menu opens from a context request on
             // its band.
             let mut actions = Vec::new();
+            let (rows, _) = self.menu_rows(body, &active);
+            // A window that names its one panel shows that panel's menu button in its title row, where the panel's own
+            // header showed it, keyed with the host's menu key.
+            let menu_button = named_by_window(scene.config, &window.column)
+                && !rows.is_empty()
+                && (scene.config.panel_menu_always || !self.panels.borrow_mut().panel_rows(&active).is_empty());
+            let menu_key = if menu_button { self.panels.borrow().menu_key(&active) } else { None };
+            if menu_button {
+                actions.push(HeaderAction::Menu);
+            }
             if scene.config.close_button && rights.iter().all(|rights| rights.closable) {
                 actions.push(HeaderAction::Close);
             }
-            let (rows, _) = self.menu_rows(body, &active);
             let picked = Cell::new(None);
             let dropped = RefCell::new(None);
             let mut target = DockDropTarget::new(&ctx, dock, scene.layout, &policy);
@@ -3364,6 +3373,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .column(shape)
                 .resizable(specs.iter().all(|spec| spec.allow_float_resize) && !specs.iter().all(|spec| spec.float_fits_content))
                 .actions(actions)
+                .menu_key(menu_key)
                 .grip(scene.config.floating_grip)
                 .rounded_body(scene.config.floating_rounded_body)
                 .window_of(anchor.clone())

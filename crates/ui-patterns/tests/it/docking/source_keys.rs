@@ -4,7 +4,7 @@
 use super::Numbered;
 use craft_behavior::Axis;
 use craft_behavior::dock::{Column, DockEdge, Floating, Group, Layout, Node, SplitSize, Workspace};
-use craft_ui::contract::{Bind, BodyCx, Tracked};
+use craft_ui::contract::{Bind, BodyCx, Role, Tracked};
 use craft_ui::docking::{DividerKind, DockConfig, DockPanels, DockSource, SourceKind};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::windows::ResizeEdge;
@@ -90,6 +90,42 @@ fn shown(keyed: bool) -> (Fixture, Vec<DockSource<usize>>) {
     fixture.settle();
     let sources = reported.borrow().clone();
     (fixture, sources)
+}
+
+// Under titled headers each docked member's title is its tab: a Tab node keyed with the host's tab key, a lone panel's
+// too, and a click on the title of a panel behind the shown one brings that panel forward. The floating window that
+// names its one panel carries the panel's menu button in its title row, keyed with the host's menu key. Guards against
+// titled headers that drew the shown title as plain text and dropped the tabs' and the window menu's keys (L-224).
+#[trial]
+fn titled_headers_keep_each_title_a_keyed_tab_and_the_window_menu_keyed() {
+    let picks: Rc<RefCell<Vec<usize>>> = Rc::default();
+    let seen = Rc::clone(&picks);
+    let mut workspace = Arc::new(Workspace::new(layout()));
+    let specs = Tracked::new(Numbered);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = Host { keyed: true };
+        let config = DockConfig::default().titled_headers(true).panel_menu_always(true);
+        let output = DockArea::new("Keys", Bind::bound(&mut workspace), &specs, &mut host, config).show(ui);
+        seen.borrow_mut().extend(output.picked);
+    });
+    fixture.room(Vec2::new(1000.0, 640.0));
+    fixture.settle();
+    let tree = fixture.tree();
+    for panel in [UPPER, LOWER, LEFT, LEFT_TWO, RIGHT] {
+        let key = format!("panel.tab.{panel}");
+        let nodes = tree.find_key(&key);
+        assert_eq!(nodes.len(), 1, "one title carries the host's tab key {key}");
+        assert_eq!(tree.role_of(nodes[0]), Some(Role::TAB), "the title keyed {key} is a tab");
+    }
+    assert_eq!(tree.find_key(&format!("panel.menu.{FLOATING}")).len(), 1, "the named window's menu button carries the host's menu key");
+    assert!(tree.find_key(&format!("panel.{LEFT_TWO}")).is_empty(), "the panel behind the shown one is not shown yet");
+
+    let behind = tree.find_key(&format!("panel.tab.{LEFT_TWO}")).first().and_then(|node| tree.bounds_of(*node)).expect("the title's bounds");
+    fixture.click_at(behind.center()).settle();
+    assert!(picks.borrow().contains(&LEFT_TWO), "a click on its title picks the panel behind: {:?}", picks.borrow());
+    let tree = fixture.tree();
+    assert_eq!(tree.find_key(&format!("panel.{LEFT_TWO}")).len(), 1, "the clicked panel comes forward");
+    assert!(tree.find_key(&format!("panel.{LEFT}")).is_empty(), "the panel shown before goes behind it");
 }
 
 // Driven through a dock area and its host: each source the area reports (its tabs, group bars, the floating window's
