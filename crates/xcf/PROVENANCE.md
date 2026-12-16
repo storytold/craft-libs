@@ -215,13 +215,51 @@ a stop diagnostic. These are original MIT OR Apache-2.0 corpus assets.
 | paths-fractional-open-closed.xcf | 11 | one closed and one open, three knots each |
 | historical-2-99-18-text-path-u8.xcf | 19 | one closed, two knots |
 
-These observations cover intact files. No GIMP behavior is claimed for an
-unterminated pointer list. Reserving distinct forward slots until the first
+The table above covers intact files. The damaged-file replay below tests
+a separate question. Reserving distinct forward slots until the first
 invalid or repeated target is a local recovery decision. The synthetic
 `path_slots_and_pointer_shaped_tiles_have_explicit_recovery_boundaries`
 case exercises both pixel readers and the metadata scan. Ambiguous bytes
 that look like a new valid offset can be refused as pixels. A repeated
 target does not extend the reserved prefix.
+
+### Damaged path-table replay
+
+On 2026-12-16 UTC, I used the stock GIMP 3.2.4 Windows console as a
+black box and the public reader at `b01d76617614`. The question was whether
+an incomplete table can preserve paths and pixels. The recovery policy and
+synthetic boundary tests predate this experiment. No implementation source
+or new format reference was consulted.
+
+Start with the MIT OR Apache-2.0 corpus file
+`gimp/historical-2-99-18-text-path-u8.xcf` from the
+[pinned manifest](https://github.com/storytold/photocraft-corpus/blob/c08e9b5af6d2d222d8c76582e9549b434fd5932c/SHA256SUMS)
+(SHA-256 `f2f0267e10b0ec69dc57e6d0c5cd8e5d7ad9322c513b74e1f75afc44f8d27f33`).
+Verify the big-endian u64 pair at byte 855 is (2788, 0). In a fresh copy
+for each row replace only the second word at byte 863. Do not insert
+bytes or move any record. Offsets and ordinals below start at zero.
+
+Load each copy with `Gimp.file_load` in noninteractive mode, count
+`image.get_paths()` and export PNG with `Gimp.file_save`. Separately call
+`Xcf::parse`, `paths` with defaults and `layer_pixels(0)` with a budget of
+1,000,000 and an always-true continuation.
+
+| Second word | GIMP paths | Reader paths | Reader stop (offset, ordinal) |
+| --- | ---: | ---: | --- |
+| 0 (original) | 1 | 1 | none |
+| 2788 (repeat) | 2 | 2 | Malformed (871, 2) |
+| 2796 (inside first record) | 1 | 1 | StringLimit (2796, 1) |
+| 855 (backward) | 1 | 1 | Malformed (863, 1) |
+| file length + 1 | 1 | 1 | Malformed (863, 1) |
+
+GIMP reported incomplete recovery on all four damaged copies. Each kept
+one layer. All 2,048 decoded PNG pixels matched the intact export by ARGB
+value. Separately, all 5,880 layer components returned by the reader
+equalled its intact result in each case. These are within-reader comparisons.
+A repeated path can appear twice in metadata. Whether an ambiguous slot
+excludes tile bytes is a different question. No tile here points into the
+table, so the shared counts do not establish how GIMP handles that overlap.
+The distinct-forward-slot rule remains a Craft safety policy.
 
 ## Legacy path point codes
 
@@ -282,7 +320,7 @@ In the attributed corpus revision
 above, the GIMP 3.2.6 file `gimp/text-unicode-fixed-markup.xcf` contains a
 `gimp-text-layer` payload with `markup`, `box-width`, `box-height` and
 `base-direction ltr`. The checked-in generator applies styled text and sets
-the fixed box to 120 × 60 via public APIs. The GIMP 2.99.18 file
+the fixed box to 120 Ã— 60 via public APIs. The GIMP 2.99.18 file
 `gimp/historical-2-99-18-text-path-u8.xcf` contains a plain `text` field and the
 same direction token. These files show specific field spellings and one
 direction form. The following parts are still unverified:
