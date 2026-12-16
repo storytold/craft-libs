@@ -110,7 +110,7 @@ fn caption_presses_win_over_the_window_top_edge_and_corner() {
     let frame = |events| {
         windows.frame(events, vec![], |ui| {
             let _ = AppShell::new(WindowKey::main())
-                .title_bar(|ui, _, close_requested: &mut &Cell<bool>| {
+                .title_bar(|_| Some(0), |ui, _, close_requested: &mut &Cell<bool>| {
                     let bar = TitleBar::new().show_titled(ui, Title::new("Document"), |_, _| {}, |_, _| {});
                     close_requested.set(close_requested.get() || bar.close_requested);
                 })
