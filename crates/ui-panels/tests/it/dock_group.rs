@@ -191,6 +191,56 @@ fn a_hidden_fitted_tab_does_not_keep_its_old_font_height() {
     );
 }
 
+// A mounted column keys its fitted strip plan on the font definitions as well as the UI environment: set_fonts can
+// change the measured label height without changing that environment.
+#[trial]
+fn a_mounted_column_replans_fitted_strips_after_font_definitions_change() {
+    use craft_behavior::dock::{Column, Group};
+    use craft_theme::{AppSizes, Size, TextSize};
+    use craft_ui::docking::{DockColumn, DockSizes, PanelSpec};
+    use craft_ui::runtime::env::RootEnv;
+    use craft_ui::tabs::PanelTabSizing;
+    use std::cell::RefCell;
+
+    // The validated 32 pt Label override scales to 42.67 pt at Large. Rounded Ubuntu/Hack rows differ by about 0.66 pt;
+    // with compact's 8 pt item gap, both exceed the 24 pt control floor without changing tokens between observations.
+    let seen = Rc::new(RefCell::new(Vec::<(f32, f32)>::new()));
+    let record = Rc::clone(&seen);
+    let mut group = Group::new(vec![1_u8], 0);
+    group.minimized = true;
+    let column = Column::new(vec![group]);
+    let spec = |_: &u8| PanelSpec::new("Tools");
+    let mut fixture = Fixture::new(move |ui| {
+        DockColumn::new("Panels", egui::Id::new("font-revision-column"), &column, &spec).show_groups_at(
+            ui,
+            Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(220.0, 220.0)),
+            |_, rect, ui, _| record.borrow_mut().push((rect.height(), DockSizes::of_scope(ui).strip)),
+        );
+    });
+    let app_sizes = AppSizes::parse(br#"{"compact":{"typography.label.size":32,"typography.label.line_height":32}}"#)
+        .expect("the maximum supported Label size and matching line height are valid app-size overrides");
+    let mut root = RootEnv::default();
+    root.sizes = Arc::new(app_sizes);
+    root.text_size = TextSize::Large;
+    fixture.root(root).density(Size::Compact).root_value(PanelTabSizing::FitLabel).settle();
+    let before = *seen.borrow().last().expect("the minimized group is planned");
+    assert!((before.0 - before.1).abs() <= 0.5, "the planned strip matches fresh sizing: {before:?}");
+
+    let mut fonts = egui::FontDefinitions::default();
+    assert_eq!(fonts.families[&egui::FontFamily::Proportional][0], "Ubuntu-Light");
+    assert!(fonts.font_data.contains_key("Hack"));
+    fonts.families.insert(egui::FontFamily::Proportional, vec!["Hack".to_owned()]);
+    fixture.ctx().set_fonts(fonts);
+    fixture.frame(Vec::new()).settle();
+
+    let after = *seen.borrow().last().expect("the column replans after the font change");
+    assert!(
+        (after.1 - before.1).abs() > 0.5,
+        "the changed font definitions alter fresh fitted sizing beyond rounding tolerance: {before:?} -> {after:?}"
+    );
+    assert!((after.0 - after.1).abs() <= 0.5, "the mounted plan follows the fresh font sizing: {after:?}");
+}
+
 // A titled group shows the shown panel's name as a heading with its count and a close button, not a tab strip: the
 // panel's name is not cut to a tab's width, and the close button closes the shown panel.
 #[trial]
