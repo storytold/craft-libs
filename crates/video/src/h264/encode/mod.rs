@@ -1649,7 +1649,8 @@ impl<P: Pixel> Core<P> {
             _ => None,
         };
         let ahead = self.lookahead.iter().fold((0.0, 0.0), |(s, n), i| (s + ratecontrol::rate_term(i.cplx.inter as f64), n + 1.0));
-        self.rc.set_lookahead((self.seen_terms.0 - ahead.0, self.seen_terms.1 - ahead.1), ahead);
+        let planned = ratecontrol::rate_term(input.cplx.inter as f64);
+        self.rc.set_lookahead((self.seen_terms.0 - ahead.0, self.seen_terms.1 - ahead.1), ahead, planned);
         let costs = ratecontrol::FrameCosts { intra: input.cplx.intra as f64, inter: inter as f64, content };
         let qpf = self.rc.frame_qp(st, input.bref, costs, self.coded_count as usize + queued, input.boost);
         // Rate control works in QPY; the slice encoders in QP' = QPY + QpBdOffset (0..=51 + offset).
