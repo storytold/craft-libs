@@ -203,7 +203,7 @@ impl<D: Clone + Eq + Hash> DocumentWindows<D> {
     /// skipping the active one (the second group the last tab, the third the one before it).
     /// The groups are stored in the cells' reading order, and the split-out documents fill the
     /// cells of 4-up's and 6-up's grids column by column: with W1..W6 and W1 active, 6-up is
-    /// [W1] W5 W3 over W6 W4 W2. The active document falls back to the strip's shown one, then
+    /// \[W1\] W5 W3 over W6 W4 W2. The active document falls back to the strip's shown one, then
     /// its first. `false`, changing nothing, for any other arrangement, while documents stand in
     /// more than one docked group or any window floats (the caller splits those as before).
     pub fn split_out_from_end(&mut self, arrangement: Arrangement, active: Option<&D>) -> bool {

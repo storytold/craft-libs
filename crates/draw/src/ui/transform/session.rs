@@ -688,7 +688,7 @@ impl<W: TransformWarp> TransformSession<W> {
     /// Object / Rotate 180°, Rotate 90° Clockwise, Rotate 90° Counter Clockwise / Flip Horizontal, Flip Vertical. No row
     /// is ever checked. Modes the content refuses (Distort, Perspective under `allow.distort == false`), Warp when the
     /// content refuses it (`allow.warp == false`) and every preset in the Warp phase are disabled; the warp rows follow
-    /// [`warp_rows`](Self::warp_rows), and Rotate Object is always disabled. Puppet Warp and Content-Aware Scale rows
+    /// `warp_rows`, and Rotate Object is always disabled. Puppet Warp and Content-Aware Scale rows
     /// are the app's to add, in their own group before Rotate Object, with
     /// [`TransformOverlay::menu_rows`](super::TransformOverlay::menu_rows).
     ///
