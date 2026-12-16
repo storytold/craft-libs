@@ -1055,21 +1055,11 @@ impl FilePanels {
         {
             let folder = if request.kind == PickKind::Folder { Some(first.as_path()) } else { first.parent() };
             if let Some(folder) = folder.filter(|f| !f.as_os_str().is_empty()) {
-                let folder = folder.to_path_buf();
-                inner.last_folder.insert(request.purpose.clone(), folder.clone());
+                inner.last_folder.insert(request.purpose.clone(), folder.to_path_buf());
             }
         }
-        let latest = match &picked {
-            Picked::Paths(paths) if request.kind == PickKind::OpenMany => paths.last(),
-            Picked::Paths(paths) => paths.first(),
-            Picked::Saved { path, .. } => Some(path),
-            _ => None,
-        };
-        if let Some(latest) = latest {
-            let folder = if request.kind == PickKind::Folder { Some(latest.as_path()) } else { latest.parent() };
-            if let Some(folder) = folder.filter(|f| !f.as_os_str().is_empty()) {
-                inner.last_chosen_folder = Some(folder.to_path_buf());
-            }
+        if let Some(folder) = picked.chosen_folder(request.kind) {
+            inner.last_chosen_folder = Some(folder);
         }
         inner.answered.push_back(PickAnswer { id, request, picked });
     }
@@ -1242,15 +1232,16 @@ pub(crate) mod service_tests {
     #[trial]
     fn session_folder_tracks_latest_success_and_preserves_purpose_history() {
         let (service, mut panels, _) = service_with(vec![
-            Answer::Paths(vec![PathBuf::from("/one/a.png")]),
+            Answer::Paths(vec![PathBuf::from("/one/a.png"), PathBuf::from("/last/b.png")]),
             Answer::Paths(vec![PathBuf::from("/two/b.png")]),
             Answer::Cancelled,
             Answer::Unavailable("no picker".into()),
+            Answer::Paths(Vec::new()),
         ]);
         let req = |purpose: &str, kind| PickRequest::new(kind, purpose);
-        service.pick(req("open", PickKind::Open));
+        service.pick(req("open", PickKind::OpenMany));
         panels.pump::<NoWindow>(NONE);
-        assert_eq!(service.last_chosen_folder(), Some(PathBuf::from("/one")));
+        assert_eq!(service.last_chosen_folder(), Some(PathBuf::from("/last")));
         assert_eq!(service.last_folder("open"), Some(PathBuf::from("/one")));
         service.pick(req("save", PickKind::Save));
         panels.pump::<NoWindow>(NONE);
@@ -1260,6 +1251,9 @@ pub(crate) mod service_tests {
         panels.pump::<NoWindow>(NONE);
         assert_eq!(service.last_chosen_folder(), Some(PathBuf::from("/two")));
         service.pick(req("unavailable", PickKind::Open));
+        panels.pump::<NoWindow>(NONE);
+        assert_eq!(service.last_chosen_folder(), Some(PathBuf::from("/two")));
+        service.pick(req("empty", PickKind::Open));
         panels.pump::<NoWindow>(NONE);
         assert_eq!(service.last_chosen_folder(), Some(PathBuf::from("/two")));
     }

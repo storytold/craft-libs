@@ -216,6 +216,18 @@ pub enum Picked {
 }
 
 impl Picked {
+    /// Folder implied by this successful path answer for session-wide picker history.
+    pub fn chosen_folder(&self, kind: PickKind) -> Option<PathBuf> {
+        let path = match self {
+            Picked::Paths(paths) if kind == PickKind::OpenMany => paths.last(),
+            Picked::Paths(paths) => paths.first(),
+            Picked::Saved { path, .. } => Some(path),
+            _ => None,
+        }?;
+        let folder = if kind == PickKind::Folder { Some(path.as_path()) } else { path.parent() }?;
+        (!folder.as_os_str().is_empty()).then(|| folder.to_path_buf())
+    }
+
     /// The first chosen path; on wasm the first file's name. `None` when cancelled or unavailable.
     pub fn first_path(&self) -> Option<PathBuf> {
         match self {
@@ -536,7 +548,7 @@ impl ScriptState {
             self.files.insert(path.clone(), bytes);
             self.written.push(path.clone());
         }
-        if let Some(folder) = session_chosen_folder(&picked, request.kind) {
+        if let Some(folder) = picked.chosen_folder(request.kind) {
             self.last_chosen_folder = Some(folder);
         }
         let picked = match picked {
@@ -545,17 +557,6 @@ impl ScriptState {
         };
         self.answered.push(PickAnswer { id, request, picked });
     }
-}
-
-fn session_chosen_folder(picked: &Picked, kind: PickKind) -> Option<PathBuf> {
-    let path = match picked {
-        Picked::Paths(paths) if kind == PickKind::OpenMany => paths.last(),
-        Picked::Paths(paths) => paths.first(),
-        Picked::Saved { path, .. } => Some(path),
-        _ => None,
-    }?;
-    let folder = if kind == PickKind::Folder { Some(path.as_path()) } else { path.parent() }?;
-    (!folder.as_os_str().is_empty()).then(|| folder.to_path_buf())
 }
 
 impl ScriptedFiles {
@@ -805,6 +806,8 @@ mod session_history_tests {
             Picked::Paths(vec![PathBuf::from("/first/a.png"), PathBuf::from("/last/b.png")]),
             Picked::Paths(vec![PathBuf::from("/chosen-folder")]),
             Picked::Cancelled,
+            Picked::Failed("unreadable".into()),
+            Picked::Paths(Vec::new()),
         ]);
         let open_many = files.pick(PickRequest::new(PickKind::OpenMany, "images"));
         let _ = files.take_answer(open_many);
@@ -817,6 +820,11 @@ mod session_history_tests {
         let cancelled = files.pick(PickRequest::new(PickKind::Open, "cancel"));
         let _ = files.take_answer(cancelled);
         assert_eq!(files.last_chosen_folder(), Some(PathBuf::from("/chosen-folder")));
+        for purpose in ["failed", "empty"] {
+            let pick = files.pick(PickRequest::new(PickKind::Open, purpose));
+            let _ = files.take_answer(pick);
+            assert_eq!(files.last_chosen_folder(), Some(PathBuf::from("/chosen-folder")));
+        }
     }
 }
 
