@@ -361,6 +361,9 @@ pub(crate) struct Place {
     /// Whether the pass built AccessKit nodes (`access::builds_nodes`): a run with AccessKit off keeps no nodes, which a
     /// pass with it on must show, and AccessKit turns on mid-session (a screen reader starts, automation reads the tree).
     pub(crate) access: bool,
+    /// A kept run's widget rects name this Ui as their parent even with AccessKit off.
+    /// Replaying under a different Ui would retain stale widget and accessibility ancestry.
+    pub(crate) parent: Id,
     /// While the pass builds AccessKit nodes, the mapping their bounds take out of a transformed body's layer
     /// (`areas::to_parent`): a pan or zoom of the body moves the bounds and nothing in the layer.
     pub(crate) access_map: Option<egui::emath::TSTransform>,
@@ -423,6 +426,7 @@ impl Place {
             && now.pixels_per_point == self.pixels_per_point
             && now.atlas == self.atlas
             && now.access == self.access
+            && now.parent == self.parent
             && now.access_map == self.access_map
             && now.opacity == self.opacity
             && now.overlay_exiting == self.overlay_exiting

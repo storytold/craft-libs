@@ -393,6 +393,7 @@ fn build_place(
         pixels_per_point: ctx.pixels_per_point(),
         atlas: ctx.fonts(|fonts| fonts.atlas_generation()),
         access,
+        parent: ui.unique_id(),
         access_map: access.then(|| crate::runtime::egui::areas::to_parent(ctx, ui.layer_id())).flatten(),
         opacity: ui.opacity(),
         overlay_exiting: real && memo && crate::runtime::overlay::drawing_exiting(ctx),
