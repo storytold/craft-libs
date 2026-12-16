@@ -615,8 +615,7 @@ fn a_painted_track_starts_its_fill_at_the_flow_s_start_across_and_at_the_bottom_
         });
         fixture.root_value(ControlSkin::painted(Looks { seen: Arc::clone(&seen) }));
         fixture.direction(direction).settle();
-        let last = *seen.lock().expect("the looks").tracks.last().expect("the painter painted the track");
-        last
+        *seen.lock().expect("the looks").tracks.last().expect("the painter painted the track")
     };
     let (ltr, rtl) = (tracks(Axis::X, Direction::Ltr), tracks(Axis::X, Direction::Rtl));
     assert_eq!((ltr.travel, ltr.at), (rtl.travel, rtl.at), "at the midpoint the track and the thumb's centre match in both directions");
