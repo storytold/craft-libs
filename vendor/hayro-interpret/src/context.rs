@@ -8,6 +8,7 @@ use crate::util::{BezPathExt, Float64Ext};
 use crate::{ClipPath, Device, FillRule, InterpreterSettings, StrokeProps};
 use hayro_syntax::content::ops::Transform;
 use hayro_syntax::object::Dict;
+use hayro_syntax::object::dict::keys::{ACTUAL_TEXT, LANG};
 use hayro_syntax::object::Name;
 use hayro_syntax::object::Stream;
 use hayro_syntax::page::Resources;
@@ -283,10 +284,118 @@ pub(crate) struct TextClip {
     pub(crate) path: BezPath,
 }
 
+/// Craft patch (marked text once): most property lists one [`MarkedTextCache`] keeps, together
+/// with those of the content streams it is nested in. A page names a few hundred property lists
+/// at most in practice (one per optional content group or tagged span), so this only stops a
+/// file from growing the map without end.
+pub(crate) const MAX_MARKED_TEXT_ENTRIES: usize = 4096;
+/// Craft patch (marked text once): most bytes of names and decoded `/ActualText` and `/Lang`
+/// strings a [`MarkedTextCache`] keeps, together with those of the content streams it is nested
+/// in. Real replacement text is a few words; this keeps the cost of one page's cache well under
+/// what its content may already decode to, while a string longer than this is decoded at each
+/// use as before.
+const MAX_MARKED_TEXT_BYTES: usize = 16 << 20;
+
+/// Craft patch (marked text once): the `/ActualText` and `/Lang` of a property list.
+struct MarkedText {
+    actual_text: Option<Vec<u8>>,
+    lang: Option<Vec<u8>>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Craft patch (marked text once): how many named property lists this thread decoded.
+    static NAMED_MARKED_TEXT_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Craft patch (marked text once): how many named property lists this thread decoded, for tests.
+#[cfg(test)]
+pub(crate) fn named_marked_text_decodes() -> usize {
+    NAMED_MARKED_TEXT_DECODES.with(std::cell::Cell::get)
+}
+
+/// Craft patch (marked text once): hand `device` the `/ActualText` and then the `/Lang` of the
+/// property list `props`, the calls a `BDC` operator makes for it.
+pub(crate) fn send_marked_text<'a>(props: &Dict<'_>, device: &mut impl Device<'a>) {
+    if let Some(text) = props.get::<hayro_syntax::object::String<'_>>(ACTUAL_TEXT) {
+        device.actual_text(text.as_bytes());
+    }
+    if let Some(lang) = props.get::<hayro_syntax::object::String<'_>>(LANG) {
+        device.language(lang.as_bytes());
+    }
+}
+
+/// Craft patch (marked text once): the `/ActualText` and `/Lang` of the property lists one
+/// content stream's `BDC` operators named in its resources' `/Properties`, decoded once each.
+/// Reading a string decodes (and decrypts) it anew, so a stream that names one property list
+/// with a long `/ActualText` from many `BDC` operators decoded it at each of them, before any
+/// device budget could stop it. A stream has one resources dictionary, and each content stream
+/// gets its own cache (see [`Context::enter_stream`]), so a name in a form's `/Properties` is
+/// never answered with the page's list of that name.
+#[derive(Default)]
+pub(crate) struct MarkedTextCache {
+    entries: HashMap<Vec<u8>, MarkedText>,
+    bytes: usize,
+    /// The entries and bytes the caches of the enclosing streams hold, which count against the
+    /// same limits.
+    outer_entries: usize,
+    outer_bytes: usize,
+}
+
+impl MarkedTextCache {
+    /// An empty cache for a stream nested in the one this cache belongs to.
+    fn nested(&self) -> Self {
+        Self {
+            entries: HashMap::new(),
+            bytes: 0,
+            outer_entries: self.outer_entries.saturating_add(self.entries.len()),
+            outer_bytes: self.outer_bytes.saturating_add(self.bytes),
+        }
+    }
+
+    /// Hand `device` the `/ActualText` and `/Lang` of the property list `name` in `properties`
+    /// (the `/Properties` of this stream's resources), decoding them only the first time. Past
+    /// the limits a list is decoded at each use, as without the cache.
+    pub(crate) fn send<'a>(&mut self, name: &[u8], properties: &Dict<'_>, device: &mut impl Device<'a>) {
+        if let Some(text) = self.entries.get(name) {
+            text.send(device);
+            return;
+        }
+        let Some(props) = properties.get::<Dict<'_>>(name) else {
+            return;
+        };
+        #[cfg(test)]
+        NAMED_MARKED_TEXT_DECODES.with(|decodes| decodes.set(decodes.get().saturating_add(1)));
+        let read = |key: &[u8]| props.get::<hayro_syntax::object::String<'_>>(key).map(|text| text.as_bytes().to_vec());
+        let text = MarkedText { actual_text: read(ACTUAL_TEXT), lang: read(LANG) };
+        text.send(device);
+        let cost = name.len().saturating_add(text.actual_text.as_ref().map_or(0, Vec::len)).saturating_add(text.lang.as_ref().map_or(0, Vec::len));
+        let bytes = self.outer_bytes.saturating_add(self.bytes).saturating_add(cost);
+        let entries = self.outer_entries.saturating_add(self.entries.len());
+        if entries < MAX_MARKED_TEXT_ENTRIES && bytes <= MAX_MARKED_TEXT_BYTES {
+            self.bytes = self.bytes.saturating_add(cost);
+            self.entries.insert(name.to_vec(), text);
+        }
+    }
+}
+
+impl MarkedText {
+    fn send<'a>(&self, device: &mut impl Device<'a>) {
+        if let Some(text) = &self.actual_text {
+            device.actual_text(text);
+        }
+        if let Some(lang) = &self.lang {
+            device.language(lang);
+        }
+    }
+}
+
 /// The stream-local state to restore when interpretation returns to the caller.
 pub(crate) struct StreamState {
     floor: usize,
     text_clip: TextClip,
+    // Craft patch (marked text once): the enclosing stream's property lists.
+    marked_text: MarkedTextCache,
 }
 
 /// A per-page interpretation context that borrows shared data from an [`InterpreterCache`].
@@ -317,6 +426,8 @@ pub struct Context<'a> {
     /// so a `/DeviceCMYK` fill or stroke colour paints as its gray (ISO 32000-2 §11.5.3,
     /// §10.4.2.3) rather than through the CMYK profile used for display.
     pub(crate) luminosity_in_device_cmyk: bool,
+    /// Craft patch (marked text once): the current content stream's named property lists.
+    pub(crate) marked_text: MarkedTextCache,
 }
 
 /// PdfCraft patch: most graphics states saved at once. Every `q` copies the current state, dash
@@ -402,6 +513,7 @@ impl<'a> Context<'a> {
             skipped_saves: Vec::new(),
             stream_floor: 0,
             luminosity_in_device_cmyk: false,
+            marked_text: MarkedTextCache::default(),
         }
     }
 
@@ -664,9 +776,11 @@ impl<'a> Context<'a> {
     /// Start page or nested content with its own pending text clip and graphics-state floor.
     pub(crate) fn enter_stream(&mut self) -> StreamState {
         let depth = self.num_states();
+        let nested = self.marked_text.nested();
         StreamState {
             floor: std::mem::replace(&mut self.stream_floor, depth),
             text_clip: std::mem::take(&mut self.text_clip),
+            marked_text: std::mem::replace(&mut self.marked_text, nested),
         }
     }
 
@@ -674,6 +788,7 @@ impl<'a> Context<'a> {
     pub(crate) fn leave_stream(&mut self, outer: StreamState) {
         self.stream_floor = outer.floor;
         self.text_clip = outer.text_clip;
+        self.marked_text = outer.marked_text;
     }
 
     /// PdfCraft patch (68): every `q` of the current content stream has been matched, so a `Q`
