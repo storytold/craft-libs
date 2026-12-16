@@ -190,6 +190,52 @@ fn a_pair_keeps_each_pane_its_least_size_and_a_double_click_asks_for_reset() {
     assert_eq!(size.get(), held, "the area moves nothing; the host sets the default back");
 }
 
+/// A divider dragged out and back in one press gives every pane its size back: a move that pushed a far pane is
+/// measured from the press, on the layout the press found, so the pane is not left crushed when the pointer returns.
+#[trial]
+fn a_divider_dragged_out_and_back_in_one_press_gives_every_pane_its_size_back() {
+    use craft_ui::contract::Bind;
+    use craft_ui::testing::pointer;
+
+    let inner = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![1usize], 0), Node::tabs(vec![2usize], 0));
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![0usize], 0), inner);
+    let layout = Rc::new(RefCell::new(Layout::new(Some(root), Vec::new())));
+    let rects = Rc::new(RefCell::new(Vec::<(usize, Rect)>::new()));
+    let mut fixture = Fixture::new({
+        let (layout, rects, revision) = (layout.clone(), rects.clone(), Rc::new(Cell::new(0u128)));
+        move |ui| {
+            let floor = Env::of(ui).tokens.size.control.md;
+            let limits = move |_: &usize| SizeLimits::at_least(vec2(floor, floor));
+            let mut layout = layout.borrow_mut();
+            let before = layout.clone();
+            SplitArea::new("Panels", Bind::bound(&mut *layout), FrameRules::new(&limits), revision.get()).show(ui, |_, body| {
+                *rects.borrow_mut() = body.group_frames::<usize>();
+            });
+            if *layout != before {
+                revision.set(revision.get() + 1);
+            }
+        }
+    });
+    fixture.room(vec2(600.0, 200.0)).settle();
+    let width = |panel: usize| rects.borrow().iter().find(|(key, _)| *key == panel).map(|(_, rect)| rect.width()).expect("the pane is shown");
+    let given: Vec<f32> = (0..3).map(&width).collect();
+    let start = fixture
+        .by_role(Role::SPLITTER)
+        .iter()
+        .map(|handle| handle.rect.center())
+        .max_by(|a, b| a.x.total_cmp(&b.x))
+        .expect("the divider between the second and third panes is exposed");
+    fixture.drag_hold_at(start, vec2(-start.x, 0.0));
+    assert!(width(0) < given[0] - 1.0, "the drag pushes the first pane: {} from {}", width(0), given[0]);
+    for step in 1..=4 {
+        fixture.frame(vec![pointer::moved(start - vec2(start.x * (1.0 - step as f32 / 4.0), 0.0))]);
+    }
+    fixture.release_at(start).settle();
+    for (panel, was) in given.iter().enumerate() {
+        assert!((width(panel) - was).abs() <= 1.0, "pane {panel} gets its size back: {} from {was}", width(panel));
+    }
+}
+
 #[trial]
 fn dock_panel_returns_a_closed_and_reopened_float_to_its_own_split() {
     let mut workspace = workspace();
