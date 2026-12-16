@@ -170,7 +170,9 @@ fn lane_rig(tool: WaveTool) -> LaneRig {
 fn an_envelope_click_off_a_key_adds_a_key_and_sets_no_cursor() {
     use craft_timeline::ui::ValueLineEdit;
     use craft_timeline::{ValueKey, ValueLineInfo};
-    let seen: Rc<RefCell<(Vec<EditEvent<ValueLineEdit>>, Vec<Tick>)>> = Rc::new(RefCell::new((Vec::new(), Vec::new())));
+    /// The envelope's edits and the cursor times the view reported.
+    type Seen = Rc<RefCell<(Vec<EditEvent<ValueLineEdit>>, Vec<Tick>)>>;
+    let seen: Seen = Rc::new(RefCell::new((Vec::new(), Vec::new())));
     let captured = seen.clone();
     let lane: Vec<(f32, f32)> = (0..1200).map(|_| (-0.5, 0.5)).collect();
     let mut fixture = Fixture::new(move |ui| {
@@ -272,9 +274,12 @@ fn a_selection_and_a_stroke_keep_their_lane_and_time_across_zoom() {
 
 /// Three grips over a strip whose extent fills 600 points from its left, with the edits they reported. The last grip
 /// resets to [`RESET`]. Every frame runs a second pass, which gets no input of its own.
+/// Each grip's index with the edit it reported.
+type GripEdits = Rc<RefCell<Vec<(usize, EditEvent<f64>)>>>;
+
 struct GripRig {
     fixture: Fixture,
-    events: Rc<RefCell<Vec<(usize, EditEvent<f64>)>>>,
+    events: GripEdits,
     values: Rc<RefCell<Vec<f64>>>,
     rect: Rect,
 }

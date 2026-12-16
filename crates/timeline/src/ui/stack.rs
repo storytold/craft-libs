@@ -1573,7 +1573,6 @@ impl Component for TrackRow<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let rtl = cx.flow.is_rtl();
         let style = cx.style;
         let draw = ui.draw();
         let headers = self.headers();
@@ -1588,6 +1587,71 @@ impl Component for TrackRow<'_> {
         }
         draw.edge_rule(RuleKind::Divider, headers, RectSide::Bottom);
         let labelled = cx.env.get::<HeaderLayout>() == HeaderLayout::LabelTarget;
+        self.paint_name(ui, cx, labelled);
+        self.paint_switches(ui, cx, labelled);
+        let video = cx.env.get::<TimelineLook>() == TimelineLook::Video;
+        for (at, action, _) in self.action_cells() {
+            let icon = IconSpec::svg(IconId::new(action.icon));
+            match action.on {
+                // A video editor's plain toggle (the keyframe lane switch) is its glyph alone, in the keyframe line's
+                // yellow while on and the disabled ink while off.
+                Some(on) if video && action.kind == ActionKind::Plain => {
+                    let (lit, rest) = style.lane_switch;
+                    let face = ToggleButton::new(action.label.to_owned(), Bind::given(on))
+                        .icon(icon.clone().color(rest))
+                        .on_icon(icon.color(lit))
+                        .icon_only()
+                        .active_look(ActiveLook::Bare)
+                        .size(ControlSize::Sm);
+                    ui.face(ACTION.at(at), face);
+                }
+                Some(on) => {
+                    let face = ToggleButton::new(action.label.to_owned(), Bind::given(on)).icon(icon).icon_only().size(ControlSize::Sm);
+                    // An armed record button lights as the record switch does under the status tones; unarmed it is
+                    // the header's plain glyph, not the transport Record's tinted rest. A video editor's record glyph
+                    // (a microphone) fills its face at the tool glyph's size.
+                    let face = match action.kind {
+                        ActionKind::Record if on => face.meaning(SwitchMeaning::Record),
+                        ActionKind::Record | ActionKind::Plain => face,
+                    };
+                    let face = if video && action.kind == ActionKind::Record { face.glyphs(GlyphRole::Tool) } else { face };
+                    ui.face(ACTION.at(at), face);
+                }
+                None => ui.face(ACTION.at(at), IconButton::new(icon).label(action.label.to_owned()).size(ControlSize::Sm)),
+            }
+        }
+        if let (Some(lane), Some(axis)) = (self.cell(&LANE), time_axis(&cx.env)) {
+            self.lane.lane_paint(ui, lane, &axis, &style.clip, cx);
+            // The cell cursor rings its cell over the clips, in the focus ring every component draws.
+            if let (Some(at), Some(divisions)) = (self.cursor, time_divisions(&cx.env))
+                && let Some(cell) = cell_cursor::outline(&*divisions, &axis, at, lane)
+            {
+                let painter = ui.content_painter(cx);
+                painter.painter.extend(cell_cursor::outline_shapes(&style.focus, cell, painter.pixels_per_point()));
+            }
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> TrackOut {
+        let mut event = self.event;
+        event.clip = cx.edit_response().events;
+        let event = (!event.is_idle()).then_some(event);
+        TrackOut { response: cx.response.clone(), event }
+    }
+}
+
+impl TrackRow<'_> {
+    /// Whether the track's switch in `column` is on; `None` when the track has no such switch.
+    fn switch(&self, column: &ColumnKey) -> Option<bool> {
+        switch_of(self.track, column)
+    }
+
+    /// Paints the track's name, and its detail where the layout shows one: under [`HeaderLayout::LabelTarget`]
+    /// (`labelled`) on the targeting switch's tile or as a badge, else on its own line or in its column.
+    fn paint_name(&self, ui: &PaintUi<'_>, cx: &Cx<'_, Self>, labelled: bool) {
+        let rtl = cx.flow.is_rtl();
+        let style = cx.style;
+        let draw = ui.draw();
         if labelled {
             // The name is on the targeting switch's tile, or plain in its column for a track without one; the detail
             // runs muted under the switches.
@@ -1627,6 +1691,7 @@ impl Component for TrackRow<'_> {
                 // Two lines: the name on the first, beside the switches; the detail under it, reaching from the name's
                 // start to the headers' far end, as nothing else shares its line.
                 Some(detail) => {
+                    let headers = self.headers();
                     let line = style.sizes.least;
                     let upper = self.first_line(text, line);
                     let (start, end) = if rtl { (headers.left() + style.pad, text.right()) } else { (text.left(), headers.right() - style.pad) };
@@ -1639,6 +1704,12 @@ impl Component for TrackRow<'_> {
                 }
             }
         }
+    }
+
+    /// Shows the face of each switch the track has and its header shows, in the look of the header's layout
+    /// (`labelled`: [`HeaderLayout::LabelTarget`]), the switch faces and the timeline's look.
+    fn paint_switches(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, labelled: bool) {
+        let style = cx.style;
         let words = cx.words::<TimelineWords>();
         let video = cx.env.get::<TimelineLook>() == TimelineLook::Video;
         // A video editor's switch glyphs take a standard control's glyph in their small faces, as production drew them.
@@ -1699,60 +1770,6 @@ impl Component for TrackRow<'_> {
             };
             ui.face(SWITCH.at(at as u64), face);
         }
-        for (at, action, _) in self.action_cells() {
-            let icon = IconSpec::svg(IconId::new(action.icon));
-            match action.on {
-                // A video editor's plain toggle (the keyframe lane switch) is its glyph alone, in the keyframe line's
-                // yellow while on and the disabled ink while off.
-                Some(on) if video && action.kind == ActionKind::Plain => {
-                    let (lit, rest) = style.lane_switch;
-                    let face = ToggleButton::new(action.label.to_owned(), Bind::given(on))
-                        .icon(icon.clone().color(rest))
-                        .on_icon(icon.color(lit))
-                        .icon_only()
-                        .active_look(ActiveLook::Bare)
-                        .size(ControlSize::Sm);
-                    ui.face(ACTION.at(at), face);
-                }
-                Some(on) => {
-                    let face = ToggleButton::new(action.label.to_owned(), Bind::given(on)).icon(icon).icon_only().size(ControlSize::Sm);
-                    // An armed record button lights as the record switch does under the status tones; unarmed it is
-                    // the header's plain glyph, not the transport Record's tinted rest. A video editor's record glyph
-                    // (a microphone) fills its face at the tool glyph's size.
-                    let face = match action.kind {
-                        ActionKind::Record if on => face.meaning(SwitchMeaning::Record),
-                        ActionKind::Record | ActionKind::Plain => face,
-                    };
-                    let face = if video && action.kind == ActionKind::Record { face.glyphs(GlyphRole::Tool) } else { face };
-                    ui.face(ACTION.at(at), face);
-                }
-                None => ui.face(ACTION.at(at), IconButton::new(icon).label(action.label.to_owned()).size(ControlSize::Sm)),
-            }
-        }
-        if let (Some(lane), Some(axis)) = (self.cell(&LANE), time_axis(&cx.env)) {
-            self.lane.lane_paint(ui, lane, &axis, &style.clip, cx);
-            // The cell cursor rings its cell over the clips, in the focus ring every component draws.
-            if let (Some(at), Some(divisions)) = (self.cursor, time_divisions(&cx.env))
-                && let Some(cell) = cell_cursor::outline(&*divisions, &axis, at, lane)
-            {
-                let painter = ui.content_painter(cx);
-                painter.painter.extend(cell_cursor::outline_shapes(&style.focus, cell, painter.pixels_per_point()));
-            }
-        }
-    }
-
-    fn finish(self, cx: Cx<'_, Self>) -> TrackOut {
-        let mut event = self.event;
-        event.clip = cx.edit_response().events;
-        let event = (!event.is_idle()).then_some(event);
-        TrackOut { response: cx.response.clone(), event }
-    }
-}
-
-impl TrackRow<'_> {
-    /// Whether the track's switch in `column` is on; `None` when the track has no such switch.
-    fn switch(&self, column: &ColumnKey) -> Option<bool> {
-        switch_of(self.track, column)
     }
 }
 

@@ -744,6 +744,83 @@ impl<'a> TimelineRuler<'a> {
         true
     }
 
+    /// The playhead: a press or drag on the strip or the head scrubs from `playhead`, a release commits. The head edits
+    /// no marks, and the strip does not scrub with a press that is `sweeping`.
+    fn scrub(&mut self, cx: &mut Cx<'_, Self>, axis: &TimeAxis, playhead: Tick, sweeping: bool) {
+        let left = axis.time_rect(cx.rect).left();
+        let tolerance = snap_reach(cx.style, axis);
+        for key in [SCRUB, HEAD] {
+            if cx.part_if_declared(key).is_none() || (key == SCRUB && sweeping) {
+                continue;
+            }
+            let press = cx.part(key).press;
+            let Some(start) = press.phase.start().filter(|start| start.button == PointerButton::Primary) else { continue };
+            let at = match press.phase {
+                PressPhase::Down { .. } => Some(start.origin.x),
+                PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } | PressPhase::Release { pos, .. } => Some(pos.x),
+                _ => None,
+            };
+            if let Some(x) = at {
+                let t = time_at(axis, x, left);
+                let targets = self.targets(press.mods.shift, playhead, Moving::Playhead, axis);
+                let (to, hit) = self.settled(targets.as_deref(), t, tolerance, axis);
+                self.snapped = hit;
+                cx.propose(to);
+            }
+            if matches!(press.phase, PressPhase::Release { .. }) {
+                cx.commit();
+            }
+        }
+    }
+
+    /// Closes with a cancel the begin the host received when a range or its gesture is disabled during its drag: the
+    /// work area while the ruler is not `live` or has none, the In/Out while it is not `in_out_live` or its band stops
+    /// moving, and a sweep while the ruler is not `live` (a sweep needs no range set before it).
+    fn cancel_disabled_holds(&mut self, cx: &mut Cx<'_, Self>, live: bool, in_out_live: bool) {
+        let held_on = cx.press_slot::<RangeHold>().map(|hold| (hold.of, hold.grab));
+        match held_on {
+            Some((Moving::WorkArea, _)) if !live || self.work_area.is_none() => {
+                *cx.press_slot::<RangeHold>() = None;
+                self.work = Some(DragEvent::Cancel);
+            }
+            Some((Moving::InOut, grab)) if !in_out_live || (grab == RangeGrab::Move && !self.in_out_body_movable) => {
+                *cx.press_slot::<RangeHold>() = None;
+                self.in_out_drag = Some(in_out_event(grab, DragEvent::Cancel));
+            }
+            _ => {}
+        }
+        let sweep_on = cx.press_slot::<SweepHold>().map(|hold| hold.span);
+        if let (Some(span), false) = (sweep_on, live) {
+            *cx.press_slot::<SweepHold>() = None;
+            match span {
+                RulerSpan::WorkArea => self.work = Some(DragEvent::Cancel),
+                RulerSpan::InOut => self.in_out_drag = Some(in_out_event(RangeGrab::Sweep, DragEvent::Cancel)),
+            }
+        }
+    }
+
+    /// The keys: a frame (Shift: five) either way, or the start or the end.
+    fn step_keys(cx: &mut Cx<'_, Self>, axis: &TimeAxis) {
+        let rate = axis.format.rate;
+        let rtl = cx.env.direction().is_rtl();
+        while let Some((mv, mods)) = cx.intents().take_move() {
+            let frames = if mods.extend { SHIFT_STEP_FRAMES } else { STEP_FRAMES };
+            let from = rate.frame_at(cx.value().copied().unwrap_or(Tick::ZERO));
+            let to = match mv {
+                NavMove::Back | NavMove::Forward => {
+                    let later = (mv == NavMove::Forward) != rtl;
+                    Some(rate.tick_of(if later { from.saturating_add(frames) } else { from.saturating_sub(frames) }))
+                }
+                NavMove::Start => Some(Tick::ZERO),
+                NavMove::End => Some(axis.end),
+                _ => None,
+            };
+            if let Some(to) = to {
+                cx.set(to.max(Tick::ZERO));
+            }
+        }
+    }
+
     /// The monitor look's In/Out parts: an end where its mark is set, the band between them with both set, and the
     /// playhead's head over all of them, so a press on the head scrubs even where it covers an end.
     fn in_out_parts(&self, rect: Rect, axis: &TimeAxis, cx: &mut PartsCx<'_, Self>) {
@@ -1189,35 +1266,11 @@ impl Component for TimelineRuler<'_> {
         let left = rect.left();
         let playhead = cx.value().copied().unwrap_or(Tick::ZERO);
         let rate = axis.format.rate;
-        let tolerance = snap_reach(cx.style, &axis);
         // The ranges are the app's edits beside the playhead: a read-only or disabled ruler reports none.
         let live = cx.resolved.enabled && !cx.resolved.read_only;
         // A press on the strip with a sweep's mods sweeps its span and does not scrub.
         let sweeping = self.sweep(cx, &axis, live);
-
-        // The playhead: a press or drag on the strip or the head scrubs, a release commits. The head edits no marks.
-        for key in [SCRUB, HEAD] {
-            if cx.part_if_declared(key).is_none() || (key == SCRUB && sweeping) {
-                continue;
-            }
-            let press = cx.part(key).press;
-            let Some(start) = press.phase.start().filter(|start| start.button == PointerButton::Primary) else { continue };
-            let at = match press.phase {
-                PressPhase::Down { .. } => Some(start.origin.x),
-                PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } | PressPhase::Release { pos, .. } => Some(pos.x),
-                _ => None,
-            };
-            if let Some(x) = at {
-                let t = time_at(&axis, x, left);
-                let targets = self.targets(press.mods.shift, playhead, Moving::Playhead, &axis);
-                let (to, hit) = self.settled(targets.as_deref(), t, tolerance, &axis);
-                self.snapped = hit;
-                cx.propose(to);
-            }
-            if matches!(press.phase, PressPhase::Release { .. }) {
-                cx.commit();
-            }
-        }
+        self.scrub(cx, &axis, playhead, sweeping);
         // A context request on the strip or the work-area bar asks for the ruler's menu: at the time under a secondary
         // click, else at the playhead.
         for key in [SCRUB, WORK_BAR] {
@@ -1266,48 +1319,10 @@ impl Component for TimelineRuler<'_> {
                 }
             }
         }
-        // If a range or its gesture is disabled during a drag, close the begin the host received with a cancel.
-        let held_on = cx.press_slot::<RangeHold>().map(|hold| (hold.of, hold.grab));
-        match held_on {
-            Some((Moving::WorkArea, _)) if !live || self.work_area.is_none() => {
-                *cx.press_slot::<RangeHold>() = None;
-                self.work = Some(DragEvent::Cancel);
-            }
-            Some((Moving::InOut, grab)) if !in_out_live || (grab == RangeGrab::Move && !self.in_out_body_movable) => {
-                *cx.press_slot::<RangeHold>() = None;
-                self.in_out_drag = Some(in_out_event(grab, DragEvent::Cancel));
-            }
-            _ => {}
-        }
-        // A sweep needs no range set before it, only a ruler that takes edits.
-        let sweep_on = cx.press_slot::<SweepHold>().map(|hold| hold.span);
-        if let (Some(span), false) = (sweep_on, live) {
-            *cx.press_slot::<SweepHold>() = None;
-            match span {
-                RulerSpan::WorkArea => self.work = Some(DragEvent::Cancel),
-                RulerSpan::InOut => self.in_out_drag = Some(in_out_event(RangeGrab::Sweep, DragEvent::Cancel)),
-            }
-        }
-
+        self.cancel_disabled_holds(cx, live, in_out_live);
         // The keys: a frame (Shift: five) either way, or the start or the end.
         if cx.gesture().is_none() {
-            let rtl = cx.env.direction().is_rtl();
-            while let Some((mv, mods)) = cx.intents().take_move() {
-                let frames = if mods.extend { SHIFT_STEP_FRAMES } else { STEP_FRAMES };
-                let from = rate.frame_at(cx.value().copied().unwrap_or(Tick::ZERO));
-                let to = match mv {
-                    NavMove::Back | NavMove::Forward => {
-                        let later = (mv == NavMove::Forward) != rtl;
-                        Some(rate.tick_of(if later { from.saturating_add(frames) } else { from.saturating_sub(frames) }))
-                    }
-                    NavMove::Start => Some(Tick::ZERO),
-                    NavMove::End => Some(axis.end),
-                    _ => None,
-                };
-                if let Some(to) = to {
-                    cx.set(to.max(Tick::ZERO));
-                }
-            }
+            Self::step_keys(cx, &axis);
         }
     }
 

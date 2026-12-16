@@ -259,7 +259,7 @@ impl TimeDivisions for FixedMeter {
             let index = at.0.div_euclid(bar.0);
             let line = Division::new(at, level);
             lines.push(if level == 0 && index.rem_euclid(numbered) == 0 { line.label((index + 1).to_string()) } else { line });
-            at = at + step;
+            at += step;
         }
         lines
     }
