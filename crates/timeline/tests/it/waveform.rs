@@ -85,6 +85,27 @@ fn zooming_in_resolves_the_waveform_in_finer_columns() {
     assert!(events.borrow().iter().any(|e| matches!(e, EditEvent::Commit { .. })));
 }
 
+/// A scrub along the strip names whole frames, as the ruler's does, even where a point is no whole frame: a host that
+/// keeps its playhead on a frame then finds the time it was sent, and does not end the drag by correcting it.
+#[trial]
+fn a_scrub_along_the_strip_names_whole_frames() {
+    let (mut strip, events, _) = rig(0.0, 20.0, false, false);
+    let at = strip.by_label("Waveform").expect("waveform").center();
+    strip.drag_at(at + vec2(0.4, 0.0), vec2(51.3, 0.0));
+    let named: Vec<Tick> = events
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            EditEvent::Update { value, .. } => Some(*value),
+            EditEvent::Commit { after, .. } => Some(*after),
+            _ => None,
+        })
+        .collect();
+    assert!(named.len() > 1 && named.first() != named.last(), "the drag scrubs: {named:?}");
+    let off: Vec<_> = named.iter().filter(|time| FrameRate::FPS_30.snap(**time) != **time).collect();
+    assert!(off.is_empty(), "times between two frames: {off:?}");
+}
+
 /// The horizontal segments `shapes` paint, as their x range and y.
 fn horizontal_lines(shapes: &[Shape]) -> Vec<(f32, f32, f32)> {
     let mut lines = Vec::new();
