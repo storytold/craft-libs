@@ -1,8 +1,8 @@
 //! How a document maps onto the shared interchange project.
 
 use craft_prproj::{
-    ColorComponent, Error, Keyframe, Marker, MarkerKind, Param, Report, SourceBin, SourceTransition, SubclipRange, SyntheticMedia, Value, import,
-    import_document,
+    ColorComponent, EffectComponent, Error, Keyframe, Marker, MarkerKind, Param, Report, SourceBin, SourceTransition, SubclipRange, SyntheticMedia,
+    Value, import, import_document,
 };
 use craft_timeline::build::gain_to_db;
 use craft_timeline::fx::Standard;
@@ -578,4 +578,28 @@ fn filing_many_items_into_many_bins_is_linear() {
         BinEntry::Item(_) => false,
     });
     assert!(in_their_bins && imported.project.root.children.len() == 100_000);
+}
+
+#[test]
+fn standard_effects_map_in_chain_order_or_are_reported() {
+    let effect = |id: &str, after_color: usize, name: &str, value: Value| EffectComponent {
+        effect: id.into(),
+        enabled: true,
+        after_color,
+        params: [(name.to_string(), Param { value, keyframes: Vec::new() })].into(),
+    };
+    let mut c = clip("a", 0, 2);
+    c.color = vec![ColorComponent { enabled: true, params: Default::default() }];
+    c.video_effects = vec![
+        effect("gaussian_blur", 0, "dimensions", Value::Float(1.0)),
+        effect("gaussian_blur", 1, "blurriness", Value::Float(40.0)),
+        effect("mosaic", 1, "horizontal", Value::Float(8.0)),
+    ];
+    let (imported, report) = run(&document(vec![sequence("s", vec![track("video", 0, vec![c])])]));
+    let effects = &timeline(&imported, "Sequence s").video_tracks[0].items[0].effects;
+    let own: Vec<_> = effects.iter().filter(|e| e.effect == "lumetri" || e.effect == "gaussian_blur").collect();
+    assert_eq!(own.iter().map(|e| e.effect.as_str()).collect::<Vec<_>>(), ["gaussian_blur", "lumetri", "gaussian_blur"]);
+    assert_eq!(own[0].param("dimensions").unwrap().value, ParamValue::Choice(1));
+    assert_eq!(own[2].param("blurriness").unwrap().value, ParamValue::Float(40.0));
+    assert!(report.mentions("mosaic is not among the application's effects"), "{report:?}");
 }

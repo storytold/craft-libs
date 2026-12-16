@@ -161,6 +161,18 @@ identifying as `AE.Impact_Blur_FX`).
   `DiscontinuousInterpolate`; temporal and spatial easing is not read, and the report says so. A
   keyframe can precede the source's first frame (a negative time), here and in the controls below.
   At most 10,000 keyframes; duplicate times and non-finite or out-of-range values are errors.
+- **Standard effects**, on video clips, matched without regard to case, with or without `AE.`:
+  `ADBE Gaussian Blur 2` (1 Blurriness, 2 Blur Dimensions, 3 Repeat Edge Pixels), `ADBE Motion Blur` or
+  `ADBE Directional Blur` (1 Direction, 2 Blur Length), `ADBE AECrop` (1 Left, 2 Top, 3 Right, 4 Bottom,
+  5 Zoom), `ADBE Tint` (1 Map Black To, 2 Map White To, 3 Amount), `ADBE Drop Shadow` (1 colour,
+  2 opacity, 3 Direction, 4 Distance, 5 Softness, 6 Shadow Only), `ADBE Mosaic` (1 Horizontal Blocks,
+  2 Vertical Blocks, 3 Sharp Colors) and `ADBE Black & White` or `ADBE Black and White` (no controls).
+  The names, ids and units are those of FilmCraft's effect preset reader. A colour is a 64-bit integer
+  of 16-bit alpha, red, green and blue, 0xff00 full; its alpha is not read. Drop Shadow's opacity is
+  stored 0 to 255. A popup is its option's place, from 0. Keyframes as Motion's, easing not read. An
+  unusable value is reported and the effect's default stands. An effect whose component refers to
+  another component (a mask, for example) is reported and not read, because without that part it
+  would cover the whole picture.
 - **Intrinsic audio** (`Internal Volume …`, `Internal Channel Volume …`), matched by `Param@Index`
   because `Name` is localised (`Nivel`, `Izquierda`, `Derecha`): Volume is Mute 0, Level 1; Channel
   Volume is Bypass 0, Left 1, Right 2. Levels are normalised 0..1: 0.17782794 is 0 dB and zero is
@@ -226,6 +238,7 @@ used throughout: ticks, frame pixels from the top left, percent, degrees, dB.
 | `motion` / `motion_keys` | `fx::MOTION` `position`, `scale`, `rotation` | Position × frame size; set when animated or away from centre, 100 %, 0°; reported once when the catalog has no Motion (likewise Volume and Channel Volume) |
 | `audio` | `fx::VOLUME` `level`, `fx::CHANNEL_VOLUME` `left`, `right` | `level_db`, silence at the model's floor (`build::gain_to_db(0.0)`) |
 | `color` | the catalog's `Lumetri Color` (else id `lumetri`) | One instance per component; controls matched by parameter id, values as stored; without one in the catalog, reported once |
+| `video_effects` | the catalog's effect of the same id | In chain order among the Lumetri components; controls matched by parameter id; one the catalog lacks is reported |
 | `transitions` | `Track::transitions` | Joined by ObjectID across the cut (two fades, reported, when overlap placement put the clips on different tracks); one-sided ones fade from or to nothing; legacy fades at the clip edge, no longer than the clip; clamped to start at 0; effect from `build::transition_effect` |
 
 Keyframes keep their source ticks; a hold keyframe is `Interpolation::Hold`.
