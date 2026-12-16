@@ -1125,7 +1125,8 @@ impl StackDialog for ColorPickerDialog {
         let display_converter = self.cmyk.clone().unwrap_or_else(|| CmykConverter::coated().clone());
         let edit_converter = self.cmyk_edit.clone().unwrap_or_else(|| display_converter.clone());
         let retained_values = self.opening.and_then(|opening| opening.model.filter(|model| model.model == "cmyk").map(|model| model.values));
-        let cmyk = CmykModel::with_edit_converter(display_converter.clone(), edit_converter, retained_values, self.cmyk_edited);
+        let cmyk = CmykModel::with_edit_converter(display_converter.clone(), edit_converter.clone(), retained_values, self.cmyk_edited);
+        let edited_cmyk = CmykModel::with_edit_converter(display_converter, edit_converter, retained_values, true);
         let fallback;
         let gamut = match &self.gamut {
             Some(gamut) => gamut,
@@ -1278,8 +1279,16 @@ impl StackDialog for ColorPickerDialog {
                 }
             });
         let after = held.same().copied();
-        let constrained = after.and_then(|picked| self.constrain_color(picked));
+        let mut constrained = after.and_then(|picked| self.constrain_color(picked));
         self.cmyk_edited |= cmyk_field_edited;
+        if cmyk_field_edited
+            && let Some(picked) = constrained.filter(|picked| picked.model.as_ref().is_some_and(|model| model.model == "cmyk"))
+            && let Some(values) = picked.model
+        {
+            let rgb = edited_cmyk.to_srgb(&values.values);
+            let corrected = PickedColor { color: rgb.with_alpha(picked.color.a), ..picked };
+            constrained = self.constrain_color(corrected);
+        }
         if after.is_none() || constrained.is_some() {
             // A swatch click names the swatch; any other change to the colour leaves it picked from no swatch.
             if clicked.is_some() {

@@ -70,6 +70,23 @@ fn field_edit_and_edit_back_use_edit_profile_and_cancel_has_no_answer() {
 }
 
 #[trial]
+fn first_explicit_same_value_cmyk_edit_uses_the_edit_profile() {
+    let (display, edit) = divergent_converters();
+    let mut rig = mounted_dialog(&display, &edit);
+    assert_eq!(rig.text("Cyan"), "80");
+    rig.type_tab("Cyan", "80");
+    rig.enter();
+
+    let answer = rig.dialogs.borrow_mut().take::<ColorPickerDialog>().expect("accepted result");
+    let DialogResult::Ok(result) = answer else { panic!("the mounted dialog accepts the explicit same-value edit") };
+    assert!(result.cmyk_edited, "an explicit numeric field Set is edit intent even when its displayed value is unchanged");
+    assert_eq!(result.picked.model.unwrap().values[0], 80.0);
+    let edit_rgb = edit.to_srgb([0.8, 0.2, 0.1, 0.05]);
+    assert_eq!(result.picked.color.to_rgb_array(), edit_rgb, "the first equal-value edit is converted through the edit profile immediately");
+    assert_ne!(result.picked.color.to_rgb_array(), display.to_srgb([0.8, 0.2, 0.1, 0.05]));
+}
+
+#[trial]
 fn web_color_snapping_keeps_cmyk_field_edit_provenance_after_model_changes() {
     let (display, edit) = divergent_converters();
     let mut rig = mounted_dialog(&display, &edit);
