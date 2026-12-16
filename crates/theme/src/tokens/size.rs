@@ -431,13 +431,17 @@ pub struct WindowSizes {
     pub cascade: f32,
 }
 
-/// The offset of a pointer-following tip from the pointer, toward the reading end and down, in logical pixels.
+/// The offset of a pointer-following tip from the pointer, toward the reading end and down, and the gap of one placed at
+/// a corner of the pointer, in logical pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PointerTipOffset {
     /// Toward the reading end.
     pub x: f32,
     /// Down.
     pub y: f32,
+    /// From the pointer to a readout placed at one of its corners (above or below, to the left or the right), across
+    /// and up or down alike.
+    pub corner: f32,
 }
 
 /// Lengths of controls that stretch along one axis, in logical pixels.

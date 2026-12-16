@@ -7,7 +7,7 @@ use crate::runtime::access::scope;
 use crate::runtime::env::ScrubDrags;
 use crate::runtime::memory::sub;
 use crate::runtime::windows::WindowHost;
-use craft_behavior::{CancelReason, Cursor, CursorPriority, DragWarp, Gesture, GesturePhase, PaintedCursor, ValueDrag};
+use craft_behavior::{CancelReason, Cursor, CursorPriority, DragSegments, DragWarp, Gesture, GesturePhase, PaintedCursor, ValueDrag};
 use egui::{Pos2, Vec2};
 
 /// Which of a scrub's label and body sources the root's `ScrubDrags` leaves on, as `(label, field)`. A part's source
@@ -125,6 +125,10 @@ fn press_key(seen: &ScrubSeen, press: craft_behavior::PressState) -> Option<Pres
 /// The pointer warps of the running label scrub.
 #[derive(Clone, Default)]
 struct ScrubWarp(DragWarp);
+
+/// The modifier segments of the running label scrub: Shift or Alt pressed mid-scrub scales only the travel after it.
+#[derive(Clone, Default)]
+struct ScrubSegments(DragSegments);
 
 /// The total warp of the running scrub. A scrub that warps moves the pointer to the other side of the window when
 /// it reaches an edge, once the pointer from the last warp has shown up at its new place; a platform that cannot
@@ -303,11 +307,24 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
     let start_id = sub(core.id, "scrub_start");
     let rtl = core.env.direction().is_rtl();
     match press.phase {
+        // A new press starts with no segments.
+        PressPhase::Down { .. } => *core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")) = ScrubSegments::default(),
+        // Within slop: a modifier pressed or released before the drag starts scales only the travel made while it is
+        // down (photocraft#19750).
+        PressPhase::Held { .. } => {
+            let start = v.scrub_start();
+            let core = v.core();
+            drag.hold_segments(start, &press, rtl, &mut core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")).0);
+        }
         PressPhase::DragStart { .. } => {
             let start = v.scrub_start();
             let core = v.core();
             core.memory.shown::<ScrubStart>(start_id).0 = start;
             *core.memory.shown::<ScrubWarp>(sub(core.id, "scrub_warp")) = ScrubWarp::default();
+            // Seeded with the factors held within slop and the one held now, so a modifier pressed on the first `Drag`
+            // pass leaves the travel so far at its factors rather than scaling it from the press.
+            let held = core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")).0;
+            *core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")) = ScrubSegments(drag.begin_held_segments(start, &press, rtl, held));
             hide_scrub_cursor(core, &drag);
             v.begin();
         }
@@ -315,8 +332,9 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
             hide_scrub_cursor(core, &drag);
             let start = core.memory.shown::<ScrubStart>(start_id).0;
             let shift = scrub_warp(core, &drag, pos);
-            if let Some(next) = drag.value_shifted(start, &press, rtl, shift) {
-                v.scrub_to(next);
+            let segments = &mut core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")).0;
+            if let Some(next) = drag.value_segmented(start, &press, rtl, shift, segments) {
+                v.scrub_to(start, next);
             }
         }
         PressPhase::Release { .. } if running => v.commit(),

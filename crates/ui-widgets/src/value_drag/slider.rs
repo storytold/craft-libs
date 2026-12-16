@@ -1,5 +1,5 @@
 //! `Slider`: a thumb on a track over an `f64` range. A press on the thumb grabs it and a drag moves it by the pointer's
-//! travel; a press on the track normally jumps the thumb to the pointer; arrows, the wheel and
+//! travel; a press on the track, or any press while the value is mixed, jumps the thumb there; arrows, the wheel and
 //! AccessKit step the value; a double click or the reset intent restores the binding's reset value. The vertical wheel
 //! steps it while it is focused or armed, so a panel scrolls over it; inside a `WheelScope::Free` scope (an adjustment
 //! dialog) without focus too. The track maps positions to values through a [`SliderScale`], linear by default.
@@ -7,16 +7,16 @@
 use super::track::{self, Along, Fill, MarkInk, MarkSpace, Marks, Press, Scale, SliderScale, ThumbRing, TrackFace, Travel};
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Numeric, PaintUi, PartsCx, Pointer as _,
-    Props, Remember as _, Role, Styled as _, Validity,
+    Props, Remember as _, Role, Styled as _, Tooltip, Validity,
 };
 use crate::runtime::env::Label;
 use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
 use crate::runtime::keys::{ScalarKeyPolicy, ScalarRow, register_scalar};
 use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceStyle, TextLook, TrackLook};
 use crate::text::NumberStepper;
-use crate::text::number::{MOST_WHEEL_NOTCHES, walk_notches};
+use crate::text::number::{MOST_WHEEL_NOTCHES, ladder_steps, walk_notches};
 use craft_behavior::intent::{MoveMods, NavMove};
-use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, WheelRule, step_value, wheel_notches};
+use craft_behavior::nav::{StepResult, ValueAxes, WheelRule, step_value, wheel_notches};
 use craft_behavior::{Axis, Flow, HitLevel, HitPriority, Metrics, PartKey, PressPhase, Proposal, Sense, WheelPhase};
 use craft_theme::{KnobShape, Stateful};
 use egui::{Pos2, Rect, Vec2};
@@ -91,8 +91,7 @@ fn model_grid_landing(value: f64, step: f64, bounds: (f64, f64)) -> Option<f64> 
     Some(if landed.is_nan() { bounds.0 } else { landed.clamp(bounds.0, bounds.1) })
 }
 
-/// Only an infinite sum bypasses snapping for its approached endpoint; finite sums, even beyond a bound, keep the
-/// original grid-then-clamp behavior.
+/// Only an infinite sum bypasses snapping for its approached endpoint; finite sums keep the original grid behavior.
 fn page_value(current: f64, offset: f64, scale: &Scale, pointer_step: Option<f64>) -> f64 {
     let sum = current + offset;
     if sum.is_infinite() {
@@ -148,7 +147,8 @@ pub struct Slider<'a> {
     /// moves along the track and ignores it. A custom stepper also overrides it.
     #[prop(quantity = "step")]
     wheel_step: Option<f64>,
-    /// How a press on the track changes the value. Thumb drags and keyboard, wheel and editor input are independent.
+    /// When a press on the track sets the value: on its release or drag (the default), or as the primary button goes
+    /// down. Presses on the thumb and keyboard, wheel and editor input do not change.
     #[prop]
     track_press: TrackPress,
     /// Whether the arrow keys step this slider. Accessible increments and direct value requests still work.
@@ -157,6 +157,9 @@ pub struct Slider<'a> {
     /// Optional independent vertical-key and accessibility nudges. None keeps the existing key behavior.
     #[prop]
     key_policy: Option<ScalarKeyPolicy>,
+    /// Whether Page Up/Down step this slider. Numeric popup hosts may keep them inert.
+    #[prop(vis = "pub(crate)")]
+    page_keys: bool,
     /// A SliderField declares the full real row; its child must not register a competing track-only row.
     scalar_delegate: bool,
     /// What the value belongs to, from a SliderField's edit target. When the target changes during a drag, the drag
@@ -176,6 +179,9 @@ pub struct Slider<'a> {
     /// technology reads it, and so does a viewer that shows the value beside the slider.
     #[prop(into)]
     value_text: Option<Label>,
+    /// The thumb's own tooltip, shown while the pointer rests on the thumb; none by default.
+    #[prop(into)]
+    thumb_tooltip: Option<Tooltip>,
     /// The most decimals the slider's own value text shows, trailing zeros dropped, in place of the step's: a slider
     /// with a number field that keeps finer typed values reads the number the field shows.
     #[prop(vis = "pub(crate)")]
@@ -255,11 +261,13 @@ impl<'a> Slider<'a> {
             track_press: TrackPress::OnRelease,
             arrow_keys: true,
             key_policy: None,
+            page_keys: true,
             scalar_delegate: false,
             edit_target: None,
             pointer_modifiers: craft_behavior::DragModifiers::default(),
             pointer_model_step: None,
             value_text: None,
+            thumb_tooltip: None,
             text_decimals: None,
             track_face: None,
             trim: None,
@@ -283,7 +291,7 @@ impl<'a> Slider<'a> {
 
     /// Adds in model units, then uses the explicitly selected model grid or the unchanged original track grid.
     pub(crate) fn scalar_nudged(&self, policy: ScalarKeyPolicy, value: Option<f64>, movement: NavMove, modifiers: MoveMods) -> Option<f64> {
-        // The scalar router uses Up/Down for physical arrows and Forward/Back for accessibility actions.
+        // AccessKit Increment and Decrement arrive as Forward and Back; physical Up/Down are the only vertical arrows.
         if !self.arrow_keys && matches!(movement, NavMove::Up | NavMove::Down) {
             return None;
         }
@@ -390,6 +398,9 @@ impl<'a> Slider<'a> {
     }
 
     fn key_value(&self, from: Option<f64>, scale: &Scale, movement: NavMove, mods: MoveMods) -> Option<f64> {
+        if !self.page_keys && matches!(movement, NavMove::PageUp | NavMove::PageDown) {
+            return None;
+        }
         let Some(stepper) = self.stepper.as_ref() else {
             return scale.stepped(from.unwrap_or_else(|| scale.middle()), (scale.min, scale.max), movement, mods);
         };
@@ -532,11 +543,15 @@ impl Component for Slider<'_> {
         let sense = if self.track_press == TrackPress::OnPress { sense | Sense::SETS_ON_PRESS } else { sense };
         let alternative = if self.arrow_keys { "the arrow keys step the value" } else { "the accessible slider can set the value" };
         cx.part(TRACK, along.area).sense(sense).value_part().pointer_only(alternative);
-        cx.part(Self::THUMB, thumb)
+        let thumb = cx
+            .part(Self::THUMB, thumb)
             .sense(Sense::DRAG | Sense::TAKE_FOCUS)
             .priority(HitPriority::new(HitLevel::Handle, 0))
             .value_part()
             .pointer_only(alternative);
+        if let Some(tooltip) = &self.thumb_tooltip {
+            thumb.tooltip(tooltip.clone());
+        }
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, f64>> {
@@ -645,7 +660,7 @@ impl Component for Slider<'_> {
                         && let Some(jump @ Press::Jump(_)) = press_at(&*cx, coordinate(start.origin))
                         && let Some(next) = travel.value(jump, 0.0, &press, false)
                     {
-                        // The track click is either a page or a jump. A second click remains the pipeline's reset.
+                        // A page click and a jump both settle on release. A second click remains the pipeline's reset.
                         let target = self.track_page_value(cx.value().copied(), &scale, next).unwrap_or_else(|| at(next));
                         cx.set(target);
                     }
@@ -867,11 +882,6 @@ impl Component for Slider<'_> {
     fn finish(self, cx: Cx<'_, Self>) -> EditResponse<f64> {
         cx.edit_response()
     }
-}
-
-/// Read keys and the wheel in steps from zero, independently of the model's scale or snap grid.
-fn ladder_steps() -> ValueSteps {
-    ValueSteps::new(0.0, f64::NEG_INFINITY, f64::INFINITY, 1.0, LARGE_STEPS)
 }
 
 fn ladder_value(stepper: &NumberStepper<'_>, scale: &Scale, from: Option<f64>, steps: f64) -> Option<f64> {

@@ -148,6 +148,8 @@ pub(crate) struct PendingCell {
     pub text: Option<String>,
     /// The chord's text, as the cell shows it.
     pub chord: String,
+    /// Use Default put it there: committing gives the command its defaults.
+    pub reset: bool,
 }
 
 /// The New Shortcut field's chord, waiting for Assign.
@@ -764,6 +766,13 @@ impl DialogState {
             Some(scope) => Binding::in_scope(trigger, scope),
             None => Binding::new(trigger),
         };
+        let binding = stored(env, &command, binding);
+        self.hold_binding(env, command, old, binding, false);
+    }
+
+    /// Puts `binding` into the cell of `old` (the add cell for `None`) as [`hold_pending`](Self::hold_pending) does;
+    /// with `reset`, committing it gives the command its defaults (Use Default).
+    fn hold_binding(&mut self, env: &mut Env, command: CommandRef, old: Option<Binding>, binding: Binding, reset: bool) {
         let chord = env.chord_text(&binding.trigger);
         self.message = None;
         self.pending = None;
@@ -788,7 +797,7 @@ impl DialogState {
         };
         let target = Target::Cell { command, old };
         self.recording = Some(Recording { target: target.clone(), waiting: None, started: true });
-        self.pending = Some(PendingCell { target, binding, holders, text, chord });
+        self.pending = Some(PendingCell { target, binding, holders, text, chord, reset });
     }
 
     /// Whether a shortcut cell is being edited: it records, or a chord waits in it.
@@ -832,12 +841,17 @@ impl DialogState {
     /// Commits the chord waiting in a shortcut cell, taking it from its holders (keeping both with
     /// [`ConflictMode::Keep`]), and says what it did. False when no chord waited.
     pub(crate) fn commit_pending(&mut self, env: &mut Env) -> bool {
-        let Some(PendingCell { target: Target::Cell { command, old }, binding, .. }) = self.pending.take() else { return false };
+        let Some(PendingCell { target: Target::Cell { command, old }, binding, reset, .. }) = self.pending.take() else { return false };
         if !env.options.editable {
             return false;
         }
         let mode = if env.options.conflicts == ConflictMode::Keep { ConflictMode::Keep } else { ConflictMode::Steal };
-        self.commit_with(env, &command, old, binding, mode);
+        if reset {
+            let policy = if mode == ConflictMode::Keep { Policy::Keep } else { Policy::Steal };
+            self.apply_defaults(env, &command, &binding, policy);
+        } else {
+            self.commit_with(env, &command, old, binding, mode);
+        }
         true
     }
 
@@ -887,6 +901,8 @@ impl DialogState {
             Some(scope) => Binding::in_scope(trigger, scope.clone()),
             None => Binding::new(trigger),
         };
+        let binding = stored(env, &command, binding);
+        let trigger = binding.trigger;
         let holders = editor::holders(env.keymap, &command, &binding);
         let platform = env.keymap.platform();
         let want = trigger.effective(platform);
@@ -937,6 +953,7 @@ impl DialogState {
 
     /// Checks that a replacement can be saved before offering conflict confirmation to an automation caller.
     pub(crate) fn replace_for_automation(&mut self, env: &mut Env, command: &CommandRef, old: &Binding, binding: Binding) -> Result<(), String> {
+        let binding = stored(env, command, binding);
         let mut actions = None;
         if env.options.conflicts == ConflictMode::Ask && !editor::holders(env.keymap, command, &binding).is_empty() {
             let preview = |policy| editor::check_replace(env.keymap, command, old, &binding, policy);
@@ -983,6 +1000,7 @@ impl DialogState {
     fn commit_with(&mut self, env: &mut Env, command: &CommandRef, old: Option<Binding>, binding: Binding, mode: ConflictMode) {
         self.conflict = None;
         self.message = None;
+        let binding = stored(env, command, binding);
         let chord = env.chord_text(&binding.trigger);
         if env.keymap.is_reserved(&binding.trigger.chord) {
             self.refuse_chord(fill!(env, chord_is_reserved_by_the_system, ("chord", &chord)), chord);
@@ -1065,9 +1083,41 @@ impl DialogState {
     fn apply_and_say(&mut self, env: &mut Env, command: &CommandRef, old: Option<Binding>, binding: Binding, policy: Policy) -> bool {
         let chord = env.chord_text(&binding.trigger);
         let Some(a) = self.apply(env, command, old, binding, policy) else { return false };
+        self.say_assigned(env, &a, chord, policy);
+        true
+    }
+
+    /// Use Default accepted from a shortcut cell: the command gets its defaults as one undo step, taking `binding` (the
+    /// default chord the cell showed) from its holders with [`Policy::Steal`], and the message says where it came from.
+    fn apply_defaults(&mut self, env: &mut Env, command: &CommandRef, binding: &Binding, policy: Policy) {
+        let chord = env.chord_text(&binding.trigger);
+        let defaults = env.keymap.default_bindings(command);
+        let session = self.session.get_or_insert_with(|| EditSession::begin(env.keymap));
+        let result = of_command(env, command, |km| {
+            session.edit(km, |km| {
+                let assigned = km.set_bindings(command, defaults, policy)?;
+                // The command now holds its defaults: its own entry goes, as Use Default leaves it.
+                km.reset(command);
+                Ok(assigned)
+            })
+        });
+        match result {
+            Ok(a) => {
+                self.edited(env);
+                self.say_assigned(env, &a, chord, policy);
+            }
+            Err(e) => {
+                let text = assign_error(env, &e);
+                self.refuse_chord(text, chord);
+            }
+        }
+    }
+
+    /// The message after an assignment that took a chord from (or shares it with) other commands.
+    fn say_assigned(&mut self, env: &Env, a: &Assigned, chord: String, policy: Policy) {
         let (holders, steal) = if policy == Policy::Steal { (&a.taken_from, true) } else { (&a.clashes, false) };
         if holders.is_empty() {
-            return true;
+            return;
         }
         let label = env.holder_labels(holders);
         let text = if steal {
@@ -1077,7 +1127,6 @@ impl DialogState {
         };
         let goto = holders.first().map(|h| h.command.clone());
         self.message = Some(Message { text, refused: false, goto, undo: policy == Policy::Steal, chord: Some(chord) });
-        true
     }
 
     /// Take It.
@@ -1203,8 +1252,20 @@ impl DialogState {
         self.edit_command(env, command, |s, km| s.clear(km, command));
     }
 
-    /// Use Default, ↺.
+    /// Use Default, ↺. With [`CellEdit::Pending`] and one default chord, the chord waits in the command's first cell
+    /// (its add cell when it has no key) as a pressed one would, with the warning when another command holds it; Accept
+    /// gives the command its defaults and takes the chord from that command. Otherwise the defaults come back at once.
     pub(crate) fn use_default(&mut self, env: &mut Env, command: &CommandRef) {
+        let defaults = env.keymap.default_bindings(command);
+        if env.options.cell_edit == CellEdit::Pending
+            && env.options.editable
+            && let [default] = defaults.as_slice()
+        {
+            self.message = None;
+            let old = env.keymap.bindings(command).first().cloned();
+            self.hold_binding(env, command.clone(), old, default.clone(), true);
+            return;
+        }
         self.edit_command(env, command, |s, km| s.reset(km, command));
     }
 
@@ -1747,6 +1808,14 @@ impl DialogState {
 
     pub(crate) fn close_review(&mut self) {
         self.review = None;
+    }
+}
+
+/// `binding` as [`Options::stored_key`] stores it for `command`.
+fn stored(env: &Env, command: &CommandRef, binding: Binding) -> Binding {
+    match (&env.options.stored_key, env.keymap.bindable(command)) {
+        (Some(rule), Some(def)) => rule(def, binding),
+        _ => binding,
     }
 }
 
