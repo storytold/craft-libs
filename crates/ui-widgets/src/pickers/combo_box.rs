@@ -291,9 +291,10 @@ impl Component for ComboBox<'_> {
     }
 
     /// The list: one option row per match, the row of the field's text checked and active when the list opens without a
-    /// typed query (while a query narrows the list the lead starts nowhere, so Enter commits what was typed and Down
-    /// moves to the first match). The row the keys make active puts its text in the field as a change of the typing run;
-    /// the list's Escape puts back the text from before the keys. A pick comes back as `Activate` (Enter or a click)
+    /// typed query (while a query narrows the list the lead starts nowhere, so Enter commits what was typed, Down moves
+    /// to the first match and Tab picks it). The row the keys make active puts its text in the field as a change of the
+    /// typing run; the list's Escape puts back the text from before the keys. A pick comes back as `Activate` (Enter,
+    /// Tab or a click)
     /// and puts the option's text in the field. The row under the pointer or the keys is previewed (the field's value
     /// stays); the preview ends when the pointer leaves the rows, a row is picked or the list closes. Each pass reports
     /// only its own input's events, so a rerun pass with no new lead reports `Unchanged`.

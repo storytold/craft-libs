@@ -169,6 +169,41 @@ fn enter_commits_typed_text_even_when_filtered_list_matches() {
     assert_eq!(&*committed.borrow(), "48", "clicking a filtered row picks it");
 }
 
+/// Tab in a filtered list completes the first match while no row is active, and the row Down moved to otherwise, also
+/// when the moves and Tab arrive in one input batch.
+#[trial]
+fn tab_completes_the_first_match_of_a_filtered_list() {
+    let typed = |text: &str| {
+        let mut fixture = Fixture::story(&Story::new("combo_list", combo));
+        fixture.settle();
+        fixture.key(Key::Tab, Modifiers::NONE);
+        fixture.key(Key::A, Modifiers::COMMAND);
+        fixture.type_text(text);
+        fixture.settle();
+        assert!(list_open(&mut fixture), "typing {text:?} opens the filtered list");
+        fixture
+    };
+
+    let mut fixture = typed("Ga");
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert!(!list_open(&mut fixture), "Tab closes the list");
+    assert_eq!(font(&mut fixture), "Garamond", "Tab completes the first match");
+
+    let mut fixture = typed("G");
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    let first = font(&mut fixture);
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    let second = font(&mut fixture);
+    assert_ne!(first, second, "Down twice reaches the second match");
+
+    let mut fixture = typed("G");
+    let down = || [input::key_press(Key::ArrowDown, Modifiers::NONE), craft_ui::testing::focus::key_release(Key::ArrowDown, Modifiers::NONE)];
+    let tab = [input::key_press(Key::Tab, Modifiers::NONE), craft_ui::testing::focus::key_release(Key::Tab, Modifiers::NONE)];
+    fixture.frame([down(), down(), tab].into_iter().flatten().collect()).settle();
+    assert!(!list_open(&mut fixture), "Tab after the moves closes the list");
+    assert_eq!(font(&mut fixture), second, "and completes the row the moves reached, not the first match");
+}
+
 /// A combo reused for a second object with the same text drops the first object's typed draft, or the option its
 /// keys put in, when its edit target changes: the list closes and Enter commits nothing. Without an edit target the
 /// draft and its list stay.

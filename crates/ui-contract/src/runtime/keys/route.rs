@@ -309,10 +309,11 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     // A text opener's list keys arrive as claimed chords, withheld from its text part: they go to the list. The chords
     // fired commands stood for go to the owners of their claims.
     let mut claimed: Vec<(Id, Chord, Option<usize>)> = fired_claims.into_iter().map(|(id, chord)| (id, chord, None)).collect();
+    let mut claimed_list_keys = driven;
     for (at, chord) in batch.claimed.iter().enumerate() {
         let place = batch.claimed_places.get(at).copied();
         match driven.and_then(|driven| driven.intent_of(chord)) {
-            Some(intent) => push(&mut routed, driven.map(|driven| driven.list), intent, false),
+            Some(intent) => push_claimed_list_key(&mut routed, &mut claimed_list_keys, chord.key, intent),
             None => {
                 // A capture's owner, else the claim's: the focused component's own, then its arena root's, then its
                 // menu level's, then the registered menu bar's (keytips hold their letters with no focus), then the
@@ -1007,6 +1008,9 @@ struct Driven {
     enter: bool,
     /// Enter goes to the list once a key has moved its lead: `enter` without the no-lead-row exception.
     enter_once_led: bool,
+    /// The list of a text opener has no lead row, and no key of the pass has moved it yet: Tab moves the lead to the
+    /// first row before it accepts.
+    tab_from_start: bool,
 }
 
 /// The collection a text stop inside an open `KeepAnchor` dropdown layer (a search field) or a text field that drives
@@ -1033,10 +1037,11 @@ fn list_of_field(ctx: &Context, rec: &StopRec) -> Option<Driven> {
             // With no lead row to activate, Enter stays the field's submit, so the dialog's default button takes it.
             enter: !focus::registration::lacks_lead(ctx, drive.list),
             enter_once_led: true,
+            tab_from_start: false,
         }),
         (None, Some((_, opener))) => {
             let (layer, list, _) = focus::registration::dropdown_target(ctx, opener)?;
-            Some(Driven { layer: Some(layer), list, text: false, ends: true, tree: false, enter: true, enter_once_led: true })
+            Some(Driven { layer: Some(layer), list, text: false, ends: true, tree: false, enter: true, enter_once_led: true, tab_from_start: false })
         }
         (None, None) => None,
     }
@@ -1057,12 +1062,18 @@ impl Driven {
             tree: false,
             enter: !text || (policy.list_enter && !focus::registration::lacks_lead(ctx, list)),
             enter_once_led: !text || policy.list_enter,
+            tab_from_start: text && focus::registration::lacks_lead(ctx, list),
         })
     }
 
     /// The keys after a move of the list's lead in this pass: a list that had no lead row now has one for Enter.
     fn moved(self) -> Driven {
-        Driven { enter: self.enter || self.enter_once_led, ..self }
+        Driven { enter: self.enter || self.enter_once_led, tab_from_start: false, ..self }
+    }
+
+    /// The move the list takes ahead of the intent of a plain `key`: a Tab accepts the first row of a list with no lead.
+    fn move_before(self, key: Key) -> Option<Intent> {
+        (key == Key::Tab && self.tab_from_start).then_some(Intent::Move(NavMove::Start, MoveMods::PLAIN))
     }
 
     /// The intent a claimed chord of the opener becomes for the list.
@@ -1072,7 +1083,8 @@ impl Driven {
 
     /// The list intent of a plain key the focused stop hands on: vertical moves and Page keys, Home and End where
     /// `ends` says, Left and Right of a tree, and Enter as the activation where `enter` says. A text opener's Tab accepts the lead too:
-    /// there Tab is not the way to the next stop while the list is open.
+    /// there Tab is not the way to the next stop while the list is open. With no lead, it accepts the first row
+    /// (`move_before`).
     fn intent(self, key: Key) -> Option<Intent> {
         let moved = |mv| Some(Intent::Move(mv, MoveMods::PLAIN));
         match key {
@@ -1280,6 +1292,11 @@ fn route_focused_press(
         && press.key == Key::Enter
         && list_keys.is_some_and(|keys| keys.text)
         && driven.is_some_and(|keys| !keys.enter);
+    if let PressRoute::List(list, Intent::Activate) = &route
+        && let Some(first) = list_keys.and_then(|keys| keys.move_before(press.key))
+    {
+        push(routed, Some(*list), first, false);
+    }
     if matches!(route, PressRoute::List(_, Intent::Move(..))) {
         *list_keys = list_keys.map(Driven::moved);
     }
@@ -1287,6 +1304,19 @@ fn route_focused_press(
         Taken::Yes if opener_list => Taken::List,
         taken => taken,
     }
+}
+
+/// Routes `intent`, which a claimed chord of `key` became for the list of a text opener, with `list_keys` following the
+/// moves of the pass.
+fn push_claimed_list_key(routed: &mut HashMap<Option<Id>, Routed>, list_keys: &mut Option<Driven>, key: Key, intent: Intent) {
+    let Some(keys) = *list_keys else { return };
+    if let Some(first) = keys.move_before(key) {
+        push(routed, Some(keys.list), first, false);
+    }
+    if matches!(intent, Intent::Move(..)) {
+        *list_keys = Some(keys.moved());
+    }
+    push(routed, Some(keys.list), intent, false);
 }
 
 /// `Activate` of a group member goes to the group's root, which reads `activated_member`. A child or part of a
