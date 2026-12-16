@@ -22,7 +22,7 @@ pub use text::{
 };
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use kurbo::{Affine, Point, Rect, Size};
@@ -322,6 +322,7 @@ impl Node {
 
 /// The kinds of node.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum NodeKind {
     /// Nodes drawn together.
     Group(Group),
@@ -357,6 +358,7 @@ pub struct Group {
 /// How a group's first child clips the rest.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ClipMode {
     /// No clipping: every child is drawn.
     #[default]
@@ -410,6 +412,13 @@ pub struct Image {
     pub link: Option<ImageLink>,
 }
 
+impl Image {
+    /// The image file `asset`, `width` by `height` pixels, without a clipping path or link.
+    pub fn new(asset: AssetId, width: u32, height: u32) -> Self {
+        Self { asset, width, height, clip: None, link: None }
+    }
+}
+
 /// A clipping path.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ClipPath {
@@ -433,6 +442,7 @@ pub struct ImageLink {
 /// opacity, blend, visibility and name apply to it as to a group. A writer adds one wherever it
 /// knows the core loses something. A fallback of a form a reader does not know counts as none.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Fallback {
     /// Nodes of the version 1.0 kinds and fields that draw the same result: no text, no
     /// requirements and no fallback of their own. Decoding draws them as a group.
@@ -452,6 +462,7 @@ pub enum Fallback {
 /// version goes in a field added beside it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum BlendMode {
     /// The source covers the backdrop.
     #[default]
@@ -496,6 +507,7 @@ pub enum BlendMode {
 /// space a later version adds goes in a field added beside it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ColourSpace {
     /// Red, green, blue, each 0 to 1. Without a profile it is sRGB.
     #[default]
@@ -524,8 +536,8 @@ impl ColourSpace {
     }
 }
 
-/// A colour, given in full. Alpha belongs to the paint that uses it.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// A colour, given in full. Alpha belongs to the paint that uses it. The default is sRGB black.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Colour {
     /// The colour space.
     pub space: ColourSpace,
@@ -541,9 +553,16 @@ pub struct Colour {
     pub spot: Option<String>,
 }
 
+impl Default for Colour {
+    fn default() -> Self {
+        Self { space: ColourSpace::Rgb, components: vec![0.0; 3], profile: None, spot: None }
+    }
+}
+
 /// How a fill or stroke is painted.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Paint {
     /// Nothing is painted.
     #[default]
@@ -558,8 +577,8 @@ pub enum Paint {
     Unknown,
 }
 
-/// A solid colour paint.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// A solid colour paint. The default is opaque sRGB black.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Solid {
     /// The colour, with any tint already applied.
     pub colour: Colour,
@@ -577,6 +596,7 @@ pub struct Solid {
 /// The shape of a gradient.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum GradientShape {
     /// Colour changes along the line from `start` to `end`.
     #[default]
@@ -615,8 +635,15 @@ pub struct Gradient {
     pub transform: Option<Affine>,
 }
 
-/// One colour stop of a gradient.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+impl Default for Solid {
+    fn default() -> Self {
+        Self { colour: Colour::default(), opacity: 1.0, swatch: None, tint: None }
+    }
+}
+
+/// One colour stop of a gradient. The default is an opaque sRGB black stop at offset 0 with its
+/// midpoint halfway.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Stop {
     /// Where the stop is along the gradient, 0 to 1.
     pub offset: f64,
@@ -628,6 +655,12 @@ pub struct Stop {
     /// Where between this stop and the next the colours mix half and half, 0 to 1.
     #[serde(default = "half", skip_serializing_if = "is_half")]
     pub midpoint: f64,
+}
+
+impl Default for Stop {
+    fn default() -> Self {
+        Self { offset: 0.0, colour: Colour::default(), opacity: 1.0, midpoint: half() }
+    }
 }
 
 fn half() -> f64 {
@@ -645,6 +678,7 @@ fn four() -> f64 {
 /// The shape at the open ends of a stroke.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Cap {
     /// Ends at the end point.
     #[default]
@@ -662,6 +696,7 @@ pub enum Cap {
 /// The shape at the corners of a stroke.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Join {
     /// A sharp corner, cut off past the miter limit.
     #[default]
@@ -680,6 +715,7 @@ pub enum Join {
 /// open subpath they draw as centre.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Align {
     /// Centred on the path.
     #[default]
@@ -697,6 +733,7 @@ pub enum Align {
 /// The shared list of arrowhead shapes. A shape enters it when two apps draw it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ArrowheadShape {
     /// Two lines meeting at the tip, not filled.
     #[default]
@@ -721,14 +758,20 @@ pub enum ArrowheadShape {
     Unknown,
 }
 
-/// An arrowhead at one end of a stroke.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// An arrowhead at one end of a stroke. The default is the default shape at scale 1.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Arrowhead {
     /// The shape.
     pub shape: ArrowheadShape,
     /// The size as a multiple of the stroke width: the shape at scale 1 is as wide as the stroke.
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub scale: f64,
+}
+
+impl Default for Arrowhead {
+    fn default() -> Self {
+        Self::new(ArrowheadShape::default())
+    }
 }
 
 impl Arrowhead {
@@ -815,6 +858,7 @@ pub struct Swatch {
 /// Whether a face is upright or slanted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Slope {
     /// Upright.
     #[default]
@@ -850,6 +894,21 @@ pub struct Font {
     pub slope: Slope,
 }
 
+impl Font {
+    /// A face of `family` and `style` without a PostScript name, at regular weight and normal width,
+    /// upright.
+    pub fn new(family: impl Into<String>, style: impl Into<String>) -> Self {
+        Self {
+            postscript_name: None,
+            family: family.into(),
+            style: style.into(),
+            weight: regular_weight(),
+            width: normal_width(),
+            slope: Slope::Upright,
+        }
+    }
+}
+
 fn regular_weight() -> f64 {
     400.0
 }
@@ -860,6 +919,7 @@ fn normal_width() -> f64 {
 
 /// Something a reader could not keep when it pasted a payload.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Feature {
     /// A blend mode other than normal.
     BlendMode,
@@ -1072,18 +1132,51 @@ impl<'de> Deserialize<'de> for Feature {
 /// What a paste could not keep. [`crate::bundle::decode`] starts it with the nodes it replaced by
 /// their fallbacks and the values it read as their defaults; apps add to it while they convert the
 /// payload, and show it as a short notice.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// A report keeps at most [`Report::MAX_OTHER`] [`Feature::Other`] names, the first met, so a
+/// payload that names millions of unknown features makes a short report.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Report {
-    /// The features dropped, each once, in the order first met.
-    pub dropped: Vec<Feature>,
+    dropped: Vec<Feature>,
+    #[serde(skip)]
+    noted: HashSet<Feature>,
+    #[serde(skip)]
+    others: usize,
+}
+
+impl<'de> Deserialize<'de> for Report {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Wire {
+            dropped: Vec<Feature>,
+        }
+        let mut report = Report::default();
+        for feature in Wire::deserialize(d)?.dropped {
+            report.drop_feature(feature);
+        }
+        Ok(report)
+    }
 }
 
 impl Report {
-    /// Note that `feature` was dropped; a feature already noted is not added again.
+    /// Most [`Feature::Other`] names a report keeps.
+    pub const MAX_OTHER: usize = 64;
+
+    /// The features dropped, each once, in the order first met.
+    pub fn dropped(&self) -> &[Feature] {
+        &self.dropped
+    }
+
+    /// Note that `feature` was dropped; a feature already noted is not added again, nor a
+    /// [`Feature::Other`] past [`Report::MAX_OTHER`].
     pub fn drop_feature(&mut self, feature: Feature) {
-        if !self.dropped.contains(&feature) {
-            self.dropped.push(feature);
+        let other = matches!(feature, Feature::Other(_));
+        if (other && self.others >= Self::MAX_OTHER) || self.noted.contains(&feature) {
+            return;
         }
+        self.others += usize::from(other);
+        self.noted.insert(feature.clone());
+        self.dropped.push(feature);
     }
 
     /// Note every feature of `other`, as [`Report::drop_feature`] does.

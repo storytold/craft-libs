@@ -50,7 +50,8 @@ pub const RGBA8: &str = "image/x-rgba8";
 /// Any MIME type this crate does not name itself is an app type, registered or not. An unregistered one goes under
 /// its MIME type on every platform, so it still round-trips between processes that agree on it. App types are written
 /// as given, on every desktop platform, beside the copy's other flavours or alone, and are limited by
-/// [`ClipboardLimits::app_bytes`].
+/// [`ClipboardLimits::app_bytes`]. A Windows read may return zero bytes past the data, so an app format must tolerate
+/// trailing NULs or carry its own length.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ClipFormat {
     /// The MIME type, such as `application/x-craft-objects-v1`.
@@ -118,7 +119,7 @@ impl ClipFormat {
 
 /// The types this crate names itself, and the names platforms give them or its own markers, none of which is an app
 /// type.
-const NOT_APP_TYPES: [&str; 44] = [
+const NOT_APP_TYPES: [&str; 50] = [
     TEXT,
     HTML,
     RTF,
@@ -143,6 +144,13 @@ const NOT_APP_TYPES: [&str; 44] = [
     "text/richtext",
     "image/bmp",
     "image/x-bmp",
+    // X11 selection protocol targets.
+    "TARGETS",
+    "MULTIPLE",
+    "TIMESTAMP",
+    "SAVE_TARGETS",
+    "DELETE",
+    "INCR",
     // Windows registered formats.
     "HTML Format",
     "Rich Text Format",
@@ -250,7 +258,8 @@ pub enum CopyPart {
 }
 
 impl CopyPart {
-    /// A flavour of type `mime` that `render` makes when the copy is written.
+    /// A flavour of type `mime` that `render` makes when the copy is written. [`Clipboard::copy`](super::Clipboard::copy)
+    /// calls `render` while it holds the `Clipboard`, so `render` must not use that same `Clipboard`.
     pub fn later(mime: impl Into<Cow<'static, str>>, render: impl Fn() -> Option<Vec<u8>> + Send + Sync + 'static) -> Self {
         CopyPart::Later { mime: mime.into(), render: Arc::new(render) }
     }
@@ -280,7 +289,7 @@ impl std::fmt::Debug for CopyPart {
 }
 
 /// One copy: the app's own snapshot of what was copied and the flavours other apps read, best first. Paste in the
-/// same process takes the snapshot back without a read ([`Clipboard::own_copy`](super::Clipboard::own_copy)).
+/// same process takes the snapshot back ([`Clipboard::own_copy`](super::Clipboard::own_copy)).
 #[derive(Clone, Default)]
 pub struct ClipCopy {
     pub(crate) local: Option<Arc<dyn Any + Send + Sync>>,

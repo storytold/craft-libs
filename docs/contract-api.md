@@ -3827,7 +3827,7 @@ The command board: the registry and typed sets, per-frame state, the queue, firi
   - `pub fn of(ctx: &Context) -> ClipboardHandle`. The clipboard handle of `ctx`, over the installed clipboard, for code outside a component; its paste slot stays loading, as no component takes the paste.
   - `pub fn offer(&self, items: &[ClipItem]) -> Result<Written, ClipboardError>`. Offers `items` in the caller's order, as one offer, and says which flavour the clipboard kept: a [`copy`] with no snapshot.
   - `pub fn copy(&self, local: Option<Arc<dyn Any + Send + Sync>>, items: &[ClipItem]) -> Result<Written, ClipboardError>`. Copies `items` in the caller's order, as one offer, with `local`, the app's own snapshot of what was copied, which [`own_copy`] gives back while the clipboard holds this copy.
-  - `pub fn own_copy<T: Any + Send + Sync>(&self) -> Option<Arc<T>>`. The snapshot of this process's last [`copy`] while the clipboard still holds it, if it is a `T`, without a read ([`Clipboard::own_copy`]).
+  - `pub fn own_copy<T: Any + Send + Sync>(&self) -> Option<Arc<T>>`. The snapshot of this process's last [`copy`] while the clipboard still holds it, if it is a `T` ([`Clipboard::own_copy`]).
   - `pub fn read(&self, mimes: &[&str]) -> Result<Option<Flavor>, ClipboardError>`. The first of `mimes` the installed clipboard holds.
   - `pub fn read_text(&self) -> Result<Option<String>, ClipboardError>`. The clipboard's text.
   - `pub fn read_image(&self) -> Result<Option<ClipboardImage>, ClipboardError>`. The clipboard's image as straight-alpha RGBA8 pixels; `ColorImage::from_rgba_unmultiplied` turns them back.

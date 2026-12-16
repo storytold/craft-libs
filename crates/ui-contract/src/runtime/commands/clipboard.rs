@@ -66,9 +66,10 @@ impl ClipItem {
         ClipItem::Later { mime: mime.into(), render: Arc::new(render) }
     }
 
-    /// The copy part the clipboard carries this item as; an image goes as straight-alpha `RGBA8`.
-    fn part(&self) -> Result<CopyPart, ClipboardError> {
-        Ok(CopyPart::Now(match self {
+    /// The copy part the clipboard carries this item as; an image goes as straight-alpha `RGBA8`, and a
+    /// [`Later`](ClipItem::Later) item is rendered here, `None` when it renders nothing.
+    fn part(&self) -> Result<Option<CopyPart>, ClipboardError> {
+        Ok(Some(CopyPart::Now(match self {
             ClipItem::Text(text) => Flavor::text(text),
             ClipItem::Html(html) => Flavor::new(HTML, html.as_bytes().to_vec()),
             ClipItem::Rtf(rtf) => Flavor::new(RTF, rtf.as_bytes().to_vec()),
@@ -81,8 +82,11 @@ impl ClipItem {
                 }
                 Flavor::rgba8(&image)
             }
-            ClipItem::Later { mime, render } => return Ok(CopyPart::Later { mime: mime.to_string().into(), render: Arc::clone(render) }),
-        }))
+            ClipItem::Later { mime, render } => match render() {
+                Some(data) => Flavor::new(mime.to_string(), data),
+                None => return Ok(None),
+            },
+        })))
     }
 }
 
@@ -131,20 +135,22 @@ impl ClipboardHandle {
 
     /// Copies `items` in the caller's order, as one offer, with `local`, the app's own snapshot of what was copied,
     /// which [`own_copy`](Self::own_copy) gives back while the clipboard holds this copy. Each
-    /// [`ClipItem::Later`] is rendered now. A measuring run writes nothing and answers `Written::Fenced`.
+    /// [`ClipItem::Later`] is rendered now, before the installed clipboard is taken, so a render may use this handle.
+    /// A measuring run writes nothing and answers `Written::Fenced`.
     pub fn copy(&self, local: Option<Arc<dyn Any + Send + Sync>>, items: &[ClipItem]) -> Result<Written, ClipboardError> {
         if !crate::runtime::measure::effect(&self.ctx, "clipboard::copy") {
             return Ok(Written::Fenced);
         }
-        let mut copy = ClipCopy::new(items.iter().map(ClipItem::part).collect::<Result<Vec<_>, _>>()?);
+        let parts = items.iter().map(ClipItem::part).collect::<Result<Vec<_>, _>>()?;
+        let mut copy = ClipCopy::new(parts.into_iter().flatten());
         if let Some(local) = local {
             copy = copy.local(local);
         }
         clipboard::with(&self.ctx, |clipboard| clipboard.copy(copy))
     }
 
-    /// The snapshot of this process's last [`copy`](Self::copy) while the clipboard still holds it, if it is a `T`,
-    /// without a read ([`Clipboard::own_copy`](craft_platform::clipboard::Clipboard::own_copy)).
+    /// The snapshot of this process's last [`copy`](Self::copy) while the clipboard still holds it, if it is a `T`
+    /// ([`Clipboard::own_copy`](craft_platform::clipboard::Clipboard::own_copy)).
     pub fn own_copy<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
         clipboard::with(&self.ctx, |clipboard| clipboard.own_copy::<T>())
     }

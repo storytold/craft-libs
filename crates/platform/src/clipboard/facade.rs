@@ -27,7 +27,7 @@ fn process_snapshot() -> MutexGuard<'static, Option<(u64, Snapshot)>> {
 ///
 /// A copy ([`copy`](Self::copy)) is the app's own snapshot of what was copied plus the flavours other apps read.
 /// Paste asks [`own_copy`](Self::own_copy) first: while the clipboard still holds this process's last copy, it gives
-/// the snapshot back without reading the clipboard, in any window of the process when the clipboard is the OS's.
+/// the snapshot back instead of the clipboard's flavours, in any window of the process when the clipboard is the OS's.
 ///
 /// ```ignore
 /// let mut clipboard = Clipboard::new(SystemClipboard::new().decoder(decode_png));
@@ -96,7 +96,8 @@ impl Clipboard {
 
     /// Replaces the clipboard with `flavors`, best first, unless fenced: a [`copy`](Self::copy) with no snapshot.
     /// What [`holds_ours`](Self::holds_ours) compares is the flavour the backend reports it wrote, or the bitmap's
-    /// [`image_signature`] when the backend wrote pixels.
+    /// [`image_signature`] when the backend wrote pixels. On a process-wide backend the earlier snapshot is dropped
+    /// before the backend writes, so a write that fails leaves none.
     pub fn write(&mut self, flavors: &[Flavor]) -> Result<Written, ClipboardError> {
         self.write_remembering(flavors, None, None)
     }
@@ -104,13 +105,17 @@ impl Clipboard {
     /// Replaces the clipboard with `copy`, unless fenced ([`set_synthetic`](Self::set_synthetic)), which renders and
     /// changes nothing. Each [`CopyPart::Later`] is rendered here, in order, and one that renders `None` is left out;
     /// the flavours are then written as [`write`](Self::write) writes them, and the copy's snapshot is kept for
-    /// [`own_copy`](Self::own_copy). A write that fails keeps the earlier snapshot.
+    /// [`own_copy`](Self::own_copy). A copy left with no flavour is [`ClipboardError::NoFormat`] and changes nothing.
+    /// A write that fails keeps the earlier snapshot, except on a process-wide backend, where it leaves none.
     pub fn copy(&mut self, copy: ClipCopy) -> Result<Written, ClipboardError> {
         if self.synthetic {
             return Ok(Written::Fenced);
         }
         let ClipCopy { local, parts } = copy;
         let flavors: Vec<Flavor> = parts.into_iter().filter_map(CopyPart::into_flavor).collect();
+        if flavors.is_empty() {
+            return Err(ClipboardError::NoFormat);
+        }
         self.write_remembering(&flavors, None, local)
     }
 
@@ -118,10 +123,14 @@ impl Clipboard {
     /// a `T`. A write without a snapshot, or another app's copy, leaves none.
     ///
     /// On a process-wide backend ([`ClipboardBackend::process_wide`], the OS clipboard) every `Clipboard` of the
-    /// process shares the snapshot, and the backend's owner signal ([`ClipboardBackend::owns`]) answers without a
-    /// read; where the backend can't tell, only the `Clipboard` that made the copy answers, through
+    /// process shares the snapshot, and the backend's owner signal ([`ClipboardBackend::owns`]) answers; where the
+    /// backend can't tell, only the `Clipboard` that made the copy answers, through
     /// [`holds_ours`](Self::holds_ours). On any other backend the snapshot is this `Clipboard`'s, while
     /// [`holds_ours`](Self::holds_ours).
+    ///
+    /// The check runs on the calling thread and may read the clipboard: on X11 it compares the copy's content (a read
+    /// of the first flavour written) until the selection-owner signal replaces it, and a read that times out answers
+    /// "not ours".
     pub fn own_copy<T: Any + Send + Sync>(&mut self) -> Option<Arc<T>> {
         let snapshot = if self.backend.process_wide() {
             let asked = WRITES.load(Ordering::SeqCst);
@@ -158,12 +167,17 @@ impl Clipboard {
         if flavors.iter().any(|flavor| is_app_type(&flavor.mime) && flavor.data.len() as u64 > app_bytes) {
             return Err(ClipboardError::TooLarge { limit: app_bytes });
         }
+        let process_wide = self.backend.process_wide();
+        if process_wide {
+            // Another thread must never pair this write's ownership with the previous write's snapshot.
+            *process_snapshot() = None;
+        }
         let wrote = self.backend.write(flavors)?;
         self.ours = self.backend.written_image_signature().map(Ours::Image).or_else(|| match image {
             Some(image) => Some(Ours::Image(image_signature(image.width, image.height, &image.rgba))),
             None => flavors.get(wrote).map(|f| Ours::Flavor { mime: f.mime.to_string(), hash: hash_bytes(&f.data) }),
         });
-        if self.backend.process_wide() {
+        if process_wide {
             let nr = WRITES.fetch_add(1, Ordering::SeqCst) + 1;
             self.write_nr = Some(nr);
             *process_snapshot() = local.map(|snapshot| (nr, snapshot));
@@ -300,7 +314,7 @@ impl Clipboard {
         if self.ours.is_none() {
             return false;
         }
-        // The platform's owner marker answers without a read; content is compared only when it cannot tell.
+        // The platform's owner signal answers first; content is compared here only when it cannot tell.
         if let Some(owned) = self.backend.owns() {
             return owned;
         }

@@ -11,6 +11,7 @@ use crate::wire::{is_default, opt_point, point};
 
 /// How overlapping subpaths fill. Written `NonZero` or `EvenOdd`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum FillRule {
     /// A point is inside when the subpaths wind round it a non-zero number of times.
     #[default]
@@ -26,6 +27,7 @@ pub enum FillRule {
 /// How an anchor's handles behave when edited. It does not change what is drawn, so a kind a later
 /// minor version adds reads as [`AnchorKind::Corner`]. Written `Corner` or `Smooth`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum AnchorKind {
     /// The handles move independently, or there are none.
     #[default]

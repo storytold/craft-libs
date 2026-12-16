@@ -86,9 +86,14 @@ fn a_clipboard_copy_renders_its_later_items_and_gives_its_snapshot_back() {
     let frames = Frames::uninstalled();
     craft_ui::install(&frames.ctx, install_spec().clipboard(Clipboard::new(MemoryClipboard::default()))).expect("the runtime installs once");
     let handle = ClipboardHandle::of(&frames.ctx);
-    let items = [ClipItem::Text("2 shapes".into()), ClipItem::later(SVG, || Some(b"<svg/>".to_vec())), ClipItem::later(PNG, || None)];
+    let ctx = frames.ctx.clone();
+    // A render that uses the clipboard handle runs before the copy takes the installed clipboard.
+    let uses_the_clipboard = ClipItem::later(RTF, move || Some(format!("{{\\rtf1 {}}}", ClipboardHandle::of(&ctx).has(&[TEXT])).into_bytes()));
+    let items =
+        [ClipItem::Text("2 shapes".into()), ClipItem::later(SVG, || Some(b"<svg/>".to_vec())), ClipItem::later(PNG, || None), uses_the_clipboard];
     assert_eq!(handle.copy(Some(Arc::new(Shapes(2))), &items), Ok(Written::Written));
     assert_eq!(text_of(&handle, SVG).as_deref(), Some("<svg/>"), "a later item is rendered when the copy is written");
+    assert_eq!(text_of(&handle, RTF).as_deref(), Some("{\\rtf1 false}"), "a render may use the clipboard handle");
     assert!(!handle.has(&[PNG]), "an item that renders nothing is left out");
     assert_eq!(handle.own_copy::<Shapes>().as_deref(), Some(&Shapes(2)), "the snapshot comes back while the clipboard holds the copy");
 

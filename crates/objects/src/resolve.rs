@@ -5,18 +5,20 @@
 //! is replaced by its fallback: the node keeps its id, name, transform, opacity, blend, visibility
 //! and lock, and its kind becomes a group of the fallback nodes or an image of the rendered PNG.
 //! Without a fallback, unknown values take their documented defaults, and a node of an unknown kind,
-//! an unknown requirement or an unknown image format is left out. Text nodes that are replaced or
-//! left out leave their story's frames; a story left with no frames is dropped. Each replaced or
-//! defaulted feature goes in the report.
+//! an unknown requirement or an unknown image format is left out. A story's unknown values apply to
+//! the whole story: when any of its frames has a usable fallback, each frame with one becomes its
+//! fallback and each frame without one is left out, so its text never starts over in a later frame.
+//! Text nodes that are replaced or left out leave their story's frames; a story left with no frames
+//! is dropped. Each replaced or defaulted feature goes in the report.
 
 use std::collections::HashMap;
 
 use kurbo::{Affine, Point};
 
 use crate::model::{
-    Align, Assets, BlendMode, Cap, Caps, CharAttrs, ClipMode, ClipPath, Colour, ColourSpace, Direction, Fallback, Feature, FillRule, FirstBaseline,
-    Frame, GradientShape, Group, Image, Join, KNOWN_REQUIREMENTS, Kerning, Leading, Node, NodeId, NodeKind, Paint, ParaAttrs, Path, Payload,
-    Position, Report, Slope, Story, StoryId, Stroke, TabAlign, Text, TextAlign, VerticalAlign,
+    Align, AssetId, Assets, BlendMode, Cap, Caps, CharAttrs, ClipMode, ClipPath, Colour, ColourSpace, Direction, Fallback, Feature, FillRule,
+    FirstBaseline, Frame, GradientShape, Group, Image, Join, KNOWN_REQUIREMENTS, Kerning, Leading, Node, NodeId, NodeKind, Paint, ParaAttrs, Path,
+    Payload, Position, Report, Slope, Story, StoryId, Stroke, TabAlign, Text, TextAlign, VerticalAlign,
 };
 
 /// Apply the fallback rule to `payload`, whose references have been checked, and report what it
@@ -36,8 +38,10 @@ pub(crate) fn resolve(payload: &mut Payload) -> Report {
         para_attrs(&mut style.attrs, &mut report);
     }
     let stories: Vec<Report> = payload.stories.iter_mut().map(story).collect();
+    let mut resolver = Resolver { assets: &payload.assets, stories: &stories, to_fallbacks: vec![false; stories.len()] };
+    resolver.mark_stories(&payload.nodes);
     let nodes = std::mem::take(&mut payload.nodes);
-    payload.nodes = Resolver { assets: &payload.assets, stories: &stories }.nodes(nodes, &mut report);
+    payload.nodes = resolver.nodes(nodes, &mut report);
     prune_stories(payload);
     report
 }
@@ -46,9 +50,51 @@ struct Resolver<'a> {
     assets: &'a Assets,
     /// The unknown values of each story, already set to their defaults.
     stories: &'a [Report],
+    /// Whether each story's frames become their fallbacks or are left out: it has unknown values and
+    /// a frame with a usable fallback.
+    to_fallbacks: Vec<bool>,
 }
 
 impl Resolver<'_> {
+    /// Mark in [`Resolver::to_fallbacks`] each story with unknown values that a text node among
+    /// `nodes` shows with a usable fallback. Fallbacks hold no text, so only groups are searched.
+    fn mark_stories(&mut self, nodes: &[Node]) {
+        for node in nodes {
+            match &node.kind {
+                NodeKind::Text(text) => {
+                    let story = usize::try_from(text.story.0).ok().filter(|&i| self.stories.get(i).is_some_and(|s| !s.is_empty()));
+                    if node.fallback.as_ref().is_some_and(|fallback| self.usable(fallback))
+                        && let Some(to) = story.and_then(|i| self.to_fallbacks.get_mut(i))
+                    {
+                        *to = true;
+                    }
+                }
+                NodeKind::Group(group) => self.mark_stories(&group.children),
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether the node's story has unknown values and its frames become their fallbacks or are left
+    /// out.
+    fn story_to_fallbacks(&self, node: &Node) -> bool {
+        let NodeKind::Text(text) = &node.kind else { return false };
+        usize::try_from(text.story.0).ok().and_then(|i| self.to_fallbacks.get(i)).is_some_and(|&to| to)
+    }
+
+    /// Whether this crate can draw `fallback`: nodes, or a PNG whose size it can read.
+    fn usable(&self, fallback: &Fallback) -> bool {
+        match fallback {
+            Fallback::Nodes(_) => true,
+            Fallback::Image { asset, .. } => self.png_size(*asset).is_some(),
+        }
+    }
+
+    /// The width and height of the PNG asset `asset`.
+    fn png_size(&self, asset: AssetId) -> Option<(u32, u32)> {
+        self.assets.get(asset).filter(|a| a.mime == "image/png").and_then(|a| png_size(&a.bytes))
+    }
+
     fn nodes(&self, nodes: Vec<Node>, report: &mut Report) -> Vec<Node> {
         nodes.into_iter().filter_map(|node| self.node(node, report)).collect()
     }
@@ -61,7 +107,7 @@ impl Resolver<'_> {
             if self.replace(&mut node, report) {
                 return Some(node);
             }
-            if undrawable {
+            if undrawable || self.story_to_fallbacks(&node) {
                 return None;
             }
         }
@@ -122,7 +168,7 @@ impl Resolver<'_> {
             None => return false,
             Some(Fallback::Nodes(nodes)) => NodeKind::Group(Group { children: self.nodes(nodes, report), ..Group::default() }),
             Some(Fallback::Image { asset, transform }) => {
-                let Some((width, height)) = self.assets.get(asset).filter(|a| a.mime == "image/png").and_then(|a| png_size(&a.bytes)) else {
+                let Some((width, height)) = self.png_size(asset) else {
                     node.fallback = Some(Fallback::Image { asset, transform });
                     return false;
                 };

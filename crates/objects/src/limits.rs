@@ -23,10 +23,10 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// The format's limits. The bundle limits are craft-document-bundle's defaults (256 MiB of
-    /// JSON, which the bundle parses into a `serde_json::Value`). At about 60 bytes per anchor that
-    /// holds some 4,000,000 anchors, so for the largest payloads the JSON limit is reached before
-    /// the anchor limit.
+    /// The format's limits. The bundle limits are sized to a clipboard payload: 128 MiB of JSON
+    /// (which the bundle parses into a `serde_json::Value`), 1 GiB for one compressed asset and
+    /// 1 GiB expanded in all. At about 60 bytes per anchor the JSON limit holds some 2,000,000
+    /// anchors, so for the largest payloads it is reached before the anchor limit.
     pub const DEFAULT: Self = Self {
         nodes: 1_000_000,
         depth: 64,
@@ -34,7 +34,7 @@ impl Limits {
         assets: 10_000,
         text_bytes: 64 << 20,
         runs: 1_000_000,
-        bundle: ReadLimits { json_bytes: 256 << 20, compressed_asset_bytes: 1 << 30, expansion_bytes: 4 << 30 },
+        bundle: ReadLimits { json_bytes: 128 << 20, compressed_asset_bytes: 1 << 30, expansion_bytes: 1 << 30 },
     };
 }
 
@@ -46,6 +46,7 @@ impl Default for Limits {
 
 /// Which of the [`Limits`] a payload went over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Limit {
     /// [`Limits::nodes`].
     Nodes,

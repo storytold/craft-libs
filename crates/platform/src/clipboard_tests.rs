@@ -808,13 +808,19 @@ fn clip_copy_renders_later_parts_in_order_and_a_fenced_copy_renders_nothing() {
 }
 
 // The snapshot comes back while the clipboard holds its copy: not after a plain write, another app's copy, or for
-// another type, and not in another Clipboard over its own store.
+// another type, and not in another Clipboard over its own store. A copy with no flavour left changes nothing.
 #[test]
 fn clip_copy_snapshot_comes_back_until_the_clipboard_changes() {
     let mut clipboard = Clipboard::new(MemoryClipboard::default());
     assert_eq!(clipboard.copy(shapes_copy(1)), Ok(Written::Written));
     assert_eq!(clipboard.own_copy::<Shapes>().as_deref(), Some(&Shapes(1)));
     assert_eq!(clipboard.own_copy::<String>(), None, "a snapshot of another type");
+
+    let rendered_nothing = ClipCopy::new([CopyPart::later(PNG, || None)]).local(Arc::new(Shapes(9)));
+    assert_eq!(clipboard.copy(rendered_nothing), Err(ClipboardError::NoFormat));
+    assert_eq!(clipboard.copy(ClipCopy::default().local(Arc::new(Shapes(9)))), Err(ClipboardError::NoFormat));
+    assert_eq!(clipboard.read_text().unwrap().as_deref(), Some("1 shapes"), "a copy with no flavour leaves the clipboard as it was");
+    assert_eq!(clipboard.own_copy::<Shapes>().as_deref(), Some(&Shapes(1)), "and the earlier copy's snapshot");
 
     assert_eq!(clipboard.write_text("plain"), Ok(Written::Written));
     assert_eq!(clipboard.own_copy::<Shapes>(), None, "a plain write leaves no snapshot");

@@ -152,7 +152,9 @@ pub trait ClipboardBackend: Send {
     fn formats(&mut self) -> Vec<String> {
         Vec::new()
     }
-    /// Whether this process owns the clipboard; `None` when the backend cannot tell.
+    /// Whether this process owns the clipboard; `None` when the backend cannot tell. The answer may read the
+    /// clipboard: `SystemClipboard` on X11 compares the copy's content (a read of the first flavour written) until
+    /// the selection-owner signal replaces it, and a read that times out answers `Some(false)`.
     fn owns(&mut self) -> Option<bool> {
         None
     }
@@ -655,7 +657,9 @@ impl ClipboardBackend for SystemClipboard {
         offer::formats(&mut self.offer)
     }
 
-    /// Whether the clipboard holds the last copy any `SystemClipboard` of this process wrote.
+    /// Whether the clipboard holds the last copy any `SystemClipboard` of this process wrote: by the owner token on
+    /// Windows, macOS and Wayland, and on X11 by a read of the first flavour written, compared with what was written
+    /// (a read that times out answers `Some(false)`).
     fn owns(&mut self) -> Option<bool> {
         offer::owns(&mut self.offer, owner_token())
     }

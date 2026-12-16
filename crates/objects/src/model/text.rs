@@ -52,6 +52,13 @@ pub struct Run {
     pub attrs: CharAttrs,
 }
 
+impl Run {
+    /// `len` bytes of text with `attrs`, from no character style.
+    pub fn new(len: usize, attrs: CharAttrs) -> Self {
+        Self { len, style: None, attrs }
+    }
+}
+
 /// A named character style with every attribute resolved. On paste, a style of the same name in
 /// the destination wins.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -60,6 +67,13 @@ pub struct CharStyle {
     pub name: String,
     /// The attributes the style gives.
     pub attrs: CharAttrs,
+}
+
+impl CharStyle {
+    /// The style `name`, giving `attrs`.
+    pub fn new(name: impl Into<String>, attrs: CharAttrs) -> Self {
+        Self { name: name.into(), attrs }
+    }
 }
 
 /// A named paragraph style with every attribute resolved. On paste, a style of the same name in
@@ -125,6 +139,7 @@ fn is_one_column(v: &NonZeroU32) -> bool {
 /// to area frames only.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Frame {
     /// Point text: lines start at `origin`, the first line's baseline, and grow from it.
     Point {
@@ -171,6 +186,7 @@ pub struct Insets {
 /// Where the lines sit in an area frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum VerticalAlign {
     /// At the top.
     #[default]
@@ -190,6 +206,7 @@ pub enum VerticalAlign {
 /// Where an area frame's first baseline sits below the top inset.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum FirstBaseline {
     /// The font's ascent below the top.
     #[default]
@@ -282,6 +299,7 @@ impl CharAttrs {
 
 /// The distance between baselines. Written as a number of points or the string `auto`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub enum Leading {
     /// 120 % of the size.
     #[default]
@@ -316,6 +334,7 @@ impl<'de> Deserialize<'de> for Leading {
 /// How pairs of characters are kerned.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Kerning {
     /// The font's kerning pairs.
     #[default]
@@ -333,6 +352,7 @@ pub enum Kerning {
 /// Capitals.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Caps {
     /// The text as typed.
     #[default]
@@ -350,6 +370,7 @@ pub enum Caps {
 /// Superscript or subscript.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Position {
     /// On the baseline.
     #[default]
@@ -426,6 +447,7 @@ pub struct ParaAttrs {
 /// How a paragraph's lines are aligned. Start and end follow the paragraph's direction.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum TextAlign {
     /// At the start.
     #[default]
@@ -449,7 +471,7 @@ pub enum TextAlign {
 }
 
 /// A tab stop.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TabStop {
     /// The position from the start indent, in points.
     pub position: f64,
@@ -466,6 +488,7 @@ pub struct TabStop {
 /// How the text after a tab aligns to its stop.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum TabAlign {
     /// The text starts at the stop.
     #[default]
@@ -485,6 +508,7 @@ pub enum TabAlign {
 /// The writing direction of a paragraph.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Direction {
     /// Left to right.
     #[default]

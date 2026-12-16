@@ -44,14 +44,14 @@ Every run and paragraph carries its attributes in full (`CharAttrs`, `ParaAttrs`
 
 ## Limits
 
-`craft_objects::bundle::decode` refuses a payload over its limits (`Limits::DEFAULT`: 1,000,000 nodes, nesting depth 64, 10,000,000 anchors, 10,000 assets, 64 MiB of text, 1,000,000 text runs and paragraphs, and craft-document-bundle's default limits, 256 MiB of JSON among them), with an error that names the limit. For the largest payloads the JSON limit is reached before the anchor limit. `encode` refuses infinite and NaN numbers, which JSON cannot hold.
+`craft_objects::bundle::decode` refuses a payload over its limits (`Limits::DEFAULT`: 1,000,000 nodes, nesting depth 64, 10,000,000 anchors, 10,000 assets, 64 MiB of text, 1,000,000 text runs and paragraphs, and bundle limits sized to a clipboard payload: 128 MiB of JSON, 1 GiB for one compressed asset and 1 GiB expanded in all), with an error that names the limit. At about 60 bytes per anchor the JSON limit holds some 2,000,000 anchors, so for the largest payloads it is reached before the anchor limit. `encode` refuses infinite and NaN numbers, which JSON cannot hold.
 
 ## Requirements and fallbacks
 
 - **Fallback.** Any node may carry a fallback: `{nodes}`, nodes of version 1.0 kinds and fields only (no text, no `requires`, no fallback of their own), or `{asset, transform}`, a rendered PNG. Both sit in the node's own space and replace only its kind: the node's transform, opacity, blend, visibility and name apply to the fallback as to a group. A writer adds one wherever it knows the core loses something. A fallback of a form a reader doesn't know counts as none.
 - **Node requirements.** `requires: [name]` on a node covers the node and its subtree. A reader that doesn't know a name draws the node's fallback, so `encode` refuses a node with requirements and no fallback.
 - **Payload requirements.** `requires` in the header covers rules outside nodes (tables, profiles, stories). A reader that doesn't know a name refuses the payload, and the paste falls through to the next flavour.
-- **Unknown values are implicit requirements.** A node with a value from a later minor version (a kind, paint, blend mode, gradient shape, clip mode, colour space, fill rule, text frame, cap, join, stroke alignment, arrowhead shape, leading or another text value of its story) or an image asset other than PNG and JPEG is drawn as its fallback. Without one, the value's documented default applies; a node of an unknown kind, requirement or image format is left out, and leaves its story's frames (a story left with no frames is dropped).
+- **Unknown values are implicit requirements.** A node with a value from a later minor version (a kind, paint, blend mode, gradient shape, clip mode, colour space, fill rule, text frame, cap, join, stroke alignment, arrowhead shape, leading or another text value of its story) or an image asset other than PNG and JPEG is drawn as its fallback. Without one, the value's documented default applies; a node of an unknown kind, requirement or image format is left out, and leaves its story's frames (a story left with no frames is dropped). A story's unknown values apply to the whole story: when any of its frames has a usable fallback, each frame with one becomes its fallback and each frame without one is left out, so its text never starts over in a later frame.
 - **Decoding applies the rule**, so apps never see an unknown value or name. `bundle::decode` returns `Decoded { payload, report }`: a node replaced by its fallback keeps its id, name, transform, opacity, blend, visibility and lock, and becomes a group of the fallback nodes or an image of the rendered PNG. `report` lists each replaced or defaulted feature; the app adds what its own conversion drops.
 - **Names** are snake_case, in the same list as the report's features (`model::Feature`), and only for features that change what is drawn, never for hints. `KNOWN_REQUIREMENTS` lists the names this crate understands. Version 1.0 defines none: every 1.0 feature is understood without being listed.
 
@@ -60,6 +60,7 @@ Every run and paragraph carries its attributes in full (`CharAttrs`, `ParaAttrs`
 - The major version is in the format's names. A reader asks only for a major version it knows, and a writer can offer two side by side.
 - A minor version only adds. Readers skip fields they don't know, and apply the fallback rule above to kinds and values they don't know.
 - A payload of a later minor version of the same major decodes. Another major version is refused.
+- In Rust, a later minor version adds enum variants and struct fields. The enums are `#[non_exhaustive]`, so a `match` needs a wildcard arm. Apps build the structs with their constructors (`Payload::new`, `Node::new`, `Stroke::new`, `Text::new`, `CharAttrs::new` and the others) or with `..Default::default()`, so an added field doesn't break them.
 - `fixtures/v1.0-sample.craftobjects` is the version 1.0 sample as version 1.0 wrote it. A test decodes it to `fixtures::vector_decoded()` (the sample with its one node that lists an unknown requirement drawn as its fallback); that test keeps version 1.0 readable. `CRAFT_BLESS=1` rewrites the file when a sample gains a feature in a later minor version.
 
 ## What is breaking
@@ -79,4 +80,4 @@ A feature enters the format when two apps use it. Until then it stays in the wri
 
 ## Pasting
 
-An app decodes the payload, converts it into its own objects, and adds the features it could not keep to the `Report` decoding returned, then shows the list as a short notice.
+An app decodes the payload, converts it into its own objects, and adds the features it could not keep to the `Report` decoding returned, then shows the list as a short notice. A report keeps at most 64 names of features it doesn't know (`Feature::Other`, `Report::MAX_OTHER`).

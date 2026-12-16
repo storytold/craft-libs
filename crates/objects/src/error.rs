@@ -5,6 +5,7 @@ use crate::model::{AssetId, CharStyleId, ColourSpace, FontId, NodeId, ParaStyleI
 
 /// Why a payload could not be encoded or decoded.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Error {
     /// The bytes are not a craft-objects version 1 bundle.
     NotObjects,

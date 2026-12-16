@@ -20,8 +20,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   unknown value. A node with a requirement the crate doesn't know (`requires` on the node), an unknown value in its own
   fields or its story, or an image that is neither PNG nor JPEG is replaced by its fallback (a group of its nodes, or an
   image of the rendered PNG); without one, unknown values take their documented defaults and unknown kinds are left out.
+  A story's unknown values apply to all its frames: when one has a usable fallback, those with one become their
+  fallbacks and the rest are left out, so the text never starts over in a later frame.
   An unknown requirement in the header refuses the payload. `decode` returns `Decoded { payload, report }`, and the
-  `Report` lists each replaced or defaulted feature; apps add what their conversion drops.
+  `Report` lists each replaced or defaulted feature, with at most 64 unknown names; apps add what their conversion
+  drops.
+- The enums that later minor versions grow are `#[non_exhaustive]`; structs are built with their constructors or
+  `..Default::default()`.
 - `encode` refuses a node with requirements and no fallback, a fallback node with requirements, a fallback or text, and
   a gradient whose stops mix colour spaces. `KNOWN_REQUIREMENTS` lists the requirement names the crate understands
   (none in 1.0).
@@ -63,14 +68,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   type too. On Windows a read may give a few zero bytes past the bytes written.
 - `ClipboardLimits::app_bytes` (128 MiB) limits one app flavour: a larger one fails a write with `TooLarge` before
   anything is written, and a read with `TooLarge`. A read of several types runs under the largest of their limits,
-  and the flavour it gives is checked against its own.
+  and the flavour it gives is checked against its own. A `ClipboardLimits` struct literal needs
+  `..ClipboardLimits::DEFAULT` for `app_bytes`.
 - `Clipboard::copy` writes a `ClipCopy`: the app's own snapshot of what was copied (`ClipCopy::local`, any
   `Arc<dyn Any + Send + Sync>`) and its flavours, best first. A `CopyPart` is a `Flavor` now or a `Render` function
   for a MIME type (`CopyPart::later`); `copy` renders each one when it writes the copy, in order, and leaves out one
-  that renders `None`. A fenced copy renders and writes nothing. `write` and `write_image` are copies without a
-  snapshot, so they drop an earlier one.
-- `Clipboard::own_copy::<T>()` gives the snapshot back while the clipboard still holds that copy, without reading the
-  clipboard where the backend has an owner signal. On the OS clipboard (`ClipboardBackend::process_wide`) every
+  that renders `None`. A copy left with no flavour fails with `NoFormat` and changes nothing. A fenced copy renders
+  and writes nothing. `write` and `write_image` are copies without a snapshot, so they drop an earlier one. A render
+  function must not use the same `Clipboard`.
+- `Clipboard::own_copy::<T>()` gives the snapshot back while the clipboard still holds that copy. On X11 the check
+  reads the first flavour written and compares it with the copy, and a read that times out answers "not ours". On the
+  OS clipboard (`ClipboardBackend::process_wide`) every
   `Clipboard` of the process shares the snapshot, so paste in another window of the app takes it back; on any other
   backend it is the `Clipboard`'s own.
 - `SystemClipboard` writes one owner token per process, and its record of the last write (the macOS change count,
@@ -82,7 +90,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `ClipboardHandle::copy(local, items)` copies `items` with the app's snapshot, and `ClipboardHandle::own_copy::<T>()`
   gives it back while the clipboard holds that copy (`craft_platform::clipboard::Clipboard::own_copy`). `offer` is a
   copy without a snapshot. A measuring run records the effect as `clipboard::copy`.
-- `ClipItem::Later` (`ClipItem::later(mime, render)`) is an item whose bytes `render` makes when the copy is written.
+- `ClipItem::Later` (`ClipItem::later(mime, render)`) is an item whose bytes `render` makes when `copy` runs, before
+  it takes the installed clipboard, so `render` may use the clipboard handle.
 
 ### craft-platform: a system clipboard copy carries every flavour
 

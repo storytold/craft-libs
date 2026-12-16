@@ -51,7 +51,9 @@ fn path_node(id: u32) -> Value {
 }
 
 fn report(features: &[Feature]) -> Report {
-    Report { dropped: features.to_vec() }
+    let mut report = Report::default();
+    features.iter().cloned().for_each(|feature| report.drop_feature(feature));
+    report
 }
 
 /// The sample as decoding returns it: its node with an unknown requirement drawn as its fallback.
@@ -86,29 +88,18 @@ fn version_1_0_file_decodes_to_the_sample() {
 fn each_limit_refuses_a_payload_over_it() {
     let bytes = encode(&fixtures::vector()).unwrap();
     let cases = [
-        (Limit::Nodes, Limits { nodes: 5, ..Limits::DEFAULT }),
-        (Limit::Depth, Limits { depth: 1, ..Limits::DEFAULT }),
-        (Limit::Anchors, Limits { anchors: 12, ..Limits::DEFAULT }),
-        (Limit::Assets, Limits { assets: 1, ..Limits::DEFAULT }),
-        (Limit::TextBytes, Limits { text_bytes: 10, ..Limits::DEFAULT }),
-        (Limit::Runs, Limits { runs: 3, ..Limits::DEFAULT }),
+        (Limit::Nodes, 5, Limits { nodes: 5, ..Limits::DEFAULT }),
+        (Limit::Depth, 1, Limits { depth: 1, ..Limits::DEFAULT }),
+        (Limit::Anchors, 12, Limits { anchors: 12, ..Limits::DEFAULT }),
+        (Limit::Assets, 1, Limits { assets: 1, ..Limits::DEFAULT }),
+        (Limit::TextBytes, 10, Limits { text_bytes: 10, ..Limits::DEFAULT }),
+        (Limit::Runs, 3, Limits { runs: 3, ..Limits::DEFAULT }),
     ];
-    for (limit, limits) in cases {
-        assert_eq!(decode(&bytes, &limits), Err(Error::Limit { limit, max: limits_value(limit, &limits) }));
+    for (limit, max, limits) in cases {
+        assert_eq!(decode(&bytes, &limits), Err(Error::Limit { limit, max }));
     }
     let tight = Limits { bundle: craft_objects::limits::ReadLimits { json_bytes: 64, ..Limits::DEFAULT.bundle }, ..Limits::DEFAULT };
     assert!(matches!(decode(&bytes, &tight), Err(Error::Bundle(_))));
-}
-
-fn limits_value(limit: Limit, limits: &Limits) -> usize {
-    match limit {
-        Limit::Nodes => limits.nodes,
-        Limit::Depth => limits.depth,
-        Limit::Anchors => limits.anchors,
-        Limit::Assets => limits.assets,
-        Limit::TextBytes => limits.text_bytes,
-        Limit::Runs => limits.runs,
-    }
 }
 
 /// `depth` groups, each inside the one before, around one path.
@@ -212,7 +203,7 @@ fn a_later_minor_version_decodes_with_unknown_parts_replaced_or_defaulted() {
 }
 
 /// A document of node 1, changed by `change`, with path node 2 as its fallback when `fallback`.
-fn changed_node(change: fn(&mut Value), fallback: bool) -> Value {
+fn changed_node(change: Change, fallback: bool) -> Value {
     let mut node = path_node(1);
     if fallback {
         node["fallback"] = json!({"nodes": [2]});
@@ -221,8 +212,11 @@ fn changed_node(change: fn(&mut Value), fallback: bool) -> Value {
     document(json!([1]), json!([node, path_node(2)]))
 }
 
+/// A change to a test document.
+type Change = fn(&mut Value);
+
 /// Changes that give a node an unknown requirement, kind or value, and the feature each reports.
-fn unknowns() -> [(fn(&mut Value), Feature); 6] {
+fn unknowns() -> [(Change, Feature); 6] {
     [
         (|n| n["requires"] = json!(["mesh_warp"]), Feature::Other("mesh_warp".into())),
         (|n| n["kind"] = json!({"type": "table"}), Feature::Other("table".into())),
@@ -519,7 +513,7 @@ fn text_document() -> Value {
 fn text_that_does_not_hold_together_is_refused() {
     assert_eq!(decode_json(&text_document()).unwrap().payload.stories[0].text, "é\nb");
     let story = StoryId(0);
-    let cases: [(fn(&mut Value), Error); 13] = [
+    let cases: [(Change, Error); 13] = [
         (|d| d["stories"][0]["runs"][1]["len"] = json!(1), Error::RunLengths(story)),
         (|d| d["stories"][0]["runs"][0]["len"] = json!(5), Error::RunLengths(story)),
         (|d| d["stories"][0]["runs"] = json!([{"len": 1, "attrs": char_attrs()}, {"len": 3, "attrs": char_attrs()}]), Error::RunBoundary(story)),
@@ -576,7 +570,7 @@ fn unknown_text_values_take_their_defaults_without_a_fallback() {
     for feature in
         [Feature::UnknownTextFrame, Feature::VerticalAlign, Feature::Leading, Feature::TextAlign, Feature::TextDirection, Feature::TabStops]
     {
-        assert!(dropped.dropped.contains(&feature), "{feature:?}");
+        assert!(dropped.dropped().contains(&feature), "{feature:?}");
     }
     assert_eq!(payload.stories[0].frames, [NodeId(1), NodeId(2)]);
     assert_eq!(decode(&encode(&payload).unwrap(), &Limits::DEFAULT).unwrap(), Decoded { payload, report: Report::default() });
@@ -591,5 +585,41 @@ fn report_features_keep_unknown_names() {
     let json = serde_json::to_value(&report).unwrap();
     assert_eq!(json, json!({"dropped": ["gradient", "live_effect"]}));
     let back: Report = serde_json::from_value(json!({"dropped": ["dash", "mesh_gradient"]})).unwrap();
-    assert_eq!(back.dropped, vec![Feature::Dash, Feature::Other("mesh_gradient".into())]);
+    assert_eq!(back.dropped(), [Feature::Dash, Feature::Other("mesh_gradient".into())]);
+}
+
+#[test]
+fn a_story_with_unknown_values_goes_to_its_fallbacks_in_every_frame() {
+    // Story 0 runs through frames 1 and 2 with a kerning from a later version; only frame 1 has a fallback.
+    let mut doc = text_document();
+    doc["stories"][0]["runs"][0]["attrs"]["kerning"] = json!("contextual");
+    doc["nodes"][0]["fallback"] = json!({"nodes": [3]});
+    doc["nodes"] = json!([doc["nodes"][0], doc["nodes"][1], path_node(3)]);
+    let Decoded { payload, report: dropped } = decode_json(&doc).unwrap();
+    assert_eq!(payload.nodes.len(), 1, "frame 2 is left out, so the story's text doesn't start over in it");
+    assert!(matches!(&payload.nodes[0].kind, NodeKind::Group(g) if g.children[0].id == NodeId(3)), "frame 1 is its fallback");
+    assert!(payload.stories.is_empty(), "the story lost every frame");
+    assert!(dropped.dropped().contains(&Feature::Kerning));
+}
+
+#[test]
+fn a_bundle_followed_by_zero_bytes_decodes() {
+    // A Windows clipboard read can return the block rounded up with zero bytes.
+    let mut bytes = encode(&fixtures::vector()).unwrap();
+    bytes.extend([0; 16]);
+    assert_eq!(decode(&bytes, &Limits::DEFAULT).unwrap(), sample_decoded());
+}
+
+#[test]
+fn a_node_listing_many_unknown_requirements_decodes_quickly_with_a_short_report() {
+    let mut doc = changed_node(|_| {}, true);
+    doc["nodes"][0]["requires"] = json!((0..50_000).map(|i| format!("later_feature_{i}")).collect::<Vec<_>>());
+    let bytes = bundle_bytes(&serde_json::to_vec(&doc).unwrap(), 1, &[("0", fixtures::PNG_1X1)]);
+    let start = std::time::Instant::now();
+    let decoded = decode(&bytes, &Limits::DEFAULT).unwrap();
+    let elapsed = start.elapsed();
+    assert!(elapsed < std::time::Duration::from_secs(1), "{elapsed:?}");
+    let others = decoded.report.dropped().iter().filter(|feature| matches!(feature, Feature::Other(_))).count();
+    assert!((1..=Report::MAX_OTHER).contains(&others), "{others} unknown names in the report");
+    assert!(matches!(&decoded.payload.nodes[0].kind, NodeKind::Group(_)), "the node is its fallback");
 }
