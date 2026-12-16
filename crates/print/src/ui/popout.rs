@@ -138,6 +138,8 @@ pub(super) struct PreviewWindow {
     generation: u64,
     ask: Option<DetailAsk>,
     pub(super) detail: Option<DetailPicture>,
+    /// The sheet and the part of it, in paper points, in view on the last pass.
+    in_view: Option<(usize, Rect)>,
     /// The sheet and where its pages stood when the finer picture was asked for.
     layout: Option<(usize, u64)>,
     /// The zoom last announced, so a zoom set by the app or automation is announced too.
@@ -155,6 +157,7 @@ impl Default for PreviewWindow {
             generation: 0,
             ask: None,
             detail: None,
+            in_view: None,
             layout: None,
             announced: 1.0,
         }
@@ -166,8 +169,11 @@ pub(super) struct WindowSheet<'a> {
     pub(super) sheet: &'a PrintSheet,
     pub(super) index: usize,
     pub(super) grayscale: bool,
-    /// Pixels per paper point of the pictures the sheet shows.
+    /// Pixels per paper point of the pictures the sheet shows, the coarsest of them; `None` when a picture's size
+    /// is unknown (a texture the app registered itself) or there is none.
     pub(super) base_scale: Option<f32>,
+    /// Pixels per paper point the dialog asks the app to draw its pictures at.
+    pub(super) asked_scale: Option<f32>,
     pub(super) printer: Option<JobResolution>,
     /// Whether the finer picture goes up to the printer's resolution.
     pub(super) match_printer: bool,
@@ -275,7 +281,11 @@ impl PreviewWindow {
                     preview = preview.detail(detail);
                 }
                 let preview = preview.show(ui);
-                want = preview.paper.and_then(|drawn| view_want(shown, drawn, ui.clip_rect(), env.scale.0));
+                // A pass that lays out without drawing the paper keeps what the last drawing had in view.
+                let Some(drawn) = preview.paper else { return };
+                let region = view_region(shown, drawn, ui.clip_rect());
+                self.in_view = region.map(|(region, _)| (shown.index, region));
+                want = region.and_then(|(region, per_point)| view_want(shown, region, per_point * env.scale.0));
             });
         });
         if out.output.closed.is_some() || !open {
@@ -313,14 +323,19 @@ impl PreviewWindow {
         }
     }
 
-    /// "Shown at 150 dpi; the printer prints at 600 dpi", or that it shows the printer's; `None` without a printer
-    /// resolution or a base picture.
+    /// "Shown at 150 dpi; the printer prints at 600 dpi", or that it shows the printer's: the finer picture's
+    /// resolution when it covers all of the part in view, else the base pictures'. `None` without a printer resolution,
+    /// or when neither is known.
     fn readout(&self, words: &PreviewWindowWords, shown: &WindowSheet<'_>) -> Option<String> {
         let printer = shown.printer?;
-        let base = shown.base_scale?;
-        let detail = self.detail.as_ref().filter(|detail| detail.sheet == shown.index).map_or(0.0, |detail| detail.scale);
+        let covered = |detail: &&DetailPicture| self.in_view.is_some_and(|(sheet, region)| detail.covers(sheet, region, 0.0));
+        let detail = self.detail.as_ref().filter(|detail| detail.sheet == shown.index).filter(covered).map(|detail| detail.scale);
+        let scale = match (shown.base_scale, detail) {
+            (Some(base), Some(detail)) => base.max(detail),
+            (base, detail) => base.or(detail)?,
+        };
         // A float to integer cast saturates and maps NaN to zero.
-        let dpi = (base.max(detail) * 72.0).round() as u32;
+        let dpi = (scale * 72.0).round() as u32;
         let printer_dpi = printer.device_dpi.to_string();
         Some(if dpi < printer.device_dpi {
             words.below.fill(&[("shown", dpi.to_string().as_str()), ("printer", printer_dpi.as_str())])
@@ -345,10 +360,9 @@ fn layout_of(sheet: &PrintSheet) -> u64 {
     hasher.finish()
 }
 
-/// The part of the sheet in view and the pixels per point it is worth drawing at: the paper drawn at `drawn` (screen
-/// points), cut to the `view`, at `pixels` physical pixels per screen point. `None` when nothing finer than the base
-/// pictures is worth drawing, or the sheet has no pages.
-fn view_want(shown: &WindowSheet<'_>, drawn: Rect, view: Rect, pixels: f32) -> Option<Want> {
+/// The part of the sheet's pages in view, in whole paper points, and the screen points per paper point: the paper
+/// drawn at `drawn` (screen points), cut to the `view`. `None` when the sheet has no pages or none of it is in view.
+fn view_region(shown: &WindowSheet<'_>, drawn: Rect, view: Rect) -> Option<(Rect, f32)> {
     if !matches!(shown.sheet.content, SheetContent::Pages(_)) {
         return None;
     }
@@ -362,9 +376,15 @@ fn view_want(shown: &WindowSheet<'_>, drawn: Rect, view: Rect, pixels: f32) -> O
     let to_paper = |at: Pos2| ((at - drawn.min) / per_point).to_pos2();
     let region = Rect::from_min_max(to_paper(visible.min).floor(), to_paper(visible.max).ceil())
         .intersect(Rect::from_min_max(Pos2::ZERO, pos2(paper.x, paper.y)));
+    region.is_positive().then_some((region, per_point))
+}
+
+/// The `region` in view and the pixels per point it is worth drawing at, shown at `pixels` physical pixels per paper
+/// point. `None` when nothing finer than the base pictures is worth drawing.
+fn view_want(shown: &WindowSheet<'_>, region: Rect, pixels: f32) -> Option<Want> {
     let print = shown.printer.map(|printer| printer.dpi as f32 / 72.0)?;
-    let scale = detail_scale(per_point * pixels, shown.base_scale?, print)?;
-    region.is_positive().then_some(Want { sheet: shown.index, region, scale })
+    let scale = detail_scale(pixels, shown.base_scale.or(shown.asked_scale)?, print)?;
+    Some(Want { sheet: shown.index, region, scale })
 }
 
 /// The drawing `want` asks for, on a pixel grid inside [`DETAIL_LIMITS`].
@@ -388,11 +408,37 @@ pub(super) struct HostedPreview {
 }
 
 impl HostedPreview {
-    /// What the window draws `sheet`, sheet `index`, with.
-    pub(super) fn window_sheet<'a>(&self, sheet: &'a PrintSheet, index: usize, grayscale: bool) -> WindowSheet<'a> {
-        let base_scale = self.base_px.map(|[width, _]| width as f32 / sheet.paper.x).filter(|scale| scale.is_finite() && *scale > 0.0);
-        WindowSheet { sheet, index, grayscale, base_scale, printer: self.printer, match_printer: self.match_printer }
+    /// What the window draws `sheet`, sheet `index`, with; `ctx` knows the pictures' sizes.
+    pub(super) fn window_sheet<'a>(&self, ctx: &egui::Context, sheet: &'a PrintSheet, index: usize, grayscale: bool) -> WindowSheet<'a> {
+        let asked_scale = self.base_px.map(|[width, _]| width as f32 / sheet.paper.x).filter(|scale| positive(*scale));
+        let base_scale = picture_scale(ctx, sheet);
+        WindowSheet { sheet, index, grayscale, base_scale, asked_scale, printer: self.printer, match_printer: self.match_printer }
     }
+}
+
+fn positive(scale: f32) -> bool {
+    scale.is_finite() && scale > 0.0
+}
+
+/// The pixels per paper point of the coarsest picture on `sheet`, from the texture sizes `ctx` holds: across a page,
+/// the part of its texture drawn over the length of its top edge. `None` when there is no picture or a size is
+/// unknown.
+fn picture_scale(ctx: &egui::Context, sheet: &PrintSheet) -> Option<f32> {
+    let width = |id: TextureId| ctx.tex_manager().read().meta(id).map(|meta| meta.size[0] as f32);
+    let scales: Option<Vec<f32>> = match &sheet.content {
+        SheetContent::Image { image, picture } => Some(vec![width(picture.id)? / image.width()]),
+        SheetContent::Pages(pages) => pages
+            .iter()
+            .filter_map(|page| page.picture.map(|id| (id, page)))
+            .map(|(id, page)| Some(width(id)? * page.uv.width() / (page.corners[1] - page.corners[0]).length()))
+            .collect(),
+        SheetContent::Message(_) => None,
+    };
+    let scales = scales?;
+    if !scales.iter().all(|scale| positive(*scale)) {
+        return None;
+    }
+    scales.into_iter().reduce(f32::min)
 }
 
 impl super::HostedPrint {

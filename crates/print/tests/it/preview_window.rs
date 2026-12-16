@@ -284,3 +284,36 @@ fn a_zoom_set_before_the_window_shows_is_announced() {
     let said = craft_ui::runtime::frame::take_output(fixture.ctx()).announcements;
     assert!(said.iter().any(|text| text.contains("300")), "the zoom is announced: {said:?}");
 }
+
+/// The window's line saying what resolution it shows.
+fn readout(fixture: &Fixture) -> String {
+    fixture.texts().iter().map(|text| text.text.clone()).find(|text| text.starts_with("Shown at")).expect("the window says what it shows")
+}
+
+/// The readout gives the pictures' own resolution, from their textures (61 pixels across a Letter page is 7 dpi),
+/// not the size the dialog asked them drawn at.
+#[trial]
+fn the_readout_gives_the_resolution_of_the_pictures_supplied() {
+    let (mut fixture, _host) = rig(false);
+    let open = fixture.by_label("Open Preview Window").expect("the dialog offers the window");
+    fixture.click(&open).settle();
+    assert_eq!(readout(&fixture), "Shown at 7 dpi; the printer prints at 600 dpi");
+}
+
+/// The finer picture's resolution is given only while it covers all of the part in view: zoomed back out, the rest
+/// of the page shows the dialog's pictures.
+#[trial]
+fn the_readout_gives_the_finer_picture_only_over_the_part_it_covers() {
+    let (mut fixture, host) = rig(true);
+    open_and_zoom(&mut fixture, &host);
+    fixture.advance(1.0).settle();
+    let Some(DetailAsk::Draw(request)) = take(&host) else { panic!("a still view asks for a drawing") };
+    on_print(&host, |dialog| dialog.set_detail(Some(DetailPicture::new(DETAIL, &request))));
+    fixture.settle();
+    let dpi = on_print(&host, |dialog| dialog.preview_detail_dpi()).expect("a finer picture is shown");
+    let finer = readout(&fixture);
+    assert!(finer.contains(&format!("{dpi} dpi")) || finer.starts_with("Shown at the printer's"), "{finer}");
+    zoom(&mut fixture, &host, 1.0);
+    let whole = readout(&fixture);
+    assert!(!whole.contains(&format!("{dpi} dpi;")) && !whole.starts_with("Shown at the printer's"), "the whole page: {whole}");
+}

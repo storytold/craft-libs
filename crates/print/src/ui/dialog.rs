@@ -1706,7 +1706,7 @@ impl HostedPrint {
     fn show_preview_window(&mut self, ui: &mut Ui) {
         let index = self.preview_pager.as_ref().map_or(self.sheet_index, |pager| pager.shown);
         let preview = &mut self.preview;
-        let shown = self.sheet.as_ref().map(|sheet| preview.window_sheet(sheet, index, self.state.settings.grayscale));
+        let shown = self.sheet.as_ref().map(|sheet| preview.window_sheet(ui.ctx(), sheet, index, self.state.settings.grayscale));
         preview.window.show(ui, shown);
     }
 
