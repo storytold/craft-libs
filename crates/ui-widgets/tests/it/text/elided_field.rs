@@ -3,7 +3,7 @@
 
 use craft_behavior::PartKey;
 use craft_ui::contract::tooltip::DELAY;
-use craft_ui::contract::{Bind, Props as _, Show as _};
+use craft_ui::contract::{Bind, Show as _};
 use craft_ui::display::Elide;
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::text::{caret, widget_id};

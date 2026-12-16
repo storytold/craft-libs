@@ -19,7 +19,6 @@ use craft_ui::display::Picture;
 use craft_ui::list::ThumbAspect;
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::pickers::ComboBox;
-use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, Commands as _, Dispatch, Scope};
 use craft_ui::runtime::env::{Env, InBar, in_room, with_env};
 use craft_ui::runtime::frame::take_output;
@@ -1627,7 +1626,7 @@ fn a_held_button_reports_its_press_until_the_release_or_a_cancel() {
 /// A pad takes the wheel only while it is held: at rest, a wheel turn over it scrolls what is around it.
 #[trial]
 fn the_wheel_over_an_idle_hold_pad_goes_to_what_is_around_it() {
-    let around = Id::new("around the pad");
+    let around = Id::unique("around the pad");
     let (rect, scrolled) = (Cell::new(Rect::NOTHING), Cell::new(Vec2::ZERO));
     let mut show = |ui: &mut Ui| {
         let ctx = ui.ctx().clone();

@@ -1,7 +1,7 @@
 //! A resizable dialog whose body fills its room opens at the default body size it names, its title and footer around
 //! that body.
 
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, ShowContainer as _};
 use craft_ui::dialog::Dialog;
 use craft_ui::layout_components::Stack;
 use craft_ui::sections::{DialogRole, FooterButton};

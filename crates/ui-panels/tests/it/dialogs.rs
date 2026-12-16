@@ -2342,8 +2342,6 @@ fn a_dialog_the_host_opens_returns_the_focus_to_its_opener() {
         assert!(host.borrow().is_open::<FolderChoice>(), "by_cancel {by_cancel}: Enter on the opener opens the dialog");
         assert!(inside(&fixture), "by_cancel {by_cancel}: a control inside the dialog has the focus");
         fixture.key(egui::Key::Tab, Modifiers::NONE).idle(2);
-        let tree = fixture.tree();
-        let focused = tree.focused_key();
         assert!(inside(&fixture), "by_cancel {by_cancel}: Tab keeps the focus inside the dialog");
         if by_cancel {
             let cancel = fixture.by_label(FOLDER_CANCEL).expect("Cancel shows");

@@ -3784,7 +3784,7 @@ fn a_trailing_part_is_a_tab_stop_without_hover_and_space_activates_it() {
     let row = |key: usize| ListRow::new(NAMES[key]).trailing_part(TrailingPart::new(0), TrailingFace::Icon(part_icon()), REMOVES[key]);
     let (mut fixture, seen) = rows_rig(Vec2::new(320.0, 200.0), row);
     let remove = fixture.by_label(REMOVES[0]).expect("the part has a node");
-    let first = fixture.by_label(NAMES[0]).expect("the first row has a node");
+    assert!(fixture.by_label(NAMES[0]).is_some(), "the first row has a node");
     fixture.key(Key::Tab, Modifiers::NONE).settle();
     fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
     fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
