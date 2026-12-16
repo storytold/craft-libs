@@ -957,8 +957,10 @@ impl Component for TimelineView<'_> {
         let area = Rect::from_x_y_ranges(span.left()..=span.right(), cx.rect.y_range());
         let bar = self.shows_bar().then(|| self.bar_track(Self::bar_row(cx.rect, cx.style), cx.flow));
         // A fitted strip from an origin (a monitor's) shows its whole span: there is nothing past its ends to scroll
-        // to, and a scroll would run its time past the end and unfit it.
-        if !(fitted && self.fit_origin.is_some()) {
+        // to, and a scroll would run its time past the end and unfit it. A span too long for the least zoom shows only
+        // its start, and scrolls on as an unfitted strip does.
+        let shows_whole = fitted && self.fit_origin.is_some() && next.time_at(area.right(), area.left()) >= self.end;
+        if !shows_whole {
             self.auto_scroll(cx, &mut next, area, bar);
         }
         if self.fit_asked {
