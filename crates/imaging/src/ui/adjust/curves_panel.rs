@@ -324,6 +324,10 @@ pub struct CurvesPanel<'a> {
     /// keeps it: the mode row shows no Smooth icon, and `pressed` is the button's press from the last pass.
     #[prop]
     footer_smooth: Option<bool>,
+    /// The Input and Output fields, the points' accessible values and the readout in `0..=field_levels` instead of
+    /// 0..=255 ([`CurveEditor::field_levels`]): 32768 for a 16-bit document.
+    #[prop]
+    field_levels: Option<u32>,
 }
 
 impl<'a> CurvesPanel<'a> {
@@ -346,6 +350,7 @@ impl<'a> CurvesPanel<'a> {
             tab_steps: false,
             end_delete_deselects: false,
             footer_smooth: None,
+            field_levels: None,
         }
     }
 
@@ -451,6 +456,7 @@ impl<'a> CurvesPanel<'a> {
             tab_steps,
             end_delete_deselects,
             footer_smooth,
+            field_levels,
         } = self;
         let env = Env::of(ui);
         let words = env.words::<AdjustWords>();
@@ -559,7 +565,8 @@ impl<'a> CurvesPanel<'a> {
                 .selection(selection)
                 .fine_grid(display.fine_grid)
                 .baseline(display.baseline)
-                .intersections(context.is_dialog() && display.intersections);
+                .intersections(context.is_dialog() && display.intersections)
+                .field_scale(field_levels);
             if pencil {
                 editor = editor.pencil();
             }
