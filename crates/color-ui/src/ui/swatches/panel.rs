@@ -398,7 +398,7 @@ impl<'a> SwatchesPanel<'a> {
                 {
                     used = Some((at, entry.color().map(|color| color.to_srgb(cmyk)), mods.alt || mods.cmd || mods.ctrl));
                 }
-                if let PresetEvent::Menu { target, command } = &event {
+                if let PresetEvent::Menu { target, command, .. } = &event {
                     menu.push((target.clone(), command.clone()));
                 }
                 let forwarded = matches!(
