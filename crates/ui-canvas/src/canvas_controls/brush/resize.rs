@@ -320,6 +320,22 @@ pub struct BrushResize {
 }
 
 impl BrushResize {
+    /// Whether a press of `button` with `mods` is a resize under [`ResizeChords::AltDrag`]: Alt with the secondary
+    /// button without Shift, or Control and Alt with the primary button.
+    #[deprecated(
+        note = "use `ResizeChords::axes` with the tool's chord set; `ResizeChords::AltDrag.axes(button, mods).is_some()` keeps this meaning"
+    )]
+    pub fn chord(button: PointerButton, mods: Mods) -> bool {
+        ResizeChords::AltDrag.axes(button, mods).is_some()
+    }
+
+    /// Whether a brush tool takes a press of `button` with `mods` under [`ResizeChords::AltDrag`]: the primary button
+    /// always, the secondary only with Alt and without Shift.
+    #[deprecated(note = "use `ResizeChords::takes` with the tool's chord set; `ResizeChords::AltDrag.takes(button, mods)` keeps this meaning")]
+    pub fn takes(button: PointerButton, mods: Mods) -> bool {
+        ResizeChords::AltDrag.takes(button, mods)
+    }
+
     /// Starts a resize of `axes` at the screen point `at` from the brush's `start` values. A resize whose release
     /// was lost is dropped first without a step. Returns `Begin`, or `None` when `view` cannot map `at` (a
     /// non-finite point or zoom): the press is then not a resize.
