@@ -109,7 +109,7 @@ impl GradientOffsetDrag {
 
     /// The offset a page shows for the stored `value`: its parts clamped to plus or minus 4, or
     /// `default` when it is no point or a part is not finite.
-    pub(super) fn shown(value: Option<&StyleValue>, default: [f64; 2]) -> [f64; 2] {
+    pub(crate) fn shown(value: Option<&StyleValue>, default: [f64; 2]) -> [f64; 2] {
         match value {
             Some(StyleValue::Point(p)) if p.iter().all(|x| x.is_finite()) => p.map(|x| x.clamp(-OFFSET_LIMIT, OFFSET_LIMIT)),
             _ => default,
