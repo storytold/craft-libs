@@ -183,3 +183,25 @@ fn a_preview_of_a_found_face_ends_when_a_longer_query_drops_it_and_keeps_its_fam
     assert!(listed(&fx, "Tarvel Bold Italic"), "another face of the family stays listed");
     assert_ne!(seen.borrow().preview_style.as_deref(), Some("Bold"), "the preview does not keep a style no row lists");
 }
+
+#[trial]
+fn a_familys_found_faces_run_light_to_heavy_whatever_order_the_catalog_scanned_them_in() {
+    let faces: Vec<Vec<u8>> = [("Tarvel", "Black", 900), ("Tarvel", "Light", 300), ("Tarvel", "Medium", 500)]
+        .iter()
+        .map(|(family, style, weight)| classified_face(family, style, *weight, [0; 10]))
+        .collect();
+    let bytes: Vec<&[u8]> = faces.iter().map(Vec::as_slice).collect();
+    let catalog = catalog_of(&bytes);
+    let mut fx = Fixture::new(move |ui| {
+        let mut family = String::new();
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog).search_styles(true).show(ui);
+    });
+    fx.in_room(Room::Window);
+    fx.settle();
+    type_in(&mut fx, "tarvel");
+    let top = |name: &str| fx.by_label(name).unwrap_or_else(|| panic!("the {name} row")).rect.top();
+    assert!(
+        top("Tarvel Light") < top("Tarvel Medium") && top("Tarvel Medium") < top("Tarvel Black"),
+        "light to heavy, as the expanded family lists them"
+    );
+}

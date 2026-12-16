@@ -41,6 +41,8 @@ pub(super) struct Info {
     pub(super) regular: FaceInfo,
     /// The faces a style search tries: the first face of each style name, as the family's style rows list them.
     pub(super) style_faces: Arc<[FaceInfo]>,
+    /// The folded "name style" texts of [`Info::style_faces`], kept between queries and shared by the family's spellings.
+    folded: Arc<Mutex<FoldedTexts>>,
     /// The weight grades of the family's faces, by [`Grade`] order.
     pub(super) weights: [bool; 3],
     /// The width grades of the family's faces, by [`Grade`] order.
@@ -281,8 +283,21 @@ impl FamilyInfos {
             };
             let weights = grades(&faces, |face| weight_grade(face.weight));
             let widths = grades(&faces, |face| width_grade(face.width));
-            let style_faces: Arc<[FaceInfo]> = Arc::from(distinct_styles(faces.clone()));
-            let info = Info { localized, format, styles: faces.len(), regular, style_faces, weights, widths };
+            // The family's style order, as `Catalog::styles` sorts it (narrow to wide, light to heavy, upright first; the
+            // sort is stable, so of two faces alike the first in the catalog's list stays first).
+            let mut ordered = faces.clone();
+            ordered.sort_by(|a, b| a.width.total_cmp(&b.width).then(a.weight.total_cmp(&b.weight)).then(a.italic.cmp(&b.italic)));
+            let style_faces: Arc<[FaceInfo]> = Arc::from(distinct_styles(ordered));
+            let info = Info {
+                localized,
+                format,
+                styles: faces.len(),
+                regular,
+                style_faces,
+                folded: Arc::new(Mutex::new(FoldedTexts::default())),
+                weights,
+                widths,
+            };
             for spelling in spellings {
                 families.insert(spelling, info.clone());
             }
@@ -328,7 +343,7 @@ impl FamilyInfos {
                 let (order, matched) = if words.is_empty() {
                     ((false, named?), MatchedFaces::none())
                 } else {
-                    let matched = MatchedFaces::of(&info.style_faces, &names, &words, language.folder);
+                    let matched = MatchedFaces::of(info, &names, &words, language.folder);
                     if matched.is_empty() {
                         return None;
                     }
@@ -549,6 +564,14 @@ impl FamilyInfos {
     }
 }
 
+/// The folded "name style" text of each of a family's [`Info::style_faces`] for each name it goes by, as folded by
+/// `folder`; a style search reads them again on every query.
+#[derive(Default)]
+struct FoldedTexts {
+    folder: Option<Folder>,
+    by_name: HashMap<String, Vec<Folded>>,
+}
+
 /// The faces of one family a style search found, in the family's style order ([`distinct_styles`]). Two are equal when they
 /// name the same styles.
 #[derive(Clone, Debug)]
@@ -560,21 +583,34 @@ impl MatchedFaces {
         MatchedFaces(None)
     }
 
-    /// The faces among `faces` (a family's [`Info::style_faces`]) whose name, one of the family's `names` and the
-    /// style after it, holds every one of `words` (folded by `folder`). Each name is tried on its own, so the words
-    /// of one query never combine two spellings of the family. A word matches as the family-name search matches: it
-    /// does not leave out a mark that follows a letter.
-    fn of(faces: &[FaceInfo], names: &[&str], words: &[Folded], folder: &Folder) -> MatchedFaces {
-        let found: Vec<FaceInfo> = faces
-            .iter()
-            .filter(|face| {
-                names.iter().any(|name| {
-                    let whole = folder.fold(&format!("{name} {}", face.style));
-                    words.iter().all(|word| whole.find(word).is_some())
-                })
-            })
-            .cloned()
-            .collect();
+    /// The faces among the family's [`Info::style_faces`] whose name, one of the family's `names` and the style after
+    /// it, holds every one of `words` (folded by `folder`). Each name is tried on its own, so the words of one query
+    /// never combine two spellings of the family. A word matches as the family-name search matches: it does not leave
+    /// out a mark that follows a letter. The folded "name style" texts are kept in `info` for the next query.
+    fn of(info: &Info, names: &[&str], words: &[Folded], folder: &Folder) -> MatchedFaces {
+        let faces = &info.style_faces;
+        let mut hit = vec![false; faces.len()];
+        let mut texts = lock(&info.folded);
+        if texts.folder != Some(*folder) {
+            texts.folder = Some(*folder);
+            texts.by_name.clear();
+        }
+        let mut tried: Vec<&str> = Vec::with_capacity(names.len());
+        for name in names {
+            if tried.contains(name) {
+                continue;
+            }
+            tried.push(name);
+            let folded = texts
+                .by_name
+                .entry((*name).to_owned())
+                .or_insert_with(|| faces.iter().map(|face| folder.fold(&format!("{name} {}", face.style))).collect());
+            for (hit, whole) in hit.iter_mut().zip(folded.iter()) {
+                *hit = *hit || words.iter().all(|word| whole.find(word).is_some());
+            }
+        }
+        drop(texts);
+        let found: Vec<FaceInfo> = faces.iter().zip(&hit).filter(|(_, hit)| **hit).map(|(face, _)| face.clone()).collect();
         if found.is_empty() { MatchedFaces::none() } else { MatchedFaces(Some(Arc::from(found))) }
     }
 
