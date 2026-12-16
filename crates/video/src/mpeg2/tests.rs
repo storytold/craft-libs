@@ -434,3 +434,22 @@ fn a_cut_extension_after_the_coding_extension_is_none() {
     head.extend_from_slice(&[0, 0, 1, 0xB5, 0x38]);
     assert_eq!(presentation_order([&head], FieldPacking::FramePerUnit), None);
 }
+
+#[test]
+fn an_mpeg2_picture_without_its_coding_extension_is_not_taken_for_mpeg1() {
+    // a sequence extension before the picture marks the stream MPEG-2, so a picture that reaches
+    // its slice without a picture coding extension is damaged, not an MPEG-1 frame
+    let sequence_extension = [0, 0, 1, 0xB5, 0x14, 0x8A, 0, 0x01, 0, 0];
+    let head = [&sequence_extension[..], &order_head(None, 0, 1)].concat();
+    assert_eq!(presentation_order([order_head(None, 0, 1)], FieldPacking::FramePerUnit), Some(vec![0]));
+    assert_eq!(presentation_order([&head], FieldPacking::FramePerUnit), None);
+    // one field per unit, and the two fields of the I frame lost their extensions: the other
+    // heads are MPEG-2, so the pair is not read as two MPEG-1 frames
+    let mut heads: Vec<Vec<u8>> =
+        [(2, 1, 1), (2, 1, 2), (0, 3, 1), (0, 3, 2), (1, 3, 1), (1, 3, 2)].map(|(r, t, s)| order_field_head(r, t, s)).to_vec();
+    heads[0] = order_head(None, 2, 1);
+    heads[1] = order_head(None, 2, 1);
+    assert_eq!(presentation_order(&heads, FieldPacking::FieldPerUnit), None);
+    heads.reverse();
+    assert_eq!(presentation_order(&heads, FieldPacking::FieldPerUnit), None);
+}

@@ -375,6 +375,9 @@ pub enum FieldPacking {
 /// has no such extension, and its head must reach the first slice's start code. `None` when a
 /// head has no picture header or stops short of this; read more of each picture and call again.
 /// `None` too when an extension of the first picture does not parse: the picture may be a field.
+/// `None` when an MPEG-2 picture has no picture coding extension: when its head holds any other
+/// extension, or when the heads mix pictures with and without one, since a stream is all MPEG-1
+/// or all MPEG-2. Heads that hold no extension at all are read as MPEG-1.
 ///
 /// `packing` says how the track stores fields; the function does not infer it. `None` when the
 /// heads contradict it: under [`FieldPacking::FieldPerUnit`], an access unit with more than one
@@ -385,17 +388,22 @@ pub fn presentation_order<H: AsRef<[u8]>>(heads: impl IntoIterator<Item = H>, pa
     let mut pictures: Vec<StoredPicture> = Vec::new();
     // FieldPerUnit: the picture stored last is a first field, and the next access unit must complete it.
     let mut open_field = false;
+    // Whether the heads are MPEG-2, from the first one; a stream does not mix MPEG-1 and MPEG-2.
+    let mut mpeg2: Option<bool> = None;
     for h in heads {
         let h = h.as_ref();
         let au = scan_access_unit(h);
         let (picture, extension) = au.pictures.first()?;
         // picture_structure: 1 top field, 2 bottom field, 3 frame (also MPEG-1, which has no extension)
-        let structure = match extension {
-            Some(e) if first_picture_extensions_are_whole(h) => e.picture_structure,
+        let (structure, is_mpeg2) = match extension {
+            Some(e) if first_picture_extensions_are_whole(h) => (e.picture_structure, true),
             Some(_) => return None,
-            None if first_picture_headers_end(h) => 3,
+            None if mpeg1_picture_headers_end(h) => (3, false),
             None => return None,
         };
+        if *mpeg2.get_or_insert(is_mpeg2) != is_mpeg2 {
+            return None;
+        }
         let mut p = StoredPicture {
             reference: picture.temporal_reference as i64,
             coding_type: picture.coding_type,
@@ -523,21 +531,19 @@ fn first_picture_extensions_are_whole(head: &[u8]) -> bool {
     })
 }
 
-/// Whether `head` reaches the first slice of its first picture, with only extensions and user
-/// data after the picture header, and every extension among them parses. A rejected extension
-/// may be the picture coding extension, so the picture is not taken for MPEG-1; any other start
-/// code before a slice does not show that the picture's headers are complete.
-fn first_picture_headers_end(head: &[u8]) -> bool {
+/// Whether `head` is an MPEG-1 head that reaches the first slice of its first picture, with only
+/// user data after the picture header. MPEG-1 has no extensions: an extension anywhere in the
+/// head, a sequence extension before the picture or one after it that did not parse, makes the
+/// stream MPEG-2, whose pictures each need a picture coding extension. Any other start code
+/// before a slice does not show that the picture's headers are complete.
+fn mpeg1_picture_headers_end(head: &[u8]) -> bool {
     let codes = start_codes(head);
+    if codes.iter().any(|c| c.1 == EXTENSION) {
+        return false;
+    }
     let after_picture = codes.iter().position(|c| c.1 == PICTURE_START).map_or(codes.len(), |k| k + 1);
-    for (k, &(pos, code)) in codes.iter().enumerate().skip(after_picture) {
+    for &(_, code) in &codes[after_picture..] {
         match code {
-            EXTENSION => {
-                let end = codes.get(k + 1).map_or(head.len(), |c| c.0);
-                if Extension::parse(&head[(pos + 4).min(end)..end]).is_err() {
-                    return false;
-                }
-            }
             headers::USER_DATA => {}
             SLICE_MIN..=SLICE_MAX => return true,
             _ => return false,
