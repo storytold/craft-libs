@@ -43,6 +43,15 @@ pub enum FieldKind {
         /// The unit the slider shows.
         unit: FieldUnit,
     },
+    /// A whole-number field over `min..=max` in `unit`, without a slider.
+    Number {
+        /// Lowest value, in `unit`.
+        min: f64,
+        /// Highest value, in `unit`.
+        max: f64,
+        /// The unit the field shows.
+        unit: FieldUnit,
+    },
     /// A colour swatch; a click asks the app for a colour (`ColorRequest`).
     Color,
     /// A blend-mode select over the host's blend modes.
@@ -400,7 +409,7 @@ impl EffectSpec {
                     field("soften", "Soften", slider(0.0, 16.0, Pixels)),
                     field("angle", "Angle", FieldKind::Angle),
                     field("useGlobalLight", "Use Global Light", FieldKind::Check),
-                    field("altitude", "Altitude", slider(0.0, 90.0, Degrees)),
+                    field("altitude", "Altitude", FieldKind::Number { min: 0.0, max: 90.0, unit: Degrees }),
                     field("glossContour", "Gloss Contour", contour("glossAntiAlias")),
                     field("highlightBlend", "Highlight Mode", FieldKind::Blend),
                     field("highlightColor", "Highlight Color", FieldKind::Color),
