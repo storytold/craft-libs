@@ -704,7 +704,9 @@ impl DialogState {
             let Some(rec) = &mut self.recording else { return };
             let Target::ClickCell { command, .. } = &rec.target else { return };
             let plain_binds = env.keymap.bindable(command).is_some_and(|b| b.kind == CommandKind::Gesture);
-            match self.recorder.click(&layout, click.mods, &click.held, click.button, plain_binds) {
+            let recorded = self.recorder.click(&layout, click.mods, &click.held, click.button, plain_binds);
+            eprintln!("DIAG feed_clicks: {click:?} -> {recorded:?}");
+            match recorded {
                 ClickRecorded::Click(recorded) => self.commit_recorded(env, Trigger::Click(recorded)),
                 ClickRecorded::TooMany => rec.too_many = true,
                 _ => self.stop_recording(),
