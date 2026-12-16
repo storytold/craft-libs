@@ -144,6 +144,9 @@ pub struct Slider<'a> {
     /// Optional independent vertical-key and accessibility nudges. None keeps the existing key behavior.
     #[prop]
     key_policy: Option<ScalarKeyPolicy>,
+    /// Whether Page Up/Down step this slider. Numeric popup hosts may keep them inert.
+    #[prop(vis = "pub(crate)")]
+    page_keys: bool,
     /// A SliderField declares the full real row; its child must not register a competing track-only row.
     scalar_delegate: bool,
     /// What the value belongs to, from a SliderField's edit target. When the target changes during a drag, the drag
@@ -151,6 +154,9 @@ pub struct Slider<'a> {
     /// equal.
     #[prop(vis = "pub(crate)")]
     edit_target: Option<egui::IdSalt>,
+    /// Reports a completed primary pointer interaction to the composite that owns this slider.
+    #[prop(vis = "pub(crate)")]
+    pointer_release: Option<&'a mut bool>,
     /// Continuous pointer fine/coarse bindings. Keyboard, wheel and accessibility steps are independent.
     #[prop]
     pointer_modifiers: craft_behavior::DragModifiers,
@@ -240,8 +246,10 @@ impl<'a> Slider<'a> {
             wheel_step: None,
             track_press: TrackPress::OnRelease,
             key_policy: None,
+            page_keys: true,
             scalar_delegate: false,
             edit_target: None,
+            pointer_release: None,
             pointer_modifiers: craft_behavior::DragModifiers::default(),
             pointer_model_step: None,
             value_text: None,
@@ -332,6 +340,9 @@ impl<'a> Slider<'a> {
     }
 
     fn key_value(&self, from: Option<f64>, scale: &Scale, movement: NavMove, mods: MoveMods) -> Option<f64> {
+        if !self.page_keys && matches!(movement, NavMove::PageUp | NavMove::PageDown) {
+            return None;
+        }
         let Some(stepper) = self.stepper.as_ref() else {
             return scale.stepped(from.unwrap_or_else(|| scale.middle()), (scale.min, scale.max), movement, mods);
         };
@@ -367,6 +378,21 @@ impl<'a> Slider<'a> {
             across: if self.axis == Axis::X { style.thumb.y } else { style.thumb.x },
             axis: self.axis,
         }
+    }
+
+    /// Tells the host's release flag whether a primary press completed this pass.
+    fn report_release(&mut self, released: bool) {
+        if let Some(report) = &mut self.pointer_release {
+            **report = released;
+        }
+    }
+
+    /// Whether a part's primary press completed: read from the phase this pass starts with, before a retarget cancels it.
+    fn primary_released(cx: &Cx<'_, Self>) -> bool {
+        [Self::THUMB, TRACK]
+            .map(|key| cx.part(key).press.phase)
+            .iter()
+            .any(|phase| matches!(phase, PressPhase::Release { start, .. } if start.button == craft_behavior::PointerButton::Primary))
     }
 
     /// Follows the edit target into this pass: a change ends the running gesture with `CancelReason::HostChanged`.
@@ -495,7 +521,9 @@ impl Component for Slider<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        let released = Self::primary_released(cx);
         let dead = self.follow_target(cx);
+        self.report_release(!dead && released);
         let scale = self.track_scale();
         let bounds = (scale.min, scale.max);
         let along = self.along(cx.rect, cx.style, cx.flow);
