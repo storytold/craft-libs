@@ -7,8 +7,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-layers: a missing-font badge on a type layer's thumbnail
 
 - `ThumbBadge::MissingFont`: a warning triangle in a type layer's thumbnail corner, for a layer that uses a font that is
-  not installed. It paints in the theme's warning colour (`status.warn.solid`, at the non-text contrast minimum on the
-  badge's well), and the row's description says "font missing", so the badge is not told by colour alone
+  not installed. It paints in the theme's warning colour (`status.warn.solid`, raised to the non-text contrast minimum on
+  the badge's well where it falls short), and the row's description says "font missing", so the badge is not told by colour alone
   (storytold/photocraft#18326).
 
 ### craft-ui-contract: a layer that resizes by its corners only

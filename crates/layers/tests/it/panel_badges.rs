@@ -125,7 +125,7 @@ fn warm(tint: Color32) -> bool {
 }
 
 /// A type layer whose font is missing carries a warning triangle in its thumbnail's corner, in a warning colour,
-/// in light and dark themes and at every thumbnail size; a type layer with its fonts and a pixel layer carry none. The
+/// in light and dark themes and at Small, Medium and Large thumbnails; a type layer with its fonts and a pixel layer carry none. The
 /// row says the font is missing for a screen reader, so the badge is not told by colour alone (photocraft#18326).
 #[trial]
 fn a_type_layer_with_a_missing_font_shows_a_warning_badge_and_says_so() {
@@ -180,5 +180,35 @@ fn a_type_layer_with_a_missing_font_shows_a_warning_badge_and_says_so() {
                 assert!(!said.contains("missing"), "{mode:?} {size:?}: {said:?}");
             }
         }
+    }
+}
+
+/// With No Thumbnails there is no corner for the badge: the row shows a trailing warning icon named for the missing
+/// font, and its description keeps the kind and says the font is missing once. A warning of the app's own takes the
+/// icon's place.
+#[trial]
+fn a_type_layer_with_a_missing_font_and_no_thumbnail_shows_a_trailing_warning() {
+    for warning in [None, Some("Not rendered")] {
+        let mut info = LayerInfo::new("Missing", LayerKind::Text);
+        info.thumb_badge = Some(ThumbBadge::MissingFont);
+        info.warning = warning.map(str::to_owned);
+        let mut tree = FakeLayers::default();
+        tree.add(None, info, false);
+        let tree = Tracked::new(tree);
+        let mut settings = LayersSettings::default();
+        settings.options.thumbnail_size = ThumbSize::None;
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = LayersPanel::new(&tree).settings(&settings).show(ui);
+        });
+        fixture.room(PANEL);
+        fixture.settle();
+        let row = fixture.by_label("Missing").unwrap_or_else(|| panic!("no row named \"Missing\""));
+        let said = fixture.tree().description_of(row.node).unwrap_or_default().to_owned();
+        if warning.is_none() {
+            assert!(said.contains("type layer") && said.matches("font missing").count() == 1, "{said:?}");
+        }
+        let icon = fixture.by_label(warning.unwrap_or("font missing")).unwrap_or_else(|| panic!("{warning:?}: no trailing warning icon"));
+        assert!(row.rect.contains_rect(icon.rect), "{warning:?}: the warning icon is in the layer's row");
+        assert_eq!(fixture.by_label("font missing").is_some(), warning.is_none(), "{warning:?}: one warning icon");
     }
 }

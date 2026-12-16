@@ -243,7 +243,8 @@ fn paint_thumb_badge(painter: &ContentPainterCx<'_>, rect: Rect, mark: ThumbBadg
     match mark {
         ThumbBadge::Video => paint_film_strip(painter, area, ink),
         ThumbBadge::MissingFont => {
-            // The warning ink, pushed to the non-text minimum on the badge's well: light themes' solids are paler.
+            // The warning ink, raised to the non-text minimum on the badge's well where it falls short: the same solid
+            // has too little contrast on a light theme's well.
             let cx = painter.style_cx();
             let well = craft_theme::Rgba::from(cx.surface(SurfaceKind::Well).fill);
             let min = craft_theme::non_text_contrast_min(cx.contrast());
@@ -528,6 +529,10 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
     }
     if let Some(warning) = info.warning.clone() {
         row = row.trailing_icon(IconSpec::svg(IconId::new("warning")), warning);
+    } else if info.thumb_badge == Some(ThumbBadge::MissingFont) && (!tiled || glyph_only) {
+        // No thumbnail to carry the badge. A hosted icon: a `trailing_icon`'s name would replace the row's
+        // description, which already says the font is missing.
+        row = row.trailing_field(Icon::new(IconSpec::svg(IconId::new("warning"))).label(words.missing_font.clone()), |_| {});
     }
     if let Some(cell) = cx.trailing {
         row = cell.add(row, id, &info);
