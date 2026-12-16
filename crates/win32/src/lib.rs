@@ -16,6 +16,7 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 use winsafe::{self as w, co, msg};
 
 pub mod display;
+pub mod keyboard;
 pub mod pointer_hooks;
 
 /// Tells this crate's subclass from another one on the same window.

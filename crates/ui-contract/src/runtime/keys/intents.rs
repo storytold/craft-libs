@@ -3,6 +3,7 @@
 use super::route::push;
 use super::{Nudge, Source, Stage, current, with};
 use crate::runtime::focus::{self};
+use crate::runtime::frame::PerViewport;
 use craft_behavior::focus::{EscapeFacts, EscapeStep, escape_step};
 use craft_behavior::{AccessAction, AccessRequest, CancelRule, EditCommand, EditorInput, Intent, MoveMods, NavMove, OwnerClass, PartRef};
 use craft_keymap::{Chord, Key, Mods};
@@ -10,6 +11,31 @@ use egui::{Context, Id, Vec2};
 use std::sync::Arc;
 
 type PlacedAccess = (AccessRequest, Option<usize>, Option<Arc<crate::runtime::access::text::Report>>);
+
+fn is_scroll_access(intent: &Intent, into_view: bool) -> bool {
+    matches!(
+        intent,
+        Intent::Access(request)
+            if request.target.is_none()
+                && (request.action == AccessAction::ScrollIntoView) == into_view
+                && matches!(
+                    request.action,
+                    AccessAction::ScrollUp | AccessAction::ScrollDown | AccessAction::ScrollLeft | AccessAction::ScrollRight
+                        | AccessAction::ScrollIntoView | AccessAction::SetScrollOffset
+                )
+    )
+}
+
+/// Drops access actions that would move the reset scroll body's offset in this pass.
+pub(crate) fn discard_scroll_access(ctx: &Context, owner: Id) {
+    PerViewport::<Stage>::each(ctx, |stage| {
+        if let Some(routed) = stage.routed.get_mut(&Some(owner)) {
+            for item in routed.items.iter_mut().filter(|item| is_scroll_access(&item.intent, false)) {
+                item.discarded = true;
+            }
+        }
+    });
+}
 
 /// An owned copy of the intents routed to one id this pass; read through `cx.intents()`.
 #[derive(Clone, Debug, Default)]
@@ -199,20 +225,7 @@ impl Intents {
     /// Takes the next AccessKit request that asks a scroll region to scroll, or with `into_view` to show its target.
     /// A component that scrolls reads its own requests through it.
     pub fn take_scroll_access(&mut self, into_view: bool) -> Option<AccessRequest> {
-        use craft_behavior::AccessAction as Action;
-        let at = self.items.iter().position(|(item, taken)| {
-            !taken
-                && matches!(
-                    item,
-                    Intent::Access(request)
-                        if request.target.is_none()
-                            && (request.action == Action::ScrollIntoView) == into_view
-                            && matches!(
-                                request.action,
-                                Action::ScrollUp | Action::ScrollDown | Action::ScrollLeft | Action::ScrollRight | Action::ScrollIntoView | Action::SetScrollOffset
-                            )
-                )
-        })?;
+        let at = self.items.iter().position(|(item, taken)| !taken && is_scroll_access(item, into_view))?;
         self.items[at].1 = true;
         match &self.items[at].0 {
             Intent::Access(request) => Some(request.clone()),
@@ -338,10 +351,10 @@ impl Intents {
             Intent::Move(NavMove::Start | NavMove::End | NavMove::PageUp | NavMove::PageDown, _) => keep != focus::KeepKeys::None,
             _ => true,
         };
-        let at = self.items.iter().position(|(item, taken)| !taken && kept(item) && editor_input_of(item, false).is_some())?;
+        let at = self.items.iter().position(|(item, taken)| !taken && kept(item) && editor_input_of(item, None).is_some())?;
         self.items[at].1 = true;
         let source = self.sources.get(at).copied().flatten();
-        editor_input_of(&self.items[at].0, source.is_some_and(|source| source.shift)).map(|input| (input, source.map(|source| source.place)))
+        editor_input_of(&self.items[at].0, source).map(|input| (input, source.map(|source| source.place)))
     }
 
     /// Whether an `Intent::Access` request with a target part is waiting to be taken.
@@ -389,14 +402,14 @@ fn move_of(intent: &Intent, numeric_parts: &[PartRef]) -> Option<(NavMove, MoveM
     }
 }
 
-/// The editor input of `intent`, from a press with Shift held when `shift`.
-fn editor_input_of(intent: &Intent, shift: bool) -> Option<EditorInput> {
+/// The editor input of an intent, retaining the position and modifiers of its source press.
+fn editor_input_of(intent: &Intent, source: Option<Source>) -> Option<EditorInput> {
     match intent {
         Intent::Text(text) => Some(EditorInput::Text(Arc::clone(text))),
         Intent::Move(mv, mods) => Some(EditorInput::Move(*mv, *mods)),
         Intent::Delete { forward, by, shift, .. } => Some(EditorInput::delete_with_shift(*forward, *by, *shift)),
         Intent::Edit(command) => Some(EditorInput::Edit(*command)),
-        Intent::Submit => Some(EditorInput::newline(shift)),
+        Intent::Submit => Some(EditorInput::newline_from_key(source.is_some_and(|s| s.shift), source.is_some_and(|s| s.keypad_enter))),
         Intent::Tab => Some(EditorInput::Tab),
         Intent::BackTab => Some(EditorInput::BackTab),
         Intent::Cancel => Some(EditorInput::Cancel),
@@ -424,8 +437,8 @@ pub fn intents_of(ctx: &Context, id: Option<Id>, rtl: bool) -> Intents {
         .items
         .into_iter()
         .map(|item| match item.intent {
-            Intent::Move(mv, mods) if item.horizontal => (Intent::Move(flip(mv), mods), false),
-            intent => (intent, false),
+            Intent::Move(mv, mods) if item.horizontal => (Intent::Move(flip(mv), mods), item.discarded),
+            intent => (intent, item.discarded),
         })
         .collect();
     Intents {
@@ -633,7 +646,10 @@ pub fn settle(ctx: &Context, id: Option<Id>, intents: &Intents) {
     current(ctx, |stage| {
         let Some(routed) = stage.routed.get_mut(&id) else { return };
         let mut taken = intents.items.iter().map(|(_, taken)| *taken);
-        routed.items.retain(|_| !taken.next().unwrap_or(false));
+        routed.items.retain(|item| {
+            let taken = taken.next().unwrap_or(false);
+            !taken && !item.discarded
+        });
         let mut scalar_taken = intents.scalar_moves.iter().map(|(_, taken)| *taken);
         routed.scalar_moves.retain(|_| !scalar_taken.next().unwrap_or(false));
         if intents.nudge.is_none() {

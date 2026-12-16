@@ -36,6 +36,8 @@ pub(super) struct Body<'a> {
     pub dynamic_tracks: bool,
     pub eyedropper: bool,
     pub eyedropper_busy: bool,
+    /// The hex field also takes `0x` digits, `rgb(r, g, b)` and three channel values.
+    pub hex_notations: bool,
     pub keeps_incomplete_hex: bool,
     pub incomplete_hex_note: Option<Label>,
     /// The first show leaves the hex field unfocused (`ColorPicker::hex_unfocused`).
@@ -181,8 +183,9 @@ impl<'a> Body<'a> {
     pub(super) fn hex_field(&self, ui: &mut Ui, pass: &Pass<'a>, words: &ColorPickerWords, sizing: Option<Sizing>, got: &mut Collected) {
         let full = self.layout == ColorPickerLayout::Full;
         let mut held = None;
-        let field =
-            TextField::hex(words.hex.as_str().to_owned(), Bind::given(pass.shows(pass.shown.color.to_rgba()))).empty(pass.shown.color.to_rgba());
+        let field = TextField::hex(words.hex.as_str().to_owned(), Bind::given(pass.shows(pass.shown.color.to_rgba())))
+            .empty(pass.shown.color.to_rgba())
+            .notations(self.hex_notations);
         let field = if full { field.short_input(true).lower_case(true).held_into(&mut held) } else { field.submits() };
         let field = if self.keeps_incomplete_hex { field.keeps_rejected() } else { field };
         let field = if let Some(key) = &self.key { field.automation_key(format!("{key}.hex")) } else { field };
