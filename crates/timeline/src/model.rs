@@ -245,6 +245,9 @@ pub enum LineInk {
     Data,
     /// The accent, as a music editor draws its tempo line.
     Accent,
+    /// The text colour, line and keys, as an automation editor draws the one curve it edits: no clip or lane beside
+    /// it to stand apart from.
+    Text,
 }
 
 impl<'a> ValueLineInfo<'a> {

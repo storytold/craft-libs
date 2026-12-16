@@ -144,8 +144,19 @@ impl<'a> Fader<'a> {
     }
 }
 
-/// A centred stack of a caption, a control and the value text: a dial over a range, or a button stepping through
-/// labelled choices (a click steps forward, a secondary click back, both wrapping).
+/// How a [`ParamCell`] stacks its parts, top to bottom.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ParamLayout {
+    /// The caption, the control, then the value text: an effect's parameter row, captioned like its other fields.
+    #[default]
+    CaptionAbove,
+    /// The control, the caption, then the value text: an instrument's knob panel, each knob named under it.
+    CaptionBelow,
+}
+
+/// A centred stack of a caption, a control and the value text, in its [`ParamLayout`]'s order: a dial over a range, or
+/// a button stepping through labelled choices (a click steps forward, a secondary click back, both wrapping).
 #[must_use = "show the cell with `show`"]
 #[derive(Pattern, Props)]
 pub struct ParamCell<'a> {
@@ -158,12 +169,15 @@ pub struct ParamCell<'a> {
     /// The control's tooltip, in the host's words: the dial's or the button's hint.
     #[prop(into)]
     tooltip: Option<Tooltip>,
+    /// The order of the caption, the control and the value text.
+    #[prop]
+    layout: ParamLayout,
 }
 
 impl<'a> ParamCell<'a> {
     /// A cell captioned `label` around `control`.
     pub fn new(label: impl Into<Label>, control: ParamControl<'a>) -> Self {
-        Self { label: label.into(), control, key: None, value_text: None, tooltip: None }
+        Self { label: label.into(), control, key: None, value_text: None, tooltip: None, layout: ParamLayout::CaptionAbove }
     }
 
     /// Names the cell's control for automation, as `Fader` and `PanKnob` name theirs: the dial of a `Dial` cell or the
@@ -175,28 +189,23 @@ impl<'a> ParamCell<'a> {
 
     /// Draws the cell and reports the edit; a `Steps` edit is reported as its index.
     pub fn show(self, ui: &mut Ui) -> EditResponse<f64> {
-        let ParamCell { label, mut control, key, value_text, tooltip } = self;
+        let ParamCell { label, mut control, key, value_text, tooltip, layout } = self;
         let stack = built_apart(|| Stack::new().gap(Gap::None)).show(ui, |ui, _| {
-            centred(ui, |ui| {
-                Text::new(label.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-            });
+            let caption = |ui: &mut Ui| {
+                centred(ui, |ui| {
+                    Text::new(label.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                });
+            };
+            if layout == ParamLayout::CaptionAbove {
+                caption(ui);
+            }
             let edit = centred(ui, |ui| match &mut control {
-                ParamControl::Dial(value, range) => {
-                    // The reset is the binding's and the double click's reset is the dial's own, so none is set here.
-                    let mut dial = AngleDial::new(value.reborrowed()).label(label.clone()).range(range.clone()).drag(DialDrag::Relative).sweep(135.0);
-                    if let Some(text) = &value_text {
-                        dial = dial.value_text(text.clone());
-                    }
-                    if let Some(key) = &key {
-                        dial = dial.automation_key(key.clone());
-                    }
-                    if let Some(tooltip) = &tooltip {
-                        dial = dial.tooltip(tooltip.clone());
-                    }
-                    dial.show(ui)
-                }
+                ParamControl::Dial(value, range) => dial(ui, &label, (value, &*range), key.as_ref(), value_text.as_ref(), tooltip.as_ref()),
                 ParamControl::Steps(index, choices) => steps(ui, &label, key.as_ref(), tooltip.as_ref(), index, *choices),
             });
+            if layout == ParamLayout::CaptionBelow {
+                caption(ui);
+            }
             if let Some(text) = &value_text {
                 centred(ui, |ui| {
                     Text::new(text.clone()).role(TypeRole::Caption).show(ui);
@@ -222,6 +231,29 @@ fn step_choice(at: usize, count: usize, forward: bool) -> Option<usize> {
     let at = at.min(count - 1);
     // `at + count - 1`, not `at - 1`, so the step back from the first choice does not underflow.
     Some(if forward { (at + 1) % count } else { (at + count - 1) % count })
+}
+
+/// The `Dial` control: a relative `AngleDial` over `range` (sweep 135) named `label`, showing `value_text`. The reset is
+/// the binding's and the double click's reset is the dial's own, so none is set here.
+fn dial(
+    ui: &mut Ui,
+    label: &Label,
+    (value, range): (&mut Bind<'_, f64>, &RangeInclusive<f64>),
+    key: Option<&Arc<str>>,
+    value_text: Option<&Label>,
+    tooltip: Option<&Tooltip>,
+) -> EditResponse<f64> {
+    let mut dial = AngleDial::new(value.reborrowed()).label(label.clone()).range(range.clone()).drag(DialDrag::Relative).sweep(135.0);
+    if let Some(text) = value_text {
+        dial = dial.value_text(text.clone());
+    }
+    if let Some(key) = key {
+        dial = dial.automation_key(key.clone());
+    }
+    if let Some(tooltip) = tooltip {
+        dial = dial.tooltip(tooltip.clone());
+    }
+    dial.show(ui)
 }
 
 /// The `Steps` control: a button in the accent look that shows the chosen label and steps to the next choice on a click

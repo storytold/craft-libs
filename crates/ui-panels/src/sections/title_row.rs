@@ -190,10 +190,11 @@ impl<'a> MenuRows<'a> {
 
     /// Hangs the menu `name` from the header row `shown`. It opens from the row's Menu action, under that action's
     /// part, and from the context request (right click, Menu key, Shift+F10). Returns the row's id when the Menu action
-    /// was taken this pass: the container toggles the popup of that opener in its `finish`.
+    /// was taken this pass: the container toggles the popup of that opener in its `finish`. Its keyed rows are keyed
+    /// under `rows_key` (`<key>.<row key>`), as a docked group keys its panel menu's (`Menu::rows_key`).
     #[doc(hidden)]
-    pub fn hang(&mut self, ui: &mut Ui, shown: &TitleOutput, name: impl Into<Label>) -> Option<Id> {
-        let mut menu = Menu::new(name).opened_by(&shown.edit.response, Trigger::Manual);
+    pub fn hang(&mut self, ui: &mut Ui, shown: &TitleOutput, name: impl Into<Label>, rows_key: Option<std::sync::Arc<str>>) -> Option<Id> {
+        let mut menu = Menu::new(name).opened_by(&shown.edit.response, Trigger::Manual).rows_key(rows_key);
         if let Some(button) = shown.menu_rect {
             menu = menu.anchor(Anchor::Rect(button));
         }
@@ -706,11 +707,13 @@ impl Component for TitleRow<'_> {
                 }
                 ACTION.at(action as u64)
             };
-            // A corner row paints its action squares itself, with no face to report them: the part names its node.
-            let name = (corner && at >= commands).then(|| action_face(self.actions[at - commands], &cx.words::<SectionWords>()).1);
+            let name = (at >= commands).then(|| action_face(self.actions[at - commands], &cx.words::<SectionWords>()).1);
             let part = cx.part(key, rect).sense(Sense::CLICK | Sense::FOCUS).focusable();
+            // An action shows its glyph alone: its name is its hint. A corner row paints its action squares itself, with
+            // no face to report them: the part names its node.
             if let Some(name) = name {
-                part.node(Role::BUTTON, name.as_str());
+                let part = if corner { part.node(Role::BUTTON, name.as_str()) } else { part };
+                let _ = part.tooltip(name);
             }
         }
         cx.roving(Roving::new(NavShape::Flat));

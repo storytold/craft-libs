@@ -290,7 +290,7 @@ impl Container for Panel<'_> {
         }
         self.taken = shown.action.or(self.taken);
         if let Some(rows) = self.menu.as_mut() {
-            self.menu_opener = rows.hang(ui, &shown, cx.words::<SectionWords>().menu.clone());
+            self.menu_opener = rows.hang(ui, &shown, cx.words::<SectionWords>().menu.clone(), None);
         }
     }
 

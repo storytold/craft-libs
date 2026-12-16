@@ -230,6 +230,37 @@ fn a_keyed_param_cell_is_found_and_driven_by_its_key() {
     assert_ne!(shape.get(), 0, "a click at the keyed button steps the choice");
 }
 
+/// The bounds of a dial cell's dial (keyed `key`) and of its caption (the other node named `caption`), the cell in
+/// `layout`.
+fn param_cell_parts(layout: craft_audio::ui::controls::ParamLayout, caption: &'static str) -> (egui::Rect, egui::Rect) {
+    use craft_audio::ui::controls::{ParamCell, ParamControl};
+    use craft_ui::contract::Bind;
+    let mut fixture = Fixture::new(move |ui| {
+        let mut attack = 0.3_f64;
+        ParamCell::new(caption, ParamControl::Dial(Bind::bound(&mut attack), 0.0..=1.0))
+            .automation_key("plugin.attack")
+            .value_text("120 ms")
+            .layout(layout)
+            .show(ui);
+    });
+    fixture.settle();
+    let tree = fixture.tree();
+    let dial = tree.find_key("plugin.attack").first().copied().expect("the keyed dial");
+    let label = tree.keys().into_iter().find(|node| *node != dial && tree.name_of(*node) == Some(caption)).expect("the caption's node");
+    (tree.bounds_of(dial).expect("the dial's bounds"), tree.bounds_of(label).expect("the caption's bounds"))
+}
+
+/// An instrument's knob panel names each knob under it, as production's did: under `ParamLayout::CaptionBelow` the
+/// caption stands below the dial, and by default above it.
+#[trial]
+fn a_caption_below_param_cell_names_its_dial_under_it() {
+    use craft_audio::ui::controls::ParamLayout;
+    let (dial, caption) = param_cell_parts(ParamLayout::CaptionAbove, "Attack");
+    assert!(caption.bottom() <= dial.top() + 0.5, "by default the caption stands over the dial: {caption:?} over {dial:?}");
+    let (dial, caption) = param_cell_parts(ParamLayout::CaptionBelow, "Attack");
+    assert!(caption.top() >= dial.bottom() - 0.5, "the caption stands under the dial: {caption:?} under {dial:?}");
+}
+
 /// In a strip's width both fields stand beside the square, each a text line high rather than a control high, so the
 /// column stays near the square's height instead of pushing the strip's controls below down.
 #[trial]

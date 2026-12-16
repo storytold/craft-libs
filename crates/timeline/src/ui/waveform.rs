@@ -25,7 +25,7 @@ use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 
 use super::clips::LineOwner;
 use super::value_line::{ValueLine, ValueLineEdit, ValueLineLook};
-use super::view::{TimeAxis, TimelineLook, time_axis};
+use super::view::{TimeAxis, TimelineLook, playhead_color, time_axis};
 use super::{DragEvent, marked_range};
 use crate::model::ValueLineInfo;
 use crate::time::TimeRange;
@@ -116,6 +116,17 @@ pub enum WaveTool {
     Envelope,
     /// Display only: the body takes no press and has no Tab stop; grips still work.
     View,
+}
+
+/// The ink of a [`WaveformStrip`]'s waveform.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum WaveInk {
+    /// A data mark (`data.green`), as a clip's or a browser's waveform.
+    #[default]
+    Data,
+    /// The accent (`accent.solid`), as a sample editor draws the one sound it edits.
+    Accent,
 }
 
 /// A stroke drawn on a [`WaveformStrip`] with [`WaveTool::Draw`]: the lane it began in and its points.
@@ -401,6 +412,10 @@ pub struct WaveformStrip<'a> {
     /// What the pointer does.
     #[prop]
     tool: WaveTool,
+    /// The waveform's ink.
+    #[style_key]
+    #[prop]
+    ink: WaveInk,
     /// The selected range, drawn as a band over every lane.
     #[prop]
     selection: Option<TimeRange>,
@@ -437,6 +452,7 @@ impl<'a> WaveformStrip<'a> {
             source: None,
             painter: None,
             tool: WaveTool::Scrub,
+            ink: WaveInk::Data,
             selection: None,
             cursor: None,
             marks: &[],
@@ -944,7 +960,7 @@ impl Component for WaveformStrip<'_> {
     type Style = WaveformStripStyle;
     type Output = WaveformStripOutput;
 
-    fn style(cx: &StyleCx<'_>, _: WaveformStripStyleKey) -> WaveformStripStyle {
+    fn style(cx: &StyleCx<'_>, key: WaveformStripStyleKey) -> WaveformStripStyle {
         let c = &cx.tokens.color;
         let ink = cx.color(c.text.normal);
         let hot = cx.color(c.accent.solid);
@@ -953,8 +969,11 @@ impl Component for WaveformStrip<'_> {
             metrics: Metrics::new(),
             focus: cx.focus_look(),
             shade: cx.color(c.state.selected),
-            wave: cx.color(c.data.green),
-            head: cx.color(c.line.focus),
+            wave: cx.color(match key.ink {
+                WaveInk::Data => c.data.green,
+                WaveInk::Accent => c.accent.solid,
+            }),
+            head: playhead_color(cx),
             // A video editor's (`TimelineLook::Video`) centre line is a quiet guide in the controls' edge grey, as
             // FilmCraft's production drew it; elsewhere it is in the label's faint ink.
             centre: cx.color(if cx.env::<TimelineLook>() == TimelineLook::Video { c.line.control_edge } else { c.text.faint }),
