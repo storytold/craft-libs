@@ -540,9 +540,17 @@ fn an_index_store_keeps_the_scan() {
     let fourth = open_with(Versioned(&bytes), &plain).unwrap();
     assert_eq!(scanned(&fourth), scanned(&reference));
     assert_eq!(counts(), (5, 3));
-    // With CRC checks or an index limit the store is not used.
+    // With CRC checks or an index limit the store is not used: a limited open stops at the limit
+    // and can go on from there, though the store holds the whole index.
     let _ = open_with(Versioned(&bytes), &OpenOptions { index: true, verify_crc: true, index_limit: None }).unwrap();
     assert_eq!(counts(), (5, 3));
+    assert!(reference.clusters.len() >= 2);
+    let limit = reference.clusters[1].offset;
+    let limited = open_with(Versioned(&bytes), &OpenOptions { index: true, verify_crc: false, index_limit: Some(limit) }).unwrap();
+    assert_eq!(counts(), (5, 3));
+    assert_eq!(limited.clusters.len(), 1);
+    assert!(!limited.indexed);
+    assert!(limited.index_end.is_some_and(|end| end <= limit), "{:?}", limited.index_end);
     drop(registered);
     the_store_keeps_the_order_of_elements_after_the_clusters();
     the_store_keeps_the_scan_warnings();
