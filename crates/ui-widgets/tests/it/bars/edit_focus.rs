@@ -271,6 +271,30 @@ fn undo_after_a_step_key_runs_the_app_command() {
     }
 }
 
+/// The host rewrites the typed text as it arrives (here to upper case). The field's history would only put back the text
+/// the host has just rewritten, so Cmd+Z runs the app's Undo.
+#[trial]
+fn undo_after_the_host_rewrites_the_typing_runs_the_app_command() {
+    let undo = CommandRef::from(EditCommands::Undo).id;
+    let text = Rc::new(RefCell::new("HELLO".to_owned()));
+    let held = text.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        TextField::new("Name", Bind::bound(&mut *held.borrow_mut())).id_salt("name").show(ui);
+        let upper = held.borrow().to_uppercase();
+        *held.borrow_mut() = upper;
+    });
+    fixture.command_state(EditCommands::Undo, CommandState::new().enabled(true));
+    fixture.settle();
+    let field = fixture.by_label("Name").expect("the text field");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("abc").advance(2.0).settle();
+    assert_eq!(*text.borrow(), "ABC", "the host rewrites the typing");
+    frame::take_output(fixture.ctx());
+    fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    let fired: Vec<String> = frame::take_output(fixture.ctx()).fired.into_iter().map(|f| f.command.id).filter(|id| *id == undo).collect();
+    assert_eq!(fired, vec![undo], "Cmd+Z runs the app's Undo");
+    assert_eq!(*text.borrow(), "ABC", "Cmd+Z leaves the host's text in the field");
+}
+
 /// A system menu's Select All, then its Copy, each picked before the frame's UI, select the field's text and copy it
 /// in their own frames; a menu pick in the UI, though before the field, copies in the next frame. Guards against a
 /// system menu edit that waited a pass, against a field whose recorded edits kept Copy disabled after a Select All of

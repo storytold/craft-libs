@@ -13,7 +13,7 @@ use craft_ui::rails::{RailTool, ToolSlot};
 
 use super::FillEvent;
 use super::commands::FillCommands;
-use super::lasso::FillAreaEdit;
+use super::lasso::{FillAreaEdit, LassoEdges};
 use super::session::{FillLimit, FillLimits, FillSession, FillStrokeEvent, SamplingStroke};
 use crate::ui::select_mask::EditMode;
 
@@ -119,6 +119,7 @@ pub(super) fn default_cursor_options() -> BrushCursorOptions {
 pub struct FillCanvas {
     stroke: Option<SamplingStroke>,
     lasso: Option<(OutlineDraft, SelectionOperation)>,
+    pub(super) lasso_edges: LassoEdges,
     resize: BrushResize,
     events: Vec<FillEvent>,
     /// The points limit was reported for the stroke in progress.
@@ -146,7 +147,13 @@ impl FillCanvas {
 
     /// Takes the events collected since the last call.
     pub fn take_events(&mut self) -> Vec<FillEvent> {
-        std::mem::take(&mut self.events)
+        let mut events = std::mem::take(&mut self.events);
+        for event in &mut events {
+            if let FillEvent::FillArea(edit) = event {
+                edit.set_lasso_edges(self.lasso_edges);
+            }
+        }
+        events
     }
 
     /// Whether a stroke, a lasso or a brush resize is in progress.
@@ -224,12 +231,12 @@ impl FillCanvasTool<'_> {
         canvas.events.push(FillEvent::Stroke(FillStrokeEvent::Update(added)));
     }
 
-    /// The resize's readout beside the pointer: the diameter only (the brush has no hardness).
+    /// The resize's readout beside the circle's centre: the diameter only (the brush has no hardness).
     fn show_readout(&self, cx: &mut ToolContext<'_>) {
         let Some(dimensions) = self.canvas.resize.dimensions() else { return };
         let words = cx.words::<CanvasControlWords>();
         let pixels = cx.units().pixels(dimensions.diameter.round().max(0.0));
-        cx.hud(vec![(words.diameter.clone(), pixels)]);
+        self.canvas.resize.show_readout(cx, vec![(words.diameter.clone(), pixels)]);
     }
 
     fn begin_resize(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {

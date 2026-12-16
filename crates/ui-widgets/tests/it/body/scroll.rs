@@ -2,10 +2,13 @@
 //! scroll offset follow the content.
 
 use craft_behavior::{ColumnWidth, PartKey};
+use craft_theme::Size;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, ContainerProps, MemoProps, MemoView, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, Trigger};
-use craft_ui::layout_components::Grid;
+use craft_ui::contract::{Bind, ContainerProps, MemoProps, MemoView, Props as _, RowAlign, Scroll, Show as _, ShowContainer as _, Sizing, Trigger};
+use craft_ui::display::Text;
+use craft_ui::layout_components::{Grid, Row};
 use craft_ui::menu::{Menu, MenuItem};
+use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::testing::layout::{Block, in_region, measured_block};
 use craft_ui::testing::text::widget_id;
@@ -302,6 +305,270 @@ fn a_column_change_of_lazy_grid_cells_runs_only_the_cells_in_view() {
                 assert!(!a.shrink(SAME).intersects(b.shrink(SAME)), "at {count} columns the cards that ran overlap: {a:?} and {b:?}");
             }
         }
+    }
+}
+
+/// A single grid culls rows at their own positions, including in the first sizing sweep.
+#[trial]
+fn a_fresh_multirow_grid_culls_lazy_cells_at_their_rows() {
+    const CELLS: usize = 24;
+    const COLUMNS: &[ColumnWidth] = &[ColumnWidth::fill(1.0); 2];
+    let runs = [const { Cell::new(0) }; CELLS];
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("multirow_lazy").show(ui, |ui, _| {
+                Grid::new(COLUMNS).show(ui, |ui, _| {
+                    for (index, runs) in runs.iter().enumerate() {
+                        craft_ui::contract::Lazy::new(index, HUNDRED).show(ui, |ui| {
+                            runs.set(runs.get() + 1);
+                            Block::new(Vec2::new(LINE.x, HUNDRED)).show(ui);
+                        });
+                    }
+                });
+            });
+        });
+    };
+    let mut frames = Frames::new();
+    frames.frame(vec![], &mut show);
+    assert!(runs[0].get() > 0 && runs[1].get() > 0, "both cells in the first row run");
+    assert_eq!(runs[CELLS - 1].get(), 0, "the last row starts outside the view");
+    for _ in 0..10 {
+        wheel_at(&mut frames, ORIGIN + VIEW / 2.0, -BIG_STEP, &mut show);
+    }
+    assert!(runs[CELLS - 1].get() > 0, "the last row runs when scrolled into view");
+}
+
+/// Text can wrap much more in the minimum-width sweep than in the layout shown on screen.
+/// A visible cell beneath it still supplies the width that tells the grid to stack.
+#[trial]
+fn a_visible_lazy_cell_can_make_a_grid_stack_during_the_width_probe() {
+    const COLUMNS: &[ColumnWidth] = &[ColumnWidth::Content; 2];
+    let first = Cell::new(Rect::NOTHING);
+    let second = Cell::new(Rect::NOTHING);
+    let paragraph = "word ".repeat(48);
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("minimum_width_grid").show(ui, |ui, _| {
+                Grid::new(COLUMNS).show(ui, |ui, _| {
+                    let text = Text::new(paragraph.clone()).show(ui);
+                    let block = Block::new(Vec2::new(VIEW.x * 0.62, LINE.y)).show(ui);
+                    if !ui.is_sizing_pass() {
+                        first.set(text.rect);
+                        second.set(block.rect);
+                    }
+                    craft_ui::contract::Lazy::new("visible_lower_row", LINE.y).show(ui, |ui| {
+                        Block::new(Vec2::new(VIEW.x * 0.62, LINE.y)).show(ui);
+                    });
+                    Block::new(Vec2::new(LINE.y, LINE.y)).show(ui);
+                });
+            });
+        });
+    };
+    Frames::new().frame(vec![], &mut show);
+    let (text, cell) = (first.get(), second.get());
+    assert!(
+        text.is_finite() && cell.is_finite() && (cell.left() - text.left()).abs() < 1.0 && cell.top() >= text.bottom(),
+        "the two wide columns stack below the paragraph: {text:?} and {cell:?}"
+    );
+}
+
+/// A wide cell can move out of the viewport when it makes the Grid stack. Scrolling past its old
+/// row must preserve the stacked layout until the cell comes into view at its new position.
+#[trial]
+fn a_wide_lazy_cell_stays_reachable_after_its_grid_stacks() {
+    scrolling_a_grid_with_a_wide_lazy_cell(WideCellChange::None);
+}
+
+#[trial]
+fn changing_density_discards_a_hidden_grid_cells_old_width() {
+    scrolling_a_grid_with_a_wide_lazy_cell(WideCellChange::Style {
+        change: |frames| frames.root(RootEnv::new().density(Size::Comfortable)),
+        narrows: true,
+    });
+}
+
+#[trial]
+fn changing_fonts_discards_a_hidden_grid_cells_old_width() {
+    scrolling_a_grid_with_a_wide_lazy_cell(WideCellChange::Style {
+        change: |frames| {
+            let mut definitions = frames.ctx.fonts(|fonts| fonts.definitions().clone());
+            definitions.families.insert(egui::FontFamily::Name("grid width trial".into()), Vec::new());
+            frames.ctx.set_fonts(definitions);
+            // A direct egui change leaves the outer body's style key alone. Run its next
+            // sizing pass without clearing the lazy cell's retained width.
+            craft_ui::testing::forget_measurements(&frames.ctx);
+        },
+        narrows: true,
+    });
+}
+
+#[trial]
+fn changing_density_keeps_a_grid_stacked_when_its_hidden_cell_is_still_wide() {
+    scrolling_a_grid_with_a_wide_lazy_cell(WideCellChange::Style {
+        change: |frames| frames.root(RootEnv::new().density(Size::Comfortable)),
+        narrows: false,
+    });
+}
+
+#[trial]
+fn a_lazy_cell_that_narrows_in_its_stacked_row_lets_the_grid_unstack() {
+    scrolling_a_grid_with_a_wide_lazy_cell(WideCellChange::NarrowInView);
+}
+
+/// A hidden child still reserves its known width for the wrapping text beside it in a SpaceBetween row.
+#[trial]
+fn space_between_sizing_reserves_the_width_of_its_hidden_lazy_child() {
+    let text = Cell::new(Rect::NOTHING);
+    let lazy_visible = Cell::new(false);
+    let paragraph = "topic ".repeat(19);
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("spaced_lazy_row").show(ui, |ui, _| {
+                if !ui.is_sizing_pass() {
+                    lazy_visible.set(false);
+                }
+                Row::new().align(RowAlign::SpaceBetween).fill_width().show(ui, |ui, _| {
+                    let first = Text::new(paragraph.clone()).show(ui);
+                    if !ui.is_sizing_pass() {
+                        text.set(first.rect);
+                    }
+                    craft_ui::contract::Lazy::new("spaced", LINE.y).show(ui, |ui| {
+                        Block::new(Vec2::new(HUNDRED, LINE.y)).show(ui);
+                        if !ui.is_sizing_pass() {
+                            lazy_visible.set(true);
+                        }
+                    });
+                });
+                for _ in 0..4 {
+                    Block::new(Vec2::new(LINE.x, HUNDRED)).show(ui);
+                }
+            });
+        });
+    };
+    let mut frames = Frames::new();
+    frames.frame(vec![], &mut show);
+    let visible = text.get();
+    assert!(lazy_visible.get(), "the row first measures the lazy child in view");
+    wheel_at(&mut frames, ORIGIN + VIEW / 2.0, -BIG_STEP, &mut show);
+    assert!(!lazy_visible.get(), "scrolling carries the lazy child out of view");
+    craft_ui::testing::forget_measurements(&frames.ctx);
+    frames.frame(vec![], &mut show);
+    assert!(text.get().width() <= visible.width() + SAME, "the lazy child's width stays reserved: {visible:?} to {:?}", text.get());
+}
+
+enum WideCellChange {
+    None,
+    Style { change: fn(&mut Frames), narrows: bool },
+    NarrowInView,
+    MoveWhileHidden,
+}
+
+/// The Grid still needs a wide cell's minimum when that same keyed cell moves to another column out of view.
+#[trial]
+fn moving_a_hidden_keyed_grid_cell_keeps_its_width_constraint() {
+    scrolling_a_grid_with_a_wide_lazy_cell(WideCellChange::MoveWhileHidden);
+}
+
+fn scrolling_a_grid_with_a_wide_lazy_cell(change: WideCellChange) {
+    const COLUMNS: &[ColumnWidth] = &[ColumnWidth::Content; 3];
+    let first = Cell::new(Rect::NOTHING);
+    let second = Cell::new(Rect::NOTHING);
+    let wide = Cell::new(Rect::NOTHING);
+    let view = Cell::new(Rect::NOTHING);
+    let wide_width = Cell::new(VIEW.x * 0.7);
+    let wide_index = Cell::new(5);
+    let narrow_seen = Cell::new(false);
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("stacked_lazy_grid").show(ui, |ui, cx| {
+                if !ui.is_sizing_pass() {
+                    view.set(cx.rect);
+                    wide.set(Rect::NOTHING);
+                }
+                Grid::new(COLUMNS).show(ui, |ui, _| {
+                    for index in 0..12 {
+                        if index == wide_index.get() {
+                            craft_ui::contract::Lazy::new("wide", HUNDRED).show(ui, |ui| {
+                                let rect = Block::new(Vec2::new(wide_width.get(), HUNDRED)).show(ui).rect;
+                                if !ui.is_sizing_pass() {
+                                    wide.set(rect);
+                                    if rect.width() < VIEW.x * 0.7 {
+                                        narrow_seen.set(true);
+                                    }
+                                }
+                            });
+                        } else {
+                            let rect = Block::new(Vec2::new(VIEW.x / 4.0, HUNDRED)).show(ui).rect;
+                            if !ui.is_sizing_pass() {
+                                match index {
+                                    0 => first.set(rect),
+                                    1 => second.set(rect),
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                });
+            });
+        });
+    };
+    let stacked = || {
+        let (a, b) = (first.get(), second.get());
+        a.is_finite() && b.is_finite() && (a.left() - b.left()).abs() <= SAME && b.top() >= a.bottom()
+    };
+    let mut frames = Frames::new();
+    frames.frame(vec![], &mut show);
+    assert!(stacked(), "the wide cell makes the first two cells stack: {:?}, {:?}", first.get(), second.get());
+    assert!(!wide.get().is_finite(), "the wide cell does not run below the initial viewport");
+
+    let starting_top = first.get().top();
+    wheel_at(&mut frames, view.get().center(), -BIG_STEP - HUNDRED / 2.0, &mut show);
+    assert!(first.get().top() < starting_top, "the wheel moves the grid");
+    assert!(stacked(), "the grid stays stacked after scrolling past the old row: {:?}, {:?}", first.get(), second.get());
+    assert!(!wide.get().is_finite(), "the stacked row does not run while it is still below the viewport");
+
+    if matches!(change, WideCellChange::MoveWhileHidden) {
+        wide_index.set(4);
+        craft_ui::testing::forget_measurements(&frames.ctx);
+        frames.frame(vec![], &mut show);
+        assert!(stacked(), "the moved cell still needs the stacked layout: {:?} and {:?}", first.get(), second.get());
+        return;
+    }
+
+    if let WideCellChange::Style { change, narrows } = change {
+        if narrows {
+            wide_width.set(VIEW.x / 4.0);
+        }
+        change(&mut frames);
+        frames.frame(vec![], &mut show);
+        let (a, b) = (first.get(), second.get());
+        assert!(a.is_finite() && b.is_finite(), "both cells have positions: {a:?} and {b:?}");
+        if narrows {
+            assert!(b.left() >= a.right(), "the old width no longer keeps the grid stacked: {a:?} and {b:?}");
+        } else {
+            assert!(stacked(), "the hidden cell still needs the stacked layout: {a:?} and {b:?}");
+        }
+        return;
+    }
+
+    let mut reached = false;
+    for _ in 0..6 {
+        wheel_at(&mut frames, view.get().center(), -HUNDRED, &mut show);
+        assert!(stacked(), "the grid keeps the stacked rows: {:?}, {:?}", first.get(), second.get());
+        if wide.get().is_finite() && view.get().intersects(wide.get()) {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "the wide cell runs in its stacked row as it scrolls into view");
+    if matches!(change, WideCellChange::NarrowInView) {
+        wide_width.set(VIEW.x / 4.0);
+        frames.frame(vec![], &mut show);
+        assert!(narrow_seen.get(), "a visible pass sees the cell at its narrower width");
+        craft_ui::testing::forget_measurements(&frames.ctx);
+        frames.frame(vec![], &mut show);
+        let (a, b) = (first.get(), second.get());
+        assert!(a.is_finite() && b.is_finite() && b.left() >= a.right(), "the narrower cell allows the columns to fit side by side: {a:?}, {b:?}");
     }
 }
 
@@ -634,6 +901,40 @@ fn a_revealed_child_glides_to_the_view_start() {
     assert!(between > 1, "the glide showed offsets between the start and the child: {between} frames");
 }
 
+/// A reveal glide comes to rest over children whose heights are off the pixel grid. Its aim is the child's place,
+/// which moves by a fraction of a point as the offset moves, so the offset never equals the aim exactly: the glide
+/// ends within a pixel of it. Guards that no frame is asked for once the child is at the view's start, in short and
+/// long lists and after the body has been at rest for a while.
+#[trial]
+fn a_reveal_glide_over_children_of_fractional_height_comes_to_rest() {
+    // Frames the glide may take: ten seconds at 60 Hz.
+    const GLIDE_FRAMES: usize = 600;
+    for (children, height) in [(20, 100.3), (60, 100.3), (60, 100.25), (60, 101.7), (60, HUNDRED), (600, 100.4)] {
+        let column = LazyColumn::new(children);
+        let mut show = |ui: &mut Ui| column.show(ui, |_| height, |_| height);
+        let mut frames = Frames::new();
+        frames.idle(3, &mut show);
+        frames.advance(30.0);
+        let target = children - 6;
+        column.reveal.set(Some(target));
+        frames.frame(vec![], &mut show);
+        column.reveal.set(None);
+        let rested = (0..GLIDE_FRAMES).find(|_| {
+            frames.frame(vec![], &mut show);
+            !frames.ctx.has_requested_repaint()
+        });
+        assert!(rested.is_some(), "{children} children of {height} points: the glide still asks for a frame after {GLIDE_FRAMES} frames");
+        let view = column.view.get();
+        let (top, rect) = column.top().expect("a child in view");
+        assert!(
+            top == target && (rect.min.y - view.min.y).abs() <= 1.0,
+            "{children} children of {height} points: child {top} at {} rests at the view's start {}",
+            rect.min.y,
+            view.min.y
+        );
+    }
+}
+
 /// A wheel turned while a reveal glide still runs ends the glide: once the input stops, the content stays where the
 /// wheel left it and the glide does not resume toward its child. Guards that the cleared glide is stored, not only
 /// dropped for the frame of the move.
@@ -794,4 +1095,289 @@ fn a_focus_beside_a_scrolling_row_leaves_the_row_where_it_is() {
     frames.idle(3, &mut show);
     assert_eq!(frames.ctx.memory(|memory| memory.focused()), Some(id), "the field took the focus");
     assert!((first.get().min.x - start.min.x).abs() < SAME, "the row kept its offset: {:?} then {start:?}", first.get());
+}
+
+#[trial]
+fn a_hidden_strip_field_leaves_new_wheel_gestures_to_the_view() {
+    wheel_at_strip_field(false, StripWheel::New);
+}
+
+#[trial]
+fn a_hidden_labelled_strip_field_leaves_new_wheel_gestures_to_the_view() {
+    wheel_at_strip_field(true, StripWheel::New);
+}
+
+#[trial]
+fn a_strip_field_keeps_its_running_wheel_gesture_when_cut() {
+    for labelled in [false, true] {
+        wheel_at_strip_field(labelled, StripWheel::Running);
+    }
+}
+
+#[trial]
+fn a_focused_strip_field_keeps_the_wheel_when_cut() {
+    for labelled in [false, true] {
+        wheel_at_strip_field(labelled, StripWheel::Focused);
+    }
+}
+
+#[trial]
+fn a_pointer_scoped_focused_field_leaves_new_wheel_gestures_to_the_strip_view_when_cut() {
+    wheel_at_strip_field(true, StripWheel::PointerScoped);
+}
+
+#[trial]
+fn a_pointer_scoped_focused_field_keeps_its_running_gesture_when_cut() {
+    for labelled in [false, true] {
+        wheel_at_strip_field(labelled, StripWheel::PointerScopedRunning);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StripWheel {
+    New,
+    Running,
+    Focused,
+    PointerScoped,
+    PointerScopedRunning,
+}
+
+fn wheel_at_strip_field(labelled: bool, gesture: StripWheel) {
+    use craft_ui::contract::{FieldLayout, STRIP_FORWARD, SideLabel};
+    use craft_ui::runtime::env::{WheelScope, with_env};
+    use craft_ui::text::NumberField;
+
+    let state = Rc::new((RefCell::new(Some(50.0)), Cell::new(0.0), Cell::new((Id::NULL, Rect::NOTHING)), Cell::new(VIEW.y / 2.0)));
+    let observed = Rc::clone(&state);
+    let panel = Id::unique("strip wheel panel");
+    let mut fixture = Fixture::new(move |ui| {
+        let (value, top, field, gap) = &*observed;
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical().strips())).id(panel).show(ui, |ui, cx| {
+                top.set(ui.next_widget_position().y);
+                Block::new(Vec2::new(LINE.x, gap.get())).show(ui);
+                with_env(
+                    ui,
+                    |set| set.wheel = Some(WheelScope::Free),
+                    |ui| {
+                        let mut value = value.borrow_mut();
+                        let number = NumberField::new("Amount", Bind::bound(&mut *value));
+                        let out = if labelled {
+                            cx.labelled(ui, "amount", "Amount".into(), SideLabel::new().layout(FieldLayout::Beside), number)
+                        } else {
+                            number.show(ui)
+                        };
+                        if !ui.is_sizing_pass() {
+                            field.set((out.edit.response.id, out.edit.response.rect));
+                        }
+                    },
+                );
+                Block::new(Vec2::new(LINE.x, VIEW.y)).show(ui);
+            });
+        });
+    });
+    let pointer_scoped = matches!(gesture, StripWheel::PointerScoped | StripWheel::PointerScopedRunning);
+    fixture.root(RootEnv::default().pointer_scoped_field_wheel(pointer_scoped));
+    fixture.room(VIEW + ORIGIN.to_vec2() * 2.0).settle();
+    let (value, top, field, gap) = &*state;
+    if gesture == StripWheel::Focused || pointer_scoped {
+        let id = field.get().0;
+        request(fixture.ctx(), FocusTarget::Id(id));
+        fixture.settle();
+        assert_eq!(fixture.focused_stop().map(|(owner, _)| owner), Some(id), "the field has focus");
+    }
+    let back = fixture.part_rect(panel, STRIP_FORWARD).expect("the bottom strip");
+    let height = field.get().1.height();
+    gap.set(gap.get() + back.top() - field.get().1.bottom() - height / 4.0);
+    fixture.settle();
+    let bounds = field.get().1;
+    let at = Pos2::new(bounds.center().x, bounds.bottom() - height / 8.0);
+    if gesture == StripWheel::Running || pointer_scoped {
+        fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::wheel(-40.0)]);
+        assert_ne!(*value.borrow(), Some(50.0), "the visible field takes a new gesture");
+    }
+    if gesture == StripWheel::PointerScoped {
+        fixture.advance(craft_behavior::GESTURE_GAP * 2.0).settle();
+    }
+
+    gap.set(gap.get() + height / 2.0);
+    fixture.frame(vec![]).frame(vec![]);
+    if gesture == StripWheel::PointerScopedRunning {
+        let cut = field.get().1;
+        assert!(cut.bottom() > back.top() && cut.contains(at), "the pointer {at:?} remains inside the field {cut:?} cut by {back:?}");
+    }
+    let before = (*value.borrow(), top.get());
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::wheel(-40.0)]);
+    if matches!(gesture, StripWheel::Running | StripWheel::Focused | StripWheel::PointerScopedRunning) {
+        assert_ne!(*value.borrow(), before.0, "the hidden field keeps its active or focused wheel route");
+        assert!((top.get() - before.1).abs() < SAME, "the active field keeps the viewport still");
+    } else {
+        assert_eq!(*value.borrow(), before.0, "the blank area cannot start a field gesture");
+        assert!(top.get() < before.1 - SAME, "the wheel moves the outer view over the blank area");
+    }
+}
+
+#[trial]
+fn a_cut_multiline_field_leaves_wheel_scrolling_to_the_strip_view() {
+    wheel_at_multiline_strip_field(false, true);
+}
+
+#[trial]
+fn a_cut_multiline_field_keeps_its_swipe_momentum() {
+    wheel_at_multiline_strip_field(true, false);
+}
+
+#[trial]
+fn late_momentum_over_a_cut_multiline_field_scrolls_the_strip_view() {
+    wheel_at_multiline_strip_field(true, true);
+}
+
+fn wheel_at_multiline_strip_field(momentum: bool, wait_for_gap: bool) {
+    use craft_ui::contract::STRIP_FORWARD;
+    use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, TouchPhase};
+
+    let swipe =
+        |dy, phase, source| Event::MouseWheel { unit: MouseWheelUnit::Point, delta: Vec2::new(0.0, dy), phase, modifiers: Modifiers::NONE, source };
+
+    let state = Rc::new((Cell::new(0.0), Cell::new(Rect::NOTHING), Cell::new(VIEW.y / 2.0)));
+    let observed = Rc::clone(&state);
+    let panel = Id::unique("strip text scroll panel");
+    let mut fixture = Fixture::new(move |ui| {
+        let (top, field, gap) = &*observed;
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical().strips())).id(panel).show(ui, |ui, _| {
+                top.set(ui.next_widget_position().y);
+                Block::new(Vec2::new(LINE.x, gap.get())).show(ui);
+                let text = "A line of text\n".repeat(16);
+                let out = TextField::new("Notes", Bind::given(text)).lines(2).max_lines(2).show(ui);
+                if !ui.is_sizing_pass() {
+                    field.set(out.response.rect);
+                }
+                Block::new(Vec2::new(LINE.x, VIEW.y)).show(ui);
+            });
+        });
+    });
+    fixture.room(VIEW + ORIGIN.to_vec2() * 2.0).settle();
+    let (top, field, gap) = &*state;
+    let edge = fixture.part_rect(panel, STRIP_FORWARD).expect("the bottom strip").top();
+    let height = field.get().height();
+    gap.set(gap.get() + edge - field.get().bottom() - height / 4.0);
+    fixture.settle();
+    let before = top.get();
+    let at = Pos2::new(field.get().center().x, field.get().bottom() - height / 8.0);
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![swipe(-10.0, TouchPhase::Start, MouseWheelSource::Trackpad)]);
+    assert!((top.get() - before).abs() < SAME, "the visible text part takes the new gesture");
+    fixture.frame(vec![swipe(0.0, TouchPhase::End, MouseWheelSource::Trackpad)]);
+
+    gap.set(gap.get() + height / 2.0);
+    if wait_for_gap {
+        fixture.advance(craft_behavior::GESTURE_GAP * 2.0);
+    }
+    fixture.frame(vec![]).frame(vec![]);
+    assert!(field.get().bottom() > edge && at.y < edge && field.get().contains(at), "the stationary pointer still overlaps the cut field");
+    let input = if momentum { swipe(-10.0, TouchPhase::Move, MouseWheelSource::Momentum) } else { pointer::wheel(-10.0) };
+    fixture.frame(vec![input]);
+    if wait_for_gap {
+        assert!(top.get() < before - SAME, "the view takes a new gesture where the text part is clipped out");
+    } else {
+        assert!((top.get() - before).abs() < SAME, "the cut text part retains its swipe momentum and the strip view stays still");
+    }
+}
+
+#[derive(MemoProps)]
+struct MemoWheelField {
+    multiline: bool,
+}
+
+fn memo_wheel_field(props: &mut MemoWheelField, ui: &mut Ui) -> Rect {
+    if props.multiline {
+        TextField::new("Notes", Bind::given("A line of text\n".repeat(16))).lines(2).max_lines(2).show(ui).response.rect
+    } else {
+        craft_ui::text::NumberField::new("Amount", Bind::given(Some(50.0))).show(ui).edit.response.rect
+    }
+}
+
+fn wheel_at_memo_field_after_clip_change(multiline: bool) {
+    use craft_behavior::WheelTaker;
+    use craft_ui::runtime::env::{WheelScope, with_env};
+    use craft_ui::testing::wheel::{register, take};
+
+    let cut = Cell::new(false);
+    let field = Cell::new(Rect::NOTHING);
+    let scroll = Cell::new(None);
+    let panel = Id::unique("memo wheel panel");
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            register(ui.ctx(), WheelTaker::new(panel, ui.max_rect()).vertical(true).scrolls(true));
+            scroll.set(take(ui.ctx(), panel));
+            with_env(
+                ui,
+                |set| set.wheel = Some(WheelScope::Free),
+                |ui| {
+                    if cut.get() {
+                        ui.set_clip_rect(Rect::NOTHING);
+                    }
+                    let rect = MemoView::new("memo wheel field", MemoWheelField { multiline }, memo_wheel_field).show(ui);
+                    field.set(rect.expect("the memo field returns its bounds"));
+                },
+            );
+        });
+    };
+    let mut frames = Frames::new();
+    frames.screen(VIEW + ORIGIN.to_vec2() * 2.0);
+    frames.idle(10, &mut show);
+    let at = field.get().center();
+    cut.set(true);
+    frames.frame(vec![], &mut show);
+    let runs = last_frame_memo_runs(&frames.ctx);
+    let field_run = runs.iter().rfind(|(name, _, _)| name.ends_with("::MemoWheelField"));
+    assert_eq!(field_run.map(|(_, _, run)| *run), Some(MemoRun::Ran), "the newly hidden field runs: {runs:?}");
+    assert!(field.get().contains(at), "the clipped field stays under the pointer");
+    frames.frame(vec![pointer::moved(at), pointer::wheel(-STEP)], &mut show);
+    assert!(scroll.get().is_some_and(|delta| delta.y < 0.0), "a newly clipped memoized field leaves the wheel to the enclosing view");
+}
+
+#[trial]
+fn a_memoized_number_field_loses_positional_wheel_when_its_clip_empties() {
+    wheel_at_memo_field_after_clip_change(false);
+}
+
+#[trial]
+fn a_memoized_multiline_field_loses_positional_wheel_when_its_clip_empties() {
+    wheel_at_memo_field_after_clip_change(true);
+}
+
+#[trial]
+fn hovering_a_short_bottom_strip_scrolls_a_two_axis_body() {
+    use craft_ui::contract::{STRIP_FORWARD, scroll_position};
+
+    let panel = Id::unique("short two-axis strip body");
+    let content = VIEW * 2.0;
+    let height = Rc::new(Cell::new(LINE.y / 2.0));
+    let view_height = Rc::clone(&height);
+    let mut fixture = Fixture::new(move |ui| {
+        let view = Vec2::new(VIEW.x, view_height.get());
+        in_region(ui, Rect::from_min_size(ORIGIN, view), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::both().strips())).id(panel).show(ui, |ui, _| {
+                Block::new(content).show(ui);
+            });
+        });
+    });
+    fixture.room(VIEW + ORIGIN.to_vec2() * 2.0).settle();
+    let strip = fixture.part_rect(panel, STRIP_FORWARD).expect("the bottom strip");
+    let at = strip.left_center() + Vec2::new(strip.width() / 4.0, 0.0);
+    let before = scroll_position(fixture.ctx(), panel);
+    fixture.frame(vec![pointer::moved(at)]).idle(2);
+    let after = scroll_position(fixture.ctx(), panel);
+    assert!(after.y > before.y, "hovering in the bottom strip scrolls the body down: {before:?} -> {after:?}");
+    let horizontal_track = PartKey::new("body_scroll_x");
+    assert!(fixture.part_rect(panel, horizontal_track).is_none(), "the strip has no invisible track");
+
+    height.set(content.y + LINE.y);
+    fixture.room(Vec2::new(VIEW.x, height.get()) + ORIGIN.to_vec2() * 2.0).frame(vec![pointer::gone()]).settle();
+    assert!(fixture.part_rect(panel, STRIP_FORWARD).is_none(), "the taller view has room for the content");
+    let track = fixture.part_rect(panel, horizontal_track).expect("the horizontal track is available when there are no strips");
+    let at = track.center() + Vec2::new(track.width() / 4.0, 0.0);
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]).frame(vec![pointer::release(at)]);
+    assert!(scroll_position(fixture.ctx(), panel).x > after.x, "the horizontal track scrolls when it is visible");
 }

@@ -25,8 +25,9 @@ use crate::runtime::reads::BindKey;
 use crate::runtime::replay::{self, Record};
 use crate::runtime::{Clip, Shift};
 use crate::style::EnvKey;
-use egui::emath::GuiRounding as _;
-use egui::{Context, Id, IdMap, IdSet, Layout, RecordShift, Rect, Vec2};
+use egui::emath::{GuiRounding as _, TSTransform};
+use egui::epaint::text::FontCacheRevision;
+use egui::{Context, Id, IdMap, IdSet, Layout, RecordShift, Rect, Ui, Vec2};
 use smallvec::SmallVec;
 use std::any::{Any, TypeId};
 use std::collections::{HashMap, HashSet};
@@ -66,16 +67,53 @@ pub(crate) struct View {
     pub(crate) rect: Rect,
     /// The content's rect in this run: offset zero is its start edge (the right edge in a right-to-left flow).
     pub(crate) content: Rect,
+    /// The layer that owns the view and content rectangles.
+    pub(crate) layer: Layer,
     /// The axes the area scrolls along (x, y).
     pub(crate) axes: (bool, bool),
+    /// The view has scroll strips and only shows whole rows where they fit.
+    pub(crate) whole_rows: bool,
     pub(crate) rtl: bool,
     /// The content runs in a unit its row counts in no room along x (`layout::counts_in_no_room`): what the view shows
     /// bounds nothing there.
     pub(crate) no_room_x: bool,
 }
 
+/// The reveal geometry of a fitting strip row, kept across nested layout rooms.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StripRow {
+    pub(crate) owner: Id,
+    pub(crate) rect: Rect,
+    pub(crate) layer: Layer,
+    pub(crate) fits_width: bool,
+}
+
 impl View {
-    /// How far `rect` starts from the content's start edge, along each axis.
+    /// Maps a rect from the UI's layer into the view's layer. Cross-layer reads require a fresh run.
+    pub(crate) fn rect_from(self, ui: &Ui, rect: Rect) -> Rect {
+        let from = ui.layer_id();
+        if from == self.layer {
+            return rect;
+        }
+        replay::scroll_map(ui.ctx(), from, self.layer) * rect
+    }
+
+    /// Whether the row fits between the strips vertically. The row is in the view's layer.
+    pub(crate) fn fits_strip_row(self, row: Rect) -> bool {
+        self.whole_rows && row.height() <= self.rect.height() + 0.5
+    }
+
+    /// Records a reveal row and whether its width fits, in this view's layer.
+    pub(crate) fn reveal_row(self, row: Rect) -> Option<StripRow> {
+        self.fits_strip_row(row).then_some(StripRow {
+            owner: self.owner,
+            rect: row,
+            layer: self.layer,
+            fits_width: row.width() <= self.rect.width() + 0.5,
+        })
+    }
+
+    /// How far `rect` starts from the content's start edge, along each axis. The rect is in the view's layer.
     pub(crate) fn start_of(&self, rect: Rect) -> Vec2 {
         let x = if self.rtl { self.content.max.x - rect.max.x } else { rect.min.x - self.content.min.x };
         Vec2::new(x, rect.min.y - self.content.min.y)
@@ -127,8 +165,8 @@ pub(crate) struct Placed {
 /// after it shows.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum LineItem {
-    /// A rule: a line in `look` along `axis` through the middle of `rect`, in `clip`, as the rule had them.
-    Rule { rect: Rect, clip: Clip, axis: craft_behavior::Axis, look: crate::style::RuleLook },
+    /// A rule: a line in `look` along `axis` through the middle of `rect`, in `clip`, both in its own `layer`.
+    Rule { layer: Layer, rect: Rect, clip: Clip, axis: craft_behavior::Axis, look: crate::style::RuleLook },
     /// A member that is not a rule; `cut` when the bar's view shows it only in part, so it does not show.
     Member { cut: bool },
 }
@@ -136,15 +174,19 @@ pub(crate) enum LineItem {
 impl Shift for LineItem {
     fn shifted(&self, by: &RecordShift) -> Self {
         match self {
-            LineItem::Rule { rect, clip, axis, look } => LineItem::Rule { rect: rect.shifted(by), clip: clip.shifted(by), axis: *axis, look: *look },
+            LineItem::Rule { layer, rect, clip, axis, look } => {
+                LineItem::Rule { layer: *layer, rect: rect.shifted(by), clip: clip.shifted(by), axis: *axis, look: *look }
+            }
             LineItem::Member { cut } => LineItem::Member { cut: *cut },
         }
     }
 
     fn snapped(&self, to: &Self, within: f32) -> Self {
         match (self, to) {
-            (LineItem::Rule { rect, clip, axis, look }, LineItem::Rule { rect: to_rect, clip: to_clip, .. }) => {
-                LineItem::Rule { rect: rect.snapped(to_rect, within), clip: clip.snapped(to_clip, within), axis: *axis, look: *look }
+            (LineItem::Rule { layer, rect, clip, axis, look }, LineItem::Rule { layer: to_layer, rect: to_rect, clip: to_clip, .. })
+                if layer == to_layer =>
+            {
+                LineItem::Rule { layer: *layer, rect: rect.snapped(to_rect, within), clip: clip.snapped(to_clip, within), axis: *axis, look: *look }
             }
             _ => self.clone(),
         }
@@ -193,6 +235,50 @@ pub(crate) enum Decision {
 /// room); the others keep a context that returns after a change of key or room.
 const MEASURES: usize = 4;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GridWidthTrack {
+    pub(crate) grid: Id,
+    pub(crate) column: usize,
+    pub(crate) columns: usize,
+    pub(crate) style: EnvKey,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum GridRun {
+    Width { track: GridWidthTrack, least: bool },
+    Layout(Id),
+}
+
+pub(crate) enum GridWidth {
+    Unknown,
+    Remembered(f32),
+    Refresh,
+}
+
+#[derive(Clone)]
+struct GridMinimum {
+    track: GridWidthTrack,
+    key: Key,
+    fonts: FontCacheRevision,
+    width: f32,
+    refresh: bool,
+}
+
+impl GridMinimum {
+    fn note_narrower(&mut self, run: GridRun, measured: Measured, previous: Option<Measured>) {
+        let same_place = match run {
+            GridRun::Width { track, .. } => track == self.track,
+            GridRun::Layout(grid) => grid == self.track.grid,
+        };
+        let width = measured.size.x + 0.5;
+        if same_place && self.key == measured.key && width < self.width && previous.is_none_or(|before| width < before.size.x) {
+            // A fitted layout can report a smaller width than its content's least. Ask the original track
+            // to measure again without replacing its least with a fitted width.
+            self.refresh = true;
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 struct Entry {
     /// The scroll area the child is kept under.
@@ -215,6 +301,8 @@ struct Entry {
     /// earlier pass does not hold. Each keeps what its run handed forward (`layout_memory::handing_forward`), which a
     /// replay hands forward again.
     measures: SmallVec<[(Measured, u64, Handed); MEASURES]>,
+    /// The minimum width a flexible Grid measured for this child in its original column.
+    grid_minimum: Option<GridMinimum>,
     /// What the child registered with the focus service in the last real run that showed it. Out of view the
     /// child registers it again in its place, so Tab and F6 reach its stops; it runs while one of them holds focus
     /// or a focus request asks to reveal one.
@@ -247,6 +335,8 @@ pub(crate) struct CenteredChildren {
 pub(crate) struct ContentFacts {
     /// Every direct child sat on the content's first line; true for content with no direct children.
     pub(crate) one_line: bool,
+    /// The cell contains only one direct child, which fills the grid row.
+    pub(crate) single_grid_fill: bool,
     /// Bounds of the children centered on a wrapping line, relative to the content's left edge.
     pub(crate) centered: Option<CenteredChildren>,
     /// The content's height at its direct children's own heights, when they took the height of the wrapping row's line
@@ -257,7 +347,7 @@ pub(crate) struct ContentFacts {
 
 impl Default for ContentFacts {
     fn default() -> Self {
-        Self { one_line: true, centered: None, own_height: None }
+        Self { one_line: true, single_grid_fill: false, centered: None, own_height: None }
     }
 }
 
@@ -314,7 +404,7 @@ pub(crate) struct Place {
     pub(crate) access: bool,
     /// While the pass builds AccessKit nodes, the mapping their bounds take out of a transformed body's layer
     /// (`areas::to_parent`): a pan or zoom of the body moves the bounds and nothing in the layer.
-    pub(crate) access_map: Option<egui::emath::TSTransform>,
+    pub(crate) access_map: Option<TSTransform>,
     /// The opacity everything painted in the room is faded to (`Ui::opacity`, a layer fading in or out): the run's
     /// colours hold it.
     pub(crate) opacity: f32,
@@ -347,13 +437,14 @@ impl Place {
     fn interactive_rect(&self, rect: Rect) -> Rect {
         let Some(width) = self.flow.cell_width() else { return rect };
         let left = if self.layout.prefer_right_to_left() { self.room.right() - width } else { self.room.left() };
-        rect.union(Rect::from_min_size(egui::pos2(left, rect.top()), Vec2::new(width, rect.height())))
+        let cell = Rect::from_min_size(egui::pos2(left, rect.top()), Vec2::new(width, rect.height()));
+        let cell = self.flow.grid_row(self.room.top()).map_or(cell, |row| Rect::from_x_y_ranges(cell.x_range(), row).union(cell));
+        rect.union(cell)
     }
 
     /// How a run at this place that took `rect` replays at `now`, or `None` when it cannot. The room may have moved;
     /// its size, layer, layout, scale, font atlas, AccessKit state and mapping, opacity, overlay exit state, flow, and
-    /// environment match the run. A record
-    /// that shows an overlay replays only at the room and clip of its run (`Record::pinned`). Any other record moves by
+    /// environment match the run. A pinned record replays only at the room and clip of its run (`Record::pinned`). Any other record moves by
     /// the room's move when that keeps where a run places content (`keeps_placement`, so a moved record is what a run
     /// there gives) and, for a move, the record holds nothing a move cannot place (`Record::movable`: no paint
     /// callback) on an untransformed layer (`transformed`: egui's AccessKit bounds are layer space only there). Its
@@ -361,9 +452,11 @@ impl Place {
     /// - the clip moved with the room (`with_clip`): every rect and clip moves exactly, whatever the clip cut;
     /// - the run lay wholly inside its clip: nothing of it was culled (widgets skip paint outside the clip, and every
     ///   nested `Lazy` child in the scroll view around it ran), and every clip set inside it lies within the run's clip,
-    ///   so the run's clip becomes the clip now and inner clips move (`RecordShift::clip`).
+    ///   so the run's clip becomes the clip now and inner clips move (`RecordShift::clip`), as long as the clip now
+    ///   shows part of the moved interactive bounds.
     ///
-    /// Otherwise it runs: a run cut by its clip lacks what was culled.
+    /// Otherwise it runs: a run cut by its clip lacks what was culled, and a run under a clip that hides it paints
+    /// nothing. A record whose run or place has an empty clip always runs.
     fn shift_to(&self, rect: Rect, now: Place, record: &Record, transformed: bool) -> Option<Moved> {
         let offset = now.room.min - self.room.min;
         let same = now.room.size() == self.room.size()
@@ -377,17 +470,27 @@ impl Place {
             && now.overlay_exiting == self.overlay_exiting
             && now.env == self.env
             && now.flow == self.flow;
+        // A clip that shows nothing can hold NaN coordinates, which `Rect` equality rejects.
+        if !same || !self.clip.is_positive() || !now.clip.is_positive() {
+            return None;
+        }
         let placeable = if record.pinned() {
             offset == Vec2::ZERO && now.clip == self.clip
         } else {
             offset == Vec2::ZERO || (keeps_placement(rect.union(self.room), offset, now.pixels_per_point) && record.movable() && !transformed)
         };
-        if !same || !placeable {
+        if !placeable {
             return None;
         }
         let shift = RecordShift { offset, ran_clip: self.clip, clip: now.clip };
         let with_clip = now.clip == self.clip.translate(offset);
-        (with_clip || self.clip.contains_rect(self.interactive_rect(rect))).then_some(Moved { shift, with_clip })
+        if !with_clip {
+            let interactive = self.interactive_rect(rect);
+            if !self.clip.contains_rect(interactive) || !shift.rect(interactive).intersect(now.clip).is_positive() {
+                return None;
+            }
+        }
+        Some(Moved { shift, with_clip })
     }
 }
 
@@ -573,7 +676,7 @@ fn with<R>(ctx: &Context, f: impl FnOnce(&mut Store, u64, u64) -> R) -> R {
 /// Runs `f` on the store as `with` does, for a write to the entry of the child `id`: inside a draft
 /// (`layout_memory::draft`) the entry as it was goes to the draft, so a measuring run taken back leaves the entry, its
 /// extents and this pass's decisions included, as it found it. It keeps the sizing measures the draft found
-/// (`Entry::measures`): they are facts of their inputs, not state of the pass.
+/// (`Entry::measures`) and Grid minimum widths: they are facts of their inputs, not state of the pass.
 fn write<R>(ctx: &Context, id: Id, f: impl FnOnce(&mut Store, u64, u64) -> R) -> R {
     let drafting = layout_memory::drafting(ctx);
     let (out, before) = with(ctx, |store, pass_nr, frame| {
@@ -589,12 +692,19 @@ fn write<R>(ctx: &Context, id: Id, f: impl FnOnce(&mut Store, u64, u64) -> R) ->
                     let now = store.entries.remove(&id);
                     let restored = match (before, now) {
                         (Some(entry), None) => Some(entry),
-                        (Some(entry), Some(now)) => {
-                            Some(Entry { measures: now.measures, measure_wrap_in: now.measure_wrap_in.or(entry.measure_wrap_in), ..entry })
-                        }
-                        (None, Some(now)) if !now.measures.is_empty() => {
-                            Some(Entry { owner: now.owner, touched: now.touched, measures: now.measures, ..Entry::default() })
-                        }
+                        (Some(entry), Some(now)) => Some(Entry {
+                            measures: now.measures,
+                            grid_minimum: now.grid_minimum,
+                            measure_wrap_in: now.measure_wrap_in.or(entry.measure_wrap_in),
+                            ..entry
+                        }),
+                        (None, Some(now)) if !now.measures.is_empty() || now.grid_minimum.is_some() => Some(Entry {
+                            owner: now.owner,
+                            touched: now.touched,
+                            measures: now.measures,
+                            grid_minimum: now.grid_minimum,
+                            ..Entry::default()
+                        }),
                         (None, _) => None,
                     };
                     if let Some(entry) = restored {
@@ -610,14 +720,14 @@ fn write<R>(ctx: &Context, id: Id, f: impl FnOnce(&mut Store, u64, u64) -> R) ->
 /// Decides whether the child `id`, whose content may take any of the places `at` gives in this run, runs this pass. It
 /// runs when its shown extent at one of those places meets the view, or when one of its stops holds focus or is the
 /// target of a focus request. Its shown extent is the one its last real run showed it at, else the one a measuring run
-/// found, else `estimate`. Later runs reuse the first decision, except that the measured wrapping line can bring
-/// a previously skipped child into view on the real run.
+/// found, else `estimate`. The real run rechecks a top-aligned Grid cell when its row settles and lets a measured
+/// wrapping line bring a previously skipped child into view.
 pub(crate) fn decide(
     ctx: &Context,
     id: Id,
     view: &View,
     at: impl FnOnce(Vec2) -> [Option<Rect>; 3],
-    sizing: bool,
+    (sizing, recheck): (bool, bool),
     estimate: Vec2,
     wrapping_line_visible: impl FnOnce(Option<(f32, CenteredChildren)>) -> bool,
 ) -> Decision {
@@ -627,7 +737,7 @@ pub(crate) fn decide(
         let kind = usize::from(!sizing);
         // A skipped child takes this kind of run's extent in flow; one the other kind of run showed last takes that one.
         let size = entry.sizes[kind].or(entry.sizes[1 - kind]).map_or(estimate, |measured| measured.size);
-        let cached = entry.decided.filter(|(decided_in, _)| *decided_in == pass_nr).map(|(_, skip)| skip);
+        let cached = entry.decided.filter(|(decided_in, _)| *decided_in == pass_nr && !recheck).map(|(_, skip)| skip);
         let skip = cached.unwrap_or_else(|| {
             let shown = entry.sizes[1].or(entry.sizes[0]).map_or(estimate, |measured| measured.size);
             let focus = entry.focus.stop_ids().any(|stop| targets.contains(&Some(stop)));
@@ -653,6 +763,30 @@ pub(crate) fn decide(
     })
 }
 
+/// The previous minimum keeps an ordinary sweep short enough to ask for a least probe. Keep it as a
+/// hint if the same keyed child moves within its grid. The probe measures it again in the new track.
+pub(crate) fn grid_width(ctx: &Context, id: Id, key: Key, track: GridWidthTrack, least: bool) -> GridWidth {
+    let cached = with(ctx, |store, _, _| store.entries.get(&id)?.grid_minimum.as_ref().filter(|minimum| minimum.track.grid == track.grid).cloned());
+    let Some(minimum) = cached else { return GridWidth::Unknown };
+    if least
+        && (minimum.refresh
+            || minimum.track != track
+            || minimum.key != key
+            || minimum.fonts != ctx.fonts_mut(|fonts| fonts.cache_revision_and_mark_used()))
+    {
+        if matches!(key, Key::Memo(..)) {
+            with(ctx, |store, _, _| {
+                if let Some(entry) = store.entries.get_mut(&id) {
+                    entry.measures.clear();
+                }
+            });
+        }
+        GridWidth::Refresh
+    } else {
+        GridWidth::Remembered(minimum.width)
+    }
+}
+
 /// The promoted view took a different footprint. Measure it on the wrapping row's replacement pass.
 pub(crate) fn remeasure_wrap(ctx: &Context, id: Id) {
     write(ctx, id, |store, _, frame| {
@@ -665,10 +799,28 @@ pub(crate) fn remeasure_wrap(ctx: &Context, id: Id) {
 /// Records what a run that showed the child `id` found: what it measured in a run of this kind and, from a real run,
 /// what it registered with the focus service, and from a memoized view's sizing run what it handed forward. A sizing
 /// run also publishes its content facts for this pass's real run.
-pub(crate) fn shown(ctx: &Context, owner: Option<Id>, id: Id, sizing: bool, (measured, handed): (Measured, Handed), registered: Option<Transcript>) {
+pub(crate) fn shown(
+    ctx: &Context,
+    owner: Option<Id>,
+    id: Id,
+    sizing: bool,
+    (measured, handed): (Measured, Handed),
+    registered: Option<Transcript>,
+    grid: Option<GridRun>,
+) {
+    let minimum = match grid {
+        Some(GridRun::Width { track, least: true }) => Some(GridMinimum {
+            track,
+            key: measured.key,
+            fonts: ctx.fonts_mut(|fonts| fonts.cache_revision_and_mark_used()),
+            width: measured.size.x,
+            refresh: false,
+        }),
+        _ => None,
+    };
     write(ctx, id, |store, pass_nr, frame| {
         let entry = store.touch(owner, id, frame);
-        entry.sizes[usize::from(!sizing)] = Some(measured);
+        let previous = entry.sizes[usize::from(!sizing)].replace(measured);
         if sizing {
             entry.measure_wrap_in = None;
             entry.measuring_pass = pass_nr;
@@ -676,6 +828,11 @@ pub(crate) fn shown(ctx: &Context, owner: Option<Id>, id: Id, sizing: bool, (mea
             if matches!(measured.key, Key::Memo(..)) {
                 entry.keep_measure(measured, handed, pass_nr);
             }
+        }
+        if let Some(minimum) = minimum {
+            entry.grid_minimum = Some(minimum);
+        } else if let Some((run, minimum)) = grid.zip(entry.grid_minimum.as_mut()) {
+            minimum.note_narrower(run, measured, previous);
         }
         if let Some(registered) = registered {
             entry.focus = Arc::new(registered);
@@ -689,6 +846,17 @@ pub(crate) fn shown(ctx: &Context, owner: Option<Id>, id: Id, sizing: bool, (mea
 pub(crate) fn fills(ctx: &Context, id: Id, sizing: bool) -> Option<(craft_behavior::Axis, f32)> {
     let (own, other) = (usize::from(!sizing), usize::from(sizing));
     with(ctx, |store, _, _| store.entries.get(&id).and_then(|entry| entry.sizes[own].or(entry.sizes[other])).and_then(|measured| measured.fills))
+}
+
+/// Whether the latest measure used these props and this room width.
+pub(crate) fn measured_at_width(ctx: &Context, id: Id, key: Key, width: f32) -> bool {
+    with(ctx, |store, pass, _| {
+        store
+            .entries
+            .get(&id)
+            .and_then(|entry| last_measurement(entry, pass).or(entry.sizes[0]))
+            .is_some_and(|measured| measured.key == key && measured.room.width() == width)
+    })
 }
 
 /// What the direct children of the memoized view `id`'s content did. A sizing run takes the last sizing run's facts,
@@ -711,7 +879,7 @@ pub(crate) fn content_facts(ctx: &Context, id: Id, sizing: bool) -> ContentFacts
 /// The extent the child `id` took in this pass's measuring run once it ran, else in the last real run that showed it,
 /// at whatever room it had; `None` before any run showed it.
 pub(crate) fn last_extent(ctx: &Context, id: Id) -> Option<Vec2> {
-    with(ctx, |store, pass_nr, _| last_measurement(store.entries.get(&id)?, pass_nr).map(|result| result.size))
+    with(ctx, |store, pass_nr, _| last_measurement(store.entries.get(&id)?, pass_nr).map(|measured| measured.size))
 }
 
 fn last_measurement(entry: &Entry, pass_nr: u64) -> Option<Measured> {
@@ -787,11 +955,12 @@ pub(crate) struct Replay {
 ///   nodes the ones it ran in;
 /// - the run did nothing a replay cannot repeat (`runtime::replay`) and asked for no discard pass: what it added is
 ///   what the pass was thrown away for;
+/// - it read no cross-layer scroll mapping and holds no deferred rule on another layer;
 /// - the shown life of no component it showed ended (`memory::ended_since`): a replay would show memory state that is
 ///   gone;
 /// - no framework input its run read outside its props has moved (`runtime::inputs`), the scroll view a nested `Lazy`
-///   child of it decided by is the same (moved with it, `moved`), no command waits for a command scope instance of
-///   it, and no close waits for a layer it shows.
+///   child of it decided by is the same (moved with it, `moved`), the viewport it read for whole scroll members is
+///   unchanged, no command waits for a command scope instance of it, and no close waits for a layer it shows.
 pub(crate) fn settled(
     ctx: &Context,
     owner: Option<Id>,
@@ -820,6 +989,9 @@ pub(crate) fn settled(
         let entry = store.touch(owner, id, frame);
         if sizing.is_some() && entry.measure_wrap_in.is_some_and(|requested| frame.saturating_sub(requested) <= 1) {
             // Only a fresh measure can repair a wrapping footprint found wrong during the real run.
+            return None;
+        }
+        if entry.settled.as_ref().is_some_and(|settled| settled.record.needs_cross_layer_run()) {
             return None;
         }
         let replays = match entry.replays.filter(|_| real) {
@@ -888,9 +1060,11 @@ pub(crate) fn settled(
     // read and the commands queued for its instances are read outside the store.
     let (size, fills, content_fills, handed, content_facts, Moved { shift, with_clip }, settled) = settled?;
     let rect = shift.rect(settled.rect);
-    // The scroll view a nested child decided by: the run's, moved with the record, while the clip moved with it; a run
-    // that lay wholly in its clip ran every nested child, which holds at any view.
-    let view = place.and_then(|_| with_clip.then(|| (settled.view.map(|ran| ran.moved(shift.offset)), view)));
+    // Whole-member clipping can change even for a run that fits in its old clip.
+    let whole_members = settled.record.facts.clips_whole_scroll_members
+        || settled.view.is_some_and(|view| view.whole_rows)
+        || view.is_some_and(|view| view.whole_rows);
+    let views = place.and_then(|_| (with_clip || whole_members).then(|| (settled.view.map(|ran| ran.moved(shift.offset)), view)));
     let shown = shift.rect(settled.place.interactive_rect(settled.rect)).intersect(shift.clip);
     // The rects the run left to content shown after it, moved with the record.
     let holes: Vec<Rect> = settled.record.facts.holes.iter().map(|hole| hole.rect.translate(shift.offset)).collect();
@@ -898,7 +1072,8 @@ pub(crate) fn settled(
         || dragged_widget(ctx, &settled, dragged, &holes)
         || pointer_reaches(ctx, &settled, shown, shift.offset, &holes)
         || crate::runtime::memory::ended_since(ctx, &settled.record.facts.owners, settled.lives)
-        || moved(ctx, &settled, view)
+        || (whole_members && views.is_some_and(|(before, after)| before != after))
+        || moved(ctx, &settled, views)
     {
         if real {
             write(ctx, id, |store, pass_nr, _| {
@@ -1072,6 +1247,31 @@ pub(crate) fn keep(ctx: &Context, owner: Option<Id>, id: Id) {
     });
 }
 
+/// Forgets runs containing an owner whose retained state changed outside their inputs. Nested records include the
+/// inner owners too, so every containing view runs again; unrelated views keep their records and measures.
+pub(crate) fn invalidate_owner(ctx: &Context, owner: Id) {
+    let mut removed = Vec::new();
+    let mut affected = Vec::new();
+    PerViewport::<Store>::each_viewport(ctx, |viewport, store| {
+        let before = removed.len();
+        for entry in store.entries.values_mut() {
+            if entry.settled.as_ref().is_some_and(|run| run.record.facts.owners.contains(&owner)) {
+                removed.extend(entry.settled.take());
+                entry.replays = None;
+                entry.measures.clear();
+            }
+        }
+        if removed.len() != before {
+            affected.push(viewport);
+        }
+    });
+    // A kept output can own values whose destruction reaches the runtime again.
+    drop(removed);
+    for viewport in affected {
+        crate::runtime::egui::repaint::request_of(ctx, viewport);
+    }
+}
+
 /// What a memoized view's real run found besides its record: what it ran for, the edit serial and the framework
 /// inputs' generations when it started (`edits`, `inputs::seen`), the scroll view around it and what its
 /// run returned.
@@ -1208,7 +1408,11 @@ fn note_place(ctx: &Context, owner: Id, id: Id, rect: Rect, bounds: Rect) {
 /// that is replayed later notes it again, moved with the run, so the bar draws the rules its replayed members hold; a
 /// line inside the replayed run does not lay out in that pass, and its record holds the rules it drew.
 pub(crate) fn note_line(ctx: &Context, owner: Id, item: LineItem) {
-    replay::journal(ctx, || (owner, item.clone()), |ctx, (owner, item)| note_line(ctx, *owner, item.clone()));
+    let layer = match &item {
+        LineItem::Rule { layer, .. } => Some(*layer),
+        LineItem::Member { .. } => None,
+    };
+    replay::journal_on_layer(ctx, layer, || (owner, item.clone()), |ctx, (owner, item)| note_line(ctx, *owner, item.clone()));
     with(ctx, |store, _, _| {
         if let Some(placed) = store.placed.get_mut(&owner)
             && placed.view.is_some()

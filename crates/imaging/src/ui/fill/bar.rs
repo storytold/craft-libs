@@ -5,7 +5,7 @@ use egui::{Response, Ui};
 use craft_behavior::IconId;
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::{Button, IconButton};
-use craft_ui::choice::Segmented;
+use craft_ui::choice::{Checkbox, Segmented};
 use craft_ui::contract::{Bind, Entry, NoValue, Outcome, Pattern, Props as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::display::Divider;
 use craft_ui::patterns::form_dialogs::ParamDialogWords;
@@ -15,9 +15,17 @@ use craft_ui::text::NumberField;
 
 use crate::ui::select::operations::{SelectionOpWords, selection_operations};
 
-use super::lasso::FillAreaEdit;
+use super::lasso::{FillAreaEdit, LassoEdges};
 use super::tool::{FillTool, FillToolOptions};
 use super::words::FillWords;
+
+craft_ui::words! {
+    /// The fill-area lasso's edge options.
+    pub(crate) struct FillLassoWords {
+        feather: "fill.lassoFeather" = "Feather";
+        anti_alias: "fill.lassoAntiAlias" = "Anti-alias";
+    }
+}
 
 /// What [`FillBar::show`] reports.
 #[derive(Clone, Debug)]
@@ -46,22 +54,31 @@ impl Outcome for FillBarOutput {
 /// - **Lasso**: the four selection operations (New, Add, Subtract, Intersect), Expand and Contract with
 ///   their amount (px, 1..=100) and a Reset icon button for the fill area.
 /// - **Hand**, **Zoom**: no options.
+///
+/// The workspace also supplies Feather and Anti-alias for its lasso bar.
 #[derive(Pattern)]
 pub struct FillBar<'a> {
     tool: FillTool,
     options: &'a mut FillToolOptions,
+    lasso_edges: Option<&'a mut LassoEdges>,
 }
 
 impl<'a> FillBar<'a> {
     /// The bar of `tool` over `options`, which it edits in place.
     pub fn new(tool: FillTool, options: &'a mut FillToolOptions) -> Self {
-        Self { tool, options }
+        Self { tool, options, lasso_edges: None }
+    }
+
+    /// Supplies edge options for the lasso, without changing the other tool bars.
+    pub(super) fn lasso_edges(mut self, edges: &'a mut LassoEdges) -> Self {
+        self.lasso_edges = Some(edges);
+        self
     }
 
     /// Draws the bar and returns what the user asked for.
     pub fn show(self, ui: &mut Ui) -> FillBarOutput {
         // pc: crates/ui-egui/src/dialogs/caf_ui/view.rs:62-69 (the buttons and the field), controls.rs:72-75.
-        let Self { tool, options } = self;
+        let Self { tool, options, mut lasso_edges } = self;
         let env = Env::of(ui);
         let words = env.words::<FillWords>();
         let reset = env.words::<ParamDialogWords>().reset.clone();
@@ -86,6 +103,20 @@ impl<'a> FillBar<'a> {
                 let picked = Segmented::new(words.options.clone(), Bind::given(options.lasso), &operations).show(ui).value().copied();
                 if let Some(operation) = picked {
                     options.lasso = operation;
+                }
+                if let Some(edges) = lasso_edges.as_deref_mut() {
+                    let labels = env.words::<FillLassoWords>();
+                    let radius = NumberField::new(labels.feather.clone(), Bind::given(Some(edges.feather)))
+                        .range(0.0..=1000.0)
+                        .unit_kind(UnitKind::Pixels)
+                        .show(ui);
+                    if let Some(radius) = radius.edit.events.value().copied().flatten() {
+                        edges.feather = radius;
+                    }
+                    let anti_alias = Checkbox::new(Bind::given(edges.anti_alias)).label(labels.anti_alias.clone()).show(ui);
+                    if let Some(checked) = anti_alias.events.value() {
+                        edges.anti_alias = *checked;
+                    }
                 }
                 Divider::vertical().show(ui);
                 for (expand, name) in [(true, &words.expand), (false, &words.contract)] {

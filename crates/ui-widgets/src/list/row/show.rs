@@ -375,9 +375,13 @@ impl Component for ListRow<'_> {
         let thumbs = placed.first.into_iter().chain(placed.extras.iter().map(|(thumb, _)| *thumb));
         for (at, thumb) in thumbs.enumerate() {
             let target = target_at(at);
-            let sense =
-                if self.drag_at(RowDragSpot::Thumb(target)).is_some() { Sense::CLICK | Sense::DRAG } else { Sense::CLICK } | Sense::PICKS_ITEM;
-            let part = cx.part(target.part(), thumb).sense(sense).pointer_only("A thumbnail is a pointer target; the keys act on the row");
+            let part = cx.part(target.part(), thumb).pointer_only("A thumbnail is a pointer target; the keys act on the row");
+            let pick = Sense::CLICK | Sense::PICKS_ITEM;
+            let part = if self.drag_at(RowDragSpot::Thumb(target)).is_some() {
+                part.sense(pick | Sense::DRAG)
+            } else {
+                part.sense(pick | Sense::PASSES_DRAG).drag_to_root()
+            };
             if let Some((_, cursor)) = self.cursors.iter().find(|(held, _)| *held == target) {
                 part.cursor(cursor.clone());
             }
@@ -453,7 +457,7 @@ impl Component for ListRow<'_> {
                 Some(RowEvent::LeadClicked { mods: part_mods(cx, LEAD.into(), source), clicks: part_clicks(source, cx.part(LEAD).press.phase) });
         }
         for trailing in &self.trailing {
-            let TrailingItem::Part { part, .. } = &trailing.item else { continue };
+            let TrailingItem::Part { part, enabled, .. } = &trailing.item else { continue };
             let key = part.part();
             if let Some(payload) = self.drag_at(RowDragSpot::Trailing(*part)) {
                 // A handle's click is the row's: only its drag is its own.
@@ -464,6 +468,11 @@ impl Component for ListRow<'_> {
                     crate::runtime::drag::start(&cx.ctx, cx.id, &cx.env, payload.clone(), Vec::new(), preview);
                     self.event = Some(RowEvent::PartDrag(RowDragSpot::Trailing(*part)));
                 }
+                continue;
+            }
+            // A part disabled while it held the focus is still the active part until the pass ends: an Enter in this
+            // pass must not press it.
+            if !*enabled {
                 continue;
             }
             if let Some(source) = cx.part_activated(key) {
@@ -665,7 +674,9 @@ impl Component for ListRow<'_> {
         self.paint_toggles(ui, cx, &placed);
         let ink = cx.resolve(&style.text.color);
         self.paint_marks(&ui.draw(), cx, &placed, ink);
-        let (label_hue, icon_hue) = (self.hued(ui, cx, HueTarget::Label), self.hued(ui, cx, HueTarget::Icon));
+        let label_hue = self.hued(ui, cx, HueTarget::Label);
+        // The row's icon ink: a data hue aimed at the icon, else the style's icon ink. An inked thumbnail takes it too.
+        let icon_ink = self.hued(ui, cx, HueTarget::Icon).unwrap_or_else(|| cx.resolve(&style.icon.color));
         let document = self.document_run(cx.resolved.label, egui::Color32::PLACEHOLDER).map(|run| {
             let runs = [run];
             ui.with_style(cx.resolved.variant, |scx| DocText::new(&runs).layout(&cx.ctx, scx.tokens, cx.env.text_direction()).size().y)
@@ -692,11 +703,11 @@ impl Component for ListRow<'_> {
                 && let Some(icon) = self.icon.as_mut()
                 && show_icon
             {
-                icon.color.get_or_insert(icon_hue.unwrap_or_else(|| cx.resolve(&style.icon.color)));
+                icon.color.get_or_insert(icon_ink);
                 draw.icon(Rect::from_center_size(slot.center(), Vec2::splat(sizes.mark)), icon);
             }
         }
-        self.paint_thumbs(ui, cx, &placed, ink);
+        self.paint_thumbs(ui, cx, &placed, ink, icon_ink);
         let (text_end, label_rect, name) = if self.thumbnails_only {
             (placed.label.top(), placed.label, placed.label)
         } else {
@@ -949,10 +960,11 @@ impl ListRow<'_> {
                     }
                 }
                 TrailingItem::Part { part, revealed, .. } if !Self::part_shown(cx, part.part(), *revealed, selected, self.menu_open) => {}
-                TrailingItem::Part { part, face, name, .. } => {
+                TrailingItem::Part { part, face, name, enabled, .. } => {
                     let name = self.part_name(*part, name, words, label);
                     let node = access.node(part.part(), Role::BUTTON);
                     node.name = Name::Text(name.as_str().to_owned());
+                    node.enabled = *enabled;
                     if let Some(key) = trailing_key(at) {
                         node.full_key(key);
                     }

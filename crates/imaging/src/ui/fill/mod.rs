@@ -39,7 +39,7 @@ pub(crate) mod size_step_tests;
 
 pub use bar::{FillBar, FillBarOutput};
 pub use commands::FillCommands;
-pub use lasso::FillAreaEdit;
+pub use lasso::{FillAreaEdit, LassoEdges};
 pub use overlay::{FillOverlay, SamplingPlane, fill_area_edges};
 pub use panel::{FillPanel, FillPanelOutput};
 pub use preview_pane::{FillPreviewPane, PreviewFraming};
@@ -288,7 +288,7 @@ impl ContentAwareFillWorkspace {
             options: FillToolOptions {
                 brush_add: open.settings.sampling.brush_adds(),
                 brush_size: open.brush_size,
-                lasso: SelectionOperation::New,
+                lasso: SelectionOperation::Add,
                 grow_by: FillToolOptions::GROW_BY,
             },
             session,
@@ -662,7 +662,7 @@ impl ContentAwareFillWorkspace {
                 }
             }
 
-            let bar = FillBar::new(self.tool, &mut self.options).show(ui);
+            let bar = FillBar::new(self.tool, &mut self.options).lasso_edges(&mut self.canvas.lasso_edges).show(ui);
             if let Some(edit) = bar.edit {
                 // A refusal is already shown and reported by `add_edit`.
                 let _ = self.add_edit(edit);

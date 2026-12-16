@@ -80,6 +80,7 @@ pub struct PresetFooterOptions<'a> {
     slider: bool,
     leading: Option<Leading<'a>>,
     can_delete: bool,
+    new_icon: IconId,
     new_group: bool,
     actions: Vec<FooterAction>,
 }
@@ -93,7 +94,7 @@ impl Default for PresetFooterOptions<'_> {
 impl<'a> PresetFooterOptions<'a> {
     /// The footer with the slider, Delete, New and New Group.
     pub fn new() -> Self {
-        PresetFooterOptions { slider: true, leading: None, can_delete: true, new_group: true, actions: Vec::new() }
+        PresetFooterOptions { slider: true, leading: None, can_delete: true, new_icon: IconId::new("plus"), new_group: true, actions: Vec::new() }
     }
 
     /// Whether the size slider is shown (default yes).
@@ -118,6 +119,12 @@ impl<'a> PresetFooterOptions<'a> {
     /// Whether the New Group button is shown (default yes).
     pub fn new_group(mut self, new_group: bool) -> Self {
         self.new_group = new_group;
+        self
+    }
+
+    /// The New button icon (plain `plus` by default).
+    pub fn new_icon(mut self, icon: IconId) -> Self {
+        self.new_icon = icon;
         self
     }
 
@@ -186,14 +193,14 @@ impl<K: Clone + Send + Sync + 'static> PresetFooter<'_, K> {
     /// Shows the footer across the available width and reports what was pressed, in order.
     pub fn show(self, ui: &mut Ui) -> PresetFooterOutput<K> {
         let PresetFooter { mut zoom, range, count, options, .. } = self;
-        let PresetFooterOptions { slider, leading, can_delete, new_group, actions } = options;
+        let PresetFooterOptions { slider, leading, can_delete, new_icon, new_group, actions } = options;
         let env = Env::of(ui);
         let words = env.words::<PresetWords>();
         let mut shown = Vec::with_capacity(actions.len() + 3);
         let mut slots = Vec::with_capacity(actions.len() + 3);
         shown.push(FooterAction::new(IconId::new("trash"), words.delete_button.clone()).enabled(can_delete));
         slots.push(Slot::Delete);
-        shown.push(FooterAction::new(IconId::new("plus"), words.new_preset.clone()));
+        shown.push(FooterAction::new(new_icon, words.new_preset.clone()));
         slots.push(Slot::New);
         if new_group {
             shown.push(FooterAction::new(IconId::new("new_folder"), words.new_group.clone()));
