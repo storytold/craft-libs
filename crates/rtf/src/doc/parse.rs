@@ -5,7 +5,7 @@ use craft_wordmodel::styles::{Style, StyleKind};
 
 use super::reader::Reader;
 use super::state::{CommentData, Dest, HeaderFooter, HfPages, MARK_CLOSE, MARK_OPEN, MAX_PICT, NoteData, PageGeom};
-use super::{Arc, Block, Blocks, Cell, Document, FBlock, Flow, HashMap, Inline, InlineObject, Kind, Para, Paragraph, model};
+use super::{Arc, Block, Blocks, Cell, Document, FBlock, Flow, HashMap, HashSet, Inline, InlineObject, Kind, Para, Paragraph, model};
 
 /// Parse RTF bytes into the flow model.
 pub fn parse(bytes: &[u8]) -> Result<Flow, String> {
@@ -359,6 +359,114 @@ impl ParagraphStyles {
     }
 }
 
+/// The names of the built-in styles the `.doc` writer recognises a style by, and the other
+/// names it takes for some of them.
+const BUILT_IN_NAMES: &[&str] = &[
+    "Normal",
+    "heading 1",
+    "heading 2",
+    "heading 3",
+    "heading 4",
+    "heading 5",
+    "heading 6",
+    "heading 7",
+    "heading 8",
+    "heading 9",
+    "toc 1",
+    "toc 2",
+    "toc 3",
+    "toc 4",
+    "toc 5",
+    "toc 6",
+    "toc 7",
+    "toc 8",
+    "toc 9",
+    "Normal Indent",
+    "footnote text",
+    "annotation text",
+    "Comment Text",
+    "header",
+    "footer",
+    "index heading",
+    "caption",
+    "table of figures",
+    "footnote reference",
+    "annotation reference",
+    "Comment Reference",
+    "line number",
+    "page number",
+    "endnote reference",
+    "endnote text",
+    "List",
+    "List Bullet",
+    "List Number",
+    "Title",
+    "Signature",
+    "Default Paragraph Font",
+    "Body Text",
+    "Body Text Indent",
+    "List Continue",
+    "Subtitle",
+    "Salutation",
+    "Date",
+    "Hyperlink",
+    "FollowedHyperlink",
+    "Strong",
+    "Emphasis",
+    "Plain Text",
+    "Normal (Web)",
+    "Normal Table",
+    "Table Normal",
+    "No List",
+    "Balloon Text",
+    "Table Grid",
+    "Placeholder Text",
+    "No Spacing",
+    "List Paragraph",
+    "Quote",
+    "Intense Quote",
+    "Subtle Emphasis",
+    "Intense Emphasis",
+    "Subtle Reference",
+    "Intense Reference",
+    "Book Title",
+    "Bibliography",
+    "TOC Heading",
+];
+
+/// Add the styles [`ParagraphStyles`] made, under names that match no built-in and no other
+/// style of the sheet, ignoring case and spaces: the `.doc` writer picks built-ins by name and
+/// its reader makes style ids from names, so a shared name would merge the two styles.
+fn add_custom_styles(styles: &mut Vec<Style>, custom: Vec<Style>) {
+    let key = |s: &str| s.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect::<String>();
+    let mut taken: HashSet<String> =
+        BUILT_IN_NAMES.iter().copied().chain(styles.iter().flat_map(|s| [s.name.as_str(), s.id.as_str()])).map(key).collect();
+    taken.extend(custom.iter().map(|s| key(&s.id)));
+    // The next suffix to try for a name, so many styles of one name don't retry each other's.
+    let mut next: HashMap<String, usize> = HashMap::new();
+    for mut style in custom {
+        // Short enough that a suffix fits in the 253 UTF-16 units a .doc style name keeps.
+        let mut source: String = style.name.chars().take(100).collect();
+        if source.trim().is_empty() {
+            source = style.based_on.clone().unwrap_or_default();
+        }
+        let n = next.entry(key(&source)).or_insert(0);
+        loop {
+            let name = match *n {
+                0 => source.clone(),
+                1 => format!("{source} (RTF)"),
+                n => format!("{source} (RTF {n})"),
+            };
+            *n += 1;
+            if taken.insert(key(&name)) {
+                style.name = name;
+                break;
+            }
+        }
+        styles.push(style);
+    }
+}
+
 /// Most grid columns a table gets (the document model's own cap).
 const MAX_GRID_COLS: usize = 63;
 /// Grid columns of this width or less, in twips (1 pt), always merge: the document model refuses
@@ -496,7 +604,7 @@ pub fn import(bytes: &[u8]) -> Result<Document, String> {
     let Parsed { flow, last_section, default_font, headers_footers, notes, comments, custom_styles, .. } = parse_full(bytes, true)?;
     let mut doc = model::to_doc_in(&flow, last_section);
     if !custom_styles.is_empty() {
-        Arc::make_mut(&mut doc.styles).styles.extend(custom_styles);
+        add_custom_styles(&mut Arc::make_mut(&mut doc.styles).styles, custom_styles);
     }
     // Each section's own headers and footers; those it leaves out stay linked to the previous.
     let mut sets = Vec::with_capacity(headers_footers.len());
