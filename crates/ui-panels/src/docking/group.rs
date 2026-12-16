@@ -12,7 +12,7 @@ use crate::contract::overlay::Anchor;
 use crate::contract::{
     Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, ContextMenuRequest, Cx, FooterRegion, Gap, HeaderEdge, HeaderParts,
     HeaderRegion, ListDrag, MeasureCx, MemoProps, MemoView, Name, Outbox, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _,
-    PopupKind, Props as _, Role, RowAlign, Scroll, Show as _, ShowCollection as _, ShowContainer as _, Sizing, WordSetCx as _,
+    PopupKind, Props as _, Role, RowAlign, Scroll, SetPosition, Show as _, ShowCollection as _, ShowContainer as _, Sizing, WordSetCx as _,
 };
 use crate::display::{Shade, Text};
 use crate::layout_components::Row;
@@ -967,7 +967,8 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                 // one brings its panel forward, and the host's tab key names it.
                 if titled && let Some(panel) = shown {
                     let (keys, words) = (self.tab_keys(), cx.words::<DockWords>());
-                    if title_tab(ui, panel, true, &keys, &words) {
+                    let count = self.panels.as_slice().len();
+                    if title_tab(ui, panel, SetPosition::new(0).of(count), &keys, &words) {
                         sent.push(TabEvent::Picked(panel.key));
                     }
                     if let Some(document) = panel.documents.iter().find(|document| document.shown) {
@@ -977,8 +978,8 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                         let count = env.format().integer(u64::try_from(count).unwrap_or(u64::MAX));
                         Text::new(count).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
                     }
-                    for other in self.panels.as_slice().iter().filter(|other| other.key != panel.key) {
-                        if title_tab(ui, other, false, &keys, &words) {
+                    for (at, other) in self.panels.as_slice().iter().filter(|other| other.key != panel.key).enumerate() {
+                        if title_tab(ui, other, SetPosition::new(at + 1).of(count), &keys, &words) {
                             sent.push(TabEvent::Picked(other.key));
                         }
                     }
@@ -1305,12 +1306,12 @@ fn strip_tab<'t>(
     }
 }
 
-/// Shows `panel`'s title in a titled header as its tab, `front` for the shown panel, keyed with the host's tab key
-/// (`keys`) and saying what a click does. Returns whether it was clicked.
-fn title_tab(ui: &mut Ui, panel: &PanelTitle, front: bool, keys: &[(PanelKey, Arc<str>)], words: &DockWords) -> bool {
-    let tab = TitleTab { common: Common::new() }
+/// Shows `panel`'s title in a titled header as its tab at `position` among the group's titles (the shown panel's
+/// first), keyed with the host's tab key (`keys`) and saying what a click does. Returns whether it was clicked.
+fn title_tab(ui: &mut Ui, panel: &PanelTitle, position: SetPosition, keys: &[(PanelKey, Arc<str>)], words: &DockWords) -> bool {
+    let tab = TitleTab { common: Common::new(), position }
         .label(panel.title.clone())
-        .selected(front)
+        .selected(position.index == 0)
         .tooltip(words.panel_tab.fill(&[("panel", panel.title.as_str())]));
     let tab = match keys.iter().find(|(keyed, _)| *keyed == panel.key) {
         Some((_, key)) => tab.automation_key(key.clone()),
@@ -1337,6 +1338,8 @@ struct TitleTabStyle {
 struct TitleTab {
     #[common]
     common: Common,
+    /// Its place among the group's titles, which it reports as a tab does.
+    position: SetPosition,
 }
 
 /// A title's run: one line in the title type.
@@ -1368,6 +1371,10 @@ impl Component for TitleTab {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let ink = if cx.resolved.selected == Some(true) { cx.style.shown } else { cx.style.other };
         ui.draw().text(cx.content_rect, &title_run(cx.resolved.label).color(ink));
+    }
+
+    fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
+        access.position(self.position);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
