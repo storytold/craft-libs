@@ -635,6 +635,15 @@ Breaking (migrate as shown):
 - `<app>:save` carries `saveAs` and `export` (`SaveKind`): a copy posts `saveAs: false, export: true`, Save As `saveAs: true, export: false`. `Host::post_save_kind` and `files::page_save_for` post it; `post_save` stays.
 - A host advertises `export: true` in its `<app>:host` reply to receive copies separately. For a host without that capability, direct calls to `Host::post_save_kind(..., SaveKind::Export)` return an error for the caller to handle. `BrowserFiles` falls back to a browser download when configured with `files::page_save_for`.
 
+### craft-ui-widgets: compact text field
+
+- `TextField::compact()` sets the text in the caption role with hairline (`space.gap.tight`) side padding, so a short
+  word fits a narrow slot such as a rail's page box. The height is unchanged. A monospace field is set in the caption
+  size too, `width_chars` counts its characters at that size with the tight padding, and a text `prefix` follows the
+  field's role (and, in monospace, its size) whichever of the two calls came first. A compact field is not held at
+  `size.length.short`, so `width_chars` can make it narrower. A compact `width_chars` field leaves room for its
+  prefix and buttons on top of its characters.
+
 ### craft-ui-panels: one unsaved-changes dialog
 
 - `UnsavedChangesDialog` asks the same everywhere: Save, Don't Save and Cancel (never Yes or No) under "Unsaved
