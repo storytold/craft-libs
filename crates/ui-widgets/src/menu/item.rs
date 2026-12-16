@@ -340,8 +340,8 @@ pub enum MenuShortcutType {
 /// - The level's active row paints with the shared row fill: the row the pointer moved onto (its `Menu` sets it
 ///   before the rows run), or the one the keyboard moved to.
 /// - A [`tint`](MenuItem::tint) (a user label colour) fills the row behind its content at a strength the theme keeps
-///   the text readable on (`MenuTint`); the active, open and disabled looks win over it. The row keeps its text, so the
-///   colour is never the only cue.
+///   the text readable on (`MenuTint`); the active and open looks win over it, and a disabled row keeps it under its
+///   greyed text. The row keeps its text, so the colour is never the only cue.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(content_painter)]
 pub struct MenuItem<'a> {
@@ -666,14 +666,13 @@ impl Component for MenuItem<'_> {
         // A label colour over the popup card, with the text inks moved until they read on it.
         let tint = key.tint.map(|color| MenuTint::derive(color, tokens.color.surface.panel, &tokens.color, cx.contrast() == Contrast::High));
         let (normal, muted) = tint.map_or((text.normal, text.muted), |tint| (tint.text, tint.shortcut));
-        // A checked row shows its mark, not a selection fill; a disabled row drops the tint. The current row of a filled
+        // A checked row shows its mark, not a selection fill; a disabled row keeps the tint. The current row of a filled
         // value menu (`SELECTED`, `ValueMark::Fill`) takes the app's chosen-option fill and its ink, under the active row's.
         let (chosen, chosen_ink) = cx.env::<crate::list::ChosenOption>().fill_and_ink(&tokens.color);
-        let clear = c(Rgba::TRANSPARENT);
-        let rest = tint.map_or(clear, |tint| c(tint.fill));
+        let rest = tint.map_or(c(Rgba::TRANSPARENT), |tint| c(tint.fill));
         let mut surface = cx.command_row_look();
-        surface.fill =
-            surface.fill.off(States::new(rest, rest, rest, clear)).on(States::new(rest, rest, rest, clear)).when(Flags::SELECTED, c(chosen));
+        let fill = States::new(rest, rest, rest, rest);
+        surface.fill = surface.fill.off(fill).on(fill).when(Flags::SELECTED, c(chosen));
         // A checked row keeps its base ink: its mark shows the check.
         let ink =
             |base: Rgba| cx.command_row_ink(base).on(States::new(c(base), c(base), c(base), c(text.disabled))).when(Flags::SELECTED, c(chosen_ink));
