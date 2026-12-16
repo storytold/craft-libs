@@ -103,9 +103,24 @@ pub fn i_frame_term(intra: f64, content: Option<f64>) -> f64 {
     }
 }
 
-/// The share of the VBV's maximum rate a whole-clip plan may give any second of frames: the buffer absorbs what single
-/// frames take beyond it, not a scene that takes the maximum throughout.
-const SCAN_VBV_SHARE: f64 = 0.9;
+/// How full the VBV buffer is at the start, as a share of its size.
+const VBV_START: f64 = 0.9;
+
+/// How far a whole-clip plan may draw the VBV buffer down, as a share of its size: from [`VBV_START`] to this. A busy
+/// scene is then planned above the maximum rate for as long as the buffer holds out, as two passes code it, and the
+/// frames' own deviations from the plan keep the rest of the buffer. (Held to 0.9 of the maximum rate in every second,
+/// a plan whose weights matched the frames' real costs, from a first pass, gave the busy half of two 1080p clips at
+/// 8 Mbit/s 9.9 Mbit/s where two passes gave them 13 to 13.5, within the buffer; planned within the buffer it measured
+/// 1.2 and 1.1 VMAF more. One-pass CBR at 8 Mbit/s, its buffer a second at the rate, measured 1.2 and 0.8 VMAF more.)
+const SCAN_VBV_FLOOR: f64 = 0.3;
+
+/// The VBV limits a whole-clip plan keeps within, in frames' budgets at the target bitrate: what the buffer takes in
+/// each frame (the maximum rate) and its size.
+#[derive(Clone, Copy, Debug)]
+pub struct PlanCap {
+    pub rate: f64,
+    pub size: f64,
+}
 
 /// The highest of `v[e - half..=e + half]` (within `v`) for every `e`.
 fn window_max(v: &[f64], half: usize) -> Vec<f64> {
@@ -145,10 +160,11 @@ pub struct ScanPlan {
 }
 
 impl ScanPlan {
-    /// The plan of `frames` frames whose weights, summed per entry of `span` frames, are `weights`, at `fps`. `cap`
-    /// bounds the budget of a frame, averaged over about a second, in budgets (the VBV's maximum rate over the target).
+    /// The plan of `frames` frames whose weights, summed per entry of `span` frames, are `weights`, at `fps`. With a
+    /// `cap`, the budget of a frame, averaged over about a second, is held to one ceiling, the highest at which the
+    /// buffer never runs below [`SCAN_VBV_FLOOR`] (the lowest that still shares out the clip's budget when none does).
     /// `None` when the weights do not describe that many frames.
-    pub fn new(weights: &[f64], span: u64, frames: u64, fps: f64, cap: Option<f64>) -> Option<ScanPlan> {
+    pub fn new(weights: &[f64], span: u64, frames: u64, fps: f64, cap: Option<PlanCap>) -> Option<ScanPlan> {
         let n = weights.len();
         let full = (n as u64).checked_sub(1)?.checked_mul(span)?;
         if span == 0 || frames <= full || frames - full > span || !fps.is_finite() || fps <= 0.0 {
@@ -174,48 +190,79 @@ impl ScanPlan {
                 .collect()
         };
         // A frame's budget is capped by its weight over the highest mean weight of the seconds it lies in: no second of
-        // frames then averages above the cap, not even one that a calm scene shares with a busy one.
+        // frames then averages above the ceiling, not even one that a calm scene shares with a busy one.
         let around = window_max(&smooth(&per), half);
         let total = frames as f64;
-        let budgets = |lambda: f64| -> Vec<f64> {
-            per.iter()
-                .zip(&around)
-                .map(|(&w, &a)| match cap {
-                    Some(c) => (lambda * w).min(c * w / a.max(1.0)),
-                    None => lambda * w,
-                })
-                .collect()
-        };
         let sum = |b: &[f64]| -> f64 { b.iter().enumerate().map(|(e, &x)| x * count(e)).sum() };
+        let budgets = |lambda: f64, most: f64| -> Vec<f64> { per.iter().zip(&around).map(|(&w, &a)| w * lambda.min(most / a.max(1.0))).collect() };
         let lambda0 = total / sum(&per).max(1.0);
-        let mut share = budgets(lambda0);
-        if cap.is_some() && sum(&share) < total {
-            // the rate factor at which the capped budgets add up to the clip's (or as near as the cap allows)
-            let (mut lo, mut hi) = (lambda0, lambda0);
-            for _ in 0..64 {
-                hi *= 2.0;
-                if sum(&budgets(hi)) >= total {
-                    break;
+        // The budgets under the ceiling `most` at the rate factor at which they add up to the clip's (or as near as the
+        // ceiling allows), spread over about a second: the scan predicts the cost of a scene well, of a single frame
+        // less so. (Planned frame by frame, single scenes measured up to 0.1 VMAF lower than without a scan, and mixed
+        // ones 0.1 lower.)
+        let plan_under = |most: f64| -> Option<Vec<f64>> {
+            let mut share = budgets(lambda0, most);
+            if sum(&share) < total {
+                let (mut lo, mut hi) = (lambda0, lambda0);
+                for _ in 0..64 {
+                    hi *= 2.0;
+                    if sum(&budgets(hi, most)) >= total {
+                        break;
+                    }
                 }
+                for _ in 0..64 {
+                    let mid = 0.5 * (lo + hi);
+                    if sum(&budgets(mid, most)) < total {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                share = budgets(hi, most);
             }
-            for _ in 0..64 {
-                let mid = 0.5 * (lo + hi);
-                if sum(&budgets(mid)) < total {
-                    lo = mid;
+            let share = smooth(&share);
+            let got = sum(&share);
+            (got.is_finite() && got > 0.0).then(|| share.iter().map(|&b| b * total / got).collect())
+        };
+        let share = match cap {
+            None => plan_under(f64::INFINITY)?,
+            Some(c) => {
+                // whether the buffer, refilled at the maximum rate, holds out above its floor under a plan
+                let holds = |share: &[f64]| {
+                    let mut fill = VBV_START * c.size;
+                    share.iter().enumerate().all(|(e, &b)| {
+                        let k = count(e);
+                        fill -= b * k;
+                        let ok = fill >= SCAN_VBV_FLOOR * c.size;
+                        fill = (fill + c.rate * k).min(c.size);
+                        ok
+                    })
+                };
+                let free = plan_under(f64::INFINITY)?;
+                if holds(&free) {
+                    free
                 } else {
-                    hi = mid;
+                    // between the lowest ceiling that still shares out the clip's budget and one that caps nothing
+                    let mut lo = total / per.iter().zip(&around).enumerate().map(|(e, (&w, &a))| w / a.max(1.0) * count(e)).sum::<f64>().max(1e-9);
+                    let mut hi = lambda0 * around.iter().fold(1.0f64, |m, &a| m.max(a));
+                    if !(lo.is_finite() && hi.is_finite()) {
+                        return None;
+                    }
+                    for _ in 0..40 {
+                        if hi <= lo * 1.001 {
+                            break;
+                        }
+                        let mid = (lo * hi).sqrt();
+                        if plan_under(mid).is_some_and(|p| holds(&p)) {
+                            lo = mid;
+                        } else {
+                            hi = mid;
+                        }
+                    }
+                    plan_under(lo)?
                 }
             }
-            share = budgets(hi);
-        }
-        // Spread over about a second: the scan predicts the cost of a scene well, of a single frame less so. (Planned
-        // frame by frame, single scenes measured up to 0.1 VMAF lower than without a scan, and mixed ones 0.1 lower.)
-        let share = smooth(&share);
-        let got = sum(&share);
-        if !(got.is_finite() && got > 0.0) {
-            return None;
-        }
-        let share: Vec<f64> = share.iter().map(|&b| b * total / got).collect();
+        };
         let mut before = vec![0.0; n + 1];
         for e in 0..n {
             before[e + 1] = before[e] + share[e] * count(e);
@@ -551,7 +598,7 @@ impl RateControl {
             sum_s: 0.0,
             vbv_max_bits_per_frame: max,
             vbv_size: size,
-            vbv_fill: size * 0.9,
+            vbv_fill: size * VBV_START,
             pass1: Vec::new(),
             last_q: 0.0,
             prior: None,
@@ -882,7 +929,7 @@ impl RateControl {
             return;
         }
         let bpf = f64::from(kbps) * 1000.0 / self.fps;
-        let cap = (self.vbv_size > 0.0 && bpf > 0.0).then(|| SCAN_VBV_SHARE * self.vbv_max_bits_per_frame / bpf);
+        let cap = (self.vbv_size > 0.0 && bpf > 0.0).then(|| PlanCap { rate: self.vbv_max_bits_per_frame / bpf, size: self.vbv_size / bpf });
         self.plan = ScanPlan::new(weights, span, frames, self.fps, cap);
     }
 
@@ -1122,28 +1169,47 @@ mod tests {
     }
 
     /// A scan's plan gives frames budgets by their weights, the busy ones more, every frame's together the clip's; with
-    /// a VBV cap, no second of frames more than the cap, and the calm frames what the busy ones cannot take.
+    /// a VBV cap, no stretch of frames more than the buffer takes in over it and holds at its start, and the calm
+    /// frames what the busy ones cannot take.
     #[test]
-    fn a_scan_plan_shares_the_clip_by_weight_within_the_cap() {
-        let weights: Vec<f64> = (0..96).map(|k| if k < 48 { 1_000.0 } else { 8_000.0 }).collect();
-        for cap in [None, Some(1.35)] {
-            let Some(p) = ScanPlan::new(&weights, 1, 96, 24.0, cap) else { panic!("no plan for {cap:?}") };
-            let (calm, busy) = (p.before(48.0), p.before(96.0) - p.before(48.0));
-            assert!((p.before(96.0) - 96.0).abs() < 1e-6, "{cap:?}: {} budgets in all", p.before(96.0));
-            assert!(calm < 48.0 && busy > 48.0, "{cap:?}: calm {calm:.1}, busy {busy:.1} budgets");
+    fn a_scan_plan_shares_the_clip_by_weight_within_the_buffer() {
+        // six seconds calm, then four seconds eighty times as busy
+        let (n, cut) = (240usize, 144usize);
+        let weights: Vec<f64> = (0..n).map(|k| if k < cut { 100.0 } else { 8_000.0 }).collect();
+        // the buffer of 8 Mbit/s VBR at 24 frames a second with a maximum of 11: two seconds at the maximum rate
+        let (rate, size) = (11.0 / 8.0, 2.0 * 24.0 * 11.0 / 8.0);
+        let cap = PlanCap { rate, size };
+        let (all, at_cut) = (n as f64, cut as f64);
+        for cap in [None, Some(cap)] {
+            let Some(p) = ScanPlan::new(&weights, 1, n as u64, 24.0, cap) else { panic!("no plan for {cap:?}") };
+            let (calm, busy) = (p.before(at_cut), p.before(all) - p.before(at_cut));
+            assert!((p.before(all) - all).abs() < 1e-6, "{cap:?}: {} budgets in all", p.before(all));
+            assert!(calm < at_cut && busy > all - at_cut, "{cap:?}: calm {calm:.1}, busy {busy:.1} budgets");
             match cap {
-                // within a hundredth: the spread over a second takes in fewer frames at the ends of the clip
                 Some(c) => {
-                    let most = (0..96).map(|k| p.local(f64::from(k))).fold(0.0, f64::max);
-                    assert!(busy <= 1.01 * c * 48.0 && most <= 1.01 * c, "busy {busy:.1} budgets, at most {most:.2} a frame");
+                    // the buffer never runs below its floor (within a fiftieth of its size: the plan is spread over
+                    // about a second after it is capped)...
+                    let mut fill = VBV_START * size;
+                    for k in 0..n {
+                        fill -= p.before(k as f64 + 1.0) - p.before(k as f64);
+                        assert!(fill >= (SCAN_VBV_FLOOR - 0.02) * size, "frame {k}: the buffer at {:.2} of its size", fill / size);
+                        fill = (fill + c.rate).min(size);
+                    }
+                    // ...the busy seconds take more than the maximum rate while it lasts, and the calm ones the rest
+                    assert!(
+                        busy > 1.15 * c.rate * (all - at_cut),
+                        "busy {busy:.1} budgets against {:.1} at the maximum rate",
+                        c.rate * (all - at_cut)
+                    );
+                    assert!(calm > 0.3 * at_cut, "calm {calm:.1} budgets");
                 }
-                None => assert!(calm < 0.5 * 48.0, "calm {calm:.1} budgets"),
+                None => assert!(calm < 0.1 * at_cut, "calm {calm:.1} budgets"),
             }
             // past the scan, a budget a frame
-            assert!((p.before(100.0) - 100.0).abs() < 1e-6 && p.local(100.0) == 1.0);
+            assert!((p.before(all + 4.0) - all - 4.0).abs() < 1e-6 && p.local(all + 4.0) == 1.0);
         }
         // weights that do not describe the frames make no plan
-        assert!(ScanPlan::new(&weights, 1, 97, 24.0, None).is_none() && ScanPlan::new(&[], 1, 0, 24.0, None).is_none());
+        assert!(ScanPlan::new(&weights, 1, n as u64 + 1, 24.0, None).is_none() && ScanPlan::new(&[], 1, 0, 24.0, None).is_none());
     }
 
     #[test]

@@ -270,7 +270,7 @@ impl FrameScan {
 
 #[cfg(test)]
 mod tests {
-    use super::ratecontrol::ScanPlan;
+    use super::ratecontrol::{PlanCap, ScanPlan};
     use super::*;
 
     /// A scan longer than [`MAX_ENTRIES`] frames keeps at most that many entries and still sums every frame's weight.
@@ -313,7 +313,8 @@ mod tests {
             let (merged, span) = scan.weights();
             assert!(span == 4 && merged.len() == full / 4 + 1, "{tail} frames over: {} entries of {span} frames", merged.len());
             let frames = each.len() as u64;
-            for cap in [None, Some(1.35)] {
+            // the buffer of VBR with a maximum of 1.35 times the target: two seconds at that rate
+            for cap in [None, Some(PlanCap { rate: 1.35, size: 2.0 * 1.35 * f64::from(FPS) })] {
                 let last = |weights: &[f64], span: u64| {
                     let plan = ScanPlan::new(weights, span, frames, f64::from(FPS), cap).unwrap_or_else(|| panic!("no plan"));
                     plan.before(frames as f64) - plan.before((frames - 1) as f64)
