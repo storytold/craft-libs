@@ -1695,6 +1695,43 @@ fn stored_precision_offsets_keep_off_grid_range_ends() {
     }
 }
 
+/// With `truncate_scrubbed` and `stored_offsets`, a scrub cuts toward its start at the stored decimals in both
+/// directions, and a scrub to a bound stores the exact endpoint.
+#[trial]
+fn stored_precision_scrubs_truncate_toward_the_start() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let (low, high) = (0.976, 1.024);
+    for (direction, inward, endpoint) in [(-1.0, 0.99, low), (1.0, 1.01, high)] {
+        let value = Rc::new(Cell::new(Some(1.0)));
+        let held = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            Field::new("Size").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+                let mut now = held.get();
+                NumberField::new("Size", Bind::bound(&mut now))
+                    .range(low..=high)
+                    .scrub_by_label()
+                    .scrub_step(0.0001)
+                    .scrub_decimals(2)
+                    .truncate_scrubbed()
+                    .stored_offsets(Some(2))
+                    .show(ui);
+                held.set(now);
+            });
+        });
+        fixture.settle();
+        let label = fixture.by_role(Role::LABEL).first().expect("the scrub label").center();
+        fixture.drag_at(label, Vec2::new(direction * 60.0, 0.0)).settle();
+        assert_eq!(value.get(), Some(1.0), "a partial step truncates toward the start");
+        fixture.drag_at(label, Vec2::new(direction * 160.0, 0.0)).settle();
+        assert_eq!(value.get(), Some(inward), "a step and a fraction move by one step");
+        fixture.drag_at(label, Vec2::new(direction * 300.0, 0.0)).settle();
+        assert_eq!(value.get(), Some(endpoint), "a scrub to the bound keeps the exact endpoint");
+    }
+}
+
 /// Wheel notches over a field are one edit gesture, one undo step: Begin, then Updates, and one Commit when the
 /// wheel gesture ends. A value written from outside while the run is open cancels it, and the end then commits
 /// nothing. A notch in the pass whose gap ends a run begins the next run.

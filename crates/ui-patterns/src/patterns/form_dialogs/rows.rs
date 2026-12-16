@@ -1162,6 +1162,7 @@ impl<'p> Pass<'p> {
         let default = line.param.default_value().and_then(number_of).map(Some);
         // An arrow step leaves typed values at the row's decimals instead of snapping them to it.
         let typed = typed_places(&option, places, set_step);
+        let typed_display = typed.map(|places| places.min(12));
         line.show(ui, |ui| {
             Row::new().show(ui, |ui, _| {
                 let bind = line.bind(Some(value), default);
@@ -1183,7 +1184,7 @@ impl<'p> Pass<'p> {
                 .scrub_by_label();
                 if let Some(places) = option.truncated_range_display {
                     field = field.truncate_display(places);
-                } else if let Some(places) = row_places(ui, places, kind, Some(step)).or(typed).filter(|_| lengths.is_none()) {
+                } else if let Some(places) = row_places(ui, places, kind, Some(step)).or(typed_display).filter(|_| lengths.is_none()) {
                     field = field.display_max_decimals(places);
                 }
                 if let Some(key) = &line.automation_key {
@@ -1195,9 +1196,8 @@ impl<'p> Pass<'p> {
                 if lengths.is_none() && (set_step.is_some() || default_step != 1.0) {
                     field = field.step(step).snap_typed(set_step.is_some() && typed.is_none());
                 }
-                // Typed values commit when the field does, as snapped ones do, and the field shows the decimals they
-                // keep, as a slider row's does.
-                if let Some(typed) = typed {
+                // Typed values commit when the field does. The field caps the displayed precision at 12 places.
+                if let Some(typed) = typed_display {
                     field = field.commit_typed(true).stored_offsets(places.map(|places| places as usize));
                     if lengths.is_none() {
                         field = field.max_decimals(typed);
@@ -2206,8 +2206,7 @@ fn typed_places(option: &RowOptions, places: Option<u32>, step: Option<f64>) -> 
     if !option.arrow_step {
         return None;
     }
-    let places = places.and_then(|places| usize::try_from(places).ok()).or_else(|| step.map(decimals_for_step))?;
-    Some(places.min(12))
+    places.and_then(|places| usize::try_from(places).ok()).or_else(|| step.map(|step| decimals_for_step(step).min(12)))
 }
 
 /// A number field named `name` that reads and writes `decimals` digits and the spellings of `unit`.

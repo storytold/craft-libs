@@ -1450,7 +1450,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             V::of_number(if exact {
                 in_f32_range(number / scale, range.as_ref()).unwrap_or(fallback)
             } else if let OffsetPrecision::Stored(places) = offset_precision {
-                stored_rule.store_offset(number, scale, places)
+                stored_rule.store_offset_from(number, scale, places, truncate.then_some(start))
             } else {
                 let shown = rule.settle(if truncate { truncate_toward(start, number, decimals) } else { round_to(number, decimals) });
                 stored_rule.store_shown(shown, scale)

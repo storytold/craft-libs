@@ -2548,6 +2548,32 @@ fn a_range_rows_arrow_step_leaves_typed_values_at_its_decimals() {
     assert!(near(number("coarse"), 10.1), "Up moves Coarse by its last decimal: {}", number("coarse"));
 }
 
+/// A range row with an arrow step and 13 decimals keeps all 13 typed digits in both Range layouts, while the field
+/// shows at most twelve.
+#[trial]
+fn a_range_rows_arrow_step_keeps_typed_decimals_beyond_the_display_limit() {
+    use craft_ui::value_drag::SliderScale;
+    let fields = Rc::new(RefCell::new(DialogFields::new()));
+    let held = fields.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let row = |key: &'static str, name: &'static str| {
+            Param::new(key, name, ParamKind::range(0.0, 1.0, 0.5, SliderScale::Linear)).decimals(13).arrow_step(1e-13)
+        };
+        let rows = vec![row("inline", "Inline"), row("popup", "Popup").popup_slider()];
+        let mut held = held.borrow_mut();
+        ParamDialog::new("precise-arrow-steps", "Arrow steps", rows).values(Bind::bound(&mut *held)).show(ui);
+    });
+    fixture.room(Vec2::new(1440.0, 900.0));
+    fixture.settle();
+
+    for (label, key) in [("Inline", "inline"), ("Popup", "popup")] {
+        type_into(&mut fixture, label, "0.1234567890123");
+        let value = fields.borrow().number(key).expect("committed value");
+        assert!((value - 0.1234567890123).abs() < 1e-15, "{label} keeps the 13 typed digits: {value}");
+        assert_eq!(spin_text(&fixture, label), "0.123456789012", "{label} displays at most twelve decimal places");
+    }
+}
+
 /// A wheel notch offsets a typed value at the row's precision, in both Range layouts.
 #[trial]
 fn a_range_rows_wheel_keeps_arrow_step_decimals() {

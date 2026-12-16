@@ -103,11 +103,25 @@ impl Rule {
 
     /// Convert an offset to stored units, keeping exact endpoints and rounding interior values to the requested decimals.
     pub(super) fn store_offset(&self, shown: f64, scale: f64, places: Option<usize>) -> f64 {
+        self.store_offset_from(shown, scale, places, None)
+    }
+
+    /// [`store_offset`](Self::store_offset), with interior values cut toward `start` at the requested decimals instead
+    /// of rounded when `start` is given.
+    pub(super) fn store_offset_from(&self, shown: f64, scale: f64, places: Option<usize>, start: Option<f64>) -> f64 {
         let stored = self.store_shown(shown, scale);
         if stored == self.low || stored == self.high {
             return stored;
         }
-        self.settle(round_stored(stored, places))
+        let value = match (start, places) {
+            (Some(start), Some(places)) => {
+                let cut = truncate_toward(self.store_shown(start, scale), stored, places);
+                if cut.is_finite() { cut } else { stored }
+            }
+            (None, places) => round_stored(stored, places),
+            _ => stored,
+        };
+        self.settle(value)
     }
 
     /// The visible/interaction origin may be bounded while the binding and edit history retain the stored value.
@@ -193,7 +207,10 @@ pub(super) fn round_to(value: f64, decimals: usize) -> f64 {
 
 /// Round at the configured storage precision when that rounding can be represented.
 pub(super) fn round_stored(value: f64, places: Option<usize>) -> f64 {
-    places.filter(|places| i32::try_from(*places).is_ok()).map(|places| round_to(value, places)).filter(|value| value.is_finite()).unwrap_or(value)
+    let Some(places) = places.and_then(|places| i32::try_from(places).ok()) else { return value };
+    let scale = 10f64.powi(places);
+    let rounded = (value * scale).round() / scale;
+    if rounded.is_finite() { rounded } else { value }
 }
 
 /// `value` cut toward zero to `decimals` decimal places. A value already at that precision stays: 1.15 scaled by 100 is

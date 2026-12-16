@@ -109,7 +109,8 @@ pub struct SliderField<'a> {
     /// The change of one arrow press, wheel notch or label scrub point, and by default the grid typed values snap to.
     #[prop(quantity = "step")]
     step: Option<f64>,
-    /// The decimal places retained and shown for typed values (at most 12), independently of the step; typing no longer snaps to it.
+    /// The decimal places retained for typed values, independently of the step, and shown up to 12 of them; typing no
+    /// longer snaps to the step.
     /// The slider's accessible value text shows them too, where the field's own look does.
     #[prop]
     typed_decimals: Option<usize>,
@@ -573,7 +574,7 @@ impl Look {
             .round_trip_f32(self.round_trip_f32)
             .step(step)
             .snap_typed(typed_decimals.is_none() && self.set_step().is_some())
-            .commit_decimals(typed_decimals.unwrap_or_else(|| decimals_for_step(step)))
+            .commit_decimals(self.typed_decimals.unwrap_or_else(|| decimals_for_step(step)))
             .scrub_by_label()
             .pointer_modifiers(self.pointer_modifiers)
             .scalar_access_step(self.key_policy.and_then(ScalarKeyPolicy::amount).unwrap_or(0.0));
