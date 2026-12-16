@@ -978,6 +978,24 @@ fn a_gamut_chip_pick_undoes_to_the_hosts_native_color() {
     assert_eq!(last_before(&edits), picked, "the chip's pick undoes to the host's color and model");
 }
 
+/// The RGB Spectrum ramp picks the full-strength hue on its middle row, as the reference application shows it; only
+/// the CMYK Spectrum maps it into the CMYK gamut (photocraft#24952).
+#[trial]
+fn the_rgb_spectrum_ramp_is_not_clipped_to_the_cmyk_gamut() {
+    let pick = |ramp: ColorPanelRamp| {
+        let mut rig = PanelRig::with_state(ColorPanelState { mode: ColorPanelMode::RgbSliders, ramp, ..Default::default() }, COLOR_ROOM, true, false);
+        let bar = rig.fixture.by_label("Color Ramp").expect("the ramp").rect;
+        // A blue on the middle row, well inside the bar and clear of the end boxes.
+        rig.fixture.click_at(egui::pos2(bar.left() + bar.width() * 0.6, bar.center().y)).settle();
+        rig.edits.borrow().iter().rev().find_map(|(_, e)| e.value().map(|v| v.color)).expect("a picked colour")
+    };
+    let (rgb, cmyk) = (pick(ColorPanelRamp::RgbSpectrum), pick(ColorPanelRamp::CmykSpectrum));
+    let (high, low) = (rgb.r.max(rgb.g).max(rgb.b), rgb.r.min(rgb.g).min(rgb.b));
+    assert!(high > 0.95 && low < 0.05, "the RGB Spectrum picks a full-strength hue: {rgb:?}");
+    assert!(rgb.b > rgb.r, "the pick is a blue: {rgb:?}");
+    assert!((cmyk.r - rgb.r).abs() + (cmyk.g - rgb.g).abs() + (cmyk.b - rgb.b).abs() > 0.1, "the CMYK Spectrum stays in the CMYK gamut: {cmyk:?}");
+}
+
 /// The rect of the FillStroke spectrum in Web Color for a foreground of `color`.
 fn spectrum_rect(color: Srgba) -> egui::Rect {
     let mut fixture = Fixture::new(move |ui| {
@@ -2628,6 +2646,42 @@ fn the_info_panel_shows_the_rulers_measure_while_it_has_one() {
     for value in ["45.0°", "200.00", "141.42"] {
         assert!(fixture.by_label(value).is_some(), "the protractor's {value} shows");
     }
+}
+
+/// The Info panel over white and the palette index `index`, settled.
+fn info_runs(index: Option<Option<u8>>) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| {
+        let color = craft_color_ui::ui::InfoColor::from_parts([255, 255, 255], [0, 0, 0, 0]);
+        let readings = craft_color_ui::ui::InfoReadings::new().color(Some(color)).index(index).document(Some([640, 480]));
+        let _ = craft_color_ui::ui::InfoPanel::new("Info", &readings).show(ui);
+    });
+    fixture.settle();
+    fixture
+}
+
+/// An Indexed Color document's palette index shows as an Idx row under R, G and B, its value right of its label; a
+/// dash off the canvas.
+#[trial]
+fn the_info_panel_shows_a_palette_index_under_rgb_when_given_one() {
+    let fixture = info_runs(Some(Some(7)));
+    let [b, idx, c] = ["B", "Idx", "C"].map(|name| run(&fixture, name));
+    let value = run(&fixture, "7");
+    assert!(idx.top() > b.top(), "the Idx row sits under B: {b:?} {idx:?}");
+    assert!(idx.right() < c.left(), "the Idx row is in the RGB half: {idx:?} {c:?}");
+    assert!(value.left() > idx.right() && (value.center().y - idx.center().y).abs() < 2.0, "the index sits beside its label: {value:?}");
+    let blank = info_runs(Some(None));
+    let idx = run(&blank, "Idx");
+    let dash =
+        blank.texts().iter().any(|run| run.text == "\u{2013}" && run.rect.left() > idx.right() && (run.rect.center().y - idx.center().y).abs() < 2.0);
+    assert!(dash, "off the canvas the Idx row shows a dash");
+}
+
+/// Without a palette index the Info panel has no Idx row.
+#[trial]
+fn the_info_panel_has_no_idx_row_without_a_palette_index() {
+    let fixture = info_runs(None);
+    assert!(!fixture.texts().iter().any(|run| run.text.trim_end_matches(':') == "Idx"), "no Idx row");
+    assert!(fixture.by_label("Idx").is_none(), "no Idx field");
 }
 
 /// While a transform box is open its scale, angle and skew take the CMYK half's place, beside the RGB names that keep
