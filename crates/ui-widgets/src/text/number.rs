@@ -37,7 +37,7 @@ mod value;
 
 pub use rule::NumberStepper;
 pub(crate) use rule::{MOST_WHEEL_NOTCHES, ladder_steps, walk_notches};
-use rule::{Rule, Ruled, in_f32_range, key_scale, round_to, truncate_toward};
+use rule::{Rule, Ruled, in_f32_range, key_scale, round_stored, round_to, truncate_toward};
 pub use value::{NamedOr, NumberName, NumberOutput, NumberPick, NumberValue, RangeAlert};
 
 /// The step of an arrow press, the wheel and a scrub when the field sets none.
@@ -218,6 +218,12 @@ pub enum NumberEnter {
     Commits,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum OffsetPrecision {
+    Shown,
+    Stored(Option<usize>),
+}
+
 /// A number field: a text part over [`NumberCodec`]; empty text is `None`.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(overlay, probe(NumberField<'static, Option<f64>>))]
@@ -349,6 +355,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// keeps the codec's, except that a percent field with no decimals of its own shows none when this is 0 ("10%").
     #[prop]
     commit_decimals: Option<usize>,
+    /// The precision used for wheel offsets and scrubs.
+    offset_precision: OffsetPrecision,
     /// The field takes whole numbers only, as `commit_decimals(0)` does, and a typed number with a fraction is
     /// reported like one past the range ([`NumberOutput::out_of_range`]): it commits rounded to the nearest whole
     /// number, half away from zero, then held to the range. The Enter that commits a reported value stays with the
@@ -427,6 +435,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     lengths: Option<LengthUnits>,
     /// How many shown units make one stored unit, read from the env in measure and parts; 1 for a plain field.
     scale: f64,
+    /// The effective unit when a requested length conversion is unavailable.
+    fallback_length_unit: Option<UnitKind>,
     /// The scope's look, read from the env in measure and parts.
     look: NumberLook,
     /// The scope's precision, read from the env in measure and parts.
@@ -467,7 +477,8 @@ impl<'a> NumberField<'a, Option<f64>> {
     /// `lengths.shown` (the user's unit), after the shown unit's symbol. Typed text reads any pixel or length unit
     /// spelling ("10 mm" in a field that shows inches) and a bare number in the shown unit; the binding, its check
     /// and its edit events are in the stored unit. `range` is in the stored unit and `popup_slider` and presets
-    /// numbers too; the step is in the shown unit and defaults to the shown unit's own.
+    /// numbers too; the step is in the shown unit and defaults to the shown unit's own. If the conversion is
+    /// unavailable, the field displays and reads the stored unit using its standard symbol, reader and default step.
     pub fn length(label: impl Into<Label>, value: Bind<'a, Option<f64>>, lengths: LengthUnits) -> Self {
         Self::of(label, value).lengths(lengths)
     }
@@ -485,7 +496,16 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     pub fn lengths(mut self, lengths: LengthUnits) -> Self {
         self.lengths = Some(lengths);
         self.unit_kind = Some(lengths.shown);
-        self.step = Some(lengths.shown.step());
+        self.step = None;
+        self
+    }
+
+    /// Apply wheel offsets and scrubs at the given stored decimal precision, or keep the full stored
+    /// precision when `decimals` is `None`. Clamped offsets keep exact range endpoints, and so does a typed value at or
+    /// past a range end when the field does not snap typed values to its step.
+    #[must_use]
+    pub fn stored_offsets(mut self, decimals: Option<usize>) -> Self {
+        self.offset_precision = OffsetPrecision::Stored(decimals);
         self
     }
 
@@ -529,6 +549,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             derived: false,
             derived_word: None,
             commit_decimals: None,
+            offset_precision: OffsetPrecision::Shown,
             whole_only: false,
             refuse_typed_decimal: false,
             numeric_only: false,
@@ -543,6 +564,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             display_max_decimals: None,
             lengths: None,
             scale: 1.0,
+            fallback_length_unit: None,
             look: NumberLook::Centred,
             fit: NumberFit::Range,
             precision: NumberPrecision::Standard,
@@ -650,7 +672,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// The range and step in the shown unit.
     fn rule(&self) -> Rule {
         let range = self.range.as_ref().map(|range| range.start() * self.scale..=range.end() * self.scale);
-        let mut rule = Rule::new(range.as_ref(), self.step);
+        let mut rule = Rule::new(range.as_ref(), self.shown_step());
         if self.round_trip_f32 {
             rule.low = rule.low.clamp(f64::from(f32::MIN), f64::from(f32::MAX));
             rule.high = rule.high.clamp(f64::from(f32::MIN), f64::from(f32::MAX));
@@ -661,6 +683,11 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// Reads the scope's look and precision and a length field's scale from stored to shown from the env. The status bar's zoom
     /// well keeps its own look.
     fn settle(&mut self, env: &EnvView<'_>) {
+        if let Some(lengths) = self.lengths {
+            let scale = env.units().length_scale(lengths);
+            self.scale = scale.unwrap_or(1.0);
+            self.fallback_length_unit = scale.is_none().then_some(lengths.stored);
+        }
         self.look = if self.status_zoom {
             NumberLook::Centred
         } else if self.field_look == super::FieldLook::Inline {
@@ -685,9 +712,22 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self.options.select_on_focus |= inline;
         self.options.enter_leaves |= inline;
         self.precision = env.get();
-        if let Some(lengths) = self.lengths {
-            self.scale = env.units().length_scale(lengths).unwrap_or(1.0);
-        }
+    }
+
+    fn shown_kind(&self) -> Option<UnitKind> {
+        self.fallback_length_unit.or(self.unit_kind)
+    }
+
+    fn shown_step(&self) -> Option<f64> {
+        self.step.or_else(|| self.lengths.map(|lengths| self.fallback_length_unit.unwrap_or(lengths.shown).step()))
+    }
+
+    fn custom_unit(&self) -> Option<&Label> {
+        self.unit.as_ref().filter(|_| self.fallback_length_unit.is_none())
+    }
+
+    fn custom_codec(&self) -> Option<&NumberCodec> {
+        self.codec.as_ref().filter(|_| self.fallback_length_unit.is_none())
     }
 
     /// Whether the field draws its unit inside the box, not the host after the field.
@@ -701,7 +741,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         if !self.unit_inside() {
             return None;
         }
-        self.unit.clone().or_else(|| self.unit_kind.map(|kind| units.symbol(kind).into()))
+        self.custom_unit().cloned().or_else(|| self.shown_kind().map(|kind| units.symbol(kind).into()))
     }
 
     /// The unit drawn apart inside the field after the number: [`Self::unit_label`], except where the number's run holds
@@ -760,7 +800,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         if !self.unit_inside() || self.look == NumberLook::Centred {
             return None;
         }
-        match (&self.unit, self.unit_kind) {
+        match (self.custom_unit(), self.shown_kind()) {
             (Some(unit), _) => {
                 let unit = env.resolve(unit);
                 Some((String::new(), env.get::<crate::runtime::env::SignSpacing>().suffix(unit.as_str())))
@@ -794,9 +834,18 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         shown / self.scale
     }
 
+    /// A landing in shown units, converted back without perturbing a stored range endpoint.
+    fn store_landing(&self, shown: f64) -> f64 {
+        if self.round_trip_f32 { self.to_stored(shown) } else { Rule::new(self.range.as_ref(), None).store_shown(shown, self.scale) }
+    }
+
     /// `stored` kept in the range.
     fn settle_stored(&self, stored: f64) -> f64 {
-        self.to_stored(self.rule().settle(self.to_shown(stored)))
+        if self.round_trip_f32 {
+            self.to_stored(self.rule().settle(self.to_shown(stored)))
+        } else {
+            Rule::new(self.range.as_ref(), None).settle(stored)
+        }
     }
 
     /// The stored number to write, with exact mode's f32 cast kept inside the stored range.
@@ -816,7 +865,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     /// Whether the field counts percent: it shows its sign right after the number.
     fn is_percent(&self) -> bool {
-        self.codec.is_none() && self.unit_kind == Some(UnitKind::Percent)
+        self.custom_codec().is_none() && self.shown_kind() == Some(UnitKind::Percent)
     }
 
     /// The decimals a percent field writes in full when the caller sets none of its own: one at the standard precision
@@ -832,8 +881,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// The decimals a field writes in full at the stepped precision: its step's, when it has a step and no codec, fixed
     /// or maximum decimals of its own.
     fn step_decimals(&self, max_decimals: Option<usize>) -> Option<usize> {
-        let own = self.codec.is_some() || self.fixed_decimals.is_some() || max_decimals.is_some();
-        match (self.precision, self.step) {
+        let own = self.custom_codec().is_some() || self.fixed_decimals.is_some() || max_decimals.is_some();
+        match (self.precision, self.shown_step()) {
             (NumberPrecision::Stepped, Some(step)) if !own => Some(decimals_for_step(step).min(12)),
             _ => None,
         }
@@ -859,13 +908,13 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     fn own_codec(&self, units: &Units) -> NumberCodec {
         // At the stepped precision a caller's codec writes each of its decimals in full, as a stepped field does, unless it
         // sets the fewest it writes itself (a drag number's, `NumberCodec::at_least`).
-        if let Some(codec) = self.codec.clone().filter(|_| self.precision == NumberPrecision::Stepped) {
+        if let Some(codec) = self.custom_codec().cloned().filter(|_| self.precision == NumberPrecision::Stepped) {
             return if codec.least().is_some() { codec } else { codec.fixed() };
         }
-        self.codec.clone().unwrap_or_else(|| {
-            let reader = match self.lengths {
-                Some(lengths) => units.length_reader(lengths),
-                None => units.reader(self.unit_kind),
+        self.custom_codec().cloned().unwrap_or_else(|| {
+            let reader = match (self.lengths, self.fallback_length_unit) {
+                (Some(lengths), None) => units.length_reader(lengths),
+                _ => units.reader(self.shown_kind()),
             };
             let max_decimals = self.display_max_decimals.or(self.max_decimals);
             let codec = NumberCodec::new(reader, *self.shown_decimals(max_decimals).end());
@@ -886,7 +935,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         if let Some(percent) = self.percent_decimals(max_decimals) {
             return percent..=percent;
         }
-        match (&self.codec, self.fixed_decimals, max_decimals, self.unit_kind) {
+        match (self.custom_codec(), self.fixed_decimals, max_decimals, self.shown_kind()) {
             (Some(codec), _, _, _) if self.precision == NumberPrecision::Stepped => codec.least().unwrap_or(codec.decimals())..=codec.decimals(),
             (Some(codec), _, _, _) => 0..=codec.decimals(),
             (None, Some(fixed), _, _) => fixed..=fixed,
@@ -929,6 +978,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             defer_plain: self.field_look == super::FieldLook::Inline,
             round_trip_f32: self.round_trip_f32,
             stored_range: self.range.clone(),
+            exact_ends: matches!(self.offset_precision, OffsetPrecision::Stored(_)),
             truncate: self.truncate_typed,
             decimals: self.commit_places().filter(|_| !self.round_trip_f32 || self.whole_only),
             whole_only: self.whole_only,
@@ -1033,6 +1083,17 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self.leading.iter().zip(&placed.leading).find(|(adornment, _)| adornment.is_steps() == steps).map(|(adornment, at)| (adornment, *at))
     }
 
+    /// A wheel offset in stored units. Ordinary fields round to the fine step in shown units.
+    fn wheel_landing(&self, rule: &Rule, shown: f64) -> f64 {
+        if self.round_trip_f32 {
+            self.to_stored(rule.settle(shown))
+        } else if let OffsetPrecision::Stored(places) = self.offset_precision {
+            Rule::new(self.range.as_ref(), None).store_offset(shown, self.scale, places)
+        } else {
+            self.store_landing(rule.settle(round_to(shown, decimals_for_step(rule.step / LARGE_STEPS))))
+        }
+    }
+
     /// The value `notches` steps of `scale` times the step from `from` on a field without a stepper, in the range.
     fn ruled_step(&self, rule: &Rule, from: f64, notches: i32, scale: f64) -> f64 {
         if self.round_trip_f32 {
@@ -1059,7 +1120,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             Some(stepper) => rule.settle(stepper.next(from, notches, scale)),
             None => self.ruled_step(&rule, from, notches, scale),
         };
-        let next = self.write_number(self.to_stored(next));
+        let next = self.write_number(self.store_landing(next));
         if let Some(next) = next {
             cx.set(V::of_number(next));
         }
@@ -1151,8 +1212,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             // A whole number is asked for only when the field neither keeps nor shows a fraction: a display cap of
             // its own (`display_max_decimals`) changes what the field shows, not the values it takes.
             whole: self.commit_places() == Some(0) || (self.decimals() == 0 && *decimals.end() == 0),
-            unit: self.unit.clone(),
-            unit_kind: self.unit_kind,
+            unit: self.custom_unit().cloned(),
+            unit_kind: self.shown_kind(),
             decimals,
         }
     }
@@ -1347,13 +1408,18 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         Some(self.value.reborrow())
     }
 
-    /// A write-back equal to the proposal at the field's decimals is the gesture's own write.
+    /// A write-back equal to the proposal at the gesture's precision is the gesture's own write.
     fn same_value(&self, proposed: &V, host: &V) -> bool {
         if self.round_trip_f32 {
             return proposed.named() == host.named() && proposed.number().map(|v| v as f32) == host.number().map(|v| v as f32);
         }
         let decimals = self.decimals();
-        let at_precision = |value: &V| value.number().map(|number| round_to(number * self.scale, decimals));
+        let at_precision = |value: &V| {
+            value.number().map(|number| match self.offset_precision {
+                OffsetPrecision::Shown => round_to(number * self.scale, decimals),
+                OffsetPrecision::Stored(places) => round_stored(number, places),
+            })
+        };
         proposed == host || (proposed.named() == host.named() && at_precision(proposed) == at_precision(host))
     }
 
@@ -1377,20 +1443,25 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // a whole-number field gives 12, not an 11.5 that the host's 12 would read as an outside change.
         let decimals = self.scrub_decimals.unwrap_or_else(|| self.decimals().max(decimals_for_step(rule.step)));
         let decimals = self.commit_places().map_or(decimals, |places| places.min(decimals));
+        let offset_precision = self.offset_precision;
         let scale = self.scale;
         let shown_rule = rule.clone();
         let clamp_display = self.clamp_display;
         let exact = self.round_trip_f32;
         let truncate = self.truncate_scrubbed;
         let range = self.range.clone();
+        let stored_rule = Rule::new(range.as_ref(), None);
         let fallback = if exact { in_f32_range(0.0, range.as_ref())? } else { 0.0 };
         // The cut goes toward where the scrub started, so a fine drag away from the start in either direction, from a
         // positive or a negative value, drops the fraction of a step instead of moving a whole one.
         let write = move |start: f64, number: f64| {
             V::of_number(if exact {
                 in_f32_range(number / scale, range.as_ref()).unwrap_or(fallback)
+            } else if let OffsetPrecision::Stored(places) = offset_precision {
+                stored_rule.store_offset_from(number, scale, places, truncate.then_some(start))
             } else {
-                rule.settle(if truncate { truncate_toward(start, number, decimals) } else { round_to(number, decimals) }) / scale
+                let shown = rule.settle(if truncate { truncate_toward(start, number, decimals) } else { round_to(number, decimals) });
+                stored_rule.store_shown(shown, scale)
             })
         };
         let write = Arc::new(write);
@@ -1492,7 +1563,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                     walk_notches(stored_from, turn.count, |at, last| {
                         let shown = self.shown_number(Some(&at)).unwrap_or_else(|| rule.blank());
                         let next = rule.settle(stepper.next(shown, turn.direction, scale));
-                        let stored = self.write_number(self.to_stored(next))?;
+                        let stored = self.write_number(self.store_landing(next))?;
                         let raw = V::of_number(stored);
                         if raw == at {
                             return None;
@@ -1511,18 +1582,25 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 None if self.whole_steps => wheel_notches(&steps, ValueAxes::Both, &wheel, rtl, wheel_rule)
                     .and_then(|turn| {
                         let notches = turn.direction * turn.count.min(MOST_WHEEL_NOTCHES) as i32;
-                        self.write_number(self.to_stored(self.ruled_step(&rule, from, notches, turn.scale.max(1.0))))
+                        self.write_number(self.store_landing(self.ruled_step(&rule, from, notches, turn.scale.max(1.0))))
                     })
-                    .filter(|next| *next != self.to_stored(from))
+                    .filter(|next| *next != self.store_landing(from))
                     .map(V::of_number),
-                None => match wheel_step_by(&steps, ValueAxes::Both, &wheel, rtl, wheel_rule) {
-                    StepResult::Set(next) if self.round_trip_f32 => Some(next + origin),
-                    StepResult::Set(next) => Some(round_to(next + origin, decimals_for_step(rule.step / LARGE_STEPS))),
-                    _ => None,
+                None => {
+                    // Compare an exact stored endpoint with the binding before converting it back from shown units.
+                    let stored_from = if !self.round_trip_f32 && matches!(self.offset_precision, OffsetPrecision::Stored(_)) {
+                        cx.value().and_then(NumberValue::number)
+                    } else {
+                        None
+                    };
+                    match wheel_step_by(&steps, ValueAxes::Both, &wheel, rtl, wheel_rule) {
+                        StepResult::Set(next) => Some(self.wheel_landing(&rule, next + origin)),
+                        _ => None,
+                    }
+                    .and_then(|next| self.write_number(next))
+                    .filter(|next| *next != stored_from.unwrap_or_else(|| self.store_landing(from)))
+                    .map(V::of_number)
                 }
-                .and_then(|next| self.write_number(self.to_stored(rule.settle(next))))
-                .filter(|next| *next != self.to_stored(from))
-                .map(V::of_number),
             };
             self.stepper = stepper;
             // A checked walk can return to its origin before the final binding correction; keep that proposal.
@@ -1534,7 +1612,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             if cx.in_wheel_run() {
                 cx.commit();
             }
-            let next = self.to_stored(rule.settle(next));
+            let next = self.store_landing(rule.settle(next));
             if let Some(next) = self.write_number(next) {
                 cx.set(V::of_number(next));
             }

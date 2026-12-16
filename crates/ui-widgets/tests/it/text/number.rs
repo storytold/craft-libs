@@ -582,6 +582,19 @@ fn a_truncating_field_cuts_a_typed_value_toward_zero_and_keeps_one_at_the_precis
     }
 }
 
+/// A commit precision whose decimal scale overflows keeps the typed value, and 23 decimals still round.
+#[trial]
+fn a_typed_value_keeps_its_value_when_commit_precision_overflows() {
+    for decimals in [308, 309] {
+        let committed = typed_with(Some(region_host("en")), "2", |field| field.range(0.0..=10.0).commit_decimals(decimals));
+        assert_eq!(committed, Some(2.0), "2 at {decimals} decimals");
+    }
+
+    let committed = typed_with(Some(region_host("en")), "0.000000000000000000000016", |field| field.range(0.0..=10.0).commit_decimals(23))
+        .expect("committed value");
+    assert!((committed - 2e-23).abs() < 1e-38, "1.6e-23 at 23 decimals: {committed}");
+}
+
 /// A whole-only field over 1 to 100 under `host`'s locale, with `text` typed over 50 and committed with Tab: the value
 /// kept and the range alert the commit reported.
 fn whole_typed(host: Option<Arc<Host>>, text: &str) -> (Option<f64>, Option<craft_ui::text::RangeAlert>) {
@@ -1739,6 +1752,92 @@ fn step_name<V>(event: &craft_behavior::EditEvent<V>) -> &'static str {
     }
 }
 
+#[trial]
+fn stored_precision_offsets_keep_off_grid_range_ends() {
+    use craft_ui::contract::Role;
+    use craft_ui::runtime::env::LengthUnits;
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+    use std::rc::Rc;
+
+    let (low, high) = (1.116, 1.234);
+    for (endpoint, direction) in [(low, -1.0), (high, 1.0)] {
+        for lengths in [None, Some(LengthUnits::new(UnitKind::Inches, UnitKind::Pixels, 30.0))] {
+            let value = Rc::new(Cell::new(Some(endpoint)));
+            let held = value.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                Field::new("Size").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+                    let mut now = held.get();
+                    let value = Bind::bound(&mut now);
+                    let (field, step, range) = match lengths {
+                        Some(lengths) => (NumberField::length("Size", value, lengths), 0.30, high..=low),
+                        None => (NumberField::new("Size", value), 0.01, low..=high),
+                    };
+                    field.range(range).step(step).stored_offsets(Some(2)).scrub_by_label().show(ui);
+                    held.set(now);
+                });
+            });
+            fixture.settle();
+            let field = *fixture.by_role(Role::SPIN_BUTTON).first().expect("the field");
+            fixture.click(&field).settle();
+            fixture.frame(vec![moved(field.rect.center())]);
+            fixture.frame(vec![wheel_lines(direction)]).settle();
+            assert_eq!(value.get(), Some(endpoint), "an outward notch holds the endpoint");
+
+            fixture.frame(vec![wheel_lines(-direction)]).settle();
+            let inward = value.get().expect("the inward value");
+            assert!(low < inward && inward < high, "an inward notch moves into the range: {inward}");
+            fixture.frame(vec![wheel_lines(3.0 * direction)]).settle();
+            assert_eq!(value.get(), Some(endpoint), "a wheel offset clamped at the endpoint holds the exact bound");
+
+            fixture.advance(craft_behavior::GESTURE_GAP * 2.0).idle(3);
+            let label = fixture.by_role(Role::LABEL).first().expect("the scrub label").center();
+            fixture.drag_at(label, Vec2::new(direction * 30.0, 0.0)).settle();
+            assert_eq!(value.get(), Some(endpoint), "an outward scrub holds the endpoint");
+            fixture.drag_at(label, Vec2::new(-direction * 30.0, 0.0)).settle();
+            let opposite = if direction > 0.0 { low } else { high };
+            assert_eq!(value.get(), Some(opposite), "a scrub across the range holds the other exact endpoint");
+        }
+    }
+}
+
+/// With `truncate_scrubbed` and `stored_offsets`, a scrub cuts toward its start at the stored decimals in both
+/// directions, and a scrub to a bound stores the exact endpoint.
+#[trial]
+fn stored_precision_scrubs_truncate_toward_the_start() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let (low, high) = (0.976, 1.024);
+    for (direction, inward, endpoint) in [(-1.0, 0.99, low), (1.0, 1.01, high)] {
+        let value = Rc::new(Cell::new(Some(1.0)));
+        let held = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            Field::new("Size").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+                let mut now = held.get();
+                NumberField::new("Size", Bind::bound(&mut now))
+                    .range(low..=high)
+                    .scrub_by_label()
+                    .scrub_step(0.0001)
+                    .scrub_decimals(2)
+                    .truncate_scrubbed()
+                    .stored_offsets(Some(2))
+                    .show(ui);
+                held.set(now);
+            });
+        });
+        fixture.settle();
+        let label = fixture.by_role(Role::LABEL).first().expect("the scrub label").center();
+        fixture.drag_at(label, Vec2::new(direction * 60.0, 0.0)).settle();
+        assert_eq!(value.get(), Some(1.0), "a partial step truncates toward the start");
+        fixture.drag_at(label, Vec2::new(direction * 160.0, 0.0)).settle();
+        assert_eq!(value.get(), Some(inward), "a step and a fraction move by one step");
+        fixture.drag_at(label, Vec2::new(direction * 300.0, 0.0)).settle();
+        assert_eq!(value.get(), Some(endpoint), "a scrub to the bound keeps the exact endpoint");
+    }
+}
+
 /// Wheel notches over a field are one edit gesture, one undo step: Begin, then Updates, and one Commit when the
 /// wheel gesture ends. A value written from outside while the run is open cancels it, and the end then commits
 /// nothing. A notch in the pass whose gap ends a run begins the next run.
@@ -1802,6 +1901,48 @@ fn a_wheel_run_on_a_field_is_one_edit_gesture() {
     fixture.advance(GESTURE_GAP * 2.0).idle(3);
     let gestures: Vec<&str> = steps.borrow().iter().copied().filter(|step| matches!(*step, "begin" | "commit")).collect();
     assert_eq!(gestures, ["begin", "commit", "begin", "commit"], "two edit gestures, the first committed: {:?}", steps.borrow());
+}
+
+/// A host write can change the origin of an offset without changing the displayed number.
+#[trial]
+fn stored_precision_wheel_runs_detect_host_changes_below_display_precision() {
+    use craft_behavior::{CancelReason, EditEvent, GESTURE_GAP};
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::pointer::wheel_lines;
+    use std::rc::Rc;
+
+    for places in [None, Some(5)] {
+        let value = Rc::new(Cell::new(Some(12.34567)));
+        let host_changed = Rc::new(Cell::new(false));
+        let (held, seen) = (value.clone(), host_changed.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            let out = NumberField::new("Size", Bind::bound(&mut now)).step(0.1).max_decimals(2).stored_offsets(places).show(ui);
+            held.set(now);
+            if out.edit.events.iter().any(|event| matches!(event, EditEvent::Cancel { reason: CancelReason::HostChanged, .. })) {
+                seen.set(true);
+            }
+        });
+        fixture.settle();
+        let field = fixture.by_label("Size").expect("the field");
+        fixture.click(&field).settle();
+        fixture.frame(vec![wheel_lines(1.0)]);
+        assert!((value.get().expect("a wheel proposal") - 12.44567).abs() < 1e-12);
+        fixture.idle(1);
+        assert!(!host_changed.get(), "the field accepts its own write");
+        if places.is_some() {
+            value.set(Some(12.445671));
+            fixture.idle(1);
+            assert!(!host_changed.get(), "a write-back equal to the proposal at the stored precision keeps the run");
+        }
+        value.set(Some(12.446));
+        fixture.idle(1);
+        assert!(host_changed.get(), "an external write hidden by display rounding cancels the run with places={places:?}");
+        fixture.advance(GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(value.get(), Some(12.446));
+        fixture.frame(vec![wheel_lines(1.0)]);
+        assert!((value.get().expect("the fresh wheel proposal") - 12.546).abs() < 1e-12);
+    }
 }
 
 /// An arrow over a typed sum applies the sum first and steps from it, and the field keeps focus.
