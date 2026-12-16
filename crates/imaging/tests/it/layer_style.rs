@@ -31,7 +31,7 @@ struct Host {
 }
 
 fn spec(kind: EffectKind) -> EffectSpec {
-    EffectSpec { kind, label: Cow::Borrowed(""), fields: Vec::new(), defaults: StyleParams::default() }
+    EffectSpec { kind, label: Cow::Borrowed(""), fields: Vec::new(), defaults: StyleParams::default(), max_instances: None }
 }
 
 fn instance(id: u32, kind: EffectKind, on: bool) -> EffectInstance {
@@ -118,7 +118,7 @@ fn size_spec(kind: EffectKind) -> EffectSpec {
     let field = EffectField { key: "size".into(), label: "Size".into(), kind: FieldKind::Slider { min: 0.0, max: 250.0, unit: FieldUnit::Pixels } };
     let mut defaults = StyleParams::default();
     defaults.set("size", StyleValue::Number(5.0));
-    EffectSpec { kind, label: Cow::Borrowed(""), fields: vec![field], defaults }
+    EffectSpec { kind, label: Cow::Borrowed(""), fields: vec![field], defaults, max_instances: None }
 }
 
 /// Typing in Size and then clicking another effect's row commits the typing: the page the click leaves is drawn in the

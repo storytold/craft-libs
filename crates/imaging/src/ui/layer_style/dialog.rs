@@ -413,7 +413,17 @@ impl Work {
             self.next.style = style.clone();
         }
         let before = self.next.style.clone();
-        let defaults = |kind| specs.iter().find(|spec| spec.kind == kind).map(|spec| spec.defaults.clone()).unwrap_or_default();
+        // The dialog's add: the spec's defaults, refused at the spec's `max_instances`; a kind without a spec adds with
+        // no defaults and no limit, as before.
+        let add = |draft: &mut LayerStyleDraft, kind: EffectKind| match specs.iter().find(|spec| spec.kind == kind) {
+            Some(spec) => draft.try_add_instance(spec),
+            None => Some(draft.add_instance(kind, &StyleParams::default())),
+        };
+        // A copy is one more instance of its kind, so it stops at the same limit. The list already greys the `+` there;
+        // this keeps any other path from passing it.
+        let may_copy = |draft: &LayerStyleDraft, id: EffectId| {
+            draft.style.effect(id).and_then(|effect| specs.iter().find(|spec| spec.kind == effect.kind)).is_none_or(|spec| draft.can_add(spec))
+        };
         for action in actions {
             match action {
                 ListAction::Select(page) => self.next.page = page,
@@ -426,17 +436,25 @@ impl Work {
                     let present = self.next.style.instances(kind).next();
                     match (present, on) {
                         (None, true) => {
-                            self.next.add_instance(kind, &defaults(kind));
+                            add(&mut self.next, kind);
                         }
                         (Some(id), false) => self.next.remove_instance(id),
                         _ => {}
                     }
                 }
                 ListAction::Add(kind) => {
-                    self.next.add_instance(kind, &defaults(kind));
+                    add(&mut self.next, kind);
                 }
-                ListAction::Copy(id) => self.next.copy_instance(id),
-                ListAction::AddCopy(id) => self.next.add_copy(id),
+                ListAction::Copy(id) => {
+                    if may_copy(&self.next, id) {
+                        self.next.copy_instance(id);
+                    }
+                }
+                ListAction::AddCopy(id) => {
+                    if may_copy(&self.next, id) {
+                        self.next.add_copy(id);
+                    }
+                }
                 ListAction::Remove(id) => self.next.remove_instance(id),
                 ListAction::Move(id, by) => {
                     self.next.move_instance(id, by);

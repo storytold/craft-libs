@@ -98,6 +98,12 @@ pub struct EffectSpec {
     pub fields: Vec<EffectField>,
     /// The values a new instance starts from.
     pub defaults: StyleParams,
+    /// The most instances of the kind the dialog adds to a layer: at this count every `+` of the
+    /// kind and its fx menu entry are greyed and
+    /// [`LayerStyleDraft::try_add_instance`](super::LayerStyleDraft::try_add_instance) adds none.
+    /// `None` sets no limit. A style that already holds more (from a file) keeps them all; only
+    /// adding stops.
+    pub max_instances: Option<usize>,
 }
 
 impl EffectSpec {
@@ -163,6 +169,9 @@ impl EffectSpec {
     /// - Satin: blend; color; opacity; angle; distance Distance 0..250 px; size 0..250 px;
     ///   contour; invert Invert. Defaults: Multiply, #000000, 50, 19, 11, 14, Linear, antiAlias
     ///   true, invert true.
+    ///
+    /// Stroke has `max_instances` 10, as the reference dialog adds no eleventh Stroke
+    /// (photocraft#15004); the other kinds have none.
     ///
     /// The defaults name blend modes by Photoshop's English names (`"Multiply"`, `"Screen"`,
     /// `"Normal"`), as PhotoCraft's engine stores them; a host whose `BlendChoice` keys differ
@@ -452,7 +461,9 @@ impl EffectSpec {
             ),
         };
         let defaults = StyleParams(defaults.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
-        EffectSpec { kind, label: Cow::Borrowed(label), fields, defaults }
+        // The reference dialog adds at most ten Strokes to a layer (photocraft#15004).
+        let max_instances = (kind == EffectKind::Stroke).then_some(10);
+        EffectSpec { kind, label: Cow::Borrowed(label), fields, defaults, max_instances }
     }
 
     /// The field with `key`.
