@@ -5,7 +5,7 @@ use craft_behavior::Preview;
 use craft_ui::contract::{Entry, Role, Show as _};
 use craft_ui::pickers::ComboBox;
 use craft_ui::testing::pointer::moved;
-use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput, trial};
+use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput, input, trial};
 use egui::{Key, Modifiers, Pos2, Ui};
 
 const FAMILIES: [&str; 3] = ["Garamond", "Georgia", "Arial"];
@@ -151,6 +151,16 @@ fn enter_commits_typed_text_even_when_filtered_list_matches() {
     assert!(list_open(&mut fixture), "typing '1' opens the filtered list");
     fixture.key(Key::ArrowDown, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(&*committed.borrow(), "12", "Down + Enter picks the first matching row");
+
+    let released = |key| egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE };
+    // Down and Enter in one input batch pick the row Down moved to, as they do in separate passes.
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("1").settle();
+    assert!(list_open(&mut fixture), "typing '1' opens the filtered list again");
+    fixture
+        .frame(vec![input::key_press(Key::ArrowDown, Modifiers::NONE), released(Key::ArrowDown), input::key_press(Key::Enter, Modifiers::NONE)])
+        .frame(vec![released(Key::Enter)])
+        .settle();
+    assert_eq!(&*committed.borrow(), "12", "Down + Enter in one batch picks the first matching row");
 
     fixture.key(Key::A, Modifiers::COMMAND).type_text("4").settle();
     let row = fixture.by_label("48").expect("the filtered 48 row");

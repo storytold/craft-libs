@@ -172,6 +172,9 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         .chain(canvas_texts.iter().copied())
         .collect();
     if let Some(rec) = &target {
+        // A move routed to the list gives it a lead, so a later Enter of the same pass goes to the list as it would in
+        // the next pass (`route_focused_press`).
+        let mut list_keys = driven.or(field_list);
         for (press, taken) in batch.presses.iter().zip(&mut consumed).filter(|(press, taken)| !press.canvas && **taken == Taken::No) {
             *taken = if let Some((id, intent)) = hover
                 .filter(|(id, _)| Some(*id) != target.as_ref().map(|rec| rec.stop.id))
@@ -185,8 +188,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                 // Left to the shortcuts.
                 Taken::No
             } else {
-                let route = press_route(ctx, os, rec, press, driven.or(field_list));
-                apply_press(ctx, rec, press, route, &mut routed, &mut activated)
+                route_focused_press(ctx, os, rec, press, (driven, &mut list_keys), &batch, (&mut routed, &mut activated))
             };
             stamp(&mut routed, Source { place: press.place, shift: press.mods.shift, mods: press.mods, keypad_enter: press.keypad_enter });
         }
@@ -571,7 +573,8 @@ fn owned_shortcuts(
             let typed = press.text.is_some_and(|at| taken_texts[at]) || (press.ime && target.is_some_and(|rec| rec.stop.text));
             scalar_owned.get(at).copied().unwrap_or(false)
                 || (!press.canvas
-                    && (matches!(*taken, Taken::Canvas | Taken::Hover) || holds_press(owner, target, press, *taken == Taken::Yes, typed)))
+                    && (matches!(*taken, Taken::Canvas | Taken::Hover | Taken::List)
+                        || holds_press(owner, target, press, *taken == Taken::Yes, typed)))
         })
         .collect();
     // Only Up/Down are scalar presses. Summarize paired releases once rather than scanning all presses per shortcut.
@@ -1002,6 +1005,8 @@ struct Driven {
     /// Enter goes to the list; off, a text opener keeps it (its layer's `FocusPolicy::list_enter`), and so does a field
     /// that drives a collection with no lead row.
     enter: bool,
+    /// Enter goes to the list once a key has moved its lead: `enter` without the no-lead-row exception.
+    enter_once_led: bool,
 }
 
 /// The collection a text stop inside an open `KeepAnchor` dropdown layer (a search field) or a text field that drives
@@ -1027,10 +1032,11 @@ fn list_of_field(ctx: &Context, rec: &StopRec) -> Option<Driven> {
             tree: drive.empty && focus::registration::is_tree(ctx, drive.list),
             // With no lead row to activate, Enter stays the field's submit, so the dialog's default button takes it.
             enter: !focus::registration::lacks_lead(ctx, drive.list),
+            enter_once_led: true,
         }),
         (None, Some((_, opener))) => {
             let (layer, list, _) = focus::registration::dropdown_target(ctx, opener)?;
-            Some(Driven { layer: Some(layer), list, text: false, ends: true, tree: false, enter: true })
+            Some(Driven { layer: Some(layer), list, text: false, ends: true, tree: false, enter: true, enter_once_led: true })
         }
         (None, None) => None,
     }
@@ -1050,7 +1056,13 @@ impl Driven {
             ends: !text,
             tree: false,
             enter: !text || (policy.list_enter && !focus::registration::lacks_lead(ctx, list)),
+            enter_once_led: !text || policy.list_enter,
         })
+    }
+
+    /// The keys after a move of the list's lead in this pass: a list that had no lead row now has one for Enter.
+    fn moved(self) -> Driven {
+        Driven { enter: self.enter || self.enter_once_led, ..self }
     }
 
     /// The intent a claimed chord of the opener becomes for the list.
@@ -1240,6 +1252,41 @@ fn apply_press(
         PressRoute::Nudge(nudge) => routed.entry(id).or_default().nudge = Some(nudge),
     }
     Taken::Yes
+}
+
+/// Routes a press of the focused stop with `list_keys`, the list keys of its `Driven` collection. A move routed to the
+/// list, or a text opener's move that arrived earlier in the pass as a claimed chord, gives the list a lead, so a later
+/// Enter of the same pass goes to the list as it would in the next pass. That Enter, which the opener claims for the
+/// list from the next pass on, leaves the opener's text widget (`Taken::List`).
+fn route_focused_press(
+    ctx: &Context,
+    os: Os,
+    rec: &StopRec,
+    press: &Press,
+    (driven, list_keys): (Option<Driven>, &mut Option<Driven>),
+    batch: &Batch,
+    (routed, activated): (&mut HashMap<Option<Id>, Routed>, &mut IdMap<Id>),
+) -> Taken {
+    let claimed_move_before = batch
+        .claimed
+        .iter()
+        .zip(&batch.claimed_places)
+        .any(|(chord, at)| *at < press.place && matches!(driven.and_then(|driven| driven.intent_of(chord)), Some(Intent::Move(..))));
+    if claimed_move_before {
+        *list_keys = list_keys.map(Driven::moved);
+    }
+    let route = press_route(ctx, os, rec, press, *list_keys);
+    let opener_list = matches!(route, PressRoute::List(_, Intent::Activate))
+        && press.key == Key::Enter
+        && list_keys.is_some_and(|keys| keys.text)
+        && driven.is_some_and(|keys| !keys.enter);
+    if matches!(route, PressRoute::List(_, Intent::Move(..))) {
+        *list_keys = list_keys.map(Driven::moved);
+    }
+    match apply_press(ctx, rec, press, route, routed, activated) {
+        Taken::Yes if opener_list => Taken::List,
+        taken => taken,
+    }
 }
 
 /// `Activate` of a group member goes to the group's root, which reads `activated_member`. A child or part of a
