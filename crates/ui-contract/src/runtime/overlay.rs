@@ -1600,11 +1600,10 @@ pub(crate) fn layer_under(ctx: &Context, at: Pos2) -> Option<Under> {
 }
 
 /// Whether `layer`, or the layer it is a transformed body of, stands below the running pass's top live modal layer over
-/// the whole window, by egui's tier and then the order `end_pass` handed egui. A layer of the last pass's stack that the
-/// order does not list (a dialog that finished in this pass, a floating window) stands below it too when it is in the
-/// modal's tier or a lower one: egui puts the listed layers above the unlisted ones of their tier. Any layer of a lower
-/// tier than the modal (the window's own content) stands below it, from the pass the modal first shows in. `None` before
-/// `end_pass`, without such a modal, and for any other layer the order does not list. egui reads its own modal and area
+/// the whole window, by egui's tier and then the order `end_pass` handed egui. A layer drawn inside a listed one is
+/// judged as that one. Any other layer the order does not list stands below the modal when it is in the modal's tier
+/// or a lower one: egui puts the listed layers above the unlisted ones of their tier. `None` before `end_pass` and
+/// without such a modal. egui reads its own modal and area
 /// order from the last pass until the pass ends, and a layer that first shows in this pass is not in that order yet.
 /// Whether `layer`, egui's modal layer as of the last pass, is an overlay layer that this pass shows no modal over:
 /// the overlay showed it last pass and ordered no modal now, so the modal closed in this pass and egui's record of it
@@ -1614,6 +1613,10 @@ pub(crate) fn modal_closed_this_pass(ctx: &Context, layer: Layer) -> bool {
 }
 
 pub(crate) fn below_pass_modal(ctx: &Context, layer: Layer) -> Option<bool> {
+    // The layers egui records `layer` as drawn inside (a child layer a component's body shows on), innermost first. Read
+    // before the pass state: both are behind the context's lock.
+    let parents: SmallVec<[Layer; 4]> =
+        std::iter::successors(areas::parent_layer(ctx, layer), |at| areas::parent_layer(ctx, *at)).take(areas::MAX_SUBLAYER_DEPTH).collect();
     with_pass(ctx, |pass| {
         let (top, order) = pass.modal_order.as_ref()?;
         let mut layer = layer;
@@ -1624,18 +1627,20 @@ pub(crate) fn below_pass_modal(ctx: &Context, layer: Layer) -> Option<bool> {
             }
         }
         let modal = order.get(*top)?;
-        if let Some(at) = order.iter().position(|listed| *listed == layer) {
+        // A layer drawn inside a listed one (the modal's own child layers among them) stands where that one stands.
+        let listed = std::iter::once(layer)
+            .chain(parents.iter().copied())
+            .find_map(|at| order.iter().position(|listed| *listed == at).map(|place| (at, place)));
+        if let Some((at, place)) = listed {
             // egui orders by tier first and by the handed order inside one tier, as `compare_order` does.
-            return Some(layer.order.cmp(&modal.order).then(at.cmp(top)).is_lt());
+            return Some(at.order.cmp(&modal.order).then(place.cmp(top)).is_lt());
         }
-        // egui orders by tier first, so a layer of a lower tier than the modal (the window's own panels and central
-        // content) stands below it whatever the order lists, also in the pass the modal first shows in, where egui's
-        // own modal record is still the last pass's.
-        if layer.order < modal.order {
-            return Some(true);
-        }
-        let was_shown = pass.last.iter().any(|entry| !entry.window && (entry.layer == layer || entry.cover == Some(layer)));
-        (was_shown && layer.order <= modal.order).then_some(true)
+        // A layer the order does not list and that is drawn inside none it lists (the window's panels and central
+        // content, a docking host's areas, a floating window, a dialog that finished in this pass): egui orders by
+        // tier first and puts the listed layers above the unlisted ones of their tier, so one in the modal's tier or a
+        // lower one stands below the modal, also in the pass the modal first shows in, where egui's own modal record
+        // is still the last pass's.
+        Some(layer.order <= modal.order)
     })
 }
 

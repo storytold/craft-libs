@@ -418,15 +418,24 @@ pub(crate) fn hide_behind_modal(ctx: &Context, written: &IdSet) {
     if !modal_open(ctx, viewport) {
         return;
     }
+    let mut hidden = 0;
     for id in written {
         let Some(layer) = ctx.read_response(*id).map(|response| response.layer_id) else { continue };
-        // A layer the overlay does not order (an app panel) is judged by egui's modal gate.
+        // With an overlay modal the pass's own order judges every layer; a modal egui alone shows is judged by egui's gate.
         let behind =
             crate::runtime::overlay::below_pass_modal(ctx, layer).unwrap_or_else(|| !ctx.memory(|memory| memory.is_above_modal_layer(layer)));
         if behind {
             make_inert(ctx, *id);
             crate::runtime::keys::mark_inert(ctx, *id);
+            hidden += 1;
         }
+    }
+    if hidden > 0 && hidden == written.len() {
+        eprintln!(
+            "DIAG hide_behind_modal: every written node ({hidden}) is behind a modal; top {:?} modal_root {:?}",
+            crate::runtime::overlay::top(ctx),
+            crate::runtime::commands::modal_root(ctx, viewport)
+        );
     }
 }
 
@@ -443,13 +452,40 @@ const OPERATED_BY: [accesskit::Action; 8] = [
     accesskit::Action::ShowContextMenu,
 ];
 
-/// Makes the node of `id` behind a modal inert: hidden and without actions, as [`hide`] makes it, and, when it was a
-/// control (it offered an action a user operates it by), disabled too, since nothing behind the modal can be operated.
-/// Its other flags stay.
+/// The roles of controls: a node of one of them is a control behind a modal even when its actions are declared later
+/// in the pass, or not at all while it is already blocked.
+const CONTROL_ROLES: [accesskit::Role; 22] = [
+    accesskit::Role::Button,
+    accesskit::Role::CheckBox,
+    accesskit::Role::RadioButton,
+    accesskit::Role::Switch,
+    accesskit::Role::ComboBox,
+    accesskit::Role::EditableComboBox,
+    accesskit::Role::TextInput,
+    accesskit::Role::MultilineTextInput,
+    accesskit::Role::SearchInput,
+    accesskit::Role::DateInput,
+    accesskit::Role::NumberInput,
+    accesskit::Role::ColorWell,
+    accesskit::Role::Slider,
+    accesskit::Role::SpinButton,
+    accesskit::Role::Link,
+    accesskit::Role::Tab,
+    accesskit::Role::MenuItem,
+    accesskit::Role::MenuItemCheckBox,
+    accesskit::Role::MenuItemRadio,
+    accesskit::Role::ListBoxOption,
+    accesskit::Role::TreeItem,
+    accesskit::Role::DisclosureTriangle,
+];
+
+/// Makes the node of `id` behind a modal inert: hidden and without actions, as [`hide`] makes it, and, when it is a
+/// control (a control's role, or an action a user operates it by), disabled too, since nothing behind the modal can be
+/// operated. Its other flags stay.
 fn make_inert(ctx: &Context, id: Id) {
     crate::runtime::egui::widgets::note_node(ctx, id);
     ctx.accesskit_node_builder(id, |node| {
-        if OPERATED_BY.into_iter().any(|action| node.supports_action(action)) {
+        if CONTROL_ROLES.contains(&node.role()) || OPERATED_BY.into_iter().any(|action| node.supports_action(action)) {
             node.set_disabled();
         }
         node.set_hidden();

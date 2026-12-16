@@ -98,3 +98,45 @@ fn a_control_behind_a_modal_is_disabled_from_the_pass_the_modal_opens_in() {
     frames.frame(vec![], &mut show);
     assert_eq!(disabled_in(&frames.tree(), button.get()), Some(false), "in the pass the modal closes in the button is enabled again");
 }
+
+/// Controls on layers the overlay does not order, in the modal's tier or a lower one (a docking host's panel areas, as
+/// TextureCraft's Layers toolbar), are behind the modal from the pass it opens in, as the window's own content is; a
+/// control inside the modal stays enabled and shown.
+#[trial]
+fn controls_on_unordered_layers_of_the_modals_tier_are_disabled_and_the_modals_own_stay_enabled() {
+    let mut frames = Frames::new();
+    let modal = Cell::new(false);
+    let panels: [Cell<Id>; 3] = [Cell::new(Id::NULL), Cell::new(Id::NULL), Cell::new(Id::NULL)];
+    let inside = Cell::new(Id::NULL);
+    let orders = [egui::Order::Background, egui::Order::Middle, egui::Order::Foreground];
+    let mut show = |ui: &mut Ui| {
+        for (at, (order, panel)) in orders.iter().zip(&panels).enumerate() {
+            egui::Area::new(Id::new(("panel", at))).order(*order).fixed_pos(egui::pos2(10.0, 10.0 + 40.0 * at as f32)).show(ui.ctx(), |ui| {
+                panel.set(AddLayer { common: Common::new() }.label("Add paint layer").id_salt(("panel", at)).show(ui).id);
+            });
+        }
+        if modal.get() {
+            let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+            Modal { common: Common::new(), props }.id_salt("modal").show(ui, |ui, _| {
+                inside.set(AddLayer { common: Common::new() }.label("OK").id_salt("ok").show(ui).id);
+            });
+        }
+    };
+    frames.idle(3, &mut show);
+    let before = frames.tree();
+    for panel in &panels {
+        assert_eq!(disabled_in(&before, panel.get()), Some(false), "with no modal every panel's button is enabled");
+    }
+
+    modal.set(true);
+    frames.frame(vec![], &mut show);
+    let opening = frames.tree();
+    assert_eq!(disabled_in(&opening, inside.get()), Some(false), "the modal's own button is enabled");
+    assert!(opening.has(inside.get()), "and shown");
+    // The modal's tier is the highest that holds a panel at or below it; a panel above that tier is above the modal.
+    let modal_order = frames.ctx.read_response(inside.get()).map(|response| response.layer_id.order).expect("the modal's button showed");
+    for (order, panel) in orders.iter().zip(&panels) {
+        let below = *order <= modal_order;
+        assert_eq!(disabled_in(&opening, panel.get()), Some(below), "a panel in {order:?} under a modal in {modal_order:?}");
+    }
+}
