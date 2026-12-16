@@ -89,8 +89,8 @@ pub use histogram::{
     PlotFrame, PlotHeight, StaleMark,
 };
 pub use layer_style::{
-    BlendIfBar, BlendIfWords, ContourField, ContourFieldOutput, ContourWords, HostedLayerStyle, LayerStyleAsk, LayerStyleDialog, LayerStyleOutput,
-    LayerStyleWords,
+    BlendIfBar, BlendIfWords, ContourField, ContourFieldOutput, ContourWords, HostedLayerStyle, LayerStyleAnswer, LayerStyleAsk, LayerStyleDialog,
+    LayerStyleOutput, LayerStyleWords,
 };
 pub use liquify::{
     LiquifyCommands, LiquifyDone, LiquifyEvent, LiquifyOpen, LiquifyPanel, LiquifyPanelOutput, LiquifySession, LiquifySettings, LiquifySource,
