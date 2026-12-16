@@ -766,6 +766,8 @@ pub struct TrackStack<'a> {
     rows: Vec<TrackId>,
     /// Where the cursor stands after this pass's keys, for the rows to paint; `None` while it is off.
     shown: Option<(Tick, TrackId)>,
+    /// The stack shows its focus ring: the rows ring the cursor's cell only then, as every component's ring shows.
+    ringed: bool,
     /// Where Enter or Insert activated the cursor this pass.
     activated: Option<(Tick, TrackId)>,
     /// Words the cell cursor's place for the stack's value: the host's spoken time and track.
@@ -817,6 +819,7 @@ impl<'a> TrackStack<'a> {
             alt_wheel: AltWheel::Zoom,
             rows: Vec::new(),
             shown: None,
+            ringed: false,
             activated: None,
             cursor_words: None,
         }
@@ -909,6 +912,7 @@ impl<'a> TrackStack<'a> {
             let _ = cursor.reborrow().write(cx, &event);
         }
         self.shown = Some((at, row));
+        self.ringed = cx.focus_visible();
         if entered || inserted {
             self.activated = Some((at, row));
         }
@@ -1004,9 +1008,9 @@ impl Collection for TrackStack<'_> {
     }
 
     /// Each row learns what the stack decides for it: whether it takes the Alt wheel, and where the cell cursor stands
-    /// when it is the cursor's row.
+    /// when it is the cursor's row and the stack shows its focus ring.
     fn dress<'r>(&self, row: Self::Item<'r>, _: &craft_ui::contract::RowState) -> Self::Item<'r> {
-        let cursor = self.shown.filter(|(_, track)| *track == row.track.id).map(|(at, _)| at);
+        let cursor = self.shown.filter(|(_, track)| self.ringed && *track == row.track.id).map(|(at, _)| at);
         TrackRow { alt_pane: self.alt_wheel == AltWheel::Pane, cursor, ..row }
     }
 }
