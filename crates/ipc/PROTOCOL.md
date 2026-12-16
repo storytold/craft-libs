@@ -245,14 +245,16 @@ Existing methods keep their current string `error` field.
 - Method names are never reused with a different meaning.
 - **Mixed-version rollout for new payload formats and asset kinds** (such as `spreadsheet-doc` and
   `AssetKind` values `workbook`, `sheet`, `table`): an updated reader still accepts all older
-  payloads and `LinkRecord` values, so receivers can upgrade first with no compatibility break.
-  An older consumer running an earlier `craft-ipc` will reject `link.open` with
-  `payload_invalid` for `spreadsheet-doc` and will fail to deserialize a `LinkRecord` whose
-  closed `asset.kind` enum (`schemas/link-record.schema.json` / `craft_ipc::record::AssetKind`)
-  contains `workbook`, `sheet` or `table`. Before any producer starts emitting these values,
-  upgrade receiving apps first, or guard emission in the first app adoption PR with a
-  supported-receiver check (for example via `link.hello` `caps` / `app_version` or the target's
-  instance record `caps`) or a fallback to an existing format / `AssetKind`.
+  payloads and `LinkRecord` values, so receivers can upgrade first with no wire-format break (at
+  the Rust source level, `craft_ipc::payload::OpenPayload` and `craft_ipc::record::AssetKind` are
+  closed enums, so callers with exhaustive `match` arms without a wildcard `_ =>` must add arms for
+  the new variants when bumping `craft-ipc`). An older consumer running an earlier `craft-ipc` will
+  reject `link.open` with `payload_invalid` for `spreadsheet-doc` and will fail to deserialize a
+  `LinkRecord` whose closed `asset.kind` enum (`schemas/link-record.schema.json` /
+  `craft_ipc::record::AssetKind`) contains `workbook`, `sheet` or `table`. Before any producer
+  starts emitting these values, upgrade receiving apps first, or guard emission in the first app
+  adoption PR with a supported-receiver check (for example via `link.hello` `caps` / `app_version`
+  or the target's instance record `caps`) or a fallback to an existing format / `AssetKind`.
 
 ## 9. Asset identity: the moniker
 
