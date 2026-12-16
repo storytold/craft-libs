@@ -128,6 +128,36 @@ fn titled_headers_keep_each_title_a_keyed_tab_and_the_window_menu_keyed() {
     assert!(tree.find_key(&format!("panel.{LEFT}")).is_empty(), "the panel shown before goes behind it");
 }
 
+// Under titled headers the floating window that names its one panel carries that panel's menu in its title row, and the
+// row's actions answer a script as the panel's own header did: the menu button has its hint, and the menu it opens keys
+// its rows under the host's rows key (`<key>.dock`, `<key>.minimize`). Guards against a window menu whose rows took no
+// keys and title-row buttons with no hint (cycle 27: journeys 7 and 19, the hint sweep).
+#[trial]
+fn a_titled_window_menu_keys_its_rows_and_hints_its_buttons() {
+    let mut workspace = Arc::new(Workspace::new(layout()));
+    let specs = Tracked::new(Numbered);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = Host { keyed: true };
+        let config = DockConfig::default().titled_headers(true).panel_menu_always(true).group_order_items(true);
+        let _ = DockArea::new("Keys", Bind::bound(&mut workspace), &specs, &mut host, config).show(ui);
+    });
+    fixture.room(Vec2::new(1000.0, 640.0));
+    fixture.settle();
+    let button = format!("panel.menu.{FLOATING}");
+    let tree = fixture.tree();
+    let found = tree.find_key(&button);
+    assert_eq!(found.len(), 1, "the named window's menu button carries the host's menu key");
+    assert!(tree.hinted(found[0]), "the window's menu button has its hint");
+    assert!(tree.find_key(&format!("{button}.dock")).is_empty(), "the menu's rows are not shown while it is closed");
+
+    let at = tree.bounds_of(found[0]).expect("the menu button's bounds");
+    fixture.click_at(at.center()).settle();
+    let tree = fixture.tree();
+    for row in ["dock", "minimize"] {
+        assert_eq!(tree.find_key(&format!("{button}.{row}")).len(), 1, "the open window menu keys its {row} row under the host's key");
+    }
+}
+
 // Driven through a dock area and its host: each source the area reports (its tabs, group bars, the floating window's
 // move band and grip, the split's and the column's dividers) is found by the key the host's `source_key` gives it, and
 // each docked group's panel menu button by the key `menu_key` gives its shown panel. With a host that gives no key, no

@@ -3331,6 +3331,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 && !rows.is_empty()
                 && (scene.config.panel_menu_always || !self.panels.borrow_mut().panel_rows(&active).is_empty());
             let menu_key = if menu_button { self.panels.borrow().menu_key(&active) } else { None };
+            // The menu's rows take the keys the panel's docked menu gives them, whether its button or a context request
+            // on the band opens it.
+            let menu_rows_key = self.panels.borrow().menu_rows_key(&active);
             if menu_button {
                 actions.push(HeaderAction::Menu);
             }
@@ -3382,6 +3385,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .resizable(specs.iter().all(|spec| spec.allow_float_resize) && !specs.iter().all(|spec| spec.float_fits_content))
                 .actions(actions)
                 .menu_key(menu_key)
+                .menu_rows_key(menu_rows_key)
                 .grip(scene.config.floating_grip)
                 .rounded_body(scene.config.floating_rounded_body)
                 .window_of(anchor.clone())

@@ -328,6 +328,10 @@ pub struct FloatingGroup<'a> {
     /// it unkeyed.
     #[prop(optional)]
     menu_key: Option<std::sync::Arc<str>>,
+    /// The key the window menu's rows are keyed under (`<key>.<row part>`), which a dock area asks its host's
+    /// `menu_rows_key` for; `None` keys them under `menu_key`.
+    #[prop(optional)]
+    menu_rows_key: Option<std::sync::Arc<str>>,
     /// Always open: the caller shows the group while its window exists, and a close comes out as the Close action.
     open: Bind<'a, bool>,
     taken: Option<HeaderAction>,
@@ -413,6 +417,7 @@ impl<'a> FloatingGroup<'a> {
             titled: false,
             title: title.clone(),
             menu_key: None,
+            menu_rows_key: None,
             open: Bind::given(true),
             taken: None,
             menu_opener: None,
@@ -742,7 +747,8 @@ impl Container for FloatingGroup<'_> {
         let shown = row.actions(actions.iter().copied()).menu_key(self.menu_key.clone()).show(ui);
         self.taken = shown.action.or(self.taken);
         if let Some(rows) = self.menu.as_mut() {
-            self.menu_opener = rows.hang(ui, &shown, cx.words::<DockWords>().panel_menu.clone());
+            let rows_key = self.menu_rows_key.clone().or_else(|| self.menu_key.clone());
+            self.menu_opener = rows.hang(ui, &shown, cx.words::<DockWords>().panel_menu.clone(), rows_key);
         }
         self.toggled |= cx.band_double_pressed();
     }
