@@ -93,7 +93,7 @@ predated the input limit change.
 
 ## Pixel comparison against GIMP exports
 
-After the implementation, the [standalone comparison](compare-previews.rs)
+After the implementation, the [pixel comparison](../examples/compare-previews.rs)
 ran against `56a9fd307fc7` on Windows with Rust 1.100.0. The six inputs match
 the [pinned SHA-256 manifest](https://github.com/storytold/photocraft-corpus/blob/c08e9b5af6d2d222d8c76582e9549b434fd5932c/SHA256SUMS).
 The [corpus record](https://github.com/storytold/photocraft-corpus/tree/c08e9b5af6d2d222d8c76582e9549b434fd5932c#gimp-gimp-xcf-oracles)
@@ -120,15 +120,12 @@ real-file zlib compression, layer blending or text rendering. Independent
 maintainer provenance review and sign-off remain outstanding.
 
 To reproduce, check out the pinned corpus and verify the six files against
-its manifest. Create a temporary Cargo binary outside this workspace, copy
-`compare-previews.rs` to its `src/main.rs`, and use Rust edition 2024 with
-these dependencies (replace the path with this checkout's crate directory).
+its manifest. From the craft-libs workspace root, run the example with the
+path to the verified fixtures. Cargo builds the example during crate tests
+without requiring the external files.
 
-```toml
-[dependencies]
-craft-xcf = { path = "/path/to/craft-libs/crates/xcf" }
-png = "=0.18.1"
+```sh
+cargo run --locked -p craft-xcf --example compare-previews -- /path/to/photocraft-corpus/gimp
 ```
 
-Run `cargo run -- /path/to/photocraft-corpus/gimp` in the temporary package.
 The comparison exits unsuccessfully on any unexpected pixel difference.

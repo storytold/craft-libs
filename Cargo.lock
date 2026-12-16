@@ -5120,6 +5120,7 @@ version = "0.1.0"
 dependencies = [
  "craft-testkit",
  "flate2",
+ "png 0.18.1",
  "thiserror 2.0.21",
 ]
 

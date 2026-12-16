@@ -1,4 +1,4 @@
-//! Standalone comparison for the three pinned corpus pairs in tile-decoding.md.
+//! Pixel comparison for the three pinned corpus pairs in tile-decoding.md.
 //! Run only on those verified inputs. No external fixture is part of the crate.
 use std::{fs, path::PathBuf};
 
@@ -12,39 +12,54 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let bytes = fs::read(dir.join(format!("{name}.xcf")))?;
         let xcf = craft_xcf::Xcf::parse(&bytes)?;
         let image = xcf.image();
-        assert_eq!(image.version, version);
-        assert_eq!(image.compression, craft_xcf::Compression::Rle);
+        if image.version != version || image.compression != craft_xcf::Compression::Rle {
+            return Err(format!("{name}: unexpected XCF version or compression").into());
+        }
         let [layer] = image.layers.as_slice() else { return Err("expected a single layer".into()) };
-        assert!(layer.visible && layer.opacity == 1.0 && !layer.has_mask());
+        if !layer.visible || layer.opacity != 1.0 || layer.has_mask() {
+            return Err(format!("{name}: expected a visible, unmasked layer at full opacity").into());
+        }
         let px = xcf.layer_pixels(0, &mut (16 << 20), &|| true)?.ok_or("missing layer")?;
-        assert_eq!(px.channels, 4);
+        if px.channels != 4 {
+            return Err(format!("{name}: expected RGBA samples").into());
+        }
 
         let png = fs::read(dir.join(format!("{name}.png")))?;
         let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info()?;
-        let mut buf = vec![0; reader.output_buffer_size().ok_or("PNG too large")?];
+        let size = reader.output_buffer_size().filter(|&n| n <= 16 << 20).ok_or("PNG too large")?;
+        let mut buf = vec![0; size];
         let info = reader.next_frame(&mut buf)?;
-        assert_eq!((info.width, info.height), (image.width, image.height));
-        assert_eq!((info.color_type, info.bit_depth), (png::ColorType::Rgba, png::BitDepth::Eight));
+        if (info.width, info.height) != (image.width, image.height)
+            || info.color_type != png::ColorType::Rgba
+            || info.bit_depth != png::BitDepth::Eight
+        {
+            return Err(format!("{name}: expected a canvas-sized RGBA8 preview").into());
+        }
 
         let mut difference = None;
-        for (i, expected) in buf[..info.buffer_size()].chunks_exact(4).enumerate() {
+        for (i, &expected) in buf[..info.buffer_size()].as_chunks::<4>().0.iter().enumerate() {
             let x = i64::from(i as u32 % image.width) - i64::from(layer.x);
             let y = i64::from(i as u32 / image.width) - i64::from(layer.y);
             let mut rgba = [0u8; 4];
             if (0..i64::from(px.width)).contains(&x) && (0..i64::from(px.height)).contains(&y) {
                 let start = (y as usize * px.width as usize + x as usize) * 4;
                 for (channel, sample) in rgba.iter_mut().zip(&px.data[start..start + 4]) {
-                    assert!((0.0..=1.0).contains(sample));
+                    if !(0.0..=1.0).contains(sample) {
+                        return Err(format!("{name}: invalid sample at pixel {i}").into());
+                    }
                     *channel = (sample * 255.0).round() as u8;
                 }
             }
             if expected != rgba {
-                assert_eq!(expected, [0; 4], "{name} pixel {i}");
-                assert_eq!(rgba[3], 0, "{name} pixel {i}");
-                assert!(difference.replace((i, rgba)).is_none(), "{name} additional mismatch at {i}");
+                if expected != [0; 4] || rgba[3] != 0 || difference.is_some() {
+                    return Err(format!("{name} pixel {i}: expected {expected:?}, got {rgba:?}").into());
+                }
+                difference = Some((i, rgba));
             }
         }
-        assert_eq!(difference, hidden, "{name}");
+        if difference != hidden {
+            return Err(format!("{name}: expected hidden RGB difference {hidden:?}, got {difference:?}").into());
+        }
         println!("{name}: {} pixels, hidden RGB difference {difference:?}", info.buffer_size() / 4);
     }
     Ok(())
