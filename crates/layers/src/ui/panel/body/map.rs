@@ -144,7 +144,7 @@ pub(super) fn map_events<T: LayerTree>(
                 Some(drag) => events.extend(part_drop_event(cx.list, drag, &at, op, Arc::from(cx.words.list.as_str()))),
                 // Only the host's payload type is taken besides the panel's own drag.
                 None => {
-                    if let Some((target, position)) = host_drop_place(order, parent_of, &at) {
+                    if let Some((target, position)) = host_drop_place(order, parent_of, filtered, &at) {
                         events.push(LayersEvent::host_drop(payload, target, position, op == DropOperation::Copy));
                     }
                 }

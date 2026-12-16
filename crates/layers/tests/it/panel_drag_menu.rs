@@ -1,18 +1,19 @@
 //! `LayersPanel` drags, menus and cursors: a mask thumbnail or the `fx` badge dropped on another layer, what a drag
-//! carries for the app's own drop targets, a host payload released below the rows, the row menu's Label Color submenu,
+//! carries for the app's own drop targets, a host payload released below the rows (filtered or not), the row menu's Label Color submenu,
 //! the menu of the empty space and of the empty mask slot, a rename draft whose row leaves, and the load-selection
 //! cursor over a thumbnail.
 
 use craft_behavior::EditEvent;
 use craft_behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor, SelectionChange};
 use craft_layers::testing;
+use craft_layers::ui::filter::{FilterBy, LayerFilter};
 use craft_layers::ui::mock::{FakeLayers, sub_row};
 use craft_layers::ui::panel::{
     LayerDrop, LayerPosition, LayerSelect, LayersDrag, LayersEvent, LayersFooterButton, LayersPanel, MaskMove, MenuTarget,
 };
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerTree as _, SubRow, SubRows};
 use craft_theme::LabelColor;
-use craft_ui::contract::{Entry, ListDrag, Tracked};
+use craft_ui::contract::{Bind, Entry, ListDrag, Tracked};
 use craft_ui::testing::layout::in_region;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Modifiers, Pos2, Rect, Vec2};
@@ -501,6 +502,43 @@ fn a_host_payload_released_below_the_rows_lands_after_the_last_top_level_layer()
     let last = node(&fixture, "Drop Shadow").rect;
     drag_to(&mut fixture, from, Pos2::new(last.center().x, last.bottom() + 20.0));
     assert_eq!(host_drops(&seen), [(group, LayerPosition::After, false)], "after the bottom group, not after its nested layer");
+}
+
+/// In a filtered view, which lists nested layers at the top level, a host payload released below the rows lands after
+/// the last row shown, matched by neighbours alone: here every row shown is nested in a group, and the drop is not lost.
+#[trial]
+fn a_host_payload_released_below_a_filtered_list_of_nested_layers_lands_after_the_last_row_shown() {
+    let mut tree = FakeLayers::default();
+    tree.add(None, LayerInfo::new("Top", LayerKind::Pixel), false);
+    let group = tree.add(None, LayerInfo::new("Bottom Group", LayerKind::Group), true);
+    tree.add(Some(group), LayerInfo::new("Inside A", LayerKind::Pixel), false);
+    let last = tree.add(Some(group), LayerInfo::new("Inside B", LayerKind::Pixel), false);
+    let mut filter = LayerFilter::default();
+    (filter.by, filter.name) = (FilterBy::Name, String::from("inside"));
+    let seen: Seen = Rc::default();
+    let sink = Rc::clone(&seen);
+    let (target, source) = (Tracked::new(tree), Tracked::new(FakeLayers::flat(1)));
+    let mut fixture = Fixture::new(move |ui| {
+        let origin = ui.max_rect().min;
+        in_region(ui, Rect::from_min_size(origin, PANEL), |ui| {
+            let out = LayersPanel::new(&target)
+                .document(1)
+                .filter(Bind::bound(&mut filter))
+                .takes_drop(|_: &ListDrag<LayerRowKey<u32>>, _: &u32, _| true)
+                .show(ui);
+            sink.borrow_mut().extend(out.events);
+        });
+        in_region(ui, Rect::from_min_size(origin + Vec2::new(PANEL.x, 0.0), PANEL), |ui| {
+            let _ = LayersPanel::new(&source).document(2).show(ui);
+        });
+    });
+    fixture.room(Vec2::new(PANEL.x * 2.0, PANEL.y));
+    fixture.settle();
+    assert!(fixture.by_label("Top").is_none(), "the filter hides the top-level layer");
+    let from = node(&fixture, "Layer 1").center();
+    let shown = node(&fixture, "Inside B").rect;
+    drag_to(&mut fixture, from, Pos2::new(shown.center().x, shown.bottom() + 20.0));
+    assert_eq!(host_drops(&seen), [(last, LayerPosition::After, false)], "after the last row shown, not lost");
 }
 
 /// The panel over `tree` with a row menu of one entry, the row menu's targets (the row and the part) and the anchor

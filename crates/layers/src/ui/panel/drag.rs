@@ -118,18 +118,20 @@ pub(super) fn host_place<K: Clone + PartialEq>(
     }
 }
 
-/// The layer and the position a host payload dropped at `at` means: onto a layer row is `Into` it; a gap past the last
-/// row is `After` the last top-level layer, since the last row shown may be a group's child or a layer's sub-row; any
-/// other gap goes through [`host_place`] as a move of no rows, matched by neighbours alone because the gap names no
-/// group. `None` onto a sub-row and where no layer is near.
+/// The layer and the position a host payload dropped at `at` means: onto a layer row is `Into` it; in the tree view a
+/// gap past the last row is `After` the last top-level layer, since the last row shown may be a group's child or a
+/// layer's sub-row; any other gap, and every gap of a `filtered` view (which lists nested layers at the top level),
+/// goes through [`host_place`] as a move of no rows, matched by neighbours alone because the gap names no group.
+/// `None` onto a sub-row and where no layer is near.
 pub(super) fn host_drop_place<K: Clone + PartialEq>(
     order: &[LayerRowKey<K>],
     parent_of: &dyn Fn(&K) -> Option<K>,
+    filtered: bool,
     at: &DropAt<LayerRowKey<K>>,
 ) -> Option<(K, LayerPosition)> {
     match at {
         DropAt::Onto(LayerRowKey::Layer(id)) => Some((id.clone(), LayerPosition::Into)),
-        DropAt::Gap { insert, .. } if *insert >= order.len() => order.iter().rev().find_map(|key| match key {
+        DropAt::Gap { insert, .. } if !filtered && *insert >= order.len() => order.iter().rev().find_map(|key| match key {
             LayerRowKey::Layer(id) if parent_of(id).is_none() => Some((id.clone(), LayerPosition::After)),
             _ => None,
         }),
