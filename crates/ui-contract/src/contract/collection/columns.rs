@@ -16,17 +16,28 @@ pub struct ToggleColumn {
     /// A chord that flips the column on the selected rows (or the lead's row) while the collection has focus, as one
     /// gesture: the app's command for it where it has one (PhotoCraft's Hide Layers on the eye column).
     pub key: Option<Chord>,
+    /// The automation part of the column's cells: a keyed row keys each cell `<row key>.<part>`. `None` uses the
+    /// column's key.
+    pub automation_part: Option<&'static str>,
 }
 
 impl ToggleColumn {
     /// A sweepable toggle column (eye, lock, mute).
     pub const fn sweepable() -> Self {
-        ToggleColumn { sweepable: true, exclusive: false, key: None }
+        ToggleColumn { sweepable: true, exclusive: false, key: None, automation_part: None }
     }
 
     /// An exclusive toggle column: one cell is on at a time, and a drag does not sweep.
     pub const fn exclusive() -> Self {
-        ToggleColumn { sweepable: false, exclusive: true, key: None }
+        ToggleColumn { sweepable: false, exclusive: true, key: None, automation_part: None }
+    }
+
+    /// The column whose cells a keyed row keys `<row key>.<part>`, an app's own id for them, instead of by the column's
+    /// key.
+    #[must_use]
+    pub const fn automation_part(mut self, part: &'static str) -> Self {
+        self.automation_part = Some(part);
+        self
     }
 
     /// The column with `chord` as its key.
@@ -87,6 +98,8 @@ pub struct ColumnSpec {
     pub first_descending: bool,
     /// The icon the column's cells show: the name of a cell that has no header text.
     pub icon: Option<craft_behavior::IconId>,
+    /// An icon shown in place of the header text when available; the header name remains exposed to accessibility and its tooltip.
+    pub header_icon: Option<craft_behavior::IconId>,
     /// The header's tooltip: the column's long name where the header text abbreviates it. Without one the header shows
     /// the header row's help.
     pub tip: Option<Label>,
@@ -100,6 +113,9 @@ pub struct ColumnSpec {
     pub hideable: bool,
     /// A remove control at the header's end, which reports `ColumnEvent::Removed`.
     pub remove: Option<ColumnRemove>,
+    /// The part a keyed collection keys the column's header and resize grip by, an app's own id for them, instead of
+    /// the column's key ([`automation_part`](Self::automation_part)).
+    pub automation_part: Option<&'static str>,
 }
 
 /// The remove control of a column's header.
@@ -135,12 +151,29 @@ impl ColumnSpec {
             tabular: false,
             first_descending: false,
             icon: None,
+            header_icon: None,
             tip: None,
             max_share: None,
             min_width: 0.0,
             hideable: false,
             remove: None,
+            automation_part: None,
         }
+    }
+
+    /// The column whose header a keyed collection keys `<key>.header.<part>` and whose resize grip `<key>.resize.<part>`,
+    /// an app's own id for them, instead of by the column's key. An unkeyed collection keys the grip `part` alone, which
+    /// is then a full key: a list/lane divider in a collection with its header row off.
+    #[must_use]
+    pub fn automation_part(mut self, part: &'static str) -> Self {
+        self.automation_part = Some(part);
+        self
+    }
+
+    /// The part the column's header and resize grip are keyed by: its [`automation_part`](Self::automation_part), else
+    /// its key's.
+    pub fn key_part(&self) -> std::borrow::Cow<'_, str> {
+        self.automation_part.map_or_else(|| self.key.part(), std::borrow::Cow::Borrowed)
     }
 
     /// A toggle column as wide as a toggle cell, with a header; the other settings off.
@@ -230,6 +263,13 @@ impl ColumnSpec {
     #[must_use]
     pub fn icon(mut self, icon: craft_behavior::IconId) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// The icon shown in place of this column's header text when the icon is available.
+    #[must_use]
+    pub fn header_icon(mut self, icon: craft_behavior::IconId) -> Self {
+        self.header_icon = Some(icon);
         self
     }
 

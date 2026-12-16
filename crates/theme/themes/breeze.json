@@ -81,5 +81,15 @@
     "text.muted": "#c8ced5",
     "text.normal": "#fafbfd",
     "text.on_accent": "#ffffff"
+  },
+  "apps": {
+    "photocraft": {
+      "light": {
+        "overlay.cursor": "#ffffff"
+      },
+      "dark": {
+        "overlay.cursor": "#ffffff"
+      }
+    }
   }
 }

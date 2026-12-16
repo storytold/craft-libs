@@ -354,6 +354,63 @@ pub fn parse_strict_counted(bytes: &[u8], max: usize) -> Result<(El, usize), Doc
     parse_with(bytes, &[], true, max)
 }
 
+/// Whether `bytes` reads as one XML document by craft-xml's strict read
+/// (`craft_xml::Options::strict`): a root element, end tags that match their start tags, no
+/// entity reference but XML's five, no character reference to a character XML doesn't allow, and
+/// nothing outside the root but white space, comments, processing instructions, an XML
+/// declaration and a document type declaration (XML 1.0 (Fifth Edition) §2.1). The read skips
+/// the two declarations without reading what they hold, so the encoding is checked on its own:
+/// all of the text, the declarations included, has to be UTF-8, or UTF-16 with no unpaired
+/// surrogate and no trailing odd byte (§4.3.3). Read as a stream, without a tree, within the
+/// depth and attribute limits of [`parse`]. For bytes kept from a file to be written back as they
+/// are: the reader's lenient read reads past some damage.
+///
+/// The strict read doesn't refuse everything XML does. Among what it lets through are a `&` that
+/// starts no reference, in text or in an attribute value, a `<` in an attribute value, a control
+/// character such as U+0001 (§2.2, §2.3, §2.4), a malformed XML declaration and either
+/// declaration where XML doesn't allow it (§2.8), so a kept part with them is still written back
+/// as it is.
+pub(crate) fn well_formed(bytes: &[u8]) -> bool {
+    // `to_utf8` repairs UTF-16 as it transcodes it, so the strict read would check a repaired
+    // copy while the bytes went back as they are.
+    if !utf16_intact(bytes) {
+        return false;
+    }
+    let limits = craft_xml::Limits { max_input: 2 << 30, max_depth: MAX_DEPTH + 1, max_attrs: MAX_ATTRS, ..craft_xml::Limits::DEFAULT };
+    let text = craft_xml::to_utf8(bytes);
+    // The strict read doesn't decode the XML declaration or a document type declaration, so
+    // bytes there that aren't UTF-8 would pass it.
+    if std::str::from_utf8(&text).is_err() {
+        return false;
+    }
+    let mut events = craft_xml::Options::default().with_limits(limits).strict().events(&text);
+    let mut root = false;
+    loop {
+        match events.next() {
+            Ok(Some(craft_xml::Event::Start { .. })) => root = true,
+            Ok(Some(_)) => {}
+            Ok(None) => return root,
+            Err(_) => return false,
+        }
+    }
+}
+
+/// Whether `bytes`, when [`craft_xml::to_utf8`] takes them for UTF-16 (by a byte-order mark, or by
+/// the zero bytes of their first two characters), has none of the damage it repairs: an unpaired
+/// surrogate or a trailing odd byte. Other bytes pass, for the strict read to check.
+fn utf16_intact(bytes: &[u8]) -> bool {
+    let (little_endian, body) = match bytes {
+        [0xFF, 0xFE, rest @ ..] => (true, rest),
+        [0xFE, 0xFF, rest @ ..] => (false, rest),
+        [a, 0, b, 0, ..] if *a != 0 && *b != 0 => (true, bytes),
+        [0, a, 0, b, ..] if *a != 0 && *b != 0 => (false, bytes),
+        _ => return true,
+    };
+    let (units, odd) = body.as_chunks::<2>();
+    let units = units.iter().map(|u| if little_endian { u16::from_le_bytes(*u) } else { u16::from_be_bytes(*u) });
+    odd.is_empty() && char::decode_utf16(units).all(|c| c.is_ok())
+}
+
 /// [`parse`] with `extra` namespaces (prefix, URI) mapped to canonical prefixes first, so a
 /// related vocabulary (WordprocessingML 2003) reads with the prefixes the reader knows.
 pub fn parse_ns(bytes: &[u8], extra: &[(&'static str, &str)]) -> Result<El, DocxError> {
@@ -390,7 +447,32 @@ fn parse_with(bytes: &[u8], extra: &[(&'static str, &str)], strict: bool, max: u
         Some(requirements.into_iter().map(|p| scope.uri(p).map_or("?", |u| requirement_prefix(u.as_bytes()))).collect::<Vec<_>>().join(" "))
     };
     let canonical = craft_xml::Canonical { namespaces: &namespaces, unknown: "?", element: Some(&element), attr_value: Some(&requires) };
-    let limits = craft_xml::Limits {
+    let mut options = craft_xml::Options::canonical(&canonical).with_limits(limits(max));
+    if strict {
+        options = options.strict();
+    }
+    let root = options.parse(bytes).map_err(|e| parse_error(&e, max))?;
+    Ok(from_tree_counted(root))
+}
+
+/// A lenient parse with the names and namespace declarations as written, for markup kept whole
+/// and written back whatever its vocabulary ([`El::to_xml`] keeps only the namespaces the
+/// reader knows), with the number of elements it built. The limits are [`parse_counted`]'s.
+pub(crate) fn parse_as_written_counted(bytes: &[u8], max: usize) -> Result<(craft_xml::El, usize), DocxError> {
+    let root = craft_xml::Options::default().with_limits(limits(max)).parse(bytes).map_err(|e| parse_error(&e, max))?;
+    let count = 1 + root.descendants().count();
+    Ok((root, count))
+}
+
+/// [`parse_as_written_counted`], strict, for kept markup about to go into a saved part: what a
+/// lenient read lets through (a duplicate attribute) would leave that part unreadable.
+pub(crate) fn parse_as_written_strict(bytes: &[u8]) -> Result<craft_xml::El, DocxError> {
+    craft_xml::Options::default().strict().with_limits(limits(MAX_ELEMENTS)).parse(bytes).map_err(|e| parse_error(&e, MAX_ELEMENTS))
+}
+
+/// The parser's limits, stopping at `max` elements.
+fn limits(max: usize) -> craft_xml::Limits {
+    craft_xml::Limits {
         // The flat (single-file) form of a package may be larger than any one part.
         max_input: 2 << 30,
         // `MAX_DEPTH` open elements, and an empty element inside the deepest (craft-xml counts the
@@ -403,17 +485,15 @@ fn parse_with(bytes: &[u8], extra: &[(&'static str, &str)], strict: bool, max: u
         max_elements: max,
         max_attrs: MAX_ATTRS,
         max_attrs_total: 2 * MAX_ELEMENTS,
-    };
-    let mut options = craft_xml::Options::canonical(&canonical).with_limits(limits);
-    if strict {
-        options = options.strict();
     }
-    let root = options.parse(bytes).map_err(|e| match &e {
+}
+
+fn parse_error(e: &craft_xml::Error, max: usize) -> DocxError {
+    match e {
         craft_xml::Error::TooManyElements(_) => DocxError::Limit(format!("over the XML element budget for this parse: at most {max} elements")),
         e if e.is_limit() => DocxError::Limit(e.to_string()),
         e => DocxError::Xml(e.to_string()),
-    })?;
-    Ok(from_tree_counted(root))
+    }
 }
 
 /// The `craft-xml` tree as this module's (whose shape the reader was written against), with the

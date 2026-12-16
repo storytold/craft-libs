@@ -14,9 +14,9 @@ pub use panes::{
     PaneArea, PaneAreaOutput, PaneCommands, PaneContent, PaneEdges, PaneFrame, PaneFrameOutput, PaneFrameStyle, PanePlace, PaneRequest, PaneSpec,
     PaneState, SidePolicy,
 };
-pub use switcher::{WorkspaceSwitcher, WorkspaceSwitcherOutput};
+pub use switcher::{SwitcherActions, SwitcherKind, WorkspaceSwitcher, WorkspaceSwitcherOutput};
 pub use words::WorkspaceDialogWords;
 pub use workspace_dialogs::{
-    DeleteWorkspaceDialog, DeleteWorkspaceDialogOutput, HostedDeleteWorkspace, HostedNewWorkspace, NewWorkspace, NewWorkspaceDialog,
-    NewWorkspaceDialogOutput,
+    DeleteWorkspaceDialog, DeleteWorkspaceDialogOutput, EditWorkspaces, EditWorkspacesAction, EditWorkspacesDialog, EditWorkspacesOutput,
+    HostedDeleteWorkspace, HostedEditWorkspaces, HostedNewWorkspace, NewWorkspace, NewWorkspaceDialog, NewWorkspaceDialogOutput, WorkspaceRemoval,
 };

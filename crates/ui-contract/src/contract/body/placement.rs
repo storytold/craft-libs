@@ -139,20 +139,34 @@ fn resting_placement(
         // A size already stored is the one the layer took (a resize by the user): the keep rule still holds the part of
         // it the rule keeps inside, as it does while the user moves the layer, so a place a drag left past an edge puts
         // back what the rule keeps. A layer hung from its anchor keeps no place, so the rule has nothing to keep there.
-        if let (Some(pos), Place::Float(_)) = (placement.pos, &overlay.place) {
-            let rect = Rect::from_min_size(Pos2::from(pos), Vec2::from(size));
-            placement.pos = Some(overlay.drag_bounds.keep(rect, region, tokens).min.into());
+        if let (Some(pos), Place::Float(float)) = (placement.pos, &overlay.place) {
+            let saved_size = Vec2::from(size);
+            let fit_saved = overlay.fit_saved_layer_size_to_room && overlay.fit == OverlayFit::Resizable;
+            let size = if fit_saved {
+                let room = float.room_in(region, (region.size() - Vec2::splat(2.0 * tokens.space.inset.screen)).max(Vec2::ZERO));
+                saved_size.min(overlay.size_limits.max.unwrap_or(Vec2::INFINITY)).min(room)
+            } else {
+                saved_size
+            };
+            let fitted = size != saved_size;
+            if fitted {
+                placement.size = Some(size.into());
+            }
+            let rect = Rect::from_min_size(Pos2::from(pos), size);
+            let at = if fit_saved { crate::contract::body::keep_inside(rect, region) } else { overlay.drag_bounds.keep(rect, region, tokens) };
+            placement.pos = Some(at.min.into());
         }
         return placement;
     }
     let (Some(default), Place::Float(float), true) = (overlay.size, &overlay.place, overlay.fit == OverlayFit::Resizable) else {
         return placement;
     };
-    let room = (screen.size() - Vec2::splat(2.0 * tokens.space.inset.screen)).max(Vec2::ZERO);
+    // A float placed by its top share has only the room below that top, so its default size is held to it as well.
+    let room = float.room_in(region, (screen.size() - Vec2::splat(2.0 * tokens.space.inset.screen)).max(Vec2::ZERO));
     let least = overlay.size_limits.min.min(room);
     let size = default.max(least).min(overlay.size_limits.max.unwrap_or(Vec2::INFINITY)).min(room);
     // The saved position is the layer's top left; the float's is where its corner sits.
-    let pos = placement.pos.map(Pos2::from).or_else(|| float.top_left(size)).unwrap_or_else(|| region.center() - size / 2.0);
+    let pos = placement.pos.map(Pos2::from).unwrap_or_else(|| float.top_left_in(region, size));
     let pos = overlay.drag_bounds.keep(Rect::from_min_size(pos, size), region, tokens).min;
     placement.pos = Some(pos.into());
     placement.size = Some(size.into());
@@ -172,7 +186,7 @@ pub(super) fn overlay_of(props: &ContainerProps) -> Option<&crate::contract::Ove
 pub(super) fn measure_layer(props: &ContainerProps, id: Id, ui: &Ui) -> areas::Layer {
     let area = sub(id, "area");
     match &props.mount {
-        Mount::Viewport { .. } if windows::mount_window(ui.ctx(), id) => ui.layer_id(),
+        Mount::Viewport { spec, .. } if windows::mount_window(ui.ctx(), id, spec.as_ref()) => ui.layer_id(),
         Mount::Layer(overlay) | Mount::Viewport { fallback: overlay, .. } => areas::layer_of(overlay.tier(ui.ctx()), area),
         Mount::FullWindow => areas::layer_of(crate::contract::Overlay::full_window(props.focus).tier(ui.ctx()), area),
         _ => ui.layer_id(),

@@ -1,7 +1,8 @@
 //! The item step's row work beyond selection by row: rows with focusable children (17.5), cell selection with a
 //! lead column (17.7) and auto-height rows measured into `LayoutMemory` (17.3, I1).
 
-use super::{ItemsHooks, key_hash};
+use super::ItemsHooks;
+use super::lead::PickBy;
 use crate::contract::{Collection, Cx, Internal, Meta, SelectMode, Sizing};
 use crate::runtime::egui::memory as store;
 use crate::runtime::memory::sub;
@@ -38,9 +39,9 @@ pub(in crate::contract) fn cell_flags(ctx: &Context, item: Id, column: u64) -> F
     flags.iter().find(|(at, _)| *at == column).map_or(Flags::empty(), |(_, flags)| *flags)
 }
 
-/// The id a row's measured height is kept under.
-pub(super) fn measured_id<K: std::hash::Hash>(collection: Id, key: &K) -> Id {
-    sub(collection, ("row_size", key_hash(key)))
+/// The id a row's measured height is kept under, `item` being the row's `members::item_hash`.
+pub(super) fn measured_id(collection: Id, item: u64) -> Id {
+    sub(collection, ("row_size", item))
 }
 
 /// Runs `f` with a reader of the heights the auto rows of the collection `collection` had in the last pass that built
@@ -56,9 +57,10 @@ pub(super) fn measured_this_pass<R>(ctx: &Context, collection: Id, f: impl FnOnc
     lazy::reading(ctx, collection, |read| f(&|id| read(id).and_then(|(size, now)| now.then_some(size))))
 }
 
-/// The id an auto-width item's measured widths (ideal, then minimum) are kept under.
-pub(super) fn measured_width_id<K: std::hash::Hash>(collection: Id, key: &K) -> Id {
-    sub(collection, ("item_width", key_hash(key)))
+/// The id an auto-width item's measured widths (ideal, then minimum) are kept under, `item` being the item's
+/// `members::item_hash`.
+pub(super) fn measured_width_id(collection: Id, item: u64) -> Id {
+    sub(collection, ("item_width", item))
 }
 
 /// Runs `f` with a reader of the `(ideal, min)` widths the auto-width items of the collection `collection` had in the
@@ -132,7 +134,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         if self.source.has_children(at) && !self.source.open(at) {
             return false;
         }
-        let item = sub(cx.core.id, ("key", key_hash(&self.source.key(at))));
+        let item = super::members::item_id(&cx.core.ctx, cx.core.id, &self.source.key(at));
         let group = row_group(item);
         focus::row_has_stops(&cx.core.ctx, group) && focus::enter_row(&cx.core.ctx, group)
     }
@@ -171,7 +173,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
 
     /// A pick of the rows `from` to `to` in a model of cells: one range of whole rows (the rows' cells in every column
     /// of the layout), active and anchored at its first cell.
-    pub(super) fn select_rows(&mut self, comp: &C, from: usize, to: usize) {
+    pub(super) fn select_rows(&mut self, comp: &C, from: usize, to: usize, by: PickBy) {
         let Some(mut cells) = self.selection.cells().cloned() else { return };
         // The space borrows the source the hooks own: it ends before the change takes the hooks mutably.
         let picked = {
@@ -180,7 +182,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             cells.select_range(range, &space)
         };
         if picked {
-            self.change(cells.change());
+            self.change_by(cells.change(), by);
         }
     }
 
@@ -215,7 +217,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             self.lead.column = column;
             if !mods.lead {
                 let anchor = if mods.extend { self.anchor_at(row) } else { row };
-                self.change(SelectionChange::Set(self.range(anchor, row)));
+                self.change_by(SelectionChange::Set(self.range(anchor, row)), PickBy::Keys);
             }
             return row;
         };
@@ -251,7 +253,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
         self.lead.column = across;
         if let Some(change) = change {
-            self.change(change);
+            self.change_by(change, PickBy::Keys);
         }
         reveal
     }
@@ -259,15 +261,17 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// A press on row `at` at `column`: the lead cell goes there and the selection follows the modifiers. A press
     /// selects the cell, Shift extends from the anchor cell, and Cmd/Ctrl adds a range at an unselected cell or
     /// takes a selected one out.
-    pub(super) fn cell_press(&mut self, comp: &C, layout: &C::ItemLayout, at: usize, column: usize, extend: bool, toggle: bool) {
+    pub(super) fn cell_press(&mut self, comp: &C, layout: &C::ItemLayout, at: usize, column: usize, mods: craft_keymap::Mods) {
+        let (extend, toggle) = (mods.shift, mods.cmd);
+        let by = PickBy::Pointer(mods);
         self.lead.column = column;
         let key = self.source.key(at);
         let Some(mut cells) = self.selection.cells().cloned() else {
             if toggle {
-                self.change(SelectionChange::Toggle(key));
+                self.change_by(SelectionChange::Toggle(key), by);
             } else {
                 let anchor = if extend { self.anchor_at(self.lead.at) } else { at };
-                self.change(SelectionChange::Set(self.range(anchor, at)));
+                self.change_by(SelectionChange::Set(self.range(anchor, at)), by);
             }
             return;
         };
@@ -282,7 +286,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
         });
         if changed {
-            self.change(cells.change());
+            self.change_by(cells.change(), by);
         }
     }
 
