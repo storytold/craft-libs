@@ -1275,6 +1275,20 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     type Style = NumberStyle;
     type Output = NumberOutput<V>;
 
+    /// The readout holds no text, so it keeps none of a text part's keys: no caret takes Left and Right (a roving row
+    /// around it moves on them, as on its other members) and no edit command (Ctrl+Z goes on to the app). Up, Down and
+    /// the Page keys still step it.
+    fn keys(&self) -> crate::runtime::focus::KeyUse {
+        use crate::runtime::focus::{ActivateKeys, KeyUse};
+        match self.face {
+            NumberFace::Readout => KeyUse::of(crate::contract::Input::Pointer)
+                .with_activate(ActivateKeys::Neither)
+                .with_moves()
+                .with_value(self.presets.is_none() && self.popup_slider.is_none()),
+            NumberFace::Plain | NumberFace::SplitFraction => Self::KEYS,
+        }
+    }
+
     fn style(cx: &StyleCx<'_>, key: NumberFieldStyleKey<V>) -> NumberStyle {
         let field = FieldStyle::at(cx).look(cx, key.field_look);
         let mut surface = field.surface.clone();

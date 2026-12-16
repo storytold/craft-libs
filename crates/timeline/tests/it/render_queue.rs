@@ -241,6 +241,51 @@ fn the_strip_variant_shows_results_and_reports_each_rows_actions() {
     assert!(rect.center().x > body.center().x && rect.center().y > body.center().y, "at its end-bottom corner: {rect:?}");
 }
 
+/// The job strip (L-220, K50) reads as production's: a running job's name with its state on one line and its Cancel on
+/// the bar's line under them; a failed job is titled "‹name› failed" over its reason, which is no longer "Failed: …";
+/// and the strip is a toast card wide (`size.card.width`), so an app that sets the card wider widens the strip.
+#[trial]
+fn the_strip_puts_cancel_beside_the_bar_titles_a_failure_and_is_a_card_wide() {
+    use craft_theme::{AppSizes, SizeValue};
+    use craft_ui::runtime::env::RootEnv;
+    use std::sync::Arc;
+    let keyed = |id: u64, status: RenderStatus, key: &str| item(id, status).automation_key(key);
+    let (fixture, _) = fixture(
+        vec![keyed(1, RenderStatus::working(Some(0.4), "Rendering 40%"), "jobs.1"), keyed(4, RenderStatus::failed("disk full", None), "jobs.done.4")],
+        RenderQueueStyle::Strip,
+        RenderQueueLook::Standard,
+    );
+    let text = |run: &str| fixture.texts().iter().find(|painted| painted.text == run).map(|painted| painted.rect);
+    let name = text("Job 1").expect("the running job's name is painted");
+    let state = text("Rendering 40%").expect("the running job's state is painted");
+    assert!(state.y_range().contains(name.center().y), "the state stands on the name's line: {state:?} by {name:?}");
+    let cancel = target(&fixture, "jobs.1.cancel").rect;
+    assert!(cancel.top() >= name.bottom() - 0.5, "Cancel stands on the bar's line under the name: {cancel:?} under {name:?}");
+    let title = text("Job 4 failed").expect("the failed job is titled as failed");
+    let reason = text("disk full").expect("the reason is painted");
+    assert!(reason.top() >= title.bottom() - 0.5, "the reason stands under the title: {reason:?} under {title:?}");
+    assert!(fixture.texts().iter().all(|painted| !painted.text.starts_with("Failed:")), "no \"Failed:\" reason line");
+
+    let width = |card: Option<f32>| {
+        let body = Rect::from_min_max(pos2(0.0, 0.0), pos2(1100.0, 700.0));
+        let shown = vec![keyed(1, RenderStatus::working(Some(0.4), "Rendering 40%"), "jobs.1")];
+        let mut cornered = Fixture::new(move |ui| {
+            let _ = RenderQueueList::new("Queue", &shown, Bind::kept()).style(RenderQueueStyle::Strip).corner(body).show(ui);
+        });
+        let mut root = RootEnv::default();
+        if let Some(card) = card {
+            let mut sizes = AppSizes::default();
+            sizes.all.insert("size.card.width".to_owned(), SizeValue::Number(card));
+            root.sizes = Arc::new(sizes);
+        }
+        cornered.root(root).room(vec2(1200.0, 800.0)).settle();
+        target(&cornered, "jobs.1").rect.width()
+    };
+    let built_in = width(None);
+    let wider = width(Some(built_in * 1.5));
+    assert!(wider > built_in + 1.0, "a wider card widens the strip: {wider} against {built_in}");
+}
+
 /// In the stacked look each queue item is a card lifted off the column, the first item too, where rows that only
 /// alternate their fill leave the first one bare.
 #[trial]

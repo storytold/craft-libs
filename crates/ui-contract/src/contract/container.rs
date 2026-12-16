@@ -287,6 +287,8 @@ pub enum LeastWidth {
     Line,
     /// `size.popover_max`: the most width of a popover that names it, its content eliding or wrapping to it.
     Popover,
+    /// `size.card.width`: a card that stands over the content at a corner, as wide as a toast (a job strip).
+    Card,
     /// A width the app names in points, whatever the size set: a dialog an app keeps at the width its old interface
     /// gave it (FilmCraft's clip dialogs, 360 points across).
     Points(u16),
@@ -316,6 +318,7 @@ impl LeastWidth {
             LeastWidth::Palette => tokens.size.palette.width,
             LeastWidth::Line => tokens.size.dialog.wrap,
             LeastWidth::Popover => tokens.size.popover_max,
+            LeastWidth::Card => tokens.size.card.width,
             LeastWidth::Points(points) => f32::from(points),
         }
     }

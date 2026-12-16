@@ -62,6 +62,37 @@ fn every_track_has_a_row_inside_the_overview() {
     );
 }
 
+/// The overview is `size.bar.overview` high, not a share of the control height: an app that sets the token taller
+/// (FilmCraft keeps its own height so) gets a taller overview, and the built-in strip is lower than a push button.
+#[trial]
+fn the_overview_is_as_high_as_its_token() {
+    use craft_theme::{AppSizes, SizeValue};
+    use craft_ui::buttons::Button;
+    use craft_ui::runtime::env::RootEnv;
+    use std::sync::Arc;
+    let heights = |token: Option<f32>| {
+        let mut fixture = Fixture::new(move |ui| {
+            let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+            let runs = overview_runs(&[], seconds(40.0), ui.available_width());
+            TimelineOverview::new("Overview", &runs, Bind::bound(&mut view), seconds(20.0)).show(ui);
+            Button::new("Play").show(ui);
+        });
+        let mut root = RootEnv::default();
+        if let Some(token) = token {
+            let mut sizes = AppSizes::default();
+            sizes.all.insert("size.bar.overview".to_owned(), SizeValue::Number(token));
+            root.sizes = Arc::new(sizes);
+        }
+        fixture.root(root).room(vec2(ROOM.x, ROOM.y * 4.0)).settle();
+        let button = fixture.by_label("Play").expect("the button").rect.height();
+        (overview_rect(&fixture).height(), button)
+    };
+    let (built_in, button) = heights(None);
+    assert!(built_in < button, "the built-in overview strip ({built_in}) is lower than a push button ({button})");
+    let (taller, _) = heights(Some(built_in * 2.0));
+    assert!(taller > built_in + 1.0, "an app's taller size.bar.overview raises the strip: {taller} against {built_in}");
+}
+
 /// A timeline with more tracks than the overview has point-tall rows for paints the tracks that fit, each run at least a
 /// point tall, and none for the rest (a large project's overview painted thousands of sub-point runs).
 #[trial]

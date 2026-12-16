@@ -210,6 +210,8 @@ pub struct BarSizes {
     pub options_narrow: f32,
     /// A dock column's bar, with its collapse chevron: a small control's height in the built-in sets.
     pub column: f32,
+    /// A timeline's overview strip: the whole timeline in miniature, with the shown window on it.
+    pub overview: f32,
 }
 
 /// Fixed sizes of controls and chrome.
@@ -274,6 +276,15 @@ pub struct SizeTokens {
     pub page: PageSizes,
     /// The small labels a canvas draws on its marks: a smart guide's distance.
     pub tag: TagSizes,
+    /// The cards that stand over the content at a corner: toasts and a job strip.
+    pub card: CardSizes,
+}
+
+/// The cards that stand over the content at a corner (a toast stack, a job strip), one width for all of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CardSizes {
+    /// The width of a card, padding included, where the room allows.
+    pub width: f32,
 }
 
 /// The small labels a canvas draws on its marks (a smart guide's distance), constant on screen at every zoom.

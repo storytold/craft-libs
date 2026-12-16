@@ -106,6 +106,28 @@ fn fixed_marker(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     shown
 }
 
+/// No clip of the story's lane has a line of its own.
+fn no_clip_line<'a>(_: crate::ClipId) -> Option<crate::ValueLineInfo<'a>> {
+    None
+}
+
+/// [`MarkerRow::OverLane`](super::MarkerRow::OverLane): a music editor's signature flags over its tempo lane, one row
+/// with the lane's line; the strip is shown at the lane's rect after the lane.
+#[story(MarkerStrip<'static>, covers = [], title = "Over a value lane")]
+fn over_a_value_lane(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let at = |id, start, name: &str| Marker { id: MarkerId(id), start: seconds(start), name: name.into(), ..point() };
+    let markers = [at(1, 0.0, "4/4"), at(2, 8.0, "3/4")];
+    let trace = [(Tick::ZERO, 0.3), (seconds(6.0), 0.3), (seconds(10.0), 0.7), (seconds(16.0), 0.7)];
+    let mut view = *data.value("view", start_view());
+    let shown = in_view(ui, &mut view, |ui| {
+        let line = crate::ValueLineInfo::new(&trace, &[], "tempo.line").name("Tempo").trace(&trace).ink(crate::LineInk::Accent);
+        let lane = crate::ui::ClipLane::new(&[]).track(crate::TrackId(0)).tool(None).lines(&no_clip_line, Some(line)).show(ui);
+        MarkerStrip::new("Time signatures", &markers).gestures(MarkerGestures::Point).row(super::MarkerRow::OverLane).show_at(ui, lane.response.rect)
+    });
+    *data.value("view", start_view()) = view;
+    shown
+}
+
 /// The strip under [`MarkerNames::Tooltip`]: flags only, each name in its flag's tooltip.
 #[story(MarkerStrip<'static>, covers = [], title = "Names in tooltips")]
 fn names_in_tooltips(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {

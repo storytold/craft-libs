@@ -72,6 +72,11 @@ pub(in crate::list) const fn lead_key(at: usize) -> (&'static str, usize) {
     ("lead", at)
 }
 
+/// The key of the hosted component at the end of the progress bar's line (`ListRow::progress_field`).
+pub(in crate::list) const fn progress_key() -> (&'static str, usize) {
+    ("progress", 0)
+}
+
 /// The key of the hosted label field.
 pub(in crate::list) const fn label_key() -> (&'static str, usize) {
     ("label", 0)
