@@ -81,3 +81,39 @@ fn a_blank_derived_number_shows_no_parentheses() {
     fixture.type_text("12").key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(value.get(), Some(12.0), "a number typed over the blank is the field's value");
 }
+
+/// A derived field given a word reads that word in parentheses at rest, with no number and no unit, and that text is
+/// its accessible value; focusing it still shows the plain number to edit, and a typed number is the field's value.
+/// Guards the word against falling back to the parenthesised number ("(87.6 pt)").
+#[trial]
+fn a_derived_word_reads_in_parentheses_and_edits_from_the_plain_number() {
+    let value = Rc::new(Cell::new(Some(COMPUTED)));
+    let id = Rc::new(Cell::new(egui::Id::NULL));
+    let (shown, seen) = (value.clone(), id.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = shown.get();
+        let out = NumberField::new("Leading", Bind::bound(&mut current))
+            .id_salt("leading")
+            .unit_kind(UnitKind::Points)
+            .derived(true)
+            .derived_word("Auto")
+            .show(ui);
+        seen.set(out.response.id);
+        shown.set(current);
+    });
+    fixture.settle();
+    assert_eq!(fixture.tree().value(id.get()), Some("(Auto)"), "an idle derived field reads out its word in parentheses");
+    assert!(fixture.texts().iter().any(|text| text.text == "(Auto)"), "the word is painted in parentheses");
+    assert!(
+        !fixture.texts().iter().any(|text| text.text.contains("87") || text.text.contains("pt")),
+        "neither the number nor the unit is painted at rest: {:?}",
+        fixture.texts().iter().map(|text| text.text.clone()).collect::<Vec<_>>()
+    );
+
+    let field = fixture.by_label("Leading").expect("the Leading number field");
+    fixture.click(&field).settle();
+    assert_eq!(fixture.tree().value(id.get()), Some("87.6"), "an edit starts from the plain number");
+
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("12").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(12.0), "the committed number is the field's value");
+}

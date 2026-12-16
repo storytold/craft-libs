@@ -783,7 +783,15 @@ impl Fixture {
         self.release_at(from + by)
     }
 
-    /// A key press and release with `modifiers` and the ones [`Fixture::hold`] keeps, as a keyboard reports them:
+    /// Presses and releases a shortcut using the fixture's active platform, including any OS set by [`Fixture::os`].
+    pub fn chord(&mut self, chord: craft_keymap::Chord) -> &mut Self {
+        let (key, modifiers) = chord.to_egui_input(craft_keymap::egui::platform(self.ctx()));
+        self.key(key, modifiers)
+    }
+
+    /// A raw egui key press and release. Use [`Fixture::chord`] for a platform-aware shortcut.
+    ///
+    /// The event carries `modifiers` and the ones [`Fixture::hold`] keeps, as a keyboard reports them:
     /// the modifiers `modifiers` adds go down in the press's frame, the key comes up in the next, and a last frame
     /// returns to the held ones when `modifiers` added any.
     pub fn key(&mut self, key: Key, modifiers: Modifiers) -> &mut Self {
