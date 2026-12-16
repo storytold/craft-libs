@@ -278,7 +278,8 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
     }
 
     /// The type role the text is set in, and that [`width_chars`](Self::width_chars) counts characters in: the body
-    /// role unless set. A [`mono`](Self::mono) field keeps the monospace face.
+    /// role unless set. A [`mono`](Self::mono) field keeps the monospace face; a [`compact`](Self::compact) monospace
+    /// field draws it at this role's size, not the monospace role's, and counts `width_chars` at that size.
     #[must_use]
     pub fn role(mut self, role: TypeRole) -> Self {
         self.options.role = role;
@@ -331,10 +332,9 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
     /// [`mono`](Self::mono) field), as CSS's `ch` unit, plus the field's padding. On a [`compact`](Self::compact) field
     /// the characters are counted at the size drawn, the padding is the tight one, a pixel of slack covers rounding and
     /// the adornments' room comes on top, within the room offered; such a field has no `size.length.short` floor, so it
-    /// can be narrower than a standard one. The width
-    /// follows the text size and the face, as the field length does. It is the width the field asks for, not a fixed
-    /// one: a row that lacks room still narrows it, and a field sized `Sizing::Content` or `Sizing::FillWidth` takes
-    /// its own width as before. `0` keeps the field length.
+    /// can be narrower than a standard one. The width follows the text size and the face, as the field length does. It
+    /// is the width the field asks for, not a fixed one: a row that lacks room still narrows it, and a field sized
+    /// `Sizing::Content` or `Sizing::FillWidth` takes its own width as before. `0` keeps the field length.
     #[must_use]
     pub fn width_chars(mut self, chars: u16) -> Self {
         self.width_chars = (chars > 0).then_some(chars);
