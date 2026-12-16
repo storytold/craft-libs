@@ -184,7 +184,7 @@ pub(crate) fn is_app_type(mime: &str) -> bool {
 /// The name an app type goes under where the platform's name comes from `name`: the registered format's, else the
 /// MIME type itself.
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32"), any(windows, target_os = "macos", test)))]
-pub(crate) fn app_type_name<'a>(mime: &'a str, name: impl Fn(&ClipFormat) -> &'static str) -> &'a str {
+pub(crate) fn app_type_name(mime: &str, name: impl Fn(&ClipFormat) -> &'static str) -> &str {
     ClipFormat::named(mime).map_or(mime, |format| name(format))
 }
 
