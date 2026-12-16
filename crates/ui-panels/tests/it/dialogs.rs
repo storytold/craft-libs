@@ -2725,7 +2725,6 @@ fn a_dialog_opened_by_a_command_holds_the_window_from_the_pass_it_opens_in() {
     fixture.click(&field).settle();
     open.set(true);
     let fired_in_opening = undo_fired(&mut fixture);
-    eprintln!("DIAG opening_pass_shortcut: undo fired {fired_in_opening}");
     assert!(!fired_in_opening, "a shortcut in the dialog's opening pass runs no command behind it");
     close_alert(&mut fixture);
 }
@@ -2861,7 +2860,6 @@ fn escape_closes_a_popover_over_a_modeless_dialog_before_the_dialog() {
     fixture.key(egui::Key::Enter, Modifiers::NONE).idle(4);
     assert!(popover.get() && fixture.by_label("By date").is_some(), "Enter on the opener shows the popover");
     fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
-    eprintln!("DIAG escape_popover: popover {} dialog {} focused {:?} sort {:?}", popover.get(), open.get(), fixture.tree().focused_key(), sort.node);
     assert!(!popover.get(), "the first Escape closes the popover");
     assert!(open.get(), "the first Escape leaves the dialog open");
     fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
@@ -2969,12 +2967,6 @@ fn focus_return_skips_a_parent_dialog_that_closed_under_its_question() {
     assert!(!host.borrow().is_open::<Parent>(), "the parent dialog closed under the question");
     fixture.key(egui::Key::Enter, Modifiers::NONE).settle();
     assert!(host.borrow_mut().take::<HostedAlert>().is_some(), "Enter answers the question");
-    eprintln!(
-        "DIAG focus_return_skips: focused {:?} name {:?} opener {:?}",
-        fixture.tree().focused_key(),
-        fixture.tree().name_of(fixture.tree().focused_key()),
-        opener.node
-    );
     assert_ne!(fixture.tree().focused_key(), ask_button.node, "the focus does not go back to the closed dialog's control");
     assert_eq!(fixture.tree().focused_key(), opener.node, "the focus goes back to the window's opener of the closed dialog");
 }

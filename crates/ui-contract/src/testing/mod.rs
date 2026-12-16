@@ -55,12 +55,6 @@ pub use crate::fonts::document::set_budget as document_face_budget;
 #[cfg(feature = "testing")]
 pub use crate::primitives::sensing::known_part_lookups;
 pub use crate::runtime::audit::{in_run as in_audit_run, set as audit_replays};
-
-/// Turns on or off the diagnostics of the marking of nodes behind a modal (`DIAG inert` lines on stderr), for a test
-/// that hunts why a node is or is not marked.
-pub fn diag_inert(on: bool) {
-    crate::runtime::egui::access::DIAG_INERT.store(on, std::sync::atomic::Ordering::Relaxed);
-}
 #[cfg(feature = "testing")]
 pub use crate::runtime::egui::repaint::{HeldWakes as HeldJobWakes, hold_wakes as hold_job_wakes};
 #[cfg(feature = "testing")]

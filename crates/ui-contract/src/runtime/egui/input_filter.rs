@@ -127,7 +127,6 @@ fn take_recorded_presses(ctx: &Context, input: &mut egui::RawInput) {
                 let mut keys = held.clone();
                 keys.sort();
                 let click = RecordedClick { button: button_of(button), mods: Mods::from_egui(&modifiers, platform), held: keys, passed_on: false };
-                eprintln!("DIAG record_clicks: took {click:?} in viewport {viewport:?}");
                 if plain_passes && click.button == Button::Primary && click.mods.is_none() && click.held.is_empty() {
                     taken.push(RecordedClick { passed_on: true, ..click });
                     continue;
