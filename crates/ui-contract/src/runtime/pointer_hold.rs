@@ -96,7 +96,9 @@ struct Held {
     seen: Pos2,
     /// Where the passes see the pointer: the anchor plus every move since, as far as it goes.
     at: Pos2,
-    /// A put-back is on its way: the system pointer move that brings it back is no motion.
+    /// A put-back is on its way: the system pointer move that brings it back is no motion. It ends with that move, or
+    /// with the first frame after it that reports moves, so a put-back the system refused or placed short of the
+    /// press point does not stop the later ones.
     putting_back: bool,
     /// The press let go: the next frame shows the pointer back at the anchor and drops the hold.
     let_go: bool,
@@ -176,10 +178,16 @@ impl Holds {
             self.held = None;
             return;
         }
+        let waiting = held.putting_back;
+        let mut moved = false;
         for event in std::mem::take(events) {
             match event {
                 Event::PointerMoved(to) => {
-                    let put_back = held.putting_back && to.distance(held.anchor) <= PUT_BACK_REACH;
+                    moved = true;
+                    // The put-back arrives at the press point, rounded or clamped short of it: nearer the press point
+                    // than where the pointer was. A move further off is the hand's, reported before the put-back.
+                    let near = to.distance(held.anchor);
+                    let put_back = held.putting_back && (near <= PUT_BACK_REACH || near < to.distance(held.seen));
                     held.putting_back &= !put_back;
                     if held.hold.puts_back() && !put_back {
                         held.at += to - held.seen;
@@ -201,6 +209,9 @@ impl Holds {
                 Event::PointerGone => {}
                 other => events.push(other),
             }
+        }
+        if waiting && moved {
+            held.putting_back = false;
         }
     }
 }

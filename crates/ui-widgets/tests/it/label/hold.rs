@@ -75,6 +75,8 @@ struct FakeSystem {
     placed: Vec<Pos2>,
     /// Where the pointer was when its lock ended.
     let_go_at: Option<Pos2>,
+    /// How far short of its target a `CursorPosition` places the pointer: a screen edge clamps it.
+    clamp: Vec2,
 }
 
 impl FakeSystem {
@@ -95,6 +97,7 @@ impl FakeSystem {
             trail: Vec::new(),
             placed: Vec::new(),
             let_go_at: None,
+            clamp: Vec2::ZERO,
         }
     }
 
@@ -111,6 +114,7 @@ impl FakeSystem {
                 ViewportCommand::CursorPosition(to) => {
                     // Wayland moves a locked pointer only by such a hint, which is why the hold sends it before the
                     // lock ends.
+                    let to = to + self.clamp;
                     self.pointer = to;
                     self.placed.push(to);
                     if self.platform == Platform::X11 {
@@ -175,7 +179,13 @@ impl Scrubbed {
 /// A scrub of a holding dial's label on `platform` in a window of `window`: hover, press, `steps` moves of `STEP`,
 /// release, and one frame after it. With `rerun`, every move after the second runs a second pass in its frame.
 fn scrub(platform: Platform, window: Vec2, steps: u16, rerun: bool) -> Scrubbed {
+    scrub_clamped(platform, window, steps, rerun, Vec2::ZERO)
+}
+
+/// [`scrub`] on a system whose put-backs land `clamp` off their target.
+fn scrub_clamped(platform: Platform, window: Vec2, steps: u16, rerun: bool, clamp: Vec2) -> Scrubbed {
     let mut system = FakeSystem::new(platform, window);
+    system.clamp = clamp;
     let side = SideLabel::new().scrub(true);
     let seen = RefCell::new(Seen::default());
     let again = Cell::new(false);
@@ -285,4 +295,17 @@ fn a_held_scrub_runs_past_the_window_edge() {
     assert!((run.released - carried(steps)).abs() < SAME, "the value follows the whole travel: {}", run.released);
     assert!(run.hidden.iter().all(|&hidden| hidden), "the pointer is hidden while the scrub runs: {:?}", run.hidden);
     assert!(run.end.distance(run.from) <= REACH, "the pointer ends where the press began: {:?} vs {:?}", run.end, run.from);
+}
+
+/// Guards the end of a put-back that lands short of the press point (a screen edge clamps it): the hold keeps putting
+/// the pointer back for the whole press, so it never runs off, and the short landing is no motion.
+#[trial]
+fn a_put_back_that_lands_short_still_lets_the_next_ones_go() {
+    let steps = 8;
+    let clamp = Vec2::new(4.0, 0.0);
+    let run = scrub_clamped(Platform::X11, WINDOW, steps, false, clamp);
+    assert!(run.placed.len() >= usize::from(steps) - 1, "the pointer is put back after every move: {:?}", run.placed);
+    assert!(run.farthest() <= STEP.length() + clamp.length() + REACH, "the system pointer stays within one move of the press point: {:?}", run.trail);
+    assert!(run.values.windows(2).all(|pair| pair[1] > pair[0]), "every move changes the value: {:?}", run.values);
+    assert!((run.released - carried(steps)).abs() < SAME, "the short landings add no motion: {}", run.released);
 }
