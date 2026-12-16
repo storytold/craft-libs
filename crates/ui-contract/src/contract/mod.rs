@@ -691,6 +691,12 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// Plain data: selection mode, reorder, rename, columns.
     fn items(&self) -> &CollectionProps;
 
+    /// Optional key for row measurements whose inputs can change while item identity stays fixed. A change clears
+    /// only this collection's retained row measurements before layout restores them.
+    fn row_measurement_key(&self, _cx: &StyleCx<'_>) -> Option<u64> {
+        None
+    }
+
     /// The selection binding; `None` keeps it in session memory.
     fn selection(&mut self) -> Option<BindMut<'_, Self::Selection>> {
         None

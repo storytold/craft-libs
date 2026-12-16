@@ -1742,6 +1742,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         self.room = room;
         self.indent_step = scx.control().icon;
         let room = Self::inner_room(comp, scx.tokens, room);
+        if comp.row_measurement_key(scx).is_some_and(|key| crate::runtime::lazy::invalidate_row_measurements(ui.ctx(), id, key)) {
+            // An opted-in collection's layout may carry restored row heights too; discard it before rebuilding.
+            self.layout = None;
+            self.previous = None;
+        }
         // Where the enclosing body does not give the width, the collection takes its width from its content, whether
         // it fills or fills the width, as a container does. Held in a content-sized column it measures so, and shows
         // across the width the column settles on.

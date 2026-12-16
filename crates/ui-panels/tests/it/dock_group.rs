@@ -154,6 +154,43 @@ fn a_fitted_tab_sets_the_height_of_the_groups_header() {
     }
 }
 
+#[trial]
+fn a_hidden_fitted_tab_does_not_keep_its_old_font_height() {
+    use craft_theme::{Size, TextSize};
+    use craft_ui::tabs::PanelTabSizing;
+    let width = Rc::new(Cell::new(420.0));
+    let shown_width = Rc::clone(&width);
+    let panels = vec![
+        PanelTitle::new(PanelKey::new(1), "Layers"),
+        PanelTitle::new(PanelKey::new(2), "Channels"),
+        PanelTitle::new(PanelKey::new(3), "History"),
+        PanelTitle::new(PanelKey::new(4), "Navigator"),
+    ];
+    let mut fixture = Fixture::new(move |ui| {
+        let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key);
+        group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(shown_width.get(), 220.0)), |ui, _| {
+            Button::new("Body button").show(ui);
+        });
+    });
+    fixture.density(Size::Compact).text_size(TextSize::Large).root_value(PanelTabSizing::FitLabel).settle();
+    assert!(fixture.by_label("More tabs").is_none(), "the wide strip measures every panel tab");
+    let Some(large_tab) = fixture.by_label("Layers") else { panic!("the selected tab shows") };
+    let large_tab_height = large_tab.rect.height();
+    width.set(120.0);
+    fixture.frame(Vec::new()).settle();
+    assert!(fixture.by_label("More tabs").is_some(), "the narrow strip hides a tab in its overflow menu");
+    fixture.text_size(TextSize::Small).settle();
+    let Some(tab) = fixture.by_label("Layers") else { panic!("the selected tab remains visible") };
+    let Some(body) = fixture.by_label("Body button") else { panic!("the body shows") };
+    assert!(tab.rect.height() < large_tab_height, "the visible tab uses the smaller current text metrics: {:?} against {large_tab_height}", tab.rect);
+    assert!(
+        (body.rect.top() - tab.rect.bottom()).abs() <= 0.5,
+        "the hidden tab's restored height does not stretch the strip: tab {:?}, body {:?}",
+        tab.rect,
+        body.rect
+    );
+}
+
 // A titled group shows the shown panel's name as a heading with its count and a close button, not a tab strip: the
 // panel's name is not cut to a tab's width, and the close button closes the shown panel.
 #[trial]

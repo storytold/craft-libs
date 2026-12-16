@@ -38,7 +38,7 @@ use craft_behavior::{
 };
 use egui::{Id, Pos2, Rect, Response, Vec2};
 use std::cell::RefCell;
-use std::hash::Hash;
+use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, PoisonError};
 
 const OVERFLOW: PartKey = PartKey::new("overflow");
@@ -1296,6 +1296,26 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
 
     fn items(&self) -> &CollectionProps {
         &self.items
+    }
+
+    fn row_measurement_key(&self, cx: &StyleCx<'_>) -> Option<u64> {
+        if self.kind != TabKind::Panel {
+            return None;
+        }
+        let fonts = cx.frame_ctx().fonts_mut(|fonts| fonts.cache_revision_and_mark_used());
+        let mut key = std::collections::hash_map::DefaultHasher::new();
+        fonts.hash(&mut key);
+        cx.key.hash(&mut key);
+        self.kind.hash(&mut key);
+        self.panel_look.hash(&mut key);
+        self.large.hash(&mut key);
+        cx.env::<super::PanelTabSizing>().fits(cx.density()).hash(&mut key);
+        cx.density().hash(&mut key);
+        cx.tokens.size.control.md.to_bits().hash(&mut key);
+        cx.tokens.size.panel_header.to_bits().hash(&mut key);
+        cx.tokens.space.gap.item.to_bits().hash(&mut key);
+        cx.tokens.typography.get(crate::style::TypeRole::Body).line_height.to_bits().hash(&mut key);
+        Some(key.finish())
     }
 
     /// The strip asks for the largest tab's size, which `ideal_width` reads.
