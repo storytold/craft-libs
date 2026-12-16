@@ -1142,10 +1142,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// and over its bar. A line's band reaches past its ends, so a line stops that far short of the bar.
     fn in_sight(&self, cx: &Cx<'_, C>, (rect, _, rtl): (Rect, ScrollPos, bool), docked: bool, mark: DropMark) -> DropMark {
         let tokens = cx.core.env.shared_tokens();
+        // `rect` is on the screen already, as the marks are: a body transform moves the rows, not the collection's rect.
         let clear = self.clear_of_bar(rect, bar_look(&tokens, cx.core.env, docked).thickness, rtl);
-        let view = self.on_screen_rect(clear);
         // Rows narrower than the bar leave an empty view, never an inverted one, which `clamp` cannot take.
-        let view = Rect::from_min_max(view.min, view.max.max(view.min));
+        let view = Rect::from_min_max(clear.min, clear.max.max(clear.min));
         let mut line_view = view;
         if clear != rect {
             let reach = mark_half(&tokens, cx.core.ctx.pixels_per_point());
