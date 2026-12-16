@@ -795,6 +795,31 @@ impl Files for ScriptedFiles {
     }
 }
 
+#[cfg(test)]
+mod session_history_tests {
+    use super::*;
+
+    #[test]
+    fn scripted_history_uses_last_open_many_path_and_folder_then_ignores_cancel() {
+        let files = ScriptedFiles::answering([
+            Picked::Paths(vec![PathBuf::from("/first/a.png"), PathBuf::from("/last/b.png")]),
+            Picked::Paths(vec![PathBuf::from("/chosen-folder")]),
+            Picked::Cancelled,
+        ]);
+        let open_many = files.pick(PickRequest::new(PickKind::OpenMany, "images"));
+        let _ = files.take_answer(open_many);
+        assert_eq!(files.last_chosen_folder(), Some(PathBuf::from("/last")));
+
+        let folder = files.pick(PickRequest::new(PickKind::Folder, "folder"));
+        let _ = files.take_answer(folder);
+        assert_eq!(files.last_chosen_folder(), Some(PathBuf::from("/chosen-folder")));
+
+        let cancelled = files.pick(PickRequest::new(PickKind::Open, "cancel"));
+        let _ = files.take_answer(cancelled);
+        assert_eq!(files.last_chosen_folder(), Some(PathBuf::from("/chosen-folder")));
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn with_path(e: std::io::Error, path: &Path) -> FileError {
     match FileError::from(e) {
