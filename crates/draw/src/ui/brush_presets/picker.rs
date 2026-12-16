@@ -7,8 +7,8 @@ use std::hash::Hash;
 use craft_behavior::{Codec as _, EditEvent, EditEvents, IconId, Mixed, NumberCodec, Selection, Value};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
-    Bind, BodyCx, EditResponse, MemoProps, MemoView, Outbox, Outcome, Props as _, Remember as _, SaveKey, Show as _, ShowContainer as _, TooltipSpec,
-    Trigger, clicked,
+    Bind, BodyCx, EditResponse, MemoKey, MemoProps, MemoView, Outbox, Outcome, Props as _, Remember as _, SaveKey, Show as _, ShowContainer as _,
+    TooltipSpec, Trigger, clicked,
 };
 use craft_ui::display::Divider;
 use craft_ui::form::SliderField;
@@ -23,6 +23,7 @@ use craft_ui::runtime::env::{Env, Label, UnitKind};
 use craft_ui::runtime::keys;
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::text::RangeAlert;
+use craft_ui::value_drag::SliderScale;
 use egui::{Pos2, Response, Ui};
 
 use super::panel::{BRUSH_THUMBS, picks_of};
@@ -319,7 +320,8 @@ impl Opened {
 /// a popover over [`PresetPicker`].
 ///
 /// - **Head.** While [`BrushPickerValues::tip`] is set, [`TipEllipse`] (angle and roundness) at the start; beside it
-///   [`BrushSizeField`] (Size, 1 to [`max_diameter`](Self::max_diameter), log slider) and, while
+///   [`BrushSizeField`] (Size, 1 to [`max_diameter`](Self::max_diameter), a log slider unless
+///   [`size_scale`](Self::size_scale) sets the track) and, while
 ///   [`BrushPickerValues::hardness`] is set, a Hardness slider field (0 to 100 %); then a divider. They edit the
 ///   brush live and report [`BrushPresetPickerOutput::tip`], [`diameter`](BrushPresetPickerOutput::diameter) and
 ///   [`hardness`](BrushPresetPickerOutput::hardness).
@@ -357,6 +359,9 @@ pub struct BrushPresetPicker<'a, K: Value + Eq + Hash + MemoProps> {
     /// The largest diameter the app's engine paints; 5000 until set.
     #[prop(quantity = "pixels")]
     max_diameter: f64,
+    /// How the head's Size slider spreads the sizes ([`BrushSizeField::scale`]); a log track without it.
+    #[prop]
+    size_scale: Option<SliderScale>,
     /// Shows Import Brushes… in the gear menu.
     #[prop(flag)]
     import: bool,
@@ -411,6 +416,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
             state,
             values,
             max_diameter: DEFAULT_MAX_DIAMETER,
+            size_scale: None,
             import: false,
             gear_rows: None,
             resizable: None,
@@ -440,6 +446,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
             mut state,
             values,
             max_diameter,
+            size_scale,
             import,
             gear_rows,
             resizable,
@@ -476,7 +483,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
             let browser_id = ui.scope_id().with("browser");
             let head = |ui: &mut Ui, _: &mut BodyCx<'_>| {
                 let mut sent = Vec::new();
-                let props = HeadProps { values, max_diameter, sent: Outbox::new(&mut sent) };
+                let props = HeadProps { values, max_diameter, size_scale: size_scale.map(HeadScale), sent: Outbox::new(&mut sent) };
                 let _ = MemoView::new("head", props, head_view).show(ui);
                 for edits in sent {
                     (diameter, hardness, tip, out_of_range) = (edits.diameter, edits.hardness, edits.tip, edits.out_of_range);
@@ -630,12 +637,42 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
     }
 }
 
-/// Every input of the picker's head: the brush values it shows and the largest diameter, and an outbox for its edits.
+/// Every input of the picker's head: the brush values it shows, the largest diameter and the Size track, and an
+/// outbox for its edits.
 #[derive(MemoProps)]
 struct HeadProps<'a> {
     values: BrushPickerValues,
     max_diameter: f64,
+    size_scale: Option<HeadScale>,
     sent: Outbox<'a, HeadEdits>,
+}
+
+/// The Size track as a head prop: the key follows the variant and what it holds, a custom curve by its functions'
+/// addresses, as [`SliderScale`]'s own equality compares them.
+#[derive(Clone, Copy)]
+struct HeadScale(SliderScale);
+
+impl MemoProps for HeadScale {
+    fn key(&self, key: &mut MemoKey) {
+        match self.0 {
+            SliderScale::Linear => key.write_u32(0),
+            SliderScale::Log => key.write_u32(1),
+            SliderScale::Power(k) => {
+                key.write_u32(2);
+                k.key(key);
+            }
+            SliderScale::Table(table) => {
+                key.write_u32(3);
+                table.key(key);
+            }
+            SliderScale::Custom { position, value_at, .. } => {
+                key.write_u32(4);
+                (position as usize, value_at as usize).key(key);
+            }
+            // A track this head does not know how to key: run the head every pass rather than miss a change.
+            _ => key.changes_every_pass(),
+        }
+    }
 }
 
 /// What a run of the head reports: the Size, Hardness and angle widget edits, and a value typed out of range.
@@ -650,14 +687,18 @@ struct HeadEdits {
 /// alone and the presets below replay.
 fn head_view(props: &mut HeadProps<'_>, ui: &mut Ui) {
     let words = Env::of(ui).words::<BrushPresetWords>();
-    let (values, max_diameter) = (props.values, props.max_diameter);
+    let (values, max_diameter, size_scale) = (props.values, props.max_diameter, props.size_scale);
     let mut edits = HeadEdits { diameter: EditEvents::new(), hardness: EditEvents::new(), tip: EditEvents::new(), out_of_range: None };
     Row::new().show(ui, |ui, _| {
         if let Some(angle) = values.tip {
             edits.tip = TipEllipse::new(words.tip.clone(), Bind::given(angle)).show(ui).events;
         }
         Stack::new().show(ui, |ui, _| {
-            let size = BrushSizeField::new(words.size.clone(), Bind::given(values.diameter), max_diameter).show(ui);
+            let mut size = BrushSizeField::new(words.size.clone(), Bind::given(values.diameter), max_diameter);
+            if let Some(HeadScale(scale)) = size_scale {
+                size = size.scale(scale);
+            }
+            let size = size.show(ui);
             edits.diameter = size.edit.events;
             edits.out_of_range = size.out_of_range;
             if let Some(value) = values.hardness {
