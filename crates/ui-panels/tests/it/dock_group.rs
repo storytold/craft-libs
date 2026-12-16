@@ -125,7 +125,10 @@ fn a_fitted_tab_sets_the_height_of_the_groups_header() {
     use craft_ui::tabs::{PanelTabLook, PanelTabSizing};
     let start = |look: PanelTabLook, fit: bool, text: TextSize| {
         let panels = vec![PanelTitle::new(PanelKey::new(1), "Layers"), PanelTitle::new(PanelKey::new(2), "Channels")];
+        let floor = Rc::new(Cell::new(0.0));
+        let measured_floor = Rc::clone(&floor);
         let mut fixture = Fixture::new(move |ui| {
+            measured_floor.set(craft_ui::runtime::env::Env::of(ui).tokens.size.control.md);
             let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).tab_look(look);
             let _ = group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(300.0, 240.0)), |ui, _| {
                 Button::new("Body button").show(ui);
@@ -138,18 +141,19 @@ fn a_fitted_tab_sets_the_height_of_the_groups_header() {
         fixture.settle();
         let Some(tab) = fixture.by_label("Layers") else { panic!("the tab shows") };
         let Some(body) = fixture.by_label("Body button") else { panic!("the body shows") };
-        (tab.rect, body.rect.top() - 10.0, craft_ui::docking::DockSizes::of(fixture.ctx()).strip)
+        (tab.rect, body.rect.top() - 10.0, craft_ui::docking::DockSizes::of(fixture.ctx()).strip, floor.get())
     };
     for look in [PanelTabLook::Plain, PanelTabLook::Underline, PanelTabLook::Pill, PanelTabLook::Block] {
-        let (fixed_tab, fixed_body, fixed_strip) = start(look, false, TextSize::Small);
-        let (tab, body, strip) = start(look, true, TextSize::Small);
+        let (fixed_tab, fixed_body, fixed_strip, _) = start(look, false, TextSize::Small);
+        let (tab, body, strip, floor) = start(look, true, TextSize::Small);
+        assert!(tab.height() >= floor - 0.5, "{look:?}: the fitted tab keeps the control target: {tab:?} against {floor}");
         assert!((fixed_strip - fixed_body).abs() <= 0.5, "{look:?}: the dock's strip height is the header's: {fixed_strip} against {fixed_body}");
         assert!((strip - body).abs() <= 0.5, "{look:?}: the dock lays out by the fitted header: {strip} against {body}");
         assert!(tab.height() < fixed_tab.height(), "{look:?}: the fitted tab is lower: {tab:?} against {fixed_tab:?}");
         assert!(body < fixed_body, "{look:?}: the body starts higher under the fitted tab: {body} against {fixed_body}");
         let band = body - (tab.bottom() - 10.0);
         assert!((-0.5..=0.5).contains(&band), "{look:?}: the header neither overlaps the fitted tab nor leaves an empty band: {band}");
-        let (large_tab, large_body, large_strip) = start(look, true, TextSize::Large);
+        let (large_tab, large_body, large_strip, _) = start(look, true, TextSize::Large);
         assert!(large_tab.height() > tab.height() && large_body > body && large_strip > strip, "{look:?}: larger text gives the header more room");
     }
 }

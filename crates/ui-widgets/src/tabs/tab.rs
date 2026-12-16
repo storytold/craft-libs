@@ -141,6 +141,7 @@ struct Sizes {
     /// Room after a text tab's contents.
     tail: f32,
     label_line: f32,
+    control_height: f32,
     detail_line: f32,
     underline_gap: f32,
     /// How far the shown label's underline runs on past the label's end, into the tail.
@@ -607,6 +608,7 @@ impl Component for Tab<'_> {
                 (true, _) => space.gap.section + if key.large { space.gap.item } else { 0.0 },
             },
             label_line: line(role),
+            control_height: size.control.md,
             detail_line: line(TypeRole::Caption),
             underline_gap: space.gap.tight,
             underline_run: if key.spacing == super::TabSpacing::Wide { space.gap.item } else { 0.0 },
@@ -656,7 +658,7 @@ impl Component for Tab<'_> {
                 self.detail_text().map_or(0.0, |text| cx.layout_at(&TextRun::new(text).role(cx.style.detail.role), f32::INFINITY).size().y);
             let icon_height = if self.icon.is_some() { sizes.icon } else { 0.0 };
             let close_height = if self.shows_close() { sizes.close_box } else { 0.0 };
-            label_height.max(detail_height).max(icon_height).max(close_height) + padding
+            (label_height.max(detail_height).max(icon_height).max(close_height) + padding).max(sizes.control_height)
         });
         // What `place` takes before the label: the tail, the icon and the close button, each with its gap.
         let mut parts = sizes.tail;
