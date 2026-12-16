@@ -1,5 +1,5 @@
 use super::body::Body;
-use super::limits::{MAX_ENTRY, MAX_EXTRA_SPACES, MAX_SECTIONS};
+use super::limits::{MAX_ENTRY, MAX_EXTRA_SPACES, MAX_SECTIONS, RepeatBudget};
 use super::styles::{Styles, column_sep, columns_of};
 use super::xml::{Attrs, Ev, events, get, length, local};
 use super::{Columns, Document, FBlock, Flow, HashMap, Meta, Para, SectionProps, model, page_parts};
@@ -934,8 +934,11 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
     let objects = (entries.as_slice(), &manifest);
     // One `text:s` budget for the headers and footers and then the body.
     let mut spaces_left = MAX_EXTRA_SPACES;
-    let mut parts =
-        styles_xml.as_deref().map(|x| page_parts::read(x, &styles, &mut pages, &mut fetch, objects, &mut spaces_left)).unwrap_or_default();
+    let mut repeat_budget = RepeatBudget::full();
+    let mut parts = styles_xml
+        .as_deref()
+        .map(|x| page_parts::read(x, &styles, &mut pages, &mut fetch, objects, &mut spaces_left, &mut repeat_budget))
+        .unwrap_or_default();
     first_pages(&mut pages);
     let mut body = Body::new(&styles, &pages, &mut fetch);
 
@@ -943,6 +946,7 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
     body.raw = &content;
     body.markup = &content;
     body.spaces_left = spaces_left;
+    body.repeat_budget = repeat_budget;
     super::xml::events_at(&content, |ev, at| body.feed_at(ev, at));
     let mut blocks = body.take_blocks();
     // The file's own definitions: what kept paragraphs refer to, and the style definitions

@@ -62,6 +62,9 @@ pub struct FakeLayers {
     pub layers_on_top: bool,
     /// The layer that takes no drop inside it, as a locked one does.
     pub refuses: Option<u32>,
+    /// The layers besides smart objects that take dropped Smart Filter rows, as in an app that converts a layer to a
+    /// smart object as the filters land on it.
+    pub takes_filters: Vec<u32>,
 }
 
 impl FakeLayers {
@@ -511,6 +514,10 @@ impl LayerTree for FakeLayers {
 
     fn accepts_drop(&self, mv: &ReorderMove<LayerRowKey<u32>>, _: Mods) -> bool {
         self.refuses.is_none_or(|id| mv.parent != Some(LayerRowKey::Layer(id)))
+    }
+
+    fn takes_smart_filters(&self, to: &u32) -> bool {
+        self.takes_filters.contains(to) || self.info(to).kind == LayerKind::SmartObject
     }
 
     fn top_level_takes(&self, rows: &[LayerRowKey<u32>]) -> bool {

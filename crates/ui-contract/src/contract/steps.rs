@@ -16,7 +16,7 @@ mod parts;
 mod place;
 pub(crate) mod report;
 pub(crate) mod scroll_owner;
-mod sense;
+pub(crate) mod sense;
 mod settle;
 mod state;
 mod stops;

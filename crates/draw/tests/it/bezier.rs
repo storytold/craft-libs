@@ -1526,8 +1526,6 @@ fn insert_on_a_picked_anchor_adds_one_halfway_along_the_segment_leaving_it() {
     assert_eq!(h.state.borrow().inserts.len(), 1, "nothing to insert after the last anchor of an open subpath");
 }
 
-// ⇧ during an anchor drag: a 5:12 move stays on the horizontal, also with the f32 noise of the screen mapping, a 12:5
-// one on the vertical, a 45° move goes on the diagonal; the drag proposes what it commits (#13684).
 #[trial]
 fn free_anchor_drags_preserve_the_selection_but_shift_click_still_toggles() {
     for modifier in [egui::Modifiers::SHIFT, egui::Modifiers::ALT] {
@@ -1575,6 +1573,8 @@ fn shift_release_keeps_anchors_added_during_the_press() {
     assert!(h.state.borrow().changes.is_empty());
 }
 
+// ⇧ during an anchor drag: a 5:12 move stays on the horizontal, also with the f32 noise of the screen mapping, a 12:5
+// one on the vertical, a 45° move goes on the diagonal; the drag proposes what it commits (#13684).
 #[trial]
 fn shift_keeps_an_anchor_drag_on_the_axis_or_the_diagonal() {
     let cases =
@@ -3139,6 +3139,18 @@ fn direct_anchor_drag_snaps_to_a_guide_but_not_a_layer_edge() {
     assert!(near(by_edge, raw), "a layer edge does not pull the anchor: {by_edge:?}");
     let by_guide = direct_anchor_drag_beside(SnapKind::Guide);
     assert!((by_guide.x - 183.0).abs() < 1e-9 && by_guide.x > raw.x, "the guide pulls the anchor onto it: {by_guide:?}");
+}
+
+#[trial]
+fn free_direct_anchor_drag_still_snaps_to_guides() {
+    let mut h = two_paths();
+    h.update(|st| {
+        st.free_anchor_drag = true;
+        st.snap = Some(snap_to_x(183.0, SnapKind::Guide));
+    });
+    h.drag(h.screen(p(160.0, 60.0)), vec2(FAR, 0.0));
+    let anchor = h.state.borrow().paths[0].subpaths[0].knots[1].anchor;
+    assert!(near(anchor, p(183.0, 60.0)), "the anchor should land on the guide: {anchor:?}");
 }
 
 // photocraft#19821 left handles as they were: a Direct Selection handle drag still snaps to a layer's edge.

@@ -140,6 +140,13 @@ pub trait LayerTree: PlainData {
         !self.info(to).masks.iter().any(|mask| mask.part == part)
     }
 
+    /// Whether the row of layer `to` takes Smart Filter rows dragged from another layer. A row that refuses shows no
+    /// marker and takes nothing. By default only a smart object takes them; an app that converts a layer to a smart
+    /// object as the filters land on it (PhotoCraft: the layers its Convert to Smart Object takes) takes those too.
+    fn takes_smart_filters(&self, to: &Self::Id) -> bool {
+        self.info(to).kind == LayerKind::SmartObject
+    }
+
     /// Whether the row menu opened at `target`, a layer row, ends with the Label Color submenu (the eye menu's
     /// colours). By default the row's own menu has it and a thumbnail's menu, which is the host's own, has none;
     /// PhotoCraft keeps it on the thumbnails of layers whose thumbnail opens the layer menu (type, shape, fill).

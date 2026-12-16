@@ -627,3 +627,63 @@ fn the_inner_shadow_page_groups_its_rows_under_structure_and_quality() {
         assert!(quality.rect.contains_rect(row.rect), "{label} sits in Quality");
     }
 }
+
+/// The painted run of `text` on the line of the check box `check` and after its start, nearest to it: the label the
+/// check box shows after its box. The run is painted whole, inside its clip.
+fn painted_after(fixture: &Fixture, check: &Target, text: &str) -> Option<egui::Rect> {
+    let mark = check.rect;
+    let found = fixture
+        .texts()
+        .iter()
+        .filter(|run| run.text == text)
+        .filter(|run| run.rect.left() > mark.left() && run.rect.center().y > mark.top() && run.rect.center().y < mark.bottom())
+        .min_by(|a, b| a.rect.left().total_cmp(&b.rect.left()))?;
+    assert!(!found.elided && found.clip.contains_rect(found.rect), "{text:?} is painted whole: {found:?}");
+    Some(found.rect)
+}
+
+/// photocraft#16342: the Channels checks of Blending Options stand side by side on one line, each with its channel's
+/// name painted after its box, for RGB, CMYK and Lab documents.
+#[trial]
+fn blending_channels_stand_in_one_row_each_named_after_its_box() {
+    for names in [&["R", "G", "B"][..], &["C", "M", "Y", "K"], &["L", "a", "b"]] {
+        let mut model = host(LayerStyleDraft::default(), Vec::new());
+        model.channels = names.iter().map(|name| (*name).to_owned()).collect();
+        let (fixture, _host) = rig_of(model);
+        let mut before: Option<(Target, egui::Rect)> = None;
+        for name in names {
+            let check = one(&fixture, Role::CHECK_BOX, name);
+            let label =
+                painted_after(&fixture, &check, name).unwrap_or_else(|| panic!("{names:?}: {name} is painted after its box: {:?}", fixture.texts()));
+            if let Some((previous, previous_label)) = &before {
+                assert!(check.rect.left() >= previous_label.right() - 0.5, "{names:?}: {name} stands after the name before it");
+                assert!(
+                    check.rect.top() < previous.rect.bottom() && check.rect.bottom() > previous.rect.top(),
+                    "{names:?}: {name} shares the line of the check before it"
+                );
+            }
+            before = Some((check, label));
+        }
+    }
+}
+
+/// photocraft#16342: every Anti-aliased check beside a contour picker paints its label after its box, on each page
+/// with a contour, Bevel & Emboss's Gloss Contour and Contour both.
+#[trial]
+fn each_anti_aliased_check_paints_its_label_after_its_box() {
+    for (kind, count) in [
+        (EffectKind::BevelEmboss, 2),
+        (EffectKind::InnerShadow, 1),
+        (EffectKind::InnerGlow, 1),
+        (EffectKind::Satin, 1),
+        (EffectKind::OuterGlow, 1),
+        (EffectKind::DropShadow, 1),
+    ] {
+        let (fixture, _host) = page_rig(kind, None);
+        let checks = named(&fixture, Role::CHECK_BOX, "Anti-aliased");
+        assert_eq!(checks.len(), count, "{kind:?}: one Anti-aliased check per contour picker");
+        for check in &checks {
+            assert!(painted_after(&fixture, check, "Anti-aliased").is_some(), "{kind:?}: Anti-aliased is painted after its box: {check:?}");
+        }
+    }
+}

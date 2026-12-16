@@ -242,7 +242,7 @@ enum Target {
     /// Anchors with their handles; `from` is the grabbed point.
     Anchors { path: u64, anchors: Vec<KnotRef>, from: Point },
     /// A Shift press on a selected anchor must still be able to drag the whole selection.
-    FreeAnchors { path: u64, anchors: Vec<KnotRef>, deselect_on_click: Option<KnotRef> },
+    FreeAnchors { path: u64, anchors: Vec<KnotRef>, from: Point, deselect_on_click: Option<KnotRef> },
     /// A command-only press moves exactly the subpath it began on.
     Subpath { path: u64, subpath: usize, from: Point },
     Handle {
@@ -1064,7 +1064,7 @@ impl<'a> BezierOverlay<'a> {
                     if !selected {
                         self.report.select = Some(self.selecting(path, anchors.clone(), None));
                     }
-                    return Target::FreeAnchors { path, anchors, deselect_on_click: (mods.shift && selected).then_some(knot) };
+                    return Target::FreeAnchors { path, anchors, from, deselect_on_click: (mods.shift && selected).then_some(knot) };
                 }
                 let anchors = if mods.alt {
                     Self::subpath_anchors(paths, path, knot.subpath)
@@ -1148,7 +1148,9 @@ impl<'a> BezierOverlay<'a> {
             _ => snapped(p),
         };
         Some(match target {
-            Target::FreeAnchors { path, anchors, .. } => PathEdit::MoveAnchors { path: *path, anchors: anchors.clone(), by: delta },
+            Target::FreeAnchors { path, anchors, from, .. } => {
+                PathEdit::MoveAnchors { path: *path, anchors: anchors.clone(), by: anchor_snapped(*from + delta) - *from }
+            }
             Target::Anchors { path, anchors, from } => {
                 PathEdit::MoveAnchors { path: *path, anchors: anchors.clone(), by: anchor_snapped(*from + locked(delta)) - *from }
             }

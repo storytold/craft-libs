@@ -457,6 +457,7 @@ fn scroll_after(ui: &Ui, widget: Id, view: Rect, shown: &text_edit::Shown, ran: 
                 .gated(gated)
                 .notch(craft_behavior::WheelNotch::Points(line))
                 .room(craft_behavior::WheelRoom::new(egui::vec2(0.0, next), egui::vec2(0.0, max - next))),
+            Some(ui.clip_rect()),
         );
     }
 }

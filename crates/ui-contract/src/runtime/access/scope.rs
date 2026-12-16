@@ -1,7 +1,7 @@
 //! The label scope (12.4): a container with a side label records the label's node, and the node-emitting
 //! components inside register with it. At the container's report step the runtime patches the nodes in the same
-//! frame. The merge rule uses the same path: a `Role::Merged` container's name, description and states go into the
-//! one child's node.
+//! frame. The merge rule uses the same path: a `Role::Merged` container's name, description and states go into its
+//! child's node when one is reported.
 
 use super::emit;
 use crate::runtime::egui::{access as adapter, memory as store};
@@ -276,14 +276,15 @@ pub(crate) fn field_label(ctx: &Context) -> Option<FieldLabel> {
     })
 }
 
-/// Notes that the node component `id` created its node at step 8: the node components that run inside it are
-/// not direct controls of the scope.
-pub(crate) fn enter(ctx: &Context, id: Id) {
+/// Starts the component's scope entry before its children run. An enclosing label click also needs the grouping
+/// of controls when the pass isn't building accessibility nodes. Returns whether it made an entry.
+pub(crate) fn enter(ctx: &Context, id: Id, node: bool) -> bool {
     pass_state::with::<Stack, _>(ctx, |stack| {
-        if let Some(scope) = stack.0.last_mut() {
-            scope.open.push(Open { id, stops: crate::runtime::focus::stop_count(ctx), held: Vec::new(), label_target: None });
-        }
-    });
+        let wanted = node || stack.0.iter().rev().any(|scope| matches!(&scope.kind, Kind::Label(label) if label.activated));
+        let Some(scope) = stack.0.last_mut().filter(|_| wanted) else { return false };
+        scope.open.push(Open { id, stops: focus::stop_count(ctx), held: Vec::new(), label_target: None });
+        true
+    })
 }
 
 /// Names `child` as the component whose stop a click on the label of the node component `id` focuses, in place of
@@ -312,6 +313,51 @@ pub(crate) fn register(ctx: &Context, mut node: ScopeNode) {
         unnamed
     });
     unnamed.into_iter().for_each(|finding| report_unnamed(ctx, Some(finding)));
+}
+
+/// Whether the component `id` counts as a control of its label scope (`ScopeNode::focusable`): its root takes key
+/// focus (`root`), or one of its stops can be reached.
+pub(crate) fn is_focusable(ctx: &Context, id: Id, root: bool) -> bool {
+    root || focus::has_reachable_stop(ctx, id)
+}
+
+/// What a component without a node says about itself to the scope of a clicked label.
+pub(crate) struct PointerControl {
+    pub id: Id,
+    pub enabled: bool,
+    /// The component's text part is declared enabled, or it has none.
+    pub text_enabled: bool,
+    /// As `ScopeNode::display`.
+    pub display: bool,
+}
+
+/// Registers the control of a clicked label, which has an entry in its scope (`enter`), without building its
+/// accessibility report. `root_focusable` says whether the component's root takes key focus, given whether an inner
+/// component folded into it.
+pub(crate) fn register_pointer_focus(ctx: &Context, control: &PointerControl, root_focusable: impl FnOnce(bool) -> bool) {
+    let PointerControl { id, enabled, text_enabled, display } = *control;
+    let folded = super::fold::take(ctx, id);
+    let disabled = !enabled || !text_enabled || folded.as_ref().is_some_and(|folded| folded.disabled);
+    if let Some(owner) = super::fold::owner_of(ctx, id) {
+        leave(ctx, id);
+        super::fold::offer(ctx, owner, super::fold::Folded { inner: id, value: None, disabled });
+        return;
+    }
+    register(
+        ctx,
+        ScopeNode {
+            id,
+            keeps_name: false,
+            name: None,
+            description: None,
+            unnamed: None,
+            inner_stop: None,
+            focusable: is_focusable(ctx, id, root_focusable(folded.is_some())),
+            disabled,
+            arranged: false,
+            display,
+        },
+    );
 }
 
 /// Closes the node component `id` that created its node at step 8 but reports none at step 16 (a layout container
@@ -758,7 +804,8 @@ pub(crate) fn finish(ctx: &Context, container: Id, merged: Option<Merged>) {
             }
         }
         Kind::Merge => {
-            debug_assert_eq!(scope.nodes.len(), 1, "a merged container shows exactly one component");
+            // The one child can be invisible and report no node.
+            debug_assert!(scope.nodes.len() <= 1, "a merged container can report at most one child node");
             if let (Some(merged), Some(child)) = (merged, scope.nodes.first()) {
                 let patch = merge_patch(child, &merged);
                 adapter::write_merge_patch(ctx, &patch);

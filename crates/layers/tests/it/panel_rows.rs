@@ -436,6 +436,44 @@ fn a_smart_filter_row_dragged_onto_another_smart_object_moves_there() {
     assert_eq!(moved, [vec![SMART]], "{events:?}");
 }
 
+/// The transfers a drag of the "Gaussian Blur" Smart Filter row reports when released over the lower part of the row
+/// named `onto`.
+fn filter_transfers_onto(fixture: &mut Fixture, app: &Shared, onto: &str) -> Vec<(Vec<LayerRowKey<u32>>, u32, bool)> {
+    take(app);
+    let from = node(fixture, "Gaussian Blur").center();
+    let onto = node(fixture, onto).rect;
+    let to = egui::pos2(onto.center().x, onto.bottom() - onto.height() / 4.0);
+    fixture.drag_hold_at(from, to - from).release_at(to).idle(2);
+    take(app)
+        .into_iter()
+        .filter_map(|event| match event {
+            LayersEvent::Drop(EditEvent::Set { after: LayerDrop::Transfer(t), .. }) => Some((t.rows, t.to, t.copy)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A Smart Filter row dropped onto a pixel layer moves there only when the tree says that layer takes Smart Filters,
+/// as an app that converts the layer to a smart object on the drop does (photocraft#12991); by default a pixel layer
+/// takes nothing.
+#[trial]
+fn a_smart_filter_row_drops_onto_a_pixel_layer_only_where_the_tree_takes_smart_filters() {
+    let mut tree = tree();
+    let plain = tree.add(None, LayerInfo::new("Plain", LayerKind::Pixel), false);
+    {
+        let (mut fixture, app) = rig(tree.clone());
+        let transfers = filter_transfers_onto(&mut fixture, &app, "Plain");
+        assert!(transfers.is_empty(), "a pixel layer takes no Smart Filters by default: {transfers:?}");
+    }
+    tree.takes_filters = vec![plain];
+    let (mut fixture, app) = rig(tree);
+    assert_eq!(
+        filter_transfers_onto(&mut fixture, &app, "Plain"),
+        [(vec![LayerRowKey::Filters(SMART, Some(0))], plain, false)],
+        "a pixel layer the tree says takes Smart Filters takes the dragged row"
+    );
+}
+
 /// A stacking key on a selected Smart Filter row, selected beside its layer, moves that filter within its stack.
 #[trial]
 fn a_stacking_key_on_a_selected_smart_filter_row_moves_the_filter() {
