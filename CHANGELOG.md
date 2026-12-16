@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-timeline: an app's own marker palette
+
+- New `craft_timeline::ui::MarkerPalette`, an app value with the sixteen colours markers show in, their names, and the
+  colours the Marker dialog offers, in order. `MarkerStrip` paints markers in it and the Marker dialog's swatches use
+  its colours and names. Without it markers keep the label palette, its names and all sixteen colours, as before.
+
 ### craft-ui-canvas: a raster display that samples without filtering
 
 - New `RasterDisplay::unfiltered`, off by default, so existing displays are unchanged. With it on, a source picture's
