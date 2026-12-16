@@ -58,8 +58,12 @@ struct Shown {
     window: bool,
 }
 
+/// One frame of the trial: what is shown, the events the child window gets, and what it saw.
+trait Frame: Fn(&Windows, Shown, Vec<egui::Event>, &RefCell<Seen>) {}
+impl<F: Fn(&Windows, Shown, Vec<egui::Event>, &RefCell<Seen>)> Frame for F {}
+
 /// The trial's windows, and a frame of them that hands `child` to the window's pass.
-fn rig(beside: bool) -> (Windows, impl Fn(&Windows, Shown, Vec<egui::Event>, &RefCell<Seen>)) {
+fn rig(beside: bool) -> (Windows, impl Frame) {
     let windows = Windows::new();
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
     windows.child_info(ViewportInfo { inner_rect: Some(screen), focused: Some(true), ..ViewportInfo::default() });
