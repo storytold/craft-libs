@@ -424,6 +424,7 @@ pub(crate) fn hide_behind_modal(ctx: &Context, written: &IdSet) {
             crate::runtime::overlay::below_pass_modal(ctx, layer).unwrap_or_else(|| !ctx.memory(|memory| memory.is_above_modal_layer(layer)));
         if behind {
             hide(ctx, *id);
+            crate::runtime::keys::mark_inert(ctx, *id);
         }
     }
 }

@@ -1095,6 +1095,16 @@ pub fn take_keys_for_new_dialog(ctx: &Context) {
     crate::runtime::keys::take_every_escape(ctx);
 }
 
+/// A dialog host opened a modal dialog in this pass, before it first shows: the AccessKit requests of this pass reach
+/// nothing beneath it, and the open press ends (`PressCancel::Host`), so its release in this pass clicks nothing, as
+/// the modal's pointer and key gates hold from its first show (production TextureCraft ac7ffdbd). With
+/// [`take_keys_for_new_dialog`], a modal opened by a command holds the window from the pass it opens in.
+#[doc(hidden)]
+pub fn hold_for_new_modal(ctx: &Context) {
+    crate::runtime::keys::take_every_access(ctx);
+    crate::runtime::pointer::cancel_press(ctx, craft_behavior::PressCancel::Host);
+}
+
 /// A dialog host removed `dialog`: the layers it showed for it (`stack_place`) in the running or the last pass end
 /// their shown life at once (`memory::end_shown`), as a container that shows nothing does, and forget the open state
 /// they kept for the session (`memory::open_slot`), so the next open of the dialog is a first pass and starts open: the
@@ -1635,6 +1645,16 @@ pub fn is_top_modal(ctx: &Context, id: Id) -> bool {
 #[doc(hidden)]
 pub fn drawing_top_modal(ctx: &Context) -> bool {
     modal_drawing(ctx).is_some_and(|id| is_top_modal(ctx, id))
+}
+
+/// Whether a modal layer stands above the layer whose body is running (the window itself outside every layer), as of
+/// the last pass: a control there is inert, so it takes no focus for itself, as a recording field that would take its
+/// focus back from a dialog opened over its own does not.
+pub fn covered_by_modal(ctx: &Context) -> bool {
+    match with_pass(ctx, |pass| pass.drawing.last().map(|(id, _)| *id)) {
+        Some(layer) => modal_above(ctx, layer),
+        None => any_open(ctx, OpenFilter::Modal),
+    }
 }
 
 /// Whether a popup stands over a modal layer in any viewport.

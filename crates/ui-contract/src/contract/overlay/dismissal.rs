@@ -198,7 +198,11 @@ fn escape(ctx: &Context, layer: &Layer<'_>, scope: Option<FocusPolicy>, inside: 
     } else {
         None
     };
-    if inside != Some(true) && !(owns_loose && focus_in_no_layer(ctx)) && opener.is_none() {
+    // A popup a control opened from inside another layer (a Properties popup over a modeless dialog) owns the Escape
+    // while the focus stays in a layer it was opened from: it is on top, and the layer beneath leaves the Escape to it.
+    let focus_beneath =
+        layer.overlay.rank == Rank::Popup && overlay::entry(ctx, layer.id).is_some_and(|entry| entry.opened) && focus_in_parent_layer(ctx, layer.id);
+    if inside != Some(true) && !(owns_loose && (focus_in_no_layer(ctx) || focus_beneath)) && opener.is_none() {
         return None;
     }
     // The focus may be in no record of the layer's host: the Escape is read from the events of the frame.
@@ -226,6 +230,20 @@ fn escape(ctx: &Context, layer: &Layer<'_>, scope: Option<FocusPolicy>, inside: 
         focus::surrender_stop(ctx, opener.stop.key());
     }
     Some(CloseReason::Escape)
+}
+
+/// Whether the focus is inside a layer that `layer` was opened from, at any depth.
+fn focus_in_parent_layer(ctx: &Context, layer: egui::Id) -> bool {
+    let mut at = overlay::entry(ctx, layer).and_then(|entry| entry.parent);
+    // Each step goes one layer down the stack, so the walk ends within the stack's size.
+    for _ in 0..overlay::open_entries(ctx).len() {
+        let Some(id) = at else { return false };
+        if focus::focus_in_layer(ctx, id) == Some(true) {
+            return true;
+        }
+        at = overlay::entry(ctx, id).and_then(|entry| entry.parent);
+    }
+    false
 }
 
 impl<C: Component> Cx<'_, C> {

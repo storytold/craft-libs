@@ -55,10 +55,10 @@ pub use intents::settle;
 pub use intents::take_submit;
 pub(crate) use intents::{
     Lent, context_part, context_request, context_requests, give_back, hand_on_cancel, lend, request_context, route_whole_reset, scope_escape,
-    take_cancel, take_every_escape, take_window_cancel,
+    take_cancel, take_every_access, take_every_escape, take_window_cancel,
 };
 pub use intents::{with_canvas_window_intents, with_window_intents};
-pub(crate) use nodes::{redirect_node, register_disabled, register_expanded, register_node};
+pub(crate) use nodes::{mark_inert, redirect_node, register_disabled, register_expanded, register_node};
 pub(crate) use route::{
     activated_member, begin, focus_in_modal_dialog, layout_of, note_fired, owner_at, pasted, pasted_text, queue_edit, routed_to, take_shortcuts,
 };
@@ -413,6 +413,9 @@ struct Node {
     /// The collection item whose node `redirect_node` gave its collection: a click on the node is also that item's
     /// own activation, as a pointer click on it is.
     item: Option<Id>,
+    /// The node sat behind a modal layer as its pass ended (`access::hide_behind_modal`): it is inert, and a request
+    /// that names it reaches no one, as a press on it does.
+    inert: bool,
 }
 
 #[derive(Default)]
@@ -470,6 +473,9 @@ pub(crate) struct Stage {
     scalar_rows: Vec<scalar::ScalarRow>,
     activated: IdMap<Id>,
     alt: AltTrack,
+    /// The places among this pass's events of the AccessKit requests routed at its begin, so a modal opened later in
+    /// the pass takes them (`take_every_access`).
+    access_places: Vec<usize>,
     /// The keys down now, as the input hook read them before it withheld any press, each with the press that put it
     /// down: a held chord is matched against that press (`HeldKeys::holds`).
     down: Vec<(Key, KeyInput)>,

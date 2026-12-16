@@ -701,6 +701,26 @@ pub(crate) fn take_every_escape(ctx: &Context) -> bool {
     })
 }
 
+/// A modal opened in this pass, after the key stage routed its AccessKit requests: those requests reach nothing beneath
+/// it. Their intents, Click and SetValue are taken from every component that has not read them yet; the focus a Focus
+/// request moved goes into the modal when it first shows.
+pub(crate) fn take_every_access(ctx: &Context) {
+    if crate::runtime::measure::active(ctx) {
+        return;
+    }
+    current(ctx, |stage| {
+        let places = std::mem::take(&mut stage.access_places);
+        if places.is_empty() {
+            return;
+        }
+        for routed in stage.routed.values_mut() {
+            routed.items.retain(|item| item.source.is_none_or(|source| !places.contains(&source.place)));
+            routed.access_click = None;
+            routed.set_value = None;
+        }
+    });
+}
+
 /// What an untaken Escape does in a scope: `None` when no Escape arrived or a component took it. One scope
 /// takes each Escape.
 pub(crate) fn scope_escape(ctx: &Context, rule: CancelRule, press_captured: bool, scope_clearable: bool) -> Option<EscapeStep> {

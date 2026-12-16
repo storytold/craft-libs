@@ -14,6 +14,7 @@ use craft_ui::contract::{
 use craft_ui::primitives::{TextRun, Wrap};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{self, FocusTarget, KeepKeys, KeyUse};
+use craft_ui::runtime::overlay;
 use craft_ui::runtime::pointer::{self, RecordedClick};
 use craft_ui::style::{ComponentStyle, FocusLook, Ink, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole};
 use egui::{Rect, Response, Vec2};
@@ -124,7 +125,9 @@ impl Component for ChordRecorder {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         if self.recording {
             if !cx.response.has_focus() {
-                if !self.take_focus {
+                // A dialog opened over the recorder's own has the keys: the recorder waits under it, still recording,
+                // and takes the focus back only once nothing covers it.
+                if !self.take_focus || overlay::covered_by_modal(&cx.response.ctx) {
                     return;
                 }
                 focus::request(&cx.response.ctx, FocusTarget::Id(cx.response.id));
