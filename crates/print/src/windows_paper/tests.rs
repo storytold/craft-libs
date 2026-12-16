@@ -2,8 +2,8 @@
 
 use craft_ui::testing::trial;
 
-use super::{WindowsPaper, margins_from_imageable_mm, reported_margins};
-use crate::ticket::imageable_metrics;
+use super::{WindowsPaper, margins_from_imageable_mm, reported_margins, ticket_landscape};
+use crate::ticket::{imageable_metrics, verify_ticket};
 
 fn paper(width: u32, height: u32, margins: Option<[f64; 4]>) -> WindowsPaper {
     WindowsPaper { key: String::new(), name: String::new(), width, height, margins }
@@ -75,4 +75,36 @@ fn exact_form_margins_need_confirmed_output_axes_and_preserve_rounding() {
     assert_eq!(super::exact_margins(letter, measured, origin, extent), Some([1.0, 7.5, 4.8, 2.0]));
     assert_eq!(super::exact_margins((letter.1, letter.0), measured, origin, extent), None);
     assert_eq!(super::exact_margins(letter, measured, (0, 0), measured), Some([0.0; 4]));
+}
+
+#[trial]
+fn a_wide_sheet_on_label_stock_listed_wide_asks_for_portrait() {
+    // 50 x 30 mm label stock as a label printer's driver lists it, wider than tall.
+    let label = Some((50_000, 30_000));
+    let (wide, tall) = ((141.73, 85.04), (85.04, 141.73));
+    assert!(!ticket_landscape(wide, true, label), "a 50 x 30 mm page prints on it as listed");
+    assert!(ticket_landscape(tall, false, label), "a 30 x 50 mm page is turned onto it");
+    // Paper listed portrait, as nearly all are: the sheet's shape decides, as before.
+    let letter = Some((215_900, 279_400));
+    assert!(ticket_landscape((792.0, 612.0), true, letter));
+    assert!(!ticket_landscape((612.0, 792.0), false, letter));
+    // A side the driver doesn't report, no paper, or a square one: the sheet's shape decides.
+    for listed in [None, Some((50_000, 0)), Some((0, 30_000)), Some((50_000, 49_900))] {
+        assert!(ticket_landscape(wide, true, listed));
+        assert!(!ticket_landscape(tall, false, listed));
+    }
+    // A square sheet on paper listed a little wide is not turned.
+    let square = (113.39, 113.39);
+    assert!(!ticket_landscape(square, false, Some((40_300, 40_000))));
+}
+
+/// The orientation asked for is the one a label driver keeps: a driver that holds a wide label
+/// Portrait answers with this ticket, which passes the job's check only when Portrait was asked.
+#[trial]
+fn the_label_drivers_ticket_keeps_the_orientation_asked_for() {
+    let validated = r#"<psf:PrintTicket xmlns:psf="http://schemas.microsoft.com/windows/2003/08/printing/printschemaframework" xmlns:psk="http://schemas.microsoft.com/windows/2003/08/printing/printschemakeywords" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" version="1"><psf:Feature name="psk:PageMediaSize"><psf:Option name="psk:CustomMediaSize"><psf:ScoredProperty name="psk:MediaSizeWidth"><psf:Value xsi:type="xsd:integer">50000</psf:Value></psf:ScoredProperty><psf:ScoredProperty name="psk:MediaSizeHeight"><psf:Value xsi:type="xsd:integer">30000</psf:Value></psf:ScoredProperty></psf:Option></psf:Feature><psf:Feature name="psk:PageOrientation"><psf:Option name="psk:Portrait"/></psf:Feature></psf:PrintTicket>"#;
+    let label = (50_000, 30_000);
+    let asked = ticket_landscape((141.73, 85.04), true, Some(label));
+    assert_eq!(verify_ticket(validated, Some(label), asked), Ok(label));
+    assert!(verify_ticket(validated, Some(label), true).is_err(), "Landscape asked, Portrait kept: refused");
 }

@@ -281,7 +281,7 @@ pub(crate) fn exact_form_margins(form: &WindowsPaperForm, job: &Job, sheet: (f64
     }
     let size = (ticket::micrometres(sheet.0)?, ticket::micrometres(sheet.1)?);
     let device = select_device(PrinterDevice::all().ok()?, job.printer.as_deref(), default_printer().as_deref()).ok()?;
-    let (ticket, _, _) = driver_ticket(&device, job, Some(form), sheet, sheet.0 > sheet.1 + SAME).ok()?;
+    let (ticket, ..) = driver_ticket(&device, job, Some(form), sheet, sheet.0 > sheet.1 + SAME).ok()?;
     let metrics = imageable_for_ticket(&device, &ticket)?;
     crate::windows_paper::exact_margins(size, metrics.size, metrics.origin, metrics.extent)
 }
@@ -430,8 +430,8 @@ fn driver_ticket(
     job: &Job,
     form: Option<&WindowsPaperForm>,
     sheet: (f64, f64),
-    landscape: bool,
-) -> Result<(PrintTicket, (u32, u32), bool), Error> {
+    sheet_landscape: bool,
+) -> Result<(PrintTicket, (u32, u32), bool, bool), Error> {
     let chosen = chosen_settings(device, job)?;
     let chosen_xml = chosen.as_ref().map(|chosen| chosen.get_xml().to_vec());
     let capabilities_xml = {
@@ -489,6 +489,7 @@ fn driver_ticket(
             )));
         }
     };
+    let landscape = crate::windows_paper::ticket_landscape(sheet, sheet_landscape, media.map(media_micrometres));
     let requested = PrintTicket::from_xml(ticket::driver_xml(job, landscape, capabilities_xml)?);
     let mut document = PrintTicketDocument::parse_from_bytes(requested.get_xml()).map_err(spool_error)?;
     if let Some(media) = media {
@@ -539,7 +540,7 @@ fn driver_ticket(
     } else {
         false
     };
-    Ok((validated, paper, neutral_content_only))
+    Ok((validated, paper, neutral_content_only, landscape))
 }
 
 /// The ticket with the driver's vendor namespaces under the prefixes the driver declares them with
@@ -631,7 +632,7 @@ pub(crate) fn submit_observing(
             (Cow::Owned(_), None) => (pdf, job, read),
             _ => (grey_pdf.as_ref(), grey_job.as_ref(), grey_sheets.as_ref().unwrap_or(read)),
         };
-        let (mut ticket, mut paper, mut neutral_content_only) = driver_ticket(&device, job, form, first, landscape)?;
+        let (mut ticket, mut paper, mut neutral_content_only, mut ticket_landscape) = driver_ticket(&device, job, form, first, landscape)?;
         let xml = std::str::from_utf8(ticket.get_xml()).map_err(spool_error)?;
         let mut repeat = None;
         let mut keep_one_job = false;
@@ -651,7 +652,7 @@ pub(crate) fn submit_observing(
             keep_one_job = job.copies > 1 && offered.software_copies;
             if ticket::arranges_copies(xml, job, count, offered) {
                 let single = Job { copies: 1, ..job.clone() };
-                (ticket, paper, neutral_content_only) = driver_ticket(&device, &single, form, first, landscape)?;
+                (ticket, paper, neutral_content_only, ticket_landscape) = driver_ticket(&device, &single, form, first, landscape)?;
                 let xml = std::str::from_utf8(ticket.get_xml()).map_err(spool_error)?;
                 ticket::verify_job_options(xml, &single, count, offered)?;
                 ticket_job = Cow::Owned(single);
@@ -669,7 +670,7 @@ pub(crate) fn submit_observing(
             }
         }
         if route == Route::Gdi {
-            verify_dev_mode(&device, &ticket, &ticket_job, count, paper, landscape, offers)?;
+            verify_dev_mode(&device, &ticket, &ticket_job, count, paper, ticket_landscape, offers)?;
         }
         let (fit, paper) = match job.scaling {
             Scaling::Exact => (Fit::Exact, first),
@@ -957,7 +958,7 @@ pub(crate) mod tests {
         if let Ok(requested) = std::env::var("CRAFT_PRINT_TEST_DUPLEX") {
             assert_eq!(requested, format!("{expected:?}"), "the test queue must expose the requested preference");
         }
-        let (ticket, _, _) = driver_ticket(&device, &resolved, None, (612.0, 792.0), false).unwrap();
+        let (ticket, ..) = driver_ticket(&device, &resolved, None, (612.0, 792.0), false).unwrap();
         let xml = std::str::from_utf8(ticket.get_xml()).unwrap();
         ticket::verify_job_options(xml, &resolved, 1, driver_offers(&device)).unwrap();
         eprintln!("queue={name}, DEVMODE={declared:?}, automatic duplex={supported:?}, validated binding={expected:?}");
@@ -976,7 +977,7 @@ pub(crate) mod tests {
             let sheet = if landscape { (792.0, 612.0) } else { (612.0, 792.0) };
             for duplex in [None, Some(crate::Duplex::Off), Some(crate::Duplex::LongEdge), Some(crate::Duplex::ShortEdge)] {
                 let job = Job { duplex, printer: Some(name.clone()), ..Job::default() };
-                let (ticket, _, _) = driver_ticket(&device, &job, None, sheet, landscape).unwrap();
+                let (ticket, ..) = driver_ticket(&device, &job, None, sheet, landscape).unwrap();
                 let bytes = ticket.to_dev_mode(&device).unwrap();
                 let back = PrintTicket::from_dev_mode(&device, &bytes).unwrap();
                 for ticket in [&ticket, &back] {
