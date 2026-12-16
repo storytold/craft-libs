@@ -275,6 +275,9 @@ pub(super) struct Writer {
     /// A style kept as read restarts line numbering: a first paragraph written from the model
     /// says its start, 1 included, over one it may inherit.
     pub(super) restarts_kept: bool,
+    /// How deep the writing is in a table's cells, a text box's, a note's or a comment's text,
+    /// whose lines aren't the text's numbered ones: their paragraphs leave its start alone.
+    pub(super) outside_numbering: usize,
     /// The next top-level list continues the one that ended the previous section.
     pub(super) continue_list: bool,
     /// `xml:id` of the last top-level list written, for `text:continue-list`.
@@ -428,6 +431,10 @@ impl Writer {
             && p.extra.as_ref().and_then(|x| x.suppress_line_numbers) != Some(true)
         {
             props.push_str(&format!(" text:number-lines=\"true\" text:line-number=\"{n}\""));
+        }
+        // Left out of line numbering (§20.314), as the model says.
+        if p.extra.as_ref().and_then(|x| x.suppress_line_numbers) == Some(true) {
+            props.push_str(" text:number-lines=\"false\"");
         }
         props.push_str(&spacing_props(&p.spacing));
         // Child elements of the paragraph properties: tab stops (§17.8), a drop cap (§17.9).
@@ -797,7 +804,7 @@ impl Writer {
         // its markup written as read) passes it on.
         let unnumbered = p.extra.as_ref().and_then(|x| x.suppress_line_numbers) == Some(true)
             || p.kept.as_deref().is_some_and(|x| super::kept::line_restart(x, &self.kept_defs).is_none());
-        let first = self.first_para && !unnumbered;
+        let first = self.first_para && !unnumbered && self.outside_numbering == 0;
         let line_number = if first { self.line_number_start.take() } else { None };
         self.first_para &= !first;
         let start_as_read = !first || self.start_as_read(p.kept.as_deref(), line_number);
@@ -870,7 +877,9 @@ impl Writer {
     /// inside it: the sections open outside it stay open.
     pub(in crate::text) fn story_blocks(&mut self, blocks: &[FBlock], out: &mut String, depth: usize) {
         let saved = (self.story_top.replace(depth), std::mem::take(&mut self.sections_open));
+        self.outside_numbering += 1;
         self.blocks(blocks, out, depth);
+        self.outside_numbering -= 1;
         self.close_sections(out);
         (self.story_top, self.sections_open) = saved;
     }

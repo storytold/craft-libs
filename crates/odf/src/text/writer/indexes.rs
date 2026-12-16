@@ -140,6 +140,13 @@ impl Writer {
             IndexKind::Alphabetical => ("text:alphabetical-index", "<text:alphabetical-index-source/>".to_string()),
             IndexKind::Bibliography => ("text:bibliography", "<text:bibliography-source/>".to_string()),
         };
+        // Its source as read (its entry templates), where the index was kept as read: one
+        // written anew for its entries (a changed line numbering start) keeps them.
+        let source = match blocks.first() {
+            Some(FBlock::Para(p)) => p.index.as_deref().and_then(|ix| kept_source(&ix.0, element)).filter(|s| self.kept_defs_of(s)),
+            _ => None,
+        }
+        .unwrap_or(source);
         out.push_str(&format!("<{element} text:name=\"{name}\">{source}<text:index-body>"));
         let (title, entries) = if titled { blocks.split_at(blocks.len().min(1)) } else { (&[][..], blocks) };
         if !title.is_empty() {
@@ -153,4 +160,20 @@ impl Writer {
         self.close_ins(out);
         out.push_str(&format!("</text:index-body></{element}>\n"));
     }
+}
+
+/// The source (`<element>-source`, §8.3) of index `element` in `xml` (markup kept as read).
+fn kept_source(xml: &str, element: &str) -> Option<String> {
+    let open = format!("<{element}-source");
+    let rest = xml.get(xml.find(&open)?..)?;
+    // That element, not one whose name goes on.
+    if !rest.get(open.len()..)?.starts_with(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/') {
+        return None;
+    }
+    let head = rest.split('>').next()?;
+    if head.ends_with('/') {
+        return Some(format!("{head}>"));
+    }
+    let close = format!("</{element}-source>");
+    rest.get(..rest.find(&close)? + close.len()).map(str::to_string)
 }

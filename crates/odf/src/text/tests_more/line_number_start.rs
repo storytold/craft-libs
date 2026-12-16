@@ -187,3 +187,112 @@ fn an_unnumbered_first_paragraph_passes_the_start_on() {
     assert!(content_of(&bytes).contains(r#"text:number-lines="false""#));
     assert_eq!(start(&import(&bytes).unwrap()), Some(41));
 }
+
+/// A document numbering lines continuously, with automatic styles `auto`, the default paragraph
+/// style's paragraph properties `defaults` and body `body`.
+fn open_body(defaults: &str, auto: &str, body: &str) -> Document {
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles><style:default-style style:family="paragraph"><style:paragraph-properties {defaults}/></style:default-style><text:linenumbering-configuration text:number-lines="true" text:increment="1" style:num-format="1" text:number-position="left" text:restart-on-page="false"/><style:style style:name="Opening" style:family="paragraph" style:master-page-name="Standard"/></office:styles><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/></office:master-styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:automatic-styles>{auto}</office:automatic-styles><office:body><office:text>{body}</office:text></office:body></office:document-content>"#
+    );
+    import(&package(&content, Some(&styles))).unwrap()
+}
+
+const RESTART_41: &str =
+    r#"<style:style style:name="R41" style:family="paragraph"><style:paragraph-properties text:line-number="41"/></style:style>"#;
+const OFF: &str = r#"<style:style style:name="Off" style:family="paragraph"><style:paragraph-properties text:number-lines="false"/></style:style>"#;
+const TABLE_41: &str = r#"<table:table table:name="T"><table:table-column/><table:table-row><table:table-cell><text:p text:style-name="R41">Cell</text:p></table:table-cell></table:table-row></table:table>"#;
+
+#[test]
+fn a_tables_paragraphs_take_no_start() {
+    // Lines in tables aren't numbered: a cell's restart is no start, read or written.
+    let d = open_body("", RESTART_41, &format!("{TABLE_41}<text:p>After</text:p>"));
+    assert_eq!(start(&d), Some(1));
+    let mut d = open_body("", RESTART_41, &format!(r#"{}<text:p text:style-name="R41">After</text:p>"#, TABLE_41.replace("R41", "Standard")));
+    assert_eq!(start(&d), Some(41));
+    // A changed start: the table, kept as read or written anew, leaves it to the paragraph after.
+    d.last_section.line_numbers.as_mut().unwrap().start = 57;
+    assert_eq!(start(&import(&export(&d).unwrap()).unwrap()), Some(57));
+    let c = content_of(&export_model(&d).unwrap());
+    assert_eq!(c.matches(r#"text:line-number="57""#).count(), 1, "{c}");
+    assert_eq!(start(&import(&export_model(&d).unwrap()).unwrap()), Some(57));
+}
+
+#[test]
+fn a_notes_paragraphs_leave_the_start_to_the_text() {
+    // The first paragraph, left out of the numbering, holds a footnote: the start is the next
+    // paragraph's, not the note's.
+    let body = r#"<text:p text:style-name="Off">First<text:note text:id="n1" text:note-class="footnote"><text:note-citation>1</text:note-citation><text:note-body><text:p>Note</text:p></text:note-body></text:note></text:p><text:p>Second</text:p>"#;
+    let mut d = open_body("", OFF, body);
+    d.last_section.line_numbers.as_mut().unwrap().start = 57;
+    let bytes = export_model(&d).unwrap();
+    assert_eq!(start(&import(&bytes).unwrap()), Some(57), "{}", content_of(&bytes));
+}
+
+#[test]
+fn an_exclusion_survives_its_paragraph_written_anew() {
+    // The first paragraph is left out by its (automatic) style; edited, it is written from the
+    // model and stays out, so the start is still the second's.
+    let mut d =
+        open_body("", &format!("{OFF}{RESTART_41}"), r#"<text:p text:style-name="Off">First</text:p><text:p text:style-name="R41">Second</text:p>"#);
+    assert_eq!(start(&d), Some(41));
+    d.insert_text(&Pos::body(0, 0), "Now ", &Default::default()).unwrap();
+    d.last_section.line_numbers.as_mut().unwrap().start = 57;
+    let bytes = export(&d).unwrap();
+    assert!(content_of(&bytes).contains(r#"text:number-lines="false""#));
+    assert_eq!(start(&import(&bytes).unwrap()), Some(57));
+}
+
+#[test]
+fn an_exclusion_set_in_the_model_is_written() {
+    let mut d = Document::new();
+    let mut first = Paragraph::with_text("First", Default::default());
+    first.props.suppress_line_numbers = Some(true);
+    d.body = vec![para_block(first), para_block(Paragraph::with_text("Second", Default::default()))];
+    d.last_section.line_numbers = Some(LineNumbering { count_by: 1, start: 41, distance: 0.0, restart: LineNumberRestart::Continuous });
+    let bytes = export_model(&d).unwrap();
+    let c = content_of(&bytes);
+    assert!(c.contains(r#"text:number-lines="false""#), "{c}");
+    let back = import(&bytes).unwrap();
+    assert_eq!(start(&back), Some(41));
+    assert_eq!(back.body.first().and_then(|b| b.as_para()).and_then(|p| p.props.suppress_line_numbers), Some(true));
+}
+
+#[test]
+fn the_default_styles_exclusion_counts() {
+    // Every paragraph left out by the default style but the second, which restarts at 41.
+    let auto = r#"<style:style style:name="On41" style:family="paragraph"><style:paragraph-properties text:number-lines="true" text:line-number="41"/></style:style><style:style style:name="Mine" style:family="paragraph"><style:paragraph-properties fo:margin-left="0.5in"/></style:style>"#;
+    let body = r#"<text:p text:style-name="Mine">First</text:p><text:p text:style-name="On41">Second</text:p><text:p>Third</text:p>"#;
+    let mut d = open_body(r#"text:number-lines="false""#, auto, body);
+    assert_eq!(start(&d), Some(41));
+    // As read, then with a changed start: the first paragraph, kept, still passes it on.
+    assert_eq!(start(&import(&export(&d).unwrap()).unwrap()), Some(41));
+    d.last_section.line_numbers.as_mut().unwrap().start = 57;
+    assert_eq!(start(&import(&export(&d).unwrap()).unwrap()), Some(57));
+}
+
+#[test]
+fn a_later_sections_first_numbered_paragraph_gives_the_first_sections_start() {
+    // The first section's only paragraph is left out; the second section's first restarts.
+    let auto = format!(
+        r#"{OFF}<style:style style:name="Page41" style:family="paragraph" style:parent-style-name="Opening"><style:paragraph-properties text:line-number="41"/></style:style>"#
+    );
+    let d = open_body("", &auto, r#"<text:p text:style-name="Off">First</text:p><text:p text:style-name="Page41">Second</text:p>"#);
+    let secs = d.sections();
+    assert_eq!(secs.len(), 2, "{secs:?}");
+    assert_eq!(secs[0].1.line_numbers.as_ref().map(|l| l.start), Some(41));
+}
+
+#[test]
+fn a_changed_start_keeps_a_kept_indexs_templates() {
+    let toc = r#"<text:table-of-content text:name="T"><text:table-of-content-source text:outline-level="1"><text:table-of-content-entry-template text:outline-level="1" text:style-name="Contents_20_1"><text:index-entry-text/><text:index-entry-span>~</text:index-entry-span><text:index-entry-page-number/></text:table-of-content-entry-template></text:table-of-content-source><text:index-body><text:p text:style-name="R41">One<text:tab/>1</text:p></text:index-body></text:table-of-content><text:h text:outline-level="1">One</text:h>"#;
+    let mut d = open_body("", RESTART_41, toc);
+    assert_eq!(start(&d), Some(41));
+    d.last_section.line_numbers.as_mut().unwrap().start = 57;
+    let bytes = export(&d).unwrap();
+    let c = content_of(&bytes);
+    assert!(c.contains("<text:index-entry-span>~</text:index-entry-span>"), "{c}");
+    assert_eq!(start(&import(&bytes).unwrap()), Some(57));
+}

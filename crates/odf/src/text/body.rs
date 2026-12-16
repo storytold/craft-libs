@@ -1129,6 +1129,21 @@ impl Body<'_> {
         Some(SectionProps { start: SectionStart::NextPage, page_num_start: restart, ..page })
     }
 
+    /// The first section's setup: the open section's until a section ends, else that ended
+    /// one's (on the paragraph ending it).
+    fn first_section(&mut self) -> &mut SectionProps {
+        let ended = self.containers.first_mut().and_then(|b| {
+            b.iter_mut().find_map(|b| match b {
+                FBlock::Para(p) => p.section.as_deref_mut(),
+                _ => None,
+            })
+        });
+        match ended {
+            Some(s) => s,
+            None => &mut self.sec,
+        }
+    }
+
     fn start_para(&mut self, style: Option<&str>, heading: Option<u8>) {
         self.end_para();
         // Paragraphs of the text (not of a shape's, a note's or a comment's) say where shapes are.
@@ -1162,12 +1177,15 @@ impl Body<'_> {
         // (`text:line-number`) gives the first section's start number, where numbering doesn't
         // restart on each page (it would then start there on every page, not only the first).
         // Paragraphs left out of the numbering before it don't count: its first line is the
-        // first numbered one.
+        // first numbered one. Nor do a table's, a note's or a comment's, whose lines aren't
+        // numbered. The start is the first section's, wherever the paragraph is.
         if self.note.is_none()
+            && self.tables.is_empty()
+            && self.cells.is_empty()
             && !look.unnumbered
             && !std::mem::replace(&mut self.numbered_seen, true)
             && let Some(n) = look.line_number
-            && let Some(l) = self.sec.line_numbers.as_mut().filter(|l| l.restart != craft_wordmodel::section::LineNumberRestart::Page)
+            && let Some(l) = self.first_section().line_numbers.as_mut().filter(|l| l.restart != craft_wordmodel::section::LineNumberRestart::Page)
         {
             l.start = n;
         }
@@ -1189,6 +1207,11 @@ impl Body<'_> {
         }
         if let Some(c) = look.contextual {
             p.extra.get_or_insert_with(Default::default).contextual_spacing = Some(c);
+        }
+        // Left out of line numbering (`text:number-lines="false"`), so it stays so when written
+        // from the model.
+        if look.unnumbered {
+            p.extra.get_or_insert_with(Default::default).suppress_line_numbers = Some(true);
         }
         if look.rtl == Some(true) {
             p.extra.get_or_insert_with(Default::default).bidi = Some(true);
