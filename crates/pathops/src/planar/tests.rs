@@ -777,6 +777,56 @@ fn gap_end_matching_costs_one_unit_per_place_on_a_shared_path() {
     }
 }
 
+/// Open curves through one end of a closed-contour gap. Each costs the closed-contour search the
+/// same work, a few halvings where it turns, so 20,000 of them fit its budget. Their ends lie on
+/// each other, and the loose-end search reads every curve for each end; with 2,000 curves it
+/// reports its work limit instead of reading them all.
+#[test]
+fn gap_search_work_grows_by_the_same_amount_for_each_curve_through_a_gap_end() {
+    use craft_geom::Anchor;
+    // From (-1, -1) round through the origin, heading up there, to (-1, 1): a half turn.
+    let curve = |key| {
+        let (p0, p1, p2, p3) = (Point::new(-1.0, -1.0), Point::new(1.0 / 3.0, -1.0), Point::new(1.0 / 3.0, 1.0), Point::new(-1.0, 1.0));
+        Shape::new(
+            PathData::single(SubPath::new(vec![Anchor::with_handles(p0, p0, p1), Anchor::with_handles(p3, p2, p3)], false)),
+            FillRule::NonZero,
+            key,
+        )
+    };
+    let triangle = |tip: Point, away: f64, key| {
+        let points = [tip, Point::new(tip.x + away, 0.3), Point::new(tip.x + away, -0.3)];
+        Shape::new(PathData::single(SubPath::polyline(&points, true)), FillRule::NonZero, key)
+    };
+    let (a, b) = (Point::ZERO, Point::new(0.03, 0.0));
+    let with = |n: usize| {
+        let mut s = vec![triangle(a, -1.0, 0), triangle(b, 1.0, 1)];
+        s.extend((0..n).map(|i| curve(2 + i as u64)));
+        s
+    };
+    let close = |x: Point, y: Point| x.distance(y) < 1e-7;
+    let (gaps, [_, loose_0]) = gap_search_work(&with(0), 0.05);
+    let gaps = gaps.expect("two triangles");
+    assert!(matches!(gaps.as_slice(), [[x, y]] if close(*x, a) && close(*y, b)), "{gaps:?}");
+    assert_eq!(loose_0, 0, "no open path");
+
+    // One curve: one unit for the segment, two for each halving, 16 for each place it passes `a`.
+    let (places, units) = contact_work(&[curve(0)], a, 0.05).expect("one curve");
+    let halvings = (units - 1 - 16 * places) / 2;
+    assert!(places >= 1 && halvings >= 1, "the curve passes `a` and is halved where it turns: {places} places, {halvings} halvings");
+
+    let (found, [closed_200, loose]) = gap_search_work(&with(200), 0.05);
+    assert_eq!(found, Ok(gaps.clone()), "200 curves leave the gap open");
+    assert!(loose >= 2 * 200 * 200, "each of the 400 ends reads every curve: {loose}");
+    let shapes = with(2_000);
+    let (found, [closed_2000, _]) = gap_search_work(&shapes, 0.05);
+    // Each curve adds its own work at `a`, and the far end of the gap a unit for listing it.
+    assert_eq!(closed_2000 - closed_200, 1_800 * (units + 1), "the same work for each curve");
+    assert!(closed_200 + 19_800 * (units + 1) < 1 << 20, "20,000 curves fit the closed-contour budget");
+    assert_eq!(found, Err(TooManyPieces), "the loose-end search reports its limit");
+    assert_eq!(try_find_gaps(&shapes, 0.05), Err(TooManyPieces));
+    assert_eq!(find_gaps(&shapes, 0.05), gaps, "the closed-contour gap alone");
+}
+
 #[test]
 fn closed_gap_detection_preserves_intersections_and_rejects_far_paths() {
     for shapes in [vec![circle(0.0, 0.0, 10.0, 0), circle(15.0, 0.0, 10.0, 1)], vec![circle(0.0, 0.0, 10.0, 0), circle(25.0, 0.0, 10.0, 1)]] {
