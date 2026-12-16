@@ -366,10 +366,14 @@ fn with_extra<'r>(row: ListRow<'r>, aspect: Option<ThumbAspect>, paint: impl FnO
 
 /// The row's lock indicator, the outermost trailing item. Lock All shows a filled lock, a partial lock set (the
 /// Background's) an outlined one (photocraft#20351), both in the row's full ink (photocraft#12662); an inherited lock
-/// alone shows a dimmed one.
+/// alone shows a dimmed one. The app's [`LayerInfo::lock_hint`] follows the indicator's "Unlock {row}" in its name and
+/// tooltip.
 fn lock_indicator<'r>(row: ListRow<'r>, words: &LayersPanelWords, info: &LayerInfo) -> ListRow<'r> {
     if info.locks.any() {
-        let name = named(&words.unlock, &info.name);
+        let name = match info.lock_hint.as_deref().filter(|hint| !hint.is_empty()) {
+            Some(hint) => Label::from(craft_i18n::fmt(words.unlock_hint.as_str(), &[("row", info.name.as_str()), ("hint", hint)])),
+            None => named(&words.unlock, &info.name),
+        };
         let icon = IconId::new(if info.locks.all { "lock_filled" } else { "lock" });
         let part = TrailingPart::new(LOCK_PART);
         row.trailing_part(part, TrailingFace::Icon(IconSpec::svg(icon)), name).part_on(part, true)

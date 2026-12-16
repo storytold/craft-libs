@@ -60,6 +60,7 @@ craft_ui::words! {
         visibility: "layersPanel.visibility" = "Visibility {row}";
         lock_cell: "layersPanel.lockCell" = "Lock {row}";
         unlock: "layersPanel.unlock" = "Unlock {row}";
+        unlock_hint: "layersPanel.unlockHint" = "Unlock {row}: {hint}";
         unlock_layer: "layersPanel.unlockLayer" = "Unlock Layer";
         link_mask: "layersPanel.linkMask" = "Link {mask} of {layer}";
         unlink_mask: "layersPanel.unlinkMask" = "Unlink {mask} of {layer}";
