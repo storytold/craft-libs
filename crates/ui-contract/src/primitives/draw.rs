@@ -42,7 +42,8 @@ pub enum WellFill {
     /// The mixed mark as a question mark in `text.muted`: the values differ.
     Question,
     /// The mixed mark as a black question mark on a white well, painted as data so it reads the same in every theme:
-    /// the values differ, and a pick starts from white.
+    /// the values differ. An inactive part shows the [`WellFill::Question`] look instead, as its data colours all
+    /// paint as the one disabled fill.
     QuestionOnWhite,
     /// The sunken "no colour" diagonal in `status.bad`.
     None,
@@ -820,8 +821,8 @@ impl<'a> Draw<'a> {
     /// `Question`, a `status.bad`
     /// diagonal from the bottom start to the top end for `None`, and nothing for `Empty`. An `Option<Srgba>` is a
     /// colour or, for `None` (no colour of its own, or a mixed one), the dash. `QuestionOnWhite` paints a black question
-    /// mark on a white well as data, the same in every theme. `Swatch`, the square swatch icons and the paint chip paint
-    /// their wells with it and add their own edges; the round swatch icons use
+    /// mark on a white well as data, the same in every theme; for an inactive part it paints as `Question`. `Swatch`, the
+    /// square swatch icons and the paint chip paint their wells with it and add their own edges; the round swatch icons use
     /// [`swatch_disc_well`](Self::swatch_disc_well).
     pub fn swatch_well(&self, well: Rect, radius: CornerRadius, fill: impl Into<WellFill>) {
         self.well_of(&PaintShape::Rect(well, radius), well, fill.into(), |draw| draw.checker(&super::Checker::new(), well, radius));
@@ -855,6 +856,12 @@ impl<'a> Draw<'a> {
     fn well_of(&self, shape: &PaintShape, bounds: Rect, fill: WellFill, checker: impl FnOnce(&Self)) {
         let colors = &self.env.tokens.color;
         let sunken = Some(crate::style::rgba_color(colors.surface.sunken));
+        // An inactive part paints every data colour as the one disabled fill, so a black mark on a white well would
+        // vanish into it: that part shows the themed question mark instead.
+        let fill = match fill {
+            WellFill::QuestionOnWhite if self.data == DataMode::Inactive => WellFill::Question,
+            fill => fill,
+        };
         match fill {
             WellFill::Color(color) => {
                 if color.a < 1.0 {

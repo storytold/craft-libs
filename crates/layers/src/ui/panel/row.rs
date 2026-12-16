@@ -13,7 +13,7 @@ use craft_ui::list::{
 use craft_ui::primitives::textures::{Priority, ThumbPaint as PicturePaint, ThumbRequest};
 use craft_ui::primitives::{Checker, ContentPainterCx, IconSpec, StrokeWidth};
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{Corners, DataColor, SurfaceKind};
+use craft_ui::style::{Corners, DataColor, StyleColor, SurfaceKind};
 use egui::emath::GuiRounding as _;
 use egui::{Color32, Rect, Stroke, StrokeKind, pos2, vec2};
 
@@ -205,8 +205,11 @@ fn paint_picture<Id: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(
 }
 
 /// The tile of a layer whose thumbnail has no picture: the sunken placeholder with `glyph` (a pixel layer has none),
-/// or for a type layer its glyph in ink on paper.
-fn paint_kind_tile(painter: &ContentPainterCx<'_>, rect: Rect, kind: LayerKind, glyph: Option<IconId>) {
+/// for a type layer its glyph in ink on paper, and for a group its folder glyph alone on the row, with no box, so a
+/// group reads apart from the layers inside it (photocraft#8451).
+///
+/// `ink` is the row's icon ink, which a group's glyph takes so it reads on a selected row's fill.
+fn paint_kind_tile(painter: &ContentPainterCx<'_>, rect: Rect, kind: LayerKind, glyph: Option<IconId>, ink: StyleColor) {
     let rect = rect.round_to_pixels(painter.pixels_per_point());
     let side = rect.width().min(rect.height()) * KIND_GLYPH_SHARE;
     let at = Rect::from_center_size(rect.center(), vec2(side, side));
@@ -215,6 +218,12 @@ fn paint_kind_tile(painter: &ContentPainterCx<'_>, rect: Rect, kind: LayerKind, 
         painter.painter.rect_filled(rect, 0.0, TYPE_PAPER);
         if let Some(icon) = icon {
             painter.icon(at, &icon.data_color(DataColor::new(TYPE_INK)));
+        }
+        return;
+    }
+    if kind == LayerKind::Group {
+        if let Some(icon) = icon {
+            painter.icon(at, &icon.color(ink));
         }
         return;
     }
@@ -453,18 +462,21 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
         let host = cx.thumbs;
         let (layer, kind, badge) = (id.clone(), info.kind, info.thumb_badge);
         let frame = kind == LayerKind::Frame;
-        row = row.thumb(size, move |painter, rect| {
+        row = row.thumb_inked(size, move |painter, rect, ink| {
             let painted = paint_picture(host, &LayerThumb::pixels(layer, contents), painter, rect, &layer_picture());
             if frame {
                 paint_frame_cell(painter, rect, painted);
-                return;
+                return true;
             }
             if !painted {
-                paint_kind_tile(painter, rect, kind, glyph.clone());
+                paint_kind_tile(painter, rect, kind, glyph.clone(), ink);
             }
             if let Some(mark) = badge {
                 paint_thumb_badge(painter, rect, mark);
             }
+            // A group's folder glyph stands on the row with no frame round its tile; a group's picture has the row's
+            // frame on the slot edge like every other picture. A group's mask thumbnails keep theirs either way.
+            painted || kind != LayerKind::Group
         });
         let first = if frame { LayerPart::FrameShape } else { LayerPart::Pixels };
         row = with_load_cursor(row, cx.held, ThumbTarget::First, first, &info);
