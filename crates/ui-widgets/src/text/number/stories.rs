@@ -187,6 +187,18 @@ fn number_field_popup_slider(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     NumberField::new("Size", data.bind("slider", Some(SIZE))).range(RANGE).popup_slider(RANGE).show(ui).edit.into()
 }
 
+/// The popup slider as a strip with its opening thumb under the chevron (`PopupSliderPlace::UnderThumb`).
+#[story(NumberField<'static>, covers = [Open], drive = Drive::Custom(open_popup))]
+fn number_field_popup_slider_under_thumb(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    NumberField::new("Size", data.bind("slider_under_thumb", Some(SIZE)))
+        .range(RANGE)
+        .popup_slider(RANGE)
+        .popup_slider_place(super::PopupSliderPlace::UnderThumb)
+        .show(ui)
+        .edit
+        .into()
+}
+
 #[story(NumberField<'static>, covers = [], drive = Drive::Never)]
 fn number_field_step_arrows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     NumberField::new("Size", data.bind("arrows", Some(SIZE))).step_arrows(StepArrows::Leading).show(ui).edit.into()

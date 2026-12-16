@@ -306,3 +306,58 @@ fn a_content_sized_picker_keeps_its_names_width_in_a_filling_form() {
     let (filled, content) = (shown(false), shown(true));
     assert!(content.width() + 100.0 < filled.width(), "the content-sized picker stays narrow: {content:?} against {filled:?}");
 }
+
+/// With `edit_face`, the thumbnail is a focusable button in the accessibility tree: Tab reaches it and Enter or Space
+/// asks the host for its editor without opening the presets popover, while Enter on the combo box still opens presets.
+#[trial]
+fn edit_face_exposes_a_keyboard_reachable_edit_button() {
+    let edits = Rc::new(Cell::new(0usize));
+    let opened = Rc::new(Cell::new(false));
+    let edits_in = Rc::clone(&edits);
+    let opened_in = Rc::clone(&opened);
+    let rows = PresetSource::new((), PresetFns::new(|_, _| vec![pictured(PresetRow::item(CORAL, "Linear", 0))]));
+    let mut value = Some(CORAL);
+    let mut state = PresetState::<u32>::new();
+    let mut fixture = Fixture::new(move |ui| {
+        let out =
+            PresetPicker::new("Contour", Bind::bound(&mut value), &rows, Bind::bound(&mut state)).field(PickerField::Thumbnail).edit_face().show(ui);
+        if out.edit_requested {
+            edits_in.set(edits_in.get() + 1);
+        }
+        opened_in.set(out.open);
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+
+    let edit_button = fixture.by_label("Edit Contour").expect("the edit button shows");
+    assert!(fixture.by_role(Role::BUTTON).iter().any(|t| t.node == edit_button.node), "the edit button exposes Role::BUTTON");
+    assert_eq!(fixture.by_role(Role::COMBO_BOX).len(), 1, "the combo box shows beside the edit button");
+
+    // Tab moves focus across the picker's stops until the edit button is focused, then Enter requests the editor.
+    let mut focused_edit = false;
+    for _ in 0..4 {
+        fixture.key(Key::Tab, Modifiers::NONE);
+        fixture.idle(2);
+        if fixture.tree().focused_key() == edit_button.node {
+            focused_edit = true;
+            break;
+        }
+    }
+    assert!(focused_edit, "Tab reaches the edit button: focused={:?}", fixture.tree().focused_key());
+
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.idle(2);
+    assert_eq!(edits.get(), 1, "Enter on the edit button requests the editor");
+    assert!(!opened.get(), "Enter on the edit button does not open the presets popover");
+    assert!(fixture.by_role(Role::DIALOG).is_empty(), "no popover opens");
+
+    fixture.key(Key::Space, Modifiers::NONE);
+    fixture.idle(2);
+    assert_eq!(edits.get(), 2, "Space on the edit button also requests the editor");
+    assert!(!opened.get(), "Space on the edit button does not open the presets popover");
+
+    // Clicking the edit button still requests the editor without opening the popover.
+    fixture.click(&edit_button);
+    fixture.idle(2);
+    assert_eq!(edits.get(), 3, "a click on the edit button requests the editor");
+    assert!(!opened.get(), "a click on the edit button does not open the presets popover");
+}

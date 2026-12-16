@@ -21,7 +21,7 @@ use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::env::{RootEnv, Scale};
 use craft_ui::runtime::focus::FocusPolicy;
 use craft_ui::runtime::overlay::CloseReason;
-use craft_ui::runtime::windows::{WindowHost, WindowLevel, WindowSpec};
+use craft_ui::runtime::windows::{WindowAction, WindowHost, WindowLevel, WindowSpec};
 use craft_ui::style::StyleCx;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::{moved, press, release, wheel};
@@ -630,6 +630,219 @@ fn an_unsaved_placement_asks_for_the_pass_that_writes_it() {
     frames(Store::at(&dir.join(craft_window::restore::FILE_NAME)), 90);
     assert!(frames(Store::in_memory(), 30) > second, "a store with no file asks for no pass to write it");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn reported_root(rect: Rect, maximized: bool, fullscreen: bool) -> ViewportInfo {
+    ViewportInfo {
+        inner_rect: Some(rect),
+        outer_rect: Some(rect),
+        native_pixels_per_point: Some(2.0),
+        maximized: Some(maximized),
+        fullscreen: Some(fullscreen),
+        ..ViewportInfo::default()
+    }
+}
+
+fn windows_for_standard_restart() -> Windows {
+    let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
+    Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())))
+}
+
+#[trial]
+fn graceful_restart_keeps_the_current_normal_rect_even_while_fullscreen_facts_lag() {
+    let windows = windows_for_standard_restart();
+    let host = WindowHost::of(&windows.ctx);
+    windows.root_env(RootEnv::default().scale(Scale::new(1.25)));
+    let first = Rect::from_min_size(Pos2::new(100.0, 80.0), Vec2::new(640.0, 480.0));
+    windows.root_info(reported_root(first, false, false));
+    windows.frame(vec![], vec![], |_| {});
+    let moved = Rect::from_min_size(Pos2::new(120.0, 60.0), Vec2::new(800.0, 520.0));
+    windows.root_info(reported_root(moved, false, false));
+
+    let out = windows.frame(vec![], vec![], |_| {
+        assert!((windows.ctx.zoom_factor() - 1.25).abs() < f32::EPSILON, "the action runs at the supplied interface zoom");
+        let current = windows.ctx.input(|input| input.raw.viewports.get(&ViewportId::ROOT).map(|info| (info.inner_rect, info.outer_rect)));
+        assert_eq!(current, Some((Some(moved), Some(moved))), "the action sees the moved and resized window in the current input");
+        assert!(host.act(ViewportId::ROOT, WindowAction::SetFullscreen(true)));
+    });
+    assert!(out.commands.contains(&(ViewportId::ROOT, ViewportCommand::Fullscreen(true))));
+    assert!(host.standard_for_graceful_restart().is_none(), "ordinary autosave has no restart placement");
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1536.0, 864.0));
+    windows.root_info(reported_root(screen, false, false));
+    windows.frame(vec![], vec![], |_| {});
+    windows.root_info(reported_root(screen, false, true));
+    windows.frame(vec![], vec![], |_| {});
+
+    windows.ctx.on_exit();
+    let standard = host.standard_for_graceful_restart().expect("the final save sees Standard geometry");
+    assert!(!standard.maximized);
+    let placement = standard.placement.expect("normal geometry");
+    assert_eq!(placement.normal.size, [1000.0, 650.0]);
+    assert_eq!(placement.position_px, Some([300, 150]));
+    assert!((placement.scale - 2.0).abs() < f32::EPSILON);
+    assert!((placement.zoom - 1.25).abs() < f32::EPSILON);
+    assert!(!placement.maximized && !placement.fullscreen);
+}
+
+#[trial]
+fn graceful_restart_keeps_the_unmaximized_rect_and_the_pre_fullscreen_maximize_intent() {
+    let windows = windows_for_standard_restart();
+    let host = WindowHost::of(&windows.ctx);
+    let normal = Rect::from_min_size(Pos2::new(100.0, 60.0), Vec2::new(800.0, 510.0));
+    windows.root_info(reported_root(normal, false, false));
+    windows.frame(vec![], vec![], |_| {});
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1536.0, 864.0));
+    windows.root_info(reported_root(screen, true, false));
+    let out = windows.frame(vec![], vec![], |_| {
+        assert!(host.act(ViewportId::ROOT, WindowAction::SetMaximized(false)));
+        assert!(host.act(ViewportId::ROOT, WindowAction::SetFullscreen(true)));
+    });
+    let commands: Vec<_> = out
+        .commands
+        .iter()
+        .filter(|(id, command)| *id == ViewportId::ROOT && matches!(command, ViewportCommand::Maximized(_) | ViewportCommand::Fullscreen(_)))
+        .map(|(_, command)| command.clone())
+        .collect();
+    assert_eq!(commands, [ViewportCommand::Maximized(false), ViewportCommand::Fullscreen(true)]);
+
+    windows.root_info(reported_root(screen, false, true));
+    windows.frame(vec![], vec![], |_| {});
+    windows.ctx.on_exit();
+    let standard = host.standard_for_graceful_restart().expect("the maximized entry keeps its normal geometry");
+    assert!(standard.maximized);
+    let placement = standard.placement.expect("previous unmaximized geometry");
+    assert_eq!(placement.normal.size, [800.0, 510.0]);
+    assert_eq!(placement.position_px, Some([200, 120]));
+    assert!(!placement.maximized && !placement.fullscreen);
+}
+
+#[trial]
+fn graceful_restart_names_the_monitor_showing_most_of_the_normal_window() {
+    use craft_behavior::{Monitor, MonitorKey};
+    let system = Arc::new(FakeSystem::new());
+    let first = Monitor::new(MonitorKey::new("first", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
+    let second = Monitor::new(MonitorKey::new("second", [2880, 1800]), [1920, 0], [2880, 1800], 2.0);
+    system.set_monitors(vec![first, second.clone()]);
+    let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
+    let windows = Windows::with(InstallSpec::new(shell, system));
+    let host = WindowHost::of(&windows.ctx);
+    // At a scale of 2, 1200 points is 2400 pixels: inside the second monitor.
+    let normal = Rect::from_min_size(Pos2::new(1200.0, 100.0), Vec2::new(400.0, 300.0));
+    windows.root_info(reported_root(normal, false, false));
+    windows.frame(vec![], vec![], |_| {});
+    windows.frame(vec![], vec![], |_| {
+        assert!(host.act(ViewportId::ROOT, WindowAction::SetFullscreen(true)));
+    });
+    let screen = Rect::from_min_size(Pos2::new(960.0, 0.0), Vec2::new(1440.0, 900.0));
+    windows.root_info(reported_root(screen, false, true));
+    windows.frame(vec![], vec![], |_| {});
+
+    windows.ctx.on_exit();
+    let standard = host.standard_for_graceful_restart().expect("the final save sees Standard geometry");
+    let placement = standard.placement.expect("normal geometry");
+    assert_eq!(placement.monitor, Some(second.key.clone()), "the capture keeps the monitor key the ordinary record keeps");
+}
+
+#[trial]
+fn graceful_restart_keeps_maximize_intent_without_inventing_geometry_for_a_maximized_start() {
+    let windows = windows_for_standard_restart();
+    let host = WindowHost::of(&windows.ctx);
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1536.0, 864.0));
+    windows.root_info(reported_root(screen, true, false));
+    windows.frame(vec![], vec![], |_| {
+        assert!(host.act(ViewportId::ROOT, WindowAction::SetMaximized(false)));
+        assert!(host.act(ViewportId::ROOT, WindowAction::SetFullscreen(true)));
+    });
+    windows.root_info(reported_root(screen, false, true));
+    windows.frame(vec![], vec![], |_| {});
+
+    windows.ctx.on_exit();
+    let standard = host.standard_for_graceful_restart().expect("the preexisting maximize intent is known");
+    assert!(standard.maximized);
+    assert!(standard.placement.is_none(), "the maximized rect cannot stand in for normal geometry");
+}
+
+#[trial]
+fn a_later_root_toggle_uses_its_own_placement_after_leaving_fullscreen() {
+    let windows = windows_for_standard_restart();
+    let host = WindowHost::of(&windows.ctx);
+    let first = Rect::from_min_size(Pos2::new(100.0, 80.0), Vec2::new(640.0, 480.0));
+    windows.root_info(reported_root(first, false, false));
+    windows.frame(vec![], vec![], |_| {
+        assert!(host.act(ViewportId::ROOT, WindowAction::SetFullscreen(true)));
+    });
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1536.0, 864.0));
+    windows.root_info(reported_root(screen, false, true));
+    windows.frame(vec![], vec![], |_| {
+        assert!(host.act(ViewportId::ROOT, WindowAction::SetFullscreen(false)));
+    });
+    windows.frame(vec![], vec![], |_| {}); // The fullscreen exit has reached neither the OS nor its facts yet.
+
+    let next = Rect::from_min_size(Pos2::new(240.0, 140.0), Vec2::new(920.0, 570.0));
+    windows.root_info(ViewportInfo { outer_rect: None, ..reported_root(next, false, false) });
+    let out = windows.frame(vec![], vec![], |_| {
+        assert!(host.act(ViewportId::ROOT, WindowAction::ToggleFullscreen));
+    });
+    assert!(out.commands.contains(&(ViewportId::ROOT, ViewportCommand::Fullscreen(true))));
+    windows.ctx.on_exit();
+    let standard = host.standard_for_graceful_restart().expect("the second command captures the newly reported normal size");
+    let placement = standard.placement.expect("normal geometry");
+    assert_eq!(placement.normal.size, [920.0, 570.0]);
+    assert_eq!(placement.position_px, None, "there is no invented position when the backend does not report it");
+}
+
+/// On macOS the minimized flag stays set after a restore from the Dock, while the rects are reported again.
+#[trial]
+fn graceful_restart_is_captured_when_a_stale_minimized_flag_comes_with_reported_rects() {
+    let windows = windows_for_standard_restart();
+    let host = WindowHost::of(&windows.ctx);
+    let normal = Rect::from_min_size(Pos2::new(100.0, 80.0), Vec2::new(640.0, 480.0));
+    windows.root_info(ViewportInfo { minimized: Some(true), ..reported_root(normal, false, false) });
+    windows.frame(vec![], vec![], |_| {
+        assert!(host.act(ViewportId::ROOT, WindowAction::SetFullscreen(true)));
+    });
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1536.0, 864.0));
+    windows.root_info(ViewportInfo { minimized: Some(true), ..reported_root(screen, false, true) });
+    windows.frame(vec![], vec![], |_| {});
+    windows.ctx.on_exit();
+    let standard = host.standard_for_graceful_restart().expect("the restored window's Standard placement is captured");
+    assert!(!standard.maximized);
+    assert_eq!(standard.placement.expect("normal geometry").normal.size, [640.0, 480.0]);
+}
+
+/// A window that is really minimized reports no rects, so no capture is made from it.
+#[trial]
+fn graceful_restart_is_not_captured_from_a_minimized_report_without_rects() {
+    let windows = windows_for_standard_restart();
+    let host = WindowHost::of(&windows.ctx);
+    windows.root_info(ViewportInfo { minimized: Some(true), maximized: Some(false), fullscreen: Some(false), ..ViewportInfo::default() });
+    windows.frame(vec![], vec![], |_| {
+        assert!(host.act(ViewportId::ROOT, WindowAction::SetFullscreen(true)));
+    });
+    windows.ctx.on_exit();
+    assert!(host.standard_for_graceful_restart().is_none());
+}
+
+#[trial]
+fn a_child_entry_and_a_completed_root_exit_leave_no_graceful_restart_capture() {
+    let windows = windows_for_standard_restart();
+    let host = WindowHost::of(&windows.ctx);
+    let normal = Rect::from_min_size(Pos2::new(100.0, 80.0), Vec2::new(640.0, 480.0));
+    windows.root_info(reported_root(normal, false, false));
+    windows.frame(vec![], vec![], |_| {
+        assert!(host.act(ViewportId::ROOT, WindowAction::SetFullscreen(true)));
+    });
+    windows.root_info(reported_root(normal, false, true));
+    windows.frame(vec![], vec![], |_| {});
+    windows.root_info(reported_root(normal, false, false));
+    let out = windows.frame(vec![], vec![], |ui| {
+        ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |_, _| {
+            assert!(host.act(child(), WindowAction::SetFullscreen(true)));
+        });
+    });
+    assert!(out.commands.contains(&(child(), ViewportCommand::Fullscreen(true))));
+    windows.ctx.on_exit();
+    assert!(host.standard_for_graceful_restart().is_none());
 }
 
 /// The user's "Use system title bar" setting changes the open main window at once: `set_root_frame` sends the window
@@ -1666,7 +1879,12 @@ impl Palette {
 
     /// A full-window container in a dialog window of its own, as a workspace that opens its own window mounts.
     fn full_window(title: &'static str) -> Self {
-        let mount = Mount::viewport_with(Overlay::full_window(FocusPolicy::DIALOG), WindowSpec::dialog());
+        Self::full_window_with(title, WindowSpec::dialog())
+    }
+
+    /// A full-window container in a window of its own that opens as `spec` tells.
+    fn full_window_with(title: &'static str, spec: WindowSpec) -> Self {
+        let mount = Mount::viewport_with(Overlay::full_window(FocusPolicy::DIALOG), spec);
         Palette { common: Common::new(), props: ContainerProps::new().mount(mount) }.label(title).id_salt(title)
     }
 
@@ -2508,6 +2726,159 @@ fn a_window_on_the_second_of_two_monitors_reports_that_monitor_and_its_scale() {
     let host = WindowHost::of(&windows.ctx);
     assert_eq!(host.monitor_of(id).map(|monitor| monitor.key), Some(second.key), "the window is on the second monitor");
     assert_eq!(host.facts(id).and_then(|facts| facts.scale), Some(second.scale), "the window takes the second monitor's scale");
+}
+
+/// #3580: a full-window container's first window, with nothing saved, opens at its opener's place with its size fitted
+/// to the opener's monitor. A maximized opener's content size, given to a window with a native frame of its own, would
+/// otherwise run off the work area; and the fitted place is no lasting rule: a window the user moves stays there.
+#[trial]
+fn a_full_window_viewports_first_window_fits_the_work_area_of_its_openers_monitor() {
+    use craft_behavior::{Monitor, MonitorKey};
+    let work = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 560.0));
+    let system = Arc::new(FakeSystem::new());
+    let monitor = Monitor::new(MonitorKey::new("only", [800, 600]), [0, 0], [800, 600], 1.0).with_work_px([0, 0], [800, 560]);
+    system.set_monitors(vec![monitor]);
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system));
+    // The opener is maximized: its frame hangs past the work area's edges, as the OS places a maximized window.
+    let outer = Rect::from_min_size(Pos2::new(-8.0, -8.0), Vec2::new(816.0, 576.0));
+    let inner = Rect::from_min_max(Pos2::new(0.0, 30.0), Pos2::new(800.0, 560.0));
+    windows.root_info(ViewportInfo {
+        inner_rect: Some(inner),
+        outer_rect: Some(outer),
+        native_pixels_per_point: Some(1.0),
+        maximized: Some(true),
+        ..ViewportInfo::default()
+    });
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::full_window("Workspace").show(ui, |_, _| {});
+        })
+    };
+    frame();
+    let out = frame();
+    let (dialog, builder) = builder_titled(&out, "Workspace");
+    let size = builder.inner_size.expect("the window opens at a size");
+    let corner = builder.position.expect("the window opens at a place on the opener's monitor");
+    let decoration = outer.size() - inner.size();
+    let opened = Rect::from_min_size(corner, size + decoration);
+    assert!(work.contains_rect(opened), "the window and its frame open inside the work area {work:?}: {opened:?}");
+
+    let moved = Rect::from_min_size(Pos2::new(300.0, 200.0), size);
+    windows.child_info(ViewportInfo {
+        inner_rect: Some(moved),
+        outer_rect: Some(moved.expand2(decoration / 2.0)),
+        native_pixels_per_point: Some(1.0),
+        ..ViewportInfo::default()
+    });
+    let placed: Vec<ViewportCommand> = (0..4)
+        .flat_map(|_| frame().commands)
+        .filter(|(id, command)| *id == dialog && matches!(command, ViewportCommand::OuterPosition(_)))
+        .map(|(_, command)| command)
+        .collect();
+    assert_eq!(placed, Vec::<ViewportCommand>::new(), "a window the user moved is not put back");
+}
+
+/// #3580 on Wayland: the opener reports no rect there and the platform gives no window positions, so a full-window
+/// container's first window is fitted in size alone, to the work area of the monitor of the opener's scale, and is
+/// sent to no place.
+#[trial]
+fn a_full_window_viewports_first_window_without_an_opener_rect_fits_the_work_area_in_size() {
+    use craft_behavior::{Monitor, MonitorKey};
+    let work = Vec2::new(800.0, 500.0);
+    let system = Arc::new(FakeSystem::new());
+    let monitor = Monitor::new(MonitorKey::new("only", [800, 600]), [0, 0], [800, 600], 1.0).with_work_px([0, 0], [800, 500]);
+    system.set_monitors(vec![monitor]);
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Linux).backend(Backend::Wayland), system));
+    windows.root_info(ViewportInfo { native_pixels_per_point: Some(1.0), ..ViewportInfo::default() });
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::full_window("Workspace").show(ui, |_, _| {});
+        })
+    };
+    let out = frame();
+    let (_, builder) = builder_titled(&out, "Workspace");
+    let size = builder.inner_size.expect("the window opens at a size");
+    assert!(size.x <= work.x && size.y <= work.y, "the window opens inside the work area {work:?}: {size:?}");
+    assert_eq!(builder.position, None, "no place is asked of a platform that keeps window positions to itself");
+}
+
+/// #3580 on Wayland, with two monitors: the window can open on either, so a size that fits one of them is left as it
+/// is, whichever the platform lists first; a size no monitor holds is shrunk to the largest.
+#[trial]
+fn a_full_window_viewports_size_without_an_opener_rect_shrinks_only_when_no_monitor_holds_it() {
+    use craft_behavior::{Monitor, MonitorKey};
+    let first_size = |monitors: Vec<Monitor>| {
+        let system = Arc::new(FakeSystem::new());
+        system.set_monitors(monitors);
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Linux).backend(Backend::Wayland), system));
+        windows.root_info(ViewportInfo { native_pixels_per_point: Some(1.0), ..ViewportInfo::default() });
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                Palette::full_window("Workspace").show(ui, |_, _| {});
+            })
+        };
+        let out = frame();
+        builder_titled(&out, "Workspace").1.inner_size.expect("the window opens at a size")
+    };
+    let small = Monitor::new(MonitorKey::new("small", [320, 200]), [0, 0], [320, 200], 1.0);
+    let large = Monitor::new(MonitorKey::new("large", [8000, 6000]), [320, 0], [8000, 6000], 1.0);
+    let natural = first_size(vec![large.clone()]);
+    assert!(natural.x > 320.0 && natural.y > 200.0, "the opening size is past the small monitor: {natural:?}");
+    for monitors in [vec![small.clone(), large.clone()], vec![large, small.clone()]] {
+        assert_eq!(first_size(monitors), natural, "a size the large monitor holds is kept");
+    }
+    let shrunk = first_size(vec![small]);
+    assert!(shrunk.x <= 320.0 && shrunk.y <= 200.0, "a size no monitor holds is shrunk to the monitor: {shrunk:?}");
+}
+
+/// #3580: a maximized opener that draws its own frame reports only the overhang of a maximized window, no title bar.
+/// The dialog's native frame has a title bar all the same: it and its frame open inside the work area.
+#[trial]
+fn a_native_dialog_from_a_maximized_opener_that_draws_its_own_frame_keeps_room_for_its_title_bar() {
+    let (work, opened, size) = first_dialog_of_maximized_opener(WindowSpec::dialog());
+    // A native title bar and borders take about 39 points of height at 100 %.
+    let frame = Vec2::new(16.0, 39.0);
+    let outer = Rect::from_min_size(opened, size + frame);
+    assert!(work.contains_rect(outer), "the window and a native frame open inside the work area {work:?}: {outer:?}");
+}
+
+/// #3580: a dialog that draws its own frame has no native frame to overhang with, so it does not start at the corner
+/// of a maximized Windows opener, which lies past the work area.
+#[trial]
+fn a_dialog_that_draws_its_own_frame_opens_inside_the_work_area_from_a_maximized_opener() {
+    let (work, opened, size) = first_dialog_of_maximized_opener(WindowSpec::dialog().chrome(WindowChrome::Integrated));
+    let outer = Rect::from_min_size(opened, size);
+    assert!(work.contains_rect(outer), "the window opens inside the work area {work:?}: {outer:?}");
+}
+
+/// The corner and inner size a full-window container's first window opens at, from a maximized opener on Windows
+/// that draws its own frame, on an 800x600 work area: `(work area, corner, size)`.
+fn first_dialog_of_maximized_opener(spec: WindowSpec) -> (Rect, Pos2, Vec2) {
+    use craft_behavior::{Monitor, MonitorKey};
+    let work = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    let system = Arc::new(FakeSystem::new());
+    system.set_monitors(vec![Monitor::new(MonitorKey::new("only", [800, 600]), [0, 0], [800, 600], 1.0).with_work_px([0, 0], [800, 600])]);
+    let shell = ShellInfo::default()
+        .os(Os::Windows)
+        .caps(Caps::native(Os::Windows))
+        .window(WindowInfo::new(WindowKind::Main).chrome(WindowChrome::Integrated));
+    let windows = Windows::with(InstallSpec::new(shell, system));
+    windows.root_info(ViewportInfo {
+        inner_rect: Some(work),
+        outer_rect: Some(work.expand(8.0)),
+        native_pixels_per_point: Some(1.0),
+        maximized: Some(true),
+        ..ViewportInfo::default()
+    });
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::full_window_with("Workspace", spec.clone()).show(ui, |_, _| {});
+        })
+    };
+    frame();
+    let out = frame();
+    let (_, builder) = builder_titled(&out, "Workspace");
+    (work, builder.position.expect("the window opens at a place"), builder.inner_size.expect("the window opens at a size"))
 }
 
 /// The monitor a window with a reported scale lies on, on a desktop of two monitors at different scales. On Windows a

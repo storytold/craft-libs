@@ -66,3 +66,47 @@ fn the_hosts_tooltips_hint_the_rows_buttons() {
     assert!(hint("files.backup.browse").is_some_and(|text| text.contains(BROWSE)), "Browse is hinted with the host's words");
     assert!(hint("files.backup.default").is_none(), "an action given no tooltip has none");
 }
+
+/// The opt-in UTF-16 budget must not restore the text field's default scalar limit for ordinary paths.
+#[trial]
+fn ordinary_path_edits_remain_unbounded_without_an_opt_in_budget() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let value = Rc::new(RefCell::new(String::new()));
+    let written = Rc::clone(&value);
+    let mut fixture = Fixture::new(move |ui| {
+        PathRow::new("Path", Bind::bound(&mut *written.borrow_mut())).show(ui);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Path").expect("path field");
+    let path = "x".repeat(300);
+    fixture.click(&field).type_text(&path).settle();
+    assert_eq!(&*value.borrow(), &path);
+}
+
+/// The budget and the upstream text/icon Browse presentation must coexist after a merge.
+#[trial]
+fn utf16_budget_and_browse_activation_work_with_both_button_looks() {
+    use craft_ui::patterns::form_dialogs::BrowseLook;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    for look in [BrowseLook::Text, BrowseLook::Icon] {
+        let value = Rc::new(RefCell::new(String::new()));
+        let browsed = Rc::new(Cell::new(false));
+        let (written, requested) = (Rc::clone(&value), Rc::clone(&browsed));
+        let mut fixture = Fixture::new(move |ui| {
+            let shown = PathRow::new("Path", Bind::bound(&mut *written.borrow_mut())).max_utf16_units(6).browse_look(look).show(ui);
+            if shown.browse {
+                requested.set(true);
+            }
+        });
+        fixture.settle();
+        let field = fixture.by_label("Path").expect("the path field");
+        fixture.click(&field).type_text("😀😀😀Z").settle();
+        assert_eq!(&*value.borrow(), "😀😀😀", "the text field keeps its budget with {look:?}");
+        let browse = fixture.by_label("Browse…").expect("both Browse looks expose their name");
+        fixture.click(&browse).settle();
+        assert!(browsed.get(), "Browse still reaches the caller with {look:?}");
+        assert_eq!(&*value.borrow(), "😀😀😀");
+    }
+}

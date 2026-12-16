@@ -135,6 +135,9 @@ pub struct PathRow<'a> {
     /// What each action button does here ("Show this folder in the file manager"), as its tooltip
     /// ([`action_tooltip`](Self::action_tooltip)).
     action_tooltips: Vec<(PathAction, Label)>,
+    /// Optional UTF-16 budget for edits to the text field. Defaults remain unbounded; picker answers stay whole paths.
+    #[prop]
+    max_utf16_units: Option<usize>,
 }
 
 /// The pick the row is waiting for, kept in the row's container while it is shown.
@@ -159,6 +162,7 @@ impl<'a> PathRow<'a> {
             actions: Vec::new(),
             browse_tooltip: None,
             action_tooltips: Vec::new(),
+            max_utf16_units: None,
         }
     }
 
@@ -186,6 +190,7 @@ impl<'a> PathRow<'a> {
             actions,
             browse_tooltip,
             action_tooltips,
+            max_utf16_units,
         } = self;
         let browse_key = browse_key.or_else(|| automation_key.as_deref().map(|key| crate::runtime::access::part_key(key, "browse")));
         let words = Env::of(ui).words::<PathRowWords>();
@@ -212,6 +217,9 @@ impl<'a> PathRow<'a> {
             // A filling row's field takes the row's room; a content-sized row's field asks for the field length.
             if sizing != Sizing::Content {
                 field = field.sizing(sizing);
+            }
+            if let Some(limit) = max_utf16_units {
+                field = field.max_utf16_units(limit);
             }
             if let Some(key) = &automation_key {
                 field = field.automation_key(key.clone());

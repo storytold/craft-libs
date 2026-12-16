@@ -19,8 +19,9 @@ pub use chips::{ChipCodec, ChipField, ChipFieldOutput, ChipFieldStyle, ChipWords
 pub use hex::{HexCodec, HexField, HexPrefix, HexShorthand};
 pub use linked::{LinkMode, LinkedFields, LinkedFieldsStyle, LinkedLayout, LinkedOutput, LinkedWords, follow_equal, follow_ratio, link_toggle};
 pub use number::{
-    NamedOr, NumberEnter, NumberFace, NumberField, NumberFit, NumberFormat, NumberLook, NumberName, NumberOutput, NumberPick, NumberPrecision,
-    NumberStepper, NumberStyle, NumberValue, PopupSliderEscape, PresetClick, RangeAlert, StepArrows, UnitPlacement,
+    NamedOr, NumberEnter, NumberFace, NumberField, NumberFit, NumberFormat, NumberKeys, NumberLook, NumberName, NumberOutput, NumberPick,
+    NumberPrecision, NumberStepper, NumberStyle, NumberValue, PopupSliderEscape, PopupSliderPlace, PresetClick, RangeAlert, StepArrows,
+    UnitPlacement,
 };
 pub use selectable_text::{SelectableStyle, SelectableText};
 pub use text_field::TextField;

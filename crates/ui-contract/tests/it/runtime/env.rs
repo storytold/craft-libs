@@ -10,6 +10,29 @@ use craft_ui::testing::{Frames, trial};
 #[env(root = Units("pt"))]
 struct Units(&'static str);
 
+#[trial]
+fn length_conversions_require_representable_scales() {
+    use craft_ui::runtime::env::{LengthUnits, UnitKind};
+
+    Frames::new().frame(vec![], |ui| {
+        let units = Env::of(ui).units();
+        let tiny = f64::from_bits(1);
+        let overflow = LengthUnits::new(UnitKind::Pixels, UnitKind::Points, tiny);
+        let underflow = LengthUnits::new(UnitKind::Points, UnitKind::Pixels, tiny);
+        for lengths in [overflow, underflow] {
+            assert!(units.length_scale(lengths).is_none(), "{lengths:?}");
+            let reader = units.length_reader(lengths.bare_in(lengths.stored));
+            assert_eq!(reader.read("2", None), Ok(2.0), "bare input falls back to the shown unit");
+            let alias = units.symbol(lengths.stored);
+            assert!(reader.read(&format!("2{alias}"), None).is_err(), "the unusable conversion is omitted");
+        }
+
+        let normal = LengthUnits::new(UnitKind::Pixels, UnitKind::Points, 2.0 * units.points_per_inch());
+        assert_eq!(units.length_scale(normal), Some(0.5));
+        assert_eq!(units.length_reader(normal.bare_in(UnitKind::Pixels)).read("2", None), Ok(1.0));
+    });
+}
+
 /// 2.3 merge table: enabled ANDs and disables the child `Ui`, read-only ORs, motion takes the lowest mode, the
 /// innermost value wins, and `Env::of` follows the `Ui` tree.
 #[trial]

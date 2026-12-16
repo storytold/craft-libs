@@ -252,6 +252,7 @@ craft-asr = { workspace = true, optional = true }
 craft-nest = { workspace = true, optional = true }
 craft-naming = { workspace = true, optional = true }
 craft-preview-policy = { workspace = true, optional = true }
+craft-font-features = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -543,6 +544,8 @@ flow = ["dep:craft-flow"]
 font-catalog = ["dep:craft-font-catalog"]
 font-catalog-system = ["font-catalog", "craft-font-catalog/system"]
 
+font-features = ["dep:craft-font-features"]
+
 font-manager = ["dep:craft-font-manager"]
 
 font-os-windows = ["dep:craft-font-os-windows"]
@@ -643,6 +646,7 @@ image-codecs-sunraster = ["image-codecs", "craft-image-codecs/sunraster"]
 image-codecs-tga = ["image-codecs", "craft-image-codecs/tga"]
 image-codecs-threads = ["image-codecs", "craft-image-codecs/threads"]
 image-codecs-tiff = ["image-codecs", "craft-image-codecs/tiff"]
+image-codecs-web-lean = ["image-codecs", "craft-image-codecs/web-lean"]
 image-codecs-webp = ["image-codecs", "craft-image-codecs/webp"]
 image-codecs-xpm = ["image-codecs", "craft-image-codecs/xpm"]
 

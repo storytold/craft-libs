@@ -11,8 +11,8 @@ use crate::runtime::egui::LayerId;
 
 /// What the component left untaken that a scroll region serves: page and end moves go to the innermost scroll
 /// owner around the component, and an AccessKit request to show the component, or one of its parts, reveals the
-/// component's rect, or the part's, there, as focus on it does. Both are applied at the owner's step 4 of the next
-/// pass.
+/// bounds of its strip row on axes where the row fits, and its own bounds elsewhere. The owner applies both
+/// kinds of request at step 4 of the next pass.
 pub(super) fn route_to_scroll_owner(core: &mut CxCore<'_>) {
     let scrolls = |mv: NavMove, _| matches!(mv, NavMove::PageUp | NavMove::PageDown | NavMove::Start | NavMove::End);
     let mut moves = Vec::new();
@@ -51,11 +51,22 @@ pub(super) fn route_to_scroll_owner(core: &mut CxCore<'_>) {
     let Some(owner) = core.env.scroll_owner().filter(|owner| !reset_in_pass(&core.ctx, *owner)) else { return };
     pass_state::with::<ScrollMoves, _>(&core.ctx, |queue| queue.0.extend(moves.into_iter().map(|(mv, mods)| (owner, mv, mods, false))));
     if let Some(rect) = reveal {
-        pass_state::with::<Reveals, _>(&core.ctx, |reveals| {
-            reveals.0.push(Reveal { owner, to: RevealTo::Rect(rect), from: Some(core.response.layer_id) })
-        });
+        let (rect, layer) = strip_reveal_target(core, rect);
+        pass_state::with::<Reveals, _>(&core.ctx, |reveals| reveals.0.push(Reveal { owner, to: RevealTo::Rect(rect), from: Some(layer) }));
     }
     repaint::request(&core.ctx);
+}
+
+/// Reveal the enclosing strip row even inside a nested layout room. When the row is too wide, use the requested
+/// horizontal bounds, so a control at its far end can still scroll into view.
+pub(super) fn strip_reveal_target(core: &CxCore<'_>, target: Rect) -> (Rect, LayerId) {
+    let from = core.response.layer_id;
+    let Some(crate::runtime::lazy::StripRow { rect: mut row, layer, fits_width, .. }) = core.strip_row else { return (target, from) };
+    if !fits_width {
+        let target = if from == layer { target } else { crate::runtime::egui::areas::between_layers(&core.ctx, from, layer, target) };
+        (row.min.x, row.max.x) = (target.min.x, target.max.x);
+    }
+    (row, layer)
 }
 
 /// A request to bring something into view, read by the scroll owner that step 4 of its next pass names.

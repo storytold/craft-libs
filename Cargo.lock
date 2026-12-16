@@ -1787,6 +1787,7 @@ dependencies = [
  "craft-flags",
  "craft-flow",
  "craft-font-catalog",
+ "craft-font-features",
  "craft-font-manager",
  "craft-font-os-windows",
  "craft-font-store",
@@ -2830,6 +2831,7 @@ name = "craft-font-catalog"
 version = "0.1.0"
 dependencies = [
  "craft-font-os-windows",
+ "encoding_rs",
  "fontique",
  "harfrust 0.13.3",
  "kurbo",
@@ -2840,6 +2842,10 @@ dependencies = [
  "windows-registry",
  "write-fonts 0.54.1",
 ]
+
+[[package]]
+name = "craft-font-features"
+version = "0.1.0"
 
 [[package]]
 name = "craft-font-manager"
@@ -4600,6 +4606,7 @@ dependencies = [
  "craft-behavior",
  "craft-font-manager",
  "craft-host",
+ "craft-i18n",
  "craft-keymap",
  "craft-theme",
  "craft-ui",

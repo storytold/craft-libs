@@ -886,3 +886,35 @@ fn below_a_groups_effects_the_host_is_asked_about_the_drop_released() {
         assert_eq!(layer_drop(&events.borrow()), None, "{name} at {share}");
     }
 }
+
+/// The selects among `events`: each one's change and whether a row click made it.
+fn selects(events: &[LayersEvent<u32>]) -> Vec<(SelectionChange<u32>, bool)> {
+    events
+        .iter()
+        .filter_map(|event| if let LayersEvent::Select(select) = event { Some((select.change.clone(), select.click)) } else { None })
+        .collect()
+}
+
+/// A plain click on a row's name reports its select as a row click; an arrow key and a right-click that select a row
+/// do not, so a host can act on the click alone (photocraft#19671).
+#[trial]
+fn only_a_primary_click_on_a_row_reports_its_select_as_a_click() {
+    let (mut fixture, app) = rig(FakeLayers::sample());
+    let styled = row(&fixture, "Styled");
+    take(&app);
+    fixture.click(&styled).idle(2);
+    let clicked = selects(&take(&app));
+    assert!(clicked.iter().any(|(change, click)| *change == SelectionChange::Set(vec![7]) && *click), "the click selects Styled: {clicked:?}");
+
+    fixture.key(Key::ArrowDown, Modifiers::NONE).idle(2);
+    let keyed = selects(&take(&app));
+    assert!(!keyed.is_empty() && keyed.iter().all(|(_, click)| !click), "an arrow key's select is no click: {keyed:?}");
+
+    let title = row(&fixture, "Title").center();
+    fixture.frame(vec![pointer::moved(title)]);
+    fixture.frame(vec![pointer::secondary(title, true)]);
+    fixture.frame(vec![pointer::secondary(title, false)]);
+    fixture.idle(3);
+    let right = selects(&take(&app));
+    assert!(!right.is_empty() && right.iter().all(|(_, click)| !click), "a right-click's select is no click: {right:?}");
+}

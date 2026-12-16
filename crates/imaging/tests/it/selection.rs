@@ -134,3 +134,21 @@ fn the_border_ants_stay_on_the_canvas_of_a_reduced_copy() {
     assert!((right - full_right).abs() < 0.01, "the ants end on the right border: {right} against {full_right}");
     assert!((bottom - full_bottom).abs() < 0.01, "and on the bottom border: {bottom} against {full_bottom}");
 }
+
+/// photocraft#12083: the Type Mask tint is Quick Mask's red at 50 % blended in linear light, as the reference application
+/// shows it (measured at 100 %: 255, 187, 187 over white, 238, 19, 19 over 220, 30, 30, the glyphs clear). The painter's
+/// blend of encoded values gives 255, 127, 127 over white instead.
+#[trial]
+fn the_linear_light_tint_matches_the_measured_type_mask_colours() {
+    use craft_imaging::selection::QuickMaskLook;
+    let look = QuickMaskLook::default();
+    let near = |got: [u8; 4], want: [u8; 3]| got[3] == 255 && got.iter().zip(want).all(|(&g, w)| g.abs_diff(w) <= 2);
+    let over_white = look.over_linear(0.0, [255, 255, 255]).0;
+    assert!(near(over_white, [255, 187, 187]), "over white: {over_white:?}");
+    let over_red = look.over_linear(0.0, [220, 30, 30]).0;
+    assert!(near(over_red, [238, 19, 19]), "over the red square: {over_red:?}");
+    assert_eq!(look.over_linear(1.0, [255, 255, 255]).0[3], 0, "a glyph's pixel is left clear");
+    // Half a glyph's edge is tinted less than the open area, still in linear light.
+    let edge = look.over_linear(0.5, [255, 255, 255]).0;
+    assert!(edge[1] > over_white[1] && edge[1] < 255, "an edge pixel lies between the tint and white: {edge:?}");
+}
