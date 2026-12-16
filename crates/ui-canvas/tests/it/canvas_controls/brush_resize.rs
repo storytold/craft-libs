@@ -98,3 +98,20 @@ fn command_drag_drives_level_and_angle_and_shift_takes_a_tenth_without_a_jump() 
     let second = resize.track(&view, at + vec2(40.0, 0.0), shift(Mods::ALT)).expect("the diameter changed").dimensions;
     assert_eq!(second.diameter - first.diameter, first.diameter - start.diameter, "Alt chords count all the travel");
 }
+
+#[trial]
+fn a_level_angle_click_reports_no_change_from_a_start_angle_outside_the_wrapped_range() {
+    // Regression: the start was held unwrapped while every step wraps, so a click on a brush turned 180 or 270
+    // degrees reported a change.
+    let view = view();
+    let options = BrushResizeOptions::new(400.0).chords(ResizeChords::CommandDrag);
+    let at = pos2(200.0, 200.0);
+    let mut resize = BrushResize::default();
+    for angle in [180.0, 270.0, -540.0] {
+        let start = BrushDimensions::new(80.0, 0.5).with_angle(angle);
+        resize.begin(&view, at, ResizeAxes::LevelAngle, start, &options).expect("Begin");
+        let click = resize.finish(&view, at, Mods::CMD).expect("Commit");
+        assert!(!click.changed, "a click without a drag changes nothing from {angle} degrees");
+        assert!((-180.0..180.0).contains(&click.dimensions.angle), "the angle is in the reported range: {}", click.dimensions.angle);
+    }
+}

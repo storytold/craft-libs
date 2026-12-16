@@ -104,7 +104,7 @@ pub struct BrushDimensions {
     pub diameter: f64,
     /// The new level, 0 to 1, of the [`BrushLevel`] being resized.
     pub level: f64,
-    /// The new angle, in degrees, -180 up to 180.
+    /// The new angle, in degrees, -180 up to (not including) 180.
     pub angle: f64,
 }
 
@@ -322,7 +322,9 @@ pub struct BrushResize {
 impl BrushResize {
     /// Starts a resize of `axes` at the screen point `at` from the brush's `start` values. A resize whose release
     /// was lost is dropped first without a step. Returns `Begin`, or `None` when `view` cannot map `at` (a
-    /// non-finite point or zoom): the press is then not a resize.
+    /// non-finite point or zoom): the press is then not a resize. A [`ResizeAxes::LevelAngle`] resize holds the start
+    /// angle wrapped into -180 up to (not including) 180, the range its steps report, so a click without a drag
+    /// reports no change whatever turn the start angle was given in.
     pub fn begin(
         &mut self,
         view: &CanvasView,
@@ -339,6 +341,10 @@ impl BrushResize {
         if !(anchor.x.is_finite() && anchor.y.is_finite()) {
             return None;
         }
+        let start = match axes {
+            ResizeAxes::LevelAngle => start.with_angle(wrap_degrees(start.angle)),
+            ResizeAxes::DiameterLevel => start,
+        };
         let run = ResizeRun { anchor, start, now: start, options: *options, axes, last: at, travel: Vec2::ZERO };
         let step = run.step(GesturePhase::Begin, start);
         self.run = Some(run);
@@ -350,7 +356,7 @@ impl BrushResize {
     /// - [`ResizeAxes::DiameterLevel`]: `diameter = start + 2 t.x / zoom`, rounded, clamped to 1 through
     ///   `max_diameter`; `level = start + t.y / travel`.
     /// - [`ResizeAxes::LevelAngle`]: `level = start + t.x / travel`; `angle = start - t.y` at half a degree per
-    ///   point, wrapped into -180 up to 180; the diameter stays.
+    ///   point, wrapped into -180 up to (not including) 180; the diameter stays.
     ///
     /// The level is clamped to 0 through 1 and rounded to a whole percent. A non-finite coordinate adds no travel on
     /// its axis, a non-finite or non-positive zoom counts as 1. With `step_by_axis`, each movement moves only the
