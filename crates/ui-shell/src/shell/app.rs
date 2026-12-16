@@ -191,6 +191,12 @@ pub trait ShellApp {
     /// Receives what the runtime accumulated since the last frame; `embed::before_input` has already run the open
     /// requests, and the driver has logged the ones that failed.
     fn output(&mut self, _output: FrameOutput) {}
+
+    /// Runs after `ui` in each pass of the root window, with eframe's `frame`, whose native window is the parent of the
+    /// native dialogs the app shows. macOS shows a Save panel or a message box only as a sheet on a window
+    /// (`craft_dialogs::Dialogs::show_pending` answers `Unavailable` without one), so an app that shows them pumps its
+    /// dialogs here: `dialogs.show_pending(Some(frame))`.
+    fn after_ui(&mut self, _frame: &eframe::Frame) {}
 }
 
 /// eframe's `App` over a `ShellApp`: an app with its own eframe `App`, calling the hooks of [`embed`] as every such
@@ -222,9 +228,8 @@ impl<A: ShellApp> eframe::App for Driver<A> {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         #[cfg(not(target_arch = "wasm32"))]
         embed::before_ui(ui.ctx(), frame);
-        #[cfg(target_arch = "wasm32")]
-        let _ = frame;
         self.app.ui(ui);
+        self.app.after_ui(frame);
     }
 }
 
