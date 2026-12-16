@@ -135,11 +135,13 @@ impl Component for LevelMeter {
     }
 
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
-        let range = f64::from(*self.range.start())..=f64::from(*self.range.end());
-        if self.level.is_finite() {
-            access.numeric(Numeric::new(f64::from(self.level), range));
-        } else {
+        let (lo, hi) = (*self.range.start(), *self.range.end());
+        let range = f64::from(lo)..=f64::from(hi);
+        if self.level.is_nan() {
             access.numeric(Numeric::empty(range));
+        } else {
+            // A level past either end reports that end, as the bar draws it: silence below the floor reads as the floor.
+            access.numeric(Numeric::new(f64::from(self.level.max(lo).min(hi)), range));
         }
     }
 
