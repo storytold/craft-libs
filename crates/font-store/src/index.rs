@@ -320,11 +320,14 @@ impl Family {
                 return Ok(f);
             }
         }
-        let wanted = squash(style);
-        if wanted.is_empty() {
+        // A blank style asks for Regular, even if the index has an unnamed instance.
+        if style.trim().is_empty() {
             return Err(no_style());
         }
-        if let Some(file) = self.files.iter().find(|f| f.postscript.iter().any(|p| p.split_once('-').is_some_and(|(_, s)| squash(s) == wanted))) {
+        let wanted = squash(style);
+        if !wanted.is_empty()
+            && let Some(file) = self.files.iter().find(|f| f.postscript.iter().any(|p| p.split_once('-').is_some_and(|(_, s)| squash(s) == wanted)))
+        {
             return Ok(file);
         }
         let mut matches = self.files.iter().filter(|f| f.instances.iter().any(|i| i.name == style));

@@ -443,6 +443,26 @@ fn a_named_instance_selects_a_unique_file_after_existing_matches() {
     assert!(matches!(family.face("Condensed Light Italic"), Err(Unavailable::NoStyle { .. })));
 }
 
+#[test]
+fn a_symbol_only_instance_matches_only_its_exact_name() {
+    let mut raw = host_index();
+    raw["version"] = json!("1.2");
+    let file = &mut raw["families"][1]["files"][0];
+    // No regular weight, so lookup reaches the instance name.
+    file["weight"] = json!(500);
+    file["axes"][0]["min"] = json!(500);
+    file["postscript"] = json!(["TestVar-+"]);
+    file["instances"] = json!([
+        {"name": "★", "coordinates": {"wght": 600}},
+        {"name": "", "coordinates": {"wght": 700}}
+    ]);
+    let index = Index::from_host_bytes(raw.to_string().as_bytes(), "page").unwrap();
+    let family = index.family("Test Var").unwrap();
+    assert!(family.face("★").is_ok());
+    assert!(matches!(family.face("☆"), Err(Unavailable::NoStyle { .. })));
+    assert!(matches!(family.face(""), Err(Unavailable::NoStyle { .. })));
+}
+
 // Invariant: a host's index is its own source, `host:<id>`, and never curated, whatever its file
 // declares, so it can't stand in for a built-in source (breaks if: the file's ID or `curated` is
 // kept, or `host:` is dropped from the ID). `host_index_read` and the `verify_face` tests below
