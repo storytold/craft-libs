@@ -135,6 +135,44 @@ A failing pair is reported once, as the semantic pair.
 A theme with `contrast_intent: standard` should resolve with no warnings; built-ins do in both
 contrasts, except the soft themes in standard contrast.
 
+## User palette file (`theme.json`)
+
+An app can let its user override its own colours from a file, so a desktop theme hook (for example one that turns
+Omarchy's `colors.toml` into a `theme.json`) can make the app follow the desktop without a restart. It is opt-in
+per app, separate from the suite theme above, and changes nothing while the file is absent. The helper is
+`craft_ui::style::palette_file`; it is generic over each app's own tokens struct and knows no token names, so there
+is still no universal token struct, theme enum or global context key.
+
+The file is `$XDG_CONFIG_HOME/<app>/theme.json` (`$HOME/.config/<app>/theme.json` when the variable is unset, empty or a relative path, which is ignored), beside
+the app's preferences. It is read in release builds on native targets, not on wasm32. A JSON object of token name to
+value, where the names are the app's own token field names:
+
+```json
+{
+  "panel": "#050c0b",
+  "text": "#d8f5e6",
+  "accent": "#5dffb0",
+  "corner_radius": 6
+}
+```
+
+| Rule | Behaviour |
+|---|---|
+| Values | `"#rrggbb"`, `"#rrggbbaa"` (either case) or a number. `#rgb`, colour names, booleans and `null` are invalid |
+| Layering | Applied over the tokens of the selected preset: a key the file omits keeps the preset's value |
+| No file, `{}` | No change |
+| Unknown key | Warned in the log and ignored |
+| Invalid value (wrong kind for the token, bad colour) | Warned and ignored; the other keys still apply |
+| Not a JSON object, unreadable, over 64 KiB | The whole file is ignored, with a warning |
+| Contrast | The app lists foreground/background pairs with a minimum (`ContrastPair::text` 4.5:1, `ContrastPair::glyph` 3:1, WCAG 2, alpha ignored). When overrides leave a pair below its minimum and worse than the preset had it, the overrides of both of that pair's colours are dropped (the preset's values stay) and each gets a warning. A pair the preset already misses is refused only when an override makes it worse. The other keys still apply |
+| Reload | `PaletteWatcher` compares the file's modification time and size at most once a second (`update` also keeps the UI waking for the next check), and on a change gives back freshly built preset tokens with the file applied, then requests a repaint. Deleting the file, or removing keys, gives the preset back |
+
+An app adopts it in three steps: implement `PaletteTokens` (`set(key, Value) -> Set`, `color(key)`) on its tokens
+struct, list its `ContrastPair`s, and call `PaletteWatcher::for_app("<app>")` once and `update(ctx, preset, pairs)`
+each frame, storing the tokens it returns. After the app changes preset, call `reapply()`: the next `update` rebuilds
+from the new preset and re-applies the file even when it is unchanged. Presets, per-app styling and defaults stay in the app; without a file an
+app renders as before.
+
 ## Selection
 
 The suite has one selection, in `selection.json` of the suite folder. Each field is set once a
