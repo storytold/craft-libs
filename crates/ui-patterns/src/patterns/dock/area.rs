@@ -795,7 +795,10 @@ struct ColumnView<'v, 's, P> {
     pass: &'v mut Pass<'s, P>,
     #[memo_props(covered_by = "key", reason = "the arrangement in the key holds the column")]
     column: &'v Column<P>,
-    #[memo_props(covered_by = "key", reason = "the key holds the column's place")]
+    #[memo_props(
+        covered_by = "key",
+        reason = "the key holds the column's size and the inputs a replay shift leaves unshifted; the column's place moves by that shift"
+    )]
     at: ColumnAt<P>,
     name: Label,
 }

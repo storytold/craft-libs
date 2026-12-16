@@ -459,8 +459,9 @@ impl<P: Clone + Send + Sync> SplitFrames<P> {
     }
 }
 
-/// The groups of the innermost split area, each anchor panel with its rect, as the area lays them out in the run its
-/// body runs in: at the measuring run's rect, or at the real run's after its divider edits.
+/// The groups of the split area that published them, each anchor panel with its rect, as the area lays them out in the
+/// run its body runs in: at the measuring run's rect, or at the real run's after its divider edits. Only that area's
+/// own body reads them; `owner` is the area's id.
 #[derive(Clone, PartialEq, crate::contract::MemoProps)]
 struct SplitGroups<P: Send + Sync> {
     owner: Option<egui::Id>,
@@ -488,7 +489,8 @@ impl<P: Clone + PartialEq + Hash + Send + Sync + 'static> EnvValue for SplitGrou
     }
 }
 
-/// The docks of the innermost split area, each window edge with its rect, laid out as [`SplitGroups`] are.
+/// The docks of the split area that published them, each window edge with its rect, laid out and read as
+/// [`SplitGroups`] are.
 #[derive(Clone, PartialEq, crate::contract::MemoProps)]
 struct SplitDocks {
     owner: Option<egui::Id>,
@@ -512,12 +514,14 @@ impl EnvValue for SplitDocks {
 
 /// What a split area's body reads of the area's frames, on its `BodyCx`.
 pub trait SplitFramesCx {
-    /// The groups of the split area this body belongs to, each as its anchor panel and its rect, with this pass's
-    /// resize edits applied: a panel placed at its group's rect sits against the handle in the same pass.
+    /// The groups of the split area whose own body this is, each as its anchor panel and its rect, with this pass's
+    /// resize edits applied: a panel placed at its group's rect sits against the handle in the same pass. Empty on the
+    /// body of any other view, including a container nested inside the area's closure.
     fn group_frames<P: Clone + PartialEq + Hash + Send + Sync + 'static>(&self) -> Vec<(P, Rect)>;
 
-    /// The docks of the split area this body belongs to, each as its window edge and its rect, with this pass's
-    /// resize edits applied.
+    /// The docks of the split area whose own body this is, each as its window edge and its rect, with this pass's
+    /// resize edits applied. Empty on the body of any other view, including a container nested inside the area's
+    /// closure.
     fn dock_frames(&self) -> Vec<(DockEdge, Rect)>;
 }
 
