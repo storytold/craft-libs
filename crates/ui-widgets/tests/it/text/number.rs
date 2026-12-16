@@ -2087,6 +2087,37 @@ fn the_keyboard_cannot_pick_a_disabled_preset() {
     let picks = picked.borrow().clone();
     assert!(!picks.iter().any(|pick| matches!(pick, NumberPick::Number(n) if *n == 12.0)), "the disabled 12 px is never picked: {picks:?}");
     assert_ne!(value.get(), Some(12.0), "the field never takes the disabled preset's value");
+    assert!(picks.iter().any(|pick| matches!(pick, NumberPick::Number(n) if *n == 36.0)), "Down reaches the next enabled preset, 36 px: {picks:?}");
+}
+
+/// A held value that is a disabled preset gives the list no lead on it: the list opens on an enabled row, and Enter picks it.
+#[trial]
+fn a_held_disabled_preset_does_not_take_the_lead() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+    let value = Rc::new(Cell::new(Some(12.0)));
+    let picked: Rc<RefCell<Vec<NumberPick>>> = Rc::default();
+    let (held, pick) = (value.clone(), picked.clone());
+    let presets = vec![
+        Entry::new(NumberPick::Number(24.0), "24 px"),
+        Entry::new(NumberPick::Number(12.0), "12 px").enabled(false),
+        Entry::new(NumberPick::Number(36.0), "36 px"),
+    ];
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        let out = NumberField::new("Size", Bind::bound(&mut now)).id_salt("size").presets(&presets).show(ui);
+        held.set(now);
+        pick.borrow_mut().extend(out.preset);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+    assert!(fixture.by_label("12 px").is_some(), "Alt+Down opens the presets");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let picks = picked.borrow().clone();
+    assert!(fixture.by_label("12 px").is_none(), "Enter closes the list, as the lead is on an enabled row: {picks:?}");
+    assert!(picks.iter().any(|pick| matches!(pick, NumberPick::Number(n) if *n == 24.0)), "Enter picks the first enabled preset, 24 px: {picks:?}");
+    assert!(!picks.iter().any(|pick| matches!(pick, NumberPick::Number(n) if *n == 12.0)), "the disabled 12 px is never picked: {picks:?}");
 }
 
 /// Preset hover neither changes the field nor reports an edit. Cancellation and activation end it once.
