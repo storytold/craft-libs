@@ -783,7 +783,7 @@ impl<'m> ToolHost<'m> {
             }
             run.phase(&pass.press, &input);
             run.hover_outside(pass.id, &pass.press, &input);
-            run.keys(&ctx, pass.id, env.direction.is_rtl(), excluded_key_claims, platform);
+            run.keys(&ctx, pass.id, env.direction.is_rtl());
             run.menu_key();
         }
         let Run {
@@ -1922,7 +1922,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
     /// canvas body (`KeyUse::session`) has taken the arrows, Enter and Escape it acts on before this runs. The Escape
     /// of the focused canvas reaches the tool once, through the window's intents (`with_canvas_window_intents` offers the
     /// focused document canvas's Escape); one the tool leaves stays the canvas's, for the scopes around it.
-    fn keys(&mut self, ctx: &Context, canvas: Id, rtl: bool, excluded: &[Chord], platform: craft_keymap::Platform) {
+    fn keys(&mut self, ctx: &Context, canvas: Id, rtl: bool) {
         keys::with_canvas_window_intents(ctx, rtl, |window| {
             let mut taken = self.offer(window, take_nudge);
             taken |= self.offer(window, |intents| intents.take(Intent::Submit).then_some(ToolKey::Submit));
@@ -1962,13 +1962,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
                 }
             }
         }
-        for chord in claims
-            .keys
-            .iter()
-            .copied()
-            .filter(|chord| !excluded_key_claim(*chord, excluded, platform))
-            .filter(|chord| keys::take_claimed(ctx, canvas, *chord))
-        {
+        for chord in claims.keys.iter().copied().filter(|chord| keys::take_claimed(ctx, canvas, *chord)) {
             let kept = ToolKey::Kept(chord);
             if self.call(None, |tool, cx| tool.key(&kept, cx)) {
                 self.response.took_key = Some(kept);

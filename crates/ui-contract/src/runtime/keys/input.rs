@@ -1194,10 +1194,21 @@ pub(crate) fn claims_press<'a>(ctx: &'a Context, input: &RawInput) -> impl Fn(&e
         KeyEvent::Press { input: pressed, .. } => {
             let claimed = claims.framework.iter().chain(&claims.host).any(|chord| layout.matches(chord, &pressed, os));
             let top_row = matches!(event, Event::Key { physical_key: Some(key), .. } if Key::from_egui(*key).is_some_and(Key::is_digit));
+            // Raw Alt-code folding runs before the key and command hooks. If an app shortcut is eligible at the
+            // current focus, preserve its top-row digit for that later route even when the canvas deliberately does
+            // not claim it. Text owners keep the ordinary Alt-code behavior.
+            let shortcut = top_row
+                && !focus::typing(ctx, viewport)
+                && layout
+                    .candidates(&pressed)
+                    .iter()
+                    .any(|chord| commands::runs_now(ctx, viewport, chord) || commands::app_runs_now(ctx, viewport, chord));
             if claimed {
                 DigitOwner::Chord
             } else if top_row && commands::hold_runs_now(ctx, viewport, &layout, &pressed) {
                 DigitOwner::Hold
+            } else if shortcut {
+                DigitOwner::Chord
             } else {
                 DigitOwner::Entry
             }

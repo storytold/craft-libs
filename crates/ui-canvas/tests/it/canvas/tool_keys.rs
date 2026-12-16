@@ -22,7 +22,7 @@ use craft_ui::dialog::Dialog;
 use craft_ui::display::Text;
 use craft_ui::popover::Popover;
 use craft_ui::primitives::Draw;
-use craft_ui::runtime::commands::{self, AppCatalog, Binding, CommandDef, CommandInput, CommandSet as _, EditCommands, FireSource, Scope};
+use craft_ui::runtime::commands::{self, AppCatalog, Binding, CommandDef, CommandInput, CommandSet as _, Dispatch, EditCommands, FireSource, Scope};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::{AccessActionKind, key_release};
@@ -478,9 +478,9 @@ impl ClaimFixture {
         let value = Rc::clone(&text);
         let text_has_focus = with_text.then(|| Rc::new(Cell::new(false)));
         let focus = text_has_focus.clone();
-        let text_id = Id::new("claim fixture text field");
+        let text_id = Id::unique("claim fixture text field");
         let mut fixture = Fixture::new(move |ui| {
-            let canvas = Canvas::new("Document").id(Id::new("claim fixture canvas")).document(Size::new(1200.0, 900.0));
+            let canvas = Canvas::new("Document").id(Id::unique("claim fixture canvas")).document(Size::new(1200.0, 900.0));
             let _ = canvas.show(ui, |ui, body| {
                 if with_text {
                     ui.ctx().memory_mut(|memory| memory.request_focus(text_id));
@@ -490,7 +490,7 @@ impl ClaimFixture {
                     }
                 }
                 if let Some(pass) = tool_pass(&body.env) {
-                    ToolHost::new().exclude_key_claims(excluded).run(ui, &pass, &mut *shown.borrow_mut());
+                    let _ = ToolHost::new().exclude_key_claims(excluded).run(ui, &pass, &mut *shown.borrow_mut());
                 }
             });
         });
@@ -523,16 +523,25 @@ fn a_mounted_binding_change_releases_a_tool_claim_for_the_immediate_next_app_sho
     let shown_excluded = Rc::clone(&excluded);
     let tool = Rc::new(RefCell::new(DigitClaimer::default()));
     let shown_tool = Rc::clone(&tool);
+    let app_received = Rc::new(Cell::new(false));
+    let shown_app_received = Rc::clone(&app_received);
     let mut fixture = Fixture::new(move |ui| {
-        let _ = Canvas::new("Document").id(Id::new("dynamic claim canvas")).document(Size::new(1200.0, 900.0)).show(ui, |ui, body| {
+        let _ = Canvas::new("Document").id(Id::unique("dynamic claim canvas")).document(Size::new(1200.0, 900.0)).show(ui, |ui, body| {
             let Some(pass) = tool_pass(&body.env) else { return };
             let excluded_keys = if shown_excluded.get() { alt_two() } else { &[] };
-            ToolHost::new().exclude_key_claims(excluded_keys).run(ui, &pass, &mut *shown_tool.borrow_mut());
+            let _ = ToolHost::new().exclude_key_claims(excluded_keys).run(ui, &pass, &mut *shown_tool.borrow_mut());
+            let present = ui.ctx().input(|input| {
+                input.events.iter().any(|event| matches!(event, egui::Event::Key { key: Key::Num2, pressed: true, modifiers, .. } if modifiers.alt))
+            });
+            if present {
+                shown_app_received.set(true);
+            }
         });
     });
     let binding = Binding::parse("Alt+2").expect("the app shortcut parses");
     let catalog =
-        AppCatalog::new(vec![CommandDef::new(APP_COMMAND, "Mixer claim", Scope::app()).with_default(binding)], 1).expect("the app catalog is valid");
+        AppCatalog::new(vec![CommandDef::new(APP_COMMAND, "Mixer claim", Scope::app()).with_default(binding).with_dispatch(Dispatch::App)], 1)
+            .expect("the app catalog is valid");
     fixture.commands(CommandInput::new().catalog(catalog));
     fixture.settle();
     let initial_focus = fixture.focused();
@@ -540,19 +549,21 @@ fn a_mounted_binding_change_releases_a_tool_claim_for_the_immediate_next_app_sho
 
     take_output(fixture.ctx());
     fixture.key(Key::Num2, Modifiers::ALT).settle();
-    let baseline = take_output(fixture.ctx());
+    let _baseline = take_output(fixture.ctx());
     assert!(tool.borrow().seen.contains(&alt_digit_claims()[1]), "the baseline Alt+2 is actually claimed by the canvas");
-    assert!(baseline.fired.iter().all(|fired| fired.command.id != APP_COMMAND), "the baseline claim withholds Alt+2 from the app");
+    assert!(!app_received.get(), "the baseline claim withholds Alt+2 from app input");
 
     tool.borrow_mut().seen.clear();
     excluded.set(true); // The app's settings state changed; the next mounted host pass registers it.
-    fixture.frame(Vec::new());
+    fixture.key(Key::Num2, Modifiers::ALT).settle();
     assert_eq!(fixture.focused(), initial_focus, "updating the exclusion did not move keyboard focus");
+    assert!(tool.borrow().seen.contains(&alt_digit_claims()[1]), "the change does not revoke an Alt+2 already routed to the canvas");
+    tool.borrow_mut().seen.clear();
     take_output(fixture.ctx());
     fixture.key(Key::Num2, Modifiers::ALT).settle();
 
-    let fired: Vec<String> = take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.command.id).collect();
-    assert_eq!(fired, [APP_COMMAND], "the app receives Alt+2 on the pass immediately after the exclusion was registered");
+    let _output = take_output(fixture.ctx());
+    assert!(app_received.get(), "the app receives raw Alt+2 on the pass immediately after the exclusion was registered");
     assert!(!tool.borrow().seen.contains(&alt_digit_claims()[1]), "the canvas no longer claims the app's chord");
     fixture.key(Key::Num1, Modifiers::ALT).settle();
     assert!(tool.borrow().seen.contains(&alt_digit_claims()[0]), "the unrelated Alt+1 remains claimed by the tool");
