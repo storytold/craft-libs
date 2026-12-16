@@ -72,12 +72,22 @@ pub struct InfoColor {
     pub rgb: [u8; 3],
     /// The colour in CMYK percent.
     pub cmyk: [u8; 4],
+    /// The host's CMYK conversion cannot reproduce this colour. The Info renderer substitutes `!` for `%`;
+    /// this display flag never changes the channel values. Off by default.
+    pub cmyk_out_of_gamut: bool,
 }
 
 impl InfoColor {
     /// The colour with the given 8-bit sRGB and CMYK percent values, as an app already holds them.
     pub const fn from_parts(rgb: [u8; 3], cmyk: [u8; 4]) -> Self {
-        InfoColor { rgb, cmyk }
+        InfoColor { rgb, cmyk, cmyk_out_of_gamut: false }
+    }
+
+    /// Marks only this CMYK readout; a host showing before/after values can leave the before value unmarked.
+    #[must_use]
+    pub const fn with_cmyk_out_of_gamut(mut self, warning: bool) -> Self {
+        self.cmyk_out_of_gamut = warning;
+        self
     }
 
     /// `color` through the document's CMYK converter: the one sRGB-and-CMYK conversion, which `SamplerReadout::new` builds
@@ -85,7 +95,11 @@ impl InfoColor {
     pub fn new(color: Srgba, cmyk: &CmykConverter) -> Self {
         let unit = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
         let rgb = [color.r, color.g, color.b].map(unit);
-        InfoColor { rgb: rgb.map(|v| (v * 255.0).round() as u8), cmyk: cmyk.from_srgb(rgb).map(|v| (unit(v) * 100.0).round() as u8) }
+        InfoColor {
+            rgb: rgb.map(|v| (v * 255.0).round() as u8),
+            cmyk: cmyk.from_srgb(rgb).map(|v| (unit(v) * 100.0).round() as u8),
+            cmyk_out_of_gamut: false,
+        }
     }
 }
 
@@ -270,8 +284,9 @@ fn number(value: Option<impl ToString>) -> Option<Label> {
 }
 
 /// The value of a CMYK percent, or `None` when it is missing.
-fn percent(value: Option<u8>) -> Option<Label> {
-    value.map(|value| Label::from(format!("{value}%")))
+fn percent(value: Option<u8>, warning: bool) -> Option<Label> {
+    let suffix = if warning { "!" } else { "%" };
+    value.map(|value| Label::from(format!("{value}{suffix}")))
 }
 
 /// A half of a block: its readouts as the fields of one form group, so the names carry their colons and share a
@@ -378,7 +393,11 @@ impl<'a> InfoPanel<'a> {
             .show(ui, |ui, _| {
                 let color = readings.color;
                 let rgb = rgb_names.iter().enumerate().map(|(at, name)| (name.clone(), number(color.map(|color| color.rgb[at])))).collect();
-                let cmyk = cmyk_names.iter().enumerate().map(|(at, name)| (name.clone(), percent(color.map(|color| color.cmyk[at])))).collect();
+                let cmyk = cmyk_names
+                    .iter()
+                    .enumerate()
+                    .map(|(at, name)| (name.clone(), percent(color.map(|color| color.cmyk[at]), color.is_some_and(|color| color.cmyk_out_of_gamut))))
+                    .collect();
                 let colors: Block = [rgb, cmyk];
                 let mut blocks = if let Some(InfoMeasure::Move { delta, angle, length }) = &readings.measure {
                     let offsets = [(name(&words.delta_x), Some(delta[0].clone())), (name(&words.delta_y), Some(delta[1].clone()))];
@@ -439,7 +458,11 @@ impl<'a> InfoPanel<'a> {
                     Text::new(Label::from(format!("#{}", readout.number))).show(ui);
                     let place = [vec![(name(&words.x), Some(position[0].clone()))], vec![(name(&words.pos_y), Some(position[1].clone()))]];
                     let rgb = rgb_names.iter().zip(readout.rgb).map(|(name, value)| (name.clone(), number(Some(value)))).collect();
-                    let cmyk = cmyk_names.iter().zip(readout.cmyk).map(|(name, value)| (name.clone(), percent(Some(value)))).collect();
+                    let cmyk = cmyk_names
+                        .iter()
+                        .zip(readout.cmyk)
+                        .map(|(name, value)| (name.clone(), percent(Some(value), readout.cmyk_out_of_gamut)))
+                        .collect();
                     block(ui, &place);
                     block(ui, &[rgb, cmyk]);
                 }
