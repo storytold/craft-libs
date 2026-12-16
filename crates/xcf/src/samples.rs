@@ -609,6 +609,11 @@ impl<'a> Xcf<'a> {
         for span in excluded {
             frames.exclude_owner(span)?;
         }
+        let raw_size = |index: usize| {
+            let x = (index % across) as u32 * TILE;
+            let y = (index / across) as u32 * TILE;
+            (head.width - x).min(TILE) as usize * (head.height - y).min(TILE) as usize * head.bpp
+        };
         for dummy in &head.unused {
             if overlaps(dummy, &image_header)
                 || overlaps(dummy, &level)
@@ -617,14 +622,19 @@ impl<'a> Xcf<'a> {
             {
                 continue;
             }
-            frames.bound_dummy(dummy.clone(), |index| {
-                if self.image.compression != crate::Compression::None {
-                    return None;
+            frames.bound_dummy(dummy.clone(), |index| (self.image.compression == crate::Compression::None).then(|| raw_size(index)));
+        }
+        // A tile may start before a protected record but need bytes inside it.
+        // Check all bounded raw extents before a visitor can publish a prefix.
+        if !excluded.is_empty() && self.image.compression == crate::Compression::None {
+            for (index, frame) in frames.ranges().enumerate() {
+                if !keep_going() {
+                    return Err(Error::Cancelled);
                 }
-                let x = (index % across) as u32 * TILE;
-                let y = (index / across) as u32 * TILE;
-                Some((head.width - x).min(TILE) as usize * (head.height - y).min(TILE) as usize * head.bpp)
-            });
+                if frame.len() < raw_size(index) {
+                    return Err(invalid("raw tile exceeds its bounded source range"));
+                }
+            }
         }
         Ok(Some(frames))
     }

@@ -32,5 +32,18 @@ before the first callback. This is a reader safety check on the identified
 records. It does not establish the layout of unrelated records.
 
 The two-tile example in `src/samples/effect_masks/tests.rs` is original Rust
-test data generated in memory from the layouts above and a 65-byte ramp.
-It checks the reader contract only. No external sample or producer was used.
+test data generated in memory from the layouts above and a 66-byte ramp.
+The final two-byte tile fits exactly, straddles the boundary by one byte,
+or starts in the protected record. Both invalid cases must fail before
+delivery. This tests the reader contract independently of transfer.
+
+## Transfer assessment
+
+The [stock GIMP readback](../PROVENANCE.md#transfer-disposition-and-public-api-replay)
+reported different selection formats on images with the same header
+precision. For `effect-brightness-contrast-owner.xcf` the public API
+exposed the brightness/contrast filter but no mask accessor in this run.
+The observed selection format therefore cannot establish the effect
+mask's encoding. Retain `transfer_is_assumed` and deliver the decoded
+samples without applying a curve. Keep independent transfer admission
+open until a direct, permitted observation or specification supports it.
