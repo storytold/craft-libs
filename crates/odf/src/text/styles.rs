@@ -1697,7 +1697,7 @@ impl Styles {
                 let align = chain.iter().find_map(|(_, s)| s.align);
                 let keep_next = chain.iter().find_map(|(_, s)| s.keep_next).unwrap_or(false);
                 let contextual = chain.iter().find_map(|(_, s)| s.contextual);
-                let number_lines = chain.iter().find_map(|(_, s)| s.number_lines);
+                let number_lines = self.chain_number_lines(name).or_else(|| self.parentless_number_lines(name));
                 (kind, ParaLook { kind, align, keep_next, fmt, spacing, contextual, number_lines, ..Default::default() })
             })
             .collect()
@@ -1723,9 +1723,32 @@ impl Styles {
         })
     }
 
-    /// `text:number-lines` over style `name`'s chain, Standard (the document's) aside.
+    /// `text:number-lines` over style `name`'s chain up to Standard (the document's).
     fn chain_number_lines(&self, name: &str) -> Option<bool> {
-        self.chain(name).into_iter().filter(|(n, _)| *n != "Standard").find_map(|(_, s)| s.number_lines)
+        self.chain(name).into_iter().take_while(|(n, _)| *n != "Standard").find_map(|(_, s)| s.number_lines)
+    }
+
+    /// Whether style `name`'s chain ends in a style with no parent other than Standard: it then
+    /// inherits the default style, not Standard.
+    fn ends_parentless(&self, name: &str) -> bool {
+        self.chain(name).last().is_some_and(|(n, s)| *n != "Standard" && s.parent.is_none())
+    }
+
+    /// `text:number-lines` that style `name`'s chain takes where none of it says: Standard's
+    /// (the document's), or the default style's for a chain with no parent.
+    fn inherited_number_lines(&self, name: &str) -> Option<bool> {
+        if self.ends_parentless(name) { self.default_number_lines } else { self.stated_number_lines() }
+    }
+
+    /// Whether style `name`'s lines are numbered, its chain saying or else inheriting.
+    fn effective_number_lines(&self, name: &str) -> bool {
+        self.chain_number_lines(name).or_else(|| self.inherited_number_lines(name)).unwrap_or(true)
+    }
+
+    /// `text:number-lines` a style whose chain says none must state to keep the default style's
+    /// against the document's (Standard's): for a chain with no parent, where the two differ.
+    fn parentless_number_lines(&self, name: &str) -> Option<bool> {
+        (self.ends_parentless(name) && self.stated_number_lines() != self.default_number_lines).then(|| self.default_number_lines.unwrap_or(true))
     }
 
     /// The custom style `odt` names (a common paragraph style other than Standard and the
@@ -1751,7 +1774,12 @@ impl Styles {
     /// paragraph's own look, so its value is the document's, and the styles under it keep it;
     /// a style with no parent takes the default style's instead ([`Self::named_style`]).
     pub(super) fn stated_number_lines(&self) -> Option<bool> {
-        self.map.get("Standard").filter(|s| !s.auto).and_then(|s| s.number_lines).or(self.default_number_lines)
+        // Standard's own, else that of a parent it names.
+        self.map
+            .get("Standard")
+            .filter(|s| !s.auto)
+            .and_then(|_| self.chain("Standard").iter().find_map(|(_, s)| s.number_lines))
+            .or(self.default_number_lines)
     }
 
     pub(super) fn named_style(&self, odt: &str) -> Option<NamedStyle> {
@@ -1821,9 +1849,9 @@ impl Styles {
             && let Some(p) = s.parent.as_deref()
             && let Some((_, chosen)) = self.kind_choices().iter().find(|(c, n)| c == k && n.as_str() != p)
         {
-            let theirs = self.chain_number_lines(p);
-            if theirs != self.chain_number_lines(chosen) {
-                number_lines = Some(theirs.or(self.stated_number_lines()).unwrap_or(true));
+            let theirs = self.effective_number_lines(p);
+            if theirs != self.effective_number_lines(chosen) {
+                number_lines = Some(theirs);
             }
         }
         let look = ParaLook {
@@ -1912,10 +1940,15 @@ impl Styles {
             && let Some((n, _)) = chain.get(kind_at)
             && let Some((_, chosen)) = self.kind_choices().iter().find(|(k, c)| *k == kind && c.as_str() != *n)
         {
-            let mine = self.chain_number_lines(n);
-            if mine != self.chain_number_lines(chosen) {
-                number_lines = Some(mine.or(self.stated_number_lines()).unwrap_or(true));
+            let mine = self.effective_number_lines(n);
+            if mine != self.effective_number_lines(chosen) {
+                number_lines = Some(mine);
             }
+        }
+        // A chain with no kind's or custom style and no parent inherits the default style's
+        // numbering, not Standard's (the document's).
+        if number_lines.is_none() && named.is_none() && outline.is_none() && kind_at == chain.len() {
+            number_lines = self.parentless_number_lines(name);
         }
         let rtl = own().find_map(|(_, s)| s.rtl);
         let drop_cap = own().find_map(|(_, s)| s.drop_cap);

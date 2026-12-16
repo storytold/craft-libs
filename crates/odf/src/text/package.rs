@@ -134,6 +134,28 @@ fn odf_parent(doc: &Document, id: Option<&str>) -> String {
     }
 }
 
+/// Whether document style `id` leaves its paragraphs out of line numbering.
+fn suppresses(doc: &Document, id: &str) -> bool {
+    doc.styles.resolve_para(&craft_wordmodel::props::ParaProps { style: Some(id.into()), ..Default::default() }).suppress_line_numbers
+}
+
+/// Whether the ODF parent of a style based on document style `id` ([`odf_parent`]) leaves its
+/// paragraphs out of line numbering, as it is written: Standard as Normal, a kind's style as the
+/// style it is written from (Normal's when the document has none), a custom style as itself.
+fn parent_suppresses(doc: &Document, id: Option<&str>) -> bool {
+    let normal = || doc.styles.resolve_para(&Default::default()).suppress_line_numbers;
+    let kind = |k: &str| if doc.styles.get(k).is_some() { suppresses(doc, k) } else { normal() };
+    match id {
+        None | Some("Normal") => normal(),
+        Some(id) if id == "Title" || id == "Quote" || id == model::CODE_STYLE => kind(id),
+        Some(id) => match id.strip_prefix("Heading").and_then(|n| n.parse::<u8>().ok()).filter(|n| (1..=9).contains(n)) {
+            Some(n) => kind(&format!("Heading{}", n.min(6))),
+            None if model::is_custom_style(doc, id) => suppresses(doc, id),
+            None => normal(),
+        },
+    }
+}
+
 /// The custom paragraph styles in `named` and the custom styles they are based on, as common
 /// styles (ODF 1.3 §16.2): named by their document id, shown by their name, each with its own
 /// paragraph and text formatting over its parent's.
@@ -166,11 +188,11 @@ fn custom_styles(doc: &Document, named: &std::collections::BTreeSet<String>, on_
         if let Some(c) = pp.contextual_spacing {
             attrs.push_str(&format!(" style:contextual-spacing=\"{c}\""));
         }
-        // A style based on none is not on Normal, whose exclusion the default style carries: it
-        // says its own where they differ.
+        // Its parent as written (Standard for one based on none, or on a style written as none)
+        // may not give it its exclusion: it says its own where they differ.
         let suppress = pp.suppress_line_numbers.or_else(|| {
-            let own = doc.styles.default_para.suppress_line_numbers.unwrap_or(false);
-            (st.based_on.is_none() && own != doc.styles.resolve_para(&Default::default()).suppress_line_numbers).then_some(own)
+            let mine = suppresses(doc, &id);
+            (mine != parent_suppresses(doc, st.based_on.as_deref())).then_some(mine)
         });
         if let Some(s) = suppress {
             attrs.push_str(&format!(" text:number-lines=\"{}\"", !s));

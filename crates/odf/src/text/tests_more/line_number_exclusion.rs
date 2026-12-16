@@ -176,3 +176,53 @@ fn a_style_under_a_second_heading_keeps_that_headings_numbering() {
     assert_eq!(excluded(&d), [true, false, true], "Child inherits Alt's numbering, Firm keeps its own exclusion");
     assert_eq!(excluded(&import(&export(&d).unwrap()).unwrap()), [true, false, true], "and survives a save");
 }
+
+#[test]
+fn a_style_based_on_a_style_written_as_standard_keeps_its_numbering() {
+    let mut d = Document::new();
+    let styles = std::sync::Arc::make_mut(&mut d.styles);
+    if let Some(st) = styles.get_mut("Normal") {
+        st.para.suppress_line_numbers = Some(true);
+    }
+    // Based on a style the document doesn't have: written under Standard, it is not on Normal.
+    styles.upsert(craft_wordmodel::styles::Style {
+        id: "Verse".into(),
+        name: "Verse".into(),
+        kind: craft_wordmodel::styles::StyleKind::Paragraph,
+        based_on: Some("Missing".into()),
+        ..Default::default()
+    });
+    let mut verse = Paragraph::with_text("Verse", Default::default());
+    verse.props = ParaProps { style: Some("Verse".into()), ..Default::default() };
+    d.body = vec![para_block(Paragraph::with_text("Plain", Default::default())), para_block(verse)];
+    d.last_section.line_numbers = Some(LineNumbering { count_by: 1, ..LineNumbering::default() });
+    assert_eq!(excluded(&d), [true, false], "Normal's exclusion is not Verse's");
+    assert_eq!(excluded(&import(&export_model(&d).unwrap()).unwrap()), [true, false], "and stays so after a save");
+}
+
+#[test]
+fn a_parentless_heading_style_keeps_the_default_style_numbering_over_standard() {
+    let named = r#"<style:default-style style:family="paragraph"><style:paragraph-properties fo:orphans="2" fo:widows="2"/></style:default-style><style:style style:name="Standard" style:family="paragraph" style:class="text"><style:paragraph-properties text:number-lines="false"/></style:style><style:style style:name="Heading_20_1" style:display-name="Heading 1" style:family="paragraph"><style:paragraph-properties fo:text-align="center"/></style:style>"#;
+    let d = open("", named, r#"<text:p>Plain</text:p><text:h text:style-name="Heading_20_1" text:outline-level="1">Heading</text:h>"#);
+    assert_eq!(excluded(&d), [true, false], "a heading style with no parent inherits the default style, not Standard");
+    assert_eq!(excluded(&import(&export(&d).unwrap()).unwrap()), [true, false], "and survives a save");
+    assert_eq!(excluded(&import(&export_model(&d).unwrap()).unwrap()), [true, false], "and one written from the model");
+}
+
+#[test]
+fn a_parentless_automatic_style_keeps_the_default_style_numbering_over_standard() {
+    let named = r#"<style:default-style style:family="paragraph"><style:paragraph-properties fo:orphans="2" fo:widows="2"/></style:default-style><style:style style:name="Standard" style:family="paragraph" style:class="text"><style:paragraph-properties text:number-lines="false"/></style:style>"#;
+    let auto = r#"<style:style style:name="P1" style:family="paragraph"><style:paragraph-properties fo:text-align="center"/></style:style>"#;
+    let d = open(auto, named, r#"<text:p>Plain</text:p><text:p text:style-name="P1">Free</text:p>"#);
+    assert_eq!(excluded(&d), [true, false], "an automatic style with no parent inherits the default style, not Standard");
+    assert_eq!(excluded(&import(&export(&d).unwrap()).unwrap()), [true, false], "and survives a save");
+    assert_eq!(excluded(&import(&export_model(&d).unwrap()).unwrap()), [true, false], "and one written from the model");
+}
+
+#[test]
+fn standard_takes_the_numbering_of_a_parent_it_names() {
+    let named = r#"<style:style style:name="Base" style:family="paragraph"><style:paragraph-properties text:number-lines="false"/></style:style><style:style style:name="Standard" style:family="paragraph" style:parent-style-name="Base" style:class="text"><style:paragraph-properties fo:text-align="start"/></style:style>"#;
+    let d = open("", named, r#"<text:p>Plain</text:p><text:p text:style-name="Standard">Standard</text:p>"#);
+    assert_eq!(excluded(&d), [true, true], "Standard's exclusion comes from its parent");
+    assert_eq!(excluded(&import(&export(&d).unwrap()).unwrap()), [true, true], "and survives a save");
+}
