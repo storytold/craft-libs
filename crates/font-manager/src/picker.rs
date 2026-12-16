@@ -1,7 +1,8 @@
 //! [`FontPicker`]: the font family field of the type tool, the Character panel, the style panels and the Glyphs
 //! panel. A text field that filters the installed families as the user types, with a list under it of family rows
-//! drawn in their own face, favourites (stars), recent families at the top, class, feature and Appearance filters
-//! above the list and a "similar fonts" filter. Behaviour follows Photoshop's font menu.
+//! drawn in their own face, favourites (stars), recent families at the top, an opt-in section for the emoji families,
+//! class, feature and Appearance filters above the list and a "similar fonts" filter. Behaviour follows Photoshop's
+//! font menu.
 
 pub(crate) mod banner;
 #[cfg(feature = "suite")]
@@ -656,7 +657,7 @@ pub struct FamilyRow {
     pub recent: bool,
     /// The row is in the emoji section after the recents ([`FontPicker`]'s `emoji_section`); the family is not listed
     /// again below it.
-    pub emoji: bool,
+    pub(crate) emoji: bool,
 }
 
 /// The families `listing` would show, in list order: recents first (when the query is empty and no filter is on),
@@ -1096,9 +1097,9 @@ pub struct FontPicker<'a> {
     filter_layout: FilterLayout,
     /// The library list shows the installed emoji families (a family whose name holds "emoji", ignoring case) in a
     /// section of their own after the recents and before the other families, set apart by a gap, while nothing is
-    /// typed and no filter is on; each is listed there only. With a search or a filter they list like any other
-    /// family, and the closed field's arrows and wheel keep the families' own order. Off, and in the `Plain` box: no
-    /// section.
+    /// typed and no filter is on; each is not listed again among the families below, and a recent one also appears
+    /// in the recents. With a search or a filter they list like any other family, and the closed field's arrows and
+    /// wheel keep the families' own order. Off, and in the `Plain` box: no section.
     #[prop]
     emoji_section: bool,
     /// How the list is laid out: the library picker, or Word's plain font box.
