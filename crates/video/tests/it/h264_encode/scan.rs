@@ -139,6 +139,34 @@ fn modes_that_ignore_a_scan_code_the_same_stream() {
     }
 }
 
+/// Thirteen pictures of black, then [`synth`] fading in from black over two seconds and at full brightness for a
+/// second and a half, one-pass VBR at 800 kbit/s (peak 1,200) planned from a scan, with an IDR at the start and where
+/// the fade begins: the plan, not the lookahead, keeps the bits the black leaves unspent from going to the fade's
+/// first, dim pictures, and the stream lands on its target.
+#[test]
+fn a_scan_keeps_bits_for_the_brighter_pictures_of_a_fade_from_black() {
+    let (black, fade) = (13usize, 48usize);
+    let frames: Vec<Yuv> = (0..96usize)
+        .map(|t| {
+            let a = ((t + 1).saturating_sub(black) as f32 / fade as f32).min(1.0);
+            let s = synth(W, H, t);
+            let fade_in = |p: &[u8], c: f32| p.iter().map(|&x| (c + (f32::from(x) - c) * a).round() as u8).collect();
+            Yuv { w: W, h: H, y: fade_in(&s.y, 16.0), u: fade_in(&s.u, 128.0), v: fade_in(&s.v, 128.0) }
+        })
+        .collect();
+    let mut c = config(RateControl::Vbr { target_kbps: 800, max_kbps: 1200 });
+    c.keyint = 250;
+    let packets = encode(c.clone(), &frames, Some(&scan_of(&c, &frames)));
+    let idrs: Vec<i64> = packets.iter().filter(|p| p.frame_type == FrameType::Idr).map(|p| p.pts).collect();
+    assert_eq!(idrs, [0, black as i64]);
+    let bytes: Vec<usize> = packets.iter().map(|p| p.data.len()).collect();
+    let per_picture = |r: std::ops::Range<usize>| bytes[r.clone()].iter().sum::<usize>() as f64 / r.len() as f64;
+    let (first, next) = (per_picture(13..25), per_picture(25..61));
+    assert!(first < next, "the fade's first half second takes {:.2} times the bytes per picture of the next second and a half", first / next);
+    let file = bytes.iter().sum::<usize>() as f64 / 400_000.0;
+    assert!((file - 1.0).abs() < 0.05, "the file is {file:.3} times its target");
+}
+
 #[test]
 fn a_scan_rejects_what_the_encoder_rejects() {
     let c = config(RateControl::Vbr { target_kbps: 1500, max_kbps: 2250 });
