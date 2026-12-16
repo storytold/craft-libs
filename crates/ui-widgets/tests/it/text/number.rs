@@ -1690,6 +1690,99 @@ fn a_draft_that_is_no_number_owes_no_range_alert() {
     }
 }
 
+/// Text that is no number reports `invalid` from the keystroke that makes it so, before any Enter, and in the passes
+/// after it while the text stays, with the value still the last number applied; a number typed again clears it, an
+/// Enter over the text reports both `rejected` and `invalid`, and leaving the field clears it.
+#[trial]
+fn a_draft_that_is_no_number_reports_invalid_before_enter() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let value = Rc::new(Cell::new(Some(50.0)));
+    let (invalid, rejected) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+    let (held, seen_invalid, seen_rejected) = (value.clone(), invalid.clone(), rejected.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        let out = NumberField::new("Amount", Bind::bound(&mut now)).id_salt("amount").range(0.0..=100.0).show(ui);
+        held.set(now);
+        seen_invalid.set(out.invalid);
+        seen_rejected.set(out.rejected);
+        NumberField::new("Other", Bind::bound(&mut Some(1.0))).id_salt("other").show(ui);
+    });
+    fixture.settle();
+    assert!(!invalid.get(), "a field not in edit reports no invalid text");
+    let amount = fixture.by_label("Amount").expect("the field");
+    let other = fixture.by_label("Other").expect("the other field");
+    fixture.click(&amount).settle();
+    let type_over = |fixture: &mut Fixture, typed: &str| {
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed);
+    };
+
+    type_over(&mut fixture, "12");
+    assert_eq!(value.get(), Some(12.0), "a typed number applies as it is typed");
+    assert!(!invalid.get(), "a typed number is no invalid text");
+
+    type_over(&mut fixture, "abc");
+    assert!(invalid.get(), "the keystroke that leaves no number reports it, before any Enter");
+    assert_eq!(value.get(), Some(12.0), "the value stays the last number applied");
+    assert!(!rejected.get(), "typing alone refuses nothing");
+    fixture.settle();
+    assert!(invalid.get(), "the passes after it report it while the text stays");
+
+    type_over(&mut fixture, "7");
+    assert!(!invalid.get(), "a number typed again clears it");
+    assert_eq!(value.get(), Some(7.0));
+
+    type_over(&mut fixture, "abc");
+    fixture.frame(vec![key_press(Key::Enter, Modifiers::NONE)]);
+    assert!(rejected.get(), "Enter over the text refuses it");
+    assert!(invalid.get(), "the refused text stays and is still no number");
+    fixture.settle();
+    assert!(!rejected.get(), "the refusal is reported only in the Enter pass");
+    assert!(invalid.get(), "the refused draft is still invalid after Enter");
+
+    fixture.click(&other).settle();
+    assert!(!invalid.get(), "leaving the field drops the text and clears it");
+}
+
+/// A `*2` draft reports `invalid` and Enter rejects it when the run starts blank, even after a number is typed.
+/// The same draft is valid when the run starts with a number.
+#[trial]
+fn a_relative_draft_uses_the_blank_run_start_to_report_invalid() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let begin_edit = |start: Option<f64>| {
+        let value = Rc::new(Cell::new(start));
+        let (invalid, rejected) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+        let (held, seen_invalid, seen_rejected) = (value.clone(), invalid.clone(), rejected.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            let out = NumberField::new("Amount", Bind::bound(&mut now)).id_salt("amount").range(0.0..=100.0).show(ui);
+            held.set(now);
+            seen_invalid.set(out.invalid);
+            seen_rejected.set(out.rejected);
+        });
+        fixture.settle();
+        let amount = fixture.by_label("Amount").expect("the field");
+        fixture.click(&amount).settle();
+        (fixture, value, invalid, rejected)
+    };
+
+    let (mut fixture, value, invalid, rejected) = begin_edit(None);
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("12");
+    assert_eq!(value.get(), Some(12.0), "a typed number applies as it is typed");
+
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("*2");
+    assert!(invalid.get(), "the relative draft has no starting operand");
+    fixture.frame(vec![key_press(Key::Enter, Modifiers::NONE)]);
+    assert!(rejected.get(), "Enter rejects the relative draft");
+
+    let (mut fixture, _, invalid, _) = begin_edit(Some(5.0));
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("*2");
+    assert!(!invalid.get(), "the relative draft has a starting operand");
+}
+
 /// The name of an edit event's step.
 fn step_name<V>(event: &craft_behavior::EditEvent<V>) -> &'static str {
     use craft_behavior::EditEvent;

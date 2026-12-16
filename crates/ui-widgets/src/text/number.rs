@@ -473,14 +473,15 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// accessible value; the field draws no separate unit then, as the unit is in the text. Focus starts an edit from
     /// the plain number, without parentheses or unit. A committed edit reports the value as usual: it is the host's
     /// job to turn this off, as the value is no longer derived. Steppers, presets and the popup slider work as usual.
-    /// A named value (an automatic leading over several font sizes, with no one number to show) reads its name in
-    /// parentheses with no unit ("(Auto)"), and focus starts the edit from the plain name. A blank or mixed value is
-    /// shown as it would be without this.
+    /// A blank, mixed or named value is shown as it would be without this, unless a [`derived_word`](Self::derived_word)
+    /// is set.
     #[prop]
     derived: bool,
     /// With [`derived`](Self::derived), the word a derived value reads at rest in place of its number, in parentheses
     /// and with no unit ("(Auto)" for an automatic leading); that text is its accessible value. Focus still starts an
-    /// edit from the plain number, and the field is sized for the word as it shows. Without `derived` it changes nothing.
+    /// edit from the plain number, and the field is sized for the word as it shows. A name or a blank reads the word too
+    /// ("(Auto)" for an automatic leading over several font sizes), and an edit starts from the plain name or the blank;
+    /// a mixed value still reads as mixed. Without `derived` it changes nothing.
     #[prop(into)]
     derived_word: Option<Label>,
     /// The field writes exactly this many decimals, zeros included ("1.00"), when it has no codec of its own.
@@ -862,27 +863,30 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         })
     }
 
-    /// Whether `value` is shown as a derived value: the field is `derived` and the value is a number it shows or a
-    /// name, not a blank or a mixed value.
+    /// Whether `value` is shown as a derived value: the field is `derived` and the value is a number it shows, not a
+    /// blank, a mixed value or a name. With a [`derived_word`](Self::derived_word) a name or a blank is one too (it
+    /// reads the word); a mixed value never is.
     fn derives(&self, value: Option<&V>) -> bool {
-        self.derived && !self.shows_blank(value) && value.is_some_and(|value| value.named().is_some() || value.number().is_some())
+        self.derived
+            && !self.shows_blank(value)
+            && value.is_some_and(|value| self.derived_word.is_some() || (value.named().is_none() && value.number().is_some()))
     }
 
-    /// `text`, the field's writing of `value`, as a derived value: in parentheses, a number with its unit ("(87.6 pt)")
-    /// and a name without one ("(Auto)"). The inline look's number already carries its unit.
-    fn derived_text(&self, text: &str, value: &V, units: &Units) -> String {
-        match self.unit_label(units).filter(|_| self.look == NumberLook::Centred && value.named().is_none()) {
-            Some(unit) => format!("({text} {})", unit.as_str()),
-            None => format!("({text})"),
+    /// `number`, as the field writes it, as a derived value: in parentheses with its unit. The inline look's number
+    /// already carries its unit.
+    fn derived_text(&self, number: &str, units: &Units) -> String {
+        match self.unit_label(units).filter(|_| self.look == NumberLook::Centred) {
+            Some(unit) => format!("({number} {})", unit.as_str()),
+            None => format!("({number})"),
         }
     }
 
     /// A derived value as it reads at rest: the [`derived_word`](Self::derived_word) in parentheses when there is one,
     /// else `number` as [`derived_text`](Self::derived_text) writes it.
-    fn derived_reading(&self, number: &str, value: &V, env: &EnvView<'_>) -> String {
+    fn derived_reading(&self, number: &str, env: &EnvView<'_>) -> String {
         match &self.derived_word {
             Some(word) => format!("({})", env.resolve(word).as_str()),
-            None => self.derived_text(number, value, &env.units()),
+            None => self.derived_text(number, &env.units()),
         }
     }
 
@@ -1448,14 +1452,13 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         } else {
             // Every value the field is sized for, shaped in the face it paints: a proportional face sets a shorter
             // value wider than a longer one ("100" beside "111"), so the widest of them takes the value area. A derived
-            // value is sized as it shows at rest, in parentheses (with its unit after a number).
+            // value is sized as it shows at rest, in parentheses with its unit.
             let derived = self.derives(shown);
             let role = self.value_role();
             let env = &cx.env;
-            let current = shown.unwrap_or(&blank);
             codec
-                .samples(current, if content { self.fit } else { NumberFit::Range })
-                .map(|sample| if derived { self.derived_reading(sample.as_str(), current, env) } else { sample })
+                .samples(shown.unwrap_or(&blank), if content { self.fit } else { NumberFit::Range })
+                .map(|sample| if derived { self.derived_reading(sample.as_str(), env) } else { sample })
                 .map(|sample| {
                     let span = Span::new(sample.as_str());
                     let span = if self.options.tabular { span.tabular() } else { span };
@@ -1504,7 +1507,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         self.value_width = cx.value().map_or(0.0, |value| {
             let text = self.floor_value_text(Some(value), &cx.env).unwrap_or_else(|| {
                 let text = self.ruled(&cx.env, false, names).format(value);
-                if self.derives(Some(value)) { self.derived_reading(&text, value, &cx.env) } else { text }
+                if self.derives(Some(value)) { self.derived_reading(&text, &cx.env) } else { text }
             });
             // Measured in the role and face the text part paints it in.
             let span = Span::new(text.as_str());
@@ -1543,7 +1546,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // edit to start from.
         self.options.resting = self
             .floor_value_text(shown, &cx.env)
-            .or_else(|| shown.filter(|value| self.derives(Some(*value))).map(|value| self.derived_reading(&ruled.format(value), value, &cx.env)));
+            .or_else(|| shown.filter(|value| self.derives(Some(*value))).map(|value| self.derived_reading(&ruled.format(value), &cx.env)));
         let mut options = self.options.clone();
         if options.placeholder.is_none() {
             if self.mixed_word && shown.is_none() {
@@ -1866,10 +1869,11 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     /// The edit, the preset picked, and what the committed text's parse learned: its unit, whether the range held it
     /// (only a typed commit carries a note, so steps, the wheel and a scrub never report out of range) and whether
     /// the text was cut. Besides the commit's note, what a keystroke that applies as typed left outside the range,
-    /// in the pass it was typed and where no commit followed it.
+    /// in the pass it was typed and where no commit followed it, and whether the codec refuses the draft.
     fn finish(self, cx: Cx<'_, Self>) -> NumberOutput<V> {
         let text = cx.text(&text_part::<V>());
         let rejected = text.is_some_and(|outcome| outcome.rejected);
+        let invalid = text.is_some_and(|outcome| outcome.invalid);
         let committed = text.and_then(|outcome| outcome.committed);
         let kept = self.shown_number(cx.value());
         let out_of_range = committed
@@ -1903,6 +1907,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             emptied,
             cut: committed.is_some_and(|note| note.cut),
             rejected,
+            invalid,
             link: cx.link_activated(),
         }
     }

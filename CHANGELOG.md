@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-flow and craft-html
+
+- A text highlight is now a highlight rather than a background colour. `craft_flow::Fmt` gains a
+  `highlight` field, and `craft_flow::FlowOpts` a `highlights` flag for the formats that have a
+  highlight of their own. The HTML importer reads `<mark>` as a highlight, and the HTML exporter
+  writes a highlight as the `<mark>` that means one, so it survives an HTML round trip. A `<mark>`
+  whose own background is a highlighter colour imports as that highlight, so colours other than
+  yellow survive the round trip too. The other formats keep writing the colour as a background, as
+  before.
+- Breaking: `craft_flow::Fmt` and `craft_flow::FlowOpts` gain public fields, so a consumer that
+  names every field of either no longer compiles. This needs a minor release (0.1.x to 0.2.0); see
+  [the versioning policy](docs/versioning.md).
+
 ### craft-develop: a Highlights/Shadows detail radius that follows a wide source's pixel scale
 
 - New `local::base_detail_radius_capped(px_per_long, short_over_long)` and `local::BASE_DETAIL_ASPECT_MAX` (1.5):

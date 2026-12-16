@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use crate::ui::length::{DocUnit, fraction_decimals};
 use crate::ui::type_options::{TextAntiAlias, TypeOptionWords};
-use craft_behavior::{ColumnWidth, EditEvent, IconId, Preview};
+use craft_behavior::{ColumnWidth, EditEvent, IconId, Mixed, Preview};
 use craft_theme::{Rgba, Srgba};
 use craft_ui::choice::Swatch;
 use craft_ui::contract::Bind;
@@ -48,7 +48,7 @@ pub use paragraph_dialog::{
 };
 use rows::{
     LengthRow, Lengths, PlainRow, RowMode, Toggle, agree, at_decimals, dressed_select_row, family_field_keyed, font_height_entries, hidden_side,
-    leading_menu, mark, mixed, number_change, number_presets, plain, refused, select_row, size_menu, string_entries, toggle_row,
+    leading_events, leading_menu, mark, mixed, number_change, number_presets, plain, refused, select_row, size_menu, string_entries, toggle_row,
 };
 pub use style_options::{
     STYLE_COLOR_KEY, StyleAttribute, StyleOptionValues, StyleOptionsChange, TextStyleOptions, TextStyleOptionsOutput, TextStyleOptionsWords,
@@ -992,8 +992,8 @@ impl Outcome for CharacterControlsOutput {
 ///   points), baseline shift −1296–1296; tracking and kerning −1000–10000; scales 0–1000 %. A typed value outside
 ///   a range commits the nearest limit; for the measured fields the host gets the report to alert with
 ///   ([`CharacterControlsOutput::out_of_range`]). The
-///   leading menu starts with an Auto row ([`Leading::Auto`]); while leading is Auto the field reads "(Auto)", and an
-///   edit starts from the font size × 120 % (from the name "Auto" over a selection of several sizes). The kerning
+///   leading menu starts with an Auto row ([`Leading::Auto`]); while leading is Auto the field reads "(Auto)", also over
+///   a mixed size, and an edit starts from the font size × 120 % (from "Auto" over a mixed size). The kerning
 ///   menu starts with Metrics and Optical; while either is the kerning the field shows its name, and the name typed
 ///   sets it.
 ///   [`grouped_menus`](Self::grouped_menus) heads the size menu with a disabled Other row and groups the kerning
@@ -1336,7 +1336,7 @@ impl<'a> CharacterControls<'a> {
                             disabled: None,
                         };
                         let mode = if strict_size { RowMode::StrictPanel } else { RowMode::Panel };
-                        if let Some(out) = lengths.row_output(ui, size, Some(keys::SIZE), size_decimals, mode, self.preview_font_choices) {
+                        if let Some(out) = lengths.row_output(ui, size, Some(keys::SIZE), size_decimals, mode, self.preview_font_choices, None) {
                             size_picker = Some(out.edit.response.id);
                             preview_size = match out.preset_preview {
                                 Preview::Shows(NumberPick::Number(points)) => Preview::Shows(points as f32),
@@ -1398,9 +1398,8 @@ impl<'a> CharacterControls<'a> {
                         });
                         let (events, alert) = field.inner.unwrap_or_default();
                         out_of_range = out_of_range.take().or(at_decimals(alert, leading_decimals));
-                        edits.extend(events.map(|value: NamedOr<AutoLeading>| {
-                            let leading = value.number().map_or(Leading::Auto, |points| Leading::Fixed(points as f32));
-                            CharacterChange::Leading(leading)
+                        edits.extend(leading_events(ui, events, values.leading, |value: NamedOr<AutoLeading>| {
+                            Some(value.number().map_or(Leading::Auto, |points| Leading::Fixed(points as f32)))
                         }));
                     }
                     Cell::FontHeight => {
