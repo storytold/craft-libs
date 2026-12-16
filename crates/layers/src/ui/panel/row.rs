@@ -13,7 +13,7 @@ use craft_ui::list::{
 use craft_ui::primitives::textures::{Priority, ThumbPaint as PicturePaint, ThumbRequest};
 use craft_ui::primitives::{Checker, ContentPainterCx, IconSpec, StrokeWidth};
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{Corners, DataColor, SurfaceKind};
+use craft_ui::style::{Corners, DataColor, StyleColor, SurfaceKind};
 use egui::emath::GuiRounding as _;
 use egui::{Color32, Rect, Stroke, StrokeKind, pos2, vec2};
 
@@ -201,8 +201,11 @@ fn paint_picture<Id: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(
 }
 
 /// The tile of a layer whose thumbnail has no picture: the sunken placeholder with `glyph` (a pixel layer has none),
-/// or for a type layer its glyph in ink on paper.
-fn paint_kind_tile(painter: &ContentPainterCx<'_>, rect: Rect, kind: LayerKind, glyph: Option<IconId>) {
+/// for a type layer its glyph in ink on paper, and for a group its folder glyph alone on the row, with no box, so a
+/// group reads apart from the layers inside it (photocraft#8451).
+///
+/// `ink` is the row's icon ink, which a group's glyph takes so it reads on a selected row's fill.
+fn paint_kind_tile(painter: &ContentPainterCx<'_>, rect: Rect, kind: LayerKind, glyph: Option<IconId>, ink: StyleColor) {
     let rect = rect.round_to_pixels(painter.pixels_per_point());
     let side = rect.width().min(rect.height()) * KIND_GLYPH_SHARE;
     let at = Rect::from_center_size(rect.center(), vec2(side, side));
@@ -214,10 +217,25 @@ fn paint_kind_tile(painter: &ContentPainterCx<'_>, rect: Rect, kind: LayerKind, 
         }
         return;
     }
+    if kind == LayerKind::Group {
+        if let Some(icon) = icon {
+            painter.icon(at, &icon.color(ink));
+        }
+        return;
+    }
     painter.surface(rect, SurfaceKind::Sunken, Corners::None);
     if let Some(icon) = icon {
         painter.icon(at, &icon.ink(SurfaceKind::Sunken.ink()));
     }
+}
+
+/// A frame for the picture `rect`, as the list row strokes round a thumbnail's slot: one thin line in the row's frame
+/// colour. The painter is limited to `rect`, so the line lies inside it, on the picture's own edge.
+fn paint_slot_frame(painter: &ContentPainterCx<'_>, rect: Rect) {
+    let cx = painter.style_cx();
+    let width = cx.tokens.stroke.thin;
+    let line = cx.color(cx.tokens.color.line.frame).egui();
+    painter.painter.rect_stroke(rect, 0.0, Stroke::new(width, line), StrokeKind::Inside);
 }
 
 /// The badge box in the bottom corner of the thumbnail `rect`, painted as a field well at the small icon size (the
@@ -424,19 +442,26 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
         let host = cx.thumbs;
         let (layer, kind, badge) = (id.clone(), info.kind, info.thumb_badge);
         let frame = kind == LayerKind::Frame;
-        row = row.thumb(size, move |painter, rect| {
+        row = row.thumb_inked(size, move |painter, rect, ink| {
             let painted = paint_picture(host, &LayerThumb::pixels(layer, contents), painter, rect, &layer_picture());
             if frame {
                 paint_frame_cell(painter, rect, painted);
                 return;
             }
             if !painted {
-                paint_kind_tile(painter, rect, kind, glyph.clone());
+                paint_kind_tile(painter, rect, kind, glyph.clone(), ink);
+            } else if kind == LayerKind::Group {
+                // The row leaves a group's slot unframed for its glyph; a picture keeps the frame every picture has.
+                paint_slot_frame(painter, rect);
             }
             if let Some(mark) = badge {
                 paint_thumb_badge(painter, rect, mark);
             }
         });
+        // A group's folder glyph stands on the row with no frame round its tile; its mask thumbnails keep theirs.
+        if kind == LayerKind::Group {
+            row = row.thumb_unframed();
+        }
         let first = if frame { LayerPart::FrameShape } else { LayerPart::Pixels };
         row = with_load_cursor(row, cx.held, ThumbTarget::First, first, &info);
         if frame {

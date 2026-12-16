@@ -13,7 +13,7 @@ use super::words::ListWords;
 use crate::contract::{Common, OpenChange, RowHeight, RowPressed, RowState, Show};
 use crate::primitives::{ContentPainterCx, HAlign, IconSpec, Span, TextRun};
 use crate::runtime::env::Label;
-use crate::style::DataColor;
+use crate::style::{DataColor, StyleColor};
 use craft_behavior::{ColumnKey, Cursor, PartRef};
 use craft_i18n::Word;
 use craft_theme::variant::Tone;
@@ -44,8 +44,8 @@ pub use placement::{TreeLeaves, tree_steps};
 pub(crate) use placement::{chip_column_width, chip_strip_width};
 pub use style::{ChosenOption, CommandHighlight, ListRowStyle, RowStyleCx, ThumbRows, TreeIndent};
 pub(crate) use thumb::RowThumb;
-pub(super) use thumb::Thumb;
 use thumb::ThumbPayload;
+pub(super) use thumb::{InkedThumbPaint, Thumb};
 pub use thumb::{ThumbAspect, ThumbPaint, ThumbPoints, ThumbSize, ThumbTarget, ThumbTargetLook, ThumbTargets};
 use trailing::Hosted;
 pub(super) use trailing::{Trailing, TrailingItem};
@@ -627,6 +627,10 @@ pub struct ListRow<'a> {
     /// Fitted thumbnails stand the row as tall as their box, not their tallest picture (`thumb_box_high`).
     pub(super) fit_box_high: bool,
     pub(super) first: Option<ThumbPaint<'a>>,
+    /// The first thumbnail's painter that also takes the row's icon ink ([`thumb_inked`](Self::thumb_inked)).
+    pub(super) first_inked: Option<InkedThumbPaint<'a>>,
+    /// The first thumbnail has no frame ([`thumb_unframed`](Self::thumb_unframed)).
+    pub(super) first_unframed: bool,
     pub(super) extras: Vec<Thumb<'a>>,
     /// The thumbnails the row's editing is aimed at: one target, or several together (`[ThumbTarget; N]`), framed
     /// whether or not the row is selected, as `thumb_target_look` says.
@@ -803,6 +807,8 @@ impl<'a> ListRow<'a> {
             fit: None,
             fit_box_high: false,
             first: None,
+            first_inked: None,
+            first_unframed: false,
             extras: Vec::new(),
             targets: ThumbTargets::default(),
             target_look: ThumbTargetLook::Brackets,
@@ -988,6 +994,24 @@ impl<'a> ListRow<'a> {
         self.thumb = size;
         self.thumb_aspect = ThumbAspect::SQUARE;
         self.first = Some(Box::new(paint));
+        self.first_inked = None;
+        self
+    }
+
+    /// Like [`thumb`](Self::thumb), and `paint` also gets the row's icon ink as its row resolves it: the ink of the row's
+    /// own icon, which follows the selection and the row's state. A glyph painted in it reads on the row's fill.
+    #[must_use]
+    pub fn thumb_inked(mut self, size: ThumbSize, paint: impl FnOnce(&ContentPainterCx, Rect, StyleColor) + 'a) -> Self {
+        self = self.thumb(size, |_, _| {});
+        self.first_inked = Some(Box::new(paint));
+        self
+    }
+
+    /// The first thumbnail has no frame round its slot (a glyph that stands on the row without a box). The thumbnails
+    /// after it keep theirs.
+    #[must_use]
+    pub fn thumb_unframed(mut self) -> Self {
+        self.first_unframed = true;
         self
     }
 

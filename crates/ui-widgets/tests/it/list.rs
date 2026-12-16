@@ -545,6 +545,40 @@ fn the_named_thumbnail_sizes_keep_their_row_heights() {
     }
 }
 
+/// The ink an inked thumbnail of a row gets, with `hue` aimed at a part of the row, or none.
+fn thumb_ink(hue: Option<craft_ui::list::HueTarget>) -> craft_ui::style::StyleColor {
+    use craft_ui::list::ThumbSize;
+    use craft_ui::style::DataColor;
+    use std::cell::Cell;
+    let seen = Rc::new(Cell::new(None));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::new("Bookmarks").show_items(ui, &source, &mut |key, _| {
+            let held = held.clone();
+            let row = ListRow::new(NAMES[*key]).thumb_inked(ThumbSize::Medium, move |_, _, ink| held.set(Some(ink)));
+            match hue {
+                Some(target) => row.hue(DataColor::new(egui::Color32::from_rgb(0xd0, 0x30, 0x30)), target),
+                None => row,
+            }
+        });
+    });
+    fixture.room(Vec2::new(300.0, 400.0));
+    fixture.settle();
+    seen.get().unwrap_or_else(|| panic!("the inked thumbnail was painted"))
+}
+
+/// An inked thumbnail takes the ink of the row's own icon, so a data hue aimed at the icon inks a glyph painted in it
+/// too, and a hue aimed at the label leaves it alone.
+#[trial]
+fn an_inked_thumbnail_takes_the_hue_aimed_at_the_rows_icon() {
+    use craft_ui::list::HueTarget;
+    let plain = thumb_ink(None);
+    assert_ne!(thumb_ink(Some(HueTarget::Icon)), plain, "a hue aimed at the icon inks the thumbnail's glyph");
+    assert_eq!(thumb_ink(Some(HueTarget::Label)), plain, "a hue aimed at the label leaves the thumbnail's glyph in the row's ink");
+}
+
 /// The text the rename field of `row` opens with.
 fn opened_with(draft: fn(&usize) -> Option<String>, row: usize) -> Option<String> {
     let (mut fixture, seen) = rig(draft);
