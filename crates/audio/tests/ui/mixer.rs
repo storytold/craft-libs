@@ -922,7 +922,7 @@ fn a_click_anywhere_on_the_desk_head_selects_and_a_double_click_counts_two() {
     assert_eq!(*clicks.borrow(), vec![1, 2], "a double click counts its first click, then two");
 }
 
-/// A desk strip's head and its keyed fader cap say what a press on them does (L-196) with no words from the host: both
+/// A desk strip's head and its keyed fader say what a press on them does (L-196) with no words from the host: both
 /// nodes are hinted, so an agent reading the tree finds them explained. The host's words take the defaults' place.
 #[trial]
 fn a_desk_strips_head_and_fader_are_hinted_by_default_or_by_the_host() {
