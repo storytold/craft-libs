@@ -58,17 +58,28 @@ pub struct Divider {
     #[common]
     common: Common,
     axis: Axis,
+    /// The rule it draws: `RuleKind::Divider`, or `RuleKind::StrongDivider` once [`Divider::strong`] asks for it.
+    rule: RuleKind,
 }
 
 impl Divider {
     /// A line across the width offered.
     pub fn horizontal() -> Self {
-        Divider { common: Common::new(), axis: Axis::Horizontal }
+        Divider { common: Common::new(), axis: Axis::Horizontal, rule: RuleKind::Divider }
     }
 
     /// A line down the full height of its row.
     pub fn vertical() -> Self {
-        Divider { common: Common::new(), axis: Axis::Vertical }
+        Divider { common: Common::new(), axis: Axis::Vertical, rule: RuleKind::Divider }
+    }
+
+    /// Whether the line must be seen, as the rule between a menu's groups: on, it is drawn in
+    /// `RuleKind::StrongDivider`, which reaches the theme's non-text contrast minimum on the panel, popup and dialog
+    /// surfaces. Its width and room stay those of a plain divider. Off by default.
+    #[must_use]
+    pub fn strong(mut self, on: bool) -> Self {
+        self.rule = if on { RuleKind::StrongDivider } else { RuleKind::Divider };
+        self
     }
 }
 
@@ -121,7 +132,7 @@ impl Component for Divider {
             Axis::Horizontal => (rect.left_center(), rect.right_center()),
             Axis::Vertical => (rect.center_top(), rect.center_bottom()),
         };
-        ui.draw().rule(RuleKind::Divider, from, to);
+        ui.draw().rule(self.rule, from, to);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {

@@ -20,7 +20,10 @@ enum Row<T> {
     // Boxed: an item's labels make it far larger than a heading or a separator.
     Item(Box<Item<T>>),
     Heading(Label),
-    Separator,
+    /// `strong`: a menu draws the rule that holds the non-text contrast minimum.
+    Separator {
+        strong: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, crate::contract::MemoProps)]
@@ -60,7 +63,14 @@ impl<T> Entry<T> {
 
     /// A rule between groups of entries. It is not a row: it takes no pick and no lead.
     pub fn separator() -> Self {
-        Entry { row: Row::Separator }
+        Entry { row: Row::Separator { strong: false } }
+    }
+
+    /// A separator that must be seen: a menu draws it as a rule that reaches the theme's non-text contrast minimum on
+    /// the menu's surface (`RuleKind::StrongDivider`), as thick as a plain separator and with the same room. Like a
+    /// separator it takes no pick and no lead. A list that shows entries as rows draws it as its plain separator row.
+    pub fn strong_separator() -> Self {
+        Entry { row: Row::Separator { strong: true } }
     }
 
     /// A caption over the entries after it, up to the next heading or separator, that names their group for assistive
@@ -165,7 +175,7 @@ impl<T> Entry<T> {
     pub fn value(&self) -> Option<&T> {
         match &self.row {
             Row::Item(item) => Some(&item.value),
-            Row::Heading(_) | Row::Separator => None,
+            Row::Heading(_) | Row::Separator { .. } => None,
         }
     }
 
@@ -174,7 +184,7 @@ impl<T> Entry<T> {
         match &self.row {
             Row::Item(item) => &item.label,
             Row::Heading(label) => label,
-            Row::Separator => &NO_LABEL,
+            Row::Separator { .. } => &NO_LABEL,
         }
     }
 
@@ -190,7 +200,7 @@ impl<T> Entry<T> {
     pub fn icon_spec(&self) -> Option<&IconSpec<'static>> {
         match &self.row {
             Row::Item(item) => item.icon.as_ref(),
-            Row::Heading(_) | Row::Separator => None,
+            Row::Heading(_) | Row::Separator { .. } => None,
         }
     }
 
@@ -198,7 +208,7 @@ impl<T> Entry<T> {
     pub fn key_text(&self) -> Option<&str> {
         match &self.row {
             Row::Item(item) => item.key.as_deref(),
-            Row::Heading(_) | Row::Separator => None,
+            Row::Heading(_) | Row::Separator { .. } => None,
         }
     }
 
@@ -206,7 +216,7 @@ impl<T> Entry<T> {
     pub fn full_key_text(&self) -> Option<&str> {
         match &self.row {
             Row::Item(item) => item.full_key.as_deref(),
-            Row::Heading(_) | Row::Separator => None,
+            Row::Heading(_) | Row::Separator { .. } => None,
         }
     }
 
@@ -234,7 +244,7 @@ impl<T> Entry<T> {
     pub fn description_text(&self) -> Option<&Label> {
         match &self.row {
             Row::Item(item) => item.description.as_ref(),
-            Row::Heading(_) | Row::Separator => None,
+            Row::Heading(_) | Row::Separator { .. } => None,
         }
     }
 
@@ -253,7 +263,12 @@ impl<T> Entry<T> {
 
     /// Whether the entry is a separator.
     pub fn is_separator(&self) -> bool {
-        matches!(self.row, Row::Separator)
+        matches!(self.row, Row::Separator { .. })
+    }
+
+    /// Whether the entry is a separator made with [`Entry::strong_separator`].
+    pub fn is_strong_separator(&self) -> bool {
+        matches!(self.row, Row::Separator { strong: true })
     }
 
     /// Whether the entry is a heading.

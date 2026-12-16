@@ -163,8 +163,8 @@ fn has_enabled<T>(rows: &[MenuRow<T>]) -> bool {
     })
 }
 
-/// Shows one row per entry, a caption for a heading, a rule for a separator, and returns the index of the entry that
-/// ran. In a value menu
+/// Shows one row per entry, a caption for a heading, a rule for a separator (the strong rule for a strong separator),
+/// and returns the index of the entry that ran. In a value menu
 /// ([`Menu::values`]) every row is a radio item and the checked entry carries the mark; elsewhere a checked entry
 /// carries a check mark. A keyed entry's row is keyed `<menu key>.<entry key>` under the key of the menu (or, in a
 /// submenu with none, of the menu it opens from); with no such key the row takes none. A whole key stands as given.
@@ -185,7 +185,7 @@ pub fn entry_rows<T>(ui: &mut Ui, entries: &[Entry<T>]) -> Option<usize> {
 /// One entry's row. `owner` is the menu level's automation key, which an entry's own key is a part of.
 fn entry_row<T>(ui: &mut Ui, entry: &Entry<T>, (values, owner): (bool, Option<&str>), shortcut: Option<&Label>) -> bool {
     if entry.is_separator() {
-        Divider::horizontal().show(ui);
+        Divider::horizontal().strong(entry.is_strong_separator()).show(ui);
         return false;
     }
     if entry.is_heading() {

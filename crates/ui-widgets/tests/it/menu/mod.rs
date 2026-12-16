@@ -35,6 +35,7 @@ pub(crate) mod rows;
 
 pub(crate) mod runs_per_row;
 pub(crate) mod search;
+pub(crate) mod separator;
 
 pub(crate) mod steady_pass;
 

@@ -58,6 +58,11 @@ impl RuleWidth {
 pub enum RuleKind {
     /// A separator between neighbours: `line.divider`, `stroke.thin` wide.
     Divider,
+    /// A separator that must be seen, such as the rule between the groups of a menu: `line.divider` over
+    /// `surface.panel` (the fill of panels, popups and dialogs), its lightness moved only as far as the non-text
+    /// contrast minimum on that fill needs, `stroke.thin` wide. Where `line.divider` already reaches the minimum it is
+    /// the same line as [`RuleKind::Divider`].
+    StrongDivider,
     /// The edge of a surface or region: `line.border`, `stroke.thin` wide.
     Edge,
     /// A grid line: `overlay.grid`, one physical pixel wide.
@@ -71,6 +76,11 @@ pub(crate) fn rule_look(tokens: &UiTokens, kind: RuleKind) -> RuleLook {
     let thin = RuleWidth::Points(tokens.stroke.thin);
     match kind {
         RuleKind::Divider => RuleLook { color: color(c.line.divider), width: thin },
+        RuleKind::StrongDivider => {
+            let ink = craft_theme::over(c.line.divider, c.surface.panel);
+            let minimum = craft_theme::non_text_contrast_min(tokens.contrast());
+            RuleLook { color: color(craft_theme::ensure_contrast(ink, c.surface.panel, minimum)), width: thin }
+        }
         RuleKind::Edge => RuleLook { color: color(c.line.border), width: thin },
         // A grid over the document stays finer than the chrome around it.
         RuleKind::Grid => RuleLook { color: color(c.overlay.grid), width: RuleWidth::Hairline },
