@@ -629,8 +629,6 @@ pub struct ListRow<'a> {
     pub(super) first: Option<ThumbPaint<'a>>,
     /// The first thumbnail's painter that also takes the row's icon ink ([`thumb_inked`](Self::thumb_inked)).
     pub(super) first_inked: Option<InkedThumbPaint<'a>>,
-    /// The first thumbnail has no frame ([`thumb_unframed`](Self::thumb_unframed)).
-    pub(super) first_unframed: bool,
     pub(super) extras: Vec<Thumb<'a>>,
     /// The thumbnails the row's editing is aimed at: one target, or several together (`[ThumbTarget; N]`), framed
     /// whether or not the row is selected, as `thumb_target_look` says.
@@ -808,7 +806,6 @@ impl<'a> ListRow<'a> {
             fit_box_high: false,
             first: None,
             first_inked: None,
-            first_unframed: false,
             extras: Vec::new(),
             targets: ThumbTargets::default(),
             target_look: ThumbTargetLook::Brackets,
@@ -1001,18 +998,14 @@ impl<'a> ListRow<'a> {
     /// Like [`thumb`](Self::thumb), and `paint` also gets the row's icon ink as its row resolves it: the ink the row's
     /// icon is drawn in unless the icon has a colour of its own. It follows the selection and the row's state. A glyph
     /// painted in it reads on the row's fill.
+    ///
+    /// `paint` returns whether the row strokes its frame round the thumbnail's slot, as it does for every thumbnail
+    /// of [`thumb`](Self::thumb): `false` leaves the frame off (a glyph that stands on the row without a box). The
+    /// thumbnails after the first keep their frames.
     #[must_use]
-    pub fn thumb_inked(mut self, size: ThumbSize, paint: impl FnOnce(&ContentPainterCx, Rect, StyleColor) + 'a) -> Self {
+    pub fn thumb_inked(mut self, size: ThumbSize, paint: impl FnOnce(&ContentPainterCx, Rect, StyleColor) -> bool + 'a) -> Self {
         self = self.thumb(size, |_, _| {});
         self.first_inked = Some(Box::new(paint));
-        self
-    }
-
-    /// The first thumbnail has no frame round its slot (a glyph that stands on the row without a box). The thumbnails
-    /// after it keep theirs.
-    #[must_use]
-    pub fn thumb_unframed(mut self) -> Self {
-        self.first_unframed = true;
         self
     }
 

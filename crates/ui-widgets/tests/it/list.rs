@@ -557,7 +557,10 @@ fn thumb_ink(hue: Option<craft_ui::list::HueTarget>) -> craft_ui::style::StyleCo
         let source = keyed(&keys, |key: &usize| *key);
         let _ = List::new("Bookmarks").show_items(ui, &source, &mut |key, _| {
             let held = held.clone();
-            let row = ListRow::new(NAMES[*key]).thumb_inked(ThumbSize::Medium, move |_, _, ink| held.set(Some(ink)));
+            let row = ListRow::new(NAMES[*key]).thumb_inked(ThumbSize::Medium, move |_, _, ink| {
+                held.set(Some(ink));
+                true
+            });
             match hue {
                 Some(target) => row.hue(DataColor::new(egui::Color32::from_rgb(0xd0, 0x30, 0x30)), target),
                 None => row,

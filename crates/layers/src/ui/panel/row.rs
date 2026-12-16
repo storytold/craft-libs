@@ -229,15 +229,6 @@ fn paint_kind_tile(painter: &ContentPainterCx<'_>, rect: Rect, kind: LayerKind, 
     }
 }
 
-/// A frame for the picture `rect`, as the list row strokes round a thumbnail's slot: one thin line in the row's frame
-/// colour. The painter is limited to `rect`, so the line lies inside it, on the picture's own edge.
-fn paint_slot_frame(painter: &ContentPainterCx<'_>, rect: Rect) {
-    let cx = painter.style_cx();
-    let width = cx.tokens.stroke.thin;
-    let line = cx.color(cx.tokens.color.line.frame).egui();
-    painter.painter.rect_stroke(rect, 0.0, Stroke::new(width, line), StrokeKind::Inside);
-}
-
 /// The badge box in the bottom corner of the thumbnail `rect`, painted as a field well at the small icon size (the
 /// least that still reads, within the thumbnail); returns the box and the ink its mark draws in. The kind badges and
 /// the mask badges share it.
@@ -446,23 +437,18 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
             let painted = paint_picture(host, &LayerThumb::pixels(layer, contents), painter, rect, &layer_picture());
             if frame {
                 paint_frame_cell(painter, rect, painted);
-                return;
+                return true;
             }
             if !painted {
                 paint_kind_tile(painter, rect, kind, glyph.clone(), ink);
-            } else if kind == LayerKind::Group {
-                // The row leaves a group's slot unframed for its glyph, so a picture gets a frame here instead: on the
-                // picture's own edge, inside the thumbnail's clip, one frame width in from the frame other layers have.
-                paint_slot_frame(painter, rect);
             }
             if let Some(mark) = badge {
                 paint_thumb_badge(painter, rect, mark);
             }
+            // A group's folder glyph stands on the row with no frame round its tile; a group's picture has the row's
+            // frame on the slot edge like every other picture. A group's mask thumbnails keep theirs either way.
+            painted || kind != LayerKind::Group
         });
-        // A group's folder glyph stands on the row with no frame round its tile; its mask thumbnails keep theirs.
-        if kind == LayerKind::Group {
-            row = row.thumb_unframed();
-        }
         let first = if frame { LayerPart::FrameShape } else { LayerPart::Pixels };
         row = with_load_cursor(row, cx.held, ThumbTarget::First, first, &info);
         if frame {

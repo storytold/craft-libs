@@ -111,8 +111,8 @@ fn a_groups_folder_glyph_has_no_box_and_a_layers_placeholder_keeps_one() {
     assert!(painted.framed, "the adjustment layer's tile {curves:?} keeps its frame");
 }
 
-/// A group that the app gives a picture keeps the frame every picture has, as an adjustment layer's picture does: only
-/// the folder glyph stands without one.
+/// A group that the app gives a picture keeps the frame every picture has, on its slot edge as an adjustment layer's
+/// picture does: only the folder glyph stands without one.
 #[trial]
 fn a_group_with_a_picture_keeps_its_frame() {
     let mut group = LayerInfo::new("Folder B", LayerKind::Group);

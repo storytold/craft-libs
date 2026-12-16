@@ -138,8 +138,13 @@ impl ListRow<'_> {
         let outset = style.sizes.tight;
         let arm = style.sizes.gap;
         let rects: Vec<Rect> = placed.first.into_iter().chain(placed.extras.iter().map(|(thumb, _)| *thumb)).collect();
+        // Whether the first thumbnail's slot gets its frame: an inked painter says so.
+        let first_framed = std::cell::Cell::new(true);
         let first = match self.first_inked.take() {
-            Some(inked) => Some(Box::new(move |painter: &ContentPainterCx, rect: Rect| inked(painter, rect, icon_ink)) as ThumbPaint<'_>),
+            Some(inked) => {
+                let framed = &first_framed;
+                Some(Box::new(move |painter: &ContentPainterCx, rect: Rect| framed.set(inked(painter, rect, icon_ink))) as ThumbPaint<'_>)
+            }
             None => self.first.take(),
         };
         let mut paints = first.into_iter().map(Some).chain(self.extras.iter_mut().map(|extra| extra.paint.take()));
@@ -148,7 +153,7 @@ impl ListRow<'_> {
                 let _ = ui.child(("thumb", at), thumb.shrink(frame), RowThumb::new(paint));
             }
             // The frame is the slot's square edge, and the picture fills the slot inside it.
-            if at > 0 || !self.first_unframed {
+            if at > 0 || first_framed.get() {
                 ui.draw().stroke(&PaintShape::Rect(*thumb, CornerRadius::ZERO), StrokeWidth::Thin, style.thumb_frame);
             }
         }
