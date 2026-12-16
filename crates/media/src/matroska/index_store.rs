@@ -29,6 +29,8 @@
 //! differ only between those 64 KiB and have the same content version are one file to it, and the
 //! second is given the tables of the first. A source of an app's own whose versions are not unique
 //! to the file (a revision number, a counter) must add to them what names the file (a path, an id).
+//! Outside Unix a `std::fs::File`'s are not unique to the file either; a `FileReader`'s are, as
+//! it adds its path there.
 //!
 //! The content version is read again before saved tables are used: those of a file written
 //! while they were loaded are not, and the file is scanned as it is then. It is also read again
