@@ -204,6 +204,8 @@ pub struct MarkerStripStyle {
     name_fill: StyleColor,
     /// The outline of that box.
     name_edge: StyleColor,
+    /// The name in a flag's tag over a lane, on the marker's colour.
+    tag_text: StyleColor,
     /// The bin's glyph, idle and while a marker is dragged out of it.
     bin_idle: StyleColor,
     bin_hot: StyleColor,
@@ -289,7 +291,25 @@ pub struct MarkerStrip<'a> {
     /// The markers that take no drag in any gesture; their click, double click and context still report.
     #[prop]
     fixed: &'a [MarkerId],
+    /// Where the flags stand: a row of their own (the default) or over a host's value lane.
+    #[prop]
+    row: MarkerRow,
     report: Report,
+}
+
+/// Where a [`MarkerStrip`]'s flags stand.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MarkerRow {
+    /// A row of their own, as high as the app's [`MarkerNames`] makes the strip.
+    #[default]
+    Own,
+    /// Over a host's value lane, in the lane's rect, as one row with the lane's line (a music editor's signature flags
+    /// over its tempo line): the host shows the lane, then the strip at the lane's rect
+    /// ([`show_at`](craft_ui::contract::Show::show_at)), and the strip takes no height of its own. Each flag is a tag
+    /// in the marker's colour from its time, the name inside it, with a line down the lane at the time; only the tag
+    /// takes presses, so the lane between the flags keeps its own.
+    OverLane,
 }
 
 /// The gestures of a [`MarkerStrip`]'s markers.
@@ -316,6 +336,7 @@ impl<'a> MarkerStrip<'a> {
             marker_keys: None,
             gestures: MarkerGestures::Range,
             fixed: &[],
+            row: MarkerRow::Own,
             report: Report::default(),
         }
         .label(label)
@@ -415,6 +436,17 @@ impl<'a> MarkerStrip<'a> {
         (left >= clip.left()).then_some(left)
     }
 
+    /// The name a flag over a lane (`MarkerRow::OverLane`) shows in its tag.
+    fn tag_run<'r>(marker: &'r Marker, style: &MarkerStripStyle) -> TextRun<'r> {
+        TextRun::new(marker.name.as_str()).role(TypeRole::Caption).color(style.tag_text)
+    }
+
+    /// A flag's tag over a lane in `rect`: from its time `x`, as wide as its name `text` wide with the room around it,
+    /// inset from the lane's top and bottom.
+    fn tag_rect(x: f32, text: f32, rect: Rect, style: &MarkerStripStyle) -> Rect {
+        Rect::from_min_max(pos2(x, rect.top() + style.cap_gap), pos2(x + text + 2.0 * style.pad, rect.bottom() - style.cap_gap))
+    }
+
     /// The flag's outline: a tab `width` wide pointing down at `x`, `height` tall from `top`, its point at
     /// [`MARKER_POINT`] of the height, or with `square_tip` with sides at 45 degrees.
     fn flag(x: f32, top: f32, width: f32, height: f32, square_tip: bool) -> Vec<Pos2> {
@@ -454,6 +486,7 @@ impl Component for MarkerStrip<'_> {
             name: cx.color(tokens.color.text.normal),
             name_fill: cx.color(tokens.color.surface.sunken),
             name_edge: cx.color(tokens.color.line.control_edge),
+            tag_text: cx.color(tokens.color.text.on_accent),
             bin_idle: cx.color(tokens.color.text.muted),
             bin_hot: cx.color(tokens.color.accent.solid),
             flag_width: tokens.size.handle.md,
@@ -475,7 +508,10 @@ impl Component for MarkerStrip<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::new(0.0, cx.style.height)
+        match self.row {
+            MarkerRow::Own => Vec2::new(0.0, cx.style.height),
+            MarkerRow::OverLane => Vec2::ZERO,
+        }
     }
 
     /// One focusable part per marker in time order, in one roving group; the bin is pointer-only.
@@ -492,7 +528,13 @@ impl Component for MarkerStrip<'_> {
             if reached.contains(&x) {
                 // A flag's and an end's hit areas fill the strip's rect, which a host may reach over what lies under the
                 // drawn flags (the work-area bar's top edge, `MarkerPlacement::InRuler`).
-                let hit = Rect::from_min_max(pos2(x - half, rect.top()), pos2(x + half, rect.bottom()));
+                let hit = match self.row {
+                    MarkerRow::Own => Rect::from_min_max(pos2(x - half, rect.top()), pos2(x + half, rect.bottom())),
+                    MarkerRow::OverLane => {
+                        let text = cx.layout_at(&Self::tag_run(marker, cx.style), f32::INFINITY).size().x;
+                        Self::tag_rect(x, text, rect, cx.style).intersect(rect)
+                    }
+                };
                 let tip =
                     [marker.name.as_str(), marker.comment.as_str()].iter().filter(|text| !text.is_empty()).copied().collect::<Vec<_>>().join("\n");
                 let part = cx
@@ -659,6 +701,23 @@ impl Component for MarkerStrip<'_> {
                 (marker, start, length)
             })
             .collect();
+        if self.row == MarkerRow::OverLane {
+            // Over a lane: the line at each flag's time down the lane, then its tag with the name inside.
+            for &(marker, start, _) in &placed {
+                let x = axis.x_of(start, rect.left());
+                let color = DataColor::new(paint_of(marker));
+                let layout = draw.layout(&Self::tag_run(marker, style), f32::INFINITY);
+                let tag = Self::tag_rect(x, layout.size().x, rect, style).intersect(rect);
+                if !tag.is_positive() {
+                    continue;
+                }
+                let line = Rect::from_min_max(pos2(x, rect.top()), pos2(x + style.cap, rect.bottom()));
+                draw.data_fill(&PaintShape::Rect(line, CornerRadius::ZERO), color);
+                draw.data_fill(&PaintShape::Rect(tag, style.radius), color);
+                draw.galley(pos2(tag.left() + style.pad, tag.center().y - layout.size().y / 2.0), &layout);
+            }
+            return;
+        }
         // The duration bars and names first, then every flag above them.
         for &(marker, start, length) in &placed {
             let x = axis.x_of(start, rect.left());

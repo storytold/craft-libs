@@ -115,3 +115,48 @@ fn an_alt_drag_of_a_point_marker_moves_it_off_the_grid_and_sets_no_length_and_a_
     let edits = rig.edits.borrow().clone();
     assert!(!edits.contains(&MarkerEdit::Delete(ID)), "a Cmd-click deletes no point marker: {edits:?}");
 }
+
+/// No clip of the lane has a line of its own.
+fn no_clip_line<'a>(_: craft_timeline::ClipId) -> Option<craft_timeline::ValueLineInfo<'a>> {
+    None
+}
+
+/// L-221 (K11): signature flags over a host's value lane (`MarkerRow::OverLane`) are one row with the lane: the flag
+/// stands inside the lane's rect, only its tag takes presses (the lane past it keeps its own), and the strip adds no
+/// row of its own under the lane.
+#[trial]
+fn a_strip_over_a_lane_stands_in_the_lanes_rect_and_adds_no_row() {
+    use craft_timeline::ui::{ClipLane, MarkerRow};
+    use craft_timeline::{TrackId, ValueLineInfo};
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::Show as _;
+    use std::cell::Cell;
+    let markers = vec![Marker { id: ID, start: secs(4.0), name: "3/4".into(), ..Marker::default() }];
+    let (lane_at, after_at) = (Rc::new(Cell::new(egui::Rect::NOTHING)), Rc::new(Cell::new(egui::Rect::NOTHING)));
+    let (lane_seen, after_seen) = (lane_at.clone(), after_at.clone());
+    let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+    let mut fixture = Fixture::new(move |ui| {
+        let format = TimeFormat::timecode(FrameRate::FPS_30);
+        TimelineView::new("Time", Bind::bound(&mut view), format, secs(60.0)).strip().show(ui, |ui, _| {
+            let trace = [(Tick::ZERO, 0.5), (secs(60.0), 0.5)];
+            let line = ValueLineInfo::new(&trace, &[], "tempo.line").trace(&trace);
+            let lane = ClipLane::new(&[]).track(TrackId(0)).tool(None).lines(&no_clip_line, Some(line)).automation_key("tempo").show(ui);
+            MarkerStrip::new("Signatures", &markers)
+                .automation_key("signatures")
+                .gestures(MarkerGestures::Point)
+                .row(MarkerRow::OverLane)
+                .show_at(ui, lane.response.rect);
+            after_seen.set(Button::new("After").show(ui).response.rect);
+            lane_seen.set(lane.response.rect);
+        });
+    });
+    fixture.room(vec2(600.0, 200.0)).settle();
+    let tree = fixture.tree();
+    let flag = tree.find_key("signatures.marker.3");
+    assert_eq!(flag.len(), 1, "the flag is keyed under the strip");
+    let flag = tree.bounds_of(flag[0]).expect("the flag's bounds");
+    let (lane, after) = (lane_at.get(), after_at.get());
+    assert!(lane.expand(0.5).contains_rect(flag), "the flag stands inside the lane: {flag:?} in {lane:?}");
+    assert!(flag.width() < lane.width() / 2.0, "only the flag's tag takes presses, not the lane: {flag:?} in {lane:?}");
+    assert!(after.top() < lane.bottom() + lane.height() / 2.0, "the strip adds no row under the lane: {after:?} after {lane:?}");
+}
