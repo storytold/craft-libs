@@ -341,16 +341,12 @@ impl Marks {
             .map(|value| (value, scale.position(value) * f64::from(length)))
             .collect();
         let pointer = position * f64::from(length);
-        points
-            .iter()
-            .filter_map(|&(value, at)| {
-                let gap = points.iter().map(|&(_, other)| (other - at).abs()).filter(|gap| *gap > 0.0).fold(f64::INFINITY, f64::min);
-                let reach = f64::from(self.space.snap).min(gap * SNAP_SHARE);
-                let distance = (at - pointer).abs();
-                (distance <= reach).then_some((value, distance))
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(value, _)| value)
+        // Only the mark nearest the pointer can reach it: a farther one is more than half its gap to the nearest one
+        // away, past the quarter it reaches. Marks standing at one place are tied, and the first of them is taken.
+        let (value, at) = points.iter().copied().min_by(|a, b| (a.1 - pointer).abs().total_cmp(&(b.1 - pointer).abs()))?;
+        let gap = points.iter().map(|&(_, other)| (other - at).abs()).filter(|gap| *gap > 0.0).fold(f64::INFINITY, f64::min);
+        let reach = f64::from(self.space.snap).min(gap * SNAP_SHARE);
+        ((at - pointer).abs() <= reach).then_some(value)
     }
 }
 
