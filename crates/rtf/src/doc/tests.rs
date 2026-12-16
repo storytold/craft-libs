@@ -39,6 +39,47 @@ fn basic_reader() {
 }
 
 #[test]
+fn note_export_declares_mixed_mode_only_when_both_types_are_written() {
+    use craft_wordmodel::para::NoteKind;
+    use craft_wordmodel::{PartKind, StoryRef};
+
+    // Original synthetic RTF with one automatic note per anchor.
+    let foot = (r"\pard Foot anchor{\super\chftn}{\footnote{\super\chftn} Copper body\par}\par", "Foot anchor", NoteKind::Footnote, "Copper body");
+    let end = (r"\pard End anchor{\super\chftn}{\footnote\ftnalt{\super\chftn} Quartz body\par}\par", "End anchor", NoteKind::Endnote, "Quartz body");
+    for (notes, orphan) in [(&[foot, end][..], None), (&[foot][..], Some(PartKind::Endnote)), (&[end][..], Some(PartKind::Footnote))] {
+        let body: String = notes.iter().map(|(rtf, _, _, _)| *rtf).collect();
+        let mut doc = import(format!(r"{{\rtf1\ansi {body}}}").as_bytes()).unwrap();
+        if let Some(kind) = orphan {
+            doc.add_part(kind, Vec::new());
+        }
+        let out = export(&doc);
+        assert_eq!(out.matches(r"\fet").count(), usize::from(notes.len() == 2), "{out}");
+        if notes.len() == 2 {
+            assert!(out.contains(r"\fet2\paperw"), "{out}");
+        }
+        assert_eq!(out.matches(r"{\super\chftn}{\footnote").count(), notes.len(), "{out}");
+        assert_eq!(out.matches(r"\footnote\ftnalt").count(), notes.iter().filter(|(_, _, kind, _)| *kind == NoteKind::Endnote).count(), "{out}");
+
+        let reopened = import(out.as_bytes()).unwrap();
+        let bindings: Vec<_> = reopened
+            .body
+            .iter()
+            .filter_map(|block| {
+                let Block::Para(p) = &**block else { return None };
+                p.objects.iter().find_map(|obj| {
+                    let InlineObject::NoteRef { kind, id, .. } = obj else { return None };
+                    Some((p.plain_text(), *kind, reopened.plain_text(StoryRef::Part(*id))))
+                })
+            })
+            .collect();
+        assert_eq!(bindings.len(), notes.len(), "{out}");
+        for ((anchor, kind, text), (_, expected_anchor, expected_kind, expected_text)) in bindings.iter().zip(notes) {
+            assert_eq!((anchor.trim(), kind, text.trim()), (*expected_anchor, expected_kind, *expected_text), "{out}");
+        }
+    }
+}
+
+#[test]
 fn rtl_paragraphs_read_and_write_their_direction() {
     // Word writes an RTL paragraph as `\rtlpar` (`\ltrpar` for LTR); reading it keeps the
     // direction as w:bidi on the document paragraph, and export writes it back.
@@ -1119,6 +1160,29 @@ fn paragraph_formatting_change_round_trips() {
     assert_eq!(change.old.align, Some(Align::Right));
 }
 
+/// A tracked paragraph formatting change keeps the old formatting's widow control: a paragraph
+/// that had it off keeps it off when the change is rejected, rather than the writer putting
+/// `\widctlpar` in `\oldpprops` and turning it on.
+#[test]
+fn old_paragraph_formatting_keeps_its_widow_control() {
+    use craft_wordmodel::props::{CharProps, ParaProps, PropChange};
+    use craft_wordmodel::{Align, Revision, RevisionKind};
+    // Bob centred a paragraph whose widow control was off before and after.
+    let mut p = craft_wordmodel::Paragraph::with_text("Centred", CharProps::default());
+    p.props.align = Some(Align::Center);
+    p.props.widow_control = Some(false);
+    p.props.fmt_change = PropChange::boxed(0, ParaProps { align: Some(Align::Right), widow_control: Some(false), ..Default::default() });
+    let doc = doc_with(vec![p], vec![Revision::new(RevisionKind::Format, "Bob", "2025-01-02T08:05:00Z")]);
+    let rtf = export(&doc);
+    assert!(rtf.contains("{\\*\\oldpprops"), "{rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    let p = doc_paras(&back)[0];
+    assert_eq!(p.props.widow_control, Some(false), "the paragraph keeps widow control off");
+    let change = p.props.fmt_change.as_deref().expect("paragraph formatting change read back");
+    assert_eq!(change.old.widow_control, Some(false), "the old formatting keeps widow control off");
+    assert_eq!(change.old.formatting().widow_control, Some(false), "Reject does not turn it on");
+}
+
 #[test]
 fn paragraph_mark_revisions_round_trip() {
     use craft_wordmodel::props::CharProps;
@@ -1403,6 +1467,7 @@ fn old_formatting_in_a_code_paragraph_has_the_code_font() {
     p.push_text("x", &Fmt { font: Some("Arial".into()), fmt_change: Some(Box::new(FmtChange { mark, old: Fmt::default() })), ..Default::default() });
     let mut w = Writer {
         marks: Vec::new(),
+        notes_written: [false; 2],
         t: Tables::new("Aptos".into()),
         lists: Vec::new(),
         authors: None,
@@ -1433,6 +1498,7 @@ fn many_distinct_fonts_colours_and_authors_take_constant_steps_each() {
     }
     let mut w = Writer {
         marks: Vec::new(),
+        notes_written: [false; 2],
         t: Tables::new("Aptos".into()),
         lists: Vec::new(),
         authors: None,
@@ -1983,6 +2049,35 @@ fn column_break_import() {
 }
 
 #[test]
+fn variable_columns_ignore_invalid_indexes_and_story_local_words() {
+    let rtf = br"{\rtf1\ansi
+\sectd\cols2\colsx600\linebetcol\colno1\colw3000\colsr720\colno46\colw500\colsr500\colno2\colw5640
+{\header \colno1\colw9000\colsr50 Head\par}
+{\footer \colno2\colw8000 Foot\par}
+First\column Second\sect
+\sectd\sbknone\cols2\colsx720 Equal left\column Equal right\par}";
+    let imported = import(rtf).unwrap();
+    let sections = imported.sections();
+    assert_eq!(sections.len(), 2);
+    assert!(sections[0].1.headers.default.is_some() && sections[0].1.footers.default.is_some());
+    let written = export(&imported);
+    assert!(written.contains("\\colno1\\colw3000\\colsr720\\colno2\\colw5640\\colsr0"), "{written}");
+    assert_eq!(written.matches("\\colno").count(), 2);
+
+    for doc in [imported, import(written.as_bytes()).unwrap()] {
+        let sections = doc.sections();
+        assert_eq!(sections.len(), 2);
+        let first = sections[0].1;
+        assert_eq!(first.columns.widths, [(150.0, 36.0), (282.0, 0.0)]);
+        assert_eq!((first.columns.count, first.columns.space, first.columns.separator), (2, 30.0, true));
+        let second = sections[1].1;
+        assert!(second.columns.widths.is_empty());
+        assert_eq!((second.columns.count, second.columns.space, second.columns.separator), (2, 36.0, false));
+        assert_eq!(second.start, craft_wordmodel::section::SectionStart::Continuous);
+    }
+}
+
+#[test]
 fn hyperlink_field_targets() {
     assert_eq!(hyperlink(r#"HYPERLINK "http://example.com" \l "heading""#), Some("http://example.com#heading".into()));
     assert_eq!(hyperlink(r#"HYPERLINK \l "heading""#), Some("#heading".into()));
@@ -2434,4 +2529,68 @@ fn metadata_text_controls_keep_punctuation_and_use_the_selected_font_code_page()
             .unwrap();
     assert_eq!(flow.meta.title, "A—аà");
     assert_eq!(texts(&flow), ["Normal:Body"]);
+}
+
+/// Widow control is off unless the file asks for it: `\widowctrl` or `\widctlpar` turn it on
+/// and `\nowidctlpar` turns it back off, instead of every paragraph importing as on (#7098).
+#[test]
+fn widow_control_follows_the_widow_words() {
+    let d = import(br"{\rtf1\ansi\pard\sl-240 Two lines\line here\par}").unwrap();
+    assert_eq!(d.body[0].as_para().unwrap().props.widow_control, Some(false), "off without the words");
+    let on = import(br"{\rtf1\ansi\widowctrl\pard\sl-240 Two lines\line here\par}").unwrap();
+    assert_eq!(on.body[0].as_para().unwrap().props.widow_control, Some(true), "\\widowctrl turns it on");
+    let on2 = import(br"{\rtf1\ansi\pard\widctlpar\sl-240 Two lines\line here\par}").unwrap();
+    assert_eq!(on2.body[0].as_para().unwrap().props.widow_control, Some(true), "\\widctlpar turns it on");
+    let off = import(br"{\rtf1\ansi\widowctrl\pard\widctlpar\nowidctlpar\sl-240 Two lines\line here\par}").unwrap();
+    assert_eq!(off.body[0].as_para().unwrap().props.widow_control, Some(false), "\\nowidctlpar turns it off");
+}
+
+/// A style definition's `\widctlpar`/`\nowidctlpar` carry the setting: a paragraph of the style
+/// keeps it, a direct word on the paragraph wins, and a style without them falls to the
+/// document default.
+#[test]
+fn widow_control_in_a_style_definition_is_read() {
+    let d = import(
+        br"{\rtf1\ansi{\stylesheet{\s1\widctlpar Custom;}{\s0 Default;}}\pard\s1 Styled\par\pard\s0 Plain\par\pard\s1\nowidctlpar Overridden\par}",
+    )
+    .unwrap();
+    let paras: Vec<_> = d.body.iter().filter_map(|b| b.as_para()).collect();
+    assert_eq!(paras[0].props.widow_control, Some(true), "the style's \\widctlpar carries");
+    assert_eq!(paras[1].props.widow_control, Some(false), "a style without the words falls to the document default");
+    assert_eq!(paras[2].props.widow_control, Some(false), "the paragraph's own \\nowidctlpar wins over the style");
+}
+
+/// Our own writer keeps widow control: paragraphs that have it (the model default) and those
+/// that have it off both come back as they were written, not all off.
+#[test]
+fn widow_control_survives_export_and_import() {
+    use craft_wordmodel::props::CharProps;
+    let on = craft_wordmodel::Paragraph::with_text("Default", CharProps::default());
+    let mut off = craft_wordmodel::Paragraph::with_text("Off", CharProps::default());
+    off.props.widow_control = Some(false);
+    let mut explicit = craft_wordmodel::Paragraph::with_text("Explicit", CharProps::default());
+    explicit.props.widow_control = Some(true);
+    let doc = doc_with(vec![on, off, explicit], Vec::new());
+    let back = import(export(&doc).as_bytes()).unwrap();
+    let got: Vec<_> = doc_paras(&back).iter().map(|p| (p.text.clone(), p.props.widow_control)).collect();
+    assert_eq!(got, [("Default".to_string(), Some(true)), ("Off".to_string(), Some(false)), ("Explicit".to_string(), Some(true))]);
+}
+
+/// A footnote's paragraphs keep widow control off through export and import like the body's: the
+/// writer does not turn it on for them.
+#[test]
+fn widow_control_off_survives_in_a_footnote() {
+    let d = import(br"{\rtf1\ansi\pard Body{\super\chftn}{\footnote \pard\plain Note text\par}\par}").unwrap();
+    let note_widow = |d: &Document| {
+        let part =
+            d.parts.values().find(|p| p.blocks.iter().any(|b| matches!(&**b, craft_wordmodel::Block::Para(q) if q.text.contains("Note text"))));
+        part.and_then(|p| p.blocks.iter().find_map(|b| b.as_para().map(|q| q.props.widow_control)))
+    };
+    assert_eq!(doc_paras(&d)[0].props.widow_control, Some(false), "the body starts off");
+    assert_eq!(note_widow(&d), Some(Some(false)), "the note starts off");
+    let rtf = export(&d);
+    assert!(!rtf.contains("\\widctlpar"), "{rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    assert_eq!(doc_paras(&back)[0].props.widow_control, Some(false));
+    assert_eq!(note_widow(&back), Some(Some(false)), "the note stays off");
 }

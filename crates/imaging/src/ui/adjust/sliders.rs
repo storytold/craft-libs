@@ -16,7 +16,7 @@ use craft_ui::contract::{Bind, BodyCx, EditResponse, Inner, Pattern, Props as _,
 use craft_ui::form::{FieldGroup, SliderField};
 use craft_ui::runtime::env::{Env, Label, UnitKind, WheelScope, with_env};
 use craft_ui::style::DataColor;
-use craft_ui::value_drag::TrackFace;
+use craft_ui::value_drag::{SliderScale, TrackFace};
 use egui::{Response, Ui};
 
 use super::{AdjustContext, AdjustWords};
@@ -112,11 +112,12 @@ impl AdjustField {
     }
 
     /// The row's slider over `value`, with its colour track while `context` shows tracks.
-    fn slider(&self, ui: &Ui, value: f64, context: AdjustContext) -> SliderField<'_> {
+    fn slider(&self, ui: &Ui, value: f64, context: AdjustContext, scale: SliderScale) -> SliderField<'_> {
         // A wheel notch moves at least 0.01: a notch of 0.0001 across Offset's range would not move the thumb.
         let mut slider = SliderField::new(self.label.clone(), Bind::given(value).reset(self.default), self.range.clone())
             .step(self.stride())
-            .wheel_step(self.stride().max(0.01));
+            .wheel_step(self.stride().max(0.01))
+            .scale(scale);
         if let Some(kind) = self.unit_kind {
             slider = slider.unit_kind(kind);
         }
@@ -333,8 +334,21 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
     /// One row: `field`'s slider showing `value`, its edit lifted onto the editor's value by `set` with
     /// the number rounded to the field's step.
     pub(super) fn slider_row(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, field: &AdjustField, value: f64, set: impl Fn(&V, f64) -> V) {
+        self.slider_row_scaled(ui, cx, field, value, SliderScale::Linear, set);
+    }
+
+    /// One row with an optional track projection; editing and reported values stay in the field's model units.
+    pub(super) fn slider_row_scaled(
+        &mut self,
+        ui: &mut Ui,
+        cx: &mut BodyCx<'_>,
+        field: &AdjustField,
+        value: f64,
+        scale: SliderScale,
+        set: impl Fn(&V, f64) -> V,
+    ) {
         let context = self.context;
-        let mut edit = field.slider(ui, field.clamp(value), context).id_salt(field.key).show(ui).edit;
+        let mut edit = field.slider(ui, field.clamp(value), context, scale).id_salt(field.key).show(ui).edit;
         // A drag proposes the slider's own stops and the slider compares what it is shown with what it proposed, so
         // the running gesture carries them as they are; the value that ends the edit is rounded to the field's places.
         edit.events = std::mem::take(&mut edit.events)

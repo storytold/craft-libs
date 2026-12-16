@@ -34,6 +34,14 @@ impl FmtDelta {
         self.underline == Some(true)
     }
 
+    fn font_size(&self, inherited: Option<f32>) -> Option<f32> {
+        let size = self.size.or(inherited);
+        match self.size_pct {
+            Some(percent) => Some((size.unwrap_or(12.0) * percent / 100.0).clamp(1.0, 1638.0)),
+            None => size,
+        }
+    }
+
     fn apply(&self, f: &mut Fmt) {
         macro_rules! set {
             ($($k:ident),*) => { $( if let Some(v) = self.$k.clone() { f.$k = v; } )* };
@@ -65,12 +73,7 @@ impl FmtDelta {
         if self.background.is_some() {
             f.background = self.background;
         }
-        if self.size.is_some() {
-            f.size = self.size;
-        }
-        if let Some(p) = self.size_pct {
-            f.size = Some((f.size.unwrap_or(12.0) * p / 100.0).clamp(1.0, 1638.0));
-        }
+        f.size = self.font_size(f.size);
         if let Some(fam) = &self.font {
             f.font = Some(fam.clone());
         }
@@ -107,6 +110,8 @@ fn underline_kind(a: &Attrs) -> Underline {
     let words = get(a, "style:text-underline-mode").is_some_and(|m| m.trim() == "skip-white-space");
     match style {
         "dotted" => Underline::Dotted,
+        // A dash at a bold width is the heavy dash (`w:u w:val="dashedHeavy"`).
+        "dash" | "long-dash" if bold => Underline::DashHeavy,
         "dash" | "long-dash" => Underline::Dash,
         "dot-dash" => Underline::DotDash,
         "dot-dot-dash" => Underline::DotDotDash,
@@ -249,6 +254,8 @@ struct StyleInfo {
     display: Option<String>,
     auto: bool,
     fmt: FmtDelta,
+    /// A common paragraph or text style's signed point offset from its parent.
+    relative_size: Option<f32>,
     align: Option<Align>,
     page_break: bool,
     /// `fo:break-before="column"`: its paragraphs start a column.
@@ -883,11 +890,11 @@ fn text_properties(a: &Attrs, style: &mut StyleInfo, faces: &HashMap<String, Str
         let weight = weight.trim();
         weight.eq_ignore_ascii_case("bold") || weight.parse::<u32>().is_ok_and(|n| n >= 600)
     };
-    // Latin attributes take precedence; Asian and complex-script attributes are fallbacks, to turn
-    // it on: one of those saying normal says nothing of Latin text.
+    // Latin weight takes precedence. Keep the Asian bold fallback until Asian weight has its own
+    // model property. Complex-script weight already has one and is read by script_properties.
     if let Some(weight) = get(a, "fo:font-weight") {
         fmt.bold = Some(is_bold(weight));
-    } else if get(a, "style:font-weight-asian").or_else(|| get(a, "style:font-weight-complex")).is_some_and(is_bold) {
+    } else if get(a, "style:font-weight-asian").is_some_and(is_bold) {
         fmt.bold = Some(true);
     }
     let is_italic = |value: &str| value.trim().eq_ignore_ascii_case("italic") || value.trim().eq_ignore_ascii_case("oblique");
@@ -935,6 +942,8 @@ fn text_properties(a: &Attrs, style: &mut StyleInfo, faces: &HashMap<String, Str
         fmt.size_pct = Some(pct.min(10_000.0));
     } else if let Some(size) = get(a, "fo:font-size").and_then(length).filter(|size| (1.0..=1638.0).contains(size)) {
         fmt.size = Some(size);
+    } else if !style.declared_auto && matches!(style.family.as_deref(), Some("paragraph" | "text")) {
+        style.relative_size = get(a, "style:font-size-rel").and_then(length).filter(|size| size.is_finite());
     }
     if let Some(family) = family_of(a, faces) {
         let family = family.split(',').next().unwrap_or("").trim().trim_matches(['\'', '"']).to_string();
@@ -1379,6 +1388,45 @@ impl Styles {
             cur = s.parent.as_deref();
         }
         out
+    }
+
+    /// Resolve parent-relative sizes before building the document's style definitions. Its
+    /// model stores point sizes, so a relative text style uses its style parent even when
+    /// applied over a paragraph with a different size.
+    pub(super) fn resolve_relative_sizes(&mut self) {
+        let sizes: Vec<_> = self
+            .map
+            .iter()
+            .filter(|(_, style)| style.relative_size.is_some())
+            .filter_map(|(name, style)| self.relative_size(name, style).map(|size| (name.clone(), size)))
+            .collect();
+        for (name, size) in sizes {
+            if let Some(style) = self.map.get_mut(&name) {
+                style.fmt.size = Some(size);
+            }
+        }
+    }
+
+    fn relative_size(&self, name: &str, style: &StyleInfo) -> Option<f32> {
+        let chain = self.chain(name);
+        let paragraph_default = self.default_size.filter(|_| style.family.as_deref() == Some("paragraph"));
+        if (chain.len() < 2 && paragraph_default.is_none())
+            || chain.last()?.1.parent.is_some()
+            || chain.iter().any(|(_, parent)| parent.declared_auto || parent.family != style.family)
+        {
+            return None;
+        }
+        let mut size = paragraph_default;
+        for (_, level) in chain.into_iter().rev() {
+            size = level.fmt.font_size(size);
+            // A parentless named paragraph can use its explicit paragraph default.
+            if (level.parent.is_some() || paragraph_default.is_some())
+                && let Some(delta) = level.relative_size
+            {
+                size = size.map(|points| (points + delta).clamp(1.0, 1638.0));
+            }
+        }
+        size
     }
 
     /// Text formatting of a text style (whole chain).

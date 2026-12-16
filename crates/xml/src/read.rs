@@ -921,7 +921,12 @@ impl Builder<'_, '_> {
             }
             Event::Text(t) => self.text(t)?,
             Event::CData(t) if self.opts.cdata => self.push(Node::CData(t))?,
-            Event::CData(t) => self.text(t)?,
+            Event::CData(t) => {
+                // An empty section contributes nothing, just as an empty ordinary text token does: pushing an empty text node would make the tree disagree with what the writer emits (it drops empty text).
+                if !t.is_empty() {
+                    self.text(t)?;
+                }
+            }
             Event::Pi { target, data } if self.opts.pis => self.push(Node::Pi { target, data })?,
             Event::Comment(c) if self.opts.comments => self.push(Node::Comment(c))?,
             Event::Pi { .. } | Event::Comment(_) => {}
