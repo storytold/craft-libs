@@ -763,6 +763,82 @@ fn a_reveal_from_a_nested_scroller_shows_its_whole_strip_row() {
     }
 }
 
+/// A body that owns a view rather than a scroll area, as a canvas does, and passes its children's reveals on.
+#[derive(Component)]
+#[component(container, unregistered)]
+struct OwnView {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+}
+
+impl Component for OwnView {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: OwnViewStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        use craft_ui::contract::Focus as _;
+        let view = cx.rect;
+        cx.take_reveal(view);
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+impl craft_ui::contract::Container for OwnView {}
+
+#[trial]
+fn a_reveal_from_a_custom_view_owner_shows_its_whole_strip_row() {
+    use craft_ui::runtime::env::Env;
+
+    for action in [AccessActionKind::Focus, AccessActionKind::ScrollIntoView] {
+        let panel = Id::unique("outer strip panel");
+        let control = Id::unique("custom view control");
+        let geometry = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING)));
+        let observed = Rc::clone(&geometry);
+        let mut fixture = Fixture::new(move |ui| {
+            let unit = Env::of(ui).tokens.size.control.md;
+            Stack::new().fill_width().room_height(10.0 * unit).show(ui, |ui, _| {
+                Stack::new().id(panel).fill_width().scroll(Scroll::vertical().strips()).show(ui, |ui, _| {
+                    Block::new(Vec2::new(unit, 6.0 * unit)).show(ui);
+                    let props = ContainerProps::new().label(SideLabel::new().layout(FieldLayout::Above)).scroll_owner(true);
+                    let row = OwnView { common: Common::new(), props }.label(CAPTION).show(ui, |ui, _| {
+                        let child = Button::new("Custom view control").id(control).show(ui).rect;
+                        Block::new(Vec2::new(unit, 2.0 * unit)).show(ui);
+                        child
+                    });
+                    if !ui.is_sizing_pass() {
+                        observed.set((row.output.rect, row.inner.unwrap_or_else(|| observed.get().1)));
+                    }
+                    Block::new(Vec2::new(unit, 10.0 * unit)).show(ui);
+                });
+            });
+        });
+        let unit = StyleCx::with_root(fixture.ctx(), |cx| cx.tokens.size.control.md);
+        fixture.room(Vec2::splat(12.0 * unit)).settle();
+        let back = fixture.part_rect(panel, STRIP_BACK).expect("the upper strip");
+        let forward = fixture.part_rect(panel, STRIP_FORWARD).expect("the lower strip");
+        let view = Rect::from_min_max(back.left_bottom(), forward.right_top());
+        let (row, child) = geometry.get();
+        assert!(shows(view, child), "the child's bounds already fit inside the outer view");
+        assert!(row.height() < view.height() && row.bottom() > view.bottom(), "the strip cuts the custom owner's row");
+        assert!(!paints_caption(&mut fixture), "the cut row's caption starts hidden");
+        let target = fixture.node_of(control).expect("the custom view control's node");
+        fixture.access(action, &target).settle();
+        assert!(shows(view, geometry.get().0), "{action:?} reveals the custom owner's whole row");
+        assert!(paints_caption(&mut fixture), "{action:?} reveals the caption");
+        assert!(paints_text(&mut fixture, "Custom view control"), "{action:?} reveals the control");
+    }
+}
+
 fn reveal_nested_strip_row(action: AccessActionKind) {
     use craft_ui::runtime::env::in_room;
 
