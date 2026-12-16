@@ -507,8 +507,8 @@ impl FamilyInfos {
     }
 
     /// What a family's sample says, in its row and in the banner: `sample` when the family's regular face (`face`, as
-    /// the face registry loaded it) draws it, else its name, else the first glyphs the face has (a symbol face, or a
-    /// face without the sample's script).
+    /// the face registry loaded it) draws it, else its name, else the first of [`SCRIPT_SAMPLES`] it draws, else the
+    /// first glyphs the face has (a symbol face, or a face without the sample's script).
     pub(super) fn sample_text(&self, family: &str, sample: &str, shown: &str, face: &FaceBytes) -> String {
         let key = (family.to_owned(), sample.to_owned());
         if let Some(text) = lock(&self.samples).get(&key) {
@@ -520,6 +520,16 @@ impl FamilyInfos {
     }
 }
 
+/// Letters of scripts a face may draw without Latin letters, sampled when it draws neither the sample nor its name, so
+/// its row shows its own script rather than the punctuation its `cmap` maps first. Each is the first letters of its
+/// script in alphabetical order.
+const SCRIPT_SAMPLES: [&str; 2] = [
+    // Hebrew: "אבגד הוז", alef to zayin.
+    "\u{5D0}\u{5D1}\u{5D2}\u{5D3} \u{5D4}\u{5D5}\u{5D6}",
+    // Arabic: "أبجد هوز", the first words of the abjad order.
+    "\u{623}\u{628}\u{62C}\u{62F} \u{647}\u{648}\u{632}",
+];
+
 fn draws(face: &FaceBytes, sample: &str, shown: &str) -> Option<String> {
     let font = FontRef::from_index(&face.bytes, face.index).ok()?;
     let map = font.charmap();
@@ -530,6 +540,11 @@ fn draws(face: &FaceBytes, sample: &str, shown: &str) -> Option<String> {
     }
     if drawn(shown) {
         return Some(shown.to_owned());
+    }
+    for text in SCRIPT_SAMPLES {
+        if drawn(text) {
+            return Some(text.to_owned());
+        }
     }
     let first = map
         .mappings()
