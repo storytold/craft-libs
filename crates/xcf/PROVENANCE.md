@@ -12,6 +12,40 @@ enhanced decoder before the split between shared parsing and app conversion.
 The original shared reader itself had already landed separately in
 [craft-libs #960](https://github.com/storytold/craft-libs/pull/960).
 
+## Wrapper provenance assessment
+
+Scope: the transport module, its tests and dependency wiring in #3246.
+Compared with the branch base, the only change to `src/lib.rs` registers
+`transport`. No tile decoder or framing test is part of this assessment.
+
+| Component | Evidence and disposition |
+| --- | --- |
+| gzip | The adapter delegates members to flate2 1.1.10. RFC 1952 describes concatenation. Terminal zero padding and strict hint handling are reader policies. |
+| XZ | The documented PhotoCraft migration and XZ references below support the header, padding and Index checks. The validator compares ordered size pairs with blake3 1.8.7. lzma-rust2 0.23.0 decodes the data. |
+| bzip2 | The bounded borrowed-input adapter uses crabz2 0.7.0. Its retry window is a resource policy. The package identity and licence are verified. Independent admission of the decoder's implementation history is still required. |
+
+The four local registry archives matched their SHA-256 entries in
+[`Cargo.lock`](../../Cargo.lock). That identifies the packages without
+establishing how they were authored. The available migration record
+supports reviewing the wrapper adapters separately. It cannot certify
+the original authors' complete reading history or clear tile lineage.
+
+### External wrapper check
+
+The [pinned corpus manifest](https://github.com/storytold/photocraft-corpus/blob/c08e9b5af6d2d222d8c76582e9549b434fd5932c/SHA256SUMS)
+verified the four `gimp/precision-u32-nonlinear.xcf` inputs (plain and
+three wrappers). These are [original procedural corpus files](https://github.com/storytold/photocraft-corpus/tree/c08e9b5af6d2d222d8c76582e9549b434fd5932c#gimp-gimp-xcf-oracles),
+MIT OR Apache-2.0. The corpus wraps the original GIMP document using
+Python's standard library. No fixture is copied into this crate.
+
+On Windows, Rust 1.100.0, revision `c7cc38bc7a6d`, call
+`transport::probe` with no hint, default limits and a true continuation,
+require `Probe::Xcf`, check `Source::wrapper()`, then compare the entire
+`Source::read()` result with the plain file. Gzip (637 bytes), bzip2 (711)
+and XZ (644) were each recognized correctly and produced the same 2,421
+bytes, SHA-256 `67d6f177cf25a05f72424bd79c8e9aa828f29adb7c74699013e939b3cffc8a25`.
+This checks wrapper interoperability independently of pixel decoding.
+
 ## Wrapper references and dependency notices
 
 The wrapper code in `src/transport.rs` and `src/transport/xz.rs` can be reviewed
