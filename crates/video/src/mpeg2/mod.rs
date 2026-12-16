@@ -391,7 +391,8 @@ pub fn presentation_order<H: AsRef<[u8]>>(heads: impl IntoIterator<Item = H>, pa
         let (picture, extension) = au.pictures.first()?;
         // picture_structure: 1 top field, 2 bottom field, 3 frame (also MPEG-1, which has no extension)
         let structure = match extension {
-            Some(e) => e.picture_structure,
+            Some(e) if first_coding_extension_is_whole(h) => e.picture_structure,
+            Some(_) => return None,
             None if first_picture_headers_end(h) => 3,
             None => return None,
         };
@@ -504,9 +505,22 @@ fn gop_before_second_picture(head: &[u8]) -> bool {
     codes[first..].iter().take_while(|c| c.1 != PICTURE_START).any(|c| c.1 == GROUP_START)
 }
 
-/// Whether `head` goes past the headers of its first picture, a start code other than an
-/// extension or user data following the picture header, and every extension among them parses.
-/// A rejected extension may be the picture coding extension, so the picture is not taken for MPEG-1.
+/// Whether every picture coding extension of the first picture in `head` is there to its last
+/// field, the composite display fields included when its flag is set.
+fn first_coding_extension_is_whole(head: &[u8]) -> bool {
+    let codes = start_codes(head);
+    let after_picture = codes.iter().position(|c| c.1 == PICTURE_START).map_or(codes.len(), |k| k + 1);
+    codes.iter().enumerate().skip(after_picture).take_while(|(_, c)| c.1 != PICTURE_START).all(|(k, &(pos, code))| {
+        let end = codes.get(k + 1).map_or(head.len(), |c| c.0);
+        let payload = &head[(pos + 4).min(end)..end];
+        code != EXTENSION || payload.first().is_none_or(|b| b >> 4 != 8) || PictureCodingExtension::is_whole(payload)
+    })
+}
+
+/// Whether `head` reaches the first slice of its first picture, with only extensions and user
+/// data after the picture header, and every extension among them parses. A rejected extension
+/// may be the picture coding extension, so the picture is not taken for MPEG-1; any other start
+/// code before a slice does not show that the picture's headers are complete.
 fn first_picture_headers_end(head: &[u8]) -> bool {
     let codes = start_codes(head);
     let after_picture = codes.iter().position(|c| c.1 == PICTURE_START).map_or(codes.len(), |k| k + 1);
@@ -519,7 +533,8 @@ fn first_picture_headers_end(head: &[u8]) -> bool {
                 }
             }
             headers::USER_DATA => {}
-            _ => return true,
+            SLICE_MIN..=SLICE_MAX => return true,
+            _ => return false,
         }
     }
     false

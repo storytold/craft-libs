@@ -272,13 +272,38 @@ fn a_head_cut_inside_the_composite_display_fields_is_none() {
     let heads: Vec<Vec<u8>> = [(2, 1, 1), (2, 1, 2), (0, 3, 1), (0, 3, 2), (1, 3, 1), (1, 3, 2)].map(|(r, t, s)| composite(r, t, s)).to_vec();
     let header = order_picture_header(None, 2, 1).len();
     let full = heads[0].len();
-    assert!(Extension::parse(&heads[0][header + 4..full - 1]).is_err());
+    // the parser stops before the composite display fields, so it takes the cut extension;
+    // presentation_order checks that they are there
+    assert!(matches!(Extension::parse(&heads[0][header + 4..full - 1]), Ok(Extension::PictureCoding(p)) if p.picture_structure == 1));
     assert!(matches!(Extension::parse(&heads[0][header + 4..]), Ok(Extension::PictureCoding(p)) if p.picture_structure == 1));
     let cut = |len: usize| presentation_order(heads.iter().map(|h| &h[..len]), FieldPacking::FieldPerUnit);
     for len in 0..full {
         assert_eq!(cut(len), None, "heads of {len} bytes");
     }
     assert_eq!(cut(full), Some(vec![4, 5, 0, 1, 2, 3]));
+}
+
+#[test]
+fn fields_whose_extensions_stop_at_the_composite_flag_stay_one_access_unit() {
+    // two fields of one I frame, each coding extension setting composite_display_flag and ending
+    // there, a slice after each: the splitter still reads them as fields and keeps them together
+    let field = |structure: u8| {
+        let mut f = order_picture_header(None, 0, 1);
+        f.extend_from_slice(&[0, 0, 1, 0xB5, 0x8F, 0xFF, 0xF0 | structure, 0, 0x40]);
+        f.extend_from_slice(&[0, 0, 1, 0x01, 0x80]);
+        f
+    };
+    let es = [field(1), field(2)].concat();
+    assert_eq!(access_units(&es).len(), 1);
+}
+
+#[test]
+fn an_mpeg1_head_reaches_its_first_slice() {
+    // an MPEG-1 picture header followed by a sequence end, with no slice between them, does not
+    // show that its headers are complete
+    let ended = [order_picture_header(None, 0, 1), vec![0, 0, 1, 0xB7]].concat();
+    assert_eq!(presentation_order([&ended], FieldPacking::FramePerUnit), None);
+    assert_eq!(presentation_order([order_head(None, 0, 1)], FieldPacking::FramePerUnit), Some(vec![0]));
 }
 
 #[test]
