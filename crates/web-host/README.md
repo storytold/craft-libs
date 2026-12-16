@@ -63,6 +63,32 @@ if let Some(host) = craft_web_host::web::Host::connect("pdfcraft", &canvas) {
 
 The page command API is [`craft-web-api`](../web-api/README.md) (storytold/craft-libs#413): `window.<app>.request` and the command functions. It sits beside these messages. Opening, saving, the document name and the dirty flag stay here.
 
+## Optional file providers
+
+An app that supports file providers registers `Host::listen_provider` alongside `Host::listen` and calls `Host::post_ready_with_provider` to include `provider: true` in `ready`. The host explicitly activates the provider by sending `provider-resources` with a connection ID. An empty list activates the provider with no recent files. The host can send later lists for the same connection, pause or resume new requests with `provider-enabled`, and end the connection with `provider-disconnect`.
+
+Both transport modes use the existing message envelope and delivery rules. An app can continue to call `post_ready` and `listen` for the original contract. A host that does not opt in continues to handle ordinary `open`, `save` and `saved` messages as before.
+
+| Kind | Direction | Fields |
+|---|---|---|
+| `provider-resources` | host → app | `connectionId`, `resources` (array of `{ id, name, updatedAt? }`) |
+| `provider-enabled` | host → app | `connectionId`, `enabled` |
+| `provider-disconnect` | host → app | `connectionId` |
+| `provider-open` | app → host | `connectionId`, `id`, `resourceId` |
+| `provider-opened` | host → app | `connectionId`, `id`, `name`, and either `bytes` or `file` |
+| `provider-open-failed` | host → app | `connectionId`, `id`, `error` |
+| `provider-choose-destination` | app → host | `connectionId`, `id`, `documentId`, `name`, `saveAs`, `resourceId?` |
+| `provider-destination` | host → app | `connectionId`, `id`, `destination` (`provider`, `device`, or `cancel`), `name?`, `resourceId?` (provider only) |
+| `save` | app → host | `connectionId`, `id`, `documentId`, `name`, `saveAs`, `resourceId?`, `bytes` |
+| `provider-saved` | host → app | `connectionId`, `id`, `resourceId` |
+| `provider-save-failed` | host → app | `connectionId`, `id`, `error` |
+
+The app sends requests through `Host::post_provider`. The `id` field correlates each request with its response. Hosts use `connectionId` on a `save` to route it to the provider, then answer with `provider-saved` once storage is durable or `provider-save-failed` on failure. The `device` destination asks the app to use its device save route. The `cancel` destination ends the request.
+
+The host owns authentication, authorization and storage. Use a fresh `connectionId` for each account connection and discard replies from earlier connections or app sessions. The app matches replies to its own active connection and pending requests. Identifiers are for correlation and may contain up to 160 ASCII letters, digits, `_`, `.`, `:`, or `-`. Filenames have a 255 UTF-8 byte limit and must have no path separators or control characters. `updatedAt` is at most 64 UTF-8 bytes and `error` is at most 512 UTF-8 bytes. Optional fields may be omitted or `null`.
+
+Lists can contain up to 100 distinct resource IDs. Files can contain up to 80 MiB. The bridge drops invalid messages before delivering them to the app and uses actual binary length for admission. Incoming `bytes` stay as a view of an `ArrayBuffer` or `Uint8Array`, or `file` stays a `File`/`Blob` that the app can read in slices. Check ownership and the current size before any app-side copy. Outgoing save bytes use a transferable `ArrayBuffer`.
+
 ## Second window
 
 A popup link (`popup::PopupOpener`, `popup::PopupPeer`, and `link::WindowLink`) carries app text between an app window and a window it opened, over same-origin `postMessage`, bounded by `link::LinkLimits`.
