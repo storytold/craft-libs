@@ -442,6 +442,17 @@ fn the_tracks_node_starts_below_the_ruler() {
     assert!(tracks.rect.contains(v1.rect.center()), "the tracks ({:?}) cover a clip's lane ({:?})", tracks.rect, v1.rect);
 }
 
+/// The ruler and the marker strip over it have their own names, so a screen reader tells them apart.
+#[trial]
+fn the_ruler_and_the_marker_strip_have_their_own_names() {
+    let panel = panel();
+    let ruler = panel.ruler();
+    let tree = panel.fixture.tree();
+    let strip = keyed_target(&panel.fixture, "timeline.markers");
+    let strip_name = tree.name_of(strip.node).expect("the marker strip has a name");
+    assert_ne!(tree.name_of(ruler.node), Some(strip_name), "the ruler and the marker strip have different names");
+}
+
 /// Text typed in the large timecode that is not a time reaches the host as the panel's error, and moves no playhead.
 #[trial]
 fn a_bad_time_in_the_timecode_reaches_the_host_as_an_error() {
