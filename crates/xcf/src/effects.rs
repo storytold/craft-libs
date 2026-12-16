@@ -154,9 +154,9 @@ pub struct StoredEffect<'a> {
     pub blend_space: i32,
     pub composite_space: i32,
     pub composite_mode: i32,
-    /// Legacy default (`false`), not decoded clip evidence. Property 46 stays
-    /// in `unknown_properties` until its meaning has a permitted source.
-    pub clip: bool,
+    /// Clipping is unknown (`None`) for all currently supported records.
+    /// Property 46 remains opaque in `unknown_properties`.
+    pub clip: Option<bool>,
     pub region: u32,
     /// Original source identity, retained even when outside the backing file. Zero means no mask.
     pub mask_offset: u64,

@@ -111,7 +111,7 @@ pub(super) fn decode_with_work<'a>(
         blend_space: 0,
         composite_space: 0,
         composite_mode: 0,
-        clip: false,
+        clip: None,
         region: 0,
         mask_offset: 0,
         record_offset: offset,

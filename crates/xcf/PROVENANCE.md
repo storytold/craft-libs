@@ -247,8 +247,8 @@ The following evidence remains missing from the retained repository record:
 - Property 46 being a clip flag in `effects/envelope.rs`. The previous head
   interpreted it as a boolean; no public format reference or original-file
   observation record establishing that meaning was identified. This follow-up
-  preserves property 46 as an ordered opaque property, without changing the
-  legacy `clip` field's false default or claiming it is source evidence.
+  preserves property 46 as an ordered opaque property. The reader returns
+  `None` for `StoredEffect::clip` even when the payload resembles a boolean.
 - The GimpConfig colour tuple shape previously used by `effects/config.rs` to
   distinguish binary sample/profile bytes from text. The prior comment referred to an
   archived producer but did not identify its file, hash, maker or observation
