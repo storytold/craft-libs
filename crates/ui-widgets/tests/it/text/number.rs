@@ -582,6 +582,19 @@ fn a_truncating_field_cuts_a_typed_value_toward_zero_and_keeps_one_at_the_precis
     }
 }
 
+/// A commit precision whose decimal scale overflows keeps the typed value, and 23 decimals still round.
+#[trial]
+fn a_typed_value_keeps_its_value_when_commit_precision_overflows() {
+    for decimals in [308, 309] {
+        let committed = typed_with(Some(region_host("en")), "2", |field| field.range(0.0..=10.0).commit_decimals(decimals));
+        assert_eq!(committed, Some(2.0), "2 at {decimals} decimals");
+    }
+
+    let committed = typed_with(Some(region_host("en")), "0.000000000000000000000016", |field| field.range(0.0..=10.0).commit_decimals(23))
+        .expect("committed value");
+    assert!((committed - 2e-23).abs() < 1e-38, "1.6e-23 at 23 decimals: {committed}");
+}
+
 /// A whole-only field over 1 to 100 under `host`'s locale, with `text` typed over 50 and committed with Tab: the value
 /// kept and the range alert the commit reported.
 fn whole_typed(host: Option<Arc<Host>>, text: &str) -> (Option<f64>, Option<craft_ui::text::RangeAlert>) {

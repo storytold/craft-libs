@@ -498,7 +498,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     }
 
     /// Apply wheel offsets and scrubs at the given stored decimal precision, or keep the full stored
-    /// precision when `decimals` is `None`. Clamped offsets keep exact range endpoints.
+    /// precision when `decimals` is `None`. Clamped offsets keep exact range endpoints, and so does a typed value at or
+    /// past a range end when the field does not snap typed values to its step.
     #[must_use]
     pub fn stored_offsets(mut self, decimals: Option<usize>) -> Self {
         self.offset_precision = OffsetPrecision::Stored(decimals);
@@ -971,6 +972,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             defer_plain: self.field_look == super::FieldLook::Inline,
             round_trip_f32: self.round_trip_f32,
             stored_range: self.range.clone(),
+            exact_ends: matches!(self.offset_precision, OffsetPrecision::Stored(_)),
             truncate: self.truncate_typed,
             decimals: self.commit_places().filter(|_| !self.round_trip_f32 || self.whole_only),
             whole_only: self.whole_only,

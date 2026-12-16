@@ -201,8 +201,13 @@ pub(super) fn in_f32_range(value: f64, range: Option<&RangeInclusive<f64>>) -> O
 
 /// `value` rounded to `decimals` decimal places.
 pub(super) fn round_to(value: f64, decimals: usize) -> f64 {
-    let scale = 10f64.powi(i32::try_from(decimals).unwrap_or(0));
-    (value * scale).round() / scale
+    let Ok(decimals) = i32::try_from(decimals) else { return value };
+    let scale = 10f64.powi(decimals);
+    let scaled = value * scale;
+    if !scale.is_finite() || scale == 0.0 || !scaled.is_finite() {
+        return value;
+    }
+    scaled.round() / scale
 }
 
 /// Round at the configured storage precision when that rounding can be represented.
@@ -269,6 +274,8 @@ pub(super) struct Ruled<V> {
     pub(super) round_trip_f32: bool,
     /// The original stored-unit range, before the display rule limits its samples to finite f32.
     pub(super) stored_range: Option<RangeInclusive<f64>>,
+    /// An unsnapped typed number at or past a range end keeps that exact end ([`super::NumberField::stored_offsets`]).
+    pub(super) exact_ends: bool,
     /// A typed number is cut toward zero to `decimals` instead of rounded.
     pub(super) truncate: bool,
     pub(super) decimals: Option<usize>,
@@ -301,6 +308,7 @@ impl<V> Clone for Ruled<V> {
             defer_plain: self.defer_plain,
             round_trip_f32: self.round_trip_f32,
             stored_range: self.stored_range.clone(),
+            exact_ends: self.exact_ends,
             truncate: self.truncate,
             decimals: self.decimals,
             whole_only: self.whole_only,
@@ -337,6 +345,16 @@ impl<V: NumberValue> Ruled<V> {
     }
 
     fn held(&self, number: f64) -> f64 {
+        // With exact ends, an unsnapped typed value at or past a range end keeps that exact end instead of rounding first.
+        if let Some(range) = self.stored_range.as_ref().filter(|_| self.exact_ends && !self.snap) {
+            if number <= self.rule.low || number >= self.rule.high {
+                return self.rule.settle(number);
+            }
+            let stored = number / self.scale;
+            if stored == *range.start() || stored == *range.end() {
+                return number;
+            }
+        }
         let number = match self.decimals {
             Some(decimals) if self.truncate => truncate_to(number, decimals),
             _ => number,

@@ -2574,6 +2574,32 @@ fn a_range_rows_arrow_step_keeps_typed_decimals_beyond_the_display_limit() {
     }
 }
 
+/// A range row with an arrow step keeps an end typed exactly, or past it, at that exact end in both Range layouts, and
+/// still rounds an interior value to its decimals.
+#[trial]
+fn a_range_rows_arrow_step_keeps_the_exact_typed_endpoint() {
+    use craft_ui::value_drag::SliderScale;
+    let fields = Rc::new(RefCell::new(DialogFields::new()));
+    let held = fields.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let row = |key: &'static str, name: &'static str| {
+            Param::new(key, name, ParamKind::range(0.0, 1.234, 0.5, SliderScale::Linear)).decimals(2).arrow_step(0.01)
+        };
+        let rows = vec![row("inline", "Inline"), row("popup", "Popup").popup_slider()];
+        let mut held = held.borrow_mut();
+        ParamDialog::new("typed-endpoints", "Endpoints", rows).values(Bind::bound(&mut *held)).show(ui);
+    });
+    fixture.room(Vec2::new(1440.0, 900.0));
+    fixture.settle();
+
+    for (label, key) in [("Inline", "inline"), ("Popup", "popup")] {
+        for (text, expected) in [("1.234", 1.234), ("1.233", 1.23), ("1.2341", 1.234)] {
+            type_into(&mut fixture, label, text);
+            assert_eq!(fields.borrow().number(key), Some(expected), "{label} after typing {text}");
+        }
+    }
+}
+
 /// A wheel notch offsets a typed value at the row's precision, in both Range layouts.
 #[trial]
 fn a_range_rows_wheel_keeps_arrow_step_decimals() {
