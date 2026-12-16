@@ -1095,13 +1095,13 @@ pub fn take_keys_for_new_dialog(ctx: &Context) {
     crate::runtime::keys::take_every_escape(ctx);
 }
 
-/// A dialog host opened a modal dialog in this pass, before it first shows: the AccessKit requests of this pass reach
-/// nothing beneath it, and the open press ends (`PressCancel::Host`), so its release in this pass clicks nothing, as
+/// A dialog host opened a modal dialog in this pass, before it first shows: the keys, shortcuts' edits and AccessKit
+/// requests of this pass reach nothing beneath it, and the open press ends (`PressCancel::Host`), so its release in this pass clicks nothing, as
 /// the modal's pointer and key gates hold from its first show (production TextureCraft ac7ffdbd). With
 /// [`take_keys_for_new_dialog`], a modal opened by a command holds the window from the pass it opens in.
 #[doc(hidden)]
 pub fn hold_for_new_modal(ctx: &Context) {
-    crate::runtime::keys::take_every_access(ctx);
+    crate::runtime::keys::take_routed_input(ctx);
     crate::runtime::pointer::cancel_press(ctx, craft_behavior::PressCancel::Host);
 }
 
