@@ -144,6 +144,8 @@ pub(super) struct PreviewWindow {
     layout: Option<(usize, u64)>,
     /// The zoom last announced, so a zoom set by the app or automation is announced too.
     announced: f32,
+    /// Whether the last pass hid the finer picture under a finer base picture; it is kept for a coarser base.
+    detail_hidden: bool,
 }
 
 impl Default for PreviewWindow {
@@ -160,6 +162,7 @@ impl Default for PreviewWindow {
             in_view: None,
             layout: None,
             announced: 1.0,
+            detail_hidden: false,
         }
     }
 }
@@ -191,6 +194,7 @@ impl PreviewWindow {
             Some(detail) if self.drawing == Some(detail.generation) => {
                 self.drawing = None;
                 self.detail = Some(detail);
+                self.detail_hidden = false;
             }
             Some(_) => {}
             None => self.stop(),
@@ -274,6 +278,7 @@ impl PreviewWindow {
                 1.0
             };
             let detail = shown_detail(&self.detail, shown);
+            self.detail_hidden = self.detail.is_some() && detail.is_none();
             Stack::new().fill().scroll(Scroll::both()).show(ui, |ui, _| {
                 let position = shown.sheet.image_box().map_or(Pos2::ZERO, |image| image.min);
                 let mut preview =
@@ -501,7 +506,8 @@ impl super::HostedPrint {
     /// The dots per inch of the finer picture the preview window shows, `None` without one.
     pub fn preview_detail_dpi(&self) -> Option<u32> {
         // A float to integer cast saturates.
-        self.preview.window.detail.as_ref().map(|detail| (detail.scale * 72.0).round() as u32)
+        let window = &self.preview.window;
+        window.detail.as_ref().filter(|_| !window.detail_hidden).map(|detail| (detail.scale * 72.0).round() as u32)
     }
 
     /// The preview window's ask for a finer picture, taken once. The app draws a [`DetailAsk::Draw`] off the UI thread,

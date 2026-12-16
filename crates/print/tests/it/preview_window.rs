@@ -409,9 +409,16 @@ fn a_finer_base_picture_is_not_covered_by_an_older_finer_picture() {
     request.scale = 0.15;
     on_print(&host, |dialog| dialog.set_detail(Some(DetailPicture::new(DETAIL, &request))));
     assert!(detail_painted(&mut fixture), "the finer picture covers the coarser base");
+    assert_eq!(on_print(&host, |dialog| dialog.preview_detail_dpi()), Some(11));
 
     fine.set(true);
     fixture.settle();
     assert!(!detail_painted(&mut fixture), "the 0.2 base shows, not the 0.15 picture over it");
     assert_eq!(readout(&fixture), "Shown at 14 dpi; the printer prints at 600 dpi");
+    assert_eq!(on_print(&host, |dialog| dialog.preview_detail_dpi()), None, "the hidden picture's resolution isn't reported");
+
+    fine.set(false);
+    fixture.settle();
+    assert!(detail_painted(&mut fixture), "a coarser base again shows the kept finer picture");
+    assert_eq!(on_print(&host, |dialog| dialog.preview_detail_dpi()), Some(11));
 }
