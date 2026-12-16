@@ -236,6 +236,26 @@ fn historical_sample_choice_is_independent_of_structural_pointer_width() {
 }
 
 #[test]
+fn legacy_float_samples_need_the_header_transfer_to_distinguish_perceptual_values() {
+    let value = 0.375_f32;
+    let mut previous = None;
+    for (code, transfer) in [(650, Transfer::Nonlinear), (675, Transfer::Perceptual)] {
+        let mut source = Source::gray(code, 4, value.to_be_bytes().to_vec());
+        source.version = 12;
+        let bytes = source.write();
+        let reader = Xcf::parse(&bytes).unwrap();
+        let stored = reader.image().precision;
+        assert!(!stored.linear);
+        if let Some(other) = previous {
+            assert_eq!(stored, other);
+        }
+        previous = Some(stored);
+        assert_eq!(reader.source_precision().transfer, transfer);
+        assert_eq!(reader.layer_pixels(0, &mut 4, GO).unwrap().unwrap().data, [value]);
+    }
+}
+
+#[test]
 fn modern_samples_ignore_historical_overrides_and_keep_perceptual_transfer() {
     for (code, data, expected, transfer) in [
         (250, 0x1234u16.to_be_bytes().to_vec(), SourceSample::U16(0x1234), Transfer::Nonlinear),
