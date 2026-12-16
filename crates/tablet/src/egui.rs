@@ -188,6 +188,9 @@ pub fn set_pen_force(ctx: &egui::Context, force: Option<f32>) {
 /// The pen of an egui app's main window. Keep it until the event loop returns; dropping it stops the readers that
 /// can be stopped (the X11 reader thread runs until its connection closes, but stops calling the sink and waking
 /// the UI). Start one per app: on Windows the pointer hooks are one per thread, so a second `Tablet` there reads no pen; drop the old one before starting another.
+///
+/// On macOS, Windows and wasm32 it stays on the thread that made it: the readers it holds are not `Send` or `Sync`
+/// (on wasm32, the page's listeners).
 pub struct Tablet {
     feed: Arc<Feed>,
     ctx: egui::Context,
@@ -222,9 +225,13 @@ impl Tablet {
     }
 
     /// Starts the browser pen reader on `canvas`, the page's egui canvas (the one handed to eframe's
-    /// `WebRunner::start`). Each frame then gets the pressure of the pen's pointer events since the last one; the sink
-    /// hears nothing. If the page refuses the listeners it logs why; the pen then works as a mouse. The listeners last
-    /// as long as this tablet.
+    /// `WebRunner::start`). With [`Options::frame_force`] on (the default), each frame then gets the pressure of a pen
+    /// pressed on the canvas: the latest of its pointer events, for every frame until it lifts, and the frame of its
+    /// release gets it once more. A frame that belongs to another pointer's event on the canvas, and a pen in the
+    /// air, get `None`. With `frame_force` off no frame gets a pressure, and the sink hears nothing in either case, so
+    /// the reader then has no output. Only a press that starts on the canvas counts; its moves, release and cancel are
+    /// read on the canvas's document. If the page refuses the listeners it logs why; the pen then works as a mouse.
+    /// The listeners last as long as this tablet.
     #[cfg(target_arch = "wasm32")]
     pub fn start_web(ctx: &egui::Context, canvas: &web_sys::HtmlCanvasElement, options: Options) -> Self {
         let mut tablet = Self::idle(ctx, &options);
@@ -396,13 +403,11 @@ impl Tablet {
                 ctx.request_repaint_after(retry);
             }
         }
-        // A browser pen's pressure goes to the frame as the page reported it: the pen's pointer events since the last
-        // frame, a real 0 included (a pressure-sensitive pen tapering off while pressed).
+        // A browser pen's pressure goes to the frame as the page reported it, a real 0 included (a pressure-sensitive
+        // pen tapering off while pressed).
         #[cfg(target_arch = "wasm32")]
         if let Some(page) = &mut self.page {
-            if self.frame_force {
-                set_pen_force(ctx, page.take());
-            }
+            web_frame(ctx, self.frame_force, || page.frame());
             return;
         }
         if self.frame_force {
@@ -452,6 +457,15 @@ impl Drop for Tablet {
         if self.wintab {
             crate::wintab::uninstall();
         }
+    }
+}
+
+/// Gives a browser pen's frame its pressure: what `frame` returns, as the page reported it, while `frame_force` is on.
+/// With it off, the frame is left as it is and `frame` is not asked.
+#[cfg(any(target_arch = "wasm32", test))]
+fn web_frame(ctx: &egui::Context, frame_force: bool, frame: impl FnOnce() -> Option<f32>) {
+    if frame_force {
+        set_pen_force(ctx, frame());
     }
 }
 
@@ -786,7 +800,7 @@ mod tests {
         pen_force(&ctx)
     }
 
-    /// A browser pen's frames, as `raw_input_hook` gives them on wasm32: each takes the page's pressure since the last.
+    /// A browser pen's frames, as `raw_input_hook` gives them on wasm32 (through `web_frame`).
     #[test]
     fn a_browser_pens_frames_get_its_pressure_a_taper_to_zero_included() {
         use crate::web::{PenPressure, Phase};
@@ -796,13 +810,33 @@ mod tests {
             for (phase, p) in events {
                 page.event("pen", *phase, *p);
             }
-            set_pen_force(&ctx, page.take());
+            web_frame(&ctx, true, || page.frame());
             pen_force(&ctx)
         };
         assert_eq!(frame(&[(Phase::Down, 0.6)]), Some(0.6));
+        assert_eq!(frame(&[]), Some(0.6), "held still: the frame of a pen at rest is not a mouse's");
         assert_eq!(frame(&[(Phase::Move, 0.0)]), Some(0.0), "pressed as lightly as it senses: a hairline, not a mouse");
-        assert_eq!(frame(&[(Phase::Move, 0.4), (Phase::End, 0.0)]), Some(0.4), "the release's frame ends the stroke");
+        assert_eq!(frame(&[]), Some(0.0), "and held there");
+        assert_eq!(frame(&[(Phase::Move, 0.4)]), Some(0.4));
+        assert_eq!(frame(&[(Phase::End, 0.0)]), Some(0.4), "a release in a frame of its own still ends the stroke at its pressure");
         assert_eq!(frame(&[]), None, "then the pen is up");
+    }
+
+    #[test]
+    fn a_browser_frame_reads_the_pen_only_while_frame_force_is_on() {
+        let ctx = egui::Context::default();
+        set_pen_force(&ctx, Some(0.9));
+        let mut asked = false;
+        web_frame(&ctx, false, || {
+            asked = true;
+            Some(0.1)
+        });
+        assert!(!asked, "the pen is not read with frame_force off");
+        assert_eq!(pen_force(&ctx), Some(0.9), "the frame is left as it was");
+        web_frame(&ctx, true, || Some(0.2));
+        assert_eq!(pen_force(&ctx), Some(0.2));
+        web_frame(&ctx, true, || None);
+        assert_eq!(pen_force(&ctx), None);
     }
 
     #[test]
