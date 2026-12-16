@@ -272,7 +272,7 @@ impl PreviewWindow {
             } else {
                 1.0
             };
-            let detail = self.detail.as_ref().filter(|detail| detail.sheet == shown.index);
+            let detail = shown_detail(&self.detail, shown);
             Stack::new().fill().scroll(Scroll::both()).show(ui, |ui, _| {
                 let position = shown.sheet.image_box().map_or(Pos2::ZERO, |image| image.min);
                 let mut preview =
@@ -329,7 +329,7 @@ impl PreviewWindow {
     fn readout(&self, words: &PreviewWindowWords, shown: &WindowSheet<'_>) -> Option<String> {
         let printer = shown.printer?;
         let covered = |detail: &&DetailPicture| self.in_view.is_some_and(|(sheet, region)| detail.covers(sheet, region, 0.0));
-        let detail = self.detail.as_ref().filter(|detail| detail.sheet == shown.index).filter(covered).map(|detail| detail.scale);
+        let detail = shown_detail(&self.detail, shown).filter(covered).map(|detail| detail.scale);
         let scale = match (shown.base_scale, detail) {
             (Some(base), Some(detail)) => base.max(detail),
             (base, detail) => base.or(detail)?,
@@ -343,6 +343,11 @@ impl PreviewWindow {
             words.full.fill(&[("printer", printer_dpi.as_str())])
         })
     }
+}
+
+/// The finer picture for the sheet shown, unless the base pictures are as fine: those are newer, so they show.
+fn shown_detail<'d>(detail: &'d Option<DetailPicture>, shown: &WindowSheet<'_>) -> Option<&'d DetailPicture> {
+    detail.as_ref().filter(|detail| detail.sheet == shown.index && shown.base_scale.is_none_or(|base| detail.scale > base))
 }
 
 /// A fingerprint of where the sheet's pages stand and which page each is.
@@ -421,16 +426,24 @@ fn positive(scale: f32) -> bool {
 }
 
 /// The pixels per paper point of the coarsest picture on `sheet`, from the texture sizes `ctx` holds: across a page,
-/// the part of its texture drawn over the length of its top edge. `None` when there is no picture or a size is
-/// unknown.
+/// the part of its texture drawn over the length of its top edge, and down it over its left edge, the coarser of the
+/// two. `None` when there is no picture or a size is unknown.
 fn picture_scale(ctx: &egui::Context, sheet: &PrintSheet) -> Option<f32> {
-    let width = |id: TextureId| ctx.tex_manager().read().meta(id).map(|meta| meta.size[0] as f32);
+    let size = |id: TextureId| ctx.tex_manager().read().meta(id).map(|meta| (meta.size[0] as f32, meta.size[1] as f32));
     let scales: Option<Vec<f32>> = match &sheet.content {
-        SheetContent::Image { image, picture } => Some(vec![width(picture.id)? / image.width()]),
+        SheetContent::Image { image, picture } => {
+            let (width, height) = size(picture.id)?;
+            Some(vec![(width / image.width()).min(height / image.height())])
+        }
         SheetContent::Pages(pages) => pages
             .iter()
             .filter_map(|page| page.picture.map(|id| (id, page)))
-            .map(|(id, page)| Some(width(id)? * page.uv.width() / (page.corners[1] - page.corners[0]).length()))
+            .map(|(id, page)| {
+                let (width, height) = size(id)?;
+                let across = width * page.uv.width() / (page.corners[1] - page.corners[0]).length();
+                let down = height * page.uv.height() / (page.corners[3] - page.corners[0]).length();
+                Some(across.min(down))
+            })
             .collect(),
         SheetContent::Message(_) => None,
     };
@@ -444,7 +457,11 @@ fn picture_scale(ctx: &egui::Context, sheet: &PrintSheet) -> Option<f32> {
 impl super::HostedPrint {
     /// The resolution the job prints at ([`job_resolution`](crate::resolution::job_resolution)), for the preview
     /// window's readout and the finer picture's limit; `None` when the printer's is unknown.
+    /// A change of the resolution drops the finer picture and any drawing for it: a reply to the old ask is ignored.
     pub fn set_printer_resolution(&mut self, printer: Option<JobResolution>) {
+        if printer.map(|printer| printer.dpi) != self.preview.printer.map(|printer| printer.dpi) {
+            self.preview.window.stop();
+        }
         self.preview.printer = printer;
     }
 

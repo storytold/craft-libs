@@ -10,6 +10,7 @@ use craft_ui::dialog::{DialogHost, StackDialog as _};
 use craft_ui::patterns::form_dialogs::DialogFields;
 use craft_ui::primitives::TextureCache;
 use craft_ui::testing::{Fixture, trial};
+use egui::load::SizedTexture;
 use egui::{Color32, ColorImage, Rect, Ui, Vec2, pos2, vec2};
 
 /// US Letter, in points.
@@ -39,6 +40,11 @@ fn rig_shifted(matching: bool, shift: Rc<Cell<f32>>) -> (Fixture, Rc<RefCell<Dia
 
 /// [`rig_shifted`], for a document that prints on `sheets` sheets.
 fn rig_of(matching: bool, shift: Rc<Cell<f32>>, sheets: usize) -> (Fixture, Rc<RefCell<DialogHost>>) {
+    rig_with(matching, move |ui| PrintSheet::pages(PAPER, vec![page(ui, shift.get())], "Letter".into()).count(sheets))
+}
+
+/// [`rig`], showing the sheet `sheet` makes on each pass.
+fn rig_with(matching: bool, sheet: impl Fn(&Ui) -> PrintSheet + 'static) -> (Fixture, Rc<RefCell<DialogHost>>) {
     let mut dialog = HostedPrint::new(State::default(), DialogFields::default(), Vec::new());
     let printer = DeviceResolution::new(PRINTER_DPI, PRINTER_DPI).expect("positive");
     dialog.set_printer_resolution(Some(job_resolution(printer, 1200)));
@@ -47,7 +53,7 @@ fn rig_of(matching: bool, shift: Rc<Cell<f32>>, sheets: usize) -> (Fixture, Rc<R
     host.borrow_mut().open(dialog);
     let shared = host.clone();
     let mut fixture = Fixture::new(move |ui| {
-        let sheet = PrintSheet::pages(PAPER, vec![page(ui, shift.get())], "Letter".into()).count(sheets);
+        let sheet = sheet(ui);
         let mut host = shared.borrow_mut();
         if let Some(dialog) = host.get_mut::<HostedPrint>() {
             dialog.set_sheet(Some(sheet));
@@ -316,4 +322,96 @@ fn the_readout_gives_the_finer_picture_only_over_the_part_it_covers() {
     zoom(&mut fixture, &host, 1.0);
     let whole = readout(&fixture);
     assert!(!whole.contains(&format!("{dpi} dpi;")) && !whole.starts_with("Shown at the printer's"), "the whole page: {whole}");
+}
+
+fn set_printer_dpi(host: &Rc<RefCell<DialogHost>>, dpi: u32) {
+    let printer = DeviceResolution::new(dpi, dpi).expect("positive");
+    on_print(host, |dialog| dialog.set_printer_resolution(Some(job_resolution(printer, 1200))));
+}
+
+/// A lower printer resolution, with a drawing for the old one outstanding, drops that drawing: its late reply is not
+/// shown, the readout names the new printer, and the part in view is asked for again no finer than it prints.
+#[trial]
+fn a_lower_printer_resolution_drops_the_drawing_for_the_old_one() {
+    let (mut fixture, host) = rig(true);
+    open_and_zoom(&mut fixture, &host);
+    zoom(&mut fixture, &host, 40.0);
+    fixture.advance(1.0).settle();
+    let Some(DetailAsk::Draw(old)) = take(&host) else { panic!("a still view asks for a drawing") };
+    assert!(old.scale > 300.0 / 72.0, "the first ask is finer than the next printer prints: {old:?}");
+
+    set_printer_dpi(&host, 300);
+    assert_eq!(take(&host), Some(DetailAsk::Stop), "the drawing for the old printer is stopped");
+    on_print(&host, |dialog| dialog.set_detail(Some(DetailPicture::new(DETAIL, &old))));
+    assert!(!detail_painted(&mut fixture), "the late reply drawn for 600 dpi is not shown");
+    assert_eq!(on_print(&host, |dialog| dialog.preview_detail_dpi()), None);
+    let said = readout(&fixture);
+    assert!(said.contains("300 dpi") && !said.contains("600"), "{said}");
+
+    fixture.advance(1.0).settle();
+    fixture.advance(1.0).settle();
+    let Some(DetailAsk::Draw(new)) = take(&host) else { panic!("the part in view is asked for again") };
+    assert!(new.scale <= 300.0 / 72.0, "no finer than the new printer: {new:?}");
+    assert_ne!(new.generation, old.generation);
+    on_print(&host, |dialog| dialog.set_detail(Some(DetailPicture::new(DETAIL, &new))));
+    assert!(detail_painted(&mut fixture), "the drawing for the new printer is shown");
+
+    set_printer_dpi(&host, 600);
+    assert_eq!(take(&host), Some(DetailAsk::Stop), "a shown picture is dropped too");
+    assert!(!detail_painted(&mut fixture));
+}
+
+/// One square 72-point page.
+const SQUARE: Vec2 = Vec2::new(72.0, 72.0);
+
+/// A picture 600 pixels across and 100 down: 600 dpi across a square inch, 100 dpi down it.
+fn uneven(ui: &Ui) -> egui::TextureId {
+    TextureCache::texture(ui.ctx(), "preview-window-uneven", || ColorImage::filled([600, 100], Color32::from_rgb(0x4a, 0x7f, 0xc1)))
+}
+
+/// The readout gives the coarser of a picture's two axes, for a page and for a single image.
+#[trial]
+fn the_readout_gives_the_coarser_axis_of_a_picture() {
+    let corners = [pos2(0.0, 0.0), pos2(SQUARE.x, 0.0), pos2(SQUARE.x, SQUARE.y), pos2(0.0, SQUARE.y)];
+    let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    let pages = move |ui: &Ui| PrintSheet::pages(SQUARE, vec![SheetPage::new(corners, "1").picture(uneven(ui), full)], "Square".into());
+    let image = |ui: &Ui| {
+        let picture = SizedTexture::new(uneven(ui), vec2(600.0, 100.0));
+        PrintSheet::new(SQUARE, Rect::from_min_size(pos2(0.0, 0.0), SQUARE), picture, "Square".into())
+    };
+    for mut fixture in [rig_with(false, pages).0, rig_with(false, image).0] {
+        let open = fixture.by_label("Open Preview Window").expect("the dialog offers the window");
+        fixture.click(&open).settle();
+        assert_eq!(readout(&fixture), "Shown at 100 dpi; the printer prints at 600 dpi");
+    }
+}
+
+/// A finer base picture supplied after a finer picture was drawn shows instead of it, and the readout gives its own.
+#[trial]
+fn a_finer_base_picture_is_not_covered_by_an_older_finer_picture() {
+    let fine = Rc::new(Cell::new(false));
+    let base = fine.clone();
+    let (mut fixture, host) = rig_with(true, move |ui| {
+        // 61 pixels across Letter is 0.1 pixel per point; 122 is 0.2.
+        let id = if base.get() {
+            TextureCache::texture(ui.ctx(), "preview-window-fine", || ColorImage::filled([122, 158], Color32::from_rgb(0x4a, 0x7f, 0xc1)))
+        } else {
+            TextureCache::texture(ui.ctx(), "preview-window-trial", || ColorImage::filled([61, 79], Color32::from_rgb(0x4a, 0x7f, 0xc1)))
+        };
+        let corners = [pos2(0.0, 0.0), pos2(PAPER.x, 0.0), pos2(PAPER.x, PAPER.y), pos2(0.0, PAPER.y)];
+        let page = SheetPage::new(corners, "1").picture(id, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)));
+        PrintSheet::pages(PAPER, vec![page], "Letter".into())
+    });
+    open_and_zoom(&mut fixture, &host);
+    fixture.advance(1.0).settle();
+    let Some(DetailAsk::Draw(mut request)) = take(&host) else { panic!("a still view asks for a drawing") };
+    // An app may answer with a picture coarser than asked: 0.15 pixel per point, finer than the 0.1 base.
+    request.scale = 0.15;
+    on_print(&host, |dialog| dialog.set_detail(Some(DetailPicture::new(DETAIL, &request))));
+    assert!(detail_painted(&mut fixture), "the finer picture covers the coarser base");
+
+    fine.set(true);
+    fixture.settle();
+    assert!(!detail_painted(&mut fixture), "the 0.2 base shows, not the 0.15 picture over it");
+    assert_eq!(readout(&fixture), "Shown at 14 dpi; the printer prints at 600 dpi");
 }
