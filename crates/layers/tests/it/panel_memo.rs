@@ -399,10 +399,7 @@ fn filter_and_footer_changes_run_only_their_own_views() {
     let new_layer = rig.fixture.by_label("Create a new layer").expect("the footer's New Layer button is in the access tree");
     rig.seen.borrow_mut().clear();
     rig.fixture.click(&new_layer).idle(2);
-    assert!(
-        rig.seen.borrow().iter().any(|event| matches!(event, LayersEvent::Footer(_))),
-        "clicking a memoized footer button delivers its footer event: {:?}",
-        rig.seen.borrow()
-    );
+    let footers = rig.seen.borrow().iter().filter(|event| matches!(event, LayersEvent::Footer(_))).count();
+    assert_eq!(footers, 1, "clicking a memoized footer button delivers its footer event once: {:?}", rig.seen.borrow());
     craft_ui::testing::audit_replays(rig.fixture.ctx(), false);
 }

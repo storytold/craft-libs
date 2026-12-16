@@ -689,13 +689,15 @@ struct FilterProps<'a> {
 fn show_filter_bar(props: &mut FilterProps<'_>, ui: &mut Ui) -> bool {
     let given = props.filter.map_or(craft_behavior::Mixed::Mixed, |filter| craft_behavior::Mixed::Same(filter.clone()));
     if !props.enabled {
-        // A greyed bar shows the filter and writes nothing back: no edit, no Find Layers switch and no fallback to an
-        // offered type (the rows below still list by that fallback).
+        // A greyed bar shows the filter (the default one when the binding holds none or a mixed value, as the rows
+        // below list by it) and writes nothing back: no edit, no Find Layers switch and no fallback to an offered type
+        // (the rows below still list by that fallback).
+        let shown = craft_behavior::Mixed::Same(props.filter.cloned().unwrap_or_default());
         with_env(
             ui,
             |set| set.enabled = Some(false),
             |ui| {
-                let _ = LayerFilterBar::new(Bind::given(given)).filter_types(props.types).blend_modes(props.modes).show(ui);
+                let _ = LayerFilterBar::new(Bind::given(shown)).filter_types(props.types).blend_modes(props.modes).show(ui);
             },
         );
         return false;
