@@ -36,18 +36,24 @@ pub(crate) fn newest_ghostscript(folders: impl IntoIterator<Item = PathBuf>, is_
         .map(|(_, exe)| exe)
 }
 
-/// Ghostscript's arguments: every page of `pdf` to its own EPS (`pattern` holds `%d`), its
-/// colours unchanged — or grey for a greyscale job.
-pub(crate) fn ghostscript_args(pdf: &Path, pattern: &Path, grayscale: bool) -> Vec<OsString> {
+/// Ghostscript's arguments: every page of `pdf` to its own EPS in `dir` (`sheet-1.eps`, …), its
+/// colours unchanged — or grey for a greyscale job. `None` when `dir` holds a `%` and isn't
+/// Unicode: Ghostscript reads the output name as a pattern, so a literal `%` must be doubled.
+pub(crate) fn ghostscript_args(pdf: &Path, dir: &Path, grayscale: bool) -> Option<Vec<OsString>> {
+    let folder = match dir.to_str() {
+        Some(dir) => OsString::from(dir.replace('%', "%%")),
+        None if dir.as_os_str().as_encoded_bytes().contains(&b'%') => return None,
+        None => dir.as_os_str().to_owned(),
+    };
     let mut args: Vec<OsString> = ["-q", "-dNOPAUSE", "-dBATCH", "-dSAFER", "-sDEVICE=eps2write"].map(OsString::from).into();
     if grayscale {
         args.extend(["-sColorConversionStrategy=Gray", "-dProcessColorModel=/DeviceGray"].map(OsString::from));
     }
     let mut output = OsString::from("-sOutputFile=");
-    output.push(pattern);
+    output.push(Path::new(&folder).join("sheet-%d.eps"));
     args.push(output);
     args.push(pdf.into());
-    args
+    Some(args)
 }
 
 /// Where a sheet goes on the paper (points from its top-left): centred at 100%. A job that may
@@ -79,13 +85,21 @@ pub(crate) enum Waited {
     Failed(#[cfg_attr(not(windows), expect(dead_code, reason = "logged by windows.rs"))] std::io::Error),
 }
 
+/// How long a killed Ghostscript is given to end before it is left behind.
+const KILL_GRACE: Duration = Duration::from_secs(5);
+
 /// Waits for `child` until it exits, `timeout` passes or `cancelled` returns `true`; in the last
-/// two cases, and if its state can't be read, the child is killed and reaped before returning.
+/// two cases, and if its state can't be read, the child is killed and given [`KILL_GRACE`] to end.
+/// A killed process can stay until its pending I/O completes (a temp folder on a network volume),
+/// so the print thread never waits for it without a limit.
 pub(crate) fn wait(child: &mut Child, timeout: Duration, cancelled: impl Fn() -> bool) -> Waited {
     let deadline = Instant::now() + timeout;
     let stopped = |child: &mut Child, how: Waited| {
         let _ = child.kill();
-        let _ = child.wait();
+        let grace = Instant::now() + KILL_GRACE;
+        while matches!(child.try_wait(), Ok(None)) && Instant::now() < grace {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         how
     };
     loop {
@@ -118,9 +132,19 @@ pub(crate) mod tests {
 
     #[trial]
     fn a_greyscale_job_asks_ghostscript_for_grey() {
-        let args = |grey| ghostscript_args(Path::new("job.pdf"), Path::new("dir/sheet-%d.eps"), grey);
+        let args = |grey| ghostscript_args(Path::new("job.pdf"), Path::new("dir"), grey).unwrap();
         assert!(!args(false).iter().any(|a| a.to_string_lossy().contains("ColorConversionStrategy")));
         assert!(args(true).iter().any(|a| a == "-sColorConversionStrategy=Gray"));
+    }
+
+    #[trial]
+    fn a_percent_sign_in_the_temp_folder_is_not_read_as_a_page_number() {
+        let args = ghostscript_args(Path::new("100%.pdf"), Path::new("Temp%work"), false).unwrap();
+        let mut output = OsString::from("-sOutputFile=");
+        output.push(Path::new("Temp%%work").join("sheet-%d.eps"));
+        assert!(args.contains(&output), "{args:?}");
+        // The input is a plain file name, not a pattern.
+        assert_eq!(args.last().unwrap(), "100%.pdf");
     }
 
     #[trial]

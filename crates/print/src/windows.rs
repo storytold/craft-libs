@@ -628,8 +628,13 @@ fn postscript_route(
     if let Err(e) = std::fs::write(&input, pdf) {
         return skip(format!("the job could not be written for Ghostscript: {e}"));
     }
+    let Some(args) = postscript::ghostscript_args(&input, dir, job.grayscale) else {
+        return skip("the temp folder's name can't be given to Ghostscript".into());
+    };
     let spawned = std::process::Command::new(&program)
-        .args(postscript::ghostscript_args(&input, &dir.join("sheet-%d.eps"), job.grayscale))
+        .args(args)
+        // Options set for the user's own Ghostscript (a colour conversion) are not this job's.
+        .env_remove("GS_OPTIONS")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
