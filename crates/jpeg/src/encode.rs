@@ -2230,6 +2230,46 @@ mod tests {
         assert_eq!(optimize_baseline_scan(&filled).expect("fill before RST0 optimizes"), opt);
     }
 
+    /// The `APPn` and `COM` segments of a stream, up to its first scan.
+    fn metadata_segments(jpeg: &[u8]) -> Vec<&[u8]> {
+        let mut out = Vec::new();
+        let mut pos = 2usize;
+        while pos + 4 <= jpeg.len() && jpeg[pos] == 0xFF {
+            let marker = jpeg[pos + 1];
+            if marker == 0xDA || marker == 0xD9 {
+                break;
+            }
+            let len = usize::from(u16::from_be_bytes([jpeg[pos + 2], jpeg[pos + 3]]));
+            if matches!(marker, 0xE0..=0xEF | 0xFE) {
+                out.push(&jpeg[pos..pos + 2 + len]);
+            }
+            pos += 2 + len;
+        }
+        out
+    }
+
+    /// Real baseline files already in the repository: the optimizer keeps their metadata
+    /// markers, preserves every coefficient, does not grow them, and both decoders read the
+    /// same pixels from the optimized stream.
+    #[test]
+    fn optimize_baseline_scan_on_repository_fixtures_is_lossless() {
+        let limits = crate::Limits::default();
+        for name in ["testorig.jpg", "whitetail-huffman.jpg"] {
+            let jpeg = std::fs::read(format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"))).expect("fixture");
+            let optimized = optimize_baseline_scan(&jpeg).unwrap_or_else(|| panic!("{name}: a plain baseline stream must optimize"));
+            assert!(optimized.len() <= jpeg.len(), "{name}: {} > {}", optimized.len(), jpeg.len());
+            let metadata = metadata_segments(&jpeg);
+            assert!(!metadata.is_empty(), "{name}: the fixture carries metadata to preserve");
+            for seg in metadata {
+                assert!(optimized.windows(seg.len()).any(|w| w == seg), "{name}: metadata segment {seg:02X?} lost");
+            }
+            assert_same_coefficients(&jpeg, &optimized);
+            assert_eq!(crate::decode(&jpeg, &limits, None).unwrap().samples, crate::decode(&optimized, &limits, None).unwrap().samples, "{name}");
+            let zune = |b: &[u8]| zune_jpeg::JpegDecoder::new(zune_jpeg::zune_core::bytestream::ZCursor::new(b)).decode().unwrap();
+            assert_eq!(zune(&jpeg), zune(&optimized), "{name}: zune-jpeg");
+        }
+    }
+
     /// No input, however truncated or mutated, may panic the optimizer.
     #[test]
     fn optimize_baseline_scan_never_panics_on_truncated_or_mutated_input() {
