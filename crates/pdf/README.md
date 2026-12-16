@@ -106,9 +106,8 @@ one. Cargo ignores dependency-local patches, so such a consumer adds root
 patches `hayro-syntax`, which `hayro-write` uses; `write-svg` patches `krilla`, which
 `krilla-svg` uses. The vendored `kurbo` and `skrifa` are still named by version, and so is
 `linesweeper` in `craft-pathops`, which `write-svg` reaches through `craft-svg`. A consumer
-that wants those copies adds the patch entries their own notes give
-(`vendor/kurbo/README.craft.md`, `vendor/skrifa/README.craft.md` and
-`crates/pathops/README.md`). Keep unrelated craft-ui/craft-print versions unchanged when
+that wants those copies follows the patch instructions in `vendor/kurbo/README.craft.md`,
+`vendor/skrifa/README.craft.md` and `crates/pathops/README.md`. Keep unrelated craft-ui/craft-print versions unchanged when
 adopting PDF.
 A pinned commit must be available remotely before a fresh public checkout can resolve it.
 
@@ -397,7 +396,7 @@ same commit:
 hayro-syntax = { git = "https://github.com/storytold/craft-libs", rev = "<full-commit-id>", version = "=0.7.2" }
 ```
 
-`craft-pdf` re-exports the crate as `craft_pdf::syntax`, and `open` returns
+With `read` enabled, `craft-pdf` re-exports the crate as `craft_pdf::syntax`, and `open` returns
 `craft_pdf::syntax::Pdf`; use that path for its types. A consumer that also depends on
 `hayro-syntax` directly and patches it to anything other than this repository at the same
 commit gets a second `hayro-syntax`, whose types do not match `craft-pdf`'s.
