@@ -40,16 +40,28 @@ changing their release assets or asking users to reinstall.
   layout at 400 × 150 logical pixels under ordinary settings, with room to grow for
   large text and longer translations. Follow host window conventions on Linux and macOS.
 - Give reported phases an accessible status label. Draw the square-ended bar
-  for measured progress, such as downloaded bytes with a known total. Use status
-  text alone where there is no measured progress, including Ready, Waiting,
-  Verifying, externally managed copies and ended jobs. Preserve the installer's
+  for measured progress, such as downloaded bytes with a known total. During
+  `Reconnecting`, show a reconnecting label and keep the bar at its `done / total`
+  position when the total is known. Use status text alone where there is no measured
+  progress, including Ready, Waiting, Verifying, externally managed copies and ended
+  jobs. A job that ends `PAUSED` shows a paused label. Preserve the installer's
   error and any available log path in Details.
+- Finer step text, such as separate labels for opening a DMG or staging files, would
+  need new backend reporting. Adding variants to `JobPhase` is a breaking change: it
+  is a public enum without `#[non_exhaustive]`, and consumers such as ArtCraft and the
+  Launcher use it. Report such steps as an optional detail through a new callback or
+  entry point beside `JobPhase`, using a `#[non_exhaustive]` type, and keep the
+  existing variants and functions unchanged.
 - Treat cancellation as a backend capability. Downloads can use pause or cancel
   controls where they are wired up. Offer cancellation during a queue wait or
   native transaction where that route supports it. Keep observing the job until
   the backend returns. Distinguish paused, cancelled, failed and successful jobs.
-  A separate Windows restart result requires the backend to expose the MSI
-  result. A separate DMG attach wait indicator or cancel control requires the
+  A separate Windows restart result requires the backend to gain a
+  restart-required result for `3010` and `1641`. Add it as a `#[non_exhaustive]`
+  outcome type returned by new entry points beside the existing ones. The existing
+  `Result<(), String>` functions keep their signatures and keep returning `Ok(())`
+  for both codes, so current callers do not treat a completed install as a failure.
+  A separate DMG attach wait indicator or cancel control requires the
   backend to report that wait or support cancelling it, respectively. Closing
   the view leaves the installer running, and any rollback message requires
   backend confirmation.
