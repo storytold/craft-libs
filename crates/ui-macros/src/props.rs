@@ -181,6 +181,11 @@ const COLLECTION: &[Forwarded] = &[
     ),
     ("slow_click_rename", "bool", "A plain click on the label of the only selected row, with no second click following, opens its rename editor."),
     (
+        "rename_selects_name",
+        "bool",
+        "The rename editor selects the name without its extension, the text before its last dot, as a file browser renames a file.",
+    ),
+    (
         "label_double_click_rename",
         "bool",
         "A double click on the label of a renamable row opens its rename editor; elsewhere on the row it activates, on the release.",

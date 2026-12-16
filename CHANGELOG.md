@@ -4,6 +4,58 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-flow and craft-html
+
+- A text highlight is now a highlight rather than a background colour. `craft_flow::Fmt` gains a
+  `highlight` field, and `craft_flow::FlowOpts` a `highlights` flag for the formats that have a
+  highlight of their own. The HTML importer reads `<mark>` as a highlight, and the HTML exporter
+  writes a highlight as the `<mark>` that means one, so it survives an HTML round trip. A `<mark>`
+  whose own background is a highlighter colour imports as that highlight, so colours other than
+  yellow survive the round trip too. The other formats keep writing the colour as a background, as
+  before.
+- Breaking: `craft_flow::Fmt` and `craft_flow::FlowOpts` gain public fields, so a consumer that
+  names every field of either no longer compiles. This needs a minor release (0.1.x to 0.2.0); see
+  [the versioning policy](docs/versioning.md).
+
+### craft-develop: a Highlights/Shadows detail radius that follows a wide source's pixel scale
+
+- New `local::base_detail_radius_capped(px_per_long, short_over_long)` and `local::BASE_DETAIL_ASPECT_MAX` (1.5):
+  the median radius of the Highlights/Shadows base with the long edge counted at most 1.5 short edges. A 14400 × 3600
+  panorama gets 8 px at full size instead of 22, as a 4:3 frame at the same pixel scale gets 7, so sky in dips of a
+  dark ridge narrower than about 45 px no longer takes the rock's base, which Highlights turned into light notches with
+  straight edges. 3:2, 4:3 and square sources get `base_detail_radius` unchanged. It is opt-in: `plane_sigmas` and
+  `tone_base_detail` are unchanged, so existing edits render as before until a consumer takes it under a new rendering
+  process.
+### craft-ui-widgets
+
+- `Select::mixed_label` sets the word a select shows while its value is mixed; without it the select keeps the
+  pickers' "Mixed". A mixed select now reads that word as its accessible value instead of an empty one.
+
+### craft-text
+
+- `CharacterControls::language_mixed_label` sets the word the Language select shows, and reads as its value, while
+  the selected text mixes languages; the other selects keep theirs.
+
+### craft-shx: the box AutoCAD lays a shape out by (breaking)
+
+- `Glyph::extent` is the box AutoCAD measures an SHX shape by when it wraps and justifies MTEXT, `None` for a shape that
+  draws nothing, and `Glyph::extent_points` the points it is the box of, so slanted text can be measured by those points
+  slanted. Line runs count as drawn and pen-up moves do not; an arc counts as the box of its chord and the chord moved by
+  the arc's sagitta, and an arc longer than a half turn is measured in equal pieces of at most a half turn
+  (storytold/cadcraft#3010). Strokes and advances do not change. A glyph whose extent points would pass the per-glyph
+  point budget is not drawn, as for its strokes.
+- Breaking: `Glyph` has the two new fields and is `#[non_exhaustive]`, so later fields do not break callers again.
+  Outside craft-shx, build one with `Glyph::default()` and set its fields, and destructure it with `..`. CADCraft only
+  reads the fields; no other crate here uses craft-shx.
+
+### craft-imaging, craft-ui-widgets: the Blend If black and white handles pass each other
+
+- `BlendIfBar` moves its black and white handles over 0 to 255 each, whatever the level of the other one
+  (storytold/photocraft#23998). Only the two halves of one handle stay ordered. `BlendIfRange::ordered` orders each
+  pair on its own, so a range may have its black handle above its white one.
+- A `ThumbRow` with several `Order::Free` split thumbs presses the one nearest the pointer. Where two share a place
+  they draw on one side of the tip each, and a press takes the one on its side.
+
 ### craft-i18n: upper case that keeps Georgian as written
 
 - New `to_display_upper`, `str::to_uppercase` with Georgian left as written, and `Folder::to_upper` uses it. Unicode maps
@@ -34,6 +86,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   next one (storytold/egui#121). Before, such a request could go unanswered, and a screenshot of a floating panel
   waited until it timed out. The glow renderer is unchanged, and `ui.screenshot` in craft-automation still reports a
   minimized window as an error. The winit pin does not change.
+
+### craft-color, craft-media-source: one reading of the H.273 matrix and primaries codes
+
+- `Matrix::nearest_from_code` and `Primaries::nearest_from_code` give the value to decode a picture's ITU-T H.273
+  code with, and whether it only approximates the code, so that every reader decodes a file alike. Matrix code 10
+  (BT.2020 constant luminance) reads as `Matrix::Bt2020Ncl` and primaries code 11 (DCI-P3) as `Primaries::P3D65`,
+  both marked approximated. Every other code reads as `from_code` reads it, exactly. `Matrix::from_code` and
+  `Primaries::from_code` are unchanged (storytold/craft-libs#8488).
+- `compositor_frame` reads a picture's matrix and primaries codes with them. A picture tagged matrix 10 decodes with
+  the BT.2020 matrix, and one tagged primaries 11 is P3 D65; both took the defaults for the picture's size.
 
 ### craft-ui-widgets, craft-color-ui: a stroke ring's color stays outside its open middle
 

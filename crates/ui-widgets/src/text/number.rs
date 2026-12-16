@@ -29,14 +29,15 @@ use craft_theme::{Flags, Rgba, Stateful, States};
 use egui::{CornerRadius, Rect, Vec2};
 use std::marker::PhantomData;
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
 mod popups;
 mod rule;
 mod value;
 
 pub use rule::NumberStepper;
-pub(crate) use rule::{MOST_WHEEL_NOTCHES, walk_notches};
-use rule::{Rule, Ruled, in_f32_range, key_scale, round_to};
+pub(crate) use rule::{MOST_WHEEL_NOTCHES, ladder_steps, walk_notches};
+use rule::{Rule, Ruled, in_f32_range, key_scale, round_to, truncate_toward};
 pub use value::{NamedOr, NumberName, NumberOutput, NumberPick, NumberValue, RangeAlert};
 
 /// The step of an arrow press, the wheel and a scrub when the field sets none.
@@ -319,6 +320,12 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// and -2.5 is -2. The range alert still reports the number as typed.
     #[prop(flag)]
     truncate_typed: bool,
+    /// A scrubbed value is cut toward the value the scrub started from, to the scrub's decimals, instead of rounded, so a
+    /// fine (Alt) scrub that moved half a step leaves the value where it was rather than moving it a step, whichever
+    /// way it was dragged and whatever the sign of the values. Applies to the field, label and popup-slider scrubs;
+    /// the default rounds.
+    #[prop(flag)]
+    truncate_scrubbed: bool,
     /// An arrow key, a Page key, a step button or an assistive step adds or takes away the step from the value as it
     /// is, keeping its decimals (2.5 up by 1 is 3.5), instead of first going to the next multiple of the step. The
     /// range still holds: a step past an end stops there. A custom stepper takes precedence over this flag. The sum is
@@ -377,9 +384,17 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// accessible value; the field draws no separate unit then, as the unit is in the text. Focus starts an edit from
     /// the plain number, without parentheses or unit. A committed edit reports the value as usual: it is the host's
     /// job to turn this off, as the value is no longer derived. Steppers, presets and the popup slider work as usual.
-    /// A blank, mixed or named value is shown as it would be without this.
+    /// A blank, mixed or named value is shown as it would be without this, unless a [`derived_word`](Self::derived_word)
+    /// is set.
     #[prop]
     derived: bool,
+    /// With [`derived`](Self::derived), the word a derived value reads at rest in place of its number, in parentheses
+    /// and with no unit ("(Auto)" for an automatic leading); that text is its accessible value. Focus still starts an
+    /// edit from the plain number, and the field is sized for the word as it shows. A name or a blank reads the word too
+    /// ("(Auto)" for an automatic leading over several font sizes), and an edit starts from the plain name or the blank;
+    /// a mixed value still reads as mixed. Without `derived` it changes nothing.
+    #[prop(into)]
+    derived_word: Option<Label>,
     /// The field writes exactly this many decimals, zeros included ("1.00"), when it has no codec of its own.
     #[prop]
     fixed_decimals: Option<usize>,
@@ -405,6 +420,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// The most decimals shown without trailing zeroes when the field has no codec or fixed precision, capped at 12.
     #[prop]
     max_decimals: Option<usize>,
+    /// The most decimals shown without trailing zeros, capped at 12. Steps keep using the field's regular precision.
+    #[prop]
+    display_max_decimals: Option<usize>,
     /// The lengths a length field keeps and shows (`NumberField::length`).
     lengths: Option<LengthUnits>,
     /// How many shown units make one stored unit, read from the env in measure and parts; 1 for a plain field.
@@ -502,12 +520,14 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             commit_typed: false,
             round_trip_f32: false,
             truncate_typed: false,
+            truncate_scrubbed: false,
             step_keeps_decimals: false,
             whole_steps: false,
             step_from_typed: false,
             automatic: false,
             mixed_word: false,
             derived: false,
+            derived_word: None,
             commit_decimals: None,
             whole_only: false,
             refuse_typed_decimal: false,
@@ -520,6 +540,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             whole_percent_typing: false,
             name_number: None,
             max_decimals: None,
+            display_max_decimals: None,
             lengths: None,
             scale: 1.0,
             look: NumberLook::Centred,
@@ -703,9 +724,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     }
 
     /// Whether `value` is shown as a derived value: the field is `derived` and the value is a number it shows, not a
-    /// blank, a mixed value or a name.
+    /// blank, a mixed value or a name. With a [`derived_word`](Self::derived_word) a name or a blank is one too (it
+    /// reads the word); a mixed value never is.
     fn derives(&self, value: Option<&V>) -> bool {
-        self.derived && !self.shows_blank(value) && value.is_some_and(|value| value.named().is_none() && value.number().is_some())
+        self.derived
+            && !self.shows_blank(value)
+            && value.is_some_and(|value| self.derived_word.is_some() || (value.named().is_none() && value.number().is_some()))
     }
 
     /// `number`, as the field writes it, as a derived value: in parentheses with its unit. The inline look's number
@@ -714,6 +738,15 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         match self.unit_label(units).filter(|_| self.look == NumberLook::Centred) {
             Some(unit) => format!("({number} {})", unit.as_str()),
             None => format!("({number})"),
+        }
+    }
+
+    /// A derived value as it reads at rest: the [`derived_word`](Self::derived_word) in parentheses when there is one,
+    /// else `number` as [`derived_text`](Self::derived_text) writes it.
+    fn derived_reading(&self, number: &str, env: &EnvView<'_>) -> String {
+        match &self.derived_word {
+            Some(word) => format!("({})", env.resolve(word).as_str()),
+            None => self.derived_text(number, &env.units()),
         }
     }
 
@@ -789,8 +822,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// The decimals a percent field writes in full when the caller sets none of its own: one at the standard precision
     /// ("100.0%"), none at the measured and hundredths precisions ("100%") or for a field whose committed values carry
     /// none (`commit_decimals(0)`).
-    fn percent_decimals(&self) -> Option<usize> {
-        (self.is_percent() && self.fixed_decimals.is_none() && self.max_decimals.is_none()).then(|| match self.precision {
+    fn percent_decimals(&self, max_decimals: Option<usize>) -> Option<usize> {
+        (self.is_percent() && self.fixed_decimals.is_none() && max_decimals.is_none()).then(|| match self.precision {
             NumberPrecision::Standard | NumberPrecision::Stepped => self.commit_places().unwrap_or(1).min(1),
             NumberPrecision::Measured | NumberPrecision::Hundredths => 0,
         })
@@ -798,8 +831,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     /// The decimals a field writes in full at the stepped precision: its step's, when it has a step and no codec, fixed
     /// or maximum decimals of its own.
-    fn step_decimals(&self) -> Option<usize> {
-        let own = self.codec.is_some() || self.fixed_decimals.is_some() || self.max_decimals.is_some();
+    fn step_decimals(&self, max_decimals: Option<usize>) -> Option<usize> {
+        let own = self.codec.is_some() || self.fixed_decimals.is_some() || max_decimals.is_some();
         match (self.precision, self.step) {
             (NumberPrecision::Stepped, Some(step)) if !own => Some(decimals_for_step(step).min(12)),
             _ => None,
@@ -834,21 +867,26 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 Some(lengths) => units.length_reader(lengths),
                 None => units.reader(self.unit_kind),
             };
-            let codec = NumberCodec::new(reader, self.decimals());
-            if self.fixed_decimals.is_some() || self.step_decimals().is_some() || self.percent_decimals().is_some() { codec.fixed() } else { codec }
+            let max_decimals = self.display_max_decimals.or(self.max_decimals);
+            let codec = NumberCodec::new(reader, *self.shown_decimals(max_decimals).end());
+            if self.fixed_decimals.is_some() || self.step_decimals(max_decimals).is_some() || self.percent_decimals(max_decimals).is_some() {
+                codec.fixed()
+            } else {
+                codec
+            }
         })
     }
 
     /// The decimals the field shows: its codec's (all of them at the stepped precision), fixed or maximum precision,
     /// its step's at the stepped precision, a percent field's own, else its unit kind's.
-    fn shown_decimals(&self) -> RangeInclusive<usize> {
-        if let Some(step) = self.step_decimals() {
+    fn shown_decimals(&self, max_decimals: Option<usize>) -> RangeInclusive<usize> {
+        if let Some(step) = self.step_decimals(max_decimals) {
             return step..=step;
         }
-        if let Some(percent) = self.percent_decimals() {
+        if let Some(percent) = self.percent_decimals(max_decimals) {
             return percent..=percent;
         }
-        match (&self.codec, self.fixed_decimals, self.max_decimals, self.unit_kind) {
+        match (&self.codec, self.fixed_decimals, max_decimals, self.unit_kind) {
             (Some(codec), _, _, _) if self.precision == NumberPrecision::Stepped => codec.least().unwrap_or(codec.decimals())..=codec.decimals(),
             (Some(codec), _, _, _) => 0..=codec.decimals(),
             (None, Some(fixed), _, _) => fixed..=fixed,
@@ -864,9 +902,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         }
     }
 
-    /// The most decimals the field writes.
+    /// The field's precision for steps, scrubs and write-back comparisons.
     fn decimals(&self) -> usize {
-        *self.shown_decimals().end()
+        *self.shown_decimals(self.max_decimals).end()
     }
 
     /// The names the presets list holds that a value of this type can be: the labels of its `Choice` rows.
@@ -1105,14 +1143,17 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// value, in shown units too.
     fn range_alert(&self, typed: f64, kept: Option<f64>) -> RangeAlert {
         let rule = self.rule();
+        let decimals = self.shown_decimals(self.display_max_decimals.or(self.max_decimals));
         RangeAlert {
             typed,
             kept: kept.unwrap_or_else(|| rule.settle(typed)),
             range: rule.bounds(),
-            whole: self.commit_places() == Some(0) || self.decimals() == 0,
+            // A whole number is asked for only when the field neither keeps nor shows a fraction: a display cap of
+            // its own (`display_max_decimals`) changes what the field shows, not the values it takes.
+            whole: self.commit_places() == Some(0) || (self.decimals() == 0 && *decimals.end() == 0),
             unit: self.unit.clone(),
             unit_kind: self.unit_kind,
-            decimals: self.shown_decimals(),
+            decimals,
         }
     }
 }
@@ -1191,10 +1232,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             // value is sized as it shows at rest, in parentheses with its unit.
             let derived = self.derives(shown);
             let role = self.value_role();
-            let units = cx.env.units();
+            let env = &cx.env;
             codec
                 .samples(shown.unwrap_or(&blank), if content { self.fit } else { NumberFit::Range })
-                .map(|sample| if derived { self.derived_text(sample.as_str(), &units) } else { sample })
+                .map(|sample| if derived { self.derived_reading(sample.as_str(), env) } else { sample })
                 .map(|sample| {
                     let span = Span::new(sample.as_str());
                     let span = if self.options.tabular { span.tabular() } else { span };
@@ -1243,7 +1284,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         self.value_width = cx.value().map_or(0.0, |value| {
             let text = self.floor_value_text(Some(value), &cx.env).unwrap_or_else(|| {
                 let text = self.ruled(&cx.env, false, names).format(value);
-                if self.derives(Some(value)) { self.derived_text(&text, &cx.env.units()) } else { text }
+                if self.derives(Some(value)) { self.derived_reading(&text, &cx.env) } else { text }
             });
             // Measured in the role and face the text part paints it in.
             let span = Span::new(text.as_str());
@@ -1276,7 +1317,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // edit to start from.
         self.options.resting = self
             .floor_value_text(shown, &cx.env)
-            .or_else(|| shown.filter(|value| self.derives(Some(*value))).map(|value| self.derived_text(&ruled.format(value), &cx.env.units())));
+            .or_else(|| shown.filter(|value| self.derives(Some(*value))).map(|value| self.derived_reading(&ruled.format(value), &cx.env)));
         let mut options = self.options.clone();
         if options.placeholder.is_none() {
             if self.mixed_word && shown.is_none() {
@@ -1330,7 +1371,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // Rounded to the field's decimals, and to the step's where the step needs more, so a scrubbed value carries no
         // float noise and keeps the step's precision even where the field shows fewer decimals: a field of hundredths
         // that shows no decimals still moves by a hundredth, not by nothing. The step is not a grid here: an Alt drag
-        // moves by a share of it. A field that commits fewer decimals (`commit_decimals`, `whole_only`) scrubs to those,
+        // moves by a share of it. With `truncate_scrubbed` the fraction past those decimals is dropped instead. A field
+        // that commits fewer decimals (`commit_decimals`, `whole_only`) scrubs to those,
         // so a host that keeps only them writes back the scrub's own value and the drag runs on: a half-point move on
         // a whole-number field gives 12, not an 11.5 that the host's 12 would read as an outside change.
         let decimals = self.scrub_decimals.unwrap_or_else(|| self.decimals().max(decimals_for_step(rule.step)));
@@ -1339,19 +1381,26 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let shown_rule = rule.clone();
         let clamp_display = self.clamp_display;
         let exact = self.round_trip_f32;
+        let truncate = self.truncate_scrubbed;
         let range = self.range.clone();
         let fallback = if exact { in_f32_range(0.0, range.as_ref())? } else { 0.0 };
+        // The cut goes toward where the scrub started, so a fine drag away from the start in either direction, from a
+        // positive or a negative value, drops the fraction of a step instead of moving a whole one.
+        let write = move |start: f64, number: f64| {
+            V::of_number(if exact {
+                in_f32_range(number / scale, range.as_ref()).unwrap_or(fallback)
+            } else {
+                rule.settle(if truncate { truncate_toward(start, number, decimals) } else { round_to(number, decimals) }) / scale
+            })
+        };
+        let write = Arc::new(write);
+        let plain = Arc::clone(&write);
         let mut scrub = Scrub::new(
             drag,
             move |value: &V| shown_rule.displayed(value.number().unwrap_or(0.0) * scale, clamp_display),
-            move |number| {
-                V::of_number(if exact {
-                    in_f32_range(number / scale, range.as_ref()).unwrap_or(fallback)
-                } else {
-                    rule.settle(round_to(number, decimals)) / scale
-                })
-            },
+            move |number| plain(number, number),
         )
+        .write_from_start(move |start, number| write(start, number))
         .on_field();
         if self.scrub {
             scrub = scrub.by_label();
@@ -1557,10 +1606,11 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     /// The edit, the preset picked, and what the committed text's parse learned: its unit, whether the range held it
     /// (only a typed commit carries a note, so steps, the wheel and a scrub never report out of range) and whether
     /// the text was cut. Besides the commit's note, what a keystroke that applies as typed left outside the range,
-    /// in the pass it was typed and where no commit followed it.
+    /// in the pass it was typed and where no commit followed it, and whether the codec refuses the draft.
     fn finish(self, cx: Cx<'_, Self>) -> NumberOutput<V> {
         let text = cx.text(&text_part::<V>());
         let rejected = text.is_some_and(|outcome| outcome.rejected);
+        let invalid = text.is_some_and(|outcome| outcome.invalid);
         let committed = text.and_then(|outcome| outcome.committed);
         let out_of_range = committed.and_then(|note| note.held).map(|typed| self.range_alert(typed, self.shown_number(cx.value())));
         let edit = cx.edit_response();
@@ -1580,6 +1630,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             emptied,
             cut: committed.is_some_and(|note| note.cut),
             rejected,
+            invalid,
             link: cx.link_activated(),
         }
     }
