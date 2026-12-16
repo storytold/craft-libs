@@ -408,7 +408,8 @@ pub(crate) fn order_children(ctx: &Context) -> IdSet {
 }
 
 /// While a modal layer is open in the running viewport, hides the nodes in `written` that the runtime wrote on layers
-/// below it: what sits behind a modal is inert for assistive technology, as it is for the pointer and the keys. Runs
+/// below it, and reports the controls among them disabled: what sits behind a modal is inert for assistive technology,
+/// as it is for the pointer and the keys. Runs
 /// after the overlay's pass end, so a layer is judged against the pass's own top modal and layer order: a dialog that
 /// first shows over a modal, or as the modal under it finishes, is in the tree in its first frame.
 pub(crate) fn hide_behind_modal(ctx: &Context, written: &IdSet) {
@@ -423,10 +424,37 @@ pub(crate) fn hide_behind_modal(ctx: &Context, written: &IdSet) {
         let behind =
             crate::runtime::overlay::below_pass_modal(ctx, layer).unwrap_or_else(|| !ctx.memory(|memory| memory.is_above_modal_layer(layer)));
         if behind {
-            hide(ctx, *id);
+            make_inert(ctx, *id);
             crate::runtime::keys::mark_inert(ctx, *id);
         }
     }
+}
+
+/// The actions that make a node a control a user operates: a node that offers one of them before it goes inert behind
+/// a modal is reported disabled there.
+const OPERATED_BY: [accesskit::Action; 8] = [
+    accesskit::Action::Click,
+    accesskit::Action::Focus,
+    accesskit::Action::SetValue,
+    accesskit::Action::Increment,
+    accesskit::Action::Decrement,
+    accesskit::Action::Expand,
+    accesskit::Action::Collapse,
+    accesskit::Action::ShowContextMenu,
+];
+
+/// Makes the node of `id` behind a modal inert: hidden and without actions, as [`hide`] makes it, and, when it was a
+/// control (it offered an action a user operates it by), disabled too, since nothing behind the modal can be operated.
+/// Its other flags stay.
+fn make_inert(ctx: &Context, id: Id) {
+    crate::runtime::egui::widgets::note_node(ctx, id);
+    ctx.accesskit_node_builder(id, |node| {
+        if OPERATED_BY.into_iter().any(|action| node.supports_action(action)) {
+            node.set_disabled();
+        }
+        node.set_hidden();
+        node.clear_actions();
+    });
 }
 
 /// Records that the component `id` has a `Trigger::Context` opener in this pass, so its node declares the context
