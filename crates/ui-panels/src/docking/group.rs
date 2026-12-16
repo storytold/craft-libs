@@ -785,7 +785,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         }
         ui.draw().surface(cx.rect, SurfaceKind::Frame, Corners::None);
         if self.current && !self.minimized {
-            let header = self.reported.header.unwrap_or(cx.style.header);
+            let header = if self.titled { cx.style.sizes.least } else { self.reported.header.unwrap_or(cx.style.header) };
             let body = Rect::from_min_max(Pos2::new(cx.rect.left(), cx.rect.top() + header), cx.rect.max);
             // A rule across the body's top edge, under the tab row, as production marked its focused panel: a band just
             // inside the edge, so it covers whole pixel rows and keeps its full ink, as an inside stroke does (a path on
@@ -824,7 +824,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             }
         }
         let Some(dock) = self.dock else { return };
-        let header = cx.memory::<HeaderHeight>().0.unwrap_or(cx.style.header);
+        let header = if self.titled { cx.style.sizes.least } else { cx.memory::<HeaderHeight>().0.unwrap_or(cx.style.header) };
         let (rect, rtl) = (cx.rect, cx.flow.is_rtl());
         let strip = Rect::from_min_size(rect.min, Vec2::new(rect.width(), header));
         DockTargets::<P>::register(&cx.core.ctx, dock, DockSpot::tab(self.anchor.clone(), self.panels.as_slice().len()), strip);
