@@ -1072,9 +1072,6 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
     const ROLE: Role = Role::GROUP;
     const OVERLAYS: bool = false;
     const KEYS: KeyUse = KeyUse::of(Input::Pointer).with_keep(KeepKeys::BlockArrows).with_activate(ActivateKeys::Neither);
-    fn keys(&self) -> KeyUse {
-        if self.thumbs.iter().any(|thumb| thumb.opens) { Self::KEYS.with_activate(ActivateKeys::Enter) } else { Self::KEYS }
-    }
     type Style = ThumbRowStyle;
     type Output = ThumbRowOutput<N>;
 
@@ -1185,8 +1182,10 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                 .value_part();
             // An `opens` thumb takes its own double click even with no default: the pipeline would otherwise reset the
             // whole row.
-            if rules.thumbs[i].reset.is_some() || rules.thumbs[i].opens {
-                part.own_reset();
+            let part = if rules.thumbs[i].reset.is_some() || rules.thumbs[i].opens { part.own_reset() } else { part };
+            // Enter opens an `opens` thumb; on any other thumb it stays for the host (a dialog's default button).
+            if rules.thumbs[i].opens {
+                part.activates(ActivateKeys::Enter);
             }
         }
     }
@@ -1312,8 +1311,8 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Wheel(wheel, rtl)), &current(&*cx)));
             pressed = Some(Press::Grab(thumb));
         }
-        // Enter reaches the row only when a thumb opens (`keys`); on any other thumb it stays for the host. The pass
-        // has already turned its `Activate` intent into the keyed activation.
+        // Enter reaches the row only on an `opens` thumb, whose part declares it; on any other thumb it stays for the
+        // host. The pass has already turned its `Activate` intent into the keyed activation.
         if rules.thumbs[thumb].opens && !running && cx.activation().is_some_and(|activation| activation.by_key) {
             opened = Some(thumb);
         }
