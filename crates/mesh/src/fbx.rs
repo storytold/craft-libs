@@ -1019,6 +1019,7 @@ impl Document {
             children: HashMap::new(),
             object_children: HashMap::new(),
             scene: Scene::default(),
+            textures_of_material: HashMap::new(),
             material_of: HashMap::new(),
             texture_of: HashMap::new(),
             image_of: HashMap::new(),
@@ -1446,17 +1447,23 @@ type NamedUvSet<'a> = (&'a str, Vec<[f32; 2]>);
 
 /// The neutral model shares one UV index between sets. Keep other sets whose pools and
 /// corner mappings have the same layout as the primary set. FBX's v axis points up the image.
-fn uv_sets<'a>(geom: &'a Record, primary: Option<&(Layer<'_>, Cow<'_, [f64]>)>) -> (Vec<NamedUvSet<'a>>, bool) {
-    let Some((primary, data)) = primary else { return (vec![], false) };
-    let convert = |data: &[f64]| data.as_chunks::<2>().0.iter().map(|c| [finite(c[0]) as f32, (1.0 - finite(c[1])) as f32]).collect();
+fn uv_sets<'a>(geom: &'a Record, primary: Option<&(Layer<'_>, Cow<'_, [f64]>)>, budget: &Budget) -> Result<(Vec<NamedUvSet<'a>>, bool)> {
+    let Some((primary, data)) = primary else { return Ok((vec![], false)) };
+    // Preflight the cumulative UV output as it grows. The file budget is charged with the finished mesh.
+    let uv_budget = Budget { left: Cell::new(budget.left.get()), limit: budget.limit };
+    let convert = |data: &[f64]| -> Result<Vec<[f32; 2]>> {
+        let pairs = data.as_chunks::<2>().0;
+        uv_budget.take(pairs.len().checked_mul(std::mem::size_of::<[f32; 2]>()), "the mesh UV layers")?;
+        Ok(pairs.iter().map(|c| [finite(c[0]) as f32, (1.0 - finite(c[1])) as f32]).collect())
+    };
     fn name(element: &Record) -> &str {
         element.child("Name").and_then(|r| r.str_at(0)).unwrap_or_default()
     }
     let mut elements: Vec<_> = geom.children_named("LayerElementUV").collect();
     elements.sort_by_key(|e| e.props.first().and_then(Prop::as_i64) != Some(0));
     let mut elements = elements.into_iter();
-    let Some(first) = elements.next() else { return (vec![], false) };
-    let mut sets = vec![(name(first), convert(data))];
+    let Some(first) = elements.next() else { return Ok((vec![], false)) };
+    let mut sets = vec![(name(first), convert(data)?)];
     let mut skipped = false;
     for element in elements {
         if let Some((layer, data)) = Layer::from_element(element, "UV", &["UVIndex"], 2)
@@ -1464,12 +1471,12 @@ fn uv_sets<'a>(geom: &'a Record, primary: Option<&(Layer<'_>, Cow<'_, [f64]>)>) 
             && layer.mapping == primary.mapping
             && layer.index == primary.index
         {
-            sets.push((name(element), convert(&data)));
+            sets.push((name(element), convert(&data)?));
         } else {
             skipped = true;
         }
     }
-    (sets, skipped)
+    Ok((sets, skipped))
 }
 
 fn finite(v: f64) -> f64 {
@@ -1510,6 +1517,13 @@ fn material(name: &str, record: &Record) -> Material {
     }
 }
 
+/// A material's selected texture before its UV set is resolved against a mesh.
+#[derive(Clone, Copy)]
+struct MaterialTexture<'a> {
+    image: usize,
+    uv_name: Option<&'a str>,
+}
+
 /// A scene under construction.
 struct Build<'a, 'r> {
     limits: &'a Limits,
@@ -1521,6 +1535,7 @@ struct Build<'a, 'r> {
     children: HashMap<Key<'a>, Vec<(Key<'a>, Option<&'a str>)>>,
     object_children: HashMap<Key<'a>, Vec<(Key<'a>, Option<&'a str>)>>,
     scene: Scene,
+    textures_of_material: HashMap<Key<'a>, [Option<MaterialTexture<'a>>; 3]>,
     material_of: HashMap<(Key<'a>, [u32; 3]), usize>,
     texture_of: HashMap<Key<'a>, Option<usize>>,
     /// Images by the source used (the embedded Video, else the file name the resolver took, else
@@ -1623,9 +1638,11 @@ impl<'a> Build<'a, '_> {
         Ok(Some(self.scene.images.len() - 1))
     }
 
-    /// The scene's material for `mid` and the mesh-local UV set of each texture.
-    fn material(&mut self, mid: Key<'a>, uv_sets: &[NamedUvSet<'_>]) -> Result<Option<usize>> {
-        let Some(record) = self.by_key.get(&mid).copied() else { return Ok(None) };
+    /// Select the first texture with an image for each slot, in connection order.
+    fn material_textures(&mut self, mid: Key<'a>) -> Result<[Option<MaterialTexture<'a>>; 3]> {
+        if let Some(slots) = self.textures_of_material.get(&mid) {
+            return Ok(*slots);
+        }
         let mut slots = [None; 3];
         for (tid, prop) in self.children_of(mid, "Texture") {
             let slot = match prop {
@@ -1637,18 +1654,23 @@ impl<'a> Build<'a, '_> {
             if slot.is_none()
                 && let Some(image) = self.texture(tid)?
             {
-                let uv_set = self
-                    .by_key
-                    .get(&tid)
-                    .and_then(|texture| {
-                        let props = Props::of(texture);
-                        let name = props.0.get("UVSet")?.props.last()?.as_str()?;
-                        uv_sets.iter().position(|(set, _)| *set == name).and_then(|i| u32::try_from(i).ok())
-                    })
-                    .unwrap_or(0);
-                *slot = Some(TextureRef { image, uv_set, ..TextureRef::default() });
+                let uv_name = self.by_key.get(&tid).and_then(|texture| Props::of(texture).0.get("UVSet").copied()?.props.last()?.as_str());
+                *slot = Some(MaterialTexture { image, uv_name });
             }
         }
+        self.textures_of_material.insert(mid, slots);
+        Ok(slots)
+    }
+
+    /// The scene's material for `mid` and the mesh-local UV set of each texture.
+    fn material(&mut self, mid: Key<'a>, uv_sets: &[NamedUvSet<'_>]) -> Result<Option<usize>> {
+        let Some(record) = self.by_key.get(&mid).copied() else { return Ok(None) };
+        let slots = self.material_textures(mid)?.map(|slot| {
+            slot.map(|MaterialTexture { image, uv_name }| {
+                let uv_set = uv_name.and_then(|name| uv_sets.iter().position(|(set, _)| *set == name)).and_then(|i| u32::try_from(i).ok()).unwrap_or(0);
+                TextureRef { image, uv_set, ..TextureRef::default() }
+            })
+        });
         let key = (mid, slots.map(|slot| slot.map_or(0, |t| t.uv_set)));
         if let Some(m) = self.material_of.get(&key) {
             return Ok(Some(*m));
@@ -1728,7 +1750,7 @@ impl<'a> Build<'a, '_> {
         let normals = Layer::of(geom, "LayerElementNormal", "Normals", &["NormalsIndex", "NormalIndex"], 3);
         let uvs = Layer::of(geom, "LayerElementUV", "UV", &["UVIndex"], 2);
         pool("UVs", uvs.as_ref().map_or(0, |(layer, _)| layer.len))?;
-        let (uv_sets, omitted_uvs) = uv_sets(geom, uvs.as_ref());
+        let (uv_sets, omitted_uvs) = uv_sets(geom, uvs.as_ref(), &self.budget)?;
         let mut materials = Vec::new();
         for &mid in material_ids {
             materials.extend(self.material(mid, &uv_sets)?);

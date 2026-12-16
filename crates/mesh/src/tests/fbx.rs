@@ -292,6 +292,11 @@ fn binary_export_reopens_named_diffuse_normal_and_emissive_images() {
     source.meshes.push(second);
     source.roots.push(source.nodes.len());
     source.nodes.push(Node { mesh: Some(1), ..Node::default() });
+    let mut third = source.meshes[0].clone();
+    third.name = "Third panel".into();
+    source.meshes.push(third);
+    source.roots.push(source.nodes.len());
+    source.nodes.push(Node { mesh: Some(2), ..Node::default() });
     let bytes = write_scene_binary(&source, &limits).unwrap();
     let mut doc = read_document_strict(&bytes, &limits).unwrap();
     let objects = doc.records.iter_mut().find(|r| r.name == "Objects").unwrap();
@@ -300,15 +305,12 @@ fn binary_export_reopens_named_diffuse_normal_and_emissive_images() {
         layer.children.iter_mut().find(|r| r.name == "Name").unwrap().props[0] = Prop::Str(name.into());
     }
     let restored = doc.scene(&limits, &mut no_external).unwrap();
-    let sets: Vec<_> = restored
-        .meshes
-        .iter()
-        .map(|mesh| {
-            let material = &restored.materials[mesh.parts[0].material.unwrap()];
-            material.emissive_texture.unwrap().uv_set
-        })
-        .collect();
-    assert_eq!(sets, [1, 0]);
+    let materials: Vec<_> = restored.meshes.iter().map(|mesh| mesh.parts[0].material.unwrap()).collect();
+    let textures: Vec<_> = materials.iter().map(|&i| restored.materials[i].emissive_texture.unwrap()).collect();
+    assert_eq!(textures.iter().map(|t| t.uv_set).collect::<Vec<_>>(), [1, 0, 1]);
+    assert!(textures.iter().all(|t| t.image == textures[0].image));
+    assert_eq!(materials[0], materials[2]);
+    assert_ne!(materials[0], materials[1]);
 
     source.meshes[1].uv_sets.truncate(1);
     assert!(matches!(write_scene_binary(&source, &limits), Err(Error::Malformed(s)) if s.contains("Second panel") && s.contains("EmissiveColor")));
@@ -667,6 +669,22 @@ fn arrays_are_charged_for_the_memory_they_keep() {
     let values = value_bytes(&document(ASCII.as_bytes()).records).unwrap();
     assert!(values > 45 * std::mem::size_of::<Prop>(), "{values}");
     assert!(matches!(within(ASCII.as_bytes(), values - 1), Err(Error::TooLarge(e)) if e.contains("memory limit")));
+}
+
+#[test]
+fn compatible_uv_layers_share_the_mesh_budget() {
+    let (_, after_primary) = ASCII.split_once("\t\tLayerElementUV: 0").unwrap();
+    let (layer, _) = after_primary.split_once("\t\tLayerElementMaterial").unwrap();
+    let text = ASCII.replacen("\t\tLayerElementMaterial", &format!("\t\tLayerElementUV: 1{layer}\t\tLayerElementMaterial"), 1);
+    let bytes = text.as_bytes();
+    let scene = parse(bytes).unwrap();
+    let mesh = &scene.meshes[0];
+    assert_eq!(mesh.uv_sets.len(), 2);
+
+    let values = value_bytes(&document(bytes).records).unwrap();
+    let one_uv_layer = mesh.uv_sets[0].len() * std::mem::size_of::<[f32; 2]>();
+    assert!(matches!(within(bytes, values + one_uv_layer), Err(Error::TooLarge(e)) if e.contains("mesh UV layers")));
+    assert_eq!(within(bytes, values + mesh_bytes(mesh).unwrap()).unwrap().meshes[0].uv_sets, mesh.uv_sets);
 }
 
 #[test]
