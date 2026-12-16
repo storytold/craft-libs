@@ -4,6 +4,7 @@ use craft_cms::convert::CmykConverter;
 use craft_color_ui::ui::{ColorPickerDialog, PickedColor};
 use craft_theme::Srgba;
 use craft_ui::dialog::DialogResult;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::trial;
 
 use super::test_rig::Rig;
@@ -70,20 +71,36 @@ fn field_edit_and_edit_back_use_edit_profile_and_cancel_has_no_answer() {
 }
 
 #[trial]
-fn first_explicit_same_value_cmyk_edit_uses_the_edit_profile() {
+fn same_value_accesskit_set_cmyk_edit_uses_the_edit_profile() {
     let (display, edit) = divergent_converters();
     let mut rig = mounted_dialog(&display, &edit);
     assert_eq!(rig.text("Cyan"), "80");
-    rig.type_tab("Cyan", "80");
+    let cyan = rig.field("Cyan");
+    rig.fixture.access(AccessActionKind::SetValue(80.0), &cyan).settle();
     rig.enter();
 
     let answer = rig.dialogs.borrow_mut().take::<ColorPickerDialog>().expect("accepted result");
     let DialogResult::Ok(result) = answer else { panic!("the mounted dialog accepts the explicit same-value edit") };
-    assert!(result.cmyk_edited, "an explicit numeric field Set is edit intent even when its displayed value is unchanged");
+    assert!(result.cmyk_edited, "an explicit AccessKit numeric Set is edit intent even when its displayed value is unchanged");
     assert_eq!(result.picked.model.unwrap().values[0], 80.0);
     let edit_rgb = edit.to_srgb([0.8, 0.2, 0.1, 0.05]);
-    assert_eq!(result.picked.color.to_rgb_array(), edit_rgb, "the first equal-value edit is converted through the edit profile immediately");
+    assert_eq!(result.picked.color.to_rgb_array(), edit_rgb, "the first equal-value AccessKit Set is converted through the edit profile immediately");
     assert_ne!(result.picked.color.to_rgb_array(), display.to_srgb([0.8, 0.2, 0.1, 0.05]));
+}
+
+#[trial]
+fn typing_the_same_cmyk_value_and_leaving_by_tab_is_not_an_edit() {
+    let (display, edit) = divergent_converters();
+    let mut rig = mounted_dialog(&display, &edit);
+    rig.type_tab("Cyan", "80");
+    rig.enter();
+
+    let answer = rig.dialogs.borrow_mut().take::<ColorPickerDialog>().expect("accepted result");
+    let DialogResult::Ok(result) = answer else { panic!("the mounted dialog accepts unchanged input") };
+    assert!(!result.cmyk_edited, "ordinary unchanged typing does not imply an explicit edit event");
+    assert_eq!(result.picked.model.unwrap().values[0], 80.0);
+    assert_eq!(result.picked.color.to_rgb_array(), display.to_srgb([0.8, 0.2, 0.1, 0.05]));
+    assert_ne!(result.picked.color.to_rgb_array(), edit.to_srgb([0.8, 0.2, 0.1, 0.05]));
 }
 
 #[trial]
