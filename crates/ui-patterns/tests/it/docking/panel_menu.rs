@@ -68,6 +68,34 @@ fn a_dock_that_shows_the_panel_menu_always_gives_every_group_the_button() {
     assert!(fixture.by_label("Float").is_some(), "the menu holds the dock's own rows");
 }
 
+/// A host with no rows of its own that hides every dock row.
+struct NoRows;
+
+impl DockPanels<usize> for NoRows {
+    fn body(&mut self, _: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+    fn show_dock_menu_command(&self, _: &usize, _: craft_ui::docking::DockCommands) -> bool {
+        false
+    }
+}
+
+/// A group whose menu would have no rows shows no panel menu button, though the dock shows the button on every group,
+/// and a right click on its tab opens no menu.
+#[trial]
+fn a_group_whose_panel_menu_would_be_empty_has_no_menu() {
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![0usize, 1], 0)), Vec::new())));
+    let specs = Tracked::new(Specs);
+    let config = DockConfig::default().panel_menu_always(true);
+    let mut fixture = Fixture::new(move |ui| {
+        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut NoRows, config.clone()).show(ui);
+    });
+    fixture.room(Vec2::new(800.0, 600.0)).settle();
+    assert!(fixture.by_label("Panel Menu").is_none(), "no button for a menu without rows");
+    let tab = fixture.by_label("Panel 0").expect("the shown panel's tab");
+    right_click(&mut fixture, &tab);
+    assert!(fixture.by_role(Role::MENU).is_empty(), "the context request opened no menu");
+}
+
 /// With the first group's tabs focused, Float in the second group's panel menu floats the second group's panel.
 #[trial]
 fn a_panel_menu_command_reaches_the_group_whose_button_opened_it() {
@@ -185,8 +213,9 @@ impl DockPanels<usize> for ClosingRowsOnly {
 }
 
 /// A panel whose host keeps only Close and Close Tab Group lists its own rows and then those two, with none of the
-/// dock's floating, moving, ordering or framing rows, though the config shows them; a panel of another group keeps
-/// them.
+/// dock's floating, moving or framing rows, though the config shows them; a panel of another group keeps its Float,
+/// Float Tab Group, Move Panel To, Close and Close Tab Group rows. These groups are in no dock column, so they have no
+/// group-order rows.
 #[trial]
 fn a_panel_menu_the_host_keeps_to_its_closing_rows_ends_with_close_and_close_tab_group() {
     let root = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![0usize, 1], 0), Node::tabs(vec![2, 3], 0));
@@ -200,8 +229,7 @@ fn a_panel_menu_the_host_keeps_to_its_closing_rows_ends_with_close_and_close_tab
     let buttons = |fixture: &Fixture| -> Vec<Target> {
         fixture.by_role(Role::BUTTON).into_iter().filter(|button| fixture.tree().name_of(button.node) == Some("Panel Menu")).collect()
     };
-    let dock_rows =
-        ["Float", "Float Tab Group", "Move Panel To", "Maximize Frame", "Close Other Panels in Group", "Move Group Up", "Move Group Down"];
+    let dock_rows = ["Float", "Float Tab Group", "Move Panel To", "Maximize Frame", "Close Other Panels in Group"];
     let shown = buttons(&fixture);
     assert_eq!(shown.len(), 2, "each group shows its panel menu button");
     fixture.click(&shown[0]).idle(2);

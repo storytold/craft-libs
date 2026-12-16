@@ -947,11 +947,12 @@ struct Look {
     flyout: bool,
 }
 
-/// What a group's header shows besides its panels' bodies: the tab titles, the panel menu's rows and whether the host
-/// gave any, and the panel commands' states.
+/// What a group's header shows besides its panels' bodies: the tab titles, whether the host gave any panel menu rows,
+/// whether the panel menu has any row at all, and the panel commands' states.
 struct GroupParts {
     titles: Titles,
     hosted: bool,
+    menu: bool,
     states: Vec<(DockCommands, CommandState)>,
 }
 
@@ -1707,8 +1708,9 @@ fn panel_menu_rows<P: Clone + Eq + Hash>(
 }
 
 /// The dock's own rows of the menu of `panel`'s group, in the order the dock lists them: each one the config shows and
-/// the host's `show_dock_menu_command` keeps for `panel`. A host that hides every row but Close and Close Tab Group gets
-/// a menu of its own rows and those two.
+/// the host's `show_dock_menu_command` keeps for `panel`. Close and Close Tab Group show only with
+/// `DockConfig::close_menu_items` on: with it on, a host that hides every row but those two gets a menu of its own rows
+/// and those two.
 fn dock_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &dyn DockPanels<P>, words: &MenuWords, panel: &P) -> Vec<PanelRow> {
     let config = scene.config;
     let shows = |command: DockCommands| panels.show_dock_menu_command(panel, command);
@@ -2006,10 +2008,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 });
                 let titles = Titles::clone(&titles);
                 let hosted = !panels.borrow_mut().panel_rows(shown).is_empty();
+                // A menu with no rows never opens, so its group takes none, and shows no button for it.
+                let menu = hosted || !dock_menu_rows(scene, &**panels.borrow(), &words, shown).is_empty();
                 let permissions = |panel: &P| scene.permissions(panel);
                 let mut states = dock_states(&DockScene::new(scene.layout, scene.space, false, &permissions).floated(scene.floated), shown);
                 names.retitle(&mut states, &command_words);
-                GroupParts { titles, hosted, states }
+                GroupParts { titles, hosted, menu, states }
             })
         };
         // The host's key of each source the group emits (its tabs and its bar), asked while the group reports its nodes:
@@ -2019,7 +2023,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let make = |at: usize, minimized: bool| {
             let panels = &panels;
             let words = &words;
-            let GroupParts { titles, hosted, states } = parts_of();
+            let GroupParts { titles, hosted, menu, states } = parts_of();
             let (place, menu_key, menu_rows_key, panel_key) = {
                 let host = panels.borrow();
                 let panel = &members[at];
@@ -2035,12 +2039,14 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .dock(self.dock)
                 .zones(scene.config.zone_rule())
                 .movable(scene.permissions(shown).movable)
-                .menu(move || panel_menu_rows(scene, &mut **panels.borrow_mut(), words, shown).0)
                 .panel_menu_shown(*hosted || scene.config.panel_menu_always)
                 .panel_menu_icon(scene.config.panel_menu_icon.clone())
                 .panel_menu_glyphs(scene.config.panel_menu_glyphs)
                 .tab_look(scene.config.tab_look)
                 .command_states(states.clone());
+            if *menu {
+                group = group.menu(move || panel_menu_rows(scene, &mut **panels.borrow_mut(), words, shown).0);
+            }
             if let Some(id) = look.id {
                 group = group.id(id);
             }
