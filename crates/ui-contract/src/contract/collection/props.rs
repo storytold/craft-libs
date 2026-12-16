@@ -329,6 +329,14 @@ pub struct CollectionProps {
     /// The most rows the collection shows: past them it is as tall as its first `max_rows` rows and scrolls them. It
     /// owns that scroll inside a scrolling body too, since its height is bounded and the wheel passes on at its ends.
     pub max_rows: Option<u16>,
+    /// How tall a row the collection does not have stands when `min_rows` or `max_rows` counts it; `None` counts it as
+    /// `row_height`. A grid's row, or a list's thumbnail row, is taller than its item row height, so a host that
+    /// reserves rows before its source has items names the style's row here. The value is a row's pitch: what its
+    /// top adds over the row above's top (a list row's height; a grid card plus the gap to the next row). The floor
+    /// stacks one pitch per missing row on the laid rows' measured height, which already carries the first row's
+    /// top inset and the gaps between laid rows — so an empty collection reserves N pitches and differs from N laid
+    /// rows by the one edge term, not by more per row.
+    pub missing_row_height: Option<f32>,
     /// How tall the rows are.
     pub row_height: RowHeight,
     /// A Cmd/Ctrl click on an item, on its own area or a part that picks it, is a command on the item, not a pick: the
@@ -483,6 +491,7 @@ impl CollectionProps {
             natural_height: false,
             min_rows: 0,
             max_rows: None,
+            missing_row_height: None,
             row_height: RowHeight::Control,
             command_click: false,
             notch: None,
@@ -798,6 +807,14 @@ impl CollectionProps {
     #[must_use]
     pub const fn max_rows(mut self, rows: u16) -> Self {
         self.max_rows = Some(rows);
+        self
+    }
+
+    /// Rows the collection does not have are `height` tall when `min_rows` or `max_rows` counts them (see
+    /// [`CollectionProps::missing_row_height`]).
+    #[must_use]
+    pub const fn missing_row_height(mut self, height: f32) -> Self {
+        self.missing_row_height = Some(height);
         self
     }
 

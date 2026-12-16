@@ -1341,3 +1341,42 @@ fn a_grid_group_the_source_may_not_rename_opens_no_field() {
     let fields = fixture.by_role(craft_ui::contract::Role::TEXT_INPUT).len();
     assert_eq!(fields, 0, "no rename field opens");
 }
+
+/// #8262: `min_rows` stands even when the library is empty, in the height the view's own style gives its rows: an
+/// empty browser reserves what one preset of the same style takes. A list's rows have no gaps, so its empty and
+/// one-preset floors are equal; a grid's missing rows stack row pitches on the laid row's measured bottom, so its
+/// empty floor differs from the one-preset floor by the one edge term (gap against inset), a few points against a
+/// whole row pitch, whatever the floor.
+#[trial]
+fn an_empty_browser_keeps_its_min_rows_height() {
+    fn height(view: PresetView, list_style: PresetListStyle, filled: bool, min_rows: u16) -> f32 {
+        let rows =
+            PresetSource::new(filled, PresetFns::new(|filled: &bool, _| if *filled { vec![PresetRow::item(ALPHA, "Alpha", 0)] } else { Vec::new() }));
+        let mut state = PresetState::<u32>::new();
+        let shown = Rc::new(Cell::new(0.0));
+        let recorded = Rc::clone(&shown);
+        let mut fixture = Fixture::new(move |ui| {
+            let out = PresetBrowser::new("Patterns", Bind::bound(&mut state), &rows)
+                .view_lock(view)
+                .list_style(list_style)
+                .min_rows(min_rows)
+                .room_height(600.0)
+                .empty("Nothing here".to_owned())
+                .show(ui);
+            recorded.set(out.response.rect.height());
+        });
+        fixture.room(vec2(480.0, 800.0)).settle();
+        shown.get()
+    }
+    for (view, style) in [(PresetView::List, PresetListStyle::ThumbnailRows(64)), (PresetView::Grid, PresetListStyle::Zoom)] {
+        let bare = height(view, style, false, 0);
+        let floored = height(view, style, false, 4);
+        let one = height(view, style, true, 4);
+        assert!(floored > bare, "{view:?}: min_rows stands with no rows ({bare} -> {floored})");
+        let tolerance = if view == PresetView::List { 0.5 } else { 8.0 };
+        assert!(
+            (floored - one).abs() < tolerance,
+            "{view:?}: an empty browser reserves the rows one preset of its style takes (empty {floored}, one preset {one})"
+        );
+    }
+}
