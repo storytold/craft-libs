@@ -4,6 +4,7 @@ pub(crate) mod combo_box;
 pub(crate) mod date;
 mod dress;
 pub(crate) mod face;
+pub(crate) mod hover_preview;
 pub(crate) mod icon_picker;
 mod rows;
 mod search;

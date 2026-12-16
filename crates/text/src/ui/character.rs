@@ -12,12 +12,11 @@ use craft_font_manager::axes::{AxesButton, AxisSliders};
 #[cfg(feature = "font-picker")]
 use craft_font_manager::picker::{FamilySet, FilterLayout, FontFilters, FontPickerSettings, FontScript, HostFontGroup};
 use std::ops::RangeInclusive;
-#[cfg(feature = "font-picker")]
 use std::sync::Arc;
 
 use crate::ui::length::DocUnit;
 use crate::ui::type_options::{TextAntiAlias, TypeOptionWords};
-use craft_behavior::{ColumnWidth, EditEvent, IconId, Preview};
+use craft_behavior::{ColumnWidth, EditEvent, IconId, Mixed, Preview};
 use craft_theme::{Rgba, Srgba};
 use craft_ui::choice::Swatch;
 use craft_ui::contract::Bind;
@@ -25,6 +24,7 @@ use craft_ui::contract::{Entry, FieldLayout, GlyphLabel, LabelKind, NoValue, Out
 use craft_ui::form::Field;
 use craft_ui::layout_components::{Grid, Stack};
 use craft_ui::patterns::form_dialogs::HostRequests;
+use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::text::{NamedOr, NumberField, NumberName, NumberPick, NumberValue as _};
 use egui::{AsIdSalt, IdSalt, Response, Ui};
@@ -46,8 +46,8 @@ pub use paragraph_dialog::{
     ParagraphPreview, ParagraphPreviewStyle, ParagraphTab, SpacingKind, SpecialIndent,
 };
 use rows::{
-    LengthRow, Lengths, PlainRow, Toggle, agree, family_field_keyed, font_height_entries, hidden_side, leading_menu, mark, mixed, number_change,
-    number_presets, plain, select_row, size_menu, string_entries, toggle_row,
+    LengthRow, Lengths, PlainRow, Toggle, agree, dressed_select_row, family_field_keyed, font_height_entries, hidden_side, leading_events,
+    leading_menu, mark, mixed, number_change, number_presets, plain, select_row, size_menu, string_entries, toggle_row,
 };
 pub use style_options::{
     STYLE_COLOR_KEY, StyleAttribute, StyleOptionValues, StyleOptionsChange, TextStyleOptions, TextStyleOptionsOutput, TextStyleOptionsWords,
@@ -217,6 +217,73 @@ pub const TRACKING_PRESETS: [&[f32]; 3] = [&[-100.0, -75.0, -50.0, -25.0, -10.0,
 /// The OpenType buttons' feature tags in Photoshop's order (PhotoCraft's `OPENTYPE_BUTTONS`);
 /// their names are the matching [`CharacterWords`] fields.
 pub const OPENTYPE_FEATURES: [&str; 8] = ["liga", "calt", "dlig", "swsh", "salt", "titl", "ordn", "frac"];
+
+/// An OpenType button the host adds after the [`OPENTYPE_FEATURES`] buttons
+/// ([`CharacterControls::opentype_rows`]), for a feature the fixed eight do not cover, such as the East Asian `palt`,
+/// `hkna` or `ital`. Like the eight, it is an icon-only toggle named `name`, and a press reports
+/// [`CharacterChange::OpenType`] with its tag. It is pressed while its tag is in [`CharacterValues::opentype`] unless
+/// the host gives its state with [`on`](Self::on); a [`disabled`](Self::disabled) button takes no input and its
+/// tooltip says why.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenTypeRow {
+    tag: &'static str,
+    name: Label,
+    icon: &'static str,
+    on: OpenTypeState,
+    disabled: Option<Label>,
+}
+
+/// Where an [`OpenTypeRow`]'s pressed state comes from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum OpenTypeState {
+    /// Pressed while the tag is in [`CharacterValues::opentype`].
+    FromValues,
+    /// The host's state; `None` shows the button mixed.
+    Given(Option<bool>),
+}
+
+impl OpenTypeRow {
+    /// The button for the feature `tag` (four letters, such as "hkna"), named `name` (its tooltip and accessible name)
+    /// with the theme's icon `icon`. An icon the theme has no glyph for paints nothing; the button still works.
+    pub fn new(tag: &'static str, name: impl Into<Label>, icon: &'static str) -> Self {
+        OpenTypeRow { tag, name: name.into(), icon, on: OpenTypeState::FromValues, disabled: None }
+    }
+
+    /// Shows the button pressed (`Some(true)`), unpressed (`Some(false)`) or mixed (`None`), whatever
+    /// [`CharacterValues::opentype`] holds: a feature the text always has shows pressed and [`disabled`](Self::disabled).
+    #[must_use]
+    pub fn on(mut self, on: Option<bool>) -> Self {
+        self.on = OpenTypeState::Given(on);
+        self
+    }
+
+    /// Disables the button for `reason`, which its tooltip shows: for example the font has no such feature, or the
+    /// feature applies to one language only. It keeps showing its state.
+    #[must_use]
+    pub fn disabled(mut self, reason: impl Into<Label>) -> Self {
+        self.disabled = Some(reason.into());
+        self
+    }
+
+    /// The feature's tag.
+    pub fn tag(&self) -> &'static str {
+        self.tag
+    }
+
+    /// The toggle the row shows for `values`.
+    fn toggle(&self, values: &CharacterValues) -> Toggle<CharacterChange> {
+        let tag = self.tag;
+        let on = match self.on {
+            OpenTypeState::FromValues => Some(values.opentype.contains(&tag)),
+            OpenTypeState::Given(on) => on,
+        };
+        let toggle = Toggle::new(&self.name, self.icon, on, Box::new(move |on| CharacterChange::OpenType { tag, on }));
+        match &self.disabled {
+            Some(reason) => toggle.disabled(reason),
+            None => toggle,
+        }
+    }
+}
 
 /// The key of the colour request the swatch makes.
 pub const COLOR_KEY: &str = "character.color";
@@ -665,7 +732,9 @@ pub struct CharacterValues {
     pub underline: Option<bool>,
     /// The strikethrough.
     pub strikethrough: Option<bool>,
-    /// The [`OPENTYPE_FEATURES`] that are on, by tag.
+    /// The OpenType features that are on, by tag: the [`OPENTYPE_FEATURES`] and the tags of the host's
+    /// [`CharacterControls::opentype_rows`], whose button is pressed while its tag is here unless the host gives
+    /// that row's state with [`OpenTypeRow::on`].
     pub opentype: Vec<&'static str>,
     /// The app's tag for the digits the text is drawn with (see [`CharacterControls::digits`]).
     pub digits: Option<String>,
@@ -850,6 +919,15 @@ pub struct CharacterControlsOutput {
     /// The style the preview shows while the lead is on a style row of an expanded family in the open font list; `None`
     /// for a family row.
     pub preview_style: Option<String>,
+    /// Hover preview from the size presets, in document points. Clear an end before applying any committed edit.
+    pub preview_size: Preview<f32>,
+    /// Hover preview from the separate Style dropdown. With hover previews enabled, Style edits report only the
+    /// accepted pick. The family picker's style remains in `preview_style`.
+    pub preview_face_style: Preview<String>,
+    /// The size field's response id, used by `FrameOutput::ended_previews` if it disappears with a preview active.
+    pub size_picker: Option<egui::Id>,
+    /// The separate Style dropdown's response id, used by `FrameOutput::ended_previews`.
+    pub style_picker: Option<egui::Id>,
     /// The family the pointer rested on in the open font list long enough for the app to load its preview.
     pub rested_family: Option<String>,
     /// The colour swatch was clicked: the app opens its colour picker for this request (key [`COLOR_KEY`]) and sets
@@ -886,9 +964,9 @@ impl Outcome for CharacterControlsOutput {
 ///   "↕T", "↔T", "Aª"); a drag on the mark scrubs the value. Size, leading, kerning and tracking have a preset menu in
 ///   the field (presets are shortcuts, not limits: any value in range can be typed). Ranges in points: size
 ///   0.1–1296, leading 0.1–5000, baseline shift −1296–1296; tracking and kerning −1000–10000; scales 0–1000 %. The
-///   leading menu starts with an Auto row ([`Leading::Auto`]); while leading is Auto the field shows the font size
-///   × 120 %. The kerning menu starts with Metrics and Optical; while either is the kerning the field shows its name,
-///   and the name typed sets it.
+///   leading menu starts with an Auto row ([`Leading::Auto`]); while leading is Auto the field reads "(Auto)", also over
+///   a mixed size, and an edit starts from the font size × 120 % (from "Auto" over a mixed size). The kerning menu
+///   starts with Metrics and Optical; while either is the kerning the field shows its name, and the name typed sets it.
 /// - Family: craft-font-manager's `FontPicker` with `font-picker` and `font_picker`, else a
 ///   `Select` of `families`.
 /// - Toggles are toggle buttons in one row, pressed while on; Tab reaches each.
@@ -919,6 +997,10 @@ pub struct CharacterControls<'a> {
     /// Shows the Language select over `(tag, name)` pairs (Photoshop's bottom row).
     #[prop]
     languages: Option<&'a [(String, String)]>,
+    /// The word the Language select shows, and reads as its value, while the selected text mixes languages; the
+    /// selects' "Mixed" without it.
+    #[prop(into)]
+    language_mixed_label: Option<Label>,
     /// The family field is craft-font-manager's font picker over `source`: the catalog, the app's stars, recents and
     /// filters, the preview text and the served families.
     #[cfg(feature = "font-picker")]
@@ -935,9 +1017,16 @@ pub struct CharacterControls<'a> {
     /// The row groups shown.
     #[prop]
     rows: CharacterRows,
+    /// Opt into reversible pointer hover previews from the size presets and separate Style dropdown.
+    #[prop]
+    preview_font_choices: bool,
     /// The methods the Anti-aliasing select offers (with `CharacterRows::ANTI_ALIAS`).
     #[prop]
     anti_alias_methods: &'a [TextAntiAlias],
+    /// The host's OpenType buttons, drawn in this order after the [`OPENTYPE_FEATURES`] buttons (with
+    /// [`CharacterRows::OPENTYPE`]). Default none: the eight alone.
+    #[prop]
+    opentype_rows: &'a [OpenTypeRow],
     /// The glyph the colour well shows in place of a colour, because the host's target has no colour to change, as
     /// [`TypeBar::color_placeholder`](crate::ui::type_bar::TypeBar) does for the bar's well: PhotoCraft names the suite's
     /// `question_mark` while a Type Mask is edited. Default `None`, which shows the colour. The placeholder well reports
@@ -961,6 +1050,7 @@ impl<'a> CharacterControls<'a> {
             superscript: false,
             digits: None,
             languages: None,
+            language_mixed_label: None,
             #[cfg(feature = "font-picker")]
             picker: None,
             #[cfg(feature = "font-picker")]
@@ -968,7 +1058,9 @@ impl<'a> CharacterControls<'a> {
             #[cfg(feature = "font-picker")]
             axes_layout: AxesLayout::default(),
             rows: CharacterRows::default(),
+            preview_font_choices: false,
             anti_alias_methods: &TextAntiAlias::BAR,
+            opentype_rows: &[],
             color_placeholder: None,
             edit_target: None,
         }
@@ -989,8 +1081,10 @@ impl<'a> CharacterControls<'a> {
     pub fn show(self, ui: &mut Ui) -> CharacterControlsOutput {
         let values = self.values;
         let (families, styles, languages) = (self.families, self.styles, self.languages);
+        let language_mixed_label = self.language_mixed_label;
         let unit = self.unit;
         let (rows, anti_alias_methods) = (self.rows, self.anti_alias_methods);
+        let opentype_rows = self.opentype_rows;
         let placeholder = self.color_placeholder;
         #[cfg(feature = "font-picker")]
         let axes_layout = self.axes_layout;
@@ -1035,6 +1129,9 @@ impl<'a> CharacterControls<'a> {
         let mut edits: Vec<EditEvent<CharacterChange>> = Vec::new();
         let mut preview_family = Preview::Unchanged;
         let mut preview_style = None;
+        let mut preview_size = Preview::Unchanged;
+        let mut preview_face_style = Preview::Unchanged;
+        let (mut size_picker, mut style_picker) = (None, None);
         let mut rested_family = None;
         let mut requests = HostRequests::new();
         let mut picker_id = None;
@@ -1056,15 +1153,32 @@ impl<'a> CharacterControls<'a> {
             rested_family = family.rested;
             picker_id = family.picker;
             edits.extend(family.edits);
-            edits.extend(select_row(
-                ui,
-                &words.style,
-                hidden_side(),
-                mixed(values.style.clone()),
-                &style_entries,
-                Some(Sizing::FillWidth),
-                CharacterChange::Style,
-            ));
+            let style = Field::new(words.style.clone()).side(hidden_side()).show(ui, |ui, _| {
+                let select = Select::new(words.style.clone(), Bind::given(mixed(values.style.clone())), &style_entries)
+                    .placeholder("—")
+                    .sizing(Sizing::FillWidth);
+                let select = if self.preview_font_choices { select.hover_preview(&mut preview_face_style) } else { select };
+                select.show(ui)
+            });
+            if let Some(out) = style.inner {
+                style_picker = Some(out.response.id);
+                if self.preview_font_choices {
+                    // The select keeps a local proposal as the keyboard moves its lead. Send the host a single edit
+                    // for the accepted choice, even if the select has been tracking the proposal over several passes.
+                    edits.extend(out.events.into_iter().filter_map(|event| {
+                        let accepted = match event {
+                            event @ EditEvent::Set { .. } => event,
+                            EditEvent::Commit { before, after, .. } => {
+                                EditEvent::set(before, after, Arc::from(env.view().resolve(&words.style).as_str()), None)
+                            }
+                            _ => return None,
+                        };
+                        Some(accepted.map(CharacterChange::Style))
+                    }));
+                } else {
+                    edits.extend(out.events.map(CharacterChange::Style));
+                }
+            }
             #[cfg(feature = "font-picker")]
             if let Some(axes) = axes {
                 let held = values.axes.clone().unwrap_or_default();
@@ -1125,8 +1239,15 @@ impl<'a> CharacterControls<'a> {
                             presets: &size_presets,
                             disabled: None,
                         };
-                        let (event, _) = lengths.row_keyed(ui, size, Some(keys::SIZE));
-                        edits.extend(number_change(event, CharacterChange::Size));
+                        if let Some(out) = lengths.row_output(ui, size, Some(keys::SIZE), None, self.preview_font_choices, None) {
+                            size_picker = Some(out.edit.response.id);
+                            preview_size = match out.preset_preview {
+                                Preview::Shows(NumberPick::Number(points)) => Preview::Shows(points as f32),
+                                Preview::Ended => Preview::Ended,
+                                _ => Preview::Unchanged,
+                            };
+                            edits.extend(number_change(out.edit.events, CharacterChange::Size));
+                        }
                     }
                     Cell::Leading => {
                         let side = mark(GlyphLabel::text("A↕"), Some(words.leading_hint.clone()), FieldLayout::Inside);
@@ -1135,7 +1256,16 @@ impl<'a> CharacterControls<'a> {
                             Some(Leading::Auto) => values.size.map(|size| size * AUTO_LEADING),
                             None => None,
                         };
-                        let value = mixed(points.map(|points| NamedOr::<AutoLeading>::Number(f64::from(points))));
+                        // Auto over a mixed size has no one number to work out: the field holds the Auto name (the leading is
+                        // not mixed).
+                        let value = if values.leading == Some(Leading::Auto) && values.size.is_none() {
+                            Mixed::Same(NamedOr::Named(AutoLeading))
+                        } else {
+                            mixed(points.map(|points| NamedOr::<AutoLeading>::Number(f64::from(points))))
+                        };
+                        // Auto leading reads "(Auto)" at rest, over one size or several; focus still starts an edit from the
+                        // worked-out number, or from the name over a mixed size.
+                        let auto_word = (values.leading == Some(Leading::Auto)).then(|| words.auto.clone());
                         let label = words.leading.clone();
                         let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
                             let field = NumberField::named(label.clone(), Bind::given(value))
@@ -1146,6 +1276,10 @@ impl<'a> CharacterControls<'a> {
                                 .mixed_word(true)
                                 .sizing(Sizing::FillWidth)
                                 .doc_key(keys::LEADING);
+                            let field = match auto_word.clone() {
+                                Some(word) => field.derived(true).derived_word(word),
+                                None => field,
+                            };
                             match leading_lengths.target {
                                 Some(target) => field.edit_target(target),
                                 None => field,
@@ -1155,9 +1289,8 @@ impl<'a> CharacterControls<'a> {
                             .events
                         });
                         let events = field.inner.unwrap_or_default();
-                        edits.extend(events.map(|value: NamedOr<AutoLeading>| {
-                            let leading = value.number().map_or(Leading::Auto, |points| Leading::Fixed(points as f32));
-                            CharacterChange::Leading(leading)
+                        edits.extend(leading_events(ui, events, values.leading, |value: NamedOr<AutoLeading>| {
+                            Some(value.number().map_or(Leading::Auto, |points| Leading::Fixed(points as f32)))
                         }));
                     }
                     Cell::FontHeight => {
@@ -1319,6 +1452,7 @@ impl<'a> CharacterControls<'a> {
                     .map(|((&tag, icon), name)| {
                         Toggle::new(name, icon, Some(values.opentype.contains(&tag)), Box::new(move |on| CharacterChange::OpenType { tag, on }))
                     })
+                    .chain(opentype_rows.iter().map(|row| row.toggle(values)))
                     .collect();
                 edits.extend(toggle_row(ui, None, &features));
             }
@@ -1335,18 +1469,36 @@ impl<'a> CharacterControls<'a> {
                 ));
             }
             if let Some(entries) = &language_entries {
-                edits.extend(select_row(
+                edits.extend(dressed_select_row(
                     ui,
                     &words.language,
                     hidden_side(),
                     mixed(values.language.clone()),
                     entries,
-                    Some(Sizing::FillWidth),
                     CharacterChange::Language,
+                    |select| {
+                        let select = select.sizing(Sizing::FillWidth);
+                        match &language_mixed_label {
+                            Some(label) => select.mixed_label(label.clone()),
+                            None => select,
+                        }
+                    },
                 ));
             }
         });
-        CharacterControlsOutput { response: shown.output, edits, preview_family, preview_style, rested_family, requests, picker: picker_id }
+        CharacterControlsOutput {
+            response: shown.output,
+            edits,
+            preview_family,
+            preview_style,
+            preview_size,
+            preview_face_style,
+            size_picker,
+            style_picker,
+            rested_family,
+            requests,
+            picker: picker_id,
+        }
     }
 }
 

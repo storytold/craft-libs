@@ -161,6 +161,21 @@ for that historical/proposed work. Production Hungarian data comes separately
 from the pinned hu Language pack in craft-i18n, with that pack's own source and
 licence notices.
 
+## Test program and oracle helpers
+
+The `craft-testkit` oracle lookup and probe adapt source from FilmCraft's
+`crates/testkit/src/oracle.rs` and `crates/testkit/src/lib.rs` at
+`e4ab3c6a99c355290ad536d012421e06ed33e11b`, PdfCraft's
+`crates/oracle/src/lib.rs` at `eead45410575e6bc69e887d744387af6a1555f35`,
+and this repository's PDF and media test helpers at
+`75a654f4f83d0aa0a825c767fc498d43dde1b840`.
+
+The binary lookup and its integration tests draw on source from SoundCraft,
+VectorCraft, TextureCraft and FilmCraft. The [Testkit origin tables](crates/testkit/README.md#origin)
+identify the source files, immutable revisions and which behavior or tests came
+from each. The source workspaces declare MIT OR Apache-2.0. Testkit locates
+external oracle executables at runtime.
+
 ## Binary Apple property lists
 
 `crates/plist` is extracted from `storytold/craft-anything` (`crates/formats/src/plist.rs` and checked byte reads), at source main `88d1d9cac852aec1c7fd97886db451e005e49d2a`. MIT OR Apache-2.0; source license texts are retained in the crate. Primary import Git authors preserve Brandon Thomas, BFlat, RRFZ and Afloat. Regression imports preserve BFlat. XML, JSON projection, calendar formatting and app policy were not imported into the public API.

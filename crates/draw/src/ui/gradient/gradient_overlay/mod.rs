@@ -4,7 +4,7 @@
 
 mod keys;
 mod parts;
-mod pointer;
+pub(crate) mod pointer;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
@@ -95,7 +95,8 @@ const TEAR_OFF: f32 = 36.0;
 ///   shows its opacity over a backing. Nothing mirrors in a right-to-left interface.
 /// - Pointer: the end, start, nearest stop, nearest midpoint and the line are parts in that priority. A drag begins past
 ///   the click slop. An end follows the pointer (Shift: 45 degree steps about the other end), the line moves both ends, a stop moves to the location under the pointer and is torn off, removed when
-///   the drag ends there, more than the style's tear-off distance from the line while its row is above `rules.min`, a
+///   the drag ends there, past the style's tear-off distance from the line, or at or past a finite positive
+///   [`tear_off_distance`](Self::tear_off_distance) when one is set, while its row is above `rules.min`, a
 ///   midpoint moves within its segment. Alt drags a copy of a stop with [`alt_copies`](Self::alt_copies). Every update is
 ///   the whole edit of the gradient at the press. Ends and the line snap through the canvas's `Snap`.
 /// - A press on a stop or midpoint selects it and the selection follows a dragged stop. A click on the line adds a colour
@@ -139,6 +140,12 @@ pub struct GradientOverlay<'a> {
     /// picked midpoint; off, the arrows move the picked part.
     #[prop(flag)]
     arrows_turn: bool,
+    /// The distance from the line, in screen points, at which a dragged stop tears off, in place of the style's
+    /// tear-off distance. A finite positive override includes its boundary: a stop exactly that far from the line tears
+    /// off. Without an override, or with an invalid one (zero, negative, NaN or infinite), the style's default applies
+    /// with its own boundary, which it excludes; an invalid override never disables tear-off.
+    #[prop(quantity = "the pointer travel threshold in screen points")]
+    tear_off_distance: Option<f32>,
     /// Decimals of a stop's location in its accessible value.
     #[prop(quantity = "decimals")]
     location_decimals: u8,
@@ -178,6 +185,7 @@ impl<'a> GradientOverlay<'a> {
             style: GradientStyle::Linear,
             alt_copies: false,
             arrows_turn: false,
+            tear_off_distance: None,
             location_decimals: 0,
             shared_selection: None,
             value_text: None,

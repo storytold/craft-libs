@@ -779,18 +779,27 @@ impl Units {
         per.filter(|per| per.is_finite() && *per > 0.0)
     }
 
-    /// How many `lengths.shown` make one `lengths.stored`; `None` when either is not a pixel or length unit or the
-    /// resolution is not a positive number.
+    /// A length conversion ratio that can be used in multiplication and division.
+    fn length_ratio(shown: f64, stored: f64) -> Option<f64> {
+        let ratio = shown / stored;
+        (ratio.is_finite() && ratio > 0.0).then_some(ratio)
+    }
+
+    /// How many `lengths.shown` make one `lengths.stored`. Both must be pixel or length units with a positive, finite
+    /// conversion ratio.
     pub fn length_scale(&self, lengths: LengthUnits) -> Option<f64> {
-        Some(self.length_per_inch(lengths.shown, lengths.pixels_per_inch)? / self.length_per_inch(lengths.stored, lengths.pixels_per_inch)?)
+        Self::length_ratio(
+            self.length_per_inch(lengths.shown, lengths.pixels_per_inch)?,
+            self.length_per_inch(lengths.stored, lengths.pixels_per_inch)?,
+        )
     }
 
     /// A reader for lengths shown in `lengths.shown`: the spellings of every length unit and of pixels convert to it,
     /// and a bare number is in it, or in `lengths.bare` when set. Plain numbers when `lengths` is not a pixel or length
-    /// pair.
+    /// pair. Only units with a positive, finite conversion ratio are read.
     pub fn length_reader(&self, lengths: LengthUnits) -> Reader {
         let Some(shown) = self.length_per_inch(lengths.shown, lengths.pixels_per_inch) else { return self.reader(None) };
-        let factor = |other: UnitKind| Some(shown / self.length_per_inch(other, lengths.pixels_per_inch)?);
+        let factor = |other: UnitKind| Self::length_ratio(shown, self.length_per_inch(other, lengths.pixels_per_inch)?);
         let reader = self.reader_over(Some(lengths.shown), factor);
         match lengths.bare.and_then(factor) {
             Some(bare) => reader.bare(bare),
