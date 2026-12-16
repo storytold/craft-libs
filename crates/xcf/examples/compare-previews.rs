@@ -1,19 +1,26 @@
-//! Pixel comparison for the three pinned corpus pairs in tile-decoding.md.
+//! Pixel comparison for the corpus and generated zlib pairs in tile-decoding.md.
 //! Run only on those verified inputs. No external fixture is part of the crate.
 use std::{fs, path::PathBuf};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dir = PathBuf::from(std::env::args_os().nth(1).ok_or("expected corpus gimp directory")?);
-    for (name, version, hidden) in [
+    let generated = std::env::args_os().nth(2).map(PathBuf::from);
+    let cases = [
         ("historical-2-10-32-legacy-text-path", 0, None),
         ("text-named-markup-colors", 19, None),
         ("paths-fractional-open-closed", 11, Some((0, [238, 15, 48, 0]))),
-    ] {
+    ];
+    let inputs = cases.into_iter().map(|(name, version, hidden)| (dir.as_path(), name, version, hidden, craft_xcf::Compression::Rle));
+    let zlib = generated.as_deref().map(|root| (root, "saved", 8, None, craft_xcf::Compression::Zlib));
+    for (dir, name, version, hidden, compression) in inputs.chain(zlib) {
         let bytes = fs::read(dir.join(format!("{name}.xcf")))?;
         let xcf = craft_xcf::Xcf::parse(&bytes)?;
         let image = xcf.image();
-        if image.version != version || image.compression != craft_xcf::Compression::Rle {
+        if image.version != version || image.compression != compression {
             return Err(format!("{name}: unexpected XCF version or compression").into());
+        }
+        if compression == craft_xcf::Compression::Zlib && (image.width, image.height) != (131, 67) {
+            return Err("expected the six-tile zlib canvas".into());
         }
         let [layer] = image.layers.as_slice() else { return Err("expected a single layer".into()) };
         if !layer.visible || layer.opacity != 1.0 || layer.has_mask() {
