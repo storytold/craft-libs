@@ -444,6 +444,25 @@ fn a_named_instance_selects_a_unique_file_after_existing_matches() {
 }
 
 #[test]
+fn find_face_uses_source_order_for_named_instances_and_postscript_styles() {
+    let mut raw = host_index();
+    raw["version"] = json!("1.2");
+    raw["families"][1]["files"][0]["instances"] = json!([{"name": "Display", "coordinates": {"wght": 500}}]);
+    let named = Index::from_host_bytes(raw.to_string().as_bytes(), "named").unwrap();
+
+    let mut raw = host_index();
+    raw["families"][1]["files"][0]["postscript"] = json!(["TestVar-Display", "TestVar-Text"]);
+    let postscript = Index::from_host_bytes(raw.to_string().as_bytes(), "ps").unwrap();
+
+    let index = Index::merge([named.clone(), postscript.clone()]);
+    assert_eq!(index.find_face("Test Var", "Display").unwrap().family.source, "host:named");
+    assert_eq!(index.find_face("Test Var", "Text").unwrap().family.source, "host:ps");
+
+    let reversed = Index::merge([postscript, named]);
+    assert_eq!(reversed.find_face("Test Var", "Display").unwrap().family.source, "host:ps");
+}
+
+#[test]
 fn a_symbol_only_instance_matches_only_its_exact_name() {
     let mut raw = host_index();
     raw["version"] = json!("1.2");

@@ -84,6 +84,8 @@ Reading checks every entry: the version (a major version other than 1 is refused
 
 If these style checks find no file, `Family::face` also checks the named instances in a 1.2 index. For example, `Condensed Bold Italic` can identify a file even when its PostScript names omit that style. The instance name must match exactly, including case and spacing, in just one file of the family.
 
+Weight and PostScript suffix matches keep their priority **within each source**. `Index::find_face` tries all checks in one source before moving to the next. For example, suppose the first source lists a named instance `Display` and the second lists the PostScript name `TestVar-Display`. A call to `find_face("Test Var", "Display")` now picks the first source. Previously it matched the suffix in the second source.
+
 A family without the style asked for is `Unavailable::NoStyle`: the store never offers a nearer weight or a similar family. Substitution stays a separate choice in each app.
 
 ## Installing

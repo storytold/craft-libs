@@ -713,7 +713,8 @@ impl Index {
     }
 
     /// The exact face for a family and style ([`Family::face`]), from the first source whose
-    /// family of that name has the style.
+    /// family of that name has the style. A named instance in an earlier source wins over
+    /// a weight or PostScript suffix match in a later source.
     pub fn find_face(&self, family: &str, style: &str) -> Result<Face<'_>, Unavailable> {
         let mut first_error = None;
         for fam in self.families_named(family) {
