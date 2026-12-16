@@ -470,3 +470,40 @@ fn a_kept_sequence_with_a_time_node_id_that_is_not_a_number_is_left_out() {
     ctn.dedup();
     assert_eq!(ctn.len(), n, "time-node ids are unique: {xml}");
 }
+
+/// Sequences left out because the build entry they share no longer fits do not take a later
+/// sequence with them: one whose own entry still fits is kept, with that entry.
+#[test]
+fn a_sequence_after_those_left_out_for_a_shared_build_entry_is_still_kept() {
+    let mut p = bookmark_deck();
+    let ids: Vec<_> = p.slides[0].shapes.iter().map(|s| s.id).collect();
+    Arc::make_mut(&mut p.slides[0]).animations.push(Animation {
+        shape: ids[1],
+        trigger: Some(ids[2]),
+        effect: "appear".into(),
+        text_build: TextBuild::AsOne,
+        ..Default::default()
+    });
+    let copies = 100;
+    let q = reread_with_slide(&p, |xml| {
+        let (content, other) = (file_id(&xml, "Content"), file_id(&xml, "Other button"));
+        let xml = bookmarked(xml);
+        // The sequence that shows Content, many times over, all sharing its large build entry.
+        let on_other = format!(r#"<p:spTgt spid="{other}"/>"#);
+        let from =
+            xml.match_indices("<p:seq ").map(|(i, _)| i).find(|&i| !xml[i..i + xml[i..].find("</p:seq>").unwrap()].contains(&on_other)).unwrap();
+        let to = from + xml[from..].find("</p:seq>").unwrap() + "</p:seq>".len();
+        let xml = format!("{}{}{}", &xml[..from], xml[from..to].repeat(copies), &xml[from..]);
+        let entry = format!(r#"<p:bldP spid="{content}" "#);
+        let out = xml.replacen(&entry, &format!(r#"<p:bldP name="{}" spid="{content}" "#, "x".repeat(200_000)), 1);
+        assert_ne!(out, xml, "the shared build entry was made large");
+        out
+    });
+    let kept = &q.slides[0].kept_sequences;
+    let (large, small): (Vec<_>, Vec<_>) = kept.iter().partition(|k| k.builds.iter().any(|b| b.len() > 100_000));
+    assert!(!large.is_empty() && large.len() <= copies, "{} of the {} sharing the large entry are kept", large.len(), copies + 1);
+    assert_eq!(small.len(), 1, "the sequence with a small entry of its own is kept");
+    assert_eq!(small[0].builds.len(), 1, "with that entry: {:?}", small[0].builds);
+    let held: usize = kept.iter().flat_map(|k| &k.builds).map(String::len).sum();
+    assert!(held <= craft_pptx::MAX_KEPT_BUILD_BYTES, "{held} bytes of build entries kept");
+}

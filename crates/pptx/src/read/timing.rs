@@ -97,6 +97,60 @@ fn build_groups(seq: &El) -> std::collections::HashSet<(u32, u32)> {
     out
 }
 
+/// A `p:bldLst` entry as kept sequences carry it.
+enum KeptBuild {
+    /// Not looked at yet.
+    Unread,
+    /// With model shape ids, as written into every sequence that has it.
+    Xml(String),
+    /// Left out with the sequence it was read for: only its size is remembered, so a sequence
+    /// it cannot fit in is left out without the entry being read again.
+    Sized(usize),
+    /// Names a shape the slide does not have: no sequence carries it.
+    NoShape,
+}
+
+/// The slide's `p:bldLst` entries, each read once however many kept sequences share it.
+struct KeptBuilds<'a> {
+    entries: Vec<(&'a El, KeptBuild, Option<bool>)>,
+    /// The entries of each shape and group (`grpId`), by position.
+    by_group: std::collections::HashMap<(u32, u32), Vec<usize>>,
+}
+
+impl<'a> KeptBuilds<'a> {
+    fn new(timing: &'a El) -> Self {
+        let entries: Vec<_> = timing.child(Local("bldLst")).into_iter().flat_map(|b| b.elements()).map(|b| (b, KeptBuild::Unread, None)).collect();
+        let mut by_group: std::collections::HashMap<_, Vec<usize>> = Default::default();
+        for (i, (b, ..)) in entries.iter().enumerate() {
+            if let Some(pair) = b.attr_u32("spid").zip(b.attr_u32("grpId")) {
+                by_group.entry(pair).or_default().push(i);
+            }
+        }
+        KeptBuilds { entries, by_group }
+    }
+
+    /// The entries of a sequence's effects, in file order: the same shape and group as one of them.
+    fn of(&self, seq: &El) -> Vec<usize> {
+        let mut of: Vec<usize> = build_groups(seq).iter().filter_map(|g| self.by_group.get(g)).flatten().copied().collect();
+        of.sort_unstable();
+        of
+    }
+
+    fn has_rel_refs(&mut self, i: usize) -> bool {
+        let (el, _, rel) = &mut self.entries[i];
+        *rel.get_or_insert_with(|| has_rel_refs(el))
+    }
+
+    /// The size of entry `i` as far as it is known.
+    fn known_len(&self, i: usize) -> usize {
+        match &self.entries[i].1 {
+            KeptBuild::Xml(xml) => xml.len(),
+            KeptBuild::Sized(len) => *len,
+            KeptBuild::Unread | KeptBuild::NoShape => 0,
+        }
+    }
+}
+
 /// The slide's interactive sequences that start at something other than a click, such as a media
 /// bookmark (`onMediaBookmark`). The model has no trigger for them, so each is kept verbatim with
 /// its `p:bldLst` entries and its shape ids turned into model ids, for the writer to put back.
@@ -104,7 +158,12 @@ fn build_groups(seq: &El) -> std::collections::HashSet<(u32, u32)> {
 /// longer fit [`super::MAX_KEPT_BUILD_BYTES`] or that comes after [`MAX_KEPT_SEQUENCES`] kept ones.
 pub fn kept_sequences(imp: &mut Imp, part: &Part, ctx: &IdCtx, timing: &El) -> Vec<KeptSequence> {
     let mut out = vec![];
-    for seq in kept_candidates(timing) {
+    let candidates = kept_candidates(timing);
+    if candidates.is_empty() {
+        return out;
+    }
+    let mut builds = KeptBuilds::new(timing);
+    for seq in candidates {
         if out.len() >= MAX_KEPT_SEQUENCES {
             imp.warn(format!("animation sequences were left out: a slide keeps at most {MAX_KEPT_SEQUENCES} that do not start on a click"));
             break;
@@ -115,42 +174,55 @@ pub fn kept_sequences(imp: &mut Imp, part: &Part, ctx: &IdCtx, timing: &El) -> V
             log::warn!("pptx: an animation sequence naming a missing shape was left out");
             continue;
         }
-        // The build entries of its effects: the same shape and group (`grpId`) as one of them.
-        let groups = build_groups(seq);
-        let builds: Vec<&El> = timing
-            .child(Local("bldLst"))
-            .into_iter()
-            .flat_map(|b| b.elements())
-            .filter(|b| b.attr_u32("spid").zip(b.attr_u32("grpId")).is_some_and(|pair| groups.contains(&pair)))
-            .collect();
+        let of = builds.of(seq);
         // Written back verbatim, it cannot carry a relationship id (a sound's `r:embed`): the
         // slide's relationships are rebuilt on save and would not hold it.
-        if has_rel_refs(seq) || builds.iter().any(|b| has_rel_refs(b)) {
+        if has_rel_refs(seq) || of.iter().any(|&i| builds.has_rel_refs(i)) {
             log::warn!("pptx: an animation sequence with a sound or other linked part was left out");
             continue;
         }
+        // Sequences that share an entry each carry a copy of it, so the copies are budgeted.
+        let held = imp.kept_build_bytes;
+        let fits = |bytes: usize| held.checked_add(bytes).filter(|t| *t <= super::MAX_KEPT_BUILD_BYTES);
         // Keeping a fragment spends the part's namespace budget; a sequence that is then left out
         // gives back what its build entries spent, so later sequences still get their declarations.
         let ns_budget = part.ns_budget.get();
-        let builds: Vec<String> = builds
-            .into_iter()
-            .filter_map(|b| {
-                let mut b = b.clone();
-                map_attr(&mut b, None, "spid", &mut to_model).then(|| part.keep_inner(&b))
-            })
-            .collect();
-        // Sequences that share an entry each carry a copy of it, so the copies are budgeted.
-        let bytes: usize = builds.iter().map(String::len).sum();
-        let Some(total) = imp.kept_build_bytes.checked_add(bytes).filter(|t| *t <= super::MAX_KEPT_BUILD_BYTES) else {
+        // An entry is read once and shared; one already known not to fit is not read again, so a
+        // large entry that many sequences name costs its size once, not once for each of them.
+        let mut read = vec![];
+        if fits(of.iter().map(|&i| builds.known_len(i)).sum()).is_some() {
+            for &i in &of {
+                let (b, kept, _) = &mut builds.entries[i];
+                if matches!(kept, KeptBuild::Unread | KeptBuild::Sized(_)) {
+                    let mut b = b.clone();
+                    *kept = if map_attr(&mut b, None, "spid", &mut to_model) { KeptBuild::Xml(part.keep_inner(&b)) } else { KeptBuild::NoShape };
+                    read.push(i);
+                }
+            }
+        }
+        let Some(total) = fits(of.iter().map(|&i| builds.known_len(i)).sum()) else {
             if !imp.kept_builds_capped {
                 imp.kept_builds_capped = true;
                 imp.warn("animation sequences were left out: their build entries are too large to keep".into());
+            }
+            for i in read {
+                let len = builds.known_len(i);
+                if let KeptBuild::Xml(_) = builds.entries[i].1 {
+                    builds.entries[i].1 = KeptBuild::Sized(len);
+                }
             }
             part.ns_budget.set(ns_budget);
             continue;
         };
         imp.kept_build_bytes = total;
-        out.push(KeptSequence { xml: part.keep_inner(&el), builds });
+        let carried = of
+            .iter()
+            .filter_map(|&i| match &builds.entries[i].1 {
+                KeptBuild::Xml(xml) => Some(xml.clone()),
+                _ => None,
+            })
+            .collect();
+        out.push(KeptSequence { xml: part.keep_inner(&el), builds: carried });
     }
     out
 }
