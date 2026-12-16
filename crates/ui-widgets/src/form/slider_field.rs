@@ -10,6 +10,7 @@ use crate::contract::{
 use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind};
 use crate::runtime::keys::{ScalarKeyPolicy, ScalarRow, register_scalar};
 use crate::style::{ComponentStyle, StyleCx};
+use crate::text::number::OffsetPrecision;
 use crate::text::{NumberField, RangeAlert, UnitPlacement};
 use crate::value_drag::{Slider, SliderScale, SliderThumb, TrackFace, TrackPress};
 use craft_behavior::{Flow, Metrics, Mixed, NumberCodec, Proposal, Sense, decimals_for_step};
@@ -112,10 +113,13 @@ pub struct SliderField<'a> {
     /// The change of one arrow press, wheel notch or label scrub point, and by default the grid typed values snap to.
     #[prop(quantity = "step")]
     step: Option<f64>,
-    /// The decimal places retained and shown for typed values (at most 12), independently of the step; typing no longer snaps to it.
+    /// The decimal places retained for typed values, independently of the step, and shown up to 12 of them; typing no
+    /// longer snaps to the step.
     /// The slider's accessible value text shows them too, where the field's own look does.
     #[prop]
     typed_decimals: Option<usize>,
+    /// The precision used for the number field's wheel offsets and scrubs.
+    offset_precision: OffsetPrecision,
     /// Typed numbers stay in the number field until it commits ([`NumberField::commit_typed`]), as they do while they
     /// snap to the step. Off by default: a number with `typed_decimals` applies as it is typed.
     #[prop]
@@ -289,6 +293,7 @@ impl<'a> SliderField<'a> {
             truncate_display: None,
             step: None,
             typed_decimals: None,
+            offset_precision: OffsetPrecision::Shown,
             commit_typed: false,
             whole_steps: false,
             round_trip_f32: false,
@@ -351,6 +356,14 @@ impl<'a> SliderField<'a> {
         self
     }
 
+    /// Apply wheel offsets and scrubs at the given stored decimal precision, or keep the full stored
+    /// precision when `decimals` is `None`. Clamped offsets keep exact range endpoints.
+    #[must_use]
+    pub fn stored_offsets(mut self, decimals: Option<usize>) -> Self {
+        self.offset_precision = OffsetPrecision::Stored(decimals);
+        self
+    }
+
     /// What the children are built from, apart from the binding and the track face.
     fn look(&self) -> Look {
         Look {
@@ -363,6 +376,7 @@ impl<'a> SliderField<'a> {
             truncate_display: self.truncate_display,
             step: self.step,
             typed_decimals: self.typed_decimals,
+            offset_precision: self.offset_precision,
             commit_typed: self.commit_typed,
             whole_steps: self.whole_steps,
             round_trip_f32: self.round_trip_f32,
@@ -414,6 +428,7 @@ struct Look {
     truncate_display: Option<usize>,
     step: Option<f64>,
     typed_decimals: Option<usize>,
+    offset_precision: OffsetPrecision,
     commit_typed: bool,
     whole_steps: bool,
     round_trip_f32: bool,
@@ -556,8 +571,8 @@ impl Look {
         let typed_range = self.typed_range.clone().or_else(|| self.numeric_range.clone()).unwrap_or_else(|| self.range.clone());
         if let Some(lengths) = self.lengths {
             // The decimals below are in the stored unit; a length field keeps the shown unit's own. A set step is in the
-            // stored unit, so the field steps by it in the shown unit and snaps typed values to it; without one the field
-            // keeps the shown unit's own step. The key policy's amount is in the stored unit too, and the field's
+            // stored unit, so the field steps by it in the shown unit. Typing snaps to the step unless
+            // `typed_decimals` is set. The key policy's amount is in the stored unit too, and the field's
             // accessibility step is in the shown one; a pair with no scale shows the stored value, as the field does.
             let access_step = self.key_policy.and_then(ScalarKeyPolicy::amount).unwrap_or(0.0) * length_scale.unwrap_or(1.0);
             let field = NumberField::length(name.clone(), bind, lengths)
@@ -566,9 +581,9 @@ impl Look {
                 .scrub_by_label()
                 .pointer_modifiers(self.pointer_modifiers)
                 .scalar_access_step(access_step);
-            let field = match (self.set_step(), length_scale) {
-                (Some(step), Some(scale)) => field.step(step * scale).snap_typed(self.typed_decimals.is_none()),
-                _ => field,
+            let field = match self.set_step() {
+                Some(step) => field.step(step * length_scale.unwrap_or(1.0)).snap_typed(self.typed_decimals.is_none()),
+                None => field,
             };
             return self.finish_field(field);
         }
@@ -580,7 +595,7 @@ impl Look {
             .round_trip_f32(self.round_trip_f32)
             .step(step)
             .snap_typed(typed_decimals.is_none() && self.set_step().is_some())
-            .commit_decimals(typed_decimals.unwrap_or_else(|| decimals_for_step(step)))
+            .commit_decimals(self.typed_decimals.unwrap_or_else(|| decimals_for_step(step)))
             .scrub_by_label()
             .pointer_modifiers(self.pointer_modifiers)
             .scalar_access_step(self.key_policy.and_then(ScalarKeyPolicy::amount).unwrap_or(0.0));
@@ -622,6 +637,7 @@ impl Look {
         };
         let field = if let Some(places) = self.truncate_display { field.truncate_display(places) } else { field };
         let field = field.commit_typed(self.commit_typed);
+        let field = if let OffsetPrecision::Stored(places) = self.offset_precision { field.stored_offsets(places) } else { field };
         let field = if self.whole_steps { field.whole_steps() } else { field };
         let field = if self.select_on_focus { field.select_on_focus() } else { field };
         let field = if self.explicit_plus { field.explicit_plus() } else { field };

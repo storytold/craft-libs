@@ -90,6 +90,40 @@ impl Rule {
         value.clamp(self.low, self.high)
     }
 
+    /// Convert a landing in shown units, keeping the original stored bound when the landing reaches an endpoint.
+    pub(super) fn store_shown(&self, shown: f64, scale: f64) -> f64 {
+        if shown <= self.low * scale {
+            return self.low;
+        }
+        if shown >= self.high * scale {
+            return self.high;
+        }
+        shown / scale
+    }
+
+    /// Convert an offset to stored units, keeping exact endpoints and rounding interior values to the requested decimals.
+    pub(super) fn store_offset(&self, shown: f64, scale: f64, places: Option<usize>) -> f64 {
+        self.store_offset_from(shown, scale, places, None)
+    }
+
+    /// [`store_offset`](Self::store_offset), with interior values cut toward `start` at the requested decimals instead
+    /// of rounded when `start` is given.
+    pub(super) fn store_offset_from(&self, shown: f64, scale: f64, places: Option<usize>, start: Option<f64>) -> f64 {
+        let stored = self.store_shown(shown, scale);
+        if stored == self.low || stored == self.high {
+            return stored;
+        }
+        let value = match (start, places) {
+            (Some(start), Some(places)) => {
+                let cut = truncate_toward(self.store_shown(start, scale), stored, places);
+                if cut.is_finite() { cut } else { stored }
+            }
+            (None, places) => round_stored(stored, places),
+            _ => stored,
+        };
+        self.settle(value)
+    }
+
     /// The visible/interaction origin may be bounded while the binding and edit history retain the stored value.
     pub(super) fn displayed(&self, value: f64, clamp: bool) -> f64 {
         // Non-finite origins show no number; do not expose a finite range endpoint in their place.
@@ -194,8 +228,21 @@ pub(super) fn in_f32_range(value: f64, range: Option<&RangeInclusive<f64>>) -> O
 
 /// `value` rounded to `decimals` decimal places.
 pub(super) fn round_to(value: f64, decimals: usize) -> f64 {
-    let scale = 10f64.powi(i32::try_from(decimals).unwrap_or(0));
-    (value * scale).round() / scale
+    let Ok(decimals) = i32::try_from(decimals) else { return value };
+    let scale = 10f64.powi(decimals);
+    let scaled = value * scale;
+    if !scale.is_finite() || scale == 0.0 || !scaled.is_finite() {
+        return value;
+    }
+    scaled.round() / scale
+}
+
+/// Round at the configured storage precision when that rounding can be represented.
+pub(super) fn round_stored(value: f64, places: Option<usize>) -> f64 {
+    let Some(places) = places.and_then(|places| i32::try_from(places).ok()) else { return value };
+    let scale = 10f64.powi(places);
+    let rounded = (value * scale).round() / scale;
+    if rounded.is_finite() { rounded } else { value }
 }
 
 /// `value` cut toward zero to `decimals` decimal places. A value already at that precision stays: 1.15 scaled by 100 is
@@ -260,6 +307,8 @@ pub(super) struct Ruled<V> {
     pub(super) round_trip_f32: bool,
     /// The original stored-unit range, before the display rule limits its samples to finite f32.
     pub(super) stored_range: Option<RangeInclusive<f64>>,
+    /// An unsnapped typed number at or past a range end keeps that exact end ([`super::NumberField::stored_offsets`]).
+    pub(super) exact_ends: bool,
     /// A typed number is cut toward zero to `decimals` instead of rounded.
     pub(super) truncate: bool,
     pub(super) decimals: Option<usize>,
@@ -297,6 +346,7 @@ impl<V> Clone for Ruled<V> {
             stepped: self.stepped.clone(),
             round_trip_f32: self.round_trip_f32,
             stored_range: self.stored_range.clone(),
+            exact_ends: self.exact_ends,
             truncate: self.truncate,
             decimals: self.decimals,
             whole_only: self.whole_only,
@@ -334,6 +384,16 @@ impl<V: NumberValue> Ruled<V> {
     }
 
     fn held(&self, number: f64) -> f64 {
+        // With exact ends, an unsnapped typed value at or past a range end keeps that exact end instead of rounding first.
+        if let Some(range) = self.stored_range.as_ref().filter(|_| self.exact_ends && !self.snap) {
+            if number <= self.rule.low || number >= self.rule.high {
+                return self.rule.settle(number);
+            }
+            let stored = number / self.scale;
+            if stored == *range.start() || stored == *range.end() {
+                return number;
+            }
+        }
         let number = match self.decimals {
             Some(decimals) if self.truncate => truncate_to(number, decimals),
             _ => number,
@@ -461,8 +521,11 @@ impl<V: NumberValue> Codec for Ruled<V> {
                 let rounds = self.keeps_on_rounding && !outside && self.decimals.is_some_and(|places| round_to(number, places) != number);
                 note.held = (outside || fraction || rounds).then_some(number);
                 let kept = if rounds { self.shown(start) } else { None }.unwrap_or_else(|| self.held(number));
-                let stored = kept / self.scale;
-                let stored = if self.round_trip_f32 { in_f32_range(stored, self.stored_range.as_ref()).ok_or(NotAValue)? } else { stored };
+                let stored = if self.round_trip_f32 {
+                    in_f32_range(kept / self.scale, self.stored_range.as_ref()).ok_or(NotAValue)?
+                } else {
+                    Rule::new(self.stored_range.as_ref(), None).store_shown(kept, self.scale)
+                };
                 Ok((V::of_number(stored), note))
             }
             None => V::blank().map(|blank| (blank, ParseNote::default())).ok_or(NotAValue),

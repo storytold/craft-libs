@@ -614,6 +614,8 @@ pub(crate) struct RowOptions {
     pub(crate) truncated_range_display: Option<usize>,
     /// The step of a range row's slider and field ([`Param::step`]).
     range_step: Option<f64>,
+    /// Typed values keep the range row's decimals instead of snapping to its step ([`Param::arrow_step`]).
+    pub(crate) arrow_step: bool,
     pub(crate) popup_slider: bool,
     pub(crate) popup_slider_under_thumb: bool,
     pub(crate) popup_slider_close_on_enter: bool,
@@ -1391,7 +1393,7 @@ impl Param {
     }
 
     /// Draws a `Number` or `Range` row as a length: the stored unit in the binding, the range and a range row's
-    /// slider, the shown unit in the field.
+    /// slider, the shown unit in the field. If the conversion is unavailable, the field uses the stored unit.
     #[must_use]
     pub fn length(mut self, lengths: LengthUnits) -> Self {
         self.options.get_or_insert_default().length = Some(lengths);
@@ -1688,7 +1690,8 @@ impl Param {
 
     /// The most digits shown after the decimal mark on a [`ParamKind::OptionalNumber`] or [`ParamKind::Range`] row
     /// (`0` for an integer); other kinds are unchanged. A Range row stores its value rounded to these digits, and `0`
-    /// stores a [`FieldValue::Int`].
+    /// stores a [`FieldValue::Int`]. A row with an [`arrow_step`](Self::arrow_step) keeps exact endpoints, including
+    /// fractional endpoints when `places` is zero.
     #[must_use]
     pub fn decimals(mut self, places: u32) -> Self {
         match &mut self.kind {
@@ -1715,7 +1718,33 @@ impl Param {
     #[must_use]
     pub fn step(mut self, step: f64) -> Self {
         if matches!(self.kind, ParamKind::Range { .. }) && step.is_finite() && step > 0.0 {
-            self.options.get_or_insert_default().range_step = Some(step);
+            let options = self.options.get_or_insert_default();
+            options.range_step = Some(step);
+            options.arrow_step = false;
+        }
+        self
+    }
+
+    /// The step of a [`ParamKind::Range`] row's arrow keys, wheel and scrub, as [`step`](Param::step), without snapping
+    /// typed values to it: a typed value keeps the row's [`decimals`](Param::decimals), or the step's when the row sets
+    /// none, and the field shows them; on a [`length`](Param::length) row a typed value is converted to the stored unit
+    /// and rounded to the row's decimals when it sets them. A row that keeps three decimals with an arrow step of 0.1
+    /// takes a typed 35.264 as it is, and Up moves it to the next tenth, 35.3, then on by 0.1. The field's wheel and
+    /// scrub add to the current value, keeping exact endpoints and rounding interior values when the row sets decimals.
+    /// On a slider row Alt with an arrow key moves by a tenth of the step where the field shows it.
+    /// On a [`popup_slider`](Param::popup_slider) row Alt with an arrow key opens
+    /// or closes the slider. Alt with the wheel uses a tenth of the step, rounded to any decimals the row sets.
+    /// The slider's track still uses the step grid. Typed values commit when the field does, as they do on a row with
+    /// a step. An arrow step replaces a step that [`step`](Param::step) set,
+    /// and a later `step` replaces it. A step that is not finite and positive leaves the row as it was; other kinds are
+    /// unchanged. If the arrow step is smaller than the value of the row's last stored decimal place, the row uses
+    /// that decimal place as the step.
+    #[must_use]
+    pub fn arrow_step(mut self, step: f64) -> Self {
+        if matches!(self.kind, ParamKind::Range { .. }) && step.is_finite() && step > 0.0 {
+            let options = self.options.get_or_insert_default();
+            options.range_step = Some(step);
+            options.arrow_step = true;
         }
         self
     }
@@ -2015,10 +2044,37 @@ impl Param {
     /// The value the row opens with: its kind's default, stored by the same rule as an edit (a Range row's
     /// [`decimals`](Param::decimals)).
     pub(crate) fn default_value(&self) -> Option<FieldValue> {
-        match (&self.kind, self.option().range_decimals) {
-            (ParamKind::Range { default, .. }, Some(places)) => Some(rounded(*default, Some(places))),
+        match self.kind {
+            ParamKind::Range { default, .. } => Some(self.range_value(default)),
             _ => self.kind.default_value(),
         }
+    }
+
+    /// Store a Range value at the row's decimals, keeping arrow-step rows within their exact stored bounds.
+    pub(crate) fn range_value(&self, value: f64) -> FieldValue {
+        let places = self.options.as_deref().and_then(RowOptions::range_places);
+        let bounds = match self.kind {
+            ParamKind::Range { min, max, .. } if self.options.as_deref().is_some_and(|option| option.arrow_step) => {
+                let (low, high) = (min.min(max), min.max(max));
+                (low <= high).then_some((low, high))
+            }
+            _ => None,
+        };
+        let bound = |value: f64| bounds.map_or(value, |(low, high)| value.clamp(low, high));
+        let value = bound(value);
+        let at_endpoint = bounds.is_some_and(|(low, high)| value == low || value == high);
+        let value = places.filter(|_| !at_endpoint).map_or(value, |places| {
+            let scale = 10f64.powi(places as i32);
+            bound((value * scale).round() / scale)
+        });
+        if places == Some(0) {
+            let whole = value as i64;
+            let at_endpoint = bounds.is_some_and(|(low, high)| value == low || value == high);
+            if !at_endpoint || whole as f64 == value {
+                return FieldValue::Int(whole);
+            }
+        }
+        FieldValue::Number(value)
     }
 
     /// The row's options, or the defaults.
@@ -2158,10 +2214,13 @@ impl RowOptions {
         self.range_decimals
     }
 
-    /// The step a range row's slider and field use: the one [`Param::step`] set, else the one its decimals imply, or
-    /// `None` for the controls' own.
+    /// The step a range row's slider and field use: the one [`Param::step`] or [`Param::arrow_step`] set (an arrow step
+    /// no finer than the row's last decimal), else the one its decimals imply, or `None` for the controls' own.
     pub(crate) fn range_step(&self) -> Option<f64> {
-        self.range_step.or_else(|| self.range_decimals.map(|places| 10f64.powi(-(places as i32))))
+        match (self.arrow_step, self.range_step, self.range_decimals) {
+            (true, Some(step), Some(places)) => Some(step.max(10f64.powf(-f64::from(places)))),
+            _ => self.range_step.or_else(|| self.range_decimals.map(|places| 10f64.powi(-(places as i32)))),
+        }
     }
 
     pub(crate) fn numeric_only(&self) -> bool {
@@ -2319,18 +2378,6 @@ impl UnitChoices {
     /// The index of the unit chosen when nothing is stored.
     pub(crate) fn initial(&self) -> usize {
         self.initial
-    }
-}
-
-/// `value` rounded to `places` digits (`None`: as is); no digits stores an integer.
-pub(crate) fn rounded(value: f64, places: Option<u32>) -> FieldValue {
-    match places {
-        None => FieldValue::Number(value),
-        Some(0) => FieldValue::Int(value.round() as i64),
-        Some(n) => {
-            let scale = 10f64.powi(n as i32);
-            FieldValue::Number((value * scale).round() / scale)
-        }
     }
 }
 
