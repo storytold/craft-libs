@@ -273,13 +273,17 @@ pub enum Answer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DialogAnswer {
     pub(crate) answer: Answer,
+    /// The portal's answered path after its completion guard is trimmed, when that differs from
+    /// the raw path in `answer`. The extension policy settles this path, while the replace guard
+    /// compares the settled path against the raw one.
+    pub(crate) normalized_portal_path: Option<PathBuf>,
     /// The name an unchanged portal stem takes under the picked-type policy.
     pub(crate) settled_portal_path: Option<PathBuf>,
 }
 
 impl From<Answer> for DialogAnswer {
     fn from(answer: Answer) -> Self {
-        Self { answer, settled_portal_path: None }
+        Self { answer, normalized_portal_path: None, settled_portal_path: None }
     }
 }
 

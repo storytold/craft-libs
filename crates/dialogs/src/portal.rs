@@ -54,6 +54,8 @@ pub(crate) struct SaveRequest {
     /// When neither rule keeps the whole name, the picked-type hint allows the longest offered
     /// literal suffix to be hidden if it has no ASCII uppercase letters. A nonempty suffix with
     /// no ASCII uppercase letters can also be hidden if the stem has no extension of its own.
+    /// Unless the dialog keeps the extension, [`options`] sends it with a trailing space so
+    /// GTK's save entry does not complete it from the folder's files.
     pub name: Option<String>,
     /// The folder the dialog opens in.
     pub folder: Option<PathBuf>,
@@ -63,6 +65,9 @@ pub(crate) struct SaveRequest {
     pub current: Option<usize>,
     /// The suffix removed from the shown name, when the recipient settles the picked type.
     omitted_suffix: Option<String>,
+    /// The dialog keeps the extension: it is asked for the exact name, which the document portal
+    /// grants, so [`options`] does not add the completion guard space.
+    keeps_extension: bool,
 }
 
 impl SaveRequest {
@@ -109,33 +114,44 @@ impl SaveRequest {
             filters: dialog.filters.clone(),
             current: current.filter(|_| !dialog.filters.is_empty()),
             omitted_suffix: stripped.map(|(_, suffix)| suffix),
+            keeps_extension: hint.keeps_extension,
         }
     }
 
     /// Records the portal's raw answer and the chosen name when a suffix was hidden and
     /// the submitted basename still matches the name shown.
     fn answer(&self, saved: Saved) -> SaveOutcome {
+        let raw = saved.path;
+        // The completion guard space [`options`] adds may come back from a backend that keeps
+        // trailing whitespace (GTK strips it): `003.2 ` is the stem `003.2`, not an extension
+        // `2 `, and `poster .png` is `poster.png`. Trim only a space the request sent: a raw
+        // answer without a suggested name keeps its own whitespace.
+        let shown = self.name.as_deref().filter(|_| !self.keeps_extension);
+        let normalized = shown.map_or_else(|| raw.clone(), |name| without_guard_space(&raw, name));
         let filter = saved.filter.as_deref().and_then(|label| {
             let mut matches = self.filters.iter().enumerate().filter(|(_, filter)| filter.name == label);
             let (index, _) = matches.next()?;
             matches.next().is_none().then_some(index)
         });
-        let omitted = self.omitted_suffix.as_deref().filter(|_| saved.path.file_name().and_then(|name| name.to_str()) == self.name.as_deref());
+        let omitted = self.omitted_suffix.as_deref().filter(|_| normalized.file_name().and_then(|name| name.to_str()) == self.name.as_deref());
         let settled_portal_path = if let Some(suffix) = omitted {
             let chosen = filter.and_then(|index| self.filters.get(index)).or_else(|| self.filters.first());
             let offered = chosen.map_or(&[][..], |filter| filter.extensions.as_slice());
-            let settled = with_untouched_suffix(&saved.path, suffix, offered);
-            if filter.is_none() && self.filters.iter().skip(1).any(|f| with_untouched_suffix(&saved.path, suffix, &f.extensions) != settled) {
+            let settled = with_untouched_suffix(&normalized, suffix, offered);
+            if filter.is_none() && self.filters.iter().skip(1).any(|f| with_untouched_suffix(&normalized, suffix, &f.extensions) != settled) {
                 return SaveOutcome::Unavailable(AMBIGUOUS.into());
             }
             Some(settled)
         } else {
-            if filter.is_none() && is_ambiguous(&self.filters, &saved.path) {
+            if filter.is_none() && is_ambiguous(&self.filters, &normalized) {
                 return SaveOutcome::Unavailable(AMBIGUOUS.into());
             }
             None
         };
-        SaveOutcome::Saved(DialogAnswer { answer: Answer::Saved { path: saved.path, filter }, settled_portal_path })
+        // Keep the raw path in the public answer: the replace guard compares the settled target
+        // against the path the panel answered, and direct callers see the path the chooser returned.
+        let normalized_portal_path = (settled_portal_path.is_none() && normalized != raw).then_some(normalized);
+        SaveOutcome::Saved(DialogAnswer { answer: Answer::Saved { path: raw, filter }, normalized_portal_path, settled_portal_path })
     }
 }
 
@@ -172,6 +188,24 @@ fn with_untouched_suffix(answered: &Path, original: &str, chosen: &[String]) -> 
     path.push(".");
     path.push(own.as_deref().unwrap_or(original));
     PathBuf::from(path)
+}
+
+/// Removes the completion guard [`options`] sent from the basename the portal answered:
+/// `shown + " "` comes back as `shown`, and `shown + " .ext"` (a backend that appends the picked
+/// extension after the guard) as `shown.ext`. Any other basename, including a name the person
+/// typed with spaces of its own, stays as answered. A request without a suggested name sends no
+/// guard and is not passed here.
+fn without_guard_space(path: &Path, shown: &str) -> PathBuf {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else { return path.to_path_buf() };
+    let Some(rest) = name.strip_prefix(shown) else { return path.to_path_buf() };
+    let trimmed = if rest == " " {
+        shown.to_owned()
+    } else if let Some(after) = rest.strip_prefix(" .") {
+        format!("{shown}.{after}")
+    } else {
+        return path.to_path_buf();
+    };
+    path.with_file_name(trimmed)
 }
 
 /// What the user chose: the path, as typed, and the label of the file type picked.
@@ -383,7 +417,15 @@ fn wire(filter: &Filter) -> (String, Vec<(u32, String)>) {
 fn options<'a>(req: &'a SaveRequest, token: &'a str) -> HashMap<&'static str, Value<'a>> {
     let mut o: HashMap<&'static str, Value<'a>> = HashMap::from([("handle_token", Value::from(token)), ("modal", Value::from(true))]);
     if let Some(name) = &req.name {
-        o.insert("current_name", Value::from(name.as_str()));
+        // GTK's save entry completes the name from the folder as it loads (`finished_loading_cb`
+        // inserts the common prefix of the files matching the text), also in Save mode: opened on
+        // the stem `poster` with `poster.png` in the folder, the entry became `poster.png`, and the
+        // extension shown stayed the opened file's whatever type was picked. A trailing space
+        // matches no file, so nothing is inserted; a backend that hands it back gets it trimmed in
+        // [`SaveRequest::answer`]. A dialog that keeps the extension is asked for the exact name,
+        // which the document portal grants.
+        let shown = if req.keeps_extension { name.clone() } else { format!("{name} ") };
+        o.insert("current_name", Value::from(shown));
     }
     if let Some(folder) = &req.folder {
         // A byte string with its terminating NUL, as the portal specifies.

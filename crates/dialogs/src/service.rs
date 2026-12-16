@@ -907,7 +907,7 @@ impl FilePanels {
         if forgotten {
             return None;
         }
-        let DialogAnswer { answer, settled_portal_path } = answer.into();
+        let DialogAnswer { answer, normalized_portal_path, settled_portal_path } = answer.into();
         let picked = match (answer, awaiting_replace) {
             (Answer::Message(result), Some(question)) => {
                 let replace =
@@ -924,12 +924,13 @@ impl FilePanels {
                 // A portal panel reports a settled path only when it was opened under the picked-type
                 // policy, so that path holds even if the policy changed while the panel was open. The
                 // portal has already given that path its suffix, so the suggested extension does not apply.
+                let answered = normalized_portal_path.as_deref().unwrap_or(&path);
                 let settled = settled_portal_path.unwrap_or_else(|| match asked_name.filter(|_| from_panel) {
                     Some(name) => {
                         let asked = PickRequest { file_name: Some(name), ..request.clone() };
-                        Self::settled_save_path(self.extension_policy, &path, &asked, filter)
+                        Self::settled_save_path(self.extension_policy, answered, &asked, filter)
                     }
-                    None => Self::settled_save_path(self.extension_policy, &path, &request, filter),
+                    None => Self::settled_save_path(self.extension_policy, answered, &request, filter),
                 });
                 // Only a native panel's answer comes from the portal; a forced answer and the
                 // in-app chooser's are settled as before, without a panel the caller did not ask for.
@@ -1498,6 +1499,44 @@ pub(crate) mod service_tests {
         assert_eq!(log.borrow().len(), 5, "the save panel, then the question");
     }
 
+    // The portal's public answer keeps the raw path with its completion guard; the settled target
+    // is trimmed and policy-settled. A trim that names an existing file is asked about, and the
+    // replace prompt names that target; without an existing file the trimmed name settles at once.
+    #[trial]
+    fn a_portal_guard_trim_checks_the_raw_path_before_replacing_and_settles_the_trimmed_name() {
+        let scratch = scratch_dir("craft-dialogs-portal-guard");
+        let dir = scratch.path();
+        std::fs::write(dir.join("poster.png"), b"old").expect("existing file");
+        let portal = |path: PathBuf, normalized: PathBuf| DialogAnswer {
+            answer: Answer::Saved { path, filter: Some(0) },
+            normalized_portal_path: Some(normalized),
+            settled_portal_path: None,
+        };
+        let (service, mut panels, log) = service_with_panel_answers(vec![
+            portal(dir.join("poster .png"), dir.join("poster.png")),
+            Answer::Message(MessageResult::Ok).into(),
+            portal(dir.join("Untitled "), dir.join("Untitled")),
+        ]);
+
+        let asked = service.pick(PickRequest::save("export").file_name("poster.png").filter("PNG", &["png"]));
+        panels.pump(NONE);
+        assert_eq!(log.borrow().len(), 2, "the save panel, then the replace question");
+        assert_eq!(
+            answered(&service, asked),
+            Picked::Saved { path: dir.join("poster.png"), file_type: Some(0) },
+            "the raw guarded path and the trimmed target are different files"
+        );
+
+        let settled = service.pick(PickRequest::save("export").file_name("Untitled.png").filter("PNG", &["png"]));
+        panels.pump(NONE);
+        assert_eq!(log.borrow().len(), 3, "no question for a target that does not exist");
+        assert_eq!(
+            answered(&service, settled),
+            Picked::Saved { path: dir.join("Untitled.png"), file_type: Some(0) },
+            "the picked type's extension settles the trimmed stem"
+        );
+    }
+
     // A save is a ticketed pick that writes: the answer names the written file once; a target
     // that cannot be written answers `Failed`, which names no path.
     #[trial]
@@ -1784,6 +1823,7 @@ pub(crate) mod service_tests {
         {
             let reply = DialogAnswer {
                 answer: Answer::Saved { path: raw.clone(), filter: portal.then_some(0) },
+                normalized_portal_path: None,
                 settled_portal_path: portal.then(|| settled.clone()),
             };
             let (service, mut panels, log) = service_with_panel_answers(vec![reply]);
@@ -1807,8 +1847,11 @@ pub(crate) mod service_tests {
             (Some("svg"), Some("png"), "/scratch/report.svg", "/scratch/report.svg"),
             (None, None, "/scratch/report.tmp", "/scratch/report.tmp"),
         ] {
-            let reply =
-                DialogAnswer { answer: Answer::Saved { path: "/scratch/report".into(), filter: None }, settled_portal_path: Some(restored.into()) };
+            let reply = DialogAnswer {
+                answer: Answer::Saved { path: "/scratch/report".into(), filter: None },
+                normalized_portal_path: None,
+                settled_portal_path: Some(restored.into()),
+            };
             let (service, mut panels, _) = service_with_panel_answers(vec![reply]);
             let mut request = PickRequest::save("export").file_name("report.tmp");
             if let Some(extension) = extension {
@@ -1840,6 +1883,7 @@ pub(crate) mod service_tests {
         let reply = replies.borrow_mut().remove(0);
         reply.send(DialogAnswer {
             answer: Answer::Saved { path: "/scratch/drawing.v2".into(), filter: Some(0) },
+            normalized_portal_path: None,
             settled_portal_path: Some("/scratch/drawing.v2.png".into()),
         });
         panels.pump(NONE);
@@ -1853,6 +1897,7 @@ pub(crate) mod service_tests {
         let (service, mut panels, log) = service_with_panel_answers(vec![
             DialogAnswer {
                 answer: Answer::Saved { path: old_folder.join("archive.v2"), filter: Some(0) },
+                normalized_portal_path: None,
                 settled_portal_path: Some(old_folder.join("archive.v2.tar.gz")),
             },
             Answer::Saved { path: granted.clone(), filter: Some(0) }.into(),
@@ -1880,6 +1925,7 @@ pub(crate) mod service_tests {
             let (service, mut panels, log) = service_with_panel_answers(vec![
                 DialogAnswer {
                     answer: Answer::Saved { path: old_folder.join("archive.v2"), filter: Some(1) },
+                    normalized_portal_path: None,
                     settled_portal_path: Some(old_folder.join("archive.v2.tar.gz")),
                 },
                 Answer::Saved { path: granted.clone(), filter }.into(),

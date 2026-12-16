@@ -111,6 +111,94 @@ fn a_save_dialog_shows_the_stem_unless_it_keeps_the_extension() {
     assert_eq!(SaveRequest::new(&dialog, out_of_range, String::new()).current, Some(1));
 }
 
+/// The save name sent to the portal ends in a space so GTK's completion, which runs when the
+/// folder loads, finds no file to extend the stem with; a dialog that keeps the extension is
+/// asked for the exact name the document portal grants.
+#[trial]
+fn the_portal_save_name_ends_in_a_space_unless_it_keeps_the_extension() {
+    let mut dialog = FileDialog::save();
+    dialog.filters = vec![Filter::new("PNG", &["png"]), Filter::new("SVG", &["svg"])];
+    dialog.file_name = Some("poster.png".into());
+    let hint = SaveHint { picked_type: true, ..SaveHint::default() };
+    let stem = SaveRequest::new(&dialog, hint, String::new());
+    assert_eq!((stem.name.as_deref(), stem.keeps_extension), (Some("poster"), false));
+    assert_eq!(options(&stem, "token").get("current_name"), Some(&Value::from("poster ")));
+    let kept = SaveRequest::new(&dialog, SaveHint { keeps_extension: true, ..hint }, String::new());
+    assert_eq!((kept.name.as_deref(), kept.keeps_extension), (Some("poster.png"), true));
+    assert_eq!(options(&kept, "token").get("current_name"), Some(&Value::from("poster.png")));
+}
+
+/// A backend that hands the guard space back, or appends the picked extension after it, gets
+/// trimmed before the name is compared and settled; the public answer keeps the raw path and the
+/// normalized target travels beside it. A dotted stem is a stem, not an extension.
+#[trial]
+fn a_returned_guard_space_is_trimmed_before_the_name_is_settled() {
+    let mut dialog = FileDialog::save();
+    dialog.filters = vec![Filter::new("PNG", &["png"]), Filter::new("JPEG", &["jpg"])];
+    let hint = SaveHint { picked_type: true, ..SaveHint::default() };
+    let folder = Path::new("/run/user/1000/doc/a1b2c3d4");
+    for (suggested, returned, chosen, raw, normalized, settled) in [
+        ("poster.png", "poster ", 1, "poster ", None, Some("poster.jpg")),
+        ("003.2.png", "003.2 ", 1, "003.2 ", None, Some("003.2.jpg")),
+        ("poster.png", "poster .png", 0, "poster .png", Some("poster.png"), None),
+    ] {
+        dialog.file_name = Some(suggested.into());
+        let request = SaveRequest::new(&dialog, hint, String::new());
+        let uri = format!("file://{}", folder.join(returned).to_string_lossy().replace(' ', "%20"));
+        let SaveOutcome::Saved(DialogAnswer { answer, normalized_portal_path, settled_portal_path }) =
+            request.answer(portal_reply(&uri, dialog.filters.get(chosen)))
+        else {
+            panic!("the portal saved {suggested} as {returned}");
+        };
+        assert_eq!(answer, Answer::Saved { path: folder.join(raw), filter: Some(chosen) }, "{suggested} as {returned}");
+        assert_eq!(normalized_portal_path, normalized.map(|name| folder.join(name)), "{suggested} as {returned}");
+        assert_eq!(settled_portal_path, settled.map(|name| folder.join(name)), "{suggested} as {returned}");
+    }
+}
+
+/// Only the guard space the request added is trimmed: a bare suggested name keeps its trimmed
+/// target for the extension policy, a different answered name with spaces stays whole, and a
+/// request without a suggested name (or a dialog that keeps the extension) sends no guard.
+#[trial]
+fn only_the_guard_space_of_the_request_is_trimmed() {
+    let mut dialog = FileDialog::save();
+    dialog.filters = vec![Filter::new("PNG", &["png"])];
+    dialog.file_name = Some("poster".into());
+    let hint = SaveHint { picked_type: true, ..SaveHint::default() };
+    let request = SaveRequest::new(&dialog, hint, String::new());
+    assert_eq!(options(&request, "token").get("current_name"), Some(&Value::from("poster ")));
+    let guarded = request.answer(portal_reply("file:///scratch/poster%20", dialog.filters.first()));
+    assert_eq!(
+        guarded,
+        SaveOutcome::Saved(DialogAnswer {
+            answer: Answer::Saved { path: "/scratch/poster ".into(), filter: Some(0) },
+            normalized_portal_path: Some("/scratch/poster".into()),
+            settled_portal_path: None,
+        })
+    );
+    assert_eq!(
+        request.answer(portal_reply("file:///scratch/quarter%201%20.png", dialog.filters.first())),
+        SaveOutcome::Saved(Answer::Saved { path: "/scratch/quarter 1 .png".into(), filter: Some(0) }.into()),
+        "a name the request did not guard stays as answered"
+    );
+
+    dialog.file_name = None;
+    let unguarded = SaveRequest::new(&dialog, hint, String::new());
+    assert_eq!((unguarded.name.as_deref(), options(&unguarded, "token").get("current_name").is_some()), (None, false));
+    assert_eq!(
+        unguarded.answer(portal_reply("file:///scratch/quarter%201%20.png", dialog.filters.first())),
+        SaveOutcome::Saved(Answer::Saved { path: "/scratch/quarter 1 .png".into(), filter: Some(0) }.into())
+    );
+
+    dialog.file_name = Some("poster.png".into());
+    let kept = SaveRequest::new(&dialog, SaveHint { keeps_extension: true, ..hint }, String::new());
+    assert_eq!(
+        kept.answer(portal_reply("file:///scratch/poster%20.png", dialog.filters.first())),
+        SaveOutcome::Saved(Answer::Saved { path: "/scratch/poster .png".into(), filter: Some(0) }.into()),
+        "a dialog that keeps the extension sends no guard space"
+    );
+}
+
 #[trial]
 fn the_name_box_omits_an_offered_suffix_after_a_dotted_stem() {
     let mut dialog = FileDialog::save();
@@ -183,9 +271,10 @@ fn a_portal_reply_settles_only_the_unchanged_basename_it_showed_without_its_suff
         let request = SaveRequest::new(&dialog, SaveHint { picked_type: true, ..SaveHint::default() }, String::new());
         let folder = Path::new("/run/user/1000/doc/a1b2c3d4");
         let reply = portal_reply(&format!("file:///run/user/1000/doc/a1b2c3d4/{returned}"), dialog.filters.get(chosen));
-        let SaveOutcome::Saved(DialogAnswer { answer, settled_portal_path }) = request.answer(reply) else {
+        let SaveOutcome::Saved(DialogAnswer { answer, normalized_portal_path, settled_portal_path }) = request.answer(reply) else {
             panic!("the portal selected a known type for {suggested}");
         };
+        assert_eq!(normalized_portal_path, None, "the granted path is already whole");
         assert_eq!(answer, Answer::Saved { path: folder.join(returned), filter: Some(chosen) }, "leave the granted path intact");
         assert_eq!(settled_portal_path, expected.map(|name| folder.join(name)), "{suggested} as {returned}");
     }
@@ -203,6 +292,7 @@ fn an_unchanged_portal_stem_does_not_imply_a_type_if_several_were_offered() {
         only.answer(portal_reply(raw_uri, None)),
         SaveOutcome::Saved(DialogAnswer {
             answer: Answer::Saved { path: "/scratch/drawing.svg".into(), filter: None },
+            normalized_portal_path: None,
             settled_portal_path: Some("/scratch/drawing.svg.png".into()),
         })
     );
@@ -217,6 +307,7 @@ fn an_unchanged_portal_stem_does_not_imply_a_type_if_several_were_offered() {
                 request.answer(portal_reply(&format!("file:///scratch/{returned}"), None)),
                 SaveOutcome::Saved(DialogAnswer {
                     answer: Answer::Saved { path: Path::new("/scratch").join(returned), filter: None },
+                    normalized_portal_path: None,
                     settled_portal_path: settled.map(PathBuf::from),
                 }),
                 "{:?}",
@@ -231,6 +322,7 @@ fn an_unchanged_portal_stem_does_not_imply_a_type_if_several_were_offered() {
         agreeing.answer(portal_reply(raw_uri, None)),
         SaveOutcome::Saved(DialogAnswer {
             answer: Answer::Saved { path: "/scratch/drawing.svg".into(), filter: None },
+            normalized_portal_path: None,
             settled_portal_path: Some("/scratch/drawing.svg.png".into()),
         })
     );
