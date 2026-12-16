@@ -214,6 +214,9 @@ pub struct ColorPickerResult {
     pub key: String,
     /// The colour, with the model values the user typed while they still give it (CMYK inks, Lab values outside sRGB).
     pub picked: PickedColor,
+    /// Whether CMYK model values were edited during this dialog, even if later edits restored the opening numbers.
+    /// False means the accepted CMYK values may still describe a remembered colour entered under another profile.
+    pub cmyk_edited: bool,
     /// The swatch of the Color Swatches view the colour was picked from, when the last change to the colour was a click
     /// on that swatch; `None` when the colour was set any other way, or changed after the click.
     pub swatch: Option<PickedSwatch>,
@@ -297,6 +300,10 @@ pub struct ColorPickerDialog {
     placement: Option<SaveKey>,
     add_to_swatches: bool,
     cmyk: Option<CmykConverter>,
+    /// Converter for edited CMYK fields when the opening colour is retained in another space.
+    cmyk_edit: Option<CmykConverter>,
+    /// Sticky evidence that an edit changed CMYK model values in this dialog.
+    cmyk_edited: bool,
     working_rgb: Option<Box<dyn ColorModel + Send + Sync>>,
     gamut: Option<Gamut<'static>>,
     swatches: Option<PickerSwatches>,
@@ -494,6 +501,8 @@ impl ColorPickerDialog {
             placement: None,
             add_to_swatches: true,
             cmyk: None,
+            cmyk_edit: None,
+            cmyk_edited: false,
             working_rgb: None,
             gamut: None,
             swatches: None,
@@ -644,6 +653,14 @@ impl ColorPickerDialog {
         self
     }
 
+    /// The converter used to turn edited CMYK field values into RGB. The `cmyk` converter remains the opening
+    /// colour's display/gamut space; without this method, edited values continue to use `cmyk` for compatibility.
+    #[must_use]
+    pub fn cmyk_for_edits(mut self, converter: &CmykConverter) -> ColorPickerDialog {
+        self.cmyk_edit = Some(converter.clone());
+        self
+    }
+
     /// The host's working-RGB colour model, whose channels replace the built-in RGB fields in both layouts: a wide
     /// working space shows its own numbers, and [`kept`](Self::kept) values in it stay as given.
     #[must_use]
@@ -775,6 +792,9 @@ impl ColorPickerDialog {
         let Some(picked) = self.constrain_color(picked) else {
             return;
         };
+        if self.current != Some(picked) && picked.model.as_ref().is_some_and(|model| model.model == "cmyk") {
+            self.cmyk_edited = true;
+        }
         self.current = Some(picked);
         self.restored_swatch = false;
         self.color_set = true;
@@ -894,7 +914,7 @@ impl ColorPickerDialog {
         {
             Remembered::<ColorPickerMemory>::new(MEMORY_SCOPE).store(host, &self.memory);
         }
-        Some(ColorPickerResult { key: self.key.clone(), picked, swatch: self.picked_swatch })
+        Some(ColorPickerResult { key: self.key.clone(), picked, cmyk_edited: self.cmyk_edited, swatch: self.picked_swatch })
     }
 
     /// Runs the dialog's start for automation that reaches it before its first pass.
@@ -1102,12 +1122,13 @@ impl StackDialog for ColorPickerDialog {
         self.sample = answered.or(self.sample.take());
 
         let title = self.title_label(&env, &words);
-        let cmyk = CmykModel::new(self.cmyk.clone().unwrap_or_else(|| CmykConverter::coated().clone()));
+        let cmyk = CmykModel::new(self.cmyk_edit.clone().or_else(|| self.cmyk.clone()).unwrap_or_else(|| CmykConverter::coated().clone()));
+        let display_cmyk = CmykModel::new(self.cmyk.clone().unwrap_or_else(|| CmykConverter::coated().clone()));
         let fallback;
         let gamut = match &self.gamut {
             Some(gamut) => gamut,
             None => {
-                fallback = Gamut::cmyk(cmyk.converter().clone());
+                fallback = Gamut::cmyk(display_cmyk.converter().clone());
                 &fallback
             }
         };
@@ -1253,6 +1274,9 @@ impl StackDialog for ColorPickerDialog {
                 }
             });
         let after = held.same().copied();
+        if after != self.current && after.is_some_and(|picked| picked.model.as_ref().is_some_and(|model| model.model == "cmyk")) {
+            self.cmyk_edited = true;
+        }
         let constrained = after.and_then(|picked| self.constrain_color(picked));
         if after.is_none() || constrained.is_some() {
             // A swatch click names the swatch; any other change to the colour leaves it picked from no swatch.
@@ -1299,5 +1323,33 @@ impl StackDialog for ColorPickerDialog {
             }
             (false, None) => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod cmyk_edit_intent_tests {
+    use super::*;
+
+    fn cyan() -> PickedColor {
+        PickedColor::cmyk(Srgba::rgb(0.0, 1.0, 1.0), [100.0, 0.0, 0.0, 0.0])
+    }
+
+    #[test]
+    fn accepting_unchanged_remembered_cmyk_is_not_an_edit() {
+        let mut dialog = ColorPickerDialog::new("ink", "Ink", cyan().color).kept(cyan().model.unwrap());
+        let result = StackDialog::confirm(&mut dialog, &Context::default()).expect("opening colour is accepted");
+        assert!(!result.cmyk_edited);
+        assert_eq!(result.picked.model.unwrap().model, "cmyk");
+    }
+
+    #[test]
+    fn cmyk_edit_intent_survives_restoring_the_opening_values() {
+        let opening = cyan();
+        let mut dialog = ColorPickerDialog::new("ink", "Ink", opening.color).kept(opening.model.unwrap());
+        dialog.set_color(PickedColor::cmyk(Srgba::rgb(0.0, 0.9, 0.9), [100.0, 10.0, 0.0, 0.0]));
+        dialog.set_color(opening);
+        let result = StackDialog::confirm(&mut dialog, &Context::default()).expect("edited colour is accepted");
+        assert!(result.cmyk_edited);
+        assert_eq!(result.picked.model.unwrap().model, "cmyk");
     }
 }
