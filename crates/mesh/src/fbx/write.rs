@@ -10,6 +10,7 @@
 //! [relative texture fields]: https://forum.aspose.com/t/fbx-texture-relativefilename-access/230430
 
 use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 
 use super::{BINARY_MAGIC, KIND, MAX_ARRAY_BYTES};
 use crate::{
@@ -112,29 +113,35 @@ pub fn write_binary(scene: &Scene, limits: &Limits) -> Result<Vec<u8>> {
 fn placements<'a>(scene: &'a Scene, limits: &Limits) -> Result<(Vec<Placed<'a>>, BTreeSet<usize>)> {
     let instances = scene.instances(limits)?;
     let mut placed = Vec::new();
+    let mut mesh_parts = HashMap::new();
     let mut materials = BTreeSet::new();
     let (mut triangles, mut parts) = (0usize, 0usize);
     for (mesh_index, world) in instances {
         let mesh = &scene.meshes[mesh_index];
-        if mesh.parts.iter().all(|p| p.corners.is_empty()) {
+        let (nonempty, uv_count) = mesh_parts.entry(mesh_index).or_insert_with(|| {
+            let parts: Rc<[_]> = mesh.parts.iter().filter(|p| !p.corners.is_empty()).collect::<Vec<_>>().into();
+            let uv_count = if parts.iter().flat_map(|p| &p.corners).any(|c| c.uv != NONE) { mesh.uv_sets.len() } else { 0 };
+            (parts, uv_count)
+        });
+        if nonempty.is_empty() {
             continue;
         }
-        check_placement(mesh, &world, limits)?;
-        for part in mesh.parts.iter().filter(|p| !p.corners.is_empty()) {
+        check_placement(mesh, &world, nonempty, limits)?;
+        for part in nonempty.iter() {
             triangles = triangles.saturating_add(part.triangle_count());
             parts = parts.saturating_add(1);
             if triangles > limits.max_triangles || parts > limits.max_parts {
                 return Err(too_large(KIND, "placements exceed the triangle or part limit"));
             }
-            if let Some(material) = part.material
-                && materials.insert(material)
-                && materials.len() > limits.max_materials
-            {
-                return Err(too_large(KIND, "too many used materials"));
+            if let Some(material) = part.material {
+                check_texture_uvs(mesh, &scene.materials[material], *uv_count)?;
+                if materials.insert(material) && materials.len() > limits.max_materials {
+                    return Err(too_large(KIND, "too many used materials"));
+                }
             }
         }
         let i = i64::from(fbx_i32(placed.len())?);
-        placed.push(Placed { mesh, world, model_id: i * 2 + 1, geometry_id: i * 2 + 2 });
+        placed.push(Placed { mesh, world, nonempty: Rc::clone(nonempty), uv_count: *uv_count, model_id: i * 2 + 1, geometry_id: i * 2 + 2 });
         if placed.len() > limits.max_meshes {
             return Err(too_large(KIND, "too many placed meshes"));
         }
@@ -145,7 +152,7 @@ fn placements<'a>(scene: &'a Scene, limits: &Limits) -> Result<(Vec<Placed<'a>>,
     Ok((placed, materials))
 }
 
-fn check_placement(mesh: &Mesh, world: &Mat4, limits: &Limits) -> Result<()> {
+fn check_placement(mesh: &Mesh, world: &Mat4, parts: &[&Part], limits: &Limits) -> Result<()> {
     let uvs = mesh.uv_sets.first().map_or(0, Vec::len);
     let pool_limit = limits.max_vertices.min(i32::MAX as usize);
     if [mesh.positions.len(), mesh.normals.len(), uvs].into_iter().any(|n| n > pool_limit) {
@@ -157,8 +164,17 @@ fn check_placement(mesh: &Mesh, world: &Mat4, limits: &Limits) -> Result<()> {
     if mesh.uv_sets.len() > i32::MAX as usize {
         return Err(too_large(KIND, "too many UV sets"));
     }
-    if limits.max_face_corners < 3 || mesh.parts.iter().flat_map(|p| &p.face_sizes).any(|&n| n as usize > limits.max_face_corners) {
+    if limits.max_face_corners < 3 || parts.iter().flat_map(|p| &p.face_sizes).any(|&n| n as usize > limits.max_face_corners) {
         return Err(too_large(KIND, "polygon exceeds the face corner limit"));
+    }
+    Ok(())
+}
+
+fn check_texture_uvs(mesh: &Mesh, material: &Material, uv_count: usize) -> Result<()> {
+    for (property, texture) in texture_slots(material) {
+        if texture.uv_set as usize >= uv_count {
+            return Err(malformed(KIND, format!("mesh `{}` has no UV set {} for its {property} texture", mesh.name, texture.uv_set)));
+        }
     }
     Ok(())
 }
@@ -184,13 +200,15 @@ fn fbx_i32(n: usize) -> Result<i32> {
 struct Placed<'a> {
     mesh: &'a Mesh,
     world: Mat4,
+    nonempty: Rc<[&'a Part]>,
+    uv_count: usize,
     model_id: i64,
     geometry_id: i64,
 }
 
 impl Placed<'_> {
     fn parts(&self) -> impl Iterator<Item = &Part> {
-        self.mesh.parts.iter().filter(|p| !p.corners.is_empty())
+        self.nonempty.iter().copied()
     }
 
     fn faces(&self) -> impl Iterator<Item = &[Corner]> {
@@ -203,10 +221,11 @@ impl Placed<'_> {
 
     fn write(&self, w: &mut Binary) -> Result<()> {
         let mesh = self.mesh;
-        let mirror = is_mirror(&self.world);
+        let linear = scaled_linear(&self.world);
+        let mirror = is_mirror(&linear);
         let corners = self.parts().fold(0usize, |n, part| n.saturating_add(part.corners.len()));
         let normals = self.parts().any(|p| p.corners.iter().any(|c| c.normal != NONE));
-        let uv_count = if self.parts().any(|p| p.corners.iter().any(|c| c.uv != NONE)) { mesh.uv_sets.len() } else { 0 };
+        let uv_count = self.uv_count;
         let slots: HashMap<_, _> = self.materials().into_iter().zip(0_i32..).collect();
         let name = if mesh.name.is_empty() { "Mesh" } else { &mesh.name };
         let ordered_corners = || {
@@ -230,7 +249,7 @@ impl Placed<'_> {
             )?;
             if normals {
                 layer(w, "LayerElementNormal", 0, "", "ByPolygonVertex", |w| {
-                    w.doubles("Normals", mesh.normals.len() * 3, mesh.normals.iter().flat_map(|&n| transform_normal(&self.world, n)))?;
+                    w.doubles("Normals", mesh.normals.len() * 3, mesh.normals.iter().flat_map(|&n| transform_normal(&linear, n)))?;
                     w.ints("NormalsIndex", corners, ordered_corners().map(|(c, _)| c.normal as i32))
                 })?;
             }
@@ -275,6 +294,19 @@ impl Placed<'_> {
             w.leaf("Culling", &[Value::Text("CullingOff")])
         })
     }
+}
+
+// A common positive scale leaves winding and normalized normals unchanged.
+fn scaled_linear(world: &Mat4) -> Mat4 {
+    let mut matrix = *world;
+    let linear = [0, 1, 2, 4, 5, 6, 8, 9, 10];
+    let scale = linear.into_iter().map(|i| matrix[i].abs()).fold(0.0, f64::max);
+    if scale > 0.0 {
+        for i in linear {
+            matrix[i] /= scale;
+        }
+    }
+    matrix
 }
 
 fn face_count(part: &Part) -> usize {
@@ -364,17 +396,16 @@ fn external_textures(scene: &Scene, materials: impl Iterator<Item = (usize, i64)
     let mut uri_bytes = 0usize;
     for (index, material) in materials {
         let m = &scene.materials[index];
-        let slots = [("DiffuseColor", m.base_color_texture), ("NormalMap", m.normal_texture), ("EmissiveColor", m.emissive_texture)];
-        for (property, texture) in slots.into_iter().filter_map(|(key, texture)| Some((key, texture?))) {
+        for (property, texture) in texture_slots(m) {
             let image = &scene.images[texture.image];
             let uri = image.uri.as_deref().ok_or_else(|| Error::Unsupported(format!("{KIND}: {property} texture needs a relative image file")))?;
+            let uri = super::package::below(uri)
+                .filter(|path| !path.contains(char::is_control))
+                .ok_or_else(|| malformed(KIND, format!("{property} texture does not name a relative image file")))?;
             uri_bytes = uri_bytes.saturating_add(uri.len());
             if uri_bytes > limits.max_data_bytes {
                 return Err(too_large(KIND, "texture paths exceed the FBX byte limit"));
             }
-            let uri = super::package::below(uri)
-                .filter(|path| !path.contains(char::is_control))
-                .ok_or_else(|| malformed(KIND, format!("{property} texture does not name a relative image file")))?;
             uris.insert(uri.clone());
             if uris.len() > limits.max_materials {
                 return Err(too_large(KIND, "too many used images"));
@@ -384,6 +415,12 @@ fn external_textures(scene: &Scene, materials: impl Iterator<Item = (usize, i64)
         }
     }
     Ok(out)
+}
+
+fn texture_slots(material: &Material) -> impl Iterator<Item = (&'static str, crate::TextureRef)> {
+    [("DiffuseColor", material.base_color_texture), ("NormalMap", material.normal_texture), ("EmissiveColor", material.emissive_texture)]
+        .into_iter()
+        .filter_map(|(property, texture)| Some((property, texture?)))
 }
 
 impl ExternalTexture {

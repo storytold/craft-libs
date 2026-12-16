@@ -196,20 +196,55 @@ fn binary_export_checks_geometry_and_limits_before_success() {
 }
 
 #[test]
+fn binary_export_keeps_winding_and_normals_at_an_extreme_uniform_scale() {
+    let mesh = Mesh {
+        positions: vec![[0.0; 3], [0.0, 1e110, 0.0], [0.0, 0.0, 1e110]],
+        normals: vec![[1.0, 0.0, 0.0]],
+        parts: vec![Part { corners: (0..3).map(|position| Corner { position, normal: 0, uv: NONE }).collect(), ..Part::default() }],
+        ..Mesh::default()
+    };
+    let mut scene = Scene::from_meshes(vec![mesh], vec![]);
+    scene.nodes[0].transform[0] = -1e-110;
+    scene.nodes[0].transform[5] = 1e-110;
+    scene.nodes[0].transform[10] = 1e-110;
+    let bytes = write_scene_binary(&scene, &Limits::default()).unwrap();
+    let restored = parse(&bytes).unwrap();
+    let mesh = &restored.meshes[0];
+    assert_eq!(mesh.parts[0].corners.iter().map(|c| c.position).collect::<Vec<_>>(), [2, 1, 0]);
+    assert_eq!(mesh.normals, [[-1.0, 0.0, 0.0]]);
+    assert!((mesh.positions[1][1] - 1.0).abs() < 1e-12);
+}
+
+fn secondary_uv_array<'a>(doc: &'a mut Document, array: &str) -> &'a mut Prop {
+    let objects = doc.records.iter_mut().find(|r| r.name == "Objects").unwrap();
+    let geometry = objects.children.iter_mut().find(|r| r.name == "Geometry").unwrap();
+    let secondary = geometry.children.iter_mut().filter(|r| r.name == "LayerElementUV").nth(1).unwrap();
+    &mut secondary.children.iter_mut().find(|r| r.name == array).unwrap().props[0]
+}
+
+#[test]
 fn scene_omits_a_secondary_uv_set_with_incompatible_indices() {
     let source = polygon_export_scene();
     let limits = Limits::default();
     let bytes = write_scene_binary(&source, &limits).unwrap();
     let mut document = read_document_strict(&bytes, &limits).unwrap();
-    let objects = document.records.iter_mut().find(|r| r.name == "Objects").unwrap();
-    let geometry = objects.children.iter_mut().find(|r| r.name == "Geometry").unwrap();
-    let secondary = geometry.children.iter_mut().filter(|r| r.name == "LayerElementUV").nth(1).unwrap();
-    let indices = secondary.children.iter_mut().find(|r| r.name == "UVIndex").unwrap();
-    let Prop::Ints(values) = &mut indices.props[0] else { panic!("not an integer array") };
+    let Prop::Ints(values) = secondary_uv_array(&mut document, "UVIndex") else { panic!("not an integer array") };
     values.swap(0, 1);
     let restored = document.scene(&limits, &mut no_external).unwrap();
     assert_eq!(restored.meshes[0].uv_sets, [source.meshes[0].uv_sets[0].clone()]);
     assert!(restored.warnings.iter().any(|s| s.contains("UV layers")));
+}
+
+#[test]
+fn strict_geometry_rejects_non_finite_data_in_a_secondary_uv_set() {
+    let limits = Limits::default();
+    let bytes = write_scene_binary(&polygon_export_scene(), &limits).unwrap();
+    let mut doc = read_document_strict(&bytes, &limits).unwrap();
+    let Prop::Floats(values) = secondary_uv_array(&mut doc, "UV") else { panic!("not a float array") };
+    values[0] = f64::NAN;
+    let strict = SceneOptions { strict_geometry: true, ..SceneOptions::default() };
+    assert!(matches!(doc.scene_with_options(&limits, &mut no_external, &strict), Err(Error::Malformed(_))));
+    assert_eq!(doc.scene(&limits, &mut no_external).unwrap().meshes[0].uv_sets.len(), 2);
 }
 
 #[test]
@@ -224,13 +259,15 @@ fn binary_export_reopens_named_diffuse_normal_and_emissive_images() {
     material.base_color_texture = Some(TextureRef { image: 0, ..TextureRef::default() });
     material.normal_texture = Some(TextureRef { image: 1, ..TextureRef::default() });
     material.emissive_texture = Some(TextureRef { image: 2, uv_set: 1, ..TextureRef::default() });
-    material.emissive = [1.0; 3];
+    material.emissive = [0.0; 3];
     let limits = Limits::default();
     let bytes = write_scene_binary(&source, &limits).unwrap();
     let doc = read_document_strict(&bytes, &limits).unwrap();
 
     let restored = doc.scene(&limits, &mut image_for).unwrap();
     let material = restored.materials.iter().find(|m| m.name == "Coat").unwrap();
+    assert_eq!(material.emissive, [0.0; 3]);
+    assert_eq!(material.emissive_texture.unwrap().uv_set, 1);
     let slots = [material.base_color_texture, material.normal_texture, material.emissive_texture];
     for (slot, path) in slots.into_iter().zip(paths) {
         let image = &restored.images[slot.unwrap().image];
@@ -241,10 +278,40 @@ fn binary_export_reopens_named_diffuse_normal_and_emissive_images() {
     assert_eq!(diffuse.iter().find(|m| m.name == "Coat").unwrap().image, image_for(paths[0]));
     assert!(diffuse.iter().find(|m| m.name == "Trim").unwrap().image.is_none());
 
+    source.images[0].uri = Some(format!("{}{}", "./".repeat(bytes.len()), paths[0]));
+    let tight = Limits { max_data_bytes: bytes.len(), ..limits.clone() };
+    assert_eq!(write_scene_binary(&source, &tight).unwrap(), bytes);
     source.images[0].uri = Some("../outside.png".into());
     assert!(matches!(write_scene_binary(&source, &limits), Err(Error::Malformed(_))));
     source.images[0].uri = None;
     assert!(matches!(write_scene_binary(&source, &limits), Err(Error::Unsupported(_))));
+
+    source.images[0].uri = Some(paths[0].into());
+    let mut second = source.meshes[0].clone();
+    second.name = "Second panel".into();
+    source.meshes.push(second);
+    source.roots.push(source.nodes.len());
+    source.nodes.push(Node { mesh: Some(1), ..Node::default() });
+    let bytes = write_scene_binary(&source, &limits).unwrap();
+    let mut doc = read_document_strict(&bytes, &limits).unwrap();
+    let objects = doc.records.iter_mut().find(|r| r.name == "Objects").unwrap();
+    let geometry = objects.children.iter_mut().filter(|r| r.name == "Geometry").nth(1).unwrap();
+    for (layer, name) in geometry.children.iter_mut().filter(|r| r.name == "LayerElementUV").zip(["UVSet2", "UVSet1"]) {
+        layer.children.iter_mut().find(|r| r.name == "Name").unwrap().props[0] = Prop::Str(name.into());
+    }
+    let restored = doc.scene(&limits, &mut no_external).unwrap();
+    let sets: Vec<_> = restored
+        .meshes
+        .iter()
+        .map(|mesh| {
+            let material = &restored.materials[mesh.parts[0].material.unwrap()];
+            material.emissive_texture.unwrap().uv_set
+        })
+        .collect();
+    assert_eq!(sets, [1, 0]);
+
+    source.meshes[1].uv_sets.truncate(1);
+    assert!(matches!(write_scene_binary(&source, &limits), Err(Error::Malformed(s)) if s.contains("Second panel") && s.contains("EmissiveColor")));
 }
 
 fn within(bytes: &[u8], max_data_bytes: usize) -> crate::Result<Scene> {

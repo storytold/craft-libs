@@ -1115,7 +1115,7 @@ impl Document {
         }
 
         // One mesh per geometry and material-slot combination, shared by instances.
-        let mut mesh_of: HashMap<(Key, Vec<usize>), usize> = HashMap::new();
+        let mut mesh_of: HashMap<(Key, Vec<Key>), usize> = HashMap::new();
         let mut placed = HashSet::new();
         let mut placement_nodes = HashMap::new();
         for (id, model) in &models {
@@ -1124,10 +1124,7 @@ impl Document {
             if geometries.is_empty() {
                 continue;
             }
-            let mut mats = Vec::new();
-            for (mid, _) in b.children_of(*id, "Material") {
-                mats.extend(b.material(mid)?);
-            }
+            let mats: Vec<_> = b.children_of(*id, "Material").into_iter().map(|(mid, _)| mid).collect();
             let name = b.scene.nodes.get(ni).map(|n| n.name.clone()).unwrap_or_default();
             for (gid, geom) in geometries {
                 if !placed.insert((gid, Some(*id))) {
@@ -1445,22 +1442,29 @@ impl<'a> Layer<'a> {
     }
 }
 
+type NamedUvSet<'a> = (&'a str, Vec<[f32; 2]>);
+
 /// The neutral model shares one UV index between sets. Keep other sets whose pools and
-/// corner mappings have the same layout as the primary set.
-fn uv_sets(geom: &Record, primary: Option<(Layer<'_>, Cow<'_, [f64]>)>) -> (Vec<Vec<[f32; 2]>>, bool) {
+/// corner mappings have the same layout as the primary set. FBX's v axis points up the image.
+fn uv_sets<'a>(geom: &'a Record, primary: Option<&(Layer<'_>, Cow<'_, [f64]>)>) -> (Vec<NamedUvSet<'a>>, bool) {
     let Some((primary, data)) = primary else { return (vec![], false) };
     let convert = |data: &[f64]| data.as_chunks::<2>().0.iter().map(|c| [finite(c[0]) as f32, (1.0 - finite(c[1])) as f32]).collect();
-    let mut sets = vec![convert(&data)];
+    fn name(element: &Record) -> &str {
+        element.child("Name").and_then(|r| r.str_at(0)).unwrap_or_default()
+    }
     let mut elements: Vec<_> = geom.children_named("LayerElementUV").collect();
     elements.sort_by_key(|e| e.props.first().and_then(Prop::as_i64) != Some(0));
+    let mut elements = elements.into_iter();
+    let Some(first) = elements.next() else { return (vec![], false) };
+    let mut sets = vec![(name(first), convert(data))];
     let mut skipped = false;
-    for element in elements.into_iter().skip(1) {
+    for element in elements {
         if let Some((layer, data)) = Layer::from_element(element, "UV", &["UVIndex"], 2)
             && layer.len == primary.len
             && layer.mapping == primary.mapping
             && layer.index == primary.index
         {
-            sets.push(convert(&data));
+            sets.push((name(element), convert(&data)));
         } else {
             skipped = true;
         }
@@ -1517,7 +1521,7 @@ struct Build<'a, 'r> {
     children: HashMap<Key<'a>, Vec<(Key<'a>, Option<&'a str>)>>,
     object_children: HashMap<Key<'a>, Vec<(Key<'a>, Option<&'a str>)>>,
     scene: Scene,
-    material_of: HashMap<Key<'a>, usize>,
+    material_of: HashMap<(Key<'a>, [u32; 3]), usize>,
     texture_of: HashMap<Key<'a>, Option<usize>>,
     /// Images by the source used (the embedded Video, else the file name the resolver took, else
     /// the first name): Texture objects aliasing one image share it instead of each keeping a
@@ -1619,12 +1623,36 @@ impl<'a> Build<'a, '_> {
         Ok(Some(self.scene.images.len() - 1))
     }
 
-    /// The scene's material for Material object `mid`, made on first use.
-    fn material(&mut self, mid: Key<'a>) -> Result<Option<usize>> {
-        if let Some(m) = self.material_of.get(&mid) {
+    /// The scene's material for `mid` and the mesh-local UV set of each texture.
+    fn material(&mut self, mid: Key<'a>, uv_sets: &[NamedUvSet<'_>]) -> Result<Option<usize>> {
+        let Some(record) = self.by_key.get(&mid).copied() else { return Ok(None) };
+        let mut slots = [None; 3];
+        for (tid, prop) in self.children_of(mid, "Texture") {
+            let slot = match prop {
+                Some("DiffuseColor") => &mut slots[0],
+                Some("NormalMap") => &mut slots[1],
+                Some("EmissiveColor") => &mut slots[2],
+                _ => continue,
+            };
+            if slot.is_none()
+                && let Some(image) = self.texture(tid)?
+            {
+                let uv_set = self
+                    .by_key
+                    .get(&tid)
+                    .and_then(|texture| {
+                        let props = Props::of(texture);
+                        let name = props.0.get("UVSet")?.props.last()?.as_str()?;
+                        uv_sets.iter().position(|(set, _)| *set == name).and_then(|i| u32::try_from(i).ok())
+                    })
+                    .unwrap_or(0);
+                *slot = Some(TextureRef { image, uv_set, ..TextureRef::default() });
+            }
+        }
+        let key = (mid, slots.map(|slot| slot.map_or(0, |t| t.uv_set)));
+        if let Some(m) = self.material_of.get(&key) {
             return Ok(Some(*m));
         }
-        let Some(record) = self.by_key.get(&mid).copied() else { return Ok(None) };
         let name = short_name(record.first_str().unwrap_or(""));
         let fallback;
         let name = if name.is_empty() {
@@ -1637,31 +1665,21 @@ impl<'a> Build<'a, '_> {
             name
         };
         let mut m = material(name, record);
-        for (tid, prop) in self.children_of(mid, "Texture") {
-            let slot = match prop {
-                Some("DiffuseColor") => &mut m.base_color_texture,
-                Some("NormalMap") => &mut m.normal_texture,
-                Some("EmissiveColor") => &mut m.emissive_texture,
-                _ => continue,
-            };
-            if slot.is_none() {
-                *slot = self.texture(tid)?.map(|image| TextureRef { image, ..TextureRef::default() });
-            }
-        }
-        if m.emissive_texture.is_some() && m.emissive == [0.0; 3] {
+        [m.base_color_texture, m.normal_texture, m.emissive_texture] = slots;
+        if m.emissive_texture.is_some() && !Props::of(record).0.contains_key("EmissiveColor") {
             m.emissive = [1.0; 3];
         }
         if self.scene.materials.len() >= self.limits.max_materials {
             return Err(too_large(KIND, format!("more than {} materials", self.limits.max_materials)));
         }
         self.scene.materials.push(m);
-        self.material_of.insert(mid, self.scene.materials.len() - 1);
+        self.material_of.insert(key, self.scene.materials.len() - 1);
         Ok(Some(self.scene.materials.len() - 1))
     }
 
     /// A Mesh geometry; `materials[k]` is the scene's material for the geometry's slot `k`.
     /// `None` when it has no polygon.
-    fn mesh(&mut self, name: &str, geom: &Record, materials: &[usize]) -> Result<Option<Mesh>> {
+    fn mesh(&mut self, name: &str, geom: &Record, material_ids: &[Key<'a>]) -> Result<Option<Mesh>> {
         let limits = self.limits;
         let (Some(vertices), Some(pvi)) = (geom.child("Vertices"), geom.child("PolygonVertexIndex")) else { return Ok(None) };
         if self.strict_geometry {
@@ -1683,10 +1701,20 @@ impl<'a> Build<'a, '_> {
                 ("LayerElementMaterial", &["Materials"][..]),
                 ("LayerElementColor", &["Colors", "ColorIndex", "ColorsIndex"][..]),
             ] {
-                if let Some(layer) = geom.children_named(element).min_by_key(|e| e.props.first().and_then(Prop::as_i64) != Some(0))
-                    // index arrays and material ids are integers; the data arrays are floats
-                    && names.iter().filter_map(|n| layer.child(n).map(|r| (r, n.ends_with("Index") || *n == "Materials"))).any(|(r, integers)| !valid(r, integers))
-                {
+                // Index arrays and material ids are integers. The data arrays are floats.
+                let invalid = |layer: &Record| {
+                    names
+                        .iter()
+                        .filter_map(|n| layer.child(n).map(|r| (r, n.ends_with("Index") || *n == "Materials")))
+                        .any(|(r, integers)| !valid(r, integers))
+                };
+                let mut layers = geom.children_named(element);
+                let invalid = if element == "LayerElementUV" {
+                    layers.any(invalid)
+                } else {
+                    layers.min_by_key(|e| e.props.first().and_then(Prop::as_i64) != Some(0)).is_some_and(invalid)
+                };
+                if invalid {
                     return Err(malformed(KIND, "mesh array contains a non-numeric or non-finite value"));
                 }
             }
@@ -1699,6 +1727,12 @@ impl<'a> Build<'a, '_> {
         let original_positions = positions.len();
         let normals = Layer::of(geom, "LayerElementNormal", "Normals", &["NormalsIndex", "NormalIndex"], 3);
         let uvs = Layer::of(geom, "LayerElementUV", "UV", &["UVIndex"], 2);
+        pool("UVs", uvs.as_ref().map_or(0, |(layer, _)| layer.len))?;
+        let (uv_sets, omitted_uvs) = uv_sets(geom, uvs.as_ref());
+        let mut materials = Vec::new();
+        for &mid in material_ids {
+            materials.extend(self.material(mid, &uv_sets)?);
+        }
         let colors = Layer::of(geom, "LayerElementColor", "Colors", &["ColorIndex", "ColorsIndex"], 4);
         if colors.is_some() && positions.len().checked_mul(16).is_none_or(|n| n > self.budget.left.get()) {
             return Err(too_large(KIND, "vertex colors exceed the memory limit"));
@@ -1850,9 +1884,6 @@ impl<'a> Build<'a, '_> {
         }
         let normals: Vec<[f64; 3]> = normals.map(|(_, d)| d.as_chunks::<3>().0.iter().map(|c| c.map(finite)).collect()).unwrap_or_default();
         pool("normals", normals.len())?;
-        // FBX's v axis points up the image.
-        pool("UVs", uvs.as_ref().map_or(0, |(layer, _)| layer.len))?;
-        let (uv_sets, omitted_uvs) = uv_sets(geom, uvs);
         if omitted_uvs {
             self.scene.warnings.push("FBX: UV layers with a different corner indexing layout were omitted".into());
         }
@@ -1862,6 +1893,14 @@ impl<'a> Build<'a, '_> {
                 self.scene.warnings.push("FBX: incomplete vertex color layer was omitted".into());
             }
         }
-        Ok(Some(Mesh { name: name.to_string(), positions, normals, uv_sets, colors: vertex_colors, parts, ..Mesh::default() }))
+        Ok(Some(Mesh {
+            name: name.to_string(),
+            positions,
+            normals,
+            uv_sets: uv_sets.into_iter().map(|(_, values)| values).collect(),
+            colors: vertex_colors,
+            parts,
+            ..Mesh::default()
+        }))
     }
 }
