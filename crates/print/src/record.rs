@@ -17,6 +17,9 @@ use crate::{Cancel, Duplex, Job, Scaling, WindowsRoute};
 /// What every recording is, stated in its summary.
 pub const SUBMITTED_ONLY: &str = "What the application submitted for printing: the prepared pages and the job settings. It does not show what the driver or the printer did with them.";
 
+/// The one printer a [`Recorder`] lists. Any printer name a job gives is recorded the same way.
+pub const RECORDING_PRINTER: &str = "Recording printer";
+
 /// The most jobs one [`Recorder`] keeps.
 const MAX_JOBS: usize = 256;
 /// The most PDF bytes one [`Recorder`] keeps over all its jobs.
@@ -260,7 +263,10 @@ impl Recording {
         let settings = Settings::of(job);
         let pages = pages_of(pdf);
         let sheets = match &pages {
-            Pages::Read(pages) => plan(pages.len(), settings.sides, settings.copies, settings.collate),
+            Pages::Read(pages) => match unplanned_layout(&job.options) {
+                Some(why) => SheetPlan::Unknown(why),
+                None => plan(pages.len(), settings.sides, settings.copies, settings.collate),
+            },
             Pages::Unread(_) => SheetPlan::Unknown("the PDF's pages could not be read".into()),
         };
         Some(Self { what: SUBMITTED_ONLY, settings, pages, sheets, pdf: kept })
@@ -285,6 +291,21 @@ fn pages_of(pdf: &[u8]) -> Pages {
         ),
         Err(error) => Pages::Unread(error.to_string()),
     }
+}
+
+/// Why the job's options make the sheet plan unknowable: several pages on a sheet, or only some of
+/// the pages printed. `None` for a job that prints each page on its own side.
+fn unplanned_layout(options: &[(String, String)]) -> Option<String> {
+    options.iter().find_map(|(name, value)| {
+        let value = value.trim();
+        if name.eq_ignore_ascii_case("number-up") && value != "1" {
+            Some("number-up puts several pages on each side, which the sheet plan does not model".to_string())
+        } else if name.eq_ignore_ascii_case("page-ranges") || (name.eq_ignore_ascii_case("page-set") && !value.eq_ignore_ascii_case("all")) {
+            Some(format!("{name} prints only some of the pages, which the sheet plan does not model"))
+        } else {
+            None
+        }
+    })
 }
 
 /// The sheets of `pages` pages under the job's sides, copies and collation. A collated copy is a
@@ -385,28 +406,57 @@ impl Recorder {
     /// Writes each recording to `dir`: `job-<n>.pdf` with the submitted PDF, and `recording.json`
     /// listing every job's summary with the name of its PDF. Returns the files written. The PDFs
     /// hold the document's content; `recording.json` does not.
+    ///
+    /// Nothing is replaced and no link is written through: each file is created new, and a name
+    /// already taken by a file or a link moves on to `job-<n> (2).pdf` and so on, with
+    /// `recording.json` naming each PDF as written. Browser wasm has no file system, so there it
+    /// returns an I/O error and writes nothing.
     pub fn save(&self, dir: &std::path::Path) -> std::io::Result<Vec<std::path::PathBuf>> {
         let jobs = self.recordings();
         let mut written = Vec::new();
         let mut listed = Vec::new();
         for (n, job) in jobs.iter().enumerate() {
-            let name = format!("job-{}.pdf", n.saturating_add(1));
-            let path = dir.join(&name);
-            std::fs::write(&path, &job.pdf)?;
-            written.push(path);
+            let path = write_new(dir, &format!("job-{}", n.saturating_add(1)), "pdf", &job.pdf)?;
+            let name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
             listed.push(serde_json::json!({ "pdf": name, "job": job }));
+            written.push(path);
         }
         let summary = serde_json::json!({ "what": SUBMITTED_ONLY, "jobs": listed });
-        let path = dir.join("recording.json");
-        std::fs::write(&path, serde_json::to_string_pretty(&summary).map_err(std::io::Error::other)?)?;
-        written.push(path);
+        let text = serde_json::to_string_pretty(&summary).map_err(std::io::Error::other)?;
+        written.push(write_new(dir, "recording", "json", text.as_bytes())?);
         Ok(written)
     }
 }
 
+/// The most names [`write_new`] tries for one file.
+const MAX_NAMES: u32 = 1000;
+
+/// Creates `<stem>.<ext>` in `dir`, else `<stem> (2).<ext>` and on, never opening an existing file
+/// or link, and writes `bytes` to it. A file left part-written by a failed write is removed.
+fn write_new(dir: &std::path::Path, stem: &str, ext: &str, bytes: &[u8]) -> std::io::Result<std::path::PathBuf> {
+    use std::io::Write as _;
+    for n in 1..=MAX_NAMES {
+        let path = if n == 1 { dir.join(format!("{stem}.{ext}")) } else { dir.join(format!("{stem} ({n}).{ext}")) };
+        let mut file = match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        };
+        if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            return Err(error);
+        }
+        return Ok(path);
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("all {MAX_NAMES} names for {stem}.{ext} are taken")))
+}
+
 impl SpoolBackend for Recorder {
+    /// One printer, [`RECORDING_PRINTER`], the default, so a print dialog over the recorder has a
+    /// destination that reaches [`Recorder::submit`].
     fn printers(&self) -> Option<Vec<crate::Printer>> {
-        Some(Vec::new())
+        Some(vec![crate::Printer { name: RECORDING_PRINTER.into(), description: String::new(), default: true, two_sided: Some(true) }])
     }
 
     fn prepare(&self, pdf: Vec<u8>, job: Job) -> Pending {

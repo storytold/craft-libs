@@ -146,3 +146,76 @@ fn a_sheet_plan_past_its_cap_is_unknown_not_allocated() {
     assert!(matches!(plan(MAX_SHEETS, Sides::OneSided, 1, true), SheetPlan::Planned(_)));
     assert!(matches!(plan(usize::MAX, Sides::LongEdge, 999, false), SheetPlan::Unknown(_)));
 }
+
+#[trial]
+fn an_option_that_puts_several_pages_on_a_side_or_skips_pages_leaves_the_plan_unknown() {
+    let pdf = test_pdf(&[LETTER; 4], false);
+    let with = |name: &str, value: &str| {
+        let job = Job { options: vec![(name.to_string(), value.to_string())], ..two_sided(Duplex::Off, 1, true) };
+        Recording::of(&pdf, &job).unwrap().sheets
+    };
+    for (name, value) in [("number-up", "2"), ("Number-Up", " 4 "), ("page-ranges", "1-2"), ("page-set", "odd")] {
+        assert!(matches!(with(name, value), SheetPlan::Unknown(_)), "{name}={value}");
+    }
+    // One page per side prints every page on its own sheet, as before.
+    for (name, value) in [("number-up", "1"), ("page-set", "all"), ("media", "Letter")] {
+        assert_eq!(sheets(with(name, value)).len(), 4, "{name}={value}");
+    }
+}
+
+#[trial]
+fn the_recorder_lists_a_default_printer_so_the_print_dialog_can_reach_it() {
+    let recorder = Recorder::new();
+    let spool = Spool::with_backend(Arc::new(InlineJobs), Arc::new(recorder.clone()));
+    let listed = spool.discover().recv().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].default && listed[0].name == RECORDING_PRINTER);
+
+    #[cfg(feature = "ui")]
+    {
+        let mut state = crate::ui::State::default();
+        assert!(state.refresh(&spool.discoverer()));
+        state.poll(&egui::Context::default());
+        assert_eq!(state.settings.destination, crate::ui::Destination::Printer(RECORDING_PRINTER.into()));
+        assert!(state.ready(), "a printer destination over the recorder must be ready to print");
+    }
+
+    let job = Job { printer: Some(RECORDING_PRINTER.into()), ..Job::default() };
+    spool.submit_with_receipt(test_pdf(&[LETTER], false), job).recv().unwrap().unwrap();
+    assert_eq!(recorder.recordings().len(), 1);
+}
+
+#[trial]
+fn saving_never_replaces_a_file_or_writes_through_a_link() {
+    let recorder = Recorder::new();
+    let pdf = test_pdf(&[LETTER], false);
+    for _ in 0..2 {
+        recorder.submit(&pdf, &Job::default(), &Cancel::new()).unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("job-1.pdf"), b"kept").unwrap();
+    std::fs::write(dir.path().join("recording.json"), b"kept too").unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("target.pdf");
+    std::fs::write(&target, b"outside").unwrap();
+    // A link where the second job's PDF would go; Windows makes one only with the right to.
+    let link = dir.path().join("job-2.pdf");
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&target, &link).is_ok();
+    #[cfg(windows)]
+    let linked = std::os::windows::fs::symlink_file(&target, &link).is_ok();
+    #[cfg(not(any(unix, windows)))]
+    let linked = false;
+
+    let written = recorder.save(dir.path()).unwrap();
+    assert_eq!(std::fs::read(dir.path().join("job-1.pdf")).unwrap(), b"kept");
+    assert_eq!(std::fs::read(dir.path().join("recording.json")).unwrap(), b"kept too");
+    assert_eq!(std::fs::read(&target).unwrap(), b"outside");
+    assert_eq!(std::fs::read(dir.path().join("job-1 (2).pdf")).unwrap(), pdf);
+    let second = if linked { "job-2 (2).pdf" } else { "job-2.pdf" };
+    assert_eq!(std::fs::read(dir.path().join(second)).unwrap(), pdf);
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.path().join("recording (2).json")).unwrap()).unwrap();
+    assert_eq!(saved["jobs"][0]["pdf"], "job-1 (2).pdf");
+    assert_eq!(saved["jobs"][1]["pdf"], second);
+    assert_eq!(written.len(), 3);
+}
