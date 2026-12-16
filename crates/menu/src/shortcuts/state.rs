@@ -7,8 +7,8 @@ use craft_keymap::editor::{self, DOUBLE_PRESS, EditSession, Recorded, Recorder};
 use craft_keymap::import::{self, ForeignEntry, ForeignSet, ImportOptions, ImportPlan, ImportReport, Start};
 use craft_keymap::profiles::{Builtins, ProfileError, Profiles, set_name};
 use craft_keymap::{
-    AssignError, Assigned, Binding, BindingError, Chord, CommandRef, Holder, Key, Keymap, MAX_BINDINGS, Overrides, ParseError, Platform, Policy,
-    Scope, Trigger,
+    AssignError, Assigned, Binding, BindingError, Chord, CommandKind, CommandRef, Holder, Key, Keymap, MAX_BINDINGS, Overrides, ParseError, Platform,
+    Policy, Scope, Trigger,
 };
 use craft_ui::primitives::ChordText;
 
@@ -764,6 +764,11 @@ impl DialogState {
             Some(scope) => Binding::in_scope(trigger, scope),
             None => Binding::new(trigger),
         };
+        self.hold_pending_binding(env, command, old, binding);
+    }
+
+    /// A default retains its own scope rather than the scope of the shortcut it replaces.
+    fn hold_pending_binding(&mut self, env: &mut Env, command: CommandRef, old: Option<Binding>, binding: Binding) {
         let chord = env.chord_text(&binding.trigger);
         self.message = None;
         self.pending = None;
@@ -1203,14 +1208,85 @@ impl DialogState {
         self.edit_command(env, command, |s, km| s.clear(km, command));
     }
 
-    /// Use Default, ↺.
+    /// The measured single-key command default in a pending editor. Tools, multi-key commands and
+    /// immediate editors retain their existing reset behavior.
+    fn single_command_default(env: &Env, command: &CommandRef) -> Option<Binding> {
+        let entry = env.keymap.bindable(command)?;
+        let current = env.keymap.bindings(command);
+        if env.options.cell_edit != CellEdit::Pending
+            || matches!(entry.kind, CommandKind::Tool { .. })
+            || current.len() > 1
+            // Holds live in the other column. Replacing one in a normal shortcut cell cannot mount its recorder.
+            || current.iter().any(|binding| binding.trigger.is_hold())
+        {
+            return None;
+        }
+        let defaults = env.keymap.default_bindings(command);
+        let [binding] = defaults.as_slice() else { return None };
+        Some(binding.clone())
+    }
+
+    fn pending_default(env: &Env, command: &CommandRef) -> Option<Binding> {
+        let binding = Self::single_command_default(env, command)?;
+        if !env.keymap.holds() && Self::has_hidden_holds(env, command) { None } else { Some(binding) }
+    }
+
+    /// Visible queries omit disabled holds, but cell replacement preserves them. Keep the complete-reset path,
+    /// including hold texts stored under legacy equivalent command keys.
+    fn has_hidden_holds(env: &Env, command: &CommandRef) -> bool {
+        env.keymap.bindable(command).is_some_and(|entry| entry.defaults.iter().any(|binding| binding.trigger.is_hold()))
+            || env.keymap.overrides().iter().any(|(key, texts)| {
+                (key == command.key_text() || CommandRef::parse_key(key).as_ref() == Some(command))
+                    && texts.iter().any(|text| Binding::parse(text).is_ok_and(|binding| binding.trigger.is_hold()))
+            })
+    }
+
+    /// Use Default, ↺: the pending editor offers the default through the same conflict and Accept path as a key.
     pub(crate) fn use_default(&mut self, env: &mut Env, command: &CommandRef) {
-        self.edit_command(env, command, |s, km| s.reset(km, command));
+        if let Some(binding) = Self::pending_default(env, command) {
+            if !env.options.editable || !Self::can_use_default(env, command) {
+                return;
+            }
+            let old = env.keymap.bindings(command).first().cloned();
+            self.record(env, Target::Cell { command: command.clone(), old });
+            if !self.message.as_ref().is_some_and(|message| message.refused) {
+                // Committing another pending cell may have taken this command's old key.
+                let old = env.keymap.bindings(command).first().cloned();
+                self.stop_recording();
+                self.field = None;
+                // A filtered or collapsed row has no recorder. Preserve the user's view when it still lists the
+                // target; reveal scrolls an offscreen row into the mounted range without clearing that view.
+                if self.lines(env).position(command).is_none() {
+                    self.go_to(env, command);
+                } else {
+                    self.reveal = true;
+                }
+                self.hold_pending_binding(env, command.clone(), old, binding);
+                if let Some(recording) = self.recording.as_mut() {
+                    recording.started = false;
+                }
+            }
+        } else {
+            self.edit_command(env, command, |s, km| s.reset(km, command));
+        }
     }
 
     /// Whether Use Default does anything.
     pub(crate) fn can_use_default(env: &Env, command: &CommandRef) -> bool {
-        env.keymap.overrides().get(&command.key()).is_some()
+        if let Some(binding) = Self::pending_default(env, command) {
+            let current = env.keymap.bindings(command);
+            let home = env.keymap.bindable(command).map(|entry| &entry.scope);
+            !matches!(current.as_slice(), [now] if now.trigger.effective(env.keymap.platform()) == binding.trigger.effective(env.keymap.platform())
+                && home.is_some_and(|home| now.scope_or(home) == binding.scope_or(home)))
+        } else {
+            env.keymap.overrides().get(&command.key()).is_some()
+                // Hidden holds now use complete reset. Preserve availability for a legacy override that the
+                // pending-default path previously accepted even though it has no canonical stored key.
+                || (!env.keymap.holds()
+                    && Self::single_command_default(env, command).is_some()
+                    && Self::has_hidden_holds(env, command)
+                    && env.keymap.overrides().iter().any(|(key, _)| CommandRef::parse_key(key).as_ref() == Some(command)))
+        }
     }
 
     /// Reset All…: asks first.

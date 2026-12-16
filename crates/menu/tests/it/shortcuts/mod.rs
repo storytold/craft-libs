@@ -12,6 +12,7 @@ pub(crate) mod rows;
 pub(crate) mod sets;
 pub(crate) mod tabs;
 pub(crate) mod undo_toggle;
+pub(crate) mod use_default;
 
 use craft_keymap::{Binding, CommandDef, CommandRef, Keymap, Platform, Policy, Scope, Scopes, Trigger};
 use craft_menu::shortcuts::HoldSetting;
