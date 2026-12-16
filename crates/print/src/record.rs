@@ -293,18 +293,24 @@ fn pages_of(pdf: &[u8]) -> Pages {
     }
 }
 
-/// Why the job's options make the sheet plan unknowable: several pages on a sheet, or only some of
-/// the pages printed. `None` for a job that prints each page on its own side.
+/// Why the job's options make the sheet plan unknowable: several pages on a side, booklet
+/// imposition, banner sheets, or only some of the pages printed. `None` for a job that prints each
+/// page on its own side. The list covers the common CUPS options, not every driver's; options a
+/// Windows driver ticket carries never reach the recorder.
 fn unplanned_layout(options: &[(String, String)]) -> Option<String> {
     options.iter().find_map(|(name, value)| {
         let value = value.trim();
-        if name.eq_ignore_ascii_case("number-up") && value != "1" {
-            Some("number-up puts several pages on each side, which the sheet plan does not model".to_string())
-        } else if name.eq_ignore_ascii_case("page-ranges") || (name.eq_ignore_ascii_case("page-set") && !value.eq_ignore_ascii_case("all")) {
-            Some(format!("{name} prints only some of the pages, which the sheet plan does not model"))
+        let is = |known: &str| name.eq_ignore_ascii_case(known);
+        let unmodelled = if is("number-up") {
+            value.parse::<u32>() != Ok(1)
+        } else if is("booklet") || is("shiftedBooklet") {
+            !value.eq_ignore_ascii_case("off") && !value.eq_ignore_ascii_case("false")
+        } else if is("job-sheets") {
+            !value.split(',').all(|sheet| sheet.trim().eq_ignore_ascii_case("none"))
         } else {
-            None
-        }
+            is("page-ranges") || (is("page-set") && !value.eq_ignore_ascii_case("all"))
+        };
+        unmodelled.then(|| format!("the {name} option changes which pages print or how many go on a sheet, which the sheet plan does not model"))
     })
 }
 
@@ -383,6 +389,14 @@ impl Recorder {
         self.kept.lock().unwrap_or_else(PoisonError::into_inner).jobs.clone()
     }
 
+    /// Whether another job can be recorded: false once the recorder holds its most jobs or its
+    /// most bytes. A caller can check this before work it shouldn't do for a job that would be
+    /// refused; a job can still be refused for its own size.
+    pub fn has_room(&self) -> bool {
+        let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.jobs.len() < kept.max_jobs && kept.bytes < kept.max_bytes
+    }
+
     /// Records `pdf` and `job` unless `cancel` stopped the job, as a spooler would take it. The
     /// receipt says nothing was printed.
     pub fn submit(&self, pdf: &[u8], job: &Job, cancel: &Cancel) -> Outcome {
@@ -410,7 +424,8 @@ impl Recorder {
     /// Nothing is replaced and no link is written through: each file is created new, and a name
     /// already taken by a file or a link moves on to `job-<n> (2).pdf` and so on, with
     /// `recording.json` naming each PDF as written. Browser wasm has no file system, so there it
-    /// returns an I/O error and writes nothing.
+    /// returns an I/O error and writes nothing. An error part way leaves the files already written
+    /// in place; a file left part-written is removed.
     pub fn save(&self, dir: &std::path::Path) -> std::io::Result<Vec<std::path::PathBuf>> {
         let jobs = self.recordings();
         let mut written = Vec::new();
@@ -454,7 +469,8 @@ fn write_new(dir: &std::path::Path, stem: &str, ext: &str, bytes: &[u8]) -> std:
 
 impl SpoolBackend for Recorder {
     /// One printer, [`RECORDING_PRINTER`], the default, so a print dialog over the recorder has a
-    /// destination that reaches [`Recorder::submit`].
+    /// destination that reaches [`Recorder::submit`]. It always reports two-sided support, since
+    /// any sides are recorded as asked.
     fn printers(&self) -> Option<Vec<crate::Printer>> {
         Some(vec![crate::Printer { name: RECORDING_PRINTER.into(), description: String::new(), default: true, two_sided: Some(true) }])
     }

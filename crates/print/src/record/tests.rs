@@ -154,11 +154,14 @@ fn an_option_that_puts_several_pages_on_a_side_or_skips_pages_leaves_the_plan_un
         let job = Job { options: vec![(name.to_string(), value.to_string())], ..two_sided(Duplex::Off, 1, true) };
         Recording::of(&pdf, &job).unwrap().sheets
     };
-    for (name, value) in [("number-up", "2"), ("Number-Up", " 4 "), ("page-ranges", "1-2"), ("page-set", "odd")] {
+    // page-ranges is refused whatever its value, even one naming every page: the plan does not read it.
+    let unmodelled =
+        [("number-up", "2"), ("Number-Up", " 4 "), ("page-ranges", "1-4"), ("page-set", "odd"), ("booklet", "on"), ("job-sheets", "standard")];
+    for (name, value) in unmodelled {
         assert!(matches!(with(name, value), SheetPlan::Unknown(_)), "{name}={value}");
     }
     // One page per side prints every page on its own sheet, as before.
-    for (name, value) in [("number-up", "1"), ("page-set", "all"), ("media", "Letter")] {
+    for (name, value) in [("number-up", "1"), ("number-up", "01"), ("page-set", "all"), ("job-sheets", "none,none"), ("media", "Letter")] {
         assert_eq!(sheets(with(name, value)).len(), 4, "{name}={value}");
     }
 }
@@ -206,16 +209,38 @@ fn saving_never_replaces_a_file_or_writes_through_a_link() {
     let linked = std::os::windows::fs::symlink_file(&target, &link).is_ok();
     #[cfg(not(any(unix, windows)))]
     let linked = false;
+    // A dangling link is refused too: creating through it would make a file outside `dir`.
+    #[cfg(unix)]
+    {
+        assert!(linked, "unix makes links without a right");
+        std::os::unix::fs::symlink(outside.path().join("absent.pdf"), dir.path().join("job-1 (2).pdf")).unwrap();
+    }
 
     let written = recorder.save(dir.path()).unwrap();
     assert_eq!(std::fs::read(dir.path().join("job-1.pdf")).unwrap(), b"kept");
     assert_eq!(std::fs::read(dir.path().join("recording.json")).unwrap(), b"kept too");
     assert_eq!(std::fs::read(&target).unwrap(), b"outside");
-    assert_eq!(std::fs::read(dir.path().join("job-1 (2).pdf")).unwrap(), pdf);
+    let first = if cfg!(unix) { "job-1 (3).pdf" } else { "job-1 (2).pdf" };
+    assert_eq!(std::fs::read(dir.path().join(first)).unwrap(), pdf);
+    assert!(!outside.path().join("absent.pdf").exists(), "nothing was created through the dangling link");
     let second = if linked { "job-2 (2).pdf" } else { "job-2.pdf" };
     assert_eq!(std::fs::read(dir.path().join(second)).unwrap(), pdf);
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.path().join("recording (2).json")).unwrap()).unwrap();
-    assert_eq!(saved["jobs"][0]["pdf"], "job-1 (2).pdf");
+    assert_eq!(saved["jobs"][0]["pdf"], first);
     assert_eq!(saved["jobs"][1]["pdf"], second);
     assert_eq!(written.len(), 3);
+}
+
+#[trial]
+fn a_full_recorder_says_so_before_a_job_is_offered() {
+    let go = Cancel::new;
+    let by_jobs = Recorder::with_limits(1, 64);
+    assert!(by_jobs.has_room());
+    by_jobs.submit(&[b'x'; 10], &Job::default(), &go()).unwrap();
+    assert!(!by_jobs.has_room(), "the job cap is reached");
+    let by_bytes = Recorder::with_limits(5, 64);
+    by_bytes.submit(&[b'x'; 40], &Job::default(), &go()).unwrap();
+    assert!(by_bytes.has_room(), "24 bytes are left");
+    by_bytes.submit(&[b'x'; 24], &Job::default(), &go()).unwrap();
+    assert!(!by_bytes.has_room(), "the byte budget is spent");
 }
