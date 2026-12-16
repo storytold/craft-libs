@@ -797,13 +797,7 @@ impl Component for Tab<'_> {
             let part = cx.part_if_declared(CLOSE);
             let hovered = part.as_ref().is_some_and(|result| result.hovered);
             let inactive = part.as_ref().is_some_and(|result| result.inactive);
-            glyph.color = Some(if inactive {
-                disabled
-            } else if hovered {
-                hover
-            } else {
-                rest
-            });
+            glyph.color = Some(glyph_ink(inactive, hovered, rest, hover, disabled));
             ui.draw().icon(Rect::from_center_size(at.center(), Vec2::splat(side)), &glyph);
         } else if placed.close.is_some() {
             let words = cx.words::<TabWords>();
@@ -820,5 +814,30 @@ impl Component for Tab<'_> {
 
     fn finish(self, cx: Cx<'_, Self>) -> TabOutput {
         TabOutput { response: cx.response.clone(), event: self.event }
+    }
+}
+
+/// The close glyph's ink: a disabled tab keeps the disabled colour even under the pointer.
+fn glyph_ink<T: Clone>(inactive: bool, hovered: bool, rest: T, hover: T, disabled: T) -> T {
+    if inactive {
+        disabled
+    } else if hovered {
+        hover
+    } else {
+        rest
+    }
+}
+
+#[cfg(test)]
+mod glyph_ink_tests {
+    use super::glyph_ink;
+
+    #[test]
+    fn a_disabled_close_glyph_keeps_the_disabled_ink() {
+        let (rest, hover, disabled) = ("rest", "hover", "disabled");
+        assert_eq!(glyph_ink(false, false, rest, hover, disabled), "rest", "an idle tab uses the rest ink");
+        assert_eq!(glyph_ink(false, true, rest, hover, disabled), "hover", "a hovered tab uses the hover ink");
+        assert_eq!(glyph_ink(true, false, rest, hover, disabled), "disabled", "a disabled tab uses the disabled ink");
+        assert_eq!(glyph_ink(true, true, rest, hover, disabled), "disabled", "a disabled tab under the pointer keeps the disabled ink");
     }
 }
