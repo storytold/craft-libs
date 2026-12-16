@@ -609,10 +609,11 @@ fn sample_frame(image: &egui::ColorImage, pixels_per_point: f32, at: Pos2, back:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use craft_ui::testing::trial;
 
     /// The app's frame is in physical pixels: a point at a display scale of 2 reads the pixel at twice its
     /// coordinates, not the one at its point coordinates, and a point off the frame or not a number reads nothing.
-    #[test]
+    #[trial]
     fn the_pixel_under_a_point_is_sampled_at_the_display_scale() {
         let marked = Color32::from_rgb(10, 20, 30);
         let mut image = egui::ColorImage::filled([4, 2], Color32::BLACK);
