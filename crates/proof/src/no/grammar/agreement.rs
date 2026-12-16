@@ -271,6 +271,10 @@ fn prenominal_possessives(text: &str, ws: &[(usize, usize)], v: Variety, lang: P
         let Some((person, written)) = POSSESSIVES.iter().find_map(|p| p.iter().position(|f| *f == lower0).map(|i| (p, i))) else {
             continue;
         };
+        // `et 30 min møte`: `min` after a number is minutes.
+        if lower0 == "min" && text.get(..*a0).is_some_and(|t| t.trim_end().ends_with(|c: char| c.is_ascii_digit())) {
+            continue;
+        }
         // The word before, in the same phrase: not across a sentence end (`Hun kjøpte huset. Sin
         // romaner solgte godt`).
         let before = k
@@ -288,6 +292,16 @@ fn prenominal_possessives(text: &str, ws: &[(usize, usize)], v: Variety, lang: P
         }
         // `vårt neste møte`, `sitt beste`: a superlative or ordinal, or an adjective before the noun.
         if superlative_or_ordinal(w1) || adjective_position(text, ws, k + 1, d) {
+            continue;
+        }
+        // `min gode gamle venn`: with another word after it, a `-e` word is an adjective in a
+        // row of them, whatever noun it also is (`et gode`).
+        if w1.ends_with('e')
+            && ws.get(k + 2).is_some_and(|(s, e)| {
+                text.get(*b1..*s) == Some(" ")
+                    && text.get(*s..*e).is_some_and(|n| n.chars().all(char::is_lowercase) && !FUNCTION_WORDS.contains(&n) && !is_finite_verb(n, d))
+            })
+        {
             continue;
         }
         let Some((wanted, _, _)) = indefinite_form(w1, d) else { continue };
@@ -475,6 +489,15 @@ fn adjective_gender(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLa
         // `Et dyr døde i skogen`: `w1` is itself a noun (`dyr`, `lys`) and a word in `-e` after it
         // may be its past tense.
         if gender(w1, d).is_some() && w2.ends_with('e') {
+            continue;
+        }
+        // `Et dyr løp over veien`, `Et dyr grep ham`: before a function word `w2` ends the
+        // clause's subject and is the verb, whatever noun it also is (`løp`).
+        if gender(w1, d).is_some()
+            && ws.get(k + 3).is_some_and(|(s, e)| {
+                text.get(*b2..*s) == Some(" ") && text.get(*s..*e).is_some_and(|n| FUNCTION_WORDS.contains(&n.to_lowercase().as_str()))
+            })
+        {
             continue;
         }
         let correct_adj = if g == Gender::Common { common_form } else { neuter_form };

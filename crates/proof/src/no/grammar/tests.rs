@@ -1284,3 +1284,14 @@ fn interjections_and_sounds_repeated_on_purpose_are_left_alone() {
     }
     assert!(fixes("Jeg liker liker kaffe.", nb(), "liker liker", "liker"));
 }
+
+#[test]
+fn minutes_a_verb_after_a_noun_and_a_row_of_adjectives_are_not_agreement_errors() {
+    // `min` after a number is minutes.
+    assert!(agreement("Vi har et 30 min møte i morgen.", nb()).is_empty());
+    // `løp` is a verb here, though also a neuter noun.
+    assert!(agreement("Et dyr løp over veien.", nb()).is_empty());
+    // `gode` is an adjective in a row, though also a neuter noun.
+    assert!(agreement("Hun er min gode gamle venn.", nb()).is_empty());
+    assert!(agreement("Han kjøpte min bok.", nb()).is_empty());
+}
