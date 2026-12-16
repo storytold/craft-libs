@@ -1377,7 +1377,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                         let notches = turn.direction * turn.count.min(MOST_WHEEL_NOTCHES) as i32;
                         let scale = turn.scale.max(1.0);
                         let next = if whole_popup {
-                            self.whole_popup_step(rule, from, notches, scale)?
+                            self.whole_popup_step(rule, from, notches, scale, false)?
                         } else {
                             self.ruled_step(rule, from, notches, scale)
                         };
