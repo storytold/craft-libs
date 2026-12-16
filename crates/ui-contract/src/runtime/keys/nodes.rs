@@ -15,6 +15,18 @@ pub(crate) fn mark_inert(ctx: &Context, node: Id) {
     });
 }
 
+/// Marks inert the nodes of `viewport`'s running pass keyed `keys` (AccessKit node numbers): controls inside a
+/// container that sits behind the pass's modal.
+pub(crate) fn mark_inert_in(ctx: &Context, viewport: egui::ViewportId, keys: &[u64]) {
+    super::with(ctx, viewport, |stage| {
+        for key in keys {
+            if let Some(entry) = stage.nodes.get_mut(key) {
+                entry.inert = true;
+            }
+        }
+    });
+}
+
 /// Makes `owner` the receiver of the requests that target the node of `node` (registered by `register_node`) and names
 /// `part` as the target: the row of a collection is a node of the row's component, and the collection acts on it.
 pub(crate) fn redirect_node(ctx: &Context, node: Id, owner: Id, part: PartRef) {

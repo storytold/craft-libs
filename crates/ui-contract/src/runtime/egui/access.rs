@@ -85,6 +85,9 @@ struct Settled {
     trees: HashMap<ViewportId, accesskit::TreeUpdate>,
     /// The clip each node of a viewport's last pass shows under ([`note_clip`]), taken when the pass settles.
     clips: HashMap<ViewportId, HashMap<accesskit::NodeId, egui::Rect>>,
+    /// The nodes of a viewport's last pass that [`hide_behind_modal`] made inert, taken when the pass settles: their
+    /// descendants are behind the modal too ([`disable_inert_subtrees`]).
+    inert: HashMap<ViewportId, Vec<accesskit::NodeId>>,
 }
 
 /// Records that the running viewport's pass is ending, for the output hook that follows it ([`settle_output`]).
@@ -107,6 +110,7 @@ pub(crate) fn note_clip(ctx: &Context, id: Id, clip: egui::Rect) {
 /// update the platform gets into the clips its nodes show under ([`note_clip`]).
 pub(crate) fn settle_output(ctx: &Context, output: &mut egui::FullOutput) {
     settle_focus(output);
+    disable_inert_subtrees(ctx, output);
     // A closed window never runs again to replace or drop its entry, so the begin hook prunes the store to the viewports
     // that are open as a frame begins.
     crate::runtime::frame::register_prune(ctx, std::any::TypeId::of::<Settled>(), prune_settled);
@@ -423,6 +427,7 @@ pub(crate) fn hide_behind_modal(ctx: &Context, written: &IdSet) {
         return;
     }
     let (mut hidden, mut disabled) = (0, 0);
+    let mut roots = Vec::new();
     for id in written {
         let Some(layer) = ctx.read_response(*id).map(|response| response.layer_id) else { continue };
         // With an overlay modal the pass's own order judges every layer; a modal egui alone shows is judged by egui's gate.
@@ -431,6 +436,7 @@ pub(crate) fn hide_behind_modal(ctx: &Context, written: &IdSet) {
         if behind {
             make_inert(ctx, *id);
             crate::runtime::keys::mark_inert(ctx, *id);
+            roots.push(id.accesskit_id());
             hidden += 1;
         }
         if diag {
@@ -449,6 +455,40 @@ pub(crate) fn hide_behind_modal(ctx: &Context, written: &IdSet) {
     if diag {
         eprintln!("DIAG inert marked: {hidden} hidden, {disabled} disabled of {} written", written.len());
     }
+    memory::with::<Settled, _>(ctx, |settled| settled.inert.insert(viewport, roots));
+}
+
+/// Reports disabled every control below a node [`hide_behind_modal`] made inert in the pass that settles, and makes it
+/// inert for the requests of the next pass: the marking visits only the nodes the runtime wrote children for (a panel,
+/// a toolbar), and a control inside one (the toolbar's buttons) is behind the modal as its container is. Assistive
+/// technology reads it hidden through its hidden ancestor; this gives it the disabled state an inert control has.
+fn disable_inert_subtrees(ctx: &Context, output: &mut egui::FullOutput) {
+    let Some(viewport) = memory::with::<Settled, _>(ctx, |settled| settled.ending.last().copied()) else { return };
+    let roots = memory::with::<Settled, _>(ctx, |settled| settled.inert.remove(&viewport)).unwrap_or_default();
+    let Some(update) = output.platform_output.accesskit_update.as_mut() else { return };
+    if roots.is_empty() {
+        return;
+    }
+    let places: HashMap<accesskit::NodeId, usize> = update.nodes.iter().enumerate().map(|(place, (id, _))| (*id, place)).collect();
+    let mut pending: Vec<accesskit::NodeId> = roots;
+    let mut seen: std::collections::HashSet<accesskit::NodeId> = std::collections::HashSet::new();
+    let mut disabled = Vec::new();
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(&place) = places.get(&id) else { continue };
+        let node = &mut update.nodes[place].1;
+        if is_control(node) && !node.is_disabled() {
+            node.set_disabled();
+            disabled.push(id.0);
+        }
+        pending.extend(node.children().iter().copied());
+    }
+    if DIAG_INERT.load(std::sync::atomic::Ordering::Relaxed) {
+        eprintln!("DIAG inert subtrees: {} nodes walked, {} controls below them disabled", seen.len(), disabled.len());
+    }
+    crate::runtime::keys::mark_inert_in(ctx, viewport, &disabled);
 }
 
 /// Turns the inert marking's diagnostics on or off (`testing::diag_inert`).
@@ -512,13 +552,18 @@ const CONTROL_ROLES: [accesskit::Role; 22] = [
     accesskit::Role::DisclosureTriangle,
 ];
 
+/// Whether `node` is a control: a control's role, or an action a user operates it by.
+fn is_control(node: &accesskit::Node) -> bool {
+    CONTROL_ROLES.contains(&node.role()) || OPERATED_BY.into_iter().any(|action| node.supports_action(action))
+}
+
 /// Makes the node of `id` behind a modal inert: hidden and without actions, as [`hide`] makes it, and, when it is a
 /// control (a control's role, or an action a user operates it by), disabled too, since nothing behind the modal can be
 /// operated. Its other flags stay.
 fn make_inert(ctx: &Context, id: Id) {
     crate::runtime::egui::widgets::note_node(ctx, id);
     ctx.accesskit_node_builder(id, |node| {
-        if CONTROL_ROLES.contains(&node.role()) || OPERATED_BY.into_iter().any(|action| node.supports_action(action)) {
+        if is_control(node) {
             node.set_disabled();
         }
         node.set_hidden();

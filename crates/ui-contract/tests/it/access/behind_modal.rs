@@ -140,3 +140,58 @@ fn controls_on_unordered_layers_of_the_modals_tier_are_disabled_and_the_modals_o
         assert_eq!(disabled_in(&opening, panel.get()), Some(below), "a panel in {order:?} under a modal in {modal_order:?}");
     }
 }
+
+/// A panel: a container whose body holds what the caller shows.
+#[derive(craft_ui::contract::Component)]
+#[component(container)]
+struct Panel {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+}
+
+impl Component for Panel {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: PanelStyleKey) -> PlainStyle {
+        PlainStyle::min(Vec2::new(160.0, 40.0))
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+impl Container for Panel {}
+
+/// A control whose node the runtime does not write itself (an egui widget an app shows in a panel's body, as
+/// TextureCraft's Layers toolbar) sits under a container the marking hides behind a modal: it is disabled with it, in the
+/// pass the modal opens in, and enabled again once the modal closes.
+#[trial]
+fn a_control_inside_a_container_hidden_behind_a_modal_is_disabled() {
+    let mut frames = Frames::new();
+    let modal = Cell::new(false);
+    let button = Cell::new(Id::NULL);
+    let mut show = |ui: &mut Ui| {
+        Panel { common: Common::new(), props: ContainerProps::new() }.id_salt("layers").show(ui, |ui, _| {
+            button.set(ui.button("Add paint layer").id);
+        });
+        if modal.get() {
+            let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+            Modal { common: Common::new(), props }.id_salt("modal").show(ui, |_, _| {});
+        }
+    };
+    frames.idle(3, &mut show);
+    assert_eq!(disabled_in(&frames.tree(), button.get()), Some(false), "with no modal the panel's button is enabled");
+
+    modal.set(true);
+    frames.frame(vec![], &mut show);
+    assert_eq!(disabled_in(&frames.tree(), button.get()), Some(true), "in the pass the modal opens in the button inside the panel is disabled");
+
+    modal.set(false);
+    frames.frame(vec![], &mut show);
+    assert_eq!(disabled_in(&frames.tree(), button.get()), Some(false), "in the pass the modal closes in it is enabled again");
+}
