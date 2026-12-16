@@ -15,7 +15,7 @@ mod timing;
 mod wait;
 
 #[cfg(feature = "host")]
-pub use client::{Client, Host, OpenRenderer, Renderer, Source};
+pub use client::{Client, FrameSource, Host, OpenRenderer, Renderer, Source};
 #[cfg(feature = "host")]
 pub use effects::BufferEffects;
 pub use protocol::serve;

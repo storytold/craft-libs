@@ -121,6 +121,22 @@ pub trait Renderer {
     /// Return the number of source image bytes uploaded by the renderer.
     fn render(&mut self, tick: i64, revision: u64, out: &wgpu::Buffer) -> std::result::Result<u64, String>;
 }
+/// Finished image producer with a fixed extent. The closure owns the scene
+/// and may keep thread-local state. It runs only on the composition thread.
+/// Arguments are the timeline tick, revision and host-owned RGBA32F buffer.
+/// The result counts uploaded source bytes. Never count the output as an upload.
+pub type FrameSource = ([u32; 2], Box<dyn FnMut(i64, u64, &wgpu::Buffer) -> std::result::Result<u64, String>>);
+
+impl Renderer for FrameSource {
+    fn extent(&self) -> [u32; 2] {
+        self.0
+    }
+
+    fn render(&mut self, tick: i64, revision: u64, out: &wgpu::Buffer) -> std::result::Result<u64, String> {
+        (self.1)(tick, revision, out)
+    }
+}
+
 pub type OpenRenderer = fn(&std::path::Path, &wgpu::Adapter, &wgpu::Device, &wgpu::Queue) -> std::result::Result<Box<dyn Renderer>, String>;
 
 /// The application selects the renderer. Projects cannot specify a program.
