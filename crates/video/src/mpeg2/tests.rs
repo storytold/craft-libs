@@ -423,3 +423,14 @@ fn whole_frame_units_reject_a_gop_header_between_fields() {
     opened.extend_from_slice(&order_field_head(2, 1, 2));
     assert_eq!(presentation_order([&opened], FieldPacking::FramePerUnit), Some(vec![0]));
 }
+
+#[test]
+fn a_cut_extension_after_the_coding_extension_is_none() {
+    // a whole frame picture coding extension, then a quant matrix extension cut after its first
+    // load flag: the picture's extensions do not all parse
+    let mut head = order_picture_header(None, 0, 1);
+    head.extend_from_slice(&[0, 0, 1, 0xB5, 0x8F, 0xFF, 0xF3, 0, 0, 0, 0]);
+    assert_eq!(presentation_order([&head], FieldPacking::FramePerUnit), Some(vec![0]));
+    head.extend_from_slice(&[0, 0, 1, 0xB5, 0x38]);
+    assert_eq!(presentation_order([&head], FieldPacking::FramePerUnit), None);
+}
