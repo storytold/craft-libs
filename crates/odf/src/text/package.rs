@@ -1144,7 +1144,7 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     let mut page_cols = Columns::default();
     w.line_number_start = sections.first().and_then(|(sec, _)| first_line_number(sec));
     w.first_para = true;
-    w.restarts_kept = w.kept_defs.values().any(|d| d.contains("text:line-number="));
+    w.restarts_kept = w.kept_defs.values().any(|d| super::kept::restarts_lines(d));
     for (k, (sec, range)) in sections.iter().enumerate() {
         let new_page = k == 0 || sec.start != SectionStart::Continuous;
         if new_page {

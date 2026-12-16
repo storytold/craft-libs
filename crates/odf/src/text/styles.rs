@@ -1170,6 +1170,8 @@ pub(super) struct Styles {
     pub(super) default_kern: bool,
     /// Widow and orphan control `style:default-style` for paragraphs states, if it does.
     default_widows: Option<bool>,
+    /// `text:number-lines` of `style:default-style` for paragraphs, if it says.
+    default_number_lines: Option<bool>,
     /// The text colour of `style:default-style` for paragraphs (`fo:color`), if it gives one.
     default_color: Option<craft_wordmodel::props::Rgb>,
     /// `style:default-style` for graphics: what every drawing shape's style falls back on.
@@ -1187,6 +1189,18 @@ pub(super) struct Styles {
 }
 
 impl Styles {
+    /// The paragraph properties of `style:default-style` for paragraphs.
+    fn read_para_default(&mut self, a: &Attrs) {
+        paragraph_spacing(a, &mut self.default_spacing);
+        self.default_widows = widows(a);
+        if let Some(v) = get(a, "text:number-lines") {
+            self.default_number_lines = Some(v.trim() != "false");
+        }
+        if let Some(d) = get(a, "style:tab-stop-distance").and_then(length).filter(|d| d.is_finite() && *d > 0.0) {
+            self.default_tab = Some(d.clamp(1.0, MAX_LEN));
+        }
+    }
+
     /// A table's, table column's or row's `style:default-style` properties (`props` names
     /// which): what a table, column or row whose own style doesn't say falls back on.
     fn read_table_default(&mut self, props: &str, a: &Attrs) {
@@ -1249,13 +1263,7 @@ impl Styles {
                     script_properties(&a, &mut self.default_scripts, &self.faces);
                     self.default_lang = language(&a);
                 }
-                "paragraph-properties" if in_default && cur.is_none() => {
-                    paragraph_spacing(&a, &mut self.default_spacing);
-                    self.default_widows = widows(&a);
-                    if let Some(d) = get(&a, "style:tab-stop-distance").and_then(length).filter(|d| d.is_finite() && *d > 0.0) {
-                        self.default_tab = Some(d.clamp(1.0, MAX_LEN));
-                    }
-                }
+                "paragraph-properties" if in_default && cur.is_none() => self.read_para_default(&a),
                 "text-properties" => {
                     if let Some((_, s)) = &mut cur {
                         text_properties(&a, s, &self.faces);
@@ -1860,7 +1868,8 @@ impl Styles {
         // Not direct formatting: the restart is the section's start, from whichever style gives it
         // (a common style's own included). Not on a paragraph whose lines aren't numbered, the
         // nearest style that says so deciding, a restart its parent gives included.
-        let numbered = chain.iter().find_map(|(_, s)| s.number_lines) != Some(false);
+        // The default paragraph style decides when no style in the chain says.
+        let numbered = chain.iter().find_map(|(_, s)| s.number_lines).or(self.default_number_lines) != Some(false);
         let line_number = chain.iter().find_map(|(_, s)| s.line_number).filter(|_| numbered);
         let rtl = own().find_map(|(_, s)| s.rtl);
         let drop_cap = own().find_map(|(_, s)| s.drop_cap);
