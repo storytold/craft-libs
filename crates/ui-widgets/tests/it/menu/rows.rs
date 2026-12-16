@@ -5,7 +5,7 @@ use craft_host::target::Os;
 use craft_i18n::Direction;
 use craft_ui::buttons::Button;
 use craft_ui::contract::tooltip::DELAY;
-use craft_ui::contract::{CommandSet, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft_ui::contract::{CommandSet, Entry, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft_ui::list::{CommandHighlight, ThumbAspect};
 use craft_ui::menu::{
     ContextMenuShortcuts, GroupItem, Menu, MenuIcon, MenuIconRow, MenuIcons, MenuItem, MenuRow, MenuShortcutType, PanelMenu, PanelRow, ValueMark,
@@ -55,6 +55,39 @@ fn panel_row_groups_show_one_separator_with_no_empty_edge_groups() {
         single,
         "precomposed dock menus keep the spacing of one group break",
     );
+}
+
+/// A panel menu's submenu row with its enabled state off keeps its submenu arrow's popup role but is disabled and opens
+/// nothing, while an enabled sibling submenu row opens its submenu.
+#[trial]
+fn a_disabled_panel_submenu_row_keeps_its_popup_role_and_opens_nothing() {
+    let item = |label: &'static str| PanelRow::Item(Entry::new(GroupItem::ClosePanel, label));
+    let host = vec![
+        PanelRow::SubmenuEnabled("Features".into(), true, vec![item("Ligatures")]),
+        PanelRow::SubmenuEnabled("Alignment".into(), false, vec![item("Align Left")]),
+    ];
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Open").show(ui);
+        Menu::new("Panel options").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            let _ = PanelMenu::new(host.clone(), Vec::new()).show(ui);
+        });
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener).settle();
+    let alignment = fixture.by_label("Alignment").expect("the disabled submenu row");
+    let features = fixture.by_label("Features").expect("the enabled submenu row");
+    assert!(
+        matches!(fixture.tree().has_popup_of(alignment.node), Some(PopupKind::Menu)),
+        "the disabled row keeps the submenu popup role its arrow stands for"
+    );
+    assert!(fixture.tree().is_disabled_key(alignment.node), "the row whose enabled state is off is disabled");
+    assert!(!fixture.tree().is_disabled_key(features.node), "the row whose enabled state is on is enabled");
+    fixture.frame(vec![pointer::moved(features.rect.center())]).idle(1);
+    assert!(fixture.by_label("Ligatures").is_some(), "the enabled row opens its submenu");
+    fixture.frame(vec![pointer::moved(alignment.rect.center())]).idle(2);
+    fixture.click(&alignment).idle(2);
+    assert!(fixture.by_label("Align Left").is_none(), "the disabled row opens no submenu, by pointer or click");
 }
 
 /// The rect each sample was painted in, by the face's key.
