@@ -1174,6 +1174,8 @@ fn a_roll_or_trim_on_an_edit_grid_keeps_a_clip_shorter_than_a_frame() {
         sequence.view = TimeView::new(secs(1.9), 2000.0);
         sequence.clips = vec![(ClipId(2), A1, span(start, cut)), (ClipId(4), A1, span(cut, end))];
     });
+    // a new zoom eases in
+    panel.fixture.idle(ZOOM_EASE_FRAMES);
     let short = secs(cut) - secs(start);
     assert!(short < RATE.tick_of(1), "the left clip is shorter than a frame");
     for (tool, mods) in [(TimelineTool::Rolling, Modifiers::NONE), (TimelineTool::Selection, Modifiers::NONE)] {

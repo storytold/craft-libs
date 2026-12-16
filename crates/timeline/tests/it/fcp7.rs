@@ -783,11 +783,13 @@ fn a_nested_sequence_clip_shorter_than_half_a_frame_keeps_its_sequence_in_the_fi
     let (xml, report) = fcp7_export(&p, s, &xopts());
     assert!(report.warnings().any(|e| e.message.contains("\"Sliver\"")), "the report does not name the sliver: {report}");
     let (imp, _) = fcp7_import(&xml, None);
+    // (the importer reads the nested sequence before it drops the clip item with no length)
     let nested = imp
-        .sequences
-        .iter()
-        .copied()
-        .find(|q| imp.project.item(*q).unwrap().name == "Nested")
+        .project
+        .items
+        .values()
+        .find(|i| i.name == "Nested" && matches!(i.kind, ItemKind::Sequence(_)))
+        .map(|i| i.id)
         .unwrap_or_else(|| panic!("no nested sequence:\n{xml}"));
     assert_eq!(imp.project.sequence(nested).unwrap().video_tracks[0].items.len(), 1, "{xml}");
 }
