@@ -22,7 +22,6 @@ use super::{DialogState, Options};
 ///
 /// A recording left open when the page went away (Settings closed) is ended when the page appears again, so the host
 /// resets nothing.
-
 #[must_use = "show the page with `show`"]
 #[derive(Pattern)]
 pub struct ShortcutsPage<'a> {
