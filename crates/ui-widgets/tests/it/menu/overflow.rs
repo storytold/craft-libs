@@ -114,6 +114,21 @@ fn a_menu_taller_than_its_room_scrolls_by_its_strips_and_the_wheel_at_the_width_
     assert!(in_view(&fixture, menu, 0), "a reopened menu starts at its first row");
 }
 
+/// Production 9c090c4, b6107c1 (F8): the row the keyboard moves to in a menu taller than its room scrolls into the
+/// menu's view, past the strips: End shows the last row, Home the first again. The pointer rests away from the menu,
+/// so no strip scrolls under it.
+#[trial]
+fn the_keyboard_scrolls_the_focused_row_of_a_tall_menu_into_its_view() {
+    let (mut fixture, menu) = long_menu(600.0);
+    let menu = menu.get().expect("the menu's id");
+    let away = egui::pos2(fixture.ctx().content_rect().right() - 10.0, fixture.ctx().content_rect().center().y);
+    fixture.frame(vec![pointer::moved(away)]).settle();
+    fixture.key(Key::End, Modifiers::NONE).settle();
+    assert!(in_view(&fixture, menu, ROWS - 1) && !in_view(&fixture, menu, 0), "End shows the last row");
+    fixture.key(Key::Home, Modifiers::NONE).settle();
+    assert!(in_view(&fixture, menu, 0) && !in_view(&fixture, menu, ROWS - 1), "Home shows the first row again");
+}
+
 #[trial]
 fn menu_scroll_strips_only_show_whole_rows() {
     let mut clipped_rows = 0;
