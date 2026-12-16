@@ -5188,7 +5188,7 @@ dependencies = [
 [[package]]
 name = "craft-winprint-gdi"
 version = "0.1.0"
-source = "git+https://github.com/storytold/winprint.rs?rev=74f630be45b711594abf990c76f9c5fac0d61b00#74f630be45b711594abf990c76f9c5fac0d61b00"
+source = "git+https://github.com/bulgariamitko/winprint.rs?rev=2ab492a6522e79738534327683782280ebcc57c2#2ab492a6522e79738534327683782280ebcc57c2"
 dependencies = [
  "windows-sys 0.61.2",
 ]

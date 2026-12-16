@@ -89,6 +89,18 @@ captured output.
   its names, and a Brother driver then fails every page with `0x80040003`; the validated ticket
   is given the prefixes of the driver's own default ticket back (`ticket::respell`). This backend
   comes from storytold/pdfcraft#599 and #1132.
+  A Direct2D/XPS page is RGB, so a PostScript driver turns a document's CMYK into RGB and back
+  and it prints paler than from programs that send PostScript. When Ghostscript is installed
+  (the newest `%ProgramFiles%\gs\gs*\bin\gswin64c.exe`) and the driver takes
+  `POSTSCRIPT_PASSTHROUGH`, a job on the XPS route that is sent as one job has each sheet
+  converted to EPS (`eps2write`; grey for a greyscale job) and passed through the driver with the validated
+  ticket's settings as its DEVMODE (`craft-winprint-gdi`). Device CMYK and grey reach the
+  printer as in the document and overprint is kept; how a spot colour (Separation or DeviceN)
+  arrives depends on what `eps2write` keeps of it, at worst its alternate colour. That is the
+  only program started, before anything is sent: cancelling the job stops it, as does a
+  five-minute limit, and the EPS files are checked against the transport's size limits before
+  they are read. Without Ghostscript, with another driver, or if it fails, the job takes the
+  XPS route; once Ghostscript was found, the reason is logged.
   A job has one ticket, so one paper and orientation. Sheets of the other orientation are
   turned back with `/Rotate`, so portrait and landscape sheets still print as one job. Exact
   size refuses sheets of different sizes and paper the driver lacks. Shrink-to-fit uses the
