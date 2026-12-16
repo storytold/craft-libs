@@ -232,7 +232,7 @@ pub struct LayerInfo {
     /// Background, where Cmd-click is a plain click.
     pub thumb_loads_selection: bool,
     /// The mark in the layer thumbnail's corner that tells a smart object or a shape layer from a
-    /// pixel layer, whose pictures look alike; the app picks which layers carry one. A frame's row shows the frame
+    /// pixel layer, whose pictures look alike, or warns of a missing font; the app picks which layers carry one. A frame's row shows the frame
     /// badge on its shape cell and this badge, its content's, on the content cell.
     pub thumb_badge: Option<ThumbBadge>,
     /// The app's own words, added to the row's description for a screen reader.
@@ -346,6 +346,9 @@ pub enum ThumbBadge {
     /// A video layer: a film strip, so a blank video layer is told from an empty pixel layer
     /// (photocraft#20359). The row's description names the layer a video layer.
     Video,
+    /// A type layer that uses a font that is not installed: a warning triangle in the theme's warning colour
+    /// (photocraft#18326). The row's description says the font is missing, so the badge is not told by colour alone.
+    MissingFont,
 }
 
 /// What a layer is.

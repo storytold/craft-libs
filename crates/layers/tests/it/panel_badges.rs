@@ -102,3 +102,83 @@ fn a_frame_holding_a_video_is_named_a_frame() {
     let said = fixture.tree().description_of(row.node).unwrap_or_default().to_owned();
     assert!(said.contains("frame") && !said.contains("video"), "{said:?}");
 }
+
+/// The vertex tints of the meshes (icons) centred in the bottom corner of `thumb` where a badge sits.
+fn corner_tints(shapes: &[Shape], thumb: Rect) -> Vec<Color32> {
+    let corner = Rect::from_min_max(thumb.max - Vec2::splat(thumb.width().min(thumb.height()) * 0.9), thumb.max).expand(0.5);
+    let mut tints = Vec::new();
+    for shape in shapes {
+        if let Shape::Mesh(mesh) = shape
+            && corner.contains(mesh.calc_bounds().center())
+        {
+            tints.extend(mesh.vertices.iter().map(|vertex| vertex.color).filter(|tint| tint.a() > 0));
+        }
+    }
+    tints
+}
+
+/// A warning colour: well away from grey towards yellow (red and green both clearly above blue), as no neutral ink,
+/// the type tile's ink or a theme's tinted grey is.
+fn warm(tint: Color32) -> bool {
+    let [r, g, b, _] = tint.to_srgba_unmultiplied();
+    r >= b.saturating_add(60) && g >= b.saturating_add(30)
+}
+
+/// A type layer whose font is missing carries a warning triangle in its thumbnail's corner, in a warning colour,
+/// in light and dark themes and at every thumbnail size; a type layer with its fonts and a pixel layer carry none. The
+/// row says the font is missing for a screen reader, so the badge is not told by colour alone (photocraft#18326).
+#[trial]
+fn a_type_layer_with_a_missing_font_shows_a_warning_badge_and_says_so() {
+    use craft_theme::{Contrast, Mode};
+
+    let layer = |name: &str, kind: LayerKind, badge: Option<ThumbBadge>| {
+        let mut info = LayerInfo::new(name, kind);
+        info.thumb_badge = badge;
+        info
+    };
+    let layers = [
+        layer("Missing", LayerKind::Text, Some(ThumbBadge::MissingFont)),
+        layer("Installed", LayerKind::Text, None),
+        layer("Plain", LayerKind::Pixel, None),
+    ];
+    for mode in [Mode::Light, Mode::Dark] {
+        for size in [ThumbSize::Small, ThumbSize::Medium, ThumbSize::Large] {
+            let mut tree = FakeLayers::default();
+            for info in &layers {
+                tree.add(None, info.clone(), false);
+            }
+            let tree = Tracked::new(tree);
+            let mut settings = LayersSettings::default();
+            settings.options.thumbnail_size = size;
+            let mut fixture = Fixture::new(move |ui| {
+                let _ = LayersPanel::new(&tree).settings(&settings).show(ui);
+            });
+            fixture.theme(mode, Contrast::Standard);
+            fixture.room(PANEL);
+            fixture.settle();
+            let shapes = fixture.frame_shapes();
+            let seen: Vec<(Vec<Color32>, String)> = layers
+                .iter()
+                .map(|info| {
+                    let row = fixture.by_label(&info.name).unwrap_or_else(|| panic!("no row named {:?}", info.name));
+                    let thumb = testing::thumb_rect(fixture.ctx(), row.node.into(), info, LayerPart::Pixels).expect("the layer's thumbnail");
+                    let said = fixture.tree().description_of(row.node).unwrap_or_default().to_owned();
+                    (corner_tints(&shapes, thumb), said)
+                })
+                .collect();
+            let [(missing, missing_said), (installed, installed_said), (plain, plain_said)] = &seen[..] else { unreachable!() };
+
+            let warnings = |tints: &[Color32]| tints.iter().copied().filter(|tint| warm(*tint)).collect::<Vec<_>>();
+            assert!(!warnings(missing).is_empty(), "{mode:?} {size:?}: the missing-font badge paints in a warning colour: {missing:?}");
+            for (what, other) in [("a type layer with its fonts", installed), ("a pixel layer", plain)] {
+                assert!(warnings(other).is_empty(), "{mode:?} {size:?}: {what} carries no warning badge: {other:?}");
+                assert!(warnings(missing).iter().all(|tint| !other.contains(tint)), "{mode:?} {size:?}: the warning badge paints apart from {what}");
+            }
+
+            assert!(missing_said.contains("type layer") && missing_said.contains("font missing"), "{mode:?} {size:?}: {missing_said:?}");
+            for said in [installed_said, plain_said] {
+                assert!(!said.contains("missing"), "{mode:?} {size:?}: {said:?}");
+            }
+        }
+    }
+}

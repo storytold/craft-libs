@@ -85,6 +85,7 @@ craft_ui::words! {
         kind_guide: "layersPanel.kindGuide" = "guide";
         kind_spine: "layersPanel.kindSpine" = "spine";
         kind_video: "layersPanel.kindVideo" = "video layer";
+        missing_font: "layersPanel.missingFont" = "font missing";
         clipped: "layersPanel.clipped" = "clipped";
         locked: "layersPanel.locked" = "locked";
         fully_locked: "layersPanel.fullyLocked" = "fully locked";

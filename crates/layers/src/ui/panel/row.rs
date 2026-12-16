@@ -51,6 +51,8 @@ const ANCHOR_SHARE: f32 = 0.25;
 const FILM_RAIL_SHARE: f32 = 0.28;
 /// The side of a sprocket hole, as a share of its rail.
 const FILM_HOLE_SHARE: f32 = 0.5;
+/// The glyph of the missing-font badge: the filled warning triangle.
+const WARNING_ICON: &str = "warning_filled";
 /// The kind glyph's share of the tile's shorter side.
 const KIND_GLYPH_SHARE: f32 = 0.64;
 /// A type layer's tile is ink on paper, the same in every theme, as the checkerboard is.
@@ -151,6 +153,8 @@ pub(super) fn row_description(words: &LayersPanelWords, info: &LayerInfo, target
     };
     let has = |part: LayerPart| info.masks.iter().any(|mask| mask.part == part);
     let flags = [
+        // The warning badge is painted, with no access node of its own: the row says the font is missing.
+        (info.thumb_badge == Some(ThumbBadge::MissingFont), &words.missing_font),
         (info.clipped, &words.clipped),
         (info.locks.all, &words.fully_locked),
         (info.locks.any() && !info.locks.all, &words.partly_locked),
@@ -230,13 +234,24 @@ fn badge_box(painter: &ContentPainterCx<'_>, rect: Rect) -> (Rect, Color32) {
     (area, painter.ink_on(SurfaceKind::Well))
 }
 
-/// The app's badge on a layer thumbnail: the theme's Smart Object glyph, or for a shape layer a path with an
-/// anchor point on each corner, painted so the anchors stay solid squares at this size.
+/// The app's badge on a layer thumbnail: the theme's Smart Object glyph, for a shape layer a path with an anchor
+/// point on each corner, painted so the anchors stay solid squares at this size, a film strip for a video layer, or a
+/// warning triangle for a type layer whose font is missing.
 fn paint_thumb_badge(painter: &ContentPainterCx<'_>, rect: Rect, mark: ThumbBadge) {
     let (area, ink) = badge_box(painter, rect);
     let badge = area.width();
     match mark {
         ThumbBadge::Video => paint_film_strip(painter, area, ink),
+        ThumbBadge::MissingFont => {
+            // The warning ink, pushed to the non-text minimum on the badge's well: light themes' solids are paler.
+            let cx = painter.style_cx();
+            let well = craft_theme::Rgba::from(cx.surface(SurfaceKind::Well).fill);
+            let min = craft_theme::non_text_contrast_min(cx.contrast());
+            let warn = cx.color(craft_theme::ensure_contrast(cx.tokens.color.status.warn.solid, well, min));
+            let side = cx.tokens.size.icon.glyph_sm.min(badge);
+            let glyph = Rect::from_center_size(area.center(), vec2(side, side));
+            painter.icon(glyph, &IconSpec::svg(IconId::new(WARNING_ICON)).color(warn));
+        }
         ThumbBadge::SmartObject => {
             let side = painter.style_cx().tokens.size.icon.glyph_sm.min(badge);
             let glyph = Rect::from_center_size(area.center(), vec2(side, side));
