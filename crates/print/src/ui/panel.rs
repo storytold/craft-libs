@@ -1,6 +1,7 @@
 //! `PrintPanel`: the destination, copies, collate, grayscale and two-sided choices of one print job.
 
 use super::{Destination, Duplex, Printer, Settings, shown_names};
+use crate::OutputColor;
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{
@@ -32,6 +33,8 @@ craft_ui::words! {
         short_edge: "printPanel.shortEdge" = "Short edge";
         grayscale: "printPanel.grayscale" = "Grayscale";
         print_in_grayscale: "printPanel.printInGrayscale" = "Print in grayscale";
+        color: "printPanel.color" = "Color";
+        black_and_white: "printPanel.blackAndWhite" = "Black and white";
         print_settings: "printPanel.printSettings" = "Print Settings…";
         orientation: "printPanel.orientation" = "Orientation";
         portrait: "printPanel.portrait" = "Portrait";
@@ -117,7 +120,7 @@ pub enum PrintPanelLayout {
 /// - The list shows each printer's label, or its name, the default marked, and edits [`Settings::destination`]; with
 ///   `Destinations::PrintersAndFile`, Save as PDF follows the printers.
 /// - Refresh is disabled while printers are being found, and the whole panel while a job runs.
-/// - Copies, Collate and Grayscale share one row. Copies step with the arrow keys, by ten with Shift.
+/// - Copies, Collate and Grayscale share one row; `color_choice` gives colour a row of its own instead. Copies step with the arrow keys, by ten with Shift.
 /// - While the chosen printer has its own dialog ([`Printer::own_dialog`]), Copies, Collate, Grayscale and Two-sided
 ///   are disabled and its note shows under them.
 /// - `DriverControls::Properties` puts Properties… after Refresh; `DriverControls::Page` shows Print Settings…,
@@ -169,6 +172,11 @@ pub struct PrintPanel<'a> {
     /// With `PrintPanelLayout::Columns`, the host's own rows (a paper choice) under the Printer row.
     #[prop]
     host_rows: Option<&'a mut dyn FnMut(&mut Ui)>,
+    /// Colour is a choice of its own, above Two-sided: the printer's default, colour, or black and white. It takes the
+    /// place of the Grayscale check box, which can refuse colour but never ask for it, so a queue whose default is black
+    /// and white could not print in colour. For an app whose jobs take [`Settings::output_color`].
+    #[prop]
+    color_choice: bool,
 }
 
 /// Print Settings…, Portrait and Landscape and the page line of `DriverControls::Page`; the presses go into
@@ -227,6 +235,7 @@ impl<'a> PrintPanel<'a> {
             printer_search: false,
             joined: false,
             host_rows: None,
+            color_choice: false,
         }
     }
 
@@ -247,6 +256,7 @@ impl<'a> PrintPanel<'a> {
             printer_search,
             joined,
             mut host_rows,
+            color_choice,
         } = self;
         let env = Env::of(ui);
         let words = env.words::<PrintWords>();
@@ -269,6 +279,20 @@ impl<'a> PrintPanel<'a> {
             Entry::new(Some(Duplex::LongEdge), words.long_edge.clone()),
             Entry::new(Some(Duplex::ShortEdge), words.short_edge.clone()),
         ];
+        let colors: [Entry<Option<OutputColor>>; 3] = [
+            Entry::new(None, words.printer_default.clone()),
+            Entry::new(Some(OutputColor::Color), words.color.clone()),
+            Entry::new(Some(OutputColor::Monochrome), words.black_and_white.clone()),
+        ];
+        // The colour choice's row, above Two-sided in either layout.
+        let pick_color = |ui: &mut Ui, now: &mut Settings, free: bool| {
+            Field::new(words.color.clone()).id_salt("color").show(ui, |ui, _| {
+                let picked = Select::new(words.color.clone(), Bind::given(now.output_color()), &colors).enabled(free).id_salt("color").show(ui);
+                if let Some(color) = picked.events.landed().copied() {
+                    now.set_output_color(color);
+                }
+            });
+        };
         let mut held = Held::new(settings);
         let mut refresh = false;
         let mut printer_chosen = None;
@@ -323,6 +347,9 @@ impl<'a> PrintPanel<'a> {
                                 if let Some(on) = collate.value().copied() {
                                     now.collate = on;
                                 }
+                                if color_choice {
+                                    return;
+                                }
                                 let grayscale = Checkbox::new(Bind::given(now.grayscale))
                                     .label(words.grayscale.clone())
                                     .enabled(free)
@@ -333,6 +360,9 @@ impl<'a> PrintPanel<'a> {
                                 }
                             });
                         });
+                        if color_choice {
+                            pick_color(ui, &mut now, free);
+                        }
                         if !duplex_by_layout {
                             Field::new(words.duplex.clone()).id_salt("duplex").show(ui, |ui, _| {
                                 let picked =
@@ -401,6 +431,9 @@ impl<'a> PrintPanel<'a> {
                     if let Some(on) = collate.value().copied() {
                         now.collate = on;
                     }
+                    if color_choice {
+                        return;
+                    }
                     let grayscale = cx.labelled(
                         ui,
                         "grayscale",
@@ -413,6 +446,9 @@ impl<'a> PrintPanel<'a> {
                     }
                 });
             });
+            if color_choice {
+                pick_color(ui, &mut now, free);
+            }
             if !duplex_by_layout {
                 Field::new(words.duplex.clone()).id_salt("duplex").show(ui, |ui, _| {
                     let picked = Select::new(words.duplex.clone(), Bind::given(now.duplex), &duplexes).enabled(free).id_salt("duplex").show(ui);
