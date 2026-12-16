@@ -232,6 +232,10 @@ pub struct Button<'a> {
     #[style_key]
     #[prop(flag)]
     tight: bool,
+    /// The value the button's node reports for assistive technology and scripts: the figure a read-out button shows
+    /// (a mixer strip's peak level), as `Field::value` reports a read-out field's.
+    #[prop(into)]
+    value: Option<String>,
     /// Starts the drag session of a [`drag_source`](Self::drag_source).
     drag_source: Option<DragSource<'a>>,
 }
@@ -262,6 +266,7 @@ impl<'a> Button<'a> {
             ink: TextInk::Normal,
             frame: super::ButtonFrame::Face,
             tight: false,
+            value: None,
             drag_source: None,
         }
         .label(label)
@@ -573,6 +578,9 @@ impl Component for Button<'_> {
         }
         if let Some(open) = self.expanded {
             access.expanded(open);
+        }
+        if let Some(text) = &self.value {
+            access.value(text.clone());
         }
     }
 
