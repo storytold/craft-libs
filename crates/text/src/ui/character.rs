@@ -732,7 +732,9 @@ pub struct CharacterValues {
     pub underline: Option<bool>,
     /// The strikethrough.
     pub strikethrough: Option<bool>,
-    /// The [`OPENTYPE_FEATURES`] that are on, by tag.
+    /// The OpenType features that are on, by tag: the [`OPENTYPE_FEATURES`] and the tags of the host's
+    /// [`CharacterControls::opentype_rows`], whose button is pressed while its tag is here unless the host gives
+    /// that row's state with [`OpenTypeRow::on`].
     pub opentype: Vec<&'static str>,
     /// The app's tag for the digits the text is drawn with (see [`CharacterControls::digits`]).
     pub digits: Option<String>,
