@@ -142,8 +142,8 @@ const PAPER: [u32; 2] = [40, 20];
 /// The red of the right half, the measured document's red square.
 const RED: Color32 = Color32::from_rgb(220, 30, 30);
 
-/// The document's composite, as the app gives the canvas under the overlay.
-struct Paper;
+/// The document's composite, as the app gives the canvas under the overlay, at this alpha.
+struct Paper(u8);
 
 impl RasterSource for Paper {
     fn size(&self) -> PixelSize {
@@ -159,20 +159,23 @@ impl RasterSource for Paper {
     }
 
     fn read(&self, region: PixelRect, factor: u32, out: &mut ColorImage) {
+        assert!(region.x1 <= PAPER[0] as i32 && region.y1 <= PAPER[1] as i32, "the backdrop is read inside its size");
         let width = out.size[0].max(1);
         for (i, pixel) in out.pixels.iter_mut().enumerate() {
             let x = i64::from(region.x0) + (i % width) as i64 * i64::from(factor);
-            *pixel = if x >= i64::from(PAPER[0] / 2) { RED } else { Color32::WHITE };
+            let [r, g, b, _] = if x >= i64::from(PAPER[0] / 2) { RED } else { Color32::WHITE }.to_array();
+            *pixel = Color32::from_rgba_unmultiplied(r, g, b, self.0);
         }
     }
 }
 
-/// The glyphs being typed with a Type Mask tool: covered inside 4..10 by 4..10 (over the white half), clear elsewhere.
-struct Glyphs;
+/// The glyphs being typed with a Type Mask tool, in a mask reduced this many times: covered inside 4..10 by 4..10 of
+/// its pixels (over the white half at full size), clear elsewhere.
+struct Glyphs(u32);
 
 impl MaskSource for Glyphs {
     fn size(&self) -> [u32; 2] {
-        PAPER
+        PAPER.map(|side| side.div_ceil(self.0))
     }
 
     fn revision(&self) -> u64 {
@@ -192,24 +195,27 @@ impl MaskSource for Glyphs {
 }
 
 /// The texels the overlay's Quick Mask preview of [`Glyphs`] uploads at 100 %, one per document pixel in rows, as
-/// unmultiplied sRGBA; blended over [`Paper`] when `over_paper`.
-fn preview_texels(over_paper: bool) -> Vec<[u8; 4]> {
+/// premultiplied sRGBA; blended over `paper` when there is one, with the mask reduced `reduction` times.
+fn preview_texels(paper: Option<Paper>, reduction: u32) -> Vec<[u8; 4]> {
     let [width, height] = PAPER.map(f64::from);
     let mut fixture = Fixture::new(move |ui| {
         let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(width / 2.0, height / 2.0), 1.0);
         Canvas::new("Document").view(view).document(craft_behavior::kurbo::Size::new(width, height)).show(ui, |ui, body| {
-            let overlay = SelectionOverlay::new("Type mask", &Glyphs).visible(false).preview(PreviewMode::QuickMask);
-            let overlay = if over_paper { overlay.backdrop(&Paper) } else { overlay };
-            overlay.show_at(ui, body.rect)
+            let glyphs = Glyphs(reduction);
+            let overlay = SelectionOverlay::new("Type mask", &glyphs).visible(false).reduction(reduction).preview(PreviewMode::QuickMask);
+            match &paper {
+                Some(paper) => overlay.backdrop(paper).show_at(ui, body.rect),
+                None => overlay.show_at(ui, body.rect),
+            }
         });
     });
     fixture.record_paint();
     fixture.settle();
     let paint = fixture.take_paint().expect("the frames were recorded");
-    let size = PAPER.map(|side| side as usize);
+    let size = PAPER.map(|side| (side.div_ceil(reduction) * reduction) as usize);
     let texels = paint.textures_delta.set.values().flatten().find_map(|delta| {
         let egui::ImageData::Color(image) = &delta.image;
-        (delta.pos.is_none() && image.size == size).then(|| image.pixels.iter().map(Color32::to_srgba_unmultiplied).collect::<Vec<_>>())
+        (delta.pos.is_none() && image.size == size).then(|| image.pixels.iter().map(Color32::to_array).collect::<Vec<_>>())
     });
     paint.drop_without_applying_deltas();
     texels.expect("the preview uploads one texel per document pixel")
@@ -220,9 +226,15 @@ fn texel(texels: &[[u8; 4]], x: u32, y: u32) -> [u8; 4] {
     texels[(y * PAPER[0] + x) as usize]
 }
 
-/// Whether `got` is opaque and each of its channels within 2 of `want`.
-fn reads(got: [u8; 4], want: [u8; 3]) -> bool {
-    got[3] == 255 && got[..3].iter().zip(want).all(|(&channel, wanted)| channel.abs_diff(wanted) <= 2)
+/// Whether the premultiplied texel `got`, drawn over the opaque colour `under` as the painter draws it, shows each
+/// channel within 2 of `want`.
+fn reads(got: [u8; 4], under: [u8; 3], want: [u8; 3]) -> bool {
+    let through = 1.0 - f32::from(got[3]) / 255.0;
+    got[..3]
+        .iter()
+        .zip(under)
+        .zip(want)
+        .all(|((&channel, below), wanted)| (f32::from(channel) + through * f32::from(below) - f32::from(wanted)).abs() <= 2.0)
 }
 
 /// storytold/photocraft#12083: with a backdrop the Type Mask tint is blended in linear light, as the reference
@@ -230,18 +242,35 @@ fn reads(got: [u8; 4], want: [u8; 3]) -> bool {
 /// over 220, 30, 30), and the glyphs stay clear so the document shows through them unchanged.
 #[trial]
 fn the_type_mask_tint_over_a_backdrop_reads_as_the_measured_colours() {
-    let texels = preview_texels(true);
+    let texels = preview_texels(Some(Paper(255)), 1);
     let over_white = texel(&texels, 14, 15);
-    assert!(reads(over_white, [255, 187, 187]), "over white the tint reads 255, 187, 187: {over_white:?}");
+    assert!(reads(over_white, [255; 3], [255, 187, 187]), "over white the tint reads 255, 187, 187: {over_white:?}");
     let over_red = texel(&texels, 30, 10);
-    assert!(reads(over_red, [238, 19, 19]), "over the red half it reads 238, 19, 19: {over_red:?}");
+    assert!(reads(over_red, [220, 30, 30], [238, 19, 19]), "over the red half it reads 238, 19, 19: {over_red:?}");
     assert_eq!(texel(&texels, 6, 6)[3], 0, "a glyph's pixel is left clear, so the white under it shows");
+}
+
+/// A backdrop that is just short of opaque shows the tint as an opaque one does, without a step to the painter's blend.
+#[trial]
+fn the_tint_over_an_almost_opaque_backdrop_reads_as_over_an_opaque_one() {
+    let texels = preview_texels(Some(Paper(254)), 1);
+    let over_white = texel(&texels, 14, 15);
+    assert!(reads(over_white, [255; 3], [255, 187, 187]), "over white at alpha 254 the tint reads 255, 187, 187: {over_white:?}");
+}
+
+/// A reduced mask's preview is larger than a document whose size is not a multiple of the reduction, and is still
+/// blended over that document's composite.
+#[trial]
+fn a_reduced_mask_is_blended_over_a_document_that_is_not_a_multiple_of_the_reduction() {
+    let texels = preview_texels(Some(Paper(255)), 3);
+    let over_white = texels[0];
+    assert!(reads(over_white, [255; 3], [255, 187, 187]), "over white the tint reads 255, 187, 187: {over_white:?}");
 }
 
 /// Without a backdrop the preview is the translucent tint the painter blends, as Quick Mask itself shows it.
 #[trial]
 fn without_a_backdrop_the_tint_stays_translucent_for_the_painter() {
-    let texels = preview_texels(false);
+    let texels = preview_texels(None, 1);
     let [red, green, blue, alpha] = texel(&texels, 14, 15);
     assert!(alpha > 0 && alpha < 255, "the tint is translucent: {alpha}");
     assert!(red > green && green == blue, "and red: {red}, {green}, {blue}");
