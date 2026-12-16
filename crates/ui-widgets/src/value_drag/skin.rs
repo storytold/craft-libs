@@ -196,6 +196,8 @@ pub struct SliderTrack {
     /// The end of the travel the value grows from, where a fill starts: the left end of a horizontal track, the right
     /// end in right-to-left flow, and the bottom end of a vertical track in either flow.
     pub start: Pos2,
+    /// Whether the slider fills its track from [`start`](Self::start) to the thumb (its `fill` setting).
+    pub fill: bool,
     /// The control's state.
     pub state: SkinState,
 }

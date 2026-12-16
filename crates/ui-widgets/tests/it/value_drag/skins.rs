@@ -629,3 +629,24 @@ fn a_painted_track_starts_its_fill_at_the_flow_s_start_across_and_at_the_bottom_
     assert_eq!(up, up_rtl, "a vertical track is the same in either direction");
     assert!(up.start.y > up.travel.center().y, "a vertical fill starts at the bottom: {:?} in {:?}", up.start, up.travel);
 }
+
+#[trial]
+fn a_painted_track_is_told_whether_its_slider_fills() {
+    let fills = |fill: bool| {
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut value = -12.0;
+            Slider::new(craft_ui::contract::Bind::bound(&mut value), -60.0..=12.0)
+                .axis(Axis::Y)
+                .thumb(SliderThumb::Cap)
+                .fill(fill)
+                .label("Volume")
+                .show(ui);
+        });
+        fixture.root_value(ControlSkin::painted(Looks { seen: Arc::clone(&seen) }));
+        fixture.settle();
+        seen.lock().expect("the looks").tracks.last().expect("the painter painted the track").fill
+    };
+    assert!(fills(true), "a filling slider tells its painter so");
+    assert!(!fills(false), "a slider without a fill tells its painter so");
+}

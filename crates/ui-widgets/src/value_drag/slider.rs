@@ -813,7 +813,7 @@ impl Component for Slider<'_> {
                 Axis::X => Pos2::new(if flow.is_rtl() { travel.right() } else { travel.left() }, travel.center().y),
                 _ => Pos2::new(travel.center().x, travel.bottom()),
             };
-            let track = SliderTrack { axis: self.axis, travel, at: value.map(|_| centre), start, state: skin_state() };
+            let track = SliderTrack { axis: self.axis, travel, at: value.map(|_| centre), start, fill: self.fill, state: skin_state() };
             painter.paint_slider_track(&SkinCx::new(ui.content_painter(cx), &ui.env.tokens), &track);
         } else if !faced {
             let reach = if self.axis == Axis::X { (centre.x - flow.start_x()).abs() } else { along.area.bottom() - centre.y };

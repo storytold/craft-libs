@@ -1,6 +1,6 @@
 //! `ConsoleSkin`: a mixing console's look, painted in code. The knob is a shaded disc with a ring and a pointer
 //! inside an arc lit from its centre to the value; the fader is a narrow dark slot with a tall lit cap whose groove
-//! marks the value.
+//! marks the value, the slot lit from the bottom to the value when the slider fills its track.
 
 use super::{DialFace, SkinCx, SkinPainter, SliderHandle, SliderTrack};
 use crate::style::UiTokens;
@@ -69,7 +69,7 @@ pub struct ConsolePalette {
     pub pointer: Color32,
     /// The arc's unlit part.
     pub arc: Color32,
-    /// The arc's lit part, from its centre to the value.
+    /// The arc's lit part, from its centre to the value, and a filling fader's slot from the bottom to the value.
     pub arc_lit: Color32,
     /// The fader's slot.
     pub slot: Color32,
@@ -201,6 +201,15 @@ impl SkinPainter for ConsoleSkin {
         let painter = cx.painter();
         let slot = Rect::from_center_size(track.travel.center(), Vec2::new(SLOT_WIDTH, track.travel.height()));
         painter.rect_filled(slot, SLOT_RADIUS, palette.slot);
+        // A slider that fills its track lights the slot from its start (the bottom) to the value, as the knob lights
+        // its arc; a disabled one in the disabled edge colour, as the knob's lit arc.
+        if track.fill
+            && let Some(at) = track.at
+        {
+            let lit = if track.state.enabled { palette.arc_lit } else { palette.disabled_edge };
+            let filled = Rect::from_two_pos(Pos2::new(slot.min.x, at.y), Pos2::new(slot.max.x, track.start.y)).intersect(slot);
+            painter.rect_filled(filled, SLOT_RADIUS, lit);
+        }
         let [dark, light] = SLOT_EDGES;
         let inset = SLOT_RADIUS / 2.0;
         let hairline = cx.hairline();
