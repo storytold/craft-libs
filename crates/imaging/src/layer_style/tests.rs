@@ -89,6 +89,72 @@ fn shadow_drag_uses_whole_degrees_and_pixels_and_moves_the_global_angle() {
     assert!(!draft.drag_shadow(&defaults, true, [10.0, 10.0]));
 }
 
+/// A `kind` shadow at `angle` / `distance` on its selected page, with Use Global Light on.
+fn shadow_draft(kind: EffectKind, angle: f64, distance: f64) -> LayerStyleDraft {
+    let mut draft = LayerStyleDraft::new(style_with(&[(1, kind)]));
+    draft.page = LayerStylePage::Effect(EffectId(1));
+    draft.set_param(EffectId(1), "useGlobalLight", StyleValue::Bool(true));
+    draft.set_param(EffectId(1), "angle", StyleValue::Number(angle));
+    draft.set_param(EffectId(1), "distance", StyleValue::Number(distance));
+    draft
+}
+
+/// One press, drag and release of `total` document pixels on the selected shadow page; returns the
+/// angle and distance the shadow shows after it.
+fn shadow_drag(draft: &mut LayerStyleDraft, kind: EffectKind, total: [f64; 2]) -> (Option<f64>, Option<f64>) {
+    let defaults = EffectSpec::photoshop(kind).defaults;
+    draft.drag_shadow(&defaults, true, [0.0, 0.0]);
+    draft.drag_shadow(&defaults, false, total);
+    draft.end_drag();
+    let params = &draft.style.effect(EffectId(1)).expect("the shadow").params;
+    (params.number("angle"), params.number("distance"))
+}
+
+// photocraft#14894: measured in the reference application, from 120° / 3 px a drag of (+20, +20)
+// gives 133° / 31 px (133.57° loses its fraction), and a following drag of (−20, 0) gives
+// 92° / 23 px (92.88°). Inner Shadow drags follow the same rule, and with Use Global Light on the
+// shared angle follows the drag.
+#[trial]
+fn shadow_drag_cuts_the_fraction_off_the_angle() {
+    for kind in [EffectKind::DropShadow, EffectKind::InnerShadow] {
+        let mut draft = shadow_draft(kind, 120.0, 3.0);
+        assert!(draft.drags_shadow(), "{}", kind.key());
+        assert_eq!(shadow_drag(&mut draft, kind, [20.0, 20.0]), (Some(133.0), Some(31.0)), "{}: first drag", kind.key());
+        assert_eq!(draft.style.global_light, 133.0, "{}: the shared angle follows", kind.key());
+        assert_eq!(shadow_drag(&mut draft, kind, [-20.0, 0.0]), (Some(92.0), Some(23.0)), "{}: second drag", kind.key());
+        assert_eq!(draft.style.global_light, 92.0, "{}: the shared angle follows", kind.key());
+    }
+}
+
+// A press without travel keeps a whole start angle, also where the start offset's round trip
+// through cos, sin and atan2 lands a hair under it (1° at 3 px gives 0.999…°).
+#[trial]
+fn shadow_press_keeps_a_whole_angle() {
+    let kind = EffectKind::DropShadow;
+    let defaults = EffectSpec::photoshop(kind).defaults;
+    for angle in -180..=180 {
+        for distance in 1..=40 {
+            let mut draft = shadow_draft(kind, f64::from(angle), f64::from(distance));
+            draft.drag_shadow(&defaults, true, [0.0, 0.0]);
+            let params = &draft.style.effect(EffectId(1)).expect("the shadow").params;
+            let shown = params.number("angle").map(|a| a.rem_euclid(360.0));
+            assert_eq!(shown, Some(f64::from(angle).rem_euclid(360.0)), "{angle}° at {distance} px");
+            assert_eq!(params.number("distance"), Some(f64::from(distance)), "{angle}° at {distance} px");
+        }
+    }
+}
+
+// Angles below 0° were not measured and keep today's rounding: −133.82° gives −134° (not −133),
+// −131.38° gives −131° (not −132).
+#[trial]
+fn shadow_drag_rounds_an_angle_below_zero() {
+    let kind = EffectKind::DropShadow;
+    let mut draft = shadow_draft(kind, 120.0, 3.0);
+    assert_eq!(shadow_drag(&mut draft, kind, [20.0, -25.0]), (Some(-134.0), Some(31.0)));
+    let mut draft = shadow_draft(kind, 120.0, 3.0);
+    assert_eq!(shadow_drag(&mut draft, kind, [20.0, -27.0]), (Some(-131.0), Some(33.0)));
+}
+
 /// A Satin at `angle` / `distance` on its selected page, with a Drop Shadow beside it.
 fn satin_draft(angle: f64, distance: f64) -> LayerStyleDraft {
     let mut draft = LayerStyleDraft::new(style_with(&[(1, EffectKind::Satin), (2, EffectKind::DropShadow)]));

@@ -21,7 +21,9 @@ impl ShadowDrag {
     /// The `(angle, distance)` after the pointer moved `total` document pixels since the press:
     /// the start offset plus `total`; the distance is its length rounded to a whole pixel and
     /// clamped to 0..=30000; the angle `atan2(oy, −ox)` in whole degrees, or the start angle while
-    /// the new offset is shorter than 0.5 px. `None` when the result is not finite.
+    /// the new offset is shorter than 0.5 px. An angle from 0° up loses its fraction (133.57 gives
+    /// 133), as measured in the reference application (photocraft#14894); an angle below 0° was
+    /// not measured and is rounded. `None` when the result is not finite.
     pub fn moved(self, total: [f64; 2]) -> Option<(f64, f64)> {
         // pc: crates/ui-egui/src/dialogs/layer_style.rs:517-527 `drag_shadow`.
         let a = self.start_angle.to_radians();
@@ -30,7 +32,7 @@ impl ShadowDrag {
         if !d.is_finite() {
             return None;
         }
-        let angle = if d >= 0.5 { oy.atan2(-ox).to_degrees().round() } else { self.start_angle };
+        let angle = if d >= 0.5 { shadow_degrees(oy.atan2(-ox).to_degrees()) } else { self.start_angle };
         Some((angle, d.round().clamp(0.0, 30000.0)))
     }
 
@@ -60,6 +62,14 @@ impl ShadowDrag {
         };
         Some((angle, d.trunc().clamp(1.0, 250.0)))
     }
+}
+
+/// A shadow drag's angle in whole degrees: from 0° up the fraction is cut off, below 0° it is
+/// rounded. The press runs the drag with no travel, and the start offset's round trip through
+/// cos, sin and atan2 can land a hair under the start angle (1° at 3 px gives 0.999…), so a
+/// tolerance keeps that degree.
+fn shadow_degrees(degrees: f64) -> f64 {
+    if degrees >= 0.0 { (degrees + 1e-9).trunc() } else { degrees.round() }
 }
 
 /// The largest offset a Gradient Overlay drag writes, in layer sizes, either way.
