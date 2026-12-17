@@ -600,24 +600,27 @@ pub(crate) fn safe_rect(ctx: &Context) -> Rect {
 
 /// `safe_rect` without noting the read: for the root env, which moves `Input::Shell` by it.
 pub(crate) fn safe_rect_raw(ctx: &Context) -> Rect {
-    safe_rect_for_overlay_raw(ctx, None, None)
+    safe_rect_for_overlay_raw(ctx, None, None, None)
 }
 
-/// As `safe_rect`, preferring the display that contains an explicitly placed overlay inside its allowed region.
-pub(crate) fn safe_rect_for_overlay(ctx: &Context, preferred: Option<Rect>, region: Option<Rect>) -> Rect {
+/// As `safe_rect`, selecting a display for an explicitly placed overlay within its region and placement bounds.
+pub(crate) fn safe_rect_for_overlay(ctx: &Context, preferred: Option<Rect>, region: Option<Rect>, placement_bounds: Option<Rect>) -> Rect {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Shell);
-    let safe = safe_rect_for_overlay_raw(ctx, preferred, preferred.and(region));
+    let safe = safe_rect_for_overlay_raw(ctx, preferred, preferred.and(region), preferred.and(placement_bounds));
     region.map_or(safe, |region| region.intersect(safe))
 }
 
-fn safe_rect_for_overlay_raw(ctx: &Context, _preferred: Option<Rect>, _region: Option<Rect>) -> Rect {
+fn safe_rect_for_overlay_raw(ctx: &Context, _preferred: Option<Rect>, _region: Option<Rect>, _placement_bounds: Option<Rect>) -> Rect {
     let content = ctx.content_rect();
     #[cfg(target_os = "macos")]
-    if let Some(layout) = appkit_work_areas(ctx)
-        && let Some(visible) =
-            craft_window::desktop::visible_part_on_appkit_screens(content, layout.inner, layout.zoom, _preferred, _region, &layout.screens)
-    {
-        return visible;
+    if let Some(layout) = appkit_work_areas(ctx) {
+        let select =
+            |region| craft_window::desktop::visible_part_on_appkit_screens(content, layout.inner, layout.zoom, _preferred, region, &layout.screens);
+        let bounded_region = _placement_bounds.map(|bounds| _region.map_or(bounds, |region| region.intersect(bounds)));
+        // Match overlay placement's fallback when the caller's bounds have no visible room.
+        if let Some(visible) = bounded_region.and_then(|bounds| select(Some(bounds))).or_else(|| select(_region)) {
+            return visible;
+        }
     }
     let (size, inner, state) = ctx.input(|input| {
         let viewport = input.viewport();
@@ -1033,21 +1036,64 @@ pub(crate) mod work_area_trials {
             let region = Rect::from_min_max(pos2(240.0, 0.0), ui.ctx().content_rect().max);
             let overlay = preferred();
             assert!(!region.intersects(overlay), "the requested position is on the other display");
-            let unrestricted = safe_rect_for_overlay(ui.ctx(), Some(overlay), None);
+            let unrestricted = safe_rect_for_overlay(ui.ctx(), Some(overlay), None, None);
             assert!(
                 unrestricted.contains_rect(overlay) && unrestricted.right() <= region.left(),
                 "without a region, the overlay chooses the display across the seam: {unrestricted:?}"
             );
-            let bounds = safe_rect_for_overlay(ui.ctx(), Some(overlay), Some(region));
+            let bounds = safe_rect_for_overlay(ui.ctx(), Some(overlay), Some(region), None);
             assert!(bounds.is_positive() && region.contains_rect(bounds), "the embedded layer should have usable room inside its region: {bounds:?}");
+            let offscreen = region.translate(vec2(0.0, 2000.0));
+            assert_eq!(
+                safe_rect_for_overlay(ui.ctx(), Some(overlay), Some(region), Some(offscreen)),
+                bounds,
+                "unusable placement bounds leave the embedded region available"
+            );
         });
+    }
+
+    #[trial]
+    fn a_floating_overlay_respects_its_placement_bounds_across_displays() {
+        use crate::contract::Overlay;
+        use crate::contract::overlay::{FloatPlace, Layer, Place, host};
+        use crate::runtime::env::Env;
+
+        let frames = Frames::new();
+        let screens = displays(0.0);
+        let requested = preferred();
+        let placement_bounds = Rect::from_min_size(pos2(240.0, 100.0), vec2(400.0, 500.0));
+        let overlay = Overlay::floating().place(Place::Float(FloatPlace::at(requested.min))).bounds(placement_bounds);
+        let mut shown = Rect::NOTHING;
+        for _ in 0..4 {
+            spanning_frame(&frames.ctx, &screens, |ui| {
+                let id = ui.scope_id().with("floating overlay with placement bounds");
+                let env = Env::of(ui);
+                let layer = Layer {
+                    id,
+                    owner: id,
+                    overlay: &overlay,
+                    anchor: Rect::ZERO,
+                    env: &env,
+                    exiting: false,
+                    fade: 1.0,
+                    size: Some(requested.size()),
+                    region: None,
+                };
+                host(ui.ctx(), &layer, &mut |ui| {
+                    let at = ui.cursor().min;
+                    Block::new(requested.size()).show(ui);
+                    shown = Rect::from_min_size(at, requested.size());
+                });
+            });
+        }
+        assert!(shown.is_positive() && placement_bounds.contains_rect(shown), "the overlay should stay inside its bounds: {shown:?}");
     }
 
     #[trial]
     fn a_retained_overlay_refreshes_when_only_its_display_work_area_changes() {
         fn read_bounds(_: &mut (), ui: &mut Ui) -> Rect {
             Block::new(vec2(32.0, 20.0)).show(ui);
-            safe_rect_for_overlay(ui.ctx(), Some(preferred()), None)
+            safe_rect_for_overlay(ui.ctx(), Some(preferred()), None, None)
         }
 
         let frames = Frames::new();
