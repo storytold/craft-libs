@@ -639,6 +639,26 @@ pub(crate) fn hand_on_cancel(ctx: &Context) {
     }
 }
 
+/// The end hook's last Escape step, after the hand-on: an Escape still routed to the focused stop once every taker of
+/// the pass has run (its component, the scopes around it, the app reading its window intents) lets the keyboard go when
+/// the stop is a control that is no text field (`EscapeStep::ReleaseFocus`), so the app's bare keys reach it again. A
+/// text field, the app's own widget and a canvas keep their own Escape rules.
+pub(crate) fn release_on_escape(ctx: &Context) {
+    if crate::runtime::measure::active(ctx) {
+        return;
+    }
+    let Some(rec) = focus::focused_rec(ctx) else { return };
+    if !holds(ctx, Some(rec.stop.id), &Intent::Cancel) {
+        return;
+    }
+    let control = !rec.stop.text && !rec.stop.host && rec.stop.keys.owner != OwnerClass::Text && !focus::is_canvas_member(ctx, &rec);
+    let facts = EscapeFacts::new().in_row_child(focus::in_row_child(ctx)).control_focused(control);
+    if escape_step(facts, CancelRule::Ignore) == EscapeStep::ReleaseFocus {
+        current(ctx, |stage| take_from(stage, Some(rec.stop.id), &Intent::Cancel));
+        focus::surrender_stop(ctx, rec.stop.key());
+    }
+}
+
 /// Writes back what a component left untaken, so a scope's `Submit` and `Cancel` rules see it.
 #[doc(hidden)]
 pub fn settle(ctx: &Context, id: Option<Id>, intents: &Intents) {

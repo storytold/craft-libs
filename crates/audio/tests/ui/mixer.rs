@@ -1096,6 +1096,106 @@ fn left_and_right_walk_the_faders_of_strips_the_row_has_not_built() {
     }
 }
 
+/// A spatial roving row of two desk strips keyed `mixer.<n>`, each with a mute switch, a pan dial, a width dial, a
+/// peak button, a fader and a send, then a button after the row; and the pan values the dials hold.
+fn walked_desk() -> (Fixture, Rc<RefCell<[f64; 2]>>) {
+    use craft_behavior::Roving;
+    use craft_behavior::nav::NavShape;
+    let pans = Rc::new(RefCell::new([0.0_f64; 2]));
+    let shown = Rc::clone(&pans);
+    let mut fixture = Fixture::new(move |ui| {
+        Row::new().roving(Roving::new(NavShape::Spatial)).show(ui, |ui, _| {
+            for index in 0..2 {
+                let key = move |what: &str| format!("mixer.{index}.{what}");
+                let pans = Rc::clone(&shown);
+                ChannelStrip::new("Strip", format!("Insert {index}"))
+                    .layout(StripLayout::Desk)
+                    .automation_key(format!("mixer.{index}"))
+                    .switches(move |ui, _| {
+                        let _ = Switch::new(Bind::given(true)).look(SwitchLook::Lamp).label("Audible").automation_key(key("mute")).show(ui);
+                    })
+                    .pan(move |ui, _| {
+                        let mut pan = pans.borrow()[index];
+                        let _ = AngleDial::new(Bind::bound(&mut pan)).range(-135.0..=135.0).label("Pan").automation_key(key("pan")).show(ui);
+                        pans.borrow_mut()[index] = pan;
+                    })
+                    .under_pan(move |ui, _| {
+                        let _ = AngleDial::new(Bind::given(0.0)).range(-135.0..=135.0).label("Width").automation_key(key("width")).show(ui);
+                    })
+                    .value(move |ui, _| {
+                        let _ = Button::new("Peak").tight().automation_key(key("peak")).show(ui);
+                    })
+                    .fader_meter(fader_meter(
+                        move |ui| {
+                            let _ = Fader::new("Volume", Bind::given(0.0), -60.0..=6.0).automation_key(key("volume")).show(ui);
+                        },
+                        |_| {},
+                    ))
+                    .routing(move |ui, _| {
+                        let _ = Button::new("Send").automation_key(key("send")).show(ui);
+                    })
+                    .show(ui);
+            }
+        });
+        Button::new("After").show(ui);
+    });
+    fixture.room(Vec2::new(600.0, 1000.0)).settle();
+    (fixture, pans)
+}
+
+/// The access node keyed `key`.
+fn node_keyed(fixture: &Fixture, key: &str) -> craft_ui::testing::access::NodeKey {
+    fixture.tree().find_key(key).first().copied().unwrap_or_else(|| panic!("{key} shows"))
+}
+
+/// L-234 (app-r30a): the desk head was a Tab stop of its own outside the strip row's roving group, so Up from a strip's
+/// mute went to the first strip's mute and the arrows did nothing on the head. Up from the mute reaches its own head,
+/// Down comes back, and Tab leaves the row, which is one stop.
+#[trial]
+fn the_desk_head_is_a_member_of_its_rows_roving_group() {
+    use egui::{Key, Modifiers};
+    let (mut fixture, _) = walked_desk();
+    let target = fixture.target(node_keyed(&fixture, "mixer.1.mute")).expect("the second strip's mute");
+    fixture.access(AccessActionKind::Focus, &target).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(fixture.tree().focused_key(), node_keyed(&fixture, "mixer.1.select"), "Up from the mute reaches its strip's head");
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(fixture.tree().focused_key(), node_keyed(&fixture, "mixer.1.mute"), "Down from the head comes back to the mute");
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    let after = fixture.by_label("After").expect("the button after the row").node;
+    assert_eq!(fixture.tree().focused_key(), after, "Tab leaves the row for the button after it");
+}
+
+/// L-244 (app-r30a, journey 17): a dial kept all four arrows inside the strip row's spatial group, so Down stopped on
+/// the pan dial and nothing under it was reached. Down walks a strip from its head through both dials and the peak to
+/// the fader without stepping a dial, and the Page keys and + and − step the focused pan dial.
+#[trial]
+fn down_walks_a_desk_strip_past_its_dials_and_the_page_and_sign_keys_step_a_dial() {
+    use egui::{Key, Modifiers};
+    let (mut fixture, pans) = walked_desk();
+    let target = fixture.target(node_keyed(&fixture, "mixer.0.select")).expect("the first strip's head");
+    fixture.access(AccessActionKind::Focus, &target).settle();
+    for part in ["mute", "pan", "width", "peak", "volume"] {
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        let key = format!("mixer.0.{part}");
+        assert_eq!(fixture.tree().focused_key(), node_keyed(&fixture, &key), "Down reaches {key}");
+    }
+    assert_eq!(*pans.borrow(), [0.0, 0.0], "the walk stepped no dial");
+
+    let pan = fixture.target(node_keyed(&fixture, "mixer.0.pan")).expect("the first strip's pan dial");
+    fixture.access(AccessActionKind::Focus, &pan).settle();
+    fixture.key(Key::PageUp, Modifiers::NONE).settle();
+    let paged = pans.borrow()[0];
+    assert!(paged > 0.0, "PageUp raises the pan: {paged}");
+    fixture.key(Key::Minus, Modifiers::NONE).settle();
+    let lowered = pans.borrow()[0];
+    assert!(lowered < paged, "− lowers the pan: {lowered} after {paged}");
+    fixture.key(Key::Plus, Modifiers::NONE).settle();
+    assert!(pans.borrow()[0] > lowered, "+ raises the pan again");
+    assert_eq!(fixture.tree().focused_key(), node_keyed(&fixture, "mixer.0.pan"), "the keys kept the focus on the dial");
+    assert_eq!(pans.borrow()[1], 0.0, "only the focused dial stepped");
+}
+
 /// What a docked desk's strip 1 showed in the last real run: its fader region with the fader's least length, and the
 /// stack that holds the row.
 struct DockedDesk {

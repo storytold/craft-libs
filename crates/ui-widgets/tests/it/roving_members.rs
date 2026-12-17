@@ -107,3 +107,38 @@ fn right_moves_past_a_readout_in_a_roving_row_and_cmd_z_on_it_runs_the_app_undo(
     fixture.key(Key::ArrowLeft, Modifiers::NONE).settle();
     assert_eq!(fixture.focused_stop(), on_field, "Left comes back to the readout");
 }
+
+/// L-245 (journey 6): an Escape nothing took left a button in a roving row holding the keyboard, so Space kept pressing
+/// the button and never reached the app's transport. Escape lets the keyboard go (a second Escape where the first went
+/// back to the row), and Space then reaches the app reading the keys nothing took.
+#[trial]
+fn escape_on_a_button_in_a_roving_row_lets_the_keyboard_go_and_space_reaches_the_app() {
+    use craft_ui::runtime::keys::leftover_events;
+    let (clicks, spaces) = (Rc::new(Cell::new(0_u32)), Rc::new(Cell::new(0_usize)));
+    let (clicked, seen) = (clicks.clone(), spaces.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        Row::new().roving(Roving::new(NavShape::Flat)).show(ui, |ui, _| {
+            if Button::new("Play").show(ui).clicked() {
+                clicked.set(clicked.get() + 1);
+            }
+            Button::new("Stop").show(ui);
+        });
+        let space = leftover_events(ui.ctx()).iter().filter(|event| matches!(event, egui::Event::Key { key: Key::Space, pressed: true, .. })).count();
+        seen.set(seen.get() + space);
+    });
+    fixture.settle();
+    let play = fixture.by_label("Play").expect("the Play button");
+    fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &play).settle();
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert!(clicks.get() > 0 && spaces.get() == 0, "Space on the focused button presses it, not the app");
+    let pressed = clicks.get();
+
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    if fixture.focused_stop().is_some() {
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+    }
+    assert_eq!(fixture.focused_stop(), None, "Escape leaves nothing focused");
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert_eq!(clicks.get(), pressed, "Space no longer presses the button");
+    assert!(spaces.get() > 0, "Space reaches the app");
+}
