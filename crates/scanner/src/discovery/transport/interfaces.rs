@@ -42,7 +42,7 @@ fn listener_on(port: u16) -> io::Result<UdpSocket> {
     rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC)?;
     setsockopt(&fd, sockopt::ReuseAddr, &true)?;
     bind(fd.as_raw_fd(), &SockaddrIn::new(0, 0, 0, 0, port)).or_else(|_| bind(fd.as_raw_fd(), &SockaddrIn::new(0, 0, 0, 0, 0)))?;
-    #[cfg(any(target_os = "android", target_os = "linux", target_vendor = "apple", target_os = "netbsd"))]
+    #[cfg(any(target_os = "android", target_os = "linux", target_vendor = "apple"))]
     setsockopt(&fd, sockopt::Ipv4PacketInfo, &true)?;
     #[cfg(any(target_os = "freebsd", target_os = "dragonfly", target_os = "openbsd"))]
     setsockopt(&fd, sockopt::Ipv4RecvIf, &true)?;
@@ -65,7 +65,7 @@ fn packet(socket: &UdpSocket, bytes: &mut [u8], control: &mut [u8], peer_port: u
     let (mut link, mut destination) = (None, None);
     for ancillary in msg.cmsgs()? {
         match ancillary {
-            #[cfg(any(target_os = "android", target_os = "linux", target_vendor = "apple", target_os = "netbsd"))]
+            #[cfg(any(target_os = "android", target_os = "linux", target_vendor = "apple"))]
             ControlMessageOwned::Ipv4PacketInfo(info) => {
                 link = Some(info.ipi_ifindex as u32);
                 destination = Some(Ipv4Addr::from(u32::from_be(info.ipi_addr.s_addr)));

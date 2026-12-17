@@ -105,12 +105,18 @@ milestone and admission exception await maintainer confirmation. No exception to
   scan could not be confirmed complete. A count of pages needs the inspector's page counts; a count of
   documents (`ImageCount::Documents`) is checked against the documents received, with or without it.
 - Linux pixel geometry needs a known coordinate scale. The umax_pp Astra 610 uses its
-  300-pixel-per-inch sensor grid independently of the output resolution. Unknown pixel scales
-  offer the full bed without guessing fixed sizes. Millimetre ranges are checked as before.
+  300-pixel-per-inch sensor grid independently of the output resolution. For `Paper::Full`, the maximum reported
+  dimensions are used when millimetre ranges or a known pixel scale are available. With no usable
+  geometry, the driver default applies and may cover less than the full bed.
 - Linux hardware-controlled settings are checked against the acquired pages. Missing or
   inconsistent density gives an unknown resolution (zero) and a warning. A hardware-controlled
   deskew switch without acquisition evidence yields `Deskew::Unconfirmed`. No second driver
   session is opened to infer what happened during a scan.
+- Two discovered routes with different links or different pinned IPs have separate endpoint
+  reservations. A link-only route overlaps every pin on that link. A manual address without a
+  restriction overlaps every route with the same normalized service URL. Conflicting routes block
+  a retry without handing out another route's idle-check token. An explicit physical device ID
+  still excludes other jobs for that device across routes.
 - A configured device ID and its eSCL endpoint share the job reservation, idle check and
   cooldown. A connection refusal before submission leaves both free.
 - A feeder can pull sheets slightly crooked. A SANE feeder scan

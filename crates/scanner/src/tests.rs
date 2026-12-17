@@ -11,7 +11,22 @@ use crate::client::XML_LIMIT;
 fn fixture_scanner(listener: &TcpListener) -> Scanner {
     static NEXT_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap().with_device_id(&format!("fixture-{id}"))
+    Scanner::new(&format!("http://{}/fixture-{id}/eSCL", listener.local_addr().unwrap())).unwrap().with_device_id(&format!("fixture-{id}"))
+}
+
+// The scripts describe paths relative to a fixture's own service root.
+fn fixture_request(line: &mut String) -> String {
+    let Some((_, rest)) = line.split_once(" /fixture-") else { return String::new() };
+    let (id, _) = rest.split_once("/eSCL/").expect("request under fixture service");
+    let prefix = format!("/fixture-{}", id.parse::<usize>().unwrap());
+    *line = line.replacen(&prefix, "", 1);
+    prefix
+}
+
+#[test]
+fn independent_fixtures_at_the_same_address_have_distinct_service_paths() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    assert_ne!(fixture_scanner(&listener).endpoint_key(), fixture_scanner(&listener).endpoint_key());
 }
 
 pub(crate) fn caps() -> String {
@@ -51,6 +66,7 @@ fn serve_terminal_status(listener: &TcpListener, stopped: &std::sync::mpsc::Rece
                 let mut line = String::new();
                 let mut reader = BufReader::new(&s);
                 reader.read_line(&mut line).unwrap();
+                fixture_request(&mut line);
                 assert!(line.starts_with("GET /eSCL/ScannerStatus "), "unexpected request after the scripted replies: {line}");
                 loop {
                     line.clear();
@@ -114,6 +130,7 @@ fn serve_with_cancel(replies: Vec<Reply>, cancel_on_transfer: Option<std::sync::
             let mut request = BufReader::new(stream);
             let mut line = String::new();
             request.read_line(&mut line).unwrap();
+            let prefix = fixture_request(&mut line);
             let request_line = line.clone();
             let mut length = 0;
             loop {
@@ -177,12 +194,13 @@ fn serve_with_cancel(replies: Vec<Reply>, cancel_on_transfer: Option<std::sync::
             }
             let hold_for_poll = headers == "hold for status";
             let headers = if hold_for_poll { "" } else { headers };
-            let length = if headers == "close delimited" || headers.contains("Transfer-Encoding: chunked") {
+            let length = if headers == "close delimited" || headers.contains("Transfer-Encoding:") {
                 String::new()
             } else {
                 format!("Content-Length: {}\r\n", body.len())
             };
             let headers = if headers == "close delimited" { "" } else { headers };
+            let headers = headers.replace("Location: /eSCL/", &format!("Location: {prefix}/eSCL/"));
             let mut response = format!("HTTP/1.1 {status} Reply\r\n{headers}{length}Connection: close\r\n\r\n").into_bytes();
             let terminal = path == "/eSCL/ScannerStatus" && replies.peek().is_none() && body.windows(9).any(|s| s == b"Completed");
             response.extend(body);
@@ -639,6 +657,7 @@ fn answer_one(stream: std::net::TcpStream, respond: &dyn Fn(&str) -> Vec<u8>) {
     let mut request = BufReader::new(stream);
     let mut line = String::new();
     request.read_line(&mut line).unwrap();
+    let prefix = fixture_request(&mut line);
     let mut length = 0;
     loop {
         let mut header = String::new();
@@ -653,7 +672,12 @@ fn answer_one(stream: std::net::TcpStream, respond: &dyn Fn(&str) -> Vec<u8>) {
     }
     let mut body = vec![0; length];
     let _ = request.read_exact(&mut body);
-    let _ = request.into_inner().write_all(&respond(&line));
+    let mut response = respond(&line);
+    if let Some(pos) = response.windows(b"Location: /eSCL/".len()).position(|w| w == b"Location: /eSCL/") {
+        let offset = pos + b"Location: ".len();
+        response.splice(offset..offset, prefix.bytes());
+    }
+    let _ = request.into_inner().write_all(&response);
 }
 
 /// As [`answering`], but each request is answered on a thread of its own, so a reply held back does not keep the
@@ -1576,7 +1600,7 @@ fn finding_which_offered_resolutions_both_sources_take_stops_within_its_budget()
 
 #[test]
 fn temporary_missing_document_during_active_feeder_does_not_drop_the_back() {
-    let active = b"<ScannerStatus><AdfState>ScannerAdfEmpty</AdfState><JobInfo><JobUri>/eSCL/ScanJobs/one</JobUri><JobState>Processing</JobState></JobInfo></ScannerStatus>";
+    let active = b"<ScannerStatus><AdfState>ScannerAdfEmpty</AdfState><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Processing</JobState></JobInfo></ScannerStatus>";
     let (scanner, server) = serve(vec![
         create(),
         Reply("GET", NEXT, 200, "", b"%PDF-A".to_vec()),
@@ -1687,6 +1711,7 @@ fn a_redirected_job_creation_is_unconfirmed_and_does_not_turn_to_the_glass() {
             let mut request = BufReader::new(stream);
             let mut line = String::new();
             request.read_line(&mut line).unwrap();
+            fixture_request(&mut line);
             let mut length = 0;
             loop {
                 let mut header = String::new();
@@ -2163,6 +2188,7 @@ fn a_cancel_once_the_job_is_confirmed_releases_it() {
             let mut request = BufReader::new(stream);
             let mut line = String::new();
             request.read_line(&mut line).unwrap();
+            let prefix = fixture_request(&mut line);
             let mut length = 0;
             loop {
                 let mut header = String::new();
@@ -2179,7 +2205,8 @@ fn a_cancel_once_the_job_is_confirmed_releases_it() {
             let _ = request.read_exact(&mut body);
             let mut stream = request.into_inner();
             if line.starts_with("POST") {
-                let _ = stream.write_all(b"HTTP/1.1 201 Created\r\nLocation: /eSCL/ScanJobs/one\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                let _ =
+                    write!(stream, "HTTP/1.1 201 Created\r\nLocation: {prefix}/eSCL/ScanJobs/one\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             } else if line.starts_with("DELETE /eSCL/ScanJobs/one ") {
                 let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                 return true;
@@ -2341,7 +2368,7 @@ fn acquire_without_progress_also_stops_on_a_polled_feeder_fault() {
 
 #[test]
 fn last_sheet_can_be_processing_after_the_tray_empties() {
-    let active=b"<ScannerStatus><AdfState>ScannerAdfEmpty</AdfState><JobInfo><JobUri>/eSCL/ScanJobs/one</JobUri><JobState>Processing</JobState></JobInfo></ScannerStatus>";
+    let active=b"<ScannerStatus><AdfState>ScannerAdfEmpty</AdfState><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Processing</JobState></JobInfo></ScannerStatus>";
     let (scanner, server) = serve(vec![
         create(),
         Reply("GET", NEXT, 503, "", vec![]),
@@ -2572,20 +2599,42 @@ fn uncertain_submission_protects_both_escl_keys() {
 }
 
 #[test]
-fn cancellation_does_not_turn_socket_eof_into_a_completed_pdf() {
-    let (scanner, server) =
-        serve(vec![create(), Reply("GET", NEXT, 200, "close delimited", b"%PDF-page\n%%EOF".to_vec()), Reply("DELETE", JOB, 204, "", vec![])]);
-    let stop = AtomicBool::new(false);
-    let result = scanner.acquire_with_progress(
-        &Capabilities::parse(&caps()).unwrap(),
-        duplex(),
-        || stop.load(Ordering::Acquire),
-        |ev| {
-            if matches!(ev, ScanEvent::Receiving { .. }) {
-                stop.store(true, Ordering::Release);
-            }
-        },
-    );
-    assert!(result.is_err_and(|e| e.kind() == ErrorKind::Cancelled));
+fn non_chunked_transfer_encoding_without_length_still_requires_a_complete_pdf() {
+    let (scanner, server) = serve(vec![
+        create(),
+        Reply("GET", NEXT, 200, "Transfer-Encoding: identity\r\n", b"%PDF-cut".to_vec()),
+        Reply("DELETE", JOB, 204, "", vec![]),
+    ]);
+    let result = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || false, |_| {});
+    assert!(result.is_err_and(|error| error.message().contains("complete PDF")));
     server.join().unwrap();
+}
+
+#[test]
+fn cancellation_does_not_turn_socket_eof_into_a_completed_pdf() {
+    let stop = std::cell::Cell::new(false);
+    struct AtEof<'a> {
+        data: &'a [u8],
+        stop: &'a std::cell::Cell<bool>,
+    }
+    impl Read for AtEof<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.data.read(buffer)?;
+            if n == 0 {
+                self.stop.set(true);
+            }
+            Ok(n)
+        }
+    }
+    let data = b"%PDF-page\n%%EOF";
+    for close in [true, false] {
+        stop.set(false);
+        let result = crate::client::read_pdf(AtEof { data, stop: &stop }, 1024, None, close, 1, || stop.get(), |_| {});
+        assert!(stop.get());
+        if close {
+            assert!(result.is_err_and(|error| error.kind() == ErrorKind::Cancelled));
+        } else {
+            assert_eq!(result.unwrap(), data);
+        }
+    }
 }

@@ -296,10 +296,6 @@ fn text<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
     node.descendants().find(|n| scan_node(*n, name) || n.has_tag_name((PWG, name)))?.text().map(str::trim)
 }
 
-fn number(node: Node<'_, '_>, name: &str) -> Option<u32> {
-    text(node, name)?.parse().ok()
-}
-
 #[derive(Clone, Copy)]
 struct Axis {
     min: i128,
@@ -310,9 +306,10 @@ struct Axis {
 impl Axis {
     fn read(range: Node<'_, '_>, name: &str) -> Option<Self> {
         let axis = range.children().find(|n| scan_node(*n, name))?;
-        let min = number(axis, "Min")?;
-        let max = number(axis, "Max")?;
-        let step = match axis.children().find(|n| scan_node(*n, "Step") || n.has_tag_name((PWG, "Step"))) {
+        let child = |key: &str| axis.children().find(|n| scan_node(*n, key) || n.has_tag_name((PWG, key)));
+        let min = child("Min")?.text()?.trim().parse::<u32>().ok()?;
+        let max = child("Max")?.text()?.trim().parse::<u32>().ok()?;
+        let step = match child("Step") {
             Some(step) => step.text()?.trim().parse::<u32>().ok()?,
             None => 1,
         };
@@ -814,5 +811,25 @@ impl Capabilities {
         Ok(format!(
             r#"<scan:ScanSettings xmlns:scan="{SCAN}" xmlns:escl="{SCAN}" xmlns:pwg="{PWG}"><pwg:Version>{version}</pwg:Version><pwg:ScanRegions><pwg:ScanRegion><pwg:Height>{h}</pwg:Height><pwg:ContentRegionUnits>escl:ThreeHundredthsOfInches</pwg:ContentRegionUnits><pwg:Width>{w}</pwg:Width><pwg:XOffset>0</pwg:XOffset><pwg:YOffset>0</pwg:YOffset></pwg:ScanRegion></pwg:ScanRegions><pwg:DocumentFormat>application/pdf</pwg:DocumentFormat><scan:DocumentFormatExt>application/pdf</scan:DocumentFormatExt><scan:ColorMode>{colour}</scan:ColorMode><scan:XResolution>{dpi}</scan:XResolution><scan:YResolution>{dpi}</scan:YResolution><pwg:InputSource>{input}</pwg:InputSource>{duplex}</scan:ScanSettings>"#
         ))
+    }
+}
+
+#[cfg(test)]
+mod range_tests {
+    use super::*;
+
+    #[test]
+    fn axis_bounds_cannot_come_from_another_entry() {
+        for (fields, valid) in [
+            ("<Min>100</Min><Max>300</Max><Inner><Step>2</Step></Inner>", true),
+            ("<Inner><Min>100</Min></Inner><Max>300</Max>", false),
+            ("<Min>100</Min><Inner><Max>300</Max></Inner>", false),
+        ] {
+            let xml = format!(
+                r#"<ResolutionRange xmlns="http://schemas.hp.com/imaging/escl/2011/05/03"><XResolutionRange>{fields}</XResolutionRange></ResolutionRange>"#
+            );
+            let doc = roxmltree::Document::parse(&xml).unwrap();
+            assert_eq!(Axis::read(doc.root_element(), "XResolutionRange").map(|a| a.step), valid.then_some(1));
+        }
     }
 }

@@ -913,7 +913,13 @@ fn browse_with(
         let ask_services = eligible.iter().any(|link| SERVICES.iter().any(|name| !covered.contains(&(*link, (*name).to_owned()))));
         catalog.txt_queried(&queried);
         // Records can lapse while no packet arrives: expire them before deciding what is still missing.
-        catalog.expire(Instant::now());
+        if catalog.expire(Instant::now()) {
+            let current = catalog.devices();
+            if current != last && !cancelled() {
+                last = current.clone();
+                changed(current);
+            }
+        }
         let services = if ask_services { SERVICES.len() } else { 0 };
         questions = next_round(catalog.missing(), &asked, &eligible, ROUND_QUESTIONS - services);
         if ask_services {

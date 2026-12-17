@@ -816,6 +816,8 @@ Breaking (migrate as shown):
   feeder job blocks glass fallback.
 - Report whether Windows confirmed cancellation, completed the scan, returned an error or
   left the stop unconfirmed. Preserve that outcome with recovered pages and on failure.
+- Separate restricted scanner routes, retain shared manual reservations and check PDF framing at cancellation.
+  Publish expired discovery routes promptly, use child-only Linux interrupt masks and keep NetBSD browsing unsupported.
 - Keep eSCL endpoint reservations and complete framed PDFs during cancellation. Track both
   address families and listen on both discovery sockets. Use Linux acquisition evidence for
   hardware settings. Check Windows cropping support and recover the final list after status loss.

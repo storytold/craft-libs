@@ -110,6 +110,40 @@ pub(crate) struct Lease {
     unused: bool,
 }
 
+/// Manual addresses overlap all pins. A link-only address overlaps all
+/// pins on that link. Never let an ambiguous caller clear another job.
+pub(crate) fn endpoint_lease(key: &str) -> Result<Lease, ScanError> {
+    let now = Instant::now();
+    let (base, restriction) = key.split_once('#').unwrap_or((key, ""));
+    let mut devices = devices();
+    for (other, state) in &devices.0 {
+        if other == key {
+            continue;
+        }
+        let (service, route) = other.split_once('#').unwrap_or((other, ""));
+        if service != base
+            || !(restriction.is_empty()
+                || route.is_empty()
+                || route.strip_prefix(restriction).is_some_and(|s| s.starts_with('&'))
+                || restriction.strip_prefix(route).is_some_and(|s| s.starts_with('&')))
+        {
+            continue;
+        }
+        let kind = if state.busy {
+            ErrorKind::Busy
+        } else if state.until.is_some_and(|until| now < until) {
+            ErrorKind::Resting
+        } else if state.check.as_ref().is_some_and(crate::DeviceCheck::required) {
+            ErrorKind::CheckRequired
+        } else {
+            continue;
+        };
+        return Err(ScanError::new(kind, "A matching scan may still be running. Check the scanner using its original route before retrying."));
+    }
+    devices.begin(key, now)?;
+    Ok(Lease { key: key.to_owned(), clean: false, unused: true })
+}
+
 /// Take the device named `key` for one job, or explain why it cannot take one now.
 pub(crate) fn lease(key: &str) -> Result<Lease, ScanError> {
     #[cfg(windows)]

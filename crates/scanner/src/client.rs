@@ -310,6 +310,64 @@ struct JobLocation {
     reported: Url,
 }
 
+// Match the framing chosen by ureq-proto: only the first field is consulted.
+fn chunked_encoding(headers: &ureq::http::HeaderMap) -> bool {
+    headers
+        .get("Transfer-Encoding")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|value| value.split(',').any(|token| token.trim().eq_ignore_ascii_case("chunked")))
+}
+
+pub(super) fn read_pdf(
+    mut reader: impl Read,
+    limit: u64,
+    length: Option<u64>,
+    close_delimited: bool,
+    transfer: usize,
+    cancelled: impl Fn() -> bool,
+    progress: impl Fn(ScanEvent),
+) -> Result<Vec<u8>, ScanError> {
+    let mut buffer = [0; 32 * 1024];
+    let mut pdf = Vec::new();
+    loop {
+        // A final byte count proves completion without another read.
+        if length == Some(pdf.len() as u64) {
+            break;
+        }
+        if cancelled() && (close_delimited || length.is_some()) {
+            return Err(ScanError::cancelled());
+        }
+        let n = match reader.read(&mut buffer) {
+            Ok(n) => n,
+            Err(_) if cancelled() => return Err(ScanError::cancelled()),
+            Err(e) => return Err(format!("Could not read the scanned PDF: {e}").into()),
+        };
+        if n == 0 {
+            if length.is_some_and(|expected| expected != pdf.len() as u64) {
+                return Err(if cancelled() { ScanError::cancelled() } else { "The scanner sent an incomplete PDF.".into() });
+            }
+            break;
+        }
+        if pdf.len() as u64 + n as u64 > limit {
+            return Err(ScanError::new(ErrorKind::Limit, "The scanned PDF exceeds the transfer size limit."));
+        }
+        pdf.extend_from_slice(&buffer[..n]);
+        progress(ScanEvent::Receiving { transfer, bytes: pdf.len() as u64, length });
+    }
+    // Cancellation may close an unknown-length response while read() is
+    // blocked. That EOF does not confirm the current PDF was complete.
+    if close_delimited && cancelled() {
+        return Err(ScanError::cancelled());
+    }
+    if !pdf.starts_with(b"%PDF-") {
+        return Err("The scanner returned a document that is not a PDF.".into());
+    }
+    if close_delimited && !pdf.trim_ascii_end().ends_with(b"%%EOF") {
+        return Err("The scanner closed the connection before delivering a complete PDF.".into());
+    }
+    Ok(pdf)
+}
+
 fn resolve_job_uri(service: &Url, uri: &str) -> Result<Url, url::ParseError> {
     if uri.contains(['/', ':']) { service.join(uri) } else { service.join("ScanJobs/")?.join(uri) }
 }
@@ -438,12 +496,19 @@ impl Scanner {
     }
 
     pub(crate) fn device_key(&self) -> String {
-        // Learning an address after the first browse must not create a second device lease.
-        self.device.clone().unwrap_or_else(|| self.endpoint_key())
+        // Explicit IDs also reserve the physical device across its routes.
+        self.device.clone().unwrap_or_else(|| format!("escl:{}", &self.base[..url::Position::AfterPath]))
     }
 
     pub(crate) fn endpoint_key(&self) -> String {
-        format!("escl:{}", &self.base[..url::Position::AfterPath])
+        use crate::discovery::Destination;
+        let mut key = format!("escl:{}", &self.base[..url::Position::AfterPath]);
+        match self.edge.destination {
+            Some(Destination::Address(link, ip)) => key.push_str(&format!("#mdns-link={link}&mdns-ip={ip}")),
+            Some(Destination::Link(link)) => key.push_str(&format!("#mdns-link={link}")),
+            None => {}
+        }
+        key
     }
 
     fn endpoint(&self, path: &str) -> Result<Url, ScanError> {
@@ -635,9 +700,9 @@ impl Scanner {
         // job, so they start no rest.
         let key = self.device_key();
         let endpoint = self.endpoint_key();
-        let mut leases = vec![guard::lease(&key)?.before_sending()];
-        if key != endpoint {
-            leases.push(guard::lease(&endpoint)?.before_sending());
+        let mut leases = vec![guard::endpoint_lease(&endpoint)?];
+        if self.device.is_some() && key != endpoint {
+            leases.push(guard::lease(&key)?.before_sending());
         }
         let mut opened = false;
         let acquisition = self.for_acquisition(caps)?;
@@ -1119,48 +1184,12 @@ impl Scanner {
                     let limit = limits.pdf_bytes.min(limits.job_bytes - received_bytes);
                     // The header measures wire bytes; the reader may yield decoded bytes.
                     let identity = res.headers().get("Content-Encoding").is_none_or(|v| v.as_bytes().eq_ignore_ascii_case(b"identity"));
-                    let close_delimited = !res.headers().contains_key("Content-Length") && !res.headers().contains_key("Transfer-Encoding");
+                    let chunked = res.version() != ureq::http::Version::HTTP_10 && chunked_encoding(res.headers());
+                    let close_delimited = !chunked && !res.headers().contains_key("Content-Length");
                     let body = res.body_mut();
-                    let length = body.content_length().filter(|n| *n > 0 && identity);
+                    let length = body.content_length().filter(|n| *n > 0 && identity && !chunked);
                     let mut reader = body.with_config().limit(limit + 1).reader();
-                    let mut buffer = [0; 32 * 1024];
-                    let mut pdf = Vec::new();
-                    loop {
-                        // A final byte count proves completion without another read.
-                        if length == Some(pdf.len() as u64) {
-                            break;
-                        }
-                        if cancelled() && (close_delimited || length.is_some()) {
-                            return Err(ScanError::cancelled());
-                        }
-                        let n = match reader.read(&mut buffer) {
-                            Ok(n) => n,
-                            Err(_) if cancelled() => return Err(ScanError::cancelled()),
-                            Err(e) => return Err(format!("Could not read the scanned PDF: {e}").into()),
-                        };
-                        if n == 0 {
-                            if length.is_some_and(|expected| expected != pdf.len() as u64) {
-                                return Err(if cancelled() { ScanError::cancelled() } else { "The scanner sent an incomplete PDF.".into() });
-                            }
-                            break;
-                        }
-                        if pdf.len() as u64 + n as u64 > limit {
-                            return Err(ScanError::new(ErrorKind::Limit, "The scanned PDF exceeds the transfer size limit."));
-                        }
-                        pdf.extend_from_slice(&buffer[..n]);
-                        progress(ScanEvent::Receiving { transfer: output.documents.len() + 1, bytes: pdf.len() as u64, length });
-                    }
-                    // Cancellation may close an unknown-length response while read() is
-                    // blocked. That EOF does not confirm the current PDF was complete.
-                    if close_delimited && cancelled() {
-                        return Err(ScanError::cancelled());
-                    }
-                    if !pdf.starts_with(b"%PDF-") {
-                        return Err("The scanner returned a document that is not a PDF.".into());
-                    }
-                    if close_delimited && !pdf.trim_ascii_end().ends_with(b"%%EOF") {
-                        return Err("The scanner closed the connection before delivering a complete PDF.".into());
-                    }
+                    let mut pdf = read_pdf(&mut reader, limit, length, close_delimited, output.documents.len() + 1, cancelled, progress)?;
                     received_bytes += pdf.len() as u64;
                     let mut pages = 0;
                     if let Some(inspect) = self.inspect_pdf {
@@ -2073,6 +2102,51 @@ mod transfer_tests {
             listener.set_nonblocking(true).unwrap();
             assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
         }
+    }
+
+    #[test]
+    fn only_the_first_transfer_encoding_field_controls_framing() {
+        let mut headers = ureq::http::HeaderMap::new();
+        headers.append("transfer-encoding", "identity".parse().unwrap());
+        headers.append("transfer-encoding", "chunked".parse().unwrap());
+        assert!(!chunked_encoding(&headers));
+        for (value, expected) in [("gzip, CHUNKED", true), ("notchunked", false)] {
+            headers.insert("transfer-encoding", value.parse().unwrap());
+            assert_eq!(chunked_encoding(&headers), expected);
+        }
+    }
+
+    #[test]
+    fn ambiguous_manual_route_cannot_clear_sibling_checks() {
+        let base = "https://multi-test.local/custom";
+        let route = |scope: &str| Scanner::new(&format!("{base}{scope}")).unwrap().endpoint_key();
+        let manual = route("");
+        let first = route("#mdns-link=1&mdns-ip=192.168.1.9");
+        let second = route("#mdns-link=1&mdns-ip=192.168.1.10");
+        let third = route("#mdns-link=2&mdns-ip=192.168.1.9");
+        let held = guard::endpoint_lease(&manual).unwrap();
+        let pinned = Scanner::new(&format!("{base}#mdns-link=1&mdns-ip=192.168.1.9")).unwrap().with_device_id("route-check-first");
+        let caps = Capabilities::parse(&crate::tests::caps()).unwrap();
+        let settings = Settings::new(Source::Duplex, 300, crate::Colour::Gray, crate::Paper::Letter);
+        assert!(pinned.acquire(&caps, settings, || true, |_| {}).is_err_and(|e| e.kind() == ErrorKind::Busy));
+        assert!(guard::endpoint_lease(&first).is_err_and(|e| e.kind() == ErrorKind::Busy));
+        drop(held);
+        let mut a = guard::endpoint_lease(&first).unwrap();
+        let sibling = Scanner::new(&format!("{base}#mdns-link=1&mdns-ip=192.168.1.10")).unwrap().with_device_id("route-check-second");
+        assert!(sibling.acquire(&caps, settings, || true, |_| {}).is_err_and(|e| e.kind() == ErrorKind::Cancelled));
+        let mut b = guard::endpoint_lease(&second).unwrap();
+        assert!(guard::endpoint_lease(&third).is_ok());
+        assert!(guard::endpoint_lease(&route("#mdns-link=1")).is_err());
+        let ca = DeviceCheck::pending();
+        let cb = DeviceCheck::pending();
+        a.submitting(&ca);
+        b.submitting(&cb);
+        drop((a, b));
+        assert!(guard::endpoint_lease(&manual).is_err_and(|e| e.check_before_retry().is_none()));
+        let ea = guard::endpoint_lease(&first).err().unwrap();
+        ea.check_before_retry().unwrap().confirm_idle();
+        assert!(!ca.required() && cb.required());
+        assert!(guard::endpoint_lease(&second).is_err_and(|e| e.check_before_retry() == Some(&cb)));
     }
 
     #[test]

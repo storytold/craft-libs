@@ -85,6 +85,105 @@ pub(super) fn chunk(pipe: &mut impl Read, buf: &mut [u8]) -> io::Result<Option<u
     }
 }
 
+pub(super) struct DriverChild {
+    pid: Pid,
+    pub(super) stdout: Option<std::fs::File>,
+    pub(super) stderr: Option<std::fs::File>,
+    #[cfg(test)]
+    stdin: Option<std::process::ChildStdin>,
+}
+
+impl DriverChild {
+    fn spawn(cmd: &mut Command, group: Pid) -> io::Result<Self> {
+        use nix::sys::signal::{SigSet, Signal as Sig};
+        use std::os::fd::OwnedFd;
+        let mut mask = SigSet::thread_get_mask()?;
+        if mask.contains(Sig::SIGINT) {
+            // Unblocking on even a temporary host thread can deliver a pending
+            // process signal to that thread. Change the child's mask at exec.
+            mask.remove(Sig::SIGINT);
+            return Self::spawn_masked(cmd, group, mask);
+        }
+        let mut child = cmd.process_group(group.as_raw_nonzero().get()).spawn()?;
+        Ok(Self {
+            pid: Pid::from_child(&child),
+            stdout: child.stdout.take().map(|pipe| OwnedFd::from(pipe).into()),
+            stderr: child.stderr.take().map(|pipe| OwnedFd::from(pipe).into()),
+            #[cfg(test)]
+            stdin: child.stdin.take(),
+        })
+    }
+
+    fn spawn_masked(cmd: &Command, group: Pid, mask: nix::sys::signal::SigSet) -> io::Result<Self> {
+        use nix::spawn::{PosixSpawnAttr, PosixSpawnFileActions, PosixSpawnFlags as Flags, posix_spawnp};
+        use std::ffi::{CString, OsStr};
+        use std::os::fd::{AsRawFd, OwnedFd};
+        use std::os::unix::ffi::OsStrExt;
+
+        let mut attr = PosixSpawnAttr::init()?;
+        attr.set_pgroup(nix::unistd::Pid::from_raw(group.as_raw_nonzero().get()))?;
+        let mut reset = nix::sys::signal::SigSet::empty();
+        reset.add(nix::sys::signal::Signal::SIGINT);
+        attr.set_sigdefault(&reset)?;
+        attr.set_sigmask(&mask)?;
+        attr.set_flags(Flags::POSIX_SPAWN_SETPGROUP | Flags::POSIX_SPAWN_SETSIGMASK | Flags::POSIX_SPAWN_SETSIGDEF)?;
+        let mut actions = PosixSpawnFileActions::init()?;
+        let null = std::fs::OpenOptions::new().read(true).write(true).open("/dev/null")?;
+        let (out, out_write) = std::io::pipe()?;
+        let (err, err_write) = std::io::pipe()?;
+        let batch = cmd.get_current_dir();
+        let stdout = if batch.is_some() { null.as_raw_fd() } else { out_write.as_raw_fd() };
+        for (target, fd) in [(0, null.as_raw_fd()), (1, stdout), (2, err_write.as_raw_fd())] {
+            actions.add_dup2(fd, target)?;
+        }
+        let program = CString::new(cmd.get_program().as_bytes())?;
+        let mut args = vec![program.clone()];
+        for arg in cmd.get_args() {
+            // posix_spawnp has no portable chdir action. Give scanimage the
+            // absolute batch pattern, escaping literal percent signs in the path.
+            if let Some(dir) = batch
+                && arg == OsStr::new("--batch=page-%06d.png")
+            {
+                let mut pattern = b"--batch=".to_vec();
+                for &byte in std::path::absolute(dir)?.as_os_str().as_bytes() {
+                    if byte == b'%' {
+                        pattern.push(byte);
+                    }
+                    pattern.push(byte);
+                }
+                pattern.extend_from_slice(b"/page-%06d.png");
+                args.push(CString::new(pattern)?);
+            } else {
+                args.push(CString::new(arg.as_bytes())?);
+            }
+        }
+        let mut env = std::env::vars_os().collect::<std::collections::BTreeMap<_, _>>();
+        for (name, value) in cmd.get_envs() {
+            if let Some(value) = value {
+                env.insert(name.into(), value.into());
+            } else {
+                env.remove(name);
+            }
+        }
+        let vars = env
+            .into_iter()
+            .map(|(mut key, value)| {
+                key.push("=");
+                key.push(value);
+                CString::new(key.as_bytes())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let pid = posix_spawnp(&program, &actions, &attr, &args, &vars)?;
+        Ok(Self {
+            pid: Pid::from_raw(pid.as_raw()).ok_or_else(|| io::Error::other("Invalid scanner process ID."))?,
+            stdout: batch.is_none().then(|| OwnedFd::from(out).into()),
+            stderr: Some(OwnedFd::from(err).into()),
+            #[cfg(test)]
+            stdin: None,
+        })
+    }
+}
+
 /// A running driver in its own process group. If the work around it ends with it still running, as when a
 /// caller's callback panics, stop its process group. If cleanup is still pending after the grace period,
 /// the reserved worker keeps the lease until exit. Neither driver exit nor pipe closure ends the group: a
@@ -100,7 +199,7 @@ pub(super) fn chunk(pipe: &mut impl Read, buf: &mut [u8]) -> io::Result<Option<u
 pub(super) struct Driver<'a> {
     cleanup: std::sync::mpsc::Sender<Cleanup>,
     pub(super) lease: Option<&'a mut Option<Lease>>,
-    pub(super) child: Child,
+    pub(super) child: DriverChild,
     /// The driver's own process id.
     pid: Pid,
     group: Pid,
@@ -121,20 +220,7 @@ impl Driver<'_> {
     fn spawn_with(cmd: &mut Command, reserve: impl FnOnce() -> io::Result<Supervisor>) -> Result<Self, ScanError> {
         let (mut anchor, cleanup) = reserve().map_err(|e| format!("Could not start the scan supervisor: {e}"))?;
         let group = Pid::from_child(&anchor);
-        // Only the spawning thread changes its mask. The caller and the
-        // protected group leader keep their own masks.
-        let child = match std::thread::scope(|scope| {
-            std::thread::Builder::new()
-                .spawn_scoped(scope, || {
-                    use nix::sys::signal::{SigSet, Signal as Sig};
-                    let mut interrupts = SigSet::empty();
-                    interrupts.add(Sig::SIGINT);
-                    interrupts.thread_unblock()?;
-                    cmd.process_group(group.as_raw_nonzero().get()).spawn()
-                })?
-                .join()
-                .map_err(|_| io::Error::other("The scanner launch thread stopped."))?
-        }) {
+        let child = match DriverChild::spawn(cmd, group) {
             Ok(child) => child,
             Err(e) => {
                 drop(anchor.stdin.take());
@@ -142,7 +228,7 @@ impl Driver<'_> {
                 return Err(launch_error(e));
             }
         };
-        let pid = Pid::from_child(&child);
+        let pid = child.pid;
         Ok(Self { child, pid, group, anchor, cleanup, lease: None, drained: false, reaped: false, ended: false })
     }
 
@@ -240,7 +326,7 @@ impl Driver<'_> {
             return;
         }
         if !self.reaped {
-            let _ = self.child.wait();
+            while matches!(waitid(WaitId::Pid(self.pid), WaitIdOptions::EXITED), Err(rustix::io::Errno::INTR)) {}
             self.reaped = true;
         }
         self.ended = true;
@@ -417,7 +503,7 @@ pub(super) mod tests {
         use std::os::unix::process::ExitStatusExt;
         for (script, code, signal) in [("exit 3", Some(3), None), ("kill -9 $$", None, Some(9))] {
             let mut driver = Driver::spawn(Command::new("/bin/sh").args(["-c", script])).unwrap();
-            let entry = std::path::Path::new("/proc").join(driver.child.id().to_string());
+            let entry = std::path::Path::new("/proc").join(driver.pid.as_raw_nonzero().get().to_string());
             let mut status = None;
             for _ in 0..400 {
                 status = driver.exited().unwrap();
@@ -458,6 +544,62 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn masked_driver_keeps_batch_output_in_its_private_directory() {
+        std::thread::spawn(|| {
+            use nix::sys::signal::{SigSet, Signal as Sig};
+            let mut mask = SigSet::empty();
+            mask.add(Sig::SIGINT);
+            mask.thread_block().unwrap();
+            let dir = tempfile::Builder::new().prefix("batch%").tempdir().unwrap();
+            let mut cmd = Command::new("/bin/sh");
+            cmd.current_dir(dir.path()).env("CHECK_BATCH", "ok").args([
+                "-c",
+                r#"printf '%s' "$CHECK_BATCH" > "$(printf "${1#--batch=}" 1)""#,
+                "test",
+                "--batch=page-%06d.png",
+            ]);
+            let mut driver = Driver::spawn(&mut cmd).unwrap();
+            driver.reap();
+            assert_eq!(std::fs::read(dir.path().join("page-000001.png")).unwrap(), b"ok");
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn pending_interrupt_stays_in_the_host_when_the_driver_starts() {
+        // Keep the process-directed pending signal inside a disposable test process.
+        const CHILD: &str = "CRAFT_TEST_PENDING_SCAN_INTERRUPT";
+        use nix::sys::signal::{SigSet, Signal as Sig, kill};
+        if std::env::var_os(CHILD).is_none() {
+            std::thread::spawn(|| {
+                let mut signals = SigSet::empty();
+                signals.add(Sig::SIGINT);
+                signals.thread_block().unwrap();
+                let result = Command::new(std::env::current_exe().unwrap())
+                    .env(CHILD, "1")
+                    .args(["--exact", "linux_scan::process::tests::pending_interrupt_stays_in_the_host_when_the_driver_starts"])
+                    .output()
+                    .unwrap();
+                assert!(result.status.success(), "{result:?}");
+                assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+            })
+            .join()
+            .unwrap();
+            return;
+        }
+        let mask = SigSet::thread_get_mask().unwrap();
+        assert!(mask.contains(Sig::SIGINT));
+        kill(nix::unistd::getpid(), Sig::SIGINT).unwrap();
+        let output = query_command(Command::new("/bin/echo").arg("alive"), &|| false, Duration::from_secs(5)).unwrap();
+        assert_eq!(output.trim(), "alive");
+        assert_eq!(mask, SigSet::thread_get_mask().unwrap());
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let pending = status.lines().find_map(|line| line.strip_prefix("ShdPnd:")).unwrap();
+        assert_ne!(u64::from_str_radix(pending.trim(), 16).unwrap() & (1 << (Sig::SIGINT as u32 - 1)), 0);
+    }
+
+    #[test]
     fn driver_can_receive_interrupts_even_when_the_caller_blocks_them() {
         std::thread::spawn(|| {
             use nix::sys::signal::{SigSet, Signal as Sig};
@@ -466,7 +608,7 @@ pub(super) mod tests {
             interrupts.thread_block().unwrap();
             let driver = Driver::spawn(Command::new("/bin/sleep").arg("10")).unwrap();
             assert!(SigSet::thread_get_mask().unwrap().contains(Sig::SIGINT));
-            let status = std::fs::read_to_string(format!("/proc/{}/status", driver.child.id())).unwrap();
+            let status = std::fs::read_to_string(format!("/proc/{}/status", driver.pid.as_raw_nonzero().get())).unwrap();
             let mask = status.lines().find_map(|line| line.strip_prefix("SigBlk:")).unwrap();
             assert_eq!(u64::from_str_radix(mask.trim(), 16).unwrap() & (1 << (Sig::SIGINT as u32 - 1)), 0);
         })

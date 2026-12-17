@@ -999,11 +999,12 @@ fn an_address_that_lapses_between_rounds_is_asked_for_again() {
     let mut address = answer("unit.local", A, &[192, 168, 1, 3]);
     let ttl = address.len() - 4 - 2 - 4;
     address[ttl..ttl + 4].copy_from_slice(&1u32.to_be_bytes());
+    let offered = std::cell::Cell::new(false);
     let mut rounds = Vec::new();
     browse_with(
         Vec::new(),
         &|| false,
-        |_| {},
+        |rows| offered.set(rows.iter().any(|d| d.addresses.iter().any(|a| a.contains("192.168.1.3")))),
         |questions, _, routes, receive| {
             routes(Vec::new(), BTreeSet::from([1]));
             rounds.push(questions.contains(&dns::question("unit.local", A).unwrap()));
@@ -1011,8 +1012,12 @@ fn an_address_that_lapses_between_rounds_is_asked_for_again() {
                 for message in [answer(ty, PTR, &wire_name(&full)), answer(&full, TXT, b"\x07rs=eSCL"), answer(&full, SRV, &srv), address.clone()] {
                     receive(1, &message);
                 }
+                assert!(offered.get());
                 // The address's one-second lifetime ends before the next round is planned.
                 std::thread::sleep(Duration::from_millis(1100));
+            } else {
+                receive(0, &[]);
+                assert!(!offered.get(), "an expired address was still visible during the next round");
             }
             Ok(sent_on(1, questions))
         },
