@@ -1,6 +1,6 @@
 //! [`PerspectiveCropTool`]: the Perspective Crop tool's background presses. A box drag draws an upright quad, and four
 //! clicks place its corners one by one. Once a quad exists, [`PerspectiveCropQuad`](super::PerspectiveCropQuad)
-//! takes the presses on its corners and inside, and a press elsewhere does nothing. The tool is a canvas tool for
+//! takes the presses on its corners, its edge midpoints and inside, and a drag outside turns it. The tool is a canvas tool for
 //! one pass through [`PerspectiveCropPass`].
 
 use std::sync::Arc;
@@ -65,6 +65,8 @@ struct Press {
 ///   the fourth makes the quad, corners put in order. A drag that makes a box clears the clicks; one that makes none
 ///   keeps them.
 /// - Shift makes the box square and Alt draws it from its centre.
+/// - While the canvas snaps to document bounds, the moving end of a new box within eight screen points of a document
+///   edge lands on that edge.
 /// - After two or three clicks a quad to the pointer previews the corners to come.
 /// - Esc drops the pending clicks. Once a quad exists, the quad's control takes Enter, Esc and the arrows
 ///   ([`PerspectiveCropOutput::apply`](super::PerspectiveCropOutput::apply) and

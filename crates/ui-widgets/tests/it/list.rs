@@ -575,6 +575,43 @@ fn the_named_thumbnail_sizes_keep_their_row_heights() {
     }
 }
 
+/// The ink an inked thumbnail of a row gets, with `hue` aimed at a part of the row, or none.
+fn thumb_ink(hue: Option<craft_ui::list::HueTarget>) -> craft_ui::style::StyleColor {
+    use craft_ui::list::ThumbSize;
+    use craft_ui::style::DataColor;
+    use std::cell::Cell;
+    let seen = Rc::new(Cell::new(None));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::new("Bookmarks").show_items(ui, &source, &mut |key, _| {
+            let held = held.clone();
+            let row = ListRow::new(NAMES[*key]).thumb_inked(ThumbSize::Medium, move |_, _, ink| {
+                held.set(Some(ink));
+                true
+            });
+            match hue {
+                Some(target) => row.hue(DataColor::new(egui::Color32::from_rgb(0xd0, 0x30, 0x30)), target),
+                None => row,
+            }
+        });
+    });
+    fixture.room(Vec2::new(300.0, 400.0));
+    fixture.settle();
+    seen.get().unwrap_or_else(|| panic!("the inked thumbnail was painted"))
+}
+
+/// An inked thumbnail takes the ink of the row's own icon, so a data hue aimed at the icon inks a glyph painted in it
+/// too, and a hue aimed at the label leaves it alone.
+#[trial]
+fn an_inked_thumbnail_takes_the_hue_aimed_at_the_rows_icon() {
+    use craft_ui::list::HueTarget;
+    let plain = thumb_ink(None);
+    assert_ne!(thumb_ink(Some(HueTarget::Icon)), plain, "a hue aimed at the icon inks the thumbnail's glyph");
+    assert_eq!(thumb_ink(Some(HueTarget::Label)), plain, "a hue aimed at the label leaves the thumbnail's glyph in the row's ink");
+}
+
 /// The text the rename field of `row` opens with.
 fn opened_with(draft: fn(&usize) -> Option<String>, row: usize) -> Option<String> {
     let (mut fixture, seen) = rig(draft);
@@ -1853,6 +1890,56 @@ impl craft_behavior::ItemSource<usize> for LockedFirst {
     fn toggle_enabled(&self, at: usize, _: &craft_behavior::ColumnKey) -> bool {
         at != 0
     }
+}
+
+/// The outlined Off face uses the same disabled ink as an ordinary closed toggle.
+#[trial]
+fn a_closed_off_toggle_draws_its_outline_in_disabled_ink() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::contract::{ColumnSpec, ToggleColumn};
+    use craft_ui::list::ToggleCell;
+    use craft_ui::runtime::env::Env;
+    use craft_ui::testing::pointer;
+    use egui::{Color32, Rect, Shape};
+    use std::cell::Cell;
+
+    const EYE: ColumnKey = ColumnKey::new("outlined-eye");
+    const NAME: ColumnKey = ColumnKey::new("name");
+    let disabled = Rc::new(Cell::new(Color32::TRANSPARENT));
+    let ink = disabled.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let [r, g, b, a] = Env::of(ui).tokens.tokens().color.text.disabled.0;
+        ink.set(Color32::from_rgba_unmultiplied(r, g, b, a));
+        let columns = vec![ColumnSpec::toggle(EYE, "", ToggleColumn::sweepable()), ColumnSpec::new(NAME, "", ColumnWidth::fill(1.0))];
+        let _ = List::new("Layers").columns(columns).show_items(ui, &LockedFirst, &mut |key, cx| {
+            ListRow::new(NAMES[*key]).cells(cx.cells()).toggle(ToggleCell::eye(EYE, false).outlined_off())
+        });
+    });
+    fixture.room(Vec2::new(300.0, 200.0)).settle();
+    let closed = fixture.by_label("Visibility Artboard 1").expect("closed visibility cell").rect;
+    let open = fixture.by_label("Visibility Artboard 2").expect("open visibility cell").rect;
+
+    let outline_ink = |fixture: &mut Fixture, cell: Rect| {
+        let outlines: Vec<_> = fixture
+            .frame_shapes()
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::Rect(outline) if cell.contains_rect(outline.rect) && outline.fill == Color32::TRANSPARENT && outline.stroke.width > 0.0 => {
+                    Some(outline.stroke.color)
+                }
+                _ => None,
+            })
+            .collect();
+        let [color] = outlines.as_slice() else {
+            panic!("expected one empty outline in {cell:?}, got {outlines:?}");
+        };
+        *color
+    };
+
+    assert_eq!(outline_ink(&mut fixture, closed), disabled.get());
+    assert_ne!(outline_ink(&mut fixture, open), disabled.get());
+    fixture.frame(vec![pointer::moved(closed.center())]).idle(2);
+    assert_eq!(outline_ink(&mut fixture, closed), disabled.get());
 }
 
 /// An Off box uses the same disabled ink as the glyph on a closed toggle.

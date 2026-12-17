@@ -13,7 +13,7 @@ use craft_ui::list::{
 use craft_ui::primitives::textures::{Priority, ThumbPaint as PicturePaint, ThumbRequest};
 use craft_ui::primitives::{Checker, ContentPainterCx, IconSpec, StrokeWidth};
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{Corners, DataColor, SurfaceKind};
+use craft_ui::style::{Corners, DataColor, StyleColor, SurfaceKind};
 use egui::emath::GuiRounding as _;
 use egui::{Color32, Rect, Stroke, StrokeKind, pos2, vec2};
 
@@ -205,8 +205,11 @@ fn paint_picture<Id: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(
 }
 
 /// The tile of a layer whose thumbnail has no picture: the sunken placeholder with `glyph` (a pixel layer has none),
-/// or for a type layer its glyph in ink on paper.
-fn paint_kind_tile(painter: &ContentPainterCx<'_>, rect: Rect, kind: LayerKind, glyph: Option<IconId>) {
+/// for a type layer its glyph in ink on paper, and for a group its folder glyph alone on the row, with no box, so a
+/// group reads apart from the layers inside it (photocraft#8451).
+///
+/// `ink` is the row's icon ink, which a group's glyph takes so it reads on a selected row's fill.
+fn paint_kind_tile(painter: &ContentPainterCx<'_>, rect: Rect, kind: LayerKind, glyph: Option<IconId>, ink: StyleColor) {
     let rect = rect.round_to_pixels(painter.pixels_per_point());
     let side = rect.width().min(rect.height()) * KIND_GLYPH_SHARE;
     let at = Rect::from_center_size(rect.center(), vec2(side, side));
@@ -215,6 +218,12 @@ fn paint_kind_tile(painter: &ContentPainterCx<'_>, rect: Rect, kind: LayerKind, 
         painter.painter.rect_filled(rect, 0.0, TYPE_PAPER);
         if let Some(icon) = icon {
             painter.icon(at, &icon.data_color(DataColor::new(TYPE_INK)));
+        }
+        return;
+    }
+    if kind == LayerKind::Group {
+        if let Some(icon) = icon {
+            painter.icon(at, &icon.color(ink));
         }
         return;
     }
@@ -346,9 +355,8 @@ fn with_toggles<'r, T: LayerTree>(cx: &PanelContext<'_, T>, info: &LayerInfo, ro
         LayerView::Template => "layer_template",
     };
     let face = ToggleFace::icons(IconId::new(on), IconId::new("eye_off"));
-    // A hidden layer's eye cell shows an empty square box with no icon, also under the pointer (the reference
-    // application, photocraft#16321, #20350).
-    let mut eye = ToggleCell::new(EYE, face, ToggleState::of(info.visible), named(&words.visibility, &info.name)).off_box();
+    // A hidden layer's visibility cell shows an outline in place of the eye (photocraft#20350).
+    let mut eye = ToggleCell::new(EYE, face, ToggleState::of(info.visible), named(&words.visibility, &info.name)).outlined_off();
     if !bar && let Some(color) = info.label {
         eye = eye.fill(DataColor::new(paint_color(color.fill())));
     }
@@ -395,10 +403,14 @@ fn with_extra<'r>(row: ListRow<'r>, aspect: Option<ThumbAspect>, paint: impl FnO
 
 /// The row's lock indicator, the outermost trailing item. Lock All shows a filled lock, a partial lock set (the
 /// Background's) an outlined one (photocraft#20351), both in the row's full ink (photocraft#12662); an inherited lock
-/// alone shows a dimmed one.
+/// alone shows a dimmed one. The app's [`LayerInfo::lock_hint`] follows the indicator's "Unlock {row}" in its name and
+/// tooltip.
 fn lock_indicator<'r>(row: ListRow<'r>, words: &LayersPanelWords, info: &LayerInfo) -> ListRow<'r> {
     if info.locks.any() {
-        let name = named(&words.unlock, &info.name);
+        let name = match info.lock_hint.as_deref().filter(|hint| !hint.is_empty()) {
+            Some(hint) => Label::from(craft_i18n::fmt(words.unlock_hint.as_str(), &[("row", info.name.as_str()), ("hint", hint)])),
+            None => named(&words.unlock, &info.name),
+        };
         let icon = IconId::new(if info.locks.all { "lock_filled" } else { "lock" });
         let part = TrailingPart::new(LOCK_PART);
         row.trailing_part(part, TrailingFace::Icon(IconSpec::svg(icon)), name).part_on(part, true)
@@ -453,18 +465,21 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
         let host = cx.thumbs;
         let (layer, kind, badge) = (id.clone(), info.kind, info.thumb_badge);
         let frame = kind == LayerKind::Frame;
-        row = row.thumb(size, move |painter, rect| {
+        row = row.thumb_inked(size, move |painter, rect, ink| {
             let painted = paint_picture(host, &LayerThumb::pixels(layer, contents), painter, rect, &layer_picture());
             if frame {
                 paint_frame_cell(painter, rect, painted);
-                return;
+                return true;
             }
             if !painted {
-                paint_kind_tile(painter, rect, kind, glyph.clone());
+                paint_kind_tile(painter, rect, kind, glyph.clone(), ink);
             }
             if let Some(mark) = badge {
                 paint_thumb_badge(painter, rect, mark);
             }
+            // A group's folder glyph stands on the row with no frame round its tile; a group's picture has the row's
+            // frame on the slot edge like every other picture. A group's mask thumbnails keep theirs either way.
+            painted || kind != LayerKind::Group
         });
         let first = if frame { LayerPart::FrameShape } else { LayerPart::Pixels };
         row = with_load_cursor(row, cx.held, ThumbTarget::First, first, &info);

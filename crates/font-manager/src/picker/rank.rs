@@ -354,6 +354,7 @@ impl FamilyInfos {
                     format: Some(info.format),
                     styles: info.styles,
                     recent: false,
+                    language_group: false,
                     emoji: false,
                     shown,
                 };
@@ -374,6 +375,7 @@ impl FamilyInfos {
                     format: None,
                     styles: 0,
                     recent: false,
+                    language_group: false,
                     emoji: false,
                 };
                 ranked.push((found.rank, row));
@@ -467,12 +469,13 @@ impl FamilyInfos {
         None
     }
 
-    /// While the list waits on reads (`pending`), runs the web build's inline read and asks for the retry.
-    fn advance_reads(&self, cx: &Cx<'_, FontPicker<'_>>, pending: bool) {
+    /// While the list waits on reads (`waits`: its rows, or only the language's group), keeps the repaint for finished
+    /// reads, runs the web build's inline read and asks for the retry.
+    fn advance_reads(&self, cx: &Cx<'_, FontPicker<'_>>, waits: bool) {
         if let Some(reads) = lock(&self.reads).as_ref() {
             reads.queue.reprioritize(|key, _| Some(if reads.needed.contains(key) { Priority::VISIBLE } else { Priority::BACKGROUND }));
         }
-        if pending
+        if waits
             && Runtime::current() == Runtime::Web
             && let Some(reads) = lock(&self.reads).as_mut()
         {
@@ -487,11 +490,11 @@ impl FamilyInfos {
         // left behind ask for nothing.
         // A list that needs no reads holds no repaint, so the queue does not keep the context.
         if let Some(reads) = lock(&self.reads).as_ref()
-            && (!pending || reads.waiting.is_empty())
+            && (!waits || reads.waiting.is_empty())
         {
             *lock(&reads.waker) = None;
         }
-        if pending && lock(&self.reads).as_ref().is_some_and(|reads| !reads.waiting.is_empty() && reads.queue.counts().running == 0) {
+        if waits && lock(&self.reads).as_ref().is_some_and(|reads| !reads.waiting.is_empty() && reads.queue.counts().running == 0) {
             craft_ui::runtime::frame::request_repaint_after(&cx.response.ctx, READ_RETRY.as_secs_f64());
         }
     }
@@ -534,6 +537,12 @@ impl FamilyInfos {
     /// The family's traits, from its regular face's record.
     pub(super) fn traits(&self, family: &str) -> Option<Traits> {
         self.families.get(family).map(|i| read_traits(&i.regular))
+    }
+
+    /// How many of `families` the script reads held now show to cover `script`.
+    pub(super) fn held_covering<'f>(&self, families: impl IntoIterator<Item = &'f String>, script: FontScript) -> usize {
+        let scripts = lock(&self.scripts);
+        families.into_iter().filter(|family| scripts.get(*family).is_some_and(|held| held.contains(&script))).count()
     }
 
     /// The scripts the family's regular face covers, read from its `cmap` on first use; none when the face can't be read.
@@ -1036,9 +1045,11 @@ pub(super) struct Language<'a> {
 }
 
 /// The rows the list shows for `listing` and whether Show Similar Fonts had a reference to compare with: recents
-/// first (when the query is empty and no filter is on), then in that same case, when `listing.emoji` asks for it, the
-/// installed emoji families in their order, then the matching families, the best match first and ties in the interface
-/// language's order. A list that is not `narrowed` has no filters, no recents and no emoji section.
+/// first (when the query is empty and no filter is on), then in that same case, under
+/// [`FontPickerSettings::language_fonts_first`], the families that cover the interface language's script, and when
+/// `listing.emoji` asks for it, the installed emoji families in their order, then the matching families, the best match
+/// first and ties in the interface language's order. A list that is not `narrowed` has no filters, no recents, no
+/// language group and no emoji section.
 pub(super) fn list(
     catalog: &Arc<Catalog>,
     infos: &FamilyInfos,
@@ -1046,12 +1057,13 @@ pub(super) fn list(
     language: &Language<'_>,
     narrowed: bool,
 ) -> (Vec<FamilyRow>, bool) {
-    let (rows, comparable, _) = list_with_read(catalog, infos, listing, language, narrowed, &|family, kind| {
+    let read = |family: &str, kind: ReadKind| {
         Some(match kind {
             ReadKind::Shape => FontRead::Shape(infos.shape(catalog, family)),
             ReadKind::Scripts => FontRead::Scripts(infos.scripts(catalog, family)),
         })
-    });
+    };
+    let (rows, comparable, _) = list_with_read(catalog, infos, listing, language, narrowed, &read, &|family| read(family, ReadKind::Scripts));
     (rows.families, comparable)
 }
 
@@ -1082,16 +1094,22 @@ pub(super) fn ui_list(
 ) -> (RankedRows, bool, bool) {
     infos.collect_reads(cx);
     let pending = Cell::new(false);
-    let (rows, comparable, _ranked_now) = list_with_read(catalog, infos, listing, language, true, &|family, kind| {
+    // The language's group grows as its reads finish: the list does not wait for it.
+    let group_waits = Cell::new(false);
+    let queued = |family: &str, kind: ReadKind, waits: &Cell<bool>| {
         let read = infos.queued_read(catalog, family, kind);
-        pending.set(pending.get() || read.is_none());
+        waits.set(waits.get() || read.is_none());
         read
-    });
+    };
+    let (rows, comparable, _ranked_now) =
+        list_with_read(catalog, infos, listing, language, true, &|family, kind| queued(family, kind, &pending), &|family| {
+            queued(family, ReadKind::Scripts, &group_waits)
+        });
     #[cfg(feature = "screen-testing")]
     if _ranked_now {
         craft_ui::runtime::memory::with_session::<Rankings, _>(&cx.response.ctx, rankings_id(), |count| count.0 += 1);
     }
-    infos.advance_reads(cx, pending.get());
+    infos.advance_reads(cx, pending.get() || group_waits.get());
     (rows, comparable, pending.get())
 }
 
@@ -1111,11 +1129,13 @@ pub(super) fn closed_list(
         *lock(&reads.waker) = None;
     }
     let pending = Cell::new(false);
-    let (rows, comparable, _) = list_with_read(catalog, infos, listing, language, true, &|family, kind| {
+    let read = |family: &str, kind: ReadKind| {
         let read = infos.cached_read(family, kind);
         pending.set(pending.get() || read.is_none());
         read
-    });
+    };
+    let (rows, comparable, _) =
+        list_with_read(catalog, infos, listing, language, true, &read, &|family| infos.cached_read(family, ReadKind::Scripts));
     (rows, comparable, pending.get())
 }
 
@@ -1126,6 +1146,7 @@ fn list_with_read(
     language: &Language<'_>,
     narrowed: bool,
     read: &impl Fn(&str, ReadKind) -> Option<FontRead>,
+    group_read: &impl Fn(&str) -> Option<FontRead>,
 ) -> (RankedRows, bool, bool) {
     let default_filters = FontFilters::default();
     let filters = if narrowed { listing.filters } else { &default_filters };
@@ -1209,16 +1230,39 @@ fn list_with_read(
         rows = emoji;
     }
     if browsing && let Some(settings) = settings {
-        let recent: Vec<FamilyRow> = settings
+        let mut first: Vec<FamilyRow> = settings
             .recent
             .iter()
             .take(settings.recent_limit)
             .filter_map(|f| rows.iter().find(|r| r.family == *f))
             .map(|r| FamilyRow { recent: true, emoji: false, ..r.clone() })
             .collect();
-        rows.splice(0..0, recent);
+        if settings.language_fonts_first {
+            first.extend(language_group(infos, &rows, listing.language, group_read));
+        }
+        rows.splice(0..0, first);
     }
     (RankedRows { families: rows, styles }, comparable, ranked_now)
+}
+
+/// The rows of `rows` whose family covers the script `language` is written in, in their order and marked as the
+/// language's group; none for a language written in Latin or in a script the picker does not read. A served family
+/// has no local face to read coverage from, so it is left out of the group. The script reads held are checked under
+/// one lock; `read` is called only for a family without one, which is left out while `read` gives nothing.
+fn language_group(infos: &FamilyInfos, rows: &[FamilyRow], language: &str, read: &impl Fn(&str) -> Option<FontRead>) -> Vec<FamilyRow> {
+    let Some(script) = FontScript::of_language(language) else { return Vec::new() };
+    // Whether each row's family covers the script; `None` while its read is not held.
+    let held: Vec<Option<bool>> = {
+        let scripts = lock(&infos.scripts);
+        rows.iter()
+            .map(|r| if infos.families.contains_key(&r.family) { scripts.get(&r.family).map(|held| held.contains(&script)) } else { Some(false) })
+            .collect()
+    };
+    rows.iter()
+        .zip(held)
+        .filter(|(r, held)| held.unwrap_or_else(|| matches!(read(&r.family), Some(FontRead::Scripts(scripts)) if scripts.contains(&script))))
+        .map(|(r, _)| FamilyRow { language_group: true, emoji: false, ..r.clone() })
+        .collect()
 }
 
 /// The host rows the list shows for `query`, as (group, row) in group order: every row for an empty query, else the
