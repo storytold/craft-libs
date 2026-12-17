@@ -35,6 +35,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   gradients an optional `transform`, and on-path text a `flip`. The meanings fixed for every 1.x version are documented
   on the types they concern.
 - `fixtures` has sample payloads, and `fixtures/v1.0-sample.craftobjects` is the version 1.0 sample a test decodes.
+### craft-font-manager: the font list can show the interface language's fonts first
+
+- New `FontPickerSettings::language_fonts_first`, off by default, so existing pickers list as before. With it on, the
+  browse list (nothing typed, no filter on) shows the families that cover the interface language's script as a group
+  under the recents, then every family as before; the arrows and the wheel on the closed field step through the
+  families as before. New `FontScript::of_language` names that script for a language code (Chinese, Japanese, Korean,
+  Thai and the Indic scripts the picker reads); a language written in Latin has none, so its list is unchanged. New
+  `FamilyRow::language_group` marks the group's rows for apps that draw their own list (storytold/photocraft#15305).
 
 ### craft-ui-canvas: a raster display that samples without filtering
 
@@ -171,6 +179,16 @@ even when the embedding binary disables defaults.
   selects the JavaScript locale provider by default. Enabling `js` also selects that provider
   on WASI and requires a JavaScript host for locale lookup. Native behavior is unchanged.
 
+### craft-layers: the app chooses which layers take a Smart Filter drop
+
+- New `LayerTree::accepts_filter_drop(transfer)`, given the `RowTransfer` a drop of Smart Filter rows onto another
+  layer would report. Its default keeps the rule the panel had, that only a smart object takes them, so existing apps
+  are unchanged. An app whose drop converts the target to a smart object first answers `true` for the layers it can
+  convert, and the panel then shows the drop marker there and reports the `LayerDrop::Transfer`
+  (storytold/photocraft#12810). `takes_smart_filters(to)` stays, and the default of `accepts_filter_drop` asks it.
+- Smart Filter rows released on the top half of their own layer's row now stay on that layer. That half means the gap
+  above the row, which handed them to the layer above when it took them.
+
 ### craft-i18n: upper case that keeps Georgian as written
 
 - New `to_display_upper`, `str::to_uppercase` with Georgian left as written, and `Folder::to_upper` uses it. Unicode maps
@@ -203,6 +221,14 @@ even when the embedding binary disables defaults.
   stack has it. `Regular` draws the title and its `*` in the label's semibold face at the label's size, and the strip
   widens the tabs to fit. An app can offer it as a preference. Large tabs and the other document tab looks are
   unaffected.
+
+### Font tags that break the OpenType tag rules no longer panic
+
+- Repinned egui at `2d57eb587d2aca5d58b965ff48a5a59e435f08cf` (storytold/egui#127), matching
+  `craft::egui_fork::REV`. A document face or a run whose variation coordinates carry an axis tag that breaks the
+  OpenType tag rules, such as an `fvar` tag that starts with a space, is laid out instead of panicking with "Invalid
+  variation axis tag" (`FaceBytes::coords`, `DocRun::coords`). The tag keeps its bytes, so it still sets the face's
+  axis with the same tag. The same holds for OpenType feature tags given as bytes. The winit pin does not change.
 
 ### A floating window answers a screenshot request
 
