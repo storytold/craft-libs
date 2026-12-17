@@ -148,10 +148,10 @@ fn presets_without_pictures_open_as_a_list_of_names() {
     }
 }
 
-#[trial]
-fn the_picker_applies_list_style_without_changing_selection() {
-    let style = Rc::new(Cell::new(None));
-    let shown_style = Rc::clone(&style);
+/// The previews a fresh picker paints when its popover opens under `style` (`None` keeps the default), after a click on
+/// Teal, a row without a picture, has picked it and closed the popover. Each call builds its own fixture, so no preview
+/// painted by an earlier popover can stand in for this one's.
+fn previews_painted_opening_with(style: Option<PresetListStyle>) -> usize {
     let value = Rc::new(Cell::new(Some(CORAL)));
     let shown_value = Rc::clone(&value);
     let paints = Arc::new(AtomicUsize::new(0));
@@ -171,7 +171,7 @@ fn the_picker_applies_list_style_without_changing_selection() {
         {
             let mut picker =
                 PresetPicker::new("Swatch", Bind::bound(&mut picked), &rows, Bind::bound(&mut state)).field(PickerField::Name).view(PresetView::List);
-            if let Some(style) = shown_style.get() {
+            if let Some(style) = style {
                 picker = picker.list_style(style);
             }
             let _ = picker.reborrowed().show(ui);
@@ -180,17 +180,24 @@ fn the_picker_applies_list_style_without_changing_selection() {
     });
     fixture.room(Vec2::new(480.0, 320.0)).settle();
     let field = fixture.by_label("Swatch").expect("the field shows");
+    // Only the open popover's paints count, not the closed field's.
+    paints.store(0, Ordering::Relaxed);
     fixture.click(&field).settle();
-    assert!(fixture.by_label("Teal").is_some(), "the default popover shows the rows");
-    assert!(paints.swap(0, Ordering::Relaxed) > 0, "the default list paints previews");
-
-    style.set(Some(PresetListStyle::TextOnly));
-    fixture.frame(Vec::new()).settle();
-    assert_eq!(paints.load(Ordering::Relaxed), 0, "the text-only list suppresses preview painting");
-    let teal = fixture.by_label("Teal").expect("the text-only row is still selectable");
+    let painted = paints.load(Ordering::Relaxed);
+    let teal = fixture.by_label("Teal").unwrap_or_else(|| panic!("{style:?}: the popover lists a selectable Teal row"));
     fixture.click(&teal).settle();
-    assert_eq!(value.get(), Some(TEAL));
-    assert!(fixture.by_role(Role::DIALOG).is_empty(), "selection closes the popover");
+    assert_eq!(value.get(), Some(TEAL), "{style:?}: the click on the row picks Teal");
+    assert!(fixture.by_role(Role::DIALOG).is_empty(), "{style:?}: selection closes the popover");
+    painted
+}
+
+#[trial]
+fn the_picker_applies_list_style_without_changing_selection() {
+    // The same rig with styles that keep previews paints them, so a text-only popover that painted none did suppress them.
+    for style in [None, Some(PresetListStyle::ThumbnailRows(34))] {
+        assert!(previews_painted_opening_with(style) > 0, "{style:?}: a fresh popover paints previews");
+    }
+    assert_eq!(previews_painted_opening_with(Some(PresetListStyle::TextOnly)), 0, "a fresh text-only popover paints no previews");
 }
 
 #[trial]
