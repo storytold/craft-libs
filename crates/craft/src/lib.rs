@@ -283,6 +283,8 @@ pub use craft_naming as naming;
 pub use craft_nest as nest;
 #[cfg(feature = "nightly")]
 pub use craft_nightly as nightly;
+#[cfg(feature = "objects")]
+pub use craft_objects as objects;
 #[cfg(feature = "odf")]
 pub use craft_odf as odf;
 #[cfg(feature = "ods")]
