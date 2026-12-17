@@ -176,6 +176,9 @@ pub enum Node {
         /// fallback: the native macOS menu, context menus and a bar given no drawer show them, and a native submenu
         /// with none shows as a disabled row.
         custom: Option<String>,
+        /// A label colour for the submenu's own row, as [`Item::tint`] is an item's (a user's menu colours): the
+        /// in-window bar shades that row only, not the rows inside the submenu. The native macOS menu ignores it.
+        tint: Option<Srgba>,
     },
     /// A caption over the rows that follow it. Never a command.
     Heading(String),
@@ -532,7 +535,18 @@ impl Node {
             open_with_disabled_children: false,
             key: None,
             custom: None,
+            tint: None,
         }
+    }
+
+    /// Give an item's or a submenu's own row a label colour ([`Item::tint`]); a submenu's rows keep theirs.
+    pub fn tint(mut self, color: impl Into<Srgba>) -> Node {
+        match &mut self {
+            Node::Item(it) => it.tint = Some(color.into()),
+            Node::Submenu { tint, .. } => *tint = Some(color.into()),
+            Node::Separator | Node::Heading(_) | Node::Standard { .. } => {}
+        }
+        self
     }
 
     /// Give an item or a submenu an automation key in the in-window bar.

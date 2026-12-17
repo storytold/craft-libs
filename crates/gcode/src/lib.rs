@@ -526,16 +526,20 @@ mod tests {
             ScanMove::Rapid { to: (2.0, 0.0) },
             ScanMove::Feed { to: (3.0, 0.0), power: 500 },
         ];
-        let g = scan(Settings::default(), &moves);
-        let lines: Vec<_> = g.lines().filter(|l| !l.starts_with(';')).collect();
-        let first_feed = lines.iter().position(|l| l.starts_with("G1 X1")).unwrap();
-        let second_rapid = lines.iter().position(|l| l.starts_with("G0 X2")).unwrap();
-        let off = lines[..second_rapid].iter().rposition(|l| l.starts_with("M5")).unwrap();
-        let on = lines.iter().position(|l| *l == "M4 S0").unwrap();
-        let second_feed = lines.iter().position(|l| l.starts_with("G1 X3")).unwrap();
-        assert!(off > first_feed, "{g}");
-        assert!(on < second_feed, "{g}");
-        assert!(second_rapid < second_feed, "{g}");
+        for mode in [LaserMode::Dynamic, LaserMode::Constant] {
+            let on = format!("{} S0", mode.on_command());
+            let g = scan(Settings { mode, ..Settings::default() }, &moves);
+            let lines: Vec<_> = g.lines().filter(|l| !l.starts_with(';')).collect();
+            let at = |prefix: &str| lines.iter().position(|l| l.starts_with(prefix)).unwrap();
+            let (first_feed, second_rapid, second_feed) = (at("G1 X1"), at("G0 X2"), at("G1 X3"));
+            // The beam goes off before the second rapid and comes back on only after it, dark,
+            // right before the second feed: between the two, nothing else moves.
+            assert_eq!(lines[second_rapid - 1], "M5", "{mode:?}\n{g}");
+            assert!(first_feed < second_rapid - 1, "{mode:?}\n{g}");
+            assert_eq!(lines[second_rapid + 1], on, "{mode:?}\n{g}");
+            assert_eq!(second_feed, second_rapid + 2, "{mode:?}\n{g}");
+            assert_eq!(lines.iter().filter(|l| **l == on).count(), 2, "{mode:?}\n{g}");
+        }
 
         let two =
             scan(Settings { passes: 2, ..Settings::default() }, &[ScanMove::Rapid { to: (0.0, 0.0) }, ScanMove::Feed { to: (1.0, 0.0), power: 5 }]);

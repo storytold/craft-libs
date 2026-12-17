@@ -799,6 +799,57 @@ fn a_drag_from_the_slider_chevron_moves_the_value_and_its_release_closes_the_sli
     assert!(fixture.by_role(Role::SLIDER).is_empty(), "the release closed the slider");
 }
 
+/// Enter commits the chevron-owned scrub while its pointer is still down; later movement and release cannot edit it again.
+#[trial]
+fn enter_closing_a_popup_slider_commits_its_held_chevron_scrub_once() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let value = Rc::new(Cell::new(Some(50.0)));
+    let proposed = Rc::new(Cell::new(None::<f64>));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (shown, latest, seen) = (value.clone(), proposed.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = shown.get();
+        let out = NumberField::new("Opacity", Bind::bound(&mut now).policy(craft_behavior::EditPolicy::OnCommit))
+            .range(0.0..=100.0)
+            .popup_slider(0.0..=100.0)
+            .popup_slider_close_on_enter(true)
+            .show(ui);
+        shown.set(now);
+        for event in &out.edit.events {
+            if let craft_behavior::EditEvent::Update { value: Some(value), .. } = event {
+                latest.set(Some(*value));
+            }
+        }
+        seen.borrow_mut().extend(out.edit.events.iter().map(step_name));
+    });
+    fixture.settle();
+    let chevron = *fixture.by_role(Role::BUTTON).first().expect("the slider chevron");
+    let by = Vec2::new(30.0, 0.0);
+    fixture.drag_hold_at(chevron.center(), by).settle();
+    assert!(!fixture.by_role(Role::SLIDER).is_empty(), "the held chevron drag opened the slider");
+    let held = proposed.get().expect("the held scrub proposed a preview value");
+    assert!(held > 50.0, "the held chevron scrub previewed a larger value: {held}");
+    assert_eq!(value.get(), Some(50.0), "OnCommit kept the consumer's value unchanged during the held scrub");
+
+    events.borrow_mut().clear();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(fixture.by_role(Role::SLIDER).is_empty(), "Enter closed the popup slider");
+    assert!(fixture.focused().is_some(), "the field's text receives focus after Enter");
+    assert_eq!(value.get(), Some(held), "OnCommit wrote the current preview on Enter");
+    assert_eq!(events.borrow().iter().filter(|event| **event == "commit").count(), 1, "the active scrub committed once");
+    assert_eq!(events.borrow().last().copied(), Some("commit"), "the commit is the gesture's terminal event");
+
+    events.borrow_mut().clear();
+    let after = chevron.center() + by + Vec2::new(40.0, 16.0);
+    fixture.frame(vec![Event::PointerMoved(after)]).settle();
+    fixture.release_at(after);
+    assert!(events.borrow().is_empty(), "later pointer movement and release did not edit a committed scrub");
+    assert_eq!(value.get(), Some(held), "later pointer movement and release kept the committed value");
+}
+
 /// How the popup slider is closed after a click near its track's end raised the value.
 #[derive(Clone, Copy, Debug)]
 enum SliderClose {
@@ -1562,6 +1613,63 @@ fn a_typed_value_past_the_range_commits_the_end_and_reports_it_once() {
     fixture.drag_at(amount.rect.center(), Vec2::new(60.0, 0.0));
     fixture.settle();
     assert_eq!(alerts.borrow().len(), 3, "a value in range, keys, the wheel and a scrub report nothing: {:?}", alerts.borrow());
+}
+
+/// A whole-number field that promises to keep its value (photocraft#12501's Opacity): a typed fraction is not
+/// committed - the field keeps the value it held and the range alert answers the typing, as an out-of-range
+/// number's does. The same field without the promise rounds the fraction to the nearest whole and says nothing,
+/// as it has always done; an out-of-range number is taken to the nearest end rounded or not, promise or none.
+#[trial]
+fn a_field_that_keeps_on_rounding_answers_a_fraction_by_keeping_its_value() {
+    use craft_behavior::{NumberCodec, Reader};
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::RangeAlert;
+    use std::rc::Rc;
+
+    let run = |keeps: bool, typed: &str| -> (Vec<RangeAlert>, Option<f64>) {
+        let value = Rc::new(Cell::new(Some(40.0)));
+        let alerts: Rc<RefCell<Vec<RangeAlert>>> = Rc::default();
+        let (held, seen) = (value.clone(), alerts.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            // The trial reads its own dot-separator reader, so "50.6" is a number wherever it runs.
+            let mut field = NumberField::new("Amount", Bind::bound(&mut now))
+                .id_salt("amount")
+                .range(1.0..=100.0)
+                .commit_decimals(0)
+                .codec(NumberCodec::new(Reader::new(), 0));
+            if keeps {
+                field = field.keeps_on_rounding(true);
+            }
+            let out = field.show(ui);
+            held.set(now);
+            seen.borrow_mut().extend(out.out_of_range.clone());
+            // Where the focus goes to commit the field.
+            NumberField::new("Other", Bind::bound(&mut Some(1.0))).id_salt("other").show(ui);
+        });
+        fixture.settle();
+        let amount = fixture.by_label("Amount").expect("the field");
+        let other = fixture.by_label("Other").expect("the other field");
+        fixture.click(&amount).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed);
+        fixture.click(&other).settle();
+        (alerts.borrow().clone(), value.get())
+    };
+
+    let (seen, kept) = run(true, "50.6");
+    assert_eq!(kept, Some(40.0), "a fraction keeps the value the field held");
+    assert_eq!(seen.len(), 1, "and one alert answers it");
+    assert_eq!(
+        (seen[0].typed, seen[0].kept, seen[0].whole),
+        (50.6, 40.0, true),
+        "the alert names the typed number, the kept value and whole numbers"
+    );
+    let (seen, clamped) = run(true, "150");
+    assert_eq!(clamped, Some(100.0), "a promise to keep keeps only its fractions: an out-of-range number takes the nearest end");
+    assert_eq!(seen.len(), 1, "with its alert as before");
+    let (seen, rounded) = run(false, "50.6");
+    assert_eq!(rounded, Some(51.0), "without the promise the field still rounds the fraction");
+    assert!(seen.is_empty(), "and stays silent, as it has always been");
 }
 
 /// A draft that is no number owes no range alert, though "150" was typed over the field before it: text over it,
@@ -2343,6 +2451,68 @@ fn alt_down_opens_the_presets_enter_picks_without_the_dialog_and_escape_returns(
     assert!(picked.take().is_none(), "and picks nothing");
     assert_eq!(fixture.tree().value(id.get()), Some("5"), "the draft stays in the field");
     assert_eq!(fixture.focused_stop(), focus, "and the field keeps the focus");
+}
+
+/// A disabled preset cannot be picked from the keyboard: Down from the lead passes over it, and Enter never picks it.
+#[trial]
+fn the_keyboard_cannot_pick_a_disabled_preset() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+    let value = Rc::new(Cell::new(Some(24.0)));
+    let picked: Rc<RefCell<Vec<NumberPick>>> = Rc::default();
+    let (held, pick) = (value.clone(), picked.clone());
+    let presets = vec![
+        Entry::new(NumberPick::Number(24.0), "24 px"),
+        Entry::new(NumberPick::Number(12.0), "12 px").enabled(false),
+        Entry::new(NumberPick::Number(36.0), "36 px"),
+    ];
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        let out = NumberField::new("Size", Bind::bound(&mut now)).id_salt("size").presets(&presets).show(ui);
+        held.set(now);
+        pick.borrow_mut().extend(out.preset);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert!(fixture.focused_stop().is_some(), "Tab puts the field in focus");
+
+    fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+    assert!(fixture.by_label("12 px").is_some(), "Alt+Down opens the presets, the lead on the held 24 px");
+    fixture.key(Key::ArrowDown, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
+    let picks = picked.borrow().clone();
+    assert!(!picks.iter().any(|pick| matches!(pick, NumberPick::Number(n) if *n == 12.0)), "the disabled 12 px is never picked: {picks:?}");
+    assert_ne!(value.get(), Some(12.0), "the field never takes the disabled preset's value");
+    assert!(picks.iter().any(|pick| matches!(pick, NumberPick::Number(n) if *n == 36.0)), "Down reaches the next enabled preset, 36 px: {picks:?}");
+}
+
+/// A held value that is a disabled preset gives the list no lead on it: the list opens on an enabled row, and Enter picks it.
+#[trial]
+fn a_held_disabled_preset_does_not_take_the_lead() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+    let value = Rc::new(Cell::new(Some(12.0)));
+    let picked: Rc<RefCell<Vec<NumberPick>>> = Rc::default();
+    let (held, pick) = (value.clone(), picked.clone());
+    let presets = vec![
+        Entry::new(NumberPick::Number(24.0), "24 px"),
+        Entry::new(NumberPick::Number(12.0), "12 px").enabled(false),
+        Entry::new(NumberPick::Number(36.0), "36 px"),
+    ];
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        let out = NumberField::new("Size", Bind::bound(&mut now)).id_salt("size").presets(&presets).show(ui);
+        held.set(now);
+        pick.borrow_mut().extend(out.preset);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+    assert!(fixture.by_label("12 px").is_some(), "Alt+Down opens the presets");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let picks = picked.borrow().clone();
+    assert!(fixture.by_label("12 px").is_none(), "Enter closes the list, as the lead is on an enabled row: {picks:?}");
+    assert!(picks.iter().any(|pick| matches!(pick, NumberPick::Number(n) if *n == 24.0)), "Enter picks the first enabled preset, 24 px: {picks:?}");
+    assert!(!picks.iter().any(|pick| matches!(pick, NumberPick::Number(n) if *n == 12.0)), "the disabled 12 px is never picked: {picks:?}");
 }
 
 /// Preset hover neither changes the field nor reports an edit. Cancellation and activation end it once.
@@ -4888,6 +5058,43 @@ fn changing_a_number_fields_edit_target_discards_the_old_objects_undo_history() 
     assert_eq!((values[0].get(), values[1].get()), (Some(START), Some(13.0)), "the new object still accepts a fresh edit");
 }
 
+/// The app's Undo puts back the value a committed edit replaced. That is a host write, so it ends the field's typed
+/// history: refocused, Undo and Redo in the field cannot bring the reverted text back, and Enter commits nothing of it.
+#[trial]
+fn an_app_undo_then_refocus_cannot_reapply_the_reverted_value() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let model = Rc::new(Cell::new(Some(20.0)));
+    let shown = model.clone();
+    let mut other = Some(5.0);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut value = shown.get();
+        NumberField::new("Size", Bind::bound(&mut value)).id_salt("size").show(ui);
+        shown.set(value);
+        // Somewhere for Tab to take the focus.
+        NumberField::new("Other", Bind::bound(&mut other)).id_salt("other").show(ui);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Size").expect("the number field");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("9+9").advance(2.0).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(model.get(), Some(18.0), "the focus loss commits the sum");
+    // The app's Undo takes the commit back.
+    model.set(Some(20.0));
+    fixture.advance(2.0).settle();
+    fixture.click(&field).settle();
+    for modifiers in [Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT] {
+        fixture.key(Key::Z, modifiers).settle();
+        assert!(
+            !fixture.texts().iter().any(|text| text.text == "18" || text.text.starts_with("9+9")),
+            "the field's Undo and Redo do not bring back the reverted value ({modifiers:?})"
+        );
+    }
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(model.get(), Some(20.0), "the app's Undo stands");
+}
+
 /// Reappearing after a hidden pass forgets the old object's editor history and composition, even for equal values.
 #[trial]
 fn a_hidden_number_field_discards_the_old_objects_history_when_switching_targets() {
@@ -5228,6 +5435,35 @@ fn numeric_only_named_fields_filter_letters_and_leave_default_name_typing_availa
     }
 }
 
+/// A letter-refusing field drops letters from typed and pasted text but keeps `+ - * /`, so typed arithmetic still reads.
+#[trial]
+fn refuse_letters_keeps_typed_and_pasted_arithmetic_and_drops_letters() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+    for paste in [false, true] {
+        for (typed, draft, expected) in [("100/2", "100/2", 50.0), ("10+5", "10+5", 15.0), ("3*4", "3*4", 12.0), ("q1a0/b2", "10/2", 5.0)] {
+            let value = Rc::new(Cell::new(Some(START)));
+            let shown = value.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let mut now = shown.get();
+                NumberField::new("Opacity", Bind::bound(&mut now)).range(0.0..=1000.0).refuse_letters(true).show(ui);
+                shown.set(now);
+            });
+            fixture.settle();
+            let field = fixture.by_label("Opacity").expect("the number field");
+            fixture.click(&field).key(Key::A, Modifiers::COMMAND).settle();
+            if paste {
+                fixture.frame(vec![Event::Paste(typed.into())]).settle();
+            } else {
+                fixture.type_text(typed).settle();
+            }
+            assert_eq!(fixture.tree().value_of(field.node), Some(draft), "{typed:?}, paste {paste}");
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(value.get(), Some(expected), "{typed:?}, paste {paste}");
+        }
+    }
+}
+
 /// A field over 0 to 100 with a popup slider whose Up and Down step from typed text, over a bound `f64`, which holds
 /// no blank value.
 fn stepping_from_typed(ui: &mut Ui, data: &mut craft_ui::testing::StoryData) -> craft_ui::testing::StoryOutput {
@@ -5279,4 +5515,86 @@ fn two_ups_in_one_pass_over_an_emptied_field_step_twice() {
     };
     let (once, twice) = (emptied_then(1), emptied_then(2));
     assert!(twice > once, "the second Up of the pass steps on from the first's value: once {once}, twice {twice}");
+}
+
+/// A field over 0.1 to 1296 under `host`'s locale, reading the decimal mark strictly or not, with `text` typed over 30
+/// and committed with Enter: the value kept and the invalid-entry reports of every pass.
+fn strict_entered(host: Arc<Host>, text: &str, strict: bool) -> (Option<f64>, Vec<craft_ui::text::RangeAlert>) {
+    let mut frames = Frames::new();
+    frames.host(host);
+    let value = RefCell::new(Some(30.0));
+    let reports = RefCell::new(Vec::new());
+    let at = Cell::new(Pos2::ZERO);
+    let mut show = |ui: &mut Ui| {
+        let mut guard = value.borrow_mut();
+        let field = NumberField::new("Size", Bind::bound(&mut *guard)).id_salt("size").range(0.1..=1296.0);
+        let out = if strict { field.strict_decimal() } else { field }.show(ui);
+        at.set(out.response.rect.center());
+        reports.borrow_mut().extend(out.invalid_entry);
+    };
+    frames.idle(3, &mut show);
+    click(&mut frames, at.get(), &mut show);
+    frames.frame(vec![key_press(Key::A, Modifiers::COMMAND)], &mut show);
+    frames.frame(vec![Event::Text(text.into())], &mut show);
+    frames.idle(1, &mut show);
+    frames.frame(vec![key_press(Key::Enter, Modifiers::NONE)], &mut show);
+    frames.idle(3, &mut show);
+    (value.into_inner(), reports.into_inner())
+}
+
+/// A field over 0.1 to 1296 under a decimal-comma host, strict and cancelling a rejected Enter or not, with `text`
+/// typed over 30 and committed with Enter: the value kept and the invalid-entry reports of every pass.
+fn rejected_entered(text: &str, cancels: bool) -> (Option<f64>, Vec<craft_ui::text::RangeAlert>) {
+    let mut frames = Frames::new();
+    frames.host(region_host("de"));
+    let value = RefCell::new(Some(30.0));
+    let reports = RefCell::new(Vec::new());
+    let at = Cell::new(Pos2::ZERO);
+    let mut show = |ui: &mut Ui| {
+        let mut guard = value.borrow_mut();
+        let field = NumberField::new("Size", Bind::bound(&mut *guard)).id_salt("size").range(0.1..=1296.0).strict_decimal();
+        let out = if cancels { field.cancel_rejected_submit() } else { field }.show(ui);
+        at.set(out.response.rect.center());
+        reports.borrow_mut().extend(out.invalid_entry);
+    };
+    frames.idle(3, &mut show);
+    click(&mut frames, at.get(), &mut show);
+    frames.frame(vec![key_press(Key::A, Modifiers::COMMAND)], &mut show);
+    frames.frame(vec![Event::Text(text.into())], &mut show);
+    frames.idle(1, &mut show);
+    frames.frame(vec![key_press(Key::Enter, Modifiers::NONE)], &mut show);
+    frames.idle(3, &mut show);
+    (value.into_inner(), reports.into_inner())
+}
+
+/// A field that reads the decimal mark strictly takes the other mark for no digit group under a decimal comma: "12.345"
+/// and "0.004" commit the number in front of the mark, held to the range, and Enter reports each once with the field's
+/// range. The comma still reads, and a decimal point keeps its own mark (PhotoCraft #17865).
+#[trial]
+fn a_strict_decimal_field_reports_text_with_the_other_mark_on_enter() {
+    for (text, kept) in [("0.004", 0.1), ("12.345", 12.0)] {
+        let (value, reports) = strict_entered(region_host("de"), text, true);
+        assert_eq!(value, Some(kept), "{text}: the number in front of the mark, held to the range");
+        assert_eq!(reports.len(), 1, "{text}: one report, in the pass Enter committed: {reports:?}");
+        assert!(reports[0].range.contains(&reports[0].kept), "{text}: {:?}", reports[0]);
+    }
+    let (lenient, _) = strict_entered(region_host("de"), "12.345", false);
+    assert_ne!(lenient, Some(30.0), "without the option the dot reads as a digit group");
+    for (tag, text) in [("de", "12,5"), ("en", "12.5")] {
+        let (value, reports) = strict_entered(region_host(tag), text, true);
+        assert_eq!(value, Some(12.5), "{text} under {tag}");
+        assert!(reports.is_empty(), "{text} under {tag} is a number: {reports:?}");
+    }
+}
+
+/// A strict field that cancels a rejected Enter reports text that is no number as an invalid entry once, over its
+/// range, and keeps its value; without the cancel it reports nothing, as before (PhotoCraft #17865).
+#[trial]
+fn a_strict_field_that_cancels_a_rejected_enter_reports_text_that_is_no_number() {
+    let (value, reports) = rejected_entered("abc", true);
+    assert_eq!(value, Some(30.0), "the value stays");
+    assert_eq!(reports.len(), 1, "one report, in the pass Enter was refused: {reports:?}");
+    assert!(reports[0].range.contains(&30.0) && reports[0].kept == 30.0, "the report names the range and the value kept: {:?}", reports[0]);
+    let (_, reports) = rejected_entered("abc", false);
+    assert!(reports.is_empty(), "a field that keeps the rejected draft reports nothing: {reports:?}");
 }

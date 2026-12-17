@@ -172,6 +172,8 @@ pub enum ParamKind {
         modes: Vec<(BlendKeyEntry<String>, Label)>,
         /// The id of the mode shown when nothing is remembered; the first mode when `None`.
         default: Option<String>,
+        /// A readable closed-face label for an unlisted stored mode; no option is added.
+        unlisted_label: Option<Label>,
     },
     /// A pattern chosen from the dialog's pattern list (`ParamDialog::patterns`); its value is the pattern's id.
     #[non_exhaustive]
@@ -280,7 +282,14 @@ impl ParamKind {
 
     /// A select of blend `modes` with their keys; `default` is the id of the mode shown at first.
     pub fn blend(modes: Vec<(BlendKeyEntry<String>, Label)>, default: Option<String>) -> Self {
-        ParamKind::Blend { modes, default }
+        ParamKind::Blend { modes, default, unlisted_label: None }
+    }
+
+    /// A blend row that preserves an unlisted stored mode and labels it with the rendered
+    /// fallback's name. Choosing a listed mode replaces the stored value, including the mode
+    /// whose label was already shown. The popup still offers only `modes`.
+    pub fn blend_with_unlisted_label(modes: Vec<(BlendKeyEntry<String>, Label)>, default: Option<String>, label: impl Into<Label>) -> Self {
+        ParamKind::Blend { modes, default, unlisted_label: Some(label.into()) }
     }
 
     /// A pattern chosen from the dialog's pattern list; `default` is the id shown at first.
@@ -323,7 +332,7 @@ impl ParamKind {
             ParamKind::Channel { default, .. } => FieldValue::Int(i64::try_from(*default).unwrap_or(0)),
             ParamKind::Text { default } => FieldValue::Text(default.clone()),
             ParamKind::OptionalNumber { default, .. } => FieldValue::Number((*default)?),
-            ParamKind::Blend { modes, default } => {
+            ParamKind::Blend { modes, default, .. } => {
                 let initial = default.as_deref().or_else(|| modes.first().map(|(entry, _)| entry.key.as_str()));
                 FieldValue::Text(initial.unwrap_or_default().to_owned())
             }
@@ -365,7 +374,9 @@ impl ParamKind {
             (ParamKind::OptionalNumber { min, max, .. }, v) => number(v).is_some_and(|n| n.is_finite() && n >= *min && n <= *max),
             // A custom row keeps whatever its `draw` writes.
             (ParamKind::Custom(_), _) => true,
-            (ParamKind::Blend { modes, .. }, FieldValue::Text(id)) => modes.iter().any(|(entry, _)| entry.key == *id),
+            (ParamKind::Blend { modes, unlisted_label, .. }, FieldValue::Text(id)) => {
+                unlisted_label.is_some() || modes.iter().any(|(entry, _)| entry.key == *id)
+            }
             (ParamKind::Pattern { .. }, FieldValue::Text(_)) => true,
             (ParamKind::Files { .. }, v) => is_path_list(v),
             _ => false,
@@ -617,8 +628,12 @@ pub(crate) struct RowOptions {
     /// Typed values keep the range row's decimals instead of snapping to its step ([`Param::arrow_step`]).
     pub(crate) arrow_step: bool,
     pub(crate) popup_slider: bool,
+    pub(crate) popup_slider_under_thumb: bool,
+    pub(crate) popup_slider_close_on_enter: bool,
+    pub(crate) popup_slider_escape_undoes_step: bool,
     /// A popup-slider row's Up and Down keys step from the typed text ([`Param::step_from_typed`]).
     pub(crate) step_from_typed: bool,
+    pub(crate) dialog_step_keys: bool,
     randomize: bool,
     /// The value an int row takes when its text is emptied ([`Param::empty_value`]).
     empty_value: Option<i64>,
@@ -660,6 +675,8 @@ pub(crate) struct RowOptions {
     lines: Option<usize>,
     /// The most characters a text row takes ([`Param::max_chars`]).
     max_chars: Option<usize>,
+    /// An optional UTF-16 insertion budget for a text row.
+    max_utf16_units: Option<usize>,
     /// Whether a text row shows its text in the monospace face ([`Param::mono`]).
     mono: bool,
     /// Whether a text row selects its text when it takes the focus ([`Param::select_on_focus`]).
@@ -715,6 +732,7 @@ pub(crate) struct RowOptions {
     /// A number row takes no typed decimal separator ([`Param::refuse_typed_decimal`]).
     refuse_typed_decimal: bool,
     numeric_only: bool,
+    refuse_letters: bool,
     clamp_display: bool,
     alert_decimals: Option<usize>,
     /// A number row writes every decimal of its step, zeros included ([`Param::keep_decimals`]).
@@ -725,6 +743,8 @@ pub(crate) struct RowOptions {
     marks: Vec<(f64, Label)>,
     /// The link the row's help button reports ([`Param::help_link`]).
     help_link: Option<String>,
+    /// The row's access key and the character of its label it sits on ([`Param::access_key`]).
+    access_key: Option<(char, Option<usize>)>,
 }
 
 /// How a section head draws: a fixed title, a disclosure over its rows, or a check box that switches its rows.
@@ -1412,6 +1432,14 @@ impl Param {
         self
     }
 
+    /// Limits plain number-row insertions to decimal digits, the locale decimal mark and `+ - * /`: letters are refused,
+    /// typed arithmetic such as `100/2` still reads. The parser is unchanged.
+    #[must_use]
+    pub fn refuse_letters(mut self) -> Self {
+        self.options.get_or_insert_default().refuse_letters = true;
+        self
+    }
+
     /// Shows a plain number row held to its bounds, retaining an untouched stored value in the result.
     #[must_use]
     pub fn clamp_display(mut self) -> Self {
@@ -1606,6 +1634,14 @@ impl Param {
         self
     }
 
+    /// The UTF-16 code-unit budget of a text row, including its editable field when it has Browse.
+    /// The field limits insertions and `accepts` refuses longer text; host picker answers are never truncated into another path.
+    #[must_use]
+    pub fn max_utf16_units(mut self, units: usize) -> Self {
+        self.options.get_or_insert_default().max_utf16_units = Some(units);
+        self
+    }
+
     /// Shows a [`ParamKind::Text`] row's text in the monospace face.
     #[must_use]
     pub fn mono(mut self) -> Self {
@@ -1629,6 +1665,31 @@ impl Param {
     pub fn field_chars(mut self, chars: u16) -> Self {
         self.options.get_or_insert_default().field_chars = (chars > 0).then_some(chars);
         self
+    }
+
+    /// The row's access key, on Windows and Linux: while the form is in the top modal dialog, Alt with `letter` moves
+    /// the focus to the row's control, and a Bool row's check box also toggles. Its caption, or a check box's text,
+    /// underlines the first character that types the letter while Alt is held. Rows that share a letter take the press
+    /// in turn: it reaches the first enabled row with the letter after the focused row, else the first with it. A
+    /// hidden or disabled row takes none. On macOS, where Option types characters, the row has none.
+    #[must_use]
+    pub fn access_key(mut self, letter: char) -> Self {
+        self.options.get_or_insert_default().access_key = Some((letter, None));
+        self
+    }
+
+    /// [`access_key`](Param::access_key), underlined on the character `at` of the label, counted in characters from
+    /// 0: the letter where it is not the first that types it ("clipping" in "Use previous layer to create clipping
+    /// mask"). A translated label whose character there does not type the letter underlines its first that does.
+    #[must_use]
+    pub fn access_key_at(mut self, letter: char, at: usize) -> Self {
+        self.options.get_or_insert_default().access_key = Some((letter, Some(at)));
+        self
+    }
+
+    /// The row's access key and the character of its label it sits on ([`Param::access_key`]).
+    pub(crate) fn access(&self) -> Option<(char, Option<usize>)> {
+        self.options.as_deref().and_then(|options| options.access_key)
     }
 
     /// Hover text for the whole row, label and control, of any kind.
@@ -1706,12 +1767,44 @@ impl Param {
         self
     }
 
+    /// Shows the popup slider as an unframed strip, with its opening thumb under the field's chevron.
+    #[must_use]
+    pub fn popup_slider_under_thumb(mut self) -> Self {
+        let options = self.options.get_or_insert_default();
+        options.popup_slider = true;
+        options.popup_slider_under_thumb = true;
+        self
+    }
+
+    /// Makes Enter close this row's open slider popup and return to its number field.
+    /// Use with [`Self::popup_slider`]. Enter still reaches the form while the popup is closed.
+    #[must_use]
+    pub fn popup_slider_close_on_enter(mut self) -> Self {
+        self.options.get_or_insert_default().popup_slider_close_on_enter = true;
+        self
+    }
+
+    /// Makes Escape in this row's open slider popup close it and put back only the value from before the slider's
+    /// last drag or arrow step; with no step since it opened the value stays. Use with [`Self::popup_slider`].
+    #[must_use]
+    pub fn popup_slider_escape_undoes_step(mut self) -> Self {
+        self.options.get_or_insert_default().popup_slider_escape_undoes_step = true;
+        self
+    }
+
     /// On a [`popup_slider`](Param::popup_slider) row, Up and Down pressed over typed, uncommitted text step from the
     /// typed number (from blank for an empty field, from the applied value for text that is no number), and the whole
     /// text is selected after each step, as `NumberField::step_from_typed`; other rows are unchanged.
     #[must_use]
     pub fn step_from_typed(mut self) -> Self {
         self.options.get_or_insert_default().step_from_typed = true;
+        self
+    }
+
+    /// Popup-range number rows use additive arrow steps (Shift ten, Alt/Ctrl one), no Page stepping, and
+    /// Alt+Down steps instead of opening the popup. Other row kinds and existing callers are unchanged.
+    pub fn dialog_step_keys(mut self) -> Self {
+        self.options.get_or_insert_default().dialog_step_keys = true;
         self
     }
 
@@ -2055,6 +2148,20 @@ impl Param {
         }
     }
 
+    /// With a UTF-16 budget, a Browse answer may exceed typing budgets without changing its filename. Remember
+    /// the whole accepted path, but keep the type checks and automation's [`Param::accepts`] budget checks intact.
+    /// Rows without that opt-in retain their existing scalar-limit validation when remembering text.
+    pub(crate) fn accepts_remembered(&self, key: &str, value: &FieldValue) -> bool {
+        if self.key == key
+            && self.browse.is_some()
+            && self.options.as_deref().and_then(|options| options.max_utf16_units).is_some()
+            && matches!(self.kind, ParamKind::Text { .. })
+        {
+            return self.kind.fits(value);
+        }
+        self.accepts(key, value)
+    }
+
     /// The key a [`Param::files`] row stores its folder under: `"{key}.folder"`.
     pub(crate) fn folder_key(&self) -> String {
         format!("{}.folder", self.key)
@@ -2086,6 +2193,7 @@ impl Param {
         match (&self.kind, value) {
             (ParamKind::Text { .. }, FieldValue::Text(text)) => {
                 self.options.as_deref().and_then(|options| options.max_chars).is_none_or(|max| text.chars().count() <= max)
+                    && self.options.as_deref().and_then(|options| options.max_utf16_units).is_none_or(|max| text.encode_utf16().count() <= max)
             }
             (ParamKind::Radio { .. } | ParamKind::Choice { .. } | ParamKind::Blend { .. }, FieldValue::Text(id)) => self.option_enabled(id),
             _ => true,
@@ -2128,6 +2236,10 @@ impl RowOptions {
 
     pub(crate) fn numeric_only(&self) -> bool {
         self.numeric_only
+    }
+
+    pub(crate) fn refuse_letters(&self) -> bool {
+        self.refuse_letters
     }
 
     pub(crate) fn clamp_display(&self) -> bool {
@@ -2206,6 +2318,10 @@ impl RowOptions {
     /// The most characters a text row takes; `None` for the field's own limit.
     pub(crate) fn max_chars(&self) -> Option<usize> {
         self.max_chars
+    }
+
+    pub(crate) fn max_utf16_units(&self) -> Option<usize> {
+        self.max_utf16_units
     }
 
     /// Whether a text row shows its text in the monospace face.

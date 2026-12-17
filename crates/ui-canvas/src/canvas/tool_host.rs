@@ -65,9 +65,11 @@
 //! to a [`MomentaryCommands`](super::MomentaryCommands) command runs that momentary tool as the real key does. The window
 //! host ends such keys where it drops injected input (a withdrawal, a focus loss, a cancel, the end of the session).
 //!
-//! Readouts: a tool's [`ToolContext::readout`] rows paint only while the root env's `ShowReadouts` holds; its
-//! [`ToolContext::hud`] rows always paint. A tool's [`ToolContext::tip`] from `hover` shows at the pointer through the
-//! framework tooltip, with its look and delay, while no gesture runs; the pointer leaving or a press drops it, and
+//! Readouts: a tool's [`ToolContext::readout`] rows paint only while the root env's `ShowReadouts` holds, at the root
+//! env's [`ReadoutCorner`] of the pointer; its [`ToolContext::hud`] rows always paint, beside the pointer or the point
+//! given to [`ToolContext::hud_at`]. A tool's
+//! [`ToolContext::tip`] from `hover` shows at the pointer through the framework tooltip, with its look and delay, while
+//! no gesture runs; the pointer leaving or a press drops it, and
 //! [`ToolHostResponse::tip`] repeats it as data. A secondary press the tool did not take is reported in
 //! [`ToolHostResponse::context`], and so are a secondary click with the momentary Hand (whose drag pans) and the Menu
 //! key.
@@ -91,12 +93,13 @@
 use super::frame_step;
 use super::momentary::{Momentary, MomentaryCommands, MomentaryTool};
 use super::navigate::{Autoscroll, NavigationOptions};
-use super::readout::shown as readouts_shown;
+use super::readout::{corner as readout_corner, shown as readouts_shown};
 use super::tool::{CanvasTool, DragRequest, HudRequest, March, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPointer, ToolRequests};
 use super::zoom_motion::{self, Steer};
 use super::{CanvasSpace, Snap, ToolPass, ViewTarget, context_click};
 use crate::canvas_controls::{Measure, SmartGuides, SmartLine};
 use crate::canvas_controls::{paint_lines, paint_measures};
+use crate::contract::ghost::ReadoutCorner;
 use crate::contract::{Component, Meta as _, Tooltip, tooltip};
 use crate::primitives::{ContentPainterCx, Draw, DrawEnv, PaintRecord};
 use crate::runtime::access::{self, Name, Role, SubDecl, SubNode};
@@ -302,6 +305,12 @@ pub struct ToolHostResponse {
     pub context: Option<ContextRequest>,
     /// The document distance the view centre moved this pass from a `pan_view`, after the Overscroll clamp.
     pub pan: Option<ViewPan>,
+    /// The absolute angle of a Rotate View drag this pass, including its release. A cancelled drag, Escape and
+    /// direct edits of a rotation field report none. For Rotate All Windows, an app retains each secondary view's
+    /// starting angle while following these updates, restores those angles on [`GesturePhase::Cancel`] (or
+    /// [`Self::cancelled`] from [`ToolHost::cancel`]), and discards them on [`GesturePhase::Commit`]. Idle Escape has
+    /// no gesture cancellation outcome and stays local.
+    pub rotation: Option<f64>,
     /// A valid discrete click of the selected Zoom tool, even when its view is at its limit.
     /// Its direction includes Alt. Not a wheel, command, drag, continuous hold, momentary/stand-in
     /// tool, or a tool the app marked temporary at the press.
@@ -721,6 +730,7 @@ impl<'m> ToolHost<'m> {
             navigation: pass.navigation,
             canvas: pass.id,
             kind: input.kind,
+            verified_kind: input.verified_kind,
             slop: input.slop,
             down: &down,
             caps,
@@ -768,6 +778,7 @@ impl<'m> ToolHost<'m> {
         let Run {
             mut response, mut requests, momentary: momentary_tool, lent, hovered, answered, gesture_lines, tool_moved_view, drag_saw_view, ..
         } = run;
+        response.rotation = requests.rotation.filter(|_| !response.cancelled);
         keep_gesture_box(&mut state, &mut requests, answered, gesture_lines);
         let before = space.map(|space| space.target());
         if let Some(past) = response.past_edge {
@@ -1077,16 +1088,17 @@ fn is_tool_step(request: &AccessRequest) -> bool {
 type ReadoutRows = Vec<(Label, String)>;
 
 /// Paints the box of rows a tool asked for and returns it: its hud, which replaces a readout asked for in the same pass
-/// (one box per pass), always paints and may name its own place, else its readout, which paints while readouts show.
-/// A box beside the `pointer` needs one; a hud at a named place shows without it.
+/// (one box per pass), always paints beside its point and may name its own place, else its readout, which paints while
+/// readouts show, at the readout corner of the pointer. A box at the `pointer` needs one; a hud at a named place shows
+/// without it.
 fn show_readout(ctx: &Context, env: &Env, pointer: Option<Pos2>, hud: Option<HudRequest>, readout: Option<ReadoutRows>) -> Option<ToolReadout> {
-    let (at, rows, paints) = match hud {
-        Some((rows, Some(at))) => (at, rows, true),
-        Some((rows, None)) => (pointer?, rows, true),
-        None => (pointer?, readout?, readouts_shown(ctx)),
+    let (at, rows, paints, corner) = match hud {
+        Some((rows, Some(at))) => (at, rows, true, ReadoutCorner::Beside),
+        Some((rows, None)) => (pointer?, rows, true, ReadoutCorner::Beside),
+        None => (pointer?, readout?, readouts_shown(ctx), readout_corner(ctx)),
     };
     if paints {
-        crate::contract::ghost::readout(ctx, &env.view(), at, &rows);
+        crate::contract::ghost::readout_at(ctx, &env.view(), at, &rows, corner);
     }
     Some(ToolReadout { at, rows })
 }
@@ -1164,6 +1176,7 @@ fn hover_pointer(frame: &PointerFrame, press: PressState) -> Option<ToolPointer>
     Some(
         ToolPointer::new(pos, PointerButton::Primary, frame.time)
             .kind(frame.kind)
+            .verified_kind(frame.verified_kind)
             .mods(press.mods)
             .sample(press.sample.or(frame.sample).unwrap_or(PointerSample::new(1.0))),
     )
@@ -1198,8 +1211,13 @@ fn claimed_chords(claims: ToolClaims) -> impl Iterator<Item = Chord> {
 }
 
 /// The sample of a press at `pos` taken at `time`: the button the press runs with, and its sample.
-fn press_pointer(start: PressStart, pos: Pos2, time: f64, press: &PressState, kind: PointerKind) -> ToolPointer {
-    ToolPointer::new(pos, start.button, time).kind(kind).mods(press.mods).sample(press.sample.unwrap_or(PointerSample::new(1.0))).clicks(start.clicks)
+fn press_pointer(start: PressStart, pos: Pos2, time: f64, press: &PressState, kind: PointerKind, verified_kind: Option<PointerKind>) -> ToolPointer {
+    ToolPointer::new(pos, start.button, time)
+        .kind(kind)
+        .verified_kind(verified_kind)
+        .mods(press.mods)
+        .sample(press.sample.unwrap_or(PointerSample::new(1.0)))
+        .clicks(start.clicks)
 }
 
 /// One pass of the host: the tool, the state and what the calls produced.
@@ -1226,6 +1244,7 @@ struct Run<'a, 't> {
     canvas: Id,
     /// The device kind of the pass's pointer.
     kind: PointerKind,
+    verified_kind: Option<PointerKind>,
     slop: f32,
     down: &'a [Key],
     caps: bool,
@@ -1351,6 +1370,8 @@ impl<'a, 't: 'a> Run<'a, 't> {
             self.scroll_past(at);
         }
         if let Some(view) = asked.view {
+            // The last view wins, including a local Escape/reset that supersedes a drag earlier in this pass.
+            self.requests.rotation = asked.rotation;
             if let Some(space) = self.space.as_mut() {
                 space.set_view(view);
             }
@@ -1603,7 +1624,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
         let stirred = pointer::with_pass_pointer(self.ctx, |pass| pass.stirred);
         let view_moved = self.view_moved && !self.pick_as(active.stand_in).view_only();
         if stirred || view_moved || (!event_scroll && self.edge_depth(pos).is_some()) {
-            self.drag(press_pointer(start, pos, self.time, press, self.kind), false);
+            self.drag(press_pointer(start, pos, self.time, press, self.kind, self.verified_kind), false);
         }
     }
 
@@ -1631,7 +1652,11 @@ impl<'a, 't: 'a> Run<'a, 't> {
         let (from, count) = (active.last.time, moves.len());
         for (k, (at, sample)) in moves.into_iter().enumerate() {
             let time = if k + 1 == count { self.time } else { from + (self.time - from) * (k + 1) as f64 / count as f64 };
-            self.drag(press_pointer(start, at, time, press, self.kind).sample(sample.or(press.sample).unwrap_or(PointerSample::new(1.0))), true);
+            self.drag(
+                press_pointer(start, at, time, press, self.kind, self.verified_kind)
+                    .sample(sample.or(press.sample).unwrap_or(PointerSample::new(1.0))),
+                true,
+            );
         }
         count > 0
     }
@@ -1663,6 +1688,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
         }
         let pointer = ToolPointer::new(pos, PointerButton::Primary, frame.time)
             .kind(frame.kind)
+            .verified_kind(frame.verified_kind)
             .mods(frame.mods)
             .sample(frame.sample.unwrap_or(PointerSample::new(1.0)));
         self.call(Some(pointer), |tool, cx| tool.hover(&pointer, cx));
@@ -1809,7 +1835,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
             }
             PressPhase::Down { start, .. } => {
                 self.state.spent = false;
-                self.begin(press_pointer(start, start.origin, start.time, press, self.kind));
+                self.begin(press_pointer(start, start.origin, start.time, press, self.kind, self.verified_kind));
                 self.every_move(start, press);
             }
             PressPhase::Held { start, .. } => {
@@ -1817,16 +1843,16 @@ impl<'a, 't: 'a> Run<'a, 't> {
             }
             PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } => {
                 if self.state.gesture.is_none() && !self.state.spent {
-                    self.begin(press_pointer(start, start.origin, start.time, press, self.kind));
+                    self.begin(press_pointer(start, start.origin, start.time, press, self.kind, self.verified_kind));
                 }
                 self.drag_moves(start, pos, press);
             }
             PressPhase::Release { start, pos, click, .. } => {
                 if self.state.gesture.is_none() && !self.state.spent {
-                    self.begin(press_pointer(start, start.origin, start.time, press, self.kind));
+                    self.begin(press_pointer(start, start.origin, start.time, press, self.kind, self.verified_kind));
                 }
                 self.every_move(start, press);
-                let pointer = press_pointer(start, pos, self.time, press, self.kind);
+                let pointer = press_pointer(start, pos, self.time, press, self.kind, self.verified_kind);
                 if let Some(active) = self.state.gesture {
                     // A press that moved past slop and came up within one pass is still a drag.
                     let final_drag = !click && !active.dragged;
