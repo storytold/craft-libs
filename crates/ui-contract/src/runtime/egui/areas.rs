@@ -548,6 +548,16 @@ pub(crate) fn safe_rect(ctx: &Context) -> Rect {
 
 /// `safe_rect` without noting the read: for the root env, which moves `Input::Shell` by it.
 pub(crate) fn safe_rect_raw(ctx: &Context) -> Rect {
+    safe_rect_for_overlay_raw(ctx, None)
+}
+
+/// As `safe_rect`, preferring the display that contains an explicitly placed overlay.
+pub(crate) fn safe_rect_for_overlay(ctx: &Context, preferred: Option<Rect>) -> Rect {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Shell);
+    safe_rect_for_overlay_raw(ctx, preferred)
+}
+
+fn safe_rect_for_overlay_raw(ctx: &Context, _preferred: Option<Rect>) -> Rect {
     let content = ctx.content_rect();
     let (size, inner, state) = ctx.input(|input| {
         let viewport = input.viewport();
@@ -556,7 +566,7 @@ pub(crate) fn safe_rect_raw(ctx: &Context) -> Rect {
     #[cfg(target_os = "macos")]
     if state != craft_window::desktop::WindowState::FullScreen
         && let Some(window) = inner
-        && let Some(visible) = craft_window::desktop::visible_part_on_appkit_screens(content, window, ctx.zoom_factor())
+        && let Some(visible) = craft_window::desktop::visible_part_on_appkit_screens(content, window, ctx.zoom_factor(), _preferred)
     {
         return visible;
     }
