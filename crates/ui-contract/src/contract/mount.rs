@@ -387,6 +387,14 @@ impl Host for ViewportHost {
         // footer are no part of it, and a window sent it shrank by them each pass (photocraft#16595).
         let measured =
             || if full_window { Some(ctx.content_rect().size()) } else { layout_memory::read(&ctx, crate::contract::steps::window_size_key(id)) };
+        let limits = self.overlay.size_limits;
+        // A resizable window sized by its content opens at that size and never gets smaller than it: the user enlarges
+        // it, and the container fills it.
+        let least = match (self.overlay.fit, window_sized_by_content(&self.overlay)) {
+            (overlay::OverlayFit::Resizable, true) => measured().map_or(limits.min, |natural| natural.max(limits.min)),
+            _ => limits.min,
+        };
+        let least = limits.max.map_or(least, |most| least.min(most));
         let open = ViewportOpen {
             id,
             title: title.as_str(),
@@ -404,7 +412,7 @@ impl Host for ViewportHost {
             follows_size: placed.is_some() || (!full_window && self.overlay.fit != overlay::OverlayFit::Resizable),
             save: self.save.as_deref(),
             spec: &spec,
-            limits: (Some(self.overlay.size_limits.min), self.overlay.size_limits.max),
+            limits: (Some(least), limits.max),
             position: placed.map(|rect| rect.min),
             // The full-window overlay has no grips (it covers the window), but its OS window is one the user sizes. A
             // window its caller sizes takes no resize from the OS: the app runs its grips.

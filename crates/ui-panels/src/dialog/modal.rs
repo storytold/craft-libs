@@ -264,7 +264,9 @@ impl<'a> Dialog<'a> {
 
     /// Whether edge grips resize the dialog, and the size the user leaves it at is saved. A dialog shown
     /// in the window as a layer, with no size or position from its caller, opens from its content, up to the share of
-    /// the window's height every dialog is capped at; the user may resize it past that.
+    /// the window's height every dialog is capped at; the user may resize it past that. In an OS window of its own
+    /// ([`viewport`](Self::viewport)) it opens at its content's size, which is the least size the user may resize the
+    /// window to.
     #[must_use]
     pub fn resizable(self, on: bool) -> Self {
         self.overlay(|overlay| if on { overlay.resizable(true).fit(OverlayFit::Resizable) } else { overlay.resizable(false) })
