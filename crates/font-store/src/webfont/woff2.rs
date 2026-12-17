@@ -5,7 +5,9 @@
 //! `loca` offsets whose glyphs can pass what those offsets address at four-byte alignment is
 //! rebuilt with long offsets. After it runs, those glyphs are packed again at
 //! two-byte alignment with short offsets, the format the `glyf` header's indexFormat names
-//! (<https://www.w3.org/TR/WOFF2/#conform-mustRecordLocaOffsets>).
+//! (<https://www.w3.org/TR/WOFF2/#conform-mustRecordLocaOffsets>). In a collection, a transformed
+//! `hmtx` table of a font that shares a transformed `glyf` table with an earlier font is filled in
+//! from the rebuilt `glyf` table after `wuff` runs (<https://www.w3.org/TR/WOFF2/#collection_dir_format>).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -235,6 +237,22 @@ struct Prepared<'a> {
     short: BTreeSet<usize>,
     /// The transformed `hmtx` tables to rebuild once the bound is checked.
     rebuilds: Vec<HmtxRebuild>,
+    /// The transformed `hmtx` tables to fill in after `wuff` runs.
+    shared: Vec<SharedHmtx>,
+}
+
+/// A transformed `hmtx` table of a font that shares a transformed `glyf` table with an earlier
+/// font in a collection. `wuff` keeps the glyph bounds of a `glyf` table only while it rebuilds
+/// the first font that holds it, so the table is written to `wuff` as zeros of its rebuilt length
+/// and filled in from the rebuilt `glyf` and `loca` tables by [`fill_shared_hmtx`].
+struct SharedHmtx {
+    /// The font's position in the collection.
+    font: usize,
+    hmtx: usize,
+    /// The table in its transformed form.
+    transformed: Vec<u8>,
+    glyphs: usize,
+    metrics: usize,
 }
 
 /// A transformed `hmtx` table rebuilt from its font's `glyf` and `loca` tables stored unchanged.
@@ -265,13 +283,17 @@ impl<'a> Prepared<'a> {
             output: tables.iter().map(|table| u64::from(if table.transformed() { table.original } else { table.stored })).collect(),
             short: BTreeSet::new(),
             rebuilds: Vec::new(),
+            shared: Vec::new(),
         };
         let mut glyphs = BTreeMap::new();
         for font in &container.fonts {
             prepared.glyf(tables, font, &mut glyphs)?;
         }
-        for font in &container.fonts {
-            prepared.hmtx(tables, font, &glyphs)?;
+        // The tables the fonts before the current one hold, which `wuff` has rebuilt by then.
+        let mut earlier = BTreeSet::new();
+        for (index, font) in container.fonts.iter().enumerate() {
+            prepared.hmtx(tables, index, font, &glyphs, &earlier)?;
+            earlier.extend(font.iter().copied());
         }
         Ok(prepared)
     }
@@ -309,8 +331,18 @@ impl<'a> Prepared<'a> {
     }
 
     /// Bounds a font's transformed `hmtx` table. One whose font stores `glyf` unchanged is
-    /// recorded for [`Self::rebuild`] and is written to `wuff` untransformed.
-    fn hmtx(&mut self, tables: &[Entry], font: &[usize], glyphs: &BTreeMap<usize, u16>) -> Result<(), Woff2BoundedDecodeError> {
+    /// recorded for [`Self::rebuild`], and one whose font shares a transformed `glyf` table with
+    /// an earlier font is recorded for [`fill_shared_hmtx`]. Both are written to `wuff`
+    /// untransformed. `index` is the font's position, and `earlier` holds the tables of the fonts
+    /// before it.
+    fn hmtx(
+        &mut self,
+        tables: &[Entry],
+        index: usize,
+        font: &[usize],
+        glyphs: &BTreeMap<usize, u16>,
+        earlier: &BTreeSet<usize>,
+    ) -> Result<(), Woff2BoundedDecodeError> {
         let find = |tag: &[u8; 4]| font.iter().copied().find(|&index| &tables[index].tag == tag);
         let (Some(hmtx), Some(glyf)) = (find(b"hmtx"), find(b"glyf")) else {
             return Ok(());
@@ -324,6 +356,16 @@ impl<'a> Prepared<'a> {
             // length the rebuilt table has.
             if let Some(metrics) = metrics {
                 let rebuilt = 2 * u64::from(count) + 2 * u64::from(metrics);
+                // An `hmtx` table an earlier font holds is rebuilt with that font.
+                if earlier.contains(&glyf) && !earlier.contains(&hmtx) {
+                    if metrics == 0 || metrics > count {
+                        return Err(invalid());
+                    }
+                    self.flags[hmtx] &= 63;
+                    self.lengths[hmtx] = rebuilt as usize;
+                    let transformed = self.data[hmtx].to_vec();
+                    self.shared.push(SharedHmtx { font: index, hmtx, transformed, glyphs: usize::from(count), metrics: usize::from(metrics) });
+                }
                 self.original[hmtx] = rebuilt;
                 self.output[hmtx] = rebuilt;
             }
@@ -349,13 +391,17 @@ impl<'a> Prepared<'a> {
         Ok(())
     }
 
-    /// Rebuilds the `hmtx` tables [`Self::hmtx`] recorded, by table index.
+    /// Rebuilds the `hmtx` tables [`Self::hmtx`] recorded for [`Self::rebuild`], by table index,
+    /// with zeros in place of the ones recorded for [`fill_shared_hmtx`].
     fn rebuild(&self) -> Result<BTreeMap<usize, Vec<u8>>, Woff2BoundedDecodeError> {
         let mut rebuilt = BTreeMap::new();
         for rebuild in &self.rebuilds {
             let bounds = Bounds { glyf: self.data[rebuild.glyf], loca: self.data[rebuild.loca], long: rebuild.long };
             let table = rebuild_hmtx(self.data[rebuild.hmtx], &bounds, rebuild.glyphs, rebuild.metrics).ok_or_else(invalid)?;
             rebuilt.insert(rebuild.hmtx, table);
+        }
+        for shared in &self.shared {
+            rebuilt.insert(shared.hmtx, vec![0; self.lengths[shared.hmtx]]);
         }
         Ok(rebuilt)
     }
@@ -483,6 +529,7 @@ pub(super) fn decode(bytes: &[u8], next: usize, limit: usize, estimate: bool) ->
     let rebuilt = prepared.rebuild()?;
     let normalized = prepared.container(bytes, &container, u32::try_from(bound).unwrap_or(u32::MAX)).ok_or_else(invalid)?;
     let short = container.fonts.iter().map(|font| font.iter().any(|index| prepared.short.contains(index))).collect::<Vec<_>>();
+    let shared = prepared.shared;
     // The rebuilt font holds long offsets until `shorten_loca` runs. When it is within the
     // 2 * (glyphs + 1) bytes those offsets add of `wuff`'s own 128 MiB limit, `wuff` rejects it.
     for at in prepared.patches {
@@ -506,6 +553,7 @@ pub(super) fn decode(bytes: &[u8], next: usize, limit: usize, estimate: bool) ->
         data.take().filter(|data| data.len() == size).ok_or_else(|| Woff2DecodeError.into())
     })
     .map_err(|_| invalid())?;
+    let font = if shared.is_empty() { font } else { fill_shared_hmtx(font, &shared).ok_or_else(invalid)? };
     let font = if short.contains(&true) { shorten_loca(&font, &short).ok_or_else(invalid)? } else { font };
     if font.len() > limit {
         return Err(Woff2BoundedDecodeError::TooLarge);
@@ -588,7 +636,7 @@ fn shorten_loca(font: &[u8], short: &[bool]) -> Option<Vec<u8>> {
         out.extend_from_slice(data);
     }
     out.resize(out.len().next_multiple_of(4), 0);
-    for (start, records) in &fonts {
+    for (_, records) in &fonts {
         for record in records {
             let &(offset, changed) = moved.get(&key(record))?;
             let entry = out.get_mut(record.at + 4..record.at + 16)?;
@@ -598,15 +646,59 @@ fn shorten_loca(font: &[u8], short: &[bool]) -> Option<Vec<u8>> {
             }
             entry[4..8].copy_from_slice(&u32::try_from(offset).ok()?.to_be_bytes());
         }
+    }
+    adjust_checksums(&mut out, &fonts)?;
+    Some(out)
+}
+
+/// Sets the checkSumAdjustment of each font's `head` table from its table directory and table
+/// records. A `head` table several fonts share keeps the last font's value, as `wuff` writes it.
+fn adjust_checksums(out: &mut [u8], fonts: &[(usize, Vec<Record>)]) -> Option<()> {
+    for (start, records) in fonts {
         let Some(head) = records.iter().find(|record| &record.tag == b"head") else {
             continue;
         };
         let directory = out.get(*start..start + 12 + 16 * records.len())?;
-        let sum = records.iter().filter_map(|record| u32_at(&out, record.at + 4)).fold(compute_checksum(directory), u32::wrapping_add);
-        let at = moved.get(&key(head))?.0 + 8;
+        let sum = records.iter().filter_map(|record| u32_at(out, record.at + 4)).fold(compute_checksum(directory), u32::wrapping_add);
+        let at = u32_at(out, head.at + 8)? as usize + 8;
         out.get_mut(at..at + 4)?.copy_from_slice(&SFNT_CHECKSUM.wrapping_sub(sum).to_be_bytes());
     }
-    Some(out)
+    Some(())
+}
+
+/// Writes the `hmtx` tables [`Prepared::hmtx`] recorded for fonts that share a transformed
+/// `glyf` table with an earlier font, with the left side bearings the transform left out taken
+/// from the rebuilt `glyf` and `loca` tables, and updates the table records and checksums.
+fn fill_shared_hmtx(mut font: Vec<u8>, shared: &[SharedHmtx]) -> Option<Vec<u8>> {
+    let fonts = directories(&font)?;
+    // The checksum of each rebuilt table, by its offset in the output.
+    let mut checksums = BTreeMap::new();
+    for entry in shared {
+        let (_, records) = fonts.get(entry.font)?;
+        let find = |tag: &[u8; 4]| records.iter().find(|record| &record.tag == tag);
+        let (glyf, loca, hmtx) = (find(b"glyf")?, find(b"loca")?, find(b"hmtx")?);
+        let entries = entry.glyphs + 1;
+        let long = match loca.length {
+            length if length == 4 * entries => true,
+            length if length == 2 * entries => false,
+            _ => return None,
+        };
+        let table = |record: &Record| font.get(record.offset..record.offset.checked_add(record.length)?);
+        let bounds = Bounds { glyf: table(glyf)?, loca: table(loca)?, long };
+        let rebuilt = rebuild_hmtx(&entry.transformed, &bounds, entry.glyphs, entry.metrics)?;
+        if rebuilt.len() != hmtx.length {
+            return None;
+        }
+        font.get_mut(hmtx.offset..hmtx.offset + rebuilt.len())?.copy_from_slice(&rebuilt);
+        checksums.insert(hmtx.offset, compute_checksum(&rebuilt));
+    }
+    for record in fonts.iter().flat_map(|(_, records)| records).filter(|record| &record.tag == b"hmtx") {
+        if let Some(checksum) = checksums.get(&record.offset) {
+            font.get_mut(record.at + 4..record.at + 8)?.copy_from_slice(&checksum.to_be_bytes());
+        }
+    }
+    adjust_checksums(&mut font, &fonts)?;
+    Some(font)
 }
 
 /// A `glyf` table packed at two-byte alignment and its short `loca` table, from a `glyf` table
@@ -702,7 +794,7 @@ fn composite_length(glyph: &[u8]) -> Option<usize> {
 mod tests {
     use skrifa::raw::TableProvider;
     use skrifa::raw::tables::glyf::Glyph;
-    use skrifa::{FontRef, GlyphId};
+    use skrifa::{FontRef, GlyphId, Tag};
 
     use super::super::{decode_woff2, decode_woff2_bounded};
     use super::*;
@@ -735,9 +827,15 @@ mod tests {
     type Table<'a> = (u8, u32, Option<u32>, &'a [u8]);
 
     fn woff2(tables: &[Table<'_>], compressed: Option<&[u8]>) -> Vec<u8> {
+        woff2_fonts(tables, compressed, &[])
+    }
+
+    /// A WOFF2 file of `tables`, with a collection directory of `fonts` (the table indices of
+    /// each font, each under 253) unless `fonts` is empty.
+    fn woff2_fonts(tables: &[Table<'_>], compressed: Option<&[u8]>, fonts: &[&[u8]]) -> Vec<u8> {
         let mut out = vec![0; HEADER];
         out[..4].copy_from_slice(b"wOF2");
-        out[4..8].copy_from_slice(&[0, 1, 0, 0]);
+        out[4..8].copy_from_slice(if fonts.is_empty() { &[0, 1, 0, 0] } else { b"ttcf" });
         out[12..14].copy_from_slice(&(tables.len() as u16).to_be_bytes());
         out[16..20].copy_from_slice(&1_u32.to_be_bytes());
         let mut stream = Vec::new();
@@ -748,6 +846,13 @@ mod tests {
                 push_base128(&mut out, *transform);
             }
             stream.extend_from_slice(data);
+        }
+        if !fonts.is_empty() {
+            out.extend_from_slice(&[0, 1, 0, 0, fonts.len() as u8]);
+            for font in fonts {
+                out.extend_from_slice(&[font.len() as u8, 0, 1, 0, 0]);
+                out.extend_from_slice(font);
+            }
         }
         let compressed = compressed.map_or_else(|| stored_brotli(&stream), <[u8]>::to_vec);
         out[20..24].copy_from_slice(&(compressed.len() as u32).to_be_bytes());
@@ -827,18 +932,7 @@ mod tests {
     /// offsets with the origLength `loca_length` and a transformed `hmtx` table. Each glyph
     /// rebuilds to 17 bytes. The `maxp` entry sits between `glyf` and `loca`.
     fn short_loca(glyphs: u16, loca_length: u32) -> Vec<u8> {
-        let count = usize::from(glyphs);
-        let bitmap = 4 * count.div_ceil(32);
-        let mut glyf = vec![0, 0, 0, 0];
-        glyf.extend_from_slice(&glyphs.to_be_bytes());
-        glyf.extend_from_slice(&[0, 0]);
-        for size in [2 * count, count, count, 2 * count, 0, bitmap, 0] {
-            glyf.extend_from_slice(&(size as u32).to_be_bytes());
-        }
-        glyf.extend(std::iter::repeat_n([0, 1], count).flatten());
-        glyf.extend(std::iter::repeat_n(1, count));
-        glyf.extend(std::iter::repeat_n(23, count));
-        glyf.extend(std::iter::repeat_n(0, 2 * count + bitmap));
+        let glyf = transformed_glyf(glyphs);
         let (head, hhea, maxp) = (head(false), hhea(1), maxp(glyphs));
         woff2(
             &[
@@ -851,6 +945,57 @@ mod tests {
             ],
             None,
         )
+    }
+
+    /// A transformed `glyf` table of `glyphs` one-point glyphs at (1, 1) with short `loca`
+    /// offsets.
+    fn transformed_glyf(glyphs: u16) -> Vec<u8> {
+        let count = usize::from(glyphs);
+        let bitmap = 4 * count.div_ceil(32);
+        let mut glyf = vec![0, 0, 0, 0];
+        glyf.extend_from_slice(&glyphs.to_be_bytes());
+        glyf.extend_from_slice(&[0, 0]);
+        for size in [2 * count, count, count, 2 * count, 0, bitmap, 0] {
+            glyf.extend_from_slice(&(size as u32).to_be_bytes());
+        }
+        glyf.extend(std::iter::repeat_n([0, 1], count).flatten());
+        glyf.extend(std::iter::repeat_n(1, count));
+        glyf.extend(std::iter::repeat_n(23, count));
+        glyf.extend(std::iter::repeat_n(0, 2 * count + bitmap));
+        glyf
+    }
+
+    #[test]
+    fn collection_faces_sharing_a_transformed_glyf_rebuild_their_own_hmtx() -> Result<(), Box<dyn std::error::Error>> {
+        // Two faces share the transformed glyf and loca tables, and each has its own transformed
+        // hmtx table with one advance and no left side bearings.
+        let glyf = transformed_glyf(2);
+        let (head, hhea, maxp) = (head(false), hhea(1), maxp(2));
+        let file = woff2_fonts(
+            &[
+                (1, 54, None, &head),
+                (2, 36, None, &hhea),
+                (4, 6, None, &maxp),
+                (10, 0, Some(glyf.len() as u32), &glyf),
+                (11, 6, Some(0), &[]),
+                (0x43, 6, Some(3), &[3, 0x01, 0xf4]),
+                (0x43, 6, Some(3), &[3, 0x02, 0x58]),
+            ],
+            None,
+            &[&[0, 1, 2, 3, 4, 5], &[0, 1, 2, 3, 4, 6]],
+        );
+        let font = decode_woff2(&file)?;
+        for (index, advance) in [(0, 500), (1, 600)] {
+            let face = FontRef::from_index(&font, index)?;
+            let hmtx = face.hmtx()?;
+            let metrics: Vec<_> = (0..2).map(|glyph| (hmtx.advance(GlyphId::new(glyph)), hmtx.side_bearing(GlyphId::new(glyph)))).collect();
+            assert_eq!(metrics, [(Some(advance), Some(1)), (Some(advance), Some(1))], "face {index}");
+            let record = face.table_directory.table_records().iter().find(|record| record.tag() == Tag::new(b"hmtx")).ok_or("no hmtx record")?;
+            let data = face.table_data(record.tag()).ok_or("no hmtx data")?;
+            assert_eq!(record.checksum(), compute_checksum(data.as_bytes()), "face {index}");
+        }
+        assert_eq!(decode_woff2_bounded(&file, 1 << 16)?, font);
+        Ok(())
     }
 
     #[test]
