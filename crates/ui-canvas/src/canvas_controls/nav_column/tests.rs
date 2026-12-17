@@ -83,6 +83,7 @@ fn travel(seen: &[(usize, NavDrag)]) -> Vec2 {
 }
 
 /// Clicks and a drag at `gap`, between two buttons, and clicks at `padding`, with the primary and secondary buttons.
+#[cfg(any(test, feature = "suite"))]
 fn press_off_the_buttons(shown: &mut ToolFixture<Recorder>, gap: Pos2, padding: Pos2) {
     for at in [gap, padding] {
         shown.fixture().frame(vec![moved(at)]).frame(vec![press(at)]).frame(vec![release(at)]).idle(1);
@@ -95,6 +96,7 @@ fn press_off_the_buttons(shown: &mut ToolFixture<Recorder>, gap: Pos2, padding: 
 }
 
 /// The drag's phases run Begin once, then Updates, then Commit.
+#[cfg(any(test, feature = "suite"))]
 fn assert_begin_updates_commit(drag: &[(usize, NavDrag)]) {
     let order = phases(drag);
     assert_eq!(order.first(), Some(&GesturePhase::Begin), "the drag begins first: {order:?}");
@@ -104,6 +106,7 @@ fn assert_begin_updates_commit(drag: &[(usize, NavDrag)]) {
 }
 
 /// A primary click, a secondary click, and secondary and middle drags of 40 points down, all from `start`.
+#[cfg(any(test, feature = "suite"))]
 fn click_and_side_drags(shown: &mut ToolFixture<Recorder>, start: Pos2) {
     shown.fixture().frame(vec![moved(start)]).frame(vec![press(start)]).frame(vec![release(start)]).idle(1);
     shown.fixture().frame(vec![secondary(start, true)]).frame(vec![secondary(start, false)]).idle(1);
