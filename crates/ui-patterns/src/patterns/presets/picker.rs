@@ -244,6 +244,14 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// The columns of the popover's grid: the popover is as wide as this many tiles, at least its field.
     #[prop]
     columns: u16,
+    /// The browser's list view flows its presets into columns of cells this many row heights wide once it is as wide
+    /// as two of them (`PresetBrowser::list_columns`).
+    #[prop(quantity = "aspect ratio: a cell's width over the row height")]
+    list_columns: Option<f32>,
+    /// With `list_columns`, a list with groups flows each group's presets into columns under its header
+    /// (`PresetBrowser::list_group_columns`).
+    #[prop]
+    list_group_columns: bool,
     /// Edge grips resize the popover, and the size the user leaves it at is saved under this key.
     #[prop]
     resizable: Option<SaveKey>,
@@ -304,6 +312,8 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             action_rows: self.action_rows.clone(),
             face_thumb: self.face_thumb.clone(),
             columns: self.columns,
+            list_columns: self.list_columns,
+            list_group_columns: self.list_group_columns,
             resizable: self.resizable.clone(),
             face_sizing: self.face_sizing,
             opened_at: self.opened_at.as_mut().map(|(at, open)| (*at, open.reborrowed())),
@@ -358,6 +368,8 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             action_rows: Vec::new(),
             face_thumb: None,
             columns: 6,
+            list_columns: None,
+            list_group_columns: false,
             resizable: None,
             face_sizing: None,
             opened_at: None,
@@ -420,6 +432,8 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             action_rows,
             face_thumb,
             columns,
+            list_columns,
+            list_group_columns,
             resizable,
             face_sizing,
             mut opened_at,
@@ -515,8 +529,12 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                     .row_menu(row_menu)
                     .thumb_range(thumb_range)
                     .columns(columns)
+                    .list_group_columns(list_group_columns)
                     .actions(action_labels.clone())
                     .search_first();
+                if let Some(aspect) = list_columns {
+                    browser = browser.list_columns(aspect);
+                }
                 if let Some(options) = footer.as_ref() {
                     browser = browser.footer(options.clone());
                 }

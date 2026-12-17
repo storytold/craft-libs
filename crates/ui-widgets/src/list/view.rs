@@ -134,9 +134,17 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// shows, then on to the next column to the right; a column takes more rows only where the columns the width holds
     /// would not hold them all. Up and Down step through that order, Left and Right go to the same row of the next
     /// column, and the rows reach assistive technology in it. A narrower list, one whose height is not bounded, and a
-    /// tree with groups stack their rows across the width as before.
+    /// tree with groups (unless `flow_groups`) stack their rows across the width as before.
     #[prop(name = "flow_columns", quantity = "aspect ratio: a cell's width over the row height", must_use)]
     flow: Option<f32>,
+    /// With `flow_columns`, a list with groups flows too, group by group: each head (a row with children or a section
+    /// heading) spans the width, and the rows under it up to the next head flow down as many columns of cells
+    /// `flow_columns` row heights wide as the width holds, filling a column before the next, in as few rows as hold them.
+    /// Up and Down step through the order, Left and Right go to the same row of the column before or after in the
+    /// group and open and close a head, and the rows reach assistive technology in that order with their levels. A
+    /// list narrower than two cells stacks its rows across the width as before. Off by default.
+    #[prop(must_use)]
+    flow_groups: bool,
 }
 
 impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
@@ -187,6 +195,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
             group_heads: crate::tile_grid::GroupHeads::Titled,
             document: None,
             flow: None,
+            flow_groups: false,
         }
         .label(label)
     }
@@ -403,9 +412,14 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
     ) -> SpanLayout {
         let layout = self.item_layout(source, room.x, cx);
         // A tree's groups open and close down one column, and section headings head the rows under them, so only rows
-        // without any flow.
+        // without any flow, unless the groups flow one by one.
         let grouped = || (0..source.len()).any(|at| source.depth(at) > 0 || source.has_children(at) || source.is_section(at));
         match self.flow {
+            // Groups that flow one by one under their heads: rows with children and section headings.
+            Some(aspect) if self.flow_groups && grouped() => {
+                let heads = (0..source.len()).map(|at| source.has_children(at) || source.is_section(at)).collect();
+                layout.flow_groups(aspect, cx.tokens.space.gap.tight, heads)
+            }
             Some(aspect) if !grouped() => {
                 // The cells are as wide as the rows are high times the aspect: the first row's height, as the flow
                 // gives every row.

@@ -516,7 +516,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         }
         self.header.paint(ui, cx, comp, env, id, rtl);
         let len = self.source.len();
-        let tree = matches!(layout.nav(), craft_behavior::NavShape::Tree);
+        let tree = layout.nav().is_tree();
         focus::registration::record_tree(&ctx, id, tree);
         let focused = focus::facts(&ctx, id).focused;
         let lead = self.lead.key.clone();

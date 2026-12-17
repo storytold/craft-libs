@@ -1341,3 +1341,122 @@ fn a_secondary_click_on_the_empty_area_opens_the_lead_menu_only_without_row_menu
         assert!(menu_items(&fixture) > 0, "a secondary click on the row opens its menu ({needs_row})");
     }
 }
+
+/// How many row heights wide the cells of `grouped_rig`'s columns are.
+const CELL_ASPECT: f32 = 4.0;
+/// The groups of `grouped_rig`: a header and the count of presets under it.
+const GROUPS: [(&str, u32); 2] = [("Round", 7), ("Square", 3)];
+/// A preset name far wider than a cell.
+const LONG_NAME: &str = "Soft Round Pressure Opacity and Flow with a Long Tail";
+
+/// A list browser of `GROUPS`, the first preset of the first group named `LONG_NAME` and the others "Round 1",
+/// "Round 2"…, flowing into columns `CELL_ASPECT` rows wide when `columns`, and its groups too when `groups`, in a
+/// room `width` wide.
+fn grouped_rig(width: f32, columns: bool, groups: bool) -> Fixture {
+    let rows = PresetSource::new(
+        (),
+        PresetFns::new(|_, _| {
+            let mut rows = Vec::new();
+            for (group, (name, count)) in (0_u32..).zip(GROUPS) {
+                rows.push(PresetRow::group(GROUP + group, name, 0));
+                for at in 0..count {
+                    let label = if group == 0 && at == 0 { String::from(LONG_NAME) } else { format!("{name} {at}") };
+                    rows.push(PresetRow::item(group * 10 + at, label, 1));
+                }
+            }
+            rows
+        }),
+    );
+    let mut state = PresetState::<u32>::new();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut browser = PresetBrowser::new("Brushes", Bind::bound(&mut state), &rows).view_lock(PresetView::List).list_group_columns(groups);
+        if columns {
+            browser = browser.list_columns(CELL_ASPECT);
+        }
+        let _ = browser.show(ui);
+    });
+    fixture.room(vec2(width, 600.0)).settle();
+    fixture
+}
+
+fn rect_of(fixture: &Fixture, label: &str) -> Rect {
+    fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect
+}
+
+/// The rects of the presets of the first group, the first by its long name.
+fn round_rects(fixture: &Fixture) -> Vec<Rect> {
+    let mut rects = vec![rect_of(fixture, LONG_NAME)];
+    rects.extend((1..GROUPS[0].1).map(|at| rect_of(fixture, &format!("Round {at}"))));
+    rects
+}
+
+fn columns_of(rects: &[Rect]) -> usize {
+    let mut lefts: Vec<f32> = rects.iter().map(|rect| rect.left()).collect();
+    lefts.sort_by(f32::total_cmp);
+    lefts.dedup_by(|a, b| (*a - *b).abs() < 1.0);
+    lefts.len()
+}
+
+/// With `list_group_columns`, a wide list with groups flows each group's presets into columns under its full-width
+/// header, a column filled before the next; without it, or narrower than two cells, the presets stack in one column.
+#[trial]
+fn a_grouped_list_flows_each_groups_presets_into_columns_under_its_header() {
+    let wide = grouped_rig(900.0, true, true);
+    let round = round_rects(&wide);
+    let (head, next_head) = (rect_of(&wide, "Round"), rect_of(&wide, "Square"));
+    assert!(columns_of(&round) > 1, "the group's presets take more than one column: {round:?}");
+    assert!(round.iter().all(|rect| rect.top() >= head.bottom() - 0.5 && rect.bottom() <= next_head.top() + 0.5), "they sit between the headers");
+    assert!(head.width() > 2.0 * round[0].width(), "the header spans the width: {head:?} over {:?}", round[0]);
+    assert!(round[1].left() == round[0].left() && round[1].top() > round[0].top(), "the second preset sits under the first: {round:?}");
+    let square: Vec<Rect> = (0..GROUPS[1].1).map(|at| rect_of(&wide, &format!("Square {at}"))).collect();
+    assert!(square.iter().all(|rect| rect.top() >= next_head.bottom() - 0.5), "the next group's presets sit under its header");
+
+    let ungrouped = grouped_rig(900.0, true, false);
+    assert_eq!(columns_of(&round_rects(&ungrouped)), 1, "without the option a list with groups keeps one column");
+
+    let narrow = grouped_rig(1.5 * round[0].width(), true, true);
+    assert_eq!(columns_of(&round_rects(&narrow)), 1, "narrower than two cells the presets stack in one column");
+}
+
+/// A name wider than its cell ends in an ellipsis on screen while its row keeps the full name for assistive
+/// technology.
+#[trial]
+fn a_long_name_in_a_narrow_cell_ends_in_an_ellipsis_and_keeps_its_full_accessible_name() {
+    let mut fixture = grouped_rig(900.0, true, true);
+    let cell = rect_of(&fixture, LONG_NAME);
+    let shown: Vec<String> = fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Text(text) if cell.contains(text.pos) && text.galley.job.text.starts_with("Soft") => Some(text.galley.job.text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        shown.iter().any(|text| text.ends_with('\u{2026}') && text.chars().count() < LONG_NAME.chars().count()),
+        "the cell shows the name cut with an ellipsis: {shown:?}"
+    );
+}
+
+/// In a group's columns Right and Left move the keyboard focus to the same row of the next and previous column, Up
+/// and Down step through the order, and Left on the group's header still closes it.
+#[trial]
+fn arrow_keys_move_the_focus_across_a_groups_columns_and_a_header_still_closes() {
+    let mut fixture = grouped_rig(900.0, true, true);
+    let round = round_rects(&fixture);
+    let beside = (1..round.len()).find(|&at| round[at].top() == round[0].top()).expect("a second column");
+    let name = |at: usize| if at == 0 { String::from(LONG_NAME) } else { format!("Round {at}") };
+    let focused = |fixture: &Fixture| craft_ui::testing::access::focused_key(fixture.tree());
+
+    fixture.click(&fixture.by_label(LONG_NAME).expect("the first preset")).settle();
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    assert_eq!(focused(&fixture), fixture.by_label(&name(beside)).expect("the preset beside").node, "Right goes to the next column");
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(focused(&fixture), fixture.by_label(&name(beside + 1)).expect("the preset under").node, "Down steps through the order");
+    fixture.key(Key::ArrowLeft, Modifiers::NONE).settle();
+    assert_eq!(focused(&fixture), fixture.by_label(&name(1)).expect("the second preset").node, "Left goes back a column on the same row");
+
+    fixture.click(&fixture.by_label("Round").expect("the header")).settle();
+    fixture.key(Key::ArrowLeft, Modifiers::NONE).settle();
+    assert!(fixture.by_label(&name(1)).is_none(), "Left on the header closes the group");
+}

@@ -551,10 +551,17 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     mark: Option<PresetMark>,
     /// The list view's rows flow into columns of cells `aspect` times as wide as a row is high, a tight token gap
     /// apart, once the list is as wide as two of them: they keep that width and fill a column as tall as the list shows
-    /// before the next one to the right (`List::flow_columns`). A list with groups, and a narrower one, keeps one
-    /// column across its width.
+    /// before the next one to the right (`List::flow_columns`). A list with groups, unless `list_group_columns`, and a
+    /// narrower one, keeps one column across its width.
     #[prop(quantity = "aspect ratio: a cell's width over the row height")]
     list_columns: Option<f32>,
+    /// With `list_columns`, a list with groups flows too: each group's header spans the list's width, and the presets
+    /// under it flow into as many columns as the width holds, a column filled before the next, in as few rows as hold
+    /// them (`List::flow_groups`). The cells follow the row height, which follows the thumbnail size, and a name wider
+    /// than its cell ends in an ellipsis. Left and Right go to the same row of the column before or after in the
+    /// group, and open and close a group on its header. Off by default.
+    #[prop]
+    list_group_columns: bool,
 }
 
 impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'a, K> {
@@ -611,6 +618,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             no_match: None,
             mark: None,
             list_columns: None,
+            list_group_columns: false,
         }
     }
 
@@ -1010,6 +1018,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             no_match,
             mark,
             list_columns,
+            list_group_columns,
         } = self;
 
         let env = Env::of(ui);
@@ -1147,6 +1156,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 card_mark,
                 columns,
                 list_columns,
+                list_group_columns,
                 max_rows,
                 min_rows,
                 reorder,
@@ -1306,6 +1316,7 @@ struct ListProps<'p, 'a, K: 'static> {
     card_mark: CardMark,
     columns: u16,
     list_columns: Option<f32>,
+    list_group_columns: bool,
     max_rows: Option<u16>,
     min_rows: u16,
     reorder: Option<PresetReorder>,
@@ -1578,7 +1589,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             list = list.row_height(RowHeight::Text);
         }
         if let Some(aspect) = props.list_columns {
-            list = list.flow_columns(aspect);
+            list = list.flow_columns(aspect).flow_groups(props.list_group_columns);
         }
         if reorder.is_some() {
             list = list.reorder(ReorderRule::new().into_groups());

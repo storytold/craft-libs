@@ -7,6 +7,7 @@ use crate::scroll::ScrollPos;
 use emath::{Pos2, Rect, Vec2};
 use std::collections::BTreeMap;
 use std::ops::{Range, RangeInclusive};
+use std::sync::OnceLock;
 
 /// Item geometry in content units. Offsets are `f64`, so a sheet of a million rows places its last row
 /// exactly. Every rect and point the trait takes or returns is `f32` and relative to the viewport's top-left,
@@ -370,6 +371,28 @@ pub struct SpanLayout {
     fits: BTreeMap<usize, f32>,
     /// Columns of fixed-width cells the rows flow into once the width holds two (`flow`).
     flow: Option<ColumnFlow>,
+    /// Runs of rows under heads that flow into columns one by one (`flow_groups`).
+    groups: Option<GroupFlow>,
+    /// Where each row of `groups` sits, from the heights it last had; cleared when a height or the width changes.
+    placed: OnceLock<Option<Placed>>,
+}
+
+/// Runs of rows under heads that flow into columns: what `SpanLayout::flow_groups` sets.
+#[derive(Clone, Debug, PartialEq)]
+struct GroupFlow {
+    aspect: f32,
+    gap: f32,
+    /// Which rows head a run, by position.
+    heads: Vec<bool>,
+}
+
+/// Where a flow with heads puts each row, in content units, and how tall the content is.
+#[derive(Clone, Debug)]
+struct Placed {
+    /// Each row's top, start and size.
+    rows: Vec<(f64, f32, Vec2)>,
+    height: f64,
+    columns: usize,
 }
 
 /// Rows that flow into columns of fixed-width cells: what `SpanLayout::flow` sets.
@@ -394,7 +417,19 @@ struct Flowing {
 impl SpanLayout {
     /// One row of `row_h` per entry of `source`, `width` wide, with no columns.
     pub fn new<K>(source: &dyn DisplayOrder<K>, width: f32, row_h: f32) -> Self {
-        Self { row_h, count: source.len(), width, columns: Vec::new(), tree: false, column_lead: 0.0, rows: None, fits: BTreeMap::new(), flow: None }
+        Self {
+            row_h,
+            count: source.len(),
+            width,
+            columns: Vec::new(),
+            tree: false,
+            column_lead: 0.0,
+            rows: None,
+            fits: BTreeMap::new(),
+            flow: None,
+            groups: None,
+            placed: OnceLock::new(),
+        }
     }
 
     /// Rows as tall as `source` says: `Height` and `Rect` are the app's, `Aspect` follows the width, and `Auto`
@@ -426,6 +461,8 @@ impl SpanLayout {
             rows: Some(Sized { lines, auto: Some(auto) }),
             fits: BTreeMap::new(),
             flow: None,
+            groups: None,
+            placed: OnceLock::new(),
         }
     }
 
@@ -484,16 +521,70 @@ impl SpanLayout {
         self
     }
 
+    /// Rows in runs under the rows at `heads` (by position), each run flowing into columns of cells `aspect` times as
+    /// wide as the first row that is no head is high, `gap` apart, once the width holds two of them. A head spans the
+    /// width at its own height; the rows after it up to the next head flow down the columns the width holds, filling
+    /// one before the next, in as few rows as hold the run, at the height of the run's first row. The cells follow
+    /// that row's measured height. Narrower than two cells, the rows stack across the whole width as before. Replaces
+    /// `flow`.
+    #[must_use]
+    pub fn flow_groups(mut self, aspect: f32, gap: f32, heads: Vec<bool>) -> Self {
+        let valid = aspect.is_finite() && aspect > 0.0 && gap.is_finite() && gap >= 0.0;
+        self.groups = valid.then_some(GroupFlow { aspect, gap, heads });
+        self.placed = OnceLock::new();
+        self
+    }
+
+    /// The columns of cells `cell` wide, `gap` apart, the width holds, when it holds two.
+    fn columns_held(&self, cell: f32, gap: f32) -> Option<usize> {
+        let allowed = ((self.width + gap) / (cell + gap)).floor();
+        (allowed.is_finite() && allowed >= 2.0).then_some(allowed as usize)
+    }
+
+    /// Where `flow_groups` puts the rows, when they flow.
+    fn placed(&self) -> Option<&Placed> {
+        self.placed
+            .get_or_init(|| {
+                let groups = self.groups.as_ref()?;
+                let head = |at: usize| groups.heads.get(at).copied().unwrap_or(false);
+                let first = (0..self.count).find(|&at| !head(at))?;
+                let cell = groups.aspect * self.height(first);
+                let columns = self.columns_held(cell, groups.gap)?;
+                let mut rows = Vec::with_capacity(self.count);
+                let (mut top, mut at) = (0.0_f64, 0);
+                while at < self.count {
+                    if head(at) {
+                        let height = self.height(at);
+                        rows.push((top, 0.0, Vec2::new(self.width, height)));
+                        top += f64::from(height);
+                        at += 1;
+                        continue;
+                    }
+                    let end = (at + 1..self.count).find(|&next| head(next)).unwrap_or(self.count);
+                    let (deep, height) = ((end - at).div_ceil(columns), self.height(at));
+                    for step in 0..end - at {
+                        let (column, row) = (step / deep, step % deep);
+                        let left = column as f32 * (cell + groups.gap);
+                        rows.push((top + row as f64 * f64::from(height), left, Vec2::new(cell, height)));
+                    }
+                    top += deep as f64 * f64::from(height);
+                    at = end;
+                }
+                Some(Placed { rows, height: top, columns })
+            })
+            .as_ref()
+    }
+
     /// The columns the rows flow into, when they flow.
     fn flowing(&self) -> Option<Flowing> {
+        if self.groups.is_some() {
+            return None;
+        }
         let flow = self.flow?;
         if self.count == 0 {
             return None;
         }
-        let allowed = ((self.width + flow.gap) / (flow.cell + flow.gap)).floor();
-        if !allowed.is_finite() || allowed < 2.0 {
-            return None;
-        }
+        let allowed = self.columns_held(flow.cell, flow.gap)? as f32;
         let row_h = self.height(0);
         if row_h.is_nan() || row_h <= 0.0 {
             return None;
@@ -507,12 +598,21 @@ impl SpanLayout {
 
 impl ItemLayout for SpanLayout {
     fn content_size(&self) -> ScrollPos {
+        if let Some(placed) = self.placed() {
+            return ScrollPos { x: f64::from(self.width), y: placed.height };
+        }
         let height = self.flowing().map_or_else(|| self.top(self.count), |flow| flow.rows as f64 * f64::from(flow.row_h));
         ScrollPos { x: f64::from(self.width), y: height }
     }
 
     fn visible(&self, offset: ScrollPos, view: Vec2, out: &mut Vec<usize>) {
         let bottom = offset.y + f64::from(view.y);
+        if let Some(placed) = self.placed() {
+            out.extend(
+                placed.rows.iter().enumerate().filter(|(_, (top, _, size))| *top < bottom && top + f64::from(size.y) > offset.y).map(|(at, _)| at),
+            );
+            return;
+        }
         if let Some(flow) = self.flowing() {
             let h = f64::from(flow.row_h);
             let first = ((offset.y / h).floor().max(0.0) as usize).min(flow.rows);
@@ -535,6 +635,9 @@ impl ItemLayout for SpanLayout {
     }
 
     fn rect(&self, at: usize, offset: ScrollPos) -> Rect {
+        if let Some(&(top, left, size)) = self.placed().and_then(|placed| placed.rows.get(at)) {
+            return Rect::from_min_size(Pos2::new((f64::from(left) - offset.x) as f32, (top - offset.y) as f32), size);
+        }
         if let Some(flow) = self.flowing() {
             let (column, row) = (at / flow.rows, at % flow.rows);
             let top = (row as f64 * f64::from(flow.row_h) - offset.y) as f32;
@@ -547,6 +650,12 @@ impl ItemLayout for SpanLayout {
 
     fn hit(&self, point: Pos2, offset: ScrollPos) -> Option<usize> {
         let y = f64::from(point.y) + offset.y;
+        if let Some(placed) = self.placed() {
+            let x = f64::from(point.x) + offset.x;
+            return placed.rows.iter().position(|&(top, left, size)| {
+                (top..top + f64::from(size.y)).contains(&y) && (f64::from(left)..f64::from(left + size.x)).contains(&x)
+            });
+        }
         if let Some(flow) = self.flowing() {
             let x = f64::from(point.x) + offset.x;
             if x < 0.0 || y < 0.0 {
@@ -586,6 +695,7 @@ impl ItemLayout for SpanLayout {
     }
 
     fn measured(&mut self, heights: &dyn Fn(usize) -> Option<f32>) {
+        self.placed.take();
         if let Some(rows) = &mut self.rows {
             let count = rows.auto.as_ref().map_or(self.count, Vec::len);
             let changes: Vec<(u32, f32)> = (0..count)
@@ -597,6 +707,7 @@ impl ItemLayout for SpanLayout {
     }
 
     fn measured_indexed(&mut self, heights: &mut dyn FnMut() -> Vec<(usize, f32)>) -> bool {
+        self.placed.take();
         let Some(rows) = self.rows.as_mut().filter(|rows| rows.auto.is_none()) else { return false };
         let mut heights = heights();
         heights.sort_unstable_by_key(|&(at, _)| at);
@@ -605,6 +716,7 @@ impl ItemLayout for SpanLayout {
     }
 
     fn set_height(&mut self, at: usize, height: f32) {
+        self.placed.take();
         if self.is_auto(at)
             && let Some(rows) = &mut self.rows
         {
@@ -620,6 +732,9 @@ impl ItemLayout for SpanLayout {
     }
 
     fn nav(&self) -> NavShape {
+        if let Some(placed) = self.placed() {
+            return NavShape::grouped_columns(placed.columns);
+        }
         match self.flowing() {
             Some(flow) => NavShape::column_flow(flow.rows),
             None if self.tree => NavShape::Tree,
@@ -629,11 +744,13 @@ impl ItemLayout for SpanLayout {
 
     /// Rows are as wide as their columns where those together are wider than the rows: the collection scrolls sideways.
     fn set_columns(&mut self, columns: &[(ColumnKey, f32)]) {
+        self.placed.take();
         self.columns = columns.to_vec();
         self.width = self.width.max(self.column_lead + columns.iter().map(|(_, width)| width).sum::<f32>());
     }
 
     fn set_column_lead(&mut self, lead: f32) {
+        self.placed.take();
         self.column_lead = lead.max(0.0);
         self.width = self.width.max(self.column_lead + self.columns.iter().map(|(_, width)| width).sum::<f32>());
     }

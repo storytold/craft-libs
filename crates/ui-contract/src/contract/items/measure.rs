@@ -284,7 +284,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         let tolerance = measure_tolerance(crate::runtime::egui::scale::pixels_per_point(&ctx));
         let props = comp.items();
         let (row, max_rows, striped) = (props.row_height.of(measuring.scx), props.max_rows, props.striped);
-        let tree = matches!(layout.nav(), craft_behavior::NavShape::Tree);
+        let tree = layout.nav().is_tree();
         let known = self.known(comp, true);
         let env = Self::rows_env(comp, measuring.env, id, measuring.resolved.size, comp.props(Internal::new()).surface);
         let widths = layout.auto_widths();

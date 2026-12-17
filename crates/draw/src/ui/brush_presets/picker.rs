@@ -36,6 +36,11 @@ const DEFAULT_MAX_DIAMETER: f64 = 5000.0;
 /// The most height the recent row takes: one row of tiles, which scrolls past that.
 const RECENT_ROOM: f32 = 96.0;
 
+/// How many row heights wide a preset's cell is when the list flows into columns: the row height follows the
+/// thumbnail size. The default picker shows one column, a picker widened to about 580 points two, and the largest
+/// thumbnails one.
+const LIST_CELL_ASPECT: f32 = 6.0;
+
 /// The brush values the picker's head edits, given by the app each pass.
 #[derive(Clone, Copy, Debug, Default, PartialEq, craft_ui::contract::MemoProps)]
 #[non_exhaustive]
@@ -551,6 +556,8 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                 .caption_range((1.0..=max_diameter.round(), 0))
                 .cell_shape(CellShape::Square)
                 .view(if parts.tip_only() { PresetView::Grid } else { PresetView::List })
+                .list_columns(LIST_CELL_ASPECT)
+                .list_group_columns(true)
                 .browser(!compact)
                 .toolbar(true)
                 .search(before.search)

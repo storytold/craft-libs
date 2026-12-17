@@ -31,6 +31,15 @@ pub enum NavShape {
         /// Rows per column.
         rows: usize,
     },
+    /// A tree whose heads (rows with children and section headings) span the width and whose other rows flow, run by
+    /// run between the heads, down `columns` columns of as many rows as the run needs. Up and Down step through the
+    /// order; on a row, Back and Forward go to the same row of the column before or after in its run and stop at the
+    /// run's first and last column; on a head they open, close and step as a tree's do.
+    #[non_exhaustive]
+    GroupedColumns {
+        /// Columns per run.
+        columns: usize,
+    },
     /// Rows of different lengths.
     RaggedGrid,
     /// Cells of a sheet.
@@ -53,6 +62,17 @@ impl NavShape {
     /// Rows that flow down columns of `rows` rows.
     pub const fn column_flow(rows: usize) -> Self {
         Self::ColumnFlow { rows }
+    }
+
+    /// A tree whose runs of rows between heads flow down `columns` columns.
+    pub const fn grouped_columns(columns: usize) -> Self {
+        Self::GroupedColumns { columns }
+    }
+
+    /// Whether the rows form a tree, laid out in one column or with each group's rows in columns: rows have levels and
+    /// heads open and close.
+    pub const fn is_tree(self) -> bool {
+        matches!(self, Self::Tree | Self::GroupedColumns { .. })
     }
 }
 
@@ -200,6 +220,7 @@ pub fn step(shape: NavShape, outline: &dyn NavOutline, state: &mut NavState, mv:
         NavShape::WrappedGrid { columns } => grid(outline, state, lead, mv, mods, columns.max(1), true),
         NavShape::BoundedGrid { columns } => grid(outline, state, lead, mv, mods, columns.max(1), false),
         NavShape::ColumnFlow { rows } => column_flow(outline, state, lead, mv, rows.max(1)),
+        NavShape::GroupedColumns { columns } => grouped_columns(outline, state, lead, mv, columns.max(1)),
         NavShape::RaggedGrid => ragged(outline, state, lead, mv),
         NavShape::Cell => cell(outline, state, lead, mv, mods),
         NavShape::Spatial => spatial(outline, lead, mv),
@@ -332,6 +353,28 @@ fn column_flow(outline: &dyn NavOutline, state: &NavState, lead: usize, mv: NavM
         NavMove::Forward => across(lead.checked_add(rows)),
         _ => linear(outline, state, lead, mv),
     }
+}
+
+/// Whether position `at` heads a run of `GroupedColumns`: a row with children or a section heading.
+fn is_head(outline: &dyn NavOutline, at: usize) -> bool {
+    outline.has_children(at) || outline.is_section(at)
+}
+
+/// Runs of rows between heads, each flowing down `columns` columns of as many rows as it needs: on a row, Back and
+/// Forward go a column across in its run on the same row and stop where that column has no such row; on a head they
+/// are a tree's; every other move steps through the order as a list does.
+fn grouped_columns(outline: &dyn NavOutline, state: &NavState, lead: usize, mv: NavMove, columns: usize) -> NavStep {
+    if is_head(outline, lead) || !matches!(mv, NavMove::Back | NavMove::Forward) {
+        return tree(outline, state, lead, mv);
+    }
+    let start = (0..lead).rev().find(|&at| is_head(outline, at)).map_or(0, |head| head + 1);
+    let end = (lead + 1..outline.len()).find(|&at| is_head(outline, at)).unwrap_or(outline.len());
+    let rows = (end - start).div_ceil(columns);
+    let to = match mv {
+        NavMove::Back => lead.checked_sub(rows).filter(|&at| at >= start),
+        _ => lead.checked_add(rows).filter(|&at| at < end),
+    };
+    moved(to.filter(|&at| selectable(outline, at)))
 }
 
 /// The row and column of position `at` in a ragged grid, with the first position of its row.

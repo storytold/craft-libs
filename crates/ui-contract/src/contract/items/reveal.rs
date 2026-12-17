@@ -56,7 +56,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let mut measured = Vec::new();
         let Some(at) = self.revealing.take().filter(|&at| layout.shown(at)) else { return measured };
         let ctx = ui.ctx().clone();
-        let (striped, tree) = (comp.items().striped, matches!(layout.nav(), craft_behavior::NavShape::Tree));
+        let (striped, tree) = (comp.items().striped, layout.nav().is_tree());
         loop {
             self.aim_reveal(layout, at, view.height());
             let mut in_view = Vec::new();

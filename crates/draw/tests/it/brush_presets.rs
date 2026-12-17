@@ -759,3 +759,52 @@ fn the_brushes_panel_settings_button_sits_right_of_size_and_opens_settings() {
     let (plain, _) = panel_rig(false);
     assert!(plain.by_label("Size").is_some() && plain.by_label("Brush Settings…").is_none(), "without it the panel has no button");
 }
+
+/// The presets of `grouped_rows`.
+const GROUPED: [&str; 6] = ["Soft Round", "Hard Round", "Soft Edge", "Hard Edge", "Chalk", "Spatter"];
+
+/// A group of the presets of `GROUPED`, each painting nothing.
+fn grouped_rows(parts: &BrushCardParts, env: &Env) -> Vec<PresetRow<u32>> {
+    let paint = BrushRowPaint::new(FacePaint::new(1, |_, _| {}), FacePaint::new(2, |_, _| {}));
+    let mut rows = vec![PresetRow::group(100, "General Brushes", 0)];
+    rows.extend((1_u32..).zip(GROUPED).map(|(key, name)| brush_row(key, name, 1, 12.0, *parts, env, &paint)));
+    rows
+}
+
+/// The number of columns the names of the presets of `GROUPED` stand in under their group's header (the recent row
+/// above it shows the current preset too).
+fn preset_columns(fixture: &Fixture) -> usize {
+    let texts = fixture.texts();
+    let head = texts.iter().find(|text| text.text == "General Brushes").expect("the group's header shows").rect.bottom();
+    let left =
+        |name: &str| texts.iter().find(|text| text.text == name && text.rect.top() >= head).unwrap_or_else(|| panic!("{name} shows")).rect.left();
+    let mut lefts: Vec<f32> = GROUPED.iter().map(|name| left(name)).collect();
+    lefts.sort_by(f32::total_cmp);
+    lefts.dedup_by(|a, b| (*a - *b).abs() < 1.0);
+    lefts.len()
+}
+
+/// At its default size the picker lists its presets in one column under their group; widened by its grip, the group's
+/// presets flow into more columns.
+#[trial]
+fn a_widened_picker_flows_its_presets_into_columns() {
+    let mut fixture = Fixture::new({
+        let (mut current, mut state, mut open) = (Some(HARD), BrushPickerState::<u32>::new(), true);
+        move |ui| {
+            let rows = PresetSource::new(state.parts, PresetFns::new(grouped_rows));
+            let _ = BrushPresetPicker::new("Brush Preset picker", Bind::bound(&mut current), &rows, Bind::bound(&mut state), OPENED)
+                .resizable(SaveKey::new("craft_draw_tests.brush_picker_columns"))
+                .open_at(POINT, Bind::bound(&mut open))
+                .show(ui);
+        }
+    });
+    fixture.room(Vec2::new(1000.0, 800.0));
+    fixture.settle();
+    let first = popover(&fixture);
+    assert_eq!(preset_columns(&fixture), 1, "the default picker shows one column: {first:?}");
+    fixture.drag_at(first.right_bottom() - Vec2::splat(1.0), Vec2::new(320.0, 0.0));
+    fixture.idle(3);
+    let wide = popover(&fixture);
+    assert!(wide.width() > first.width() + 200.0, "the grip widens the picker: {first:?} -> {wide:?}");
+    assert!(preset_columns(&fixture) > 1, "the widened picker shows more than one column: {wide:?}");
+}
