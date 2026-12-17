@@ -13,8 +13,9 @@ use std::sync::Arc;
 
 use craft_behavior::{EditEvent, EditEvents, Mixed, NumberCodec, Value, decimals_for_step};
 use craft_ui::contract::{Bind, BodyCx, EditResponse, Inner, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _};
-use craft_ui::form::{AfterSlider, FieldGroup, SliderField};
+use craft_ui::form::{AfterSlider, FieldGroup, SliderField, SliderFieldOutput};
 use craft_ui::runtime::env::{Env, Label, UnitKind, WheelScope, WordTemplate, with_env};
+use craft_ui::runtime::focus::{self, FocusTarget};
 use craft_ui::style::DataColor;
 use craft_ui::text::UnitPlacement;
 use craft_ui::value_drag::{SliderScale, TrackFace};
@@ -56,6 +57,7 @@ pub struct AdjustField {
     pub track: AdjustTrack,
     /// The value typed text that holds a letter and no digit ("abc") commits as; such text is refused when `None`.
     pub unreadable: Option<f64>,
+    live_whole_input: bool,
     /// A range hint for a row that displays a signed, unitless number.
     signed_unitless_range_tip: Option<WordTemplate>,
 }
@@ -72,6 +74,7 @@ impl AdjustField {
             step: None,
             track: AdjustTrack::Plain,
             unreadable: None,
+            live_whole_input: false,
             signed_unitless_range_tip: None,
         }
     }
@@ -101,6 +104,14 @@ impl AdjustField {
     #[must_use]
     pub fn unreadable_as(mut self, x: f64) -> Self {
         self.unreadable = Some(x);
+        self
+    }
+
+    /// Previews rounded whole numbers while typing. Forward Tab skips the track when another
+    /// field using this mode follows in the same table.
+    #[must_use]
+    pub fn live_whole_input(mut self) -> Self {
+        self.live_whole_input = true;
         self
     }
 
@@ -143,6 +154,9 @@ impl AdjustField {
             let codec = NumberCodec::new(reader, decimals_for_step(self.stride()))
                 .or_parse(move |text| (text.chars().any(char::is_alphabetic) && !text.chars().any(char::is_numeric)).then_some(unreadable));
             slider = slider.number_codec(codec);
+        }
+        if self.live_whole_input {
+            slider = slider.live_whole_input();
         }
         if let Some(template) = &self.signed_unitless_range_tip {
             // The bounds are written in the locale's digits and decimal mark, as the field writes its value, with at
@@ -260,8 +274,18 @@ impl<'a> AdjustSliders<'a> {
             let held = read(&mut values, cx).unwrap_or_default();
             let now: Vec<f64> = fields.iter().enumerate().map(|(i, f)| f.clamp(held.get(i).copied().unwrap_or(f.default))).collect();
             let mut run = Run::start(&mut values, context, now.clone(), cx.memory::<Memory>().began.clone());
+            let mut tab_forward = false;
             for (i, field) in fields.iter().enumerate() {
-                run.slider_row(ui, cx, field, now[i], move |table: &Vec<f64>, x| {
+                let row = field.slider(ui, now[i], context, SliderScale::Linear).id_salt(field.key).show(ui);
+                if tab_forward
+                    && field.live_whole_input
+                    && let Some(id) = row.number_field_id
+                {
+                    focus::request(ui.ctx(), FocusTarget::Id(id));
+                    ui.ctx().request_repaint();
+                }
+                tab_forward = field.live_whole_input && row.number_left_by_tab == Some(true);
+                run.push_slider_row(cx, field, row, move |table: &Vec<f64>, x| {
                     let mut table = table.clone();
                     table[i] = x;
                     table
@@ -406,8 +430,12 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
         scale: SliderScale,
         set: impl Fn(&V, f64) -> V,
     ) {
-        let context = self.context;
-        let mut edit = field.slider(ui, field.clamp(value), context, scale).id_salt(field.key).show(ui).edit;
+        let row = field.slider(ui, field.clamp(value), self.context, scale).id_salt(field.key).show(ui);
+        self.push_slider_row(cx, field, row, set);
+    }
+
+    fn push_slider_row(&mut self, cx: &mut BodyCx<'_>, field: &AdjustField, row: SliderFieldOutput, set: impl Fn(&V, f64) -> V) {
+        let mut edit = row.edit;
         // A drag proposes the slider's own stops and the slider compares what it is shown with what it proposed, so
         // the running gesture carries them as they are; the value that ends the edit is rounded to the field's places.
         edit.events = std::mem::take(&mut edit.events)

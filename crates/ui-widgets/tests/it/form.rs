@@ -822,3 +822,21 @@ fn a_slider_drag_with_an_unchanged_edit_target_continues() {
     assert!(!events.iter().any(|event| matches!(event, EditEvent::Cancel { .. })), "nothing cancels: {events:?}");
     assert_eq!(events.iter().filter(|event| matches!(event, EditEvent::Commit { .. })).count(), 1, "one commit: {events:?}");
 }
+
+#[trial]
+fn live_whole_slider_tracks_the_current_draft_and_escape() {
+    for layout in [SliderFieldLayout::Inline, SliderFieldLayout::Stacked] {
+        let mut value = 10.0;
+        let mut fixture = Fixture::new(move |ui| {
+            SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0).layout(layout).live_whole_input().automation_key("live.size").show(ui);
+        });
+        fixture.settle();
+        let field = fixture.target(fixture.tree().find_key("live.size.field")[0]).unwrap();
+        let track = |f: &Fixture| f.tree().numeric_of(f.tree().find_key("live.size")[0]).unwrap().value;
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).frame(vec![egui::Event::Text("12.5".into())]);
+        assert_eq!(track(&fixture), Some(13.0), "{layout:?}");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(track(&fixture), Some(10.0), "{layout:?}");
+    }
+}

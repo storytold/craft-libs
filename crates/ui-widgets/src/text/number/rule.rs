@@ -282,9 +282,14 @@ pub(super) fn key_scale(mods: MoveMods, fine_shows: bool) -> f64 {
 
 /// Whether `text` is a plain number rather than an expression, a ratio (`a/b`, `a:b`) or a relative input, which apply
 /// on commit only.
-fn is_plain(text: &str) -> bool {
+fn is_plain(text: &str, scientific: bool) -> bool {
     let text = text.trim();
-    !text.starts_with(['+', '*', '/', ':']) && text.chars().skip(1).all(|c| !matches!(c, '+' | '-' | '*' | '/' | ':' | '(' | ')'))
+    !text.starts_with(['+', '*', '/', ':'])
+        && text.char_indices().skip(1).all(|(at, c)| match c {
+            '+' | '-' => scientific && text[..at].strip_suffix(['e', 'E']).is_some_and(|base| !base.contains(char::is_alphabetic)),
+            '*' | '/' | ':' | '(' | ')' => false,
+            _ => true,
+        })
 }
 
 /// The field's codec with what a committed value is held to: the range, the step grid when typed values snap, and
@@ -322,6 +327,7 @@ pub(super) struct Ruled<V> {
     /// `NumberField::keeps_on_rounding`.
     pub(super) keeps_on_rounding: bool,
     pub(super) mixed: bool,
+    pub(super) live_whole_input: bool,
     pub(super) positive_only: bool,
     /// A typed number outside the range is not applied as typed; it waits for the commit.
     pub(super) outside_waits: bool,
@@ -355,6 +361,7 @@ impl<V> Clone for Ruled<V> {
             numeric_only: self.numeric_only,
             keeps_on_rounding: self.keeps_on_rounding,
             mixed: self.mixed,
+            live_whole_input: self.live_whole_input,
             positive_only: self.positive_only,
             outside_waits: self.outside_waits,
             names: self.names.clone(),
@@ -495,7 +502,7 @@ impl<V: NumberValue> Codec for Ruled<V> {
         {
             return Ok((V::of_number(*number), ParseNote::default()));
         }
-        if text.trim().is_empty() && (self.mixed || V::blank().is_none()) {
+        if text.trim().is_empty() && (self.mixed || self.live_whole_input || V::blank().is_none()) {
             return Err(NotAValue);
         }
         // A scaled f32's shortest shown text need not divide back to the same stored f32. Keeping the current
@@ -550,7 +557,7 @@ impl<V: NumberValue> Codec for Ruled<V> {
             && !self.on_commit
             && !self.mixed
             && !text.trim().is_empty()
-            && is_plain(plain)
+            && is_plain(plain, self.live_whole_input)
             && matches!(self.inner.parse_tagged(text, &None), Ok((Some(_), note)) if !note.wrong_decimal)
     }
 

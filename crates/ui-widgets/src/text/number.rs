@@ -548,6 +548,7 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     #[prop]
     keys: Option<NumberKeys>,
     options: TextOptions,
+    live_whole_input: bool,
     positive_only: bool,
     /// A typed number outside the range stays a draft until it is committed (`zero_and_negative_clamp`).
     outside_waits: bool,
@@ -693,6 +694,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             precision: NumberPrecision::Standard,
             keys: None,
             options: TextOptions::default(),
+            live_whole_input: false,
             positive_only: false,
             outside_waits: false,
             scrub: false,
@@ -827,6 +829,17 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     }
 
     /// The range and step in the shown unit.
+    /// Previews whole numbers while typing and restores the opening value on Escape.
+    /// Enter commits and leaves, and the page keys leave the value alone.
+    #[must_use]
+    pub fn live_whole_input(mut self) -> Self {
+        self.live_whole_input = true;
+        self.options.live = true;
+        self.options.enter_leaves = true;
+        self.options.steps_on_page_keys = false;
+        self
+    }
+
     fn rule(&self) -> Rule {
         let range = self.range.as_ref().map(|range| range.start() * self.scale..=range.end() * self.scale);
         let mut rule = Rule::new(range.as_ref(), self.shown_step());
@@ -872,7 +885,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self.precision = env.get();
         let bar = self.keys.unwrap_or_else(|| env.get()) == NumberKeys::Bar;
         self.options.enter_leaves |= inline || bar;
-        self.options.restore_on_escape = bar;
+        self.options.restore_on_escape = bar || self.live_whole_input;
     }
 
     fn shown_kind(&self) -> Option<UnitKind> {
@@ -1132,27 +1145,33 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     fn ruled(&self, env: &EnvView<'_>, mixed: bool, names: Vec<(u32, String)>) -> Ruled<V> {
         let inner = self.number_codec(&env.units());
+        let (inner, decimals) = if self.live_whole_input {
+            (inner.leading_plus_absolute(true).scientific_notation(), Some(0))
+        } else {
+            (inner, self.commit_places().filter(|_| !self.round_trip_f32 || self.whole_only))
+        };
         // A letter-refusing field keeps its unit affixes and refuses preset-name letters as a numeric-only one does.
         let numeric_only = inner.is_numeric_only() || inner.refuses_letters();
         Ruled {
             inner,
             rule: self.rule(),
-            snap: self.snap_typed && !self.round_trip_f32,
+            snap: self.snap_typed && !self.round_trip_f32 && !self.live_whole_input,
             commit_typed: self.commit_typed,
-            defer_plain: self.field_look == super::FieldLook::Inline,
+            defer_plain: self.field_look == super::FieldLook::Inline && !self.live_whole_input,
             on_commit: self.applies_on_commit,
             stepped: None,
             round_trip_f32: self.round_trip_f32,
             stored_range: self.range.clone(),
             exact_ends: matches!(self.offset_precision, OffsetPrecision::Stored(_)),
             truncate: self.truncate_typed,
-            decimals: self.commit_places().filter(|_| !self.round_trip_f32 || self.whole_only),
+            decimals,
             whole_only: self.whole_only,
             refuse_typed_decimal: self.refuse_typed_decimal,
             clamp_display: self.clamp_display,
             numeric_only,
             keeps_on_rounding: self.keeps_on_rounding,
             mixed,
+            live_whole_input: self.live_whole_input,
             positive_only: self.positive_only,
             outside_waits: self.outside_waits,
             names,
@@ -1311,7 +1330,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     }
 
     fn move_step(&self, mv: NavMove, mods: MoveMods, keyed: bool, fine_shows: bool) -> Option<(i32, f64)> {
-        if self.dialog_step_keys && matches!(mv, NavMove::PageUp | NavMove::PageDown) {
+        if (self.dialog_step_keys || self.live_whole_input) && matches!(mv, NavMove::PageUp | NavMove::PageDown) {
             return None;
         }
         // Whole-step dialog modifiers belong to the built-in additive path, not a host's custom ladder.

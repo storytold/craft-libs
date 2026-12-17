@@ -138,6 +138,8 @@ pub struct TextOptions {
     pub enabled: bool,
     /// The text is a value its arrows step: Alt with Up or Down is a fine move.
     pub steps_value: bool,
+    /// With `steps_value`, Page Up and Page Down apply the draft before stepping too. Defaults to true.
+    pub steps_on_page_keys: bool,
     /// The component steps an unapplied draft itself (`Cx::set_draft`): an Arrow or Page key, the wheel, a step part
     /// or an AccessKit step leaves the draft unapplied instead of applying it before the step (`steps_value`,
     /// `commit_before_step`).
@@ -304,6 +306,7 @@ impl Default for TextOptions {
             refuse_keys: false,
             enabled: true,
             steps_value: false,
+            steps_on_page_keys: true,
             steps_draft: false,
             select_on_focus: false,
             select_name_on_focus: false,

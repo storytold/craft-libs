@@ -239,6 +239,9 @@ pub struct SliderField<'a> {
     /// rounds to zero unsigned: the slider and its field show that value the same way.
     #[prop(flag)]
     explicit_plus: bool,
+    /// Previews rounded whole numbers in the numeric child. See [NumberField::live_whole_input].
+    #[prop(flag)]
+    live_whole_input: bool,
     /// A typed value is cut toward zero to the typed decimals instead of rounded ([`NumberField::truncate_typed`]): 2.5
     /// in a whole-number field is 2. A slider drag or a step is unchanged.
     #[prop(flag)]
@@ -259,6 +262,8 @@ pub struct SliderField<'a> {
     out_of_range: Option<RangeAlert>,
     /// The field refused a typed entry that is not a number this pass, which `finish` reports.
     rejected: bool,
+    number_field_id: Option<egui::Id>,
+    number_left_by_tab: Option<bool>,
     /// The field's invalid entry of this pass, which `finish` reports.
     invalid_entry: Option<RangeAlert>,
     /// The number field's draft is no value this pass, which `finish` reports.
@@ -277,6 +282,10 @@ pub struct SliderFieldOutput {
     pub out_of_range: Option<RangeAlert>,
     /// Enter committed text in the field that is not a number, in that pass; the value stays.
     pub rejected: bool,
+    /// The keyboard focus target of the numeric child when it was shown.
+    pub number_field_id: Option<egui::Id>,
+    /// The numeric child lost focus by forward (true) or backward (false) Tab.
+    pub number_left_by_tab: Option<bool>,
     /// The number field's codec cannot read the open draft, which applies no value. True from the input that makes
     /// it unreadable and in every pass while it stays unreadable. Enter refuses it ([`Self::rejected`]). Hosts can
     /// use this flag to drop a preview of typed numbers. False while no draft is open. See
@@ -353,6 +362,7 @@ impl<'a> SliderField<'a> {
             select_on_focus: false,
             after_slider: AfterSlider::Stay,
             explicit_plus: false,
+            live_whole_input: false,
             truncate_typed: false,
             invalid_entries: false,
             edit_target: None,
@@ -360,6 +370,8 @@ impl<'a> SliderField<'a> {
             field_size: Vec2::ZERO,
             out_of_range: None,
             rejected: false,
+            number_field_id: None,
+            number_left_by_tab: None,
             invalid: false,
             emptied: None,
             invalid_entry: None,
@@ -436,6 +448,7 @@ impl<'a> SliderField<'a> {
             short: self.short,
             select_on_focus: self.select_on_focus,
             explicit_plus: self.explicit_plus,
+            live_whole_input: self.live_whole_input,
             truncate_typed: self.truncate_typed,
             invalid_entries: self.invalid_entries,
             edit_target: self.edit_target,
@@ -490,6 +503,7 @@ struct Look {
     short: bool,
     select_on_focus: bool,
     explicit_plus: bool,
+    live_whole_input: bool,
     truncate_typed: bool,
     invalid_entries: bool,
     edit_target: Option<egui::IdSalt>,
@@ -680,6 +694,7 @@ impl Look {
         let field = if self.select_on_focus { field.select_on_focus() } else { field };
         let field = if self.explicit_plus { field.explicit_plus() } else { field };
         let field = if self.truncate_typed { field.truncate_typed() } else { field };
+        let field = if self.live_whole_input { field.live_whole_input() } else { field };
         let field = if self.invalid_entries { field.invalid_entries() } else { field };
         let field = field.look(self.field_look);
         let field = match self.edit_target {
@@ -838,11 +853,16 @@ impl Component for SliderField<'_> {
         let mut pointer_released = false;
         // A read-only field's track is read-only too: no press on it edits the value, whatever `track_press` is, and an
         // inert composite arms no first-Down gesture in its child for a later writable release.
-        let slider = look.slider(&name, look.on_track(shown), Some(bind.check_of()), face).read_only(cx.resolved.read_only);
-        let slider = if can_focus { slider.pointer_release(&mut pointer_released) } else { slider };
-        let (slider, field_view) = match cx.resolved.automation_key {
-            Some(key) => (slider.automation_key(key), field_view.automation_key(crate::runtime::access::part_key(key, "field"))),
-            None => (slider, field_view),
+        let slider_at = |value| {
+            let slider = look.slider(&name, look.on_track(value), Some(bind.check_of()), face).read_only(cx.resolved.read_only);
+            match cx.resolved.automation_key {
+                Some(key) => slider.automation_key(key),
+                None => slider,
+            }
+        };
+        let field_view = match cx.resolved.automation_key {
+            Some(key) => field_view.automation_key(crate::runtime::access::part_key(key, "field")),
+            None => field_view,
         };
         let (typed, dragged) = match self.layout {
             // The label step puts the caption at the line's start and the field in the number cell at its end.
@@ -851,14 +871,24 @@ impl Component for SliderField<'_> {
                     Some(tooltip) => field_view.tooltip(tooltip.clone()),
                     None => field_view,
                 };
+                let typed = ui.labelled("field", place(field), name.clone(), SideLabel::new().layout(FieldLayout::Line).scrub(true), field_view);
+                // The Properties view can replay this pass while the draft is open. Show the numeric child's
+                // applied value on the track in the same pass, including when a cancel restores the starting value.
+                let track_value = match &typed.shown {
+                    Some(Mixed::Same(value)) if self.live_whole_input => shown_of(value.as_ref().as_ref()),
+                    _ => shown,
+                };
+                let slider = slider_at(track_value);
+                let slider = if can_focus { slider.pointer_release(&mut pointer_released) } else { slider };
                 let slider = match controls_tip {
                     Some(tooltip) => slider.tooltip(tooltip.clone()),
                     None => slider,
                 };
-                let typed = ui.labelled("field", place(field), name.clone(), SideLabel::new().layout(FieldLayout::Line).scrub(true), field_view);
                 (typed, ui.child("slider", place(track), slider))
             }
             SliderFieldLayout::Inline => {
+                let slider = slider_at(shown);
+                let slider = if can_focus { slider.pointer_release(&mut pointer_released) } else { slider };
                 let slider = match controls_tip.or(cx.resolved.tooltip) {
                     Some(tooltip) => slider.tooltip(tooltip.clone()),
                     None => slider,
@@ -872,7 +902,16 @@ impl Component for SliderField<'_> {
                 let dragged = ui.child("slider", place(track), slider);
                 // A click on the enclosing field's label focuses the number field, the part that takes typing.
                 ui.label_target("field");
-                (ui.child("field", place(field), field_view), dragged)
+                let typed = ui.child("field", place(field), field_view);
+                // Inline Tab order puts the track first. Replay only when the field changed
+                // its value after the track was painted, so both expose the same value.
+                if self.live_whole_input
+                    && let Some(Mixed::Same(value)) = &typed.shown
+                    && value.as_ref().as_ref() != cx.value()
+                {
+                    cx.core.ctx.request_discard("inline slider follows the live numeric draft");
+                }
+                (typed, dragged)
             }
         };
         // The stacked field paints before the slider. Request focus the next time both parts have
@@ -885,6 +924,8 @@ impl Component for SliderField<'_> {
         }
         self.out_of_range = typed.out_of_range.clone();
         self.rejected = typed.rejected;
+        self.number_field_id = Some(typed.response.id);
+        self.number_left_by_tab = typed.left_by_tab;
         self.invalid = typed.invalid;
         self.emptied = typed.emptied.clone();
         self.invalid_entry = typed.invalid_entry.clone();
@@ -914,6 +955,8 @@ impl Component for SliderField<'_> {
             invalid: self.invalid,
             emptied: self.emptied,
             invalid_entry: self.invalid_entry,
+            number_field_id: self.number_field_id,
+            number_left_by_tab: self.number_left_by_tab,
         }
     }
 }
