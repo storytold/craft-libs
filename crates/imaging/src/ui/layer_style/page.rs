@@ -38,6 +38,21 @@ const ANGLE_RANGE: std::ops::RangeInclusive<f64> = -180.0..=180.0;
 /// One turn, in degrees.
 const TURN: f64 = 360.0;
 
+/// A host's settings for the picker of every Pattern field: it takes the picker the page builds and returns it with
+/// the host's props, such as a gear menu in the browser's toolbar (`tools`), the field's thumbnail size
+/// (`face_thumb_size`), groups closed until the user opens one (`default_open`) or a click that keeps them open
+/// (`keep_open`). The page keeps the value, the presets and the edits.
+///
+/// The page uses only the picker's value edit. The rest of the picker's output has no effect here: props that report
+/// through it (`action_rows`, `edit_face`, a row menu, the browser's rename, delete and footer events) get no result
+/// back. The gear menu through `tools` is not affected, as it runs the host's own closure.
+///
+/// `'f` is how long the closure lives: a borrowing closure for [`LayerStyleDialog::pattern_picker`], `'static` for the
+/// hosted dialog, which keeps it.
+///
+/// [`LayerStyleDialog::pattern_picker`]: super::LayerStyleDialog::pattern_picker
+pub type PatternPickerFn<'f> = dyn for<'p> Fn(PresetPicker<'p, String>) -> PresetPicker<'p, String> + Send + Sync + 'f;
+
 /// What a part of the dialog did to the style: the operation an event replays on the style it started from.
 #[derive(Clone, Debug)]
 pub(super) enum StyleOp {
@@ -81,6 +96,9 @@ pub(super) struct PageInput<'a> {
     pub style: &'a LayerStyle,
     pub blend_modes: &'a [Entry<String>],
     pub patterns: &'a PresetSource<'a, String>,
+    pub pattern_picker: Option<&'a PatternPickerFn<'a>>,
+    /// The title of the page's group in place of the effect's name.
+    pub group_title: Option<&'a Label>,
     pub user_contours: &'a [Contour],
     pub sampler: Option<ContourSampler>,
     pub gradient_presets: &'a [(String, GradientStops)],
@@ -117,7 +135,7 @@ pub(super) struct PageOutput {
     pub range_alert: Option<(RangeAlert, egui::Id)>,
 }
 
-/// Draws the page body: each field of `input.spec` in order, showing the spec's defaults under the instance's values
+/// Draws the page body in a group titled `group_title`, else the effect's name: each field of `input.spec` in order, showing the spec's defaults under the instance's values
 /// ([`StyleParams::over`]), so only real edits reach the instance. A field whose [`EffectSpec::show_when`] rules fail
 /// for the shown values is left out, checked on every pass. By [`FieldKind`]:
 ///
@@ -142,8 +160,8 @@ pub(super) struct PageOutput {
 ///   one edit of the stops, a click on the thumbnail reports `edit_gradient` keyed `"{instance id}/{parameter key}"`.
 /// - `GradientMethod`: Perceptual, Linear, Classic, Smooth, with Custom first while the value names none of them (an
 ///   imported gradient without a method, kept as it is until one is picked).
-/// - `Pattern`: a `PresetPicker` over `patterns`; an empty value shows the first pattern and reports it as
-///   `fill_default`, not as an edit.
+/// - `Pattern`: a `PresetPicker` over `patterns`, with the host's `pattern_picker` settings; an empty value shows the
+///   first pattern and reports it as `fill_default`, not as an edit.
 /// - `Contour`: a [`ContourField`] with the Anti-aliased check of the field's `anti_alias` key.
 /// - `Check`: a `Checkbox`.
 /// - `Heading`: a fixed caption `Section` titled with the row's label, holding the rows up to the next heading; rows
@@ -154,7 +172,7 @@ pub(super) struct PageOutput {
 /// first such field, instead of the fields, and the value stays as it is.
 pub(super) fn effect_page(ui: &mut Ui, input: &PageInput<'_>) -> PageOutput {
     let mut out = PageOutput::default();
-    let title = input.words.effect(input.instance.kind).clone();
+    let title = input.group_title.cloned().unwrap_or_else(|| input.words.effect(input.instance.kind).clone());
     FieldGroup::new(title).id_salt(("effectPage", input.instance.id.0)).show(ui, |ui, _| {
         if let Some(field) = first_invalid(input.spec, &input.instance.params) {
             let name = field_label(input, field);
@@ -484,7 +502,13 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
             let current = stored.map(str::to_owned).or(first.clone());
             let picker = Field::new(label.clone())
                 .id_salt(key)
-                .show(ui, |ui, _| PresetPicker::new(label.clone(), Bind::given(current.clone()), input.patterns, Bind::kept()).show(ui).edit)
+                .show(ui, |ui, _| {
+                    let picker = PresetPicker::new(label.clone(), Bind::given(current.clone()), input.patterns, Bind::kept());
+                    match input.pattern_picker {
+                        Some(adjust) => adjust(picker).show(ui).edit,
+                        None => picker.show(ui).edit,
+                    }
+                })
                 .inner;
             if let Some(edit) = picker {
                 if edit.events.is_empty() && stored.is_none() && first.is_some() {
