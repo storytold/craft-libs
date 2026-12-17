@@ -57,7 +57,7 @@ fn references_reuse_and_new_records() {
     assert!(normals(&QUAD, &tris, &bits, &angles, false).is_none());
 }
 
-/// The reference width at every measured stored count.
+/// The reference width at every stored count measured, all on one producer's files.
 #[test]
 fn reference_width_matches_the_measured_counts() {
     let measured = [(1, 1), (2, 1), (3, 2), (4, 3), (5, 3), (6, 4), (8, 4), (12, 5), (14, 5)];

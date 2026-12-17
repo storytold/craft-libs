@@ -28,7 +28,8 @@ pub(in crate::tess) struct NormalArrays<'a> {
 }
 
 /// Width in bits of a normal reference on a vertex that already stores `n` normals: one more
-/// than the bit length of `n - 2`, and 1 for `n <= 2`.
+/// than the bit length of `n - 2`, and 1 for `n <= 2`. The WD gives no width; this one was
+/// measured on one producer's files, as the width that consumes every bit exactly.
 fn reference_bits(n: usize) -> u32 {
     1 + (usize::BITS - n.saturating_sub(2).leading_zeros())
 }

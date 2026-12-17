@@ -348,12 +348,14 @@ impl Ctx<'_, '_> {
     }
 
     /// `TESS_3D_Compressed` (173) after its type code [WD 7.8.9.7]: rebuilt into a mesh when
-    /// its arrays fit, else read past to its end. prc-rs: the field order and version gates
-    /// follow its schema.
+    /// its arrays fit, else read past to its end. The field order is the WD's table [WD
+    /// 7.8.9.7]; prc-rs: the version gates for `origin`, `has_loops` and
+    /// `must_recalculate_normals`, which the WD, documenting 8137 only, does not give.
     ///
-    /// Sizes the WD leaves unstated: the face count is the largest face index + 1,
-    /// `normal_is_reversed` is one bit per triangle, and the point-reference array's
-    /// compressed flag is implicit (more than three references).
+    /// Sizes the WD leaves unstated, measured as the ones that leave every later array
+    /// aligned: the face count is the largest face index + 1, `normal_is_reversed` is one bit
+    /// per triangle (prc-rs reads the same), and the point-reference array's compressed flag
+    /// is implicit (more than three references).
     fn tess_3d_compressed(&mut self) -> Result<Tessellation, PrcError> {
         let r = &mut self.r;
         r.bit()?; // is_calculated
