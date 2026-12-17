@@ -1,7 +1,7 @@
 //! The progressive writer: [`Mp4Writer`], with optional faststart.
 
 use super::SubtitleOptions;
-use super::boxes::{movie_duration, presentation_duration, write_ftyp, write_mvhd, write_trak, write_udta};
+use super::boxes::{movie_duration, write_ftyp, write_mvhd, write_trak, write_udta};
 use super::{
     BoxBuf, Brand, Chapter, CodecConfig, Edit, Error, Handler, Read, Result, SampleEntry, Seek, SeekFrom, Tables, TimecodeConfig, TrackConfig,
     WTrack, Write, WriteSample, WriterOptions, handler_of, normalize_chapters, pcm_chunk_frames, rescale, same_codec, subtitle_sample_size,
@@ -12,14 +12,6 @@ use super::{
 /// have is an error here, not an overflow.
 fn advance(pos: u64, bytes: usize) -> Result<u64> {
     pos.checked_add(bytes as u64).ok_or_else(|| Error::Mux("the file would end past the last position".into()))
-}
-
-/// The movie duration the chapter track spans: the longest presented duration among the enabled
-/// tracks. A disabled track is in the movie but ignored by default, so it must not stretch a
-/// chapter interval past the 32-bit sample duration. With no enabled track the full movie
-/// duration is used, so chapters are not dropped.
-fn chapter_duration(tracks: &[WTrack], movie_ts: u32) -> u64 {
-    tracks.iter().filter(|t| t.enabled).map(|t| presentation_duration(t, movie_ts)).max().unwrap_or_else(|| movie_duration(tracks, movie_ts))
 }
 
 /// Progressive MP4/MOV writer: `ftyp`, then one `mdat` streamed to `W`, then `moov` at [`finish`](Self::finish)
@@ -349,7 +341,11 @@ impl<W: Write + Seek> Mp4Writer<W> {
     /// track. A first chapter after the start is placed with an empty edit.
     fn write_chapter_track(&mut self) -> Result<()> {
         let ts = self.opts.movie_timescale.max(1);
-        let duration = chapter_duration(&self.tracks, ts);
+        // The movie duration, disabled tracks included: a track that is in the movie (and
+        // selectable) still spans it, so a chapter inside that span is kept, as the README
+        // documents. An interval too long for the 32-bit sample duration is refused below,
+        // before anything is written, rather than silently dropping the marker.
+        let duration = movie_duration(&self.tracks, ts);
         self.chapters = normalize_chapters(&self.opts.chapters, Some(duration));
         let Some(first) = self.chapters.first().map(|c| c.start) else { return Ok(()) };
         let Some(host) = self.tracks.iter().position(|t| matches!(t.handler, Handler::Video | Handler::Audio)) else {

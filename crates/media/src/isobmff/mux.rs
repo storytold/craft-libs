@@ -742,22 +742,21 @@ mod tests {
     /// ignored by default and does not extend the chapter duration at all.
     #[test]
     fn an_overlong_chapter_interval_after_a_long_subtitle_writes_no_chapter_bytes() {
-        // Two movie seconds of video, chapters one second apart: both fit.
-        let chapters = vec![ch(0, "One"), ch(1000, "Two")];
-        let movie = |chapters: Vec<Chapter>, subtitle: Option<(u32, bool)>, fast: bool| {
+        // Five movie seconds of video; the second chapter sits at eight seconds.
+        let chapters = vec![ch(0, "One"), ch(8000, "Two")];
+        let movie = |chapters: Vec<Chapter>, video_secs: u32, subtitle: Option<(u32, bool)>, fast: bool| {
             let sink = SharedSink::new();
             let bytes = sink.0.clone();
             let mut opts = WriterOptions::new(Brand::Mp4);
             opts.chapters = chapters;
             let mut w = Mp4Writer::new(sink, opts).unwrap();
             let v = w.add_track(TrackConfig::new(avc_entry(), 1000)).unwrap();
-            for _ in 0..2 {
+            for _ in 0..video_secs {
                 w.write_sample(v, WriteSample { data: &[1, 2, 3], duration: 1000, composition_offset: 0, is_sync: true }).unwrap();
             }
             let mut cue = None;
             if let Some((duration, enabled)) = subtitle {
-                // A one tick per second subtitle track: its duration is far past the movie's, so
-                // the last chapter's interval exceeds 2^32 movie ticks unless it is ignored.
+                // A one tick per second subtitle track.
                 let data = cue_bytes("Caption");
                 let opts = SubtitleOptions { enabled, ..SubtitleOptions::new(1) };
                 w.add_subtitle_track(tx3g_entry(&craft_captions::mov_text::Tx3gConfig::default()), vec![(0, duration, data.clone())], opts).unwrap();
@@ -769,31 +768,35 @@ mod tests {
         };
 
         for fast in [false, true] {
-            // The same chapters finish without a subtitle.
-            let (finished, _, _, _) = movie(chapters.clone(), None, fast);
-            assert!(finished.is_ok(), "faststart {fast}");
+            // The chapters fit a five-second movie on their own.
+            assert!(movie(chapters.clone(), 5, None, fast).0.is_ok(), "faststart {fast}");
 
-            // A disabled subtitle is not presented, so it does not extend the chapter duration.
-            let (finished, bytes, _, _) = movie(chapters.clone(), Some((u32::MAX, false)), fast);
-            assert!(finished.is_ok(), "faststart {fast}: a disabled subtitle must not stretch chapters");
+            // A disabled ten-second subtitle is still in the movie and selectable, so the
+            // movie spans ten seconds and the chapter at eight seconds stays; a cutoff at the
+            // enabled tracks' five seconds would silently drop it.
+            let (finished, bytes, _, _) = movie(chapters.clone(), 5, Some((10, false)), fast);
+            assert!(finished.is_ok(), "faststart {fast}: {finished:?}");
             let out = bytes.borrow();
             let f = crate::isobmff::open(out.as_slice()).unwrap();
-            assert_eq!(f.read_chapters(out.as_slice()).unwrap(), chapters, "faststart {fast}");
+            let read = f.read_chapters(out.as_slice()).unwrap();
+            assert!(read.iter().any(|c| c.start == 8000), "faststart {fast}: a marker inside the movie survives: {read:?}");
             drop(out);
 
-            // A presented long subtitle extends the movie past the 32-bit chapter interval: the
-            // finish fails with a chapter error and adds only the subtitle sample.
-            let (finished, bytes, before, cue) = movie(chapters.clone(), Some((u32::MAX, true)), fast);
-            match finished {
-                Err(Error::Mux(msg)) => assert!(msg.contains("chapter"), "faststart {fast}: {msg}"),
-                other => panic!("faststart {fast}: expected a chapter error, got {other:?}"),
+            // A hostile subtitle past the 32-bit sample duration: a chapter error before any
+            // chapter bytes, whether the track is presented or not.
+            for enabled in [false, true] {
+                let (finished, bytes, before, cue) = movie(chapters.clone(), 5, Some((u32::MAX, enabled)), fast);
+                match finished {
+                    Err(Error::Mux(msg)) => assert!(msg.contains("chapter"), "faststart {fast}: {msg}"),
+                    other => panic!("faststart {fast}: expected a chapter error, got {other:?}"),
+                }
+                let out = bytes.borrow();
+                assert_eq!(
+                    out.len() - before,
+                    cue.expect("the subtitle was added").len(),
+                    "faststart {fast} enabled {enabled}: only the subtitle sample was written before the chapter validation failed"
+                );
             }
-            let out = bytes.borrow();
-            assert_eq!(
-                out.len() - before,
-                cue.expect("the subtitle was added").len(),
-                "faststart {fast}: only the subtitle sample was written before the chapter validation failed"
-            );
         }
     }
 
