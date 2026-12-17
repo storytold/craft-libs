@@ -396,6 +396,7 @@ fn blank_core<'a>(
         command,
         state: StateSet::default(),
         stated: false,
+        on_look: false,
         parted: false,
         ink,
         intents: keys::Intents::default(),
@@ -680,6 +681,7 @@ pub(super) fn paint_ui<'a>(ui: &'a mut Ui, env: &'a Env, core: &'a CxCore<'_>, s
         text: if core.results.is_empty() { None } else { style.texts().first().map(|text| &text.color) },
         muted: if core.results.is_empty() { None } else { style.texts().get(1).map(|text| &text.color) },
         flags: core.state.flags & HOST_FLAGS,
+        on_look: core.on_look,
         enabled: core.resolved.enabled,
         read_only: core.resolved.read_only,
         size: core.resolved.size,
@@ -1281,7 +1283,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
         .decls
         .iter()
         .filter_map(|(decl, extras)| {
-            extras.toggles.map(|toggle| super::cx::Toggle { part: PartRef { key: decl.key, index: decl.index }, decl: toggle, open: false })
+            extras.toggles.map(|toggle| super::cx::Toggle { part: PartRef { key: decl.key, index: decl.index }, decl: toggle, button_keys: extras.button_keys, open: false })
         })
         .collect();
     core.own_reset_parts = declared_with(&parts, |extras| extras.own_reset);
@@ -2326,6 +2328,8 @@ pub(crate) struct FaceSource<'a> {
     pub muted: Option<&'a crate::style::Stateful<crate::style::StyleColor>>,
     /// The flags the host owns for its faces: whether its value is invalid or warns.
     pub flags: crate::style::Flags,
+    /// The host asked for the `on` look of its style: its faces take it.
+    pub on_look: bool,
     /// Whether the host is enabled: a face of a disabled host paints with the Disabled state.
     pub enabled: bool,
     /// The host is faded (`DisabledLook::Faded`): its faces paint their enabled look inside its fade.

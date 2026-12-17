@@ -99,7 +99,7 @@ pub(crate) fn drive_toggles(core: &mut CxCore<'_>, overlays: bool, name: &str) {
         };
         let clicked = |request: &craft_behavior::AccessRequest| request.target == Some(part) && request.action == craft_behavior::AccessAction::Click;
         let by_access = core.intents.take_access_where(clicked).is_some();
-        let toggled = by_pointer || by_access || key_activated(core, active, part);
+        let toggled = by_pointer || by_access || key_activated(core, active, part, toggle.button_keys);
         if toggled {
             popup.registered(core);
             if !popup.is_open_in(core) {
@@ -160,9 +160,10 @@ pub(crate) fn drive_toggles(core: &mut CxCore<'_>, overlays: bool, name: &str) {
 }
 
 /// Whether a key (Enter or Space) activated `part`, the focused part of the component.
-fn key_activated(core: &CxCore<'_>, active: Option<PartRef>, part: PartRef) -> bool {
+fn key_activated(core: &CxCore<'_>, active: Option<PartRef>, part: PartRef, button_keys: bool) -> bool {
     active == Some(part)
-        && (core.activation.is_some_and(|activation| activation.by_key) || core.selection_activation.is_some_and(|activation| activation.by_key))
+        && (core.activation.is_some_and(|activation| activation.by_key)
+            || (button_keys && core.selection_activation.is_some_and(|activation| activation.by_key)))
 }
 
 /// Whether `part` is one of the `toggles` parts `toggles` lists with a sub-node in `nodes`: the sub-node reports the

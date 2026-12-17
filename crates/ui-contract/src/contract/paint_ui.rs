@@ -44,6 +44,8 @@ pub struct PaintUi<'a> {
     pub(crate) muted: Option<&'a Stateful<StyleColor>>,
     /// The composite's validity flags, which its faces carry.
     pub(crate) flags: Flags,
+    /// The component asked for the `on` look of its style ([`Cx::show_on_look`](super::Cx::show_on_look)): its faces take it too.
+    pub(crate) on_look: bool,
     /// The composite's resolved enabled state and size, which the children it builds inherit.
     pub(crate) enabled: bool,
     /// The component's resolved read-only state.
@@ -447,6 +449,7 @@ impl PaintUi<'_> {
             ink,
             muted: self.muted,
             flags: self.flags,
+            on_look: self.on_look,
             enabled: self.enabled,
             faded: self.fade.is_some(),
             reported: reported && self.node,

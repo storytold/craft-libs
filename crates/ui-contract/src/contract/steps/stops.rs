@@ -125,9 +125,8 @@ pub(crate) fn register_stops(input: &StopsIn<'_>) -> Vec<Stop> {
             // Inherited roles take Delete from their component unless DeleteRouting requires a part declaration.
             let role = extras.key_role.unwrap_or(input.role.deletes(!declared && input.role.deletes));
             let role = role.deletes(extras.deletes || role.deletes).nudge(extras.nudges || role.nudge);
-            // A focusable popup toggle acts as a button even inside a text component.
             let mut stop = own().part(PartRef { key: decl.key, index: decl.index }).role(role);
-            if input.text && extras.toggles.is_some() {
+            if extras.button_keys {
                 stop.keys = focus::KeyUse::of(craft_behavior::Input::Pointer);
                 stop.text = false;
                 stop.press_only = false;
