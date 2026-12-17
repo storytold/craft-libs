@@ -3121,3 +3121,35 @@ fn a_length_range_rows_arrow_step_offsets_keep_stored_decimals() {
         assert!((wheeled - typed - 72.0).abs() < 1e-9, "one wheel notch adds 72 points: {wheeled}");
     }
 }
+
+// A rejected number restores the configured default and leaves the form open for both ways of confirming.
+#[trial]
+fn invalid_number_restores_on_enter_or_ok_without_filing() {
+    fn grid(fields: &mut DialogFields) -> ParamDialog<'_> {
+        ParamDialog::new(
+            "grid",
+            "Export",
+            vec![Param::new("size", "Grid Size", ParamKind::number(Some(7.0), Some(256.0), 32.0, 1.0, 2)).alert_decimals(0).restore_invalid_number()],
+        )
+        .values(Bind::bound(fields))
+    }
+    for pointer in [false, true] {
+        let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+        let mut fixture = host_fixture(&host, &twice);
+        host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "grid", DialogFields::new(), grid));
+        fixture.idle(6);
+        let field = fixture.by_label("Grid Size").expect("grid field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("abc");
+        if pointer {
+            let ok = fixture.by_label("OK").expect("OK");
+            fixture.click(&ok).settle();
+        } else {
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+        }
+        assert!(host.borrow_mut().take_keyed::<HostedParamDialog>().is_none(), "invalid input does not file");
+        assert_eq!(on_dialog(&host, |dialog| dialog.fields().number("size")).flatten(), Some(32.0));
+        assert_eq!(on_dialog(&host, |dialog| dialog.take_range_alert().is_some()), Some(true));
+        assert_eq!(on_dialog(&host, |dialog| dialog.take_range_alert().is_some()), Some(false));
+    }
+}

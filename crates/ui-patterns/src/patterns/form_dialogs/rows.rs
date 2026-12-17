@@ -85,6 +85,8 @@ pub struct ParamRowsOutput {
     pub listing: Option<ListingRequest>,
     /// A typed value a row clamped to its range, in the pass it committed: the host shows the range alert.
     pub out_of_range: Option<RangeAlert>,
+    /// A rejected number restored to its row default in this pass.
+    pub restored_number: bool,
     /// The pass's edits of the whole values, lifted from the rows' controls: a gesture as begin, update, commit or
     /// cancel with the control's gesture id, a one-step change as a set; empty when nothing changed.
     pub events: EditEvents<DialogFields>,
@@ -116,6 +118,7 @@ impl ParamRowsOutput {
             eyedropper,
             listing,
             out_of_range,
+            restored_number,
             events,
             unparsed,
             help_link,
@@ -132,6 +135,9 @@ impl ParamRowsOutput {
         self.path = path.or(self.path);
         self.eyedropper = eyedropper.or(self.eyedropper);
         self.listing = listing.or(self.listing);
+        if out_of_range.is_some() {
+            self.restored_number = restored_number;
+        }
         self.out_of_range = out_of_range.or(self.out_of_range);
         self.events.extend(events);
         self.unparsed |= unparsed;
@@ -443,6 +449,7 @@ impl<'a> ParamRows<'a> {
             eyedropper,
             listing,
             out_of_range,
+            restored_number: pass.restored_number,
             events: pass.events,
             unparsed: pass.unparsed,
             help_link,
@@ -492,6 +499,7 @@ struct Pass<'p> {
     listing: Option<ListingRequest>,
     /// The range alert of the number row that clamped a typed value; one a pass is the most a user can cause.
     out_of_range: Option<RangeAlert>,
+    restored_number: bool,
     /// The id a custom row's button asked the host to act on.
     action: Option<String>,
     /// An eyedropper row is armed.
@@ -732,6 +740,7 @@ impl<'p> Pass<'p> {
             eyedropper: None,
             listing: None,
             out_of_range: None,
+            restored_number: false,
             action: None,
             sampling: false,
             patterns,
@@ -779,6 +788,7 @@ impl<'p> Pass<'p> {
         self.eyedropper = None;
         self.listing = None;
         self.out_of_range = None;
+        self.restored_number = false;
         self.action = None;
         self.sampling = false;
         self.shown_rows = 0;
@@ -1175,6 +1185,7 @@ impl<'p> Pass<'p> {
     fn alert(&mut self, alert: Option<RangeAlert>) {
         if alert.is_some() {
             self.out_of_range = alert;
+            self.restored_number = false;
         }
     }
 
@@ -1392,6 +1403,18 @@ impl<'p> Pass<'p> {
             if option.refuses_typed_decimal() {
                 field = field.refuse_typed_decimal(true);
             }
+            // Only bounded number rows with a default can restore a meaningful value.
+            let restore = option
+                .restore_invalid_number()
+                .then(|| {
+                    let bounds = range.clone()?;
+                    let default = default.flatten()?;
+                    Some((bounds, default))
+                })
+                .flatten();
+            if restore.is_some() {
+                field = field.cancel_rejected_submit();
+            }
             let shown = number_after_undo(ui, field).show(ui);
             let alert = shown.out_of_range.map(|mut alert| {
                 if let Some(places) = option.alert_decimals() {
@@ -1399,14 +1422,22 @@ impl<'p> Pass<'p> {
                 }
                 alert
             });
-            self.alert(alert);
+            if let Some((bounds, default)) = restore.filter(|_| shown.edit.rejected) {
+                let mut alert = RangeAlert::new(default, default, bounds);
+                if let Some(places) = option.alert_decimals() {
+                    alert.decimals = places..=places;
+                }
+                self.alert(Some(alert));
+                self.restored_number = true;
+                self.work.set(line.key, FieldValue::Number(default));
+            } else {
+                self.alert(alert);
+                if let Some(v) = (if option.clamp_display() { shown.edit.events.landed() } else { shown.edit.value() }).copied().flatten() {
+                    self.work.set(line.key, FieldValue::Number(v));
+                }
+            }
             self.unparsed |= shown.edit.unparsed;
             self.note(&shown.edit.events, |v| v.map(FieldValue::Number));
-            // A display-clamped field can restore a stored value outside the shown range on cancel.
-            let value = if option.clamp_display() { shown.edit.events.landed() } else { shown.edit.value() };
-            if let Some(v) = value.copied().flatten() {
-                self.work.set(line.key, FieldValue::Number(v));
-            }
         });
     }
 

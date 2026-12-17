@@ -60,6 +60,7 @@ craft_ui::words! {
     pub struct ParamDialogWords {
         reset: "paramDialog.reset" = "Reset";
         presets: "paramDialog.presets" = "Preset";
+        invalid_number_default: template "paramDialog.invalidNumberDefault" = "Invalid numeric entry. A number between {low} and {high} is required. Default value restored.";
     }
 }
 
@@ -1671,7 +1672,7 @@ pub struct HostedParamDialog {
     requests: HostRequests,
     /// The last range alert a row raised, with its title and the env the dialog showed in (which words it), until the
     /// host takes it.
-    range_alert: Option<(Label, RangeAlert, Env)>,
+    range_alert: Option<(Label, RangeAlert, Env, bool)>,
     /// The values the dialog opened with, passed to the form as the values Reset restores.
     opening: DialogFields,
     /// Whether the dialog has the Preview check box ([`ParamDialog::previews`] of `build`).
@@ -2216,8 +2217,16 @@ impl HostedParamDialog {
     /// The range alert of a value typed past a row's range and clamped, worded and titled
     /// ([`ParamDialog::alert_title`]), once: the host opens it.
     pub fn take_range_alert(&mut self) -> Option<Alert<'static>> {
-        let (title, alert, env) = self.range_alert.take()?;
-        Some(Alert::range(title, &alert, &env))
+        let (title, alert, env, restored) = self.range_alert.take()?;
+        Some(if restored {
+            let words = env.words::<ParamDialogWords>();
+            let units = env.units();
+            let low = units.number(*alert.range.start(), alert.decimals.clone());
+            let high = units.number(*alert.range.end(), alert.decimals.clone());
+            Alert::new(title, words.invalid_number_default.fill(&[("low", low.as_str()), ("high", high.as_str())]))
+        } else {
+            Alert::range(title, &alert, &env)
+        })
     }
 
     /// Answers the listing request `key` with the `files` of its folder.
@@ -2478,7 +2487,7 @@ impl StackDialog for HostedParamDialog {
         if let Some(mut rows) = shown.rows {
             self.requests.absorb(&mut rows);
             if let Some(alert) = rows.out_of_range {
-                self.range_alert = Some((alert_title, alert, Env::of(ui)));
+                self.range_alert = Some((alert_title, alert, Env::of(ui), rows.restored_number));
             }
         }
         if let Some(point) = shown.preview_click {
