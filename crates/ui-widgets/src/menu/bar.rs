@@ -282,7 +282,7 @@ impl<'a> MenuHelp<'a> {
 pub struct MenuBarOutput {
     /// The bar's response.
     pub response: Response,
-    /// A menu of the bar is open.
+    /// A menu of the bar is open once the pass ends: a close the overlay queued (a press outside, a pick) counts.
     pub open: bool,
     /// The titles alone (with "…" when it shows), from the first title's reading start to the last title's end.
     pub titles: Rect,
@@ -841,8 +841,10 @@ impl Component for MenuBar<'_> {
         }
     }
 
-    fn finish(self, cx: Cx<'_, Self>) -> MenuBarOutput {
+    fn finish(self, mut cx: Cx<'_, Self>) -> MenuBarOutput {
         let found = declared(&cx);
+        // The overlay may have closed the menu since `update` (a press outside it, a pick): the state it leaves.
+        let open = Self::opened(&mut cx, &Self::slots(found), found).is_some();
         let texts = self.texts(&cx.env);
         // A title in the overflow menu has no part rect, so it records nothing.
         for (at, title) in self.titles.iter().enumerate().take(found.shown) {
@@ -855,13 +857,6 @@ impl Component for MenuBar<'_> {
         let rects = Self::slots(found).into_iter().filter_map(|slot| cx.part_if_declared(Self::slot_part(slot)).map(|result| result.rect));
         let start = if cx.flow.is_rtl() { cx.rect.right_top() } else { cx.rect.left_top() };
         let titles = rects.reduce(Rect::union).unwrap_or_else(|| Rect::from_min_size(start, Vec2::ZERO));
-        MenuBarOutput {
-            response: cx.response.clone(),
-            open: self.open,
-            titles,
-            natural: self.natural,
-            opened: self.opened,
-            command_opened: self.command_opened,
-        }
+        MenuBarOutput { response: cx.response.clone(), open, titles, natural: self.natural, opened: self.opened, command_opened: self.command_opened }
     }
 }

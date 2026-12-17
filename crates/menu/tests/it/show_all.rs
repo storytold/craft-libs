@@ -208,4 +208,43 @@ fn a_menu_reopened_after_a_pick_stays_open() {
     open.set(Some(1));
     fixture.settle();
     assert!(fixture.by_label("Copy").is_some(), "Edit opens again after the pick");
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    assert!(fixture.by_label("Copy").is_none(), "Escape closes it");
+}
+
+#[trial]
+fn a_submenu_keeps_its_row_last() {
+    let mut row = Item::new("showAll:Edit>Theme", "Show All Menu Items");
+    row.role = Some(ItemRole::ShowAllMenuItems);
+    let bar = MenuBar::new(vec![Menu::new(
+        "Edit",
+        vec![
+            Item::new("edit.copy", "Copy").into(),
+            Node::submenu(
+                "Theme",
+                vec![Item::new("theme.dark", "Dark").into(), Node::Separator, row.into(), Item::new("theme.next", "Next Theme").into()],
+            ),
+        ],
+    )]);
+    let laid = desktop_layout(&bar, Target::Windows, &LayoutOptions::new("App")).bar;
+    let theme = ids(submenu(menu(&laid, "Edit"), "Theme"));
+    assert_eq!(theme[theme.len() - 2..], ["---".to_owned(), "showAll:Edit>Theme".to_owned()], "{theme:?}");
+}
+
+#[trial]
+fn the_pass_of_a_pick_reports_the_menu_closed() {
+    let bar = two_menus();
+    let seen = Rc::new(Cell::new(false));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| out.set(MenuBarUi::new(&bar).show(ui).open));
+    fixture.os(Os::Linux).settle();
+    let edit = fixture.by_label("Edit").expect("Edit title");
+    fixture.click(&edit).settle();
+    assert!(seen.get(), "Edit is open");
+    let copy = fixture.by_label("Copy").expect("Copy").center();
+    let button = |pressed| egui::Event::PointerButton { pos: copy, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    fixture.frame(vec![egui::Event::PointerMoved(copy)]);
+    fixture.frame(vec![button(true)]);
+    fixture.frame(vec![button(false)]);
+    assert!(!seen.get(), "the pass that runs Copy reports Edit closed");
 }
