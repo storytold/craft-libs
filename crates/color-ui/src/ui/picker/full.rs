@@ -217,15 +217,21 @@ impl<'a> Body<'a> {
                         alert.unit_kind = None;
                         got.held = Some(HeldInput::Number(alert));
                     }
-                    got.adopt(edit, pass.shown, |v, mine| {
-                        if let Some(v) = v {
-                            *mine = if lab_as_shown {
-                                mine.with_channel_as_shown(model, i, *v, &pass.rules)
-                            } else {
-                                mine.with_channel(model, i, *v, &pass.rules)
-                            };
-                        }
-                    });
+                    got.adopt_channel(
+                        edit,
+                        pass.shown,
+                        model.id() == "cmyk",
+                        |value| value.is_some(),
+                        |v, mine| {
+                            if let Some(v) = v {
+                                *mine = if lab_as_shown {
+                                    mine.with_channel_as_shown(model, i, *v, &pass.rules)
+                                } else {
+                                    mine.with_channel(model, i, *v, &pass.rules)
+                                };
+                            }
+                        },
+                    );
                 }
             });
         }

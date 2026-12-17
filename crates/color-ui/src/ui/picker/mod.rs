@@ -3,6 +3,8 @@
 //! `RadioGroup` and the channel rows share one label column.
 
 pub(crate) mod channel;
+#[cfg(all(test, feature = "screen-testing"))]
+pub(crate) mod cmyk_profile_tests;
 mod compact;
 mod full;
 #[cfg(all(test, feature = "screen-testing"))]
@@ -144,6 +146,9 @@ pub struct ColorPickerOutput {
     pub held: Option<HeldInput>,
     /// The compare block's current half was activated this pass.
     pub restored: bool,
+    /// A CMYK channel field produced a value edit this pass. This records field provenance even when a later
+    /// constraint (such as Only Web Colors) changes the resulting colour model.
+    pub cmyk_field_edited: bool,
 }
 
 impl Outcome for ColorPickerOutput {
@@ -240,6 +245,7 @@ struct Collected {
     /// Colours the compare swatch and the warning chips set.
     clicks: Vec<PickedColor>,
     restored: bool,
+    cmyk_field_edited: bool,
     screen_pick: Option<ScreenPickGesture>,
     model_pick: Option<&'static str>,
     /// The mode the "Field shows" group picked.
@@ -255,6 +261,30 @@ struct Collected {
 }
 
 impl Collected {
+    /// Whether an edit event carries an actual value rather than an absent optional field value.
+    fn channel_event_has_value<V>(event: &EditEvent<V>, has_value: &impl Fn(&V) -> bool) -> bool {
+        match event {
+            EditEvent::Update { value, .. } => has_value(value),
+            EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => has_value(after),
+            _ => false,
+        }
+    }
+
+    /// Adopts a model-channel edit and records CMYK provenance through the same path in both layouts.
+    fn adopt_channel<V: Value>(
+        &mut self,
+        edit: EditResponse<V>,
+        shown: PickedColor,
+        is_cmyk: bool,
+        has_value: impl Fn(&V) -> bool,
+        map: impl Fn(&V, &mut PickedColor),
+    ) {
+        if is_cmyk && edit.events.iter().any(|event| Self::channel_event_has_value(event, &has_value)) {
+            self.cmyk_field_edited = true;
+        }
+        self.adopt(edit, shown, map);
+    }
+
     /// Adopts `edit` of a child as an edit of the picker's colour: `map` applies the child's value to a copy of `shown`,
     /// the colour the pass showed.
     fn adopt<V: Value>(&mut self, edit: EditResponse<V>, shown: PickedColor, map: impl Fn(&V, &mut PickedColor)) {
@@ -615,8 +645,8 @@ impl<'a> ColorPicker<'a> {
             stack = stack.automation_key(key);
         }
         let shown = stack.show(ui, |ui, body| run.show(ui, body));
-        let (events, screen_pick, choose, held, restored) = shown.inner.unwrap_or_default();
-        ColorPickerOutput { response: shown.output, events, screen_pick, choose, held, restored }
+        let (events, screen_pick, choose, held, restored, cmyk_field_edited) = shown.inner.unwrap_or_default();
+        ColorPickerOutput { response: shown.output, events, screen_pick, choose, held, restored, cmyk_field_edited }
     }
 }
 
@@ -677,7 +707,11 @@ impl<'a> Run<'_, 'a> {
         }
     }
 
-    fn show(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>) -> (EditEvents<PickedColor>, Option<ScreenPickGesture>, bool, Option<HeldInput>, bool) {
+    fn show(
+        &mut self,
+        ui: &mut Ui,
+        body: &mut BodyCx<'_>,
+    ) -> (EditEvents<PickedColor>, Option<ScreenPickGesture>, bool, Option<HeldInput>, bool, bool) {
         let memo = body.memory::<Memo>().clone();
         let held_mode = self.mode.as_ref().and_then(|held| held.read(&mut *body)).and_then(|held| held.same().copied());
         let mut mode = held_mode.unwrap_or(memo.mode);
@@ -807,7 +841,7 @@ impl<'a> Run<'_, 'a> {
                 None => body.memory::<Memo>().model = Some(next),
             }
         }
-        (std::mem::take(&mut self.events), got.screen_pick, got.choose, got.held, got.restored)
+        (std::mem::take(&mut self.events), got.screen_pick, got.choose, got.held, got.restored, got.cmyk_field_edited)
     }
 
     /// Lands `event`, an edit of the colour: a gesture's end takes the colour it began from, the binding takes the
@@ -921,5 +955,13 @@ pub(crate) mod tests {
         assert!(!same_color(&exact, original, original, Some(false)));
         assert!(!same_color(&ordinary, original, original, Some(false)));
         assert!(!same_color(&ordinary, original, Srgba { r: f32::NAN, ..original }, Some(true)));
+    }
+
+    #[trial]
+    fn optional_cmyk_channel_absence_is_not_numeric_edit_intent() {
+        let empty: EditEvents<Option<f64>> = EditEvents::from(EditEvent::set(Mixed::Same(None), None, Arc::from("Cyan"), None));
+        let edited: EditEvents<Option<f64>> = EditEvents::from(EditEvent::set(Mixed::Same(None), Some(30.0), Arc::from("Cyan"), None));
+        assert!(!empty.iter().any(|event| Collected::channel_event_has_value(event, &|value| value.is_some())));
+        assert!(edited.iter().any(|event| Collected::channel_event_has_value(event, &|value| value.is_some())));
     }
 }

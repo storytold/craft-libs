@@ -109,7 +109,13 @@ impl<'a> Body<'a> {
                         row = row.track(model.track(i, &values));
                     }
                     if let Some(edit) = row.show(ui) {
-                        got.adopt(edit, pass.shown, |v, mine| *mine = mine.with_channel(model, i, *v, &pass.rules));
+                        got.adopt_channel(
+                            edit,
+                            pass.shown,
+                            model.id() == "cmyk",
+                            |_| true,
+                            |v, mine| *mine = mine.with_channel(model, i, *v, &pass.rules),
+                        );
                     }
                 }
                 self.alpha_row(ui, pass, &words, got);
