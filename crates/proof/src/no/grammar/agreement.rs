@@ -83,7 +83,13 @@ pub(super) fn adjective_position(text: &str, ws: &[(usize, usize)], i: usize, d:
     if matches!(n, "og" | "eller") {
         return gap(i + 1) == Some(" ") && content(i + 2);
     }
-    gender(n, d).is_some() || indefinite_form(n, d).is_some() || unreadable_noun(n, d)
+    // A lowercase dictionary word that is no verb is a noun even when its gender is unreadable
+    // (`en kort film`: `film` has both `-en` and `-et`; Nynorsk `ei kort stund`).
+    let lower = n.to_lowercase();
+    gender(n, d).is_some()
+        || indefinite_form(n, d).is_some()
+        || unreadable_noun(n, d)
+        || (n == lower && d.check(n) && !FUNCTION_WORDS.contains(&n) && !is_finite_verb(n, d) && !is_present_verb(n, d))
 }
 
 /// A word `gender` can't read for its form, not a function word or a verb: a hyphenated word,

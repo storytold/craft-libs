@@ -1409,3 +1409,16 @@ fn a_past_tense_opening_a_clause_is_the_noun_without_a_dictionary_too() {
 fn quiet_nn_utifraa() -> bool {
     ["Dei kom utifrå.", "Ho var heilt utifrå."].iter().all(|t| marks(t, nn()).is_empty())
 }
+
+#[test]
+fn an_adjective_before_a_noun_with_two_definite_forms_keeps_its_article() {
+    // `film` has `-en` and `-et`, so its gender is unreadable; `kort` must not be read as the noun.
+    for text in ["Vi så en kort film.", "Vi hadde en kort samtale."] {
+        assert!(marks_with_dict(text, nb()).is_empty(), "{text}");
+    }
+}
+
+#[test]
+fn a_nynorsk_dei_bestemte_og_is_not_an_infinitive() {
+    quiet("Dei bestemte og viktige reglane gjeld.", nn());
+}

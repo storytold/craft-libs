@@ -298,11 +298,10 @@ fn aa_before_infinitive(text: &str, ws: &[(usize, usize)], v: Variety, lang: Pro
                 )
         });
         // `Bestemte og viktige regler`, `de bestemte og viktige reglene`: `bestemte` after a
-        // sentence start or an article is the adjective; only a pronoun makes it a verb.
+        // sentence start or an article is the adjective; only a pronoun makes it a verb (not `dei`, which is also the Nynorsk plural article).
         let bestemte_adjective = lower0 == "bestemte"
-            && !before.is_some_and(|b| {
-                matches!(b.to_lowercase().as_str(), "jeg" | "eg" | "du" | "han" | "hun" | "ho" | "vi" | "me" | "dere" | "dei" | "man")
-            });
+            && !before
+                .is_some_and(|b| matches!(b.to_lowercase().as_str(), "jeg" | "eg" | "du" | "han" | "hun" | "ho" | "vi" | "me" | "dere" | "man"));
         if bestemte_adjective {
             continue;
         }
