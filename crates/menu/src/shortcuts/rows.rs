@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use craft_i18n::Folder;
 use craft_keymap::chord::{Platform, Trigger};
 use craft_keymap::command::CommandRef;
-use craft_keymap::keymap::{Binding, CommandDef, CommandKind, ConflictKind, Keymap, MAX_BINDINGS, Overrides};
+use craft_keymap::keymap::{Binding, CommandDef, CommandKind, ConflictKind, Keymap, Overrides};
 
 use crate::shortcuts::words::{Say, around_chord};
 use crate::shortcuts::{Area, Layout, Options};
@@ -105,6 +105,11 @@ pub(crate) struct Row {
     pub chips: Vec<Chip>,
     /// The Hold column's bindings; empty while the keymap leaves holds out.
     pub hold_chips: Vec<Chip>,
+    /// The Mouse column's bindings ([`ClickCells::Column`](super::ClickCells::Column)); empty without the column, where
+    /// clicks are among `chips`.
+    pub click_chips: Vec<Chip>,
+    /// A pointer gesture ([`CommandKind::Gesture`]): only its Mouse cell records.
+    pub gesture: bool,
     /// Override texts that do not parse, as written.
     pub unparsed: Vec<String>,
     /// An overrides entry exists.
@@ -121,9 +126,10 @@ pub(crate) struct Row {
 }
 
 impl Row {
-    /// The command has [`MAX_BINDINGS`] bindings, holds counted: neither column takes another.
-    pub(crate) fn full(&self) -> bool {
-        self.chips.len() + self.hold_chips.len() >= MAX_BINDINGS
+    /// The command has `cap` bindings ([`Options::binding_cap`](super::Options::binding_cap)), holds and clicks
+    /// counted: no column takes another.
+    pub(crate) fn full(&self, cap: usize) -> bool {
+        self.chips.len() + self.hold_chips.len() + self.click_chips.len() >= cap
     }
 
     /// A line below the command's own row, showing one of its later shortcuts ([`Area::key_rows`]).
@@ -543,8 +549,11 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
             }
             Chip { binding: x.clone(), text: t, changed: !defaults.contains(x) }
         };
-        let chips = list.iter().filter(|x| !x.trigger.is_hold()).map(chip).collect();
+        let click_column = options.clicks == super::ClickCells::Column;
+        let chips = list.iter().filter(|x| !x.trigger.is_hold() && !(click_column && x.trigger.is_click())).map(chip).collect();
         let hold_chips = list.iter().filter(|x| x.trigger.is_hold()).map(chip).collect();
+        let click_chips = if click_column { list.iter().filter(|x| x.trigger.is_click()).map(chip).collect() } else { Vec::new() };
+        let gesture = b.kind.is_gesture();
         let cycles = match &b.kind {
             CommandKind::Tool { group } => list.iter().filter(|x| !x.trigger.is_hold()).any(|x| {
                 tool_keys.get(&(group.as_deref().filter(|_| !keymap.shares_tool_keys()), x.trigger.effective(platform))).is_some_and(|n| *n > 1)
@@ -560,6 +569,8 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
             prefix,
             chips,
             hold_chips,
+            click_chips,
+            gesture,
             unparsed,
             changed,
             cycles,

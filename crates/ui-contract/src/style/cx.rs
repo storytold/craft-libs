@@ -197,7 +197,7 @@ impl<'a> StyleCx<'a> {
 
     /// Supplies the inherited surface ink and includes it in the style cache key.
     pub fn surface_ink(self, ink: Ink) -> Self {
-        let key = self.key.folded(ink as u64);
+        let key = self.key.folded(ink.key());
         StyleCx { surface_ink: ink, key, ..self }
     }
 
@@ -328,6 +328,16 @@ impl<'a> StyleCx<'a> {
         self.color(craft_theme::ensure_contrast(start, fill, craft_theme::non_text_contrast_min(self.contrast())))
     }
 
+    /// The ink of a glyph or label in `hue` on the surface `on`, pushed to the contrast the text needs: the one path for
+    /// every hue consumer.
+    pub fn hue_ink(&self, hue: super::look::Hue, on: Rgba) -> StyleColor {
+        let color = match hue {
+            super::look::Hue::Data(color) => color,
+            super::look::Hue::Channel(channel) => DataColor::new(crate::style::rgba_color(channel.token(&self.tokens.color.data))),
+        };
+        self.ink_of(color, on)
+    }
+
     /// The ink of a glyph or label in the data colour `color` on the surface `on`, pushed to the contrast the text
     /// needs: the inverse of [`ink_on`](Self::ink_on).
     pub fn ink_of(&self, color: DataColor, on: Rgba) -> StyleColor {
@@ -427,6 +437,7 @@ impl<'a> StyleCx<'a> {
             Ink::OnDark => c.on_strong,
             Ink::Accent => self.tokens.color.accent.text,
             Ink::Muted => c.muted,
+            Ink::Tone(tone) => tone.ink(self.tokens),
         })
     }
 

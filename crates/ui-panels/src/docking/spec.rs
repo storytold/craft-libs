@@ -288,6 +288,10 @@ pub struct PanelSpec {
     /// The panel has a footer pinned under its body, which `DockPanels::footer` fills: it stays in view while the
     /// body scrolls.
     pub footer: bool,
+    /// The panel has a strip pinned above its body, which `DockPanels::strip` fills (a strip of jump tabs over the
+    /// body's sections): it stays in view while the body scrolls. The group then scrolls the body itself, so the body
+    /// shows no scrolling container of its own, and the strip reads the body's scroll from its context.
+    pub strip: bool,
     /// Centers the title and shows the panel menu at the reading start when
     /// [`DockConfig::titled_headers`](super::DockConfig::titled_headers) is enabled.
     pub menu_at_start: bool,
@@ -337,6 +341,7 @@ impl PanelSpec {
             grid: None,
             command: None,
             footer: false,
+            strip: false,
             menu_at_start: false,
             count: None,
             caption: None,
@@ -407,6 +412,13 @@ impl PanelSpec {
     #[must_use]
     pub fn footer(mut self) -> Self {
         self.footer = true;
+        self
+    }
+
+    /// The panel has a strip pinned above its body, which `DockPanels::strip` fills, and its group scrolls the body.
+    #[must_use]
+    pub fn strip(mut self) -> Self {
+        self.strip = true;
         self
     }
 

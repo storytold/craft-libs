@@ -1,4 +1,5 @@
 //! The Keyboard Shortcuts dialog, driven pass by pass through `craft_ui::testing::Fixture`.
+pub(crate) mod clicks;
 mod fixture;
 pub(crate) mod hold;
 pub(crate) mod hosted;

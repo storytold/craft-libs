@@ -396,6 +396,7 @@ fn blank_core<'a>(
         command,
         state: StateSet::default(),
         stated: false,
+        on_look: false,
         parted: false,
         ink,
         intents: keys::Intents::default(),
@@ -680,6 +681,7 @@ pub(super) fn paint_ui<'a>(ui: &'a mut Ui, env: &'a Env, core: &'a CxCore<'_>, s
         text: if core.results.is_empty() { None } else { style.texts().first().map(|text| &text.color) },
         muted: if core.results.is_empty() { None } else { style.texts().get(1).map(|text| &text.color) },
         flags: core.state.flags & HOST_FLAGS,
+        on_look: core.on_look,
         enabled: core.resolved.enabled,
         read_only: core.resolved.read_only,
         size: core.resolved.size,
@@ -872,11 +874,17 @@ fn activation_of(ctx: &Context, ui: &Ui, rect: Rect, resolved: &Resolved<'_>, ke
 }
 
 /// Step 8: the sense of a root, a member of an arena, or a component with nothing to sense.
-fn sense_root(ui: &Ui, member: Option<crate::runtime::env::ArenaId>, spec: RootSpec<'_>, owns_arena: bool) -> sensing::RootResult {
+fn sense_root(
+    ui: &Ui,
+    member: Option<crate::runtime::env::ArenaId>,
+    spec: RootSpec<'_>,
+    owns_arena: bool,
+    canvas_control: bool,
+) -> sensing::RootResult {
     match member {
         Some(arena) => {
             let RootSpec { id, rect, own_sense, own, enabled } = spec;
-            let sensed = sensing::sense_member(ui, arena, MemberSpec { id, rect, sense: own_sense, parts: own, enabled });
+            let sensed = sensing::sense_member(ui, arena, MemberSpec { id, rect, sense: own_sense, parts: own, enabled, canvas_control });
             sensing::RootResult {
                 response: sensed.response,
                 parts: sensed.parts,
@@ -1232,7 +1240,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
             sense: Sense::empty(),
         }
     } else {
-        sense_root(ui, member, RootSpec { id, rect: hit, own_sense: own, own: decls, enabled }, arena)
+        sense_root(ui, member, RootSpec { id, rect: hit, own_sense: own, own: decls, enabled }, arena, facts.canvas_control)
     };
     let sensing::RootResult { mut response, parts: results, press, activation, activated_member, sense: root_sense } = sensed;
     if label.is_some() {
@@ -2326,6 +2334,8 @@ pub(crate) struct FaceSource<'a> {
     pub muted: Option<&'a crate::style::Stateful<crate::style::StyleColor>>,
     /// The flags the host owns for its faces: whether its value is invalid or warns.
     pub flags: crate::style::Flags,
+    /// The host asked for the `on` look of its style: its faces take it.
+    pub on_look: bool,
     /// Whether the host is enabled: a face of a disabled host paints with the Disabled state.
     pub enabled: bool,
     /// The host is faded (`DisabledLook::Faded`): its faces paint their enabled look inside its fade.

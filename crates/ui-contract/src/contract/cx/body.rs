@@ -36,6 +36,9 @@ pub struct BodyCx<'a> {
     owner: Option<BodyOwner<'a>>,
     /// The base id `Remember` reads memory under, when it is not `id` (`read_memory_of`).
     memory_base: Option<Id>,
+    /// The container whose body this is: the owner of the scroll area its reads of the scroll position and the child
+    /// starts name. Not `env.lazy`, which names the enclosing area outside the body's own scroll region.
+    pub(crate) container: Id,
 }
 
 impl<'a> BodyCx<'a> {
@@ -49,6 +52,7 @@ impl<'a> BodyCx<'a> {
         open: &'a mut bool,
         gate: Option<&'a mut bool>,
         shared: Option<RegionShare<'a>>,
+        container: Id,
     ) -> Self {
         memory.claim(id);
         let (gate_mixed, field_message, owner) =
@@ -70,6 +74,7 @@ impl<'a> BodyCx<'a> {
             field_message,
             owner,
             memory_base: None,
+            container,
         }
     }
 
@@ -174,6 +179,14 @@ impl<'a> BodyCx<'a> {
         matches!(band.press.phase, craft_behavior::PressPhase::DragStart { .. } | craft_behavior::PressPhase::Drag { .. })
     }
 
+    /// Whether the container's own scroll area glides to a revealed `Lazy` child this pass (`Lazy::reveal`): from the
+    /// pass that takes the reveal, before the glide has its aim, until the offset reaches it. A wheel, drag or other move
+    /// of the area ends the glide in the pass that takes it. A strip that keeps a choice while the view rests reads it
+    /// to hold that choice while the view is still on its way. `false` for a container that does not scroll.
+    pub fn gliding(&self) -> bool {
+        crate::contract::body::scroll::gliding(self.memory.ctx(), self.container)
+    }
+
     /// Whether the body is open.
     pub fn is_open(&self) -> bool {
         *self.open
@@ -188,6 +201,12 @@ impl<'a> BodyCx<'a> {
     /// step 15 applies a change. Under a gate that is off the body is disabled.
     pub fn gate(&mut self) -> Option<&mut bool> {
         self.gate.as_deref_mut()
+    }
+
+    /// The open state and the gate's shown copy at once, for a title row that binds both ([`open`](Self::open),
+    /// [`gate`](Self::gate)).
+    pub fn open_and_gate(&mut self) -> (&mut bool, Option<&mut bool>) {
+        (&mut *self.open, self.gate.as_deref_mut())
     }
 
     /// Whether the gate's value is mixed: `gate` then reads off, and a title row's check box shows the mixed face.

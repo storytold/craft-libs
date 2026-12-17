@@ -70,7 +70,8 @@ craft_ui::words! {
         variable: "fontPicker.variable" = "Show variable fonts";
         classes: "fontPicker.classes" = "Filter by class";
         all_classes: "fontPicker.allClasses" = "All Classes";
-        clear_all: "fontPicker.clearAll" = "Clear All";
+        /// The filter row's button that turns every filter off.
+        clear: "fontPicker.clear" = "Clear";
         /// The active filters, in toolbar order, under the filter controls.
         filtering: template "fontPicker.filtering" = "Filtering {filters}";
         filtering_variable: "fontPicker.filteringVariable" = "Variable fonts";
@@ -581,7 +582,7 @@ pub struct FontFilters {
 }
 
 impl FontFilters {
-    /// Whether any filter narrows the list (Clear All is enabled).
+    /// Whether any filter narrows the list (Clear is enabled).
     pub fn any(&self) -> bool {
         self.class.is_some()
             || self.favorites
@@ -593,7 +594,7 @@ impl FontFilters {
             || self.properties.any()
     }
 
-    /// Clear All: every filter off.
+    /// Clear: every filter off.
     pub fn clear(&mut self) {
         *self = FontFilters::default();
     }
