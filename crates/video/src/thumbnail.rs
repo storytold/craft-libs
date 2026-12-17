@@ -186,9 +186,11 @@ fn sharpness(data: &[u8], w: usize, h: usize) -> (f64, f64) {
 }
 
 /// Frame indices for a teaser clip: frames from `[start, end)` subsampled to about `target_fps`
-/// for `duration_secs` seconds of output. The first frame of the range is always included; a
-/// zero/negative/non-finite rate or duration yields an empty plan, and planning stops rather
-/// than overflowing when the range runs to the top of the index space.
+/// for `duration_secs` seconds of output. The frame count is rounded up and is never zero for a
+/// positive duration, so the first frame of the range is always included even when the duration
+/// is shorter than one output frame; a zero/negative/non-finite rate or duration yields an empty
+/// plan, and planning stops rather than overflowing when the range runs to the top of the index
+/// space.
 pub fn teaser_indices(start: usize, end: usize, source_fps: f64, duration_secs: f64, target_fps: f64) -> Vec<usize> {
     // Non-finite rates/durations cannot form a plan: an infinite step would saturate the
     // offset to `usize::MAX` and overflow the range guard below.
@@ -197,7 +199,9 @@ pub fn teaser_indices(start: usize, end: usize, source_fps: f64, duration_secs: 
         return Vec::new();
     }
     let step = (source_fps / target_fps).max(1.0);
-    let count = (duration_secs * target_fps).ceil() as u64;
+    // At least one frame: the product can round to zero when both factors are tiny, and the
+    // duration is already known to be positive, so the documented first frame must survive.
+    let count = ((duration_secs * target_fps).ceil() as u64).max(1);
     let mut out = Vec::new();
     let mut k = 0u64;
     while k < count {
@@ -428,5 +432,14 @@ mod tests {
         assert!(teaser_indices(0, 100, f64::INFINITY, 3.0, 12.0).is_empty());
         assert!(teaser_indices(0, 100, 25.0, f64::INFINITY, 12.0).is_empty());
         assert!(teaser_indices(0, 100, 25.0, 3.0, f64::NAN).is_empty());
+    }
+
+    #[test]
+    fn teaser_keeps_the_first_frame_when_the_duration_is_under_one_frame() {
+        // 0.01 s at 12 fps is 0.12 frames: a count truncated from the product would plan
+        // nothing, but the documented guarantee is that the first frame is always included.
+        assert_eq!(teaser_indices(5, 100, 25.0, 0.01, 12.0), vec![5]);
+        // Even a product that underflows to zero still plans the first frame.
+        assert_eq!(teaser_indices(5, 100, 25.0, f64::MIN_POSITIVE, f64::MIN_POSITIVE), vec![5]);
     }
 }
