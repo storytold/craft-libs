@@ -15,8 +15,8 @@ The original shared reader itself had already landed separately in
 ## Wrapper provenance assessment
 
 Scope: the transport module, its tests and dependency wiring in #3246.
-Compared with the branch base, the only change to `src/lib.rs` registers
-`transport`. No tile decoder or framing test is part of this assessment.
+Compared with the branch base, `src/lib.rs` registers `transport` and documents
+its public entry points. No tile decoder or framing test is part of this assessment.
 
 | Component | Evidence and disposition |
 | --- | --- |
@@ -44,6 +44,57 @@ also identifies the decoder as original. The package, licence and publisher
 statement support submitting this exact version for acceptance. They do
 not independently establish everything the author consulted. No third-party
 decoder implementation was opened for this check.
+
+### Pinned decoder and native-link audit
+
+On 2026-12-17 UTC I checked the published manifest, archive metadata,
+licence, publisher documentation and Git tree identities. I did not open
+the decoder implementation or a reference implementation.
+
+- [The publisher's release history](https://github.com/jwmurray/crabz2/blob/4293f7c99750fba9b2306343e0548a08721d15f2/README.md#L44)
+  attributes the streaming decoder to an original implementation and
+  describes checking decoded bytes against bzip2. The same publisher
+  [explains the optional C binding](https://github.com/jwmurray/crabz2/pull/15)
+  as a comparison example and benchmark baseline, with no library use.
+  That statement describes the setup before the optional binding was
+  removed. The [base of that change](https://github.com/jwmurray/crabz2/tree/6fdefe6ff689c87a37407109399dd96e201ce61e)
+  is a direct child of the packaged revision. Both have the same
+  `Cargo.toml` blob (`5d445af0a2c7616b1e70bcb7c2f5fe7dc6d40649`).
+  Their source trees differ. This is first-party evidence about the
+  purpose of the binding, not an assertion of identical source.
+- In the verified 0.7.0 package, `LICENSE-MIT` has SHA-256
+  `dc54dadef169e9030224c8288c529bc36e5291e114e4a7827e95c7e1e03d1c12`.
+  The copyright holder and year match [NOTICE](../../NOTICE).
+  MIT is on the [dependency allowlist](https://github.com/storytold/craft-contrib/blob/main/standards/licences.md).
+  The manifest disables a build script, has no `links` key and declares
+  no build dependencies. The package contains no C files or prebuilt
+  objects or libraries with suffixes .o, .obj, .a, .lib, .dll or .so.
+- [craft-xcf](Cargo.toml) pins exactly 0.7.0 with defaults disabled and
+  only `std` requested. In the package, `std` enables no dependencies.
+  The optional bzip2 and rayon edges are inactive. Neither the comparison
+  feature `libbz2` nor the parallel, timing or unsafe fast paths are enabled.
+  The adapter calls the Rust block decoder. The package's own development
+  targets are outside this dependency graph.
+
+Reproduce the feature audit from the workspace root with the locked graph.
+
+```sh
+cargo tree --locked -p craft-xcf -e normal,build,features -i crabz2
+cargo tree --locked -p crabz2 -e normal,build,features
+cargo check --locked -p craft-xcf --message-format=json
+cargo check --locked -p craft-xcf --target wasm32-unknown-unknown --message-format=json
+```
+
+The inverse tree showed only the std feature from craft-xcf. The forward
+tree had no child. Both Cargo artifact streams reported one crabz2 library
+with only std and no crabz2 build script. No active native bzip2 link path
+was found. Recheck feature unification in any larger consumer graph.
+
+**Decision requested.** Review this exact std-only dependency under
+[clean-room sections 1.4 and 1.5](https://github.com/storytold/craft-contrib/blob/main/standards/clean-room.md#1-where-knowledge-comes-from).
+The publisher accounts and active graph support retaining the pin.
+Independent admission remains with the maintainer. The separate limitation
+on the historical adapter lineage below still applies.
 
 ### External wrapper check
 

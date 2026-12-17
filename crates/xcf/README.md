@@ -11,6 +11,10 @@ be opened by this reader.
 
 - `is_xcf`, `is_gzipped_xcf`, `gunzip`: recognise a file and inflate a compressed one.
 - `transport::probe` and `probe_prefix`: recognise XCF from a bounded prefix.
+  If a recognized wrapper fails during recognition, `probe` reports the error.
+  Without a hint, `probe_prefix` retains early errors alongside partial bytes
+  for callers that also recognize other formats. A valid unrelated payload
+  remains unclaimed unless the caller requests strict recognition.
   `Source::read` completes wrapper validation and returns the decoded XCF bytes.
 - `Xcf::parse`: the header, the image properties and every layer structure, as an `Image`:
   version, canvas, base type, `Precision`, `Compression`, colormap, resolution, guides, the ICC
