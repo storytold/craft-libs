@@ -3,7 +3,7 @@
 
 use super::{
     AppCatalog, CommandChain, CommandGate, CommandInput, CommandScope, CommandSet, CommandState, EditCommands, FirePhase, FireSource, Fired,
-    QuitCommand, ResolvedCommand, Scope, ToolWindowCommand, WindowShortcut, registry, yields_default,
+    GateDecision, QuitCommand, ResolvedCommand, Scope, ToolWindowCommand, WindowShortcut, registry, yields_default,
 };
 use crate::contract::Revision;
 use crate::runtime::egui::sizing::{Rerun, request_discard};
@@ -148,7 +148,7 @@ pub(crate) struct Board {
     gate: Option<CommandGate>,
     /// The gate's answers under its current key, by command key (`CommandRef::key`). The gate is a `fn` of its props,
     /// so the board asks it once per command until the key moves, whichever readers, passes and frames resolve it.
-    gate_answers: HashMap<String, bool>,
+    gate_answers: HashMap<String, GateDecision>,
     /// Command ids by number, so a state lookup allocates nothing.
     numbers: HashMap<String, u32>,
     /// The app-scope states of the app's `Tracked<CommandStates>`, by command number, and the revision they are of.
@@ -284,7 +284,8 @@ struct Gens {
 /// The generations of one viewport's own vantage facts.
 #[derive(Clone, Copy, Default, PartialEq)]
 struct ViewGens {
-    /// Read by every resolution in the viewport: a dialog owns the keys at its focus.
+    /// Read by every resolution in the viewport: a dialog owns the keys at its focus, and the host translates the
+    /// labels.
     keys: u64,
     /// Read by a resolution that picks an instance or reaches by focus: the chain last focused in the viewport and the
     /// instances of its focus chain inside the top modal layer.
@@ -304,6 +305,8 @@ struct View {
     /// The focused stop's edits and those of them that do nothing now. The focus record changes only in an end hook,
     /// so the value `begin` reads holds for the pass.
     edits: Option<(EditSet, EditSet)>,
+    /// The generation of the host the viewport's labels are translated with (`Host::generation`; `None` without one).
+    host: Option<u64>,
     gens: ViewGens,
 }
 /// A press's double-press matcher, its time, and whether a binding's command accepts the press where it lands.
@@ -329,7 +332,7 @@ struct ResolveKey {
     /// The state key read and its revision.
     state: Option<(StateKey, u64)>,
     /// The gate's key and its answer, with a gate.
-    gate: Option<(u128, bool)>,
+    gate: Option<(u128, GateDecision)>,
     /// The viewport's edits generation, when the resolution read the focused stop's edits.
     edits: Option<u64>,
     /// The vantage of a reader under a layer or inside a menu (`None` inside: no stop to return to).
@@ -483,7 +486,7 @@ fn holds(
     gens: Gens,
     view: ViewGens,
     revisions: &HashMap<StateKey, u64>,
-    gate: Option<(u128, bool)>,
+    gate: Option<(u128, GateDecision)>,
     vantage: Option<&Option<Vantage>>,
 ) -> bool {
     let same = key.shared == gens.shared
@@ -523,6 +526,8 @@ fn note_read(ctx: &Context, key: Option<BindKey>) {
 struct Vantage {
     /// A modal layer blocks a window.
     modal_open: bool,
+    /// A system dialog blocks the whole app, including command surfaces with no component chain.
+    external_modal: bool,
     /// A dialog owns the keys at the focus.
     dialog_keys: bool,
     /// The instances around the focus from the root of the modal layer the focus is in to the innermost: the instances
@@ -561,12 +566,12 @@ impl Board {
     }
 
     /// The gate's key and its answer for `command`, asking it once per command under each key.
-    fn gate_answer(&mut self, command: &CommandRef) -> Option<(u128, bool)> {
+    fn gate_answer(&mut self, command: &CommandRef) -> Option<(u128, GateDecision)> {
         let gate = self.gate.as_ref()?;
         let answer = match self.gate_answers.get(command.key_text().as_ref()) {
             Some(answer) => *answer,
             None => {
-                let answer = gate.allows(command);
+                let answer = gate.decision(command);
                 self.gate_answers.insert(command.key(), answer);
                 answer
             }
@@ -662,6 +667,16 @@ impl Board {
         let scopes = self.scopes_around(chain);
         let typing = scopes.iter().copied().filter(|scope| self.registry.is_typing_scope(scope)).collect();
         Some(KeyScopes { keymap, scopes, held: self.held_scopes(), typing })
+    }
+
+    /// Where keys go when no stop takes them: an open key layer, or the window and its page.
+    fn unfocused_key_chain(&self, ctx: &Context, viewport: ViewportId, shell: Option<Id>, key_layer: Option<Id>) -> Vec<Id> {
+        match key_layer {
+            Some(layer) => {
+                self.instances.iter().filter(|i| i.viewport == viewport && i.layer == Some(layer) && self.live(ctx, i)).map(|i| i.id).collect()
+            }
+            None => shell.into_iter().chain(self.page_roots.get(&viewport).copied()).collect(),
+        }
     }
 
     /// The scopes whose keys work now: those of the momentary commands whose key is held.
@@ -860,17 +875,20 @@ impl Board {
                 Some(_) => reached,
             };
         let live = app || instance.is_some_and(|id| self.is_live(ctx, id));
-        let refused = !(modal && live && !matches!(declaring, Some(Declaration::Focused { inactive: true })));
-        // A component whose chain does not pass through a modal root sits in the window behind the modal layer.
-        let behind_modal = from.modal_open
-            && !modal
-            && live
-            && flags.enabled
-            && matches!(reach, Reach::Chain(chain) if !chain.ids().any(|at| self.is_modal_root(at)));
+        let available = live && !matches!(declaring, Some(Declaration::Focused { inactive: true }));
+        let refused = from.external_modal || !modal || !available;
+        // A system dialog covers every command surface. Within the app, only a component outside the modal's chain
+        // sits behind that modal layer.
+        let behind_modal = flags.enabled
+            && available
+            && ((from.external_modal && modal)
+                || (from.modal_open && !modal && matches!(reach, Reach::Chain(chain) if !chain.ids().any(|at| self.is_modal_root(at)))));
         let chord = self.keymap.as_ref().and_then(|cache| cache.keymap.shown_chord(command));
         let chord_text = chord.and_then(|chord| self.keymap.as_ref()?.shown_text.get(&chord).cloned());
         let resolved = ResolvedCommand {
-            label: shown.and_then(|s| s.title_ref().cloned()).unwrap_or_else(|| Arc::from(def.map_or(command.id.as_str(), |def| def.label.as_str()))),
+            label: shown
+                .and_then(|s| s.title_ref().cloned())
+                .unwrap_or_else(|| def.map_or_else(|| Arc::from(command.id.as_str()), |def| translated(ctx, &command.id, &def.label))),
             catalog_label: def.map(|def| Arc::from(def.label.as_str())),
             icon: shown.and_then(|s| s.icon_ref().cloned()).or_else(|| def.and_then(|def| def.icon.clone())),
             chord,
@@ -914,6 +932,13 @@ struct KeyScopes {
 }
 
 impl KeyScopes {
+    /// Whether the command's own scope is reached. A panel command in the app catalog cannot use another panel's
+    /// fallthrough binding when the keyboard is outside that panel.
+    fn reaches(&self, board: &Board, command: &CommandRef) -> bool {
+        let scope = board.scope_of(command);
+        !board.in_app_catalog(command) || board.to_app(scope) || self.scopes.contains(&scope)
+    }
+
     /// Runs `f` with the active scopes and the outer ones a press matches in, with `typing` when a text field has the
     /// keys. A held scope's keys stay with the text while typing; a typing scope's keys are the text component's own.
     fn matching<R>(&self, typing: bool, f: impl FnOnce(&Active<'_>, &[&str]) -> R) -> R {
@@ -1341,16 +1366,12 @@ pub(crate) fn holder(ctx: &Context, chord: &Chord) -> Option<CommandRef> {
 }
 
 /// Whether a press of `chord` in `viewport` can run something: a command the window's keymap binds it to in a scope
-/// around the focus of the viewport's last pass, matched as the key stage matches a press outside typing, is enabled as
-/// that pass resolved it for a surface with no component of its own (the state a menu row shows). A binding in a scope
-/// that is not around the focus (a typing scope with no editor shown) runs nothing. Notes no reader.
+/// around the viewport's recorded focus, matched as the key stage matches a press outside typing, is enabled with
+/// the current external modal flag. A binding in a scope that is not around the focus (a typing scope with no editor
+/// shown) runs nothing. Notes no reader.
 pub(crate) fn runs_now(ctx: &Context, viewport: ViewportId, chord: &Chord) -> bool {
-    let keys = with(ctx, |board| {
-        let chain = board.here.focused.iter().find(|(at, _)| *at == viewport).map(|(_, chain)| chain.clone()).unwrap_or_default();
-        board.key_scopes(&chain)
-    });
-    let Some(keys) = keys else { return false };
-    let enabled = |command: &CommandRef| resolve_from(ctx, command, None).0.enabled;
+    let Some((keys, from)) = key_scopes_at_focus(ctx, viewport) else { return false };
+    let enabled = |command: &CommandRef| with(ctx, |board| keys.reaches(board, command)) && resolve_from(ctx, command, Some(&from)).0.enabled;
     keys.matching(false, |active, outer| !matches!(keys.keymap.lookup_where(chord, false, active, outer, &enabled), craft_keymap::Lookup::None))
 }
 
@@ -1372,26 +1393,7 @@ fn scope_applies(scopes: &Scopes, scope: &Scope, active: &Active<'_>, outer: &[&
 /// panel's binding does not apply, though panel fallthrough would let it run a keymap command. The keymap matches none of
 /// those chords (the input hook leaves them in the raw input for the app), so `runs_now` never counts them. Notes no reader.
 pub(crate) fn app_runs_now(ctx: &Context, viewport: ViewportId, chord: &Chord) -> bool {
-    let focused = focus::record(ctx, viewport).focused;
-    // The focus the last pass recorded (`note_focus`), as `begin` reads it, not the chain `begin` last copied into `here`: a
-    // pass that moved the focus has ended before the next input hook runs, and `begin` copies only after the hook. A focus
-    // inside a menu or on the bar returns to another stop for a shortcut (`Returning`), whose chain is the one the shortcut
-    // matches in, found in `before` or `chains` as `begin` finds it.
-    let returning = focused.and_then(|focused| Returning::of(ctx, focused));
-    let keys = with(ctx, |board| {
-        let recorded: Option<Vec<Id>> = match returning {
-            Some(back) => [board.before.get(&viewport), board.chains.get(&viewport)]
-                .into_iter()
-                .flatten()
-                .find(|(id, _)| *id == back.id())
-                .map(|(_, chain)| chain.ids().collect()),
-            None => board.chains.get(&viewport).filter(|(id, _)| Some(*id) == focused).map(|(_, chain)| chain.ids().collect()),
-        };
-        let chain =
-            recorded.unwrap_or_else(|| board.here.focused.iter().find(|(at, _)| *at == viewport).map(|(_, chain)| chain.clone()).unwrap_or_default());
-        board.key_scopes(&chain)
-    });
-    let Some(keys) = keys else { return false };
+    let Some((keys, from)) = key_scopes_at_focus(ctx, viewport) else { return false };
     let keymap = &keys.keymap;
     let platform = keymap.platform();
     let want = chord.effective(platform);
@@ -1401,8 +1403,60 @@ pub(crate) fn app_runs_now(ctx: &Context, viewport: ViewportId, chord: &Chord) -
                 binding.trigger.press == PressKind::Single
                     && binding.trigger.chord.effective(platform) == want
                     && scope_applies(keymap.scopes(), binding.scope.as_ref().unwrap_or(&def.scope), active, outer)
-            }) && resolve_from(ctx, &def.command, None).0.enabled
+            }) && resolve_from(ctx, &def.command, Some(&from)).0.enabled
         })
+    })
+}
+
+/// Whether the key stage can start a hold of this key in the viewport's recorded focus. The raw-input hook needs
+/// this before deciding whether a top-row Alt+digit belongs to the hold or to Alt-code entry.
+pub(crate) fn hold_runs_now(ctx: &Context, viewport: ViewportId, layout: &Layout, input: &KeyInput) -> bool {
+    if focus::typing(ctx, viewport) || overlay::top_modal_in(ctx, viewport).is_some() {
+        return false;
+    }
+    let Some((keys, from)) = key_scopes_at_focus(ctx, viewport) else { return false };
+    let Some(hit) = keys.hold(layout, input, false) else { return false };
+    with(ctx, |board| keys.reaches(board, &hit.command)) && resolve_from(ctx, &hit.command, Some(&from)).0.enabled
+}
+
+fn key_scopes_at_focus(ctx: &Context, viewport: ViewportId) -> Option<(KeyScopes, Vantage)> {
+    let external_modal = frame::external_modal_open(ctx);
+    let focused = focus::record(ctx, viewport).focused;
+    let unfocused = focused.is_none().then(|| {
+        let layer = with(ctx, |board| board.key_layers.get(&viewport).copied()).filter(|&layer| overlay::is_open(ctx, layer));
+        (frame::shell_root(ctx, viewport), layer)
+    });
+    // The focus the last pass recorded (`note_focus`), as `begin` reads it, not the chain `begin` last copied into `here`: a
+    // pass that moved the focus has ended before the next input hook runs, and `begin` copies only after the hook. A focus
+    // inside a menu or on the bar returns to another stop for a shortcut (`Returning`), whose chain is the one the shortcut
+    // matches in, found in `before` or `chains` as `begin` finds it.
+    let returning = focused.and_then(|focused| Returning::of(ctx, focused));
+    with(ctx, |board| {
+        let recorded: Option<Vec<Id>> = match returning {
+            Some(back) => [board.before.get(&viewport), board.chains.get(&viewport)]
+                .into_iter()
+                .flatten()
+                .find(|(id, _)| *id == back.id())
+                .map(|(_, chain)| chain.ids().collect()),
+            None => board.chains.get(&viewport).filter(|(id, _)| Some(*id) == focused).map(|(_, chain)| chain.ids().collect()),
+        };
+        let chain = if let Some((shell, layer)) = unfocused {
+            match board.modal_roots.get(&viewport) {
+                Some(root) => vec![*root],
+                None => board.unfocused_key_chain(ctx, viewport, shell, layer),
+            }
+        } else {
+            recorded.unwrap_or_else(|| board.here.focused.iter().find(|(at, _)| *at == viewport).map(|(_, chain)| chain.clone()).unwrap_or_default())
+        };
+        let keys = board.key_scopes(&chain)?;
+        let mut from = board.here.clone();
+        from.external_modal = external_modal;
+        match from.focused.iter_mut().find(|(at, _)| *at == viewport) {
+            Some((_, focused)) => focused.clone_from(&chain),
+            None => from.focused.push((viewport, chain.clone())),
+        }
+        from.inside_modal = Board::inside_modal_of(&chain, |id| board.is_modal_root(id));
+        Some((keys, from))
     })
 }
 
@@ -1638,8 +1692,28 @@ fn vantage_under(ctx: &Context, layer: Id, stop: Option<(focus::StopRec, Vec<Id>
         // Nothing to return to inside a modal: the modal's root takes the commands, as in `begin`.
         let chain = if chain.is_empty() && returns.is_none() { root.into_iter().collect() } else { chain };
         let inside_modal = Board::inside_modal_of(&chain, |id| Some(id) == root);
-        Vantage { modal_open, dialog_keys, inside_modal, focused: vec![(viewport, chain)], edits: Some(edits), inactive: Some(inactive) }
+        Vantage {
+            modal_open,
+            external_modal: board.here.external_modal,
+            dialog_keys,
+            inside_modal,
+            focused: vec![(viewport, chain)],
+            edits: Some(edits),
+            inactive: Some(inactive),
+        }
     })
+}
+
+/// Command `id`'s set `label`, the English key, in the language of the running viewport's host: the host's command
+/// words (`Host::commands`, as the shortcuts dialog reads them), else its catalogs' `@id` row for `id`, then the
+/// plain row for `label`; English without a host or a row for it.
+fn translated(ctx: &Context, id: &str, label: &str) -> Arc<str> {
+    let Some(host) = Env::host_of(ctx) else { return Arc::from(label) };
+    let said = host.commands().label(id, label);
+    if said != label {
+        return Arc::from(said);
+    }
+    Arc::from(host.i18n().map_or(label, |i18n| i18n.tid(host.lang(), id, label)))
 }
 
 /// `command` as seen by `instance` (`None` for the app) from `from` (`None`: the key focus of the running pass), with
@@ -1658,10 +1732,10 @@ fn resolve_in(
         board.number(&command.id);
         let (mut resolved, state) = board.resolve(ctx, command, instance, reach, from.unwrap_or(&board.here), &mut reads);
         let gate = board.gate_answer(command);
-        if gate.is_some_and(|(_, allowed)| !allowed) {
+        if let Some((_, decision)) = gate.filter(|(_, decision)| *decision != GateDecision::Allow) {
+            resolved.behind_modal = decision == GateDecision::Modal && (resolved.enabled || resolved.behind_modal);
             resolved.enabled = false;
             resolved.refused = true;
-            resolved.behind_modal = false;
         }
         let view = board.view_gens(pass::current_viewport(ctx));
         let key = ResolveKey {
@@ -1894,7 +1968,7 @@ fn check_kept(ctx: &Context, viewport: ViewportId) {
         );
         let (cached, gate) = with(ctx, |board| (board.gate_answers.get(command.key_text().as_ref()).copied(), board.gate.clone()));
         if let (Some(cached), Some(gate)) = (cached, gate) {
-            assert!(cached == gate.allows(command), "the kept gate answer for {command} differs from the gate's");
+            assert!(cached == gate.decision(command), "the kept gate answer for {command} differs from the gate's");
         }
     }
     with(ctx, |board| {
@@ -2000,7 +2074,7 @@ pub(crate) fn fire_bound(ctx: &Context, command: &ResolvedCommand, mods: craft_k
 
 /// Queues `command` for its instance with `source`; false when disabled.
 pub(crate) fn fire_resolved(ctx: &Context, command: &ResolvedCommand, source: FireSource, mods: craft_keymap::Mods) -> bool {
-    if !command.enabled || !crate::runtime::measure::effect(ctx, "board::fire_resolved") {
+    if !command.enabled || frame::external_modal_open(ctx) || !crate::runtime::measure::effect(ctx, "board::fire_resolved") {
         return false;
     }
     queue(
@@ -2317,11 +2391,13 @@ pub(crate) fn begin(ctx: &Context) {
     let focused = focus::record(ctx, viewport).focused;
     let shortcuts = keys::take_shortcuts(ctx);
     let now = pass::now(ctx);
+    let external_modal = frame::external_modal_open(ctx);
     let held_open = sampler::held_canvas(ctx);
     // A shortcut pressed in a menu or on a menu bar matches where the focus returns to once the menus close.
     let returning = focused.filter(|_| !shortcuts.keys.is_empty()).and_then(|focused| Returning::of(ctx, focused));
     let shell = frame::shell_root(ctx, viewport);
     let edits = focused_edits(ctx, viewport);
+    let host = Env::host_of(ctx).map(|host| host.generation());
     let key_layer = with(ctx, |board| board.key_layers.get(&viewport).copied());
     let key_layer = match key_layer {
         Some(layer) if overlay::is_open(ctx, layer) => Some(layer),
@@ -2332,6 +2408,10 @@ pub(crate) fn begin(ctx: &Context) {
         None => None,
     };
     let taken = with(ctx, |board| {
+        if board.here.external_modal != external_modal {
+            board.here.external_modal = external_modal;
+            board.gens.shared += 1;
+        }
         if board.held_open != held_open {
             board.held_open = held_open;
             board.gens.shared += 1;
@@ -2357,19 +2437,7 @@ pub(crate) fn begin(ctx: &Context) {
         // before an app command's, and the page region's after it. Nothing holds focus there, so the chain last focused
         // stays.
         // A window layer that takes the unfocused keys takes them in its body's instances instead, as a modal's root does.
-        let chain = if chain.is_empty() && focused.is_none() {
-            match key_layer {
-                Some(layer) => {
-                    board.instances.iter().filter(|i| i.viewport == viewport && i.layer == Some(layer) && board.live(ctx, i)).map(|i| i.id).collect()
-                }
-                None => {
-                    let page = board.page_roots.get(&viewport).copied();
-                    shell.into_iter().chain(page).collect()
-                }
-            }
-        } else {
-            chain
-        };
+        let chain = if chain.is_empty() && focused.is_none() { board.unfocused_key_chain(ctx, viewport, shell, key_layer) } else { chain };
         match board.here.focused.iter_mut().find(|(v, _)| *v == viewport) {
             Some(entry) if entry.1 == chain => {}
             Some(entry) => {
@@ -2386,6 +2454,11 @@ pub(crate) fn begin(ctx: &Context) {
         let view = board.views.entry(viewport).or_default();
         if view.dialog_keys != shortcuts.dialog {
             view.dialog_keys = shortcuts.dialog;
+            view.gens.keys += 1;
+        }
+        // A command's label is translated with the viewport's host: another host (another language) shows it anew.
+        if view.host != host {
+            view.host = host;
             view.gens.keys += 1;
         }
         if view.inside_modal != inside_modal {
@@ -2485,12 +2558,7 @@ pub(crate) fn begin(ctx: &Context) {
     // or of its next chord candidate, as if the disabled one were unbound.
     // An app catalog's panel-scope binding works only while the keyboard is inside a container of its scope (sh.C9):
     // elsewhere the keymap's panel fallthrough would run it, so it counts as unbound there.
-    let reached = |command: &CommandRef| {
-        with(ctx, |board| {
-            let scope = board.scope_of(command);
-            !board.in_app_catalog(command) || board.to_app(scope) || keys.scopes.contains(&scope)
-        })
-    };
+    let reached = |command: &CommandRef| with(ctx, |board| keys.reaches(board, command));
     let enabled = |command: &CommandRef| {
         if !reached(command) {
             return false;
@@ -2706,5 +2774,111 @@ pub(crate) fn end(ctx: &Context) {
     });
     for (number, instance) in lapsed {
         lazy::note_edit(ctx, BindKey::Command(number, instance));
+    }
+}
+
+#[cfg(feature = "suite")]
+pub(crate) mod raw_focus_tests {
+    use super::{
+        AppCatalog, Chord, CommandChain, CommandDef, CommandInput, CommandRef, CommandScope, CommandState, Context, Dispatch, Layout, ModalRule,
+        Trigger, ViewportId, app_runs_now, chord_input, focus, hold_runs_now, install, register_instance, runs_now, set_input, with,
+    };
+    use crate::testing::trial;
+
+    #[trial]
+    fn raw_hold_eligibility_uses_recorded_instance_state() {
+        let result = raw_shortcut_eligibility(true, false);
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[trial]
+    fn raw_app_eligibility_uses_recorded_instance_state() {
+        let result = raw_shortcut_eligibility(false, true);
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[trial]
+    fn raw_keymap_eligibility_uses_recorded_instance_state() {
+        let result = raw_shortcut_eligibility(false, false);
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    fn raw_shortcut_eligibility(hold: bool, app: bool) -> Result<(), String> {
+        use crate::runtime::egui::memory::unique;
+
+        let command = CommandRef::new("rawFocus.command");
+        let chord = Chord::new(craft_keymap::Mods::ALT, craft_keymap::Key::Num1);
+        let ctx = Context::default();
+        install(&ctx, false).map_err(|error| format!("{error:?}"))?;
+        let scope = CommandScope::new("rawFocus.panel");
+        let trigger = if hold { Trigger::hold(chord) } else { Trigger::single(chord) };
+        let def = CommandDef::new(command.clone(), "Command", scope.scope().ok_or("invalid scope")?)
+            .with_modal(ModalRule::Declared)
+            .with_dispatch(if app { Dispatch::App } else { Dispatch::Keymap })
+            .with_default(craft_keymap::Binding::new(trigger));
+        let catalog = AppCatalog::new(vec![def], 1).map_err(|error| format!("{error:?}"))?;
+        let commands = CommandInput::new().catalog(catalog).holds(Some(0.3));
+        set_input(&ctx, &commands);
+        let [a, b] = [unique("disabled"), unique("enabled")];
+        for (id, enabled) in [(a, false), (b, true)] {
+            register_instance(&ctx, scope, id);
+            with(&ctx, |board| {
+                let number = board.number(&command.id);
+                board.published.insert((number, Some(id)), CommandState::new().enabled(enabled));
+            });
+        }
+        for (old, recorded, enabled) in [(Some(a), b, true), (Some(b), a, false), (None, b, true)] {
+            let stop = unique("focus");
+            focus::with_viewport(&ctx, ViewportId::ROOT, |state| state.record.focused = Some(stop));
+            with(&ctx, |board| {
+                board.here.focused = old.map_or_else(Vec::new, |old| vec![(ViewportId::ROOT, vec![old])]);
+                board.chains.insert(ViewportId::ROOT, (stop, CommandChain::default().pushed(scope, recorded)));
+            });
+            let actual = if hold {
+                hold_runs_now(&ctx, ViewportId::ROOT, &Layout::default(), &chord_input(&chord))
+            } else if app {
+                app_runs_now(&ctx, ViewportId::ROOT, &chord)
+            } else {
+                runs_now(&ctx, ViewportId::ROOT, &chord)
+            };
+            assert_eq!(actual, enabled, "eligibility follows the recorded instance, hold={hold}");
+        }
+        // The raw hook sees the new frame input before `begin` refreshes the board.
+        for (stale, open) in [(true, false), (false, true), (false, false)] {
+            crate::runtime::frame::set_input(
+                &ctx,
+                crate::runtime::frame::FrameInput::new(Default::default()).commands(commands.clone()).external_modal(open),
+            );
+            with(&ctx, |board| board.here.external_modal = stale);
+            let actual = if hold {
+                hold_runs_now(&ctx, ViewportId::ROOT, &Layout::default(), &chord_input(&chord))
+            } else if app {
+                app_runs_now(&ctx, ViewportId::ROOT, &chord)
+            } else {
+                runs_now(&ctx, ViewportId::ROOT, &chord)
+            };
+            assert_eq!(actual, !open, "the current external modal controls eligibility, hold={hold}");
+        }
+        focus::with_viewport(&ctx, ViewportId::ROOT, |state| state.record.keys = Some(focus::KeyUse::of(crate::contract::Input::Editor)));
+        assert!(!hold_runs_now(&ctx, ViewportId::ROOT, &Layout::default(), &chord_input(&chord)), "typing keeps its digits");
+        focus::with_viewport(&ctx, ViewportId::ROOT, |state| state.record.keys = None);
+
+        // The panel remains live after its focused child disappears. Its stale chain must
+        // lose ownership before the next input hook, even before `begin` updates `here`.
+        focus::with_viewport(&ctx, ViewportId::ROOT, |state| state.record.focused = None);
+        with(&ctx, |board| board.here.focused = vec![(ViewportId::ROOT, vec![b])]);
+        let matches = || {
+            if hold {
+                hold_runs_now(&ctx, ViewportId::ROOT, &Layout::default(), &chord_input(&chord))
+            } else if app {
+                app_runs_now(&ctx, ViewportId::ROOT, &chord)
+            } else {
+                runs_now(&ctx, ViewportId::ROOT, &chord)
+            }
+        };
+        assert!(!matches(), "an unfocused key belongs to the window, not the old panel, hold={hold}");
+        with(&ctx, |board| board.page_roots.insert(ViewportId::ROOT, b));
+        assert!(matches(), "unfocused keys reach an active page scope, hold={hold}");
+        Ok(())
     }
 }

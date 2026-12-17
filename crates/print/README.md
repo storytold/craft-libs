@@ -198,8 +198,9 @@ simplex/duplex and grayscale requests before sending. Collation must be retained
 the page count and copy count exceed one. A driver that offers one of these options and drops
 or changes it is refused; select supported options or flatten grayscale into the print-ready
 page content. A queue with no duplex feature accepts simplex. A queue with no colour feature
-accepts grayscale. When the driver exposes no collation control, craft-print sets the ticket to
-one copy and orders the pages itself. Collated copies repeat the document. Uncollated copies
+accepts grayscale. When the driver exposes no collation control for several pages, prints fewer
+copies than the job asks for, or drops the copy count, craft-print sets the ticket to one copy
+and arranges the copies itself. Collated copies repeat the document. Uncollated copies
 repeat each sheet, keeping its front and back together. On duplex jobs an odd page count gets a
 blank back wherever another sheet follows. If one job can't safely hold the ordered sheets
 (for example, due to annotations, encryption, or finishing settings), craft-print sends collated
@@ -350,7 +351,8 @@ A `PrintSheet` with `count(n)` more than one shows Previous, "{n} of {count}" an
 
 Automation lists `section`, `sheet`, `preset` and, in the editor, `name` beside the settings keys. `choice: "done"`
 makes the next `confirm` answer Done; any other value is refused. `held_ok` keeps the dialog open until the app
-answers its Print with `answer_ok`; an `Err` shows its reason under the sections.
+answers its Print or Done with `answer_ok`, and the Done button files its answer for `take_ok` as `choice: "done"`
+does; an `Err` shows its reason under the sections.
 
 Apps render typed `Feedback` using their own translations. `poll` requests occasional repaints
 while work is pending. Refresh disables submission until the new printer list arrives, preserves

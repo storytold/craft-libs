@@ -7,7 +7,7 @@ use super::values::{MotionPolicy, Scale};
 use super::{Held, ItemFacts, Scoped};
 use crate::runtime::commands::CommandChain;
 use craft_host::Host;
-use craft_host::target::ShellInfo;
+use craft_host::target::{Os, Runtime, ShellInfo};
 use craft_i18n::{AgeStyle, Counted, Direction, WordSet};
 use craft_i18n::{CalendarDate, DateFormat, Format};
 use craft_theme::Mode;
@@ -58,6 +58,11 @@ impl<'a> EnvView<'a> {
     /// The innermost scrolling body around the component.
     pub(crate) fn scroll_owner(&self) -> Option<Id> {
         self.scoped.scroll_owner.map(|owner| owner.id)
+    }
+
+    /// The enclosing strip row, for focus and accessibility reveals within its scroll owner.
+    pub(crate) fn scroll_reveal_row(&self) -> Option<crate::runtime::lazy::StripRow> {
+        self.scoped.scroll_reveal_row.filter(|row| Some(row.owner) == self.scroll_owner())
     }
 
     pub(crate) fn fallback_collection(&self) -> Option<Id> {
@@ -129,6 +134,16 @@ impl<'a> EnvView<'a> {
         &self.scoped.commands
     }
 
+    /// The operating system of the scope (`EnvKey` covers it without subscribing to `Input::Shell`).
+    pub fn os(&self) -> Os {
+        self.scoped.os
+    }
+
+    /// The target runtime (`Native` or `Web`), fixed for the session without subscribing to `Input::Shell`.
+    pub fn runtime(&self) -> Runtime {
+        self.scoped.shell.runtime
+    }
+
     /// The platform and the running viewport's window facts: the OS, the capabilities and the window's kind,
     /// chrome, state, insets and focus.
     pub fn shell(&self) -> &'a ShellInfo {
@@ -149,6 +164,10 @@ impl<'a> EnvView<'a> {
 
     /// A clone of the innermost app value, else `T::root()`.
     pub fn get<T: EnvValue>(&self) -> T {
+        let ty = std::any::TypeId::of::<T>();
+        if super::AppValues::read_types().contains(&ty) {
+            crate::runtime::replay::note_env_value(&self.scoped.owner, ty);
+        }
         self.scoped.values.get::<T>()
     }
 

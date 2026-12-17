@@ -102,6 +102,7 @@ pub(super) struct Rows<K> {
     pub(super) view: Rect,
 }
 
+const SCROLL_X: craft_behavior::PartKey = craft_behavior::PartKey::new("items_scroll_x");
 const SCROLL: craft_behavior::PartKey = craft_behavior::PartKey::new("items_scroll");
 const SECTION: craft_behavior::PartKey = craft_behavior::PartKey::new("section");
 /// The band of the line between two rows that an edge press takes (`Collection::edge_press`).
@@ -268,6 +269,12 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     /// The empty room before the first row, inside the scroll range (`CollectionProps::lead_room`): the rows' offset
     /// runs from minus it.
     lead_room: f32,
+    /// The ends of the scroll bar's thumb zoom the rows, so the bar always shows (`CollectionProps::bar_zooms`).
+    bar_zooms: bool,
+    /// Lane included in the measured height before the parent assigns a width.
+    measured_bar: f32,
+    /// Height reserved below the rows when table columns overflow.
+    horizontal_bar: f32,
     /// The offset follows the end of the rows while they change (`CollectionProps::scroll_anchor`).
     end_anchor: bool,
     /// Rows shorter than the view sit against its end (`CollectionProps::content_align`).
@@ -366,6 +373,9 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             offset_x: 0.0,
             offset_x_at_read: 0.0,
             lead_room: 0.0,
+            bar_zooms: false,
+            measured_bar: 0.0,
+            horizontal_bar: 0.0,
             end_anchor: false,
             end_align: false,
             from_end: None,
