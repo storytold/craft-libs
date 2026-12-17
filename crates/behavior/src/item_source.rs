@@ -58,6 +58,12 @@ pub trait DisplayOrder<K> {
         false
     }
 
+    /// Whether entry `at` is a part of the row above it that holds it (a layer's effects), not one of its children: a
+    /// drop never lands between that row and its parts.
+    fn is_part(&self, _at: usize) -> bool {
+        false
+    }
+
     /// Whether entry `at` is a section header, which navigation skips.
     fn is_section(&self, _at: usize) -> bool {
         false
@@ -185,6 +191,10 @@ impl<K> NavOutline for Outline<'_, K> {
 
     fn open(&self, at: usize) -> bool {
         self.order.open(at)
+    }
+
+    fn is_part(&self, at: usize) -> bool {
+        self.order.is_part(at)
     }
 
     fn is_section(&self, at: usize) -> bool {
