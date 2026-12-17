@@ -197,13 +197,6 @@ pub const BEVEL_LIT: f64 = 0.15;
 /// either mode: Windows 2000's #808080 shade of its #d4d0c8 face.
 pub const BEVEL_SHADED: f64 = 0.26;
 
-/// The alpha (0..=255) of the pressed close button against `caption.close_hover`: Windows 11 draws
-/// the pressed close red at 90 % over the bar.
-const CAPTION_CLOSE_PRESSED_ALPHA: u8 = 0xe6;
-/// The alpha (0..=255) of the resting disc of a round caption button against `text.normal`
-/// (Adwaita: 10 %).
-const CAPTION_DISC_ALPHA: u8 = 26;
-
 /// The neutral step of `surface.panel` in `mode`: the step every [`ColorSource::Anchored`] token
 /// keeps its distance from.
 pub(super) fn panel_step(mode: Mode) -> usize {
@@ -317,8 +310,6 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::LineFocus => Accent(9),
         // Half strength over whatever it stands on, as FilmCraft's ganged view outline.
         T::LineFocusWeak => Faded(T::LineFocus, 0x80),
-        // The focus line itself unless an app pins its reference look's colour; held to no minimum, as that look is.
-        T::LineFocusPick => Same(T::LineFocus),
         // No ring unless the theme draws one; a clear ring draws nothing.
         T::LinePrimaryEdge => Fixed(Rgba::TRANSPARENT),
         T::AccentSolid => Accent(9),
@@ -385,15 +376,10 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::OverlayMarquee => Fixed(Rgba::WHITE),
         // Guides sit on the document, not the panel, so they keep one colour in both modes.
         T::OverlayGuide => Fixed(Rgba::rgb(0x4a, 0xff, 0xff)),
-        // The live line of a guide drag is dark grey in both modes, as in PhotoCraft (photocraft#19591).
-        T::OverlayGuideDrag => Fixed(Rgba::rgb(0x33, 0x33, 0x33)),
-        // A selected guide is pure blue in both modes, as in PhotoCraft, not the theme's accent (photocraft#19592).
-        T::OverlayGuideSelected => Fixed(Rgba::rgb(0x00, 0x00, 0xff)),
         // Drawn over the document, not the panel, so one colour in both modes (PhotoCraft's default).
         T::OverlayGrid => Fixed(Rgba::rgb(0x8c, 0x8c, 0x8c)),
         T::OverlayCheckerLight => Fixed(Rgba::rgb(0xfa, 0xfa, 0xfa)),
         T::OverlayCheckerDark => Fixed(Rgba::rgb(0xd6, 0xd6, 0xd6)),
-        T::OverlayTrail => Faded(T::AccentSolid, 0x6e),
         T::DataSeries0 => series(0),
         T::DataSeries1 => series(1),
         T::DataSeries2 => series(2),
@@ -411,24 +397,8 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::DataMagenta => Fixed(Rgba::rgb(230, 0, 160)),
         T::DataYellow => Fixed(Rgba::rgb(240, 220, 0)),
         T::DataScope => Fixed(Rgba::rgb(0x28, 0x28, 0x28)),
-        T::DataBackdrop => Faded(T::TextMuted, 0x80),
-        T::DataSelection => Faded(T::AccentSolid, 0x59),
-        // A muted lavender under light caption text, the same in every theme and mode: a clip body is data, not chrome.
-        T::DataClipCaption => Fixed(Rgba::rgb(0x6b, 0x4f, 0x8f)),
-        T::DataClipCaptionSelected => Fixed(Rgba::rgb(0x8c, 0x6c, 0xb4)),
-        T::DataClipNeutral => Same(T::SurfaceRaised),
-        T::DataPaneGap => Fixed(Rgba::BLACK),
         T::CaptionCloseHover => Fixed(Rgba::rgb(0xc4, 0x2b, 0x1c)),
-        T::CaptionClosePressed => Faded(T::CaptionCloseHover, CAPTION_CLOSE_PRESSED_ALPHA),
         T::CaptionCloseText => Fixed(Rgba::WHITE),
-        // A dialog's close square is a clear red in every theme, lighter than the window caption's.
-        T::CaptionDialogClose => Fixed(Rgba::rgb(0xe7, 0x3b, 0x3b)),
-        T::CaptionDialogClosePressed => Faded(T::CaptionDialogClose, CAPTION_CLOSE_PRESSED_ALPHA),
-        // White on the close red in every theme; the contrast pass keeps it at 3:1 on a pinned red.
-        T::CaptionDialogCloseText => Fixed(Rgba::WHITE),
-        T::CaptionDisc => Faded(T::TextNormal, CAPTION_DISC_ALPHA),
-        T::CaptionInactive => Same(T::TextFaint),
-        T::CaptionPressed => Same(T::TextMuted),
         T::EdgeLight => Lighting(BEVEL_LIT),
         T::EdgeDark => Lighting(-BEVEL_SHADED),
     }
@@ -512,8 +482,6 @@ pub(super) const RULES: &[PairRule] = &[
     rule(&[T::TextFaint, T::TextMuted], &[Token(T::SurfaceChrome)], CONTROL_EDGE_MIN.0, CONTROL_EDGE_MIN.1),
     rule(&[T::TextOnSelected], SELECTED_BGS, TEXT_MIN.0, TEXT_MIN.1),
     rule(&[T::TextOnInverse], &[Token(T::SurfaceInverse)], TEXT_MIN.0, TEXT_MIN.1),
-    // The close x of a flat dialog title is a control's glyph on the close red.
-    rule(&[T::CaptionDialogCloseText], &[Token(T::CaptionDialogClose)], NON_TEXT_MIN.0, NON_TEXT_MIN.1),
     rule(&[T::AccentText], CONTROL_BGS, TEXT_MIN.0, TEXT_MIN.1),
     // After `accent.text`, which it starts from.
     rule(&[T::AccentOnSoft], &[Token(T::AccentSoft)], TEXT_MIN.0, TEXT_MIN.1),

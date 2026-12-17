@@ -79,14 +79,12 @@
         "accent.solid": "#2f6bdf",
         "accent.strong": "#2f6bdf",
         "accent.text": "#2f6bdf",
-        "data.clip_neutral": "#becbe0",
         "line.border": "#aaaaaa",
         "line.control_edge": "#969696",
         "line.divider": "#c8c8c8",
         "overlay.caret": "#ffffff",
         "overlay.ghost": "#ffffff",
         "overlay.guide": "#3da5ff",
-        "overlay.guide_drag": "#3da5ff",
         "state.hover": "#d2d2d2",
         "state.pressed": "#c4c4c4",
         "state.selected": "#aac8f0",
@@ -109,7 +107,6 @@
         "accent.solid": "#2f6bdf",
         "accent.strong": "#2f6bdf",
         "accent.text": "#4096f3",
-        "data.clip_neutral": "#3a3a46",
         "data.luma": "#ffffff",
         "line.border": "#303030",
         "line.control_edge": "#505050",
@@ -117,7 +114,6 @@
         "overlay.caret": "#ffffff",
         "overlay.ghost": "#ffffff",
         "overlay.guide": "#3da5ff",
-        "overlay.guide_drag": "#3da5ff",
         "state.hover": "#404040",
         "state.pressed": "#4b4b4b",
         "state.text_selection": "#2f6bdf",
@@ -138,12 +134,10 @@
     "photocraft": {
       "light": {
         "line.focus": "#1e76e3",
-        "line.focus_pick": "#1e76e3",
         "overlay.cursor": "#ffffff"
       },
       "dark": {
         "line.focus": "#3584f4",
-        "line.focus_pick": "#0f64d2",
         "overlay.cursor": "#ffffff"
       }
     },

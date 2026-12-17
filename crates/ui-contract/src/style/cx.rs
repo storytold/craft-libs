@@ -143,6 +143,11 @@ impl<'a> StyleCx<'a> {
         self.ctx
     }
 
+    /// The light or dark mode of the scope, for a style whose fixed colours differ between modes.
+    pub fn mode(&self) -> craft_theme::Mode {
+        self.tokens.mode()
+    }
+
     /// The contrast setting of the scope, for a style that adds a cue at high contrast.
     pub fn contrast(&self) -> Contrast {
         self.tokens.contrast()

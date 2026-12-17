@@ -158,10 +158,6 @@ pub struct LineColors {
     /// A quiet outline in the focus colour that marks a state rather than keyboard focus (a view ganged to another):
     /// `line.focus` at half strength unless pinned.
     pub focus_weak: Rgba,
-    /// The edge a field-like control keeps while it holds a focus the pointer gave it (no focus ring), on a control
-    /// that asks for it (the Layers panel's filter-type select): `line.focus` unless an app pins the colour its
-    /// reference look measures. Keyboard focus keeps `line.focus`.
-    pub focus_pick: Rgba,
     /// The ring around a primary button, inside its bounds and around its bevel under a bevel theme: clear (no ring)
     /// unless pinned, as Windows draws its default push button framed.
     pub primary_edge: Rgba,
@@ -273,18 +269,12 @@ pub struct OverlayColors {
     pub marquee: Rgba,
     /// Ruler guides, unless the host gives a guide its own colour.
     pub guide: Rgba,
-    /// The line that follows the pointer while a ruler guide is dragged, whatever colour the guides have.
-    pub guide_drag: Rgba,
-    /// The selected ruler guide, whatever colour the guides have, so it stands apart from them.
-    pub guide_selected: Rgba,
     /// Canvas grid.
     pub grid: Rgba,
     /// The light cells of the transparency checkerboard.
     pub checker_light: Rgba,
     /// The dark cells of the transparency checkerboard.
     pub checker_dark: Rgba,
-    /// The brush stroke being drawn on a selection mask, before it is committed: `accent.solid` at 43 %.
-    pub trail: Rgba,
 }
 
 /// Chart and histogram colours.
@@ -308,44 +298,15 @@ pub struct DataColors {
     pub yellow: Rgba,
     /// The plot behind an RGB histogram: dark in every theme.
     pub scope: Rgba,
-    /// The tone backdrop behind a curve graph's curve: `text.muted` at 50 %.
-    pub backdrop: Rgba,
-    /// The selected range's band on a histogram: `accent.solid` at 35 %.
-    pub selection: Rgba,
-    /// The body of a caption clip that has no colour label, on a timeline's caption track.
-    pub clip_caption: Rgba,
-    /// The body of a selected caption clip that has no colour label.
-    pub clip_caption_selected: Rgba,
-    /// The body of a clip that stands for where a clip sits rather than which clip it is, with no colour label: an
-    /// inspector's lane header, a transition's mini timeline. Follows `surface.raised` unless pinned.
-    pub clip_neutral: Rgba,
-    /// The bar between two stacked panes of a timeline that parts them as a video editor does (its video and audio
-    /// tracks): black unless pinned.
-    pub pane_gap: Rgba,
 }
 
-/// Custom window caption (title bar) colours.
+/// Custom window caption (title bar) colours: the window's close button, a real per-theme value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CaptionColors {
-    /// Close button under the pointer.
+    /// Close button under the pointer; pressed, the same red at 90 %.
     pub close_hover: Rgba,
-    /// Close button while pressed; follows `close_hover` at 90 % unless pinned.
-    pub close_pressed: Rgba,
-    /// Close glyph on `close_hover` and `close_pressed`.
+    /// Close glyph on `close_hover`.
     pub close_text: Rgba,
-    /// A dialog's close square under the pointer (a flat dialog header).
-    pub dialog_close: Rgba,
-    /// A dialog's close square while pressed; follows `dialog_close` at 90 % unless pinned.
-    pub dialog_close_pressed: Rgba,
-    /// The close glyph on `dialog_close` and `dialog_close_pressed`: white unless pinned, at least 3:1 on
-    /// `dialog_close`.
-    pub dialog_close_text: Rgba,
-    /// Resting disc of a round caption button (Adwaita); follows `text.normal` at 10 % unless pinned.
-    pub disc: Rgba,
-    /// Caption glyphs of an inactive window; follows `text.faint` unless pinned.
-    pub inactive: Rgba,
-    /// Pressed disc of an inverting caption button (Breeze); follows `text.muted` unless pinned.
-    pub pressed: Rgba,
 }
 
 /// Bevel colours, used when `shape.edge` is `Edge::Bevel`.
@@ -432,7 +393,6 @@ impl ColorTokens {
                 grip: c,
                 focus: c,
                 focus_weak: c,
-                focus_pick: c,
                 primary_edge: c,
             },
             accent: AccentColors {
@@ -471,41 +431,12 @@ impl ColorTokens {
                 handle_stroke: c,
                 marquee: c,
                 guide: c,
-                guide_drag: c,
-                guide_selected: c,
                 grid: c,
                 checker_light: c,
                 checker_dark: c,
-                trail: c,
             },
-            data: DataColors {
-                series: [c; 8],
-                red: c,
-                green: c,
-                blue: c,
-                luma: c,
-                cyan: c,
-                magenta: c,
-                yellow: c,
-                scope: c,
-                backdrop: c,
-                selection: c,
-                clip_caption: c,
-                clip_caption_selected: c,
-                clip_neutral: c,
-                pane_gap: c,
-            },
-            caption: CaptionColors {
-                close_hover: c,
-                close_pressed: c,
-                close_text: c,
-                dialog_close: c,
-                dialog_close_pressed: c,
-                dialog_close_text: c,
-                disc: c,
-                inactive: c,
-                pressed: c,
-            },
+            data: DataColors { series: [c; 8], red: c, green: c, blue: c, luma: c, cyan: c, magenta: c, yellow: c, scope: c },
+            caption: CaptionColors { close_hover: c, close_text: c },
             edge: EdgeColors { light: c, dark: c },
         }
     }
@@ -631,8 +562,6 @@ color_tokens! {
     LineFocus = "line.focus" => line.focus;
     /// `line.focus_weak`
     LineFocusWeak = "line.focus_weak" => line.focus_weak;
-    /// `line.focus_pick`
-    LineFocusPick = "line.focus_pick" => line.focus_pick;
     /// `line.primary_edge`
     LinePrimaryEdge = "line.primary_edge" => line.primary_edge;
     /// `accent.solid`
@@ -751,18 +680,12 @@ color_tokens! {
     OverlayMarquee = "overlay.marquee" => overlay.marquee;
     /// `overlay.guide`
     OverlayGuide = "overlay.guide" => overlay.guide;
-    /// `overlay.guide_drag`
-    OverlayGuideDrag = "overlay.guide_drag" => overlay.guide_drag;
-    /// `overlay.guide_selected`
-    OverlayGuideSelected = "overlay.guide_selected" => overlay.guide_selected;
     /// `overlay.grid`
     OverlayGrid = "overlay.grid" => overlay.grid;
     /// `overlay.checker_light`
     OverlayCheckerLight = "overlay.checker_light" => overlay.checker_light;
     /// `overlay.checker_dark`
     OverlayCheckerDark = "overlay.checker_dark" => overlay.checker_dark;
-    /// `overlay.trail`
-    OverlayTrail = "overlay.trail" => overlay.trail;
     /// `data.series.0`
     DataSeries0 = "data.series.0" => data.series[0];
     /// `data.series.1`
@@ -795,36 +718,10 @@ color_tokens! {
     DataYellow = "data.yellow" => data.yellow;
     /// `data.scope`
     DataScope = "data.scope" => data.scope;
-    /// `data.backdrop`
-    DataBackdrop = "data.backdrop" => data.backdrop;
-    /// `data.selection`
-    DataSelection = "data.selection" => data.selection;
-    /// `data.clip_caption`
-    DataClipCaption = "data.clip_caption" => data.clip_caption;
-    /// `data.clip_caption_selected`
-    DataClipCaptionSelected = "data.clip_caption_selected" => data.clip_caption_selected;
-    /// `data.clip_neutral`
-    DataClipNeutral = "data.clip_neutral" => data.clip_neutral;
-    /// `data.pane_gap`
-    DataPaneGap = "data.pane_gap" => data.pane_gap;
     /// `caption.close_hover`
     CaptionCloseHover = "caption.close_hover" => caption.close_hover;
-    /// `caption.close_pressed`
-    CaptionClosePressed = "caption.close_pressed" => caption.close_pressed;
     /// `caption.close_text`
     CaptionCloseText = "caption.close_text" => caption.close_text;
-    /// `caption.dialog_close`
-    CaptionDialogClose = "caption.dialog_close" => caption.dialog_close;
-    /// `caption.dialog_close_pressed`
-    CaptionDialogClosePressed = "caption.dialog_close_pressed" => caption.dialog_close_pressed;
-    /// `caption.dialog_close_text`
-    CaptionDialogCloseText = "caption.dialog_close_text" => caption.dialog_close_text;
-    /// `caption.disc`
-    CaptionDisc = "caption.disc" => caption.disc;
-    /// `caption.inactive`
-    CaptionInactive = "caption.inactive" => caption.inactive;
-    /// `caption.pressed`
-    CaptionPressed = "caption.pressed" => caption.pressed;
     /// `edge.light`
     EdgeLight = "edge.light" => edge.light;
     /// `edge.dark`

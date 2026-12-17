@@ -8,6 +8,9 @@ use craft_ui::primitives::ContentPainterCx;
 use craft_ui::style::{StyleCx, SurfaceKind, SurfaceStyle};
 use egui::{Color32, CornerRadius, Mesh, Pos2, Rect, Shape, Stroke, pos2};
 
+/// The alpha (0..=255) of a curve graph's tone backdrop, on `text.muted`: half strength.
+const BACKDROP_ALPHA: u8 = 0x80;
+
 /// The colours of the bars, read in a style hook: the data tokens of the channels, the backdrop behind a curve, the
 /// scope the ribbons sit on and the outline's width.
 ///
@@ -45,7 +48,7 @@ impl HistogramInks {
             inks: ChannelColor::ALL.map(|channel| channel.tone(cx)),
             scope: color32(colors.data.scope),
             outline_neutral: color32(colors.text.normal),
-            backdrop: color32(colors.data.backdrop),
+            backdrop: color32(colors.text.muted.with_alpha(BACKDROP_ALPHA)),
             line: cx.tokens.stroke.thin,
         }
     }

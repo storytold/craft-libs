@@ -16,7 +16,7 @@ use craft_behavior::{
     Axis, CursorIcon, CursorPriority, EditEvent, GestureId, HitLevel, HitPriority, MarqueeMode, MarqueeSelect, Metrics, Mixed, PartKey, PartRef,
     PointerButton, PressCancel, PressPhase, PressState, SelectionChange, Sense,
 };
-use craft_theme::Opacity;
+use craft_theme::{Mode, Opacity, Rgba};
 use craft_ui::contract::{
     Access, Common, Component, ContentPainter, Cx, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _,
     Role, Styled as _,
@@ -41,6 +41,14 @@ use crate::timecode::append_time;
 const HATCH_STEP_SHARE: f32 = 0.25;
 /// Within this share of the edge zone of a cut, the Selection tool with its no-modifier trims rolls.
 const ROLL_SHARE: f32 = 0.5;
+
+/// The body of a caption clip with no colour label, at rest and selected: a muted lavender under light caption text, the
+/// same in every theme and mode, since a clip body is data, not chrome. A caption track's stack badge fills with the
+/// rest colour.
+pub(super) const CAPTION_CLIP: (Rgba, Rgba) = (Rgba::rgb(0x6b, 0x4f, 0x8f), Rgba::rgb(0x8c, 0x6c, 0xb4));
+/// The body of a neutral clip ([`ClipFill::Neutral`]) in light and dark mode: a blue-grey under the normal text colour,
+/// the same in every theme, as a clip body is data, not chrome (FilmCraft's).
+const NEUTRAL_CLIP: (Rgba, Rgba) = (Rgba::rgb(0xbe, 0xcb, 0xe0), Rgba::rgb(0x3a, 0x3a, 0x46));
 
 /// The clip body of `CLIP.at(id)`; its start and end edges are `CLIP_START.at(id)` and `CLIP_END.at(id)`, which rank
 /// above the body.
@@ -447,13 +455,13 @@ impl ClipLook {
                 let disabled = cx.color(tokens.color.text.disabled);
                 Stateful::new(on_picture).off(States::new(on_picture, on_picture, on_picture, disabled))
             },
-            neutral: cx.color(tokens.color.data.clip_neutral),
+            neutral: cx.color(if cx.mode() == Mode::Dark { NEUTRAL_CLIP.1 } else { NEUTRAL_CLIP.0 }),
             neutral_name: {
                 let normal = cx.color(tokens.color.text.normal);
                 let disabled = cx.color(tokens.color.text.disabled);
                 Stateful::new(normal).off(States::new(normal, normal, normal, disabled))
             },
-            caption: (cx.color(tokens.color.data.clip_caption), cx.color(tokens.color.data.clip_caption_selected)),
+            caption: (cx.color(CAPTION_CLIP.0), cx.color(CAPTION_CLIP.1)),
             zones: EdgeZones { edge, roll: edge * ROLL_SHARE },
             snap_reach: edge,
             pad: control.pad_x,
@@ -705,12 +713,12 @@ pub enum ClipFill {
     /// Each clip in its colour label, as a track row shows it.
     #[default]
     Label,
-    /// Every clip in the neutral clip colour (`data.clip_neutral`) with its name in the normal text colour: a lane that
+    /// Every clip in the neutral clip colour ([`NEUTRAL_CLIP`]) with its name in the normal text colour: a lane that
     /// stands for where a clip sits rather than which clip it is (an inspector's lane header, a transition's mini
     /// timeline).
     Neutral,
-    /// Each labelled clip in its colour label, a clip with no label in the caption clip colour (`data.clip_caption`,
-    /// `data.clip_caption_selected` while selected): a caption track's row.
+    /// Each labelled clip in its colour label, a clip with no label in the caption clip colour ([`CAPTION_CLIP`], its
+    /// selected colour while selected): a caption track's row.
     Caption,
 }
 

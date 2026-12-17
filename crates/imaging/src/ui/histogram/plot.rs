@@ -19,6 +19,9 @@ use craft_ui::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
 use craft_ui::style::{ComponentStyle, FocusLook, IconLook, StyleCx, TextLook};
 use egui::{Color32, Pos2, Rect, Response, Vec2};
 
+/// The alpha (0..=255) of the band over a histogram's selected range, on `accent.solid`: 35 %.
+const SELECTION_ALPHA: u8 = 0x59;
+
 /// The plot of the whole histogram.
 pub(super) const PLOT: PartKey = PartKey::new("plot");
 /// The start edge of the selection.
@@ -72,7 +75,7 @@ pub struct HistogramStyle {
     inks: HistogramInks,
     /// The plot's well and edge.
     frame: PlotFrame,
-    /// The selected range's band: `data.selection`.
+    /// The selected range's band: `accent.solid` at [`SELECTION_ALPHA`].
     selection: Color32,
     /// The cut line and the transfer line: `accent.solid`.
     cut: Color32,
@@ -315,7 +318,7 @@ impl Component for Histogram<'_> {
         let tall = cx.control().height * key.height.controls();
         let inks = HistogramInks::new(cx);
         let marker = if key.ribbons { sum(&inks.ribbons(), 0b111) } else { super::data::color32(colors.text.normal) };
-        let accent = super::data::color32(colors.data.selection);
+        let accent = super::data::color32(colors.accent.solid.with_alpha(SELECTION_ALPHA));
         let warn = cx.tone(craft_theme::variant::Tone::Warn);
         HistogramStyle {
             // The width's floor is `measure`'s (`picture_width`), which a narrow room may take below the plot width.
