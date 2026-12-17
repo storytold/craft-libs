@@ -39,6 +39,13 @@ pub const FORMAT_VERSION: u64 = 2;
 /// ([`File::to_json_pretty_at`]), so a build that reads only the base version refuses that file
 /// by its version instead of silently dropping what it does not know.
 pub const NEWEST_FORMAT_VERSION: u64 = 3;
+/// The first version whose files may hold an image turned by `rotation_deg`.
+pub const TURNED_IMAGE_SINCE: u64 = 3;
+/// The first version whose operations may carry a strategy override, Fill settings or Raster
+/// settings.
+pub const STRATEGY_SINCE: u64 = 3;
+/// The first version whose operations may hold an image among their members.
+pub const IMAGE_MEMBER_SINCE: u64 = 3;
 /// The top-level member containing the format header.
 pub const HEADER_KEY: &str = "stencilcraft";
 

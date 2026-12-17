@@ -21,7 +21,7 @@ pub use production::{
 };
 
 /// Native format identity and supported version, defined by the shared wire-format crate.
-pub use craft_stencilcraft_format::{FORMAT_NAME, FORMAT_VERSION, NEWEST_FORMAT_VERSION};
+pub use craft_stencilcraft_format::{FORMAT_NAME, FORMAT_VERSION, IMAGE_MEMBER_SINCE, NEWEST_FORMAT_VERSION, STRATEGY_SINCE, TURNED_IMAGE_SINCE};
 
 #[derive(Debug, thiserror::Error)]
 pub enum DocError {
@@ -703,21 +703,19 @@ impl Document {
         Ok(())
     }
 
+    /// The content of this document that a reader of the base version ([`FORMAT_VERSION`]) would
+    /// lose, each as its name and the first version that holds it, from the rows of
+    /// [`FEATURES`]. Empty when the document uses only what the base version has.
+    pub fn newer_format_features(&self) -> Vec<(&'static str, u64)> {
+        FEATURES.iter().filter(|(_, _, used)| used(self)).map(|(name, since, _)| (*name, *since)).collect()
+    }
+
     /// The lowest format version that can hold this document without a reader of an older
-    /// version losing part of it: [`FORMAT_VERSION`] unless the document uses something the
-    /// base version does not know, then [`NEWEST_FORMAT_VERSION`]. Such a reader refuses the
-    /// newer file by its version instead of ignoring what it does not understand and saving
-    /// the shorter document over it. The newer content is:
-    ///
-    /// - a turned image (`rotation_deg` other than 0);
-    /// - an operation with a strategy override, Fill settings or Raster settings;
-    /// - an image as a member of an operation (a base-version reader drops it as dangling).
+    /// version losing part of it: [`FORMAT_VERSION`] unless [`Document::newer_format_features`]
+    /// finds something, then the newest `since` among them. Such a reader refuses the newer file
+    /// by its version instead of ignoring what it does not understand.
     pub fn required_format_version(&self) -> u64 {
-        let turned_image = self.images.iter().any(|image| image.rotation_deg != 0.0);
-        let image_ids: std::collections::BTreeSet<u64> = self.images.iter().map(|image| image.id).collect();
-        let strategy = self.operations.iter().any(|op| op.settings.strategy.is_some() || op.settings.fill.is_some() || op.settings.raster.is_some());
-        let image_member = self.operations.iter().any(|op| op.members.iter().any(|id| image_ids.contains(id)));
-        if turned_image || strategy || image_member { NEWEST_FORMAT_VERSION } else { FORMAT_VERSION }
+        self.newer_format_features().into_iter().map(|(_, since)| since).max().unwrap_or(FORMAT_VERSION)
     }
 
     /// Serialises with the format header. The header wraps the document so a reader
@@ -726,12 +724,32 @@ impl Document {
     /// header names the lowest version that holds the document
     /// ([`Document::required_format_version`]).
     pub fn save_json(&self) -> Result<String, DocError> {
+        self.save_json_with(None)
+    }
+
+    /// Like [`Document::save_json`], under the format version `version`, from [`FORMAT_VERSION`]
+    /// to [`NEWEST_FORMAT_VERSION`]. A version below what the document needs is refused, naming
+    /// the content that needs more: nothing is dropped to fit, because the newer content has no
+    /// form in the older version. A version above what it needs is written as asked.
+    pub fn save_json_at(&self, version: u64) -> Result<String, DocError> {
+        self.save_json_with(Some(version))
+    }
+
+    fn save_json_with(&self, at: Option<u64>) -> Result<String, DocError> {
         // Stale members are repaired, not rejected: validate and serialise a pruned
         // clone so `save_json` can stay `&self`.
         let mut clean = self.clone();
         clean.prune_members();
         clean.validate()?;
-        let version = clean.required_format_version();
+        let needed = clean.required_format_version();
+        let version = at.unwrap_or(needed);
+        if !(FORMAT_VERSION..=NEWEST_FORMAT_VERSION).contains(&version) {
+            return Err(DocError::FormatVersion { path: "output".to_string(), found: version, expected: NEWEST_FORMAT_VERSION });
+        }
+        if version < needed {
+            let names: Vec<&str> = clean.newer_format_features().into_iter().filter(|(_, since)| *since > version).map(|(name, _)| name).collect();
+            return Err(DocError::Model(format!("format version {version} cannot hold {}; it needs version {needed}", names.join(", "))));
+        }
         let groups = clean.pruned_groups();
         let fields = NativeFileFields {
             board: clean.board,
@@ -758,6 +776,86 @@ impl Document {
     pub fn load_json(json: &str) -> Result<Document, DocError> {
         load_json_named(json, "input")
     }
+}
+
+/// Whether a document uses a feature of a format version newer than the base one.
+type Detector = fn(&Document) -> bool;
+
+/// The features of the newer format versions: a name for messages, the first version that holds
+/// the feature, and whether a document uses it. A document needs the newest `since` among the
+/// rows it uses ([`Document::required_format_version`]).
+///
+/// To add a feature: add its row, with a `*_SINCE` constant in `craft-stencilcraft-format`. A
+/// field added to `Document`, `Operation`, `OperationSettings` or `RasterImage` without a row
+/// does not compile: the detectors below take those structs apart field by field, with no `..`,
+/// so the field has to be placed as base content or as a row. A forgotten field would otherwise
+/// be written under the base version, and a build that reads only that version would ignore it
+/// and save the shorter document over the user's file.
+const FEATURES: &[(&str, u64, Detector)] = &[
+    ("a turned image", TURNED_IMAGE_SINCE, |doc| objects(doc).1.iter().any(image_is_turned)),
+    ("a strategy override or Fill or Raster settings", STRATEGY_SINCE, |doc| objects(doc).0.iter().any(operation_has_strategy)),
+    ("an image held by an operation", IMAGE_MEMBER_SINCE, |doc| {
+        let (operations, images) = objects(doc);
+        let image_ids: std::collections::BTreeSet<u64> = images.iter().map(|image| image.id).collect();
+        operations.iter().any(|op| op.members.iter().any(|id| image_ids.contains(id)))
+    }),
+];
+
+/// The operations and images of a document, taking `Document` apart with no `..`.
+fn objects(doc: &Document) -> (&[Operation], &[RasterImage]) {
+    let Document {
+        board: _,
+        kerf: _,
+        layers: _,
+        operations,
+        shapes: _,
+        next_shape_id: _,
+        images,
+        board_setup: _,
+        pages: _,
+        guides: _,
+        grid: _,
+        snap: _,
+        groups: _,
+        meta: _,
+    } = doc;
+    (operations, images)
+}
+
+fn image_is_turned(image: &RasterImage) -> bool {
+    let RasterImage {
+        id: _,
+        name: _,
+        x_mm: _,
+        y_mm: _,
+        width_mm: _,
+        height_mm: _,
+        rotation_deg,
+        width_px: _,
+        height_px: _,
+        png_base64: _,
+        original_png_base64: _,
+    } = image;
+    *rotation_deg != 0.0
+}
+
+fn operation_has_strategy(op: &Operation) -> bool {
+    let Operation { id: _, name: _, kind: _, settings, color: _, visible: _, locked: _, members: _, icon: _ } = op;
+    let OperationSettings {
+        power: _,
+        speed_mm_per_min: _,
+        passes: _,
+        focus_mm: _,
+        kerf_mm: _,
+        tabs: _,
+        tip: _,
+        deboss: _,
+        punch_diameter_mm: _,
+        strategy,
+        fill,
+        raster,
+    } = settings;
+    strategy.is_some() || fill.is_some() || raster.is_some()
 }
 
 fn format_err(path: &str, e: craft_stencilcraft_format::Error) -> DocError {

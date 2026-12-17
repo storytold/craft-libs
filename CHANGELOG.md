@@ -15,6 +15,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   turned image, a strategy override, Fill or Raster settings, or an image as a member of an operation saves as
   version 3, so a build that reads only version 2 refuses the file by its header instead of ignoring those fields
   and saving the shorter document over it. Saving a document whose newer content was removed goes back to version 2.
+- The features of the newer versions are a table (`FEATURES` in `craft-stencilcraft-document`) with a `*_SINCE`
+  constant per feature (`TURNED_IMAGE_SINCE`, `STRATEGY_SINCE`, `IMAGE_MEMBER_SINCE`); `Document::newer_format_features`
+  lists the ones a document uses. `Document::save_json_at(version)` writes a chosen version and refuses one below what
+  the content needs, naming it; it never drops content to fit. A field added to the document types without a row does
+  not compile.
 - Observable: `DocError::FormatVersion`'s `expected` is now the newest version (3) and its message reads "this build
   reads versions 2 to 3". Builds that still pin an older craft-libs refuse a version 3 file with their own message.
 

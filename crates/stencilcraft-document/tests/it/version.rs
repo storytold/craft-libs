@@ -5,8 +5,8 @@
 //! document over the user's file.
 
 use craft_stencilcraft_document::{
-    DocError, Document, FORMAT_VERSION, Grid, Guide, GuideAxis, Layer, NEWEST_FORMAT_VERSION, Operation, OperationKind, OperationSettings,
-    RasterImage, RasterMode, RasterSettings, Strategy, SweepSettings,
+    DocError, Document, FORMAT_VERSION, Grid, Guide, GuideAxis, IMAGE_MEMBER_SINCE, Layer, NEWEST_FORMAT_VERSION, Operation, OperationKind,
+    OperationSettings, RasterImage, RasterMode, RasterSettings, STRATEGY_SINCE, Strategy, SweepSettings, TURNED_IMAGE_SINCE,
 };
 use kurbo::BezPath;
 use serde_json::{Value, json};
@@ -279,5 +279,77 @@ fn header_versions_outside_the_supported_range_are_refused_calmly() -> TestResul
     // The message names the range, so a person knows which builds can open the file.
     let message = Document::load_json(&with_version(json!(NEWEST_FORMAT_VERSION + 1))?).unwrap_err().to_string();
     assert!(message.contains(&FORMAT_VERSION.to_string()) && message.contains(&NEWEST_FORMAT_VERSION.to_string()), "{message}");
+    Ok(())
+}
+
+/// The name and `since` the table gives each feature of [`features`], in the same order.
+fn expected_rows() -> Vec<(&'static str, u64)> {
+    vec![
+        ("a turned image", TURNED_IMAGE_SINCE),
+        ("a strategy override or Fill or Raster settings", STRATEGY_SINCE),
+        ("a strategy override or Fill or Raster settings", STRATEGY_SINCE),
+        ("a strategy override or Fill or Raster settings", STRATEGY_SINCE),
+        ("an image held by an operation", IMAGE_MEMBER_SINCE),
+    ]
+}
+
+#[test]
+fn the_table_lists_exactly_the_feature_a_document_uses() -> TestResult {
+    assert!(base_document()?.newer_format_features().is_empty());
+    for ((name, apply), expected) in features().into_iter().zip(expected_rows()) {
+        let mut doc = base_document()?;
+        apply(&mut doc);
+        assert_eq!(doc.newer_format_features(), vec![expected], "{name}");
+        assert_eq!(doc.required_format_version(), expected.1, "{name}: the version is the row's `since`");
+    }
+    // Used together, each row appears once and the version is the newest `since` among them.
+    let all = newest_document()?.newer_format_features();
+    let mut names: Vec<_> = all.iter().map(|(name, _)| *name).collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), all.len(), "a feature is listed once: {all:?}");
+    assert_eq!(newest_document()?.required_format_version(), all.iter().map(|(_, since)| *since).max().unwrap_or(FORMAT_VERSION));
+    Ok(())
+}
+
+#[test]
+fn no_feature_is_declared_for_a_version_the_crate_cannot_write() {
+    for (name, since) in expected_rows() {
+        assert!((FORMAT_VERSION + 1..=NEWEST_FORMAT_VERSION).contains(&since), "{name}: since {since}");
+    }
+}
+
+#[test]
+fn saving_at_a_version_below_what_the_content_needs_is_refused_and_names_it() -> TestResult {
+    for (name, apply) in features() {
+        let mut doc = base_document()?;
+        apply(&mut doc);
+        let Err(DocError::Model(message)) = doc.save_json_at(FORMAT_VERSION) else { panic!("{name}: saving at the base version must be refused") };
+        let (feature, _) = doc.newer_format_features().remove(0);
+        assert!(message.contains(feature), "{name}: {message}");
+        // At the version it needs, the same bytes as `save_json`; nothing was dropped to fit.
+        assert_eq!(doc.save_json_at(NEWEST_FORMAT_VERSION)?, doc.save_json()?, "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn saving_at_a_higher_version_than_needed_writes_the_asked_header_and_nothing_else_changes() -> TestResult {
+    let doc = base_document()?;
+    assert_eq!(doc.save_json_at(FORMAT_VERSION)?, BASE_GOLDEN);
+    let forced = doc.save_json_at(NEWEST_FORMAT_VERSION)?;
+    assert_eq!(header_version(&forced)?, NEWEST_FORMAT_VERSION);
+    assert_eq!(forced.replace("\"version\": 3", "\"version\": 2"), BASE_GOLDEN, "only the header differs");
+    assert_eq!(Document::load_json(&forced)?, doc);
+    assert!(!base_version_reader_accepts(&forced));
+    Ok(())
+}
+
+#[test]
+fn saving_at_a_version_the_crate_does_not_write_is_refused() -> TestResult {
+    let doc = newest_document()?;
+    for version in [0, FORMAT_VERSION - 1, NEWEST_FORMAT_VERSION + 1, u64::MAX] {
+        assert!(matches!(doc.save_json_at(version), Err(DocError::FormatVersion { found, expected: NEWEST_FORMAT_VERSION, .. }) if found == version));
+    }
     Ok(())
 }
