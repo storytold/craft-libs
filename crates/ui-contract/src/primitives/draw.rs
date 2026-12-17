@@ -319,6 +319,16 @@ pub const GRIP_TICK_WIDTH: f32 = 1.0;
 /// The space between two grip ticks, in points.
 pub const GRIP_TICK_GAP: f32 = 1.0;
 
+/// How long a run of `count` grip ticks of `width`, `gap` points apart, is along the run on a display of
+/// `pixels_per_point`, in points: the run [`Draw::grip_ticks_along`] paints, with each tick's side and each gap rounded
+/// to whole physical pixels and the one free pixel the run keeps for snapping. A grip that must hold the marks measures
+/// at least this long, so measuring and painting round alike.
+pub fn grip_ticks_length(width: crate::style::RuleWidth, count: u16, gap: f32, pixels_per_point: f32) -> f32 {
+    let ppp = pixels_per_point.max(f32::EPSILON);
+    let (side, gap_px) = (width.pixels(ppp), (gap * ppp).round().max(1.0));
+    (f32::from(count) * side + f32::from(count.saturating_sub(1)) * gap_px + 1.0) / ppp
+}
+
 /// The content-paint API `PaintUi::draw` gives.
 pub struct Draw<'a> {
     painter: &'a Painter,
@@ -723,13 +733,11 @@ impl<'a> Draw<'a> {
     /// as [`grip_ticks`](Self::grip_ticks) paints; along [`Axis::Y`](craft_behavior::Axis::Y) an upright column of
     /// level ticks, the same marks turned a quarter turn (an options bar's grip). `count` of them at every display scale.
     pub fn grip_ticks_along(&self, look: &crate::style::RuleLook, centre: Pos2, count: u16, gap: f32, across: f32, axis: craft_behavior::Axis) {
-        let ppp = self.painter.pixels_per_point().max(f32::EPSILON);
-        let (side, gap_px) = (look.width.pixels(ppp), (gap * ppp).round().max(1.0));
         // The run `Rule::ticks` fits exactly `count` marks into: their sides, the gaps between them and the one free
         // pixel it keeps.
-        let length = f32::from(count) * side + f32::from(count.saturating_sub(1)) * gap_px + 1.0;
+        let length = grip_ticks_length(look.width, count, gap, self.painter.pixels_per_point());
         // Any axis but the upright one runs level, as `Rule::ticks` lays a slanted run level.
-        let half = if matches!(axis, craft_behavior::Axis::Y) { egui::vec2(0.0, length / ppp / 2.0) } else { egui::vec2(length / ppp / 2.0, 0.0) };
+        let half = if matches!(axis, craft_behavior::Axis::Y) { egui::vec2(0.0, length / 2.0) } else { egui::vec2(length / 2.0, 0.0) };
         self.ticked_rule_with(look, centre - half, centre + half, gap, across);
     }
 

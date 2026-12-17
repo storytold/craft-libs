@@ -41,7 +41,7 @@ pub use color_ranges::{COLORED_TEXT_LIMIT, ColorRange, ColorRanges, RangeInk};
 pub use content::{ContentPainterCx, DocRun, DocText, FaceRun};
 pub use draw::{
     Dashes, DataStrokeWidth, DataWidth, Draw, GRIP_TICK_COUNT, GRIP_TICK_GAP, GRIP_TICK_LENGTH, GRIP_TICK_WIDTH, MeshShapes, MixedMark, PaintShape,
-    StrokeColor, StrokePlace, StrokeWidth, WellFill,
+    StrokeColor, StrokePlace, StrokeWidth, WellFill, grip_ticks_length,
 };
 pub use face::FacePaint;
 pub use faces::FacesCx;

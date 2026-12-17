@@ -407,3 +407,17 @@ fn a_docked_bar_grip_shows_a_column_of_level_ticks_unless_grip_marks_are_hidden(
     hidden.drop_at(middle);
     assert!(hidden.place.floating, "the unmarked grip still drags the bar");
 }
+
+/// A docked grip is as tall as the column of marks it paints at a display scale whose one-point ticks and gaps round to
+/// two pixels each (150%), so none of the marks falls outside the grip, where its paint is clipped.
+#[trial]
+fn a_docked_bar_grip_holds_its_whole_column_of_ticks_at_a_fractional_display_scale() {
+    let mut window = Window::new();
+    window.frames.pixels_per_point(1.5);
+    window.settle();
+    let (docked, shapes) = window.painted();
+    let column = Rect::from_x_y_ranges(docked.grip.x_range(), f32::NEG_INFINITY..=f32::INFINITY);
+    let (ticks, _) = grip_marks(&shapes, column).expect("the docked grip paints its marks");
+    let run = ticks.iter().fold(Rect::NOTHING, |run, tick| run.union(*tick));
+    assert!(docked.grip.expand(0.01).contains_rect(run), "the grip holds its whole column of marks: {run:?} in {:?}", docked.grip);
+}

@@ -8,7 +8,7 @@ use crate::contract::{
     Name, Overlay, Pad, PaintUi, Pointer as _, Props as _, Role, Sizing, WordSetCx as _,
 };
 use crate::docking::DockGripMarks;
-use crate::primitives::{GRIP_TICK_COUNT, GRIP_TICK_GAP, GRIP_TICK_LENGTH, GRIP_TICK_WIDTH, PaintShape};
+use crate::primitives::{GRIP_TICK_COUNT, GRIP_TICK_GAP, GRIP_TICK_LENGTH, GRIP_TICK_WIDTH, PaintShape, grip_ticks_length};
 use crate::runtime::env::{Label, ShellEntry};
 use crate::style::{ComponentStyle, IconLook, Ink, RuleLook, RuleWidth, StyleColor, StyleCx, SurfaceKind};
 use craft_behavior::{Axis, CursorIcon, CursorPriority, Metrics, PressPhase, Sense};
@@ -216,7 +216,7 @@ impl Component for BarGrip {
         cx.env.get::<FloatingBarGrip>().0.map_or_else(
             || {
                 let side = cx.style.icon.side;
-                vec2(side, side.max(marks_length(cx.style.marks)))
+                vec2(side, side.max(marks_length(cx.style.marks, cx.ui.ctx().pixels_per_point())))
             },
             |(bar, strip_width)| vec2(strip_width, bar.height()),
         )
@@ -271,13 +271,14 @@ impl Component for BarGrip {
     }
 }
 
-/// How long a docked grip's column of marks runs along the grip, in points, with a point to spare for the pixel the
-/// run keeps free; none when the marks are hidden.
-fn marks_length(look: DockGripMarks) -> f32 {
+/// How long a docked grip's column of marks runs along the grip on a display of `pixels_per_point`, in points: the run
+/// `paint` lays them in, rounded to whole pixels as it is, with the pixel it keeps free for snapping; none when the marks
+/// are hidden.
+fn marks_length(look: DockGripMarks, pixels_per_point: f32) -> f32 {
     if look == DockGripMarks::Hidden {
         return 0.0;
     }
-    f32::from(GRIP_TICK_COUNT) * GRIP_TICK_WIDTH + f32::from(GRIP_TICK_COUNT - 1) * GRIP_TICK_GAP + 1.0
+    grip_ticks_length(RuleWidth::Points(GRIP_TICK_WIDTH), GRIP_TICK_COUNT, GRIP_TICK_GAP, pixels_per_point)
 }
 
 /// The style of the floating options bar's layer: the surface comes from the container.
