@@ -359,6 +359,11 @@ fn a_picker_with_a_centered_size_hangs_centred_under_its_field_at_that_size() {
     assert!(rect.min.y >= field.rect.max.y - 1.0, "it hangs below the field: {:?} under {:?}", rect, field.rect);
     // The head's own widgets set the least width, a little over the 280 asked for.
     assert!((rect.height() - 360.0).abs() < 6.0 && rect.width() < 330.0, "it opens about the given size, not the field's dropdown: {rect:?}");
+    let grip = rect.center_bottom() - Vec2::new(0.0, 1.0);
+    fixture.drag_at(grip, Vec2::new(0.0, 80.0));
+    fixture.idle(3);
+    let resized = popover(&fixture);
+    assert!(resized.height() > rect.height() + 40.0, "the grip resizes the opening size: {rect:?} -> {resized:?}");
 }
 
 /// A resized popover keeps only its size: each opening places it from its field or point at that size. Its grips
