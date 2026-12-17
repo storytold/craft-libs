@@ -1117,6 +1117,19 @@ enum Stop {
     Family(String),
 }
 
+/// Settings and filters shared by pickers whose components outlive the call that constructs them, such as table cells.
+/// Reads return snapshots; writes take effect before returning so the next picker sees the change.
+pub trait FontPickerStore {
+    /// The current stars, recents and preview settings.
+    fn settings(&self) -> FontPickerSettings;
+    /// The current filters.
+    fn filters(&self) -> FontFilters;
+    /// Replace the stars, recents and preview settings.
+    fn set_settings(&self, settings: FontPickerSettings);
+    /// Replace the filters.
+    fn set_filters(&self, filters: FontFilters);
+}
+
 /// The font family field. Typing filters the list to the families whose name (in any language) matches, the best
 /// match first, and opens it; in the library picker a click on the name while the list is closed opens it on every
 /// family and selects the name, whereas in `Plain` only a click that focuses the field selects the name without opening
@@ -1144,6 +1157,9 @@ pub struct FontPicker<'a> {
     /// The filters, kept by the caller so they survive the list closing; without them the filter row is hidden.
     #[prop]
     filters: Option<Bind<'a, FontFilters>>,
+    /// Shared settings and filters. When supplied, this store takes precedence over both bindings.
+    #[prop]
+    store: Option<&'a dyn FontPickerStore>,
     picked: Option<String>,
     picked_style: Option<String>,
     rested: Option<String>,
@@ -1253,6 +1269,7 @@ impl<'a> FontPicker<'a> {
             catalog,
             settings: None,
             filters: None,
+            store: None,
             picked: None,
             picked_style: None,
             rested: None,
@@ -1294,6 +1311,34 @@ impl<'a> FontPicker<'a> {
     pub fn width_chars(mut self, chars: u16) -> Self {
         self.width_chars = (chars > 0).then_some(chars);
         self
+    }
+
+    fn read_settings(&mut self, cx: &mut impl StageAccess) -> Option<FontPickerSettings> {
+        match self.store {
+            Some(store) => Some(store.settings()),
+            None => read(&mut self.settings, cx),
+        }
+    }
+
+    fn read_filters(&mut self, cx: &mut impl StageAccess) -> Option<FontFilters> {
+        match self.store {
+            Some(store) => Some(store.filters()),
+            None => read(&mut self.filters, cx),
+        }
+    }
+
+    fn write_settings(&mut self, cx: &mut impl StageAccess, settings: FontPickerSettings, label: &str) {
+        match self.store {
+            Some(store) => store.set_settings(settings),
+            None => write(&mut self.settings, cx, settings, label),
+        }
+    }
+
+    fn write_filters(&mut self, cx: &mut impl StageAccess, filters: FontFilters) {
+        match self.store {
+            Some(store) => store.set_filters(filters),
+            None => write(&mut self.filters, cx, filters, "Font filters"),
+        }
     }
 
     /// The adornments at the end of the field: the missing mark when `missing`, then the chevron. The mark is a glyph
@@ -1907,8 +1952,8 @@ impl Component for FontPicker<'_> {
         if (!moves.is_empty() || wheel_along.is_some() || wheel_ended) && inputs.len() < MAX_QUEUED_INPUTS {
             inputs.push(ClosedInput { moves, wheel_along, wheel_ended, replay_alone: false });
         }
-        let settings = read(&mut self.settings, cx);
-        let filters = read(&mut self.filters, cx).unwrap_or_default();
+        let settings = self.read_settings(cx);
+        let filters = self.read_filters(cx).unwrap_or_default();
         let Some(all) = self.stops(cx, settings.as_ref(), &filters) else {
             cx.memory::<Typing>().steps = inputs;
             cx.memory::<Typing>().steps_origin = Some(origin);
@@ -1947,21 +1992,20 @@ impl Component for FontPicker<'_> {
         ui.face(CHEVRON, IconButton::new(DisclosureGlyph::dropdown_of(cx.env.get())).label(name));
     }
 
-    fn finish(self, mut cx: Cx<'_, Self>) -> FontPickerOutput {
+    fn finish(mut self, mut cx: Cx<'_, Self>) -> FontPickerOutput {
         let edit = cx.edit_response();
         let committed = edit.events.iter().rev().find_map(|event| match event {
             EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => Some(after.clone()),
             _ => None,
         });
-        let host_picked = self.host_picked;
+        let host_picked = self.host_picked.take();
         // A host row is no family: it writes no binding and is not a recent family.
-        let picked = if host_picked.is_some() { None } else { committed.or(self.picked) };
-        let mut bind = self.settings;
+        let picked = if host_picked.is_some() { None } else { committed.or(self.picked.take()) };
         if let Some(family) = &picked
-            && let Some(mut settings) = read(&mut bind, &mut cx)
+            && let Some(mut settings) = self.read_settings(&mut cx)
         {
             settings.note_recent(family);
-            write(&mut bind, &mut cx, settings, "Recent font");
+            self.write_settings(&mut cx, settings, "Recent font");
         }
         FontPickerOutput {
             edit,

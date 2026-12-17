@@ -35,7 +35,7 @@ use super::rank::{
 use super::{
     FamilyRow, FamilySet, FilterLayout, FontCase, FontClass, FontFigures, FontFilters, FontFormat, FontPicker, FontPickerKind, FontPickerSettings,
     FontPickerStyle, FontPickerWords, FontPreviewSize, FontProperties, FontScript, Grade, HostFontGroup, HostFontKind, HostFontRow, IndicFontPreset,
-    POPUP, SAMPLE_EM, SIMILAR, Sample, SampleText, Typing, chosen_sample, infos_of, read, ui_language, write,
+    POPUP, SAMPLE_EM, SIMILAR, Sample, SampleText, Typing, chosen_sample, infos_of, ui_language,
 };
 use crate::panel::faces::{self, Owner};
 use crate::panel::specimen::{FontSample, SampleFace};
@@ -1126,7 +1126,7 @@ fn write_popup_settings<'a>(
             } else {
                 "Font preview size"
             };
-            write(&mut picker.settings, cx, changed, label);
+            picker.write_settings(cx, changed, label);
         }
     }
 }
@@ -1150,9 +1150,9 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let mut properties_open = cx.memory::<Typing>().properties_open;
     let mut unavailable = cx.memory::<Typing>().unavailable.clone();
     let family = cx.value().cloned().unwrap_or_default();
-    let settings = read(&mut picker.settings, cx);
+    let settings = picker.read_settings(cx);
     let plain = picker.kind == FontPickerKind::Plain;
-    let bound_filters = read(&mut picker.filters, cx);
+    let bound_filters = picker.read_filters(cx);
     // The plain list hides the filter bar and class column while still applying filters bound by the host.
     let mut filters = bound_filters.clone().filter(|_| !plain);
     let actions = picker.actions;
@@ -1484,7 +1484,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         && filters != Some(narrowing)
         && let Some(filters) = filters
     {
-        write(&mut picker.filters, cx, filters, "Font filters");
+        picker.write_filters(cx, filters);
     }
     let chosen = picked.and_then(|key| slot_of(&slots, &key));
     if let Some(Slot::Action(at)) = chosen {
