@@ -500,8 +500,12 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             // A row shown through a view's transform reveals where it shows, as in `page_reveal`, inside the rows' clip.
             let row = self.screen(&layout, rect, at, ScrollPos { x: self.offset_x, y: self.offset }, rtl);
             let row = self.xf.map_or(row, |map| Rect::from_two_pos(map.to_screen(row.min), map.to_screen(row.max)));
-            // A row the transform puts wholly outside the clip shows nowhere, and the page has nothing to show for it.
-            let shown = row.intersect(rect);
+            // A row the transform puts wholly outside the clip shows nowhere, and the page has nothing to show for it. A
+            // scrolled row's clip starts below the frozen rows' band, which stays at the top of the rect, at the
+            // transform's scale.
+            let band = layout.frozen_band(at);
+            let band = self.xf.map_or(band, |map| map.to_screen(Pos2::new(0.0, band)).y - map.to_screen(Pos2::ZERO).y);
+            let shown = row.intersect(Rect::from_min_max(Pos2::new(rect.min.x, rect.min.y + band), rect.max));
             if shown.is_positive() {
                 cx.core.reveal = Some(shown);
             }

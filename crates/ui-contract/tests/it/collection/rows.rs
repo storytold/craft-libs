@@ -440,6 +440,58 @@ fn a_section_row_scrolled_under_frozen_rows_has_no_bounds_over_them() {
     assert!(bounds.min.y >= band - SAME, "the section heading's bounds {bounds:?} stay below the frozen rows' band, which ends at {band}");
 }
 
+/// A capped sheet that shows all its rows has the page show its lead only where the lead shows: a view's transform that
+/// puts the lead under the frozen rows' band, which stays where the sheet is, leaves the panel where it is (review on
+/// #3712).
+#[trial]
+fn a_transformed_row_under_the_frozen_rows_leaves_the_panel_where_it_is() {
+    use craft_behavior::CanvasTransform;
+    use craft_ui::contract::{Scroll, Show as _, ShowContainer as _};
+    use craft_ui::testing::layout::Block;
+    use craft_ui_test_kit::body::Slab;
+    const LEN: usize = 6;
+    let log = Log::new();
+    let words = Words::flat(&["Row"; LEN]);
+    let scroll = Cell::new(ScrollPos::default());
+    let shown = Cell::new(Rect::NOTHING);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let mut held = scroll.get();
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("panel").show(ui, |ui, _| {
+                // The sheet starts below the panel's foot: only a row it shows there would have the panel scroll.
+                Block::new(Vec2::new(VIEW.x, VIEW.y + ROW_H)).show(ui);
+                let mut sheet = Sheet::new().frozen_rows(1, Bind::bound(&mut held)).id_salt("sheet");
+                sheet.items = sheet.items.max_rows(LEN as u16);
+                // The rows show two and a half rows higher: the third row lies wholly in the band of the frozen first.
+                sheet.props = sheet.props.transform(CanvasTransform::new(1.0, Vec2::new(0.0, -2.5 * ROW_H)));
+                let out = sheet.show_items(ui, &words, &mut |key, _| ProbeRow::new(*key, log));
+                shown.set(out.response.rect);
+                log.take(out);
+                Block::new(Vec2::new(VIEW.x, VIEW.y)).show(ui);
+            });
+        });
+        scroll.set(held);
+    };
+    frames.idle(3, &mut show);
+    request(&frames.ctx, FocusTarget::Id(log.id()));
+    frames.idle(2, &mut show);
+    for _ in 0..LEN {
+        if log.leads().last() == Some(&1) {
+            break;
+        }
+        press(&mut frames, Key::ArrowDown, Modifiers::NONE, &mut show);
+    }
+    assert_eq!(log.leads().last(), Some(&1), "the arrows moved the lead to the first scrolled row");
+    frames.idle(3, &mut show);
+    let before = shown.get();
+    press(&mut frames, Key::ArrowDown, Modifiers::NONE, &mut show);
+    assert_eq!(log.leads().last(), Some(&2), "the arrow moved the lead to the row under the frozen band");
+    frames.idle(10, &mut show);
+    let after = shown.get();
+    assert!((after.top() - before.top()).abs() <= SAME, "the panel stays where it was: {before:?}, then {after:?}");
+}
+
 fn press(frames: &mut Frames, key: Key, mods: Modifiers, show: &mut impl FnMut(&mut Ui)) {
     frames.frame(vec![input::key_press(key, mods)], &mut *show);
     frames.frame(vec![craft_ui::testing::focus::key_release(key, mods)], &mut *show);
