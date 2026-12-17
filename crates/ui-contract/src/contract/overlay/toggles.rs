@@ -161,7 +161,8 @@ pub(crate) fn drive_toggles(core: &mut CxCore<'_>, overlays: bool, name: &str) {
 
 /// Whether a key (Enter or Space) activated `part`, the focused part of the component.
 fn key_activated(core: &CxCore<'_>, active: Option<PartRef>, part: PartRef) -> bool {
-    active == Some(part) && core.activation.is_some_and(|activation| activation.by_key)
+    active == Some(part)
+        && (core.activation.is_some_and(|activation| activation.by_key) || core.selection_activation.is_some_and(|activation| activation.by_key))
 }
 
 /// Whether `part` is one of the `toggles` parts `toggles` lists with a sub-node in `nodes`: the sub-node reports the

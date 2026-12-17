@@ -129,6 +129,8 @@ pub(crate) fn register_stops(input: &StopsIn<'_>) -> Vec<Stop> {
             let mut stop = own().part(PartRef { key: decl.key, index: decl.index }).role(role);
             if input.text && extras.toggles.is_some() {
                 stop.keys = focus::KeyUse::of(craft_behavior::Input::Pointer);
+                stop.text = false;
+                stop.press_only = false;
             }
             let stop = if extras.default_stop { stop.default_stop() } else { stop };
             // A part group that joined the body's roving group has its parts registered there, unless it nests in it.
