@@ -949,17 +949,19 @@ fn handle_escape(state: &mut TextState, input: &mut AdapterIn<'_>, base: &str, w
         keep_on_escape || if clear { !base.is_empty() || state.preedit.is_some() } else { draft_takes || state.preedit.is_some() || leaves };
     let list_first = input.list_open && !clear;
     // An opted-in field (`text_escape_leaves`) leaves the Escape to its open list, which closes on it, and gives up the
-    // focus on the same press, dropping its typing.
+    // focus on the same press, dropping its typing (committing it under `EscapeRule::Keep`).
     if list_first
         && input.escape_leaves
-        && leaves
+        && input.enabled
+        && !input.read_only
+        && !in_closing_dialog
         && focused_before
         && !state.completions.open
         && state.preedit.is_none()
         && input.intents.untaken(&Intent::Cancel)
     {
         if state.draft.is_some() {
-            state.end = Some(End::Escape);
+            state.end = Some(if keep { End::Blur } else { End::Escape });
         }
         crate::runtime::focus::apply(ctx, vec![crate::runtime::focus::Act::Surrender(widget)]);
     }
