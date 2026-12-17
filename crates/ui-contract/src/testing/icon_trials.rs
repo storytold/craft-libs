@@ -91,12 +91,11 @@ fn a_theme_icon_pack_picks_the_set_and_an_unknown_pack_draws_the_default() {
     assert_eq!(mask_under_pack(Some("user.missing"), CATALOG_NAME), default, "a pack that is not installed draws the default");
 }
 
-#[trial]
-fn the_audio_and_broadcast_icons_draw_in_every_set_and_read_apart() {
-    const NAMES: [&str; 5] = ["volume", "track_mute", "mic", "mic_off", "radio"];
+/// Every icon set draws each of `names`, and no two of them alike.
+fn draw_in_every_set_and_read_apart(names: &[&'static str]) {
     for set in IconSet::ALL {
         let pack = format!("{}{}", craft_theme::RESERVED_PREFIX, set.id());
-        let masks: Vec<ColorImage> = NAMES
+        let masks: Vec<ColorImage> = names
             .iter()
             .map(|&name| {
                 let mask = mask_under_pack(Some(&pack), name);
@@ -104,15 +103,25 @@ fn the_audio_and_broadcast_icons_draw_in_every_set_and_read_apart() {
                 mask.unwrap_or_default()
             })
             .collect();
-        for (name, mask) in NAMES.iter().zip(&masks) {
+        for (name, mask) in names.iter().zip(&masks) {
             assert!(mask.pixels.iter().any(|texel| texel.a() > 0), "{pack} draws {name}");
         }
-        for (i, (a, first)) in NAMES.iter().zip(&masks).enumerate() {
-            for (b, second) in NAMES.iter().zip(&masks).skip(i + 1) {
+        for (i, (a, first)) in names.iter().zip(&masks).enumerate() {
+            for (b, second) in names.iter().zip(&masks).skip(i + 1) {
                 assert_ne!(first, second, "{pack} draws {a} and {b} apart");
             }
         }
     }
+}
+
+#[trial]
+fn the_audio_and_broadcast_icons_draw_in_every_set_and_read_apart() {
+    draw_in_every_set_and_read_apart(&["volume", "track_mute", "mic", "mic_off", "radio"]);
+}
+
+#[trial]
+fn the_message_action_icons_draw_in_every_set_and_read_apart() {
+    draw_in_every_set_and_read_apart(&["reply", "forward", "add_reaction"]);
 }
 
 const LAYERED_NAME: &str = concat!("zz_t19_", "pen");
