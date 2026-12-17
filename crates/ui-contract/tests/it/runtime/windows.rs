@@ -7683,7 +7683,8 @@ fn a_hidden_palette_reapplies_its_level_after_the_first_x11_show() {
 fn a_palette_hidden_by_an_inline_popup_restores_its_level_when_first_shown() {
     let shell = ShellInfo::default().os(Os::Linux).runtime(Runtime::Native).backend(Backend::X11).caps(Caps::native(Os::Linux));
     let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
-    windows.root_info(focus(true));
+    // Keep the menu in the root while the palette retains its own viewport.
+    windows.root_info(ViewportInfo { fullscreen: Some(true), ..focus(true) });
     let frame = |popup, palette| {
         windows.child_info(focus(false));
         windows.frame(vec![], vec![], |ui| {
@@ -7692,7 +7693,7 @@ fn a_palette_hidden_by_an_inline_popup_restores_its_level_when_first_shown() {
                 Modal { common: Common::new(), props }.id_salt("popup").show(ui, |_, _| {});
             }
             if palette {
-                let spec = WindowSpec::tool().level(WindowLevel::Palette).shown_after_first_paint(true);
+                let spec = WindowSpec::tool().over_full_screen(true).level(WindowLevel::Palette).shown_after_first_paint(true);
                 Palette::new("tool", Some(spec)).show(ui, |_, _| {});
             }
         })
