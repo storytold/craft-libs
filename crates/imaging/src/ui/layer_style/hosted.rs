@@ -614,6 +614,7 @@ impl StackDialog for HostedLayerStyle {
                         }
                     }
                 }
+                self.draft.end_left_pattern_drag();
                 Ok(())
             }
             "preview" => {
