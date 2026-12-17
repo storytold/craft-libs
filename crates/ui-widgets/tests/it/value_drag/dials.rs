@@ -3,9 +3,10 @@
 //! its edges.
 
 use craft_behavior::Mixed;
-use craft_ui::contract::{Bind, Props as _, Show as _};
+use craft_ui::contract::{Bind, ContainerProps, EditResponse, Props as _, Show as _, ShowContainer as _};
 use craft_ui::testing::{EditKind, Fixture, Story, StoryData, StoryOutput, trial};
 use craft_ui::value_drag::{AngleDial, DialDrag, PointDrag, PointMark, PointPicker, PointPickerLeast};
+use craft_ui_test_kit::body::Slab;
 use egui::{Key, Modifiers, Ui, Vec2};
 
 fn at_turn_end(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
@@ -244,6 +245,50 @@ fn a_relative_dial_ignores_the_press_and_follows_the_drag() {
     let degrees = shown(relative_dial);
     let node = degrees.by_label("Angle").expect("the dial").node;
     assert!(degrees.tree().value_of(node).is_some_and(|value| value.contains('°')));
+}
+
+/// A relative dial whose host counts the plain clicks it reports, as a send that connects on a click does.
+fn counted_dial(ui: &mut Ui, data: &mut StoryData) -> EditResponse<f64> {
+    let level = *data.value("level", 0.0_f64);
+    let out = AngleDial::new(Bind::given(level)).label("Send").range(0.0..=1.0).step(0.01).drag(DialDrag::Relative).show(ui);
+    if out.events.is_empty() && craft_ui::contract::clicked(&out.response) {
+        *data.value("clicks", 0_u32) += 1;
+    }
+    if let Some(value) = out.value() {
+        *data.value("level", 0.0_f64) = *value;
+    }
+    out
+}
+
+fn counted_dial_alone(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    counted_dial(ui, data).into()
+}
+
+/// The dial as a member of an arena, as every component in a docked panel is: the dock's area is an arena.
+fn counted_dial_in_arena(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut shown = None;
+    Slab::new(ContainerProps::new().arena(true)).id_salt("dock").show(ui, |ui, _| shown = Some(counted_dial(ui, data)));
+    shown.map(Into::into).unwrap_or_default()
+}
+
+/// A plain click on a relative dial's face changes nothing and reports a click, so a host can act on it (a send that
+/// connects on a click), whether the dial is a root or an arena's member; a drag on the face moves the value and
+/// reports none.
+#[trial]
+fn a_plain_click_on_a_relative_dial_reports_a_click_and_a_drag_does_not() {
+    for (place, show) in [("alone", counted_dial_alone as fn(&mut Ui, &mut StoryData) -> StoryOutput), ("in an arena", counted_dial_in_arena)] {
+        let mut fixture = shown(show);
+        let at = fixture.by_label("Send").expect("the dial").rect.center();
+        fixture.click_at(at);
+        fixture.idle(2);
+        assert_eq!(*fixture.data().value("clicks", 0_u32), 1, "{place}: the click is reported once");
+        assert_eq!(*fixture.data().value("level", 0.0_f64), 0.0, "{place}: and changes nothing");
+        fixture.idle(30);
+        fixture.drag_at(at, Vec2::new(0.0, -30.0));
+        fixture.idle(2);
+        assert!(*fixture.data().value("level", 0.0_f64) > 0.0, "{place}: the drag turns the dial");
+        assert_eq!(*fixture.data().value("clicks", 0_u32), 1, "{place}: and is no click");
+    }
 }
 
 fn relative_point(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {

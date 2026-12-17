@@ -510,36 +510,63 @@ fn an_end_placed_header_settles() {
     }
 }
 
-// Journey 2: a titled group whose end-placed header tools are wider than its header (the piano roll's row in a narrow
-// column) settles, each frame one pass with no discard loop, and shows no tool past the group's end: the tools that do
-// not fit scroll in the room the title and the close button leave, cut by it.
+// Journey 2: a titled group whose end-placed header tools are wider than the room its title leaves (the piano roll's
+// row in a narrow column, the playlist's tools in a narrowed window) settles, each frame one pass with no discard loop,
+// and wraps them (L-242): every tool lies inside the group, uncut, on more than one line; the title keeps the first
+// line; the header grows by the lines and the body starts below them. The tools go straight into the header or into a
+// wrapping bar, as the playlist's do.
 #[trial]
-fn a_titled_groups_end_tools_wider_than_the_header_scroll_inside_it() {
+fn a_titled_groups_end_tools_wider_than_the_header_wrap_inside_it_and_push_the_body_down() {
+    use craft_ui::bars::{Bar, BarKind};
     use craft_ui::docking::HeaderPlace;
     const TOOLS: [&str; 10] = ["Slide", "Porta", "Pluck", "Scale: Off", "Snap", "Ghosts", "Lock", "Stamp: Off", "View", "Tools"];
-    let panels = tabs_of(&[1], &["Piano roll"]);
-    let mut fixture = Fixture::new(move |ui| {
-        let group =
-            DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).titled().closable().header_place(HeaderPlace::end(0.5));
-        let group = group.extra(|ui, _| {
-            for tool in TOOLS {
-                Button::new(tool).show(ui);
-            }
+    for (width, copies, in_bar) in [(360.0, 1, false), (1024.0, 3, false), (1024.0, 3, true)] {
+        let tools: Vec<String> = (0..copies).flat_map(|copy| TOOLS.map(|tool| format!("{tool} {copy}"))).collect();
+        let shown_tools = tools.clone();
+        let panels = tabs_of(&[1], &["Piano roll"]);
+        let group_rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(width, 300.0));
+        let mut fixture = Fixture::new(move |ui| {
+            let group =
+                DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).titled().closable().header_place(HeaderPlace::end(0.5));
+            let buttons = |ui: &mut egui::Ui| {
+                for tool in &shown_tools {
+                    Button::new(tool.clone()).show(ui);
+                }
+            };
+            let group = group.extra(move |ui, _| {
+                if in_bar {
+                    let _ = Bar::new("Tools", BarKind::Tool).wrap().show(ui, |ui, _| buttons(ui));
+                } else {
+                    buttons(ui);
+                }
+            });
+            let _ = group.show_at(ui, group_rect, |ui, _| {
+                Button::new("Body button").show(ui);
+            });
         });
-        let _ = group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(360.0, 200.0)), |_, _| ());
-    });
-    fixture.settle();
-    let passes: Vec<usize> = (0..4).map(|_| fixture.frame(Vec::new()).passes()).collect();
-    assert!(passes.iter().all(|passes| *passes == 1), "the settled header's frames each run one pass: {passes:?}");
-    let tree = fixture.tree();
-    let mut cut = 0;
-    for tool in TOOLS {
-        let Some(shown) = fixture.by_label(tool) else { continue };
-        let inside = shown.rect.right() <= 370.5;
-        assert!(inside || tree.clipped(shown.node), "the tool {tool:?} at {:?} shows past the group", shown.rect);
-        cut += usize::from(!inside);
+        fixture.in_room(craft_ui::testing::Room::Window).settle();
+        let case = format!("{width} wide, {} tools, in a bar: {in_bar}", tools.len());
+        let passes: Vec<usize> = (0..4).map(|_| fixture.frame(Vec::new()).passes()).collect();
+        assert!(passes.iter().all(|passes| *passes == 1), "{case}: the settled header's frames each run one pass: {passes:?}");
+        let tree = fixture.tree();
+        let rects: Vec<Rect> = tools
+            .iter()
+            .map(|tool| {
+                let shown = fixture.by_label(tool).unwrap_or_else(|| panic!("{case}: the tool {tool:?} shows"));
+                assert!(group_rect.contains_rect(shown.rect), "{case}: the tool {tool:?} at {:?} lies inside the group", shown.rect);
+                assert!(!tree.clipped(shown.node), "{case}: the tool {tool:?} is not cut");
+                shown.rect
+            })
+            .collect();
+        let first_top = rects.iter().map(|rect| rect.top()).fold(f32::INFINITY, f32::min);
+        let first_bottom = rects.iter().filter(|rect| rect.top() <= first_top + 0.5).map(|rect| rect.bottom()).fold(f32::NEG_INFINITY, f32::max);
+        let last_bottom = rects.iter().map(|rect| rect.bottom()).fold(f32::NEG_INFINITY, f32::max);
+        assert!(rects.iter().any(|rect| rect.top() >= first_bottom), "{case}: the tools take more than one line");
+        let title = fixture.by_label("Piano roll").expect("the title shows");
+        assert!(title.rect.center().y < first_bottom, "{case}: the title keeps the first line: {:?}", title.rect);
+        let body = fixture.by_label("Body button").expect("the body shows");
+        assert!(body.rect.top() >= last_bottom, "{case}: the body starts below the header's last line: {:?}", body.rect);
     }
-    assert!(cut > 0, "the tools are wider than the header, so some wait in its scroll");
 }
 
 // `DockTargets::panel_at` answers with the shown panel of the group on top at a point: over a docked group, a floating
