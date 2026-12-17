@@ -93,6 +93,28 @@ fn artboard_and_group_filters_keep_each_group_open_or_closed() {
     assert_eq!(rig.rows(), ["Oak"], "Name lists a match inside a closed group");
 }
 
+/// storytold/photocraft#10882: Selected, picked in the type select, lists the selected layers alone, without the
+/// artboard and group that hold them, also inside a closed group; with nothing selected it lists none.
+#[trial]
+fn the_selected_filter_lists_the_selection_without_its_holders() {
+    let mut rig = rig(|_| {});
+    let select = rig.fixture.by_label("Filter type").expect("the type select is shown");
+    rig.fixture.click(&select);
+    rig.fixture.idle(3);
+    let entry = rig.fixture.by_label("Selected").expect("Selected is offered");
+    rig.fixture.click(&entry);
+    rig.fixture.idle(3);
+    assert_eq!(rig.filter.borrow().by, FilterBy::Selected);
+    assert_eq!(rig.rows(), ["Oak"], "the selected Oak, not the Cover artboard or the Trees group holding it");
+    let trees = rig.id("Trees");
+    rig.tree.borrow_mut().layer_mut(trees).open = false;
+    rig.fixture.idle(3);
+    assert_eq!(rig.rows(), ["Oak"], "a selected layer in a closed group is listed");
+    rig.tree.borrow_mut().selection = LayerSelection::default();
+    rig.fixture.idle(3);
+    assert!(rig.rows().is_empty(), "nothing selected: no rows, {:?}", rig.rows());
+}
+
 /// Empty, Not Empty and Missing list what the app's `listed` says.
 #[trial]
 fn the_app_decides_what_only_it_knows() {
@@ -111,6 +133,43 @@ fn the_app_decides_what_only_it_knows() {
         filter.smart = vec![SmartKind::Missing];
     });
     assert_eq!(rig.rows(), ["Linked Logo"]);
+}
+
+/// The Smart Object filter's out-of-date button toggles Out of Date, which the automation interface names `outOfDate`,
+/// and the app's `listed` decides which layers it lists.
+#[trial]
+fn the_out_of_date_button_toggles_a_kind_only_the_app_lists() {
+    let mut rig = rig(|filter| filter.by = FilterBy::SmartObject);
+    let button = rig.fixture.by_label("Filter for linked smart objects that are out of date").expect("the out-of-date button is shown");
+    rig.fixture.click(&button);
+    rig.fixture.settle();
+    assert_eq!(rig.filter.borrow().smart, [SmartKind::OutOfDate]);
+    let saved = serde_json::to_value(&*rig.filter.borrow()).expect("the filter serializes");
+    assert_eq!(saved["smart"], serde_json::json!(["outOfDate"]));
+    assert!(!rig.rows().contains(&"Linked Logo"), "the generic rule lists no out-of-date layer");
+}
+
+/// The Smart Object filter's library button lists nothing among local links, embedded smart objects and other layers,
+/// alone or beside other buttons, while the filter stays on (#18181 in storytold/photocraft).
+#[trial]
+fn the_library_button_lists_no_local_or_embedded_smart_object() {
+    let mut layers = matching_layers();
+    let mut embedded = LayerInfo::new("Embedded Logo", LayerKind::SmartObject);
+    embedded.smart = Some(SmartSource::Embedded);
+    layers.push(embedded);
+    let smart = |kinds: Vec<SmartKind>| {
+        let mut filter = LayerFilter::default();
+        (filter.by, filter.smart) = (FilterBy::SmartObject, kinds);
+        filter
+    };
+    let library = smart(vec![SmartKind::Library]);
+    assert!(library.active(), "the library button turns the filter on");
+    assert!(listed(&library, &layers).is_empty(), "no layer here is linked in a library");
+    for other in [SmartKind::Linked, SmartKind::Embedded] {
+        let alone = listed(&smart(vec![other]), &layers);
+        assert!(!alone.is_empty(), "{other:?} alone lists its smart object");
+        assert_eq!(listed(&smart(vec![SmartKind::Library, other]), &layers), alone, "the library button adds nothing to {other:?}");
+    }
 }
 
 /// The layers of the matching table, top first: a type layer, a group, two pixel layers (the lower one hidden and with
@@ -216,6 +275,11 @@ fn each_filter_type_lists_its_matches() {
         (by(&|f| (f.by, f.objects) = (FilterBy::Objects, vec![FilterObject::LinkedFiles])), vec!["Placed Logo"], "Objects: Linked Files"),
         (by(&|f| (f.by, f.objects) = (FilterBy::Objects, vec![FilterObject::Effects])), vec!["Curve"], "Objects: Effects"),
         (by(&|f| (f.by, f.objects) = (FilterBy::Objects, vec![FilterObject::Groups])), vec!["Sheets", "Normal group"], "Objects: Groups"),
+        (
+            by(&|f| (f.by, f.smart) = (FilterBy::SmartObject, vec![SmartKind::OutOfDate])),
+            vec![],
+            "Smart Out of Date: only the app knows, so a linked smart object is not listed",
+        ),
     ];
     for (filter, want, case) in cases {
         if filter.attribute == LayerAttribute::NotVisible && filter.by == FilterBy::Attribute {
@@ -357,4 +421,302 @@ fn a_filling_objects_search_puts_the_filter_button_at_the_end() {
     use craft_layers::ui::filter::ObjectsSearch;
     let (natural, fill) = (filter_button_end(ObjectsSearch::Natural), filter_button_end(ObjectsSearch::Fill));
     assert!(fill > natural, "the Filter button ends at {fill} under Fill, {natural} under Natural");
+}
+
+const NO_MATCHES: &str = "No layers match the filter.";
+type MessageEvents = Shared<Vec<LayersEvent<u32>>>;
+type MessageMenus = Shared<Vec<Option<craft_layers::ui::tree::LayerRowKey<u32>>>>;
+
+/// The same real panel/tree as the existing filter rig, with optional host wording and its
+/// ordinary empty-area menu. The filter starts with one match so transitions reuse the model.
+fn message_rig(message: Option<&'static str>, room: Vec2) -> (Rig, MessageEvents, MessageMenus) {
+    message_rig_with_filter_bar(message, room, false)
+}
+
+fn message_rig_with_filter_bar(message: Option<&'static str>, room: Vec2, external: bool) -> (Rig, MessageEvents, MessageMenus) {
+    use craft_layers::ui::filter::LayerFilterBar;
+
+    let tree = Rc::new(RefCell::new(Tracked::new(FakeLayers::boards())));
+    let mut filter = LayerFilter::default();
+    filter.by = FilterBy::Name;
+    filter.name = String::from("Oak");
+    let filter = Rc::new(RefCell::new(filter));
+    let (seen, asked): (MessageEvents, MessageMenus) = (Rc::default(), Rc::default());
+    let (shown, by, sink, menus) = (Rc::clone(&tree), Rc::clone(&filter), Rc::clone(&seen), Rc::clone(&asked));
+    let mut fixture = Fixture::new(move |ui| {
+        let tree = shown.borrow();
+        let mut filter = by.borrow_mut();
+        let external_focused = external && LayerFilterBar::new(Bind::bound(&mut *filter)).show(ui).search_focused();
+        let mut panel = LayersPanel::new(&*tree)
+            .filter(Bind::bound(&mut *filter))
+            .filter_bar(!external)
+            .external_filter_search_focused(external_focused)
+            .row_menu(|target| {
+                menus.borrow_mut().push(target.row.clone());
+                vec![craft_ui::contract::Entry::new(String::from("empty-options"), "Empty-area options").into()]
+            });
+        if let Some(message) = message {
+            panel = panel.no_matches_message(message);
+        }
+        sink.borrow_mut().extend(panel.show(ui).events);
+    });
+    fixture.room(room).settle();
+    (Rig { fixture, tree, filter, find: Rc::new(Cell::new(false)) }, seen, asked)
+}
+
+/// No message is the existing default. A host's label follows the actual filtered display
+/// order, including clearing the criterion and an actually empty source tree.
+#[trial]
+fn a_no_matches_message_is_optional_and_follows_the_filtered_rows() {
+    let mut absent = rig(|filter| {
+        filter.by = FilterBy::Name;
+        filter.name = String::from("no match");
+    });
+    assert!(absent.rows().is_empty());
+    assert!(absent.fixture.by_label(NO_MATCHES).is_none(), "the default adds no wording");
+    absent.fixture.idle(2);
+
+    let (mut rig, _, _) = message_rig(Some(NO_MATCHES), ONE_PANEL);
+    assert_eq!(rig.rows(), ["Oak"]);
+    assert!(rig.fixture.by_label(NO_MATCHES).is_none(), "a matching filter has no message");
+    rig.filter_by(|filter| filter.name = String::from("no match"));
+    assert!(rig.rows().is_empty());
+    let message = rig.fixture.by_label(NO_MATCHES).expect("the translated host message is a real accessible node");
+    assert!(rig.fixture.by_role(craft_ui::runtime::access::Role::LABEL).iter().any(|target| target.node == message.node));
+    rig.filter_by(|filter| filter.name.clear());
+    assert_eq!(rig.rows(), BOARDS);
+    assert!(rig.fixture.by_label(NO_MATCHES).is_none(), "clearing the filter removes its message");
+    rig.filter_by(|filter| filter.name = String::from("no match"));
+    assert!(rig.fixture.by_label(NO_MATCHES).is_some());
+    {
+        let mut tree = rig.tree.borrow_mut();
+        tree.layers.clear();
+        tree.selection = LayerSelection::default();
+    }
+    rig.fixture.idle(3);
+    assert!(rig.rows().is_empty());
+    assert!(rig.fixture.by_label(NO_MATCHES).is_none(), "an empty source has no rows that filtering left out");
+}
+
+/// The label belongs to the rows body, centred even when the header/footer leave little room.
+/// It takes no layout space from either region and remains clipped to that body.
+#[trial]
+fn the_no_matches_message_is_centred_in_the_short_body_above_the_footer() {
+    for room in [Vec2::new(400.0, 260.0), Vec2::new(360.0, 220.0)] {
+        let (mut rig, _, _) = message_rig(Some(NO_MATCHES), room);
+        rig.filter_by(|filter| filter.name = String::from("no match"));
+        let body = rig.fixture.by_label("Layers").expect("the existing rows list").rect;
+        let label = rig.fixture.by_label(NO_MATCHES).expect("the no-matches text");
+        let footer = rig.fixture.by_label("Create a new layer").expect("the existing footer is still shown").rect;
+        assert!(body.contains_rect(label.rect), "the label is inside the body: {body:?} / {:?}", label.rect);
+        let offset = (label.center() - body.center()).abs();
+        assert!(offset.x <= 1.0 && offset.y <= 1.0, "centred within pixel rounding: {body:?} / {:?}", label.rect);
+        assert!(body.bottom() <= footer.top(), "the footer keeps its own room");
+        let visible = rig.fixture.visible(&label).expect("the message is visible");
+        assert!(body.contains_rect(visible.rect), "the visible text does not reach the header/footer");
+    }
+}
+
+fn message_right_click(fixture: &mut Fixture, at: egui::Pos2) {
+    use craft_ui::testing::pointer;
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]);
+    fixture.idle(3);
+}
+
+/// The text is display-only: right-clicking directly on it, or elsewhere in the empty body,
+/// still reaches the same list response and the host's ordinary empty-area menu.
+#[trial]
+fn the_no_matches_text_keeps_the_empty_area_menu_at_and_away_from_the_label() {
+    let (mut rig, seen, asked) = message_rig(Some(NO_MATCHES), Vec2::new(400.0, 260.0));
+    rig.filter_by(|filter| filter.name = String::from("no match"));
+    let body = rig.fixture.by_label("Layers").unwrap().rect;
+    let label = rig.fixture.by_label(NO_MATCHES).unwrap();
+    let away = egui::pos2(body.left() + body.width() * 0.1, body.top() + body.height() * 0.1);
+    assert!(body.contains(away) && !label.rect.contains(away));
+    for at in [label.center(), away] {
+        seen.borrow_mut().clear();
+        asked.borrow_mut().clear();
+        message_right_click(&mut rig.fixture, at);
+        assert_eq!(asked.borrow().last(), Some(&None), "the host is asked for no row");
+        assert!(rig.fixture.by_label("Empty-area options").is_some());
+        assert!(!seen.borrow().iter().any(|event| matches!(event, LayersEvent::Select(_))), "a right-click leaves the selection alone");
+        rig.fixture.key(egui::Key::Escape, egui::Modifiers::NONE).idle(2);
+    }
+}
+
+/// Compare with the unchanged default list: the label adds no pointer target, Tab stop or key
+/// handling. This checks the host-visible selection and focus rather than a decorative response.
+#[trial]
+fn the_no_matches_text_preserves_list_pointer_focus_and_tab_order() {
+    let mut observations = Vec::new();
+    for message in [None, Some(NO_MATCHES)] {
+        let (mut rig, seen, _) = message_rig(message, Vec2::new(400.0, 260.0));
+        rig.filter_by(|filter| filter.name = String::from("no match"));
+        let body = rig.fixture.by_label("Layers").unwrap().rect;
+        if let Some(label) = rig.fixture.by_label(NO_MATCHES) {
+            assert!(label.rect.contains(body.center()));
+        }
+        seen.borrow_mut().clear();
+        rig.fixture.click_at(body.center()).idle(2);
+        let selected: Vec<_> = seen
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                LayersEvent::Select(select) => Some(select.change.clone()),
+                _ => None,
+            })
+            .collect();
+        let focused = |fixture: &Fixture| fixture.focused().and_then(|id| fixture.tree().name(id).map(str::to_string));
+        let before_tab = focused(&rig.fixture);
+        assert_ne!(before_tab.as_deref(), Some(NO_MATCHES));
+        rig.fixture.key(egui::Key::Tab, egui::Modifiers::NONE).idle(2);
+        let after_tab = focused(&rig.fixture);
+        assert!(after_tab.is_some(), "the existing keyboard path remains reachable");
+        assert_ne!(after_tab.as_deref(), Some(NO_MATCHES));
+        observations.push((selected, before_tab, after_tab));
+    }
+    assert_eq!(observations[0], observations[1], "the optional text leaves list input and focus unchanged");
+}
+
+fn take_message_announcements(fixture: &Fixture) -> Vec<String> {
+    craft_ui::runtime::frame::take_output(fixture.ctx()).announcements
+}
+
+/// Real typing keeps the search focus and announces its empty transition politely once;
+/// idle passes and another no-match query stay quiet, and a positive result resets it.
+#[trial]
+fn a_focused_empty_filter_announces_politely_once_and_resets_after_matches() {
+    check_focused_empty_filter(false);
+}
+
+#[trial]
+fn a_focused_external_search_announces_politely_once_and_resets_after_matches() {
+    check_focused_empty_filter(true);
+}
+
+fn check_focused_empty_filter(external: bool) {
+    use craft_ui::runtime::access::Role;
+    use egui::accesskit::Live;
+
+    let (mut rig, _, _) = message_rig_with_filter_bar(Some(NO_MATCHES), ONE_PANEL, external);
+    let search = rig.fixture.by_label("Search layers").expect("the existing Name search");
+    rig.fixture.click(&search);
+    let focus = rig.fixture.focused_stop();
+    assert!(focus.is_some());
+    assert!(take_message_announcements(&rig.fixture).is_empty());
+    rig.fixture.frame(vec![egui::Event::Text(String::from("zz"))]);
+    assert!(rig.rows().is_empty());
+    assert_eq!(take_message_announcements(&rig.fixture), [NO_MATCHES]);
+    assert_eq!(rig.fixture.focused_stop(), focus, "the message does not move search focus");
+    let status = rig
+        .fixture
+        .tree()
+        .with_role(Role::STATUS)
+        .into_iter()
+        .find(|node| rig.fixture.tree().name_of(*node).is_some_and(|text| text.starts_with(NO_MATCHES)))
+        .expect("the existing announcement service exposes a live status node");
+    let live = rig.fixture.tree().update().nodes.iter().find(|(id, _)| *id == status.into()).and_then(|(_, node)| node.live());
+    assert_eq!(live, Some(Live::Polite));
+    for _ in 0..3 {
+        rig.fixture.frame(Vec::new());
+        assert!(take_message_announcements(&rig.fixture).is_empty(), "idle/repaint does not repeat the announcement");
+    }
+    rig.fixture.frame(vec![egui::Event::Text(String::from("z"))]);
+    assert!(rig.rows().is_empty());
+    assert!(take_message_announcements(&rig.fixture).is_empty(), "empty to empty is not another transition");
+    // The existing search-field contract clears its criterion on Escape.
+    rig.fixture.key(egui::Key::Escape, egui::Modifiers::NONE);
+    assert_eq!(rig.rows(), BOARDS);
+    assert!(take_message_announcements(&rig.fixture).is_empty(), "positive results reset without an empty report");
+    let search = rig.fixture.by_label("Search layers").unwrap();
+    rig.fixture.click(&search);
+    let _ = take_message_announcements(&rig.fixture);
+    rig.fixture.frame(vec![egui::Event::Text(String::from("zz"))]);
+    assert!(rig.rows().is_empty());
+    assert_eq!(take_message_announcements(&rig.fixture), [NO_MATCHES], "a new positive-to-empty transition reports again");
+}
+
+/// The state follows results even without search focus: entering an already-empty search does
+/// not create a transition. An absent host message never adds an announcement.
+#[trial]
+fn an_unfocused_or_default_absent_empty_filter_does_not_announce_on_refocus() {
+    for message in [None, Some(NO_MATCHES)] {
+        let (mut rig, _, _) = message_rig(message, ONE_PANEL);
+        let footer = rig.fixture.by_label("Create a new layer").unwrap();
+        rig.fixture.click(&footer);
+        let _ = take_message_announcements(&rig.fixture);
+        rig.filter.borrow_mut().name = String::from("no match");
+        rig.fixture.frame(Vec::new());
+        assert!(rig.rows().is_empty());
+        assert!(!take_message_announcements(&rig.fixture).iter().any(|text| text == NO_MATCHES));
+        let search = rig.fixture.by_label("Search layers").unwrap();
+        rig.fixture.click(&search);
+        assert!(!take_message_announcements(&rig.fixture).iter().any(|text| text == NO_MATCHES), "focus alone is not a result transition");
+        if message.is_none() {
+            rig.fixture.key(egui::Key::Escape, egui::Modifiers::NONE);
+            rig.fixture.frame(vec![egui::Event::Text(String::from("zz"))]);
+            assert!(rig.rows().is_empty());
+            assert!(!take_message_announcements(&rig.fixture).iter().any(|text| text == NO_MATCHES), "default absence also stays quiet while typing");
+        }
+    }
+}
+
+/// A greyed filter bar ([`LayersPanel::filter_enabled`] off) keeps its place, so the rows sit where they sit with the
+/// bar enabled, and Find Layers' typing reaches no field: the filter stays as it was.
+#[trial]
+fn a_greyed_filter_bar_keeps_the_rows_in_place_and_takes_no_edit() {
+    let shown_with = |enabled: bool| {
+        let tree = Rc::new(RefCell::new(Tracked::new(FakeLayers::boards())));
+        let filter = Rc::new(RefCell::new(LayerFilter::default()));
+        let find = Rc::new(Cell::new(false));
+        let (shown, by, asked) = (Rc::clone(&tree), Rc::clone(&filter), Rc::clone(&find));
+        let mut fixture = Fixture::new(move |ui| {
+            let tree = shown.borrow();
+            let mut filter = by.borrow_mut();
+            let mut panel = LayersPanel::new(&*tree).filter(Bind::bound(&mut *filter)).filter_enabled(enabled);
+            if asked.replace(false) {
+                panel = panel.focus_filter_name();
+            }
+            let _ = panel.show(ui);
+        });
+        fixture.room(ONE_PANEL);
+        fixture.settle();
+        let rows: Vec<f32> = ["Cover", "Title", "Background"].iter().filter_map(|label| fixture.by_label(label)).map(|t| t.rect.top()).collect();
+        find.set(true);
+        fixture.idle(2);
+        fixture.type_text("zz");
+        fixture.idle(2);
+        let after = filter.borrow().clone();
+        (rows, after)
+    };
+    let (enabled_rows, enabled_filter) = shown_with(true);
+    let (greyed_rows, greyed_filter) = shown_with(false);
+    assert_eq!(enabled_rows.len(), 3, "the rows are on screen: {enabled_rows:?}");
+    assert_eq!(greyed_rows, enabled_rows, "the greyed bar keeps its place");
+    assert_eq!(enabled_filter.name, "zz", "the enabled bar takes the typing");
+    assert_eq!(greyed_filter, LayerFilter::default(), "the greyed bar takes no edit, not even Find Layers' switch to Name");
+}
+
+#[trial]
+fn disabling_a_mixed_filter_does_not_add_layers_controls() {
+    use craft_behavior::Mixed;
+
+    let enabled = Rc::new(Cell::new(true));
+    let shown = Rc::clone(&enabled);
+    let tree = Tracked::new(FakeLayers::boards());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut filter = Mixed::Mixed;
+        let _ = LayersPanel::new(&tree).filter(Bind::bound_mixed(&mut filter)).filter_enabled(shown.get()).show(ui);
+        assert_eq!(filter, Mixed::Mixed);
+    });
+    fixture.room(ONE_PANEL).settle();
+    assert!(fixture.by_label("Search layers").is_none(), "a mixed filter has no concrete controls");
+    let top = fixture.by_label("Cover").expect("a visible layer").rect.top();
+
+    enabled.set(false);
+    fixture.settle();
+    assert!(fixture.by_label("Search layers").is_none(), "disabling does not add controls for a mixed filter");
+    assert_eq!(fixture.by_label("Cover").expect("the same layer is visible").rect.top(), top);
 }

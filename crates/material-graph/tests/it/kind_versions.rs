@@ -53,15 +53,11 @@ fn a_fix_in_one_operation_leaves_most_kinds_alone() {
         files.iter().for_each(|f| println!("  {}", f.name));
     }
     assert!(files.len() > 20, "{} of {} files reachable", files.len(), all.len());
-    let started = std::time::Instant::now();
     let tree = SourceTree::scan(&files, DISPATCHERS);
-    eprintln!("DIAG kind_versions first scan {:?}", started.elapsed());
     let kinds: Vec<String> = tree.kinds().map(str::to_string).collect();
     assert!(kinds.len() > 100, "the kinds were found: {}", kinds.len());
     let versions = |t: &SourceTree| kinds.iter().map(|k| t.kind_version(k, SHARED).unwrap()).collect::<Vec<_>>();
-    let started = std::time::Instant::now();
     let before = versions(&tree);
-    eprintln!("DIAG kind_versions first versions {:?}", started.elapsed());
     let distinct: std::collections::BTreeSet<_> = before.iter().collect();
     if std::env::var_os("TC_VERSIONS_DUMP").is_some() {
         for k in &kinds {
@@ -89,15 +85,8 @@ fn a_fix_in_one_operation_leaves_most_kinds_alone() {
                 SourceFile { text, ..f.clone() }
             })
             .collect();
-        let started = std::time::Instant::now();
         let scanned = SourceTree::scan(&edited, DISPATCHERS);
-        let scan = started.elapsed();
         let after = versions(&scanned);
-        eprintln!(
-            "DIAG kind_versions edit of {:?}: scan {scan:?}, versions {:?}",
-            edits.iter().map(|e| e.0).collect::<Vec<_>>(),
-            started.elapsed() - scan
-        );
         kinds.iter().zip(before.iter().zip(&after)).filter(|(_, (a, b))| a != b).map(|(k, _)| k.clone()).collect::<Vec<String>>()
     };
     let changed_by = |file: &str, from: &str, to: &str| changed_by_all(&[(file, from, to)]);

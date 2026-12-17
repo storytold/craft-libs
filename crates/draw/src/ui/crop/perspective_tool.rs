@@ -5,18 +5,20 @@
 
 use std::sync::Arc;
 
-use craft_behavior::geometry::Constraint;
+use craft_behavior::geometry::{Constraint, SnapKind, SnapKinds};
 use craft_behavior::kurbo::Point;
-use craft_behavior::{CancelReason, Cursor, CursorIcon, EditEvent, GestureId, IconId, Mixed, PaintedCursor, PointerGlyph};
+use craft_behavior::{CancelReason, CanvasView, Cursor, CursorIcon, EditEvent, GestureId, IconId, Mixed, PaintedCursor, PointerGlyph};
 use craft_theme::variant::Tone;
 use craft_ui::canvas::{CanvasTool, CropShield, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::patterns::form_dialogs::{Param, ParamDialog, ParamKind};
 use craft_ui::primitives::{Draw, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Env;
-use egui::Pos2;
+use egui::{CornerRadius, Pos2, Rect, Vec2};
 
-use super::perspective_crop::{PerspectiveCropOutput, PerspectiveCropQuad, PerspectiveQuad, grid_color, grid_lines, grid_step, is_valid, ordered};
+use super::perspective_crop::{
+    PerspectiveCropOutput, PerspectiveCropQuad, PerspectiveQuad, grid_color, grid_lines, grid_step, grid_steps, is_valid, ordered,
+};
 use super::session::{CropDocKey, DocOwner};
 use super::words::CropWords;
 
@@ -25,6 +27,10 @@ const PERSPECTIVE_TO_KEY: &str = "draw.crop.perspectiveTo";
 
 /// The keys of the form's four corner rows, clockwise from the top left.
 const CORNER_KEYS: [&str; 4] = ["topLeft", "topRight", "bottomRight", "bottomLeft"];
+
+#[cfg(all(test, feature = "screen-testing"))]
+#[path = "perspective_click_handles_tests.rs"]
+pub(crate) mod click_handles_tests;
 
 /// What the Perspective Crop tool reports, from [`PerspectiveCropTool::take_events`].
 #[derive(Clone, Debug, PartialEq)]
@@ -59,6 +65,8 @@ struct Press {
 ///   the fourth makes the quad, corners put in order. A drag that makes a box clears the clicks; one that makes none
 ///   keeps them.
 /// - Shift makes the box square and Alt draws it from its centre.
+/// - While the canvas snaps to document bounds, the moving end of a new box within eight screen points of a document
+///   edge lands on that edge.
 /// - After two or three clicks a quad to the pointer previews the corners to come.
 /// - Esc drops the pending clicks. Once a quad exists, the quad's control takes Enter, Esc and the arrows
 ///   ([`PerspectiveCropOutput::apply`](super::PerspectiveCropOutput::apply) and
@@ -130,6 +138,37 @@ fn boxed(anchor: Point, to: Point) -> PerspectiveQuad {
     (x1 > x0 && y1 > y0).then_some([Point::new(x0, y0), Point::new(x1, y0), Point::new(x1, y1), Point::new(x0, y1)])
 }
 
+/// The kinds a box drag's start snaps to when the host asks for layer edges too: the document bounds and the layer
+/// edges, no centres, guides, grid or selection.
+const START_AND_LAYER_EDGES: SnapKinds = SnapKinds::ALL
+    .without(SnapKind::Guide)
+    .without(SnapKind::Grid)
+    .without(SnapKind::Center)
+    .without(SnapKind::LayerCenter)
+    .without(SnapKind::Selection);
+
+/// Where a box drag pressed at `press` starts. While the canvas snaps to the document bounds
+/// ([`ToolContext::snaps_to_document_bounds`]), a press beyond a document corner (outside on both axes) starts at that
+/// corner, and one within the snap distance of an edge starts on the nearest edge ([`ToolContext::snap_of`]). Any other
+/// press, and every press on a document whose size is negative or not finite, starts where it was. With
+/// `layer_edges` ([`PerspectiveInput::start_snaps_to_layer_edges`]) the host's layer-edge targets pull the start too.
+/// Clicked corners don't come here: they keep their place.
+fn drag_start(press: Point, cx: &ToolContext<'_>, layer_edges: bool) -> Point {
+    let document = cx.space().and_then(|space| space.document_bounds());
+    // A size that is negative or not finite has no bounds to start on (and would make `clamp` panic): no snap at all.
+    if document.is_some_and(|document| !(document.is_finite() && document.x0 <= document.x1 && document.y0 <= document.y1)) {
+        return press;
+    }
+    if let Some(document) = document
+        && cx.snaps_to_document_bounds()
+        && !(document.x0..=document.x1).contains(&press.x)
+        && !(document.y0..=document.y1).contains(&press.y)
+    {
+        return Point::new(press.x.clamp(document.x0, document.x1), press.y.clamp(document.y0, document.y1));
+    }
+    cx.snap_of(press, if layer_edges { START_AND_LAYER_EDGES } else { SnapKinds::only(SnapKind::Bounds) })
+}
+
 /// What the host hands the perspective crop pass each frame.
 #[derive(Clone, Copy, Debug, Default)]
 #[non_exhaustive]
@@ -141,6 +180,9 @@ pub struct PerspectiveInput<'a> {
     pub show_grid: bool,
     /// The shield over the area outside the quad; `None` shows none.
     pub shield: Option<&'a CropShield>,
+    /// Whether a box drag's start also snaps to the canvas snap's layer-edge targets, besides the document bounds. The
+    /// host decides which edges those are (PhotoCraft: the artboards' while this tool draws).
+    pub start_snaps_to_layer_edges: bool,
 }
 
 /// This pass's perspective crop tool for the host, borrowing its input; it is the canvas tool while the pass lives.
@@ -157,6 +199,18 @@ impl PerspectiveCropTool {
 }
 
 impl PerspectiveCropPass<'_> {
+    fn place_drag_box(&mut self, press: Press, pointer: &ToolPointer, space: &craft_ui::canvas::CanvasSpace, cx: &ToolContext<'_>) {
+        let end = space.view.to_doc(pointer.pos);
+        let end = if cx.snaps_to_document_bounds() { super::perspective_crop::snap_dragged_corner(end, space.document(), &space.view) } else { end };
+        let (a, b) =
+            Constraint::Free.corners(drag_start(press.anchor, cx, self.input.start_snaps_to_layer_edges), end, pointer.mods.shift, pointer.mods.alt);
+        self.tool.quad = boxed(a, b);
+        if self.tool.quad.is_some() {
+            // A drag that makes no box keeps the corners clicked so far.
+            self.tool.clicks.clear();
+        }
+    }
+
     /// Shows the quad over the canvas at `canvas_rect` and reports its edits.
     pub fn show_quad(&mut self, ui: &mut egui::Ui, canvas_rect: egui::Rect) -> PerspectiveCropOutput {
         let label = Env::of(ui).words::<CropWords>().perspective_group.clone();
@@ -206,20 +260,18 @@ impl CanvasTool for PerspectiveCropPass<'_> {
             self.tool.events.push(PerspectiveCropEvent::Edit(EditEvent::begin(press.id, Mixed::Same(press.before), label, None)));
         }
         if press.began {
-            let (a, b) = Constraint::Free.corners(press.anchor, space.view.to_doc(pointer.pos), pointer.mods.shift, pointer.mods.alt);
-            self.tool.quad = boxed(a, b);
-            if self.tool.quad.is_some() {
-                // A drag that makes no box keeps the corners clicked so far.
-                self.tool.clicks.clear();
-            }
+            self.place_drag_box(press, pointer, &space, cx);
             self.tool.events.push(PerspectiveCropEvent::Edit(EditEvent::update(press.id, self.tool.quad)));
         }
         self.tool.press = Some(press);
     }
 
-    fn release(&mut self, _: &ToolPointer, cx: &mut ToolContext<'_>) {
+    fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let Some(press) = self.tool.press.take() else { return };
         if press.began {
+            if let Some(space) = cx.space() {
+                self.place_drag_box(press, pointer, &space, cx);
+            }
             self.tool.events.push(PerspectiveCropEvent::Edit(EditEvent::commit(press.id, Mixed::Same(press.before), self.tool.quad)));
             return;
         }
@@ -267,21 +319,20 @@ impl CanvasTool for PerspectiveCropPass<'_> {
         };
         if let Some(quad) = preview {
             let ok = clicks.len() == 2 || is_valid(&quad);
-            if ok && self.input.show_grid {
-                let grid = grid_color(style);
-                for [a, b] in grid_lines(view, &quad, grid_step(style)) {
-                    draw.stroke(&PaintShape::Path(vec![a, b]), StrokeWidth::Thin, grid);
-                }
+            let grid = grid_color(style);
+            for [a, b] in preview_grid_lines(view, &quad, clicks.len() == 2, ok && self.input.show_grid, grid_step(style)) {
+                draw.stroke(&PaintShape::Path(vec![a, b]), StrokeWidth::Thin, grid);
             }
             let outline = PaintShape::Polygon(quad.iter().map(|p| view.to_screen(*p)).collect());
             draw.stroke(&outline, StrokeWidth::Medium, if ok { line } else { style.tone(Tone::Bad) });
         } else if clicks.len() > 1 {
             draw.stroke(&PaintShape::Path(clicks.iter().map(|c| view.to_screen(*c)).collect()), StrokeWidth::Medium, line);
         }
-        for click in clicks {
-            let shape = PaintShape::Circle(view.to_screen(*click), handle.side / 2.0);
+        // The preview's final corner is the pointer, even when the two-click preview repeats it.
+        for corner in clicks.iter().copied().chain(preview.map(|quad| quad[3])) {
+            let shape = PaintShape::Rect(Rect::from_center_size(view.to_screen(corner), Vec2::splat(handle.side)), CornerRadius::ZERO);
             draw.fill(&shape, handle.fill.off.rest);
-            draw.stroke(&shape, StrokeWidth::Thin, line);
+            draw.stroke(&shape, StrokeWidth::Thin, handle.stroke);
         }
     }
 
@@ -298,6 +349,32 @@ impl CanvasTool for PerspectiveCropPass<'_> {
     }
 }
 
+/// The two-click preview collapses the far edge onto the pointer. Its grid converges there instead of
+/// asking the quad's homography to map onto a triangle.
+fn preview_grid_lines(view: &CanvasView, quad: &[Point; 4], two_clicks: bool, show_grid: bool, step: f32) -> Vec<[Pos2; 2]> {
+    if !show_grid {
+        return Vec::new();
+    }
+    if !two_clicks {
+        return grid_lines(view, quad, step);
+    }
+
+    let [a, b, tip, _] = quad.map(|p| view.to_screen(p));
+    let (edge, to_tip) = (b - a, tip - a);
+    let area = edge.x * to_tip.y - edge.y * to_tip.x;
+    if !area.is_finite() || area.abs() <= f32::EPSILON {
+        return Vec::new();
+    }
+    let steps = grid_steps(edge.length().max(b.distance(tip)).max(to_tip.length()), step);
+    let mut lines = Vec::with_capacity(2 * (steps - 1));
+    for k in 1..steps {
+        let t = k as f32 / steps as f32;
+        lines.push([a + edge * t, tip]);
+        lines.push([a + to_tip * t, b + (tip - b) * t]);
+    }
+    lines
+}
+
 /// The Perspective Crop To... command's form: the four corners of `quad`, clockwise from the top left, in document
 /// units. Without a quad the corners start at the origin.
 pub fn perspective_to_form(words: &CropWords, quad: &PerspectiveQuad) -> ParamDialog<'static> {
@@ -311,3 +388,7 @@ pub fn perspective_to_form(words: &CropWords, quad: &PerspectiveQuad) -> ParamDi
         .collect();
     ParamDialog::command(PERSPECTIVE_TO_KEY, words.perspective_crop_to.clone(), params)
 }
+
+#[cfg(test)]
+#[path = "perspective_two_click_grid_tests.rs"]
+pub(crate) mod perspective_two_click_grid_tests;

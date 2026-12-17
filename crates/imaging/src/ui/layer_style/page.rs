@@ -14,23 +14,28 @@ use craft_ui::layout::RowAlign;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::patterns::presets::{PresetPicker, PresetSource, PresetState};
 use craft_ui::pickers::Select;
-use craft_ui::runtime::env::{Env, Label, UnitKind, Units};
+use craft_ui::runtime::env::{Env, Label, UnitKind, Units, WheelScope, with_env};
+use craft_ui::runtime::memory::with_session;
 use craft_ui::runtime::requests::ColorRequest;
-use craft_ui::text::NumberField;
+use craft_ui::sections::{HeaderStrength, Section};
+use craft_ui::text::{NumberField, RangeAlert};
 use craft_ui::value_drag::AngleDial;
 use egui::Ui;
 
-use super::blending::BlendingOp;
+use super::blending::{BlendingOp, settle_unlisted, with_current};
 use super::contour::{ContourAction, ContourField, ContourKey, ContourRequest, ContourSampler, contour_source};
 use super::labels::LayerStyleWords;
 use crate::layer_style::{
-    Contour, EffectField, EffectId, EffectInstance, EffectSpec, FieldKind, FieldUnit, LayerStyle, LayerStyleDraft, StyleParams, StyleValue,
+    Contour, EffectField, EffectId, EffectInstance, EffectSpec, FieldKind, FieldUnit, GradientOffsetDrag, LayerStyle, LayerStyleDraft, StyleParams,
+    StyleValue,
 };
 
 /// The angle field shows whole degrees.
 const WHOLE: usize = 0;
-/// The angle dial's range, in degrees.
+/// The angle dial's range, in degrees, and the degree field's for [`FieldKind::Angle`].
 const ANGLE_RANGE: std::ops::RangeInclusive<f64> = -180.0..=180.0;
+/// One turn, in degrees.
+const TURN: f64 = 360.0;
 
 /// What a part of the dialog did to the style: the operation an event replays on the style it started from.
 #[derive(Clone, Debug)]
@@ -94,33 +99,46 @@ pub(super) struct PageOutput {
     pub contour_action: Option<ContourAction>,
     /// A click on a contour field's thumbnail: the key `"{instance id}/{parameter key}"` and the contour.
     pub edit_contour: Option<ContourRequest>,
-    /// Make Default: the page's shown values (the defaults under the instance's).
+    /// Make Default: the page's shown values (the defaults under the instance's), with Custom for a Method the instance lacks.
     pub make_default: Option<StyleParams>,
     /// Reset to Default was pressed.
     pub reset_to_default: bool,
     /// A value the page shows from a default the instance lacks (a Pattern page with an empty value shows the first
     /// pattern): the parameter's key and the value. It is not an edit.
     pub fill_default: Option<(String, StyleValue)>,
+    /// A clamped numeric input and the editing stop to restore after the alert.
+    pub range_alert: Option<(RangeAlert, egui::Id)>,
 }
 
 /// Draws the page body: each field of `input.spec` in order, showing the spec's defaults under the instance's values
-/// ([`StyleParams::over`]), so only real edits reach the instance. By [`FieldKind`]:
+/// ([`StyleParams::over`]), so only real edits reach the instance. A field whose [`EffectSpec::show_when`] rules fail
+/// for the shown values is left out, checked on every pass. By [`FieldKind`]:
 ///
 /// - `Slider`: a `SliderField` over the range with the unit, whole numbers; a drag is a gesture, a typed value or an
 ///   arrow a `Set`.
 /// - `Angle`: an `AngleDial` beside a number field, −180..=180; with the instance's `useGlobalLight` on its edits go to
 ///   the shared light angle.
+/// - `AngleRange`: as `Angle`, with the number field over the field's range (the dial keeps −180..=180); a value the
+///   field commits as a full turn either way, ±360°, is stored as 0.
+/// - `GradientAngle`: the `Angle` row with a Reset Alignment `Button` right of the number field, always enabled; a click
+///   sets the `offset` point back to (0, 0) in one `Set`, and makes no edit when the shown point is there already (a
+///   value that is no finite point shows as the default, and a missing default as (0, 0)).
 /// - `Color`: a `Swatch`; a click or Space reports `pick_color`.
-/// - `Blend`: a `Select` over `blend_modes`; a value missing from the list shows as its key.
+/// - `Blend`: a `Select` over `blend_modes`; a value missing from the list shows as its key. The mode under the
+///   pointer in the open list is proposed (an `Update`), as the keys' lead is, and closing the list without a pick
+///   cancels it.
 /// - `Choice`: a `Select` over the options; a missing value shows the first.
 /// - `Gradient`: a `GradientEditor` under a `Select` of the host's gradient presets (none without presets), with Custom
 ///   first while the stops match no preset; a pick is one edit of the stops, an editor click on a stop's colour reports
 ///   `pick_color` keyed `"{instance id}/{parameter key}/{stop index}"`.
-/// - `GradientMethod`: Smooth, Perceptual, Linear, Classic, with Custom first while the value names none of them.
+/// - `GradientMethod`: Perceptual, Linear, Classic, Smooth, with Custom first while the value names none of them (an
+///   imported gradient without a method, kept as it is until one is picked).
 /// - `Pattern`: a `PresetPicker` over `patterns`; an empty value shows the first pattern and reports it as
 ///   `fill_default`, not as an edit.
 /// - `Contour`: a [`ContourField`] with the Anti-aliased check of the field's `anti_alias` key.
 /// - `Check`: a `Checkbox`.
+/// - `Heading`: a fixed caption `Section` titled with the row's label, holding the rows up to the next heading; rows
+///   before the first heading stand on the page.
 ///
 /// Under the fields, Make Default and Reset to Default at the trailing end. A value of the wrong type for its field
 /// (only reachable when the host builds a bad draft) shows one line, [`LayerStyleWords::invalid_value`] naming the
@@ -137,19 +155,40 @@ pub(super) fn effect_page(ui: &mut Ui, input: &PageInput<'_>) -> PageOutput {
             return;
         }
         let shown = input.instance.params.over(&input.spec.defaults);
-        for field in &input.spec.fields {
+        let is_heading = |field: &EffectField| matches!(field.kind, FieldKind::Heading);
+        let mut runs = input.spec.fields.split(is_heading);
+        for field in runs.next().unwrap_or_default().iter().filter(|field| input.spec.shows(&field.key, &shown)) {
             field_row(ui, input, field, &shown, &mut out);
+        }
+        for (heading, rows) in input.spec.fields.iter().filter(|field| is_heading(field)).zip(runs) {
+            Section::fixed(field_label(input, heading)).strength(HeaderStrength::Caption).id_salt(heading.key.as_ref()).show(ui, |ui, _| {
+                for field in rows.iter().filter(|field| input.spec.shows(&field.key, &shown)) {
+                    field_row(ui, input, field, &shown, &mut out);
+                }
+            });
         }
         Row::new().fill_width().align(RowAlign::End).wrap(true).show(ui, |ui, _| {
             if clicked(&Button::new(input.words.reset_to_default.clone()).id_salt("reset").show(ui)) {
                 out.reset_to_default = true;
             }
             if clicked(&Button::new(input.words.make_default.clone()).id_salt("make").show(ui)) {
-                out.make_default = Some(shown.clone());
+                out.make_default = Some(made_default(input, &shown));
             }
         });
     });
     out
+}
+
+/// The values Make Default saves: the page's shown values, except that a Method field the instance holds no value for
+/// saves the Custom it shows (the field reads the instance's own value), not the spec's default method under it.
+fn made_default(input: &PageInput<'_>, shown: &StyleParams) -> StyleParams {
+    let mut made = shown.clone();
+    for field in &input.spec.fields {
+        if matches!(field.kind, FieldKind::GradientMethod) && input.instance.params.get(&field.key).is_none() {
+            made.set(field.key.to_string(), StyleValue::Text("custom".to_owned()));
+        }
+    }
+    made
 }
 
 /// The label of `field`: the installed word for a built-in key, else the spec's own.
@@ -174,6 +213,11 @@ fn text_of(value: Option<&StyleValue>) -> Option<&str> {
 
 /// A `Select` over `entries` inside a field named `label`; its edit.
 fn pick(ui: &mut Ui, salt: &str, label: &Label, current: &str, entries: &[Entry<String>]) -> Option<EditResponse<String>> {
+    pick_with(ui, salt, label, current, entries)
+}
+
+/// [`pick`], with the row under the pointer in the open list proposed as the value when `preview` is on.
+fn pick_with(ui: &mut Ui, salt: &str, label: &Label, current: &str, entries: &[Entry<String>]) -> Option<EditResponse<String>> {
     Field::new(label.clone()).id_salt(salt).show(ui, |ui, _| Select::new(label.clone(), Bind::given(current.to_owned()), entries).show(ui)).inner
 }
 
@@ -197,32 +241,67 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
             });
             if let Some(slider) = slider.inner {
                 push_edit(&mut out.edit, style_edit(&slider, input.style, |v| param(StyleValue::Number(v.round()))));
+                if let Some(alert) = slider.out_of_range {
+                    // In the inline SliderField, the number editor is the `field` child, after the track.
+                    out.range_alert = Some((alert, slider.edit.response.id.with("field")));
+                }
             }
         }
-        FieldKind::Angle => {
+        FieldKind::Angle | FieldKind::AngleRange { .. } | FieldKind::GradientAngle { .. } => {
+            // The dial keeps its own one turn; only the degree field takes the field's range.
+            let (range, wide) = angle_field(&field.kind);
+            // Gradient Overlay's Angle row also carries Reset Alignment, for the point it names.
+            let reset_point = match &field.kind {
+                FieldKind::GradientAngle { offset } => Some(offset.as_ref()),
+                _ => None,
+            };
             let value = shown.number(key).unwrap_or(0.0);
+            // The dial reports the same direction within its own half turn either way (a stored 270 as −90).
+            let pointed = half_turn(value);
             let edits = Field::new(label.clone())
                 .id_salt(key)
                 .show(ui, |ui, _| {
                     Row::new()
                         .show(ui, |ui, _| {
-                            let dial = AngleDial::new(Bind::given(value)).label(label.clone()).id_salt("dial").show(ui);
+                            let dial = AngleDial::new(Bind::given(pointed)).label(label.clone()).id_salt("dial").show(ui);
                             let number = NumberField::new(label.clone(), Bind::given(Some(value)))
                                 .codec(NumberCodec::new(input.units.reader(Some(UnitKind::Degrees)), WHOLE))
                                 .unit_kind(UnitKind::Degrees)
-                                .range(ANGLE_RANGE)
+                                .range(range.clone())
                                 .id_salt("field")
-                                .show(ui)
-                                .edit;
-                            (dial, number)
+                                .show(ui);
+                            // Right of the degree field on the same row, enabled whatever the other values are.
+                            let reset =
+                                reset_point.is_some() && clicked(&Button::new(words.reset_alignment.clone()).id_salt("resetAlignment").show(ui));
+                            (dial, number, reset)
                         })
                         .inner
                 })
                 .inner
                 .flatten();
-            if let Some((dial, number)) = edits {
+            if let Some((dial, number, reset)) = edits {
+                let dial = dial_from_stored(ui, dial, pointed, value);
                 push_edit(&mut out.edit, style_edit(&dial, input.style, |v| param(StyleValue::Number(*v))));
-                push_edit(&mut out.edit, style_edit(&number.map(|v| v.unwrap_or(value)), input.style, |v| param(StyleValue::Number(*v))));
+                if let Some(alert) = number.out_of_range {
+                    out.range_alert = Some((alert, number.edit.response.id));
+                }
+                let typed = typed_angle(number.edit.map(|v| v.unwrap_or(value)), wide);
+                push_edit(&mut out.edit, style_edit(&typed, input.style, |v| param(StyleValue::Number(*v))));
+                // Reset Alignment centres the point and leaves every other value alone. A point the page shows at the
+                // centre already (stored there, or absent over a centred default) has nothing to reset, so the click
+                // writes nothing, not even the default into a sparse instance.
+                let off_centre = reset_point.filter(|point| {
+                    // The point as the drag on the image reads it: a value that is no finite point shows as the default.
+                    let default = match input.spec.defaults.get(point) {
+                        Some(StyleValue::Point(at)) => *at,
+                        _ => [0.0, 0.0],
+                    };
+                    reset && GradientOffsetDrag::shown(input.instance.params.get(point), default) != [0.0, 0.0]
+                });
+                if let Some(point) = off_centre {
+                    let op = StyleOp::Param { id, key: point.to_owned(), value: StyleValue::Point([0.0, 0.0]) };
+                    push_edit(&mut out.edit, set_edit(input.style, &op, words.reset_alignment.as_str()));
+                }
             }
         }
         FieldKind::Color => {
@@ -239,11 +318,23 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
         }
         FieldKind::Blend => {
             let current = text_of(shown.get(key)).unwrap_or("Normal");
-            let mut entries = input.blend_modes.to_vec();
-            if !entries.iter().any(|entry| entry.value().is_some_and(|value| value == current)) {
-                entries.push(Entry::new(current.to_owned(), current.to_owned()));
-            }
-            if let Some(response) = pick(ui, key, &label, current, &entries) {
+            // The wheel over the dropdown steps the mode without a click first, as Photoshop's does.
+            let picked = with_env(
+                ui,
+                |scope| scope.wheel = Some(WheelScope::Free),
+                |ui| {
+                    Field::new(label.clone())
+                        .id_salt(key)
+                        .show(ui, |ui, cx| {
+                            let entries = with_current(ui, cx, input.blend_modes, current);
+                            let response = Select::new(label.clone(), Bind::given(current.to_owned()), &entries).preview().show(ui);
+                            settle_unlisted(cx, &response);
+                            response
+                        })
+                        .inner
+                },
+            );
+            if let Some(response) = picked {
                 push_edit(&mut out.edit, style_edit(&response, input.style, |v| param(StyleValue::Text(v.clone()))));
             }
         }
@@ -300,14 +391,15 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
             }
         }
         FieldKind::GradientMethod => {
-            const METHODS: [&str; 4] = ["smooth", "perceptual", "linear", "classic"];
-            let stored = text_of(shown.get(key)).unwrap_or("custom");
+            const METHODS: [&str; 4] = ["perceptual", "linear", "classic", "smooth"];
+            // The instance's own value, not the default under it: an overlay without a method keeps Custom.
+            let stored = text_of(input.instance.params.get(key)).unwrap_or("custom");
             let current = if METHODS.contains(&stored) { stored } else { "custom" };
             let mut entries = Vec::new();
             if current == "custom" {
                 entries.push(Entry::new("custom".to_owned(), words.custom.clone()));
             }
-            for (value, text) in METHODS.into_iter().zip([&words.smooth, &words.perceptual, &words.linear, &words.classic]) {
+            for (value, text) in METHODS.into_iter().zip([&words.perceptual, &words.linear, &words.classic, &words.smooth]) {
                 entries.push(Entry::new(value.to_owned(), text.clone()));
             }
             if let Some(response) = pick(ui, key, &label, current, &entries) {
@@ -349,7 +441,8 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 .id_salt(key)
                 .show(ui, |ui, _| {
                     let mut field = ContourField::new(name.clone(), Bind::given(contour.clone()), &rows, Bind::<PresetState<ContourKey>>::kept())
-                        .user(input.user_contours);
+                        .user(input.user_contours)
+                        .sampler(input.sampler);
                     if anti_alias.is_some() {
                         field = field.anti_alias(Bind::bound(&mut checked));
                     }
@@ -373,16 +466,98 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
             let check = Checkbox::new(Bind::given(shown.bool(key).unwrap_or(false))).label(label.clone()).id_salt(key).show(ui);
             push_edit(&mut out.edit, style_edit(&check, input.style, |v| param(StyleValue::Bool(*v))));
         }
+        // `effect_page` draws a heading as the title of its group.
+        FieldKind::Heading => {}
     }
+}
+
+/// The degree field's range of an angle field, and whether it is an `AngleRange` (a full turn typed in it is stored as
+/// 0). An `AngleRange` with a bound that is not finite, or its `min` above its `max`, takes −180..=180.
+fn angle_field(kind: &FieldKind) -> (std::ops::RangeInclusive<f64>, bool) {
+    match kind {
+        FieldKind::AngleRange { min, max } if min.is_finite() && max.is_finite() && min <= max => (*min..=*max, true),
+        FieldKind::AngleRange { .. } => (ANGLE_RANGE, true),
+        _ => (ANGLE_RANGE, false),
+    }
+}
+
+/// The degree field's edit with a committed full turn either way, ±360°, as 0 (the same direction) when `wide`, and a
+/// one-step change that then changes nothing dropped. Only the value a `Set` or `Commit` stores is mapped: every
+/// `before` keeps the value the edit started from (an imported 360 stays 360 there), and a running gesture's proposals
+/// keep their value, so the field's gesture goes on from what it proposed; its commit stores the 0.
+fn typed_angle(mut typed: EditResponse<f64>, wide: bool) -> EditResponse<f64> {
+    if wide {
+        let zero = |degrees: f64| if degrees.abs() == TURN { 0.0 } else { degrees };
+        typed.events = std::mem::take(&mut typed.events)
+            .into_iter()
+            .filter_map(|event| match event {
+                EditEvent::Commit { id, before, after, .. } => Some(EditEvent::commit(id, before, zero(after))),
+                EditEvent::Set { before, after, label, doc_key, .. } => {
+                    let after = zero(after);
+                    (!matches!(&before, Mixed::Same(was) if *was == after)).then(|| EditEvent::set(before, after, label, doc_key))
+                }
+                event => Some(event),
+            })
+            .collect();
+    }
+    typed
+}
+
+/// `degrees` as the same direction within −180..=180, the dial's range: a value inside it stays, one past it is
+/// brought round by whole turns (270 is −90, −270 is 90). A value that is not finite stays.
+fn half_turn(degrees: f64) -> f64 {
+    if !degrees.is_finite() || ANGLE_RANGE.contains(&degrees) {
+        return degrees;
+    }
+    (degrees + TURN / 2.0).rem_euclid(TURN) - TURN / 2.0
+}
+
+/// The dial's edit with the stored value as the value it started from where the dial was given that value brought
+/// within half a turn (`pointed` for `stored`), so a Cancel or an undo restores the stored 270, not the −90 the dial
+/// showed. A gesture that began on an earlier pass finds the value it started from in the dial's session slot, which
+/// its end empties.
+fn dial_from_stored(ui: &Ui, mut dial: EditResponse<f64>, pointed: f64, stored: f64) -> EditResponse<f64> {
+    let started = dial.response.id.with("stored");
+    let begun = |before: Mixed<f64>| match before {
+        Mixed::Same(was) if was == pointed => Mixed::Same(stored),
+        before => before,
+    };
+    let ended = |before: Mixed<f64>| {
+        let kept = with_session::<Option<f64>, _>(ui.ctx(), started, Option::take);
+        match (before, kept) {
+            (Mixed::Same(was), Some(kept)) if half_turn(kept) == was => Mixed::Same(kept),
+            (before, _) => before,
+        }
+    };
+    dial.events = std::mem::take(&mut dial.events)
+        .into_iter()
+        .map(|event| match event {
+            EditEvent::Begin { id, before, label, doc_key, .. } => {
+                let before = begun(before);
+                if let Mixed::Same(kept) = before {
+                    with_session::<Option<f64>, _>(ui.ctx(), started, |slot| *slot = Some(kept));
+                }
+                EditEvent::begin(id, before, label, doc_key)
+            }
+            EditEvent::Commit { id, before, after, .. } => EditEvent::commit(id, ended(before), after),
+            EditEvent::Cancel { id, reason, before, .. } => EditEvent::cancel(id, reason, before.map(ended)),
+            EditEvent::Set { before, after, label, doc_key, .. } => EditEvent::set(begun(before), after, label, doc_key),
+            event => event,
+        })
+        .collect();
+    dial
 }
 
 /// The first field of `spec` whose value in `params` has the wrong type: a slider or angle not a number, a check not a
 /// bool, a colour not a colour, a contour not a contour, a choice, blend or pattern not text. Missing keys are fine
-/// (the defaults show). A contour's Anti-aliased key is held to a bool as well.
+/// (the defaults show), and so are rows the page hides ([`EffectSpec::shows`]). A contour's Anti-aliased key is held
+/// to a bool as well.
 fn first_invalid<'s>(spec: &'s EffectSpec, params: &StyleParams) -> Option<&'s EffectField> {
     let wrong = |key: &str, ok: fn(&StyleValue) -> bool| params.get(key).is_some_and(|v| !ok(v));
-    spec.fields.iter().find(|field| match &field.kind {
-        FieldKind::Slider { .. } | FieldKind::Angle => wrong(&field.key, |v| matches!(v, StyleValue::Number(_))),
+    spec.fields.iter().filter(|field| spec.shows(&field.key, params)).find(|field| match &field.kind {
+        FieldKind::Slider { .. } | FieldKind::Angle | FieldKind::AngleRange { .. } | FieldKind::GradientAngle { .. } => {
+            wrong(&field.key, |v| matches!(v, StyleValue::Number(_)))
+        }
         FieldKind::Check => wrong(&field.key, |v| matches!(v, StyleValue::Bool(_))),
         FieldKind::Color => wrong(&field.key, |v| matches!(v, StyleValue::Color(_))),
         FieldKind::Gradient => wrong(&field.key, |v| matches!(v, StyleValue::Gradient(_))),
@@ -393,5 +568,6 @@ fn first_invalid<'s>(spec: &'s EffectSpec, params: &StyleParams) -> Option<&'s E
             wrong(&field.key, |v| matches!(v, StyleValue::Contour(_)))
                 || anti_alias.as_deref().is_some_and(|k| wrong(k, |v| matches!(v, StyleValue::Bool(_))))
         }
+        FieldKind::Heading => false,
     })
 }

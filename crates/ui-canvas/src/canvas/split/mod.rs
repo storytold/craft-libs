@@ -34,8 +34,8 @@ const DIVIDER: PartKey = PartKey::new("divider");
 const PANE: PartKey = PartKey::new("pane");
 
 /// How the canvas area divides: the Window › Arrange arrangements. The n-up and tile arrangements divide it into panes
-/// in the reading order [`arrange_rects`] gives (pane 0 at the top start corner); any other entry, or fewer than two
-/// panes, shows one pane over the whole area.
+/// in the order [`arrange_rects`] gives (pane 0 at the top start corner; reading order, except Tile's column by
+/// column); any other entry, or fewer than two panes, shows one pane over the whole area.
 pub use craft_behavior::dock::Arrangement as SplitLayout;
 
 /// How a pointer press in an inactive pane activates it.
@@ -457,9 +457,12 @@ impl<D: Clone + Send + Sync + 'static> SplitViews<'_, D> {
 fn resize<D: Clone + Send + Sync + 'static>(cx: &mut Cx<'_, SplitViews<'_, D>>, at: &SplitAt, laid: &Laid, dividers: &[Divider]) {
     let rect = cx.rect;
     for (index, divider) in dividers.iter().enumerate() {
-        match divider::pointer(cx, DIVIDER, index as u64, divider) {
-            Some(Drag::Start) => cx.begin(),
-            Some(Drag::To(coord)) => cx.propose(moved(laid, index, divider, coord, rect)),
+        let dragged = divider::pointer(cx, DIVIDER, index as u64, divider);
+        if let Some(Drag::Start(_)) = dragged {
+            cx.begin();
+        }
+        match dragged {
+            Some(Drag::Start(coord) | Drag::To(coord)) => cx.propose(moved(laid, index, divider, coord, rect)),
             Some(Drag::Release) => cx.commit(),
             None => {}
         }

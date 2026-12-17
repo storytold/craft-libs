@@ -12,6 +12,22 @@ pub(crate) fn show_area<R>(ctx: &Context, name: &'static str, body: impl FnOnce(
     egui::Area::new(crate::runtime::egui::memory::unique(name)).show(ctx, body).inner
 }
 
+/// Whether egui has a modal layer set, which holds the input.
+pub(crate) fn modal_layer_set(ctx: &Context) -> bool {
+    ctx.memory(|memory| memory.top_modal_layer()).is_some()
+}
+
+/// Whether `layer` lies behind egui's modal layer, which egui keeps from taking input.
+pub(crate) fn layer_behind_modal(ctx: &Context, layer: LayerId) -> bool {
+    ctx.memory(|memory| !memory.is_above_modal_layer(layer))
+}
+
+/// Shows an `egui::Modal` named `name` and runs `body` on its `Ui`: an app's own modal area, which sets egui's modal layer.
+#[cfg(feature = "suite")]
+pub(crate) fn show_modal<R>(ctx: &Context, name: &'static str, body: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::Modal::new(crate::runtime::egui::memory::unique(name)).show(ctx, body).inner
+}
+
 /// Shows an interactable `egui::Area` at the screen's top left and runs `body` on its `Ui`.
 #[cfg(feature = "testing")]
 pub(crate) fn show_cover<R>(ctx: &Context, name: &'static str, body: impl FnOnce(&mut Ui) -> R) -> R {
@@ -111,7 +127,7 @@ pub(crate) fn layer_at_under_modal(ctx: &Context, point: Pos2, scrim: Option<Lay
 }
 
 /// The shown, interactable layers with their screen rects, bottom first, without `skipped`.
-fn interactive_layers(ctx: &Context, skipped: Option<LayerId>) -> Vec<(LayerId, Rect)> {
+pub(crate) fn interactive_layers(ctx: &Context, skipped: Option<LayerId>) -> Vec<(LayerId, Rect)> {
     let stack: Vec<LayerId> =
         ctx.memory(|memory| memory.layer_ids().filter(|layer| Some(*layer) != skipped && memory.areas().is_visible(layer)).collect());
     stack
@@ -130,8 +146,8 @@ fn layers_under(ctx: &Context, point: Pos2, skipped: Option<LayerId>) -> Vec<Lay
 }
 
 /// The screen rects of the layers that lie over `layer` in the layer order, without `layer`'s own sublayers and the
-/// modal scrim `scrim`: what can hide a canvas from a pointer.
-pub(crate) fn rects_over(ctx: &Context, layer: LayerId, scrim: Option<LayerId>) -> Vec<Rect> {
+/// modal scrims `scrims`: what can hide a canvas from a pointer.
+pub(crate) fn rects_over(ctx: &Context, layer: LayerId, scrims: &[LayerId]) -> Vec<Rect> {
     let own = |other: LayerId| {
         other == layer || ctx.memory(|memory| memory.areas().parent_layer(other) == Some(layer) || memory.areas().parent_layer(layer) == Some(other))
     };
@@ -141,7 +157,7 @@ pub(crate) fn rects_over(ctx: &Context, layer: LayerId, scrim: Option<LayerId>) 
     let above: std::collections::HashSet<LayerId> = order.into_iter().skip(skip).collect();
     interactive_layers(ctx, None)
         .into_iter()
-        .filter(|(other, _)| above.contains(other) && !own(*other) && Some(*other) != scrim)
+        .filter(|(other, _)| above.contains(other) && !own(*other) && !scrims.contains(other))
         .map(|(_, rect)| rect)
         .collect()
 }
@@ -157,9 +173,37 @@ pub(crate) fn above_modal_layer(ctx: &Context, layer: LayerId) -> bool {
     ctx.memory(|memory| memory.is_above_modal_layer(layer))
 }
 
+/// Whether `layer` is `owner` or one of its transformed sublayers at any depth: the pointer over a transformed body
+/// (a zoomed graph's nodes) is over the component that owns the body.
+pub(crate) fn within_layer(ctx: &Context, layer: LayerId, owner: LayerId) -> bool {
+    std::iter::successors(Some(layer), |at| ctx.memory(|memory| memory.areas().parent_layer(*at))).take(MAX_SUBLAYER_DEPTH).any(|at| at == owner)
+}
+
+/// The deepest chain of transformed bodies `within_layer` walks, so a stale parent record that loops ends the walk.
+const MAX_SUBLAYER_DEPTH: usize = 16;
+
+/// The modal layer that holds the input, if one is open.
+pub(crate) fn top_modal_layer(ctx: &Context) -> Option<LayerId> {
+    ctx.memory(|memory| memory.top_modal_layer())
+}
+
 /// The layer of a transformed body: a sublayer of `parent` in the parent's order, named by `root`.
 pub(crate) fn body_layer(parent: LayerId, root: Id) -> LayerId {
     LayerId::new(parent.order, crate::runtime::memory::sub(root, "body_layer"))
+}
+
+/// `rect`, given in `layer`'s space, in the space of the layer `layer` is a transformed sublayer of (a transformed
+/// body's parent), where it shows; `rect` itself on any other layer. Access nodes report where a component shows.
+pub(crate) fn out_of_sublayer(ctx: &Context, layer: LayerId, rect: Rect) -> Rect {
+    to_parent(ctx, layer).map_or(rect, |to_parent| to_parent * rect)
+}
+
+/// The mapping of `layer`, a transformed sublayer, into the space of its parent (`out_of_sublayer`); `None` on any other
+/// layer.
+pub(crate) fn to_parent(ctx: &Context, layer: LayerId) -> Option<TSTransform> {
+    let parent = ctx.memory(|memory| memory.areas().parent_layer(layer))?;
+    let to_screen = ctx.layer_transform_to_global(layer)?;
+    Some(ctx.layer_transform_to_global(parent).map_or(to_screen, |parent| parent.inverse() * to_screen))
 }
 
 /// What a transformed body's forwarding widget carries: the root it stands for, the root's sense and interact rect, in
@@ -183,30 +227,98 @@ pub(crate) struct BodyLayer {
     pub forward: Option<Forward>,
 }
 
+/// Runs a sizing pass with the body's transform and restores the layer's previous mapping.
+pub(crate) fn with_layer_transform<R>(ctx: &Context, layer: LayerId, transform: TSTransform, run: impl FnOnce() -> R) -> R {
+    let previous = layer_to_screen(ctx, layer);
+    ctx.set_transform_layer(layer, transform);
+    let result = run();
+    ctx.set_transform_layer(layer, previous);
+    result
+}
+
 /// Shows a transformed body in its layer.
 pub(crate) fn show_body_layer<R>(ctx: &Context, body_layer: BodyLayer, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let BodyLayer { parent, layer, transform, at, clip, forward } = body_layer;
     ctx.set_transform_layer(layer, transform);
     ctx.set_sublayer(parent, layer);
-    egui::Area::new(layer.id)
+    crate::runtime::overlay::note_sublayer(ctx, layer, parent);
+    let shown = transform.inverse() * clip;
+    let visible = shown.is_positive();
+    // A clipped-out body still registers its descendants for reveal. Keep the area finite even when its clip is empty.
+    let area = if visible { shown } else { Rect::from_min_size(at, Vec2::ZERO) };
+    // The area sits where the body shows (its clip, anywhere in the layer's space for a view far from the document's
+    // origin): egui senses an area's background over its rect, and that widget, topmost under the pointer, hides every
+    // widget of the layers below. The body itself starts at its own top left.
+    let inner = egui::Area::new(layer.id)
         .fade_in(false)
         .order(layer.order)
         .pivot(egui::Align2::LEFT_TOP)
-        .fixed_pos(at)
+        .fixed_pos(area.min)
         .constrain(false)
+        .interactable(visible)
         .sense(egui::Sense::hover())
         .show(ctx, |ui| {
-            if let Some(forward) = forward {
-                let id = crate::runtime::memory::sub(forward.root, "transform");
-                ui.interact(transform.inverse() * forward.rect, id, forward.sense);
-                super::access::hide(ctx, id);
-                crate::runtime::pointer::record_body_layer(ctx, layer, parent, forward.root);
-            }
-            ui.set_clip_rect(transform.inverse() * clip);
-            ui.expand_to_include_rect(transform.inverse() * clip);
-            body(ui)
+            ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(at, area.size())), |ui| {
+                if let Some(forward) = forward.filter(|forward| forward.rect.is_positive()) {
+                    let id = crate::runtime::memory::sub(forward.root, "transform");
+                    ui.interact(transform.inverse() * forward.rect, id, forward.sense);
+                    super::access::hide(ctx, id);
+                    crate::runtime::pointer::record_body_layer(ctx, layer, parent, forward.root);
+                }
+                ui.set_clip_rect(shown);
+                body(ui)
+            })
+            .inner
         })
-        .inner
+        .inner;
+    // egui finds a layer under the pointer by its area's rect, which it sizes from the content: the area takes the
+    // clip as its rect, so the layer is found exactly where it shows.
+    if let Some(state) = egui::AreaState::load(ctx, layer.id) {
+        let state = egui::AreaState { pivot_pos: Some(area.min), pivot: egui::Align2::LEFT_TOP, size: Some(area.size()), ..state };
+        ctx.memory_mut(|memory| memory.areas_mut().set_state(layer, state));
+    }
+    inner
+}
+
+#[cfg(feature = "suite")]
+#[crate::testing::trial]
+fn a_fully_clipped_transformed_body_lets_the_layer_below_take_the_pointer() {
+    let ctx = super::fixture::bare_context();
+    let parent = LayerId::new(Order::Middle, crate::runtime::egui::memory::unique("under the body"));
+    let layer = body_layer(parent, crate::runtime::egui::memory::unique("clipped body"));
+    let at = Pos2::new(20.0, 30.0);
+    let transform = TSTransform::new(at.to_vec2(), 2.0);
+    with_layer_transform(&ctx, layer, transform, || {
+        assert_eq!(layer_to_screen(&ctx, layer) * at, transform * at, "sizing reads the temporary mapping");
+    });
+    assert_eq!(layer_to_screen(&ctx, layer) * at, at, "sizing restores the layer's original mapping");
+    let point = transform * at;
+    let visible = Rect::from_center_size(point, at.to_vec2());
+    for (clip, expected) in [(visible, layer), (Rect::NOTHING, parent), (visible, layer)] {
+        for _ in 0..2 {
+            let mut ran = false;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |_| {
+                egui::Area::new(parent.id).order(parent.order).fixed_pos(visible.min).show(&ctx, |ui| {
+                    ui.set_min_size(visible.size());
+                });
+                show_body_layer(&ctx, BodyLayer { parent, layer, transform, at, clip, forward: None }, |_| {
+                    ran = true;
+                });
+            });
+            output.textures_delta.clear();
+            assert!(ran, "the body's descendants can still register reveal targets");
+        }
+        assert_eq!(ctx.layer_id_at(point), Some(expected), "hit testing at the transformed body origin with clip {clip:?}");
+        assert_eq!(layers_under(&ctx, point, None).first(), Some(&expected), "the runtime's layer lookup agrees");
+    }
+}
+
+/// Runs `body` once: in the body layer `layer` when there is one (`show_body_layer`), else in `ui`.
+pub(crate) fn show_in_body_layer(ctx: &Context, ui: &mut egui::Ui, layer: Option<BodyLayer>, body: &mut dyn FnMut(&mut egui::Ui)) {
+    match layer {
+        Some(layer) => show_body_layer(ctx, layer, body),
+        None => body(ui),
+    }
 }
 
 /// The transform of a body zoomed by `scale` about its top left `at` and moved by `offset`.
@@ -222,10 +334,15 @@ pub(crate) fn body_map(at: Pos2, scale: f32, offset: Vec2) -> LayerMap {
 /// An egui layer, as the runtime's shape records name it.
 pub type LayerKey = egui::LayerId;
 
+/// The top layer at `point`, excluding the window's background layer.
+pub fn layer_above_background_at(ctx: &Context, point: Pos2) -> Option<LayerKey> {
+    ctx.layer_id_at(point).filter(|layer| layer.order != Order::Background)
+}
+
 /// How an overlay layer ranks among egui's orders, bottom to top: the one place the runtime chooses an `Order`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Tier {
-    /// Floating windows and panels.
+    /// Floating windows and panels, and the popups that stand among them.
     Window,
     /// Toasts, popups, modals and their chrome.
     Foreground,
@@ -249,6 +366,9 @@ pub(crate) struct LayerSpec {
     pub tier: Tier,
     /// The physical left-top of the layer.
     pub at: Pos2,
+    /// The size the layer's content takes in this pass, when the host knows it before the layer shows (a container's
+    /// measured size). egui's `Area` otherwise starts the pass at the size it kept from the last pass.
+    pub size: Option<Vec2>,
     /// Whether the layer takes input; a tooltip and the ghost layer never do.
     pub interactable: bool,
     /// The accessibility node the layer's content hangs under, created before the layer shows: egui attaches the
@@ -265,8 +385,21 @@ pub(crate) struct LayerShown {
 }
 
 /// Shows an overlay layer: an `Area` with its left-top pivot at `spec.at`, never egui's default pivot. The motion
-/// service fades a layer in (`motion::layer_presence`), so egui's own fade-in of a new `Area` is off.
+/// service fades a layer in (`motion::layer_presence`), so egui's own fade-in of a new `Area` is off. A layer of known
+/// size (`spec.size`) starts its `Area` at that size, so egui senses the layer's background over the rect it shows in
+/// this pass, from its first pass on.
 pub(crate) fn show_layer(ctx: &Context, spec: &LayerSpec, body: impl FnOnce(&mut egui::Ui)) -> LayerShown {
+    if let Some(size) = spec.size {
+        let kept = egui::AreaState::load(ctx, spec.id);
+        let state = egui::AreaState {
+            pivot_pos: Some(spec.at),
+            pivot: egui::Align2::LEFT_TOP,
+            size: Some(size),
+            interactable: kept.is_some_and(|state| state.interactable),
+            last_became_visible_at: kept.and_then(|state| state.last_became_visible_at),
+        };
+        ctx.memory_mut(|memory| memory.areas_mut().set_state(layer_of(spec.tier, spec.id), state));
+    }
     let mut sizing = false;
     let mut area = egui::Area::new(spec.id)
         .fade_in(false)
@@ -292,7 +425,7 @@ pub(crate) fn show_layer(ctx: &Context, spec: &LayerSpec, body: impl FnOnce(&mut
 /// The rect the content of the layer `spec` shows takes in this pass, before the layer shows: its left-top and the size
 /// egui keeps for its `Area`. `None` when the layer shows in an egui sizing pass, which paints and reports nothing.
 pub(crate) fn content_rect(ctx: &Context, spec: &LayerSpec) -> Option<Rect> {
-    egui::AreaState::load(ctx, spec.id).and_then(|state| state.size).map(|size| Rect::from_min_size(spec.at, size))
+    spec.size.or_else(|| egui::AreaState::load(ctx, spec.id).and_then(|state| state.size)).map(|size| Rect::from_min_size(spec.at, size))
 }
 
 /// What an overlay layer's `Area` keeps in egui's memory for a pass it shows in: its egui layer, its left-top in
@@ -416,10 +549,22 @@ pub(crate) fn safe_rect(ctx: &Context) -> Rect {
 /// `safe_rect` without noting the read: for the root env, which moves `Input::Shell` by it.
 pub(crate) fn safe_rect_raw(ctx: &Context) -> Rect {
     let content = ctx.content_rect();
-    ctx.input(|input| {
+    let (size, inner, state) = ctx.input(|input| {
         let viewport = input.viewport();
-        craft_window::desktop::visible_part(content, viewport.monitor_size, viewport.inner_rect, craft_window::desktop::WindowState::of(viewport))
-    })
+        (viewport.monitor_size, viewport.inner_rect, craft_window::desktop::WindowState::of(viewport))
+    });
+    if state != craft_window::desktop::WindowState::FullScreen
+        && let Some(window) = inner
+        && let Some(visible) = craft_window::desktop::visible_part_on_monitors(
+            content,
+            window,
+            ctx.pixels_per_point(),
+            &crate::runtime::windows::WindowHost::of(ctx).monitors(),
+        )
+    {
+        return visible;
+    }
+    craft_window::desktop::visible_part(content, size, inner, state)
 }
 
 /// Hands egui the whole layer order of the running pass, bottom first. egui consumes it by the end of the pass.
@@ -430,6 +575,12 @@ pub(crate) fn set_layer_order(ctx: &Context, order: &[LayerId]) {
 /// Brings `layer` to the top of egui's own area order at the end of the running pass, as a press on it does.
 pub(crate) fn move_to_top(ctx: &Context, layer: LayerId) {
     ctx.move_to_top(layer);
+}
+
+/// egui's own area order as of the running pass, bottom first: the order of the last pass, with the layers that first
+/// showed in this one at the end.
+pub(crate) fn area_order(ctx: &Context) -> Vec<LayerId> {
+    ctx.memory(|memory| memory.layer_ids().collect())
 }
 
 /// Whether egui showed `layer` in the last pass.
@@ -452,6 +603,168 @@ pub(crate) fn layer_to_screen(ctx: &Context, layer: LayerId) -> TSTransform {
     ctx.layer_transform_to_global(layer).unwrap_or(TSTransform::IDENTITY)
 }
 
+/// `rect`, in the space of `from`, in the space of `into`: through both layers' transforms.
+pub(crate) fn between_layers(ctx: &Context, from: LayerId, into: LayerId, rect: Rect) -> Rect {
+    layer_to_screen(ctx, into).inverse() * (layer_to_screen(ctx, from) * rect)
+}
+
+/// The layers under `parent` that have a transform (a transformed body, such as a node graph's), and those under
+/// them in turn, each once. An untransformed child, such as a popup, is left out with everything under it.
+pub(crate) fn transformed_descendants(ctx: &Context, parent: LayerId) -> Vec<LayerId> {
+    let children = |layer| ctx.memory(|memory| memory.areas().child_layers(layer).collect::<Vec<_>>());
+    let mut found = Vec::new();
+    let mut pending = children(parent);
+    while let Some(layer) = pending.pop() {
+        if found.contains(&layer) || ctx.layer_transform_to_global(layer).is_none() {
+            continue;
+        }
+        found.push(layer);
+        pending.extend(children(layer));
+    }
+    found
+}
+
+/// What `layer` and the transformed layers under it ([`transformed_descendants`]) have painted in this pass, in screen
+/// space moved by `by`. The layer comes first, then its transformed descendants in paint order, with unlisted layers last.
+pub(crate) fn layer_shapes(ctx: &Context, layer: LayerId, by: Vec2) -> Vec<egui::epaint::ClippedShape> {
+    let mut shapes = Vec::new();
+    let order = area_order(ctx);
+    let mut descendants = transformed_descendants(ctx, layer);
+    descendants.sort_by_key(|layer| order.iter().position(|listed| listed == layer).unwrap_or(usize::MAX));
+    for layer in std::iter::once(layer).chain(descendants) {
+        let moved = TSTransform::from_translation(by) * layer_to_screen(ctx, layer);
+        let from = shapes.len();
+        ctx.graphics(|layers| shapes.extend(layers.get(layer).into_iter().flat_map(|list| list.all_entries().cloned())));
+        shapes[from..].iter_mut().for_each(|shape| shape.transform(moved));
+    }
+    shapes
+}
+
+/// Keeps only the paint outside the screen-space `rect` on `layer` and its transformed descendants.
+pub(crate) fn clip_layer_out(ctx: &Context, layer: LayerId, rect: Rect) {
+    for layer in std::iter::once(layer).chain(transformed_descendants(ctx, layer)) {
+        let rect = layer_to_screen(ctx, layer).inverse() * rect;
+        let bands = [
+            Rect::from_min_max(Pos2::new(f32::NEG_INFINITY, f32::NEG_INFINITY), Pos2::new(f32::INFINITY, rect.min.y)),
+            Rect::from_min_max(Pos2::new(f32::NEG_INFINITY, rect.max.y), Pos2::new(f32::INFINITY, f32::INFINITY)),
+            Rect::from_min_max(Pos2::new(f32::NEG_INFINITY, rect.min.y), Pos2::new(rect.min.x, rect.max.y)),
+            Rect::from_min_max(Pos2::new(rect.max.x, rect.min.y), Pos2::new(f32::INFINITY, rect.max.y)),
+        ];
+        ctx.graphics_mut(|layers| {
+            let Some(list) = layers.get_mut(layer) else { return };
+            let original = std::mem::take(list);
+            let mut kept = Vec::new();
+            for shape in original.all_entries() {
+                for band in bands {
+                    let clip_rect = shape.clip_rect.intersect(band);
+                    if clip_rect.is_positive() {
+                        let mut clipped = shape.clone();
+                        clipped.clip_rect = clip_rect;
+                        kept.push(clipped);
+                    }
+                }
+            }
+            list.add(Rect::EVERYTHING, egui::Shape::PaintChunk(kept.into()));
+        });
+    }
+}
+
+/// The copy of a popup's paint for the window above the palettes has its transformed bodies in the order egui paints
+/// them. Each layer paints a square of its own size, which tells the shapes apart.
+#[cfg(feature = "suite")]
+#[crate::testing::trial]
+fn copied_layer_shapes_follow_the_paint_order_of_transformed_layers() {
+    let ctx = super::fixture::bare_context();
+    let layers =
+        ["popup", "first body", "second body", "nested body"].map(|name| LayerId::new(Order::Foreground, crate::runtime::egui::memory::unique(name)));
+    let family = || {
+        ctx.set_sublayer(layers[0], layers[1]);
+        ctx.set_sublayer(layers[0], layers[2]);
+        ctx.set_sublayer(layers[1], layers[3]);
+        for layer in &layers[1..] {
+            ctx.set_transform_layer(*layer, TSTransform::from_scaling(2.0));
+        }
+    };
+    let widths = |shapes: &[egui::epaint::ClippedShape]| {
+        let square = |shape: &egui::epaint::ClippedShape| if let egui::Shape::Rect(square) = &shape.shape { Some(square.rect.width()) } else { None };
+        shapes.iter().filter_map(square).collect::<Vec<_>>()
+    };
+    for order in [[layers[0], layers[1], layers[3], layers[2]], [layers[0], layers[3], layers[2], layers[1]]] {
+        let mut first = ctx.run_ui(egui::RawInput::default(), |_| {
+            family();
+            ctx.set_layer_order(&order);
+        });
+        // The trial shows nothing on a screen, so it lets the textures go.
+        first.textures_delta.clear();
+        let mut copied = Vec::new();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {
+            family();
+            ctx.set_layer_order(&order);
+            for (at, layer) in layers.into_iter().enumerate() {
+                let square = Rect::from_min_size(Pos2::ZERO, (at + 1) as f32 * (Vec2::X + Vec2::Y));
+                ctx.layer_painter(layer).rect_filled(square, 0.0, Color32::default());
+            }
+            copied = layer_shapes(&ctx, layers[0], Vec2::ZERO);
+        });
+        output.textures_delta.clear();
+        assert_eq!(widths(&copied), widths(&output.shapes), "the copied popup paints its transformed bodies in egui's order");
+        assert_eq!(widths(&copied).len(), layers.len(), "the popup and every transformed body are copied once");
+    }
+}
+
+/// Taking a popup's paint out of its window keeps what it paints around its rect, in each transformed body's space.
+#[cfg(feature = "suite")]
+#[crate::testing::trial]
+fn clipping_a_layer_out_preserves_its_shadow_in_each_transformed_space() {
+    let ctx = super::fixture::bare_context();
+    let layers = ["popup", "body", "nested body"].map(|name| LayerId::new(Order::Foreground, crate::runtime::egui::memory::unique(name)));
+    let (right, down) = (Vec2::X, Vec2::Y);
+    let transforms = [
+        TSTransform::new(right * 10.0 + down * 20.0, 2.0),
+        TSTransform::new(down * 10.0 - right * 20.0, 0.5),
+        TSTransform::new(right * 30.0 - down * 40.0, 1.5),
+    ];
+    let rect = Rect::from_center_size(Pos2::ZERO, (right + down) * 60.0);
+    let outside =
+        [rect.center_top() - down * 5.0, rect.center_bottom() + down * 5.0, rect.left_center() - right * 5.0, rect.right_center() + right * 5.0];
+    let mut output = ctx.run_ui(egui::RawInput::default(), |_| {
+        ctx.set_sublayer(layers[0], layers[1]);
+        ctx.set_sublayer(layers[1], layers[2]);
+        for (layer, transform) in layers.into_iter().zip(transforms) {
+            ctx.set_transform_layer(layer, transform);
+            let bounds = transform.inverse() * rect.expand(10.0);
+            Painter::new(ctx.clone(), layer, bounds).rect_filled(bounds, 0.0, Color32::default());
+        }
+        clip_layer_out(&ctx, layers[0], rect);
+        for (layer, transform) in layers.into_iter().zip(transforms) {
+            ctx.graphics(|graphics| {
+                let kept = graphics
+                    .get(layer)
+                    .into_iter()
+                    .flat_map(|list| list.all_entries())
+                    .flat_map(|shape| if let egui::Shape::PaintChunk(kept) = &shape.shape { kept.iter() } else { [].iter() })
+                    .collect::<Vec<_>>();
+                assert!(!kept.is_empty(), "the paint outside the popup survives");
+                for shape in &kept {
+                    assert!(!shape.clip_rect.intersect(transform.inverse() * rect).is_positive(), "no paint remains inside the popup");
+                    assert!((transform.inverse() * rect.expand(10.0)).contains_rect(shape.clip_rect), "the original clip still bounds the shadow");
+                }
+                for at in outside {
+                    let copies = kept.iter().filter(|shape| shape.clip_rect.contains(transform.inverse() * at)).count();
+                    assert_eq!(copies, 1, "each side keeps its shadow once");
+                }
+            });
+        }
+    });
+    output.textures_delta.clear();
+}
+
+/// Paints `shapes` ([`layer_shapes`]) on the background of the running viewport.
+pub(crate) fn paint_shapes(ctx: &Context, shapes: Vec<egui::epaint::ClippedShape>) {
+    let shape = egui::Shape::PaintChunk(shapes.into());
+    ctx.graphics_mut(|layers| layers.entry(LayerId::background()).add(Rect::EVERYTHING, shape));
+}
+
 /// Limits `ui` to `max` and at least `min_width` across: the room the placement leaves the layer's body.
 pub(crate) fn bound(ui: &mut egui::Ui, max: Vec2, min_width: f32) {
     ui.set_max_size(max);
@@ -465,7 +778,12 @@ pub(crate) fn fade(ui: &mut egui::Ui, opacity: f32) {
 
 /// The painter of the ghost layer, over the whole screen and above every popup. The layer takes no input.
 pub(crate) fn ghost_painter(ctx: &Context) -> Painter {
-    ctx.layer_painter(layer_of(Tier::Tooltip, crate::runtime::egui::memory::unique("craft_ui.ghost")))
+    ctx.layer_painter(ghost_layer())
+}
+
+/// Names the ghost layer shared by its painter and lifted windows.
+pub(crate) fn ghost_layer() -> LayerId {
+    layer_of(Tier::Tooltip, crate::runtime::egui::memory::unique("craft_ui.ghost"))
 }
 
 /// The pointer position of the running pass, in screen space.
@@ -591,4 +909,20 @@ pub(crate) fn open_host_popup(ctx: &Context, id: egui::Id) {
 #[cfg(feature = "suite")]
 pub(crate) fn host_popup_open(ctx: &Context, id: egui::Id) -> bool {
     egui::Popup::is_id_open(ctx, id)
+}
+
+/// How much `ctx` scales `layer`, 1 for a layer it does not transform.
+pub(crate) fn layer_scale(ctx: &Context, layer: LayerId) -> f32 {
+    ctx.layer_transform_to_global(layer).map(|transform| transform.scaling).filter(|scale| scale.is_finite() && *scale > 0.0).unwrap_or(1.0)
+}
+
+/// How far in `layer`'s points a shape's feathered edge spans when tessellated on `layer` (`0.0` when feathering is
+/// off).
+pub(crate) fn feather_reach(ctx: &Context, layer: LayerId) -> f32 {
+    let options = ctx.tessellation_options(|options| *options);
+    if !options.feathering {
+        return 0.0;
+    }
+    let pixels_per_point = (ctx.pixels_per_point() * layer_scale(ctx, layer)).max(f32::EPSILON);
+    options.feathering_size_in_pixels.max(0.0) / pixels_per_point
 }

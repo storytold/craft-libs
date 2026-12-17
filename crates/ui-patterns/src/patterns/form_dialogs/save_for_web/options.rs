@@ -10,13 +10,13 @@ use crate::runtime::requests::ColorRequest;
 
 use crate::buttons::{Button, IconButton};
 use crate::choice::{CellMarks, Checkbox, Swatch, SwatchTable};
-use crate::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Trigger, clicked};
+use crate::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, clicked};
 
 use crate::display::{Shade, Text};
 use crate::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
 
 use super::model::set_pixels;
-use crate::layout_components::Row;
+use crate::layout_components::{Row, Stack};
 use crate::menu::{Menu, MenuItem};
 use crate::patterns::form_dialogs::{LinkedSize, Resample, resize_from_scale};
 use crate::patterns::presets::{
@@ -25,6 +25,7 @@ use crate::patterns::presets::{
 use crate::pickers::{Select, UnitSelect};
 
 use crate::runtime::env::{Env, Label, UnitKind, Units};
+use crate::runtime::focus::{self, FocusTarget};
 
 use crate::sections::Section;
 use crate::style::TypeRole;
@@ -35,6 +36,15 @@ use craft_theme::{Rgba, Srgba};
 
 use egui::Ui;
 use std::ops::RangeInclusive;
+
+// Keep file-action words separate so existing exhaustive SaveForWebWords literals remain valid.
+craft_ui::words! {
+    /// The optional color table file actions.
+    struct TableFileWords {
+        save_table: "saveForWeb.saveTable" = "Save Color Table…";
+        load_table: "saveForWeb.loadTable" = "Load Color Table…";
+    }
+}
 
 /// The range of a percent slider.
 const PERCENT: RangeInclusive<f64> = 0.0..=100.0;
@@ -101,6 +111,8 @@ pub(super) struct Kit<'k> {
     pub(super) document: &'k WebDocument,
     /// "Optimize to File Size…" shows.
     pub(super) optimize: bool,
+    /// The table menu has Save Color Table… and Load Color Table….
+    pub(super) table_files: bool,
     /// The document has slices: the Slices choice shows.
     pub(super) has_slices: bool,
 }
@@ -122,29 +134,35 @@ pub(super) struct Asked {
 pub(super) fn show(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live: &mut Live, asked: &mut Asked) {
     let Kit { words, sizing, units, has_slices, document, .. } = *kit;
     let vector = matches!(document, WebDocument::Vector { .. });
-    FieldGroup::new(words.settings.clone()).show(ui, |ui, _| {
-        preset_row(ui, kit, options, live, asked);
-        if kit.optimize {
-            optimize_rows(ui, kit, options, live, asked);
-        }
-        format_row(ui, kit, options);
-        format_options(ui, kit, options);
+    FieldGroup::new(words.settings.clone()).gap(Gap::Section).show(ui, |ui, _| {
+        Stack::new().sizing(Sizing::FillWidth).id_salt("presets").show(ui, |ui, _| {
+            preset_row(ui, kit, options, live, asked);
+            if kit.optimize {
+                optimize_rows(ui, kit, options, live, asked);
+            }
+        });
+        Stack::new().sizing(Sizing::FillWidth).id_salt("encoding").show(ui, |ui, _| {
+            format_row(ui, kit, options);
+            format_options(ui, kit, options);
+        });
         if options.format.indexed() {
             color_table_section(ui, kit, live, asked);
         }
-        if options.has_matte() {
-            matte_row(ui, words, options, &mut asked.color);
-        }
-        if let Some(on) = check(ui, &words.convert_srgb, "srgb", options.convert_srgb) {
-            options.convert_srgb = on;
-        }
-        metadata_row(ui, words, options);
-        if vector {
-            output_row(ui, words, options);
-        }
-        if has_slices {
-            slices_rows(ui, words, options, vector);
-        }
+        Stack::new().sizing(Sizing::FillWidth).id_salt("output").show(ui, |ui, _| {
+            if options.has_matte() {
+                matte_row(ui, words, options, &mut asked.color);
+            }
+            if let Some(on) = check(ui, &words.convert_srgb, "srgb", options.convert_srgb) {
+                options.convert_srgb = on;
+            }
+            metadata_row(ui, words, options);
+            if vector {
+                output_row(ui, words, options);
+            }
+            if has_slices {
+                slices_rows(ui, words, options, vector);
+            }
+        });
         size_section(ui, words, sizing, units, &mut live.link, options, document);
     });
 }
@@ -203,7 +221,8 @@ fn preset_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live:
 }
 
 /// "Optimize to File Size…" and, once opened, its rows; OK, or Enter in the Desired File Size field, files the search.
-/// While the rows are closed, the host's last answer shows as a line while the settings are the ones it found.
+/// OK waits while the Desired File Size holds text that does not parse. While the rows are closed, the host's last
+/// answer shows as a line while the settings are the ones it found.
 fn optimize_rows(ui: &mut Ui, kit: &Kit<'_>, options: &SaveForWebOptions, live: &mut Live, asked: &mut Asked) {
     let Kit { words, units, .. } = *kit;
     if !live.optimize.open {
@@ -218,10 +237,19 @@ fn optimize_rows(ui: &mut Ui, kit: &Kit<'_>, options: &SaveForWebOptions, live: 
         }
         return;
     }
+    let mut unparsed = false;
     row(ui, &words.optimize_size, "optimize-size", |ui| {
-        let edit = whole(units, words.optimize_size.clone(), live.optimize.desired_k(), DESIRED_K).submits().show(ui).edit;
-        if let Some(k) = edit.value().cloned().flatten() {
-            live.optimize.k = Some(k);
+        // An `f32` field takes no blank value, so empty text does not parse, as text that is not a number does not.
+        let edit = NumberField::named(words.optimize_size.clone(), Bind::given(live.optimize.desired_k() as f32))
+            .codec(NumberCodec::new(units.reader(None), 0))
+            .step(1.0)
+            .range(DESIRED_K)
+            .submits()
+            .show(ui)
+            .edit;
+        unparsed = edit.unparsed;
+        if let Some(k) = edit.value().copied() {
+            live.optimize.k = Some(f64::from(k));
         }
         if edit.submitted && edit.submit_mods == craft_keymap::Mods::NONE {
             asked.optimize_request = Some(live.optimize.request(options));
@@ -247,7 +275,7 @@ fn optimize_rows(ui: &mut Ui, kit: &Kit<'_>, options: &SaveForWebOptions, live: 
         Text::new(reason.clone()).role(TypeRole::Caption).shade(Shade::Faint).id_salt("optimize-refused").show(ui);
     }
     Row::new().id_salt("optimize-buttons").show(ui, |ui, _| {
-        if clicked(&Button::new(words.optimize_ok.clone()).id_salt("optimize-ok").default_stop().show(ui)) {
+        if clicked(&Button::new(words.optimize_ok.clone()).id_salt("optimize-ok").enabled(!unparsed).default_stop().show(ui)) {
             asked.optimize_request = Some(live.optimize.request(options));
         }
         if clicked(&Button::new(words.optimize_cancel.clone()).id_salt("optimize-cancel").show(ui)) {
@@ -284,6 +312,9 @@ fn format_options(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
             }
             if let Some(on) = check(ui, &words.transparency, "transparency", options.transparency) {
                 options.transparency = on;
+            }
+            if options.transparency {
+                transparency_dither_rows(ui, words, options);
             }
             if let Some(on) = check(ui, &words.interlaced, "interlaced", options.interlaced) {
                 options.interlaced = on;
@@ -417,21 +448,56 @@ fn color_table_section(ui: &mut Ui, kit: &Kit<'_>, live: &mut Live, asked: &mut 
         if !deleted.is_empty() {
             asked.table.push(ColorTableEvent { edit: ColorTableEdit::Delete, colors: deleted });
         }
+        let web_shifted = marks.and_then(|marks| marks.web_shifted.as_deref());
+        let shifted_count = web_shifted.map(|shifted| selected.iter().filter(|color| shifted.contains(color)).count());
+        // A mixed selection offers both actions. Each keeps its identity when the other appears or disappears.
+        let show_shift = shifted_count.is_none_or(|count| count == 0 || count < selected.len());
+        let show_unshift = shifted_count.is_none_or(|count| count > 0);
         let tools = [
-            ("web_colors", &words.web_shift, ColorTableEdit::WebShift),
-            ("undo", &words.unshift, ColorTableEdit::Unshift),
-            ("lock", &words.lock, ColorTableEdit::Lock),
-            ("grid", &words.make_transparent, ColorTableEdit::Transparent),
-            ("trash", &words.delete_color, ColorTableEdit::Delete),
+            show_shift.then_some(("web_colors", &words.web_shift, ColorTableEdit::WebShift)),
+            show_unshift.then_some(("undo", &words.unshift, ColorTableEdit::Unshift)),
+            Some(("lock", &words.lock, ColorTableEdit::Lock)),
+            Some(("grid", &words.make_transparent, ColorTableEdit::Transparent)),
+            Some(("trash", &words.delete_color, ColorTableEdit::Delete)),
         ];
         Row::new().id_salt("table-tools").show(ui, |ui, _| {
-            for (icon, label, edit) in &tools {
+            let interactive = !crate::runtime::measure::active(ui.ctx());
+            let focused_action = live.table_actions.iter().position(|id| id.is_some_and(|id| focus::is_focused(ui.ctx(), id)));
+            let mut targets = [None; 2];
+            for (index, tool) in tools.iter().enumerate() {
+                let Some((icon, label, edit)) = tool else { continue };
                 let button = IconButton::new(IconId::new(icon)).label((*label).clone()).enabled(!selected.is_empty()).id_salt(*icon).show(ui);
+                if !selected.is_empty()
+                    && let Some(target) = targets.get_mut(index)
+                {
+                    *target = Some(button.response.id);
+                }
                 if clicked(&button) {
-                    asked.table.push(ColorTableEvent { edit: edit.clone(), colors: selected.clone() });
+                    let colors = match (edit, web_shifted) {
+                        (ColorTableEdit::Unshift, Some(shifted)) => selected.iter().copied().filter(|color| shifted.contains(color)).collect(),
+                        _ => selected.clone(),
+                    };
+                    asked.table.push(ColorTableEvent { edit: edit.clone(), colors });
                 }
             }
             let more = IconButton::new(IconId::new("more")).label(words.table_menu.clone()).id_salt("menu").show(ui);
+            if interactive {
+                let mut recover = focused_action.is_some_and(|index| targets[index].is_none());
+                // A press or a key in this pass chooses its own focus, so the recovery waits for the pass after it.
+                if live.recover_table_focus && focus::focused_rec(ui.ctx()).is_none() {
+                    if crate::runtime::pointer::press_state(ui.ctx()).press.is_some() || crate::runtime::keys::keyed(ui.ctx()) {
+                        recover = true;
+                    } else {
+                        let target = targets.into_iter().flatten().next().unwrap_or(more.response.id);
+                        focus::request(ui.ctx(), FocusTarget::Id(target));
+                    }
+                }
+                live.recover_table_focus = recover;
+                live.table_actions = targets;
+                if recover {
+                    crate::runtime::frame::request_repaint(ui.ctx());
+                }
+            }
             let orders = [
                 (&words.order_unsorted, TableOrder::Unsorted),
                 (&words.order_hue, TableOrder::Hue),
@@ -449,6 +515,14 @@ fn color_table_section(ui: &mut Ui, kit: &Kit<'_>, live: &mut Live, asked: &mut 
                 }
                 if MenuItem::new(words.delete_color.clone()).enabled(!selected.is_empty()).show(ui).ran {
                     asked.table.push(ColorTableEvent { edit: ColorTableEdit::Delete, colors: selected.clone() });
+                }
+                if kit.table_files {
+                    let file_words = Env::of(ui).words::<TableFileWords>();
+                    for (label, edit) in [(&file_words.save_table, ColorTableEdit::Save), (&file_words.load_table, ColorTableEdit::Load)] {
+                        if MenuItem::new(label.clone()).show(ui).ran {
+                            asked.table.push(ColorTableEvent { edit, colors: Vec::new() });
+                        }
+                    }
                 }
             });
         });
@@ -507,6 +581,27 @@ fn dither_row(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOpti
             options.dither = dither;
         }
     });
+}
+
+/// GIF and PNG-8 with Transparency: the Transparency Dither list and, for Diffusion, its amount.
+fn transparency_dither_rows(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOptions) {
+    let entries = [
+        Entry::new(Dither::None, words.no_transparency_dither.clone()),
+        Entry::new(Dither::Diffusion, words.diffusion.clone()),
+        Entry::new(Dither::Pattern, words.pattern.clone()),
+        Entry::new(Dither::Noise, words.noise.clone()),
+    ];
+    row(ui, &words.transparency_dither, "transparency-dither", |ui| {
+        let select = Select::new(words.transparency_dither.clone(), Bind::given(options.transparency_dither), &entries);
+        if let Some(dither) = select.show(ui).value().cloned() {
+            options.transparency_dither = dither;
+        }
+    });
+    if options.transparency_dither == Dither::Diffusion
+        && let Some(amount) = slider(ui, &words.transparency_amount, "transparency-amount", options.transparency_dither_amount, PERCENT, true)
+    {
+        options.transparency_dither_amount = amount;
+    }
 }
 
 /// The Matte button, which asks the app's colour picker, and the matte as hexadecimal text.
