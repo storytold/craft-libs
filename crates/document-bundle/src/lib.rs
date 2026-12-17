@@ -220,7 +220,9 @@ pub fn write(
 }
 
 /// Like [`fn@write`], streaming the archive into `out`. A writer that fails (for example to cancel
-/// a long save) stops the write at the next member or buffer and the error is returned.
+/// a long save) stops the write at the next member or buffer and the error is returned. Two
+/// embedded assets with one id are [`Error::Write`] before anything is written, as [`read`]
+/// refuses such a bundle.
 #[allow(clippy::too_many_arguments)]
 pub fn write_to<W: Write + Seek>(
     out: W,
@@ -233,6 +235,10 @@ pub fn write_to<W: Write + Seek>(
     spec: Spec<'_>,
 ) -> Result<(), Error> {
     use zip::CompressionMethod::{Deflated, Stored};
+    let mut ids = HashSet::new();
+    if let Some(asset) = assets.iter().filter(|asset| !asset.data.is_empty()).find(|asset| !ids.insert(asset.id)) {
+        return Err(Error::Write(format!("more than one embedded asset has the id {}", asset.id)));
+    }
     let mut zip = zip::ZipWriter::new(Latch { inner: out, failed: false });
     let mut add = |name: &str, data: &[u8], method: zip::CompressionMethod| -> Result<(), Error> {
         let options = zip::write::SimpleFileOptions::default()
@@ -715,11 +721,36 @@ mod tests {
 
     #[test]
     fn refuses_two_members_for_one_asset() {
-        let document = br#"{"assets":{"7":{}}}"#;
-        let assets = [Asset { id: "7", mime: "image/png", data: &[1] }, Asset { id: "7", mime: "image/jpeg", data: &[2] }];
-        let bytes = write(document, 4, "test", None, &assets, &[], SPEC).unwrap();
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let entries: [(&str, &[u8]); 5] = [
+            (SPEC.mimetype_entry, SPEC.mimetype.as_bytes()),
+            (SPEC.metadata_entry, br#"{"version":4}"#),
+            (SPEC.document_entry, br#"{"assets":{"7":{}}}"#),
+            ("assets/7.png", &[1]),
+            ("assets/7.jpg", &[2]),
+        ];
+        for (name, data) in entries {
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(data).unwrap();
+        }
+        let bytes = zip.finish().unwrap().into_inner();
         assert!(matches!(read(&bytes, 4, SPEC), Err(Error::NotBundle(_))));
         assert!(matches!(read_raw_with_limits(&bytes, 4, SPEC, ReadLimits::default()), Err(Error::NotBundle(_))));
+    }
+
+    #[test]
+    fn refuses_to_write_two_assets_with_one_id_and_writes_nothing() {
+        let assets = [
+            Asset { id: "7", mime: "image/png", data: &[1] },
+            Asset { id: "8", mime: "image/png", data: &[] },
+            Asset { id: "8", mime: "image/png", data: &[3] },
+            Asset { id: "7", mime: "image/jpeg", data: &[2] },
+        ];
+        let mut out = Cursor::new(Vec::new());
+        assert!(matches!(write_to(&mut out, br#"{"assets":{"7":{}}}"#, 4, "test", None, &assets, &[], SPEC), Err(Error::Write(_))));
+        assert!(out.get_ref().is_empty());
+        let without_the_duplicate = write(br#"{"assets":{"7":{},"8":{}}}"#, 4, "test", None, &assets[..3], &[], SPEC).unwrap();
+        assert_eq!(read(&without_the_duplicate, 4, SPEC).unwrap().assets.len(), 2, "an empty asset doesn't take its id");
     }
 
     #[test]
