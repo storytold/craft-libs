@@ -259,11 +259,14 @@ pub struct BrushPresetPickerOutput<K> {
     pub invalid_entry: Option<RangeAlert>,
     /// Escape closed the picker: the values to set back, each the one it had when the picker opened (or a preset
     /// picked since brought) while it still holds the value the picker's head last set; a value changed from
-    /// elsewhere since keeps that change. `None` when nothing goes back.
+    /// elsewhere since keeps that change. `None` when nothing goes back. After a pick (see
+    /// [`reverted_preset`](Self::reverted_preset)) it holds every value the picker opened with, which the app sets
+    /// after it put the brush back.
     pub reverted: Option<BrushPickerValues>,
     /// Escape closed the picker after a preset was picked in it: the preset the brush came from when the picker
-    /// opened (`None` inside: it came from none), which is current again. The app puts the whole brush it had back
-    /// too, not only [`reverted`](Self::reverted)'s values. `None` when no preset was picked since the picker opened.
+    /// opened (`None` inside: it came from none), which is current again. The app puts back the whole brush it held
+    /// at the [first pick](Self::first_pick) too, then sets [`reverted`](Self::reverted)'s values over it. `None` when
+    /// no preset was picked since the picker opened.
     pub reverted_preset: Option<Option<K>>,
     /// This pass's pick is the first since the picker opened: the brush the app holds now is the one Escape puts back
     /// with [`reverted_preset`](Self::reverted_preset).
@@ -851,8 +854,10 @@ fn escape_revert<K: Clone>(
         held.picked |= out.picked.is_some();
         if out.closed_as == Some(CloseReason::Escape) {
             if held.picked {
-                // A pick replaced the values the head set, so everything goes back to the opening.
-                reverted = Some(held.opened).filter(|back| *back != now);
+                // A pick replaced the values the head set, so everything goes back to the opening. The app puts back
+                // the brush it held before the first pick, which may carry the head's edits, so every opening value
+                // goes back even where the pick already brought it.
+                reverted = Some(held.opened);
                 reverted_preset = Some(held.preset.clone());
             } else {
                 reverted = Some(held.revert(now)).filter(|back| *back != now);

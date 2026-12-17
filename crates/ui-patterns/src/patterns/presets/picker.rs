@@ -557,7 +557,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                 None => popover,
             };
             let popup = popover.show(ui, |ui, body| {
-                let out: PresetOutput<K> = Stack::new()
+                let out: Option<PresetOutput<K>> = Stack::new()
                     .fill()
                     .header(|ui, cx| {
                         if let Some(head) = head.as_mut() {
@@ -566,14 +566,22 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                     })
                     .show(ui, |ui, _| show_browser.then(|| browse(ui)))
                     .inner
-                    .flatten()?;
+                    .flatten();
+                // The head can ask to close with no browser shown, and a preset event closing too still clears the ask.
+                let host_close = close_flag.is_some_and(|flag| flag.take());
+                let Some(out) = out else {
+                    if host_close {
+                        body.request_close_as(CloseReason::Activated);
+                    }
+                    return None;
+                };
                 let closing = out.events.iter().any(|event| match event {
                     PresetEvent::Select { .. } => !keep_open,
                     PresetEvent::Activate { .. } => true,
                     PresetEvent::Action(at) => *at < actions.len(),
                     _ => false,
                 });
-                if closing || close_flag.is_some_and(|flag| flag.take()) {
+                if closing || host_close {
                     body.request_close_as(CloseReason::Activated);
                 }
                 Some(out)

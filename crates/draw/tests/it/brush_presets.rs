@@ -235,6 +235,10 @@ struct Opened {
     invalid: Vec<RangeAlert>,
     /// The preset Escape put back after a pick, as the last pass reported it.
     reverted_preset: Option<Option<u32>>,
+    /// The size a picked preset brings.
+    pick_diameter: f64,
+    /// The brush held at the first pick, which Escape after a pick puts back before its values.
+    held: Option<BrushPickerValues>,
 }
 
 const POINT: Pos2 = Pos2::new(160.0, 120.0);
@@ -259,11 +263,13 @@ fn opened_rig_with_options(at_point: bool, remember: bool, compact: bool, close_
         alerts: Vec::new(),
         invalid: Vec::new(),
         reverted_preset: None,
+        pick_diameter: 45.0,
+        held: None,
     }));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
         let mut host = shown.borrow_mut();
-        let Opened { current, state, values, open, tip_edits, at, offset, alerts, invalid, reverted_preset } = &mut *host;
+        let Opened { current, state, values, open, tip_edits, at, offset, alerts, invalid, reverted_preset, pick_diameter, held } = &mut *host;
         ui.add_space(*offset);
         let rows = PresetSource::new(state.parts, PresetFns::new(two_rows));
         let mut picker = BrushPresetPicker::new("Brush Preset picker", Bind::bound(current), &rows, Bind::bound(state), *values)
@@ -288,16 +294,23 @@ fn opened_rig_with_options(at_point: bool, remember: bool, compact: bool, close_
         *tip_edits += out.tip.len();
         alerts.extend(out.out_of_range);
         invalid.extend(out.invalid_entry);
+        if out.first_pick {
+            *held = Some(*values);
+        }
         // A picked preset brings its own size, as the app's pick does.
         if out.picks.iter().any(|pick| matches!(pick, BrushPick::Select(_) | BrushPick::Activate(_))) {
-            values.diameter = 45.0;
+            values.diameter = *pick_diameter;
         }
-        if let Some(back) = out.reverted {
-            *values = back;
-        }
+        // After a pick the app puts the brush it held back first, then the values over it.
         if let Some(back) = out.reverted_preset {
             *current = back;
             *reverted_preset = Some(back);
+            if let Some(brush) = held.take() {
+                *values = brush;
+            }
+        }
+        if let Some(back) = out.reverted {
+            *values = back;
         }
     });
     fixture.room(Vec2::new(640.0, 760.0));
@@ -833,6 +846,29 @@ fn escape_after_a_pick_puts_the_opening_preset_and_values_back() {
         assert_eq!(host.values, OPENED, "Escape puts every value back: at_point={at_point}");
         assert_eq!((host.current, host.reverted_preset), (Some(1), Some(Some(1))), "and the preset the picker opened with: at_point={at_point}");
     }
+    // A head edit before the pick is in the brush the app puts back; the opening size still wins, also where the
+    // picked preset brought that same size.
+    let (mut fixture, host) = reopened_on_soft(true);
+    host.borrow_mut().pick_diameter = OPENED.diameter;
+    type_and_leave(&mut fixture, "Size", "30", Key::Tab);
+    assert_eq!(host.borrow().values.diameter, 30.0, "the head sets the size");
+    let hard = fixture.by_label("Hard Round, 12 px").expect("the presets show");
+    fixture.click(&hard);
+    fixture.idle(3);
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.idle(3);
+    assert_eq!(host.borrow().values, OPENED, "Escape after a head edit and a pick puts the opening size back");
+    // Several picks: Escape still goes back to the opening, not to the first pick.
+    let (mut fixture, host) = reopened_on_soft(true);
+    for label in ["Hard Round, 12 px", "Soft Round, 45 px", "Hard Round, 12 px"] {
+        let row = fixture.by_label(label).unwrap_or_else(|| panic!("{label} shows"));
+        fixture.click(&row);
+        fixture.idle(3);
+    }
+    host.borrow_mut().values.hardness = Some(1.0);
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.idle(3);
+    assert_eq!((host.borrow().values, host.borrow().current), (OPENED, Some(1)), "after several picks Escape goes back to the opening");
     let (mut fixture, host) = reopened_on_soft(true);
     host.borrow_mut().reverted_preset = None;
     fixture.key(Key::Escape, Modifiers::NONE);
@@ -863,14 +899,16 @@ fn text_that_is_no_number_in_size_or_hardness_is_an_invalid_entry_that_closes_th
         ("Hardness", "abc", Key::Tab),
         ("Hardness", "8x", Key::Enter),
     ] {
-        let what = format!("{label} {text:?} then {key:?}");
-        let (mut fixture, host) = opened_rig(true, false);
-        type_and_leave(&mut fixture, label, text, key);
-        let host = host.borrow();
-        assert_eq!(host.values, OPENED, "{what}: the value stays");
-        assert_eq!(host.invalid.len(), 1, "{what}: one invalid-entry alert: {:?}", host.invalid);
-        assert!(host.alerts.is_empty(), "{what}: and no range alert: {:?}", host.alerts);
-        assert!(!host.open, "{what}: the picker closes");
+        for compact in [false, true] {
+            let what = format!("{label} {text:?} then {key:?}, compact={compact}");
+            let (mut fixture, host) = opened_rig_with_options(true, false, compact, false);
+            type_and_leave(&mut fixture, label, text, key);
+            let host = host.borrow();
+            assert_eq!(host.values, OPENED, "{what}: the value stays");
+            assert_eq!(host.invalid.len(), 1, "{what}: one invalid-entry alert: {:?}", host.invalid);
+            assert!(host.alerts.is_empty(), "{what}: and no range alert: {:?}", host.alerts);
+            assert!(!host.open, "{what}: the picker closes");
+        }
     }
     let (mut fixture, host) = opened_rig(true, false);
     type_and_leave(&mut fixture, "Size", "9999", Key::Tab);
