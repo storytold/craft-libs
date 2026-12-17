@@ -135,9 +135,27 @@ impl Conversion {
         }
     }
 
+    fn parts(&self, state: &BoxState, skew_v: f64, half_turn_scales: bool) -> craft_behavior::geometry::quad::Parts {
+        let mut parts = state.parts(self.rect, skew_v);
+        if half_turn_scales {
+            parts.w = -parts.w;
+            parts.h = -parts.h;
+            parts.angle = (parts.angle + 360.0).rem_euclid(360.0) - 180.0;
+        }
+        parts
+    }
+
+    pub(super) fn shown_row(&self, row: &TransformRow, field: TransformField) -> f64 {
+        if row.half_turn_scales { self.shown_parts(&row.state, row.skew_v, true, field) } else { self.shown(&row.state, row.skew_v, field) }
+    }
+
     /// What `field` shows for `state`, whose V skew is `skew_v`.
     pub(super) fn shown(&self, state: &BoxState, skew_v: f64, field: TransformField) -> f64 {
-        let parts = state.parts(self.rect, skew_v);
+        self.shown_parts(state, skew_v, false, field)
+    }
+
+    fn shown_parts(&self, state: &BoxState, skew_v: f64, half_turn_scales: bool, field: TransformField) -> f64 {
+        let parts = self.parts(state, skew_v, half_turn_scales);
         match field {
             TransformField::X => self.position(state, 0) * self.rulers.x.units.per_doc,
             TransformField::Y => self.position(state, 1) * self.rulers.y.units.per_doc,
@@ -152,8 +170,11 @@ impl Conversion {
     /// The box and V skew after `field` is set to `value`: X and Y move the box with its reference point; the others
     /// scale, turn and skew it about the reference point. Linked, the other side of W or H follows by the same
     /// factor, each kept within its limit.
-    fn edit(&self, state: &BoxState, skew_v: f64, field: TransformField, value: f64) -> (BoxState, f64) {
-        let now = state.parts(self.rect, skew_v);
+    fn edit(&self, state: &BoxState, skew_v: f64, half_turn_scales: bool, field: TransformField, value: f64) -> (BoxState, f64) {
+        if half_turn_scales && value == self.shown_parts(state, skew_v, true, field) {
+            return (*state, skew_v);
+        }
+        let now = self.parts(state, skew_v, half_turn_scales);
         let mut to = now;
         match field {
             TransformField::X => return (state.moved(Vec2::new(value / self.rulers.x.units.per_doc - self.position(state, 0), 0.0)), skew_v),
@@ -177,13 +198,49 @@ impl Conversion {
             TransformField::SkewH => to.skew_h = value,
             TransformField::SkewV => to.skew_v = value,
         }
+        if half_turn_scales {
+            // with_parts intentionally re-decomposes between operations. An alternate readout's
+            // signed axes must instead apply this one field relative to the displayed basis,
+            // or a sign edit can acquire an unintended half turn during re-decomposition.
+            let edited = match field {
+                TransformField::W | TransformField::H => state.scaled_about_pivot(to.w / nonzero(now.w), to.h / nonzero(now.h)),
+                TransformField::Angle => state.turned_about_pivot((to.angle - now.angle).to_radians()),
+                TransformField::SkewH | TransformField::SkewV => {
+                    // Keep the canonical axes/angle unchanged and let the existing public
+                    // conversion apply only skew; its low-level skew helper is private.
+                    let mut canonical = state.parts(self.rect, skew_v);
+                    canonical.skew_h = to.skew_h;
+                    canonical.skew_v = to.skew_v;
+                    state.with_parts(self.rect, skew_v, canonical)
+                }
+                _ => *state, // X and Y returned their translation above.
+            };
+            return (edited, to.skew_v);
+        }
         (state.with_parts(self.rect, skew_v, to), to.skew_v)
     }
 
     /// The row after `field` is set to `value` in `row`.
     pub(super) fn row(&self, row: &TransformRow, field: TransformField, value: f64) -> TransformRow {
-        let (state, skew_v) = self.edit(&row.state, row.skew_v, field, value);
-        TransformRow { state, skew_v }
+        let (state, skew_v) = self.edit(&row.state, row.skew_v, row.half_turn_scales, field, value);
+        // A field can change the readout branch (e.g. changing one negative side to positive).
+        // Keep the branch that was actually typed, not a stale sign inversion on the next pass.
+        let desired = self.parts(&row.state, row.skew_v, row.half_turn_scales);
+        let raw = state.parts(self.rect, skew_v);
+        let (wanted_w, wanted_h) = match field {
+            TransformField::W => (value / self.per_factor(0), desired.h),
+            TransformField::H => (desired.w, value / self.per_factor(1)),
+            _ => (desired.w, desired.h),
+        };
+        let half_turn_scales = row.half_turn_scales
+            && if wanted_w != 0.0 && raw.w != 0.0 {
+                wanted_w.is_sign_negative() != raw.w.is_sign_negative()
+            } else if wanted_h != 0.0 && raw.h != 0.0 {
+                wanted_h.is_sign_negative() != raw.h.is_sign_negative()
+            } else {
+                false
+            };
+        TransformRow { state, skew_v, half_turn_scales }
     }
 
     /// The reader of typed text for `field`: the field's own unit spellings, and for lengths and percentages every

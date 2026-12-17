@@ -34,7 +34,7 @@ pub(crate) use board::observe_fired;
 pub(crate) use board::publish as publish_for;
 pub(crate) use board::take as take_for_instance;
 pub use board::take_key_fired;
-pub(crate) use board::{app_runs_now, runs_now};
+pub(crate) use board::{app_runs_now, hold_runs_now, runs_now};
 pub(crate) use board::{
     begin, binds_scoped, edit_chords, end, install, note_focus, register_instance, set_input, take_declined, take_delivered, take_dimmed, take_fired,
     window_shortcuts,
@@ -397,7 +397,7 @@ impl CommandState {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ResolvedCommand {
-    /// The state's title, else the command's label, else its id.
+    /// The state's title, else the command's label in the host's language (the label is the English key), else its id.
     pub label: Arc<str>,
     /// The command's catalogue label (the registry's), whatever title the state sets; `None` for a command the
     /// registry does not define.
@@ -429,9 +429,8 @@ pub struct ResolvedCommand {
     /// focused component whose edit does nothing now. A key whose app-scope command its state alone disables is
     /// declined (`FrameOutput::declined`); a refused one is not.
     pub(crate) refused: bool,
-    /// The modal rule alone refuses the command, for a component outside the top modal layer: a control in the window
-    /// behind a modal dialog, which the layer blocks. Under [`ModalBackdrop::Clear`](crate::style::ModalBackdrop::Clear)
-    /// the control keeps its look (`steps::env`); it still does not fire.
+    /// A modal layer or the app's modal gate alone refuses the command. Under
+    /// [`ModalBackdrop::Clear`](crate::style::ModalBackdrop::Clear) the control keeps its look; it still does not fire.
     pub(crate) behind_modal: bool,
     #[doc(hidden)]
     pub instance: Option<Id>,
@@ -439,32 +438,57 @@ pub struct ResolvedCommand {
 
 impl ResolvedCommand {
     /// Whether a control bound to the command shows enabled under the app's `backdrop`: its enabled state, or, under
-    /// [`ModalBackdrop::Clear`](crate::style::ModalBackdrop::Clear), a command the modal rule alone refuses for a
-    /// control in the window behind the modal layer, which stays as it is. Whether the command fires is `enabled`.
+    /// [`ModalBackdrop::Clear`](crate::style::ModalBackdrop::Clear), the state before the modal rule or a modal gate
+    /// refuses it. Whether the command fires is `enabled`.
     pub fn shows_enabled(&self, backdrop: crate::style::ModalBackdrop) -> bool {
         self.enabled || (self.behind_modal && backdrop == crate::style::ModalBackdrop::Clear)
     }
 }
 
+/// What the app's gate allows a command to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GateDecision {
+    /// The command follows its ordinary state and routing rules.
+    Allow,
+    /// The command resolves disabled and does not fire.
+    Block,
+    /// The command does not fire while a modal surface has input. Under a clear backdrop its control keeps its look.
+    Modal,
+}
+
 /// The app's one gate over commands: a dialog is open, a workspace is not ready, a recorder has the keys or an
-/// operation is pending. A command the gate refuses resolves disabled and does not fire.
+/// operation is pending. A command the gate refuses does not fire.
 ///
 /// The gate is a `fn` of its props, as a memoized view's `show` is: the props hold everything the gate reads, so the
 /// runtime asks it once per command while the props' key stays the same, and again only when it changes.
 #[derive(Clone)]
 pub struct CommandGate {
     key: u128,
-    allows: Arc<dyn Fn(&CommandRef) -> bool + Send + Sync>,
+    decide: Arc<dyn Fn(&CommandRef) -> GateDecision + Send + Sync>,
 }
 
 impl CommandGate {
     /// A gate that lets through the commands `allows` accepts under `props`.
     pub fn new<P: MemoProps + Send + Sync + 'static>(props: P, allows: fn(&P, &CommandRef) -> bool) -> Self {
+        Self::with_rule(props, allows, |allowed| if allowed { GateDecision::Allow } else { GateDecision::Block })
+    }
+
+    /// A gate that can distinguish modal input blocking from commands that should also appear disabled.
+    pub fn with_decision<P: MemoProps + Send + Sync + 'static>(props: P, decide: fn(&P, &CommandRef) -> GateDecision) -> Self {
+        Self::with_rule(props, decide, |decision| decision)
+    }
+
+    fn with_rule<P, R>(props: P, rule: fn(&P, &CommandRef) -> R, decision: fn(R) -> GateDecision) -> Self
+    where
+        P: MemoProps + Send + Sync + 'static,
+        R: 'static,
+    {
         let mut key = MemoKey::new();
-        key.feed_hash(&std::any::TypeId::of::<P>());
-        key.write(&(allows as usize).to_le_bytes());
+        key.feed_hash(&std::any::TypeId::of::<(P, R)>());
+        key.write(&(rule as usize).to_le_bytes());
         props.key(&mut key);
-        CommandGate { key: key.finish(), allows: Arc::new(move |command| allows(&props, command)) }
+        CommandGate { key: key.finish(), decide: Arc::new(move |command| decision(rule(&props, command))) }
     }
 
     /// The key of the gate's props and `fn`: equal keys give equal answers.
@@ -472,8 +496,8 @@ impl CommandGate {
         self.key
     }
 
-    pub(crate) fn allows(&self, command: &CommandRef) -> bool {
-        (self.allows)(command)
+    pub(crate) fn decision(&self, command: &CommandRef) -> GateDecision {
+        (self.decide)(command)
     }
 }
 

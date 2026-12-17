@@ -1,40 +1,73 @@
 //! Fitting CJK faces into the rows of the face that leads a family, and the tab-title face to the semibold face's
 //! x-height.
 //!
-//! A CJK face that follows the app's face sits on that face's baseline and keeps its row height, scaled down only as far
-//! as keeps a few tall and deep characters inside the row.
+//! When a CJK fallback fits, it sits on the leading face's baseline and keeps its row height, scaled down only as far
+//! as needed to keep the sampled glyphs inside the row.
 
-use egui::FontData;
+use std::sync::Arc;
+
+use egui::{FontData, FontDefinitions, FontFamily};
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, MetadataProvider as _};
 
-/// Tall and deep ideographs, Hangul, kana, bopomofo and corner brackets: the characters a CJK face
-/// fitted into a Latin row keeps inside it.
-const ROW_SAMPLES: &str = "漢中國體鬱한뷁あぎアギㄅ「」";
+use super::chain::is_cjk;
+use crate::fonts::script::script_of;
 
-/// Fit `face`, a CJK fallback after `primary`, into `primary`'s rows: its glyphs sit on
-/// `primary`'s baseline and the row keeps `primary`'s height. The face is scaled down only as far
-/// as keeps [`ROW_SAMPLES`] inside the row.
-pub(super) fn into_row(primary: &FontData, face: &mut FontData) {
-    let (Some(p), Some(f)) = (VerticalMetrics::of(primary), VerticalMetrics::of(face)) else { return };
+/// Tall and deep ideographs, Hangul, kana and bopomofo to sample when fitting a CJK face into a row.
+const ROW_SAMPLES: &str = "漢中國體鬱한뷁あぎアギㄅ";
+
+/// Fits `face` into `primary`'s rows. Its glyphs sit on `primary`'s baseline and the row keeps `primary`'s height.
+/// Scales down from `max_scale` to keep the sampled `ink` inside the row. Returns false if the face cannot be fitted.
+pub(in crate::fonts) fn into_row(primary: &FontData, face: &mut FontData, ink: CjkInk, max_scale: f32) -> bool {
+    if !max_scale.is_finite() || !ink.above.is_finite() || !ink.below.is_finite() {
+        return false;
+    }
+    let (Some(p), Some(f)) = (VerticalMetrics::of(primary), VerticalMetrics::of(face)) else { return false };
     let ascent = primary.tweak.scale * p.ascent;
     let height = primary.tweak.scale * p.height();
-    let (above, below) = ink_extent(face, ROW_SAMPLES);
-    let mut scale = 1.0_f32;
-    if above > ascent {
-        scale = scale.min(ascent / above);
+    if !ascent.is_finite() || !height.is_finite() || !primary.tweak.y_offset.is_finite() {
+        return false;
     }
-    if below > height - ascent {
-        scale = scale.min((height - ascent) / below);
+    let mut scale = max_scale;
+    if ink.above > 0.0 {
+        scale = scale.min(ascent / ink.above);
     }
-    // egui centres a fallback's row in the primary's row without growing it; the offset moves the
-    // centred baseline onto the primary's. Both are in units of the font size times the scale.
+    if ink.below > 0.0 {
+        scale = scale.min((height - ascent) / ink.below);
+    }
+    if scale <= 0.0 || !scale.is_finite() {
+        return false;
+    }
+    // egui centers the fallback's row within the primary's row. The offset moves its baseline onto the primary's.
+    // The offset factor is in units of the scaled font size.
+    let centered = 0.5 * (height - scale * f.height()) + scale * f.ascent;
+    let y_offset_factor = (ascent - centered + primary.tweak.scale * primary.tweak.y_offset_factor) / scale;
+    if !y_offset_factor.is_finite() {
+        return false;
+    }
     face.tweak.set_baseline_fallback(false);
     face.tweak.scale = scale;
-    let centred = 0.5 * (height - scale * f.height()) + scale * f.ascent;
-    face.tweak.y_offset_factor = (ascent - centred + primary.tweak.scale * primary.tweak.y_offset_factor) / scale;
+    face.tweak.y_offset_factor = y_offset_factor;
     face.tweak.y_offset = primary.tweak.y_offset;
+    true
+}
+
+/// The face CJK faces in `family` fit into the rows of: the first face of `family`'s chain in `definitions` that has
+/// its data. A face slot without data, such as the system face's before it is read, is passed over.
+pub(in crate::fonts) fn row_face<'a>(definitions: &'a FontDefinitions, family: &FontFamily) -> Option<&'a Arc<FontData>> {
+    let chain = definitions.families.get(family)?;
+    chain.iter().find_map(|name| definitions.font_data.get(name))
+}
+
+/// Names the copy of `name` fitted to `family`'s rows. Built-in and named families get distinct suffixes because egui
+/// keeps one placement per face name.
+pub(in crate::fonts) fn fitted_name(name: &str, family: &FontFamily) -> String {
+    match family {
+        FontFamily::Proportional => format!("{name} (proportional rows)"),
+        FontFamily::Monospace => format!("{name} (monospace rows)"),
+        FontFamily::Name(family) => format!("{name} (family {family} rows)"),
+    }
 }
 
 /// Scale `face` so that its x-height matches `reference`'s as drawn: the tab-title face draws as tall as the semibold
@@ -85,17 +118,49 @@ pub(crate) fn descent(ctx: &egui::Context, font: &egui::FontId) -> Option<f32> {
     })
 }
 
-/// How far the outlines of `text`'s characters in `data` reach above and below the baseline, in
-/// ems, from their control points.
-fn ink_extent(data: &FontData, text: &str) -> (f32, f32) {
-    let Ok(font) = FontRef::from_index(data.bytes(), data.index) else { return (0.0, 0.0) };
-    let em = f32::from(font.metrics(Size::unscaled(), LocationRef::default()).units_per_em);
-    let (charmap, outlines) = (font.charmap(), font.outline_glyphs());
-    let mut pen = Extent::default();
-    for glyph in text.chars().filter_map(|c| charmap.map(c)).filter_map(|id| outlines.get(id)) {
-        let _ = glyph.draw(DrawSettings::unhinted(Size::unscaled(), LocationRef::default()), &mut pen);
+/// The extent of a CJK face's sampled outlines above and below the baseline, in ems.
+#[derive(Clone, Copy, Default)]
+pub(in crate::fonts) struct CjkInk {
+    above: f32,
+    below: f32,
+}
+
+/// Measures the control points of the mapped [`ROW_SAMPLES`], or up to 32 mapped CJK letters if none of the samples
+/// are present, and any mapped corner brackets. Returns `None` if the face maps no CJK letters or a sample cannot be drawn.
+pub(in crate::fonts) fn cjk_ink_extent(data: &FontData) -> Option<CjkInk> {
+    sample_cjk_ink(data, true)
+}
+
+/// Measures mapped CJK samples, including corner brackets, in a face already identified as CJK.
+pub(super) fn known_cjk_ink_extent(data: &FontData) -> Option<CjkInk> {
+    sample_cjk_ink(data, false)
+}
+
+fn sample_cjk_ink(data: &FontData, require_letters: bool) -> Option<CjkInk> {
+    let font = FontRef::from_index(data.bytes(), data.index).ok()?;
+    let charmap = font.charmap();
+    let mut samples = ROW_SAMPLES.chars().filter_map(|c| charmap.map(c)).peekable();
+    let subset = samples.peek().is_none().then(|| charmap.mappings().filter_map(|(c, id)| is_cjk_codepoint(c).then_some(id)).take(32));
+    let mut glyphs = samples.chain(subset.into_iter().flatten()).peekable();
+    if require_letters {
+        glyphs.peek()?;
     }
-    if em > 0.0 { (pen.top / em, -pen.bottom / em) } else { (0.0, 0.0) }
+    let glyphs = glyphs.chain("「」".chars().filter_map(|c| charmap.map(c)));
+
+    let location = font.axes().location(data.tweak.coords.as_ref());
+    let em = f32::from(font.metrics(Size::unscaled(), &location).units_per_em);
+    let outlines = font.outline_glyphs();
+    let mut pen = Extent::default();
+    for id in glyphs {
+        outlines.get(id)?.draw(DrawSettings::unhinted(Size::unscaled(), &location), &mut pen).ok()?;
+    }
+    Some(if em > 0.0 { CjkInk { above: pen.top / em, below: -pen.bottom / em } } else { CjkInk::default() })
+}
+
+/// Whether `c` is a letter in a CJK coverage range, excluding shared punctuation and fullwidth forms.
+fn is_cjk_codepoint(c: u32) -> bool {
+    !matches!(c, 0x3000..=0x303F | 0xFF00..=0xFF65 | 0xFFE0..=0xFFEF)
+        && char::from_u32(c).is_some_and(|c| c.is_alphabetic() && script_of(c).is_some_and(is_cjk))
 }
 
 #[derive(Default)]
