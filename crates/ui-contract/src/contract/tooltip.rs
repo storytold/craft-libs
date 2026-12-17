@@ -478,6 +478,9 @@ fn show_tip(call: TipCall<'_>) {
     let mut rich = rich;
     overlay::host(ctx, &layer, &mut |ui| match rich.take() {
         Some(content) => content(ui),
+        // A rich tip that shows with plain tooltips off fades out empty once its host has none: the plain text the
+        // control takes back must not show in its layer.
+        None if !env.tooltips => {}
         None => {
             if let Some(text) = text() {
                 let tip = TipText { common: Common::default(), text }.id_salt(tip_id).show(ui);

@@ -130,6 +130,28 @@ fn an_independent_rich_rail_tip_is_available_on_keyboard_focus() {
     assert!(!fixture.texts().iter().any(|run| run.text == "Steps back one edit"));
 }
 
+/// A rich tip that goes while plain tooltips are off fades out with nothing in it: the tool's plain tooltip, which the
+/// button takes back once the host has no tip for it, does not show in the fading layer.
+#[trial]
+fn a_rich_rail_tip_that_goes_while_plain_tooltips_are_off_shows_no_plain_text_as_it_fades() {
+    let show_tip = Rc::new(Cell::new(true));
+    let mut fixture = rig(Rc::clone(&show_tip), true);
+    fixture.root(RootEnv::default().tooltips(false)).settle();
+    let undo = fixture.by_label("Undo").expect("the Undo slot");
+    let command = resolve(fixture.ctx(), EditCommands::Undo);
+    let plain = format!("Undo ({})", command.chord_text.as_deref().expect("Undo has a shortcut"));
+    fixture.frame(vec![moved(undo.center())]);
+    fixture.advance(DELAY).settle();
+    assert!(fixture.texts().iter().any(|run| run.text == "Steps back one edit"), "the rich tip shows");
+
+    show_tip.set(false);
+    for _ in 0..12 {
+        fixture.frame(vec![moved(undo.center())]);
+        assert!(!fixture.texts().iter().any(|run| run.text == plain), "no plain tooltip while plain tooltips are off");
+        fixture.advance(0.02);
+    }
+}
+
 #[trial]
 fn a_grid_that_runs_reads_each_tool_command_once() {
     let mut fixture = rig(Rc::new(Cell::new(false)), false);
