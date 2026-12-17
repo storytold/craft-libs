@@ -94,3 +94,42 @@ fn the_light_wheel_draws_the_altitude_marker_at_the_bound_value() {
     *value.borrow_mut() = [90.0, 0.0];
     assert!(marker_near(fixture.frame_shapes(), center - Vec2::new(0.0, radius)));
 }
+
+#[trial]
+fn a_mixed_light_wheel_requires_a_pointer_position_before_angle_only_edits() {
+    use craft_behavior::Mixed;
+    use craft_ui::testing::focus::set_value;
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+    use std::cell::Cell;
+
+    let value = Rc::new(RefCell::new(Mixed::<[f64; 2]>::Mixed));
+    let events = Rc::new(Cell::new(0));
+    let owner = Rc::new(Cell::new(None));
+    let (shown, seen, id) = (value.clone(), events.clone(), owner.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let out = LightWheel::new(Bind::bound_mixed(&mut *shown.borrow_mut())).label("Light direction").show(ui);
+        id.set(Some(out.response.id));
+        if !out.events.is_empty() {
+            seen.set(seen.get() + 1);
+        }
+    });
+    fixture.settle();
+    let face = face(&fixture);
+    // Focus without choosing a position, then restore the mixed host value.
+    fixture.click_at(face.center() + Vec2::new(face.width() / 4.0, 0.0)).settle();
+    *value.borrow_mut() = Mixed::Mixed;
+    events.set(0);
+    fixture.settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    fixture.frame(vec![moved(face.center()), wheel_lines(1.0)]).advance(1.0).settle();
+    fixture.frame(vec![set_value(owner.get().expect("the wheel owner"), 45.0)]).settle();
+    fixture.click_at(face.center()).settle();
+    assert_eq!(*value.borrow(), Mixed::Mixed, "angle-only requests and the centre cannot determine a full position");
+    assert_eq!(events.get(), 0, "unknown position produces no edit");
+    fixture.click_at(face.center() + Vec2::new(face.width() / 4.0, 0.0)).settle();
+    let Mixed::Same([angle, altitude]) = *value.borrow() else { panic!("the pointer determines both coordinates") };
+    assert_eq!(angle, 0.0);
+    assert!(altitude > 0.0 && altitude < 90.0);
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(*value.borrow(), Mixed::Same([1.0, altitude]), "a known position retains its altitude when stepping");
+}

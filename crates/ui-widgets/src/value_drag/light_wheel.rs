@@ -2,8 +2,8 @@
 
 use super::AngleOrientation;
 use crate::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Numeric, PaintUi, PartsCx, Pointer as _,
-    Role, Styled as _,
+    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Numeric, PaintUi, PartsCx, Pointer as _, Role,
+    Styled as _,
 };
 use crate::primitives::{PaintShape, StrokeWidth};
 use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
@@ -57,13 +57,13 @@ fn radius(rect: Rect, style: &LightWheelStyle) -> f32 {
     (rect.width().min(rect.height()) / 2.0 - style.marker_radius).max(0.0)
 }
 
-fn pick(offset: Vec2, radius: f32, current_angle: f64, snap: bool) -> Option<[f64; 2]> {
+fn pick(offset: Vec2, radius: f32, current_angle: Option<f64>, snap: bool) -> Option<[f64; 2]> {
     let distance = offset.length();
     if radius <= 0.0 || !distance.is_finite() {
         return None;
     }
     let angle = if distance == 0.0 {
-        if current_angle.is_finite() { current_angle } else { 0.0 }
+        current_angle.filter(|angle| angle.is_finite())?
     } else {
         let angle = ORIENTATION.angle_of(offset);
         let angle = if snap { snap_angle(angle, OCTANT) } else { angle.round() };
@@ -150,27 +150,33 @@ impl Component for LightWheel<'_> {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let rect = cx.rect;
         let radius = radius(rect, cx.style);
-        let mut shown = cx.value().copied().unwrap_or([0.0, MAX_ALTITUDE]);
+        let mut shown = cx.value().copied();
         let snap = cx.part(FACE).press.mods.shift;
-        cx.follow_press(FACE, |pos| pick(pos - rect.center(), radius, shown[0], snap));
+        cx.follow_press(FACE, |pos| pick(pos - rect.center(), radius, shown.map(|value| value[0]), snap));
 
         let (running, rtl) = (cx.gesture().is_some(), cx.flow.is_rtl());
         while let Some((key, mods)) = cx.intents().take_move() {
-            if let Some(angle) = key_angle(shown[0], key, mods, rtl).filter(|_| !running) {
-                shown[0] = angle;
-                cx.set(shown);
+            if let Some(mut value) = shown
+                && let Some(angle) = key_angle(value[0], key, mods, rtl).filter(|_| !running)
+            {
+                value[0] = angle;
+                cx.set(value);
+                shown = Some(value);
             }
         }
         if let Some(wheel) = cx.take_wheel()
             && !running
-            && let StepResult::Set(angle) = wheel_step(&angle_steps(shown[0]), ValueAxes::Both, &wheel, false)
+            && let Some(mut value) = shown
+            && let StepResult::Set(angle) = wheel_step(&angle_steps(value[0]), ValueAxes::Both, &wheel, false)
         {
-            shown[0] = snap_step(angle, wheel.mods.alt && !wheel.mods.shift);
-            cx.set(shown);
+            value[0] = snap_step(angle, wheel.mods.alt && !wheel.mods.shift);
+            cx.set(value);
         }
-        if let Some(angle) = cx.intents().take_set_value().filter(|angle| !running && angle.is_finite()) {
-            shown[0] = snap_step(angle, false);
-            cx.set(shown);
+        if let Some(angle) = cx.intents().take_set_value().filter(|angle| !running && angle.is_finite())
+            && let Some(mut value) = shown
+        {
+            value[0] = snap_step(angle, false);
+            cx.set(value);
         }
     }
 
