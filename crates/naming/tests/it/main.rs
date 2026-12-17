@@ -308,3 +308,11 @@ fn an_extension_is_kept_even_when_it_spells_a_device_name() {
     }
     assert!(name_from_parts(&[NamePart::Text("CON".into())], input, 1, 0, "aux").starts_with("CON-."), "the stem is still protected");
 }
+
+#[test]
+fn dot_only_copy_name_stays_distinct_from_the_original() {
+    let mut input = NameInput::new("DSC_0001.ARW");
+    let original = expand("{name}{copy}", &input, 1);
+    input.copy = "..".into();
+    assert_ne!(expand("{name}{copy}", &input, 1), original);
+}

@@ -332,6 +332,7 @@ pub fn expand_tokens_with(template: &str, input: &NameInput, seq: usize, seq_wid
                 "title" => input.title.clone(),
                 "creator" => input.creator.clone(),
                 "copy" if input.copy.trim().is_empty() => String::new(),
+                "copy" if input.copy.chars().all(|c| c == '.' || c.is_whitespace()) => " Copy".into(),
                 "copy" => format!(" {}", input.copy.trim()),
                 "ext" => ext.to_string(),
                 _ => format!("{{{tok}}}"),
