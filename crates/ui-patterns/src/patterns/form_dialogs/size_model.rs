@@ -137,6 +137,8 @@ struct Typed {
     ppi: f64,
     constrained: bool,
     together: bool,
+    /// Whether the requested physical size could be achieved within the resolution range.
+    accepted: bool,
 }
 
 /// The width, height and resolution of Image Size, Canvas Size, export and Save for Web, linked so that a change in
@@ -395,11 +397,18 @@ impl LinkedSize {
         if typed.together != self.sides_scale_together() {
             return None;
         }
-        self.accepted_typed()
+        self.reported_typed()
     }
 
     /// Returns the accepted edit and its original constraint even if the link has since changed.
     pub fn accepted_typed(&self) -> Option<TypedSide> {
+        if !self.typed.as_ref()?.accepted {
+            return None;
+        }
+        self.reported_typed()
+    }
+
+    fn reported_typed(&self) -> Option<TypedSide> {
         let typed = self.typed.as_ref()?;
         let stands = typed.unit == self.side_unit(typed.side)
             && typed.relative == self.relative
@@ -582,22 +591,23 @@ impl LinkedSize {
         self.typed = None;
         if !self.resampling {
             if !is_pixel_unit(self.side_unit(side)) && pixels > 0.0 {
-                self.ppi = (self.ppi * current / pixels).clamp(*PPI_RANGE.start(), *PPI_RANGE.end());
+                let requested_ppi = self.ppi * current / pixels;
+                self.ppi = requested_ppi.clamp(*PPI_RANGE.start(), *PPI_RANGE.end());
                 self.current = self.original;
-                self.remember(side, value);
+                self.remember(side, value, PPI_RANGE.contains(&requested_ppi));
             }
             return;
         }
         let percent = (self.side_unit(side) == UnitKind::Percent && !self.relative).then_some(value);
         let pixels = if self.relative { original + pixels } else { pixels };
         if self.scale(side, pixels, percent) {
-            self.remember(side, value);
+            self.remember(side, value, true);
         }
     }
 
     /// Keeps what was typed to show and report it back, unless `value` is outside the side's range: the size was then
     /// clamped, and the value no longer describes it.
-    fn remember(&mut self, side: Side, value: f64) {
+    fn remember(&mut self, side: Side, value: f64, accepted: bool) {
         if !self.range(side).contains(&value) {
             return;
         }
@@ -610,6 +620,7 @@ impl LinkedSize {
             ppi: self.ppi,
             together: self.sides_scale_together(),
             constrained: self.resampling && self.sides_scale_together() && !self.multiple_sides_edited,
+            accepted,
         });
     }
 

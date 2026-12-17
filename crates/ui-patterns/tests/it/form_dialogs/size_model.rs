@@ -52,6 +52,33 @@ fn without_resampling_a_physical_size_changes_the_resolution() {
     assert!((size.height() - 800.0 / 150.0).abs() < 1e-9);
 }
 
+/// A physical edit outside the resolution range cannot be replayed as an accepted size.
+#[trial]
+fn a_resolution_clamp_does_not_report_an_accepted_physical_edit() {
+    let mut size = document();
+    size.resampling(false);
+    assert!(size.set_unit(UnitKind::Inches));
+    size.set_height(1000.0);
+    assert_eq!(pixels(&size), (1200, 800));
+    assert_eq!(size.pixels_per_inch(), 1.0);
+    assert!(close(size.height(), 800.0));
+    assert_eq!(size.accepted_typed(), None);
+    // The legacy field API continues to retain the entered value.
+    assert_eq!(size.typed().map(|t| t.value), Some(1000.0));
+    size.lock(false);
+    assert_eq!(size.accepted_typed(), None, "changing the link cannot accept a clamped edit");
+    size.lock(true);
+    assert_eq!(size.accepted_typed(), None);
+
+    size.set_height(400.0);
+    assert_eq!(size.pixels_per_inch(), 2.0);
+    assert_eq!(size.accepted_typed().map(|t| (t.width, t.value, t.unit, t.constrained)), Some((false, 400.0, UnitKind::Inches, false)));
+
+    size.set_width(0.001);
+    assert_eq!(size.pixels_per_inch(), 30_000.0);
+    assert_eq!(size.accepted_typed(), None, "the upper resolution limit also clamps");
+}
+
 /// PhotoCraft #9260: a document above the resolution range opens clamped, and the clamped value counts as the opening
 /// one, so the app keeps the document's own resolution until the user edits the resolution.
 #[trial]
