@@ -173,13 +173,14 @@ pub(super) fn column_floor(env: &Env, glyph: bool) -> f32 {
     }
 }
 
-/// Decides the column of a beside label of natural size `natural`: the group's column, or the label's own width.
+/// Decides the column of a beside label of natural size `natural`, which holds the child `inset` it starts past: the
+/// group's column, or the label's own width.
 fn beside_column(
     ctx: &egui::Context,
     env: &Env,
     input: &LabelIn<'_>,
     (kids, leaf): (&Ui, &mut LabelLeaf),
-    (gap, glyph): (f32, bool),
+    (gap, glyph, inset): (f32, bool, f32),
     mut natural: Vec2,
 ) -> Beside {
     let own = natural.x.max(column_floor(env, glyph));
@@ -197,7 +198,9 @@ fn beside_column(
     let read = column.is_some_and(|width| shared && width > 0.0);
     if !glyph && shared && column.is_some() && natural.x > width {
         leaf.wrap_name = true;
-        natural = leaf.measure_in(kids, craft_behavior::Proposal::Width(width));
+        // The text wraps in the column past the inset.
+        natural = leaf.measure_in(kids, craft_behavior::Proposal::Width((width - inset).max(0.0)));
+        natural.x += inset;
     }
     Beside { width, read, grouped: shared, natural }
 }
@@ -207,9 +210,15 @@ fn beside_column(
 pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: &Ui, leaf: &mut LabelLeaf, glyph: bool, flow: Flow) -> Placed {
     let rtl = env.direction.is_rtl();
     let gap = label_gap(env);
+    // The hue inks a name or a glyph; the info mark leads a named text label only, and counts in its measure below.
+    leaf.hue = input.side.hue;
+    leaf.info = input.side.info.clone().filter(|_| !glyph && leaf.named);
     let mut natural = leaf.measure_in(kids, craft_behavior::Proposal::Ideal);
+    // A child row steps in: a label after its control moves the control in with it; any other label starts the inset
+    // in, and a shared column grows to hold it.
+    let inset = super::props::child_inset(&env.tokens, input.side.level);
     let after_column = after_column(ctx, env, input, gap, natural.x);
-    let indent = after_column.filter(|column| *column > 0.0).map_or(0.0, |column| column + gap);
+    let indent = after_column.filter(|column| *column > 0.0).map_or(0.0, |column| column + gap) + inset;
     if input.side.layout == FieldLayout::After && !input.egui_cell {
         // The label takes the room the control and the gap leave, and its detail wraps there.
         let room = (input.row.width() - indent - input.control_min - gap).max(0.0);
@@ -243,11 +252,16 @@ pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: 
     }
     let key = if glyph { crate::layout::GLYPHS } else { crate::layout::LABELS };
     let mut read = false;
+    // A label before its control takes its inset as part of its width, so the column holds it.
+    let label_natural = natural;
+    if input.side.layout != FieldLayout::After {
+        natural.x += inset;
+    }
     // The beside label takes the group's column, not its own width.
     let mut grouped = false;
     let (column, stack_below) = match input.side.layout {
         FieldLayout::Beside => {
-            let beside = beside_column(ctx, env, input, (kids, leaf), (gap, glyph), natural);
+            let beside = beside_column(ctx, env, input, (kids, leaf), (gap, glyph, inset), natural);
             (read, grouped, natural) = (beside.read, beside.grouped, beside.natural);
             (beside.width, beside.width + gap + input.control_min)
         }
@@ -295,7 +309,7 @@ pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: 
 
     if input.side.layout == FieldLayout::After {
         let flow = if indent > 0.0 { flow.take_start(indent).1 } else { flow };
-        place_after(ctx, input, flow, gap, natural, baseline, leaf.first_line.get())
+        place_after(ctx, input, flow, gap, label_natural, baseline, leaf.first_line.get())
     } else {
         let placed = crate::layout::place_label(
             kids,
@@ -317,6 +331,13 @@ pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: 
                 CaptionAlign::Start => 0.0,
             };
             label = label.translate(Vec2::new(if rtl { -shift } else { shift }, 0.0));
+        }
+        // The text starts past the child inset its width held.
+        let step = inset.min(label.width());
+        if rtl {
+            label.max.x -= step;
+        } else {
+            label.min.x += step;
         }
         Placed { label, control: placed.control, trailing: Rect::NOTHING, caption }
     }

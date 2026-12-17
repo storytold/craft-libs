@@ -18,7 +18,9 @@ use std::borrow::Cow;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Outside {
-    /// Closes the layer; the press reaches the widget below.
+    /// Closes the layer; the press reaches the widget below. A press navigation takes (a canvas's stand-in orbit or a
+    /// momentary Hand, [`overlay::press_navigates`](crate::runtime::overlay::press_navigates)) changes only the view
+    /// and leaves the layer open.
     #[default]
     Close,
     /// Nothing.
@@ -26,6 +28,12 @@ pub enum Outside {
     /// Closes the layer. A primary press reaches nothing below; a secondary or middle press goes on to the widget
     /// below, so a right-click elsewhere closes a menu and opens the menu there.
     Absorb,
+    /// Asks the owner: the layer stays open and the press is reported (`PopoverOutput::pressed_outside`), so the owner
+    /// closes it or keeps it. The press goes on below as the layer's own:
+    /// a canvas tool or a canvas control's handle does not take a primary one, while navigation does (a momentary or
+    /// stand-in tool's orbit or pan),
+    /// as [`overlay::press_beside_asking`](crate::runtime::overlay::press_beside_asking) records.
+    Ask,
 }
 
 /// What an untaken Escape at a popup's explicit registered opener does. This does not make the opener a member
@@ -48,6 +56,24 @@ pub enum OpenerEscape {
     CloseAndBlur,
 }
 
+/// Whose an Escape is that arrives while no component has the focus and a layer that takes keys is on top: the
+/// window's (its canvas session, the readers of its intents) or the layer's. A modal or popup layer owns such an Escape
+/// whatever this says; the option is for a modeless layer, a dialog on top of the window that the window's Escape
+/// answers, as a recovery dialog that offers itself at start-up and closes on Escape before the user has clicked into it.
+/// A focused component's Escape is unchanged: it stays the focused component's, and one pressed on a stop of the window
+/// below stays the window's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UnfocusedEscape {
+    /// The window's: the layer closes on Escape only while the focus is inside it.
+    #[default]
+    Window,
+    /// The layer's, while it is the top layer that takes keys: it reaches the layer's dismissal ahead of every reader of
+    /// the window's intents, whatever runs first in the pass, and a window command bound to Escape does not see it.
+    /// The focus policy's `CancelRule::Ignore` still wins.
+    Layer,
+}
+
 /// When a layer closes by itself. Escape goes through the focus policy's `CancelRule`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -60,6 +86,8 @@ pub struct Dismiss {
     pub focus_left: bool,
     /// Additional Escape eligibility at the exact registered opener of a popup; unchanged by default.
     pub opener_escape: OpenerEscape,
+    /// Whose an Escape pressed while nothing has the focus is, while the layer is on top ([`UnfocusedEscape`]).
+    pub unfocused_escape: UnfocusedEscape,
     /// A component inside was activated. An opener whose activation toggled its popup (a trigger, `Popup::toggle`) and
     /// a row that keeps the chain open (`Cx::keep_open`) do not count.
     pub on_activate: bool,
@@ -83,6 +111,7 @@ impl Dismiss {
             enter: false,
             focus_left: false,
             opener_escape: OpenerEscape::Default,
+            unfocused_escape: UnfocusedEscape::Window,
             on_activate: false,
             anchor_gone: true,
             commands: true,
@@ -113,6 +142,13 @@ impl Dismiss {
     /// and the usual restoration policy. Only that exact root stop qualifies, never another stop of its parent.
     pub const fn opener_escape(mut self, policy: OpenerEscape) -> Self {
         self.opener_escape = policy;
+        self
+    }
+
+    /// Chooses whose an Escape pressed while nothing has the focus is while the layer is on top: the window's (the
+    /// default) or the layer's ([`UnfocusedEscape`]).
+    pub const fn unfocused_escape(mut self, escape: UnfocusedEscape) -> Self {
+        self.unfocused_escape = escape;
         self
     }
 
@@ -181,6 +217,10 @@ pub struct Overlay {
     pub popup: PopupKind,
     /// The size an `OverlayFit::Resizable` layer has before the user resizes it; `None` sizes it from its content.
     pub size: Option<Vec2>,
+    /// The size an `OverlayFit::Resizable` layer's body has before the user resizes it, when `size` is unset: the
+    /// layer takes it with the regions and padding its container measures around the body. For a body that fills its
+    /// room (a split area), which measures no size of its own.
+    pub body_size: Option<Vec2>,
     /// The least an `OverlayFit::Resizable` layer and the most a movable or resizable layer may be resized to.
     pub size_limits: SizeLimits,
     /// Whether a remembered resizable layer shrinks to the current room for this pass, without replacing its saved size.
@@ -278,6 +318,7 @@ impl Overlay {
             opener: None,
             popup: PopupKind::Dialog,
             size: None,
+            body_size: None,
             size_limits: SizeLimits::default(),
             fit_saved_layer_size_to_room: false,
             placed: None,
@@ -303,6 +344,21 @@ impl Overlay {
         }
     }
 
+    /// The overlay as its container decides its sizing before it measured its regions: a resizable layer with a
+    /// default body size (`body_size`) and no default size has a default size of its own, as one given `size` does,
+    /// so the container fills the rect its host shows it at. The host takes the exact size, the regions laid around
+    /// that body (`BodyHooks::body_sized`); here the body size stands for it.
+    pub(crate) fn sized_by_body(&self) -> Cow<'_, Overlay> {
+        match (self.size, self.body_size) {
+            (None, Some(body)) => {
+                let mut sized = self.clone();
+                sized.size = Some(body);
+                Cow::Owned(sized)
+            }
+            _ => Cow::Borrowed(self),
+        }
+    }
+
     /// The overlay with what its caller gives in the parent's layer space (`placed`, `placed_at`, a float position
     /// and `bounds`) in screen space, by the parent layer's map `to_screen`: where the layer host places the layer and
     /// its body moves and resizes it.
@@ -319,7 +375,7 @@ impl Overlay {
             Place::Float(FloatPlace { pos: Some(pos), .. }) => *pos = to_screen * *pos,
             // An offset is a vector: it scales with the layer's space and does not translate.
             Place::Anchored { offset, clear, .. } => {
-                *offset = to_screen.scaling * *offset;
+                *offset = offset.map(|by| to_screen.scaling * by);
                 *clear = clear.map(|rect| to_screen * rect);
             }
             _ => {}
@@ -527,6 +583,12 @@ impl Overlay {
     /// Sets the size a resizable layer has before the user resizes it.
     pub fn size(mut self, size: Vec2) -> Overlay {
         self.size = Some(size);
+        self
+    }
+
+    /// Sets the size a resizable layer's body has before the user resizes it (`body_size`).
+    pub fn body_size(mut self, size: Vec2) -> Overlay {
+        self.body_size = Some(size);
         self
     }
 

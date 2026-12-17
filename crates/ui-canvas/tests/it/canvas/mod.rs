@@ -13,6 +13,8 @@ pub(crate) mod flick_glide;
 
 pub(crate) mod focus_on_show;
 
+pub(crate) mod hand_over_press;
+
 pub(crate) mod hand_pan_limit;
 
 pub(crate) mod list_reveal;
@@ -34,6 +36,8 @@ pub(crate) mod opacity_keys;
 pub(crate) mod overscroll_off_one_axis;
 
 pub(crate) mod overscroll_off_limit;
+
+pub(crate) mod overscroll_one_axis_pan;
 
 pub(crate) mod page_step_overlap;
 
@@ -69,6 +73,8 @@ pub(crate) mod snap;
 pub(crate) mod split;
 
 pub(crate) mod story_canvas;
+
+pub(crate) mod surface_space;
 
 pub(crate) mod tool;
 

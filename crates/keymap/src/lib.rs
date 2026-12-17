@@ -159,10 +159,10 @@ pub mod reserved;
 pub mod scope;
 
 pub use chord::foreign::Flavor;
-pub use chord::{Chord, Key, MAX_CHORD_TEXT, Mods, ParseError, Platform, PressKind, Trigger};
+pub use chord::{Button, Chord, Click, Key, MAX_CHORD_TEXT, Mods, ParseError, Platform, PressKind, Trigger};
 pub use command::{CommandRef, MAX_KEY};
 pub use commands::KeymapCommands;
-pub use editor::{DOUBLE_PRESS, EditSession, MAX_UNDO, MAX_UNDO_BYTES, Recorded, Recorder};
+pub use editor::{ClickRecorded, DOUBLE_PRESS, EditSession, MAX_UNDO, MAX_UNDO_BYTES, Recorded, Recorder};
 pub use import::{
     ContextRule, DecodedCode, ForeignEntry, ForeignKey, ForeignSet, ImportOptions, ImportPlan, ImportReport, NoneDefined, NotRead, Start, plan,
 };
