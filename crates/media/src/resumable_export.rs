@@ -25,6 +25,13 @@
 //! back, costing the most recent segments); a process crash is still consistent because each
 //! file's bytes are complete before the checkpoint names them.
 //!
+//! [`finalize`](ResumableExportSession::finalize) publishes the assembled output and then records
+//! that publication in the journal before removing the session. A crash or failed removal during
+//! cleanup therefore leaves a terminal journal, which the next
+//! [`resume`](ResumableExportSession::resume) retires instead of mistaking the surviving segments
+//! for unfinished work and shortening the journal; a finalize that cannot finish cleanup reports
+//! the error instead of returning success with media left behind.
+//!
 //! Segments must be committed in order, with contiguous presentation-time ranges: no gaps and no
 //! repeats. The caller owns encoding; this module only owns durability of the bytes already made.
 
@@ -159,12 +166,16 @@ pub struct ExportCheckpoint {
     pub version: u32,
     /// Committed segments, in commit order, with consecutive indices and contiguous ranges.
     pub segments: Vec<SegmentRecord>,
+    /// Set once the export's output has been published: the journal then records a completed
+    /// export, and a resume retires the session instead of shortening the journal to whatever
+    /// segments survived an interrupted cleanup.
+    pub finalized: bool,
 }
 
 impl ExportCheckpoint {
     /// A checkpoint with no segments.
     pub fn empty() -> Self {
-        Self { version: CHECKPOINT_VERSION, segments: Vec::new() }
+        Self { version: CHECKPOINT_VERSION, segments: Vec::new(), finalized: false }
     }
 
     /// The index the next committed segment must carry, or `None` before the first segment (whose
@@ -183,6 +194,9 @@ impl ExportCheckpoint {
     pub fn to_json(&self) -> String {
         let mut out = String::from("{\"version\":");
         out.push_str(&self.version.to_string());
+        if self.finalized {
+            out.push_str(",\"finalized\":true");
+        }
         out.push_str(",\"segments\":[");
         for (i, s) in self.segments.iter().enumerate() {
             if i > 0 {
@@ -319,6 +333,7 @@ impl<'a> Parser<'a> {
     fn checkpoint(&mut self) -> Result<ExportCheckpoint> {
         let mut version: Option<u32> = None;
         let mut segments: Option<Vec<SegmentRecord>> = None;
+        let mut finalized: Option<bool> = None;
         self.eat(b'{')?;
         if self.peek()? == b'}' {
             self.pos += 1;
@@ -331,6 +346,18 @@ impl<'a> Parser<'a> {
                 }
                 self.eat(b':')?;
                 version = Some(self.u32_field()?);
+            } else if self.eat_str("\"finalized\"").is_ok() {
+                if finalized.is_some() {
+                    return Err(Error::Invalid("duplicate finalized".into()));
+                }
+                self.eat(b':')?;
+                if self.eat_str("true").is_ok() {
+                    finalized = Some(true);
+                } else if self.eat_str("false").is_ok() {
+                    finalized = Some(false);
+                } else {
+                    return Err(Error::Invalid("finalized is not a boolean".into()));
+                }
             } else if self.eat_str("\"segments\"").is_ok() {
                 if segments.is_some() {
                     return Err(Error::Invalid("duplicate segments".into()));
@@ -350,7 +377,7 @@ impl<'a> Parser<'a> {
             }
         }
         match (version, segments) {
-            (Some(version), Some(segments)) => Ok(ExportCheckpoint { version, segments }),
+            (Some(version), Some(segments)) => Ok(ExportCheckpoint { version, segments, finalized: finalized.unwrap_or(false) }),
             _ => Err(Error::Invalid("checkpoint is missing version or segments".into())),
         }
     }
@@ -603,9 +630,20 @@ fn owner_lock_path(checkpoint_path: &Path) -> PathBuf {
 /// A second live handle fails here instead of running with a diverging in-memory journal.
 fn acquire_owner_lock(checkpoint_path: &Path) -> Result<fs::File> {
     let path = owner_lock_path(checkpoint_path);
-    ensure_dir_synced(&lock_dir_for(checkpoint_path))?;
+    let lock_dir = lock_dir_for(checkpoint_path);
+    ensure_dir_synced(&lock_dir)?;
     for _ in 0..MAX_LOCK_ATTEMPTS {
-        let file = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path)?;
+        let file = match fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path) {
+            Ok(file) => file,
+            // A session finishing between the directory creation above and this open can
+            // remove the now-empty lock directory; recreate it and retry rather than
+            // failing a lock that nothing holds.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                ensure_dir_synced(&lock_dir)?;
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        };
         match file.try_lock() {
             Ok(()) => {}
             Err(fs::TryLockError::WouldBlock) => {
@@ -812,6 +850,15 @@ impl ResumableExportSession {
         let owner = acquire_owner_lock(&checkpoint_path)?;
         let text = read_checkpoint(&checkpoint_path)?;
         let mut checkpoint = ExportCheckpoint::from_json(&text)?;
+        if checkpoint.finalized {
+            // The output was already published before this checkpoint was written: finish
+            // the interrupted retirement instead of treating the surviving segments as
+            // unfinished work and shortening the journal to them. A removal that fails is
+            // reported and leaves the terminal journal for the next attempt.
+            let session = Self { work_dir, checkpoint_path, checkpoint, durability_uncertain: false, _owner: owner };
+            session.cleanup()?;
+            return Err(Error::Invalid("the export was already finalized: its output was published and the session has been retired".into()));
+        }
         let segments_dir = segments_dir_for(&work_dir, &checkpoint_path);
         // Longest valid prefix: segment files are only trusted while they match the journal. A
         // read failure other than a missing file is not proof of damage: it propagates before
@@ -824,13 +871,14 @@ impl ResumableExportSession {
             }
         }
         clear_tmp_files(&segments_dir);
+        // An orphaned file for the next index (written but never checkpointed) is never part of
+        // the assembled output, so it is removed even when every journaled segment is intact.
+        if let Some(next) = checkpoint.next_segment_index() {
+            let _ = fs::remove_file(segments_dir.join(segment_file_name(next)));
+        }
         if valid < checkpoint.segments.len() {
             for s in checkpoint.segments.drain(valid..) {
                 let _ = fs::remove_file(segments_dir.join(segment_file_name(s.index)));
-            }
-            // An orphaned file for the next index (written but never checkpointed) goes too.
-            if let Some(next) = checkpoint.next_segment_index() {
-                let _ = fs::remove_file(segments_dir.join(segment_file_name(next)));
             }
             let session = Self { work_dir, checkpoint_path, checkpoint, durability_uncertain: false, _owner: owner };
             session.write_checkpoint(&session.checkpoint)?;
@@ -941,7 +989,10 @@ impl ResumableExportSession {
     /// Assemble the final file at `output_path` from the committed segments, in order, and remove
     /// the session (segment files and checkpoint). Every segment is re-checked against the journal
     /// first; a mismatch is an error and the session is left intact for inspection or resume.
-    /// The output is written to a temporary sibling and renamed into place.
+    /// The output is written to a temporary sibling and renamed into place. The completed
+    /// publication is recorded in the journal before cleanup, so an interruption or failed
+    /// removal is finished by the next [`resume`](Self::resume) instead of being mistaken for
+    /// unfinished segments; a cleanup failure is reported even though the output is published.
     pub fn finalize(self, output_path: impl AsRef<Path>) -> Result<PathBuf> {
         let output_path = output_path.as_ref().to_path_buf();
         if self.durability_uncertain {
@@ -992,6 +1043,16 @@ impl ResumableExportSession {
             return Err(error);
         }
         sync_dir(&checkpoint_parent(&output_path))?;
+        // Record the completed publication in the journal before removing anything: a crash
+        // or a failed removal during cleanup then leaves a journal a resume recognises as
+        // finished, instead of a journal whose segments are gone and which it would shorten
+        // to empty. A failed write here leaves the segments in place; the journal is either
+        // still resumable or already terminal, and both are recoverable.
+        let mut finalized = self.checkpoint.clone();
+        finalized.finalized = true;
+        if let Err(e) = self.write_checkpoint_inner(&finalized) {
+            return Err(e.error);
+        }
         self.cleanup()?;
         Ok(output_path)
     }
@@ -1018,18 +1079,49 @@ impl ResumableExportSession {
         write_atomic_inner(&self.checkpoint_path, &bytes)
     }
 
+    /// Remove the session's storage after its journal recorded a completed export. Segment and
+    /// journal removals are reported: a successful return must not leave media behind. Lock
+    /// bookkeeping stays best effort, because the OS lock (not the file) is the ownership claim
+    /// and it is released when the session drops. A failed removal leaves the terminal journal
+    /// in place, so a later resume finishes the retirement.
     fn cleanup(self) -> Result<()> {
         let segments_dir = self.segments_dir();
-        if let Ok(entries) = fs::read_dir(&segments_dir) {
-            for e in entries.flatten() {
-                let _ = fs::remove_file(e.path());
+        let mut first_error: Option<io::Error> = None;
+        match fs::read_dir(&segments_dir) {
+            Ok(entries) => {
+                for e in entries.flatten() {
+                    if let Err(e) = fs::remove_file(e.path()) {
+                        first_error.get_or_insert(e);
+                    }
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => {
+                first_error.get_or_insert(e);
             }
         }
-        let _ = fs::remove_dir(&segments_dir);
-        let _ = fs::remove_file(&self.checkpoint_path);
+        if first_error.is_none() {
+            match fs::remove_dir(&segments_dir) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    first_error.get_or_insert(e);
+                }
+            }
+        }
+        if first_error.is_none() {
+            match fs::remove_file(&self.checkpoint_path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    first_error.get_or_insert(e);
+                }
+            }
+        }
         // The session is over, so its lock file can go too. The OS lock is held until `self`
         // drops; a crash instead leaves the file behind, and the next session locks it again.
         // A contender that locked the unlinked file detects the replacement on acquisition.
+        // Best effort: on Windows the file stays delete-pending while this handle is open.
         let lock_path = owner_lock_path(&self.checkpoint_path);
         let _ = fs::remove_file(&lock_path);
         if let Some(lock_dir) = lock_path.parent() {
@@ -1038,7 +1130,10 @@ impl ResumableExportSession {
         // The session directory goes too when it is ours and now empty; a caller checkpoint
         // outside it or other files leave it in place.
         let _ = fs::remove_dir(&self.work_dir);
-        Ok(())
+        match first_error {
+            Some(e) => Err(e.into()),
+            None => Ok(()),
+        }
     }
 }
 
@@ -1157,6 +1252,7 @@ mod tests {
         assert_eq!(s.next_segment_index(), Some(2));
         assert_eq!(s.next_pts(), Some(200));
         assert!(!work.join(SEGMENTS_DIR_NAME).join("seg-00000000000000000003.bin.tmp").exists());
+        assert!(!work.join(SEGMENTS_DIR_NAME).join(segment_file_name(2)).exists(), "the unjournaled orphan is removed");
         s.commit_segment(2, PtsRange::new(200, 300), b"cc").unwrap();
         let out = s.finalize(dir.join("out.bin")).unwrap();
         assert_eq!(fs::read(&out).unwrap(), b"aaaabbbbbbcc");
@@ -1208,6 +1304,49 @@ mod tests {
             assert_eq!(s.next_pts(), Some(5), "{damage}");
             let _ = fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn a_finalized_journal_is_retired_not_shortened() {
+        let dir = craft_media_testkit::private_dir("resumable-finalized");
+        let work = dir.join("session");
+        let ck_path = work.join(CHECKPOINT_FILE_NAME);
+        {
+            let mut s = ResumableExportSession::create(&work).unwrap();
+            s.commit_segment(0, PtsRange::new(0, 10), b"first").unwrap();
+            s.commit_segment(1, PtsRange::new(10, 20), b"second").unwrap();
+        }
+        // A crash after the output was published and the journal recorded it, before cleanup.
+        let mut ck = ExportCheckpoint::from_json(&fs::read_to_string(&ck_path).unwrap()).unwrap();
+        ck.finalized = true;
+        fs::write(&ck_path, ck.to_json()).unwrap();
+        let err = ResumableExportSession::resume(&ck_path).unwrap_err();
+        assert!(matches!(err, Error::Invalid(ref m) if m.contains("already finalized")), "{err:?}");
+        assert!(!ck_path.exists(), "the completed journal is retired, not shortened");
+        assert!(!work.join(SEGMENTS_DIR_NAME).exists(), "its segments are retired with it");
+    }
+
+    #[test]
+    fn finalize_records_publication_before_cleanup_so_a_failure_stays_recoverable() {
+        let dir = craft_media_testkit::private_dir("resumable-finalize-cleanup");
+        let work = dir.join("session");
+        let ck_path = work.join(CHECKPOINT_FILE_NAME);
+        let mut s = ResumableExportSession::create(&work).unwrap();
+        s.commit_segment(0, PtsRange::new(0, 5), b"bytes").unwrap();
+        // A directory in the segments directory cannot be removed as a file, so cleanup fails
+        // after the output has been published.
+        let blocker = work.join(SEGMENTS_DIR_NAME).join("blocker");
+        fs::create_dir(&blocker).unwrap();
+        let out = dir.join("out.bin");
+        assert!(s.finalize(&out).is_err(), "a failed cleanup is reported, not hidden by success");
+        assert_eq!(fs::read(&out).unwrap(), b"bytes", "the output was published");
+        let ck = ExportCheckpoint::from_json(&fs::read_to_string(&ck_path).unwrap()).unwrap();
+        assert!(ck.finalized, "the journal records the completed publication");
+        fs::remove_dir(&blocker).unwrap();
+        let err = ResumableExportSession::resume(&ck_path).unwrap_err();
+        assert!(matches!(err, Error::Invalid(ref m) if m.contains("already finalized")), "{err:?}");
+        assert!(!ck_path.exists(), "resume finished the retirement");
+        assert!(!work.join(SEGMENTS_DIR_NAME).exists(), "without shortening anything");
     }
 
     #[test]
@@ -1290,6 +1429,9 @@ mod tests {
             "{\"segments\":[]}",
             "{\"version\":1,\"version\":1,\"segments\":[]}",
             "{\"version\":1,\"segments\":[],\"extra\":true}",
+            "{\"version\":1,\"finalized\":1,\"segments\":[]}",
+            "{\"version\":1,\"finalized\":true,\"finalized\":true,\"segments\":[]}",
+            "{\"version\":1,\"finalized\":tru,\"segments\":[]}",
             "{\"version\":1,\"segments\":[{\"index\":0,\"pts_start\":0,\"pts_end\":1,\"byte_len\":1,\"checksum\":1},{\"index\":2,\"pts_start\":1,\"pts_end\":2,\"byte_len\":1,\"checksum\":1}]}",
             "{\"version\":1,\"segments\":[{\"index\":0,\"pts_start\":0,\"pts_end\":1,\"byte_len\":1,\"checksum\":1},{\"index\":1,\"pts_start\":9,\"pts_end\":2,\"byte_len\":1,\"checksum\":1}]}",
             "{\"version\":1,\"segments\":[{\"index\":0,\"pts_start\":0,\"pts_end\":1,\"byte_len\":0,\"checksum\":1}]}",
@@ -1323,8 +1465,12 @@ mod tests {
                 SegmentRecord { index: 3, pts: PtsRange::new(-50, 0), byte_len: 9, checksum: 7 },
                 SegmentRecord { index: 4, pts: PtsRange::new(0, 25), byte_len: 1, checksum: u64::MAX },
             ],
+            finalized: false,
         };
         assert_eq!(ExportCheckpoint::from_json(&ck.to_json()).unwrap(), ck);
+        let mut done = ck.clone();
+        done.finalized = true;
+        assert_eq!(ExportCheckpoint::from_json(&done.to_json()).unwrap(), done, "the terminal flag round-trips");
         let shuffled = "{\"segments\":[{\"checksum\":7,\"byte_len\":9,\"pts_end\":0,\"pts_start\":-50,\"index\":3},{\"index\":4,\"pts_start\":0,\"pts_end\":25,\"byte_len\":1,\"checksum\":18446744073709551615}],\"version\":1}";
         assert_eq!(ExportCheckpoint::from_json(shuffled).unwrap(), ck);
         assert_eq!(segment_checksum(b""), 0xcbf2_9ce4_8422_2325);
@@ -1545,7 +1691,11 @@ mod tests {
 
     #[test]
     fn checkpoint_size_guard_refuses_journals_a_resume_cannot_reopen() {
-        let ck = ExportCheckpoint { version: 1, segments: vec![SegmentRecord { index: 0, pts: PtsRange::new(0, 1), byte_len: 1, checksum: 1 }] };
+        let ck = ExportCheckpoint {
+            version: 1,
+            segments: vec![SegmentRecord { index: 0, pts: PtsRange::new(0, 1), byte_len: 1, checksum: 1 }],
+            finalized: false,
+        };
         assert!(ensure_checkpoint_within_limit(&ck, 10).is_err());
         assert!(ensure_checkpoint_within_limit(&ck, 1_000_000).is_ok());
     }

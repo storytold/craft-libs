@@ -446,9 +446,13 @@ apart from checkpoint paths, so a checkpoint can never occupy another checkpoint
 second `resume` or `create` over it is refused until the first is dropped, paused or finalized;
 the OS releases the lock when the process exits, so a lock file left by a crash is reused rather
 than blocking recovery. `finalize(output_path)` re-checks every segment, assembles the output
-through a temporary sibling, and removes the session (including the lock file); it refuses an
-output path that is the checkpoint, its owner lock or inside the session's segment or lock
-directories, since cleanup would remove or replace it.
+through a temporary sibling, and records the completed publication in the journal before
+removing the session (including the lock file): a crash or failed removal during cleanup leaves
+a terminal journal that the next `resume` retires instead of mistaking the surviving segments
+for unfinished work, and a finalize that cannot finish cleanup reports the error rather than
+returning success with media left behind. It refuses an output path that is the checkpoint, its
+owner lock or inside the session's segment or lock directories, since cleanup would remove or
+replace it.
 `pause()` is an explicit checked handoff that writes the checkpoint and consumes the session;
 dropping the session is equally resumable.
 
