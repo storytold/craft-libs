@@ -110,7 +110,7 @@ pub(crate) fn set_opacity(hwnd: Hwnd, opacity: f32) -> bool {
     window.SetLayeredWindowAttributes(w::COLORREF::from_rgb(0, 0, 0), alpha, co::LWA::ALPHA).is_ok()
 }
 
-/// Shows or hides the system icon in the window's native title bar and notifies DWM to redraw the frame.
+/// Shows or hides the system icon in the window's native title bar and forces DWM to redraw the frame immediately.
 pub(crate) fn set_caption_icon_visible(hwnd: Hwnd, visible: bool) -> bool {
     let window = hwnd.handle();
     if !craft_win32::set_caption_icon_visible(&window, visible) {
@@ -122,6 +122,11 @@ pub(crate) fn set_caption_icon_visible(hwnd: Hwnd, visible: bool) -> bool {
         w::SIZE::new(),
         co::SWP::FRAMECHANGED | co::SWP::NOMOVE | co::SWP::NOSIZE | co::SWP::NOZORDER | co::SWP::NOACTIVATE,
     );
+    // DWM on Windows 10/11 can keep the cached title-bar bitmap after `SWP_FRAMECHANGED` alone;
+    // re-setting the current title forces an immediate caption recomposition.
+    if let Ok(title) = window.GetWindowText() {
+        let _ = window.SetWindowText(&title);
+    }
     true
 }
 

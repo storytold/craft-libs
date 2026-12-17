@@ -227,6 +227,7 @@ static SET_WINDOW_THEME_ATTRIBUTE: LazyLock<Option<SetWindowThemeAttribute>> = L
 /// leaving the window's taskbar and Alt-Tab icons and its system menu untouched. Returns whether `uxtheme.dll` applied
 /// the attribute.
 pub fn set_caption_icon_visible(window: &w::HWND, visible: bool) -> bool {
+    use windows_sys::Win32::Graphics::Gdi::{RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow};
     let Some(set_attr) = *SET_WINDOW_THEME_ATTRIBUTE else {
         return false;
     };
@@ -235,7 +236,14 @@ pub fn set_caption_icon_visible(window: &w::HWND, visible: bool) -> bool {
     // SAFETY: `window.ptr()` is validated by the system; `options` is a live `WtaOptions` of `size` bytes valid for
     // the duration of the call.
     let hr = unsafe { set_attr(window.ptr(), WTA_NONCLIENT, &raw const options, size) };
-    hr >= 0
+    if hr < 0 {
+        return false;
+    }
+    // SAFETY: `window.ptr()` is validated by the system; null rect and region invalidate the entire frame.
+    unsafe {
+        RedrawWindow(window.ptr(), std::ptr::null(), std::ptr::null_mut(), RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW);
+    }
+    true
 }
 
 /// The path of the system library `name` in the Windows system directory.
