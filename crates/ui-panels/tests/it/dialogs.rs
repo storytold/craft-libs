@@ -2883,3 +2883,44 @@ fn a_dialog_button_size_sizes_the_footer_buttons() {
     assert!(ok.width() >= 82.0, "OK is at least 82 across: {ok:?}");
     assert!((ok.height() - 30.0).abs() < 0.5, "OK is 30 high: {ok:?}");
 }
+
+/// A dialog sized by its content keeps its size in a window of its own. The window was sent the size of the dialog's
+/// body alone each frame, without its footer and padding, so it lost them every frame: first the height, down to the
+/// title bar, then the width, down to a pixel.
+#[trial]
+fn a_content_sized_dialog_in_its_own_window_keeps_its_size() {
+    const CONTENT: Vec2 = Vec2::new(240.0, 120.0);
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    let given = Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(500.0, 400.0));
+    windows.child_info(egui::ViewportInfo {
+        inner_rect: Some(given),
+        outer_rect: Some(given),
+        native_pixels_per_point: Some(1.0),
+        ..Default::default()
+    });
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            let mut open = true;
+            Dialog::new("Options")
+                .viewport()
+                .opened(Bind::bound(&mut open))
+                .buttons([FooterButton::new("Cancel", DialogRole::Cancel), FooterButton::new("OK", DialogRole::Accept)])
+                .show(ui, |ui, _| {
+                    ui.allocate_exact_size(CONTENT, egui::Sense::hover());
+                });
+        })
+    };
+    let first = frame();
+    let (window, _) = first.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Options")).expect("the dialog opened a window");
+    let window = *window;
+    let size = || windows.facts(window).inner_rect.expect("the window has a place").size();
+    for _ in 0..6 {
+        frame();
+    }
+    let settled = size();
+    assert!(settled.x > CONTENT.x && settled.y > CONTENT.y, "the window holds the content and the footer: {settled:?}");
+    for _ in 0..6 {
+        frame();
+    }
+    assert_eq!(size(), settled, "the window keeps its size from frame to frame");
+}
