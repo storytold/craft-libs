@@ -231,6 +231,10 @@ struct Opened {
     offset: f32,
     /// The range alerts the passes reported.
     alerts: Vec<RangeAlert>,
+    /// The invalid-entry alerts the passes reported.
+    invalid: Vec<RangeAlert>,
+    /// The preset Escape put back after a pick, as the last pass reported it.
+    reverted_preset: Option<Option<u32>>,
 }
 
 const POINT: Pos2 = Pos2::new(160.0, 120.0);
@@ -253,11 +257,13 @@ fn opened_rig_with_options(at_point: bool, remember: bool, compact: bool, close_
         at,
         offset: 0.0,
         alerts: Vec::new(),
+        invalid: Vec::new(),
+        reverted_preset: None,
     }));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
         let mut host = shown.borrow_mut();
-        let Opened { current, state, values, open, tip_edits, at, offset, alerts } = &mut *host;
+        let Opened { current, state, values, open, tip_edits, at, offset, alerts, invalid, reverted_preset } = &mut *host;
         ui.add_space(*offset);
         let rows = PresetSource::new(state.parts, PresetFns::new(two_rows));
         let mut picker = BrushPresetPicker::new("Brush Preset picker", Bind::bound(current), &rows, Bind::bound(state), *values)
@@ -281,8 +287,17 @@ fn opened_rig_with_options(at_point: bool, remember: bool, compact: bool, close_
         }
         *tip_edits += out.tip.len();
         alerts.extend(out.out_of_range);
+        invalid.extend(out.invalid_entry);
+        // A picked preset brings its own size, as the app's pick does.
+        if out.picks.iter().any(|pick| matches!(pick, BrushPick::Select(_) | BrushPick::Activate(_))) {
+            values.diameter = 45.0;
+        }
         if let Some(back) = out.reverted {
             *values = back;
+        }
+        if let Some(back) = out.reverted_preset {
+            *current = back;
+            *reverted_preset = Some(back);
         }
     });
     fixture.room(Vec2::new(640.0, 760.0));
@@ -758,4 +773,108 @@ fn the_brushes_panel_settings_button_sits_right_of_size_and_opens_settings() {
 
     let (plain, _) = panel_rig(false);
     assert!(plain.by_label("Size").is_some() && plain.by_label("Brush Settings…").is_none(), "without it the panel has no button");
+}
+
+/// A picker opened (again) on Soft Round with the brush values of [`OPENED`], at a point or from its field.
+fn reopened_on_soft(at_point: bool) -> (Fixture, Rc<RefCell<Opened>>) {
+    let (mut fixture, host) = opened_rig(at_point, false);
+    if !at_point {
+        let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the closed field shows");
+        fixture.click(&field);
+        fixture.settle();
+    }
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.idle(3);
+    host.borrow_mut().current = Some(1);
+    if at_point {
+        host.borrow_mut().open = true;
+    } else {
+        let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the closed field shows");
+        fixture.click(&field);
+    }
+    fixture.idle(3);
+    assert!(!fixture.by_role(Role::DIALOG).is_empty(), "the picker is open again");
+    (fixture, host)
+}
+
+/// A double click on a preset applies it and closes the picker; a single click applies it and keeps the picker open.
+#[trial]
+fn a_double_click_on_a_preset_applies_it_and_closes_the_picker() {
+    for at_point in [true, false] {
+        let (mut fixture, host) = reopened_on_soft(at_point);
+        let hard = fixture.by_label("Hard Round, 12 px").expect("the presets show");
+        fixture.click(&hard);
+        fixture.idle(3);
+        assert_eq!(host.borrow().current, Some(HARD), "a single click applies the preset");
+        assert!(!fixture.by_role(Role::DIALOG).is_empty(), "and keeps the picker open: at_point={at_point}");
+        host.borrow_mut().current = Some(1);
+        fixture.idle(3);
+        let hard = fixture.by_label("Hard Round, 12 px").expect("the presets show");
+        fixture.click(&hard);
+        fixture.click(&hard);
+        fixture.idle(3);
+        assert_eq!(host.borrow().current, Some(HARD), "a double click applies the preset");
+        assert!(fixture.by_role(Role::DIALOG).is_empty(), "and closes the picker: at_point={at_point}");
+    }
+}
+
+/// Escape puts back the preset the picker opened with and every value, also after a preset was picked in it.
+#[trial]
+fn escape_after_a_pick_puts_the_opening_preset_and_values_back() {
+    for at_point in [true, false] {
+        let (mut fixture, host) = reopened_on_soft(at_point);
+        let hard = fixture.by_label("Hard Round, 12 px").expect("the presets show");
+        fixture.click(&hard);
+        fixture.idle(3);
+        assert_eq!((host.borrow().current, host.borrow().values.diameter), (Some(HARD), 45.0), "the pick applies");
+        fixture.key(Key::Escape, Modifiers::NONE);
+        fixture.idle(3);
+        let host = host.borrow();
+        assert_eq!(host.values, OPENED, "Escape puts every value back: at_point={at_point}");
+        assert_eq!((host.current, host.reverted_preset), (Some(1), Some(Some(1))), "and the preset the picker opened with: at_point={at_point}");
+    }
+    let (mut fixture, host) = reopened_on_soft(true);
+    host.borrow_mut().reverted_preset = None;
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.idle(3);
+    assert_eq!(host.borrow().reverted_preset, None, "Escape without a pick sets no preset back");
+}
+
+/// Types `text` into the head's number field named `label` and leaves it with `key`.
+fn type_and_leave(fixture: &mut Fixture, label: &str, text: &str, key: Key) {
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|target| fixture.tree().name_of(target.node) == Some(label));
+    let field = field.unwrap_or_else(|| panic!("the {label} field shows"));
+    fixture.click(&field);
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.type_text(text);
+    fixture.key(key, Modifiers::NONE);
+    fixture.idle(3);
+}
+
+/// An entry that is no whole number reports the invalid-entry alert, keeps the value and closes the picker; a number
+/// in range is taken as before, and one out of range keeps the picker open under its range alert.
+#[trial]
+fn text_that_is_no_number_in_size_or_hardness_is_an_invalid_entry_that_closes_the_picker() {
+    for (label, text, key) in [
+        ("Size", "8 30", Key::Tab),
+        ("Size", "8 30", Key::Enter),
+        ("Size", "abc", Key::Tab),
+        ("Size", "8x", Key::Tab),
+        ("Hardness", "abc", Key::Tab),
+        ("Hardness", "8x", Key::Enter),
+    ] {
+        let what = format!("{label} {text:?} then {key:?}");
+        let (mut fixture, host) = opened_rig(true, false);
+        type_and_leave(&mut fixture, label, text, key);
+        let host = host.borrow();
+        assert_eq!(host.values, OPENED, "{what}: the value stays");
+        assert_eq!(host.invalid.len(), 1, "{what}: one invalid-entry alert: {:?}", host.invalid);
+        assert!(host.alerts.is_empty(), "{what}: and no range alert: {:?}", host.alerts);
+        assert!(!host.open, "{what}: the picker closes");
+    }
+    let (mut fixture, host) = opened_rig(true, false);
+    type_and_leave(&mut fixture, "Size", "9999", Key::Tab);
+    assert_eq!((host.borrow().invalid.len(), host.borrow().alerts.len(), host.borrow().open), (0, 1, true), "out of range stays a range alert");
+    type_and_leave(&mut fixture, "Size", "30", Key::Tab);
+    assert_eq!((host.borrow().values.diameter, host.borrow().invalid.len()), (30.0, 0), "a number in range is taken");
 }

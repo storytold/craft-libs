@@ -222,6 +222,8 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// Close after a focused field commits with Enter and leaves the submit intent available.
     #[prop]
     close_on_enter: bool,
+    /// A flag the host's `head` sets to close the popover in that pass (as a pick does), then the picker clears.
+    close_flag: Option<&'a std::cell::Cell<bool>>,
     /// The popover stays open under a modal layer opened above it (`Popover::stays_under_modal`): a range alert its
     /// head's field raised shows over it, and it is still open after OK.
     #[prop(flag)]
@@ -268,6 +270,13 @@ struct Session {
 }
 
 impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
+    /// The popover closes in the pass `flag` is set (by the host's [`head`](Self::head), which runs inside the
+    /// popover), as a pick closes it; the picker clears the flag.
+    pub fn close_with(mut self, flag: &'a std::cell::Cell<bool>) -> Self {
+        self.close_flag = Some(flag);
+        self
+    }
+
     /// A picker with the same settings that borrows this one, so a composite whose body runs more than once in a
     /// pass (a wrapping row measures before it shows) shows a fresh picker in each run, as [`Bind::reborrowed`]
     /// hands on a binding. Bindings and the host's closures are borrowed; the rest is copied.
@@ -298,6 +307,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             head: self.head.as_mut().map(|head| PickerHead::new(move |ui, body| (head.0)(ui, body))),
             keep_open: self.keep_open,
             close_on_enter: self.close_on_enter,
+            close_flag: self.close_flag,
             stays_under_modal: self.stays_under_modal,
             footer: self.footer.clone(),
             thumb_range: self.thumb_range,
@@ -352,6 +362,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             head: None,
             keep_open: false,
             close_on_enter: false,
+            close_flag: None,
             stays_under_modal: false,
             footer: None,
             thumb_range: TileZoom::Ladder,
@@ -414,6 +425,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             mut head,
             keep_open,
             close_on_enter,
+            close_flag,
             stays_under_modal,
             footer,
             thumb_range,
@@ -561,7 +573,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                     PresetEvent::Action(at) => *at < actions.len(),
                     _ => false,
                 });
-                if closing {
+                if closing || close_flag.is_some_and(|flag| flag.take()) {
                     body.request_close_as(CloseReason::Activated);
                 }
                 Some(out)
