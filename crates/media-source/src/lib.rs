@@ -11,8 +11,8 @@
 //! from later PRs.
 //!
 //! Sources here, each behind its feature, read their media from a [`SharedBytes`] on demand:
-//! `y4m` ([`y4m::Y4mSource`]) and `mpeg-es` ([`mpeg_es::MpegEsSource`], MPEG-1 and MPEG-2 video
-//! elementary streams, with the reader opener [`mpeg_es::reader_opener`]).
+//! `y4m` (`y4m::Y4mSource`) and `mpeg-es` (`mpeg_es::MpegEsSource`, MPEG-1 and MPEG-2 video
+//! elementary streams, with the reader opener `mpeg_es::reader_opener`).
 //!
 //! [`compositor_frame`] turns a picture a `craft-video` decoder returned
 //! (`craft_video::frame::VideoFrame`) into the [`VideoFrame`] a source returns.
