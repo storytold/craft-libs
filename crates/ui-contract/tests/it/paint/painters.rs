@@ -942,6 +942,36 @@ fn ticks_stand_across_a_level_rule_and_lie_across_an_upright_one() {
 }
 
 #[trial]
+fn grip_ticks_paint_their_count_anywhere_on_the_window() {
+    use craft_behavior::Axis;
+    use craft_ui::primitives::ContentPainterCx;
+    use craft_ui::runtime::env::Env;
+    use craft_ui::style::{RuleLook, RuleWidth};
+    use craft_ui::testing::Frames;
+    use egui::{Color32, Shape};
+
+    let look = RuleLook { color: Color32::WHITE, width: RuleWidth::Points(1.0) };
+    let count = 11;
+    for ppp in [1.0, 1.25, 1.5, 2.0] {
+        for axis in [Axis::X, Axis::Y] {
+            // Far from the origin the run's ends, rounded in points, no longer hold its length exactly.
+            for along in [0.0, 333.3, 667.0, 1501.7] {
+                let centre = if matches!(axis, Axis::Y) { pos2(40.0, along) } else { pos2(along, 40.0) };
+                let mut frames = Frames::new();
+                frames.pixels_per_point(ppp);
+                let shapes = frames.frame_shapes(|ui| {
+                    let env = Env::of(ui);
+                    let content = ContentPainterCx::new(ui.painter().clone(), &env, env.ink);
+                    content.with_draw(|draw| draw.grip_ticks_along(&look, centre, count, 1.0, 4.0, axis));
+                });
+                let ticks: usize = shapes.iter().map(|shape| if let Shape::Mesh(mesh) = shape { mesh.vertices.len() / 4 } else { 0 }).sum();
+                assert_eq!(ticks, usize::from(count), "{axis:?} at {ppp}x centred on {centre:?}: the grip paints every tick it asks for");
+            }
+        }
+    }
+}
+
+#[trial]
 fn a_dotted_rule_is_the_ticks_as_long_as_the_line_is_wide() {
     use craft_ui::primitives::Rule;
     use craft_ui::style::{RuleLook, RuleWidth};

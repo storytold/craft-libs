@@ -734,11 +734,13 @@ impl<'a> Draw<'a> {
     /// level ticks, the same marks turned a quarter turn (an options bar's grip). `count` of them at every display scale.
     pub fn grip_ticks_along(&self, look: &crate::style::RuleLook, centre: Pos2, count: u16, gap: f32, across: f32, axis: craft_behavior::Axis) {
         // The run `Rule::ticks` fits exactly `count` marks into: their sides, the gaps between them and the one free
-        // pixel it keeps.
-        let length = grip_ticks_length(look.width, count, gap, self.painter.pixels_per_point());
+        // pixel it keeps. The count goes with it, as the run's ends, rounded far from the origin, can come out a hair
+        // short of holding them all.
+        let ppp = self.painter.pixels_per_point();
+        let length = grip_ticks_length(look.width, count, gap, ppp);
         // Any axis but the upright one runs level, as `Rule::ticks` lays a slanted run level.
         let half = if matches!(axis, craft_behavior::Axis::Y) { egui::vec2(0.0, length / 2.0) } else { egui::vec2(length / 2.0, 0.0) };
-        self.ticked_rule_with(look, centre - half, centre + half, gap, across);
+        self.painter.extend(super::rule::Rule::counted_ticks(look, centre - half, centre + half, count, gap, across, ppp));
     }
 
     /// Paints a surface of `kind` (tracks, plot wells).
