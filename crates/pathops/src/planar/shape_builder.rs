@@ -1,4 +1,3 @@
-use super::live_paint::find_gaps;
 use super::map::build;
 use super::*;
 
@@ -79,8 +78,10 @@ pub const SHAPE_BUILDER_MAX_GAP: f64 = 72.0;
 /// order and keys so only their split pieces can be returned as art.
 pub(crate) fn gap_inputs(shapes: &[Shape], gap: f64) -> Vec<Shape> {
     let mut closed = shapes.to_vec();
-    let segments: usize = shapes.iter().flat_map(|s| &s.path.subpaths).map(|sp| sp.segment_count()).sum();
-    if segments <= SHAPE_BUILDER_MAX_SEGMENTS && gap.is_finite() && gap > 0.0 && has_open_path(shapes) {
+    if gap.is_finite()
+        && gap > 0.0
+        && shapes.iter().flat_map(|s| &s.path.subpaths).map(|sp| sp.segment_count()).sum::<usize>() <= SHAPE_BUILDER_MAX_SEGMENTS
+    {
         let gaps = find_gaps(shapes, gap.min(SHAPE_BUILDER_MAX_GAP));
         if !gaps.is_empty() {
             let path = PathData::new(gaps.iter().map(|g| SubPath::polyline(g, false)).collect());
@@ -90,10 +91,12 @@ pub(crate) fn gap_inputs(shapes: &[Shape], gap: f64) -> Vec<Shape> {
     closed
 }
 
-/// [`shape_builder`] with Gap Detection: open paths whose ends come within `gap` (document units)
-/// of another path are bridged for the regions they bound, so a region left open by a small gap is
-/// found. A `gap` of 0 is [`shape_builder`]. The bridges are in no region's sources and in no piece
-/// of `lines` or `edges`.
+/// [`shape_builder`] with Gap Detection: loose ends and near approaches between
+/// disjoint closed contours within `gap` (document units) are bridged for the regions
+/// they bound, so a region left open by a small gap is found. A `gap` of 0 is
+/// [`shape_builder`]. The bridges are in no region's sources and in no piece
+/// of `lines` or `edges`. If the closed-contour search exceeds its work budget,
+/// only loose-end gaps are used.
 pub fn shape_builder_with_gap(shapes: &[Shape], edges: bool, gap: f64) -> BuilderArrangement {
     builder(shapes, edges, gap, DEFAULT_PRECISION)
 }
@@ -112,23 +115,22 @@ pub(crate) fn builder_capped(shapes: &[Shape], edges: bool, gap: f64, precision:
     let has_open = has_open_path(shapes);
     let segments: usize = shapes.iter().flat_map(|s| &s.path.subpaths).map(|sp| sp.segment_count()).sum();
     let mut capped = segments > SHAPE_BUILDER_MAX_SEGMENTS;
-    let mut built = |shapes: &[Shape]| match build(shapes, precision) {
-        Ok(b) => b.unwrap_or_default(),
-        Err(TooManyPieces) => {
-            capped = true;
-            Default::default()
+    let inputs = if capped {
+        vec![]
+    } else {
+        let mut inputs = gap_inputs(shapes, gap);
+        for (i, s) in inputs.iter_mut().take(shapes.len()).enumerate() {
+            s.key = i as u64;
         }
+        inputs
     };
-    let planar = (segments <= SHAPE_BUILDER_MAX_SEGMENTS)
-        .then(|| {
-            let keyed: Vec<Shape> = shapes.iter().enumerate().map(|(i, s)| Shape::new(s.path.clone(), s.rule, i as u64)).collect();
-            if has_open && gap.is_finite() && gap > 0.0 {
-                let (faces, pieces, under) = built(&gap_inputs(&keyed, gap));
-                // Gap targets split original outlines too, but the bridges themselves aren't art.
-                let art = |p: &Shape| p.key < shapes.len() as u64;
-                (faces, pieces.into_iter().filter(art).collect(), under.into_iter().filter(art).collect())
-            } else {
-                built(&keyed)
+    let bridged = inputs.len() > shapes.len();
+    let planar = (!capped)
+        .then(|| match build(&inputs, precision, shapes.len()) {
+            Ok(b) => b.unwrap_or_default(),
+            Err(TooManyPieces) => {
+                capped = true;
+                Default::default()
             }
         })
         .filter(|(faces, pieces, _)| !faces.is_empty() || !pieces.is_empty());
@@ -140,7 +142,9 @@ pub(crate) fn builder_capped(shapes: &[Shape], edges: bool, gap: f64, precision:
     };
     let is_line = |i: u64| shapes.get(i as usize).is_some_and(|s| !s.path.subpaths.iter().any(|sp| sp.closed));
     let (lines, outline): (Vec<Shape>, Vec<Shape>) = pieces.into_iter().partition(|e| is_line(e.key));
-    let regions = if has_open {
+    // The bridges split filled faces too: a near-tangent circle inside a larger
+    // one divides its annulus even though the larger circle fills that space.
+    let regions = if has_open || bridged {
         faces
     } else {
         // The filled areas from their arrangement, whose faces merge exactly, then the gaps.

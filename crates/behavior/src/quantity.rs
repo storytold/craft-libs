@@ -146,6 +146,12 @@ impl Reader {
         self.decimal
     }
 
+    /// Whether `c` is a character of one of the registered unit spellings, in either case, so typed text can name a
+    /// unit ("12 cm" when `cm` is registered).
+    pub fn spells_unit_with(&self, c: char) -> bool {
+        c.to_lowercase().all(|lower| self.units.iter().any(|unit| unit.spelling.contains(lower)))
+    }
+
     /// The value of `text`. `start` is the value relative input applies to.
     pub fn read(&self, text: &str, start: Option<f64>) -> Result<f64, NotAValue> {
         self.read_tagged(text, start).map(|(value, _)| value)
