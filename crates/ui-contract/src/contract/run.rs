@@ -396,6 +396,7 @@ fn blank_core<'a>(
         command,
         state: StateSet::default(),
         stated: false,
+        on_look: false,
         parted: false,
         ink,
         intents: keys::Intents::default(),

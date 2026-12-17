@@ -1169,12 +1169,13 @@ fn a_greyed_tinted_row_keeps_its_tint_until_the_pointer_rests_on_it() {
     assert_eq!(fills_in(&shapes, greyed), tint, "the greyed row shows the same tint as the enabled one");
     assert!(fills_in(&shapes, plain).is_empty(), "a greyed row with no colour stays plain");
     fixture.frame(vec![pointer::moved(greyed.center())]);
+    fixture.settle();
     let shapes = fixture.frame_shapes_with(vec![pointer::moved(greyed.center())]);
-    let top = fills_in(&shapes, greyed).last().copied();
-    assert_ne!(top, tint.last().copied(), "with the pointer on it the greyed row is covered, showing neither colour nor highlight");
-    assert_ne!(top, fills_in(&shapes, enabled).last().copied(), "nor does the pointer highlight the greyed row");
+    assert!(fills_in(&shapes, greyed).is_empty(), "with the pointer on it the greyed row shows neither colour nor highlight");
+    fixture.frame(vec![pointer::moved(away)]);
+    fixture.settle();
     let shapes = fixture.frame_shapes_with(vec![pointer::moved(away)]);
-    assert_eq!(fills_in(&shapes, greyed).last(), tint.last(), "the tint returns when the pointer leaves");
+    assert_eq!(fills_in(&shapes, greyed), tint, "the tint returns when the pointer leaves");
 }
 
 /// Where the parts of an iconless menu lie under the root value `gutters`: the row "Cut", its label and its shortcut

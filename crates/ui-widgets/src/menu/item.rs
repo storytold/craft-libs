@@ -168,8 +168,6 @@ pub struct MenuItemStyle {
     submenu_gap: f32,
     /// The shortcut reads in the label's type, not the `Kbd`'s own caption: [`MenuShortcutType::Label`].
     shortcut_in_label_type: bool,
-    /// The popup card the rows stand on: `surface.panel`, which a greyed tinted row under the pointer is covered with.
-    card: Rgba,
 }
 
 /// What a row reports.
@@ -410,8 +408,6 @@ pub struct MenuItem<'a> {
     active: bool,
     active_highlight: bool,
     submenu_engaged: bool,
-    /// The pointer rests on this greyed tinted row: it is drawn plain.
-    plain: bool,
 }
 
 impl<'a> MenuItem<'a> {
@@ -445,7 +441,6 @@ impl<'a> MenuItem<'a> {
             active: false,
             active_highlight: false,
             submenu_engaged: false,
-            plain: false,
         }
         .label(label)
     }
@@ -671,7 +666,7 @@ impl Component for MenuItem<'_> {
         // A label colour over the popup card, with the text inks moved until they read on it.
         let tint = key.tint.map(|color| MenuTint::derive(color, tokens.color.surface.panel, &tokens.color, cx.contrast() == Contrast::High));
         let (normal, muted) = tint.map_or((text.normal, text.muted), |tint| (tint.text, tint.shortcut));
-        // A checked row shows its mark, not a selection fill; a disabled row keeps the tint (`update` draws it plain while the pointer rests on it) The current row of a filled
+        // A checked row shows its mark, not a selection fill; a disabled row keeps the tint (`update` draws it plain while the pointer rests on it). The current row of a filled
         // value menu (`SELECTED`, `ValueMark::Fill`) takes the app's chosen-option fill and its ink, under the active row's.
         let (chosen, chosen_ink) = cx.env::<crate::list::ChosenOption>().fill_and_ink(&tokens.color);
         let clear = c(Rgba::TRANSPARENT);
@@ -682,7 +677,11 @@ impl Component for MenuItem<'_> {
         // A checked row keeps its base ink: its mark shows the check.
         // A tinted row's disabled ink is moved until it reads on the tint.
         let greyed = tint.map_or(text.disabled, |tint| {
-            craft_theme::ensure_contrast(text.disabled, tint.fill, if cx.contrast() == Contrast::High { 4.5 } else { 3.0 })
+            craft_theme::ensure_contrast(
+                craft_theme::over(text.disabled, tint.fill),
+                tint.fill,
+                if cx.contrast() == Contrast::High { 4.5 } else { 3.0 },
+            )
         });
         let ink = |base: Rgba| {
             cx.command_row_ink(base)
@@ -707,7 +706,6 @@ impl Component for MenuItem<'_> {
             shortcut_gap: tokens.space.gap.section,
             submenu_gap: tokens.space.gap.tight,
             shortcut_in_label_type: cx.env::<MenuShortcutType>() == MenuShortcutType::Label,
-            card: tokens.color.surface.panel,
         }
     }
 
@@ -807,9 +805,11 @@ impl Component for MenuItem<'_> {
             }
         };
         let takes_over = hovered && (!heading || rested >= AIM_REST);
-        // The pointer resting on a greyed tinted row draws it plain, without its tint and without a highlight: `paint`
-        // covers the tint with the popup card.
-        self.plain = hovered && !enabled && self.tint.is_some();
+        // The pointer resting on a greyed tinted row draws it plain, without its tint and without a highlight: the fill's
+        // `on` look of a disabled row is clear, and the row shows it while the pointer is on it.
+        if hovered && !enabled && self.tint.is_some() {
+            cx.show_on_look();
+        }
         // The first key in a menu the pointer opened, on a row the pointer did not light, is answered by `RowInput::of`.
         let first_key = input.withheld;
         // The focused row of a menu that the pointer opened is not active: the keyboard makes it so when focus lands on
@@ -903,10 +903,6 @@ impl Component for MenuItem<'_> {
         let end = Self::end_column(&cx.env, (side, gap));
         let text = Self::shown_label(cx.resolved, &cx.env);
         let mark = self.mark(command, &level);
-        if self.plain {
-            let card = cx.style.card.0;
-            ui.content_painter(cx).painter.rect_filled(cx.response.rect, 0.0, egui::Color32::from_rgb(card[0], card[1], card[2]));
-        }
         let draw = ui.draw();
         let detail = self.detail.as_ref().map(|detail| cx.env.resolve(detail));
         let detail_run =
