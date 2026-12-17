@@ -808,23 +808,26 @@ fn apply(env: &mut Env<'_>, state: &mut DialogState, now: f64, lines: &[Line], o
     }
 }
 
-/// The command keys of `lines`' rows, in order, for [`stamp_of`].
-pub(super) fn row_keys(lines: &[Line]) -> impl Iterator<Item = &str> {
-    lines.iter().filter_map(|line| match line {
-        Line::Row(row) => Some(row.key.as_str()),
+/// The rows of `lines` as (line position, command key), in order, for [`stamp_of`]. Headers take positions too, so a
+/// change that only adds or drops headers still moves the rows.
+pub(super) fn row_keys(lines: &[Line]) -> impl Iterator<Item = (usize, &str)> {
+    lines.iter().enumerate().filter_map(|(at, line)| match line {
+        Line::Row(row) => Some((at, row.key.as_str())),
         _ => None,
     })
 }
 
 /// Identifies what the rows are, so the lead starts over when the area, the filter, the query or the rows' order changes.
-pub(super) fn stamp_of<'a>(area: &AreaId, query: &str, filter: &str, rows: impl IntoIterator<Item = &'a str>) -> u64 {
+pub(super) fn stamp_of<'a>(area: &AreaId, query: &str, filter: &str, rows: impl IntoIterator<Item = (usize, &'a str)>) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     area_key(area).hash(&mut hasher);
     query.hash(&mut hasher);
     filter.hash(&mut hasher);
-    // The commands in the order shown: a new display order (`Area::order_by`) moves rows under a lead kept by index.
-    for key in rows {
+    // Each command at its position: a new display order (`Area::order_by`), or one that only drops the group headers,
+    // moves rows under a lead kept by index.
+    for (at, key) in rows {
+        at.hash(&mut hasher);
         key.hash(&mut hasher);
     }
     hasher.finish()

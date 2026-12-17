@@ -174,3 +174,24 @@ fn a_new_display_order_starts_the_keyboard_from_the_selected_command() {
     .selected;
     assert_eq!(selected, Some(craft_keymap::CommandRef::from("tool.second")), "Down goes to the next command in the new order");
 }
+
+/// An order that ranks nothing keeps the commands' order but drops the table's group headers, which moves every row
+/// up: the next Down still goes to the command after the selected one, not to the row that took its old place.
+#[trial]
+fn dropping_the_group_headers_starts_the_keyboard_from_the_selected_command() {
+    let mut opts = options();
+    opts.own_areas = true;
+    opts.areas = vec![Area::new("tools", "Tools", |_| true)];
+    let mut rig = Rig::new(catalog(), opts, None);
+    rig.click("Extra Tool");
+    rig.shared.borrow_mut().options.areas[0] = Area::new("tools", "Tools", |_| true).order_by(|_| None);
+    rig.pass();
+    rig.press(egui::Modifiers::NONE, egui::Key::ArrowDown);
+    let selected = {
+        let shared = rig.shared.borrow();
+        shared.state.snapshot(&shared.km)
+    }
+    .expect("the dialog has shown")
+    .selected;
+    assert_eq!(selected, Some(craft_keymap::CommandRef::from("tool.second")), "Down goes to the next command");
+}
