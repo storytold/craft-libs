@@ -1433,26 +1433,28 @@ fn scientific_drafts_report_the_clamp_live_and_on_enter() {
     use craft_ui::testing::Fixture;
     use std::rc::Rc;
 
-    for (draft, typed, kept) in [("1e2", 100.0, 50.0), ("1e+2", 100.0, 50.0), ("1E-1", 0.1, 1.0)] {
-        let value = Rc::new(Cell::new(Some(10.0)));
-        let alerts = Rc::new(RefCell::new(Vec::new()));
-        let (held, seen) = (value.clone(), alerts.clone());
-        let mut fixture = Fixture::new(move |ui| {
-            let mut now = held.get();
-            let out = NumberField::new("Amount", Bind::bound(&mut now)).range(1.0..=50.0).live_whole_input().show(ui);
-            held.set(now);
-            seen.borrow_mut().extend(out.live_out_of_range.map(|a| ("live", a.typed, a.kept)));
-            seen.borrow_mut().extend(out.out_of_range.map(|a| ("commit", a.typed, a.kept)));
-        });
-        fixture.settle();
-        let amount = fixture.by_label("Amount").expect("the field");
-        fixture.click(&amount).settle();
-        fixture.key(Key::A, Modifiers::COMMAND).type_text(draft).settle();
-        assert_eq!(value.get(), Some(kept), "{draft}");
-        assert_eq!(*alerts.borrow(), [("live", typed, kept)], "{draft}");
-        fixture.key(Key::Enter, Modifiers::NONE).settle();
-        assert_eq!(value.get(), Some(kept), "{draft}");
-        assert_eq!(*alerts.borrow(), [("live", typed, kept), ("commit", typed, kept)], "{draft}");
+    for look in [FieldLook::default(), FieldLook::Inline] {
+        for (draft, typed, kept) in [("1e2", 100.0, 50.0), ("1e+2", 100.0, 50.0), ("1E-1", 0.1, 1.0)] {
+            let value = Rc::new(Cell::new(Some(10.0)));
+            let alerts = Rc::new(RefCell::new(Vec::new()));
+            let (held, seen) = (value.clone(), alerts.clone());
+            let mut fixture = Fixture::new(move |ui| {
+                let mut now = held.get();
+                let out = NumberField::new("Amount", Bind::bound(&mut now)).range(1.0..=50.0).look(look).live_whole_input().show(ui);
+                held.set(now);
+                seen.borrow_mut().extend(out.live_out_of_range.map(|a| ("live", a.typed, a.kept)));
+                seen.borrow_mut().extend(out.out_of_range.map(|a| ("commit", a.typed, a.kept)));
+            });
+            fixture.settle();
+            let amount = fixture.by_label("Amount").expect("the field");
+            fixture.click(&amount).settle();
+            fixture.key(Key::A, Modifiers::COMMAND).type_text(draft).settle();
+            assert_eq!(value.get(), Some(kept), "{draft}");
+            assert_eq!(*alerts.borrow(), [("live", typed, kept)], "{draft}");
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(value.get(), Some(kept), "{draft}");
+            assert_eq!(*alerts.borrow(), [("live", typed, kept), ("commit", typed, kept)], "{draft}");
+        }
     }
 }
 

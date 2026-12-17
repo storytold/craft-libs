@@ -902,7 +902,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             rule: self.rule(),
             snap: self.snap_typed && !self.round_trip_f32 && !self.live_whole_input,
             commit_typed: self.commit_typed,
-            defer_plain: self.field_look == super::FieldLook::Inline,
+            defer_plain: self.field_look == super::FieldLook::Inline && !self.live_whole_input,
             round_trip_f32: self.round_trip_f32,
             stored_range: self.range.clone(),
             truncate: self.truncate_typed,

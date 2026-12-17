@@ -775,7 +775,16 @@ impl Component for SliderField<'_> {
                 let dragged = ui.child("slider", place(track), slider);
                 // A click on the enclosing field's label focuses the number field, the part that takes typing.
                 ui.label_target("field");
-                (ui.child("field", place(field), field_view), dragged)
+                let typed = ui.child("field", place(field), field_view);
+                // Inline Tab order puts the track first. Replay only when the field changed
+                // its value after the track was painted, so both expose the same value.
+                if self.live_whole_input
+                    && let Some(Mixed::Same(value)) = &typed.shown
+                    && value.as_ref().as_ref() != cx.value()
+                {
+                    cx.core.ctx.request_discard("inline slider follows the live numeric draft");
+                }
+                (typed, dragged)
             }
         };
         self.out_of_range = typed.out_of_range.clone();
