@@ -72,10 +72,11 @@ pub(super) fn dismissal(
         if overlay::absorbed_press_outside(ctx, layer.id) && !overlay::opening(ctx, layer.id) {
             return Some(CloseReason::Outside);
         }
-    } else if press_outside(ctx, layer, rect, anchor) {
-        if dismiss.outside == Outside::Close {
+    } else if dismiss.outside == Outside::Close {
+        if !overlay::opening(ctx, layer.id) && press_outside(ctx, layer, rect, anchor) {
             return Some(CloseReason::Outside);
         }
+    } else if press_outside(ctx, layer, rect, anchor) {
         overlay::note_pressed_outside(ctx, layer.id);
     }
     if dismiss.on_activate && overlay::closed_by_activation(ctx, layer.id) {
