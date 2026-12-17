@@ -3122,7 +3122,7 @@ fn a_length_range_rows_arrow_step_offsets_keep_stored_decimals() {
     }
 }
 
-// A rejected number restores the configured default and leaves the form open for both ways of confirming.
+// The app consumes the alert immediately after drawing the form, including on the pointer-down pass.
 #[trial]
 fn invalid_number_restores_on_enter_or_ok_without_filing() {
     fn grid(fields: &mut DialogFields) -> ParamDialog<'_> {
@@ -3134,10 +3134,23 @@ fn invalid_number_restores_on_enter_or_ok_without_filing() {
         .values(Bind::bound(fields))
     }
     for pointer in [false, true] {
-        let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
-        let mut fixture = host_fixture(&host, &twice);
-        host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "grid", DialogFields::new(), grid));
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let alerts = Rc::new(Cell::new(0));
+        let (shown, count) = (Rc::clone(&host), Rc::clone(&alerts));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut host = shown.borrow_mut();
+            host.run(ui);
+            if let Some(alert) = host.get_mut::<HostedParamDialog>().and_then(HostedParamDialog::take_range_alert) {
+                count.set(count.get() + 1);
+                host.open(craft_ui::dialog::HostedAlert::new(alert));
+            }
+        });
+        fixture.room(Vec2::new(1200.0, 900.0));
+        let mut remembered = DialogFields::new();
+        remembered.set("size", FieldValue::Number(64.0));
+        host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "grid", remembered, grid));
         fixture.idle(6);
+        assert_eq!(on_dialog(&host, |dialog| dialog.fields().number("size")).flatten(), Some(64.0));
         let field = fixture.by_label("Grid Size").expect("grid field");
         fixture.click(&field).settle();
         fixture.key(Key::A, Modifiers::COMMAND).type_text("abc");
@@ -3149,7 +3162,51 @@ fn invalid_number_restores_on_enter_or_ok_without_filing() {
         }
         assert!(host.borrow_mut().take_keyed::<HostedParamDialog>().is_none(), "invalid input does not file");
         assert_eq!(on_dialog(&host, |dialog| dialog.fields().number("size")).flatten(), Some(32.0));
-        assert_eq!(on_dialog(&host, |dialog| dialog.take_range_alert().is_some()), Some(true));
+        assert_eq!(alerts.get(), 1, "one alert opens over the still-open form");
         assert_eq!(on_dialog(&host, |dialog| dialog.take_range_alert().is_some()), Some(false));
+    }
+}
+
+// Ordinary number rows still abandon an unreadable draft without raising an alert.
+#[trial]
+fn invalid_number_without_restore_keeps_the_previous_value() {
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    let mut remembered = DialogFields::new();
+    remembered.set("size", FieldValue::Number(64.0));
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "grid", remembered, |fields| {
+        ParamDialog::new("grid", "Export", vec![Param::new("size", "Grid Size", ParamKind::number(Some(7.0), Some(256.0), 32.0, 1.0, 2))])
+            .values(Bind::bound(fields))
+    }));
+    fixture.idle(6);
+    let field = fixture.by_label("Grid Size").expect("grid field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("abc");
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(on_dialog(&host, |dialog| dialog.fields().number("size")).flatten(), Some(64.0));
+    assert_eq!(on_dialog(&host, |dialog| dialog.take_range_alert().is_some()), Some(false));
+}
+
+// Valid numbers continue through the ordinary parser and range handling with the option enabled.
+#[trial]
+fn restoring_invalid_numbers_keeps_fraction_and_range_behavior() {
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "grid", DialogFields::new(), |fields| {
+        ParamDialog::new(
+            "grid",
+            "Export",
+            vec![Param::new("size", "Grid Size", ParamKind::number(Some(7.0), Some(256.0), 32.0, 1.0, 2)).restore_invalid_number()],
+        )
+        .values(Bind::bound(fields))
+    }));
+    fixture.idle(6);
+    for (text, expected) in [("9.6", 9.6), ("400", 256.0), ("0", 7.0)] {
+        let field = fixture.by_label("Grid Size").expect("grid field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(text);
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(on_dialog(&host, |dialog| dialog.fields().number("size")).flatten(), Some(expected));
+        assert_eq!(on_dialog(&host, |dialog| dialog.take_range_alert().is_some()), Some(text != "9.6"));
     }
 }

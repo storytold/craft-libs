@@ -1430,14 +1430,16 @@ impl<'p> Pass<'p> {
                 self.alert(Some(alert));
                 self.restored_number = true;
                 self.work.set(line.key, FieldValue::Number(default));
+                // The rejected edit cancels its own gesture. Report the replacement as a new set.
+                self.pending.push(EditEvent::set(Mixed::Same(FieldValue::Number(value)), FieldValue::Number(default), line.key.into(), None));
             } else {
+                self.note(&shown.edit.events, |v| v.map(FieldValue::Number));
                 self.alert(alert);
                 if let Some(v) = (if option.clamp_display() { shown.edit.events.landed() } else { shown.edit.value() }).copied().flatten() {
                     self.work.set(line.key, FieldValue::Number(v));
                 }
             }
             self.unparsed |= shown.edit.unparsed;
-            self.note(&shown.edit.events, |v| v.map(FieldValue::Number));
         });
     }
 
