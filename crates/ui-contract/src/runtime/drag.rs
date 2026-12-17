@@ -430,7 +430,9 @@ struct Ended {
     at: Pos2,
     /// The session's window, whose space `at` lies in.
     viewport: ViewportId,
-    /// Where `viewport`'s window lay on the desktop at the release, so another window places `at` even after it moved.
+    /// Where `viewport`'s window lay on the desktop: at the release for a release no target took or a drop taken in the
+    /// source's own window, at the delivery for a drop taken in another window. Another window places `at` with it
+    /// even after the source moved.
     origin: Option<Pos2>,
     /// What the topmost target under a release no target took refused.
     refused: Option<Arc<dyn Any + Send + Sync>>,
@@ -1328,12 +1330,45 @@ impl<P: 'static, T: DropTarget<P>> DropTarget<dyn Any + Send + Sync> for Typed<'
 
 /// A finished drag: the drop's operation (`None` when no target took it), the release point in screen space, the
 /// payload, and what the topmost target under a release no target took refused.
-pub(crate) type DragEnd<P> = (Option<DropOperation>, Pos2, P, Option<Arc<dyn Any + Send + Sync>>);
+pub(crate) type Finished<P> = (Option<DropOperation>, Pos2, P, Option<Arc<dyn Any + Send + Sync>>);
+
+/// How a drag ended, read in the pass the release is reported: by the component that started it
+/// (`Pointer::drag_ended`) or by any code that knows its payload type ([`ended_with`]).
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct DragEnd<P> {
+    /// What the drop did; `None` when the drag was released with no taker.
+    pub op: Option<DropOperation>,
+    /// Where the pointer was released, in the reader's layer space.
+    pub at: Pos2,
+    /// The payload the drag carried.
+    pub payload: P,
+    /// What the topmost target under a release with no taker refused, as its `DropTarget::refusal` named it.
+    pub refused: Option<Arc<dyn Any + Send + Sync>>,
+}
+
+impl<P> DragEnd<P> {
+    /// The refusal, when it is an `R`.
+    pub fn refused_by<R: 'static>(&self) -> Option<&R> {
+        self.refused.as_deref()?.downcast_ref()
+    }
+}
+
+/// Two ends are equal when they carry the same refusal value, not merely equal ones.
+impl<P: PartialEq> PartialEq for DragEnd<P> {
+    fn eq(&self, other: &Self) -> bool {
+        let refused = match (&self.refused, &other.refused) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        self.op == other.op && self.at == other.at && self.payload == other.payload && refused
+    }
+}
 
 /// How the drag of `source`'s payload of type `P` ended at a release in the previous frame: the operation of the drop
 /// (`None` when no target took it), the release point in screen space, the payload and what the topmost target under a
 /// release no target took refused. `None` after a cancel.
-pub(crate) fn ended<P: Clone + 'static>(ctx: &Context, source: Id) -> Option<DragEnd<P>> {
+pub(crate) fn ended<P: Clone + 'static>(ctx: &Context, source: Id) -> Option<Finished<P>> {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Drag);
     let frame = pass::root_frame_nr(ctx);
     board(ctx, |board| {
@@ -1344,23 +1379,24 @@ pub(crate) fn ended<P: Clone + 'static>(ctx: &Context, source: Id) -> Option<Dra
 }
 
 /// How the drag that carried a payload of type `P` ended at a release in the previous frame, whatever component started
-/// it: the drop's operation (`None` when no target took it), the release point in the space of `layer` and the payload.
-/// `None` after a cancel, and in another window when the release point cannot be placed in it. For code without the source's `Cx`, which tells its own drags apart by what the payload
-/// carries.
-pub fn ended_with<P: Clone + 'static>(ctx: &Context, layer: Layer) -> Option<(Option<DropOperation>, Pos2, P)> {
+/// it: the drop's operation (`None` when no target took it), the release point in the space of `layer`, the payload and
+/// what the topmost target under a release no target took refused, as [`Cx::drag_ended`](crate::contract::Pointer::drag_ended)
+/// reads them. `None` after a cancel, and in another window when the release point cannot be placed in it. For code
+/// without the source's `Cx`, which tells its own drags apart by what the payload carries.
+pub fn ended_with<P: Clone + 'static>(ctx: &Context, layer: Layer) -> Option<DragEnd<P>> {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Drag);
     let frame = pass::root_frame_nr(ctx);
-    let (op, at, from, origin, payload) = board(ctx, |board| {
+    let (op, at, from, origin, payload, refused) = board(ctx, |board| {
         let ended = board.ended.as_ref().filter(|ended| ended.frame + 1 == frame)?;
         let payload = ended.values.iter().find_map(|value| value.downcast_ref::<P>().cloned())?;
-        Some((ended.op, ended.at, ended.viewport, ended.origin, payload))
+        Some((ended.op, ended.at, ended.viewport, ended.origin, payload, ended.refused.clone()))
     })?;
     // A drag that ended in another window lies in that window's space, where it lay at the release; the reader reads it
     // in its own, or not at all when either window has no place on the desktop.
     let viewport = pass::current_viewport(ctx);
     let at = if from == viewport { at } else { at + (origin? - WindowHost::of(ctx).to_desktop(viewport, Pos2::ZERO)?) };
     let at = areas::layer_map(ctx, layer).map_or(at, |map| map.to_layer(at));
-    Some((op, at, payload))
+    Some(DragEnd { op, at, payload, refused })
 }
 
 /// The end hook: resolves this pass's registrations for the next pass, records the mark, requests the cursor,

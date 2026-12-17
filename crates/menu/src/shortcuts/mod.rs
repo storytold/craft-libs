@@ -245,12 +245,30 @@ pub struct Area {
     pub label: &'static str,
     /// Whether a catalog entry is listed under this area.
     pub rows: fn(&CommandDef) -> bool,
+    /// The command column's header while this entry is shown. `None`: the dialog's "Command".
+    pub heading: Option<&'static str>,
+    /// The search field's placeholder while this entry is shown. `None`: no placeholder.
+    pub search_hint: Option<&'static str>,
 }
 
 impl Area {
     /// An entry with the id `id`, shown as `label`, listing the catalog entries `rows` returns true for.
     pub const fn new(id: &'static str, label: &'static str, rows: fn(&CommandDef) -> bool) -> Self {
-        Area { id, label, rows }
+        Area { id, label, rows, heading: None, search_hint: None }
+    }
+
+    /// The entry with `heading` over the command column while it is shown.
+    #[must_use]
+    pub const fn heading(mut self, heading: &'static str) -> Self {
+        self.heading = Some(heading);
+        self
+    }
+
+    /// The entry with `hint` as the search field's placeholder while it is shown.
+    #[must_use]
+    pub const fn search_hint(mut self, hint: &'static str) -> Self {
+        self.search_hint = Some(hint);
+        self
     }
 }
 
