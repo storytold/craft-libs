@@ -1283,7 +1283,12 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
         .decls
         .iter()
         .filter_map(|(decl, extras)| {
-            extras.toggles.map(|toggle| super::cx::Toggle { part: PartRef { key: decl.key, index: decl.index }, decl: toggle, button_keys: extras.button_keys, open: false })
+            extras.toggles.map(|toggle| super::cx::Toggle {
+                part: PartRef { key: decl.key, index: decl.index },
+                decl: toggle,
+                button_keys: extras.button_keys,
+                open: false,
+            })
         })
         .collect();
     core.own_reset_parts = declared_with(&parts, |extras| extras.own_reset);
