@@ -7705,12 +7705,19 @@ fn a_palette_hidden_by_an_inline_popup_restores_its_level_when_first_shown() {
     assert_eq!(builder.visible, Some(false));
     let hidden: Vec<_> = (0..4).map(|_| frame(true, true)).collect();
     let shown: Vec<_> = (0..5).map(|_| frame(false, true)).collect();
-    let commands: Vec<_> = std::iter::once(&opening)
-        .chain(hidden.iter())
-        .chain(shown.iter())
-        .flat_map(|out| &out.commands)
-        .filter(|(id, command)| *id == tool && matches!(command, ViewportCommand::Visible(_) | ViewportCommand::WindowLevel(_)))
-        .map(|(_, command)| command.clone())
-        .collect();
-    assert_eq!(commands, vec![ViewportCommand::Visible(true), ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop)]);
+    let commands = |frames: Vec<&Out>| -> Vec<_> {
+        frames
+            .into_iter()
+            .flat_map(|out| &out.commands)
+            .filter(|(id, command)| *id == tool && matches!(command, ViewportCommand::Visible(_) | ViewportCommand::WindowLevel(_)))
+            .map(|(_, command)| command.clone())
+            .collect()
+    };
+    let hiding = std::iter::once(&opening).chain(hidden.iter()).collect();
+    assert_eq!(commands(hiding), vec![ViewportCommand::Visible(false)], "the popup hides the palette without showing or leveling it");
+    assert_eq!(
+        commands(shown.iter().collect()),
+        vec![ViewportCommand::Visible(true), ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop)],
+        "the first actual show restores the level once"
+    );
 }
