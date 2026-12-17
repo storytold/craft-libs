@@ -662,7 +662,7 @@ fn a_tabular_row_keeps_the_cells_a_table_row_holds() {
     // document keeps MAX_COLS cells a row, so the rest are left out while parsing.
     let wide = vec!["\\multicolumn{63}{c}{x}"; 5000].join("&");
     let toks = tokenize(&format!("{wide}\\\\ a & b \\\\"));
-    let t = table::table(&toks, "", 0);
+    let t = table::table(&toks, "", 0, false);
     assert_eq!(t.rows.first().map(Vec::len), Some(craft_wordmodel::table::MAX_COLS));
     assert_eq!(t.rows.get(1).map(Vec::len), Some(2));
 }
@@ -743,8 +743,20 @@ fn notes_in_tables_and_headings_follow_them() {
 }
 
 #[test]
+fn a_run_in_heading_starts_its_paragraph_before_its_note_texts() {
+    let tex = export(&import(br"\paragraph{Intro\footnote{One.}} Body\footnote{Two.}."));
+    let run_in = "\\paragraph*{Intro\\footnotemark{}}\n\\leavevmode\\addtocounter{footnote}{-1}%\n\\stepcounter{footnote}\\footnotetext{One.}%\nBody\\footnote{Two.}.";
+    assert!(tex.contains(run_in), "{tex}");
+}
+
+#[test]
 fn notes_in_notes_titles_and_authors_stay_text() {
     assert_eq!(note_paras(r"A\footnote{Outer\footnote{Inner.} done.} b"), ["Outer (Inner.) done."]);
+    // A table inside a note reads its cell notes as text too.
+    let ps = paras(r"A\footnote{Outer\begin{tabular}{l}Cell\footnote{Inner}\end{tabular} done} B");
+    let note = ps.iter().flat_map(|p| &p.inlines).find_map(|i| if let Inline::Note { blocks, .. } = i { Some(blocks) } else { None });
+    let table = note.into_iter().flatten().find_map(|b| if let FBlock::Table(t) = b { Some(t) } else { None }).expect("table");
+    assert_eq!(table.rows[0][0].text(), "Cell (Inner)");
     let flow = parse(r"\title{T\footnote{x}}\author{Ann\footnote{Univ X.}}\begin{document}\maketitle\end{document}");
     assert_eq!((flow.meta.title.as_str(), flow.meta.author.as_str()), ("T (x)", "Ann (Univ X.)"));
 }

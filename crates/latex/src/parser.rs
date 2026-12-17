@@ -191,7 +191,7 @@ pub(super) struct Parser<'a> {
     /// Sectioning levels in use: `\part`/`\chapter` push `\section` down.
     top: u8,
     /// Read `\footnote` as text in parentheses: inside a note, a title or an author.
-    notes_as_text: bool,
+    pub(super) notes_as_text: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -942,7 +942,7 @@ impl<'a> Parser<'a> {
                 let spec: String = self.arg_source().chars().take(MAX_SPEC).collect();
                 let toks = self.until_end(name);
                 self.flush();
-                let t = table(toks, &spec, self.depth);
+                let t = table(toks, &spec, self.depth, self.notes_as_text);
                 if !t.rows.is_empty() {
                     self.blocks.push(FBlock::Table(t));
                 }

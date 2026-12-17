@@ -201,8 +201,12 @@ impl Writer {
                 // `\\` (a line break) isn't allowed in a heading.
                 let text = text.replace("\\\\\n", " ");
                 self.out.push_str(&format!("\\{cmd}*{{{text}}}\n"));
-                self.write_deferred_notes();
-                self.out.push('\n');
+                if n >= 4 {
+                    self.write_run_in_notes();
+                } else {
+                    self.write_deferred_notes();
+                    self.out.push('\n');
+                }
             }
             Kind::Title => self.out.push_str(&format!("\\begin{{center}}\n{{\\LARGE {text}\\par}}\n\\end{{center}}\n\n")),
             Kind::Heading(_) => self.out.push_str(&format!("\\textbf{{{text}}}{end}")),
@@ -411,13 +415,29 @@ impl Writer {
     /// The texts of the notes marked so far, numbered as their marks were (a table swallows
     /// `\footnote`). Left to the enclosing writer inside a cell.
     fn write_deferred_notes(&mut self) {
+        self.write_note_texts("\n");
+    }
+
+    /// The notes of a run-in heading (`\paragraph*`), whose marks are set with the next
+    /// paragraph: that paragraph starts here, so the texts follow the marks.
+    fn write_run_in_notes(&mut self) {
+        if self.in_cell || self.notes.is_empty() {
+            self.out.push('\n');
+            return;
+        }
+        self.out.push_str("\\leavevmode");
+        // `%` joins the lines, and no blank line follows: the body goes on in this paragraph.
+        self.write_note_texts("%\n");
+    }
+
+    fn write_note_texts(&mut self, line_end: &str) {
         if self.in_cell || self.notes.is_empty() {
             return;
         }
         self.uses.footnotetext = true;
-        self.out.push_str(&format!("\\addtocounter{{footnote}}{{-{}}}\n", self.notes.len()));
+        self.out.push_str(&format!("\\addtocounter{{footnote}}{{-{}}}{line_end}", self.notes.len()));
         for note in std::mem::take(&mut self.notes) {
-            self.out.push_str(&format!("\\stepcounter{{footnote}}\\footnotetext{{{note}}}\n"));
+            self.out.push_str(&format!("\\stepcounter{{footnote}}\\footnotetext{{{note}}}{line_end}"));
         }
     }
 
