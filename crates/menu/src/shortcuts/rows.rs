@@ -502,7 +502,8 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
     }
     let own = app_area(options, view.area);
     let key_rows = own.is_some_and(|area| area.key_rows);
-    let mut trees = own.is_some_and(|area| area.tree).then(Tree::default);
+    // An entry listed as a tree gathers its rows with their menus and its rank first, and places them once sorted.
+    let mut tree_rows: Option<Vec<(usize, Vec<String>, Row)>> = own.is_some_and(|area| area.tree).then(Vec::new);
     let submenus = match view.area {
         AreaId::Menu(m) => listed(keymap, options).any(|b| top_menu(b) == Some(m.as_str()) && b.paths.first().is_some_and(|p| p.len() >= 3)),
         _ => false,
@@ -564,9 +565,11 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
             depth: 0,
             shown: None,
         };
-        if let Some(tree) = trees.as_mut() {
+        if let Some(tree_rows) = tree_rows.as_mut() {
+            let rank = own.and_then(|area| area.tree_rank).map_or(0, |rank| rank(b));
+            let menus = path.get(..path.len().saturating_sub(1)).unwrap_or_default().to_vec();
             // The menus above the command are rows of the tree, not a dim path before its name.
-            tree.insert(path.get(..path.len().saturating_sub(1)).unwrap_or_default(), Row { prefix: Vec::new(), ..row });
+            tree_rows.push((rank, menus, Row { prefix: Vec::new(), ..row }));
             continue;
         }
         match groups.iter_mut().find(|(r, h, _)| *r == rank && *h == header) {
@@ -574,7 +577,13 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
             None => groups.push((rank, header, vec![row])),
         }
     }
-    if let Some(mut tree) = trees {
+    if let Some(mut tree_rows) = tree_rows {
+        // A stable sort: commands of one rank keep catalog order.
+        tree_rows.sort_by_key(|(rank, _, _)| *rank);
+        let mut tree = Tree::default();
+        for (_, menus, row) in tree_rows {
+            tree.insert(&menus, row);
+        }
         tree.order(own.map_or(&[], |area| area.tree_order));
         tree.emit(&mut built, &mut Vec::new(), text, view, !query.is_empty(), key_rows);
         return built;
