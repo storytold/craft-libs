@@ -8,8 +8,8 @@ use super::{ActionsHost, ShortcutChoice};
 use crate::actions::{Action, ActionList, ActionStep, ActionsFile};
 
 /// The app's side for stories and tests: step labels by command id (a command without one shows as
-/// `command_prefix` and the id), the recording and its pending steps, the playing flag and
-/// shortcuts by action name.
+/// `command_prefix` and the id), the recording and its pending steps, the playing flag,
+/// shortcuts by action name and whether Delete is locked while recording.
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct FakeActionsHost {
@@ -25,6 +25,8 @@ pub struct FakeActionsHost {
     pub playing: bool,
     /// Shortcuts by action name.
     pub shortcuts: BTreeMap<String, ShortcutChoice>,
+    /// Delete is off while recording, steps included.
+    pub locks_delete_while_recording: bool,
 }
 
 impl FakeActionsHost {
@@ -53,6 +55,10 @@ impl ActionsHost for FakeActionsHost {
 
     fn playing(&self) -> bool {
         self.playing
+    }
+
+    fn locks_delete_while_recording(&self) -> bool {
+        self.locks_delete_while_recording
     }
 }
 

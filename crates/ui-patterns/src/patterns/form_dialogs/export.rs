@@ -58,6 +58,8 @@ craft_ui::words! {
         bits: "export.bits" = "Bits/Pixel";
         auto: "export.auto" = "Auto";
         preview: "export.preview" = "Preview";
+        fit_preview: "export.fitPreview" = "Fit";
+        actual_pixels: "export.actualPixels" = "Actual Pixels";
         ico_limit: "export.icoLimit" = "ICO is limited to 256 × 256 pixels";
         scale_range: "export.scaleRange" = "Scale must be within 1–7500 percent";
         /// Shown under the size while the size was rounded to whole pixels or held to the limits.
@@ -84,6 +86,14 @@ craft_ui::words! {
         dimensions: template "export.dimensions" = "{width} × {height} px";
         /// `{format}`: the format's name, `{estimate}`: the size estimate or its placeholder.
         preview_line: template "export.previewLine" = "{format}  {estimate}";
+        /// The title of the list of assets (artboards) the export can write one by one.
+        assets: "export.assets" = "Assets";
+        /// The tick box over every asset of the list.
+        select_all: "export.selectAll" = "Select All";
+        /// Shown under the list while no asset is ticked; Export waits for one.
+        no_assets: "export.noAssets" = "Select at least one asset to export";
+        /// Shown while several assets are ticked and the build can't write a folder.
+        folder_needed_assets: "export.folderNeededAssets" = "Exporting several assets at once needs a folder, which this build can't write to; select one asset at a time";
     }
 }
 
@@ -156,7 +166,8 @@ impl ExportFormat {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum ExportSize {
-    /// Percent of the document, 1 to 7500 ([`EXPORT_MAX_SCALE`]), decimals allowed.
+    /// Percent of the document, 1 to 7500 ([`EXPORT_MAX_SCALE`]), decimals allowed. With an asset list
+    /// ([`ExportOptions::asset_output_size`]) the same percent applies to each asset's own size.
     Scale(f64),
     /// Pixel width and height (any size the aspect lock allows).
     #[non_exhaustive]
@@ -338,6 +349,47 @@ impl ScaleRow {
     }
 }
 
+/// One part of the document Export As can write as a file of its own (an artboard): the app's id for it, the name the
+/// list shows, its own size in pixels and whether it is ticked for export.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ExportAsset {
+    /// The app's id of the asset; the answer names each written asset by it. Ids are unique within one list.
+    pub id: String,
+    /// The name the list shows and names the asset's tick box by, as the app passes it.
+    pub name: String,
+    /// The asset's own size in pixels.
+    pub size: PixelSize,
+    /// Ticked: the export writes the asset.
+    pub export: bool,
+}
+
+impl ExportAsset {
+    /// The asset `id` named `name`, of size `size`, ticked.
+    pub fn new(id: impl Into<String>, name: impl Into<String>, size: PixelSize) -> Self {
+        ExportAsset { id: id.into(), name: name.into(), size, export: true }
+    }
+
+    /// The same asset ticked (`true`) or not.
+    #[must_use]
+    pub fn export(mut self, on: bool) -> Self {
+        self.export = on;
+        self
+    }
+}
+
+/// One asset an export writes: its id, its output size and its files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ExportAssetOutput {
+    /// The [`ExportAsset::id`] of the asset.
+    pub id: String,
+    /// The asset's output size in pixels ([`ExportOptions::asset_output_size`]).
+    pub size: PixelSize,
+    /// The asset's files, one per Scale All row ([`ExportOptions::asset_outputs`]).
+    pub outputs: Vec<ExportOutput>,
+}
+
 /// One file an export writes: its size and the suffix its name takes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -465,7 +517,42 @@ impl ExportOptions {
     /// The files an export of a document of size `source` writes: one per Scale All row, each side the output size's
     /// times the row's multiple, rounded, in 1 to the largest document side.
     pub fn outputs(&self, source: PixelSize) -> Vec<ExportOutput> {
-        let size = self.output_size(source);
+        self.outputs_at(self.output_size(source))
+    }
+
+    /// The output size of an asset of size `asset` exported with the settings made for a source of size `source`. Scale
+    /// applies to the asset as it does to the source; where it takes a side of the asset over the pixel limit (the
+    /// scale was held to the source's limit, not the asset's), that side is held to the limit. A size in pixels applies as the scale it is of the source, on each
+    /// side (the width's of the source width, the height's of the source height), so every asset keeps its own
+    /// proportions where the source keeps its own. Each side is rounded and held to 1 to the largest document side.
+    pub fn asset_output_size(&self, source: PixelSize, asset: PixelSize) -> PixelSize {
+        match self.size {
+            ExportSize::Scale(scale) => match resize_from_scale_up_to(asset, scale, EXPORT_MAX_SCALE) {
+                Ok(size) => size,
+                // The scale fits the source, not this asset: each side is held to the pixel limit, as a pixel size is.
+                Err(SizeError::Pixels) => {
+                    let side = |own: u32| (f64::from(own.max(1)) * scale / 100.0).round().clamp(MIN_SIDE, MAX_DOCUMENT_SIDE) as u32;
+                    PixelSize::new(side(asset.width), side(asset.height))
+                }
+                Err(_) => asset,
+            },
+            ExportSize::Pixels { width, height } => {
+                let side = |own: u32, made: u32, of: u32| {
+                    (f64::from(own) * f64::from(made) / f64::from(of.max(1))).round().clamp(MIN_SIDE, MAX_DOCUMENT_SIDE) as u32
+                };
+                PixelSize::new(side(asset.width, width, source.width), side(asset.height, height, source.height))
+            }
+        }
+    }
+
+    /// The files an export of an asset of size `asset` writes with the settings made for a source of size `source`: as
+    /// [`outputs`](Self::outputs), from the asset's [`asset_output_size`](Self::asset_output_size).
+    pub fn asset_outputs(&self, source: PixelSize, asset: PixelSize) -> Vec<ExportOutput> {
+        self.outputs_at(self.asset_output_size(source, asset))
+    }
+
+    /// One file per Scale All row of an export at `size`.
+    fn outputs_at(&self, size: PixelSize) -> Vec<ExportOutput> {
         let side = |n: u32, factor: f64| (f64::from(n) * factor).round().clamp(1.0, MAX_DOCUMENT_SIDE) as u32;
         self.scale_rows()
             .into_iter()
@@ -522,12 +609,22 @@ pub struct ExportPreview {
     pub state: super::PreviewState,
     /// The file size estimate for these settings; `None` until the app has one.
     pub estimate: Option<SizeEstimate>,
+    /// Whether the host rendered the full output into the texture at one texel per output pixel.
+    output_pixels: bool,
 }
 
 impl ExportPreview {
     /// The answer for `revision`.
     pub fn new(revision: u64, state: super::PreviewState) -> Self {
-        ExportPreview { revision, state, estimate: None }
+        ExportPreview { revision, state, estimate: None, output_pixels: false }
+    }
+
+    /// Marks a ready texture whose texels are the full export's pixels at the output dimensions.
+    /// This enables the Actual Pixels view. An overview or a reduced proxy should use the default.
+    #[must_use]
+    pub fn output_pixels(mut self) -> Self {
+        self.output_pixels = true;
+        self
     }
 
     /// The same answer with the size estimate of the settings.
@@ -546,11 +643,18 @@ pub struct ExportAsResult {
     pub options: ExportOptions,
     /// The file the user chose to write; the folder when the export writes more than one file.
     pub path: PathBuf,
-    /// The output size in pixels.
+    /// The output size in pixels of the document. With ticked `assets` it describes the document, not a file to write:
+    /// each asset has its own `size`.
     pub size: PixelSize,
     /// The files to write ([`ExportOptions::outputs`]). With more than one, `path` is the folder the user chose and
-    /// the app names each file `<name><suffix>.<extension>`.
+    /// the app names each file `<name><suffix>.<extension>`. With ticked `assets` these are the document's files, not
+    /// to be written: write each asset's own `outputs`.
     pub outputs: Vec<ExportOutput>,
+    /// The ticked assets of a dialog with an asset list ([`ExportAsDialog::assets`]), in the list's order, each with its
+    /// own output size and files; empty without a list. With more than one file in all (more than one asset, or
+    /// more than one file for an asset), `path` is the folder the user chose; the dialog asks for one only where the
+    /// app can write one (`folder_export`).
+    pub assets: Vec<ExportAssetOutput>,
     remember: Option<(SaveKey, ExportOptions)>,
 }
 

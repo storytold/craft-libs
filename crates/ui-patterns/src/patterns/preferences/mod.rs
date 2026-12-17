@@ -11,7 +11,7 @@
 //! - [`PathSetting`]: a path setting for a custom row or page, typed or picked through the host's file service.
 //! - [`SettingsDocument`]: a [`PreferencesModel`] built from the app's settings struct, one row per setting by type,
 //!   labels from the key, with [`SettingRule`]s and the [`StandardPage`]s.
-//! - [`matches`](fn@matches), [`list_pages`], [`row_shown`], [`shown_position`]: the search rule on the shared matcher,
+//! - [`matches`](fn@matches), [`list_pages`], [`row_shown`], [`shown_position`], [`suggestions`]: the search rule on the shared matcher,
 //!   public so hosts and tests share it.
 
 mod words;
@@ -25,7 +25,7 @@ pub use document::{CustomSettings, PageInfo, RuleKind, SettingRule, SettingsDocu
 pub use model::{
     Closed, GroupSpec, PageArrangement, PageSpec, PrefValue, PreferencesDraft, PreferencesModel, PreferencesOutput, RowKind, RowSpec, UnitChoice,
 };
-pub use search::{Listed, list_pages, matches, row_matches, row_shown, shown_position};
+pub use search::{Listed, SUGGESTIONS_MOST, Suggestion, list_pages, matches, row_matches, row_shown, shown_position, suggestions};
 pub use words::{PreferencesWords, SettingsDocumentWords};
 
 // The page, the window around it and their rows.

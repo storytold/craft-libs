@@ -164,6 +164,9 @@ pub struct PresetRow<K> {
     pub tag: Option<String>,
     /// The row's script name: the browser writes it as the list row's automation key; a row without one has no key.
     pub automation_key: Option<Arc<str>>,
+    /// Grid view: a glyph in the thumbnail's reading-end top corner, with its name (its tooltip, also read by a screen
+    /// reader); the list ignores it.
+    pub badge: Option<(IconId, String)>,
 }
 
 /// What the row menu of a browser or picker shows.
@@ -201,6 +204,7 @@ impl<K> PresetRow<K> {
             mark: None,
             tag: None,
             automation_key: None,
+            badge: None,
         }
     }
 
@@ -289,6 +293,38 @@ impl<K> PresetRow<K> {
     pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
         self.automation_key = Some(key.into());
         self
+    }
+
+    /// Sets the grid view's corner glyph `icon`, named `name` ([`badge`](Self::badge)).
+    #[must_use]
+    pub fn badge(mut self, icon: IconId, name: impl Into<String>) -> Self {
+        self.badge = Some((icon, name.into()));
+        self
+    }
+
+    /// This row under another `key`, with everything else kept: a host that shows the same preset more than once (a
+    /// recent row's entries) keys each place on its own.
+    pub fn with_key<J>(self, key: J) -> PresetRow<J> {
+        PresetRow {
+            key,
+            label: self.label,
+            depth: self.depth,
+            kind: self.kind,
+            count: self.count,
+            caption: self.caption,
+            icon: self.icon,
+            preview: self.preview,
+            dimmed: self.dimmed,
+            tooltip: self.tooltip,
+            accessible_name: self.accessible_name,
+            trailing: self.trailing,
+            search_name: self.search_name,
+            keywords: self.keywords,
+            mark: self.mark,
+            tag: self.tag,
+            automation_key: self.automation_key,
+            badge: self.badge,
+        }
     }
 
     /// Whether the row is a group or folder.
