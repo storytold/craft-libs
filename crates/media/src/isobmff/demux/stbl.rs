@@ -227,37 +227,44 @@ pub(super) fn parse_stbl(stbl: &[u8], t: &mut Track, is_qt: bool, file_len: u64,
             if spc == 0 {
                 continue;
             }
-            // A chunk past PCM_MAX_SAMPLE_BYTES becomes several samples, and so does one the file
-            // ends inside: its whole units in the file, then the rest. One of empty units stays whole.
+            // A chunk past PCM_MAX_SAMPLE_BYTES becomes several pieces. A piece the file ends inside
+            // is two samples: its whole units in the file, then the rest. One of empty units stays whole.
             let mut left = spc as u64;
             let mut pos = off;
             while left > 0 {
-                if samples.len() >= budget.samples {
-                    return Err(Error::TooLarge("sample count"));
-                }
                 let split = frame_bytes(left) > PCM_MAX_SAMPLE_BYTES;
-                let frames = if split { piece_frames } else { left };
-                let in_file = file_len.saturating_sub(pos).checked_div(unit_bytes).unwrap_or(0).saturating_mul(unit);
-                let frames = if in_file == 0 { frames } else { frames.min(in_file) };
-                let dur = stts_c.take(frames);
-                let size = frame_bytes(frames);
+                let piece = if split { piece_frames } else { left };
                 if split {
                     // Each piece is at least half of PCM_MAX_SAMPLE_BYTES, so the file's size
-                    // bounds how many a hostile chunk size can make.
+                    // bounds how many a hostile chunk size can make. The pieces, and so what they
+                    // take of the budget, do not depend on where a cut falls.
+                    let size = frame_bytes(piece);
                     budget.implied_bytes = budget.implied_bytes.checked_sub(size).ok_or(Error::TooLarge("PCM chunk size"))?;
                 }
-                samples.push(Sample {
-                    offset: pos,
-                    size: size.min(u32::MAX as u64) as u32,
-                    dts,
-                    pts: dts,
-                    duration: dur.min(u32::MAX as u64) as u32,
-                    is_sync: true,
-                    description_index: stsc[stsc_i].2,
-                });
-                dts = dts.saturating_add(dur.min(i64::MAX as u64) as i64);
-                pos = pos.saturating_add(size);
-                left -= frames;
+                let in_file = file_len.saturating_sub(pos).checked_div(unit_bytes).unwrap_or(0).saturating_mul(unit);
+                let held = if in_file == 0 { piece } else { piece.min(in_file) };
+                for frames in [held, piece - held] {
+                    if frames == 0 {
+                        continue;
+                    }
+                    if samples.len() >= budget.samples {
+                        return Err(Error::TooLarge("sample count"));
+                    }
+                    let dur = stts_c.take(frames);
+                    let size = frame_bytes(frames);
+                    samples.push(Sample {
+                        offset: pos,
+                        size: size.min(u32::MAX as u64) as u32,
+                        dts,
+                        pts: dts,
+                        duration: dur.min(u32::MAX as u64) as u32,
+                        is_sync: true,
+                        description_index: stsc[stsc_i].2,
+                    });
+                    dts = dts.saturating_add(dur.min(i64::MAX as u64) as i64);
+                    pos = pos.saturating_add(size);
+                }
+                left -= piece;
             }
             sidx += spc;
             if sidx >= sample_count {

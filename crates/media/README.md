@@ -335,8 +335,9 @@ end of the track, and flushes the decoder there, plays a cut file to its last wh
 by time (`sample_at_pts`, `sample_at_presentation_time`) go by these samples too, so a time after the
 cut gives the last picture the file holds. A sample past the end of the file with a later one inside it
 is damage, not a cut: it stays among them and fails to read. Uncompressed audio reads as one sample per
-chunk, and a chunk the file ends inside as two: its whole frames in the file, which are held, and the
-rest. An app that opens only a file's headers (`ftyp` and `moov`) gets an empty `held_samples()`, and
+chunk (or per 16 MiB piece of a larger chunk), and a chunk or piece the file ends inside as two: its whole
+frames in the file, which are held, and the rest. A larger chunk is cut into the same pieces wherever the
+file ends, so a cut takes no more of the file's sample allowance from the other tracks. An app that opens only a file's headers (`ftyp` and `moov`) gets an empty `held_samples()`, and
 `samples`, durations and lookups as the headers declare them.
 
 ### Muxing

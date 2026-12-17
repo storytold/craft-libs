@@ -433,6 +433,8 @@ even when the embedding binary disables defaults.
   and files of which only the headers were opened, read as before.
 - A chunk of uncompressed audio that the file ends inside, read as one sample before, is now two: its whole frames in
   the file, then the rest. ffmpeg writes the sound of an audio-only PCM MOV as one chunk, so a cut one held no sample.
+  In a chunk over 16 MiB, read as pieces of at most 16 MiB, the piece the file ends inside is the one made two, so the
+  pieces, and what they take of the file's sample allowance from other tracks, are as in the whole file.
 
 ### craft-media: the sample description an MP4 track decodes
 

@@ -180,6 +180,53 @@ fn a_cut_inside_one_of_several_pcm_chunks_keeps_every_frame_listed_at_its_time()
 }
 
 #[test]
+fn a_cut_inside_a_chunk_of_pcm_too_large_for_one_sample_leaves_the_other_tracks_what_the_whole_chunk_does() {
+    // Stereo 16-bit sound in one chunk 20 MiB into a 30 MiB file, which lists the 30 MiB of it the
+    // file could hold: a 16 MiB piece and the rest. The file ends inside the first piece. The
+    // pieces of a chunk that large take from what the file's length allows for samples no table
+    // backs; what is left must not depend on where the cut falls, or the 8 samples of 1 MiB of
+    // the next track no longer fit.
+    let pcm = PcmConfig { bits: 16, float: false, signed: true, big_endian: false, channels: 2, sample_rate: 48_000.0 };
+    let mut w = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mov)).unwrap();
+    let a = w.add_track(TrackConfig::new(SampleEntry::pcm(pcm), 48_000)).unwrap();
+    let b = w.add_track(TrackConfig::new(SampleEntry::aac(vec![0x11, 0x90], 2, 48_000), 48_000)).unwrap();
+    w.write_sample(a, WriteSample { data: &[1; 240], duration: 60, composition_offset: 0, is_sync: true }).unwrap();
+    for _ in 0..8 {
+        w.write_sample(b, WriteSample { data: &[2; 7], duration: 1024, composition_offset: 0, is_sync: true }).unwrap();
+    }
+    let mut file = w.finish_faststart().unwrap().into_inner();
+    let (piece, padding, len) = (16usize << 20, 20usize << 20, 30usize << 20);
+    let all = |file: &[u8], kind: &[u8; 4]| (0..file.len() - 4).filter(|&i| &file[i..i + 4] == kind).collect::<Vec<_>>();
+    let set_u32 = |file: &mut [u8], at: usize, v: u32| file[at..at + 4].copy_from_slice(&v.to_be_bytes());
+    // track a: one chunk of more frames than the file holds; track b: samples of 1 MiB
+    let frames = (32u32 << 20) / 4;
+    let (stts, stsz, stsc) = (all(&file, b"stts")[0], all(&file, b"stsz"), all(&file, b"stsc")[0]);
+    set_u32(&mut file, stts + 12, frames);
+    set_u32(&mut file, stsz[0] + 12, frames);
+    set_u32(&mut file, stsc + 16, frames);
+    set_u32(&mut file, stsz[1] + 8, 1 << 20);
+    // the chunks move `padding` bytes on, and the media data runs to the end of the file
+    for stco in all(&file, b"stco") {
+        let n = u32::from_be_bytes(file[stco + 8..stco + 12].try_into().unwrap()) as usize;
+        for chunk in 0..n {
+            add_u32(&mut file, stco + 12 + 4 * chunk, padding as u32);
+        }
+    }
+    let mdat = all(&file, b"mdat")[0] - 4;
+    file.splice(mdat + 8..mdat + 8, std::iter::repeat_n(0, padding));
+    file.resize(len, 1);
+    set_u32(&mut file, mdat, (len - mdat) as u32);
+    let f = open(file.as_slice()).unwrap();
+    assert_eq!(f.tracks[b].samples.len(), 8, "the next track keeps every sample it lists");
+    let t = &f.tracks[a];
+    let start = mdat + 8 + padding;
+    // the whole frames in the file
+    assert_eq!(t.held_samples().iter().map(|s| u64::from(s.size)).sum::<u64>(), ((len - start) / 4 * 4) as u64);
+    assert!(t.samples.iter().all(|s| s.size as usize <= piece), "{:?}", t.samples.iter().map(|s| s.size).collect::<Vec<_>>());
+    assert!(t.samples.windows(2).all(|w| w[1].offset == w[0].offset + u64::from(w[0].size)));
+}
+
+#[test]
 fn a_chunk_of_pcm_frames_of_no_bytes_stays_one_sample_wherever_the_file_ends() {
     // 8-bit mono sound whose `pcmC` says 0 bits: no frame of it can lie past a cut.
     let pcm = PcmConfig { bits: 8, float: false, signed: true, big_endian: false, channels: 1, sample_rate: 48_000.0 };
