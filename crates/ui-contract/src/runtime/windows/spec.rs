@@ -14,7 +14,7 @@ pub enum WindowLevel {
     #[default]
     Normal,
     /// A palette: above the app's other windows while the app is active, an ordinary window while an app-modal layer
-    /// in another window blocks it, and an ordinary window (behind other apps' windows on Windows) once none of the
+    /// in another window blocks it, and behind other apps' windows (an ordinary window on macOS) once none of the
     /// app's windows has focus, so it stays shown without covering other apps or the modal. Hidden while the main
     /// window is minimized, except on macOS, where the app stays active and its palettes stay. A palette other than a
     /// document window also hides while the main window shows an app-modal layer, or a popup over the palette's window;
@@ -50,15 +50,16 @@ pub(super) struct Standing {
 impl WindowLevel {
     /// How `viewport`'s window at this level stands while the app is in `app`, on `os`. An inactive app's palette goes
     /// behind other apps' windows: on Windows `Normal` puts a window in front of every window that is not topmost, the
-    /// activated app's included, so the palette goes to the bottom. A palette blocked by a modal stands as an ordinary
-    /// window, so the modal's window can be raised above it.
+    /// activated app's included, and an X11 window manager that keeps a window's place in the stack when it leaves the
+    /// topmost layer leaves it in front of the activated app, so the palette goes to the bottom on both. A palette
+    /// blocked by a modal stands as an ordinary window, so the modal's window can be raised above it.
     pub(super) fn standing(self, viewport: ViewportId, app: AppState, os: Os) -> Standing {
         let palette = self == WindowLevel::Palette;
         let lowered = palette && !app.away && app.modal.is_some_and(|modal| modal != viewport);
         let level = match self {
             WindowLevel::Normal => egui::WindowLevel::Normal,
             WindowLevel::AlwaysOnTop => egui::WindowLevel::AlwaysOnTop,
-            WindowLevel::Palette if app.away && os == Os::Windows => egui::WindowLevel::AlwaysOnBottom,
+            WindowLevel::Palette if app.away && os != Os::Mac => egui::WindowLevel::AlwaysOnBottom,
             WindowLevel::Palette if app.away || lowered => egui::WindowLevel::Normal,
             WindowLevel::Palette => egui::WindowLevel::AlwaysOnTop,
         };

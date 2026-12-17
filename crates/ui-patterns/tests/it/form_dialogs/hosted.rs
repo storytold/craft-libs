@@ -13,6 +13,7 @@ use craft_ui::patterns::form_dialogs::{
 use craft_ui::runtime::env::UnitKind;
 use craft_ui::runtime::focus::Initial;
 use craft_ui::runtime::measure;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Vec2};
 use serde_json::{Value, json};
@@ -469,6 +470,7 @@ fn export_as_writes_one_file_per_scale_all_row_and_only_from_its_button() {
     assert_eq!(ExportOptions::default().profile, ExportProfile::Srgb, "Convert to sRGB is on by default");
     let host = Rc::new(RefCell::new(DialogHost::new()));
     let mut fixture = fixture(&host);
+    fixture.window(Vec2::new(1400.0, 1400.0));
     host.borrow_mut().open(HostedExportAs::new("Poster", PICTURE, ExportOptions::default()));
     fixture.idle(10);
     let options = |host: &Rc<RefCell<DialogHost>>| host.borrow().get::<HostedExportAs>().map(|dialog| dialog.options().clone()).expect("open");
@@ -493,7 +495,11 @@ fn export_as_writes_one_file_per_scale_all_row_and_only_from_its_button() {
         [ScaleRow::default(), ScaleRow::new(ScaleSize::X0_5, "@0.5x"), ScaleRow::new(ScaleSize::X0_75, "@0.75x")],
         "+ adds the next sizes"
     );
-    let third = fixture.by_label("Remove size 3").expect("the third row's trash button");
+    let third = fixture.by_label("Remove size 3").expect("the third row's remove button");
+    fixture.access(AccessActionKind::ScrollIntoView, &third).settle();
+    let third = fixture.by_label("Remove size 3").expect("the third row's remove button after scrolling");
+    let visible_third = fixture.platform_tree().bounds_of(third.node).expect("the third row is in the platform tree");
+    assert!(visible_third.width() > 0.0 && visible_third.height() > 0.0, "the third row is visible in the explicit test window: {visible_third:?}");
     fixture.click(&third).idle(4);
     assert_eq!(options(&host).scale_all.len(), 2);
 

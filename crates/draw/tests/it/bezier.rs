@@ -4,8 +4,8 @@ use craft_behavior::geometry::{SnapKind, SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{ParamCurve as _, Point, Size, Vec2};
 use craft_behavior::{CanvasView, EditEvent, PartKey};
 use craft_draw::ui::{
-    AnchorDelete, AnchorTool, AnchorsShown, BezierHit, BezierOverlay, BezierTool, EditPath, EditSubpath, HandleSide, HandlesShown, Knot, KnotRef,
-    PathEdit, PathMode, PathSelection, PathTool, PenMode, SegmentMark,
+    AnchorDelete, AnchorTool, AnchorsShown, BezierHit, BezierOverlay, BezierTool, EditPath, EditSubpath, HandleSide, HandleStyle, HandlesShown, Knot,
+    KnotRef, PathEdit, PathMode, PathOptionsSettings, PathSelection, PathTool, PenMode, SegmentMark,
 };
 use craft_keymap::Mods;
 use craft_ui::canvas::{Canvas, Guide, Momentary, NavigationOptions, Snap, ToolHost, tool_pass};
@@ -232,6 +232,8 @@ struct State {
     handles: HandlesShown,
     anchors: AnchorsShown,
     segment_mark: SegmentMark,
+    /// The Path Options the overlay draws with.
+    options: PathOptionsSettings,
     body_drag: bool,
     pressed_empty: bool,
     constrain: bool,
@@ -324,6 +326,7 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
         handles: HandlesShown::Selected,
         anchors: AnchorsShown::All,
         segment_mark: SegmentMark::HandlesOnly,
+        options: PathOptionsSettings::default(),
         body_drag: false,
         pressed_empty: false,
         constrain: false,
@@ -406,6 +409,7 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
                 .handles(st.handles)
                 .anchors(st.anchors)
                 .segment_mark(st.segment_mark)
+                .path_options(&st.options)
                 .body_drag(st.body_drag)
                 .constrain_path_dragging(st.constrain);
             let output = match st.anchor_reach_px {
@@ -888,6 +892,21 @@ fn the_feathered_edge_of_another_paths_handle_end_just_off_the_overlay_draws() {
         assert_eq!(marks(-19.5, 1.0, 1.0, revision), 0, "{revision:?}: the ordinary scale cannot reach");
         assert_eq!(marks(-19.5, 1.0, 0.25, revision), 1, "{revision:?}: shrinking the layer increases feather reach in its points");
     }
+}
+
+// The Path Options' handle style shows: a solid handle end fills in the path's colour with no outline and a hollow one
+// as an unselected anchor with one, so the two look different.
+#[trial]
+fn solid_and_hollow_handle_ends_look_different() {
+    let painted_as = |style: HandleStyle| {
+        let mut h = two_paths();
+        h.update(|st| {
+            st.options.handles = style;
+            st.selection = sel(1, &[(0, 2)]);
+        });
+        format!("{:?}", h.fixture.frame_shapes())
+    };
+    assert_ne!(painted_as(HandleStyle::Solid), painted_as(HandleStyle::Hollow));
 }
 
 // One anchor selected over all paths shows its handles; one in each path is two, so none.

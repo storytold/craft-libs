@@ -8,7 +8,7 @@ use craft_behavior::one_press::split_after_first_press;
 use craft_behavior::{Buttons, PointerButton, PointerEvent, PointerKind, PointerSample, WheelPhase, WheelSource, WheelUnit};
 use craft_host::target::Os;
 use craft_keymap::{KeyInput, Mods};
-use egui::{Context, Event, Id, ImeEvent, Key, MouseWheelSource, MouseWheelUnit, Pos2, TouchPhase, Vec2, ViewportId};
+use egui::{Context, Event, Id, ImeEvent, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, TouchPhase, Vec2, ViewportId};
 use std::sync::Arc;
 
 pub use egui::RawInput;
@@ -21,12 +21,23 @@ pub use egui::RawInput;
 pub(crate) struct Arrived {
     pub(crate) event: Event,
     pub(crate) at: Option<f64>,
+    /// A physical pointer event, retained through the held-event and key stages.
+    physical_pointer: bool,
+    /// Certified queued-step ownership; absent on independent or legacy bare-copy records.
+    injected_step: Option<super::injected::StepId>,
     pub(crate) reported: Option<Arc<crate::runtime::access::text::Report>>,
 }
 
 impl Arrived {
     /// Takes the events out of `input`: they arrived in the running frame.
-    pub(crate) fn take(ctx: &Context, input: &mut RawInput) -> Vec<Arrived> {
+    pub(crate) fn take(
+        ctx: &Context,
+        input: &mut RawInput,
+        physical_pointers: &[bool],
+        appended: Option<super::injected::AppendedStep>,
+    ) -> Vec<Arrived> {
+        let mut physical_pointers = physical_pointers.iter();
+        let mut ordinal = 0usize;
         input
             .events
             .drain(..)
@@ -44,15 +55,40 @@ impl Arrived {
                     }
                     _ => None,
                 };
-                Arrived { event, at: None, reported }
+                let physical_pointer =
+                    matches!(event, Event::PointerMoved(_) | Event::PointerButton { .. }) && physical_pointers.next().copied().unwrap_or(false);
+                let injected_step = if super::injected::owned_record(&event) {
+                    let owner = appended.as_ref().and_then(|step| step.at(ordinal));
+                    ordinal = ordinal.saturating_add(1);
+                    owner
+                } else {
+                    None
+                };
+                Arrived { event, at: None, reported, physical_pointer, injected_step }
             })
             .collect()
     }
 
+    /// The original pointer record was injected; equality with a physical event is irrelevant.
+    fn injected_pointer(&self) -> bool {
+        matches!(self.event, Event::PointerMoved(_) | Event::PointerButton { .. }) && !self.physical_pointer
+    }
+
     /// Makes `events` egui's input events.
-    pub(crate) fn into_input(events: Vec<Arrived>, input: &mut RawInput) {
+    pub(crate) fn into_input(ctx: &Context, events: Vec<Arrived>, input: &mut RawInput) {
+        let injected_pointed = events.iter().any(Arrived::injected_pointer);
+        PerViewport::<RawState>::with(ctx, input.viewport_id, |state| {
+            state.physical_pointed = events.iter().any(|arrived| arrived.physical_pointer);
+            state.injected_pointed = injected_pointed;
+        });
+        super::injected::pointer_delivered(ctx, input.viewport_id, injected_pointed);
         input.events = events.into_iter().map(|arrived| arrived.event).collect();
     }
+}
+
+/// Native caption replay reaches egui after the other input events.
+pub(crate) fn note_physical_pointer(ctx: &Context, viewport: ViewportId) {
+    PerViewport::<RawState>::with(ctx, viewport, |state| state.physical_pointed = true);
 }
 
 /// The events that wait for the next frame, for one viewport: the one-press rule's and those the key stage cuts at a
@@ -93,6 +129,21 @@ impl HeldInput {
     /// The held events the frame `frame`'s input gets: none once that frame took them.
     pub(crate) fn delivered_in(&self, frame: u64) -> Vec<Event> {
         if self.frame == Some(frame) { Vec::new() } else { self.events.iter().map(|arrived| arrived.event.clone()).collect() }
+    }
+
+    /// Pending ownership survives later passes of the same frame, even though only its first
+    /// pass may take the records. Settlement must not discard their flight on a discard rerun.
+    pub(crate) fn has_injected_pointer(&self) -> bool {
+        self.events.iter().any(Arrived::injected_pointer)
+    }
+
+    /// Discards all certified records of this step, including its modifier announcement.
+    /// Legacy bare-event replay retains its earlier pointer-only policy: it has no step identity.
+    pub(crate) fn discard_injected_step(&mut self, step: super::injected::StepId) {
+        self.events.retain(|arrived| match arrived.injected_step {
+            Some(owner) => owner != step,
+            None => !arrived.injected_pointer(),
+        });
     }
 
     /// Drops the held text-editing AccessKit requests without a report (a masked field's) whose target node `is_owner`
@@ -250,7 +301,7 @@ pub(crate) fn stop_dragging(ctx: &Context) {
 /// One key event as the key stage reads it.
 pub(crate) enum KeyEvent {
     /// A key press, repeats included: the key as typed and everything the layout matcher reads.
-    Press { key: craft_keymap::Key, input: KeyInput, repeat: bool },
+    Press { key: craft_keymap::Key, input: KeyInput, repeat: bool, keypad_enter: bool },
     /// A key release.
     Release { input: KeyInput },
     /// Typed text.
@@ -303,8 +354,14 @@ pub(crate) fn key_event(event: &Event, os: Os, latin: &[(egui::Key, char)], held
     match event {
         Event::Key { physical_key: Some(egui::Key::AltRight), pressed, .. } => KeyEvent::RightAlt(*pressed),
         Event::WindowFocused(false) => KeyEvent::RightAlt(false),
-        Event::Key { pressed: true, repeat, .. } => match read(event) {
-            Some(input) => input.typed.map_or(KeyEvent::Other, |key| KeyEvent::Press { key, input, repeat: *repeat }),
+        Event::Key { key: logical, physical_key, pressed: true, repeat, .. } => match read(event) {
+            Some(input) => input.typed.map_or(KeyEvent::Other, |key| KeyEvent::Press {
+                key,
+                input,
+                repeat: *repeat,
+                // Backends that alias both positions to Enter do not distinguish the keypad.
+                keypad_enter: *logical == egui::Key::Enter && physical_key.is_some_and(|p| p.name() == "NumpadEnter"),
+            }),
             None => KeyEvent::Other,
         },
         Event::Key { pressed: false, .. } => read(event).map_or(KeyEvent::Other, |input| KeyEvent::Release { input }),
@@ -450,6 +507,7 @@ pub(crate) struct PointerRead {
     /// The pass's time in seconds.
     pub time: f64,
     pub kind: PointerKind,
+    pub verified_kind: Option<PointerKind>,
     pub sample: Option<PointerSample>,
     /// The window lost focus in this pass.
     pub focus_lost: bool,
@@ -494,31 +552,56 @@ pub(crate) fn button_of(button: egui::PointerButton) -> PointerButton {
     }
 }
 
+/// The verified origin of the pass, independently of the legacy fallback pointer kind.
+/// Touch-channel contacts can be pens too (`TouchForce`), so that channel supplies no verified device kind.
+/// Preserve the host's explicit evidence; injected input still cannot inherit it.
+fn verified_pointer_kind(tablet: Option<&PenPass>, injected_step: bool, injected_pen: Option<PointerSample>) -> Option<PointerKind> {
+    match tablet {
+        _ if injected_step => injected_pen.map(|_| PointerKind::Pen),
+        Some(tablet) => tablet.verified_kind,
+        None => None,
+    }
+}
+
 /// Converts the running pass's pointer input. The pen's readings since the last drain pair with the pass's pointer
-/// moves (`PenPass::paired`); a touch's force pairs with its moves instead. A pen tip pressed with the barrel button
+/// moves (`PenPass::paired`); a touch's force pairs with its moves instead, unless the pen pressed the tablet in the
+/// pass: then the touch is the pen's own contact and its moves take the pen's readings. A pen tip pressed with the barrel button
 /// held is the secondary button until it lifts. A touch event without a force keeps its contact's last force
 /// ([`TouchForce`]), and a hovering pen's touch event leaves the pass's force as its contacts left it.
 ///
 /// Only a pass whose events carry pointer events drains the pen's queue: a pass without one (another window's, or a
 /// rerun pass, whose events egui hands only to the frame's first pass) leaves the readings for the pass with the moves.
 /// A pass whose injected step carries a pen reading (`injected::pen`) reads it in place of the tablet, which it leaves
-/// alone.
+/// alone. Legacy injected pointer steps keep their numeric tablet snapshot without consuming the physical readings
+/// or verified origin. A mixed pass without an injected pen sample consumes the batch when its physical
+/// pointer events are delivered, rather than leaving that contact for a later mouse move.
 pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
     let os = crate::runtime::windows::os_of(ctx);
     let synthesized = crate::runtime::windows::synthesized_releases(ctx);
+    let numeric_cleanup = !synthesized.is_empty() || crate::runtime::windows::caption_numeric_cleanup(ctx);
     let injected_pen = super::injected::pen(ctx);
     let pen = crate::runtime::pen::source(ctx).filter(|_| injected_pen.is_none());
     let pointed = ctx.input(|input| input.raw.events.iter().any(|event| matches!(event, Event::PointerMoved(_) | Event::PointerButton { .. })));
     let (zoom_modifier, line, zoom_speed) = ctx
         .options(|options| (options.input_options.zoom_modifier, options.input_options.line_scroll_speed, options.input_options.scroll_zoom_speed));
     let page = ctx.content_rect().height();
+    let viewport = super::pass::current_viewport(ctx);
+    let (physical_pointed, injected_pointed) = PerViewport::<RawState>::with(ctx, viewport, |state| (state.physical_pointed, state.injected_pointed));
+    // Buffered events retain their origin even after cancellation removes the flight.
+    let injected_input = injected_pointed;
     let tablet = match injected_pen {
         Some(sample) => Some(PenPass::injected(sample)),
-        None => pen.as_ref().map(|source| if pointed { PenPass::read(source) } else { PenPass::live(source) }),
+        None => pen.as_ref().map(|source| match (pointed, physical_pointed) {
+            (true, true) => PenPass::read(source),
+            // H4 repairs and synthetic caption cancellation retire their numeric contact,
+            // but leave an origin-only update for the next real move.
+            (true, false) if !injected_input && numeric_cleanup => PenPass::repair(source),
+            (true, false) => PenPass::peek(source),
+            (false, _) => PenPass::live(source),
+        }),
     };
     let keys_stirred = crate::runtime::keys::stirred(ctx);
     // Taken out for the pass: `ctx.input` holds the context while the events are read.
-    let viewport = super::pass::current_viewport(ctx);
     let mut touch_force = PerViewport::<TouchForce>::with(ctx, viewport, std::mem::take);
     let (read, barrel_press) = ctx.input(|input| {
         let mut events = Vec::new();
@@ -636,8 +719,14 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
             Some(tablet) if pen_active => (PointerKind::Pen, tablet.current),
             _ => (PointerKind::Mouse, None),
         };
+        // Mouse is the legacy fallback kind, including when a tablet hook is unavailable.
+        // Only an explicit platform fact establishes a mouse for device-specific behavior.
+        let verified_kind = verified_pointer_kind(tablet.as_ref(), injected_input, injected_pen);
         for (nr, &at) in moves.iter().enumerate() {
             let paired = match &tablet {
+                // A pen that reports as touch (Windows) gives every coalesced frame of a pass its newest force; the
+                // tablet's own readings in the pass are per frame, so they pair with the moves (photocraft#13590).
+                Some(tablet) if touched && tablet.pressed() => tablet.paired(nr, moves.len()),
                 _ if touched => touch_sample,
                 Some(tablet) if pen_active => tablet.paired(nr, moves.len()),
                 _ => None,
@@ -671,6 +760,7 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
             press_mods,
             time: input.time,
             kind,
+            verified_kind,
             sample,
             focus_lost,
             stirred: stirred || keys_stirred,
@@ -989,8 +1079,8 @@ pub(crate) fn wheel_read(ctx: &Context, line: f32, page: f32) -> Option<WheelRea
 /// scroll, and the Ctrl+wheel steps `fold_legacy_pinch` turned into pinch steps in the same input. A line event counts
 /// its lines, a point event its points over egui's line scroll speed and a page event its page's points over it. Zero
 /// when there were none; a delta that is not finite is left out. Also returns whether any event was finer than a
-/// whole line before summing, or was folded into a pinch.
-pub(crate) fn zoom_wheel_lines(ctx: &Context) -> (Vec2, bool) {
+/// whole line before summing, or was folded into a pinch, followed by whether raw scroll events were fine.
+pub(crate) fn zoom_wheel_lines(ctx: &Context) -> (Vec2, bool, bool) {
     let (zoom_modifier, line) = ctx.options(|options| (options.input_options.zoom_modifier, options.input_options.line_scroll_speed));
     let page = ctx.content_rect().height();
     let speed = crate::runtime::frame::root_input(ctx).wheel;
@@ -1000,12 +1090,18 @@ pub(crate) fn zoom_wheel_lines(ctx: &Context) -> (Vec2, bool) {
         (lines, !state.folded.is_empty())
     });
     ctx.input(|input| {
-        input.raw.events.iter().fold(folded, |(sum, fine), event| match event {
-            Event::MouseWheel { unit, delta, modifiers, .. } if modifiers.matches_any(zoom_modifier) => {
+        input.raw.events.iter().fold((folded.0, folded.1, false), |(sum, zoom_fine, scroll_fine), event| match event {
+            Event::MouseWheel { unit, delta, modifiers, .. } => {
                 let lines = wheel_lines(*unit, unscaled(*unit, *delta, modifiers, speed), line, page);
-                (sum + lines, fine || lines.x.fract() != 0.0 || lines.y.fract() != 0.0)
+                // Preserve each event's resolution before fractional raw scroll events can sum to a whole notch.
+                let fine = lines.x.fract() != 0.0 || lines.y.fract() != 0.0;
+                if modifiers.matches_any(zoom_modifier) {
+                    (sum + lines, zoom_fine || fine, scroll_fine)
+                } else {
+                    (sum, zoom_fine, scroll_fine || fine)
+                }
             }
-            _ => (sum, fine),
+            _ => (sum, zoom_fine, scroll_fine),
         })
     })
 }
@@ -1089,7 +1185,7 @@ pub(crate) fn moves_keys(event: &Event) -> bool {
 pub(crate) fn key_release(ctx: &Context, viewport: ViewportId, physical: Key, typed: Option<Key>) -> Arrived {
     let modifiers = ctx.input_for(viewport, |state| state.modifiers);
     let event = Event::Key { key: typed.unwrap_or(physical), physical_key: Some(physical), pressed: false, repeat: false, modifiers };
-    Arrived { event, at: None, reported: None }
+    Arrived { event, at: None, reported: None, physical_pointer: false, injected_step: None }
 }
 
 /// Follows the buttons and the pointer through `events`: `down` ends as the buttons held and `last` as the last
@@ -1252,6 +1348,10 @@ pub(crate) struct Folded {
 /// The raw-input state of one viewport that `prepare` keeps: the legacy pinch's run and the Control-click remap.
 #[derive(Default)]
 pub(crate) struct RawState {
+    /// Whether the delivered pointer events include physical input, even in an injected pass.
+    physical_pointed: bool,
+    /// Whether the delivered pointer events include injected input, even after its flight is cancelled.
+    injected_pointed: bool,
     /// The input time of the last Ctrl+wheel folded into a pinch step.
     last_pinch: Option<f64>,
     /// The wheel events the running pass's hook folded into pinch steps: [`wheel_read`] reports them as wheel turns
@@ -1368,6 +1468,25 @@ pub(crate) fn cancelled_click_position(ctx: &Context, viewport: ViewportId) -> O
 /// A plain Left or Right arrow press reached egui this pass, with no modifier held.
 pub(crate) fn plain_horizontal_arrow_pressed(ctx: &Context) -> bool {
     ctx.input(|input| input.modifiers.is_none() && (input.key_pressed(Key::ArrowLeft) || input.key_pressed(Key::ArrowRight)))
+}
+
+/// Rewrites this pass's plain Page Up and Page Down presses as Command+Up and Command+Down. egui's text widget moves
+/// the caret to the text's start or end for those chords on every platform (Ctrl+Home/End is not handled on macOS),
+/// so a Page keeps its place among the pass's other caret keys and the last Page in a pass wins. A Page whose own
+/// event carries a modifier is left for the app or framework: the frame's modifiers can disagree with the Page when
+/// the modifier's press or release is in the same pass.
+pub(crate) fn translate_plain_pages_to_text_bounds(ctx: &Context) {
+    ctx.input_mut(|input| {
+        for event in &mut input.events {
+            if let Event::Key { key, pressed: true, modifiers, .. } = event
+                && modifiers.is_none()
+                && matches!(*key, Key::PageUp | Key::PageDown)
+            {
+                *key = if *key == Key::PageUp { Key::ArrowUp } else { Key::ArrowDown };
+                *modifiers = Modifiers { command: true, ctrl: false, ..Modifiers::NONE };
+            }
+        }
+    });
 }
 
 /// An Up, Down, Page Up or Page Down press reached egui this pass.

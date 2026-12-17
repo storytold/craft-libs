@@ -33,6 +33,8 @@ pub(super) struct ShownRow {
     pub tooltip: Option<Label>,
     pub enabled: bool,
     pub pills: Option<bool>,
+    /// The row stands in its group's second column.
+    pub second_column: bool,
     pub kind: Kind,
 }
 
@@ -115,6 +117,7 @@ impl ShownRow {
             tooltip: row.tooltip.map(|tooltip| Label::from(tooltip.to_owned())),
             enabled: row.enabled,
             pills: row.pills,
+            second_column: row.second_column,
             kind,
         }
     }

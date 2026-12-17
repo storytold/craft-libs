@@ -304,3 +304,51 @@ fn locks_grey_out_and_send_nothing_where_the_document_takes_none() {
         assert!(edits.is_empty(), "{width} pt dock sends nothing on a disabled lock: {edits:?}");
     }
 }
+
+/// A group, or a layer with a lock on, keeps the panel's Tab order: Tab in Opacity does not jump to Fill
+/// (photocraft#19889).
+#[trial]
+fn tab_in_opacity_keeps_the_panels_order_for_a_group_or_a_locked_layer() {
+    for locked in [false, true] {
+        let modes = FakeLayers::sample().blend_modes(locked, "normal");
+        let mut properties = LayerProperties::new("normal");
+        properties.editable = true;
+        properties.group = !locked;
+        properties.locks.position = locked;
+        let mut fixture = Fixture::new(move |ui| {
+            ui.set_width(320.0);
+            let _ = BlendRows::new(Some(&properties), &modes).show(ui);
+        });
+        fixture.settle();
+        let opacity = fixture.by_label("Opacity").expect("the Opacity field shows");
+        fixture.click(&opacity).settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        let fill = fixture.by_label("Fill").expect("the Fill field shows").node;
+        assert!(fixture.tree().focused_key() != fill, "Tab in Opacity keeps the panel's order (locked: {locked})");
+    }
+}
+
+/// photocraft#19862: a letter typed into Opacity or Fill never reaches the text, as in the reference application; the
+/// digits around it still type, and typed arithmetic still reads.
+#[trial]
+fn a_typed_letter_never_reaches_opacity_or_fill() {
+    let set = |seen: &RefCell<Vec<LayerPropertyEdit>>, want: f64| {
+        seen.borrow().iter().any(|edit| {
+            matches!(edit, LayerPropertyEdit::Opacity(EditEvent::Set { after, .. }) | LayerPropertyEdit::Fill(EditEvent::Set { after, .. }) if *after == want)
+        })
+    };
+    for value in ["80", "65"] {
+        let (mut fixture, seen) = editable_rows();
+        let at = run(&fixture, value).expect("the value shows").center();
+        fixture.click_at(at).key(Key::A, Modifiers::COMMAND).type_text("q").settle();
+        assert!(fixture.texts().iter().all(|run| !run.text.contains('q')), "no q in the field over {value}");
+        assert!(run(&fixture, value).is_some(), "the selected {value} stays when the letter is refused");
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("4q2").key(Key::Enter, Modifiers::NONE).settle();
+        assert!(set(&seen, 42.0), "4q2 in {value} commits 42: {:?}", seen.borrow());
+
+        let (mut fixture, seen) = editable_rows();
+        let at = run(&fixture, value).expect("the value shows").center();
+        fixture.click_at(at).key(Key::A, Modifiers::COMMAND).type_text("100/4").key(Key::Enter, Modifiers::NONE).settle();
+        assert!(set(&seen, 25.0), "typed arithmetic in {value} still reads: {:?}", seen.borrow());
+    }
+}

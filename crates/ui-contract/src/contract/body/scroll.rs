@@ -367,6 +367,10 @@ impl<'b> BodyHooks<'b> {
 
     pub(super) fn scroll_geometry(&self, props: &ContainerProps, view: Rect, rtl: bool, tokens: &UiTokens) -> Vec<(Bar, ScrollSpan)> {
         let Some(scroll) = scroll_of(props) else { return Vec::new() };
+        // While the strips show, only their arrows are painted. An invisible track would compete for their hover.
+        if self.strips(scroll, view).is_some() {
+            return Vec::new();
+        }
         let thickness = scroll_bar_thickness(tokens);
         let (v_on, h_on) = (scroll.vertical_on(), scroll.horizontal_on());
         let (ex, ey) = self.last_extent;

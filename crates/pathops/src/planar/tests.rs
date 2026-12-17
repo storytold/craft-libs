@@ -572,6 +572,281 @@ fn circle(cx: f64, cy: f64, r: f64, key: u64) -> Shape {
 }
 
 #[test]
+fn gap_detection_closes_between_closed_curves() {
+    // Own synthetic fixture: three circles almost touch, leaving the pocket
+    // between them connected to the outside until their small gaps are bridged.
+    let side = 20.02;
+    let height = side * 3f64.sqrt() / 2.0;
+    let s = [circle(0.0, 0.0, 10.0, 11), circle(side, 0.0, 10.0, 12), circle(side / 2.0, height, 10.0, 13)];
+    let middle = Point::new(side / 2.0, height / 3.0);
+    assert!(shape_builder_with_gap(&s, false, 0.005).regions.iter().all(|f| !f.contains(middle)));
+    let arr = shape_builder_with_gap(&s, true, 0.05);
+    let pocket = arr.regions.iter().find(|f| f.contains(middle)).expect("the closed gaps bound the pocket");
+    assert!(pocket.sources.is_empty(), "a temporary bridge adds no filled source");
+    assert!(arr.edges.iter().all(|e| e.key < s.len() as u64), "bridges are not returned as artwork");
+    let merged = crate::FaceMerger::with_gap(&s, 0.05).merge(&[pocket]);
+    assert_ne!(merged.to_bezpath().winding(middle), 0);
+    let (paint, _, gaps) = live_paint_with_gaps(&s, 0.05);
+    assert!(!gaps.is_empty());
+    assert!(paint.iter().any(|f| f.contains(middle) && f.sources.is_empty()));
+}
+
+#[test]
+fn gap_detection_separates_rotated_circles_in_a_ring() {
+    // Own synthetic geometry: nominally tangent four-cubic circles. Rotating
+    // the small circle puts its anchor against the outer circle off-anchor.
+    let r = 14.173228346456693;
+    let mut s = vec![circle(0.0, 0.0, 6.0 * r, 0), circle(0.0, 0.0, 8.0 * r, 1)];
+    for i in 0..6 {
+        let mut small = circle(7.0 * r, 0.0, r, (i + 2) as u64);
+        small.path.transform(Affine::rotate(f64::from(i) * std::f64::consts::PI / 3.0));
+        s.push(small);
+    }
+    let sample = |angle: f64| Point::new(7.0 * r * angle.to_radians().cos(), 7.0 * r * angle.to_radians().sin());
+    let same_region = |faces: &[Region]| faces.iter().any(|f| f.contains(sample(30.0)) && f.contains(sample(90.0)));
+    assert!(same_region(&shape_builder(&s, false).regions));
+    let closed = shape_builder_with_gap(&s, true, 0.05);
+    assert!(!same_region(&closed.regions), "the small circle divides the two ring wedges");
+    assert!(closed.regions.iter().any(|f| f.contains(sample(30.0))));
+    assert!(closed.regions.iter().any(|f| f.contains(sample(90.0))));
+    let mut wedges = std::collections::BTreeSet::new();
+    for i in 0..6 {
+        let p = sample(30.0 + f64::from(i) * 60.0);
+        let hits: Vec<_> = closed.regions.iter().enumerate().filter(|(_, f)| f.contains(p)).map(|(i, _)| i).collect();
+        assert_eq!(hits.len(), 1, "one region at wedge {i}");
+        wedges.insert(hits[0]);
+    }
+    assert_eq!(wedges.len(), 6, "all six ring wedges are separate");
+}
+
+#[test]
+fn closed_gap_search_reports_its_limit_without_partial_results() {
+    let mut shapes: Vec<_> = (0..80).map(|i| circle(0.0, 0.0, 10.0 + f64::from(i) * 0.0001, i as u64)).collect();
+    let outer = 10.0 + 79.0 * 0.0001;
+    shapes.push(line((outer + 0.04, 0.0), (20.0, 0.0), 80));
+    let loose_gaps = find_gaps(&shapes[shapes.len() - 2..], 0.05);
+    assert_eq!(loose_gaps.len(), 1);
+    assert_eq!(try_live_paint_with_gaps(&shapes, 0.05), Err(TooManyPieces));
+    assert_eq!(try_find_gaps(&shapes, 0.05), Err(TooManyPieces));
+    assert_eq!(find_gaps(&shapes, 0.05), loose_gaps);
+
+    let mut bridged = shapes.clone();
+    let [from, to] = loose_gaps[0];
+    bridged.push(line((from.x, from.y), (to.x, to.y), u64::MAX));
+    assert_eq!(gap_inputs(&shapes, 0.05), bridged);
+    let mut expected = shape_builder(&bridged, true);
+    expected.lines.retain(|p| p.key < shapes.len() as u64);
+    let (arr, capped) = builder_capped(&shapes, true, 0.05, DEFAULT_PRECISION, false);
+    assert!(!capped);
+    assert!(!arr.lines.is_empty() && !arr.edges.is_empty());
+    assert_eq!(arr, expected);
+
+    let (faces, edges, gaps) = live_paint_with_gaps(&shapes, 0.05);
+    assert_eq!(gaps, loose_gaps);
+    assert_eq!(faces, live_paint(&bridged).0);
+    assert!(!edges.is_empty());
+    assert_eq!(edges, live_paint(&shapes).1);
+}
+
+#[test]
+fn shape_builder_keeps_a_line_that_coincides_with_a_gap_bridge() {
+    let triangle = |tip, base, key| {
+        let points = [Point::new(tip, 0.0), Point::new(base, -10.0), Point::new(base, 10.0)];
+        Shape::new(PathData::single(SubPath::polyline(&points, true)), FillRule::NonZero, key)
+    };
+    let s = [triangle(0.0, -10.0, 0), triangle(0.02, 10.0, 1), line((0.0, 0.0), (0.02, 0.0), 2)];
+    let gaps = find_gaps(&s, 0.05);
+    let near = |a: Point, b: Point| a.distance(b) < 1e-9;
+    assert!(
+        matches!(find_gaps(&s[..2], 0.05).as_slice(), [[a, b]] if near(*a, Point::ZERO) && near(*b, Point::new(0.02, 0.0))),
+        "without the line, the tips have a gap"
+    );
+    assert!(gaps.is_empty(), "the line runs across the gap already: {gaps:?}");
+    let BuilderArrangement { lines, edges, lines_under, .. } = shape_builder_with_gap(&s, true, 0.05);
+    let along_line =
+        |p: &Shape| p.path.bounds().is_some_and(|b| near(Point::new(b.x0, b.y0), Point::ZERO) && near(Point::new(b.x1, b.y1), Point::new(0.02, 0.0)));
+    assert!(lines.iter().any(|p| p.key == 2 && along_line(p)), "{lines:?}");
+    assert!(lines_under.is_empty(), "{lines_under:?}");
+    assert!(lines.iter().chain(&edges).chain(&lines_under).all(|p| p.key < s.len() as u64));
+}
+
+/// A line drawn across each closed-contour gap, as Close Gaps With Paths adds, closes it: the
+/// gaps are not found again. A line that reaches only one end of a gap leaves it open.
+#[test]
+fn lines_across_closed_contour_gaps_close_them() {
+    let s = vec![circle(0.0, 0.0, 10.0, 0), circle(20.03, 0.0, 10.0, 1)];
+    let gaps = find_gaps(&s, 0.05);
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    assert_eq!(try_find_gaps(&s, 0.05), Ok(gaps.clone()));
+    let [a, b] = gaps[0];
+    let mut closed = s.clone();
+    closed.push(line((a.x, a.y), (b.x, b.y), 2));
+    assert!(find_gaps(&closed, 0.05).is_empty(), "the line closes the gap");
+    assert_eq!(try_find_gaps(&closed, 0.05), Ok(vec![]));
+    let mut short = s.clone();
+    short.push(line((a.x, a.y), (a.x, a.y + 5.0), 2));
+    assert_eq!(find_gaps(&short, 0.05), gaps, "a line from one end only");
+    let detour = [a, Point::new(a.x, a.y - 20.0), Point::new(b.x, b.y - 20.0), b];
+    let mut round = s.clone();
+    round.push(Shape::new(PathData::single(SubPath::polyline(&detour, false)), FillRule::NonZero, 2));
+    assert_eq!(find_gaps(&round, 0.05), gaps, "a path that joins the ends the long way round");
+    for back in
+        [[a, Point::new(a.x, a.y - 20.0), Point::new(b.x, b.y - 20.0), b, a], [b, Point::new(b.x, b.y - 20.0), Point::new(a.x, a.y - 20.0), a, b]]
+    {
+        let mut across = s.clone();
+        across.push(Shape::new(PathData::single(SubPath::polyline(&back, false)), FillRule::NonZero, 2));
+        assert!(find_gaps(&across, 0.05).is_empty(), "the way round, then straight back across the gap");
+    }
+}
+
+#[test]
+fn shape_builder_keeps_a_line_along_part_of_a_gap_bridge() {
+    let triangle = |tip, base, key| {
+        let points = [Point::new(tip, 0.0), Point::new(base, -10.0), Point::new(base, 10.0)];
+        Shape::new(PathData::single(SubPath::polyline(&points, true)), FillRule::NonZero, key)
+    };
+    // The line runs along the first half of the bridge between the tips; the tips still need it.
+    let s = [triangle(0.0, -10.0, 0), triangle(0.02, 10.0, 1), line((0.0, 0.0), (0.01, 0.0), 2)];
+    let near = |a: Point, b: Point| a.distance(b) < 1e-9;
+    let gaps = find_gaps(&s, 0.05);
+    assert!(gaps.iter().any(|[a, b]| near(*a, Point::ZERO) && near(*b, Point::new(0.02, 0.0))), "{gaps:?}");
+    let BuilderArrangement { lines, edges, lines_under, .. } = shape_builder_with_gap(&s, true, 0.05);
+    let along_line =
+        |p: &Shape| p.path.bounds().is_some_and(|b| near(Point::new(b.x0, b.y0), Point::ZERO) && near(Point::new(b.x1, b.y1), Point::new(0.01, 0.0)));
+    assert!(lines.iter().any(|p| p.key == 2 && along_line(p)), "{lines:?}");
+    assert!(lines_under.is_empty(), "{lines_under:?}");
+    assert!(lines.iter().chain(&edges).chain(&lines_under).all(|p| p.key < s.len() as u64));
+}
+
+/// A curve that loops back past one end of a gap passes that end twice. The nearer pass reaches
+/// the other end only round the loop, and the second pass runs straight across, so the gap is
+/// closed.
+#[test]
+fn a_looping_curve_closes_a_gap_from_its_second_pass() {
+    use craft_geom::Anchor;
+    use kurbo::{ParamCurve, Vec2};
+    // 10 (t² - t + 3/16) (1, t) runs through the origin at t = 1/4 and t = 3/4, with a loop between.
+    let q = |t: f64| {
+        let w = 10.0 * (t * t - t + 3.0 / 16.0);
+        Point::new(w, w * t)
+    };
+    let (p0, p1, p2, p3) =
+        (Point::new(1.875, 0.0), Point::new(-35.0 / 24.0, 0.625), Point::new(-35.0 / 24.0, -25.0 / 12.0), Point::new(1.875, 1.875));
+    let curve = SubPath::new(vec![Anchor::with_handles(p0, p0, p1), Anchor::with_handles(p3, p2, p3)], false);
+    let near = |x: Point, y: Point| x.distance(y) < 1e-9;
+    assert!([0.0, 0.25, 0.5, 0.754, 1.0].iter().all(|&t| near(curve.segment(0).eval(t), q(t))), "the curve is q");
+    let (a, b) = (Point::new(1e-6, 0.0), q(0.754));
+    let along = (b - a).normalize();
+    let across = along.turn_90();
+    let triangle = |tip: Point, away: Vec2, key| {
+        let base = tip + away;
+        Shape::new(PathData::single(SubPath::polyline(&[tip, base + across * 0.3, base - across * 0.3], true)), FillRule::NonZero, key)
+    };
+    let tips = [triangle(a, -along, 0), triangle(b, along, 1)];
+    let close = |x: Point, y: Point| x.distance(y) < 1e-7;
+    let gaps = find_gaps(&tips, 0.05);
+    assert!(matches!(gaps.as_slice(), [[x, y]] if close(*x, a) && close(*y, b)), "without the curve, the tips have a gap: {gaps:?}");
+    let mut s = tips.to_vec();
+    s.push(Shape::new(PathData::single(curve), FillRule::NonZero, 2));
+    let gaps = find_gaps(&s, 0.05);
+    assert!(gaps.is_empty(), "the pass at t = 3/4 runs across the gap: {gaps:?}");
+}
+
+/// Matching the places where open paths meet the two ends of a gap costs one unit of work for
+/// each place at the first end whose path also meets the second end, however many places there
+/// are.
+#[test]
+fn gap_end_matching_costs_one_unit_per_place_on_a_shared_path() {
+    // 20,000 places at each end, each on a path of its own: no work and no match.
+    let from: Vec<(usize, f64)> = (0..20_000).map(|j| (j, 0.0)).collect();
+    let to: Vec<(usize, f64)> = (20_000..40_000).map(|j| (j, 0.0)).collect();
+    let mut left = 0;
+    assert_eq!(joined(&from, &to, 1.0, &mut left), Ok(false));
+    // 20,000 places at each end of one path, every pair farther apart than the reach.
+    let from: Vec<(usize, f64)> = (0..20_000u32).map(|k| (7, f64::from(k) * 10.0)).collect();
+    let to: Vec<(usize, f64)> = (0..20_000u32).rev().map(|k| (7, f64::from(k) * 10.0 + 5.0)).collect();
+    let mut left = 20_000;
+    assert_eq!(joined(&from, &to, 1.0, &mut left), Ok(false));
+    assert_eq!(left, 0, "one unit for each place at the first end");
+    let mut left = 19_999;
+    assert_eq!(joined(&from, &to, 1.0, &mut left), Err(TooManyPieces));
+    // A place within reach, after or before one at the first end, on the same path only.
+    for (to, found) in [((7, 12.5), true), ((7, 7.5), true), ((8, 10.0), false), ((7, 15.0), false)] {
+        let mut left = 20_000;
+        assert_eq!(joined(&from, &[to], 3.0, &mut left), Ok(found), "{to:?}");
+    }
+}
+
+/// Open curves through one end of a closed-contour gap. Each costs the closed-contour search the
+/// same work, a few halvings where it turns, so 20,000 of them fit its budget. Their ends lie on
+/// each other, and the loose-end search reads every curve for each end; with 2,000 curves it
+/// reports its work limit instead of reading them all.
+#[test]
+fn gap_search_work_grows_by_the_same_amount_for_each_curve_through_a_gap_end() {
+    use craft_geom::Anchor;
+    // From (-1, -1) round through the origin, heading up there, to (-1, 1): a half turn.
+    let curve = |key| {
+        let (p0, p1, p2, p3) = (Point::new(-1.0, -1.0), Point::new(1.0 / 3.0, -1.0), Point::new(1.0 / 3.0, 1.0), Point::new(-1.0, 1.0));
+        Shape::new(
+            PathData::single(SubPath::new(vec![Anchor::with_handles(p0, p0, p1), Anchor::with_handles(p3, p2, p3)], false)),
+            FillRule::NonZero,
+            key,
+        )
+    };
+    let triangle = |tip: Point, away: f64, key| {
+        let points = [tip, Point::new(tip.x + away, 0.3), Point::new(tip.x + away, -0.3)];
+        Shape::new(PathData::single(SubPath::polyline(&points, true)), FillRule::NonZero, key)
+    };
+    let (a, b) = (Point::ZERO, Point::new(0.03, 0.0));
+    let with = |n: usize| {
+        let mut s = vec![triangle(a, -1.0, 0), triangle(b, 1.0, 1)];
+        s.extend((0..n).map(|i| curve(2 + i as u64)));
+        s
+    };
+    let close = |x: Point, y: Point| x.distance(y) < 1e-7;
+    let (gaps, [_, loose_0]) = gap_search_work(&with(0), 0.05);
+    let gaps = gaps.expect("two triangles");
+    assert!(matches!(gaps.as_slice(), [[x, y]] if close(*x, a) && close(*y, b)), "{gaps:?}");
+    assert_eq!(loose_0, 0, "no open path");
+
+    // One curve: one unit for the segment, two for each halving, 16 for each place it passes `a`.
+    let (places, units) = contact_work(&[curve(0)], a, 0.05).expect("one curve");
+    let halvings = (units - 1 - 16 * places) / 2;
+    assert!(places >= 1 && halvings >= 1, "the curve passes `a` and is halved where it turns: {places} places, {halvings} halvings");
+
+    let (found, [closed_200, loose]) = gap_search_work(&with(200), 0.05);
+    assert_eq!(found, Ok(gaps.clone()), "200 curves leave the gap open");
+    assert!(loose >= 2 * 200 * 200, "each of the 400 ends reads every curve: {loose}");
+    let shapes = with(2_000);
+    let (found, [closed_2000, _]) = gap_search_work(&shapes, 0.05);
+    // Each curve adds its own work at `a`, and the far end of the gap a unit for listing it.
+    assert_eq!(closed_2000 - closed_200, 1_800 * (units + 1), "the same work for each curve");
+    assert!(closed_200 + 19_800 * (units + 1) < 1 << 20, "20,000 curves fit the closed-contour budget");
+    assert_eq!(found, Err(TooManyPieces), "the loose-end search reports its limit");
+    assert_eq!(try_find_gaps(&shapes, 0.05), Err(TooManyPieces));
+    assert_eq!(find_gaps(&shapes, 0.05), gaps, "the closed-contour gap alone");
+}
+
+#[test]
+fn closed_gap_detection_preserves_intersections_and_rejects_far_paths() {
+    for shapes in [vec![circle(0.0, 0.0, 10.0, 0), circle(15.0, 0.0, 10.0, 1)], vec![circle(0.0, 0.0, 10.0, 0), circle(25.0, 0.0, 10.0, 1)]] {
+        assert!(find_gaps(&shapes, 0.05).is_empty());
+        assert_eq!(shape_builder_with_gap(&shapes, true, 0.05), shape_builder(&shapes, true));
+    }
+}
+
+#[test]
+fn shallow_crossings_are_not_closed_contour_gaps() {
+    let tilted = SubPath::polyline(
+        &[Point::new(-100_000.0, -0.004), Point::new(1_100_000.0, 0.008), Point::new(1_100_000.0, 0.0082), Point::new(-100_000.0, -0.0038)],
+        true,
+    );
+    let s = [rect(0.0, 0.0, 1_000_000.0, 0.001, 0), Shape::new(PathData::single(tilted), FillRule::NonZero, 1)];
+    assert!(find_gaps(&s, 0.05).is_empty(), "the contours cross at a shallow angle");
+    assert_eq!(shape_builder_with_gap(&s, true, 0.05), shape_builder(&s, true));
+}
+
+#[test]
 fn shape_builder_offers_the_gaps_closed_shapes_enclose() {
     // Four circles in a 2×2 grid, each touching its neighbours (#1691): the four circles and
     // the diamond between them, which nothing fills.
