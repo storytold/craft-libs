@@ -186,3 +186,26 @@ fn the_windows_layout_keeps_the_row_last() {
     assert_eq!(file[file.len() - 2..], ["---".to_owned(), "showAll:File".to_owned()], "after Exit: {file:?}");
     assert!(file.contains(&"file.exit".to_owned()), "{file:?}");
 }
+
+#[trial]
+fn a_menu_reopened_after_a_pick_stays_open() {
+    let bar = two_menus();
+    let open = Rc::new(Cell::new(None::<usize>));
+    let request = Rc::clone(&open);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut shown = MenuBarUi::new(&bar);
+        if let Some(at) = request.take() {
+            shown = shown.open_menu(at);
+        }
+        shown.show(ui);
+    });
+    fixture.os(Os::Linux).settle();
+    let edit = fixture.by_label("Edit").expect("Edit title");
+    fixture.click(&edit).settle();
+    let copy = fixture.by_label("Copy").expect("Copy");
+    fixture.click(&copy);
+    assert!(fixture.by_label("Copy").is_none(), "the pick closes Edit");
+    open.set(Some(1));
+    fixture.settle();
+    assert!(fixture.by_label("Copy").is_some(), "Edit opens again after the pick");
+}

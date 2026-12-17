@@ -69,6 +69,8 @@ pub struct MenuBarOutput {
     /// True in the one pass where a menu of the bar opened while none was open
     /// ([`craft_ui::menu::MenuBarOutput::opened`]).
     pub opened: bool,
+    /// A menu of the bar is open at the end of this pass ([`craft_ui::menu::MenuBarOutput::open`]).
+    pub open: bool,
     /// The menu (its position in [`MenuBar::menus`]) whose title a press with the command modifier (⌘ on macOS, Ctrl
     /// elsewhere) opened in this pass ([`craft_ui::menu::MenuBarOutput::command_opened`]): the app can show every row
     /// of it for this open.
@@ -235,6 +237,7 @@ impl<'a> MenuBarUi<'a> {
             titles: Rect::NOTHING,
             natural: 0.0,
             opened: false,
+            open: false,
             command_opened: None,
         })
     }
@@ -290,7 +293,7 @@ fn show_bar(props: &mut BarProps<'_>, ui: &mut Ui) -> MenuBarOutput {
         bar = bar.help(MenuHelp::new(menu, &entries));
     }
     let shown = bar.show(ui);
-    MenuBarOutput { titles: shown.titles, natural: shown.natural, opened: shown.opened, command_opened: shown.command_opened }
+    MenuBarOutput { titles: shown.titles, natural: shown.natural, opened: shown.opened, open: shown.open, command_opened: shown.command_opened }
 }
 
 /// What the kept text of a bar is made of: the model, the platform that names its shortcuts, the preferred mnemonics,
