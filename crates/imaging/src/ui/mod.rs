@@ -91,7 +91,7 @@ pub use histogram::{
 pub use layer_style::{
     BlendIfBar, BlendIfWords, ContourField, ContourFieldOutput, ContourWords, GradientAction, GradientField, GradientFieldOutput, GradientFieldWords,
     GradientKey, GradientPresetGroup, GradientRequest, GradientView, HostedLayerStyle, LayerStyleAnswer, LayerStyleAsk, LayerStyleDialog,
-    LayerStyleOutput, LayerStyleWords,
+    LayerStyleOutput, LayerStyleWords, PatternPickerFn,
 };
 pub use liquify::{
     LiquifyCommands, LiquifyDone, LiquifyEvent, LiquifyOpen, LiquifyPanel, LiquifyPanelOutput, LiquifySession, LiquifySettings, LiquifySource,

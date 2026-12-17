@@ -513,6 +513,9 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// The search field is its scope's default stop (`Initial::Default`): a picker's popover opens with the focus in
     /// it, so typing filters the presets.
     search_first: bool,
+    /// Escape in the search field keeps its text and goes on to the enclosing scope (a picker's popover closes on it)
+    /// instead of clearing the field.
+    search_passes_escape: bool,
     /// Names the toolbar's search field for automation with `key`, a whole key the host supplies.
     #[prop(into)]
     search_key: Option<Arc<str>>,
@@ -600,6 +603,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             payloads: Vec::new(),
             host_version: None,
             search_first: false,
+            search_passes_escape: false,
             search_key: None,
             search_hint: None,
             footer: None,
@@ -636,6 +640,12 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
     /// Makes the search field, when shown, its scope's default stop.
     pub(super) fn search_first(mut self) -> Self {
         self.search_first = true;
+        self
+    }
+
+    /// Makes Escape in the search field go on to the enclosing scope, with the text kept, in place of clearing the field.
+    pub(super) fn search_passes_escape(mut self) -> Self {
+        self.search_passes_escape = true;
         self
     }
 
@@ -999,6 +1009,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             payloads,
             host_version,
             search_first,
+            search_passes_escape,
             search_key,
             search_hint,
             footer,
@@ -1050,6 +1061,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                             .placeholder(search_hint.clone().unwrap_or_else(|| words.search.clone()));
                         let field = field.drives(list_id);
                         let field = if search_first { field.default_stop() } else { field };
+                        let field = if search_passes_escape { field.keeps_on_escape() } else { field };
                         let field = match search_key.clone() {
                             Some(key) => field.automation_key(key),
                             None => field,

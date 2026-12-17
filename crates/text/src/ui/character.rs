@@ -581,6 +581,9 @@ pub struct FontPickerSource<'a> {
     pub search_styles: bool,
     /// Whether the emoji families get their own section after the recents (the picker's `emoji_section`).
     pub emoji_section: bool,
+    /// Escape leaves this focused Library family field, including when dismissing its popup.
+    /// Off by default; hosts opt in only for fields that should return shortcuts to the canvas.
+    pub escape_leaves: bool,
 }
 
 #[cfg(feature = "font-picker")]
@@ -601,7 +604,15 @@ impl<'a> FontPickerSource<'a> {
             current_host: None,
             search_styles: false,
             emoji_section: false,
+            escape_leaves: false,
         }
+    }
+
+    /// Gives up the focused Library family field's key focus on Escape, with or without its popup.
+    /// Tab traversal, Enter, normal picks and clients that do not opt in are unchanged.
+    pub fn escape_leaves(mut self, on: bool) -> Self {
+        self.escape_leaves = on;
+        self
     }
 
     /// The app's stars and recents.
@@ -1226,6 +1237,10 @@ impl<'a> CharacterControls<'a> {
     /// and so do the number fields of the variable-font axes, as sliders or behind their button.
     /// When the key changes, a value typed into one of them and not yet committed is discarded, even where the new
     /// text has the same value, and the field keeps its focus.
+    ///
+    /// A host that reuses the controls across selections must set it. Without a key the controls cannot tell that
+    /// the selection moved to another text of the same value, so a size typed and not yet committed under a decimal
+    /// comma (where the size field keeps typed sizes until Enter or a focus change) would apply to the new text.
     pub fn edit_target(mut self, key: impl AsIdSalt) -> Self {
         self.edit_target = Some(IdSalt::new(key));
         self

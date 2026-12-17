@@ -23,7 +23,7 @@ use craft_ui::runtime::env::{Env, Label, UnitKind};
 use craft_ui::runtime::keys;
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::text::RangeAlert;
-use egui::{Pos2, Response, Ui};
+use egui::{Pos2, Response, Ui, Vec2};
 
 use super::panel::{BRUSH_THUMBS, picks_of};
 use super::settings::{BrushCardPart, BrushCardParts, BrushPickerSettings};
@@ -254,10 +254,23 @@ pub struct BrushPresetPickerOutput<K> {
     /// A value typed into Size or Hardness outside its range and clamped, in the pass it committed; never for a drag or
     /// a step. The host shows the range alert; the picker stays open.
     pub out_of_range: Option<RangeAlert>,
+    /// Text typed into Size or Hardness that is no whole number ("8 30", "8x", "abc"), in the pass it committed: the
+    /// value stays what it was, the picker closes and the host shows the invalid-entry alert.
+    pub invalid_entry: Option<RangeAlert>,
     /// Escape closed the picker: the values to set back, each the one it had when the picker opened (or a preset
     /// picked since brought) while it still holds the value the picker's head last set; a value changed from
-    /// elsewhere since keeps that change. `None` when nothing goes back.
+    /// elsewhere since keeps that change. `None` when nothing goes back. After a pick (see
+    /// [`reverted_preset`](Self::reverted_preset)) it holds every value the picker opened with, which the app sets
+    /// after it put the brush back.
     pub reverted: Option<BrushPickerValues>,
+    /// Escape closed the picker after a preset was picked in it: the preset the brush came from when the picker
+    /// opened (`None` inside: it came from none), which is current again. The app puts back the whole brush it held
+    /// at the [first pick](Self::first_pick) too, then sets [`reverted`](Self::reverted)'s values over it. `None` when
+    /// no preset was picked since the picker opened.
+    pub reverted_preset: Option<Option<K>>,
+    /// This pass's pick is the first since the picker opened: the brush the app holds now is the one Escape puts back
+    /// with [`reverted_preset`](Self::reverted_preset).
+    pub first_pick: bool,
     /// Whether the popover is open after this pass.
     pub open: bool,
     /// The picks, in the order they happened.
@@ -283,17 +296,25 @@ impl<K: Value> Outcome for BrushPresetPickerOutput<K> {
     }
 }
 
-/// What Escape goes back to while the picker is open: the values it opened with (or a picked preset brought) and the
-/// values its head last set.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Opened {
+/// What Escape goes back to while the picker is open: the values and the preset it opened with, whether a preset was
+/// picked since, and the values its head last set.
+#[derive(Clone, Debug, PartialEq)]
+struct Opened<K> {
     opened: BrushPickerValues,
     typed: BrushPickerValues,
+    preset: Option<K>,
+    picked: bool,
 }
 
-impl Opened {
-    fn new(values: BrushPickerValues) -> Self {
-        Opened { opened: values, typed: values }
+impl<K> Default for Opened<K> {
+    fn default() -> Self {
+        Opened { opened: BrushPickerValues::default(), typed: BrushPickerValues::default(), preset: None, picked: false }
+    }
+}
+
+impl<K> Opened<K> {
+    fn new(values: BrushPickerValues, preset: Option<K>) -> Self {
+        Opened { opened: values, typed: values, preset, picked: false }
     }
 
     /// `now` with each value the head last set back at its opening value; a value changed from elsewhere stays.
@@ -366,6 +387,9 @@ pub struct BrushPresetPicker<'a, K: Value + Eq + Hash + MemoProps> {
     /// Edge grips resize the popover, and the size the user leaves it at is saved under this key.
     #[prop]
     resizable: Option<SaveKey>,
+    /// With `resizable`, the size the popover opens with while none is saved; it hangs centred under the field.
+    #[prop(quantity = "points")]
+    centered_size: Option<Vec2>,
     opened_at: Option<(Pos2, Bind<'a, bool>)>,
     /// The compact form: the popover shows only the head (Size, Hardness for round tips, the tip widget), without the
     /// search row, the gear or the browser.
@@ -414,6 +438,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
             import: false,
             gear_rows: None,
             resizable: None,
+            centered_size: None,
             opened_at: None,
             compact: false,
             close_on_enter: false,
@@ -443,6 +468,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
             import,
             gear_rows,
             resizable,
+            centered_size,
             mut opened_at,
             compact,
             close_on_enter,
@@ -470,9 +496,12 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
             let next_search = Cell::new(before.search);
             let next_recent_row = Cell::new(before.recent_row);
             let on_recent = Cell::new(false);
+            let recent_picked = Cell::new(false);
             let tool_picks: RefCell<Vec<BrushPick<K>>> = RefCell::new(Vec::new());
             let (mut diameter, mut hardness, mut tip) = (EditEvents::new(), EditEvents::new(), EditEvents::new());
             let mut out_of_range = None;
+            let mut invalid_entry = None;
+            let close_now = Cell::new(false);
             let browser_id = ui.scope_id().with("browser");
             let head = |ui: &mut Ui, _: &mut BodyCx<'_>| {
                 let mut sent = Vec::new();
@@ -480,6 +509,11 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                 let _ = MemoView::new("head", props, head_view).show(ui);
                 for edits in sent {
                     (diameter, hardness, tip, out_of_range) = (edits.diameter, edits.hardness, edits.tip, edits.out_of_range);
+                    // Text that is no number closes the picker, whatever the keys of the pass said.
+                    if edits.invalid_entry.is_some() {
+                        invalid_entry = edits.invalid_entry;
+                        close_now.set(true);
+                    }
                 }
                 if close_on_enter && out_of_range.is_some() {
                     // The host opens the alert after this show. Keep its Submit from closing the picker first.
@@ -543,7 +577,14 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                 }
                 let out = row.show(ui);
                 on_recent.set(out.response.contains_pointer());
-                out.events.into_iter().filter(|event| matches!(event, PresetEvent::Select { .. } | PresetEvent::Activate { .. })).collect()
+                let picks: Vec<_> =
+                    out.events.into_iter().filter(|event| matches!(event, PresetEvent::Select { .. } | PresetEvent::Activate { .. })).collect();
+                // A pick of the row's own (the pointer is on it or its collection has the focus), not the row following the
+                // brush.
+                let list = PresetBrowser::<K>::list_id(recent_id);
+                let focused = craft_ui::runtime::focus::focused_rec(ui.ctx()).is_some_and(|rec| rec.stop.id == list || rec.stop.root == list);
+                recent_picked.set(recent_picked.get() || (!picks.is_empty() && (on_recent.get() || focused)));
+                picks
             };
             let mut picker = PresetPicker::new(words.picker.clone(), current.reborrowed(), source, Bind::bound(&mut browser))
                 .field(PickerField::Chip)
@@ -561,10 +602,14 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                 .footer(PresetFooterOptions::new().new_group(false))
                 .browser_id(browser_id)
                 .head(head)
+                .close_flag(&close_now)
                 .tools(tools)
                 .band(band);
             if let Some(key) = resizable.clone() {
                 picker = picker.resizable(key);
+            }
+            if let Some(size) = centered_size {
+                picker = picker.centered_size(size);
             }
             if let Some(paint) = tip_paint.clone() {
                 picker = picker.face_thumb(paint);
@@ -598,7 +643,8 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                 state.reborrow().write(cx, &event);
                 settings = (after.settings() != before.settings()).then(|| after.settings());
             }
-            let reverted = escape_revert(cx.memory::<Option<Opened>>(), values, &out, [&diameter, &hardness], &tip);
+            let (reverted, reverted_preset, first_pick) =
+                escape_revert(cx.memory::<Option<Opened<K>>>(), values, &held, &out, recent_picked.get(), [&diameter, &hardness], &tip);
             BrushPresetPickerOutput {
                 response: out.edit.response.clone(),
                 edit: Some(out.edit),
@@ -606,7 +652,10 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                 hardness,
                 tip,
                 out_of_range,
+                invalid_entry,
                 reverted,
+                reverted_preset,
+                first_pick,
                 open: out.open,
                 picks,
                 settings,
@@ -621,7 +670,10 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                 hardness: EditEvents::new(),
                 tip: EditEvents::new(),
                 out_of_range: None,
+                invalid_entry: None,
                 reverted: None,
+                reverted_preset: None,
+                first_pick: false,
                 open: false,
                 picks: Vec::new(),
                 settings: None,
@@ -644,6 +696,7 @@ struct HeadEdits {
     hardness: EditEvents<f64>,
     tip: EditEvents<TipAngle>,
     out_of_range: Option<RangeAlert>,
+    invalid_entry: Option<RangeAlert>,
 }
 
 /// The head: the angle widget, Size and Hardness, then a divider. A memoized view, so a drag of its Size runs it
@@ -651,20 +704,31 @@ struct HeadEdits {
 fn head_view(props: &mut HeadProps<'_>, ui: &mut Ui) {
     let words = Env::of(ui).words::<BrushPresetWords>();
     let (values, max_diameter) = (props.values, props.max_diameter);
-    let mut edits = HeadEdits { diameter: EditEvents::new(), hardness: EditEvents::new(), tip: EditEvents::new(), out_of_range: None };
+    let mut edits =
+        HeadEdits { diameter: EditEvents::new(), hardness: EditEvents::new(), tip: EditEvents::new(), out_of_range: None, invalid_entry: None };
     Row::new().show(ui, |ui, _| {
         if let Some(angle) = values.tip {
             edits.tip = TipEllipse::new(words.tip.clone(), Bind::given(angle)).show(ui).events;
         }
         Stack::new().show(ui, |ui, _| {
-            let size = BrushSizeField::new(words.size.clone(), Bind::given(values.diameter), max_diameter).show(ui);
+            let size = BrushSizeField::new(words.size.clone(), Bind::given(values.diameter), max_diameter).invalid_entries().show(ui);
             edits.diameter = size.edit.events;
             edits.out_of_range = size.out_of_range;
+            edits.invalid_entry = size.invalid_entry;
             if let Some(value) = values.hardness {
-                let field =
-                    SliderField::new(words.hardness.clone(), Bind::given(value * 100.0), 0.0..=100.0).step(1.0).unit_kind(UnitKind::Percent).show(ui);
-                edits.hardness = field.edit.events.map(|percent| (percent / 100.0).clamp(0.0, 1.0));
+                let field = SliderField::new(words.hardness.clone(), Bind::given(value * 100.0), 0.0..=100.0)
+                    .step(1.0)
+                    .unit_kind(UnitKind::Percent)
+                    .invalid_entries()
+                    .show(ui);
+                // The number read in front of a cut ("8" of "8 30") is no value: the hardness stays.
+                edits.hardness = if field.invalid_entry.is_some() {
+                    EditEvents::new()
+                } else {
+                    field.edit.events.map(|percent| (percent / 100.0).clamp(0.0, 1.0))
+                };
                 edits.out_of_range = field.out_of_range.or(edits.out_of_range.take());
+                edits.invalid_entry = field.invalid_entry.or(edits.invalid_entry.take());
             }
         });
     });
@@ -777,37 +841,52 @@ fn tools_view<K: Value + Eq + Hash + MemoProps>(props: &mut ToolsProps<'_, K>, u
     props.sent.send(ToolsRun { picks, parts: next_parts.get(), search: next_search.get(), recent_row: next_recent_row.get() });
 }
 
-/// Keeps what Escape goes back to while the popover is open and returns the values Escape sets back, if any.
+/// Keeps what Escape goes back to while the popover is open and returns what Escape sets back, if any: the values and,
+/// when a preset was picked since the popover opened, the preset it opened with.
 ///
-/// The pass the popover shows open first takes `values` as the opening values; the head's edits become the values
-/// it last set; a pick starts over from the values the preset brings, on the next pass.
-fn escape_revert<K>(
-    opened: &mut Option<Opened>,
+/// The pass the popover shows open first takes `values` and `preset` as the opening ones; the head's edits become the
+/// values it last set. A pick keeps the opening ones: Escape then sets back every value the picker opened with.
+fn escape_revert<K: Clone>(
+    opened: &mut Option<Opened<K>>,
     values: BrushPickerValues,
+    preset: &Option<K>,
     out: &craft_ui::patterns::presets::PresetPickerOutput<K>,
+    from_recent: bool,
     [diameter, hardness]: [&EditEvents<f64>; 2],
     tip: &EditEvents<TipAngle>,
-) -> Option<BrushPickerValues> {
+) -> (Option<BrushPickerValues>, Option<Option<K>>, bool) {
     let shown = out.open || out.closed_as.is_some();
     let now = BrushPickerValues {
         diameter: diameter.landed().copied().unwrap_or(values.diameter),
         hardness: hardness.landed().copied().or(values.hardness),
         tip: tip.landed().copied().or(values.tip),
     };
-    let mut reverted = None;
+    let (mut reverted, mut reverted_preset, mut first_pick) = (None, None, false);
     if shown {
-        let held = opened.get_or_insert_with(|| Opened::new(values));
+        let held = opened.get_or_insert_with(|| Opened::new(values, preset.clone()));
         if now != values {
             held.typed = now;
         }
+        // A pick from the recent row starts over from what it brings, as before: Escape keeps it.
+        let picked = out.picked.is_some() && !from_recent;
+        first_pick = picked && !held.picked;
+        held.picked |= picked;
         if out.closed_as == Some(CloseReason::Escape) {
-            reverted = Some(held.revert(now)).filter(|back| *back != now);
+            if held.picked {
+                // A pick replaced the values the head set, so everything goes back to the opening. The app puts back
+                // the brush it held before the first pick, which may carry the head's edits, so every opening value
+                // goes back even where the pick already brought it.
+                reverted = Some(held.opened);
+                reverted_preset = Some(held.preset.clone());
+            } else {
+                reverted = Some(held.revert(now)).filter(|back| *back != now);
+            }
         }
     }
-    if !out.open || out.picked.is_some() {
+    if !out.open || (from_recent && out.picked.is_some()) {
         *opened = None;
     }
-    reverted
+    (reverted, reverted_preset, first_pick)
 }
 
 #[cfg(test)]

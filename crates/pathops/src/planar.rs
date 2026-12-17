@@ -38,7 +38,7 @@ pub(crate) use graph::pin_ends;
 #[cfg(test)]
 use index::{Crossings, RectIndex, reference_budget, segment_footprint, work_done};
 #[cfg(test)]
-use live_paint::{contact_work, gap_search_work, joined};
+use live_paint::{contact_work, gap_grid, gap_grid_near, gap_search_work, joined};
 pub use live_paint::{find_gaps, live_paint, live_paint_with_gaps, try_find_gaps, try_live_paint, try_live_paint_with_gaps};
 pub use map::interior_point;
 pub(crate) use map::{Map, Rest, map};
