@@ -27,9 +27,12 @@ use cut::Cut;
 use none::Cut;
 
 /// The largest font file a face is drawn from whole, in bytes. A face of a larger file (a CJK collection can be
-/// hundreds of megabytes) is drawn from a cut of it that holds only the sample's characters; on the web, where there
-/// are no cuts, it is not drawn.
+/// hundreds of megabytes) is drawn from a cut of it that holds only the sample's characters.
 pub(crate) const WHOLE_FILE_MAX: u64 = 8 << 20;
+
+/// Where there are no cuts (the web), the largest font file a face is drawn from whole, in bytes; a face of a larger
+/// file is not drawn there.
+const UNCUT_FILE_MAX: u64 = 48 << 20;
 
 /// Whose catalog a face belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,10 +47,11 @@ pub enum Owner {
 /// A face as the registry has it: ready to draw, still loading, or not drawable.
 pub(crate) use craft_ui::fonts::FaceState as Shown;
 
-/// The registry key of `face` drawn whole: one family per file, index and variation setting.
+/// The registry key of `face` drawn whole: one family per file, its revision, index and variation setting. A file
+/// saved again gets new keys once the catalog has read it again, so its faces are not drawn from the old file.
 fn key(owner: Owner, face: &FaceInfo) -> String {
     let file = match &face.path {
-        Some(path) => path.display().to_string(),
+        Some(path) => format!("{}@{:x}", path.display(), face.file_revision().unwrap_or_default()),
         None => face.postscript_name.clone().or_else(|| face.full_name.clone()).unwrap_or_else(|| face.family.clone()),
     };
     let coords: String = face.variations.iter().map(|(tag, v)| format!(" {}={v}", String::from_utf8_lossy(tag))).collect();
@@ -59,9 +63,28 @@ fn cut_key(owner: Owner, face: &FaceInfo, cut: &Cut) -> String {
     format!("{} cut:{}", key(owner, face), cut.key())
 }
 
-/// How `face` is drawn with `text`: from its whole file, from a cut of the file for `text` when the file is larger
-/// than `whole_file_max`, or not at all (a large file where there are no cuts). Faces with no file of their own are
-/// drawn whole.
+/// How a face is drawn: from its whole file, from a cut of the file for the sample, or not at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Way {
+    Whole,
+    Cut,
+    Unavailable,
+}
+
+impl Way {
+    /// How a face of a file of `file_bytes` bytes is drawn: whole up to `whole_file_max`, from a cut above it where
+    /// `cuts` are made, and where they are not, whole up to [`UNCUT_FILE_MAX`] and not at all above it. A face with no
+    /// file of its own (`None`) is drawn whole.
+    fn of(file_bytes: Option<u64>, cuts: bool, whole_file_max: u64) -> Way {
+        match file_bytes {
+            Some(bytes) if bytes > whole_file_max && cuts => Way::Cut,
+            Some(bytes) if bytes > whole_file_max.max(UNCUT_FILE_MAX) => Way::Unavailable,
+            _ => Way::Whole,
+        }
+    }
+}
+
+/// How `face` is drawn with `text` ([`Way`]).
 enum Drawn {
     Whole,
     Cut(Cut),
@@ -70,9 +93,10 @@ enum Drawn {
 
 impl Drawn {
     fn of(face: &FaceInfo, text: &str, whole_file_max: u64) -> Drawn {
-        match &face.path {
-            Some(path) if face.file_bytes.is_some_and(|bytes| bytes > whole_file_max) => Cut::of(path, text).map_or(Drawn::Unavailable, Drawn::Cut),
-            _ => Drawn::Whole,
+        match Way::of(face.file_bytes.filter(|_| face.path.is_some()), Cut::MADE, whole_file_max) {
+            Way::Whole => Drawn::Whole,
+            Way::Cut => Cut::of(text).map_or(Drawn::Unavailable, Drawn::Cut),
+            Way::Unavailable => Drawn::Unavailable,
         }
     }
 }
@@ -84,8 +108,8 @@ fn load(catalog: &Catalog, face: &FaceInfo) -> Option<FaceBytes> {
 }
 
 /// The font that draws `text` in `face`, once the registry has loaded it in the background. `at` is the context the
-/// caller draws or measures in. A face whose file is larger than [`WHOLE_FILE_MAX`] is a cut that holds the
-/// characters of `text`, so another text gets a font of its own; a smaller file's face draws any text.
+/// caller draws or measures in. Where cuts are made, a face whose file is larger than [`WHOLE_FILE_MAX`] is a cut
+/// that holds the characters of `text`, so another text gets a font of its own; a face drawn whole draws any text.
 pub(crate) fn shown(at: &impl FacesCx, catalog: &Arc<Catalog>, owner: Owner, face: &FaceInfo, text: &str) -> Shown {
     shown_within(at, catalog, owner, face, text, WHOLE_FILE_MAX)
 }
@@ -98,8 +122,8 @@ fn shown_within(at: &impl FacesCx, catalog: &Arc<Catalog>, owner: Owner, face: &
             move || load(&catalog, &info)
         }),
         Drawn::Cut(cut) => at.document_face(&cut_key(owner, face, &cut), || {
-            let info = face.clone();
-            move || cut.load(&info)
+            let (catalog, info) = (Arc::clone(catalog), face.clone());
+            move || cut.load(&catalog, &info)
         }),
         Drawn::Unavailable => Shown::Unavailable,
     }

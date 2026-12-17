@@ -13,15 +13,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
   Thai and the Indic scripts the picker reads); a language written in Latin has none, so its list is unchanged. New
   `FamilyRow::language_group` marks the group's rows for apps that draw their own list (storytold/photocraft#15305).
 
-### craft-font-manager, craft-font-map and craft-font-catalog: samples of very large font files
+### craft-font-manager and craft-font-catalog: samples of very large font files
 
 - The font picker and the panel draw a sample in a face whose file is larger than 8 MiB from a cut of the face that
   holds only the sample's characters, so a CJK collection of hundreds of megabytes costs the registry a few kilobytes
-  per sample. Files up to the catalog's largest load (`craft_font_catalog::MAX_LOAD`, 512 MiB) are drawn; on the web,
-  where there is no subsetter, faces of files over 8 MiB are not drawn (storytold/craft-libs#9484).
-- New crate `craft-font-map`: `with_mapped` lends a font file's bytes for one call, mapped into memory where the system
-  can and read where it can't, and refuses a file that changes during the call. It is one of the crates that allow
-  `unsafe`, in that one function.
+  per sample. A cut reads only the face's own tables into memory, on the registry's background loader, and drops them
+  once it is made. On the web, where there is no subsetter, faces of files up to 48 MiB are drawn whole and larger
+  ones are not drawn (storytold/craft-libs#9484).
+- A face's registry key carries its file's revision, so a font file saved again is drawn from its new contents once
+  the catalog has read it again.
+- New `Catalog::load_single`: a face as a single font in bytes of its own. For a face of a file it reads only the
+  face's table directory and tables, at most 512 MiB, without waiting on a FIFO, and refuses a file that
+  changes meanwhile; a suitcase font's face and a face added as bytes load as `Catalog::load` loads them. New
+  `FaceInfo::file_revision`: a number that changes when the face's file is saved again.
 
 ### craft-ui-canvas: a raster display that samples without filtering
 

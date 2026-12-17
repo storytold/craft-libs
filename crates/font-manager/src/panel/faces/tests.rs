@@ -10,7 +10,7 @@ use craft_ui::primitives::FacesCx;
 use craft_ui::testing::trial;
 use skrifa::MetadataProvider as _;
 
-use super::{Owner, bytes_within, shown_within};
+use super::{Owner, UNCUT_FILE_MAX, WHOLE_FILE_MAX, Way, bytes_within, shown_within};
 use crate::craft_font_catalog::{Limits, Os};
 use crate::{Catalog, FontEnv, Source};
 
@@ -73,4 +73,12 @@ fn each_sample_is_drawn_from_its_own_cut() -> Option<()> {
     assert!(thai_cut.bytes.len() as u64 * 4 < file && latin_cut.bytes.len() as u64 * 4 < file, "the registry holds far less than the file");
     assert_eq!(drawn(thai, file)?.bytes.len() as u64, file, "a file at the limit is drawn whole");
     Some(())
+}
+
+#[trial]
+fn where_there_are_no_cuts_a_file_too_large_to_draw_whole_with_cuts_is_still_drawn_whole() {
+    let between = (WHOLE_FILE_MAX + UNCUT_FILE_MAX) / 2;
+    assert_eq!(Way::of(Some(between), true, WHOLE_FILE_MAX), Way::Cut, "cut where cuts are made");
+    assert_eq!(Way::of(Some(between), false, WHOLE_FILE_MAX), Way::Whole, "drawn whole where they are not");
+    assert_eq!(Way::of(Some(UNCUT_FILE_MAX + 1), false, WHOLE_FILE_MAX), Way::Unavailable, "a larger file is not drawn there");
 }
