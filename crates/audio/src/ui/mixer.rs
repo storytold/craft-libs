@@ -549,6 +549,12 @@ impl Component for StripHead {
         }
     }
 
+    /// The head is a member of a roving group around its strip, as the strip's other controls are: in a mixer's
+    /// spatial row the arrows walk from the head down the strip, and Tab visits the row once.
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        cx.join_roving();
+    }
+
     /// The press count by the button's rule: a pointer release that activated gives its press's count, a key or an
     /// assistive technology's activation 1, no activation 0.
     fn finish(self, cx: Cx<'_, Self>) -> HeadOutput {
