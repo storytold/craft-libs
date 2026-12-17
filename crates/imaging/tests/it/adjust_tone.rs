@@ -255,6 +255,40 @@ fn on_demand_fields_open_on_a_thumb_double_click_and_close_on_commit_escape_or_b
     assert_eq!(named(&fixture, in_white), 0, "a click away from the fields closes them");
 }
 
+/// A field left with text that is no number keeps the text and takes the focus back, the fields stay open and the
+/// editor tells the host, until Escape puts the value back.
+#[trial]
+fn an_invalid_draft_keeps_its_field_and_the_focus_until_escape() {
+    let start = Levels::new(20.0, 1.25, 230.0, 0.0, 255.0);
+    let words = LevelsWords::default();
+    let gamma_name = words.gamma.as_str();
+    let state = Rc::new(RefCell::new(start));
+    let invalid = Rc::new(Cell::new(false));
+    let (held, flag) = (Rc::clone(&state), Rc::clone(&invalid));
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = LevelsEditor::new("Levels", Bind::bound(&mut *held.borrow_mut())).fields(LevelsFields::OnDemand).show(ui);
+        flag.set(shown.invalid);
+    });
+    fixture.host(decimal_point()).room(Vec2::new(800.0, 600.0));
+    fixture.settle();
+    let gamma = fixture.by_label(&thumb_name(words.input.as_str(), gamma_name)).expect("the gamma thumb");
+    fixture.access(AccessActionKind::Focus, &gamma).key(Key::Enter, Modifiers::NONE).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("bad").settle();
+    assert!(invalid.get(), "the host hears of the draft while it is typed");
+
+    let plot = fixture.by_label(words.histogram.as_str()).expect("the plot");
+    fixture.click(&plot).settle();
+    assert!(named(&fixture, gamma_name) > 0, "the fields stay open");
+    assert!(focus_in_field(&fixture, gamma_name), "the focus comes back to the gamma field");
+    assert!(invalid.get(), "the draft is still there");
+    assert_eq!(*state.borrow(), start, "the draft changed nothing");
+
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(!invalid.get(), "Escape drops the draft");
+    assert_eq!(named(&fixture, gamma_name), 0, "Escape closes the fields");
+    assert_eq!(*state.borrow(), start);
+}
+
 /// Outputs that keep their sides stop short of each other on the side each is on: an inverted pair stays inverted and
 /// an upright pair upright, for a drag past the other thumb and for a typed value past it.
 #[trial]

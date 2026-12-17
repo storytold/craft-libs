@@ -243,6 +243,10 @@ pub struct LevelsEditorOutput {
     /// Which input end an Alt drag moves now, for the host's clipping view (Photoshop's Alt-drag on
     /// the black or white input thumb); `None` otherwise.
     pub clipping: Option<LevelsClip>,
+    /// A field holds a draft that is no number: the field keeps it, marked invalid, and takes the focus back when it
+    /// leaves, until the draft reads as a number or Escape puts the value back. A host holds what would take the focus
+    /// elsewhere (a switch of the channel edited) and may say why.
+    pub invalid: bool,
 }
 
 impl Outcome for LevelsEditorOutput {
@@ -344,12 +348,15 @@ pub struct LevelsEditor<'a> {
     /// The width of a levels field and of the gamma field, as the fields measure themselves (`measure`).
     field_widths: [f32; 2],
     /// The open state `paint` worked out for the next pass, which `finish` stores; `None` when nothing painted or
-    /// the fields are not [`LevelsFields::OnDemand`].
+    /// no fields showed.
     next_open: Option<FieldsOpen>,
+    /// A shown field holds a draft that is no number ([`LevelsEditorOutput::invalid`]).
+    invalid: bool,
 }
 
-/// What a [`LevelsFields::OnDemand`] editor keeps between passes: whether its five fields show, and the field a thumb
-/// opened them on, which takes the focus in the first pass they show and in no later one.
+/// What an editor keeps between passes: whether its five fields show ([`LevelsFields::OnDemand`]), and the field a thumb
+/// opened them on or a field left with a draft that is no number, which takes the focus in the next pass and in no
+/// later one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct FieldsOpen {
     open: bool,
@@ -389,6 +396,7 @@ impl<'a> LevelsEditor<'a> {
             clip: None,
             field_widths: [0.0; 2],
             next_open: None,
+            invalid: false,
         }
         .label(label)
     }
@@ -577,6 +585,7 @@ impl<'a> LevelsEditor<'a> {
             .step(step)
             .snap_typed(true)
             .commit_decimals(decimals_for_step(step))
+            .keeps_rejected()
             .ltr_axis()
     }
 }
@@ -777,7 +786,7 @@ impl Component for LevelsEditor<'_> {
         let at = |rect: Rect| rect.translate(cx.rect.min.to_vec2());
         let on_demand = self.fields == LevelsFields::OnDemand;
         // Written by the `finish` of the pass before; a later pass of a frame reads the state its first pass left.
-        let state = if on_demand { cx.recall::<FieldsOpen>() } else { FieldsOpen::default() };
+        let state = cx.recall::<FieldsOpen>();
         let open = self.fields_shown(state.open);
         // The field a thumb opened takes the focus once, in the first pass the fields show.
         let focus = |i: usize, field: NumberField<'static>| if state.focus == Some(i) { field.request_focus(FocusRequest::Take) } else { field };
@@ -839,17 +848,26 @@ impl Component for LevelsEditor<'_> {
             Vec::new()
         };
 
+        // A field left with a draft that is no number keeps it and takes the focus back in the next pass, so the draft
+        // is not lost unseen: Escape in it puts the value back.
+        let invalid = typed.iter().chain(&typed_out).position(|out| out.invalid);
+        let refocus = invalid.filter(|&i| typed.iter().chain(&typed_out).nth(i).is_some_and(|out| !out.edit.response.has_focus()));
+        self.invalid = invalid.is_some();
         if on_demand {
             let any = |test: fn(&EditResponse<Option<f64>>) -> bool| typed.iter().chain(&typed_out).any(|out| test(&out.edit));
-            // A commit or an Escape in a field closes them, as does the focus leaving one for somewhere outside all five.
+            // A commit or an Escape in a field closes them, as does the focus leaving one for somewhere outside all five;
+            // a draft that is no number keeps them open.
             let left = any(|edit| edit.text_lost_focus) && !any(|edit| edit.response.has_focus());
-            let closes = open && (left || any(|edit| edit.submitted || edit.escaped));
+            let closes = open && invalid.is_none() && (left || any(|edit| edit.submitted || edit.escaped));
             self.next_open = Some(match opened_field(input.opened, output.opened) {
                 Some(field) => FieldsOpen { open: true, focus: Some(field) },
+                None if refocus.is_some() => FieldsOpen { open: true, focus: refocus },
                 None if closes => FieldsOpen::default(),
                 // Shown open this pass, the fields have had their one focus request.
                 None => FieldsOpen { open: state.open, focus: None },
             });
+        } else if open {
+            self.next_open = Some(FieldsOpen { open: false, focus: refocus });
         }
 
         cx.adopt(&input.edit, &base, |value, mine| *mine = mine.with_input(value));
@@ -879,7 +897,7 @@ impl Component for LevelsEditor<'_> {
         if let Some(next) = self.next_open {
             *cx.memory::<FieldsOpen>() = next;
         }
-        LevelsEditorOutput { edit: cx.edit_response(), clipping: self.clip }
+        LevelsEditorOutput { edit: cx.edit_response(), clipping: self.clip, invalid: self.invalid }
     }
 }
 

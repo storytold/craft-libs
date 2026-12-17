@@ -735,6 +735,15 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self
     }
 
+    /// Leaving the field with text that is no number keeps that text, marked invalid ([`NumberOutput::invalid`] stays
+    /// set), and the value the field last gave, instead of putting the value back (`TextOptions::keeps_rejected`), as
+    /// [`TextField::keeps_rejected`](crate::text::TextField::keeps_rejected) does. Escape still puts the value back.
+    #[must_use]
+    pub fn keeps_rejected(mut self) -> Self {
+        self.options.keeps_rejected = true;
+        self
+    }
+
     /// Text that is no number is an invalid entry in [`NumberOutput::invalid_entry`]: the field lets go of it when
     /// focus leaves it or Enter commits it, so the value goes back.
     #[must_use]
