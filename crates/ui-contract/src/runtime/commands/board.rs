@@ -551,6 +551,63 @@ enum Lookup {
     Missing,
 }
 
+#[cfg(feature = "suite")]
+pub(crate) mod viewport_tests {
+    use super::{Board, Instance, Vantage};
+    use crate::runtime::commands::CommandScope;
+    use crate::testing::trial;
+    use egui::{Context, Id, RawInput, ViewportId, ViewportInfo};
+
+    #[trial]
+    fn a_scoped_command_prefers_the_viewport_that_received_it() {
+        let ctx = Context::default();
+        let left = ViewportId::from_hash_of("left document");
+        let right = ViewportId::from_hash_of("right document");
+        let left_canvas = Id::unique("left canvas");
+        let right_canvas = Id::unique("right canvas");
+        let right_panel = Id::unique("right panel");
+        let left_tools = Id::unique("left tools");
+        let right_tools = Id::unique("right tools");
+        let canvas = CommandScope::new("test.canvas");
+        let panel = CommandScope::new("test.panel");
+        let tools = CommandScope::new("test.tools");
+        let mut board = Board::default();
+        for (id, scope, viewport) in [
+            (left_canvas, canvas, left),
+            (right_canvas, canvas, right),
+            (right_panel, panel, right),
+            (left_tools, tools, left),
+            (right_tools, tools, right),
+        ] {
+            board.instances.upsert(Instance { id, scope, viewport, stamp: 0, layer: None });
+        }
+        let from = Vantage { focused: vec![(left, vec![left_canvas]), (right, vec![right_panel, right_canvas])], ..Default::default() };
+
+        for (viewport, expected, own_tools) in [(left, left_canvas, left_tools), (right, right_canvas, right_tools)] {
+            let viewports = [ViewportId::ROOT, left, right]
+                .into_iter()
+                .map(|id| (id, ViewportInfo { focused: Some(id == viewport), ..Default::default() }))
+                .collect();
+            let input = RawInput { viewport_id: viewport, viewports, ..Default::default() };
+            // The same window with its focus moved off every instance.
+            board.views.entry(viewport).or_default().last_focused = vec![expected];
+            let mut off = from.clone();
+            off.focused.iter_mut().filter(|(at, _)| *at == viewport).for_each(|(_, chain)| chain.clear());
+            let mut in_panel = from.clone();
+            in_panel.focused.iter_mut().filter(|(at, _)| *at == viewport).for_each(|(_, chain)| *chain = vec![own_tools]);
+            let mut output = ctx.run_ui(input, |_| {
+                assert_eq!(board.pick(&ctx, canvas.name(), &off), Some(expected), "the last-focused canvas beats another window's chain");
+                assert_eq!(board.pick(&ctx, canvas.name(), &from), Some(expected));
+                assert_eq!(board.pick(&ctx, panel.name(), &from), Some(right_panel), "a scope in another viewport remains reachable");
+                // Focus in a scoped panel: its chain has replaced the last-focused one.
+                board.views.entry(viewport).or_default().last_focused = vec![own_tools];
+                assert_eq!(board.pick(&ctx, canvas.name(), &in_panel), Some(expected), "this window's canvas beats another window's chain");
+            });
+            output.textures_delta.clear();
+        }
+    }
+}
+
 impl Board {
     /// Notes that the state under `key` changed: the readers of it resolve again.
     fn bump_state(&mut self, key: StateKey) {
@@ -2651,62 +2708,5 @@ pub(crate) fn end(ctx: &Context) {
     });
     for (number, instance) in lapsed {
         lazy::note_edit(ctx, BindKey::Command(number, instance));
-    }
-}
-
-#[cfg(feature = "suite")]
-pub(crate) mod tests {
-    use super::{Board, Instance, Vantage};
-    use crate::runtime::commands::CommandScope;
-    use crate::testing::trial;
-    use egui::{Context, Id, RawInput, ViewportId, ViewportInfo};
-
-    #[trial]
-    fn a_scoped_command_prefers_the_viewport_that_received_it() {
-        let ctx = Context::default();
-        let left = ViewportId::from_hash_of("left document");
-        let right = ViewportId::from_hash_of("right document");
-        let left_canvas = Id::unique("left canvas");
-        let right_canvas = Id::unique("right canvas");
-        let right_panel = Id::unique("right panel");
-        let left_tools = Id::unique("left tools");
-        let right_tools = Id::unique("right tools");
-        let canvas = CommandScope::new("test.canvas");
-        let panel = CommandScope::new("test.panel");
-        let tools = CommandScope::new("test.tools");
-        let mut board = Board::default();
-        for (id, scope, viewport) in [
-            (left_canvas, canvas, left),
-            (right_canvas, canvas, right),
-            (right_panel, panel, right),
-            (left_tools, tools, left),
-            (right_tools, tools, right),
-        ] {
-            board.instances.upsert(Instance { id, scope, viewport, stamp: 0, layer: None });
-        }
-        let from = Vantage { focused: vec![(left, vec![left_canvas]), (right, vec![right_panel, right_canvas])], ..Default::default() };
-
-        for (viewport, expected, own_tools) in [(left, left_canvas, left_tools), (right, right_canvas, right_tools)] {
-            let viewports = [ViewportId::ROOT, left, right]
-                .into_iter()
-                .map(|id| (id, ViewportInfo { focused: Some(id == viewport), ..Default::default() }))
-                .collect();
-            let input = RawInput { viewport_id: viewport, viewports, ..Default::default() };
-            // The same window with its focus moved off every instance.
-            board.views.entry(viewport).or_default().last_focused = vec![expected];
-            let mut off = from.clone();
-            off.focused.iter_mut().filter(|(at, _)| *at == viewport).for_each(|(_, chain)| chain.clear());
-            let mut in_panel = from.clone();
-            in_panel.focused.iter_mut().filter(|(at, _)| *at == viewport).for_each(|(_, chain)| *chain = vec![own_tools]);
-            let mut output = ctx.run_ui(input, |_| {
-                assert_eq!(board.pick(&ctx, canvas.name(), &off), Some(expected), "the last-focused canvas beats another window's chain");
-                assert_eq!(board.pick(&ctx, canvas.name(), &from), Some(expected));
-                assert_eq!(board.pick(&ctx, panel.name(), &from), Some(right_panel), "a scope in another viewport remains reachable");
-                // Focus in a scoped panel: its chain has replaced the last-focused one.
-                board.views.entry(viewport).or_default().last_focused = vec![own_tools];
-                assert_eq!(board.pick(&ctx, canvas.name(), &in_panel), Some(expected), "this window's canvas beats another window's chain");
-            });
-            output.textures_delta.clear();
-        }
     }
 }
