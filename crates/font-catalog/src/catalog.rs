@@ -54,10 +54,17 @@ pub(crate) fn read_capped(path: &Path, max: u64, expected: FileStamp) -> Result<
     Ok(bytes)
 }
 
-/// Face `index` of the font file at `path` as a single font of at most `max` bytes, read from only the face's table
-/// directory and tables ([`crate::single_face::read`]). The file is opened as [`read_capped`] opens it, and must not
-/// change while it is read.
-pub(crate) fn read_single_face(path: &Path, index: u32, max: u64) -> Result<Vec<u8>, FontFileError> {
+/// Face `index` of the font file (a single font or a collection) at `path` as a single font at index 0 of at most
+/// `max` bytes, read from only the face's table directory and tables, so a face of a collection hundreds of megabytes
+/// large costs the size of its own tables. The file is opened without waiting for a writer and must be a regular file;
+/// one that changes while it is read is an error. For a face the catalog lists, [`Catalog::load_single`] also handles
+/// suitcases and fonts added as bytes.
+///
+/// # Errors
+///
+/// When the file can't be opened or read, isn't a plain sfnt font or collection (a WOFF file, a suitcase), has no face
+/// `index`, its face's tables are larger than `max`, or it changes while it is read.
+pub fn read_single_face(path: &Path, index: u32, max: u64) -> Result<Vec<u8>, FontFileError> {
     let file = scan::open_nonblocking(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() {

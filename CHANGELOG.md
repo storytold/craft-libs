@@ -25,6 +25,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New `Catalog::load_single`: a face as a single font in bytes of its own. For a face of a file it reads only the
   face's table directory and tables, at most 512 MiB, without waiting on a FIFO, and refuses a file that
   changes meanwhile; a suitcase font's face and a face added as bytes load as `Catalog::load` loads them. New
+  `read_single_face` does the same for a font file and face index the catalog doesn't list. New
   `FaceInfo::file_revision`: a number that changes when the face's file is saved again.
 
 ### craft-ui-canvas: a raster display that samples without filtering
