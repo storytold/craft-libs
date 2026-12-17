@@ -133,10 +133,6 @@ fn resting_placement(
         return given;
     }
     let mut placement = placement_of(ctx, id, save);
-    // A resizable layer hung from its anchor that opens at its own size, with none saved or given by the user yet.
-    if placement.size.is_none() && overlay.opens_at_size && overlay.fit == OverlayFit::Resizable && matches!(overlay.place, Place::Anchored { .. }) {
-        placement.size = overlay.size.map(Into::into);
-    }
     // The layer centres, and is kept, inside the screen cut to `bounds`; bounds that miss the screen leave it whole.
     let region = overlay.bounds.map(|bounds| screen.intersect(bounds)).filter(|region| region.is_positive()).unwrap_or(screen);
     if let Some(size) = placement.size {
