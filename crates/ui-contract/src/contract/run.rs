@@ -2095,10 +2095,11 @@ fn measure_step(
     };
     // A leaf whose height follows its width and that fills the width its body gives it is as tall as its content at
     // that width (a square well), not at the width it measured at before the body knew its share. One that fills both
-    // axes takes its height from the fill.
+    // axes takes its height from the fill. The row's cap narrows the leaf as well, so the width it is compared with is
+    // the one it asked for before the cap.
     let fills_width_only = t.fills() == Some(craft_behavior::Axis::X) && begun.common.sizing != Some(super::Sizing::Fill);
     let follows = shape == ShapeKind::Leaf && fills_width_only && t.height_follows_width();
-    let size = if follows && size.x > 0.0 && (size.x - measured.x).abs() > 0.5 {
+    let size = if follows && size.x > 0.0 && (size.x - uncapped.x).abs() > 0.5 {
         Vec2::new(size.x, ask(&mut *t, Proposal::Width(size.x), room, extent).0.y)
     } else {
         size

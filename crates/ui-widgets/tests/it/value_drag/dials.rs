@@ -317,6 +317,30 @@ fn a_point_picker_beside_fields_stays_a_plot_unless_the_app_lets_it_narrow() {
     assert!(narrow.width() < plot.x - 0.5, "under Grab the well narrows below a plot {plot:?}: {narrow:?}");
 }
 
+/// A well with an aspect that its row narrows below a plot is as tall as its image at the width it is left, also in a
+/// row sized from its content: a well that kept the plot's height would show its image between two empty bands.
+#[trial]
+fn a_point_picker_narrowed_by_a_content_sized_row_is_as_tall_as_its_image() {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::ShowContainer as _;
+    use craft_ui::layout_components::Row;
+    const ASPECT: f32 = 2.0;
+    let well_in = |width: f32| {
+        let mut fixture = Fixture::new(|ui| {
+            Row::new().show(ui, |ui, _| {
+                let mut point = [Mixed::Same(0.5), Mixed::Same(0.5)];
+                PointPicker::new(Bind::bound(&mut point), 0.0..=1.0, 0.0..=1.0).aspect(ASPECT).label("Point").show(ui);
+                Button::new("Reset the point").show(ui);
+            });
+        });
+        fixture.root_value(PointPickerLeast::Grab).room(Vec2::new(width, 600.0)).settle();
+        fixture.by_label("Point").expect("the picker").rect
+    };
+    let (wide, narrow) = (well_in(800.0), well_in(280.0));
+    assert!(narrow.width() < wide.width() - 0.5, "the row narrows the well: {narrow:?} against {wide:?}");
+    assert!((narrow.height() - narrow.width() / ASPECT).abs() <= 1.0, "the well is as tall as its image: {narrow:?}");
+}
+
 #[trial]
 fn a_dial_points_to_the_nearest_equivalent_angle_in_multi_turn_ranges() {
     use std::cell::Cell;
