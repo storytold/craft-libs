@@ -833,7 +833,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let Some(layout) = cx.value() else { return };
-        let (rect, rtl, sizes) = (cx.rect, cx.flow.is_rtl(), self.sizes_of(&cx.style));
+        let (rect, rtl, sizes) = (cx.rect, cx.flow.is_rtl(), self.sizes_of(cx.style));
         let alone = self.alone(layout, rect, &sizes);
         let layout = alone.as_ref().unwrap_or(layout);
         let words = cx.words::<DockWords>();

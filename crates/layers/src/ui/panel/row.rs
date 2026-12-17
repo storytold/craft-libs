@@ -464,6 +464,28 @@ fn lock_indicator<'r>(row: ListRow<'r>, words: &LayersPanelWords, info: &LayerIn
     }
 }
 
+/// The row's marks: clipped, hovered and styled text, its detail, a soloed outline, a colour bar's stripe and corner
+/// mark, and a dimmed ink.
+fn with_marks<'r>(mut row: ListRow<'r>, info: &LayerInfo, hovered: bool, bar: bool, active: bool) -> ListRow<'r> {
+    row = row.clipped(info.clipped).highlight(hovered).italic(info.italic).underline(info.underline);
+    if let Some(detail) = info.detail.clone() {
+        row = row.detail(detail);
+    }
+    if info.soloed {
+        row = row.outline(Tone::Warn);
+    }
+    if bar {
+        if let Some(color) = info.color {
+            row = row.stripe(color, if info.kind == LayerKind::Layer { StrokeWidth::Heavy } else { StrokeWidth::Thick });
+        }
+        row = row.corner_mark(active);
+    }
+    if info.dimmed {
+        row = row.ink(RowInk::Dimmed);
+    }
+    row
+}
+
 fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListRow<'r> {
     let info = cx.tree.info(id);
     let words = cx.words;
@@ -480,22 +502,7 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
     if !spine {
         row = with_toggles(cx, &info, row, bar);
     }
-    row = row.clipped(info.clipped).highlight(cx.tree.hovered().as_ref() == Some(id)).italic(info.italic).underline(info.underline);
-    if let Some(detail) = info.detail.clone() {
-        row = row.detail(detail);
-    }
-    if info.soloed {
-        row = row.outline(Tone::Warn);
-    }
-    if bar {
-        if let Some(color) = info.color {
-            row = row.stripe(color, if info.kind == LayerKind::Layer { StrokeWidth::Heavy } else { StrokeWidth::Thick });
-        }
-        row = row.corner_mark(active);
-    }
-    if info.dimmed {
-        row = row.ink(RowInk::Dimmed);
-    }
+    row = with_marks(row, &info, cx.tree.hovered().as_ref() == Some(id), bar, active);
     // An artboard without masks heads its layers: a strong row drawn as at thumbnail size None, never taller than a
     // layer row. With a mask it keeps its thumbnail, which the mask's target and clicks go back to.
     let compact = info.kind == LayerKind::Artboard && info.masks.is_empty();
