@@ -253,6 +253,9 @@ pub struct Area {
     /// closes, the top-level menus closed while no search is typed, a submenu's name ending in ">", every level
     /// indented one step more, and a search opens the parents of every hit.
     pub tree: bool,
+    /// The top-level menus of a tree in the order the app's menu bar shows them; a menu it leaves out follows them in
+    /// catalog order. Empty: catalog order.
+    pub tree_order: &'static [&'static str],
     /// A command's second and later shortcuts show on rows of their own below its row, with an empty command cell.
     pub key_rows: bool,
 }
@@ -260,7 +263,7 @@ pub struct Area {
 impl Area {
     /// An entry with the id `id`, shown as `label`, listing the catalog entries `rows` returns true for.
     pub const fn new(id: &'static str, label: &'static str, rows: fn(&CommandDef) -> bool) -> Self {
-        Area { id, label, rows, heading: None, search_hint: None, tree: false, key_rows: false }
+        Area { id, label, rows, heading: None, search_hint: None, tree: false, tree_order: &[], key_rows: false }
     }
 
     /// The entry with `heading` over the command column while it is shown.
@@ -281,6 +284,14 @@ impl Area {
     #[must_use]
     pub const fn tree(mut self) -> Self {
         self.tree = true;
+        self
+    }
+
+    /// The entry listed as its menus' tree, its top-level menus in the order `menus` gives ([`Area::tree_order`]).
+    #[must_use]
+    pub const fn tree_order(mut self, menus: &'static [&'static str]) -> Self {
+        self.tree = true;
+        self.tree_order = menus;
         self
     }
 
