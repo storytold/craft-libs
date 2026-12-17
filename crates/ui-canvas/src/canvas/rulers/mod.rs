@@ -448,11 +448,12 @@ impl<'a> Rulers<'a> {
     /// The canvas's ruler units in `space` as these rulers count them, after [`Rulers::unit_scale`]; a scale that is
     /// not finite and positive counts as 1.
     fn counted(&self, space: &CanvasSpace) -> CanvasRulers {
-        let valid = |scale: f64| if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
-        let mut rulers = space.rulers();
-        rulers.x.units.per_doc *= valid(self.unit_scale.0);
-        rulers.y.units.per_doc *= valid(self.unit_scale.1);
-        rulers
+        space.rulers().scaled(self.unit_scale)
+    }
+
+    /// How many of their units these rulers count for each ruler unit of the canvas, along x and y.
+    pub(super) fn unit_scale_of(&self) -> (f64, f64) {
+        self.unit_scale
     }
 
     /// The part of the canvas's rect `full` inside the strips: where the view lies.
@@ -522,13 +523,12 @@ impl<'a> Rulers<'a> {
         let doc = space.view.to_doc(pos);
         let rulers = self.counted(space);
         let snap = self.snap.as_ref();
-        let (x, y) = if mods.shift {
-            (rulers.x.snap_to_tick(doc.x, zero.x, space.view.zoom_x()), rulers.y.snap_to_tick(doc.y, zero.y, space.view.zoom))
-        } else if let Some(snap) = snap {
-            (snap.apply(Axis::Y, doc.x, mods), snap.apply(Axis::X, doc.y, mods))
-        } else {
-            (doc.x, doc.y)
-        };
+        // A tick of the rulers may lie between the zero point's thousandths (centimetres of a point document), so the
+        // snapped zero keeps the tick's own coordinates.
+        if mods.shift {
+            return Point::new(rulers.x.snap_to_tick(doc.x, zero.x, space.view.zoom_x()), rulers.y.snap_to_tick(doc.y, zero.y, space.view.zoom));
+        }
+        let (x, y) = if let Some(snap) = snap { (snap.apply(Axis::Y, doc.x, mods), snap.apply(Axis::X, doc.y, mods)) } else { (doc.x, doc.y) };
         round_zero(Point::new(x, y))
     }
 

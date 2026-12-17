@@ -275,6 +275,8 @@ pub struct Canvas<'a> {
     rulers: Option<CanvasRulers>,
     /// The zero point of the rulers given to `with_rulers`, which the space publishes in `rulers`.
     ruler_zero: Point,
+    /// The unit scale of the rulers given to `with_rulers`, which the space publishes for the ticks Shift snaps to.
+    ruler_scale: (f64, f64),
     /// The snapping of the coordinates the pointer sets on this canvas (View > Snap To), as data over the document's
     /// targets: the rulers snap their zero point with it, the guides snap a guide with it and the tool host hands it to
     /// the tool ([`ToolContext::snap`]). The canvas sets its tolerance each pass from the view it shows. Without it
@@ -420,6 +422,7 @@ impl<'a> Canvas<'a> {
             fitted: false,
             rulers: None,
             ruler_zero: Point::ZERO,
+            ruler_scale: (1.0, 1.0),
             snap: None,
             settled: None,
             context_key: false,
@@ -1015,6 +1018,7 @@ impl<'a> Canvas<'a> {
     #[must_use]
     pub fn with_rulers(mut self, rulers: Option<Rulers<'a>>) -> Self {
         self.ruler_zero = rulers.as_ref().map_or(Point::ZERO, Rulers::zero);
+        self.ruler_scale = rulers.as_ref().map_or((1.0, 1.0), Rulers::unit_scale_of);
         self.strips_shown = rulers.is_some();
         self.strips = rulers;
         self
@@ -1051,6 +1055,7 @@ impl<'a> Canvas<'a> {
             .with_document_bounds(self.document_bounds())
             .with_covered(self.document.map(|target| target.covered).unwrap_or_default())
             .with_rulers(self.rulers.map(|rulers| CanvasRulers::new(rulers.x, rulers.y, self.ruler_zero)))
+            .with_ruler_scale(self.ruler_scale)
             .with_pasteboard(self.pasteboard)
             .with_background(background)
             .with_precise(self.precise_cursors != caps_lock)

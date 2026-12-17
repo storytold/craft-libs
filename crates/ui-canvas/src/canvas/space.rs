@@ -47,6 +47,8 @@ pub struct CanvasSpace {
     /// The view's edges the canvas's chrome covers ([`ViewTarget::covered`](super::ViewTarget::covered)).
     covered: CoveredEdges,
     rulers: Option<CanvasRulers>,
+    /// The ruler units the canvas's rulers count for each of `rulers`' units, along x and y (`Rulers::unit_scale`).
+    ruler_scale: (f64, f64),
     background: BackgroundPress,
     /// The canvas's id, under which its controls claim keys on the focused canvas.
     canvas: Option<egui::Id>,
@@ -78,6 +80,7 @@ impl CanvasSpace {
             document: None,
             covered: CoveredEdges::default(),
             rulers: None,
+            ruler_scale: (1.0, 1.0),
             background: BackgroundPress::default(),
             canvas: None,
             pasteboard: PasteboardColor::Default,
@@ -225,6 +228,14 @@ impl CanvasSpace {
         self
     }
 
+    /// This space with the canvas's rulers counting `scale` (x, y) of their units for each unit of the published
+    /// rulers ([`Rulers::unit_scale`](super::Rulers::unit_scale)).
+    #[must_use]
+    pub(crate) fn with_ruler_scale(mut self, scale: (f64, f64)) -> Self {
+        self.ruler_scale = scale;
+        self
+    }
+
     /// This space with the presses `background` reported for the pass.
     #[must_use]
     pub fn with_background(mut self, background: BackgroundPress) -> Self {
@@ -328,6 +339,12 @@ impl CanvasSpace {
     /// published, or pixels from the document's origin for a canvas that publishes none.
     pub fn rulers(&self) -> CanvasRulers {
         self.rulers.unwrap_or_default()
+    }
+
+    /// The rulers as the canvas's strips count them, after their `unit_scale`: the ticks they draw and Shift snaps to.
+    /// The readouts and values keep [`rulers`](Self::rulers).
+    pub(crate) fn ticked_rulers(&self) -> CanvasRulers {
+        self.rulers().scaled(self.ruler_scale)
     }
 
     /// The presses on the canvas background in this pass.
@@ -476,6 +493,15 @@ impl CanvasRulers {
     /// Rulers measuring the x axis in `x` and the y axis in `y`, counted from `zero` (document units).
     pub const fn new(x: RulerText, y: RulerText, zero: Point) -> Self {
         Self { x, y, zero }
+    }
+
+    /// These rulers as rulers that count `scale` (x, y) of their units for each of these units (`Rulers::unit_scale`):
+    /// their ticks and Shift's snap. A scale that is not finite and positive counts as 1.
+    pub(crate) fn scaled(mut self, scale: (f64, f64)) -> Self {
+        let valid = |scale: f64| if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        self.x.units.per_doc *= valid(scale.0);
+        self.y.units.per_doc *= valid(scale.1);
+        self
     }
 
     /// The ruler a position across a guide running `along` is written in, and the zero it counts from: the x ruler

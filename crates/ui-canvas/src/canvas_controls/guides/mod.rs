@@ -231,7 +231,8 @@ impl<'a> Guides<'a> {
     fn snapped(space: &CanvasSpace, snap: Option<&Snap>, along: Axis, position: f64, mods: Mods) -> f64 {
         if mods.shift && snap.is_none_or(|snap| snap.options().on) {
             let zoom = place::zoom_across(&space.view, along);
-            let (ruler, zero) = space.rulers().across(along);
+            // The ticks the strips draw, after their unit scale, which the readouts leave out.
+            let (ruler, zero) = space.ticked_rulers().across(along);
             ruler.snap_to_tick(position, zero, zoom)
         } else if let Some(snap) = snap {
             snap.apply(along, position, mods)

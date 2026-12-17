@@ -14,6 +14,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `Rulers::ticks` gives for a rule and zoom), `snap_to_minor_tick` and `RulerText::snap_to_tick`, which share the
   ticks' own step, so the snap and the drawing cannot drift apart. `RulerUnits::snap_to_tick` is unchanged
   (storytold/photocraft#19584).
+- Shift snaps guides to the ticks the rulers draw when they have a `unit_scale` other than 1. A Shift-snapped zero
+  point keeps the tick's exact coordinates instead of being rounded to a thousandth of a document unit.
 
 ### craft-ui-canvas: a raster display that samples without filtering
 
