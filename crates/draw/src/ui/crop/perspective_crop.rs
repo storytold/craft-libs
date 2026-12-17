@@ -291,9 +291,11 @@ fn dragged(drag: &Drag, to: Point, mods: Mods, snap: impl FnOnce(Point) -> Point
             quad
         }
         Grab::Edge { index } => {
-            let mid = edge_mid(&drag.at_press, index);
-            let by = snap(mid + (to - drag.from)) - mid;
             let quad = drag.at_press;
+            let mid = edge_mid(&quad, index);
+            let raw = mid + (to - drag.from);
+            let path = if mods.shift { scale_path(&quad, index) } else { edge_path(&quad, index) };
+            let by = snapped_by(mid, raw, snap(raw), path);
             // Shift scales, Alt is symmetric; with both, Shift (not measured).
             if mods.shift {
                 scale_from_edge(quad, index, by)
@@ -333,11 +335,9 @@ fn centre(q: &[Point; 4]) -> Point {
 fn edge_moved(q: [Point; 4], index: usize, by: DocVec) -> [Point; 4] {
     let (a, b) = (index % 4, (index + 1) % 4);
     let (side_a, side_b) = (q[(a + 3) % 4] - q[a], q[(b + 1) % 4] - q[b]);
-    let path = (side_a + side_b) / 2.0;
-    let length2 = path.hypot2();
     let mut out = q;
-    if length2.is_finite() && length2 > 1e-9 && side_a.hypot2() > 1e-9 && side_b.hypot2() > 1e-9 {
-        let t = by.dot(path) / length2;
+    if let Some(path) = edge_path(&q, index) {
+        let t = by.dot(path) / path.hypot2();
         out[a] = q[a] + side_a * t;
         out[b] = q[b] + side_b * t;
     } else {
@@ -345,6 +345,39 @@ fn edge_moved(q: [Point; 4], index: usize, by: DocVec) -> [Point; 4] {
         out[b] = q[b] + by;
     }
     out
+}
+
+/// The path the midpoint of edge `index` of `q` moves along per unit of slide, the mean of its two sides; `None` when
+/// a side has no length or the sides cancel out, so the edge moves straight.
+fn edge_path(q: &[Point; 4], index: usize) -> Option<DocVec> {
+    let (a, b) = (index % 4, (index + 1) % 4);
+    let (side_a, side_b) = (q[(a + 3) % 4] - q[a], q[(b + 1) % 4] - q[b]);
+    let path = (side_a + side_b) / 2.0;
+    let length2 = path.hypot2();
+    (length2.is_finite() && length2 > 1e-9 && side_a.hypot2() > 1e-9 && side_b.hypot2() > 1e-9).then_some(path)
+}
+
+/// The path the midpoint of edge `index` of `q` moves along per unit of Shift's scale: from the opposite edge's centre
+/// to the midpoint; `None` when they meet.
+fn scale_path(q: &[Point; 4], index: usize) -> Option<DocVec> {
+    let reach = edge_mid(q, index) - edge_mid(q, index + 2);
+    let length2 = reach.hypot2();
+    (length2.is_finite() && length2 > 1e-9).then_some(reach)
+}
+
+/// The drag of a midpoint at `mid` to `raw`, which the snap moved to `snapped`. The midpoint can only move along
+/// `path`, so a projection would lose part of the snap: on each axis the snap changed, the drag is the step along
+/// `path` that puts the midpoint on the snapped coordinate, the one nearest `snapped` when both axes snapped. With no
+/// snap, or no path, the drag is to `snapped` as it is.
+fn snapped_by(mid: Point, raw: Point, snapped: Point, path: Option<DocVec>) -> DocVec {
+    let Some(path) = path.filter(|_| snapped != raw) else { return snapped - mid };
+    let along = |moved: bool, to: f64, from: f64, step: f64| (moved && step.abs() > 1e-9).then(|| path * ((to - from) / step));
+    [along(snapped.x != raw.x, snapped.x, mid.x, path.x), along(snapped.y != raw.y, snapped.y, mid.y, path.y)]
+        .into_iter()
+        .flatten()
+        .filter(|by| by.x.is_finite() && by.y.is_finite())
+        .min_by(|a, b| (mid + *a).distance(snapped).total_cmp(&(mid + *b).distance(snapped)))
+        .unwrap_or(snapped - mid)
 }
 
 /// Shift on an edge drag: the whole quad scales by one factor about the centre of the opposite edge, the factor that

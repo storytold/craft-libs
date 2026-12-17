@@ -105,3 +105,17 @@ fn an_edge_drag_snaps_its_midpoint_within_eight_points_of_the_document_edge() {
         assert!(near(rig.quad(), want), "snap {}, bounds {}, end {end}: {:?}", options.on, options.document_bounds, rig.quad());
     }
 }
+
+#[trial]
+fn an_edge_on_slanted_sides_snaps_its_midpoint_onto_the_bound_it_reached() {
+    // The bottom edge's sides run diagonally, so its midpoint (300, 250) can only move along (1, 1): dropped at
+    // (343, 293), within reach of the bottom bound only, the edge slides until its midpoint is on y 300.
+    let slanted = [(50.0, 50.0), (150.0, 50.0), (350.0, 250.0), (250.0, 250.0)];
+    let want = [(50.0, 50.0), (150.0, 50.0), (400.0, 300.0), (300.0, 300.0)];
+    let mut rig = rig_with(slanted, Some(SnapOptions::default()));
+    rig.drag((300.0, 250.0), (343.0, 293.0), Modifiers::NONE);
+    assert!(near(rig.quad(), want), "{:?}", rig.quad());
+    let mut rig = rig_with(slanted, None);
+    rig.drag((300.0, 250.0), (343.0, 293.0), Modifiers::NONE);
+    assert!(!near(rig.quad(), want), "without snap the drag is projected: {:?}", rig.quad());
+}
