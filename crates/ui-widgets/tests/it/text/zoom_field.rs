@@ -468,3 +468,21 @@ fn a_zoom_field_follows_the_env_zoom_precision() {
     assert!(whole.iter().all(|text| !text.contains('.') && !text.contains(',')), "{whole:?}");
     assert!(fractional.iter().any(|text| text.contains('.') || text.contains(',')), "{fractional:?}");
 }
+
+/// A held press rewrites the draft without losing the second-separator alert.
+#[trial]
+fn a_held_press_preserves_the_second_separator_alert() {
+    for (comma, entry) in [(false, "1.2.3"), (true, "1,2,3")] {
+        let (mut fixture, kept) = focused(comma, true);
+        let field = fixture.focused_stop();
+        fixture.type_text(entry);
+        fixture.settle();
+        kept.committed.set(None);
+        fixture.click_at(kept.pad.get().center());
+        fixture.settle();
+        assert_eq!(fixture.focused_stop(), field);
+        assert_eq!(kept.committed.get(), None);
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert!(kept.invalid.borrow().is_some(), "{entry}: cut reported");
+    }
+}

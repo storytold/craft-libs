@@ -227,6 +227,7 @@ impl<C: Codec> TypingRun<C> {
         match (&run.draft, self.escape) {
             (None, _) => Escaped::Idle,
             (Some(_), EscapeRule::Clear) => {
+                run.rewrote_cut = false;
                 run.draft = Some(String::new());
                 match self.commit(run) {
                     Ended::Commit(value) => Escaped::Cleared(value),
@@ -240,6 +241,9 @@ impl<C: Codec> TypingRun<C> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::codec::NumberCodec;
+
     #[test]
     fn cut_survives_rewrite_until_edit_or_cancel() {
         let typing = TypingRun::new(NumberCodec::default().zoom_typing());
@@ -259,9 +263,6 @@ mod tests {
         typing.open(&mut run, &Some(100.0));
         assert!(!typing.commit_tagged(&mut run).1.cut);
     }
-
-    use super::*;
-    use crate::codec::NumberCodec;
 
     #[test]
     fn a_number_run_applies_on_commit_rejects_bad_text_and_restores_on_escape() {
