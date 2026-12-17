@@ -341,6 +341,9 @@ pub struct DialogState {
     /// The query is a chord recorded by Search by key, so it finds bindings even with Match Case ticked.
     pub(crate) query_by_key: bool,
     pub(crate) collapsed: BTreeSet<String>,
+    /// The menus of an entry listed as a tree ([`Area::tree`](super::Area::tree)) opened while no search is typed: they
+    /// start closed. With a search typed every menu over a hit shows open, and `collapsed` holds the ones closed.
+    pub(crate) tree_open: BTreeSet<String>,
     /// The detail pane's Context: `None` is the command's home scope.
     pub(crate) context: Option<Scope>,
     pub(crate) recording: Option<Recording>,
@@ -404,6 +407,7 @@ impl DialogState {
             match_case: false,
             query_by_key: false,
             collapsed: BTreeSet::new(),
+            tree_open: BTreeSet::new(),
             context: None,
             recording: None,
             pending: None,
@@ -547,6 +551,7 @@ impl DialogState {
             area: &self.area,
             filter: self.filter,
             collapsed: &self.collapsed,
+            opened: &self.tree_open,
         };
         self.rows.get(env.keymap, env.options, env.text, &view)
     }
@@ -583,9 +588,12 @@ impl DialogState {
         self.match_case = on;
     }
 
-    pub(crate) fn toggle_group(&mut self, name: &str) {
-        if !self.collapsed.remove(name) {
-            self.collapsed.insert(name.to_string());
+    /// Opens or closes a group header by its key: one that starts closed (a tree's menu while no search is typed) in
+    /// `tree_open`, the others in `collapsed`.
+    pub(crate) fn toggle_group(&mut self, key: &str, starts_closed: bool) {
+        let set = if starts_closed { &mut self.tree_open } else { &mut self.collapsed };
+        if !set.remove(key) {
+            set.insert(key.to_string());
         }
     }
 
@@ -599,6 +607,11 @@ impl DialogState {
         self.query_by_key = false;
         self.filter = Filter::All;
         self.collapsed.clear();
+        // In a tree, the menus over the command open so its row shows.
+        let path = env.keymap.bindable(command).and_then(|b| b.paths.first()).cloned().unwrap_or_default();
+        for depth in 1..path.len() {
+            self.tree_open.insert(rows::tree_key(&path[..depth]));
+        }
         self.reveal = true;
     }
 

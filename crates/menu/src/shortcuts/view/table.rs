@@ -20,7 +20,7 @@ use craft_ui::contract::{
 };
 use craft_ui::controls::disclosure::Disclosure;
 use craft_ui::display::{Elide, Icon, Kbd, Shade, Text};
-use craft_ui::list::{ListRow, ListRowStyle};
+use craft_ui::list::{ListRow, ListRowStyle, tree_steps};
 use craft_ui::primitives::{IconSpec, Span, TextRun};
 use craft_ui::runtime::env::Label;
 use craft_ui::style::FocusLook;
@@ -79,6 +79,14 @@ impl DisplayOrder<usize> for Lines<'_> {
         (*key < self.0.len()).then_some(*key)
     }
 
+    fn depth(&self, at: usize) -> usize {
+        match &self.0[at] {
+            Line::Header { depth, .. } => depth.unwrap_or(0),
+            Line::Row(row) => row.depth,
+            Line::Fixed(_) => 0,
+        }
+    }
+
     fn has_children(&self, at: usize) -> bool {
         matches!(self.0[at], Line::Header { .. })
     }
@@ -126,9 +134,13 @@ struct PlacedHeader {
 }
 
 /// The look of the group header `name`: a heading row with the group's disclosure, which the table declares and
-/// paints.
-fn header_row(name: &str, open: bool) -> ListRow<'static> {
-    ListRow::new(name.to_owned()).section_heading().node(false).group(open).disclosure_by_host()
+/// paints; a tree's menu is indented by its `depth`.
+fn header_row(name: &str, open: bool, depth: Option<usize>) -> ListRow<'static> {
+    let row = ListRow::new(name.to_owned()).section_heading().node(false).group(open).disclosure_by_host();
+    match depth {
+        Some(depth) => row.depth(depth),
+        None => row,
+    }
 }
 
 /// A table of commands with their shortcuts.
@@ -187,9 +199,10 @@ impl Component for ShortcutTable<'_> {
         self.rows_view = cx.rows_view();
         let rtl = cx.flow.is_rtl();
         for (at, line) in self.lines.iter().enumerate() {
-            let Line::Header { name, collapsed } = line else { continue };
+            let Line::Header { name, collapsed, depth, .. } = line else { continue };
             let Some(rect) = cx.rect_of(&at) else { continue };
-            let column = header_row(name, !*collapsed).disclosure_at(&cx.style.header, rect, rtl, &|run| cx.layout_at(run, f32::INFINITY).size().x);
+            let column =
+                header_row(name, !*collapsed, *depth).disclosure_at(&cx.style.header, rect, rtl, &|run| cx.layout_at(run, f32::INFINITY).size().x);
             cx.part(HEADER.at(at as u64), rect).sense(Sense::empty()).over();
             if let Some(column) = column {
                 cx.part(HEADER_DISCLOSURE.at(at as u64), column).sense(Sense::empty()).over();
@@ -214,9 +227,9 @@ impl Component for ShortcutTable<'_> {
         let (lines, headers) = (self.lines, &self.headers);
         ui.clipped(self.rows_view.unwrap_or(cx.rect), |ui| {
             for header in headers {
-                let Some(Line::Header { name, collapsed }) = lines.get(header.at) else { continue };
+                let Some(Line::Header { name, collapsed, depth, .. }) = lines.get(header.at) else { continue };
                 let state = RowState { emphasized: lead == Some(header.at), ..RowState::default() };
-                ui.face(HEADER.at(header.at as u64), header_row(name, !*collapsed).state(state));
+                ui.face(HEADER.at(header.at as u64), header_row(name, !*collapsed, *depth).state(state));
                 if header.disclosure {
                     let disclosure = Disclosure::new(Bind::given(!*collapsed)).node(false).label(name.clone());
                     ui.face(HEADER_DISCLOSURE.at(header.at as u64), disclosure);
@@ -273,6 +286,8 @@ pub(crate) struct CommandRowStyle {
     gap: f32,
     /// The side of the conflict mark.
     icon: f32,
+    /// One step of a tree's indent, as a menu row's.
+    indent: f32,
 }
 
 /// What a row returns.
@@ -363,7 +378,10 @@ impl<'r> CommandRow<'r> {
         };
         let conflict = matches!(line, Line::Row(row) if row.conflict);
         let mut row = CommandRow { common: Common::new(), line, env, cells: cells.to_vec(), widths: std::collections::BTreeMap::new(), act: None };
-        if let (Line::Row(line), Some(rows)) = (line, env.rows_key.as_deref()) {
+        // A later shortcut's line is the command's too: only its own row carries the command's key.
+        if let (Line::Row(line), Some(rows)) = (line, env.rows_key.as_deref())
+            && !line.continued()
+        {
             row = row.automation_key(craft_ui::runtime::access::part_key(rows, &line.key));
         }
         if conflict { row.description(words.shares_a_shortcut.as_str().to_owned()).label(name) } else { row.label(name) }
@@ -375,13 +393,23 @@ impl<'r> CommandRow<'r> {
 
     /// The recording in this row's shortcut cell, or its hold cell with `hold`: the binding it replaces (`None` adds
     /// one) and the text it shows.
+    ///
+    /// With a line per shortcut, the line of the chip it replaces holds it, a new one the command's last line, and the
+    /// hold cell the command's own row.
     fn recording(&self, line: &Row, hold: bool) -> Option<(Option<Binding>, String)> {
         let (target, shown) = self.env.recording.as_ref()?;
-        match target {
-            Target::Cell { command, old } if !hold && *command == line.command => Some((old.clone(), shown.clone())),
-            Target::HoldCell { command, old } if hold && *command == line.command => Some((old.clone(), shown.clone())),
-            _ => None,
-        }
+        let (old, shown) = match target {
+            Target::Cell { command, old } if !hold && *command == line.command => (old.clone(), shown.clone()),
+            Target::HoldCell { command, old } if hold && *command == line.command => (old.clone(), shown.clone()),
+            _ => return None,
+        };
+        let here = match (line.shown, &old) {
+            (None, _) => true,
+            (Some(_), _) if hold => !line.continued(),
+            (Some(n), Some(old)) => line.chips.get(n).is_some_and(|chip| chip.binding == *old),
+            (Some(_), None) => line.last(),
+        };
+        here.then_some((old, shown))
     }
 
     /// The width of a cell's chips and of the recorder when it records into the cell, each measured as the child that
@@ -389,7 +417,7 @@ impl<'r> CommandRow<'r> {
     fn measure_chips(&mut self, cx: &MeasureCx<'_, Self>, line: &Row, hold: bool) -> f32 {
         let gap = cx.style.gap;
         let mut cell = 0.0;
-        for chip in if hold { &line.hold_chips } else { &line.chips } {
+        for (_, chip) in shown_chips(line, hold) {
             let width = cx.child(("chip", &chip.text), &mut ChordChip::new(chip.text.clone()), Proposal::Ideal).x;
             self.widths.insert((Shown::Chip, chip.text.clone()), width);
             cell += width + gap;
@@ -400,6 +428,17 @@ impl<'r> CommandRow<'r> {
             cell += width + gap;
         }
         cell
+    }
+}
+
+/// The chips a line shows with their positions among the command's: all of them, or with a line per shortcut the line's
+/// own, and the hold chips on the command's own row.
+fn shown_chips(line: &Row, hold: bool) -> Vec<(usize, &Chip)> {
+    let chips = if hold { &line.hold_chips } else { &line.chips };
+    match line.shown {
+        Some(_) if hold && line.continued() => Vec::new(),
+        Some(n) if !hold => chips.get(n).map(|chip| (n, chip)).into_iter().collect(),
+        _ => chips.iter().enumerate().collect(),
     }
 }
 
@@ -428,6 +467,7 @@ impl Component for CommandRow<'_> {
             pad: cx.control().pad_x,
             gap: cx.tokens.space.gap.inline,
             icon: cx.control().icon,
+            indent: cx.control().icon,
         }
     }
 
@@ -444,17 +484,19 @@ impl Component for CommandRow<'_> {
                     self.widths.insert((Shown::Chip, none), width);
                     cell += width + gap;
                 }
-                for text in &line.unparsed {
+                for text in line.unparsed.iter().filter(|_| !line.continued()) {
                     let width = cx.child(("unparsed", text), &mut unparsed_note(text, String::new()), Proposal::Ideal).x;
                     self.widths.insert((Shown::Unparsed, text.clone()), width);
                     cell += width + gap;
                 }
-                let add = if self.env.editable && !line.full() { height + gap } else { 0.0 };
+                // The add button ends the command's last line, the restore button its own row.
+                let add = if self.env.editable && !line.full() && line.last() { height + gap } else { 0.0 };
                 if self.env.editable {
-                    cell += add + height;
+                    cell += add + if line.continued() { 0.0 } else { height };
                 }
                 cx.cell_width(&SHORTCUT, cell);
-                if self.env.holds {
+                if self.env.holds && !line.continued() {
+                    let add = if self.env.editable && !line.full() { height + gap } else { 0.0 };
                     let cell = self.measure_chips(cx, line, true) + add;
                     cx.cell_width(&HOLD, cell);
                 }
@@ -473,9 +515,16 @@ impl Component for CommandRow<'_> {
         let command = Flow::new(self.cell(COMMAND), rtl).inset(Insets::horizontal(cx.style.pad));
         match self.line {
             Line::Row(line) => {
-                self.paint_label(ui, cx, command, line);
+                // In a tree the command sits past its menu's disclosure column, one step per level; a later
+                // shortcut's line leaves the command cell empty.
+                if !line.continued() {
+                    let steps = if line.depth > 0 { tree_steps(line.depth, false) } else { 0 };
+                    let indent = (steps as f32 * cx.style.indent).min(command.width());
+                    let area = band(&Flow::new(command, rtl), command, indent, command.width() - indent);
+                    self.paint_label(ui, cx, area, line);
+                }
                 self.paint_cell(ui, cx, rtl, line, false);
-                if self.env.holds {
+                if self.env.holds && !line.continued() {
                     self.paint_cell(ui, cx, rtl, line, true);
                 }
             }
@@ -543,40 +592,43 @@ impl CommandRow<'_> {
         let flow = Flow::new(cell, rtl);
         let (gap, height) = (cx.style.gap, cx.style.height);
         let editable = self.env.editable;
-        let chips = if hold { &line.hold_chips } else { &line.chips };
         let record = |chip: Option<usize>| if hold { RowAct::RecordHold(chip) } else { RowAct::Record(chip) };
         let salt = if hold { "hold" } else { "chip" };
         let recording = self.recording(line, hold);
         let widths = &self.widths;
         let width_of = |kind: Shown, text: &str| widths.get(&(kind, text.to_owned())).copied().unwrap_or(0.0);
-        // The restore button ends the shortcut cell; the hold cell has none.
-        let reset_at = if hold { cell.width() } else { (cell.width() - height).max(0.0) };
+        // The restore button ends the command's own shortcut cell; the hold cell and a later shortcut's line have none.
+        let resets = editable && !hold && !line.continued();
+        let reset_at = if resets { (cell.width() - height).max(0.0) } else { cell.width() };
         let adding = matches!(&recording, Some((None, _)));
-        let adds = editable && !line.full() && !adding;
+        // The add button ends the command's last line (the hold cell is on its own row).
+        let adds = editable && !line.full() && !adding && (hold || line.last());
         // The add button keeps its place after the chips: they take the room before it and the reset button.
         let chips_end = if adds { (reset_at - height - gap).max(0.0) } else { reset_at };
         let mut at = 0.0;
         let mut act = None;
-        let mut cells: Vec<(Option<&Chip>, bool)> =
-            chips.iter().map(|chip| (Some(chip), recording.as_ref().is_some_and(|(old, _)| old.as_ref() == Some(&chip.binding)))).collect();
+        let mut cells: Vec<(usize, Option<&Chip>, bool)> = shown_chips(line, hold)
+            .into_iter()
+            .map(|(n, chip)| (n, Some(chip), recording.as_ref().is_some_and(|(old, _)| old.as_ref() == Some(&chip.binding))))
+            .collect();
         if adding {
-            cells.push((None, true));
+            cells.push((line.chips.len(), None, true));
         }
         // One node stands for the shortcut cell, keyed `<dialog key>.cell.<command key>`: the recorder while the cell
         // records, else its first chip (None when it has none), whose press records over it. The hold cell has no key.
         let cell_key = (!hold).then(|| self.env.cells_key.as_deref().map(|cells| craft_ui::runtime::access::part_key(cells, &line.key))).flatten();
-        let records = cells.iter().any(|(_, recording_here)| *recording_here);
+        let records = cells.iter().any(|(_, _, recording_here)| *recording_here);
         let chip_key = |n: usize| cell_key.clone().filter(|_| !records && n == 0);
-        for (n, (chip, recording_here)) in cells.iter().enumerate() {
+        for &(n, chip, recording_here) in &cells {
             let shown = match (&recording, recording_here) {
                 (Some((_, shown)), true) => shown.clone(),
                 _ => chip.map_or_else(String::new, |chip| chip.text.clone()),
             };
-            let kind = if *recording_here { Shown::Recording } else { Shown::Chip };
+            let kind = if recording_here { Shown::Recording } else { Shown::Chip };
             let width = width_of(kind, &shown).min((chips_end - at).max(0.0));
             let rect = band(&flow, cell, at, width);
             at += width + gap;
-            if *recording_here {
+            if recording_here {
                 let label = words.label_press_keys.fill(&[("label", &line.label)]);
                 let start = self.env.start;
                 let recorder = ChordRecorder::new(label, true, shown).take_focus(self.env.focus);
@@ -618,7 +670,7 @@ impl CommandRow<'_> {
             }
             at = width + gap;
         }
-        let unparsed: &[String] = if hold { &[] } else { &line.unparsed };
+        let unparsed: &[String] = if hold || line.continued() { &[] } else { &line.unparsed };
         for (n, text) in unparsed.iter().enumerate() {
             let width = width_of(Shown::Unparsed, text).min((chips_end - at).max(0.0));
             let rect = band(&flow, cell, at, width);
@@ -642,7 +694,7 @@ impl CommandRow<'_> {
                 act = Some(record(None));
             }
         }
-        if editable && !hold {
+        if resets {
             let rect = band(&flow, cell, reset_at, height);
             let name = words.restore_the_default_for_label.fill(&[("label", &line.label)]);
             let reset = IconButton::new(IconSpec::svg(craft_behavior::IconId::new("reset")))
@@ -667,7 +719,7 @@ impl CommandRow<'_> {
 pub(super) fn show(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
     let words = env.text.words();
     let built = state.lines(env).clone();
-    let position = state.selected.as_ref().and_then(|command| built.position(command));
+    let position = state.selected.as_ref().and_then(|command| built.position_at(command, state.chip));
     let editable = env.options.editable;
     let shown = recording_text(env, state);
     let start = state.recording.as_ref().is_some_and(|recording| !recording.started);
@@ -727,10 +779,14 @@ fn apply(env: &mut Env<'_>, state: &mut DialogState, now: f64, lines: &[Line], o
                 if let Some(Line::Row(row)) = keys.last().and_then(|key| lines.get(*key)) {
                     state.leave_for(env, &row.command);
                     state.select_row(&row.command);
+                    // A line of one shortcut picks it for Enter and Delete.
+                    if let Some(chip) = row.shown {
+                        state.chip = chip;
+                    }
                 }
             }
             CollectionEvent::Activate(key) => match lines.get(key) {
-                Some(Line::Header { name, .. }) => state.toggle_group(name),
+                Some(Line::Header { key, starts_closed, .. }) => state.toggle_group(key, *starts_closed),
                 Some(Line::Row(row)) if env.options.editable => {
                     state.select_row(&row.command);
                     let chip = state.chip.min(row.chips.len().saturating_sub(1));
@@ -741,10 +797,10 @@ fn apply(env: &mut Env<'_>, state: &mut DialogState, now: f64, lines: &[Line], o
                 _ => {}
             },
             CollectionEvent::Open(change) => {
-                if let Some(Line::Header { name, collapsed }) = lines.get(change.key)
+                if let Some(Line::Header { key, starts_closed, collapsed, .. }) = lines.get(change.key)
                     && change.open == *collapsed
                 {
-                    state.toggle_group(name);
+                    state.toggle_group(key, *starts_closed);
                 }
             }
             CollectionEvent::Delete(keys) if env.options.editable => {
