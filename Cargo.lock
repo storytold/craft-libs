@@ -3551,6 +3551,7 @@ dependencies = [
  "craft-keymap",
  "craft-quit",
  "craft-theme",
+ "craft-theme-store",
  "craft-ui",
  "craft-ui-test-kit",
  "craft-window",
@@ -3560,6 +3561,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -4963,6 +4965,7 @@ dependencies = [
  "craft-pdf 0.1.0",
  "craft-platform",
  "craft-theme",
+ "craft-theme-store",
  "craft-ui-macros",
  "craft-ui-panels",
  "craft-ui-patterns",
@@ -4985,6 +4988,7 @@ dependencies = [
  "craft-platform",
  "craft-svg",
  "craft-theme",
+ "craft-theme-store",
  "craft-ui-macros",
  "craft-ui-panels",
  "craft-ui-shell",
@@ -4996,6 +5000,7 @@ dependencies = [
  "raw-window-handle",
  "serde",
  "serde_json",
+ "tempfile",
  "web-time",
  "winit",
 ]

@@ -180,6 +180,28 @@ fn list_row_trailing_items_narrow(ui: &mut Ui, _: &mut StoryData) -> StoryOutput
     show_as_only_item(ui, trailing_row()).into()
 }
 
+/// Texts with a short form: the mode tags of a theme row, the Dark one in the accent ink.
+fn short_forms_row() -> ListRow<'static> {
+    ListRow::new("Graphite Midnight").trailing_short("Light", IconId::new("sun"), "Light", false).trailing_short(
+        "Dark",
+        IconId::new("moon"),
+        "Dark",
+        true,
+    )
+}
+
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_short_forms(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    show_as_only_item(ui, short_forms_row()).into()
+}
+
+/// The row too narrow for the full forms: every text with a short form shows it.
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_short_forms_narrow(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    ui.set_max_width(ui.available_width() * 0.25);
+    show_as_only_item(ui, short_forms_row()).into()
+}
+
 #[story(ListRow<'static>, covers = [], drive = Drive::Never)]
 fn list_row_clamped_description_with_rail(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let text = "Retouched the sky, then rebuilt the horizon from the second exposure and matched its grain and tone to the foreground";
