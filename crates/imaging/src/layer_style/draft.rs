@@ -26,7 +26,9 @@ pub struct LayerStyleDraft {
     /// The page shown.
     pub page: LayerStylePage,
     /// The Blend If entry shown on the Blending Options page, an index into
-    /// `style.blending.blend_if`.
+    /// `style.blending.blend_if`. When the host lists the entries (`LayerStyleDialog::blend_if_entries`)
+    /// and leaves this one out, the page shows the first listed entry instead, and this field keeps
+    /// the unlisted index until the user picks an entry.
     pub blend_if_channel: usize,
     /// The Preview check box: whether the host shows the draft on the canvas. On by default.
     pub preview: bool,
