@@ -1,10 +1,17 @@
 //! Encoding: WAV/BWF/RF64 and AIFF/AIFF-C writers (`pcm-encode`), the FLAC encoder
-//! (`flac-encode`) and the coded formats (AAC and ALAC in M4A, MP3, AC-3 and E-AC-3 streams, each
-//! with its codec's feature), whole-buffer and streaming.
+//! (`flac-encode`) and the coded formats (AAC and ALAC in M4A, MP3, AC-3 and E-AC-3 streams, Opus
+//! in Ogg, each with its codec's feature), whole-buffer and streaming.
 
 #[cfg(feature = "pcm-encode")]
 mod aiff;
-#[cfg(any(feature = "aac-encode", feature = "alac-encode", feature = "mp3-encode", feature = "ac3-encode", feature = "eac3-encode"))]
+#[cfg(any(
+    feature = "aac-encode",
+    feature = "alac-encode",
+    feature = "mp3-encode",
+    feature = "ac3-encode",
+    feature = "eac3-encode",
+    feature = "opus-encode"
+))]
 mod coded;
 #[cfg(feature = "flac-encode")]
 pub(crate) mod flac;
@@ -28,7 +35,8 @@ pub use raw::{pcm_aiff_file, pcm_aiff_header, pcm_wav_file, pcm_wav_header};
     feature = "alac-encode",
     feature = "mp3-encode",
     feature = "ac3-encode",
-    feature = "eac3-encode"
+    feature = "eac3-encode",
+    feature = "opus-encode"
 ))]
 use std::io::{Seek, Write};
 
@@ -36,9 +44,10 @@ use std::io::{Seek, Write};
 /// keeps values above full scale. `opts.layout`, when set, must have `buf`'s channel count.
 ///
 /// The lossy formats take `opts.rate_control`. AAC and ALAC are written as M4A, which records the
-/// encoder's priming and the exact length, so the file decodes to `buf`'s frames. MP3, AC-3 and
-/// E-AC-3 are raw streams, which have no place for that: they decode with the codec's delay in
-/// front and padded to whole frames.
+/// encoder's priming and the exact length, so the file decodes to `buf`'s frames; Ogg Opus does
+/// the same with the pre-skip and the last granule position. MP3, AC-3 and E-AC-3 are raw
+/// streams, which have no place for that: they decode with the codec's delay in front and padded
+/// to whole frames.
 ///
 /// ```
 /// # #[cfg(feature = "pcm-encode")] {
@@ -62,8 +71,17 @@ pub fn encode(buf: &AudioBuffer, opts: &EncodeOptions) -> Result<Vec<u8>> {
         EncodeFormat::Aiff => aiff::encode(buf, opts.bit_depth, opts.dither),
         #[cfg(feature = "flac-encode")]
         EncodeFormat::Flac => flac::encode(buf, opts.bit_depth, opts.dither, mask),
-        #[cfg(any(feature = "aac-encode", feature = "alac-encode", feature = "mp3-encode", feature = "ac3-encode", feature = "eac3-encode"))]
-        EncodeFormat::Aac | EncodeFormat::Alac | EncodeFormat::Mp3 | EncodeFormat::Ac3 | EncodeFormat::Eac3 => coded::encode(buf, opts),
+        #[cfg(any(
+            feature = "aac-encode",
+            feature = "alac-encode",
+            feature = "mp3-encode",
+            feature = "ac3-encode",
+            feature = "eac3-encode",
+            feature = "opus-encode"
+        ))]
+        EncodeFormat::Aac | EncodeFormat::Alac | EncodeFormat::Mp3 | EncodeFormat::Ac3 | EncodeFormat::Eac3 | EncodeFormat::Opus => {
+            coded::encode(buf, opts)
+        }
         #[cfg(feature = "vorbis-encode")]
         EncodeFormat::Ogg => {
             let count = u16::try_from(buf.channels.len()).unwrap_or(u16::MAX);
@@ -94,8 +112,8 @@ fn check_built(format: EncodeFormat) -> Result<()> {
 }
 
 /// Every extension [`ENCODE_EXTENSIONS`] can list, and how many of them the features built give.
-const fn extensions() -> ([&'static str; 13], usize) {
-    let mut all = [""; 13];
+const fn extensions() -> ([&'static str; 14], usize) {
+    let mut all = [""; 14];
     let mut n = 0;
     macro_rules! add {
         ($built:expr, $($extension:literal),+) => {
@@ -114,16 +132,17 @@ const fn extensions() -> ([&'static str; 13], usize) {
     add!(cfg!(feature = "ac3-encode"), "ac3");
     add!(cfg!(feature = "eac3-encode"), "eac3", "ec3");
     add!(cfg!(feature = "vorbis-encode"), "ogg");
+    add!(cfg!(feature = "opus-encode"), "opus");
     (all, n)
 }
 
-const EXTENSIONS: ([&str; 13], usize) = extensions();
+const EXTENSIONS: ([&str; 14], usize) = extensions();
 
 /// The file extensions of the formats [`encode`] can write (those whose features are on).
 pub const ENCODE_EXTENSIONS: &[&str] = EXTENSIONS.0.split_at(EXTENSIONS.1).0;
 
 /// The format [`encode`] writes for a file extension or format name (`wav`, `aiff`, `flac`, `m4a`,
-/// `mp3`, `ac3`, `eac3`, case-insensitive, with or without the dot), or `None` when it cannot
+/// `mp3`, `ac3`, `eac3`, `ogg`, `opus`, case-insensitive, with or without the dot), or `None` when it cannot
 /// write it. `aifc` is AIFF: float AIFF is written as AIFF-C. `m4a` is AAC when the AAC encoder
 /// is built and ALAC otherwise; `alac` always names ALAC.
 ///
@@ -157,6 +176,8 @@ pub fn encode_format_for(name: &str) -> Option<EncodeFormat> {
         "eac3" | "ec3" => Some(EncodeFormat::Eac3),
         #[cfg(feature = "vorbis-encode")]
         "ogg" => Some(EncodeFormat::Ogg),
+        #[cfg(feature = "opus-encode")]
+        "opus" => Some(EncodeFormat::Opus),
         _ => None,
     }
 }
@@ -180,7 +201,8 @@ fn wav_mask(layout: &ChannelLayout, channels: usize) -> Result<u32> {
     feature = "alac-encode",
     feature = "mp3-encode",
     feature = "ac3-encode",
-    feature = "eac3-encode"
+    feature = "eac3-encode",
+    feature = "opus-encode"
 ))]
 fn failed_write_error() -> AudioError {
     AudioError::Encode("the stream encoder already failed on an earlier write; its output is incomplete".into())
@@ -214,7 +236,8 @@ fn failed_write_error() -> AudioError {
     feature = "alac-encode",
     feature = "mp3-encode",
     feature = "ac3-encode",
-    feature = "eac3-encode"
+    feature = "eac3-encode",
+    feature = "opus-encode"
 ))]
 pub struct FileEncoder<W: Write + Seek> {
     writer: Writer<W>,
@@ -229,7 +252,8 @@ pub struct FileEncoder<W: Write + Seek> {
     feature = "alac-encode",
     feature = "mp3-encode",
     feature = "ac3-encode",
-    feature = "eac3-encode"
+    feature = "eac3-encode",
+    feature = "opus-encode"
 ))]
 impl<W: Write + Seek> std::fmt::Debug for FileEncoder<W> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -246,7 +270,8 @@ impl<W: Write + Seek> std::fmt::Debug for FileEncoder<W> {
     feature = "alac-encode",
     feature = "mp3-encode",
     feature = "ac3-encode",
-    feature = "eac3-encode"
+    feature = "eac3-encode",
+    feature = "opus-encode"
 ))]
 enum Writer<W: Write + Seek> {
     #[cfg(feature = "pcm-encode")]
@@ -255,7 +280,14 @@ enum Writer<W: Write + Seek> {
     Aiff(aiff::Writer<W>),
     #[cfg(feature = "flac-encode")]
     Flac(flac::Writer<W>),
-    #[cfg(any(feature = "aac-encode", feature = "alac-encode", feature = "mp3-encode", feature = "ac3-encode", feature = "eac3-encode"))]
+    #[cfg(any(
+        feature = "aac-encode",
+        feature = "alac-encode",
+        feature = "mp3-encode",
+        feature = "ac3-encode",
+        feature = "eac3-encode",
+        feature = "opus-encode"
+    ))]
     Coded(Box<coded::Writer<W>>),
 }
 
@@ -266,7 +298,8 @@ enum Writer<W: Write + Seek> {
     feature = "alac-encode",
     feature = "mp3-encode",
     feature = "ac3-encode",
-    feature = "eac3-encode"
+    feature = "eac3-encode",
+    feature = "opus-encode"
 ))]
 impl<W: Write + Seek> FileEncoder<W> {
     /// Starts a file of `channels` channels at `sample_rate` at the current position of `out`.
@@ -292,8 +325,15 @@ impl<W: Write + Seek> FileEncoder<W> {
             EncodeFormat::Aiff => Writer::Aiff(aiff::Writer::new(out, channels, sample_rate, depth, dither)?),
             #[cfg(feature = "flac-encode")]
             EncodeFormat::Flac => Writer::Flac(flac::Writer::new(out, channels, sample_rate, depth, dither, mask)?),
-            #[cfg(any(feature = "aac-encode", feature = "alac-encode", feature = "mp3-encode", feature = "ac3-encode", feature = "eac3-encode"))]
-            EncodeFormat::Aac | EncodeFormat::Alac | EncodeFormat::Mp3 | EncodeFormat::Ac3 | EncodeFormat::Eac3 => {
+            #[cfg(any(
+                feature = "aac-encode",
+                feature = "alac-encode",
+                feature = "mp3-encode",
+                feature = "ac3-encode",
+                feature = "eac3-encode",
+                feature = "opus-encode"
+            ))]
+            EncodeFormat::Aac | EncodeFormat::Alac | EncodeFormat::Mp3 | EncodeFormat::Ac3 | EncodeFormat::Eac3 | EncodeFormat::Opus => {
                 Writer::Coded(Box::new(coded::Writer::new(out, opts, sample_rate, channels)?))
             }
             #[allow(unreachable_patterns)]
@@ -308,7 +348,14 @@ impl<W: Write + Seek> FileEncoder<W> {
     /// formats and for AAC at a constant quality.
     pub fn bitrate(&self) -> Option<u32> {
         match &self.writer {
-            #[cfg(any(feature = "aac-encode", feature = "alac-encode", feature = "mp3-encode", feature = "ac3-encode", feature = "eac3-encode"))]
+            #[cfg(any(
+                feature = "aac-encode",
+                feature = "alac-encode",
+                feature = "mp3-encode",
+                feature = "ac3-encode",
+                feature = "eac3-encode",
+                feature = "opus-encode"
+            ))]
             Writer::Coded(w) => w.bitrate(),
             #[allow(unreachable_patterns)]
             _ => None,
@@ -325,7 +372,14 @@ impl<W: Write + Seek> FileEncoder<W> {
             Writer::Aiff(w) => w.check_room(frames).map(drop),
             #[cfg(feature = "flac-encode")]
             Writer::Flac(w) => w.check_room(frames).map(drop),
-            #[cfg(any(feature = "aac-encode", feature = "alac-encode", feature = "mp3-encode", feature = "ac3-encode", feature = "eac3-encode"))]
+            #[cfg(any(
+                feature = "aac-encode",
+                feature = "alac-encode",
+                feature = "mp3-encode",
+                feature = "ac3-encode",
+                feature = "eac3-encode",
+                feature = "opus-encode"
+            ))]
             Writer::Coded(_) => {
                 let _ = frames;
                 Ok(())
@@ -353,7 +407,14 @@ impl<W: Write + Seek> FileEncoder<W> {
             Writer::Aiff(w) => w.write(block, frames),
             #[cfg(feature = "flac-encode")]
             Writer::Flac(w) => w.write(block, frames),
-            #[cfg(any(feature = "aac-encode", feature = "alac-encode", feature = "mp3-encode", feature = "ac3-encode", feature = "eac3-encode"))]
+            #[cfg(any(
+                feature = "aac-encode",
+                feature = "alac-encode",
+                feature = "mp3-encode",
+                feature = "ac3-encode",
+                feature = "eac3-encode",
+                feature = "opus-encode"
+            ))]
             Writer::Coded(w) => w.write(block, frames),
         }
     }
@@ -368,7 +429,14 @@ impl<W: Write + Seek> FileEncoder<W> {
             Writer::Aiff(w) => w.finish(),
             #[cfg(feature = "flac-encode")]
             Writer::Flac(w) => w.finish(),
-            #[cfg(any(feature = "aac-encode", feature = "alac-encode", feature = "mp3-encode", feature = "ac3-encode", feature = "eac3-encode"))]
+            #[cfg(any(
+                feature = "aac-encode",
+                feature = "alac-encode",
+                feature = "mp3-encode",
+                feature = "ac3-encode",
+                feature = "eac3-encode",
+                feature = "opus-encode"
+            ))]
             Writer::Coded(w) => w.finish(),
         }
     }
@@ -412,7 +480,8 @@ impl EncodeOptions {
             feature = "alac-encode",
             feature = "mp3-encode",
             feature = "ac3-encode",
-            feature = "eac3-encode"
+            feature = "eac3-encode",
+            feature = "opus-encode"
         ))]
         {
             Ok(FileEncoder::new(std::io::Cursor::new(Vec::new()), self, sample_rate, channels)?.bitrate())
@@ -424,7 +493,8 @@ impl EncodeOptions {
             feature = "alac-encode",
             feature = "mp3-encode",
             feature = "ac3-encode",
-            feature = "eac3-encode"
+            feature = "eac3-encode",
+            feature = "opus-encode"
         )))]
         {
             let _ = (sample_rate, channels);
