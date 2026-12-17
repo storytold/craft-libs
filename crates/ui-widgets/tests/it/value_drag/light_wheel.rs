@@ -97,34 +97,38 @@ fn the_light_wheel_draws_the_altitude_marker_at_the_bound_value() {
 
 #[trial]
 fn a_mixed_light_wheel_requires_a_pointer_position_before_angle_only_edits() {
-    use craft_behavior::Mixed;
+    use craft_behavior::{EditEvent, Mixed};
     use craft_ui::testing::focus::set_value;
     use craft_ui::testing::pointer::{moved, wheel_lines};
     use std::cell::Cell;
 
     let value = Rc::new(RefCell::new(Mixed::<[f64; 2]>::Mixed));
-    let events = Rc::new(Cell::new(0));
+    let events = Rc::new(RefCell::new(Vec::new()));
     let owner = Rc::new(Cell::new(None));
     let (shown, seen, id) = (value.clone(), events.clone(), owner.clone());
     let mut fixture = Fixture::new(move |ui| {
         let out = LightWheel::new(Bind::bound_mixed(&mut *shown.borrow_mut())).label("Light direction").show(ui);
         id.set(Some(out.response.id));
-        if !out.events.is_empty() {
-            seen.set(seen.get() + 1);
-        }
+        seen.borrow_mut().extend(out.events.iter().cloned());
     });
     fixture.settle();
     let face = face(&fixture);
     // Focus by keyboard without choosing a position.
     fixture.key(Key::Tab, Modifiers::NONE).settle();
     assert_eq!(*value.borrow(), Mixed::Mixed);
-    assert_eq!(events.get(), 0);
+    assert!(events.borrow().is_empty());
     fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
     fixture.frame(vec![moved(face.center()), wheel_lines(1.0)]).advance(1.0).settle();
     fixture.frame(vec![set_value(owner.get().expect("the wheel owner"), 45.0)]).settle();
     fixture.click_at(face.center()).settle();
     assert_eq!(*value.borrow(), Mixed::Mixed, "angle-only requests and the centre cannot determine a full position");
-    assert_eq!(events.get(), 0, "unknown position produces no edit");
+    // A centre press has no angle seed. follow_press begins, then cancels
+    // the unseeded gesture on release. No value-bearing event is permitted.
+    assert!(
+        matches!(events.borrow().as_slice(), [EditEvent::Begin { before: Mixed::Mixed, .. }, EditEvent::Cancel { before: Some(Mixed::Mixed), .. }]),
+        "only the unseeded centre gesture may begin and cancel: {:?}",
+        events.borrow()
+    );
     fixture.click_at(face.center() + Vec2::new(face.width() / 4.0, 0.0)).settle();
     let Mixed::Same([angle, altitude]) = *value.borrow() else { panic!("the pointer determines both coordinates") };
     assert_eq!(angle, 0.0);
