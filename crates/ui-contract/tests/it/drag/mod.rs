@@ -1227,12 +1227,12 @@ fn a_drag_end_read_in_another_window_lies_in_that_windows_space() {
     let frame = |events: Vec<egui::Event>| {
         windows.frame(events, vec![], |ui| {
             Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
-            if let Some((_, at, _)) = drag::ended_with::<Payload>(ui.ctx(), ui.layer_id()) {
+            if let Some(craft_ui::contract::DragEnd { at, .. }) = drag::ended_with::<Payload>(ui.ctx(), ui.layer_id()) {
                 read_root.set(Some(at));
             }
             ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |other_ui, _| {
                 Slot { common: Common::new(), seen: &seen, mark: DropMark::Into(SLOT) }.id_salt("slot").show_at(other_ui, SLOT);
-                if let Some((_, at, _)) = drag::ended_with::<Payload>(other_ui.ctx(), other_ui.layer_id()) {
+                if let Some(craft_ui::contract::DragEnd { at, .. }) = drag::ended_with::<Payload>(other_ui.ctx(), other_ui.layer_id()) {
                     read_other.set(Some(at));
                 }
             });
@@ -1277,7 +1277,7 @@ fn a_drag_end_read_in_another_window_stays_where_it_was_released_when_the_source
             Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
             ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |other_ui, _| {
                 Slot { common: Common::new(), seen: &seen, mark: DropMark::Into(SLOT) }.id_salt("slot").show_at(other_ui, SLOT);
-                if let Some((_, at, _)) = drag::ended_with::<Payload>(other_ui.ctx(), other_ui.layer_id()) {
+                if let Some(craft_ui::contract::DragEnd { at, .. }) = drag::ended_with::<Payload>(other_ui.ctx(), other_ui.layer_id()) {
                     read_other.set(Some(at));
                 }
             });
@@ -1331,7 +1331,7 @@ fn a_drag_end_read_in_another_window_stays_where_it_was_released_when_the_source
                     if !local && slot_shown.get() {
                         Slot { common: Common::new(), seen: &seen, mark: DropMark::Into(SLOT) }.id_salt("slot").show_at(other_ui, SLOT);
                     }
-                    if let Some((_, at, _)) = drag::ended_with::<Payload>(other_ui.ctx(), other_ui.layer_id()) {
+                    if let Some(craft_ui::contract::DragEnd { at, .. }) = drag::ended_with::<Payload>(other_ui.ctx(), other_ui.layer_id()) {
                         read_other.set(Some(at));
                     }
                 });
@@ -1383,12 +1383,12 @@ fn a_drag_end_from_another_window_without_a_desktop_place_is_not_read() {
     let frame = |events: Vec<egui::Event>| {
         windows.frame(events, vec![], |ui| {
             Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
-            if let Some((_, at, _)) = drag::ended_with::<Payload>(ui.ctx(), ui.layer_id()) {
+            if let Some(craft_ui::contract::DragEnd { at, .. }) = drag::ended_with::<Payload>(ui.ctx(), ui.layer_id()) {
                 read_root.set(Some(at));
             }
             ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |other_ui, _| {
                 Slot { common: Common::new(), seen: &seen, mark: DropMark::Into(SLOT) }.id_salt("slot").show_at(other_ui, SLOT);
-                if let Some((_, at, _)) = drag::ended_with::<Payload>(other_ui.ctx(), other_ui.layer_id()) {
+                if let Some(craft_ui::contract::DragEnd { at, .. }) = drag::ended_with::<Payload>(other_ui.ctx(), other_ui.layer_id()) {
                     read_other.set(Some(at));
                 }
             });
@@ -1513,7 +1513,7 @@ fn a_finished_drag_releases_its_payload_after_the_reporting_frame() {
 struct EndView {}
 
 fn end_view(_: &mut EndView, ui: &mut Ui) -> Option<u32> {
-    drag::ended_with::<Payload>(ui.ctx(), ui.layer_id()).map(|(_, _, payload)| payload.0)
+    drag::ended_with::<Payload>(ui.ctx(), ui.layer_id()).map(|end| end.payload.0)
 }
 
 /// A memoized view that read a drag's end runs again once the end is no longer readable, so it does not keep showing

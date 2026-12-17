@@ -172,6 +172,8 @@ pub enum ParamKind {
         modes: Vec<(BlendKeyEntry<String>, Label)>,
         /// The id of the mode shown when nothing is remembered; the first mode when `None`.
         default: Option<String>,
+        /// A readable closed-face label for an unlisted stored mode; no option is added.
+        unlisted_label: Option<Label>,
     },
     /// A pattern chosen from the dialog's pattern list (`ParamDialog::patterns`); its value is the pattern's id.
     #[non_exhaustive]
@@ -280,7 +282,14 @@ impl ParamKind {
 
     /// A select of blend `modes` with their keys; `default` is the id of the mode shown at first.
     pub fn blend(modes: Vec<(BlendKeyEntry<String>, Label)>, default: Option<String>) -> Self {
-        ParamKind::Blend { modes, default }
+        ParamKind::Blend { modes, default, unlisted_label: None }
+    }
+
+    /// A blend row that preserves an unlisted stored mode and labels it with the rendered
+    /// fallback's name. Choosing a listed mode replaces the stored value, including the mode
+    /// whose label was already shown. The popup still offers only `modes`.
+    pub fn blend_with_unlisted_label(modes: Vec<(BlendKeyEntry<String>, Label)>, default: Option<String>, label: impl Into<Label>) -> Self {
+        ParamKind::Blend { modes, default, unlisted_label: Some(label.into()) }
     }
 
     /// A pattern chosen from the dialog's pattern list; `default` is the id shown at first.
@@ -323,7 +332,7 @@ impl ParamKind {
             ParamKind::Channel { default, .. } => FieldValue::Int(i64::try_from(*default).unwrap_or(0)),
             ParamKind::Text { default } => FieldValue::Text(default.clone()),
             ParamKind::OptionalNumber { default, .. } => FieldValue::Number((*default)?),
-            ParamKind::Blend { modes, default } => {
+            ParamKind::Blend { modes, default, .. } => {
                 let initial = default.as_deref().or_else(|| modes.first().map(|(entry, _)| entry.key.as_str()));
                 FieldValue::Text(initial.unwrap_or_default().to_owned())
             }
@@ -365,7 +374,9 @@ impl ParamKind {
             (ParamKind::OptionalNumber { min, max, .. }, v) => number(v).is_some_and(|n| n.is_finite() && n >= *min && n <= *max),
             // A custom row keeps whatever its `draw` writes.
             (ParamKind::Custom(_), _) => true,
-            (ParamKind::Blend { modes, .. }, FieldValue::Text(id)) => modes.iter().any(|(entry, _)| entry.key == *id),
+            (ParamKind::Blend { modes, unlisted_label, .. }, FieldValue::Text(id)) => {
+                unlisted_label.is_some() || modes.iter().any(|(entry, _)| entry.key == *id)
+            }
             (ParamKind::Pattern { .. }, FieldValue::Text(_)) => true,
             (ParamKind::Files { .. }, v) => is_path_list(v),
             _ => false,
