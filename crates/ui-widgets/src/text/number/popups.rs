@@ -304,13 +304,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         Self::settle_slider_close(ui, cx, popup);
     }
 
-    fn finish_slider_without_bounds(
-        &mut self,
-        cx: &mut Cx<'_, Self>,
-        restores: bool,
-        overlay_escape: bool,
-        cancellation: Option<CancelReason>,
-    ) {
+    fn finish_slider_without_bounds(&mut self, cx: &mut Cx<'_, Self>, restores: bool, overlay_escape: bool, cancellation: Option<CancelReason>) {
         let adopted = std::mem::take(&mut cx.memory::<AdoptedSliderGesture>().0);
         if (restores || adopted) && matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update)) {
             if let Some(reason) = cancellation.or((restores && overlay_escape).then_some(CancelReason::Escape)) {
