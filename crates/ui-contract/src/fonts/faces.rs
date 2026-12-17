@@ -261,32 +261,31 @@ struct ContourCount {
     start: Option<(f32, f32)>,
     current: Option<(f32, f32)>,
     bounds: Option<(f32, f32, f32, f32)>,
-    /// Twice the signed area of the contour in progress, over its on- and off-curve points.
-    contour_area: f64,
-    /// The sum of every finished contour's absolute area; zero for a contour that retraces itself.
-    area: f64,
+    /// The first point of the contour in progress, and the first point after it that differs.
+    origin: Option<(f32, f32)>,
+    direction: Option<(f32, f32)>,
+    /// Whether some contour has points off one line (a contour that retraces a line has no area; a
+    /// self-intersecting one still fills its lobes, whatever its signed area).
+    spread: bool,
 }
 
 impl ContourCount {
-    /// Adds the edge from the current point to `(x, y)` to the contour's area.
-    fn edge(&mut self, x: f32, y: f32) {
-        if let Some((cx, cy)) = self.current {
-            self.contour_area += f64::from(cx) * f64::from(y) - f64::from(x) * f64::from(cy);
-        }
-    }
-
-    /// Closes the contour in progress back to its start and banks its area.
-    fn end_contour(&mut self) {
-        if let Some((sx, sy)) = self.start {
-            self.edge(sx, sy);
-        }
-        self.area += self.contour_area.abs();
-        self.contour_area = 0.0;
-    }
-
     fn include(&mut self, x: f32, y: f32) {
         if !x.is_finite() || !y.is_finite() {
             return;
+        }
+        match (self.origin, self.direction) {
+            (None, _) => self.origin = Some((x, y)),
+            (Some(o), None) => {
+                if o != (x, y) {
+                    self.direction = Some((x - o.0, y - o.1));
+                }
+            }
+            (Some(o), Some(d)) => {
+                if f64::from(d.0) * f64::from(y - o.1) != f64::from(d.1) * f64::from(x - o.0) {
+                    self.spread = true;
+                }
+            }
         }
         self.bounds = Some(match self.bounds {
             Some((min_x, min_y, max_x, max_y)) => (min_x.min(x), min_y.min(y), max_x.max(x), max_y.max(y)),
@@ -295,13 +294,14 @@ impl ContourCount {
     }
 
     fn has_drawable_bounds(&self) -> bool {
-        self.segments > 0 && self.area > 0.0 && self.bounds.is_some_and(|(min_x, min_y, max_x, max_y)| max_x > min_x && max_y > min_y)
+        self.segments > 0 && self.spread && self.bounds.is_some_and(|(min_x, min_y, max_x, max_y)| max_x > min_x && max_y > min_y)
     }
 }
 
 impl skrifa::outline::OutlinePen for ContourCount {
     fn move_to(&mut self, x: f32, y: f32) {
-        self.end_contour();
+        self.origin = None;
+        self.direction = None;
         self.start = Some((x, y));
         self.current = Some((x, y));
     }
@@ -312,7 +312,6 @@ impl skrifa::outline::OutlinePen for ContourCount {
                 self.include(cx, cy);
             }
             self.include(x, y);
-            self.edge(x, y);
             self.segments = self.segments.saturating_add(1);
         }
         self.current = Some((x, y));
@@ -325,9 +324,6 @@ impl skrifa::outline::OutlinePen for ContourCount {
             }
             self.include(cx0, cy0);
             self.include(x, y);
-            self.edge(cx0, cy0);
-            self.current = Some((cx0, cy0));
-            self.edge(x, y);
             self.segments = self.segments.saturating_add(1);
         }
         self.current = Some((x, y));
@@ -341,18 +337,12 @@ impl skrifa::outline::OutlinePen for ContourCount {
             self.include(cx0, cy0);
             self.include(cx1, cy1);
             self.include(x, y);
-            self.edge(cx0, cy0);
-            self.current = Some((cx0, cy0));
-            self.edge(cx1, cy1);
-            self.current = Some((cx1, cy1));
-            self.edge(x, y);
             self.segments = self.segments.saturating_add(1);
         }
         self.current = Some((x, y));
     }
 
     fn close(&mut self) {
-        self.end_contour();
         self.current = self.start;
     }
 }
@@ -377,9 +367,7 @@ fn has_outline_contour(font: &skrifa::FontRef<'_>, glyph_id: skrifa::GlyphId, lo
     let Some(outline) = font.outline_glyphs().get(glyph_id) else { return false };
     let mut pen = ContourCount::default();
     let settings = skrifa::outline::DrawSettings::unhinted(skrifa::instance::Size::unscaled(), location);
-    let drawn = outline.draw(settings, &mut pen).is_ok();
-    pen.end_contour();
-    drawn && pen.has_drawable_bounds()
+    outline.draw(settings, &mut pen).is_ok() && pen.has_drawable_bounds()
 }
 
 #[cfg(feature = "color_fonts")]
