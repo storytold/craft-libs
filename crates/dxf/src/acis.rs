@@ -93,9 +93,12 @@ impl Rec {
         None
     }
 
-    /// The first `n` numbers, in order: a record with a long tail costs no more than `n` values.
-    fn first_nums(&self, n: usize) -> Vec<f64> {
-        self.toks.iter().filter_map(|t| if let Tok::Num(v) = t { Some(*v) } else { None }).take(n).collect()
+    /// The record's first `n` values by position, when all are numbers: a value that is not a
+    /// number in one of those places is no number to read, and a record with a long tail costs no
+    /// more than `n` values.
+    fn leading_nums(&self, n: usize) -> Option<Vec<f64>> {
+        let v: Vec<f64> = self.toks.iter().take(n).map_while(|t| if let Tok::Num(v) = t { Some(*v) } else { None }).collect();
+        (v.len() == n).then_some(v)
     }
 
     /// The numbers, in order.
@@ -690,10 +693,11 @@ fn outline(m: &Model, max_elements: usize) -> Option<Outline> {
 
 /// The surface a face lies on, its plane's normal placed by `xf`. A plane whose normal has no
 /// direction (all zeros, or placed by a transform that flattens it to nothing) is [`Surface::Other`].
-/// Only the plane record's first six numbers are read: faces that share a plane record with a long
-/// tail cost no more than faces on a short one.
+/// Only the plane record's first six values are read, by position (root point, then normal): a
+/// value there that is not a number makes the surface [`Surface::Other`], and faces that share a
+/// plane record with a long tail cost no more than faces on a short one.
 fn surface(m: &Model, face: &Rec, xf: &Xf) -> Surface {
-    let normal = m.get_is(face.ptr(4), "plane-surface").and_then(|r| p3(&r.first_nums(6), 3)).map(|n| xf.normal(n));
+    let normal = m.get_is(face.ptr(4), "plane-surface").and_then(|r| p3(&r.leading_nums(6)?, 3)).map(|n| xf.normal(n));
     match normal {
         Some(n) if n.iter().all(|c| c.is_finite()) && n.iter().any(|c| *c != 0.0) => Surface::Plane { normal: n },
         _ => Surface::Other,

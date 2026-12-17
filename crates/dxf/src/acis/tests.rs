@@ -1083,3 +1083,36 @@ fn many_faces_on_one_plane_record_with_a_long_tail_are_read_without_reading_the_
     assert_eq!(o.faces.len(), FACES + 1);
     assert!(o.faces.iter().all(|f| matches!(f.surface, Surface::Plane { .. })));
 }
+
+#[test]
+fn a_plane_whose_normal_holds_something_that_is_not_a_number_is_other() {
+    // The values are read where the format puts them: a word in the normal's place does not move
+    // the numbers after it into the normal (which would give 0 1 1), in text and in binary data.
+    for bad in ["0 0 0 0 x 1 1 0 0", "0 0 0 x 0 1 1 0 0", "0 0 0 0 0 x 1 0 0", "0 0 0 0 0 $3 1 0 0", "x 0 0 0 0 1 1 0 0"] {
+        let text = sat(&[square(0.0, 10.0)], None).replace(PLANE, &format!("plane-surface $-1 -1 $-1 {bad}"));
+        assert_eq!(surfaces(&text), [Surface::Other], "{bad}");
+    }
+}
+
+#[test]
+fn faces_on_a_plane_record_with_few_numbers_and_a_long_tail_are_read_without_reading_the_tail() {
+    // The shared plane record has five numbers, then a million words. Looking for a sixth number
+    // would scan the whole tail for every face: measured in a debug build, minutes. By position,
+    // the sixth value is a word and every face is Other at once.
+    const FACES: usize = 20_000;
+    let text = sat(&[square(0.0, 10.0)], None);
+    let head = text.lines().take(3).count();
+    let records = text.lines().skip(head).take_while(|l| !l.starts_with("End-of-ACIS-data")).count();
+    let tail = " w".repeat(1_000_000);
+    let mut text = text.replace(PLANE, &format!("plane-surface $-1 -1 $-1 0 0 0 0 0{tail}"));
+    text = text.replace("face $-1 -1 $-1 $-1 $6", &format!("face $-1 -1 $-1 ${records} $6"));
+    let mut extra = String::new();
+    for k in 0..FACES {
+        let next = if k + 1 < FACES { format!("${}", records + k + 1) } else { "$-1".into() };
+        extra.push_str(&format!("face $-1 -1 $-1 {next} $-1 $2 $-1 $4 forward single #\n"));
+    }
+    text = text.replace("End-of-ACIS-data", &format!("{extra}End-of-ACIS-data"));
+    let o = text_outline(&text).expect("the outline of the real face");
+    assert_eq!(o.faces.len(), FACES + 1);
+    assert!(o.faces.iter().all(|f| f.surface == Surface::Other));
+}
