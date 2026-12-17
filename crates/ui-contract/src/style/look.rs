@@ -185,7 +185,8 @@ impl SurfaceKind {
     /// The ink text and icons read on this surface.
     pub const fn ink(self) -> super::Ink {
         match self {
-            SurfaceKind::Scrim | SurfaceKind::Brand => super::Ink::OnDark,
+            SurfaceKind::Scrim => super::Ink::OnDark,
+            SurfaceKind::Brand => super::Ink::OnStrong,
             _ => super::Ink::OnPanel,
         }
     }

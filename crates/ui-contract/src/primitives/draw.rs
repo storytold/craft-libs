@@ -585,15 +585,9 @@ impl<'a> Draw<'a> {
                 return;
             }
             super::IconSource::Glyph(glyph) => glyph.paint_draw(self, square, color, super::icon::glyph_mirrored(glyph, icon, self.env.direction)),
-            _ => super::icon::paint(
-                self.painter,
-                self.env.tokens,
-                self.env.direction,
-                rect,
-                icon,
-                self.data != DataMode::Full,
-                self.env.ink == Ink::OnDark,
-            ),
+            _ => {
+                super::icon::paint(self.painter, self.env.tokens, self.env.direction, rect, icon, self.data != DataMode::Full, self.env.ink.on_fill())
+            }
         }
         match icon.badge {
             Some(super::IconMark::Dot(badge)) => {

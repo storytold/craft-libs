@@ -280,6 +280,7 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::TextDisabled => Neutral(9),
         T::TextOnAccent => OnSolid(&[T::AccentSolid]),
         T::TextOnStrong => Fixed(Rgba::WHITE),
+        T::TextOnPicture => Fixed(Rgba::WHITE),
         T::TextOnPrimary => Follows(T::TextOnStrong),
         T::TextOnStatus => OnSolid(STATUS_SOLIDS),
         // `text.normal`'s step, so neutral selections look like the rest of the text.

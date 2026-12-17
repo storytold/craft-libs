@@ -1026,7 +1026,7 @@ impl Component for TrackRow<'_> {
             metrics: Metrics::new(),
             name: TextLook::new(NAME_ROLE, Stateful::new(cx.color(color.text.normal))),
             detail: cx.color(color.text.muted),
-            badge: (cx.color(color.text.on_strong), cx.tokens.space.gap.tight, cx.tokens.shape.radius.control),
+            badge: (cx.color(color.text.on_picture), cx.tokens.space.gap.tight, cx.tokens.shape.radius.control),
             badge_fill: cx.color(color.data.clip_caption),
             hover: cx.color(color.state.hover),
             sync_lock: (cx.color(color.text.muted), cx.color(color.text.faint)),

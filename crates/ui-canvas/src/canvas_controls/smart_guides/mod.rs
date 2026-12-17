@@ -390,7 +390,7 @@ impl Component for SmartGuides<'_> {
             metrics: Metrics::new(),
             smart: cx.color(tokens.color.data.magenta),
             bounds: cx.color(tokens.color.accent.solid),
-            ink_dark: cx.color(tokens.color.text.on_strong),
+            ink_dark: cx.color(tokens.color.text.on_picture),
             ink_light: cx.color(tokens.color.text.normal),
             width: tokens.stroke.thin,
             dash: tokens.stroke.dash,

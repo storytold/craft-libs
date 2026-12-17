@@ -24,6 +24,7 @@ text.faint = #45444fff
 text.disabled = #868688ff
 text.on_accent = #ffffffff
 text.on_strong = #fafafcff
+text.on_picture = #ffffffff
 text.on_primary = #fafafcff
 text.on_status = #000000ff
 text.on_selected = #262627ff

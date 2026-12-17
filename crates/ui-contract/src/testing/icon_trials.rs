@@ -315,7 +315,7 @@ fn texel(image: &ColorImage, x: usize, y: usize) -> Color32 {
     image.pixels[y * 24 + x]
 }
 
-/// On a strong fill or scrim (the surface's ink is `OnDark`: a brand rail) the accent parts paint in the icon's own
+/// On a strong fill or scrim (the surface's ink is `OnStrong` on a brand rail, `OnDark` on a scrim) the accent parts paint in the icon's own
 /// colour, since `accent.solid` would vanish on the brand fill; the fixed parts stay as drawn, and on a panel the
 /// accent parts keep the accent ink.
 #[trial]
@@ -340,7 +340,8 @@ fn an_accent_part_on_a_dark_surface_paints_in_the_icons_ink() {
     let on = ink_color(&tokens, Ink::OnDark);
     // design: allow[raw-colour/const](a fixed layer keeps the colours it is drawn in: the trial expects the white tint that leaves them unchanged)
     let fixed = Color32::WHITE;
-    assert_eq!(tints(Ink::OnDark, None), [on, on, fixed], "on a brand rail the accent parts read in the icon's ink");
+    assert_eq!(tints(Ink::OnStrong, None), [on, on, fixed], "on a brand rail the accent parts read in the icon's ink");
+    assert_eq!(tints(Ink::OnDark, None), [on, on, fixed], "on a scrim they do too");
     assert_eq!(tints(Ink::OnPanel, Some(Ink::OnDark)), [on, on, fixed], "an icon that asks for the on-dark ink does the same");
     assert_eq!(tints(Ink::OnPanel, None), [on, rgba_color(tokens.color.accent.solid), fixed], "on a panel the accent ink is kept");
 }

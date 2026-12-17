@@ -431,21 +431,21 @@ impl ClipLook {
             ripple: cx.color(tokens.color.status.bad.solid),
             trim: cx.color(tokens.color.status.warn.solid),
             gap: cx.color(tokens.color.state.selected),
-            wash: cx.color(tokens.color.text.on_strong),
-            through_mark: cx.color(tokens.color.text.on_strong),
+            wash: cx.color(tokens.color.text.on_picture),
+            through_mark: cx.color(tokens.color.text.on_picture),
             through_outline: cx.color(tokens.color.surface.canvas),
-            cut: cx.color(tokens.color.text.on_strong),
+            cut: cx.color(tokens.color.text.on_picture),
             dash: (tokens.stroke.dash, tokens.stroke.dash_gap),
             lines: ValueLineLook::of(cx),
             // A video editor's is as light as the name: the accent would vanish on a clip of the accent's own hue.
-            outline: cx.color(if video { tokens.color.text.on_strong } else { tokens.color.accent.solid }),
+            outline: cx.color(if video { tokens.color.text.on_picture } else { tokens.color.accent.solid }),
             separator: cx.color(tokens.color.surface.canvas),
             hatch: cx.color(tokens.color.text.faint),
             locked_shade: cx.color(tokens.color.surface.scrim),
             name: {
-                let on_strong = cx.color(tokens.color.text.on_strong);
+                let on_picture = cx.color(tokens.color.text.on_picture);
                 let disabled = cx.color(tokens.color.text.disabled);
-                Stateful::new(on_strong).off(States::new(on_strong, on_strong, on_strong, disabled))
+                Stateful::new(on_picture).off(States::new(on_picture, on_picture, on_picture, disabled))
             },
             neutral: cx.color(tokens.color.data.clip_neutral),
             neutral_name: {

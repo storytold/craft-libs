@@ -145,7 +145,7 @@ impl Component for SlipMonitor<'_> {
             bad: cx.tone(Tone::Bad),
             edge: cx.color(cx.tokens.color.text.muted),
             strong: cx.color(cx.tokens.color.text.normal),
-            over_picture: cx.color(cx.tokens.color.text.on_strong),
+            over_picture: cx.color(cx.tokens.color.text.on_picture),
             accent: cx.tone(Tone::Accent),
             line: cx.tokens.typography.get(TypeRole::Heading).line_height,
             inset: cx.tokens.space.pad.control,

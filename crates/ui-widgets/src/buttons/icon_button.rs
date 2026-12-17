@@ -22,7 +22,7 @@ const OVER_PICTURE: Variant = Variant::Custom(OVER_PICTURE_LOOK);
 
 fn over_picture_look(tokens: &craft_theme::Tokens) -> craft_theme::VariantLook {
     let fill = tokens.color.surface.scrim;
-    let ink = tokens.color.text.on_strong;
+    let ink = tokens.color.text.on_picture;
     craft_theme::VariantLook::new(craft_theme::States::new(fill, fill, fill, fill), craft_theme::States::new(ink, ink, ink, ink))
         .radius(craft_theme::RadiusStep::Full)
 }

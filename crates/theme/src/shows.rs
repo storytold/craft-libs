@@ -31,6 +31,7 @@ pub fn where_it_shows(token: ColorToken) -> &'static str {
         T::TextDisabled => "disabled text",
         T::TextOnAccent => "text on accent fills",
         T::TextOnStrong => "text on solid accent badges",
+        T::TextOnPicture => "text and icons over pictures",
         T::TextOnPrimary => "text on primary buttons",
         T::TextOnStatus => "text on status fills",
         T::TextOnSelected => "text on selected rows",

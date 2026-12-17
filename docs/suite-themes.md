@@ -149,6 +149,8 @@ misses, as on the other solid fills, and pinned text that misses is reported.
 
 Primary buttons have a role of their own: `surface.primary` with its hover, pressed and disabled fills, `text.on_primary`, and `line.primary_edge`, a ring inside the button's bounds. A theme that sets none of them gets the strong pair: `surface.primary` and `text.on_primary` follow `accent.strong` and `text.on_strong`, pins included; the hover and pressed fills move away from the text as the strong ones do; the disabled fill is the primary fill dimmed as a disabled solid fill dims; and the ring is clear, so it draws nothing. A theme that sets only the fill gets hover and press moved away from its text, text that turns black where white misses, and a disabled fill dimmed from it. Solid accent badges, progress fills and on states keep the strong pair. Classic sets a grey face, black text and a black ring, as the Windows default push button; under a bevel the ring frames the bevel.
 
+`text.on_picture` is the ink of text and marks over the user's content: buttons, slider dots and tile marks over a picture or a scrim, timeline clip names and marks, scope targets and smart-guide labels. It is white in every theme and mode, so a theme that darkens `text.on_strong` for light strong fills (Studio's dark mode) keeps white over pictures.
+
 | | Standard contrast | High contrast |
 |---|---|---|
 | Unpinned colour that misses | moved to the minimum | moved to the minimum |

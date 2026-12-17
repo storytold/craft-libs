@@ -378,7 +378,8 @@ pub fn ink_color(tokens: &UiTokens, ink: super::key::Ink) -> Color32 {
     let text = &tokens.color.text;
     color(match ink {
         super::key::Ink::OnPanel => text.normal,
-        super::key::Ink::OnDark => text.on_strong,
+        super::key::Ink::OnDark => text.on_picture,
+        super::key::Ink::OnStrong => text.on_strong,
         super::key::Ink::Accent => tokens.color.accent.text,
         super::key::Ink::Muted => text.muted,
     })

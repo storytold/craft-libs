@@ -1217,7 +1217,7 @@ impl Component for Tile<'_> {
             band_text: TextLook::new(TypeRole::Caption, fixed(text.on_status)).on(fixed(colors.status.bad.solid)),
             band_icon: IconLook::new(sizes.glyph, fixed(text.on_status)).on(fixed(colors.status.bad.solid)),
             mark: IconLook::new(sizes.mark, if framed { fixed(text.faint) } else { ink(c(text.faint)) }),
-            stars: on_bar(c(text.on_strong), tokens.size.icon.glyph_sm),
+            stars: on_bar(c(text.on_picture), tokens.size.icon.glyph_sm),
             picked: on_bar(cx.tone(Tone::Good), sizes.glyph),
             rejected: on_bar(cx.tone(Tone::Bad), sizes.glyph),
             // A source card's glyph stands in the accent on the card itself, with no plate.
@@ -1227,7 +1227,7 @@ impl Component for Tile<'_> {
                 IconLook::new(sizes.face, fixed(text.muted)).on(fixed(colors.surface.sunken))
             },
             pill_icon: IconLook::new(sizes.glyph, pill.text.clone()).on(pill.fill.clone()),
-            plate_icon: on_bar(c(text.on_strong), tokens.size.icon.glyph_sm),
+            plate_icon: on_bar(c(text.on_picture), tokens.size.icon.glyph_sm),
             tone_glyphs: Tone::ALL.map(|tone| cx.tone(tone)),
             placeholder: c(colors.surface.sunken),
             placeholder_on_sunken: c(colors.surface.raised),

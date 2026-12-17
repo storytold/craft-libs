@@ -115,8 +115,11 @@ pub struct TextColors {
     /// fills that carry text use `accent.strong` and `text.on_strong`.
     pub on_accent: Rgba,
     /// Text on `accent.strong`, `accent.strong_hover` and `accent.strong_pressed`: white. Solid accent badges and
-    /// other accent fills that carry text use this pair; white ink over pictures uses it too.
+    /// other accent fills that carry text use this pair.
     pub on_strong: Rgba,
+    /// Text and marks over a picture, a scrim or a data-coloured body (a timeline clip, a scope): white in every theme
+    /// and mode, as what lies under it is the user's content, not the theme's.
+    pub on_picture: Rgba,
     /// Text on `surface.primary` and its hover and pressed fills. Follows `text.on_strong`, its pins included, unless
     /// pinned.
     pub on_primary: Rgba,
@@ -412,6 +415,7 @@ impl ColorTokens {
                 disabled: c,
                 on_accent: c,
                 on_strong: c,
+                on_picture: c,
                 on_primary: c,
                 on_status: c,
                 on_selected: c,
@@ -597,6 +601,8 @@ color_tokens! {
     TextOnAccent = "text.on_accent" => text.on_accent;
     /// `text.on_strong`
     TextOnStrong = "text.on_strong" => text.on_strong;
+    /// `text.on_picture`
+    TextOnPicture = "text.on_picture" => text.on_picture;
     /// `text.on_primary`
     TextOnPrimary = "text.on_primary" => text.on_primary;
     /// `text.on_status`

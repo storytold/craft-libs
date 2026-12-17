@@ -422,7 +422,8 @@ impl<'a> StyleCx<'a> {
         let c = &self.tokens.color.text;
         self.color(match ink {
             Ink::OnPanel => c.normal,
-            Ink::OnDark => c.on_strong,
+            Ink::OnDark => c.on_picture,
+            Ink::OnStrong => c.on_strong,
             Ink::Accent => self.tokens.color.accent.text,
             Ink::Muted => c.muted,
         })

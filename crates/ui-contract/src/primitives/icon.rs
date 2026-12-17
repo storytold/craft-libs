@@ -342,7 +342,7 @@ pub fn paint_icon(painter: &Painter, tokens: &UiTokens, direction: Direction, re
 
 /// Paints `spec`'s glyph centred in the square of `rect`'s shorter side; `Draw::icon` adds the badge. `single_ink` paints
 /// every layer of an app icon in the one colour: the icon of a component in its disabled state. `on_dark` is whether
-/// the icon stands on a strong fill or scrim (the surface's ink is `Ink::OnDark`): its accent parts then paint in the
+/// the icon stands on a strong fill or scrim (the surface's ink is `Ink::OnDark` or `Ink::OnStrong`): its accent parts then paint in the
 /// icon's colour, since `accent.solid` would vanish on the brand fill.
 pub(crate) fn paint(painter: &Painter, tokens: &UiTokens, direction: Direction, rect: Rect, spec: &IconSpec<'_>, single_ink: bool, on_dark: bool) {
     let color = spec.color_in(tokens);
@@ -357,7 +357,7 @@ pub(crate) fn paint(painter: &Painter, tokens: &UiTokens, direction: Direction, 
         IconSource::Glyph(glyph) => glyph.paint(painter, tokens, square, color, glyph_mirrored(*glyph, spec, direction)),
         IconSource::Svg(id) => {
             if let Some(icon) = SvgIcon::of(tokens, direction, side, id, spec.mirror) {
-                icon.paint_layers(painter, square, LayerInks::of(tokens, color, single_ink, on_dark || spec.ink == Ink::OnDark));
+                icon.paint_layers(painter, square, LayerInks::of(tokens, color, single_ink, on_dark || spec.ink.on_fill()));
             }
         }
         IconSource::Mark(badge) => super::pointer_art::paint_badge(painter, tokens, direction, square, *badge, color),

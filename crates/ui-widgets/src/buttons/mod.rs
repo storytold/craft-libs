@@ -312,13 +312,13 @@ pub(crate) fn over_picture<'a>(cx: &crate::style::StyleCx<'a>) -> crate::style::
     if neutral && cx.env::<ControlPlace>() == ControlPlace::OverPicture { cx.with_variant(OVER_PICTURE_FLAT) } else { *cx }
 }
 
-/// The flat look of a control over a picture: the ghost's fills and shape, with the label and glyph in `text.on_strong`.
+/// The flat look of a control over a picture: the ghost's fills and shape, with the label and glyph in `text.on_picture`.
 const OVER_PICTURE_FLAT: craft_theme::Variant =
     craft_theme::Variant::Custom(craft_theme::CustomVariant::new::<ControlPlace>("craft_ui.over-picture-flat", over_picture_flat));
 
 fn over_picture_flat(tokens: &craft_theme::Tokens) -> craft_theme::VariantLook {
     let mut look = craft_theme::VariantLook::of(craft_theme::variant::Emphasis::Ghost, craft_theme::variant::Tone::Neutral, tokens);
-    let ink = tokens.color.text.on_strong;
+    let ink = tokens.color.text.on_picture;
     let text = craft_theme::States::new(ink, ink, ink, look.text.disabled);
     (look.text, look.muted) = (text, text);
     look

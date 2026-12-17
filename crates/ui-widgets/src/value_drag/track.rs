@@ -69,7 +69,7 @@ pub(crate) fn knob(cx: &StyleCx<'_>, shape: KnobShape) -> Stateful<SurfaceStyle>
     Stateful::new(knob).off(States::new(knob, knob, knob, disabled))
 }
 
-/// A slider's thumb over a picture: a round dot in the scrim's ink (`text.on_strong`) with no edge or shadow. Disabled
+/// A slider's thumb over a picture: a round dot in the picture's ink (`text.on_picture`) with no edge or shadow. Disabled
 /// it takes the disabled text colour.
 pub(crate) fn dot(cx: &StyleCx<'_>) -> Stateful<SurfaceStyle> {
     let face = |fill: Rgba| SurfaceStyle {
@@ -78,7 +78,7 @@ pub(crate) fn dot(cx: &StyleCx<'_>) -> Stateful<SurfaceStyle> {
         edge: SurfaceEdge::None,
         shadow: None,
     };
-    let (dot, disabled) = (face(cx.tokens.color.text.on_strong), face(cx.tokens.color.text.disabled));
+    let (dot, disabled) = (face(cx.tokens.color.text.on_picture), face(cx.tokens.color.text.disabled));
     Stateful::new(dot).off(States::new(dot, dot, dot, disabled))
 }
 

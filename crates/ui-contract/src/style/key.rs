@@ -17,13 +17,22 @@ pub enum Ink {
     /// On panels, raised and sunken surfaces: the normal text colour.
     #[default]
     OnPanel,
-    /// On strong fills and scrims: the colour that reads on them.
+    /// Over pictures and scrims: `text.on_picture`, white in every theme.
     OnDark,
+    /// On a strong accent fill (a brand rail): `text.on_strong`.
+    OnStrong,
     /// Accent-coloured text on panels and sunken surfaces: a prominent readout.
     Accent,
     /// The secondary text colour on panels and sunken surfaces: a glyph that marks its neighbour without drawing the
     /// eye, such as a sampler's eyedropper beside its swatch.
     Muted,
+}
+
+impl Ink {
+    /// Whether the ink reads on a fill of its own colour, a strong fill or a scrim, where `accent.solid` would vanish.
+    pub const fn on_fill(self) -> bool {
+        matches!(self, Ink::OnDark | Ink::OnStrong)
+    }
 }
 
 /// How strongly a control's text reads, on whatever surface ink it has: one idea for a list row's label and a
