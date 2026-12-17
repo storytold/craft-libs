@@ -666,17 +666,29 @@ impl Component for MenuItem<'_> {
         // A label colour over the popup card, with the text inks moved until they read on it.
         let tint = key.tint.map(|color| MenuTint::derive(color, tokens.color.surface.panel, &tokens.color, cx.contrast() == Contrast::High));
         let (normal, muted) = tint.map_or((text.normal, text.muted), |tint| (tint.text, tint.shortcut));
-        // A checked row shows its mark, not a selection fill; a disabled row drops the tint. The current row of a filled
+        // A checked row shows its mark, not a selection fill; a disabled row keeps the tint (`update` draws it plain while the pointer rests on it). The current row of a filled
         // value menu (`SELECTED`, `ValueMark::Fill`) takes the app's chosen-option fill and its ink, under the active row's.
         let (chosen, chosen_ink) = cx.env::<crate::list::ChosenOption>().fill_and_ink(&tokens.color);
         let clear = c(Rgba::TRANSPARENT);
         let rest = tint.map_or(clear, |tint| c(tint.fill));
         let mut surface = cx.command_row_look();
         surface.fill =
-            surface.fill.off(States::new(rest, rest, rest, clear)).on(States::new(rest, rest, rest, clear)).when(Flags::SELECTED, c(chosen));
+            surface.fill.off(States::new(rest, rest, rest, rest)).on(States::new(rest, rest, rest, clear)).when(Flags::SELECTED, c(chosen));
         // A checked row keeps its base ink: its mark shows the check.
-        let ink =
-            |base: Rgba| cx.command_row_ink(base).on(States::new(c(base), c(base), c(base), c(text.disabled))).when(Flags::SELECTED, c(chosen_ink));
+        // A tinted row's disabled ink is moved until it reads on the tint; the `on` look draws the row without it.
+        let greyed = tint.map_or(text.disabled, |tint| {
+            craft_theme::ensure_contrast(
+                craft_theme::over(text.disabled, tint.fill),
+                tint.fill,
+                if cx.contrast() == Contrast::High { 4.5 } else { 3.0 },
+            )
+        });
+        let ink = |base: Rgba| {
+            cx.command_row_ink(base)
+                .off(States::new(c(base), c(base), c(base), c(greyed)))
+                .on(States::new(c(base), c(base), c(base), c(text.disabled)))
+                .when(Flags::SELECTED, c(chosen_ink))
+        };
         let control = cx.control();
         // A row's content sits `space.pad.regular` in from the popup's own padding, so a label starts clear of the edge;
         // under `MenuGutters::Both` the slots at the row's two ends are that inset.
@@ -793,6 +805,11 @@ impl Component for MenuItem<'_> {
             }
         };
         let takes_over = hovered && (!heading || rested >= AIM_REST);
+        // The pointer resting on a greyed tinted row draws it plain, without its tint and without a highlight: the fill's
+        // `on` look of a disabled row is clear, and the row shows it while the pointer is on it.
+        if hovered && !enabled && self.tint.is_some() {
+            cx.show_on_look();
+        }
         // The first key in a menu the pointer opened, on a row the pointer did not light, is answered by `RowInput::of`.
         let first_key = input.withheld;
         // The focused row of a menu that the pointer opened is not active: the keyboard makes it so when focus lands on

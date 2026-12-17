@@ -98,7 +98,7 @@ fn artboard_and_group_filters_keep_each_group_open_or_closed() {
 #[trial]
 fn the_selected_filter_lists_the_selection_without_its_holders() {
     let mut rig = rig(|_| {});
-    let select = rig.fixture.by_label("Filter type").expect("the type select is shown");
+    let select = rig.fixture.by_label("Kind filter type").expect("the type select is shown");
     rig.fixture.click(&select);
     rig.fixture.idle(3);
     let entry = rig.fixture.by_label("Selected").expect("Selected is offered");
@@ -344,7 +344,7 @@ fn the_type_select_lists_only_the_offered_types() {
     fixture.room(ONE_PANEL);
     fixture.settle();
     assert_eq!(filter.borrow().by, FilterBy::Kind, "the stored type falls back to the first offered");
-    let select = fixture.by_label("Filter type").expect("the type select is shown");
+    let select = fixture.by_label("Kind filter type").expect("the type select is shown");
     fixture.click(&select);
     fixture.idle(3);
     assert!(fixture.by_label("Name").is_some(), "Name is offered");

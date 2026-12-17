@@ -244,6 +244,9 @@ pub struct Overlay {
     /// The share of the viewport's height an `OverlayFit::Resizable` layer may take until it has a size: a dialog's.
     /// `None` lets it take the whole safe rect.
     pub(crate) opening_height: Option<f32>,
+    /// Whether an anchored `OverlayFit::Resizable` layer with no saved size opens at [`size`](Self::size) instead of taking
+    /// the room its anchor leaves; the size is then the layer's own until the user resizes it.
+    pub opens_at_size: bool,
     /// Set only by [`Overlay::full_window`].
     full_window: bool,
 }
@@ -295,6 +298,7 @@ impl Overlay {
             most_points: None,
             cap_floor: None,
             opening_height: None,
+            opens_at_size: false,
             full_window: false,
         }
     }
@@ -523,6 +527,14 @@ impl Overlay {
     /// Sets the size a resizable layer has before the user resizes it.
     pub fn size(mut self, size: Vec2) -> Overlay {
         self.size = Some(size);
+        self
+    }
+
+    /// Sets the size a resizable layer opens at while it has no saved size, and holds it to that size instead of the room
+    /// its anchor leaves; the user's resize replaces it.
+    pub fn opening_size(mut self, size: Vec2) -> Overlay {
+        self.size = Some(size);
+        self.opens_at_size = true;
         self
     }
 

@@ -1,6 +1,6 @@
 //! `FlyoutButton`: a rail button that stands for a group of tools and opens them as a flyout.
 
-use super::tool::{RailDensity, RailTool, SlotDrop, SlotId, ToolDrag, ToolDropped, ToolTips};
+use super::tool::{RailDensity, RailTool, SlotDrop, SlotId, ToolDrag, ToolDropped, ToolTips, show_tooltip};
 use super::words::RailWords;
 use crate::buttons::{IconButton, PopupMark};
 use crate::contract::overlay::{Anchor, Place};
@@ -614,10 +614,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
                         if let (Some(owner), Some(key)) = (row_keys.as_deref(), tool.key.as_deref()) {
                             item = item.automation_key(crate::runtime::access::part_key(owner, key));
                         }
-                        let row = match tips.filter(|tips| tips.has(&tool.id)) {
-                            Some(tips) => item.show_with_tip(ui, |ui| tips.show(&tool.id, ui)),
-                            None => item.show(ui),
-                        };
+                        let row = show_tooltip(item, ui, tips, &tool.id);
                         if marked == Some(at) {
                             TargetMark::new(row.response.rect).id_salt("marked_row").show_mark(ui);
                         }

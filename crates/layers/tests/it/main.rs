@@ -15,6 +15,7 @@ pub(crate) mod panel_drag_menu;
 pub(crate) mod panel_eye;
 pub(crate) mod panel_eye_menu;
 pub(crate) mod panel_filter;
+pub(crate) mod panel_filter_switch;
 pub(crate) mod panel_frame_cells;
 pub(crate) mod panel_group_tile;
 pub(crate) mod panel_input;
@@ -28,6 +29,8 @@ pub(crate) mod panel_rows;
 mod smart_icon_theme_tests;
 #[path = "../../src/ui/filter/switch_look_tests.rs"]
 mod switch_look_tests;
+#[path = "../../src/ui/filter/type_menu_icon_tests.rs"]
+mod type_menu_icon_tests;
 
 craft_ui::registry!();
 

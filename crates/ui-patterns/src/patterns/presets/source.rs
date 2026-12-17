@@ -148,7 +148,7 @@ impl<'a, K: Clone + PartialEq + Send + Sync + 'static> PresetSource<'a, K> {
 impl<'a, K: Clone + PartialEq + MemoProps + Send + Sync + 'static> PresetSource<'a, K> {
     /// The prebuilt `rows`, for a host that builds them itself. Keyed by everything a row shows or is found by: its
     /// key, name, depth, kind, count, caption, icon, picture (by its key and aspect), faded look, tooltip,
-    /// accessible name, keywords, mark, tag, automation key and trailing icons, so a row that changes under the same name shows the change.
+    /// accessible name, keywords, mark, tag, automation key, trailing icons and badge, so a row that changes under the same name shows the change.
     pub fn listed(rows: &'a [PresetRow<K>]) -> Self {
         PresetSource::new(ListedRows(rows), PresetFns::new(|listed: &ListedRows<'_, K>, _| listed.0.to_vec()))
     }
@@ -181,6 +181,8 @@ impl<K: MemoProps> MemoProps for ListedRows<'_, K> {
                 icon.key(key);
                 name.key(key);
             }
+            row.badge.as_ref().map(|(icon, _)| icon.clone()).key(key);
+            row.badge.as_ref().map(|(_, name)| name.as_str()).key(key);
         }
         self.0.len().key(key);
     }

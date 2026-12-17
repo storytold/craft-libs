@@ -17,7 +17,7 @@ use craft_ui::runtime::env::Label;
 use craft_ui::style::DataColor;
 
 use super::filter::{EffectKind, LayerFilter, SmartSource};
-use super::panel::MenuTarget;
+use super::panel::{MenuTarget, RowTransfer};
 
 /// The app's model of its layers, held in a [`Tracked`](craft_ui::contract::Tracked) the panel reads
 /// (`LayersPanel::new(&Tracked<T>)`). It is plain data, so every edit moves the tracked revision, which keys what
@@ -143,8 +143,18 @@ pub trait LayerTree: PlainData {
     /// Whether the row of layer `to` takes Smart Filter rows dragged from another layer. A row that refuses shows no
     /// marker and takes nothing. By default only a smart object takes them; an app that converts a layer to a smart
     /// object as the filters land on it (PhotoCraft: the layers its Convert to Smart Object takes) takes those too.
+    /// [`accepts_filter_drop`](Self::accepts_filter_drop) asks this by default.
     fn takes_smart_filters(&self, to: &Self::Id) -> bool {
         self.info(to).kind == LayerKind::SmartObject
+    }
+
+    /// Whether the drop `transfer` would report may happen: Smart Filter rows of one layer (its Smart Filters row or some
+    /// of its filters), dragged out of that layer, moved or copied onto layer `transfer.to`. A layer that refuses shows
+    /// no marker and takes nothing. By default it asks [`takes_smart_filters`](Self::takes_smart_filters) about the
+    /// target, so only a smart object takes them, as in the reference application; an app whose answer depends on the
+    /// rows or on whether they are copied overrides this. Effects rows are not asked about: every other layer takes them.
+    fn accepts_filter_drop(&self, transfer: &RowTransfer<Self::Id>) -> bool {
+        self.takes_smart_filters(&transfer.to)
     }
 
     /// Whether the row menu opened at `target`, a layer row, ends with the Label Color submenu (the eye menu's
@@ -206,6 +216,11 @@ pub struct LayerInfo {
     /// on its name reports [`ActivateOn::Row`](super::panel::ActivateOn::Row)) and greys blend,
     /// opacity and fill.
     pub background: bool,
+    /// The app's own words on what the layer's own lock means, for a lock the user may not read as a full one
+    /// (PhotoCraft's Background: its pixels can still be painted, and the lock converts it to a normal layer). The
+    /// lock indicator's tooltip and screen-reader name give them after "Unlock {row}". Read only while `locks` has a
+    /// lock; `None` (the default) or an empty text names the indicator "Unlock {row}" alone.
+    pub lock_hint: Option<String>,
     /// Whether a double click or F2 renames the layer in place.
     pub renamable: bool,
     /// Clipped to the layer below: the row's clip arrow and indent.
@@ -290,6 +305,7 @@ impl LayerInfo {
             locks: LayerLocks::default(),
             inherited_lock: false,
             background: false,
+            lock_hint: None,
             renamable: true,
             clipped: false,
             linked: false,
