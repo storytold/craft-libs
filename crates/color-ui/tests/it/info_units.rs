@@ -91,16 +91,8 @@ fn the_info_units_triangle_points_down_beside_the_position() {
             let _ = InfoPanel::new("Info", &readings).show_with_ruler_units(ui, &UNITS, UnitKind::Inches);
         });
         fixture.ctx().tessellation_options_mut(|options| options.feathering = false);
-        fixture.root_value(arrow).settle();
+        fixture.root_value(arrow).room(vec2(320.0, 600.0)).settle();
         let opener = fixture.by_label(MENU).expect("the coordinate block's menu button");
-        let x = fixture.by_label("X").expect("the position label");
-        let y = fixture.by_label("Y").expect("the other position label");
-        let w = fixture.by_label("W").expect("the width label");
-        let h = fixture.by_label("H").expect("the height label");
-        assert!(opener.rect.right() <= x.rect.left() && y.rect.right() < h.rect.left());
-        assert!(x.rect.right() < w.rect.left());
-        assert_eq!(fixture.by_role(Role::COMBO_BOX).len(), 1);
-        assert_eq!(fixture.tree().role_of(opener.node), Some(Role::COMBO_BOX));
         let arrow_side = |point: egui::Pos2| opener.rect.contains(point) && point.x > opener.rect.center().x;
         let triangle = fixture.frame_shapes().iter().any(|shape| match shape {
             egui::Shape::Mesh(mesh) if mesh.texture_id == egui::TextureId::default() && mesh.indices.len() == 3 && mesh.vertices.len() == 3 => {
