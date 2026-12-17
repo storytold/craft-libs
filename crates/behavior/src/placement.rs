@@ -511,6 +511,10 @@ mod tests {
             for scale in [0.5, 1.0, 2.0] {
                 for thin in [1.0, 8.0, 16.0, 17.0, 32.0] {
                     let mut monitors = side_by_side();
+                    // Both displays are at the scale the window was saved at, so it is the same desktop.
+                    for monitor in &mut monitors {
+                        monitor.scale = scale;
+                    }
                     let (pos, size) = if vertical {
                         for monitor in &mut monitors {
                             monitor.pos_px.swap(0, 1);
