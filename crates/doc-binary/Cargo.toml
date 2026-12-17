@@ -25,7 +25,7 @@ thiserror = { workspace = true }
 [dev-dependencies]
 # Test files are written with an independent compound-file writer, so craft-cfb's reader is
 # checked against another implementation's output.
-cfb = "0.15"
+cfb = "0.17"
 craft-wordmodel = { workspace = true, features = ["test-support"] }
 proptest = { workspace = true }
 # The RC4 CryptoAPI key derivation of the encrypted test files, written independently of
