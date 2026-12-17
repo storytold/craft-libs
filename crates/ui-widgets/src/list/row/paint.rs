@@ -21,7 +21,7 @@ use egui::{CornerRadius, Pos2, Rect, Vec2};
 
 impl ListRow<'_> {
     /// Whether the trailing part `key` shows: a `revealed` one only on a hovered or `selected` row, while it has focus
-    /// or while the menu it opens is open. A part that does not show is neither painted nor exposed.
+    /// or while the menu it opens is open. A part that does not show is not painted; it keeps its node (`trailing_nodes`).
     pub(super) fn part_shown(cx: &Cx<'_, Self>, key: PartRef, revealed: bool, selected: bool, menu_open: bool) -> bool {
         !revealed
             || cx.response.hovered()

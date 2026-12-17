@@ -456,19 +456,40 @@ fn a_request_no_frame_picks_up_is_withdrawn_with_the_reason_and_one_picked_up_ke
     let mut channel = ControlChannel::new(rx);
     assert!(channel.next_request().is_none(), "the withdrawn request never runs when frames come back");
 
-    stream.write_all(b"{\"id\": 2, \"method\": \"engine.execute\", \"params\": {}}\n").expect("written");
-    let sent = std::time::Instant::now();
+    // A busy runner can starve this thread past the pickup deadline; the request is then withdrawn and, as its reply
+    // says, safe to re-send, so the trial re-sends it until a frame picks it up first.
     let slow = loop {
-        if let Some(request) = channel.next_request() {
+        stream.write_all(b"{\"id\": 2, \"method\": \"engine.execute\", \"params\": {}}\n").expect("written");
+        if let Some(request) = picked_up_before_withdrawal(&mut channel, &mut reader) {
             break request;
         }
-        assert!(sent.elapsed() < pickup, "a frame picks the request up before its pickup deadline");
-        std::thread::yield_now();
     };
     std::thread::sleep(pickup * 2);
     slow.reply.send(json!({"ok": true, "result": "done"})).expect("replied");
     let answered = read_json(&mut reader).expect("the reply of the picked-up request");
     assert_eq!(answered, json!({"id": 2, "ok": true, "result": "done"}), "a picked-up request keeps its time past the pickup deadline");
+}
+
+/// Polls `channel` for the request just sent: `Some` when a frame picked it up, `None` once the server's withdrawal
+/// reply (read here) came first.
+fn picked_up_before_withdrawal(channel: &mut ControlChannel, reader: &mut BufReader<TcpStream>) -> Option<ControlRequest> {
+    use craft_automation::control::undrawn_error;
+    reader.get_ref().set_nonblocking(true).expect("non-blocking");
+    let picked = loop {
+        if let Some(request) = channel.next_request() {
+            break Some(request);
+        }
+        match reader.fill_buf() {
+            Ok(_) => break None,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => std::thread::yield_now(),
+            Err(error) => panic!("the connection failed: {error}"),
+        }
+    };
+    reader.get_ref().set_nonblocking(false).expect("blocking");
+    if picked.is_none() {
+        assert_eq!(read_json(reader).expect("the withdrawal")["error"], json!(undrawn_error()), "only a withdrawal answers first");
+    }
+    picked
 }
 
 /// No budget failure may leak a partial line or replace an id to squeeze an error under the cap.
