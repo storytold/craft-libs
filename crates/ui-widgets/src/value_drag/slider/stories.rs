@@ -8,7 +8,7 @@ use crate::form::Field;
 use crate::runtime::env::{Message, with_env};
 use crate::style::TrackFill;
 use crate::testing::{Drive, Grip, StoryData, StoryOutput, story};
-use crate::value_drag::TrackFace;
+use crate::value_drag::{ControlSkin, TrackFace};
 use craft_behavior::{Axis, Mixed};
 use craft_theme::ControlSize;
 use egui::Ui;
@@ -32,6 +32,49 @@ fn slider_vertical_table(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(Slider<'static>, covers = [], drive = Drive::Drag(Grip::new(Slider::THUMB)), group = "Values", title = "Vertical tab")]
 fn slider_vertical_tab(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     Slider::new(data.bind("band", 0.0), -24.0..=24.0).axis(Axis::Y).thumb(SliderThumb::Tab).step(0.5).label("Band").show(ui).into()
+}
+
+/// A fader's cap slider in a scope whose `ControlSkin` is the console skin: a narrow dark slot and a tall lit cap with
+/// a groove at the value. The marks and their labels stay the slider's own; keys, drags and the accessible value are
+/// the same as the built-in look's.
+#[story(Slider<'static>, covers = [], drive = Drive::Drag(Grip::new(Slider::THUMB)), group = "Skins", title = "Console fader")]
+fn slider_console_fader(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(ControlSkin::console());
+        },
+        |ui| {
+            Slider::new(data.bind("volume", 0.0).reset(0.0), -60.0..=12.0)
+                .axis(Axis::Y)
+                .thumb(SliderThumb::Cap)
+                .marks_labelled([(12.0, "12"), (0.0, "0"), (-12.0, "-12"), (-30.0, "-30"), (-60.0, "-60")])
+                .label("Volume")
+                .show(ui)
+        },
+    )
+    .into()
+}
+
+/// A disabled console fader: its cap is drawn flat in the theme's disabled colours, as a disabled built-in cap is.
+#[story(Slider<'static>, covers = [], drive = Drive::Never, group = "Skins", title = "Console fader, disabled")]
+fn slider_console_fader_disabled(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(ControlSkin::console());
+        },
+        |ui| {
+            Slider::new(data.bind("volume", -12.0).reset(0.0), -60.0..=12.0)
+                .axis(Axis::Y)
+                .thumb(SliderThumb::Cap)
+                .marks_labelled([(12.0, "12"), (0.0, "0"), (-12.0, "-12"), (-30.0, "-30"), (-60.0, "-60")])
+                .label("Volume")
+                .enabled(false)
+                .show(ui)
+        },
+    )
+    .into()
 }
 
 /// A slider of the "Values" group: `label` at `start` over 0 to 100.

@@ -4,6 +4,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets: skins for angle dials and faders
+
+- `ControlSkin`, an env value, decides how the angle dials (and pan knobs) and the faders of a scope paint. The
+  default, `ControlSkin::Standard`, is the built-in look, so nothing changes for apps that do not set one.
+  `ControlSkin::painted` takes a `SkinPainter`, which paints a dial's face and a slider's track and thumb in code with
+  the scope's theme colours (`SkinCx`). A painter takes over only the controls it says it paints.
+- A skin changes painting only: hit testing, drags, keys, the wheel, reset, the focus ring, the accessible role, name
+  and value, and automation keys stay the control's. A painter that draws a longer fader cap sizes the thumb, so the
+  thumb pressed is the thumb painted and its centre follows the pointer. Under high contrast every control draws its
+  built-in look.
+- A painter is told whether the control takes input (enabled and not read-only), whether a drag runs (not on the
+  pass that ends it, nor while the wheel steps the value), where a slider track's fill starts (`SliderTrack::start`:
+  the flow's start edge across, the bottom up) and whether the slider fills its track (`SliderTrack::fill`).
+- `ConsoleSkin` (`ControlSkin::console()`) is a mixing console's look: a shaded knob with a ring and a pointer inside an
+  arc lit from its centre to the value, and a narrow slot with a tall lit cap on vertical cap sliders, the slot lit up
+  to the value when the slider fills its track. Its colours come from theme tokens (`ConsolePalette::from_theme`);
+  `ConsoleSkin::with_palette` takes an app's own.
+- Stories: AngleDial "Console skin", Slider "Console fader", and Fader and PanKnob "Console" in craft-audio.
+
 ### craft-gcode
 
 - `Writer::scan_line` writes one scan line of a sweep or raster pass: a rapid start followed by
