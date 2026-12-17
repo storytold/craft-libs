@@ -2,10 +2,12 @@
 
 use crate::primitives::{COLORED_TEXT_LIMIT, ColorRange, ColorRanges, RangeInk};
 use crate::runtime::env::Env;
+use crate::runtime::text_budget::utf16_insert;
 use craft_behavior::CursorPriority;
 use craft_theme::TypeRole;
 use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
 use egui::text_edit::TextEditState;
+use egui::text_selection::TextCursorState;
 use egui::{Color32, Context, EventFilter, FontId, Id, Rect, Ui};
 use std::ops::Range;
 
@@ -39,6 +41,7 @@ pub(crate) struct Edit<'a> {
     pub ink: Color32,
     pub filter: EventFilter,
     pub char_limit: Option<usize>,
+    pub max_utf16_units: Option<usize>,
     /// The bytes of `text` that are IME preedit, underlined.
     pub preedit: Option<Range<usize>>,
     pub rtl: bool,
@@ -113,6 +116,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         ink,
         filter,
         char_limit,
+        max_utf16_units,
         preedit,
         rtl,
         centred,
@@ -289,7 +293,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         let shown = if read_only {
             build!(&mut read)
         } else {
-            let mut tracked = TrackedText { text, edits: &mut edits };
+            let mut tracked = TrackedText { text, edits: &mut edits, max_utf16_units };
             build!(&mut tracked)
         };
         // egui gives a widget of a disabled `Ui` no focus stop and drops its focus, and so does one that is not
@@ -507,6 +511,7 @@ fn show_idle(ui: &mut Ui, run: &IdleRun, layout: impl FnOnce(&Ui) -> std::sync::
 struct TrackedText<'a> {
     text: &'a mut String,
     edits: &'a mut Vec<(usize, usize, usize)>,
+    max_utf16_units: Option<usize>,
 }
 
 impl egui::TextBuffer for TrackedText<'_> {
@@ -523,6 +528,7 @@ impl egui::TextBuffer for TrackedText<'_> {
     }
 
     fn insert_text(&mut self, text: &str, at: egui::text::CharIndex) -> usize {
+        let text = utf16_insert(self.text, at.0..at.0, text, self.max_utf16_units);
         let inserted = egui::TextBuffer::insert_text(self.text, text, at);
         if inserted != 0 {
             self.edits.push((at.0, 0, inserted));
@@ -607,8 +613,62 @@ pub(crate) fn selection(ctx: &Context, id: Id) -> Option<(usize, usize)> {
 
 /// Sets the selection: `anchor` and `caret` are character indices.
 pub(crate) fn select(ctx: &Context, id: Id, anchor: usize, caret: usize) {
+    discard_display_cursor(ctx, id);
     let mut state = TextEditState::load(ctx, id).unwrap_or_default();
     state.cursor.set_char_range(Some(CCursorRange { primary: CCursor::new(caret), secondary: CCursor::new(anchor), h_pos: None }));
+    state.store(ctx, id);
+}
+
+#[derive(Clone)]
+struct DisplayCursor {
+    cursor: TextCursorState,
+    text: String,
+}
+
+pub(crate) fn discard_display_cursor(ctx: &Context, id: Id) {
+    let _ = super::memory::take::<DisplayCursor>(ctx, id);
+}
+
+/// Exposes draft offsets to edit commands. If the displayed text is still the draft plus preedit,
+/// keep the matching display cursor for the next pass.
+pub(crate) fn project_draft_selection(ctx: &Context, id: Id, text: Option<String>, map: impl FnOnce((usize, usize)) -> (usize, usize)) {
+    let Some(mut state) = TextEditState::load(ctx, id) else { return };
+    let Some(mut range) = state.cursor.char_range() else { return };
+    let before = (range.primary.index.0, range.secondary.index.0);
+    let (caret, anchor) = map(before);
+    if (caret, anchor) != before {
+        // Changing either endpoint through egui's setter clears its private word/line drag anchor.
+        if let Some(text) = text {
+            super::memory::put(ctx, id, DisplayCursor { cursor: state.cursor, text });
+        }
+        range.primary.index.0 = caret;
+        range.secondary.index.0 = anchor;
+        state.cursor.set_char_range(Some(range));
+        state.store(ctx, id);
+    }
+}
+
+/// Places the selection in the composing layout. The mapping flags endpoints reused from the same composition.
+pub(crate) fn place_display_selection(ctx: &Context, id: Id, text: &str, map: impl FnOnce((usize, usize)) -> ((usize, usize), bool)) {
+    let saved = super::memory::take::<DisplayCursor>(ctx, id);
+    let Some(mut state) = TextEditState::load(ctx, id) else { return };
+    let Some(mut range) = state.cursor.char_range() else { return };
+    let before = (range.primary.index.0, range.secondary.index.0);
+    let ((caret, anchor), reused) = map(before);
+    let saved = saved.filter(|saved| {
+        reused
+            && saved.text == text
+            && saved.cursor.char_range().is_some_and(|range| (range.primary.index.0, range.secondary.index.0) == (caret, anchor))
+    });
+    if let Some(saved) = saved {
+        state.cursor = saved.cursor;
+    } else if (caret, anchor) != before {
+        range.primary.index.0 = caret;
+        range.secondary.index.0 = anchor;
+        state.cursor.set_char_range(Some(range));
+    } else {
+        return;
+    }
     state.store(ctx, id);
 }
 
@@ -633,6 +693,7 @@ pub(crate) fn seed_history(ctx: &Context, id: Id, text: &str) {
         None => CCursorRange::one(CCursor::new(len)),
     };
     if held != Some(range) {
+        discard_display_cursor(ctx, id);
         state.cursor.set_char_range(Some(range));
     }
     state.set_undoer(Default::default());
@@ -666,6 +727,7 @@ pub(crate) fn undo(ctx: &Context, id: Id, current: &str, redo: bool) -> Option<S
     let now = (range, current.to_owned());
     let mut undoer = state.undoer();
     let (range, text) = text_step(&mut undoer, &now, redo)?;
+    discard_display_cursor(ctx, id);
     state.set_undoer(undoer);
     state.cursor.set_char_range(Some(range));
     state.store(ctx, id);

@@ -284,16 +284,36 @@ pub(super) fn paint_outside(painter: &ContentPainterCx<'_>, rect: Rect, bins: us
             OutsideFill::Scrim(color) => {
                 painter.painter.rect_filled(side, CornerRadius::ZERO, color);
             }
-            // A pitch that is not positive would never reach the right edge.
-            OutsideFill::Hatch { pitch, .. } if pitch.is_nan() || pitch <= 0.0 => {}
+            OutsideFill::Hatch { pitch, .. } if !pitch.is_finite() || pitch <= 0.0 => {}
             OutsideFill::Hatch { ink, pitch } => {
-                let stroke = Stroke::new(StrokeStep::W1.width(painter.pixels_per_point()), ink);
-                let clipped = painter.painter.with_clip_rect(side.intersect(painter.painter.clip_rect()));
-                let rise = side.height();
-                let mut x = side.left() - rise;
-                while x < side.right() {
-                    clipped.line_segment([pos2(x, side.bottom()), pos2(x + rise, side.top())], stroke);
-                    x += pitch;
+                let clip = side.intersect(painter.painter.clip_rect());
+                if !usable(clip) {
+                    continue;
+                }
+                let pixel = StrokeStep::W1.width(painter.pixels_per_point());
+                let stroke = Stroke::new(pixel, ink);
+                let clipped = painter.painter.with_clip_rect(clip);
+                // Compute the visible intercepts at the clip's bottom. Keep the diagonals on the original
+                // grid even when scrolling. A pixel is the finest useful pitch and a finite limit bounds
+                // the shape output even on an unusually large canvas.
+                const MAX_LINES: usize = 16_384;
+                let rise = f64::from(clip.height());
+                let clip_left = f64::from(clip.left());
+                let left = clip_left - rise;
+                let right = f64::from(clip.right());
+                let bottom = f64::from(clip.bottom());
+                let phase = f64::from(side.left()) - (bottom - f64::from(side.top()));
+                let pitch = f64::from(pitch.max(pixel).max(f32::MIN_POSITIVE)).max((right - left) / MAX_LINES as f64);
+                let start = left + (phase - left).rem_euclid(pitch);
+                for i in 0..MAX_LINES {
+                    let x = start + i as f64 * pitch;
+                    if x >= right {
+                        break;
+                    }
+                    let from = x.max(clip_left);
+                    let to = (x + rise).min(right);
+                    let point = |on: f64| pos2(on as f32, (bottom - (on - x)) as f32);
+                    clipped.line_segment([point(from), point(to)], stroke);
                 }
             }
         }
@@ -563,4 +583,37 @@ pub fn rgb_mesh(rect: Rect, heights: &[Vec<f32>], colors: &[Color32], blend: Ble
     }
     span(&mut mesh, rect, [previous_x, 1.0], &previous, &previous, &fill, axis);
     mesh
+}
+
+#[cfg(all(test, feature = "screen-testing"))]
+pub(crate) mod tests {
+    use super::{LevelRange, OutsideFill, paint_outside};
+    use craft_ui::primitives::ContentPainterCx;
+    use craft_ui::runtime::env::Env;
+    use craft_ui::style::Ink;
+    use craft_ui::testing::{Frames, trial};
+    use egui::{Color32, Rect, Shape, pos2};
+
+    #[trial]
+    fn a_partly_visible_histogram_emits_only_hatches_that_can_reach_its_clip() {
+        let mut frames = Frames::new();
+        let plot = Rect::from_min_max(pos2(0.0, 20.0), pos2(6000.0, 60.0));
+        let clip = Rect::from_min_max(pos2(100.0, 25.0), pos2(200.0, 55.0));
+        let ink = Color32::LIGHT_GREEN;
+        let shapes = frames.frame_shapes(|ui| {
+            let env = Env::of(ui);
+            let painter = ContentPainterCx::new(ui.painter().with_clip_rect(clip), &env, Ink::default());
+            paint_outside(&painter, plot, 256, LevelRange::new(224.0, 255.0), OutsideFill::Hatch { ink, pitch: 5.0 });
+        });
+        let lines: Vec<_> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::LineSegment { points, stroke } if stroke.color == ink => Some(points),
+                _ => None,
+            })
+            .collect();
+        assert!(!lines.is_empty(), "the visible unused bins are hatched");
+        assert!(lines.len() < 40, "the narrow clip needs far fewer segments than the full plot: {}", lines.len());
+        assert!(lines.iter().all(|[from, to]| from.x < clip.right() && to.x >= clip.left()), "every line reaches the visible horizontal span");
+    }
 }

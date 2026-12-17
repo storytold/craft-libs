@@ -167,7 +167,7 @@ Grouped by gallery level, then shape, then name.
 | `TitleBar` | Body | `craft_ui_shell::shell::title_bar::bar` | The bar of a window whose frame the app draws |
 | `ToolRail` | Body | `craft_ui_panels::rails::tool` | The rail of tool slots, laid out in a grid of columns: one `FlyoutButton` per visible slot showing the slot's shown tool, the slot with the current tool toggled on |
 | `AboutDialog` | Pattern | `craft_ui_patterns::patterns::form_dialogs::about` | Help > About: tabs About, Contributors and Models over the app's [`AboutInfo`] and [`Credits`], with an OK button |
-| `Alert` | Pattern | `craft_ui_panels::dialog::alert` | A modal notice with one OK button: a prompt whose only answer is OK, which OK, Enter, Escape and the close action all give |
+| `Alert` | Pattern | `craft_ui_panels::dialog::alert` | A modal notice with one OK button |
 | `AlignBar` | Pattern | `craft_ui_widgets::bars::align` | The two sections of four align and distribute buttons, then the menu button, shown as children of a `Bar` |
 | `BarHome` | Pattern | `craft_ui_widgets::bars::lead` | The Home button at the start of an options bar: a toggle with the home icon at the standard control size, as tall as a bar's tool icons, then a rule |
 | `BarTool` | Pattern | `craft_ui_widgets::bars::lead` | The active tool's icon at the start of an options bar, after Home: the icon, the dropdown arrow that tells it has a menu, then a rule |
@@ -311,6 +311,7 @@ Grouped by gallery level, then shape, then name.
 | `craft_behavior::selection` | Selection models: what a collection's selection holds and how a change applies to it |
 | `craft_behavior::sense` | The library's sense set, for a root or a part |
 | `craft_behavior::sizing` | `Proposal`, `Metrics` and `ControlMetrics`: what a measure call is asked and what a style gives it to add |
+| `craft_behavior::spatial_layout` | A reusable spatial row layout |
 | `craft_behavior::typing` | `TypingRun<C>`: the draft, rejected text, commit, cancel, escape rule and limits of a text part (18.2) |
 | `craft_behavior::value` | The value core of chapter 10: the bound every value type meets, `Mixed`, edit events and the list a pass's events fold into |
 | `craft_behavior::value_drag` | `ValueDrag`: the drag maths of sliders, dials, scrubbing number fields and rulers, written once (8.7) |

@@ -558,6 +558,7 @@ fn job_options_survive_the_process_boundary() {
         title: "A document".into(),
         options: vec![("media".into(), "iso_a4_210x297mm".into())],
         driver_settings: Some(DriverSettings::new("Office λ", dev_mode)),
+        windows_route: crate::WindowsRoute::GdiRaster,
     };
     assert_eq!(across(&expected), Ok(expected));
     for duplex in [None, Some(Duplex::Off), Some(Duplex::LongEdge), Some(Duplex::ShortEdge)] {

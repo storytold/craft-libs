@@ -21,7 +21,9 @@
 //!   (low 8 bits of DID + SDID + data count + CDP bytes).
 //! - **Writing** (29.97 fps, `30DF` or `30` timecode labels): each scheduled caption-data frame
 //!   carries a CDP with 20 cc_data triplets; empty frames are omitted. Each CDP contains field 1 CEA-608
-//!   pop-on data (the same schedule as [SCC](crate::scc)), a null field-2 pair, CEA-708
+//!   pop-on data (the same schedule as [SCC](crate::scc); with a packet on every frame, a first
+//!   caption that cannot be loaded before it starts is painted on from its start frame, as the
+//!   file has no frames before its first), a null field-2 pair, CEA-708
 //!   service 1 data and padding. The CEA-708 captions emulate pop-on with two windows: each
 //!   caption goes into one window, deleted and defined anew first (hidden, empty, the pen at its
 //!   top left), while the other shows, then a DisplayWindows / HideWindows pair switches them on
@@ -642,7 +644,8 @@ pub fn write_padded_to(
 ) -> std::io::Result<()> {
     let program = header_value(program);
     let pad = pad_frames.clamp(0, MAX_PADDED_FRAMES);
-    let f1 = if cea608 { scc::schedule(doc) } else { BTreeMap::new() };
+    // a padded file has no frames before frame 0 to load a caption there in
+    let f1 = if cea608 { scc::schedule_with(doc, pad > 0) } else { BTreeMap::new() };
     let dtv = if cea708 { schedule_708(doc) } else { BTreeMap::new() };
     let origin = crate::label_frame(doc.start_timecode, RATE, drop_frame); // time codes count from the start time code
     out.write_all(b"File Format=MacCaption_MCC V1.0\n\n")?;

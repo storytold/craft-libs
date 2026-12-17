@@ -123,6 +123,29 @@ fn a_menu_key_equivalents_auto_repeat_runs_no_shortcut() {
     assert!(from_menu(KeyEquivalent::Tap(chord)), "the next Cmd+S runs again");
 }
 
+/// Menu equivalents and injected keys must carry the same physical Control key on each platform.
+#[trial]
+fn synthetic_control_shortcuts_work_on_mac_and_windows() {
+    let field = RefCell::new(Field::default());
+    let chord = Chord::new(Mods::CTRL, ChordKey::S);
+    for os in [Os::Mac, Os::Windows] {
+        for menu in [true, false] {
+            let mut frames = frames_for(chord);
+            craft_ui::testing::windows::set_os(&frames.ctx, os);
+            let mut show = window(&field);
+            settle(&mut frames, &mut show, false);
+            let host = WindowHost::of(&frames.ctx);
+            if menu {
+                host.key_equivalent(ViewportId::ROOT, KeyEquivalent::Tap(chord));
+            } else {
+                host.inject_key(ViewportId::ROOT, chord.key, chord.mods, false);
+            }
+            frames.idle(4, &mut show);
+            assert_eq!(take_output(&frames.ctx).chrome_toggles.len(), 1, "{os:?}, menu equivalent: {menu}");
+        }
+    }
+}
+
 /// In a focused field, a bound Alt chord that an input method types through (its commit follows the press) is typing:
 /// the field takes the commit and the command does not run. With its key's text the press runs the command. Guards
 /// against a key stage that ran the command and let the input method's text through as well.
