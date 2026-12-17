@@ -1,6 +1,7 @@
 //! Photoshop's on-canvas brush resize.
 
 use super::{FalloffPreview, TipFalloff};
+use crate::canvas::ToolContext;
 use crate::canvas_controls::CanvasControlWords;
 use crate::runtime::env::{Label, UnitKind, Units};
 use crate::style::DataColor;
@@ -58,14 +59,17 @@ pub struct BrushResizeOptions {
     pub travel: f32,
     /// The preview's tint: the user's Brush Preview colour. `None` uses the preview's themed tint.
     pub tint: Option<DataColor>,
+    /// Whether a resize keeps the fraction its diameter computes at a zoom other than 100 %, or rounds it to whole
+    /// document pixels. Off is today's behaviour: every app that has not asked for it keeps whole pixels.
+    pub fractional: bool,
     /// Classify each pointer movement by its dominant axis and clamp the level after each movement.
     pub step_by_axis: bool,
 }
 
 impl BrushResizeOptions {
-    /// Hardness, `max_diameter`, [`RESIZE_TRAVEL`] and the themed tint.
+    /// Hardness, `max_diameter`, [`RESIZE_TRAVEL`], the themed tint, and whole-pixel diameters ([`fractional`](Self::fractional) off).
     pub fn new(max_diameter: f64) -> Self {
-        BrushResizeOptions { level: BrushLevel::Hardness, max_diameter, travel: RESIZE_TRAVEL, tint: None, step_by_axis: false }
+        BrushResizeOptions { level: BrushLevel::Hardness, max_diameter, travel: RESIZE_TRAVEL, tint: None, fractional: false, step_by_axis: false }
     }
 
     /// What up and down change.
@@ -93,6 +97,16 @@ impl BrushResizeOptions {
     #[must_use]
     pub fn tint(mut self, tint: DataColor) -> Self {
         self.tint = Some(tint);
+        self
+    }
+
+    /// Whether the diameter a resize reports keeps the fraction the zoom gives it (on) or is rounded to whole document
+    /// pixels (off, today's behaviour and the default). Opt-in only: no in-framework brush host (the Fill tool's
+    /// sampling brush, Liquify, Select Mask) asks for it, and an app that keeps fractional brush sizes - one that
+    /// resizes at a zoom other than 100 % - sets it in its own repository. The readout shows whole pixels either way.
+    #[must_use]
+    pub const fn fractional(mut self, fractional: bool) -> Self {
+        self.fractional = fractional;
         self
     }
 }
@@ -138,7 +152,8 @@ impl ResizeRun {
 /// resizes the brush instead of painting. Moving right makes the diameter bigger and down makes the level harder, in
 /// screen directions however the view is turned or flipped and in every text direction. The circle stays where the
 /// press was, tinted by the tip's falloff ([`preview`](Self::preview)); the tool hides the pointer while
-/// [`active`](Self::active), and the readout ([`readout_rows`](Self::readout_rows)) follows the pointer.
+/// [`active`](Self::active), and the readout ([`show_readout`](Self::show_readout)) sits beside the circle's centre,
+/// so it stays put while the pointer sets the values.
 ///
 /// The gesture reports [`ResizeStep`]s. It has no keyboard path (Photoshop has none): the bracket keys and the
 /// Shift bracket keys are the app's size and hardness commands.
@@ -155,7 +170,8 @@ impl BrushResize {
         let finite = |v: f32| if v.is_finite() { f64::from(v) } else { 0.0 };
         let (dx, dy) = (finite(at.x - from.x) / zoom, finite(at.y - from.y) / zoom);
         let max = run.options.max_diameter.max(MIN_DIAMETER);
-        let diameter = (run.start.diameter + 2.0 * dx).round().clamp(MIN_DIAMETER, max);
+        let computed = run.start.diameter + 2.0 * dx;
+        let diameter = if run.options.fractional { computed } else { computed.round() }.clamp(MIN_DIAMETER, max);
         let travel = f64::from(run.options.travel);
         let shift = if travel.is_finite() && travel > 0.0 { dy * zoom / travel } else { 0.0 };
         let level = ((run.start.level + shift).clamp(0.0, 1.0) * PERCENT).round() / PERCENT;
@@ -183,7 +199,9 @@ impl BrushResize {
         if dx.abs() >= 2.0 * dy.abs() {
             let zoom = if view.zoom.is_finite() && view.zoom > 0.0 { view.zoom } else { 1.0 };
             event.unrounded.diameter += 2.0 * dx / zoom;
-            now.diameter = event.unrounded.diameter.round().clamp(MIN_DIAMETER, run.options.max_diameter.max(MIN_DIAMETER));
+            let computed = event.unrounded.diameter;
+            let diameter = if run.options.fractional { computed } else { computed.round() };
+            now.diameter = diameter.clamp(MIN_DIAMETER, run.options.max_diameter.max(MIN_DIAMETER));
         } else if dy.abs() > 3.0 * dx.abs() {
             let travel = f64::from(run.options.travel);
             if travel.is_finite() && travel > 0.0 {
@@ -231,12 +249,13 @@ impl BrushResize {
     }
 
     /// The pointer moved to `at` (screen). With `d` the screen offset from the anchor's screen point over the zoom:
-    /// `diameter = start + 2 d.x`, rounded, clamped to 1 through `max_diameter`; `level = start + d.y * zoom /
-    /// travel`, clamped to 0 through 1 and rounded to a whole percent. Non-finite offsets count as 0, a non-finite or
-    /// non-positive zoom as 1. With `step_by_axis`, each movement affects only the diameter if it is at least twice
-    /// as horizontal as vertical, or only the level if more than three times as vertical as horizontal. A diagonal
-    /// in between changes neither, and excess travel past either level limit is discarded.
-    /// Returns `Update` when either value changed since the last report, else `None`.
+    /// `diameter = start + 2 d.x`, clamped to 1 through `max_diameter` and, unless [`fractional`](BrushResizeOptions::fractional)
+    /// is on, rounded to whole document pixels; `level = start + d.y * zoom / travel`, clamped to 0 through 1 and
+    /// rounded to a whole percent. Non-finite offsets count as 0, a non-finite or non-positive zoom as 1. With
+    /// `step_by_axis`, each movement affects only the diameter if it is at least twice as horizontal as vertical, or
+    /// only the level if more than three times as vertical as horizontal. A diagonal in between changes neither, and
+    /// excess travel past either level limit is discarded. Returns `Update` when either value changed since the last
+    /// report, else `None`.
     pub fn track(&mut self, view: &CanvasView, at: Pos2) -> Option<ResizeStep> {
         let run = self.run.as_mut()?;
         let now = Self::pointer_values(run, view, at);
@@ -284,8 +303,8 @@ impl BrushResize {
         })
     }
 
-    /// The rows of the readout beside the pointer: the diameter in whole pixels and the level (hardness, opacity or
-    /// density) in whole percents. No rows when no resize runs. The tool hands them to `ToolContext::readout`.
+    /// The rows of the readout: the diameter in whole pixels and the level (hardness, opacity or density) in whole
+    /// percents. No rows when no resize runs. The tool hands them to [`show_readout`](Self::show_readout).
     pub fn readout_rows(&self, units: &Units, words: &CanvasControlWords) -> Vec<(Label, String)> {
         let Some(run) = &self.run else { return Vec::new() };
         let label = match run.options.level {
@@ -296,5 +315,20 @@ impl BrushResize {
         let pixels = units.pixels(run.now.diameter.round().max(0.0));
         let level = units.text(UnitKind::Percent, run.now.level * PERCENT, 0..=0);
         vec![(words.diameter.clone(), pixels), (label.clone(), level)]
+    }
+
+    /// Asks `cx` for `rows` as a hud beside the press point, the circle's centre, so the readout stays put while the
+    /// pointer moves away from it to set the values. Beside the pointer when the canvas has no view or the press point
+    /// does not map to the screen. Nothing when no resize runs or `rows` is empty.
+    pub fn show_readout(&self, cx: &mut ToolContext<'_>, rows: Vec<(Label, String)>) {
+        let Some(run) = &self.run else { return };
+        if rows.is_empty() {
+            return;
+        }
+        let at = cx.space().map(|space| space.view.to_screen(run.anchor)).filter(|at| at.x.is_finite() && at.y.is_finite());
+        match at {
+            Some(at) => cx.hud_at(at, rows),
+            None => cx.hud(rows),
+        }
     }
 }

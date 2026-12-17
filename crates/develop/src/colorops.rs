@@ -207,7 +207,8 @@ impl ColorOps {
             hue: bands.map(|b| (b.hue / 100.0) as f32 * 0.5),
             sat: bands.map(|b| (b.sat / 100.0) as f32),
             lum: bands.map(|b| (b.lum / 100.0) as f32 * 0.18),
-            mixer: !s.mixer.is_neutral(),
+            // a B&W photo's greys come from the B&W Mix; a mixer left over from colour mode is hidden and does nothing
+            mixer: !s.mixer.is_neutral() && !is_bw(s),
             points: if is_bw(s) {
                 Vec::new()
             } else {
@@ -412,6 +413,25 @@ mod tests {
         s.bw_mix.blue = 80.0;
         let b2 = ColorOps::new(&s).apply([0.05, 0.1, 0.5], 0.0, 0.0);
         assert!(b2[1] > b[1]);
+    }
+
+    /// Issue #7141: a colour-mixer setting left over from colour mode does nothing to a B&W photo
+    /// (B&W treatment or a monochrome profile), as Point Color already doesn't: the B&W Mix decides
+    /// its greys, and the UI hides the mixer.
+    #[test]
+    fn bw_ignores_a_leftover_mixer() {
+        for bw in [
+            DevelopSettings { treatment: Treatment::Bw, ..Default::default() },
+            DevelopSettings { profile: craft_develop_model::settings::Profile { id: "lc.mono".into(), ..Default::default() }, ..Default::default() },
+        ] {
+            let mut mixed = bw.clone();
+            (mixed.mixer.blue.lum, mixed.mixer.red.sat, mixed.mixer.green.hue) = (-80.0, 60.0, 40.0);
+            let ops = ColorOps::new(&mixed);
+            assert!(!ops.mixer, "{:?}", bw.profile.id);
+            for rgb in [[0.02, 0.05, 0.4], [0.4, 0.03, 0.02], [0.05, 0.3, 0.04]] {
+                assert_eq!(ops.apply(rgb, 0.0, 0.0), ColorOps::new(&bw).apply(rgb, 0.0, 0.0), "{rgb:?}");
+            }
+        }
     }
 
     #[test]

@@ -247,6 +247,12 @@ pub struct Prompt<'a> {
     /// The role whose answer Escape and the close action give, instead of the default choice.
     #[prop]
     escape: Option<DialogRole>,
+    /// Whether Escape closes the prompt.
+    #[prop(vis = "pub(super)")]
+    close_on_escape: bool,
+    /// Whether the prompt offers a title-bar close button.
+    #[prop(vis = "pub(super)")]
+    show_close_button: bool,
     /// Whether the dialog reports the alert-dialog role, described by the message and any tone.
     alert: bool,
     dismiss: bool,
@@ -285,6 +291,8 @@ impl<'a> Prompt<'a> {
             icon: None,
             open: None,
             escape: None,
+            close_on_escape: true,
+            show_close_button: true,
             alert: false,
             dismiss: false,
             automation_key: None,
@@ -380,6 +388,8 @@ impl<'a> Prompt<'a> {
             icon,
             open,
             escape,
+            close_on_escape,
+            show_close_button,
             alert,
             dismiss,
             automation_key,
@@ -402,6 +412,7 @@ impl<'a> Prompt<'a> {
             .buttons(answers)
             .initial_focus(initial)
             .close_on_enter(enter_at.is_some())
+            .closable(show_close_button)
             .overlay(|overlay| overlay.role(layer_role));
         if let Some(key) = automation_key {
             dialog = dialog.automation_key(key);
@@ -445,6 +456,9 @@ impl<'a> Prompt<'a> {
         };
         if let Some(width) = box_width {
             dialog = dialog.least_width(width);
+        }
+        if !close_on_escape {
+            dialog = dialog.ignore_escape();
         }
         let mut extras = extras;
         let show = |ui: &mut Ui| {
