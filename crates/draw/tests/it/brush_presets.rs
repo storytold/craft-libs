@@ -729,7 +729,8 @@ fn a_click_on_a_recent_tile_picks_that_preset() {
     fixture.idle(3);
     let host = host.borrow();
     let entry = host.state.recent[0].clone();
-    assert!(host.picks.contains(&BrushPick::Recent { entry, closes: false }), "the tile's entry is picked: {:?}", host.picks);
+    let picked = host.picks.iter().any(|pick| matches!(pick, BrushPick::Recent { entry: e, closes: false, .. } if *e == entry));
+    assert!(picked, "the tile's entry is picked: {:?}", host.picks);
     assert_eq!(host.current, Some(1), "the binding holds it");
     assert!(!fixture.by_role(Role::DIALOG).is_empty(), "a click keeps the picker open");
     assert_eq!(recent_keys(&host.state), vec![1, HARD], "the row keeps its order");

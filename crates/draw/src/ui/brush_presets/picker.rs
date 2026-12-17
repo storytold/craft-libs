@@ -102,6 +102,7 @@ pub enum BrushPick<K> {
     Import,
     /// A click on an entry of the recent row: the binding holds its preset, and the app applies the preset at the
     /// entry's size and switches to the entry's tool. `closes` for a double click or Enter, which close the picker.
+    #[non_exhaustive]
     Recent {
         /// The entry.
         entry: RecentBrush<K>,
