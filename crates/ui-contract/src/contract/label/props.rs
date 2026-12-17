@@ -500,6 +500,10 @@ pub struct SideLabel {
     pub tooltip: Option<Tooltip>,
     /// What a click on the label does.
     pub press: LabelPress,
+    /// The access key the text underlines while Alt is held, never on macOS: the letter, and the character index in
+    /// the shown text it sits on. Without an index, or where the character there does not type the letter (a
+    /// translated text), the first character that types it takes the underline; a text without one shows none.
+    pub access_key: Option<(char, Option<usize>)>,
 }
 
 impl SideLabel {
@@ -527,6 +531,7 @@ impl SideLabel {
             detail: None,
             tooltip: None,
             press: LabelPress::Focus,
+            access_key: None,
         }
     }
 
@@ -590,6 +595,15 @@ impl SideLabel {
     #[must_use]
     pub fn tooltip(mut self, tooltip: impl Into<Tooltip>) -> Self {
         self.tooltip = Some(tooltip.into());
+        self
+    }
+
+    /// Underlines the access key `letter` while Alt is held, on the character `at` of the shown text or, without it,
+    /// the first that types the letter ([`SideLabel::access_key`]). The label only shows the letter; the host that
+    /// owns the form handles the key.
+    #[must_use]
+    pub const fn access_key(mut self, letter: char, at: Option<usize>) -> Self {
+        self.access_key = Some((letter, at));
         self
     }
 }

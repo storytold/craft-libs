@@ -13,3 +13,4 @@ mod families;
 mod features;
 #[cfg(all(feature = "docx", feature = "odf-text", feature = "wordmodel"))]
 mod odf_docx;
+mod wasm_javascript;

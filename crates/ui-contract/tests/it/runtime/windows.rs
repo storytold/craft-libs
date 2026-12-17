@@ -1944,9 +1944,10 @@ fn a_palette_drops_its_level_while_the_app_is_inactive() {
     for _ in 0..2 {
         assert_eq!(frame(false, true), on_top, "focus moved to the palette's window: the app stays active in every frame");
     }
-    // Focus leaves the palette's window, which the main window's input still lists as focused. Windows puts an
-    // inactive app's palette at the bottom, since `Normal` there stands in front of other apps' windows.
-    let inactive = Some(if cfg!(windows) { egui::WindowLevel::AlwaysOnBottom } else { egui::WindowLevel::Normal });
+    // Focus leaves the palette's window, which the main window's input still lists as focused. An inactive app's
+    // palette goes to the bottom, since `Normal` stands in front of other apps' windows on Windows and, under an X11
+    // window manager that keeps the window's place in the stack, on Linux (photocraft#25025); macOS keeps it ordinary.
+    let inactive = Some(if cfg!(target_os = "macos") { egui::WindowLevel::Normal } else { egui::WindowLevel::AlwaysOnBottom });
     frame(false, false);
     assert_eq!(frame(false, false), inactive, "the frame after focus left every window");
     frame(true, false);

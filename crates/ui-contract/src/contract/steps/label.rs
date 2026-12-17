@@ -163,17 +163,24 @@ pub(crate) fn scrub_by_label<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>) {
 
 /// Blocks a carried press after sensing, leaving a fresh press and keyboard typing available.
 pub(crate) fn block_edit_target_scrub<C: Component>(_comp: &mut C, cx: &mut Cx<'_, C>) {
-    crate::contract::text::block_edit_target_press(cx.core);
-    let part_id = sub(cx.core.id, "part_presses");
-    if let Some(mut parts) = cx.core.memory.recall_press::<PartPresses>(part_id) {
+    block_held_scrub(cx.core);
+    let slot = crate::contract::cx::gesture_key(cx.core.id);
+    cx.core.memory.shown::<Gesture<ValueOf<C>>>(slot).dead = false;
+}
+
+/// Blocks the currently carried pointer scrub while leaving keyboard edits available.
+pub(crate) fn block_held_scrub(core: &mut CxCore<'_>) {
+    crate::contract::text::block_edit_target_press(core);
+    let part_id = sub(core.id, "part_presses");
+    if let Some(mut parts) = core.memory.recall_press::<PartPresses>(part_id) {
         parts.blocked = parts.seen.0.clone();
-        *cx.core.memory.press::<PartPresses>(part_id) = Some(parts);
+        *core.memory.press::<PartPresses>(part_id) = Some(parts);
     }
-    let presses = [Some(cx.core.press), side_label(cx.core).map(|(press, _)| press)];
-    let parts = cx.core.results.values().map(|result| Some(result.press));
-    let seen = cx.core.memory.recall::<ScrubSeen>(sub(cx.core.id, "scrub_seen"));
+    let presses = [Some(core.press), side_label(core).map(|(press, _)| press)];
+    let parts = core.results.values().map(|result| Some(result.press));
+    let seen = core.memory.recall::<ScrubSeen>(sub(core.id, "scrub_seen"));
     // A press delivered in an earlier pass belongs to the old target, including across a discarded pass.
-    let buttons = crate::runtime::pointer::frame_raw(&cx.core.ctx).buttons;
+    let buttons = crate::runtime::pointer::frame_raw(&core.ctx).buttons;
     let carried: Vec<_> = presses
         .into_iter()
         .chain(parts)
@@ -183,14 +190,10 @@ pub(crate) fn block_edit_target_scrub<C: Component>(_comp: &mut C, cx: &mut Cx<'
         // A hidden source cannot report its press in this pass, but its held button still carries it.
         .chain(seen.0.iter().copied().filter(|key| buttons.contains(craft_behavior::Buttons::of(key.button))))
         .collect();
-    let blocked_id = sub(cx.core.id, "scrub_blocked");
-    if !carried.is_empty() || !cx.core.memory.recall::<ScrubBlocked>(blocked_id).0.is_empty() {
-        cx.core.memory.shown::<ScrubBlocked>(blocked_id).0 = carried;
+    let blocked_id = sub(core.id, "scrub_blocked");
+    if !carried.is_empty() || !core.memory.recall::<ScrubBlocked>(blocked_id).0.is_empty() {
+        core.memory.shown::<ScrubBlocked>(blocked_id).0 = carried;
     }
-    // The old target's cancellation must not suppress keyboard previews or fresh presses on the new target.
-    // ScrubBlocked alone prevents the carried press from starting or continuing a scrub, through release.
-    let slot = crate::contract::cx::gesture_key(cx.core.id);
-    cx.core.memory.shown::<Gesture<ValueOf<C>>>(slot).dead = false;
 }
 
 /// Tracks sensed parts without allocating a scrub slot or keeping an idle press slot.
@@ -307,14 +310,24 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
     let start_id = sub(core.id, "scrub_start");
     let rtl = core.env.direction().is_rtl();
     match press.phase {
+        // A new press starts with no segments.
+        PressPhase::Down { .. } => *core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")) = ScrubSegments::default(),
+        // Within slop: a modifier pressed or released before the drag starts scales only the travel made while it is
+        // down (photocraft#19750).
+        PressPhase::Held { .. } => {
+            let start = v.scrub_start();
+            let core = v.core();
+            drag.hold_segments(start, &press, rtl, &mut core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")).0);
+        }
         PressPhase::DragStart { .. } => {
             let start = v.scrub_start();
             let core = v.core();
             core.memory.shown::<ScrubStart>(start_id).0 = start;
             *core.memory.shown::<ScrubWarp>(sub(core.id, "scrub_warp")) = ScrubWarp::default();
-            // Seeded with the factor held now, so a modifier pressed on the first `Drag` pass leaves the travel so far
-            // at that factor rather than scaling it from the press.
-            *core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")) = ScrubSegments(drag.begin_segments(start, &press, rtl));
+            // Seeded with the factors held within slop and the one held now, so a modifier pressed on the first `Drag`
+            // pass leaves the travel so far at its factors rather than scaling it from the press.
+            let held = core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")).0;
+            *core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")) = ScrubSegments(drag.begin_held_segments(start, &press, rtl, held));
             hide_scrub_cursor(core, &drag);
             v.begin();
         }
