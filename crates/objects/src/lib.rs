@@ -7,6 +7,7 @@
 //! payloads for apps' tests. The README describes the format and its
 //! versioning rules.
 
+mod budget;
 pub mod bundle;
 mod error;
 pub mod fixtures;

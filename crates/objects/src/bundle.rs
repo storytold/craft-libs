@@ -22,6 +22,7 @@ use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::budget::{self, Budget, Counted};
 use crate::error::Error;
 use crate::limits::{Limit, Limits};
 use crate::model::{
@@ -129,6 +130,11 @@ pub struct Decoded {
 /// held by that cell only), an inline table that breaks its rules (named once by a paragraph whose
 /// text is U+FFFC, a table, placed nowhere else, no transform, not in a cell's story), a gradient
 /// whose stops mix colour spaces, and a number too large for its type.
+///
+/// The lists and maps of `objects.json` count against [`Limits::decoded_bytes`] as they are read, so
+/// a payload over it is refused before the list that goes over is built; the other limits are
+/// checked once the document is read. Peak memory stays within a few times the JSON's size and
+/// [`Limits::decoded_bytes`] together.
 pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Decoded, Error> {
     if !craft_document_bundle::starts_with_mimetype(bytes, SPEC) {
         return Err(Error::NotObjects);
@@ -142,14 +148,15 @@ pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Decoded, Error> {
     }
     // The version and requirements are read on their own first, so a document of another major
     // version or with an unknown requirement is refused as such whatever else it holds.
-    let head: HeadIn = serde_json::from_slice(&package.document)?;
+    let mut budget = Budget::new(limits.decoded_bytes);
+    let head: HeadIn = budget.read(&package.document)?;
     if head.version.major != VERSION.major {
         return Err(Error::Major(head.version.major.into()));
     }
     if let Some(name) = unknown_requirement(&head.requires) {
         return Err(Error::UnknownRequirement(name.to_owned()));
     }
-    let document: DocumentIn = serde_json::from_slice(&package.document)?;
+    let document: DocumentIn = budget.read(&package.document)?;
     drop(package.document);
     within(Limit::Nodes, document.nodes.len(), limits.nodes)?;
     within(Limit::Assets, document.assets.len(), limits.assets)?;
@@ -457,23 +464,28 @@ impl<'de> Deserialize<'de> for KindIn {
                 f.write_str("a node kind object")
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<KindIn, A::Error> {
+                const ENTRY: usize = size_of::<(String, Value)>();
                 let mut object = serde_json::Map::new();
                 if let Some(first) = map.next_key::<String>()? {
                     let value: Value = map.next_value()?;
                     if let ("type", Some(name)) = (first.as_str(), value.as_str()) {
                         return KindIn::read(name, map);
                     }
+                    budget::element(object.len(), ENTRY)?;
                     object.insert(first, value);
                 }
                 while let Some((key, value)) = map.next_entry::<String, Value>()? {
+                    budget::element(object.len(), ENTRY)?;
                     object.insert(key, value);
                 }
                 let name =
                     object.get("type").and_then(Value::as_str).map(str::to_owned).ok_or_else(|| de::Error::custom("the node kind has no type"))?;
-                KindIn::read(&name, MapDeserializer::new(object.into_iter())).map_err(de::Error::custom)
+                KindIn::read(&name, budget::fields(MapDeserializer::new(object.into_iter()))).map_err(de::Error::custom)
             }
         }
-        deserializer.deserialize_map(Kind)
+        // Read as a struct, so its fields don't count as a map's entries; the entries it buffers
+        // count as they are kept.
+        deserializer.deserialize_struct("kind", &["type"], Kind)
     }
 }
 
@@ -489,9 +501,9 @@ impl<'de> Deserialize<'de> for FallbackIn {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = Value::deserialize(deserializer)?;
         Ok(if value.get("nodes").is_some() {
-            Self::Nodes(serde_json::from_value::<NodesFallbackIn>(value).map_err(de::Error::custom)?.nodes)
+            Self::Nodes(NodesFallbackIn::deserialize(Counted(value)).map_err(de::Error::custom)?.nodes)
         } else if value.get("asset").is_some() {
-            let image: ImageFallbackIn = serde_json::from_value(value).map_err(de::Error::custom)?;
+            let image = ImageFallbackIn::deserialize(Counted(value)).map_err(de::Error::custom)?;
             Self::Image { asset: image.asset, transform: image.transform.unwrap_or(Affine::IDENTITY) }
         } else {
             Self::Unknown

@@ -28,13 +28,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   miter, font weight and width, insets, open subpaths) is left out and reads back as the default stated on it.
 - `bundle::encode` writes a deterministic ZIP bundle through craft-document-bundle with each distinct asset once;
   `bundle::decode` reads one within `Limits` (nodes, nesting depth, anchors, assets, text bytes, text runs and
-  paragraphs, table cells, and the bundle's size limits; `#[non_exhaustive]`, built from `Limits::DEFAULT`) and refuses
+  paragraphs, table cells, decoded bytes, and the bundle's size limits; `#[non_exhaustive]`, built from
+  `Limits::DEFAULT`) and refuses
   unresolved references, duplicate node ids, colours with the wrong component count, stories whose runs, paragraphs or
   frames do not match their text and nodes, and tables whose cells do not fill their grid once each or whose cells'
   stories have frames or are shared. `decode`
-  reads `objects.json` straight into typed structs, never as a JSON tree of the whole document, so its peak memory stays
-  within a few times the JSON's size; craft-document-bundle's `read_raw_with_limits` returns the document
-  entry's bytes for this.
+  reads `objects.json` straight into typed structs, never as a JSON tree of the whole document, and counts the memory
+  of every list and map against `Limits::decoded_bytes` (1 GiB) as it reads them, so a payload over it is refused
+  before that list is built and its peak memory stays within a few times the JSON's size and that limit;
+  craft-document-bundle's `read_raw_with_limits` returns the document entry's bytes for this.
 - A later minor version decodes: unknown fields are skipped, and `decode` applies the fallback rule, so apps never see an
   unknown value. A node with a requirement the crate doesn't know (`requires` on the node), an unknown value in its own
   fields or its story, or an image that is neither PNG nor JPEG is replaced by its fallback (a group of its nodes, or an

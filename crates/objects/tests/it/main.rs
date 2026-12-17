@@ -108,6 +108,7 @@ fn each_limit_refuses_a_payload_over_it() {
         (Limit::TextBytes, 10, limits(|l| l.text_bytes = 10)),
         (Limit::Runs, 3, limits(|l| l.runs = 3)),
         (Limit::Cells, 8, limits(|l| l.cells = 8)),
+        (Limit::DecodedBytes, 1000, limits(|l| l.decoded_bytes = 1000)),
     ];
     for (limit, max, limits) in cases {
         assert_eq!(decode(&bytes, &limits), Err(Error::Limit { limit, max }));
@@ -714,6 +715,18 @@ fn table_document() -> Value {
     let story = |text: &str| json!({"text": text, "paragraphs": [{}], "runs": [{"len": text.len(), "attrs": {"font": 0, "size": 9}}]});
     doc["stories"] = json!([story("Head"), story("a"), story("b")]);
     doc
+}
+
+#[test]
+fn a_long_list_is_refused_while_it_is_read() {
+    // A million cell formats in 3 MB of JSON would take a GiB of memory once read.
+    let mut doc = table_document();
+    doc["nodes"][0]["kind"]["formats"] = json!("FORMATS");
+    let formats = format!("[{}{{}}]", "{},".repeat(999_999));
+    let json = serde_json::to_string(&doc).unwrap().replace(r#""FORMATS""#, &formats);
+    let bytes = bundle_bytes(json.as_bytes(), 1, &[("0", fixtures::PNG_1X1)]);
+    let max = 1 << 20;
+    assert_eq!(decode(&bytes, &limits(|l| l.decoded_bytes = max)), Err(Error::Limit { limit: Limit::DecodedBytes, max }));
 }
 
 #[test]

@@ -29,6 +29,11 @@ pub struct Limits {
     pub runs: usize,
     /// Most table cells, over every table, covered cells included.
     pub cells: usize,
+    /// Most bytes of memory the payload's lists and maps take as they are read: each element of a
+    /// list and each entry of a map counts its size in memory, the first of each four times (the
+    /// room a list takes for it). It bounds every list, whatever it holds, and is checked while the
+    /// JSON is read, so a payload over it is refused before the list that goes over is built.
+    pub decoded_bytes: usize,
     /// The bundle's limits on JSON size, asset size and total expansion.
     pub bundle: ReadLimits,
 }
@@ -38,7 +43,9 @@ impl Limits {
     /// 1 GiB expanded for one compressed asset (a stored asset is bounded by the archive's size
     /// instead), and the archive's size plus 1 GiB read from all its members together. At about 60
     /// bytes per anchor the JSON limit holds some 2,000,000 anchors, so for the largest payloads it
-    /// is reached before the anchor limit.
+    /// is reached before the anchor limit. The 1 GiB of decoded lists and maps holds each count
+    /// limit reached on its own, except that more than about 400,000 stories of one short paragraph
+    /// each (as in table cells or text frames) go over it first.
     pub const DEFAULT: Self = Self {
         nodes: 1_000_000,
         depth: 64,
@@ -47,6 +54,7 @@ impl Limits {
         text_bytes: 64 << 20,
         runs: 1_000_000,
         cells: 1_000_000,
+        decoded_bytes: 1 << 30,
         bundle: ReadLimits { json_bytes: 128 << 20, compressed_asset_bytes: 1 << 30, expansion_bytes: 1 << 30 },
     };
 }
@@ -75,6 +83,8 @@ pub enum Limit {
     Runs,
     /// [`Limits::cells`].
     Cells,
+    /// [`Limits::decoded_bytes`].
+    DecodedBytes,
 }
 
 impl std::fmt::Display for Limit {
@@ -87,6 +97,7 @@ impl std::fmt::Display for Limit {
             Self::TextBytes => "text byte",
             Self::Runs => "text run and paragraph",
             Self::Cells => "table cell",
+            Self::DecodedBytes => "decoded byte",
         })
     }
 }
