@@ -149,6 +149,76 @@ fn a_titled_group_shows_the_panel_title_and_a_close_button_instead_of_tabs() {
     assert!(closed.get(), "it closes the shown panel");
 }
 
+// A titled header has no tab row whose empty room drags the group, so its own empty room does, title included, as a
+// window's title bar does: a drag there moves the group and a double click minimizes it. A click there starts no drag,
+// and a press on the header's buttons keeps its own meaning.
+#[trial]
+fn a_titled_headers_empty_room_drags_the_group() {
+    #[derive(Default)]
+    struct Seen {
+        drags: Cell<u32>,
+        toggles: Cell<u32>,
+        closes: Cell<u32>,
+        backs: Cell<u32>,
+    }
+    let seen = Rc::new(Seen::default());
+    let out = Rc::clone(&seen);
+    let panels = vec![PanelTitle::new(PanelKey::new(1), "Organize").closable(true)];
+    let mut fixture = Fixture::new(move |ui| {
+        let backs = Rc::clone(&out);
+        let shown = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key)
+            .titled()
+            .closable()
+            .extra(move |ui, _| {
+                if Button::new("Back").show(ui).clicked() {
+                    backs.backs.set(backs.backs.get() + 1);
+                }
+            })
+            .show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(300.0, 240.0)), |ui, _| {
+                Button::new("Body button").show(ui);
+            });
+        let output = &shown.output;
+        out.drags.set(out.drags.get() + u32::from(output.drag_started));
+        out.toggles.set(out.toggles.get() + u32::from(output.toggle_minimized));
+        out.closes.set(out.closes.get() + u32::try_from(output.closed.len()).unwrap_or(u32::MAX));
+    });
+    fixture.settle();
+    let title = fixture
+        .by_role(craft_ui::contract::Role::LABEL)
+        .into_iter()
+        .find(|node| fixture.tree().name_of(node.node) == Some("Organize"))
+        .expect("the title shows");
+    let Some(close) = fixture.by_label("Close Organize") else { panic!("a close button shows") };
+    let Some(back) = fixture.by_label("Back") else { panic!("the host's header button shows") };
+    let grip = fixture.by_label("Move tab group").expect("the drag band shows").rect;
+    // The empty room between the host's button and the end parts.
+    let gap = Pos2::new((back.rect.right() + close.rect.left()) / 2.0, title.rect.center().y);
+    assert!(gap.x > back.rect.right() && gap.x < close.rect.left() && gap.x < grip.left(), "the point {gap:?} is the header's own room");
+
+    fixture.click(&title).settle();
+    assert_eq!(seen.drags.get(), 0, "a click on the title starts no drag");
+    for (from, what) in [(title.rect.center(), "title"), (gap, "empty room")] {
+        let before = seen.drags.get();
+        fixture.drag_at(from, Vec2::new(60.0, 40.0)).settle();
+        assert!(seen.drags.get() > before, "a drag from the {what} drags the group");
+    }
+    let before = seen.drags.get();
+    for button in [&close, &back] {
+        fixture.drag(button, Vec2::new(60.0, 40.0)).settle();
+    }
+    assert_eq!(seen.drags.get(), before, "a drag from a header button drags nothing");
+    let backs = seen.backs.get();
+    fixture.click(&back).settle();
+    assert!(seen.backs.get() > backs, "the host's header button still takes its click");
+
+    let toggles = seen.toggles.get();
+    fixture.click_at(gap).click_at(gap).settle();
+    assert!(seen.toggles.get() > toggles, "a double click on the empty room minimizes the group");
+    assert_eq!(seen.closes.get(), 0, "nothing but the close button closes the panel");
+    fixture.click(&close).settle();
+    assert!(seen.closes.get() > 0, "the close button still closes it");
+}
+
 #[trial]
 fn tab_follows_the_centered_headers_controls_in_reading_order() {
     use craft_ui::runtime::env::Direction;
