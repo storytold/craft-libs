@@ -137,6 +137,12 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// tree with groups stack their rows across the width as before.
     #[prop(name = "flow_columns", quantity = "aspect ratio: a cell's width over the row height", must_use)]
     flow: Option<f32>,
+    /// With [`flow_columns`](Self::flow_columns), a list with groups flows too: under each group's row its rows wrap
+    /// across the columns the width holds, from the start edge and then down, and each group's row (and section
+    /// heading) takes a whole line. Up and Down go to the line above or below, Left and Right to the row before or
+    /// after.
+    #[prop(flag)]
+    flow_groups: bool,
 }
 
 impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
@@ -187,6 +193,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
             group_heads: crate::tile_grid::GroupHeads::Titled,
             document: None,
             flow: None,
+            flow_groups: false,
         }
         .label(label)
     }
@@ -406,6 +413,12 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
         // without any flow.
         let grouped = || (0..source.len()).any(|at| source.depth(at) > 0 || source.has_children(at) || source.is_section(at));
         match self.flow {
+            Some(aspect) if self.flow_groups && grouped() => {
+                // The cells are as wide as the list's row height times the aspect, whatever a row measures.
+                let cell = aspect * self.rows().of(cx);
+                let heads = (0..source.len()).map(|at| source.has_children(at) || source.is_section(at)).collect();
+                layout.wrap_under_heads(cell, cx.tokens.space.gap.tight, heads)
+            }
             Some(aspect) if !grouped() => {
                 // The cells are as wide as the rows are high times the aspect: the first row's height, as the flow
                 // gives every row.

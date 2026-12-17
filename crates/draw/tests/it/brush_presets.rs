@@ -6,9 +6,10 @@
 //! presets and Show Recent Brushes hides it; the Brushes panel's Brush Settings button sits right of Size and picks
 //! Open Settings.
 
-use craft_behavior::SelectionChange;
+use craft_behavior::{IconId, SelectionChange};
 use craft_draw::ui::brush_presets::{
-    BrushCardParts, BrushPick, BrushPickerSettings, BrushPickerState, BrushPickerValues, BrushPresetPicker, BrushRowPaint, BrushesPanel, brush_row,
+    BrushCardParts, BrushPick, BrushPickerSettings, BrushPickerState, BrushPickerValues, BrushPresetPicker, BrushRowPaint, BrushesPanel, RecentBrush,
+    RecentTool, brush_row,
 };
 use craft_draw::ui::brush_settings::TipAngle;
 use craft_ui::contract::{Bind, Role, SaveKey};
@@ -378,6 +379,29 @@ fn the_head_shows_angle_and_roundness_beside_size() {
     assert!(host.values.tip.is_some_and(|tip| tip.degrees != 0.0), "a press off the roundness dots turns the angle: {:?}", host.values.tip);
 }
 
+/// A sampled tip keeps the Hardness row in place, greyed and empty, and offers Restore to original size left of Size;
+/// a press on it sets the tip's own size, and the button rests dim once the size is that.
+#[trial]
+fn a_sampled_tip_greys_hardness_and_restores_its_own_size() {
+    let (mut fixture, host) = opened_rig(true, false);
+    let round_rows = fixture.by_label("Brush Preset Options").map(|gear| gear.rect.top());
+    assert!(fixture.by_label("Restore to original size").is_none(), "a round tip has no restore button");
+    host.borrow_mut().values = BrushPickerValues::new(30.0, None).with_tip(TipAngle::new(0.0, 1.0)).with_sampled(37.0);
+    fixture.settle();
+    let hardness = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Hardness"));
+    let hardness = hardness.expect("the Hardness field stays for a sampled tip");
+    assert!(fixture.tree().is_disabled_key(hardness.node), "the Hardness field is greyed");
+    assert_eq!(fixture.by_label("Brush Preset Options").map(|gear| gear.rect.top()), round_rows, "the rows below do not move");
+    let restore = fixture.by_label("Restore to original size").expect("the restore button shows for a sampled tip");
+    let size = fixture.by_label("Size").expect("the Size field");
+    assert!(restore.rect.max.x <= size.rect.min.x + 1.0, "the button sits left of Size: {:?} / {:?}", restore.rect, size.rect);
+    fixture.click(&restore);
+    fixture.idle(3);
+    assert_eq!(host.borrow().values.diameter, 37.0, "the tip's own size");
+    let restore = fixture.by_label("Restore to original size").expect("the button stays");
+    assert!(fixture.tree().is_disabled_key(restore.node), "the button rests dim at the tip's own size");
+}
+
 #[trial]
 fn a_roundness_dot_dragged_to_the_centre_of_the_head_widget_gives_zero() {
     let (mut fixture, host) = opened_rig(true, false);
@@ -628,24 +652,29 @@ fn the_head_size_slider_follows_the_apps_track_curve() {
     assert!(middle[1] > middle[0] * 10.0, "log {} vs linear {}", middle[0], middle[1]);
 }
 
+/// The keys of the recent row's entries, newest first.
+fn recent_keys(state: &BrushPickerState<u32>) -> Vec<u32> {
+    state.recent.iter().map(|entry| entry.key).collect()
+}
+
 /// The current preset goes to the front of the recent row once, a preset picked again moves there, the row keeps at
-/// most eight, and a preset that no longer exists leaves it.
+/// most seven, as the reference application's row, and a preset that no longer exists leaves it.
 #[trial]
-fn note_recent_keeps_the_newest_eight_that_still_exist() {
+fn note_recent_keeps_the_newest_seven_that_still_exist() {
     let mut state = BrushPickerState::<u32>::new();
     let all = |_: &u32| true;
-    assert!(state.note_recent(Some(&1), all));
-    assert!(!state.note_recent(Some(&1), all), "the same preset again changes nothing");
-    assert!(state.note_recent(Some(&2), all));
-    assert!(state.note_recent(Some(&1), all));
-    assert_eq!(state.recent, vec![1, 2], "a preset picked again moves to the front");
+    assert!(state.note_recent(Some(RecentBrush::new(1)), all));
+    assert!(!state.note_recent(Some(RecentBrush::new(1)), all), "the same preset again changes nothing");
+    assert!(state.note_recent(Some(RecentBrush::new(2)), all));
+    assert!(state.note_recent(Some(RecentBrush::new(1)), all));
+    assert_eq!(recent_keys(&state), vec![1, 2], "a preset picked again moves to the front");
     for key in 3..=12 {
-        let _ = state.note_recent(Some(&key), all);
+        let _ = state.note_recent(Some(RecentBrush::new(key)), all);
     }
-    assert_eq!(state.recent, (5..=12).rev().collect::<Vec<_>>(), "the row keeps the newest eight");
+    assert_eq!(recent_keys(&state), (6..=12).rev().collect::<Vec<_>>(), "the row keeps the newest seven");
     assert!(state.note_recent(None, |key| *key != 12));
-    assert_eq!(state.recent.first(), Some(&11), "a deleted preset leaves the row");
-    assert!(!state.note_recent(Some(&40), |key| *key != 40), "a preset that does not exist is not noted");
+    assert_eq!(recent_keys(&state).first(), Some(&11), "a deleted preset leaves the row");
+    assert!(!state.note_recent(Some(RecentBrush::new(40)), |key| *key != 40), "a preset that does not exist is not noted");
     assert!(!state.release_recent(), "no hold to end");
 }
 
@@ -668,7 +697,8 @@ fn show_recent_brushes_round_trips_through_the_settings() {
 /// from its field.
 fn recent_rig() -> (Fixture, Rc<RefCell<Host>>) {
     let mut state = BrushPickerState::new();
-    state.recent = vec![1, HARD];
+    state.recent =
+        vec![RecentBrush::new(1).size(100.0).tool(RecentTool::new("history", "History Brush Tool", IconId::new("brush"))), RecentBrush::new(HARD)];
     let host = Rc::new(RefCell::new(Host { current: None, state, picks: Vec::new() }));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
@@ -687,7 +717,8 @@ fn recent_rig() -> (Fixture, Rc<RefCell<Host>>) {
     (fixture, host)
 }
 
-/// The recent row sits under the search row; a click on its first tile picks Soft Round and keeps the picker open.
+/// The recent row sits under the search row; a click on its first tile picks Soft Round with the entry's size and tool
+/// and keeps the picker open.
 #[trial]
 fn a_click_on_a_recent_tile_picks_that_preset() {
     let (mut fixture, host) = recent_rig();
@@ -697,10 +728,19 @@ fn a_click_on_a_recent_tile_picks_that_preset() {
     fixture.click_at(row.rect.left_top() + Vec2::splat(12.0));
     fixture.idle(3);
     let host = host.borrow();
-    assert!(host.picks.contains(&BrushPick::Select(1)), "the tile's preset is picked: {:?}", host.picks);
+    let entry = host.state.recent[0].clone();
+    assert!(host.picks.contains(&BrushPick::Recent { entry, closes: false }), "the tile's entry is picked: {:?}", host.picks);
     assert_eq!(host.current, Some(1), "the binding holds it");
     assert!(!fixture.by_role(Role::DIALOG).is_empty(), "a click keeps the picker open");
-    assert_eq!(host.state.recent, vec![1, HARD], "the row keeps its order");
+    assert_eq!(recent_keys(&host.state), vec![1, HARD], "the row keeps its order");
+}
+
+/// An entry used in a tool names the tool and its own size, which shows under the tip.
+#[trial]
+fn a_recent_entry_shows_its_tool_and_size() {
+    let (fixture, _) = recent_rig();
+    let names: Vec<String> = fixture.tree().keys().into_iter().filter_map(|key| name(fixture.tree(), key).map(str::to_owned)).collect();
+    assert!(names.iter().any(|name| name.starts_with("Soft Round (History Brush Tool), 100")), "the entry names its tool and size: {names:?}");
 }
 
 /// The gear's Show Recent Brushes hides the row and reports the changed view for the app to save.

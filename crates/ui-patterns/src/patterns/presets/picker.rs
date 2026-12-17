@@ -164,6 +164,11 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// How the browser's list view shows its rows (`PresetBrowser::list_style`).
     #[prop]
     list_style: PresetListStyle,
+    /// The list view's rows flow into cells `aspect` times as wide as a row is high once the popover is as wide as two
+    /// of them, groups and all (`PresetBrowser::list_columns` with `grouped_columns`): a wider popover or a smaller
+    /// thumbnail shows more columns.
+    #[prop(quantity = "aspect ratio: a cell's width over the row height")]
+    list_columns: Option<f32>,
     /// Which groups of the browser are open before the user toggles any.
     #[prop]
     default_open: DefaultOpen,
@@ -280,6 +285,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             cell_shape: self.cell_shape,
             view: self.view,
             list_style: self.list_style,
+            list_columns: self.list_columns,
             default_open: self.default_open,
             browser: self.browser,
             toolbar: self.toolbar,
@@ -334,6 +340,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             cell_shape: CellShape::default(),
             view: PresetView::Grid,
             list_style: PresetListStyle::Zoom,
+            list_columns: None,
             default_open: DefaultOpen::All,
             browser: true,
             toolbar: false,
@@ -396,6 +403,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             cell_shape,
             view,
             list_style,
+            list_columns,
             default_open,
             browser: show_browser,
             toolbar,
@@ -517,6 +525,9 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                     .columns(columns)
                     .actions(action_labels.clone())
                     .search_first();
+                if let Some(aspect) = list_columns {
+                    browser = browser.list_columns(aspect).grouped_columns();
+                }
                 if let Some(options) = footer.as_ref() {
                     browser = browser.footer(options.clone());
                 }

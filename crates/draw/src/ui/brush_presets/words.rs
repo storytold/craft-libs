@@ -7,6 +7,8 @@ craft_ui::words! {
         picker: "brushPresets.picker" = "Brush Preset picker";
         /// The Size row's label and field name.
         size: "brushPresets.size" = "Size";
+        /// The button left of Size that sets a sampled tip's own size back: its name and tooltip.
+        restore_size: "brushPresets.restoreSize" = "Restore to original size";
         /// The Hardness slider's label.
         hardness: "brushPresets.hardness" = "Hardness";
         /// The tip's angle and roundness widget, for AccessKit.
@@ -47,6 +49,8 @@ craft_ui::words! {
         recent: "brushPresets.recent" = "Recent brushes";
         /// Gear menu: Import Brushes….
         menu_import: "brushPresets.menuImport" = "Import Brushes…";
+        /// An entry of the recent row, named with the tool it was used in: its tooltip.
+        recent_entry: template "brushPresets.recentEntry" = "{name} ({tool})";
         /// A preset's accessible name: "{name}, {size}".
         preset_size: template "brushPresets.presetSize" = "{name}, {size}";
     }
