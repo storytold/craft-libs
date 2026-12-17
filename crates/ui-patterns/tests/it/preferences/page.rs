@@ -703,3 +703,55 @@ fn a_two_column_page_keeps_both_columns_in_the_room_when_a_group_is_wider_than_h
     assert!(stacked || last.max.x <= next.min.x, "the line runs into the next column: {wide:?} {last:?} {next:?}");
     assert!(last.max.x <= width, "the line's last button stays inside the room: {last:?}");
 }
+
+/// One card with two short choices whose labels differ in length.
+struct Aligned {
+    side: String,
+    controls: String,
+}
+
+impl PreferencesModel for Aligned {
+    fn pages(&self) -> Vec<PageSpec<'_>> {
+        let sides = vec![Entry::new("left", "Left"), Entry::new("right", "Right")];
+        let places = vec![Entry::new("rail", "Rail"), Entry::new("top", "Top")];
+        vec![PageSpec::new(
+            "general",
+            "General",
+            vec![
+                RowSpec::new("side", "Side", RowKind::choice(&self.side, sides)),
+                RowSpec::new("controls", "Page navigation controls", RowKind::choice(&self.controls, places)),
+            ],
+        )]
+    }
+    fn set(&mut self, _: &str, _: PrefValue) {}
+    fn custom_row(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+    fn custom_page(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+    fn reset_page(&mut self, _: &str) {}
+}
+
+impl PreferencesDraft for Aligned {
+    fn differs(&self) -> bool {
+        false
+    }
+    fn apply(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn cancel(&mut self) {}
+}
+
+#[trial]
+fn a_cards_controls_start_in_one_column() {
+    let mut model = Aligned { side: "left".into(), controls: "rail".into() };
+    let mut state = PreferencesState::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = PreferencesWindow::new(Bind::bound(&mut state)).layout(PreferencesLayout::Cards).embedded().show(ui, &mut model);
+    });
+    fixture.room(egui::vec2(700.0, 600.0)).settle();
+    let short = fixture.by_label("Left").expect("the short row's first option").rect;
+    let long = fixture.by_label("Rail").expect("the long row's first option").rect;
+    assert!((short.left() - long.left()).abs() <= 0.5, "the controls start in one column: {short:?} and {long:?}");
+}
