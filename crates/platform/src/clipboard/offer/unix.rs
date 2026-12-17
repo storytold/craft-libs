@@ -163,6 +163,16 @@ pub(super) struct State {
     wayland: Option<Arc<WaylandClipboard>>,
     data_control: Option<bool>,
     deferred: bool,
+    #[cfg(test)]
+    fake: Option<FakeOffer>,
+}
+
+/// A stand-in for the OS clipboard in tests: the formats it lists, the bytes behind each, and how often it was listed.
+#[cfg(test)]
+pub(in crate::clipboard) struct FakeOffer {
+    pub(super) formats: Vec<String>,
+    pub(super) payloads: std::collections::HashMap<String, Vec<u8>>,
+    pub(super) listed: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl State {
@@ -180,7 +190,14 @@ impl State {
             wayland: None,
             data_control: None,
             deferred: false,
+            #[cfg(test)]
+            fake: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_fake(&mut self, fake: FakeOffer) {
+        self.fake = Some(fake);
     }
 
     pub(super) fn begin_read(&mut self) {
@@ -819,6 +836,10 @@ fn read_offered(
     pick: impl FnOnce(&[String]) -> Option<String>,
 ) -> Result<Option<Vec<u8>>, ClipboardError> {
     read_offered_with(state, offered, content_offered, pick, |state, wayland, target| {
+        #[cfg(test)]
+        if let Some(fake) = &state.fake {
+            return Ok(fake.payloads.get(target).cloned());
+        }
         if wayland {
             wayland_read(state, target, limit)
         } else {
@@ -887,6 +908,11 @@ pub(super) fn offered(state: &mut State) -> Offered {
 /// [`offered`] for a content read: on X11 the targets are listed within the read's remaining
 /// budget, and not at all once its deadline has passed.
 fn content_offered(state: &mut State) -> Offered {
+    #[cfg(test)]
+    if let Some(fake) = &state.fake {
+        fake.listed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        return Offered { formats: fake.formats.clone(), data_device: false, wayland: false };
+    }
     if let Some((backend, formats)) = resolve_wayland(state) {
         return Offered { formats, data_device: backend.is_data_device(), wayland: true };
     }

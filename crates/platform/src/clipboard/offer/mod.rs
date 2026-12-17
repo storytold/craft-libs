@@ -26,6 +26,9 @@ use self::unix as platform;
 #[cfg(windows)]
 use self::windows as platform;
 
+#[cfg(all(test, unix, not(target_os = "macos")))]
+pub(super) use self::unix::FakeOffer;
+
 use std::borrow::Cow;
 
 use super::backend::{Decode, system_error};
@@ -56,6 +59,12 @@ impl Offer {
         self.state.set_deferred(deferred);
         #[cfg(not(all(unix, not(target_os = "macos"))))]
         let _ = deferred;
+    }
+
+    /// Makes reads see `fake` instead of the OS clipboard.
+    #[cfg(all(test, unix, not(target_os = "macos")))]
+    pub(super) fn set_fake(&mut self, fake: unix::FakeOffer) {
+        self.state.set_fake(fake);
     }
 
     pub(super) fn begin_read(&mut self) {
