@@ -2807,6 +2807,40 @@ fn the_color_guide_end_labels_sit_at_the_two_sides_of_the_grid() {
     assert!(tints.right() >= grid.right() - 1.0 && tints.left() > grid.center().x, "Tints {tints:?} ends at the right edge of {grid:?}");
 }
 
+/// Canceling the Rule popup retains the guide and the cells picked before the popup opened.
+#[trial]
+fn a_harmony_rule_popup_cancels_without_losing_the_rule_or_picked_cells() {
+    for select_cell in [true, false] {
+        let state = Rc::new(RefCell::new((HarmonyPanelState::default(), HarmonyPicked::default())));
+        let shown = Rc::clone(&state);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut held = shown.borrow_mut();
+            let (state, picked) = &mut *held;
+            let _ = HarmonyPanel::new(Bind::bound(state), Bind::bound(picked), RED).show(ui);
+        });
+        fixture.room(COLOR_ROOM).settle();
+        if select_cell {
+            let grid = fixture.by_label("Variations").expect("the variation grid");
+            let cell = fixture
+                .by_role(Role::LIST_BOX_OPTION)
+                .into_iter()
+                .find(|cell| grid.rect.contains(cell.center()))
+                .expect("a variation cell inside the grid");
+            fixture.click(&cell).settle();
+            assert!(!state.borrow().1.cells().is_empty(), "the click picked a real variation cell");
+        }
+        let before = state.borrow().clone();
+        let rule = fixture.by_label("Rule").expect("the Rule picker");
+        fixture.click(&rule).key(Key::ArrowDown, Modifiers::NONE).idle(2);
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(*state.borrow(), before, "Escape preserves the rule and complete picked-cell state");
+        let rule = fixture.by_label("Rule").expect("the Rule picker remains available");
+        fixture.click(&rule).key(Key::ArrowDown, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
+        assert_ne!(state.borrow().0.rule, before.0.rule, "Enter commits the chosen rule");
+        assert!(state.borrow().1.cells().is_empty(), "a committed rule change clears the old cells");
+    }
+}
+
 /// The Color Guide's variation cells stand apart: each cell's left edge lies right of the cell before it on its row,
 /// and each row's top lies below the row above it.
 #[trial]
