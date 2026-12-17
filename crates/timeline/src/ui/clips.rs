@@ -573,6 +573,7 @@ impl Grab {
 #[derive(Clone, Debug, PartialEq)]
 struct Pressed {
     grab: Grab,
+    track: Option<TrackId>,
     /// The time under the pointer at the press.
     from: Tick,
     /// The clips a body drag moves: the selection when it holds the pressed clip, else the clip.
@@ -702,7 +703,7 @@ impl MoveStart {
 
 impl Default for Pressed {
     fn default() -> Self {
-        Pressed { grab: Grab::Empty, from: Tick::ZERO, moving: Vec::new(), linked: true, held: Vec::new() }
+        Pressed { grab: Grab::Empty, track: None, from: Tick::ZERO, moving: Vec::new(), linked: true, held: Vec::new() }
     }
 }
 
@@ -1293,7 +1294,7 @@ impl<'a> ClipLane<'a> {
                 _ => Vec::new(),
             };
             let held = geometry.clips.iter().map(|info| Held { id: info.id, range: info.range, source: info.source }).collect();
-            *cx.press_slot::<Pressed>() = Some(Pressed { grab, from, moving, linked: !mods.alt, held });
+            *cx.press_slot::<Pressed>() = Some(Pressed { grab, track: geometry.track, from, moving, linked: !mods.alt, held });
         }
         let Some(pressed) = cx.press_slot::<Pressed>().clone() else { return };
         let Some(rest) = geometry.rest(&pressed) else { return };
@@ -2109,15 +2110,22 @@ impl Lane<'_> {
             }
             Grab::Edge { clip, edge, kind, .. } => Some(ClipEdit::Trim { clip, edge, kind, delta: Tick::ZERO, linked: pressed.linked }),
             // The host fills the clips a Track Select drag moves from the press time it was told.
-            Grab::Track => {
-                Some(ClipEdit::Move { clips: Vec::new(), delta: Tick::ZERO, track_delta: 0, new_track: false, copy: false, insert: false })
-            }
+            Grab::Track => Some(ClipEdit::Move {
+                clips: Vec::new(),
+                delta: Tick::ZERO,
+                origin_track: pressed.track,
+                track_delta: 0,
+                new_track: false,
+                copy: false,
+                insert: false,
+            }),
             Grab::Body(clip) => match self.tool {
                 TimelineTool::Slip => Some(ClipEdit::Slip { clip, delta: Tick::ZERO }),
                 TimelineTool::Slide => Some(ClipEdit::Slide { clip, delta: Tick::ZERO }),
                 tool if tool.moves() => Some(ClipEdit::Move {
                     clips: pressed.moving.clone(),
                     delta: Tick::ZERO,
+                    origin_track: pressed.track,
                     track_delta: 0,
                     new_track: false,
                     copy: false,
@@ -2147,8 +2155,15 @@ impl Lane<'_> {
         match pressed.grab {
             Grab::Empty => None,
             Grab::Track => {
-                let edit =
-                    ClipEdit::Move { clips: Vec::new(), delta: landed(moved), track_delta: 0, new_track: false, copy: mods.alt, insert: mods.cmd };
+                let edit = ClipEdit::Move {
+                    clips: Vec::new(),
+                    delta: landed(moved),
+                    origin_track: pressed.track,
+                    track_delta: 0,
+                    new_track: false,
+                    copy: mods.alt,
+                    insert: mods.cmd,
+                };
                 Some((edit, None))
             }
             Grab::Body(clip) => match self.tool {
@@ -2172,8 +2187,15 @@ impl Lane<'_> {
                     let (offset, hit) = target(first).or_else(|| target(last)).unwrap_or_else(|| (landed(moved), None));
                     // Shift moves to another track only: the clips keep their time, and nothing snaps.
                     let (delta, hit) = if mods.shift { (Tick::ZERO, None) } else { (offset.max(-first), hit) };
-                    let edit =
-                        ClipEdit::Move { clips: pressed.moving.clone(), delta, track_delta: 0, new_track: false, copy: mods.alt, insert: mods.cmd };
+                    let edit = ClipEdit::Move {
+                        clips: pressed.moving.clone(),
+                        delta,
+                        origin_track: pressed.track,
+                        track_delta: 0,
+                        new_track: false,
+                        copy: mods.alt,
+                        insert: mods.cmd,
+                    };
                     Some((edit, hit))
                 }
                 _ => None,

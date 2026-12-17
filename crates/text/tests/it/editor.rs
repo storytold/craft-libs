@@ -838,6 +838,33 @@ fn field_modes_end_on_enter_tab_and_shift_tab_but_not_while_composing() {
     assert!(canvas.ends.borrow().is_empty(), "Tab does not end a canvas session");
 }
 
+/// Off the Mac a lone Alt tap in the canvas editor refuses nothing, so the app plays no alert, and the session goes on
+/// with the focus on the editor; in a form field, which holds its draft as the other fields do, the tap still alerts.
+#[trial]
+fn a_lone_alt_in_the_canvas_editor_plays_no_alert_but_a_form_fields_does() {
+    use craft_ui::runtime::frame::take_output;
+    for os in [craft_host::target::Os::Windows, craft_host::target::Os::Linux] {
+        for mode in [EditorMode::Canvas, EditorMode::FieldLine, EditorMode::FieldLines] {
+            let mut editor = session_on(Host { text: "abc".to_owned(), ..Host::default() }, None, false, mode, false);
+            editor.fixture.os(os);
+            editor.focus();
+            let _ = take_output(editor.fixture.ctx());
+            editor.fixture.frame(vec![Event::ModifiersChanged(Modifiers::ALT)]);
+            editor.fixture.frame(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+            editor.fixture.settle();
+            let alerted = take_output(editor.fixture.ctx()).refused;
+            if mode == EditorMode::Canvas {
+                assert!(!alerted, "{os:?}: a lone Alt in the canvas editor plays no alert");
+                editor.fixture.type_text("d").settle();
+                assert_eq!(editor.text(), "abcd", "{os:?}: the canvas editor keeps the focus after the tap");
+                assert!(editor.ends.borrow().is_empty(), "{os:?}: the tap does not end the canvas session");
+            } else {
+                assert!(alerted, "{os:?}: a lone Alt in a {mode:?} form field still alerts");
+            }
+        }
+    }
+}
+
 /// The canvas editor keeps Shift+Tab only for a host with its own Tab: on any other host Shift+Tab moves the focus out
 /// of the editor and types nothing. A second editor beside it gives the focus somewhere to go: Tab order wraps, so the
 /// only stop in a window would take the focus back.

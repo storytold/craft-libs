@@ -7,8 +7,8 @@ use std::rc::Rc;
 
 use craft_behavior::EditEvent;
 use craft_imaging::layer_style::{
-    EffectField, EffectId, EffectInstance, EffectKind, EffectSpec, FieldKind, FieldUnit, LayerStyle, LayerStyleDraft, LayerStylePage, StyleParams,
-    StyleValue,
+    ChoiceOption, EffectField, EffectId, EffectInstance, EffectKind, EffectSpec, FieldKind, FieldUnit, LayerStyle, LayerStyleDraft, LayerStylePage,
+    StyleParams, StyleValue,
 };
 use craft_imaging::ui::layer_style::LayerStyleDialog;
 use craft_ui::contract::Role;
@@ -31,7 +31,7 @@ struct Host {
 }
 
 fn spec(kind: EffectKind) -> EffectSpec {
-    EffectSpec { kind, label: Cow::Borrowed(""), fields: Vec::new(), defaults: StyleParams::default(), max_instances: None }
+    EffectSpec { kind, label: Cow::Borrowed(""), fields: Vec::new(), defaults: StyleParams::default(), show_when: Vec::new(), max_instances: None }
 }
 
 fn instance(id: u32, kind: EffectKind, on: bool) -> EffectInstance {
@@ -118,7 +118,7 @@ fn size_spec(kind: EffectKind) -> EffectSpec {
     let field = EffectField { key: "size".into(), label: "Size".into(), kind: FieldKind::Slider { min: 0.0, max: 250.0, unit: FieldUnit::Pixels } };
     let mut defaults = StyleParams::default();
     defaults.set("size", StyleValue::Number(5.0));
-    EffectSpec { kind, label: Cow::Borrowed(""), fields: vec![field], defaults, max_instances: None }
+    EffectSpec { kind, label: Cow::Borrowed(""), fields: vec![field], defaults, show_when: Vec::new(), max_instances: None }
 }
 
 /// Typing in Size and then clicking another effect's row commits the typing: the page the click leaves is drawn in the
@@ -270,6 +270,51 @@ fn bevel_style_offers_stroke_emboss_in_menu_order() {
     let (fixture, _host) = page_rig(EffectKind::BevelEmboss, Some(params));
     let style = one(&fixture, Role::COMBO_BOX, "Style");
     assert_eq!(fixture.tree().value_of(style.node), Some("Stroke Emboss"));
+}
+
+/// A Stroke page with a Fill Type choice, as a host builds it: the Color row only for Color, the Gradient and Style
+/// rows only for Gradient.
+fn fill_type_spec() -> EffectSpec {
+    let option = |value: &'static str, label: &'static str| ChoiceOption { value: value.into(), label: label.into() };
+    let mut spec = EffectSpec::photoshop(EffectKind::Stroke);
+    spec.fields.extend([
+        EffectField {
+            key: "fillType".into(),
+            label: "Fill Type".into(),
+            kind: FieldKind::Choice(vec![option("color", "Color"), option("gradient", "Gradient")].into()),
+        },
+        EffectField { key: "stops".into(), label: "Gradient".into(), kind: FieldKind::Gradient },
+        EffectField { key: "style".into(), label: "Style".into(), kind: FieldKind::Choice(vec![option("linear", "Linear")].into()) },
+    ]);
+    let fill = |value: &str| vec![StyleValue::Text(value.to_owned())];
+    spec.show_when("color", "fillType", fill("color")).show_when("stops", "fillType", fill("gradient")).show_when(
+        "style",
+        "fillType",
+        fill("gradient"),
+    )
+}
+
+/// Picking another Fill Type swaps the rows in the next pass: the page's row list is not fixed when the dialog opens.
+#[trial]
+fn a_fill_type_choice_shows_only_the_rows_of_the_chosen_type() {
+    let effects = vec![EffectInstance { id: EffectId(1), kind: EffectKind::Stroke, on: true, params: StyleParams::default() }];
+    let draft = LayerStyleDraft::new(LayerStyle { effects, ..LayerStyle::default() });
+    let (mut fixture, host) = rig_of(host(draft, vec![fill_type_spec()]));
+    assert!(named(&fixture, Role::COMBO_BOX, "Style").is_empty(), "the gradient rows are hidden while the fill is Color");
+    assert!(named(&fixture, Role::GROUP, "Gradient").is_empty(), "the Gradient row is hidden while the fill is Color");
+    assert!(fixture.by_label("Color").is_some(), "a missing Fill Type shows its first option's rows");
+    assert!(fixture.by_label("Size").is_some(), "a row without a rule always shows");
+
+    let fill = one(&fixture, Role::COMBO_BOX, "Fill Type");
+    fixture.click(&fill).settle();
+    let gradient = named(&fixture, Role::LIST_BOX_OPTION, "Gradient").into_iter().next().expect("the Gradient option");
+    fixture.click(&gradient).settle();
+    let chosen = host.borrow().draft.style.effect(EffectId(1)).and_then(|e| e.params.get("fillType").cloned());
+    assert_eq!(chosen, Some(StyleValue::Text("gradient".into())));
+    assert!(!named(&fixture, Role::COMBO_BOX, "Style").is_empty(), "the gradient rows show once Gradient is picked");
+    assert!(!named(&fixture, Role::GROUP, "Gradient").is_empty(), "the Gradient row shows once Gradient is picked");
+    assert!(fixture.by_label("Color").is_none(), "the Color row goes");
+    assert!(fixture.by_label("Size").is_some());
 }
 
 /// A page shows the spec's defaults for keys the instance lacks without writing them; editing one field writes only
@@ -625,5 +670,65 @@ fn the_inner_shadow_page_groups_its_rows_under_structure_and_quality() {
     for (role, label) in [(Role::CHECK_BOX, "Anti-aliased"), (Role::SLIDER, "Noise")] {
         let row = one(&fixture, role, label);
         assert!(quality.rect.contains_rect(row.rect), "{label} sits in Quality");
+    }
+}
+
+/// The painted run of `text` on the line of the check box `check` and after its start, nearest to it: the label the
+/// check box shows after its box. The run is painted whole, inside its clip.
+fn painted_after(fixture: &Fixture, check: &Target, text: &str) -> Option<egui::Rect> {
+    let mark = check.rect;
+    let found = fixture
+        .texts()
+        .iter()
+        .filter(|run| run.text == text)
+        .filter(|run| run.rect.left() > mark.left() && run.rect.center().y > mark.top() && run.rect.center().y < mark.bottom())
+        .min_by(|a, b| a.rect.left().total_cmp(&b.rect.left()))?;
+    assert!(!found.elided && found.clip.contains_rect(found.rect), "{text:?} is painted whole: {found:?}");
+    Some(found.rect)
+}
+
+/// photocraft#16342: the Channels checks of Blending Options stand side by side on one line, each with its channel's
+/// name painted after its box, for RGB, CMYK and Lab documents.
+#[trial]
+fn blending_channels_stand_in_one_row_each_named_after_its_box() {
+    for names in [&["R", "G", "B"][..], &["C", "M", "Y", "K"], &["L", "a", "b"]] {
+        let mut model = host(LayerStyleDraft::default(), Vec::new());
+        model.channels = names.iter().map(|name| (*name).to_owned()).collect();
+        let (fixture, _host) = rig_of(model);
+        let mut before: Option<(Target, egui::Rect)> = None;
+        for name in names {
+            let check = one(&fixture, Role::CHECK_BOX, name);
+            let label =
+                painted_after(&fixture, &check, name).unwrap_or_else(|| panic!("{names:?}: {name} is painted after its box: {:?}", fixture.texts()));
+            if let Some((previous, previous_label)) = &before {
+                assert!(check.rect.left() >= previous_label.right() - 0.5, "{names:?}: {name} stands after the name before it");
+                assert!(
+                    check.rect.top() < previous.rect.bottom() && check.rect.bottom() > previous.rect.top(),
+                    "{names:?}: {name} shares the line of the check before it"
+                );
+            }
+            before = Some((check, label));
+        }
+    }
+}
+
+/// photocraft#16342: every Anti-aliased check beside a contour picker paints its label after its box, on each page
+/// with a contour, Bevel & Emboss's Gloss Contour and Contour both.
+#[trial]
+fn each_anti_aliased_check_paints_its_label_after_its_box() {
+    for (kind, count) in [
+        (EffectKind::BevelEmboss, 2),
+        (EffectKind::InnerShadow, 1),
+        (EffectKind::InnerGlow, 1),
+        (EffectKind::Satin, 1),
+        (EffectKind::OuterGlow, 1),
+        (EffectKind::DropShadow, 1),
+    ] {
+        let (fixture, _host) = page_rig(kind, None);
+        let checks = named(&fixture, Role::CHECK_BOX, "Anti-aliased");
+        assert_eq!(checks.len(), count, "{kind:?}: one Anti-aliased check per contour picker");
+        for check in &checks {
+            assert!(painted_after(&fixture, check, "Anti-aliased").is_some(), "{kind:?}: Anti-aliased is painted after its box: {check:?}");
+        }
     }
 }
