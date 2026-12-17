@@ -805,17 +805,22 @@ impl Component for MenuItem<'_> {
             // The rest starts at the pointer's last move over the row.
             if hovered && moving {
                 rest.since = Some(now);
-                rest.opened = false;
+                rest.taken = false;
                 0.0
             } else if hovered {
                 now - *rest.since.get_or_insert(now)
             } else {
                 rest.since = None;
-                rest.opened = false;
+                rest.taken = false;
                 0.0
             }
         };
-        let takes_over = hovered && (!heading || rested >= AIM_REST);
+        // The pointer takes the level over once per stay on the row, when the aim lets it: a pointer resting since then
+        // does not take it back from a row that a click, a letter or a key made active after.
+        let takes_over = hovered && (!heading || rested >= AIM_REST) && !cx.memory::<Rest>().taken;
+        if takes_over {
+            cx.memory::<Rest>().taken = true;
+        }
         // The first key in a menu the pointer opened, on a row the pointer did not light, is answered by `RowInput::of`.
         let first_key = input.withheld;
         // The focused row of a menu that the pointer opened is not active: the keyboard makes it so when focus lands on
@@ -837,12 +842,9 @@ impl Component for MenuItem<'_> {
             if !enabled && takes_over && level.clear_submenu() {
                 frame::request_repaint(&ctx);
             }
-            // The pointer opens the submenu once per stay: one Escape closed under a resting pointer stays closed until
-            // the pointer moves again.
-            let pointed = enabled && takes_over && !cx.memory::<Rest>().opened;
-            if pointed {
-                cx.memory::<Rest>().opened = true;
-            }
+            // As the pointer takes over once per move, one Escape closed under a resting pointer stays closed until the
+            // pointer moves again.
+            let pointed = enabled && takes_over;
             self.opens = asked || (enabled && forward) || pointed;
             // A click or a typed letter lands on the row as a pointer resting on it does: it becomes the level's active
             // row and takes the focus, so the lead of a row the keyboard focused before does not shut the submenu.
@@ -1070,8 +1072,8 @@ impl Component for MenuItem<'_> {
 #[derive(Clone, Default)]
 struct Rest {
     since: Option<f64>,
-    /// Whether the pointer opened the row's submenu since its last move over the row.
-    opened: bool,
+    /// The pointer took the level over for the row since its last move over the row (`MenuItem::update`).
+    taken: bool,
     focused: bool,
     /// Whether the keyboard drove the menu in the last pass.
     keyboard: bool,
