@@ -5071,9 +5071,10 @@ fn a_qualified_region_does_not_steal_a_controls_drag_when_alt_is_pressed_later()
     assert_ne!(*crop.borrow(), before, "the control that received the ordinary press finishes its drag");
 }
 
-/// Where a point at x = 96 lands in the release call, with a guide at x = 100, a press with `at_press` held and a
-/// button-up carrying `at_release` while `held` is what the window holds in that frame.
-fn release_snap_with(at_press: Modifiers, held: Modifiers, at_release: Modifiers) -> Option<f64> {
+/// Where a point at x = 96 lands in the release call, with a guide at x = 100: a press with no modifiers, then a
+/// button-up carrying `at_release` while `held` is what the window holds in that frame. A button event that names
+/// no modifiers carries the held ones, so a differing button-up names its own.
+fn release_snap_with(held: Modifiers, at_release: Modifiers) -> Option<f64> {
     let log = Log::default();
     let mut targets = SnapTargets::new();
     targets.add(SnapTarget::new(Axis::Y, 100.0, SnapKind::Guide));
@@ -5081,15 +5082,14 @@ fn release_snap_with(at_press: Modifiers, held: Modifiers, at_release: Modifiers
     main.release_snap = Some(0.0);
     let mut rig = Rig::new(main, &log, Some(Snap::new(Arc::new(targets), SnapOptions::default())));
     let at = rig.centre();
-    rig.fixture.hold(held).frame(vec![Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: at_press }]);
-    rig.fixture.frame(vec![Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: at_release }]);
+    rig.fixture.frame(vec![pointer::moved(at), pointer::press(at)]);
+    rig.fixture.hold(held).frame(vec![Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: at_release }]);
     rig.main.borrow().release_snap
 }
 
 // Control is the suspend key on every OS: Ctrl elsewhere, the Control key on macOS.
 #[trial]
 fn a_release_snaps_with_the_modifiers_of_the_button_up() {
-    let (ctrl, none) = (Modifiers::CTRL, Modifiers::NONE);
-    assert_eq!(release_snap_with(ctrl, ctrl, none), Some(100.0), "Control up at the release no longer suspends snapping");
-    assert_eq!(release_snap_with(none, none, ctrl), Some(96.0), "Control down at the release suspends snapping");
+    assert_eq!(release_snap_with(Modifiers::CTRL, Modifiers::SHIFT), Some(100.0), "Control is held but the button-up did not carry it");
+    assert_eq!(release_snap_with(Modifiers::NONE, Modifiers::CTRL), Some(96.0), "Control down at the release suspends snapping");
 }
