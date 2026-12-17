@@ -202,6 +202,11 @@ impl<'a> Mapper<'a> {
         {
             view.fitted = Some((s, set_transform().or_else(|| main.transform()).unwrap_or_default()));
         }
+        // A nested instance that its row sizes but that has no derived size of its own: where the
+        // derived layout lays out a layer that stretches with it, that layer's size says what size
+        // the instance was laid out at, and a row that disagrees is stale.
+        let laid_out = if derived { None } else { inst.zip(path.as_deref()).and_then(|(i, p)| self.stale_row_fit(i, p, entries, base, &main)) };
+        view.fitted = laid_out.or(view.fitted.take());
         let rest_id = match (inst, &path) {
             (Some(i), Some(p)) => format!("I{};{}", i.root, p.join(";")),
             _ => id.to_string(),
@@ -1016,4 +1021,71 @@ pub(super) fn svg_path(b: &[u8]) -> Option<String> {
         }
     }
     Some(out)
+}
+
+/// The size an instance's own rows give a layer, at the rows' scale.
+fn own_row_size(entries: &[OverrideRow<'_>]) -> Option<(f64, f64)> {
+    entries.iter().rev().filter(|e| e.entry == Entry::Override).find_map(|e| {
+        let (x, y) = size(e.row.get("size")?)?;
+        Some((scaled(x, e.scale)?, scaled(y, e.scale)?))
+    })
+}
+
+/// The place an instance's own rows give a layer, at the rows' scale.
+fn own_row_transform(entries: &[OverrideRow<'_>]) -> Option<Affine> {
+    entries.iter().rev().filter(|e| e.entry == Entry::Override).find_map(|e| {
+        let [a, b, c, d, x, y] = matrix(e.row.get("transform")?)?.as_coeffs();
+        Some(Affine::new([a, b, c, d, scaled(x, e.scale)?, scaled(y, e.scale)?]))
+    })
+}
+
+/// Whether two sizes differ by more than rounding.
+fn differs(a: (f64, f64), b: (f64, f64)) -> bool {
+    let off = |x: f64, y: f64| (x - y).abs() > 1e-4 * x.abs().max(y.abs()).max(1.0);
+    off(a.0, b.0) || off(a.1, b.1)
+}
+
+impl<'a> Mapper<'a> {
+    /// For nested instance `base` (at `path` in `inst`, with rows `entries`) whose own row gives it
+    /// a size: the size it was laid out at, when that differs from the row's. The derived size of
+    /// a layer of its main that stretches with it tells each axis: that main's size, plus how much
+    /// the layer grew. None for an axis no such layer tells, or when the instance's main is swapped.
+    fn stale_row_fit(
+        &self,
+        inst: &Inst<'a>,
+        path: &[String],
+        entries: &[OverrideRow<'a>],
+        base: &'a Kv<'a>,
+        main: &View<'a>,
+    ) -> Option<((f64, f64), Affine)> {
+        let row = own_row_size(entries)?;
+        if entries.iter().any(|e| e.row.get("overriddenSymbolID").is_some()) {
+            return None;
+        }
+        let sym = base.get("symbolData").and_then(|s| s.get("symbolID")).and_then(guid)?;
+        // The layers' constraints hold against the instance's own main.
+        let (mw, mh) = View::of_scaled(self.nodes.get(&sym).copied()?, inst.scale).size()?;
+        let (mut w, mut h) = (None, None);
+        for child in self.children(&sym) {
+            let Some(node) = self.nodes.get(&child).copied() else { continue };
+            let child_main = View::of_scaled(node, inst.scale);
+            let Some((cw, ch)) = child_main.size() else { continue };
+            let child_path: Vec<String> = path.iter().cloned().chain([child]).collect();
+            let derived = inst.overrides.get(&child_path).and_then(|rows| {
+                rows.iter().rev().filter(|e| e.entry == Entry::Derived).find_map(|e| {
+                    let (x, y) = size(e.row.get("size")?)?;
+                    Some((scaled(x, e.scale)?, scaled(y, e.scale)?))
+                })
+            });
+            let Some((dw, dh)) = derived else { continue };
+            if w.is_none() && child_main.str("horizontalConstraint") == Some("STRETCH") {
+                w = Some(mw + dw - cw);
+            }
+            if h.is_none() && child_main.str("verticalConstraint") == Some("STRETCH") {
+                h = Some(mh + dh - ch);
+            }
+        }
+        let laid_out = (w.unwrap_or(row.0), h.unwrap_or(row.1));
+        differs(row, laid_out).then(|| (laid_out, own_row_transform(entries).or_else(|| main.transform()).unwrap_or_default()))
+    }
 }

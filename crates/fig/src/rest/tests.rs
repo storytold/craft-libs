@@ -837,3 +837,67 @@ fn a_glass_effects_light_and_lens_carry_over() {
     );
     assert_eq!(fx["boundVariables"]["splay"]["id"], "1:5", "{fx}");
 }
+
+/// A Pill main whose two layers stretch with it, a Button main holding a Pill instance resized
+/// to the button that stretches over the whole button (placed on top of the button's auto
+/// layout), and a Button instance. The instance's own row gives the pill a size the button no longer has, while the
+/// instance's derived layout lays the pill's layers out at the button's size.
+fn stale_size_row(pill_row: (f64, f64), layer_derived: (f64, f64)) -> Mapped {
+    let n = |id: u64, parent: u64, ty: &'static str, name: &str, more| node(id, Some((parent, &format!("{id:04}"))), ty, name, more);
+    let stretch = || vec![("horizontalConstraint", e("STRETCH")), ("verticalConstraint", e("STRETCH"))];
+    let layer = |id| {
+        let mut v = stretch();
+        v.push(("size", xy(60.0, 40.0)));
+        n(id, 10, "RECTANGLE", if id == 11 { "Fill" } else { "Edge" }, v)
+    };
+    let (fill, edge) = (layer(11), layer(12));
+    let mut pill = stretch();
+    pill.extend([("size", xy(40.0, 40.0)), ("symbolData", symbol(10, vec![])), ("stackPositioning", e("ABSOLUTE"))]);
+    let derived = |child| row(&[21, child], vec![("size", xy(layer_derived.0, layer_derived.1))]);
+    let msg = o(vec![(
+        "nodeChanges",
+        arr(vec![
+            node(1, None, "DOCUMENT", "Document", vec![]),
+            n(2, 1, "CANVAS", "Page", vec![]),
+            n(10, 2, "SYMBOL", "Pill", vec![("size", xy(60.0, 40.0))]),
+            fill,
+            edge,
+            n(20, 2, "SYMBOL", "Button", vec![("size", xy(40.0, 40.0)), ("stackMode", e("HORIZONTAL"))]),
+            n(21, 20, "INSTANCE", "Background", pill),
+            n(
+                30,
+                2,
+                "INSTANCE",
+                "Button copy",
+                vec![
+                    ("size", xy(40.0, 40.0)),
+                    ("symbolData", symbol(20, vec![row(&[21], vec![("size", xy(pill_row.0, pill_row.1))])])),
+                    ("derivedSymbolData", arr(vec![derived(11), derived(12)])),
+                ],
+            ),
+        ]),
+    )]);
+    mapped(&msg)
+}
+
+fn width(v: &Value) -> f64 {
+    v["absoluteBoundingBox"]["width"].as_f64().or_else(|| v["size"]["x"].as_f64()).unwrap_or(f64::NAN)
+}
+
+#[test]
+fn a_stretched_instance_takes_the_size_its_derived_layers_were_laid_out_at() {
+    // The row says the pill is wider than the button; its layers were laid out at the button's width.
+    let out = stale_size_row((70.0, 40.0), (40.0, 40.0));
+    let button = named(&out.json, "Button copy");
+    let pill = &button["children"][0];
+    assert!(width(&pill["children"][0]) < 70.0, "the layers keep their derived size");
+    assert_eq!(width(pill), width(&pill["children"][0]), "the pill is as wide as the layers that stretch over it: {pill}");
+}
+
+#[test]
+fn a_size_row_the_derived_layers_agree_with_is_kept() {
+    // Layers laid out at the overridden size: the row holds.
+    let out = stale_size_row((70.0, 40.0), (70.0, 40.0));
+    let pill = &named(&out.json, "Button copy")["children"][0];
+    assert!(width(pill) > 40.0, "the pill keeps the size its row gives it: {pill}");
+}
