@@ -203,6 +203,82 @@ fn a_drag_from_the_space_between_icons_selects_with_a_marquee() {
     assert!(!selected.items.contains(&2), "a tile outside the rectangle is not: {:?}", selected.items);
 }
 
+/// A drag in the List view begun in the empty space below the last row selects the rows its rectangle sweeps, and only
+/// those.
+#[trial]
+fn a_drag_from_the_space_below_the_rows_selects_with_a_marquee() {
+    let selection: Rc<RefCell<Selection<u32>>> = Rc::default();
+    let held = selection.clone();
+    let mut state = BinState::<u32> { shown: Some(1), ..Default::default() };
+    state.settings.view = BinView::List;
+    let mut fixture = Fixture::new(move |ui| {
+        let mut selected = held.borrow_mut();
+        let _ = MediaBin::new("Project", Bind::bound(&mut state), &Project).selection(Bind::bound(&mut *selected)).show(ui);
+    });
+    fixture.room(vec2(600.0, 700.0)).settle();
+    let last = fixture.by_label("Beach.mov").expect("the last row").rect;
+    let from = last.center_bottom() + vec2(0.0, 40.0);
+    fixture.drag_at(from, last.center() - from).settle();
+    let selected = selection.borrow();
+    assert!(selected.items.contains(&10), "the swept row is selected: {:?}", selected.items);
+    assert!(!selected.items.contains(&3), "a row outside the rectangle is not: {:?}", selected.items);
+}
+
+/// Even a full list has empty space at its end for starting a selection.
+#[trial]
+fn a_scrolled_list_leaves_room_for_a_multiple_item_marquee() {
+    struct Clips;
+    impl BinModel<u32> for Clips {
+        fn children(&self, parent: Option<&u32>, out: &mut Vec<BinEntry<u32>>) {
+            if parent.is_none() {
+                out.extend((10..50).map(BinEntry::Item));
+            }
+        }
+        fn item(&self, key: &u32, item: &mut BinItem) {
+            item.name = format!("Clip {key}");
+        }
+        fn cell(&self, _: &u32, _: &ColumnKey) -> String {
+            String::new()
+        }
+        fn is_bin(&self, _: &u32) -> bool {
+            false
+        }
+        fn parent(&self, _: &u32) -> Option<u32> {
+            None
+        }
+        fn count(&self, _: &u32) -> usize {
+            0
+        }
+    }
+
+    let selection: Rc<RefCell<Selection<u32>>> = Rc::default();
+    let held = selection.clone();
+    let mut state = BinState::<u32>::default();
+    state.settings.view = BinView::List;
+    let mut fixture = Fixture::new(move |ui| {
+        let mut selected = held.borrow_mut();
+        let _ = MediaBin::new("Project", Bind::bound(&mut state), &Clips).selection(Bind::bound(&mut *selected)).show(ui);
+    });
+    fixture.room(vec2(600.0, 400.0)).settle();
+    fixture.frame(vec![egui::Event::PointerMoved(egui::pos2(300.0, 200.0))]);
+    fixture
+        .frame(vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -4000.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }])
+        .settle();
+    let last = fixture.by_label("Clip 49").expect("scrolled to the last clip").rect;
+    let from = last.center_bottom() + vec2(0.0, last.height());
+    let to = fixture.by_label("Clip 48").expect("second last clip").rect.center();
+    fixture.drag_at(from, to - from).settle();
+    let selected = selection.borrow();
+    assert_eq!(selected.items.len(), 2);
+    assert!(selected.items.contains(&48) && selected.items.contains(&49));
+}
+
 /// The count line counts items, as its total does: a selected bin (a new one, named in place) leaves it at the item
 /// count, while a selected item reads as one of them.
 #[trial]
