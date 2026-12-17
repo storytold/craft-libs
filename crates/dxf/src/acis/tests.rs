@@ -1057,3 +1057,30 @@ fn a_shear_does_not_tilt_the_normal_of_a_plane_that_stays_flat() {
     let [Surface::Plane { normal }] = surfaces(&text)[..] else { panic!("one plane") };
     assert_eq!(direction(normal), [0.0, 0.0, 1.0]);
 }
+
+#[test]
+fn many_faces_on_one_plane_record_with_a_long_tail_are_read_without_reading_the_tail_each_time() {
+    // Faces share one plane record that carries a million values after the ones a plane uses. Reading
+    // the whole record for every face would be tens of billions of steps; reading the six that matter
+    // is instant. The bound is a gross one: it separates the two by orders of magnitude.
+    const FACES: usize = 20_000;
+    let text = sat(&[square(0.0, 10.0)], None);
+    let head = text.lines().take(3).count();
+    let records = text.lines().skip(head).take_while(|l| !l.starts_with("End-of-ACIS-data")).count();
+    let tail = " 0".repeat(1_000_000);
+    let mut text = text.replace(PLANE, &format!("{PLANE}{tail}"));
+    // The real face (record 3) goes on to the extra ones, each on the plane (record 4).
+    let first = records;
+    text = text.replace("face $-1 -1 $-1 $-1 $6", &format!("face $-1 -1 $-1 ${first} $6"));
+    let mut extra = String::new();
+    for k in 0..FACES {
+        let next = if k + 1 < FACES { format!("${}", first + k + 1) } else { "$-1".into() };
+        extra.push_str(&format!("face $-1 -1 $-1 {next} $-1 $2 $-1 $4 forward single #\n"));
+    }
+    text = text.replace("End-of-ACIS-data", &format!("{extra}End-of-ACIS-data"));
+    let start = std::time::Instant::now();
+    let o = text_outline(&text).expect("the outline of the real face");
+    assert!(start.elapsed().as_secs() < 10, "reading took {:?}", start.elapsed());
+    assert_eq!(o.faces.len(), FACES + 1);
+    assert!(o.faces.iter().all(|f| matches!(f.surface, Surface::Plane { .. })));
+}
