@@ -723,7 +723,14 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         let sense = if self.movable { Sense::CLICK | Sense::DRAG } else { Sense::CLICK };
         let grip = cx.header_part(HeaderEdge::End, GRIP, band);
         // A titled header's stop is the shown panel's title (`TitleTab`): its band only drags.
-        let _ = if self.titled { grip.sense(sense) } else { grip.sense(sense | Sense::FOCUS).focusable() };
+        // Its keys are the panel menu's Minimize, Move Group and Float Tab Group rows, or the host's dock commands.
+        let _ = if self.titled && self.shows_menu_button() {
+            grip.sense(sense).keyboard_via(MENU)
+        } else if self.titled {
+            grip.sense(sense).pointer_only("the host's dock commands move and minimize a group without a panel menu")
+        } else {
+            grip.sense(sense | Sense::FOCUS).focusable()
+        };
         if self.shows_menu_button() {
             // An icon button is square: its side is the slot's room past the band and the gap.
             let side = (slot.width() - width - self.menu_gap(cx.tokens)).max(0.0);
