@@ -830,10 +830,126 @@ fn a_paragraph_style_with_character_attributes_round_trips() {
         vec![craft_objects::model::ParaStyle { char: Some(head.clone()), ..craft_objects::model::ParaStyle::new("Head", ParaAttrs::default()) }];
     payload.stories = vec![Story {
         text: "x".into(),
-        paragraphs: vec![Paragraph { style: Some(ParaStyleId(0)), attrs: ParaAttrs::default() }],
+        paragraphs: vec![Paragraph { style: Some(ParaStyleId(0)), ..Paragraph::default() }],
         runs: vec![Run::new(1, CharAttrs { underline: true, ..head })],
         frames: vec![NodeId(2)],
     }];
     payload.nodes.push(Node::new(NodeId(2), NodeKind::Text(Text::new(StoryId(0), Frame::Point { origin: Point::ZERO }))));
     assert_eq!(decode(&encode(&payload).unwrap(), &Limits::DEFAULT).unwrap().payload, payload);
+}
+
+/// Story 0 is `a`, a table and `b`, shown by text node 1; the table is node 2, 2 × 1, in no group
+/// or root, and its cells hold stories 1 and 2.
+fn inline_document() -> Value {
+    let table = json!({"id": 2, "kind": {"type": "table", "columns": [30, 30], "rows": [{"height": 12}], "cells": [{"story": 1}, {"story": 2}]}});
+    let mut doc = document(json!([1]), json!([text_node(1, 0), table]));
+    doc["fonts"] = json!([{"family": "Example", "style": "Regular"}]);
+    let story = |text: &str| json!({"text": text, "paragraphs": [{}], "runs": [{"len": text.len(), "attrs": {"font": 0, "size": 9}}]});
+    let mut host = story("a\n\u{FFFC}\nb");
+    host["paragraphs"] = json!([{}, {"table": 2, "attrs": {"align": "centre", "space_before": 4}}, {}]);
+    host["frames"] = json!([1]);
+    doc["stories"] = json!([host, story("x"), story("y")]);
+    doc
+}
+
+#[test]
+fn an_inline_table_round_trips_in_its_story() {
+    let Decoded { payload, report: dropped } = decode_json(&inline_document()).unwrap();
+    assert!(dropped.is_empty());
+    assert_eq!(payload.nodes.len(), 1, "the inline table is not a top-level node");
+    assert_eq!(payload.inline_tables.iter().map(|node| node.id).collect::<Vec<_>>(), [NodeId(2)]);
+    assert!(matches!(payload.inline_tables[0].kind, NodeKind::Table(_)));
+    assert_eq!(payload.stories[0].paragraphs[1].table, Some(NodeId(2)));
+    assert_eq!(payload.stories[0].paragraphs[1].attrs.align, TextAlign::Centre);
+    assert_eq!(decode(&encode(&payload).unwrap(), &Limits::DEFAULT).unwrap(), Decoded { payload, report: Report::default() });
+}
+
+#[test]
+fn inline_tables_that_break_their_rules_are_refused() {
+    let table = NodeId(2);
+    let cases: [(Change, Error); 7] = [
+        (|d| d["stories"][0]["paragraphs"][1]["table"] = json!(9), Error::InlineTableMissing { story: StoryId(0), node: NodeId(9) }),
+        (
+            |d| {
+                d["nodes"].as_array_mut().unwrap().push(path_node(3));
+                d["stories"][0]["paragraphs"][1]["table"] = json!(3);
+            },
+            Error::InlineTableNotTable(NodeId(3)),
+        ),
+        (|d| d["stories"][0]["paragraphs"][0]["table"] = json!(2), Error::InlineTableNamedTwice(table)),
+        (|d| d["roots"] = json!([1, 2]), Error::InlineTablePlaced(table)),
+        (|d| d["stories"][0]["text"] = json!("a\nxyz\nb"), Error::InlineTableText { story: StoryId(0), paragraph: 1 }),
+        (|d| d["nodes"][1]["transform"] = json!([1, 0, 0, 1, 5, 5]), Error::InlineTableTransform(table)),
+        (
+            |d| {
+                // A frameless story that holds the table and is held by one of its cells.
+                d["roots"] = json!([]);
+                d["nodes"] = json!([d["nodes"][1]]);
+                d["nodes"][0]["kind"]["cells"][0]["story"] = json!(0);
+                d["stories"][0]["frames"] = json!([]);
+            },
+            Error::InlineTableInCell(StoryId(0)),
+        ),
+    ];
+    for (i, (change, error)) in cases.into_iter().enumerate() {
+        let mut doc = inline_document();
+        change(&mut doc);
+        assert_eq!(decode_json(&doc), Err(error), "case {i}");
+    }
+    let mut payload = decode_json(&inline_document()).unwrap().payload;
+    payload.stories[0].paragraphs[1].table = None;
+    assert_eq!(encode(&payload), Err(Error::InlineTableUnnamed(table)));
+}
+
+#[test]
+fn an_inline_table_with_unknown_values_takes_its_story_to_its_fallbacks_or_goes_with_its_paragraph() {
+    let mut doc = inline_document();
+    doc["nodes"][1]["kind"]["rows"][0]["height_rule"] = json!("fit_to_page");
+    let defaulted = decode_json(&doc).unwrap();
+    let NodeKind::Table(table) = &defaulted.payload.inline_tables[0].kind else { panic!("without fallbacks the table stays") };
+    assert_eq!(table.rows[0].height_rule, HeightRule::AtLeast);
+    assert_eq!(defaulted.payload.stories[0].text, "a\n\u{FFFC}\nb");
+
+    let mut with_table_fallback = doc.clone();
+    with_table_fallback["nodes"][1]["fallback"] = json!({"asset": 0, "transform": [60.0, 0.0, 0.0, 12.0, 0.0, 0.0]});
+    let Decoded { payload, report: dropped } = decode_json(&with_table_fallback).unwrap();
+    assert!(payload.inline_tables.is_empty(), "a fallback has no place in the text flow");
+    assert_eq!((payload.stories[0].text.as_str(), payload.stories[0].paragraphs.len()), ("a\nb", 2), "the table's paragraph goes");
+    assert_eq!(payload.stories.len(), 1, "the cells' stories go with the table");
+    assert!(dropped.dropped().contains(&Feature::InlineTable) && dropped.dropped().contains(&Feature::RowHeightRule));
+    assert_eq!(decode(&encode(&payload).unwrap(), &Limits::DEFAULT).unwrap().payload, payload);
+
+    let mut with_frame_fallback = doc;
+    with_frame_fallback["nodes"][0]["fallback"] = json!({"asset": 0, "transform": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]});
+    let payload = decode_json(&with_frame_fallback).unwrap().payload;
+    assert!(matches!(payload.nodes[0].kind, NodeKind::Image(_)), "the frame draws its story, table and all, as its fallback");
+    assert!(payload.inline_tables.is_empty() && payload.stories.is_empty(), "the story goes with its table and the table's stories");
+}
+
+#[test]
+fn lifting_an_inline_table_leaves_the_story_without_it_for_the_app_to_place() {
+    let mut payload = decode_json(&inline_document()).unwrap().payload;
+    let mut dropped = Report::default();
+    let lifted = payload.lift_inline_tables(&mut dropped);
+    assert_eq!(dropped.dropped(), [Feature::InlineTable]);
+    assert_eq!(lifted.len(), 1);
+    assert_eq!((lifted[0].story, lifted[0].after, lifted[0].node.id), (StoryId(0), Some(0), NodeId(2)));
+    let story = &payload.stories[0];
+    assert_eq!((story.text.as_str(), story.paragraphs.len()), ("a\nb", 2));
+    assert_eq!(story.runs.iter().map(|run| run.len).sum::<usize>(), story.text.len());
+    assert!(payload.inline_tables.is_empty() && story.paragraphs.iter().all(|p| p.table.is_none()));
+
+    let mut node = lifted[0].node.clone();
+    node.transform = Some(Affine::translate((0.0, 20.0)));
+    payload.nodes.push(node);
+    payload.explode_tables(&mut dropped);
+    assert_eq!(decode(&encode(&payload).unwrap(), &Limits::DEFAULT).unwrap().payload, payload, "placed and exploded, it is valid");
+
+    let mut doc = inline_document();
+    doc["stories"][0]["text"] = json!("\u{FFFC}\nb\n.");
+    doc["stories"][0]["paragraphs"] = json!([{"table": 2}, {}, {}]);
+    let mut payload = decode_json(&doc).unwrap().payload;
+    let lifted = payload.lift_inline_tables(&mut Report::default());
+    assert_eq!(lifted[0].after, None, "a table before every paragraph follows none");
+    assert_eq!(payload.stories[0].text, "b\n.");
 }

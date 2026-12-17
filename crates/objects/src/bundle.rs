@@ -5,7 +5,8 @@
 //! per embedded file, stored as given.
 //!
 //! `objects.json` keeps its nesting shallow: `nodes` is a flat list of every node, groups and
-//! fallbacks list their members by id, and `roots` lists the top-level nodes. Its JSON nesting
+//! fallbacks list their members by id, `roots` lists the top-level nodes, and paragraphs name the
+//! tables they hold in their text flow. Its JSON nesting
 //! stays the same however deeply groups nest, so nesting depth is a property of the node graph,
 //! which [`decode`] checks against [`Limits::depth`] without recursion.
 //!
@@ -25,8 +26,8 @@ use crate::error::Error;
 use crate::limits::{Limit, Limits};
 use crate::model::{
     Asset, AssetId, Assets, BlendMode, CellBorders, CharAttrs, CharStyle, CharStyleId, ClipMode, Colour, Fallback, FirstBaseline, Font, FontId,
-    Frame, Generator, Group, Image, Insets, KNOWN_REQUIREMENTS, Leading, Node, NodeId, NodeKind, Paint, ParaAttrs, ParaStyle, ParaStyleId, Path,
-    Payload, Profile, Report, Source, Story, StoryId, Stroke, SubPath, Swatch, SwatchId, Table, Text, VERSION, Version,
+    Frame, Generator, Group, Image, Insets, KNOWN_REQUIREMENTS, Leading, Node, NodeId, NodeKind, Paint, ParaAttrs, ParaStyle, ParaStyleId, Paragraph,
+    Path, Payload, Profile, Report, Source, Story, StoryId, Stroke, SubPath, Swatch, SwatchId, Table, Text, VERSION, Version,
 };
 use crate::wire::{is_default, is_false, is_one, is_true, one, yes};
 
@@ -45,9 +46,9 @@ const SPEC: Spec<'static> = Spec {
 /// Encode `payload` as a bundle. The same payload always gives the same bytes.
 ///
 /// The payload is checked as [`decode`] checks it (references, node ids, colour components and
-/// gradient colour spaces, fallbacks, stories and their frames, table cells), and every number must
-/// be finite, so
-/// what encodes also decodes; the decode limits are not applied. On top of that, a node with
+/// gradient colour spaces, fallbacks, stories and their frames, table cells, inline tables), and
+/// every number must be finite, so what encodes also decodes; the decode limits are not applied.
+/// Each node of [`Payload::inline_tables`] must be named by a paragraph. On top of that, a node with
 /// requirements must have a fallback, and the header may list only [`KNOWN_REQUIREMENTS`].
 pub fn encode(payload: &Payload) -> Result<Vec<u8>, Error> {
     validate(payload, &HashSet::new())?;
@@ -55,7 +56,7 @@ pub fn encode(payload: &Payload) -> Result<Vec<u8>, Error> {
     if let Some(name) = unknown_requirement(&payload.requires) {
         return Err(Error::UnknownRequirement(name.to_owned()));
     }
-    walk(&payload.nodes, |node, _| match node.fallback {
+    walk_all(payload, |node, _| match node.fallback {
         None if !node.requires.is_empty() => Err(Error::RequiresWithoutFallback(node.id)),
         _ => Ok(()),
     })?;
@@ -63,7 +64,7 @@ pub fn encode(payload: &Payload) -> Result<Vec<u8>, Error> {
         return Err(Error::EmptyAsset(id));
     }
     let mut nodes = Vec::new();
-    walk(&payload.nodes, |node, _| {
+    walk_all(payload, |node, _| {
         nodes.push(NodeOut::new(node));
         Ok(())
     })?;
@@ -114,16 +115,20 @@ pub struct Decoded {
 /// format is left out. A story's unknown values apply to the whole story: when any of its frames
 /// has a usable fallback, each frame with one becomes its fallback and each frame without one is
 /// left out, so its text never starts over in a later frame. Text nodes replaced or left out leave
-/// their story's frames, and a story left with no frames is dropped. Unknown values in the tables take their defaults. A fallback of
-/// a form this crate does not know counts as none. Each replaced or defaulted feature goes in
-/// [`Decoded::report`].
+/// their story's frames, and a story left with no frames is dropped. An inline table's unknown
+/// values and requirements count as its story's too; when its story keeps its text and the table is
+/// replaced by its fallback or left out, the table goes, with its cells' stories, and so does the
+/// paragraph that held it ([`Feature::InlineTable`](crate::model::Feature::InlineTable)). A
+/// fallback of a form this crate does not know counts as none. Each replaced or defaulted feature
+/// goes in [`Decoded::report`].
 ///
 /// Refused: another major version, a header requirement this crate does not know, bytes that are
 /// not a craft-objects bundle, a payload over a limit, a payload whose references do not resolve,
 /// a story whose runs, paragraphs or frames do not match its text and nodes, a table whose cells do
 /// not fill its grid once each (spans inside the grid, no overlaps, each cell's story frameless and
-/// held by that cell only), a gradient whose stops mix colour spaces, and a number too large for
-/// its type.
+/// held by that cell only), an inline table that breaks its rules (named once by a paragraph whose
+/// text is U+FFFC, a table, placed nowhere else, no transform, not in a cell's story), a gradient
+/// whose stops mix colour spaces, and a number too large for its type.
 pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Decoded, Error> {
     if !craft_document_bundle::starts_with_mimetype(bytes, SPEC) {
         return Err(Error::NotObjects);
@@ -152,7 +157,7 @@ pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Decoded, Error> {
     node_limits(&document.nodes, limits)?;
     let DocumentIn { generator, source, page, bounds, profiles, swatches, fonts, char_styles, para_styles, stories, assets, roots, nodes } = document;
     let assets = collect_assets(assets, package.assets)?;
-    let (nodes, unreached) = build_tree(nodes, &roots, limits.depth)?;
+    let Tree { nodes, inline_tables, unreached } = build_tree(nodes, &roots, &stories, limits.depth)?;
     let mut payload = Payload {
         version: head.version,
         requires: head.requires,
@@ -167,6 +172,7 @@ pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Decoded, Error> {
         para_styles,
         stories,
         nodes,
+        inline_tables,
         assets,
     };
     validate(&payload, &unreached)?;
@@ -595,38 +601,80 @@ fn collect_assets(declared: BTreeMap<AssetId, AssetIn>, read: Vec<(String, Vec<u
     Ok(assets)
 }
 
-/// Turn the flat list into the tree under `roots`. Every listed id must name a node and be listed
-/// once, so the nodes reached form a tree; nodes nothing lists (members of an unknown kind or of a
-/// fallback of an unknown form) are left out, and their ids returned. Depth is checked while
-/// walking, before any node is built.
-fn build_tree(table: Vec<NodeIn>, roots: &[NodeId], max_depth: usize) -> Result<(Vec<Node>, HashSet<NodeId>), Error> {
-    let mut index = HashMap::with_capacity(table.len());
-    for (i, entry) in table.iter().enumerate() {
-        if index.insert(entry.id, i).is_some() {
-            return Err(Error::DuplicateNode(entry.id));
-        }
-    }
-    let mut listed = vec![false; table.len()];
-    let mut claim = |id: NodeId| -> Result<usize, Error> {
-        let i = *index.get(&id).ok_or(Error::MissingNode(id))?;
-        match listed.get_mut(i) {
+/// The node tree [`build_tree`] makes.
+struct Tree {
+    /// The top-level nodes.
+    nodes: Vec<Node>,
+    /// The tables paragraphs name, in story and paragraph order.
+    inline_tables: Vec<Node>,
+    /// The ids of the nodes nothing lists.
+    unreached: HashSet<NodeId>,
+}
+
+/// Which entries of the flat list have been listed, and the order they were reached in.
+struct Listing<'a> {
+    table: &'a [NodeIn],
+    index: HashMap<NodeId, usize>,
+    listed: Vec<bool>,
+    order: Vec<usize>,
+}
+
+impl Listing<'_> {
+    /// The entry `id` names, marked as listed; refused if no entry has it or it was listed before.
+    fn claim(&mut self, id: NodeId) -> Result<usize, Error> {
+        let i = *self.index.get(&id).ok_or(Error::MissingNode(id))?;
+        match self.listed.get_mut(i) {
             Some(seen) if !*seen => {
                 *seen = true;
                 Ok(i)
             }
             _ => Err(Error::NodeListedTwice(id)),
         }
-    };
-    let mut stack = roots.iter().rev().map(|id| Ok((claim(*id)?, 0))).collect::<Result<Vec<(usize, usize)>, Error>>()?;
-    let mut order = Vec::new();
-    while let Some((i, depth)) = stack.pop() {
-        within(Limit::Depth, depth, max_depth)?;
-        order.push(i);
-        let entry = table.get(i).ok_or_else(|| Error::Json("node index out of range".into()))?;
-        for id in entry.members() {
-            stack.push((claim(id)?, depth + 1));
+    }
+
+    /// Reach the entries on `stack` and their members, checking depth before any node is built.
+    fn reach(&mut self, mut stack: Vec<(usize, usize)>, max_depth: usize) -> Result<(), Error> {
+        while let Some((i, depth)) = stack.pop() {
+            within(Limit::Depth, depth, max_depth)?;
+            self.order.push(i);
+            let entry = self.table.get(i).ok_or_else(|| Error::Json("node index out of range".into()))?;
+            for id in entry.members() {
+                stack.push((self.claim(id)?, depth + 1));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Turn the flat list into the tree under `roots` and the inline tables the stories' paragraphs
+/// name. Every listed id must name a node and be listed once, so the nodes reached form a tree;
+/// nodes nothing lists (members of an unknown kind or of a fallback of an unknown form) are left
+/// out, and their ids returned. Depth is checked while walking, before any node is built.
+fn build_tree(table: Vec<NodeIn>, roots: &[NodeId], stories: &[Story], max_depth: usize) -> Result<Tree, Error> {
+    let mut index = HashMap::with_capacity(table.len());
+    for (i, entry) in table.iter().enumerate() {
+        if index.insert(entry.id, i).is_some() {
+            return Err(Error::DuplicateNode(entry.id));
         }
     }
+    let mut listing = Listing { table: &table, index, listed: vec![false; table.len()], order: Vec::new() };
+    let stack = roots.iter().rev().map(|id| Ok((listing.claim(*id)?, 0))).collect::<Result<Vec<(usize, usize)>, Error>>()?;
+    listing.reach(stack, max_depth)?;
+    let mut inline = Vec::new();
+    let mut stack = Vec::new();
+    for (s, story) in stories.iter().enumerate() {
+        for (_, id) in story.tables() {
+            let i = listing.claim(id).map_err(|e| match e {
+                Error::MissingNode(_) => Error::InlineTableMissing { story: StoryId(table_id(s)), node: id },
+                _ if inline.contains(&id) => Error::InlineTableNamedTwice(id),
+                _ => Error::InlineTablePlaced(id),
+            })?;
+            inline.push(id);
+            stack.push((i, 0));
+        }
+    }
+    listing.reach(stack, max_depth)?;
+    let Listing { index, listed, order, .. } = listing;
     let unreached = table.iter().zip(&listed).filter(|(_, seen)| !**seen).map(|(entry, _)| entry.id).collect();
     // Members come after their owner in `order`, so building it backwards builds them first.
     let mut entries: Vec<Option<NodeIn>> = table.into_iter().map(Some).collect();
@@ -642,7 +690,8 @@ fn build_tree(table: Vec<NodeIn>, roots: &[NodeId], max_depth: usize) -> Result<
         }
     }
     let nodes = roots.iter().map(|id| take(&mut built, *id)).collect::<Result<_, _>>()?;
-    Ok((nodes, unreached))
+    let inline_tables = inline.iter().map(|id| take(&mut built, *id)).collect::<Result<_, _>>()?;
+    Ok(Tree { nodes, inline_tables, unreached })
 }
 
 /// Visit every node under `roots` before its members: group children, then fallback nodes. The
@@ -661,10 +710,17 @@ fn walk<'a>(roots: &'a [Node], mut visit: impl FnMut(&'a Node, bool) -> Result<(
     Ok(())
 }
 
+/// [`walk`] the top-level nodes, then the inline tables.
+fn walk_all<'a>(payload: &'a Payload, mut visit: impl FnMut(&'a Node, bool) -> Result<(), Error>) -> Result<(), Error> {
+    walk(&payload.nodes, &mut visit)?;
+    walk(&payload.inline_tables, visit)
+}
+
 /// Check the references and rules that serde cannot: ids resolve, node ids are unique, colours
 /// have their space's component count, a gradient's stops share one colour space, fallback nodes
 /// have no fallback, requirements, text or tables, stories' runs and paragraphs match their text,
-/// stories and text nodes list each other, and tables' cells fill their grids. A story may also
+/// stories and text nodes list each other, tables' cells fill their grids, and inline tables keep
+/// their rules. A story may also
 /// list nodes of unknown kinds and the ids in `unreached`, which decoding takes out of its frames.
 fn validate(payload: &Payload, unreached: &HashSet<NodeId>) -> Result<(), Error> {
     let refs = Refs(payload);
@@ -689,7 +745,7 @@ fn validate(payload: &Payload, unreached: &HashSet<NodeId>) -> Result<(), Error>
     let mut texts = Vec::new();
     let mut unknown = unreached.clone();
     let mut cell_stories = HashSet::new();
-    walk(&payload.nodes, |node, in_fallback| {
+    walk_all(payload, |node, in_fallback| {
         if !ids.insert(node.id) {
             return Err(Error::DuplicateNode(node.id));
         }
@@ -717,7 +773,47 @@ fn validate(payload: &Payload, unreached: &HashSet<NodeId>) -> Result<(), Error>
         }
         Ok(())
     })?;
-    check_frames(&payload.stories, &texts, &unknown)
+    check_frames(&payload.stories, &texts, &unknown)?;
+    check_inline_tables(payload, &ids, &cell_stories)
+}
+
+/// Each paragraph that names a table names a node of [`Payload::inline_tables`] that no other
+/// paragraph names, and its text is exactly [`Paragraph::TABLE_TEXT`]; no story a cell holds
+/// (`cell_stories`) names a table; and each inline table is a table without a transform that a
+/// paragraph names. `ids` holds every node's id.
+fn check_inline_tables(payload: &Payload, ids: &HashSet<NodeId>, cell_stories: &HashSet<StoryId>) -> Result<(), Error> {
+    let inline: HashSet<NodeId> = payload.inline_tables.iter().map(|node| node.id).collect();
+    let mut named = HashSet::new();
+    for (s, story) in payload.stories.iter().enumerate() {
+        let id = StoryId(table_id(s));
+        let ranges = story.paragraph_ranges();
+        for (paragraph, node) in story.tables() {
+            if cell_stories.contains(&id) {
+                return Err(Error::InlineTableInCell(id));
+            }
+            if !inline.contains(&node) {
+                return Err(if ids.contains(&node) { Error::InlineTablePlaced(node) } else { Error::InlineTableMissing { story: id, node } });
+            }
+            if !named.insert(node) {
+                return Err(Error::InlineTableNamedTwice(node));
+            }
+            if ranges.get(paragraph).and_then(|range| story.text.get(range.clone())) != Some(Paragraph::TABLE_TEXT) {
+                return Err(Error::InlineTableText { story: id, paragraph });
+            }
+        }
+    }
+    for node in &payload.inline_tables {
+        if !matches!(node.kind, NodeKind::Table(_)) {
+            return Err(Error::InlineTableNotTable(node.id));
+        }
+        if node.transform.is_some() {
+            return Err(Error::InlineTableTransform(node.id));
+        }
+        if !named.contains(&node.id) {
+            return Err(Error::InlineTableUnnamed(node.id));
+        }
+    }
+    Ok(())
 }
 
 /// A node inside a fallback has no fallback, requirements, text or table.
@@ -871,7 +967,7 @@ fn finite(payload: &Payload) -> Result<(), Error> {
     if !header {
         return Err(Error::NonFinite { node: None });
     }
-    walk(&payload.nodes, |node, _| if node_finite(node) { Ok(()) } else { Err(Error::NonFinite { node: Some(node.id) }) })
+    walk_all(payload, |node, _| if node_finite(node) { Ok(()) } else { Err(Error::NonFinite { node: Some(node.id) }) })
 }
 
 fn node_finite(node: &Node) -> bool {

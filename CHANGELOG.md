@@ -13,6 +13,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   direction, and cells row by row with row and column spans, covered positions and a frameless story each, drawn with
   shared cell formats (fills, a stroke per edge, insets, vertical alignment). `Payload::explode_tables` and
   `Table::explode` turn tables into filled rectangles, border paths and area text frames for apps without tables.
+- Tables in the text flow: a paragraph whose text is U+FFFC names a table with `table`, and the story's layout places
+  it there, with the paragraph's alignment, indents and space before and after. The table node is in `nodes` but not in
+  `roots` (`Payload::inline_tables` in Rust) and has no transform. `encode` and `decode` refuse an inline table that is
+  missing, not a table, named twice, placed elsewhere too, has a transform, sits in a cell's story, or whose
+  paragraph's text is not U+FFFC. An inline table's unknown values count as its story's, and one that would be replaced
+  by its fallback or left out goes with its paragraph. `Payload::lift_inline_tables` takes inline tables out of their
+  stories for apps that keep tables only as objects, with the paragraph each came after, for the app to place.
 - Editable text: stories of UTF-8 text with runs and paragraphs that carry every character and paragraph attribute
   resolved, text nodes as point, area (with columns, gutter, insets, vertical alignment and first baseline) and on-path
   frames, stories threaded through several frames, and character and paragraph styles by value; a paragraph style may

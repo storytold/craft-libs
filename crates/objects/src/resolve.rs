@@ -10,8 +10,14 @@
 //! the whole story: when any of its frames has a usable fallback, each frame with one becomes its
 //! fallback and each frame without one is left out, so its text never starts over in a later frame.
 //! Text nodes that are replaced or left out leave their story's frames; a story left with no frames
-//! is dropped, and so is a cell's story whose table is replaced or left out. Each replaced or
-//! defaulted feature goes in the report.
+//! is dropped, and so is a cell's story whose table is replaced or left out.
+//!
+//! An inline table is part of its story's text, so its unknown values and requirements count as
+//! the story's: when a frame of the story has a usable fallback, the frames become their fallbacks
+//! (which draw the table) and the story goes, with its inline tables. When the story keeps its text,
+//! the table follows the rule on its own, but a fallback has no place in the text flow: a table that
+//! would be replaced by its fallback or left out goes, with its cells' stories and the paragraph that
+//! held it. Each replaced or defaulted feature goes in the report.
 
 use std::collections::{HashMap, HashSet};
 
@@ -42,14 +48,64 @@ pub(crate) fn resolve(payload: &mut Payload) -> Report {
             char_attrs(attrs, &mut report);
         }
     }
-    let cell_stories = cell_stories(&mut payload.nodes);
-    let stories: Vec<Report> = payload.stories.iter_mut().map(story).collect();
+    let mut held_by_cells = cell_stories(&mut payload.nodes);
+    held_by_cells.extend(cell_stories(&mut payload.inline_tables));
+    let mut stories: Vec<Report> = payload.stories.iter_mut().map(story).collect();
+    let hosts = table_hosts(&payload.stories);
+    add_inline_tables(&mut stories, &payload.inline_tables, &hosts, &payload.assets);
     let mut resolver = Resolver { assets: &payload.assets, stories: &stories, to_fallbacks: vec![false; stories.len()] };
     resolver.mark_stories(&payload.nodes);
     let nodes = std::mem::take(&mut payload.nodes);
     payload.nodes = resolver.nodes(nodes, &mut report);
-    prune_stories(payload, &cell_stories);
+    let mut anchors = Vec::new();
+    for node in std::mem::take(&mut payload.inline_tables) {
+        let host = hosts.get(&node.id).copied();
+        // A story whose frames become their fallbacks is dropped, and its inline tables with it.
+        if host.is_some_and(|(story, _)| resolver.to_fallbacks.get(story).is_some_and(|&to| to)) {
+            continue;
+        }
+        match resolver.node(node, &mut report) {
+            Some(node) if matches!(node.kind, NodeKind::Table(_)) => payload.inline_tables.push(node),
+            _ => {
+                report.drop_feature(Feature::InlineTable);
+                anchors.extend(host);
+            }
+        }
+    }
+    // From the last paragraph back, so the indices of those still to go stay put.
+    anchors.sort_unstable();
+    for (story, paragraph) in anchors.into_iter().rev() {
+        if let Some(story) = payload.stories.get_mut(story) {
+            story.remove_paragraph(paragraph);
+        }
+    }
+    prune_stories(payload, &held_by_cells);
     report
+}
+
+/// For each table a paragraph names, the index of its story and of the paragraph.
+fn table_hosts(stories: &[Story]) -> HashMap<NodeId, (usize, usize)> {
+    stories.iter().enumerate().flat_map(|(s, story)| story.tables().map(move |(paragraph, node)| (node, (s, paragraph)))).collect()
+}
+
+/// Add each inline table's unknown values and requirements (its own and its cells' stories') to the
+/// unknown values of the story that holds it.
+fn add_inline_tables(stories: &mut [Report], inline_tables: &[Node], hosts: &HashMap<NodeId, (usize, usize)>, assets: &Assets) {
+    let probe = Resolver { assets, stories: &*stories, to_fallbacks: Vec::new() };
+    let found: Vec<(usize, Report)> = inline_tables
+        .iter()
+        .filter_map(|node| {
+            let mut unknown = Report::default();
+            probe.own_values(&mut node.clone(), &mut unknown);
+            let (story, _) = hosts.get(&node.id)?;
+            (!unknown.is_empty()).then_some((*story, unknown))
+        })
+        .collect();
+    for (story, unknown) in found {
+        if let Some(report) = stories.get_mut(story) {
+            report.merge(&unknown);
+        }
+    }
 }
 
 struct Resolver<'a> {
@@ -223,27 +279,38 @@ fn cell_stories(nodes: &mut [Node]) -> HashSet<StoryId> {
 }
 
 /// Take each story's frames that are no longer text nodes of it out of its list, drop the stories
-/// that lost every frame and the cells' stories (`cell_stories`, before resolving) that no cell
-/// holds any more, and renumber the stories that text nodes and cells name.
+/// that lost every frame with their inline tables, drop the cells' stories (`cell_stories`, before
+/// resolving) that no cell holds any more, and renumber the stories that text nodes and cells name.
 fn prune_stories(payload: &mut Payload, cell_stories: &HashSet<StoryId>) {
     let mut texts = HashMap::new();
-    let mut held = HashSet::new();
     for_each_story(&mut payload.nodes, &mut |node, story, frame| {
         if frame {
             texts.insert(node, *story);
-        } else {
-            held.insert(*story);
         }
     });
-    let mut renumber = Vec::with_capacity(payload.stories.len());
-    let mut kept = Vec::with_capacity(payload.stories.len());
-    for (i, mut story) in std::mem::take(&mut payload.stories).into_iter().enumerate() {
+    let mut lost_frames = Vec::with_capacity(payload.stories.len());
+    for (i, story) in payload.stories.iter_mut().enumerate() {
         let id = StoryId(u32::try_from(i).unwrap_or(u32::MAX));
         let had_frames = !story.frames.is_empty();
         story.frames.retain(|node| texts.get(node) == Some(&id));
-        let lost_frames = had_frames && story.frames.is_empty();
+        lost_frames.push(had_frames && story.frames.is_empty());
+    }
+    let hosts = table_hosts(&payload.stories);
+    payload.inline_tables.retain(|node| hosts.get(&node.id).is_some_and(|(story, _)| lost_frames.get(*story) == Some(&false)));
+    let mut held = HashSet::new();
+    for nodes in [&mut payload.nodes, &mut payload.inline_tables] {
+        for_each_story(nodes, &mut |_, story, frame| {
+            if !frame {
+                held.insert(*story);
+            }
+        });
+    }
+    let mut renumber = Vec::with_capacity(payload.stories.len());
+    let mut kept = Vec::with_capacity(payload.stories.len());
+    for (i, story) in std::mem::take(&mut payload.stories).into_iter().enumerate() {
+        let id = StoryId(u32::try_from(i).unwrap_or(u32::MAX));
         let lost_cell = cell_stories.contains(&id) && !held.contains(&id);
-        if lost_frames || lost_cell {
+        if lost_frames.get(i) == Some(&true) || lost_cell {
             renumber.push(id);
         } else {
             renumber.push(StoryId(u32::try_from(kept.len()).unwrap_or(u32::MAX)));
@@ -251,11 +318,13 @@ fn prune_stories(payload: &mut Payload, cell_stories: &HashSet<StoryId>) {
         }
     }
     payload.stories = kept;
-    for_each_story(&mut payload.nodes, &mut |_, story, _| {
-        if let Some(id) = usize::try_from(story.0).ok().and_then(|i| renumber.get(i)) {
-            *story = *id;
-        }
-    });
+    for nodes in [&mut payload.nodes, &mut payload.inline_tables] {
+        for_each_story(nodes, &mut |_, story, _| {
+            if let Some(id) = usize::try_from(story.0).ok().and_then(|i| renumber.get(i)) {
+                *story = *id;
+            }
+        });
+    }
 }
 
 /// Visit every story a node outside fallbacks names (fallbacks hold no text or tables), with the

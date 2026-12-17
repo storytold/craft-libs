@@ -2,7 +2,8 @@
 //!
 //! A [`Story`] holds the text and its formatting; one or more [`Text`] nodes, its frames, show it.
 //! Text flows from one frame into the next in the order of [`Story::frames`]; a story that a table
-//! cell holds has no frames. Every run and paragraph carries its attributes in full, so a reader
+//! cell holds has no frames. A paragraph may hold a table in the text flow ([`Paragraph::table`]).
+//! Every run and paragraph carries its attributes in full, so a reader
 //! without style chains still gets the look; a style id is a hint for linking the text to a named
 //! style on paste.
 //!
@@ -11,6 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
+use std::ops::Range;
 
 use kurbo::Point;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -35,7 +37,62 @@ pub struct Story {
     pub frames: Vec<NodeId>,
 }
 
-/// The formatting of one paragraph.
+impl Story {
+    /// The byte range of each paragraph's text in [`Story::text`], without its separator.
+    pub(crate) fn paragraph_ranges(&self) -> Vec<Range<usize>> {
+        let mut ranges = Vec::with_capacity(self.paragraphs.len());
+        let mut start = 0;
+        for (at, byte) in self.text.bytes().enumerate() {
+            if byte == b'\n' {
+                ranges.push(start..at);
+                start = at + 1;
+            }
+        }
+        ranges.push(start..self.text.len());
+        ranges
+    }
+
+    /// The paragraphs that hold tables: each one's index and the table node it names.
+    pub(crate) fn tables(&self) -> impl Iterator<Item = (usize, NodeId)> + '_ {
+        self.paragraphs.iter().enumerate().filter_map(|(i, p)| p.table.map(|table| (i, table)))
+    }
+
+    /// Take paragraph `index` out: its text and one separator (the one after it, or before it for
+    /// the last paragraph) leave the text and the runs, and runs left empty go. The only paragraph
+    /// of a story stays, empty and holding no table.
+    pub(crate) fn remove_paragraph(&mut self, index: usize) {
+        let ranges = self.paragraph_ranges();
+        let Some(range) = ranges.get(index) else { return };
+        let cut = match (index.checked_sub(1).and_then(|i| ranges.get(i)), ranges.get(index + 1)) {
+            (_, Some(next)) => range.start..next.start,
+            (Some(before), None) => before.end..range.end,
+            (None, None) => range.clone(),
+        };
+        self.text.replace_range(cut.clone(), "");
+        let mut start = 0usize;
+        for run in &mut self.runs {
+            let end = start.saturating_add(run.len);
+            run.len -= end.min(cut.end).saturating_sub(start.max(cut.start));
+            start = end;
+        }
+        let first = self.runs.first().cloned();
+        self.runs.retain(|run| run.len > 0);
+        if self.runs.is_empty()
+            && let Some(mut run) = first
+        {
+            // The empty text keeps the formatting of its first run.
+            run.len = 0;
+            self.runs.push(run);
+        }
+        if ranges.len() > 1 && index < self.paragraphs.len() {
+            self.paragraphs.remove(index);
+        } else if let Some(paragraph) = self.paragraphs.get_mut(index) {
+            paragraph.table = None;
+        }
+    }
+}
+
+/// The formatting of one paragraph, and the table it holds in the text flow, if any.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Paragraph {
     /// The paragraph style the attributes came from, a hint for linking it on paste.
@@ -44,6 +101,21 @@ pub struct Paragraph {
     /// The paragraph's attributes, every one resolved.
     #[serde(default, skip_serializing_if = "is_default")]
     pub attrs: ParaAttrs,
+    /// The table the paragraph holds: a node in [`crate::Payload::inline_tables`] that no other
+    /// paragraph names. The paragraph's text is exactly [`Paragraph::TABLE_TEXT`], and the story's
+    /// layout places the table there, in the flow, in place of the paragraph's line. Of the
+    /// paragraph's attributes, `align` places the table across the space between the indents
+    /// (justified alignments as their last line), `direction` says which side is the start, and
+    /// `start_indent`, `end_indent`, `space_before` and `space_after` apply as to text; the others,
+    /// and the attributes of the run that holds the U+FFFC, do not apply. Default: `None`, a
+    /// paragraph of text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<NodeId>,
+}
+
+impl Paragraph {
+    /// The text of a paragraph that holds a table: U+FFFC OBJECT REPLACEMENT CHARACTER.
+    pub const TABLE_TEXT: &str = "\u{FFFC}";
 }
 
 /// A stretch of text with one set of character attributes.

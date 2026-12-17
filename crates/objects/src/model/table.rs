@@ -1,9 +1,12 @@
 //! Tables: a grid of columns and rows whose cells hold text, with fills, borders, insets and
 //! vertical alignment shared through cell formats.
 //!
-//! A table is one node. Its cells' text is ordinary [`Story`](super::Story) entries with no frames, so it has
-//! every character and paragraph attribute that text nodes have. [`Table::explode`] and
-//! [`Payload::explode_tables`] turn a table into paths and text frames for apps without tables.
+//! A table is one node: placed by its transform like any node, or held in a story's text flow by a
+//! paragraph ([`Paragraph::table`](super::Paragraph::table)). Its cells' text is ordinary
+//! [`Story`](super::Story) entries with no frames, so it has every character and paragraph attribute
+//! that text nodes have. [`Payload::lift_inline_tables`] takes inline tables out of their stories
+//! for apps that keep tables only as objects, and [`Table::explode`] and [`Payload::explode_tables`]
+//! turn a table into paths and text frames for apps without tables.
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
@@ -408,15 +411,66 @@ fn rectangle(x0: f64, y0: f64, x1: f64, y1: f64) -> SubPath {
     SubPath::new([(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| Anchor::corner(Point::new(x, y))).to_vec(), true)
 }
 
+/// A table [`Payload::lift_inline_tables`] took out of a story's text flow.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct LiftedTable {
+    /// The story that held the table.
+    pub story: StoryId,
+    /// The paragraph of the lifted story the table came after; `None` when it came before every
+    /// paragraph of text. Tables that came after the same paragraph are listed in their order.
+    pub after: Option<usize>,
+    /// The table node, with no transform.
+    pub node: Node,
+}
+
 impl Payload {
-    /// Replace every table by the objects [`Table::explode`] makes, for an app without tables. The
-    /// table node becomes a group of them and keeps its id, name, transform, opacity, blend,
-    /// visibility and lock; its fallback goes. Each cell's story lists its new text node as its
-    /// frame, and the new nodes take ids no other node has. When there was a table,
+    /// Take every inline table out of its story, for an app that keeps tables only as objects
+    /// placed on their own, or not at all. Each paragraph that held a table goes: its U+FFFC and
+    /// one paragraph separator leave the story's text and runs (a story's only paragraph stays,
+    /// empty). Returns the tables in story order, then paragraph order, and leaves
+    /// [`Payload::inline_tables`] empty. When there was an inline table, [`Feature::InlineTable`]
+    /// goes in `report`.
+    ///
+    /// Only the app can lay out the story, so it places each table: it lays out the lifted story,
+    /// gives the table a transform, and adds it to [`Payload::nodes`] (after the story's frames, so
+    /// it draws over them). The recommended place is the frame that shows paragraph `after`, with
+    /// the table's top just below that paragraph and its start side at the frame's start edge (the
+    /// left with left-to-right text), or the top of the story's first frame when `after` is
+    /// `None`. An app without tables then calls [`Payload::explode_tables`] as for any table.
+    pub fn lift_inline_tables(&mut self, report: &mut Report) -> Vec<LiftedTable> {
+        let mut tables = std::mem::take(&mut self.inline_tables);
+        let mut lifted = Vec::with_capacity(tables.len());
+        for (s, story) in self.stories.iter_mut().enumerate() {
+            let anchors: Vec<(usize, NodeId)> = story.tables().collect();
+            for (before, &(paragraph, id)) in anchors.iter().enumerate() {
+                let Some(at) = tables.iter().position(|node| node.id == id) else { continue };
+                let after = paragraph.saturating_sub(before).checked_sub(1);
+                let story_id = StoryId(u32::try_from(s).unwrap_or(u32::MAX));
+                lifted.push(LiftedTable { story: story_id, after, node: tables.remove(at) });
+            }
+            for &(paragraph, _) in anchors.iter().rev() {
+                story.remove_paragraph(paragraph);
+            }
+        }
+        if !lifted.is_empty() {
+            report.drop_feature(Feature::InlineTable);
+        }
+        // Tables no paragraph names, which a valid payload does not have, stay where they were.
+        self.inline_tables = tables;
+        lifted
+    }
+
+    /// Replace every table among [`Payload::nodes`] by the objects [`Table::explode`] makes, for an
+    /// app without tables. The table node becomes a group of them and keeps its id, name, transform,
+    /// opacity, blend, visibility and lock; its fallback goes. Each cell's story lists its new text
+    /// node as its frame, and the new nodes take ids no other node has. Inline tables stay: lift
+    /// them out of their stories first ([`Payload::lift_inline_tables`]). When there was a table,
     /// [`Feature::Table`] goes in `report`.
     pub fn explode_tables(&mut self, report: &mut Report) {
         let mut used = HashSet::new();
         collect_ids(&self.nodes, &mut used);
+        collect_ids(&self.inline_tables, &mut used);
         let mut next = 0u32;
         let mut next_id = || {
             while used.contains(&NodeId(next)) {

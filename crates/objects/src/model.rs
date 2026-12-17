@@ -4,8 +4,8 @@
 //! its [`Node::transform`] maps that space into its parent's (the page for a top-level node).
 //! Lengths (stroke widths, dashes, arrowheads, text sizes, leading, indents, insets, gutters) are
 //! in the node's own space too, so they scale with its transform and its ancestors'.
-//! Text nodes, stories and their attributes start at [`Story`]; tables at [`Table`]; the path wire
-//! form is [`SubPath`].
+//! Text nodes, stories and their attributes start at [`Story`]; tables at [`Table`] (tables in a
+//! story's text flow at [`Paragraph::table`]); the path wire form is [`SubPath`].
 //!
 //! A decoded payload holds no `Unknown` enum value, unknown node kind or unknown requirement:
 //! [`crate::bundle::decode`] replaces each node that has one by its fallback, or else uses the
@@ -17,7 +17,7 @@ mod table;
 mod text;
 
 pub use path::{Anchor, AnchorKind, FillRule, SubPath};
-pub use table::{CellBorders, CellFormat, HeightRule, Table, TableCell, TableRow};
+pub use table::{CellBorders, CellFormat, HeightRule, LiftedTable, Table, TableCell, TableRow};
 
 pub use text::{
     Caps, CharAttrs, CharStyle, Direction, FirstBaseline, Frame, Insets, Kerning, Leading, ParaAttrs, ParaStyle, Paragraph, Position, Run, Story,
@@ -249,6 +249,12 @@ pub struct Payload {
     pub stories: Vec<Story>,
     /// The top-level nodes, bottom first.
     pub nodes: Vec<Node>,
+    /// The tables that stories hold in their text flow, each named by one paragraph's
+    /// [`Paragraph::table`] and placed by the story's layout. Each is a table node with no
+    /// transform, outside [`Payload::nodes`] and every group and fallback, and its cells' stories hold
+    /// no inline tables of their own. [`Payload::lift_inline_tables`] takes them out of their
+    /// stories for an app that keeps tables only as objects.
+    pub inline_tables: Vec<Node>,
     /// The embedded files.
     pub assets: Assets,
 }
@@ -270,6 +276,7 @@ impl Payload {
             para_styles: Vec::new(),
             stories: Vec::new(),
             nodes: Vec::new(),
+            inline_tables: Vec::new(),
             assets: Assets::default(),
         }
     }
@@ -1039,6 +1046,8 @@ pub enum Feature {
     ParaStyle,
     /// A table, kept as separate objects, as its fallback or not at all.
     Table,
+    /// A table in a story's text flow, lifted out of it or left out.
+    InlineTable,
     /// Cells merged across rows or columns.
     MergedCells,
     /// A row height rule the reader does not know.
@@ -1069,7 +1078,7 @@ pub enum Feature {
     Other(String),
 }
 
-const FEATURE_NAMES: [(Feature, &str); 61] = [
+const FEATURE_NAMES: [(Feature, &str); 62] = [
     (Feature::BlendMode, "blend_mode"),
     (Feature::Opacity, "opacity"),
     (Feature::Isolate, "isolate"),
@@ -1118,6 +1127,7 @@ const FEATURE_NAMES: [(Feature, &str); 61] = [
     (Feature::CharStyle, "char_style"),
     (Feature::ParaStyle, "para_style"),
     (Feature::Table, "table"),
+    (Feature::InlineTable, "inline_table"),
     (Feature::MergedCells, "merged_cells"),
     (Feature::RowHeightRule, "row_height_rule"),
     (Feature::UnknownNodeKind, "unknown_node_kind"),

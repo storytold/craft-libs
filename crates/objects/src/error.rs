@@ -126,6 +126,32 @@ pub enum Error {
     CellStoryUsedTwice(StoryId),
     /// A story a table cell holds has frames.
     CellStoryHasFrames(StoryId),
+    /// A paragraph names a table that no node is.
+    InlineTableMissing {
+        /// The paragraph's story.
+        story: StoryId,
+        /// The node it names.
+        node: NodeId,
+    },
+    /// The node a paragraph names is not a table.
+    InlineTableNotTable(NodeId),
+    /// More than one paragraph names the same table.
+    InlineTableNamedTwice(NodeId),
+    /// A table a paragraph names is also a top-level node, a group member or a fallback node.
+    InlineTablePlaced(NodeId),
+    /// A node in [`crate::Payload::inline_tables`] that no paragraph names; encoding refuses it.
+    InlineTableUnnamed(NodeId),
+    /// A paragraph names a table and its text is not exactly U+FFFC.
+    InlineTableText {
+        /// The paragraph's story.
+        story: StoryId,
+        /// The paragraph's index in the story.
+        paragraph: usize,
+    },
+    /// A table a paragraph names has a transform: the story's layout places it.
+    InlineTableTransform(NodeId),
+    /// A story a table cell holds names a table: tables don't nest.
+    InlineTableInCell(StoryId),
     /// A number that is infinite or NaN, which JSON cannot hold, or a rendered fallback whose
     /// transform times its node's is. `node` is the node it is in, or `None` for the header and
     /// resource tables.
@@ -180,6 +206,16 @@ impl std::fmt::Display for Error {
             Self::MissingCellFormat { node, format } => write!(f, "table {node} has no cell format with the index {format}"),
             Self::CellStoryUsedTwice(id) => write!(f, "story {id} is held by more than one table cell"),
             Self::CellStoryHasFrames(id) => write!(f, "story {id} is held by a table cell and has frames"),
+            Self::InlineTableMissing { story, node } => write!(f, "a paragraph of story {story} names table {node}, which no node is"),
+            Self::InlineTableNotTable(id) => write!(f, "a paragraph names node {id}, which is not a table"),
+            Self::InlineTableNamedTwice(id) => write!(f, "more than one paragraph names table {id}"),
+            Self::InlineTablePlaced(id) => write!(f, "table {id} is named by a paragraph and placed outside its story too"),
+            Self::InlineTableUnnamed(id) => write!(f, "inline table {id} is named by no paragraph"),
+            Self::InlineTableText { story, paragraph } => {
+                write!(f, "paragraph {paragraph} of story {story} names a table and its text is not U+FFFC")
+            }
+            Self::InlineTableTransform(id) => write!(f, "inline table {id} has a transform"),
+            Self::InlineTableInCell(id) => write!(f, "story {id} is held by a table cell and names a table"),
             Self::NonFinite { node: Some(id) } => write!(f, "node {id} has a number that is infinite or NaN"),
             Self::NonFinite { node: None } => f.write_str("the header or a resource has a number that is infinite or NaN"),
             Self::Components { space, found } => write!(f, "a {space:?} colour has {found} components"),

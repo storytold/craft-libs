@@ -313,9 +313,17 @@ fn text(payload: &mut Payload) -> Vec<Node> {
         TabStop { position: 144.0, align: TabAlign::Decimal, leader: None, decimal: Some('.') },
     ];
     let paragraphs = vec![
-        Paragraph { style: Some(ParaStyleId(0)), attrs: body() },
-        Paragraph { style: None, attrs: ParaAttrs { align: TextAlign::Centre, start_indent: 18.0, end_indent: 9.0, tabs, ..ParaAttrs::default() } },
-        Paragraph { style: None, attrs: ParaAttrs { align: TextAlign::End, space_before: 4.0, direction: Direction::Rtl, ..ParaAttrs::default() } },
+        Paragraph { style: Some(ParaStyleId(0)), attrs: body(), table: None },
+        Paragraph {
+            style: None,
+            attrs: ParaAttrs { align: TextAlign::Centre, start_indent: 18.0, end_indent: 9.0, tabs, ..ParaAttrs::default() },
+            table: None,
+        },
+        Paragraph {
+            style: None,
+            attrs: ParaAttrs { align: TextAlign::End, space_before: 4.0, direction: Direction::Rtl, ..ParaAttrs::default() },
+            table: None,
+        },
     ];
     let threaded = story(
         vec![
@@ -376,11 +384,11 @@ fn table_head() -> CharAttrs {
 fn table(payload: &mut Payload) -> Node {
     let first = payload.stories.len();
     let head = |text: &str, attrs: CharAttrs| {
-        let paragraph = Paragraph { style: Some(ParaStyleId(1)), attrs: ParaAttrs { align: TextAlign::Centre, ..ParaAttrs::default() } };
+        let paragraph = Paragraph { style: Some(ParaStyleId(1)), attrs: ParaAttrs { align: TextAlign::Centre, ..ParaAttrs::default() }, table: None };
         story(vec![(text, None, attrs)], vec![paragraph], &[])
     };
     let body = |text: &str, align: TextAlign| {
-        let paragraph = Paragraph { style: None, attrs: ParaAttrs { align, ..ParaAttrs::default() } };
+        let paragraph = Paragraph { style: None, attrs: ParaAttrs { align, ..ParaAttrs::default() }, table: None };
         story(vec![(text, None, CharAttrs { language: "en-GB".into(), ..CharAttrs::new(FontId(1), 9.0) })], vec![paragraph], &[])
     };
     payload.stories.extend([
@@ -445,6 +453,56 @@ fn table(payload: &mut Payload) -> Node {
     node
 }
 
+/// A story with a table in its text flow between two paragraphs, shown by an area frame whose
+/// outline fallback draws its text and the table. The table's paragraph centres it, with indents
+/// and space before and after; the table, 2 × 1, has a bordered format and a story in each cell.
+fn inline_table(payload: &mut Payload) -> Node {
+    let first = payload.stories.len();
+    let story_at = |n: usize| StoryId(u32::try_from(first + n).unwrap_or(u32::MAX));
+    let attrs = CharAttrs { language: "en-GB".into(), ..CharAttrs::new(FontId(1), 10.0) };
+    let anchor = Paragraph {
+        attrs: ParaAttrs {
+            align: TextAlign::Centre,
+            start_indent: 6.0,
+            end_indent: 6.0,
+            space_before: 4.0,
+            space_after: 4.0,
+            ..ParaAttrs::default()
+        },
+        table: Some(NodeId(21)),
+        ..Paragraph::default()
+    };
+    let host = story(
+        vec![("Before the table.\n", None, attrs.clone()), ("\u{FFFC}\nAfter the table.", None, attrs.clone())],
+        vec![Paragraph::default(), anchor, Paragraph::default()],
+        &[19],
+    );
+    let cell = |text: &str| story(vec![(text, None, attrs.clone())], vec![Paragraph::default()], &[]);
+    payload.stories.extend([host, cell("Size"), cell("A4")]);
+
+    let grid = Stroke::new(solid(rgb(0.0, 0.0, 0.0)), 0.5);
+    let mut table = Table::new(vec![60.0, 60.0], vec![TableRow::new(16.0)]);
+    table.formats = vec![CellFormat {
+        borders: CellBorders { top: Some(grid.clone()), right: Some(grid.clone()), bottom: Some(grid.clone()), left: Some(grid) },
+        insets: Insets { top: 2.0, right: 3.0, bottom: 2.0, left: 3.0 },
+        ..CellFormat::default()
+    }];
+    for (column, n) in [(0, 1), (1, 2)] {
+        if let Some(cell) = table.cell_mut(0, column) {
+            cell.format = Some(CellFormatId(0));
+            cell.story = Some(story_at(n));
+        }
+    }
+    let mut node = Node::new(NodeId(21), NodeKind::Table(table));
+    node.name = "Inline table".into();
+    payload.inline_tables.push(node);
+
+    let mut frame = text_node(19, story_at(0).0, Frame::Area { path: vec![rect(0.0, 0.0, 160.0, 80.0)] }, (400.0, 460.0));
+    let outlines = vec![rect(0.0, 0.0, 90.0, 10.0), rect(20.0, 18.0, 140.0, 34.0), rect(0.0, 42.0, 85.0, 52.0)];
+    frame.fallback = Some(Fallback::Nodes(vec![path(20, outlines, vec![solid(rgb(0.0, 0.0, 0.0))], vec![])]));
+    frame
+}
+
 /// The requirement the sample's effect node lists, which no reader knows.
 pub const SAMPLE_REQUIREMENT: &str = "sample_requirement";
 
@@ -452,8 +510,9 @@ pub const SAMPLE_REQUIREMENT: &str = "sample_requirement";
 /// and gradient fills with swatches, a gradient transform, dashed strokes with arrowheads of two
 /// scales, CMYK, spot, gray and Lab colours, a profile with its bytes, an image with an asset, a
 /// fallback of each form, a node with a requirement, the fonts table, text with stories, frames
-/// of each kind and character and paragraph styles (one giving character attributes too), and a
-/// table with merged cells, a header row, shared formats and cell stories.
+/// of each kind and character and paragraph styles (one giving character attributes too), a table
+/// with merged cells, a header row, shared formats and cell stories, and a table in a story's text
+/// flow.
 pub fn vector() -> Payload {
     let mut payload = Payload::new(generator());
     payload.source = Some(Source { document_uid: "sample-document".into(), page_id: "page-1".into() });
@@ -485,6 +544,8 @@ pub fn vector() -> Payload {
     payload.nodes.extend(text);
     let table = table(&mut payload);
     payload.nodes.push(table);
+    let frame = inline_table(&mut payload);
+    payload.nodes.push(frame);
     payload
 }
 
