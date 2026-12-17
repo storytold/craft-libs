@@ -562,10 +562,11 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                             })
                             .inner
                     } else {
-                        picker.show(ui).edit
+                        Some(picker.show(ui).edit)
                     }
                 })
-                .inner;
+                .inner
+                .flatten();
             if let Some(edit) = picker {
                 if edit.events.is_empty() && stored.is_none() && first.is_some() {
                     out.fill_default = current.map(|text| (key.to_owned(), StyleValue::Text(text)));
