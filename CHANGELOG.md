@@ -12,7 +12,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Tables: a `table` node with column widths, rows (height, `at_least` or `exact` height rule, header flag), a reading
   direction, and cells row by row with row and column spans, covered positions and a frameless story each, drawn with
   shared cell formats (fills, a stroke per edge, insets, vertical alignment). `Payload::explode_tables` and
-  `Table::explode` turn tables into filled rectangles, border paths and area text frames for apps without tables.
+  `Table::explode` turn tables into filled rectangles, border paths and area text frames for apps without tables; a
+  table in a clip shape becomes a filled rectangle of its bounds, its clip region.
 - Tables in the text flow: a paragraph whose text is U+FFFC names a table with `table`, and the story's layout places
   it there, with the paragraph's alignment, indents and space before and after. The table node is in `nodes` but not in
   `roots` (`Payload::inline_tables` in Rust) and has no transform. `encode` and `decode` refuse an inline table that is

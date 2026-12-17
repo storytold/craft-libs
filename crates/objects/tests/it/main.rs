@@ -866,6 +866,26 @@ fn exploding_a_table_gives_paths_and_text_frames_that_draw_it() {
 }
 
 #[test]
+fn an_exploded_table_that_clips_a_group_keeps_its_rectangle_as_the_clip_region() {
+    let mut doc = table_document();
+    doc["roots"] = json!([5]);
+    let table = doc["nodes"][0].clone();
+    doc["nodes"] = json!([{"id": 5, "kind": {"type": "group", "clip": "outline", "children": [1, 6]}}, table, path_node(6)]);
+    let mut payload = decode_json(&doc).unwrap().payload;
+    payload.explode_tables(&mut Report::default());
+    let NodeKind::Group(group) = &payload.nodes[0].kind else { panic!("node 5 is a group") };
+    assert_eq!((group.clip, group.children[0].id), (ClipMode::Outline, NodeId(1)));
+    let NodeKind::Path(clip) = &group.children[0].kind else { panic!("the clip shape is a path") };
+    assert!(!clip.fills.is_empty(), "the rectangle is filled");
+    let corners: Vec<(f64, f64)> = clip.subpaths.iter().flat_map(|s| &s.anchors).map(|a| (a.p.x, a.p.y)).collect();
+    for (x, y) in [(0.0, 0.0), (100.0, 0.0), (100.0, 30.0), (0.0, 30.0)] {
+        assert!(corners.contains(&(x, y)), "the region covers the table's bounds, at ({x}, {y})");
+    }
+    let again = decode(&encode(&payload).unwrap(), &Limits::DEFAULT).unwrap();
+    assert_eq!(again.payload, payload, "the exploded payload is valid");
+}
+
+#[test]
 fn a_paragraph_style_with_character_attributes_round_trips() {
     let mut payload = fixtures::minimal();
     payload.fonts = vec![Font::new("Example", "Bold")];

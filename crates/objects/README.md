@@ -59,7 +59,7 @@ A `table` node is a grid in its own space: origin at the top-left, y down, point
 
 Decoding and encoding refuse a table whose cells don't fill its grid once each: the wrong number of cells, a span past the last row or column, overlapping cells (a position inside a span not marked covered, a covered position inside no span, two spans over one position), a missing format, or a cell's story that has frames or that another cell holds. A table can't be a fallback node.
 
-A writer may add a rendered PNG as the table's fallback. An app without tables calls `Payload::explode_tables` (or `Table::explode` for one table), which turns each table into a group of editable objects that draw it: a filled rectangle per cell with fills, one stroked path per border stroke, and an area text node per cell with text that shows the cell's story.
+A writer may add a rendered PNG as the table's fallback. An app without tables calls `Payload::explode_tables` (or `Table::explode` for one table), which turns each table into a group of editable objects that draw it: a filled rectangle per cell with fills, one stroked path per border stroke, and an area text node per cell with text that shows the cell's story. A table in a group's clip shape becomes a filled rectangle of its bounds, its clip region.
 
 Cell text rotation, diagonal borders and images in cells are not in the format; a writer that has them adds a fallback.
 

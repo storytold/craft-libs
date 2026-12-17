@@ -15,8 +15,8 @@ use kurbo::Point;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Align, Anchor, Arrowheads, CellFormatId, Direction, Fallback, Feature, FillRule, Frame, Group, Insets, Node, NodeId, NodeKind, Paint, Path,
-    Payload, Report, StoryId, Stroke, SubPath, Text, VerticalAlign,
+    Align, Anchor, Arrowheads, CellFormatId, ClipMode, Direction, Fallback, Feature, FillRule, Frame, Group, Insets, Node, NodeId, NodeKind, Paint,
+    Path, Payload, Report, Solid, StoryId, Stroke, SubPath, Text, VerticalAlign,
 };
 use crate::wire::{is_default, is_false};
 
@@ -261,7 +261,9 @@ impl Table {
     /// vertical alignment. Fills come first, then borders, then text, bottom to top.
     ///
     /// `next_id` gives each new node its id. The text nodes name the cells' stories, which must
-    /// list them in their frames; [`Payload::explode_tables`] does that for a whole payload.
+    /// list them in their frames; [`Payload::explode_tables`] does that for a whole payload. A
+    /// table in a clip shape has its rectangle as its region, which these objects don't cover:
+    /// replace it by a filled rectangle of its bounds instead, as [`Payload::explode_tables`] does.
     pub fn explode(&self, mut next_id: impl FnMut() -> NodeId) -> Vec<Node> {
         let xs = edges(self.columns.iter().copied());
         let ys = edges(self.rows.iter().map(|row| row.height));
@@ -466,9 +468,12 @@ impl Payload {
     /// Replace every table among [`Payload::nodes`] by the objects [`Table::explode`] makes, for an
     /// app without tables. The table node becomes a group of them and keeps its id, name, transform,
     /// opacity, blend, visibility and lock; its fallback goes. Each cell's story lists its new text
-    /// node as its frame, and the new nodes take ids no other node has. Inline tables stay: lift
-    /// them out of their stories first ([`Payload::lift_inline_tables`]). When there was a table,
-    /// [`Feature::Table`] goes in `report`.
+    /// node as its frame, and the new nodes take ids no other node has. A table in a clip shape (a
+    /// clipping group's first child, or inside one) is not drawn and its region is its rectangle,
+    /// so it becomes a filled rectangle of its bounds instead, and its cells' stories are left with
+    /// no frames. Inline tables stay: lift them out of their stories first
+    /// ([`Payload::lift_inline_tables`]). When there was a table, [`Feature::Table`] goes in
+    /// `report`.
     pub fn explode_tables(&mut self, report: &mut Report) {
         let mut used = HashSet::new();
         collect_ids(&self.nodes, &mut used);
@@ -483,7 +488,7 @@ impl Payload {
             id
         };
         let mut frames = Vec::new();
-        if explode_in(&mut self.nodes, &mut next_id, &mut frames) {
+        if explode_in(&mut self.nodes, false, false, &mut next_id, &mut frames) {
             report.drop_feature(Feature::Table);
         }
         for (story, node) in frames {
@@ -507,11 +512,26 @@ fn collect_ids(nodes: &[Node], used: &mut HashSet<NodeId>) {
 }
 
 /// Explode the tables among `nodes` and in their groups, adding each new text node and its story
-/// to `frames`. Returns whether there was a table.
-fn explode_in(nodes: &mut [Node], next_id: &mut impl FnMut() -> NodeId, frames: &mut Vec<(StoryId, NodeId)>) -> bool {
+/// to `frames`. A table in a clip shape (the first of `nodes` when `first_clips`, or any of them
+/// when `in_clip`) becomes a filled rectangle of its bounds instead. Returns whether there was a
+/// table.
+fn explode_in(
+    nodes: &mut [Node],
+    first_clips: bool,
+    in_clip: bool,
+    next_id: &mut impl FnMut() -> NodeId,
+    frames: &mut Vec<(StoryId, NodeId)>,
+) -> bool {
     let mut any = false;
-    for node in nodes {
+    for (i, node) in nodes.iter_mut().enumerate() {
+        let clip_shape = in_clip || (first_clips && i == 0);
         match &mut node.kind {
+            NodeKind::Table(table) if clip_shape => {
+                // A clip shape is not drawn, and a table's region is its whole rectangle.
+                let rect = rectangle(0.0, 0.0, table.width(), table.height());
+                let fills = vec![Paint::Solid(Solid::default())];
+                node.kind = NodeKind::Path(Path { subpaths: vec![rect], fill_rule: FillRule::NonZero, fills, strokes: Vec::new() });
+            }
             NodeKind::Table(table) => {
                 let children = table.explode(&mut *next_id);
                 frames.extend(children.iter().filter_map(|child| match &child.kind {
@@ -519,13 +539,16 @@ fn explode_in(nodes: &mut [Node], next_id: &mut impl FnMut() -> NodeId, frames: 
                     _ => None,
                 }));
                 node.kind = NodeKind::Group(Group { children, ..Group::default() });
-                node.fallback = None;
-                node.requires.clear();
-                any = true;
             }
-            NodeKind::Group(group) => any |= explode_in(&mut group.children, next_id, frames),
-            _ => {}
+            NodeKind::Group(group) => {
+                any |= explode_in(&mut group.children, group.clip != ClipMode::None, clip_shape, next_id, frames);
+                continue;
+            }
+            _ => continue,
         }
+        node.fallback = None;
+        node.requires.clear();
+        any = true;
     }
     any
 }
