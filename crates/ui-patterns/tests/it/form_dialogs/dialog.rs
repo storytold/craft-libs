@@ -6,7 +6,7 @@
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, FormControls, Outcome as _, Props as _, Role, SaveKey, Show as _, clicked};
-use craft_ui::dialog::{DialogHost, DialogResult, HeldAnswer, HeldOk, dialog_id};
+use craft_ui::dialog::{DialogHost, DialogResult, HeldAnswer, HeldOk, StackDialog as _, dialog_id};
 use craft_ui::patterns::form_dialogs::{
     DialogFields, FieldValue, FormButtons, FormDialog, HostRequests, HostedParamDialog, HostedReport, NumberUnit, PagerStep, PanePager, Param,
     ParamDialog, ParamKind, ParamLayout, ParamResult, ParamTab, PreviewState,
@@ -3216,5 +3216,51 @@ fn restoring_invalid_numbers_keeps_fraction_and_range_behavior() {
         fixture.key(Key::Tab, Modifiers::NONE).settle();
         assert_eq!(on_dialog(&host, |dialog| dialog.fields().number("size")).flatten(), Some(expected));
         assert_eq!(on_dialog(&host, |dialog| dialog.take_range_alert().is_some()), Some(text != "9.6"));
+    }
+}
+
+// Fractional bounds remain visible in the hosted invalid-entry alert, with and without an explicit precision.
+#[trial]
+fn invalid_number_alert_preserves_fractional_bounds() {
+    for explicit in [false, true] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let messages = Rc::new(RefCell::new(Vec::<String>::new()));
+        let (shown, recorded) = (Rc::clone(&host), Rc::clone(&messages));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut host = shown.borrow_mut();
+            host.run(ui);
+            if let Some(alert) = host.get_mut::<HostedParamDialog>().and_then(HostedParamDialog::take_range_alert) {
+                let alert = craft_ui::dialog::HostedAlert::new(alert);
+                let message = alert
+                    .json_fields()
+                    .and_then(|fields| fields.get("message").and_then(serde_json::Value::as_str).map(str::to_owned))
+                    .expect("alert message");
+                recorded.borrow_mut().push(message);
+                host.open(alert);
+            }
+        });
+        fixture.room(Vec2::new(1200.0, 900.0));
+        let mut remembered = DialogFields::new();
+        remembered.set("value", FieldValue::Number(0.6));
+        host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "fraction", remembered, move |fields| {
+            let row = Param::new("value", "Amount", ParamKind::number(Some(0.1), Some(0.9), 0.4, 0.1, 2)).restore_invalid_number();
+            let row = if explicit { row.alert_decimals(2) } else { row };
+            ParamDialog::new("fraction", "Settings", vec![row]).values(Bind::bound(fields))
+        }));
+        fixture.idle(6);
+        let field = fixture
+            .by_role(Role::SPIN_BUTTON)
+            .into_iter()
+            .find(|target| fixture.tree().name_of(target.node) == Some("Amount"))
+            .expect("amount field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("abc");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert!(host.borrow_mut().take_keyed::<HostedParamDialog>().is_none());
+        assert_eq!(on_dialog(&host, |dialog| dialog.fields().number("value")).flatten(), Some(0.4));
+        let messages = messages.borrow();
+        assert_eq!(messages.len(), 1);
+        let expected = if explicit { ("0.10", "0.90") } else { ("0.1", "0.9") };
+        assert!(messages[0].contains(expected.0) && messages[0].contains(expected.1), "{}", messages[0]);
     }
 }
