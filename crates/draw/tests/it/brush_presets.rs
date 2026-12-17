@@ -1071,10 +1071,10 @@ fn text_that_is_no_number_in_size_or_hardness_is_an_invalid_entry_that_closes_th
 fn escape_after_a_recent_row_pick_keeps_the_pick() {
     let (mut fixture, host) = reopened_on_soft(true);
     host.borrow_mut().state.recent_row = true;
-    host.borrow_mut().state.recent = vec![HARD, 1];
+    host.borrow_mut().state.recent = vec![RecentBrush::new(HARD), RecentBrush::new(1)];
     fixture.idle(3);
     let row = fixture.by_label("Recent brushes").expect("the recent row shows");
-    fixture.click_at(row.rect.left_top() + Vec2::new(12.0 + row.rect.height(), 12.0));
+    fixture.click_at(row.rect.left_top() + Vec2::splat(12.0));
     fixture.idle(3);
     assert_eq!(host.borrow().current, Some(HARD), "the recent tile picks Hard Round");
     fixture.key(Key::Escape, Modifiers::NONE);
@@ -1089,7 +1089,7 @@ fn escape_after_a_recent_row_pick_keeps_the_pick() {
 fn escape_after_a_keyboard_pick_in_the_recent_row_keeps_the_pick() {
     let (mut fixture, host) = reopened_on_soft(true);
     host.borrow_mut().state.recent_row = true;
-    host.borrow_mut().state.recent = vec![1, HARD];
+    host.borrow_mut().state.recent = vec![RecentBrush::new(1), RecentBrush::new(HARD)];
     fixture.idle(3);
     let row = fixture
         .by_role(Role::LIST_BOX)
