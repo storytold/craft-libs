@@ -124,3 +124,33 @@ fn text_segments_show_and_announce_their_own_descriptions() {
         }
     }
 }
+
+/// Whether any shape in `shapes` draws a visible outline inside `within`.
+fn outlined(shapes: &[egui::Shape], within: Rect) -> bool {
+    shapes.iter().any(|shape| match shape {
+        egui::Shape::Vec(nested) => outlined(nested, within),
+        egui::Shape::Rect(rect) => within.contains_rect(rect.rect) && rect.stroke.width > 0.0 && rect.stroke.color.a() > 0,
+        egui::Shape::Path(path) => {
+            within.contains_rect(path.visual_bounding_rect())
+                && path.stroke.width > 0.0
+                && matches!(path.stroke.color, egui::epaint::ColorMode::Solid(color) if color.a() > 0)
+        }
+        _ => false,
+    })
+}
+
+/// A segment that is not chosen still draws an edge, so it reads as an option to press and not as a label beside one.
+#[trial]
+fn an_unchosen_segment_draws_an_edge() {
+    let id = Id::unique("segment edges");
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [Entry::new(0_u8, "Left"), Entry::new(1_u8, "Right")];
+        let _ = Segmented::new("Side", Bind::given(0_u8), &entries).id(id).show(ui);
+    });
+    fixture.room(Vec2::new(300.0, 100.0)).settle();
+    let chosen = fixture.by_label("Left").expect("the chosen segment").rect.expand(1.0);
+    let other = fixture.by_label("Right").expect("the other segment").rect.expand(1.0);
+    let shapes = fixture.frame_shapes();
+    assert!(outlined(&shapes, chosen), "premise: the chosen segment draws its edge");
+    assert!(outlined(&shapes, other), "the unchosen segment draws an edge too");
+}

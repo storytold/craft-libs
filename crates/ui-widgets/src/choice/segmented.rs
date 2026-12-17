@@ -16,7 +16,7 @@ use crate::primitives::IconSpec;
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, Flags, FocusLook, IconLook, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, UiTokens};
 use craft_behavior::{Flow, Metrics, NavShape, PartKey, PartRef, Proposal, Roving, Sense, Value};
-use craft_theme::{Rgba, Stateful, States};
+use craft_theme::{Stateful, States};
 use egui::{Rect, Vec2, pos2, vec2};
 
 const SEGMENT: PartKey = PartKey::new("segment");
@@ -370,14 +370,13 @@ impl Component for Segment {
             ActiveLook::Solid => (c(colors.accent.strong), c(colors.accent.strong_hover), c(colors.text.on_strong)),
             ActiveLook::Inverted => (c(colors.surface.inverse), c(colors.surface.inverse), c(colors.text.on_inverse)),
         };
-        let (clear, disabled) = (c(Rgba::TRANSPARENT), c(colors.state.disabled_fill));
+        let disabled = c(colors.state.disabled_fill);
         let fill = cx.state_layer().on(States::new(selected, selected_hover, selected_hover, disabled));
-        let edge = Stateful::new(c(colors.line.control_edge)).off(States::new(clear, clear, clear, clear)).on(States::new(
-            c(colors.line.control_edge),
-            c(colors.line.control_edge),
-            c(colors.line.control_edge),
-            c(colors.line.divider),
-        ));
+        // Every segment keeps the control edge, chosen or not, so an option the reader has not picked still reads as one
+        // to press rather than as a label beside the chosen one.
+        let (control_edge, divider) = (c(colors.line.control_edge), c(colors.line.divider));
+        let rest = States::new(control_edge, control_edge, control_edge, divider);
+        let edge = Stateful::new(control_edge).off(rest).on(rest);
         let (muted, off) = (c(colors.text.muted), c(colors.text.disabled));
         let ink = Stateful::new(muted).off(States::new(muted, muted, muted, off)).on(States::new(on_ink, on_ink, on_ink, off));
         let control = cx.segment_control();
