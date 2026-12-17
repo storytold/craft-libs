@@ -41,6 +41,7 @@ std::thread_local! {
 /// Reported as [`ExtendedWarning::IccProfileFallback`](crate::ExtendedWarning::IccProfileFallback).
 /// A page records at most 64 profiles: past that, later profiles on the page are not reported.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum IccFallback {
     /// The profile stream did not decode, or its bytes did not parse as an ICC profile. A stream
     /// that does not decode leaves the whole colour space unreadable, as before, and its paints
