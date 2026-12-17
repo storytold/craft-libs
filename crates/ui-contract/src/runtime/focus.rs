@@ -1404,6 +1404,11 @@ pub(crate) fn pressed_stop(ctx: &Context) -> Option<StopKey> {
     with(ctx, |state| state.pressed_stop())
 }
 
+/// Whether this pass's press keeps the focus where it is: a press in a `PressKeepsFocus` region, or on the focused stop.
+pub(crate) fn press_keeps(ctx: &Context) -> bool {
+    with(ctx, |state| state.press_keeps())
+}
+
 /// The registration of the stop `key`.
 pub(crate) fn stop_rec(ctx: &Context, key: StopKey) -> Option<StopRec> {
     with(ctx, |state| state.find_stop(key))

@@ -241,13 +241,13 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     // opener (a button whose click the app answers) returns focus to that opener's stop.
     let opener = *memory.opener_stop.get_or_insert_with(|| {
         let owned = (overlay.focus.initial == focus::Initial::KeepAnchor).then(|| focus::stop_rec(ctx, (layer.owner, None))).flatten();
-        // A pointer press that opened the layer gives the focus back where the press leaves it: on the opener when the
-        // press takes the focus, else on the stop that holds it (`PressKeepsFocus`). A keyboard opening returns to the
-        // opener.
+        // A pointer press that opened the layer gives the focus back where the press leaves it: on the stop it takes the
+        // focus for, or where the focus is when the press keeps it (`PressKeepsFocus`). Any other opening, by the
+        // keyboard or by a press that leaves the focus to the layer, returns to the opener.
         let by_press = overlay.opener.as_ref().is_some_and(|first| first.fired && first.pressed);
         let pressed = by_press.then(|| focus::pressed_stop(ctx)).flatten();
-        let recorded = || overlay.opener.as_ref().and_then(|first| focus::stop_rec(ctx, (first.id, None))).map(|rec| rec.stop.key());
-        let recorded = if by_press { None } else { recorded() };
+        let kept = by_press && focus::press_keeps(ctx);
+        let recorded = overlay.opener.as_ref().filter(|_| !kept).and_then(|first| focus::stop_rec(ctx, (first.id, None))).map(|rec| rec.stop.key());
         owned.map(|rec| rec.stop.key()).or(pressed).or(recorded).or_else(|| focus::focused_stop(ctx))
     });
     // A modal closes the popups beneath it in the pass it first shows; `appears` is false in a discard pass that repeats
