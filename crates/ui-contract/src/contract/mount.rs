@@ -390,10 +390,15 @@ impl Host for ViewportHost {
         let limits = self.overlay.size_limits;
         let natural = window_sized_by_content(&self.overlay).then(measured).flatten();
         let (least, most) = match natural {
-            // A window sized by its content that nothing resizes is fixed at that size: its least and largest size are
-            // that size, so the window system offers no resize and no maximize. The OS window would otherwise take the
-            // limits from the overlay, and an open window with no largest size is sent an unbounded one.
-            Some(natural) if self.overlay.resize.edges == ResizeEdges::NONE => (natural, Some(natural)),
+            // A window sized by its content that nothing resizes is fixed at that size, within the overlay's limits: its
+            // least and largest size are that size, so the window system offers no resize and no maximize. The OS
+            // window would otherwise take the limits from the overlay, and an open window with no largest size is sent
+            // an unbounded one.
+            Some(natural) if self.overlay.resize.edges == ResizeEdges::NONE => {
+                let fixed = natural.max(limits.min);
+                let fixed = limits.max.map_or(fixed, |most| fixed.min(most));
+                (fixed, Some(fixed))
+            }
             // A resizable window sized by its content opens at that size and never gets smaller than it: the user
             // enlarges it, and the container fills it.
             Some(natural) if self.overlay.fit == overlay::OverlayFit::Resizable => {
