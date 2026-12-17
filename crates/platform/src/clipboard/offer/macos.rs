@@ -68,11 +68,13 @@ pub(super) fn write(_state: &mut State, plan: &Plan<'_>, _owner: &[u8]) -> Resul
     }
     let first = super::first_written(&sets)?;
     let board = NSPasteboard::generalPasteboard();
-    board.clearContents();
+    // The count clearing gives is this write's: another app's write after it changes the count, whereas a count read
+    // after the write could already be that app's.
+    let change = board.clearContents();
     if !board.writeObjects(&NSArray::from_retained_slice(&objects)) {
         return Err(ClipboardError::Other("the pasteboard took none of the copy's items".to_owned()));
     }
-    *CHANGE.lock().unwrap_or_else(PoisonError::into_inner) = Some(board.changeCount());
+    *CHANGE.lock().unwrap_or_else(PoisonError::into_inner) = Some(change);
     Ok(first)
 }
 

@@ -97,7 +97,7 @@ impl X11Content {
         let bytes = |target: &str, data: &[u8]| Self::Bytes { target: target.to_owned(), hash: hash_bytes(data), limit: data.len() as u64 };
         match &plan.parts.iter().find(|part| part.index == index)?.content {
             // Text by the X11 name every X11 owner of text offers it under.
-            Content::Bytes { mime, data } => Some(bytes(if *mime == TEXT { "UTF8_STRING" } else { unix_name(mime)? }, data)),
+            Content::Bytes { mime, data } => Some(bytes(if *mime == TEXT { "UTF8_STRING" } else { unix_name(mime)? }, &unix_bytes(mime, data))),
             // The offer serves the caller's PNG as it is, so those bytes are what a read-back is compared with.
             Content::Picture(picture) => match (picture.given_png(), &picture.pixels) {
                 (Some((_, png)), _) => Some(bytes(PNG, png)),
@@ -111,13 +111,15 @@ impl X11Content {
     }
 
     /// The fingerprints of an X11 write whose first part served is the one at `index` ([`written`](Self::written)),
-    /// and of its HTML when it has HTML after that, so another app's copy of the same plain text with other rich text
-    /// isn't taken for ours.
+    /// and of its text and its HTML when it has them besides that part, so another app's copy of the same first part
+    /// with other text, or of the same plain text with other rich text, isn't taken for ours. The other parts are not
+    /// compared: their reads would be large, and a clipboard manager that serves the copy again may leave them out.
     fn fingerprints(plan: &Plan<'_>, index: usize, published_files: Option<Vec<PathBuf>>) -> Option<Vec<Self>> {
-        let html = plan.parts.iter().find(|part| matches!(part.content, Content::Bytes { mime, .. } if mime == HTML)).map(|part| part.index);
-        std::iter::once(Self::written(plan, index, published_files))
-            .chain(html.filter(|&html| html != index).map(|html| Self::written(plan, html, None)))
-            .collect()
+        let held = |wanted: &str| {
+            plan.parts.iter().find(|part| matches!(part.content, Content::Bytes { mime, .. } if mime == wanted)).map(|part| part.index)
+        };
+        let others = [TEXT, HTML].into_iter().filter_map(held).filter(|&other| other != index);
+        std::iter::once(Self::written(plan, index, published_files)).chain(others.map(|other| Self::written(plan, other, None))).collect()
     }
 
     fn matches(&self, cache: &mut Reopen<x11::Reader>) -> bool {
@@ -146,7 +148,7 @@ fn unix_uri_paths(bytes: &[u8], expected: usize) -> Vec<PathBuf> {
         .split(|&b| b == b'\n')
         .filter_map(|line| {
             let uri = std::str::from_utf8(line).ok()?;
-            let path = crate::clipboard::convert::file_uri_bytes(uri)?;
+            let path = crate::clipboard::convert::file_uri_bytes(uri, false)?;
             Some(PathBuf::from(std::ffi::OsString::from_vec(path)))
         })
         // One extra path proves a mismatch without allocating for the rest of an oversized list.
@@ -473,16 +475,17 @@ fn wayland_types(state: &mut State) -> Option<Vec<String>> {
 /// The first [`MAX_TYPES`] of a Wayland offer's `types`, followed by the file-list and owner
 /// types ([`URI_LIST`], [`GNOME_COPIED_FILES`], [`PORTAL_FILE_TRANSFER`], [`OWNER_MIME`]) and the
 /// registered app types ([`ClipFormat::register`]), in any letter case, that the offer lists after
-/// them, deduplicated case-insensitively and at most [`MAX_TYPES`] of them.
+/// them, deduplicated case-insensitively: every file-list and owner type, and at most [`MAX_TYPES`] app types, so
+/// app types can't crowd out the others.
 pub(super) fn limit_types(mut types: Vec<String>) -> Vec<String> {
     let mut later: Vec<String> = Vec::new();
+    let mut apps = 0;
     for name in types.iter().skip(MAX_TYPES) {
-        let kept = RESERVED_MIMES.iter().any(|mime| name.eq_ignore_ascii_case(mime)) || ClipFormat::named(name).is_some();
-        if kept && !later.iter().any(|seen| seen.eq_ignore_ascii_case(name)) {
+        let reserved = RESERVED_MIMES.iter().any(|mime| name.eq_ignore_ascii_case(mime));
+        let app = !reserved && apps < MAX_TYPES && ClipFormat::named(name).is_some();
+        if (reserved || app) && !later.iter().any(|seen| seen.eq_ignore_ascii_case(name)) {
+            apps += usize::from(app);
             later.push(name.clone());
-            if later.len() == MAX_TYPES {
-                break;
-            }
         }
     }
     types.truncate(MAX_TYPES);
@@ -539,12 +542,24 @@ fn unix_name(mime: &str) -> Option<&str> {
     }
 }
 
+/// The bytes the part of `mime` goes under on Wayland and X11: text, HTML and MathML as UTF-8, where they go under
+/// UTF-8 names (bytes that aren't UTF-8 become replacement characters, as on macOS and Windows), and the rest as given.
+fn unix_bytes<'a>(mime: &str, data: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
+    match mime {
+        TEXT | HTML | MATHML => match String::from_utf8_lossy(data) {
+            std::borrow::Cow::Borrowed(text) => std::borrow::Cow::Borrowed(text.as_bytes()),
+            std::borrow::Cow::Owned(text) => std::borrow::Cow::Owned(text.into_bytes()),
+        },
+        _ => std::borrow::Cow::Borrowed(data),
+    }
+}
+
 /// The MIME types (X11 targets) and bytes of one part of a write on Wayland and X11. A bitmap's PNG is the caller's
 /// when it is the bitmap's PNG ([`given_png`](super::Picture::given_png)), else its pixels encoded here, and a failed
 /// encoding is the write's error. `files` is the file list's types and bytes, which each protocol prepares its own way.
 fn offer_part<'a>(content: &Content<'a>, files: &mut Option<UnixOffer<'static>>) -> Result<UnixOffer<'a>, ClipboardError> {
     Ok(match content {
-        Content::Bytes { mime, data } => unix_name(mime).map(|name| (name, data.to_vec())).into_iter().collect(),
+        Content::Bytes { mime, data } => unix_name(mime).map(|name| (name, unix_bytes(mime, data).into_owned())).into_iter().collect(),
         Content::Picture(picture) => match (picture.given_png(), &picture.pixels) {
             (Some((_, png)), _) => vec![(PNG, png.to_vec())],
             (None, Some((_, pixels))) => vec![(PNG, encode_png(pixels)?)],
@@ -594,7 +609,8 @@ pub(super) fn wayland_offer<'a>(plan: &Plan<'a>, owner: &[u8]) -> Result<Option<
     let files = plan.parts.iter().find_map(|part| match &part.content {
         Content::Files(paths) => {
             let list = uri_list(paths, false);
-            let gnome = format!("copy\n{list}");
+            // GNOME Files' list is the action and the URIs, each on a line of its own, ended by `\n` alone.
+            let gnome: String = std::iter::once("copy").chain(list.lines()).collect::<Vec<_>>().join("\n");
             Some(vec![(URI_LIST, list.into_bytes()), (GNOME_COPIED_FILES, gnome.into_bytes())])
         }
         _ => None,
@@ -654,12 +670,17 @@ pub(super) fn try_wayland_write(state: &mut State, plan: &Plan<'_>, owner: &[u8]
 }
 
 /// The plan as one X11 offer ([`unix_offer`]), the index of the first flavour it holds, and the file list's paths
-/// as it holds them, so the offer and the fingerprint that tells our copy later hold the same ones.
+/// as it holds them, so the offer and the fingerprint that tells our copy later hold the same ones. X11 serves the
+/// paths resolved (`canonicalize`), and leaves out one that no longer resolves.
 pub(super) fn x11_offer<'a>(plan: &Plan<'a>) -> Result<(usize, UnixOffer<'a>, Option<Vec<PathBuf>>), ClipboardError> {
-    let published_files = plan.parts.iter().find_map(|part| match &part.content {
-        Content::Files(paths) => Some(paths.clone()),
-        _ => None,
-    });
+    let published_files = plan
+        .parts
+        .iter()
+        .find_map(|part| match &part.content {
+            Content::Files(paths) => Some(paths.iter().filter_map(|path| path.canonicalize().ok()).collect::<Vec<_>>()),
+            _ => None,
+        })
+        .filter(|paths| !paths.is_empty());
     let files = published_files.as_ref().map(|paths| vec![(URI_LIST, x11_write::serialize(paths))]);
     let (first, offer) = unix_offer(plan, files, &X11_TEXT_ALIASES)?.ok_or(ClipboardError::NoFormat)?;
     Ok((first, offer, published_files))
@@ -868,15 +889,15 @@ pub(super) fn offered_name<'a>(offered: &'a [String], mime: &str) -> Option<&'a 
     offered.iter().find(|offer| offer.eq_ignore_ascii_case(mime)).map(String::as_str)
 }
 
-/// The X11 target a list of copied files is read by: the name `offered` lists for `mime`, or
+/// The X11 target a list of copied files or an app type is read by: the name `offered` lists for `mime`, or
 /// `mime` itself when `cut` is true: the owner's `TARGETS` reply held more atoms than were read.
-pub(super) fn x11_file_list_target<'a>(offered: &'a [String], cut: bool, mime: &'a str) -> Option<&'a str> {
+pub(super) fn x11_target<'a>(offered: &'a [String], cut: bool, mime: &'a str) -> Option<&'a str> {
     offered_name(offered, mime).or_else(|| cut.then_some(mime))
 }
 
 /// Whether an X11 offer may hold a list of copied files: `offered` names one, or `cut` is true.
 pub(super) fn x11_may_hold_file_list(offered: &[String], cut: bool) -> bool {
-    [URI_LIST, GNOME_COPIED_FILES].into_iter().any(|mime| x11_file_list_target(offered, cut, mime).is_some())
+    [URI_LIST, GNOME_COPIED_FILES].into_iter().any(|mime| x11_target(offered, cut, mime).is_some())
 }
 
 /// A list of copied files under `mime`, read as [`encoded`] reads a type. On X11 the type is
@@ -891,7 +912,7 @@ pub(super) fn file_list(state: &mut State, mime: &str, limit: u64) -> Result<Opt
     }
     let pieces_wait = state.pieces_wait();
     let (offered, cut) = state.content_targets();
-    match x11_file_list_target(&offered, cut, mime) {
+    match x11_target(&offered, cut, mime) {
         Some(target) => state.read_content(target, limit, pieces_wait),
         None => Ok(None),
     }
@@ -903,9 +924,19 @@ pub(super) fn encoded(state: &mut State, mime: &str, limit: u64, offered: &mut O
     read_offered(state, offered, limit, |formats| offered_name(formats, mime).map(str::to_owned))
 }
 
-/// The bytes of the app type `mime`, read by the name the source offers it under, as [`encoded`] reads a type.
+/// The bytes of the app type `mime`, read by the name the source offers it under, as [`encoded`] reads a type. On
+/// X11 it is also requested when the owner's `TARGETS` list is longer than the part that was read, as [`file_list`]
+/// requests a list; on Wayland [`limit_types`] keeps the registered app types of the whole offer.
 pub(super) fn app(state: &mut State, mime: &str, limit: u64, offered: &mut Option<Offered>) -> Result<Option<Vec<u8>>, ClipboardError> {
-    encoded(state, mime, limit, offered)
+    if wayland_types(state).is_some() {
+        return encoded(state, mime, limit, offered);
+    }
+    let pieces_wait = state.pieces_wait();
+    let (targets, cut) = state.content_targets();
+    match x11_target(&targets, cut, mime) {
+        Some(target) => state.read_content(target, limit, pieces_wait),
+        None => Ok(None),
+    }
 }
 
 fn offered_for(state: &mut State, asker: Asker) -> Offered {

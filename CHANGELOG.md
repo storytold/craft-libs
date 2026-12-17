@@ -30,6 +30,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   drops.
 - The enums that later minor versions grow are `#[non_exhaustive]`; structs are built with their constructors or
   `..Default::default()`.
+- `encode` and `decode` refuse a rendered fallback whose transform times its node's transform is not finite.
+  craft-document-bundle's reading refuses a bundle with more than one member for the same asset id.
 - `encode` refuses a node with requirements and no fallback, a fallback node with requirements, a fallback or text, and
   a gradient whose stops mix colour spaces. `KNOWN_REQUIREMENTS` lists the requirement names the crate understands
   (none in 1.0).
@@ -94,30 +96,39 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `clipboard::ClipFormat` names a format an app or the suite owns, with its MIME type, a macOS pasteboard type and a
   Windows registered format name; `CRAFT_OBJECTS` is the suite's shared format for copied objects. `register` adds
   one to a process-wide registry and `flavor` makes a flavour in it; reads and writes then go by MIME type through the
-  usual calls.
-- Any MIME type the crate doesn't name is an app type. `SystemClipboard` writes it as given, on macOS, Windows, Wayland
-  and X11, beside the copy's other flavours or alone, under the registered format's names or else its MIME type, and
-  reads it back by MIME type through `read`, `read_later`, `try_read_later`, `has` and `formats`. A deferred read
-  leaves it to the closure, as it does SVG and PDF. `formats` lists a registered format's native name as its MIME
-  type too. On Windows a read may give a few zero bytes past the bytes written.
+  usual calls. `register` answers whether the format is registered: one with an empty, over-long or control-character
+  name, a name the crate or a platform uses for its own types, or a name another registered format has, in any letter
+  case, is refused and logged.
+- A registered format is an app type. `SystemClipboard` writes it as given, on macOS, Windows, Wayland and X11, beside
+  the copy's other flavours or alone, under the format's macOS and Windows names and its MIME type on Wayland and X11,
+  and reads it back by MIME type through `read`, `read_later`, `try_read_later`, `has` and `formats`. A flavour of a
+  MIME type that is neither registered nor one the crate names is left out of a system clipboard write. A deferred
+  read leaves an app type to the closure, as it does SVG and PDF. `formats` lists a registered format's native name as
+  its MIME type too. On Windows a read may give a few zero bytes past the bytes written.
 - `ClipboardLimits::app_bytes` (128 MiB) limits one app flavour: a larger one fails a write with `TooLarge` before
   anything is written, and a read with `TooLarge`. A read of several types runs under the largest of their limits,
-  and the flavour it gives is checked against its own. A `ClipboardLimits` struct literal needs
-  `..ClipboardLimits::DEFAULT` for `app_bytes`.
+  and the flavour it gives is checked against its own.
+- `ClipboardLimits` and `ClipboardError` are `#[non_exhaustive]` (breaking): outside craft-platform, start from
+  `ClipboardLimits::DEFAULT` and set the fields to change, and give a `match` on `ClipboardError` a wildcard arm.
+  `ClipboardError::TimedOut` is a read that waited past its deadline: an arboard read on Linux and the BSDs runs on a
+  worker thread with a time limit, so an X11 owner that never answers no longer stalls the caller.
 - `Clipboard::copy` writes a `ClipCopy`: the app's own snapshot of what was copied (`ClipCopy::local`, any
   `Arc<dyn Any + Send + Sync>`) and its flavours, best first. A `CopyPart` is a `Flavor` now or a `Render` function
   for a MIME type (`CopyPart::later`); `copy` renders each one when it writes the copy, in order, and leaves out one
-  that renders `None`. A copy left with no flavour fails with `NoFormat` and changes nothing. A fenced copy renders
-  and writes nothing. `write` and `write_image` are copies without a snapshot, so they drop an earlier one. A render
+  that renders `None`. A copy left with no flavour empties the clipboard, as an empty `write` does. A fenced copy
+  renders and writes nothing; `Clipboard::is_synthetic` tells a caller that renders flavours itself to skip them. `write` and `write_image` are copies without a snapshot, so they drop an earlier one. A render
   function must not use the same `Clipboard`.
 - `Clipboard::own_copy::<T>()` gives the snapshot back while the clipboard still holds that copy. On X11 the check
-  reads the first flavour written and compares it with the copy, and a read that times out answers "not ours". On the
-  OS clipboard (`ClipboardBackend::process_wide`) every
-  `Clipboard` of the process shares the snapshot, so paste in another window of the app takes it back; on any other
-  backend it is the `Clipboard`'s own.
+  reads the first flavour written, and its text and HTML, and compares them with the copy; a read that times out
+  answers "not ours" for that paste and keeps the snapshot. On the OS clipboard (`ClipboardBackend::process_wide`)
+  every `Clipboard` of the process shares the snapshot of the latest copy, so paste in another window of the app takes
+  it back; on any other backend it is the `Clipboard`'s own.
 - `SystemClipboard` writes one owner token per process, and its record of the last write (the macOS change count,
   whether the Windows owner marker was added, the Wayland and X11 marks) is the process's, so `owns` on any
-  `SystemClipboard` of the process answers for the last copy any of them wrote.
+  `SystemClipboard` of the process answers for the last copy any of them wrote. Its writes are numbered in the order
+  they reach the clipboard (`ClipboardBackend::written_serial`), and `ClipboardBackend::holds_write` tells whether the
+  clipboard still holds a given write, so a later write of any window, or one made on the backend directly, retires
+  the shared snapshot, and `Clipboard::holds_ours` answers for the `Clipboard`'s own last write.
 
 ### craft-ui-contract: a clipboard copy with the app's snapshot
 
@@ -138,7 +149,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   Files' list and the owner marker.
 - The index a write reports is the first of the caller's flavours written, and a PNG with no decoder to read it is
   offered as its bytes. A flavour with no bytes is not offered (empty text is).
-- On Wayland and X11 a copy with HTML, RTF or MathML and no text offers that markup under the plain-text names too.
+- On Wayland and X11 a copy with HTML, RTF or MathML and no text offers that markup under the plain-text names too;
+  RTF and MathML go under them only when the copy has no bitmap and no HTML. Text, HTML and MathML that aren't UTF-8
+  are offered with replacement characters, as on macOS and Windows.
+- Windows writes and reads PDF (`Portable Document Format` and `application/pdf`) and enhanced metafiles
+  (`CF_ENHMETAFILE`, as `image/emf`); every format is prepared before the clipboard is emptied, so a write with nothing
+  that can be set leaves the clipboard as it was. `ClipboardSession` keeps the clipboard open across several reads on
+  one thread. macOS reads a PDF from Apple's own PDF type too, and declares UTF-8 in the HTML it writes.
+- Copied file paths go on the clipboard as given, made absolute, so a copied symbolic link pastes as the link; X11
+  serves them resolved. A Windows network path goes in a URI list as `file://server/share/f` and reads back as the
+  same path. GNOME Files' list ends its lines with a line feed alone.
 
 ### craft-shx: the box AutoCAD lays a shape out by (breaking)
 

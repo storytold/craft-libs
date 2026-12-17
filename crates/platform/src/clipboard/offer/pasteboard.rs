@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 
 use super::{Content, Part, Picture, Plan};
-use crate::clipboard::types::{ClipFormat, ClipboardImage, EPS, HTML, MATHML, PDF, PNG, RTF, SVG, TEXT, URI_LIST, app_type_name, is_app_type};
+use crate::clipboard::types::{ClipFormat, ClipboardImage, EPS, HTML, MATHML, PDF, PNG, RTF, SVG, TEXT, URI_LIST, app_type_name};
 
 /// RTF's pasteboard type (`NSPasteboardTypeRTF`, whose extern static needs `unsafe` to read,
 /// which this crate forbids). The other standard types are named the same way.
@@ -30,15 +30,14 @@ pub(super) const EPS_TYPE: &str = "com.adobe.encapsulated-postscript";
 pub(super) const MATHML_TYPES: [&str; 2] = ["public.mathml.presentation", "public.mathml"];
 
 /// The pasteboard type the bytes of `mime` ([`SVG`], [`PDF`], [`PNG`], [`EPS`] or an app type) go under. An app type
-/// goes under its registered [`ClipFormat`]'s `macos` type, else its MIME type.
+/// goes under its registered [`ClipFormat`]'s `macos` type.
 pub(super) fn pasteboard_type(mime: &str) -> Option<&str> {
     match mime {
         SVG => Some(SVG_TYPE),
         PDF => Some(PDF_TYPE),
         PNG => Some(PNG_TYPE),
         EPS => Some(EPS_TYPE),
-        mime if is_app_type(mime) => Some(app_type_name(mime, |format| format.macos)),
-        _ => None,
+        mime => app_type_name(mime, |format| format.macos),
     }
 }
 
@@ -51,7 +50,7 @@ pub(super) fn read_types(mime: &str) -> Vec<&str> {
 }
 
 /// The MIME type a pasteboard type is read as, for `formats`; `None` for types nothing reads. A registered app type's
-/// pasteboard type is read as its MIME type; an unregistered one's type is its MIME type already.
+/// pasteboard type is read as its MIME type.
 pub(super) fn mime(name: &str) -> Option<&'static str> {
     match name {
         TEXT_TYPE => Some(TEXT),
@@ -94,7 +93,15 @@ pub(super) fn items<'a>(part: &'a Part<'_>) -> Vec<(usize, &'a str, Item<'a>)> {
             let string = || Item::String(String::from_utf8_lossy(data));
             match *mime {
                 TEXT => vec![(index, TEXT_TYPE, string())],
-                HTML => vec![(index, HTML_TYPE, string())],
+                // Some readers take `public.html` as Latin-1 unless the document declares its charset.
+                HTML => vec![(
+                    index,
+                    HTML_TYPE,
+                    Item::String(Cow::Owned(format!(
+                        r#"<html><head><meta http-equiv="content-type" content="text/html; charset=utf-8"></head><body>{}</body></html>"#,
+                        String::from_utf8_lossy(data)
+                    ))),
+                )],
                 MATHML => MATHML_TYPES.into_iter().map(|name| (index, name, string())).collect(),
                 RTF => vec![(index, RTF_TYPE, Item::Data(Cow::Borrowed(*data)))],
                 mime => pasteboard_type(mime).map(|name| (index, name, Item::Data(Cow::Borrowed(*data)))).into_iter().collect(),

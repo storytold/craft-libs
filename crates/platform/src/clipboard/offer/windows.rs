@@ -20,7 +20,7 @@ use clipboard_win::{Clipboard, EnumFormats, formats as cf, raw};
 use super::win_formats::{self, Format, HTML_FORMAT, MATHML_FORMATS, PDF_FORMATS, PNG_FORMAT, RTF_FORMAT, SVG_FORMAT, app_format, app_mime};
 use super::{MAX_FILE_LIST_BYTES, Plan, drop_files_within, read_enhmetafile_with, read_padded, read_stable, utf16_prefix, utf16_text};
 use crate::clipboard::dib::{Copied, Decoded, png_image, read_dibs, read_result};
-use crate::clipboard::types::{ClipboardError, ClipboardImage, EMF, EPS, HTML, MATHML, PDF, PNG, RTF, SVG, TEXT, URI_LIST, is_app_type};
+use crate::clipboard::types::{ClipboardError, ClipboardImage, EMF, EPS, HTML, MATHML, PDF, PNG, RTF, SVG, TEXT, URI_LIST};
 
 /// The registered format the owner marker goes under.
 const OWNER_FORMAT: &str = "Craft Clipboard Owner";
@@ -107,38 +107,64 @@ fn register(name: &str) -> Option<u32> {
     raw::register_format(name).map(|format| format.get())
 }
 
-/// Sets `bytes` under `format` beside what the open clipboard holds.
-fn set(format: Format<'_>, bytes: &[u8]) -> Result<(), String> {
-    let id = match format {
-        Format::Standard(id) => id,
-        Format::Registered(name) => register(name).ok_or_else(|| format!("couldn't register {name}"))?,
-        Format::EnhMetafile => return craft_win32::set_clipboard_enhmetafile(bytes).map_err(|error| format!("{format:?}: {error}")),
-    };
-    raw::set_without_clear(id, bytes).map_err(|error| format!("{format:?}: {error}"))
+/// A format ready to be set: the format, its number and its bytes, or the metafile made from its bytes.
+enum Ready<'a> {
+    Bytes(Format<'a>, u32, &'a [u8]),
+    Metafile(craft_win32::EnhMetafile),
+}
+
+/// `bytes` under `format`, ready to be set: a registered format's number is looked up and a metafile is made.
+fn prepare<'a>(format: Format<'a>, bytes: &'a [u8]) -> Result<Ready<'a>, String> {
+    Ok(match format {
+        Format::Standard(id) => Ready::Bytes(format, id, bytes),
+        Format::Registered(name) => Ready::Bytes(format, register(name).ok_or_else(|| format!("couldn't register {name}"))?, bytes),
+        Format::EnhMetafile => Ready::Metafile(craft_win32::EnhMetafile::from_bytes(bytes).map_err(|error| format!("{format:?}: {error}"))?),
+    })
+}
+
+/// Sets a prepared format beside what the open clipboard holds.
+fn set(ready: Ready<'_>) -> Result<(), String> {
+    match ready {
+        Ready::Bytes(format, id, bytes) => raw::set_without_clear(id, bytes).map_err(|error| format!("{format:?}: {error}")),
+        Ready::Metafile(metafile) => metafile.set_clipboard().map_err(|error| format!("{:?}: {error}", Format::EnhMetafile)),
+    }
 }
 
 /// Adds `bytes` under the registered format `name` beside what is there; one that can't be added is logged. Whether
 /// it was added.
 fn add(name: &str, bytes: &[u8]) -> bool {
-    set(Format::Registered(name), bytes).inspect_err(|error| log::warn!("clipboard: {error}")).is_ok()
+    prepare(Format::Registered(name), bytes).and_then(set).inspect_err(|error| log::warn!("clipboard: {error}")).is_ok()
 }
 
 pub(super) fn write(_state: &mut State, plan: &Plan<'_>, owner: &[u8]) -> Result<usize, ClipboardError> {
-    // Every format's bytes are made before the clipboard is opened, so it is held open only for the writes, and a
-    // write with nothing to set leaves the clipboard as it was.
+    // Every format's bytes, number and metafile are made before the clipboard is opened, so it is held open only for
+    // the writes, and a write with nothing that can be set leaves the clipboard as it was.
     let formats: Vec<_> = win_formats::plan_formats(plan);
-    super::check_settable(formats.len())?;
+    let mut sets = Vec::new();
+    let mut ready = Vec::new();
+    for (index, format, bytes) in &formats {
+        match prepare(*format, bytes) {
+            Ok(format) => ready.push((*index, format)),
+            Err(error) => {
+                log::warn!("clipboard: {error}");
+                sets.push((*index, Err(error)));
+            }
+        }
+    }
+    if ready.is_empty() {
+        // Nothing was set: the error of the last format tried, or `NoFormat`.
+        return super::first_written(&sets);
+    }
     let _open = open()?;
     raw::empty().map_err(|error| ClipboardError::Other(error.to_string()))?;
     // Until the marker is on the clipboard, `owns` can't tell and the caller compares content.
     UNMARKED.store(true, Ordering::Relaxed);
-    let mut sets = Vec::new();
-    for (index, format, bytes) in &formats {
-        let result = set(*format, bytes);
+    for (index, format) in ready {
+        let result = set(format);
         if let Err(error) = &result {
             log::warn!("clipboard: {error}");
         }
-        sets.push((*index, result));
+        sets.push((index, result));
     }
     let first = super::first_written(&sets)?;
     UNMARKED.store(!add(OWNER_FORMAT, owner), Ordering::Relaxed);
@@ -163,10 +189,11 @@ pub(super) fn encoded(_state: &mut State, mime: &str, limit: u64, _offered: &mut
     read_padded(mime, limit, |padded| read_registered(name, padded))
 }
 
-/// The bytes of the app type `mime` under its registered format ([`app_format`]), at most `limit` of them, as the
-/// block holds them.
+/// The bytes of the app type `mime` under its registered format ([`app_format`]), at most `limit` of them. The block
+/// can be larger than the bytes put in it, so it is read as [`read_padded`] says.
 pub(super) fn app(_state: &mut State, mime: &str, limit: u64, _offered: &mut Option<super::Offered>) -> Result<Option<Vec<u8>>, ClipboardError> {
-    read_registered(app_format(mime), limit)
+    let Some(name) = app_format(mime) else { return Ok(None) };
+    read_padded(mime, limit, |padded| read_registered(name, padded))
 }
 
 /// Reads PNG, then `CF_DIBV5` and `CF_DIB`, with at most `limit` bytes of RGBA pixels.
@@ -373,8 +400,7 @@ pub(super) fn holds_encoded(_state: &mut State, mime: &str) -> Option<bool> {
         EMF => return Some(raw::is_format_avail(cf::CF_ENHMETAFILE)),
         EPS => return Some(EPS_FORMATS.into_iter().any(|name| register(name).is_some_and(raw::is_format_avail))),
         PDF => return Some(PDF_FORMATS.into_iter().any(|name| register(name).is_some_and(raw::is_format_avail))),
-        mime if is_app_type(mime) => app_format(mime),
-        _ => return None,
+        mime => app_format(mime)?,
     };
     let Some(format) = register(name) else { return Some(false) };
     Some(raw::is_format_avail(format))

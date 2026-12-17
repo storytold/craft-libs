@@ -148,21 +148,18 @@ struct Picture<'a> {
 impl<'a> Picture<'a> {
     /// The caller's PNG and its index when it is the bitmap's PNG: when it comes no later than the pixels (pixels
     /// decoded from it have its index). Otherwise a platform with one PNG type makes it from the pixels.
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    #[cfg(any(not(target_os = "macos"), test))]
     fn given_png(&self) -> Option<(usize, &'a [u8])> {
         self.png.filter(|&(index, _)| self.pixels.as_ref().is_none_or(|&(pixels, _)| index <= pixels))
     }
 }
 
-/// The paths that name an existing file or directory, made absolute, in their order. A path that can't be resolved
-/// would leave the clipboard pointing at nothing, so it is not offered. Windows keeps its ordinary `C:\` form, which
-/// `canonicalize` replaces with a `\\?\` one that `CF_HDROP` readers don't take.
+/// The paths that name an existing file or directory, made absolute, in their order. A path to nothing would leave
+/// the clipboard pointing at nothing, so it is not offered. A path is kept as the caller gave it, not resolved, so a
+/// copied symbolic link pastes as the link (X11 resolves the paths it serves itself, as it always has), and Windows
+/// keeps its ordinary `C:\` form, which `canonicalize` replaces with a `\\?\` one that `CF_HDROP` readers don't take.
 fn existing_files(paths: Vec<PathBuf>) -> Vec<PathBuf> {
-    #[cfg(windows)]
-    let resolve = |path: &PathBuf| path.exists().then(|| std::path::absolute(path).ok()).flatten();
-    #[cfg(not(windows))]
-    let resolve = |path: &PathBuf| path.canonicalize().ok();
-    paths.iter().filter_map(resolve).collect()
+    paths.iter().filter(|path| path.exists()).filter_map(|path| std::path::absolute(path).ok()).collect()
 }
 
 /// One part of a write, with the index in the caller's flavours of the first flavour it comes from.
@@ -256,14 +253,6 @@ impl<'a> Plan<'a> {
     }
 }
 
-/// Whether a write has anything to set, decided before the clipboard is emptied: `NoFormat` when none of its parts
-/// has a type on this platform (`settable` counts the types), so a write that can't succeed leaves the user's
-/// clipboard alone.
-#[cfg(any(windows, test))]
-fn check_settable(settable: usize) -> Result<(), ClipboardError> {
-    if settable > 0 { Ok(()) } else { Err(ClipboardError::NoFormat) }
-}
-
 /// The index of the first of the caller's flavours a write put on the clipboard on macOS or Windows: the smallest
 /// index among the `sets` that succeeded. When none did, the last set's error, or `NoFormat` when there was no set
 /// to try.
@@ -298,8 +287,8 @@ pub(super) fn write(
     owner: &[u8],
 ) -> Result<WrittenOffer, ClipboardError> {
     if flavors.is_empty() {
-        offer.state.forget();
         handle.ok_or(ClipboardError::Unavailable)?.clear().map_err(system_error)?;
+        offer.state.forget();
         return Ok(WrittenOffer { index: 0, image_signature: None });
     }
     let plan = Plan::new(flavors, decode);
@@ -340,7 +329,9 @@ pub(super) fn try_wayland_write(
     {
         if flavors.is_empty() {
             if let Some(result) = platform::clear_wayland_data_device(&mut offer.state) {
-                offer.state.forget();
+                if result.is_ok() {
+                    offer.state.forget();
+                }
                 return Some(result.map(|()| WrittenOffer { index: 0, image_signature: None }));
             }
             return None;
@@ -665,17 +656,22 @@ const BLOCK_PADDING: u64 = 4096;
 
 /// The bytes of `mime` from a clipboard block that can be larger than the bytes put in it. `read`
 /// takes up to [`BLOCK_PADDING`] bytes past `limit`, the padding after the markup or the picture
-/// is dropped ([`trim_padding`]), and what is left must fit `limit`. A block too large for the
-/// padded read is `TooLarge` with `limit`, the caller's, as is what is left over `limit`.
+/// is dropped ([`trim_padding`]), and what is left must fit `limit`, but for zero bytes past it, which are the
+/// block's padding (an app type's bytes, which nothing here can trim, fill a block rounded up past `limit`). A block
+/// too large for the padded read is `TooLarge` with `limit`, the caller's, as is what is left over `limit`.
 #[cfg(any(windows, test))]
 fn read_padded(mime: &str, limit: u64, read: impl FnOnce(u64) -> Result<Option<Vec<u8>>, ClipboardError>) -> Result<Option<Vec<u8>>, ClipboardError> {
     let read = match read(limit.saturating_add(BLOCK_PADDING)) {
         Err(ClipboardError::TooLarge { .. }) => return Err(ClipboardError::TooLarge { limit }),
         read => read?,
     };
-    let Some(bytes) = read.map(|bytes| trim_padding(mime, bytes)) else { return Ok(None) };
-    if bytes.len() as u64 > limit {
-        return Err(ClipboardError::TooLarge { limit });
+    let Some(mut bytes) = read.map(|bytes| trim_padding(mime, bytes)) else { return Ok(None) };
+    let within = usize::try_from(limit).unwrap_or(usize::MAX);
+    if bytes.len() > within {
+        if bytes[within..].iter().any(|&byte| byte != 0) {
+            return Err(ClipboardError::TooLarge { limit });
+        }
+        bytes.truncate(within);
     }
     Ok(Some(bytes))
 }

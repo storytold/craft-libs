@@ -1700,7 +1700,8 @@ fn a_given_png_is_fingerprinted_by_its_bytes() {
     assert!(matches!(super::X11Content::written(&plan(Some((1, png))), 0, None), Some(super::X11Content::Image { .. })));
 }
 
-// A copy of text and HTML is told by both, so another app's copy of the same text with other HTML isn't ours.
+// A copy is told by its first part and by its text and HTML, so another app's copy of the same text with other HTML,
+// or of the same SVG with other text, isn't ours.
 #[test]
 fn an_x11_copy_with_html_is_told_by_its_html_too() {
     use super::super::Plan;
@@ -1711,5 +1712,26 @@ fn an_x11_copy_with_html_is_told_by_its_html_too() {
         if text == "UTF8_STRING" && html == HTML));
     assert!(marks[1].accepts(b"<b>x</b>") && !marks[1].accepts(b"<i>x</i>"));
     let flavors = [Flavor::new(HTML, b"<b>x</b>".to_vec()), Flavor::text("x")];
-    assert_eq!(super::X11Content::fingerprints(&Plan::new(&flavors, None), 0, None).unwrap().len(), 1);
+    assert_eq!(super::X11Content::fingerprints(&Plan::new(&flavors, None), 0, None).unwrap().len(), 2, "the HTML first, and the text");
+    let flavors = [Flavor::new(crate::clipboard::types::SVG, b"<svg/>".to_vec()), Flavor::text("old")];
+    let marks = super::X11Content::fingerprints(&Plan::new(&flavors, None), 0, None).unwrap();
+    assert!(matches!(&marks[..], [_, super::X11Content::Bytes { target, .. }] if target == "UTF8_STRING"), "an SVG copy is told by its text too");
+    assert!(marks[1].accepts(b"old") && !marks[1].accepts(b"new"));
+}
+
+// Text that isn't UTF-8 goes out under the UTF-8 names with replacement characters, on Wayland and X11, and the X11
+// fingerprint is of those bytes, so the copy still reads back as ours.
+#[test]
+fn text_that_isnt_utf8_is_offered_as_utf8() {
+    use super::super::Plan;
+    use crate::clipboard::types::{Flavor, TEXT};
+    let flavors = [Flavor::new(TEXT, b"caf\xE9".to_vec())];
+    let plan = Plan::new(&flavors, None);
+    let utf8 = "caf\u{FFFD}".as_bytes();
+    let (_, offer) = super::wayland_offer(&plan, b"owner").unwrap().expect("a Wayland offer");
+    assert!(offer.iter().any(|(name, data)| *name == "text/plain;charset=utf-8" && data == utf8));
+    let (_, offer, _) = super::x11_offer(&plan).unwrap();
+    assert!(offer.iter().any(|(name, data)| *name == "UTF8_STRING" && data == utf8));
+    let marks = super::X11Content::fingerprints(&plan, 0, None).unwrap();
+    assert!(marks[0].accepts(utf8));
 }

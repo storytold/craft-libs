@@ -138,29 +138,46 @@ pub fn clipboard_enhmetafile_bits(buffer: Option<&mut [u8]>) -> Option<u32> {
     Some(unsafe { GetEnhMetaFileBits(handle, size, data) })
 }
 
-/// Puts the enhanced metafile whose EMF file bytes are `bytes` on the clipboard (`CF_ENHMETAFILE`), beside what it
-/// holds. The calling thread must have the clipboard open. The clipboard takes the metafile on success; on failure
-/// it is deleted here.
-pub fn set_clipboard_enhmetafile(bytes: &[u8]) -> Result<(), String> {
-    use windows_sys::Win32::Graphics::Gdi::{DeleteEnhMetaFile, SetEnhMetaFileBits};
-    use windows_sys::Win32::System::DataExchange::SetClipboardData;
-    /// `CF_ENHMETAFILE`.
-    const CF_ENHMETAFILE: u32 = 14;
-    let size = u32::try_from(bytes.len()).map_err(|_| "the metafile is too large".to_owned())?;
-    // SAFETY: `bytes` is valid for `size` bytes, which GDI only reads; the metafile it makes is a new handle.
-    let metafile = unsafe { SetEnhMetaFileBits(size, bytes.as_ptr()) };
-    if metafile.is_null() {
-        return Err("the bytes are not an enhanced metafile".to_owned());
+/// An enhanced metafile made from EMF file bytes, for the clipboard (`CF_ENHMETAFILE`). Dropping it deletes the
+/// metafile; [`set_clipboard`](Self::set_clipboard) hands it to the clipboard instead.
+#[derive(Debug)]
+pub struct EnhMetafile(*mut c_void);
+
+impl EnhMetafile {
+    /// The metafile whose EMF file bytes are `bytes`; an error when GDI doesn't take them as one.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        use windows_sys::Win32::Graphics::Gdi::SetEnhMetaFileBits;
+        let size = u32::try_from(bytes.len()).map_err(|_| "the metafile is too large".to_owned())?;
+        // SAFETY: `bytes` is valid for `size` bytes, which GDI only reads; the metafile it makes is a new handle.
+        let metafile = unsafe { SetEnhMetaFileBits(size, bytes.as_ptr()) };
+        if metafile.is_null() {
+            return Err("the bytes are not an enhanced metafile".to_owned());
+        }
+        Ok(Self(metafile))
     }
-    // SAFETY: `metafile` is a valid enhanced metafile handle. When the call succeeds the clipboard owns it and it
-    // is not touched again; when it fails this code still owns it and deletes it once.
-    unsafe {
-        if SetClipboardData(CF_ENHMETAFILE, metafile).is_null() {
-            DeleteEnhMetaFile(metafile);
+
+    /// Puts the metafile on the clipboard, beside what it holds. The calling thread must have the clipboard open.
+    /// The clipboard takes the metafile on success; on failure it is deleted when `self` drops.
+    pub fn set_clipboard(self) -> Result<(), String> {
+        use windows_sys::Win32::System::DataExchange::SetClipboardData;
+        /// `CF_ENHMETAFILE`.
+        const CF_ENHMETAFILE: u32 = 14;
+        // SAFETY: `self.0` is a valid enhanced metafile handle. On success the clipboard owns it, and `forget` keeps
+        // `Drop` from deleting it.
+        if unsafe { SetClipboardData(CF_ENHMETAFILE, self.0) }.is_null() {
             return Err("the clipboard did not take the metafile".to_owned());
         }
+        std::mem::forget(self);
+        Ok(())
     }
-    Ok(())
+}
+
+impl Drop for EnhMetafile {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Graphics::Gdi::DeleteEnhMetaFile;
+        // SAFETY: `self.0` is a valid metafile handle that this value still owns, deleted once here.
+        unsafe { DeleteEnhMetaFile(self.0) };
+    }
 }
 
 fn subclasses<R>(f: impl FnOnce(&mut HashMap<isize, Callbacks>) -> R) -> R {

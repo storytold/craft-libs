@@ -47,11 +47,10 @@ pub const RGBA8: &str = "image/x-rgba8";
 /// `formats`). The registry is process-wide, so every `SystemClipboard`, the one a deferred read opens included, uses
 /// the same names.
 ///
-/// Any MIME type this crate does not name itself is an app type, registered or not. An unregistered one goes under
-/// its MIME type on every platform, so it still round-trips between processes that agree on it. App types are written
-/// as given, on every desktop platform, beside the copy's other flavours or alone, and are limited by
-/// [`ClipboardLimits::app_bytes`]. A Windows read may return zero bytes past the data, so an app format must tolerate
-/// trailing NULs or carry its own length.
+/// A registered format is an app type: it is written as given, on every desktop platform, beside the copy's other
+/// flavours or alone, and is limited by [`ClipboardLimits::app_bytes`]. A flavour of a MIME type that is neither
+/// registered nor one this crate names is left out of a system clipboard write. A Windows read may return zero bytes
+/// past the data, so an app format must tolerate trailing NULs or carry its own length.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ClipFormat {
     /// The MIME type, such as `application/x-craft-objects-v1`.
@@ -72,18 +71,37 @@ static REGISTERED: std::sync::Mutex<Vec<&'static ClipFormat>> = std::sync::Mutex
 
 impl ClipFormat {
     /// Adds this format to the process-wide registry, so the system clipboard writes and reads it under its native
-    /// names. Registering a format twice does nothing; the first format registered for a MIME type keeps it.
-    pub fn register(&'static self) {
-        if Self::named(self.mime).is_some() {
-            return;
+    /// names, and says whether it is registered. Registering the same format again does nothing and answers `true`.
+    /// A format is refused (logged, `false`) when one of its three names is empty, longer than 255 bytes, holds a
+    /// control character, is a name this crate or a platform uses for its own types, or is the same name, in any
+    /// letter case, as that of another registered format: two formats under one native name would read as each
+    /// other.
+    pub fn register(&'static self) -> bool {
+        if *self == CRAFT_OBJECTS {
+            return true;
+        }
+        let names = |format: &ClipFormat| [format.mime, format.macos, format.windows];
+        if let Some(name) = names(self).into_iter().find(|name| !is_app_name(name)) {
+            log::warn!("clipboard: the format {} can't be registered: {name:?} is not a name an app type can have", self.mime);
+            return false;
         }
         let mut registered = REGISTERED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !registered.iter().any(|format| format.mime.eq_ignore_ascii_case(self.mime)) {
-            registered.push(self);
+        if registered.contains(&self) {
+            return true;
         }
+        let clash = std::iter::once(&CRAFT_OBJECTS)
+            .chain(registered.iter().copied())
+            .find(|format| names(format).iter().zip(names(self)).any(|(held, name)| held.eq_ignore_ascii_case(name)));
+        if let Some(clash) = clash {
+            log::warn!("clipboard: the format {} can't be registered: it shares a name with {}", self.mime, clash.mime);
+            return false;
+        }
+        registered.push(self);
+        true
     }
 
-    /// A flavour of `data` in this format, which is registered first ([`register`](Self::register)).
+    /// A flavour of `data` in this format, which is registered first ([`register`](Self::register)). A format that
+    /// can't be registered gives a flavour the system clipboard leaves out of a write.
     pub fn flavor(&'static self, data: Vec<u8>) -> Flavor {
         self.register();
         Flavor::new(self.mime, data)
@@ -180,20 +198,25 @@ const NOT_APP_TYPES: [&str; 50] = [
 /// The longest app type: a Windows registered clipboard format name has at most 255 characters.
 const MAX_APP_TYPE: usize = 255;
 
-/// Whether `mime` is an app type ([`ClipFormat`]): a name no platform's own formats or this crate's types use, not
-/// empty, at most 255 bytes and without control characters.
-pub(crate) fn is_app_type(mime: &str) -> bool {
-    !mime.is_empty()
-        && mime.len() <= MAX_APP_TYPE
-        && !mime.chars().any(char::is_control)
-        && !NOT_APP_TYPES.iter().any(|name| name.eq_ignore_ascii_case(mime))
+/// Whether `name` can name an app type ([`ClipFormat`]) on some platform: a name no platform's own formats or this
+/// crate's types use, not empty, at most 255 bytes and without control characters.
+fn is_app_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_APP_TYPE
+        && !name.chars().any(char::is_control)
+        && !NOT_APP_TYPES.iter().any(|held| held.eq_ignore_ascii_case(name))
 }
 
-/// The name an app type goes under where the platform's name comes from `name`: the registered format's, else the
-/// MIME type itself.
+/// Whether `mime` is an app type: the MIME type of a registered [`ClipFormat`], in any letter case.
+pub(crate) fn is_app_type(mime: &str) -> bool {
+    ClipFormat::named(mime).is_some()
+}
+
+/// The name the app type `mime` goes under where the platform's name comes from `name`: the registered format's.
+/// `None` for a type that isn't registered.
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32"), any(windows, target_os = "macos", test)))]
-pub(crate) fn app_type_name(mime: &str, name: impl Fn(&ClipFormat) -> &'static str) -> &str {
-    ClipFormat::named(mime).map_or(mime, |format| name(format))
+pub(crate) fn app_type_name(mime: &str, name: impl Fn(&ClipFormat) -> &'static str) -> Option<&'static str> {
+    ClipFormat::named(mime).map(name)
 }
 
 /// One representation of the clipboard's contents: its MIME type and bytes. A copy offers
@@ -341,7 +364,10 @@ impl ClipboardImage {
 /// The most a paste reads, so a broken or hostile clipboard source can't make the app allocate
 /// without end. Over a limit, the read fails with [`ClipboardError::TooLarge`] (or
 /// [`ClipboardError::TooManyFiles`] for a list of copied files) and nothing is pasted (owner question Q-S5S-3).
+/// Outside this crate, start from [`DEFAULT`](Self::DEFAULT) and set the fields to change, so a later limit doesn't
+/// break the code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ClipboardLimits {
     /// Bytes of one image's pixels or encoded data: 1 GiB, a 16K × 16K RGBA bitmap
     /// (PhotoCraft's `MAX_CLIPBOARD_IMAGE_BYTES = 4 * 16384 * 16384`), so no real screenshot is
@@ -373,6 +399,7 @@ impl Default for ClipboardLimits {
 /// Why a clipboard read or write failed. "Nothing in that format" is not an error: reads
 /// answer `Ok(None)` then.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ClipboardError {
     /// No clipboard can be reached at all: a Flatpak on Wayland, where the sandbox hides the
     /// data-control protocol (storytold/photocraft#5031), or a headless session. Paste explains it with

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use super::{Content, Part, Plan, wrap_cf_html};
 use crate::clipboard::dib::{CF_DIB, CF_DIBV5, dibv5, opaque_bmp, png as encode_png};
-use crate::clipboard::types::{ClipFormat, EMF, HTML, MATHML, PDF, RTF, SVG, TEXT, app_type_name, is_app_type};
+use crate::clipboard::types::{ClipFormat, EMF, HTML, MATHML, PDF, RTF, SVG, TEXT, app_type_name};
 
 /// `CF_UNICODETEXT`'s format number.
 pub(super) const CF_UNICODETEXT: u32 = 13;
@@ -26,13 +26,13 @@ pub(super) const PDF_FORMATS: [&str; 2] = ["Portable Document Format", PDF];
 /// reads and writes both).
 pub(super) const MATHML_FORMATS: [&str; 2] = ["MathML", "MathML Presentation"];
 
-/// The registered format an app type goes under: the registered [`ClipFormat`]'s `windows` name, else the MIME type.
-pub(super) fn app_format(mime: &str) -> &str {
+/// The registered format an app type goes under: the registered [`ClipFormat`]'s `windows` name. `None` for a type
+/// that isn't registered.
+pub(super) fn app_format(mime: &str) -> Option<&'static str> {
     app_type_name(mime, |format| format.windows)
 }
 
 /// The app type a registered format name is read as: the MIME type of the registered [`ClipFormat`] of that name.
-/// An unregistered app type's name is its MIME type already.
 pub(super) fn app_mime(name: &str) -> Option<&'static str> {
     ClipFormat::of_windows(name).map(|format| format.mime)
 }
@@ -92,8 +92,7 @@ pub(super) fn formats<'a>(part: &'a Part<'_>) -> Vec<(usize, Format<'a>, Cow<'a,
             SVG => vec![(index, Format::Registered(SVG_FORMAT), Cow::Borrowed(*data))],
             PDF => PDF_FORMATS.into_iter().map(|name| (index, Format::Registered(name), Cow::Borrowed(*data))).collect(),
             EMF => vec![(index, Format::EnhMetafile, Cow::Borrowed(*data))],
-            mime if is_app_type(mime) => vec![(index, Format::Registered(app_format(mime)), Cow::Borrowed(*data))],
-            _ => Vec::new(),
+            mime => app_format(mime).map(|name| (index, Format::Registered(name), Cow::Borrowed(*data))).into_iter().collect(),
         },
         Content::Picture(picture) => {
             let png = match picture.given_png() {
