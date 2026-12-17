@@ -480,6 +480,11 @@ impl<'a> Canvas<'a> {
         self
     }
 
+    /// Whether the app said it moved the view itself this pass ([`jumped`](Self::jumped)).
+    fn app_jumped(&self) -> bool {
+        matches!(self.ease, Some(Steer::Stop))
+    }
+
     /// Leaves the view commands to the instance around the canvas that owns its view (a full-window dialog's): the
     /// canvas is no instance of them, so the chords reach that instance while the canvas has the focus.
     #[must_use]
@@ -652,6 +657,9 @@ impl<'a> Canvas<'a> {
             motion.wheel_zoom.stop_if(true);
             motion.wheel = WheelNavigation::default();
         }
+        // The app's own move of the view ([`jumped`](Self::jumped)) ends the zoom still owed before this pass's wheel
+        // reads it or pays any of it, as a pan of the canvas's own does.
+        motion.wheel_zoom.stop_if(self.app_jumped());
         if let Some(wheel) = wheel.as_ref().filter(|wheel| !freeze_wheel && !wheel.claimed) {
             let read = self.read_wheel(cx, &mut motion, &mut view, wheel, now);
             line_pan = read.line_pan;
@@ -863,19 +871,25 @@ impl<'a> Canvas<'a> {
         motion.wheel.note_pass(wheel, now);
         if let Some(action) = motion.wheel.read_for_view(wheel, line, os, &self.navigation, view) {
             let current = craft_behavior::canvas::zoom::device(view, pixels_per_point);
+            let scheme = cx.env.get::<ZoomScheme>();
+            // The factors from the view's zoom to the scheme's limits, so the zoom owed never passes one. A zoom that is
+            // not finite and positive, or so far from a limit that a factor's log is not finite, has none: its notch
+            // applies at once and clamps.
+            let limits = (current.is_finite() && current > 0.0)
+                .then(|| scheme.min(document.size()) / current..=scheme.max_device() / current)
+                .filter(|limits| limits.start().ln().is_finite() && limits.end().ln().is_finite());
             match action {
                 // The eased wheel hands a line's pan to the wheel service, which pays it out over the passes after.
                 WheelAction::Pan(delta) if self.navigation.eased_wheel && wheel.unit == WheelUnit::Line => read.line_pan = delta,
                 // The eased wheel zoom owes a notch's zoom, which `settle` pays over this pass and the ones after.
                 WheelAction::Zoom(factor)
-                    if self.navigation.eased_wheel_zoom && current.is_finite() && current > 0.0 && eases_zoom(wheel, motion.wheel.fine_gesture()) =>
+                    if self.navigation.eased_wheel_zoom && limits.is_some() && eases_zoom(wheel, motion.wheel.fine_gesture()) =>
                 {
                     let at = wheel.at.unwrap_or_else(|| view.rect.center());
                     let frame_dt = f64::from(cx.core.ctx.input(|input| input.stable_dt));
-                    let scheme = cx.env.get::<ZoomScheme>();
-                    // The factors from the view's zoom to the scheme's limits, so the zoom owed never passes one.
-                    let limits = scheme.min(document.size()) / current..=scheme.max_device() / current;
-                    motion.wheel_zoom.feed(factor, at, now, frame_dt, limits);
+                    if let Some(limits) = limits {
+                        motion.wheel_zoom.feed(factor, at, now, frame_dt, limits);
+                    }
                     read.zoomed = true;
                 }
                 // A pan moves by whole device pixels and keeps the part of a pixel for the next one.

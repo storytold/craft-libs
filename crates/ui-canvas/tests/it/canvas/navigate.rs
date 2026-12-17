@@ -1095,6 +1095,51 @@ fn a_shift_wheel_page_right_after_an_eased_alt_notch_moves_the_view_and_ends_the
 }
 
 #[trial]
+fn an_app_s_own_pan_during_an_eased_alt_notch_ends_the_ease_before_it_pays() {
+    let mut options = NavigationOptions::default();
+    options.eased_wheel_zoom = true;
+    let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)));
+    let pan = Rc::new(Cell::new(None::<f64>));
+    let (shown, panned) = (Rc::clone(&view), Rc::clone(&pan));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut given = shown.get();
+        given.rect = ui.available_rect_before_wrap();
+        let mut canvas = Canvas::new("Document").document(Size::new(4000.0, 4000.0)).navigation(options);
+        // The app pans the view itself and says so.
+        if let Some(dx) = panned.take() {
+            given.center.x += dx;
+            canvas = canvas.jumped();
+        }
+        let canvas = canvas.view(given).show(ui, |_, _| {});
+        shown.set(canvas.output.view.unwrap_or(given));
+    });
+    fixture.os(Platform::Windows);
+    fixture.ctx().options_mut(|options| options.input_options.zoom_modifier = Modifiers::NONE);
+    fixture.settle();
+    wheel_line(&mut fixture, &view, 1.0, Modifiers::ALT);
+    let easing = view.get();
+    assert!(easing.zoom > 1.0 && easing.zoom < WheelNavigation::NOTCH, "the notch is still easing: {}", easing.zoom);
+
+    pan.set(Some(100.0));
+    fixture.frame(vec![]);
+    let moved = view.get();
+    assert!((moved.center.x - easing.center.x - 100.0).abs() < 1e-3, "the app's pan moves the view: {easing:?} -> {moved:?}");
+    assert!((moved.zoom / easing.zoom - 1.0).abs() < 1e-12, "the app's pan pass pays no more zoom: {} -> {}", easing.zoom, moved.zoom);
+    fixture.idle(5);
+    assert!((view.get().zoom / easing.zoom - 1.0).abs() < 1e-12, "the app's pan leaves no zoom owed: {}", view.get().zoom);
+
+    // A fine line in the pass of the app's pan zooms by its own factor alone: the notch still owed is gone first.
+    wheel_line(&mut fixture, &view, 1.0, Modifiers::ALT);
+    let easing = view.get().zoom;
+    pan.set(Some(100.0));
+    fixture.frame(vec![line_event(0.5, Modifiers::ALT)]);
+    let fine = view.get().zoom;
+    assert!((fine / easing - WheelNavigation::NOTCH.sqrt()).abs() < 1e-3, "the fine line zooms by half a notch alone: {easing} -> {fine}");
+    fixture.idle(5);
+    assert!((view.get().zoom / fine - 1.0).abs() < 1e-12, "nothing is owed after the fine line: {}", view.get().zoom);
+}
+
+#[trial]
 fn a_wheel_line_right_after_an_eased_alt_wheel_notch_still_pans() {
     let mut options = NavigationOptions::default();
     options.eased_wheel = true;
@@ -1186,7 +1231,8 @@ fn a_wheel_notch_from_an_invalid_zoom_applies_immediately() {
     let smallest = scheme.min(Size::new(4000.0, 4000.0)) / ppp;
     let start = view.get();
     fixture.frame(vec![pointer::moved(start.rect.center())]);
-    for (invalid, expected) in [(0.0, smallest), (f64::INFINITY, scheme.hundred / ppp)] {
+    // A zoom so small that the factors to the scheme's limits overflow applies at once too.
+    for (invalid, expected) in [(0.0, smallest), (f64::INFINITY, scheme.hundred / ppp), (1e-312, smallest)] {
         let mut given = start;
         given.zoom = invalid;
         view.set(given);
