@@ -6,14 +6,12 @@ use super::page::PreferencesLayout;
 use crate::buttons::Button;
 use crate::choice::{Checkbox, Segmented, Swatch, SwatchFace};
 use crate::contract::{Bind, Entry, FieldLayout, LabelKind, Props, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec, clicked};
-use crate::display::{Shade, Text};
 use crate::form::{Field, Help};
 use crate::layout_components::{Row, Stack};
 use crate::pickers::Select;
 use crate::primitives::ContentPainterCx;
 use crate::runtime::env::{Label, LengthUnits, UnitKind, Units};
 use crate::runtime::requests::ColorRequest;
-use crate::style::TypeRole;
 use crate::text::{HexField, NumberField, TextField};
 use craft_behavior::NumberCodec;
 use craft_theme::{Rgba, Srgba};
@@ -234,13 +232,6 @@ fn as_segments(options: &[Entry<String>], unit: Option<UnitKind>, pills: Option<
     }
 }
 
-/// The help line under a row: a caption in the muted shade.
-fn help_line(ui: &mut Ui, help: &Option<Label>) {
-    if let Some(help) = help {
-        Text::new(help.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-    }
-}
-
 /// The field a row's control stands in: named by the row, with its help line.
 fn field_of(row: &ShownRow) -> Field<'static> {
     let field = Field::new(row.label.clone()).id_salt(row.key.as_str()).enabled(row.enabled);
@@ -372,7 +363,7 @@ fn draw_row<H: PreferencesModel + ?Sized>(
                 None => options,
             };
             let segments = as_segments(options, *unit, row.pills, cards);
-            control(ui, row, cards, |ui| {
+            control(ui, row, |ui| {
                 next = if segments {
                     hinted(keyed(Segmented::new(label.clone(), Bind::given(value.clone()), options), control_key), row).show(ui).value().cloned()
                 } else if colors.is_empty() {
@@ -393,7 +384,7 @@ fn draw_row<H: PreferencesModel + ?Sized>(
         }
         Kind::Int { value, range, unit, unit_text } => {
             let mut next = None;
-            control(ui, row, cards, |ui| {
+            control(ui, row, |ui| {
                 let shown =
                     number(units, label, *value as f64, *unit, unit_text.as_ref(), 0).range(*range.start() as f64..=*range.end() as f64).step(1.0);
                 next = hinted(keyed(shown, control_key), row).show(ui).edit.events.landed().cloned().flatten();
@@ -403,7 +394,7 @@ fn draw_row<H: PreferencesModel + ?Sized>(
         Kind::Float { value, range, decimals, step, unit, unit_text, unit_choice } => {
             let mut next = None;
             let mut next_unit = None;
-            control(ui, row, cards, |ui| {
+            control(ui, row, |ui| {
                 let (unit, unit_text) = if unit_choice.is_some() { (None, None) } else { (*unit, unit_text.as_ref()) };
                 let shown = || {
                     number(units, label, *value, unit, unit_text, usize::from(*decimals))
@@ -436,7 +427,7 @@ fn draw_row<H: PreferencesModel + ?Sized>(
         }
         Kind::Text { value, placeholder } => {
             let mut next = None;
-            control(ui, row, cards, |ui| {
+            control(ui, row, |ui| {
                 let mut field = TextField::new(label.clone(), Bind::given(value.clone()));
                 if let Some(placeholder) = placeholder {
                     field = field.placeholder(placeholder.clone());
@@ -455,13 +446,9 @@ fn draw_row<H: PreferencesModel + ?Sized>(
                 let hex_key = control_key.map(|control| crate::runtime::access::part_key(control, "hex"));
                 next = hinted(keyed(hex, hex_key.as_deref()), row).show(ui).events.landed().cloned();
             };
-            // A card's line holds the swatch and the hex field after the label; a field holds them in a row.
-            control(ui, row, cards, |ui| {
-                if cards {
-                    pair(ui);
-                } else {
-                    Row::new().show(ui, |ui, _| pair(ui));
-                }
+            // The field holds the swatch and the hex field in a row, on a card as on a page.
+            control(ui, row, |ui| {
+                Row::new().show(ui, |ui, _| pair(ui));
             });
             record(next.map(PrefValue::Color));
             if ask.is_some() {
@@ -504,31 +491,14 @@ fn keyed<T: crate::contract::Props>(component: T, key: Option<&str>) -> T {
     }
 }
 
-/// Shows a row's control, drawn by `body`: on one line after the row's label on a card (`cards`), else in the row's field.
-fn control(ui: &mut Ui, row: &ShownRow, cards: bool, body: impl FnOnce(&mut Ui)) {
-    if cards {
-        inline(ui, row, body);
-        return;
-    }
+/// Shows a row's control, drawn by `body`, in the row's field. On a card too: the card's `FieldGroup` gives every
+/// field's label one column, so the controls line up instead of each starting where its own label ends.
+fn control(ui: &mut Ui, row: &ShownRow, body: impl FnOnce(&mut Ui)) {
     let mut body = Some(body);
     field_of(row).show(ui, |ui, _| {
         if let Some(body) = body.take() {
             body(ui);
         }
-    });
-}
-
-/// One row on a line, as a card draws it: the label, then the control, then the help under both.
-fn inline(ui: &mut Ui, row: &ShownRow, control: impl FnOnce(&mut Ui)) {
-    let mut control = Some(control);
-    Stack::new().id_salt(row.key.as_str()).enabled(row.enabled).show(ui, |ui, _| {
-        Row::new().show(ui, |ui, _| {
-            Text::new(row.label.clone()).role(TypeRole::Body).show(ui);
-            if let Some(control) = control.take() {
-                control(ui);
-            }
-        });
-        help_line(ui, &row.help);
     });
 }
 
