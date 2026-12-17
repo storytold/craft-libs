@@ -21,7 +21,7 @@ pub use production::{
 };
 
 /// Native format identity and supported version, defined by the shared wire-format crate.
-pub use craft_stencilcraft_format::{FORMAT_NAME, FORMAT_VERSION};
+pub use craft_stencilcraft_format::{FORMAT_NAME, FORMAT_VERSION, NEWEST_FORMAT_VERSION};
 
 #[derive(Debug, thiserror::Error)]
 pub enum DocError {
@@ -31,7 +31,7 @@ pub enum DocError {
     #[error("{path}: not a stencilcraft file")]
     NotAStencilcraftFile { path: String },
 
-    #[error("{path}: format version {found}, this build reads {expected}")]
+    #[error("{path}: format version {found}, this build reads versions {FORMAT_VERSION} to {expected}")]
     FormatVersion { path: String, found: u64, expected: u64 },
 
     #[error("{path}: {source}")]
@@ -703,15 +703,35 @@ impl Document {
         Ok(())
     }
 
+    /// The lowest format version that can hold this document without a reader of an older
+    /// version losing part of it: [`FORMAT_VERSION`] unless the document uses something the
+    /// base version does not know, then [`NEWEST_FORMAT_VERSION`]. Such a reader refuses the
+    /// newer file by its version instead of ignoring what it does not understand and saving
+    /// the shorter document over it. The newer content is:
+    ///
+    /// - a turned image (`rotation_deg` other than 0);
+    /// - an operation with a strategy override, Fill settings or Raster settings;
+    /// - an image as a member of an operation (a base-version reader drops it as dangling).
+    pub fn required_format_version(&self) -> u64 {
+        let turned_image = self.images.iter().any(|image| image.rotation_deg != 0.0);
+        let image_ids: std::collections::BTreeSet<u64> = self.images.iter().map(|image| image.id).collect();
+        let strategy = self.operations.iter().any(|op| op.settings.strategy.is_some() || op.settings.fill.is_some() || op.settings.raster.is_some());
+        let image_member = self.operations.iter().any(|op| op.members.iter().any(|id| image_ids.contains(id)));
+        if turned_image || strategy || image_member { NEWEST_FORMAT_VERSION } else { FORMAT_VERSION }
+    }
+
     /// Serialises with the format header. The header wraps the document so a reader
     /// knows what it is before reading the rest. Canvas fields are written only when
-    /// set, so a plain document saves exactly as it did before they existed.
+    /// set, so a plain document saves exactly as it did before they existed, and the
+    /// header names the lowest version that holds the document
+    /// ([`Document::required_format_version`]).
     pub fn save_json(&self) -> Result<String, DocError> {
         // Stale members are repaired, not rejected: validate and serialise a pruned
         // clone so `save_json` can stay `&self`.
         let mut clean = self.clone();
         clean.prune_members();
         clean.validate()?;
+        let version = clean.required_format_version();
         let groups = clean.pruned_groups();
         let fields = NativeFileFields {
             board: clean.board,
@@ -730,7 +750,7 @@ impl Document {
             meta: clean.meta,
         };
         craft_stencilcraft_format::File::<NativeFileFields>::new(fields)
-            .to_json_pretty()
+            .to_json_pretty_at(version)
             .map_err(|e| DocError::Structure { path: "output".to_string(), message: e.to_string() })
     }
 
@@ -942,7 +962,7 @@ mod tests {
     #[test]
     fn future_version_is_rejected_calmly() {
         let json = r#"{"stencilcraft": {"name": "stencilcraft", "version": 99}}"#;
-        assert!(matches!(Document::load_json(json), Err(DocError::FormatVersion { found: 99, expected: FORMAT_VERSION, .. })));
+        assert!(matches!(Document::load_json(json), Err(DocError::FormatVersion { found: 99, expected: NEWEST_FORMAT_VERSION, .. })));
     }
 
     #[test]
@@ -1166,7 +1186,7 @@ mod tests {
     #[test]
     fn obsolete_version_is_rejected_calmly() {
         let json = r#"{"stencilcraft":{"name":"stencilcraft","version":1}}"#;
-        assert!(matches!(Document::load_json(json), Err(DocError::FormatVersion { found: 1, expected: FORMAT_VERSION, .. })));
+        assert!(matches!(Document::load_json(json), Err(DocError::FormatVersion { found: 1, expected: NEWEST_FORMAT_VERSION, .. })));
     }
 
     #[test]

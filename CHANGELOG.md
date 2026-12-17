@@ -4,6 +4,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-stencilcraft-format, craft-stencilcraft-document: the newest format version is written only when the content needs it
+
+- New `NEWEST_FORMAT_VERSION` (3). The readers (`File::read`, `read_from`, `read_typed`, `read_typed_from`) now
+  accept `FORMAT_VERSION` (2) up to `NEWEST_FORMAT_VERSION`; anything else is still refused with `Error::Version`,
+  whose `supported` is now the newest version and whose message names the range. `File::to_json_pretty` still
+  writes version 2, and the new `File::to_json_pretty_at(version)` writes any version in the range.
+- `Document::required_format_version` names the lowest version that holds a document, and `Document::save_json`
+  writes it. A document that uses only what version 2 has saves exactly as before, byte for byte. One that holds a
+  turned image, a strategy override, Fill or Raster settings, or an image as a member of an operation saves as
+  version 3, so a build that reads only version 2 refuses the file by its header instead of ignoring those fields
+  and saving the shorter document over it. Saving a document whose newer content was removed goes back to version 2.
+- Observable: `DocError::FormatVersion`'s `expected` is now the newest version (3) and its message reads "this build
+  reads versions 2 to 3". Builds that still pin an older craft-libs refuse a version 3 file with their own message.
+
 ### craft-win32: displays and their colour profiles
 
 - `display::displays()` lists the displays attached to the desktop, the primary one first, with their device name,
