@@ -114,6 +114,10 @@ fn gaps_close_to_curves_and_between_paths() {
     // Paths far from the origin: one gap between two loose ends, listed once.
     let s = [line((1e20, 0.0), (1e20, 100.0), 0), line((1e20, 102.0), (1e20, 200.0), 1)];
     assert_eq!(find_gaps(&s, 3.0).len(), 1, "{:?}", find_gaps(&s, 3.0));
+    // 3,200 vertical lines at x = 1e20, 2 pt apart end to end: each keeps its own cells, so every
+    // gap is found within the work budget.
+    let s: Vec<Shape> = (0..3200u32).map(|i| line((1e20, 100.0 * f64::from(i)), (1e20, 100.0 * f64::from(i) + 98.0), u64::from(i))).collect();
+    assert_eq!(try_find_gaps(&s, 3.0).map(|g| g.len()), Ok(3199));
 }
 
 #[test]
@@ -757,6 +761,10 @@ fn a_looping_curve_closes_a_gap_from_its_second_pass() {
 /// are.
 #[test]
 fn gap_end_matching_costs_one_unit_per_place_on_a_shared_path() {
+    // Places here are lengths along their path, and the way between two is their difference.
+    let joined = |from: &[(usize, f64)], to: &[(usize, f64)], reach: f64, left: &mut usize| {
+        joined(from, to, reach, f64::total_cmp, |_, a: f64, b: f64, _: &mut usize| Ok((a - b).abs()), left)
+    };
     // 20,000 places at each end, each on a path of its own: no work and no match.
     let from: Vec<(usize, f64)> = (0..20_000).map(|j| (j, 0.0)).collect();
     let to: Vec<(usize, f64)> = (20_000..40_000).map(|j| (j, 0.0)).collect();
@@ -777,9 +785,58 @@ fn gap_end_matching_costs_one_unit_per_place_on_a_shared_path() {
     }
 }
 
+/// An open path that starts 1e16 pt away, where a float steps by 2, and then runs from one end of
+/// a gap to the other the long way round (2.02 pt for a 0.02 pt gap). Lengths summed from the
+/// start would put both ends at the same place; the way between them is measured from the
+/// lengths of the segments between, so the path leaves the gap between the closed tips open, and
+/// a hook at its own end still has a gap.
+#[test]
+fn gap_search_measures_ways_far_along_a_path_from_the_segments_between() {
+    let triangle = |tip, base, key| {
+        let points = [Point::new(tip, 0.0), Point::new(base, -10.0), Point::new(base, 10.0)];
+        Shape::new(PathData::single(SubPath::polyline(&points, true)), FillRule::NonZero, key)
+    };
+    let points = [(0.0, 1e16), (0.0, 0.0), (0.0, 1.0), (0.02, 1.0), (0.02, 0.0)].map(|(x, y)| Point::new(x, y));
+    let hook = Shape::new(PathData::single(SubPath::polyline(&points, false)), FillRule::NonZero, 2);
+    let near = |a: Point, b: Point| a.distance(b) < 1e-6;
+    let (a, b) = (Point::ZERO, Point::new(0.02, 0.0));
+    let s = [triangle(0.0, -10.0, 0), triangle(0.02, 10.0, 1), hook.clone()];
+    let gaps = find_gaps(&s, 0.05);
+    assert!(gaps.iter().any(|[x, y]| (near(*x, a) && near(*y, b)) || (near(*x, b) && near(*y, a))), "the tips' gap: {gaps:?}");
+    let gaps = find_gaps(&[hook], 0.05);
+    assert!(matches!(gaps.as_slice(), [[x, y]] if near(*x, b) && y.distance(a) < 0.01), "the hook's gap: {gaps:?}");
+}
+
+/// An open line passes the end of a long edge of a triangle without crossing it, where the edge's
+/// extension would cross. The way from the line's loose end to the nearest point of the triangle
+/// does not run through that place, so the gap stays.
+#[test]
+fn gap_search_ignores_crossings_past_the_end_of_a_segment() {
+    let points = [(-1.27, -0.73), (0.0, 0.2), (0.0, 1e9)].map(|(x, y)| Point::new(x, y));
+    let triangle = Shape::new(PathData::single(SubPath::polyline(&points, true)), FillRule::NonZero, 0);
+    let s = [triangle, line((2.0, 2.0), (-1.0, -1.0), 1)];
+    let a = Point::new(-1.0, -1.0);
+    let gaps = find_gaps(&s, 0.45);
+    assert!(matches!(gaps.as_slice(), [[x, y]] if x.distance(a) < 1e-6 && y.distance(a) <= 0.45), "{gaps:?}");
+}
+
+/// A straight open path of 6,000 segments, shorter than the gap: every segment lies within reach
+/// of each end, and measuring the way to each one costs a unit, not one for each segment
+/// between. The gap between two lines elsewhere is still found.
+#[test]
+fn gap_search_measures_each_way_along_a_dense_path_for_one_unit() {
+    let points: Vec<Point> = (0..=6_000u32).map(|i| Point::new(0.04 * f64::from(i) / 6_000.0, 0.0)).collect();
+    let dense = Shape::new(PathData::single(SubPath::polyline(&points, false)), FillRule::NonZero, 0);
+    let s = [dense, line((100.0, 0.0), (101.0, 0.0), 1), line((101.03, 0.0), (102.0, 0.0), 2)];
+    let gaps = try_find_gaps(&s, 0.05).expect("within the work budgets");
+    let near = |a: Point, b: Point| a.distance(b) < 1e-6;
+    let (a, b) = (Point::new(101.0, 0.0), Point::new(101.03, 0.0));
+    assert!(gaps.iter().any(|[x, y]| (near(*x, a) && near(*y, b)) || (near(*x, b) && near(*y, a))), "{gaps:?}");
+}
+
 /// Open curves through one end of a closed-contour gap. Each costs the closed-contour search the
 /// same work, a few halvings where it turns, so 20,000 of them fit its budget. Their ends lie on
-/// each other, and the loose-end search reads every curve for each end; with 2,000 curves it
+/// each other, and the loose-end search reads every curve for each end; with 3,000 curves it
 /// reports its work limit instead of reading them all.
 #[test]
 fn gap_search_work_grows_by_the_same_amount_for_each_curve_through_a_gap_end() {
@@ -817,14 +874,115 @@ fn gap_search_work_grows_by_the_same_amount_for_each_curve_through_a_gap_end() {
     let (found, [closed_200, loose]) = gap_search_work(&with(200), 0.05);
     assert_eq!(found, Ok(gaps.clone()), "200 curves leave the gap open");
     assert!(loose >= 2 * 200 * 200, "each of the 400 ends reads every curve: {loose}");
-    let shapes = with(2_000);
-    let (found, [closed_2000, _]) = gap_search_work(&shapes, 0.05);
+    let shapes = with(3_000);
+    let (found, [closed_3000, _]) = gap_search_work(&shapes, 0.05);
     // Each curve adds its own work at `a`, and the far end of the gap a unit for listing it.
-    assert_eq!(closed_2000 - closed_200, 1_800 * (units + 1), "the same work for each curve");
+    assert_eq!(closed_3000 - closed_200, 2_800 * (units + 1), "the same work for each curve");
     assert!(closed_200 + 19_800 * (units + 1) < 1 << 20, "20,000 curves fit the closed-contour budget");
     assert_eq!(found, Err(TooManyPieces), "the loose-end search reports its limit");
     assert_eq!(try_find_gaps(&shapes, 0.05), Err(TooManyPieces));
     assert_eq!(find_gaps(&shapes, 0.05), gaps, "the closed-contour gap alone");
+}
+
+/// 2,048 open diamonds 2 pt apart, each drawn with a 0.5 pt gap at its top. With cells as wide as
+/// the 1 pt gap, each side of a diamond crosses about 31 cells, and the gap search's grid lists the
+/// sides in those cells. Allowed fewer listings than that takes, the grid lists the sides in wider
+/// cells: the diamonds stay in cells of their own, and every gap is found within the loose-end
+/// search's work budget. Short lines elsewhere stay in the finest cells: looking up the segments
+/// near one of them costs the same with the diamonds as without.
+#[test]
+fn gap_search_grid_lists_long_segments_in_wider_cells_when_the_art_needs_too_many_listings() {
+    use kurbo::Vec2;
+    let (r, step) = (31.0, 64.0);
+    let mut shapes = vec![];
+    let mut tops = vec![];
+    for i in 0..64 {
+        for j in 0..32 {
+            let c = Point::new(r + step * f64::from(i), r + step * f64::from(j));
+            let (top, left) = (c - Vec2::new(0.0, r), c - Vec2::new(r, 0.0));
+            let end = top + (left - top).normalize() * 0.5;
+            let points = [top, c + Vec2::new(r, 0.0), c + Vec2::new(0.0, r), left, end];
+            shapes.push(Shape::new(PathData::single(SubPath::polyline(&points, false)), FillRule::NonZero, shapes.len() as u64));
+            tops.push((top, end));
+        }
+    }
+    let (found, [_, levels, _, _]) = gap_grid(&shapes, 1.0, 1 << 20, Point::ZERO);
+    assert_eq!(levels, 1, "the sides fit the full grid in the finest cells");
+    assert_eq!(found.map(|g| g.len()), Ok(tops.len()));
+    let most = 200_000;
+    let (found, [listings, levels, loose, _]) = gap_grid(&shapes, 1.0, most, Point::ZERO);
+    assert!(listings <= most, "{listings} listings, at most {most}");
+    assert!(levels > 1, "the sides are listed in wider cells");
+    let gaps = found.expect("within the work budgets");
+    assert_eq!(gaps.len(), tops.len(), "one gap for each diamond: {loose} units of loose-end work");
+    let close = |x: Point, y: Point| x.distance(y) < 1e-9;
+    for (top, end) in tops {
+        assert!(gaps.iter().any(|[a, b]| (close(*a, top) && close(*b, end)) || (close(*a, end) && close(*b, top))), "{top:?}");
+    }
+    // Short lines 0.25 pt apart, and two that keep the art's bounds the same without the diamonds.
+    let mut lines = vec![line((0.0, 0.0), (0.1, 0.0), 0), line((4094.0, 2200.0), (4094.1, 2200.0), 0)];
+    for i in 0..30 {
+        for j in 0..30 {
+            let (x, y) = (100.0 + 0.25 * f64::from(i), 2100.0 + 0.25 * f64::from(j));
+            lines.push(line((x, y), (x + 0.1, y), 0));
+        }
+    }
+    let p = Point::new(103.7, 2103.7);
+    let (_, [_, levels, _, alone]) = gap_grid(&lines, 1.0, most, p);
+    assert_eq!(levels, 1, "short lines alone take the finest cells");
+    shapes.extend(lines);
+    let (_, [listings, levels, _, read]) = gap_grid(&shapes, 1.0, most, p);
+    assert!(listings <= most && levels > 1, "{listings} listings in {levels} levels");
+    assert_eq!(read, alone, "the lines near `p` are read as without the diamonds");
+}
+
+/// 50 coincident open lines more than 1,024 gap lengths long are listed in wider cells. Looking up
+/// the segments near an end that lies on the border of two of those cells costs one unit for each
+/// line, not one for each cell that lists it.
+#[test]
+fn gap_search_grid_charges_each_segment_of_wider_cells_once() {
+    let lines: Vec<Shape> = (0..50).map(|i| line((0.0, 0.0), (1504.0, 0.0), i)).collect();
+    let (_, [listings, levels, _, read]) = gap_grid(&lines, 1.0, 1 << 20, Point::new(1504.0, 0.0));
+    assert!(levels > 1, "{listings} listings in {levels} levels");
+    assert_eq!(read, 50);
+}
+
+/// 200 coincident open diagonals 128 gap lengths long are listed in the finest cells, each under
+/// the cells of its pieces. Looking up the segments near their start, where four of those cells
+/// list every diagonal, costs one unit for each diagonal.
+#[test]
+fn gap_search_grid_charges_each_segment_of_the_finest_cells_once() {
+    let lines: Vec<Shape> = (0..200).map(|i| line((0.0, 0.0), (128.0, 128.0), i)).collect();
+    let (_, [listings, levels, _, read]) = gap_grid(&lines, 1.0, 1 << 20, Point::ZERO);
+    assert_eq!(levels, 1, "{listings} listings in {levels} levels");
+    assert_eq!(read, 200);
+}
+
+/// 100 open diagonals from just under (1, 1) to (2, 2) measure one cell wide and high after
+/// rounding, yet each one's bounds cross three cells on each axis. The grid still holds at most
+/// four listings for each segment.
+#[test]
+fn gap_search_grid_keeps_the_listing_cap_when_rounding_widens_a_segment() {
+    let a = 1.0 - f64::EPSILON / 2.0;
+    let mut shapes: Vec<Shape> = (0..100).map(|i| line((a, a), (2.0, 2.0), i)).collect();
+    shapes.push(line((0.0, 0.0), (0.1, 0.0), 100));
+    let (_, [listings, levels, _, _]) = gap_grid(&shapes, 1.0, 0, Point::ZERO);
+    assert!(listings <= 4 * shapes.len(), "{listings} listings in {levels} levels for {} segments", shapes.len());
+}
+
+/// A straight vertical cubic at x = 2e16, where a float steps by 4, split into pieces 3 pt long:
+/// rounding moves some pieces off x = 2e16. The grid still lists the cubic in the cells within
+/// 0.1 pt of a point on it.
+#[test]
+fn gap_search_grid_lists_a_far_out_curve_where_its_pieces_round_away() {
+    use craft_geom::Anchor;
+    let x = 2e16;
+    let [p0, p1, p2, p3] = [0.0, 52.0, 104.0, 156.0].map(|y| Point::new(x, y));
+    let cubic = SubPath::new(vec![Anchor::with_handles(p0, p0, p1), Anchor::with_handles(p3, p2, p3)], false);
+    let shapes = [Shape::new(PathData::single(cubic), FillRule::NonZero, 0)];
+    for y in [0.5, 60.5, 124.5, 155.5] {
+        assert_eq!(gap_grid_near(&shapes, 3.0, Point::new(x, y), 0.1), vec![(0, 0)], "at y = {y}");
+    }
 }
 
 #[test]

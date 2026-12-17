@@ -3,7 +3,7 @@
 
 use craft_behavior::{Cursor, DisplayOrder, DropOperation, EditEvent, IconId, Mixed, PaintedCursor};
 use craft_keymap::Mods;
-use craft_ui::contract::{DropAt, ListDrag, ReorderMove};
+use craft_ui::contract::{DragEnd, DropAt, ListDrag, ReorderMove};
 use std::sync::Arc;
 
 use super::LayersPanelCommands;
@@ -304,12 +304,15 @@ pub(super) fn own_mask<K>(list: egui::Id, drag: &LayersDrag<K>) -> Option<(&K, L
 /// `MaskReleased`.
 pub(super) fn mask_release_event<K: Clone>(
     list: egui::Id,
-    released: Option<(Option<DropOperation>, egui::Pos2, LayersDrag<K>)>,
+    released: Option<DragEnd<LayersDrag<K>>>,
     rows: &[(K, egui::Rect)],
 ) -> Option<LayersEvent<K>> {
-    let (None, at, drag) = released? else { return None };
-    let (layer, part) = own_mask(list, &drag)?;
-    let (over, _) = rows.iter().find(|(_, rect)| rect.contains(at))?;
+    let end = released?;
+    if end.op.is_some() {
+        return None;
+    }
+    let (layer, part) = own_mask(list, &end.payload)?;
+    let (over, _) = rows.iter().find(|(_, rect)| rect.contains(end.at))?;
     Some(LayersEvent::mask_released(layer.clone(), part, over.clone()))
 }
 

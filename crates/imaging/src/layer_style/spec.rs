@@ -59,6 +59,19 @@ pub enum FieldKind {
     /// An angle dial and field, −180..=180°. With the effect's `useGlobalLight` on, it edits the
     /// shared light angle.
     Angle,
+    /// An angle dial beside a degree field that takes `min..=max`, for an angle the reference
+    /// application lets a user type past half a turn (Pattern Overlay: −360..=360). The dial keeps
+    /// one turn, −180..=180; a value committed as a full turn either way, ±360°, is stored as 0,
+    /// the same direction. A range with a bound that is not finite, or `min` above `max`, gives
+    /// −180..=180. With the effect's `useGlobalLight` on, it edits the shared light angle. Built
+    /// with [`FieldKind::angle_range`], so the variant can gain fields without a break.
+    #[non_exhaustive]
+    AngleRange {
+        /// The lowest value the field takes, in degrees.
+        min: f64,
+        /// The highest value the field takes, in degrees.
+        max: f64,
+    },
     /// Gradient Overlay's Angle: the [`Angle`](Self::Angle) dial and field with a Reset Alignment button right of the
     /// field, on the same row and always enabled. A click sets the point parameter `offset` back to (0, 0) in one edit
     /// and leaves every other value as it is; with the point already there it makes no edit.
@@ -180,8 +193,10 @@ impl EffectSpec {
     ///   method Method (GradientMethod). Defaults: Normal, 100, black to white, false, linear, 90,
     ///   100, smooth, and `offset` (0, 0), a point with no field of its own that the drag on the
     ///   image moves and Reset Alignment puts back.
-    /// - Pattern Overlay: blend; opacity; pattern Pattern; angle; scale Scale 1..1000 %; link Link
-    ///   with Layer. Defaults: Normal, 100, "", 0, 100, true.
+    /// - Pattern Overlay: blend; opacity; pattern Pattern; angle Angle −360..360 ° (`AngleRange`,
+    ///   a typed full turn stored as 0, photocraft#14973); scale Scale 1..1000 %; link Link with
+    ///   Layer. Defaults: Normal, 100, "", 0, 100, true. `phaseX` and `phaseY` are two numbers
+    ///   with no field that the drag on the image moves; each counts as 0 when missing.
     /// - Bevel & Emboss: style Style (outer Outer Bevel, inner Inner Bevel, emboss Emboss, pillow
     ///   Pillow Emboss, stroke Stroke Emboss); technique Technique (smooth Smooth, chiselHard Chisel Hard, chiselSoft
     ///   Chisel Soft); depth Depth 1..1000 %; direction Direction (up Up, down Down); size 0..250
@@ -196,8 +211,8 @@ impl EffectSpec {
     ///   contour; invert Invert. Defaults: Multiply, #000000, 50, 19, 11, 14, Linear, antiAlias
     ///   true, invert true.
     ///
-    /// Drop Shadow has `max_instances` 10, as Photoshop's dialog adds no eleventh; the other
-    /// kinds have none.
+    /// Drop Shadow and Stroke have `max_instances` 10, as the reference dialog adds no eleventh
+    /// of either; the other kinds have none.
     ///
     /// The defaults name blend modes by Photoshop's English names (`"Multiply"`, `"Screen"`,
     /// `"Normal"`), as PhotoCraft's engine stores them; a host whose `BlendChoice` keys differ
@@ -392,7 +407,7 @@ impl EffectSpec {
                     field("blend", "Blend Mode", FieldKind::Blend),
                     field("opacity", "Opacity", percent()),
                     field("pattern", "Pattern", FieldKind::Pattern),
-                    field("angle", "Angle", FieldKind::Angle),
+                    field("angle", "Angle", FieldKind::angle_range(-360.0, 360.0)),
                     field("scale", "Scale", slider(1.0, 1000.0, Percent)),
                     field("link", "Link with Layer", FieldKind::Check),
                 ],
@@ -488,8 +503,8 @@ impl EffectSpec {
             ),
         };
         let defaults = StyleParams(defaults.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
-        // Photoshop's dialog adds at most ten Drop Shadows (photocraft#14891).
-        let max_instances = (kind == EffectKind::DropShadow).then_some(10);
+        // The reference dialog adds at most ten Drop Shadows (photocraft#14891) and ten Strokes (photocraft#15004).
+        let max_instances = matches!(kind, EffectKind::DropShadow | EffectKind::Stroke).then_some(10);
         EffectSpec { kind, label: Cow::Borrowed(label), fields, defaults, show_when: Vec::new(), max_instances }
     }
 
@@ -525,7 +540,7 @@ impl EffectSpec {
         };
         match &field.kind {
             FieldKind::Slider { min, .. } => Some(num(*min)),
-            FieldKind::Angle | FieldKind::GradientAngle { .. } => Some(num(0.0)),
+            FieldKind::Angle | FieldKind::AngleRange { .. } | FieldKind::GradientAngle { .. } => Some(num(0.0)),
             FieldKind::Check => Some(StyleValue::Bool(false)),
             FieldKind::Color => Some(StyleValue::Color(Srgba::BLACK)),
             FieldKind::Blend => Some(text("Normal")),
@@ -540,6 +555,13 @@ impl EffectSpec {
 
 fn field(key: &'static str, label: &'static str, kind: FieldKind) -> EffectField {
     EffectField { key: Cow::Borrowed(key), label: Cow::Borrowed(label), kind }
+}
+
+impl FieldKind {
+    /// A [`FieldKind::AngleRange`] whose degree field takes `min..=max`.
+    pub fn angle_range(min: f64, max: f64) -> Self {
+        FieldKind::AngleRange { min, max }
+    }
 }
 
 fn slider(min: f64, max: f64, unit: FieldUnit) -> FieldKind {

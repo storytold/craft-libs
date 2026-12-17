@@ -25,6 +25,7 @@ use std::sync::OnceLock;
 pub use error::ProfileError;
 pub use protocol::{
     LAUNCH_PROFILE_FLAG, NIGHTLY_V1_CONTRACT, PROFILE_ROOT_FLAG, canonical_profile_root, launch_arguments, nightly_flatpak_id, nightly_package_id,
+    version_query_arguments,
 };
 pub use startup::{BuildFlavor, Launch, Profile, StartupOptions, parse_startup};
 pub use validate::{AppProfileSpec, PortableLayoutPolicy, validate_and_prepare_root, validate_and_prepare_root_with_policy};
@@ -93,7 +94,9 @@ mod tests {
     use std::ffi::OsString;
     use std::fs;
 
-    use crate::{AppProfileSpec, BuildFlavor, Profile, StartupOptions, current, current_root, launch_arguments, prepare_launch};
+    use crate::{
+        AppProfileSpec, BuildFlavor, Profile, StartupOptions, current, current_root, launch_arguments, prepare_launch, version_query_arguments,
+    };
 
     #[test]
     fn prepare_launch_installs_process_wide_nightly_profile() {
@@ -112,8 +115,8 @@ mod tests {
             extra_forbidden_roots: Vec::new(),
         };
 
-        let version_args = launch_arguments(&root, &[OsString::from("--version")]);
-        let version = prepare_launch(BuildFlavor::NightlyV1, &spec, version_args, &StartupOptions::default()).expect("version query");
+        let version =
+            prepare_launch(BuildFlavor::NightlyV1, &spec, version_query_arguments(&root), &StartupOptions::default()).expect("version query");
         assert!(version.is_version_query());
         assert!(current().is_none());
         assert!(!root.exists());
