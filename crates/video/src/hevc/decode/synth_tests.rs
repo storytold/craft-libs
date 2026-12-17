@@ -822,3 +822,34 @@ fn a_pps_scaling_sao_offsets_is_unsupported() {
         assert!(pps.check_supported().is_err(), "luma {luma}, chroma {chroma}");
     }
 }
+
+/// A window taken from the free list is reset like a new one: grey samples, default 4x4 state.
+/// Otherwise a CTB that fails partway is copied into the picture with the samples of another row.
+#[test]
+fn a_reset_window_is_grey_and_has_no_decoded_blocks() {
+    use crate::hevc::decode::ChromaFormat;
+    use crate::hevc::decode::params::{Layout, Pps, Sps};
+    use crate::hevc::decode::picture::Frame;
+    use crate::hevc::decode::slicedec::{MvField, PicState};
+    use craft_media::bitstream::unescape_rbsp;
+    use std::sync::Arc;
+
+    let sps_nal = sps(false);
+    let pps_nal = pps(0, &None, false);
+    let sps = Arc::new(Sps::parse(&unescape_rbsp(&sps_nal[6..])).expect("sps"));
+    let pps = Arc::new(Pps::parse(&unescape_rbsp(&pps_nal[6..])).expect("pps"));
+    let layout = Arc::new(Layout::new(&sps, &pps).expect("layout"));
+    let frame = Arc::new(Frame::new(0, 0, W, H, ChromaFormat::C420, 4, 8, 8));
+    let mut w = PicState::<u8>::window(frame, sps, pps, layout, None, 1, 2);
+    for plane in &mut w.planes {
+        plane.fill(7);
+    }
+    w.blk.iter_mut().for_each(|b| b.flags = 0xff);
+    w.mvf.iter_mut().for_each(|m| m.mv = [[3, 3], [3, 3]]);
+    w.reset_window(2, 3);
+    for plane in &w.planes {
+        assert!(plane.iter().all(|&s| s == 128));
+    }
+    assert!(w.blk.iter().all(|b| b.flags == 0));
+    assert!(w.mvf.iter().all(|m| *m == MvField::default()));
+}
