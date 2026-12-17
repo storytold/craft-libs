@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-settings: a browser settings item over the cap opens the store read-only
+
+- `LocalStorageFiles` reads a stored item over its byte cap (4 MB by default) as a `FileTooLarge` error instead of
+  an absent item, so the store opens read-only with `ReadOnlyReason::Unreadable` and never saves over it. It used to
+  start on defaults, and the first save replaced the user's settings with a small item (storytold/craft-libs#9645).
+
 ### craft-gcode
 
 - `Writer::scan_line` writes one scan line of a sweep or raster pass: a rapid start followed by
