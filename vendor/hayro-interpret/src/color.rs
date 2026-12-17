@@ -28,6 +28,22 @@ pub type ColorComponents = SmallVec<[f32; 4]>;
 std::thread_local! {
     // PdfCraft patch (34): see `tint_transform_runs`.
     static TINT_TRANSFORM_RUNS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+    // PdfCraft patch (55): see `note_color_fallback`.
+    static COLOR_FALLBACK: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// PdfCraft patch (55): record that a colour could not be computed and was painted in a
+/// fallback colour, reported as `InterpreterWarning::ColorFallback` when the content stream
+/// being interpreted ends. Per thread, like the page's other budgets: one page is interpreted
+/// on one thread.
+pub(crate) fn note_color_fallback() {
+    COLOR_FALLBACK.with(|fell_back| fell_back.set(true));
+}
+
+/// PdfCraft patch (55): whether a colour fell back since the last call (or since the page
+/// started), clearing it, so each fallback is reported once.
+pub(crate) fn take_color_fallback() -> bool {
+    COLOR_FALLBACK.with(|fell_back| fell_back.replace(false))
 }
 
 /// PdfCraft patch (34): how many colours this thread has run through a Separation or DeviceN
@@ -124,10 +140,10 @@ pub(crate) enum ColorSpaceType {
     Plate(PlateSpace),
 }
 
-/// PdfCraft patch (#3020): what the color space read from an `/ICCBased` profile stream is
-/// cached by. hayro keyed it by the stream dictionary's bytes alone, so two different profiles
-/// with the same `/N` and `/Length` shared whichever was read first, and colors in the second
-/// were drawn through the first.
+/// PdfCraft patch (48): what the colour space read from an `/ICCBased` profile stream is cached
+/// by. hayro keyed it by the stream dictionary's bytes alone, so two different profiles with the
+/// same `/N` and `/Length` shared whichever was read first, and colours in the second were
+/// drawn through the first.
 #[derive(Hash)]
 enum IccProfileKey<'a> {
     /// The stream object a space names, looked up without reading the stream: an object holds
@@ -140,10 +156,10 @@ enum IccProfileKey<'a> {
     Content { dict: u128, data: &'a [u8] },
 }
 
-/// PdfCraft patch (#3020): the object of the `/ICCBased` profile `stream` that `array` names,
-/// or `None` for a stream written directly in the array (its dictionary lies within the
-/// array's bytes). Such a stream has no object of its own: its dictionary reports the object
-/// that holds the array, which every other stream written there reports too.
+/// PdfCraft patch (48): the object of the `/ICCBased` profile `stream` that `array` names, or
+/// `None` for a stream written directly in the array (its dictionary lies within the array's
+/// bytes). Such a stream has no object of its own: its dictionary reports the object that
+/// holds the array, which every other stream written there reports too.
 fn icc_stream_object(array: &Array<'_>, stream: &Stream<'_>) -> Option<object::ObjectIdentifier> {
     let dict = stream.dict();
     if array.data().as_ptr_range().contains(&dict.data().as_ptr()) {
@@ -152,23 +168,24 @@ fn icc_stream_object(array: &Array<'_>, stream: &Stream<'_>) -> Option<object::O
     dict.obj_id()
 }
 
-/// PdfCraft patch: the deepest a color space may nest inside others (`Pattern` over `Indexed`
-/// over `ICCBased` with an `/Alternate` is four). Each level can be a fresh indirect object, so
-/// without a bound a long chain of them exhausts the stack.
-const MAX_COLOR_SPACE_DEPTH: u8 = 8;
+/// PdfCraft patch (74): how deeply colour spaces may nest. A legal file goes five levels at most:
+/// a Pattern's underlying space, an Indexed base, a Separation's alternate, an ICC profile, and
+/// that profile's alternate. Reading an object already being read is refused, which ends a cycle
+/// but not a chain: 5,000 spaces each naming the next, 180 KB of file, overflowed the stack, and
+/// that aborts the process.
+const MAX_COLOR_SPACE_DEPTH: u32 = 32;
 
 impl ColorSpaceType {
-    fn new(object: Object<'_>, cache: &Cache, depth: u8) -> Option<Self> {
+    fn new(object: Object<'_>, cache: &Cache, depth: u32) -> Option<Self> {
         if depth >= MAX_COLOR_SPACE_DEPTH {
-            warn!("color space nesting depth exceeded");
-
+            warn!("colour spaces nest past the limit of {MAX_COLOR_SPACE_DEPTH} levels");
             return None;
         }
 
         Self::new_inner(object, cache, depth)
     }
 
-    fn new_inner(object: Object<'_>, cache: &Cache, depth: u8) -> Option<Self> {
+    fn new_inner(object: Object<'_>, cache: &Cache, depth: u32) -> Option<Self> {
         if let Object::Name(name) = object {
             return Self::new_from_name(&name);
         } else if let Object::Array(color_array) = object {
@@ -181,8 +198,11 @@ impl ColorSpaceType {
                     let dict = icc_stream.dict();
                     let num_components = dict.get::<usize>(N)?;
 
-                    // PdfCraft patch (#3020): cached by what the profile is read from (see
+                    // PdfCraft patch (48): cached by what the profile is read from (see
                     // `IccProfileKey`), not by the stream dictionary's bytes alone.
+                    // PdfCraft patch (74): what's kept is what the profile itself reads as. What
+                    // it falls back to depends on how deep it was met, and kept with the profile
+                    // a page could build a chain past the limit on spaces already read.
                     let read = || {
                         let data = icc_stream.raw_data();
                         let content = IccProfileKey::Content {
@@ -191,40 +211,43 @@ impl ColorSpaceType {
                         };
                         cache.get_or_insert_with(hash128(&content), || {
                             cache.count_icc_profile_read();
-                            if let Some(decoded) = icc_stream.decoded().ok().as_ref() {
-                                ICCProfile::new(decoded, num_components)
-                                    .map(|icc| {
-                                        // TODO: For SVG and PNG we can assume that the output color space is
-                                        // sRGB. If we ever implement PDF-to-PDF, we probably want to
-                                        // let the user pass the native color type and don't make this optimization
-                                        // if it's not sRGB.
-                                        if icc.is_srgb() {
-                                            Self::DeviceRgb
-                                        } else {
-                                            Self::ICCBased(icc)
-                                        }
-                                    })
-                                    .or_else(|| {
-                                        dict.get::<Object<'_>>(ALTERNATE)
-                                            .and_then(|o| Self::new(o, cache, depth + 1))
-                                    })
-                                    .or_else(|| match dict.get::<u8>(N) {
-                                        Some(1) => Some(Self::DeviceGray),
-                                        Some(3) => Some(Self::DeviceRgb),
-                                        Some(4) => Some(Self::DeviceCmyk),
-                                        _ => None,
-                                    })
+                            let decoded = icc_stream.decoded().ok()?;
+                            // Matte patch (pdfcraft #7291): an ICC `/Lab` space's `/Range`.
+                            let lab_range = if num_components == 3 {
+                                icc_lab_range(dict)
                             } else {
                                 None
-                            }
+                            };
+                            Some(ICCProfile::new(&decoded, num_components, lab_range).map(|icc| {
+                                // TODO: For SVG and PNG we can assume that the output color space is
+                                // sRGB. If we ever implement PDF-to-PDF, we probably want to
+                                // let the user pass the native color type and don't make this optimization
+                                // if it's not sRGB.
+                                if icc.is_srgb() {
+                                    Self::DeviceRgb
+                                } else {
+                                    Self::ICCBased(icc)
+                                }
+                            }))
                         })
                     };
-                    return match icc_stream_object(&color_array, &icc_stream) {
+                    let profile = match icc_stream_object(&color_array, &icc_stream) {
                         Some(object) => {
                             cache.get_or_insert_with(hash128(&IccProfileKey::Object(object)), read)
                         }
                         None => read(),
                     };
+                    return profile?
+                        .or_else(|| {
+                            dict.get::<Object<'_>>(ALTERNATE)
+                                .and_then(|o| Self::new(o, cache, depth + 1))
+                        })
+                        .or_else(|| match dict.get::<u8>(N) {
+                            Some(1) => Some(Self::DeviceGray),
+                            Some(3) => Some(Self::DeviceRgb),
+                            Some(4) => Some(Self::DeviceCmyk),
+                            _ => None,
+                        });
                 }
                 CALCMYK => return Some(Self::DeviceCmyk),
                 CALGRAY => {
@@ -243,7 +266,7 @@ impl ColorSpaceType {
                     return Some(Self::Lab(Lab::new(&lab_dict)?));
                 }
                 INDEXED | I => {
-                    return Some(Self::Indexed(Indexed::new(&color_array, cache, depth)?));
+                    return Some(Self::Indexed(Indexed::new(&color_array, cache, depth, false)?));
                 }
                 SEPARATION => {
                     return Some(Self::Separation(Separation::new(&color_array, cache, depth)?));
@@ -252,10 +275,11 @@ impl ColorSpaceType {
                     return Some(Self::DeviceN(DeviceN::new(&color_array, cache, depth)?));
                 }
                 PATTERN => {
-                    let _ = iter.next::<Name<'_>>();
+                    // PdfCraft patch (72): the family is already read. Reading a name here too took
+                    // the underlying space when it was a name or a reference.
                     let cs = iter
                         .next::<Object<'_>>()
-                        .and_then(|o| ColorSpace::new_nested(o, cache, depth + 1))
+                        .and_then(|o| ColorSpace::within(o, cache, depth + 1))
                         .unwrap_or(ColorSpace::device_rgb());
                     return Some(Self::Pattern(cs));
                 }
@@ -288,12 +312,28 @@ pub struct ColorSpace(Arc<ColorSpaceType>);
 impl ColorSpace {
     /// Create a new color space from the given object.
     pub(crate) fn new(object: Object<'_>, cache: &Cache) -> Option<Self> {
-        Self::new_nested(object, cache, 0)
+        Self::within(object, cache, 0)
     }
 
-    /// PdfCraft patch: a color space found `depth` levels inside others.
-    fn new_nested(object: Object<'_>, cache: &Cache, depth: u8) -> Option<Self> {
+    /// A colour space named by another, `depth` levels down.
+    fn within(object: Object<'_>, cache: &Cache, depth: u32) -> Option<Self> {
         Some(Self(Arc::new(ColorSpaceType::new(object, cache, depth)?)))
+    }
+
+    /// PdfCraft patch (80): as `new`, except that an `/Indexed` space with no lookup table is
+    /// built (marked tableless) rather than unreadable, for the image and colour operators to
+    /// handle it (see `Indexed::new`). Every other space is read as by `new`.
+    pub(crate) fn new_allowing_tableless(object: Object<'_>, cache: &Cache) -> Option<Self> {
+        if let Object::Array(array) = &object
+            && array
+                .flex_iter()
+                .next::<Name<'_>>()
+                .is_some_and(|family| matches!(family.deref(), INDEXED | I))
+        {
+            return Indexed::new(array, cache, 0, true)
+                .map(|indexed| Self(Arc::new(ColorSpaceType::Indexed(indexed))));
+        }
+        Self::new(object, cache)
     }
 
     /// Create a new color space from the name.
@@ -343,13 +383,29 @@ impl ColorSpace {
         }
     }
 
+    /// PdfCraft patch (80): whether this is an indexed colour space that broke ISO 32000-2
+    /// §8.6.6.3 and was recovered (see `Indexed::new`).
+    pub(crate) fn is_recovered_indexed(&self) -> bool {
+        matches!(self.0.as_ref(), ColorSpaceType::Indexed(i) if i.recovered && !i.tableless)
+    }
+
+    /// PdfCraft patch (80): whether this is an indexed colour space with no lookup table (see
+    /// `Indexed::new`), which only `ColorSpace::new_allowing_tableless` builds.
+    pub(crate) fn is_tableless_indexed(&self) -> bool {
+        matches!(self.0.as_ref(), ColorSpaceType::Indexed(i) if i.tableless)
+    }
+
     /// Get the default decode array for the color space.
     pub(crate) fn default_decode_arr(&self, n: f32) -> SmallVec<[(f32, f32); 4]> {
         match self.0.as_ref() {
             ColorSpaceType::DeviceCmyk => smallvec![(0.0, 1.0), (0.0, 1.0), (0.0, 1.0), (0.0, 1.0)],
             ColorSpaceType::DeviceGray => smallvec![(0.0, 1.0)],
             ColorSpaceType::DeviceRgb => smallvec![(0.0, 1.0), (0.0, 1.0), (0.0, 1.0)],
-            ColorSpaceType::ICCBased(i) => smallvec![(0.0, 1.0); i.0.number_components],
+            // Matte patch (pdfcraft #7291): an ICC `/Lab` space's own `/Range`.
+            ColorSpaceType::ICCBased(i) => match i.0.lab_range {
+                Some(range) => SmallVec::from_slice(&range),
+                None => smallvec![(0.0, 1.0); i.0.number_components],
+            },
             ColorSpaceType::CalGray(_) => smallvec![(0.0, 1.0)],
             ColorSpaceType::CalRgb(_) => smallvec![(0.0, 1.0), (0.0, 1.0), (0.0, 1.0)],
             ColorSpaceType::Lab(l) => smallvec![
@@ -405,6 +461,74 @@ impl ColorSpace {
         matches!(self.0.as_ref(), ColorSpaceType::DeviceRgb)
     }
 
+    /// Matte patch (pdfcraft #7291): whether this is a `/Separation` or `/DeviceN` space, whose
+    /// components go through a tint transform, on a plate too.
+    pub(crate) fn is_tinted(&self) -> bool {
+        match self.0.as_ref() {
+            ColorSpaceType::Separation(_) | ColorSpaceType::DeviceN(_) => true,
+            ColorSpaceType::Plate(p) => p.inner.is_tinted(),
+            _ => false,
+        }
+    }
+
+    /// Matte patch (pdfcraft #7291): whether an image in this space decoded through `decode_arr` holds
+    /// an ICC `/Lab` profile's unit encoding (L\* / 100, (a\* + 128) / 255, (b\* + 128) / 255),
+    /// which [`unit_lab_to_physical`] takes to the physical L\*a\*b\* `convert_f32` takes. The
+    /// decoded values are in the space's units: physical when the profile's `/Range` is, and
+    /// otherwise physical only when the image's `/Decode` gives a\* or b\* below zero, which the
+    /// unit encoding (a\* = -128 at 0) never does. A `/Decode` reaching past 1, such as
+    /// `[0 2 0 2 0 2]`, is still the unit encoding, extended.
+    pub(crate) fn decodes_unit_lab(&self, decode_arr: &[(f32, f32)]) -> bool {
+        let icc = match self.0.as_ref() {
+            ColorSpaceType::ICCBased(icc) => icc,
+            // A plate converts its samples through the space it wraps.
+            ColorSpaceType::Plate(p) => return p.inner.decodes_unit_lab(decode_arr),
+            _ => return false,
+        };
+        let profile_is_unit = icc.0.lab_range.is_none_or(|r| is_unit_lab_range(&r));
+        let decode_is_physical = decode_arr
+            .iter()
+            .skip(1)
+            .take(2)
+            .any(|&(lo, hi)| lo < 0.0 || hi < 0.0);
+        icc.is_lab() && profile_is_unit && !decode_is_physical
+    }
+
+    // Matte patch (pdfcraft #7291).
+    /// The decoded components `data` of an image in this space, decoded through `decode_arr`,
+    /// brought into the units `convert_f32` takes, and the range of each of those units. Only
+    /// an ICC `/Lab` space's can differ: see [`Self::decodes_unit_lab`].
+    pub(crate) fn to_converter_units(
+        &self,
+        data: &mut [f32],
+        bits_per_component: f32,
+        decode_arr: &[(f32, f32)],
+    ) -> SmallVec<[(f32, f32); 4]> {
+        let icc = match self.0.as_ref() {
+            ColorSpaceType::ICCBased(icc) => icc,
+            // A plate converts its samples through the space it wraps.
+            ColorSpaceType::Plate(p) => {
+                return p.inner.to_converter_units(data, bits_per_component, decode_arr);
+            }
+            _ => return self.default_decode_arr(bits_per_component),
+        };
+        if !icc.is_lab() {
+            return self.default_decode_arr(bits_per_component);
+        }
+        if self.decodes_unit_lab(decode_arr) {
+            for (k, value) in data.iter_mut().enumerate() {
+                *value = unit_lab_to_physical(k, *value);
+            }
+            return SmallVec::from_slice(&ICC_LAB_RANGE);
+        }
+        SmallVec::from_slice(
+            &icc.0
+                .lab_range
+                .filter(|r| !is_unit_lab_range(r))
+                .unwrap_or(ICC_LAB_RANGE),
+        )
+    }
+
     /// Get the number of components of the color space.
     pub(crate) fn num_components(&self) -> u8 {
         match self.0.as_ref() {
@@ -429,7 +553,7 @@ impl ColorSpace {
             .unwrap_or(AlphaColor::BLACK)
     }
 
-    /// PdfCraft patch (#3018): whether this space can be the default color space of `family`
+    /// PdfCraft patch (38): whether this space can be the default colour space of `family`
     /// (ISO 32000-2 §8.6.5.6): it has as many components as the device space and is not a
     /// Lab, Indexed or Pattern space. Nor is a device space: a default that names one is
     /// ignored, so substitution never recurses.
@@ -446,8 +570,8 @@ impl ColorSpace {
     }
 }
 
-/// PdfCraft patch (#3018): a device color space (ISO 32000-2 §8.6.4), which the resources'
-/// default color space for it replaces wherever content selects it (§8.6.5.6).
+/// PdfCraft patch (38): a device colour space (ISO 32000-2 §8.6.4), which the resources'
+/// default colour space for it replaces wherever content selects it (§8.6.5.6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DeviceFamily {
     Gray,
@@ -456,9 +580,9 @@ pub(crate) enum DeviceFamily {
 }
 
 impl DeviceFamily {
-    /// The device space a color space operand names: `/DeviceGray`, `/DeviceRGB` or
+    /// The device space a colour space operand names: `/DeviceGray`, `/DeviceRGB` or
     /// `/DeviceCMYK` (or an abbreviation read as one), alone or at the head of an array. `None`
-    /// for any other space, including the ICC-based and calibrated ones drawn as device color
+    /// for any other space, including the ICC-based and calibrated ones drawn as device colour
     /// here (an sRGB profile, `/CalCMYK`): they are not device spaces.
     pub(crate) fn of_object(object: &Object<'_>) -> Option<Self> {
         match object {
@@ -508,19 +632,17 @@ impl DeviceFamily {
     }
 }
 
-/// PdfCraft patch (#3018): the default color spaces (`/DefaultGray`, `/DefaultRGB` and
+/// PdfCraft patch (38): the default colour spaces (`/DefaultGray`, `/DefaultRGB` and
 /// `/DefaultCMYK`, ISO 32000-2 §8.6.5.6) of the resources content is drawn with, each read the
 /// first time the content selects its device space. Like any named resource, a default comes
-/// from the resources in scope: a form XObject without `/Resources` draws in its page's
-/// defaults, one with `/Resources` only in its own.
-///
-/// On a plate (patch 35) device color keeps its device space: plates separate DeviceCMYK
-/// by its components, with nonzero overprint mode, and a DefaultCMYK profile would route it
-/// through the CMYK simulation (patch 36) instead. Defaults change how device color looks,
-/// not which inks it is printed with.
+/// from those resources' `/ColorSpace` or from the resources they inherit: a form XObject
+/// without one of its own draws in its page's.
 pub(crate) struct DefaultColorSpaces<'r, 'a> {
     resources: &'r Resources<'a>,
     cache: Cache,
+    /// On a plate (patch 35) device color keeps its device space: plates separate DeviceCMYK
+    /// by its components, with nonzero overprint mode, and a DefaultCMYK profile would route it
+    /// through the CMYK simulation (patch 36) instead.
     on_plate: bool,
     gray: OnceCell<Option<(ColorSpace, u128)>>,
     rgb: OnceCell<Option<(ColorSpace, u128)>>,
@@ -540,8 +662,8 @@ impl<'r, 'a> DefaultColorSpaces<'r, 'a> {
     }
 
     /// The default for `family`, with the cache key of the object it was read from. `None`
-    /// when the resources have none, or theirs is not a color space that can stand in for
-    /// the device space, or on a plate: device color is then drawn as it is.
+    /// when the resources have none, or theirs is not a colour space that can stand in for
+    /// the device space, or on a plate: device colour is then drawn as it is.
     pub(crate) fn get(&self, family: DeviceFamily) -> Option<(ColorSpace, u128)> {
         if self.on_plate {
             return None;
@@ -565,7 +687,7 @@ impl<'r, 'a> DefaultColorSpaces<'r, 'a> {
             .clone()
     }
 
-    /// The color space content that selects `family` draws in: its default, else the device
+    /// The colour space content that selects `family` draws in: its default, else the device
     /// space itself.
     pub(crate) fn device(&self, family: DeviceFamily) -> ColorSpace {
         self.get(family)
@@ -574,6 +696,30 @@ impl<'r, 'a> DefaultColorSpaces<'r, 'a> {
 }
 
 impl ToRgb for ColorSpace {
+    fn convert_sample(&self, input: &[f32], output: &mut [u8], manual_scale: bool) -> Option<()> {
+        if self.supports_u8() {
+            let converted = input
+                .iter()
+                .copied()
+                .map(f32_to_u8)
+                .collect::<SmallVec<[u8; 4]>>();
+            if self.convert_u8(&converted, output).is_some() {
+                return Some(());
+            }
+        }
+        // Matte patch (pdfcraft #7291): an ICC `/Lab` colour off the byte path (a `/Range` that is
+        // part of the unit encoding) is still in that encoding, as the bytes would read it, while
+        // `ICCProfile::convert_f32` takes physical L\*a\*b\*.
+        if self.decodes_unit_lab(&[]) {
+            let mut physical = SmallVec::<[f32; 4]>::from_slice(input);
+            for (k, value) in physical.iter_mut().enumerate() {
+                *value = unit_lab_to_physical(k, *value);
+            }
+            return self.convert_f32(&physical, output, manual_scale);
+        }
+        self.convert_f32(input, output, manual_scale)
+    }
+
     fn convert_f32(&self, input: &[f32], output: &mut [u8], manual_scale: bool) -> Option<()> {
         match self.0.as_ref() {
             ColorSpaceType::DeviceCmyk => {
@@ -1029,51 +1175,141 @@ impl ToRgb for Lab {
 
 #[derive(Debug, Clone)]
 pub(crate) struct Indexed {
+    /// `hival + 1` entries of the base's component count each; entries from `present` on are
+    /// zeros and are drawn black (see `convert_f32`).
     values: Vec<Vec<f32>>,
     hival: u8,
     base: Box<ColorSpace>,
+    /// PdfCraft patch (80): how many entries the lookup table holds in full (at most
+    /// `hival + 1`). An index at or past it is drawn black.
+    present: usize,
+    /// PdfCraft patch (80): the space broke ISO 32000-2 §8.6.6.3 and was recovered (see
+    /// `Indexed::new`).
+    recovered: bool,
+    /// PdfCraft patch (80): the space has no lookup table at all (see `Indexed::new`).
+    tableless: bool,
 }
 
 impl Indexed {
-    fn new(array: &Array<'_>, cache: &Cache, depth: u8) -> Option<Self> {
+    /// PdfCraft patch (80): ISO 32000-2 §8.6.6.3 says `hival` "shall be an integer" no greater
+    /// than 255 and the lookup table "shall be m × (hival + 1) bytes long", but not how a reader
+    /// recovers when a file breaks this. Most readers draw such a space, and so does this:
+    /// - a real `hival` is truncated toward zero (upstream read it so too);
+    /// - a `hival` past 255 is taken as 255;
+    /// - a lookup table shorter than m × (hival + 1) bytes keeps the entries it holds in full,
+    ///   and an index past them is drawn black, after conversion, whatever the base space (zero
+    ///   bytes would be white in DeviceCMYK, Separation and DeviceN, and blue in Lab).
+    ///
+    /// Any of these sets `recovered`, which the drawing paths report. A `hival` below zero (once
+    /// truncated), or not a number, has no reading: the space cannot be read, as upstream, and
+    /// `has_unusable_hival` lets the image path report it.
+    ///
+    /// A lookup that is missing, or neither a string nor a stream that decodes, is no table at
+    /// all. Upstream could not read such a space either. With `allow_tableless` it is built,
+    /// marked `tableless`, so that the image path can skip the image with a warning and the
+    /// colour operators can fall back as upstream; without it, it is `None` as upstream.
+    fn new(array: &Array<'_>, cache: &Cache, depth: u32, allow_tableless: bool) -> Option<Self> {
         let mut iter = array.flex_iter();
         // Skip name
         let _ = iter.next::<Name<'_>>()?;
-        let base_color_space = ColorSpace::new_nested(iter.next::<Object<'_>>()?, cache, depth + 1)?;
-        let hival = iter.next::<u32>()?.min(u8::MAX as u32) as u8;
+        let base_color_space = ColorSpace::within(iter.next::<Object<'_>>()?, cache, depth + 1)?;
+        let (hival, hival_recovered) = indexed_hival(iter.next::<object::Number>()?)?;
 
-        let values = {
-            let data = iter
-                .next::<Stream<'_>>()
-                .and_then(|s| s.decoded().ok())
-                .or_else(|| {
-                    iter.next::<object::String<'_>>()
-                        .map(|s| Cow::Owned(s.to_vec()))
-                })?;
+        // At most 255 components (a `u8`), and at most 256 entries.
+        let num_components = usize::from(base_color_space.num_components());
+        let entries = usize::from(hival) + 1;
 
-            let num_components = base_color_space.num_components();
-
-            let mut byte_iter = data.iter().copied();
-
-            let mut vals = vec![];
-            for _ in 0..=hival {
-                let mut temp = vec![];
-
-                for _ in 0..num_components {
-                    temp.push(byte_iter.next()? as f32 / 255.0);
-                }
-
-                vals.push(temp);
-            }
-
-            vals
-        };
+        // PdfCraft patch (80): read once and then by type, so a string lookup given by an
+        // indirect reference is found (a failed stream read had already consumed the
+        // reference).
+        let data = iter
+            .next::<Object<'_>>()
+            .and_then(|o| indexed_lookup(o, cache));
+        let tableless = data.is_none();
+        if tableless && !allow_tableless {
+            return None;
+        }
+        let data: &[u8] = data.as_deref().unwrap_or_default();
+        let present = data
+            .len()
+            .checked_div(num_components)
+            .unwrap_or(0)
+            .min(entries);
+        let mut bytes = data.iter().copied();
+        let values: Vec<Vec<f32>> = (0..entries)
+            .map(|entry| {
+                (0..num_components)
+                    .map(|_| {
+                        if entry < present {
+                            f32::from(bytes.next().unwrap_or(0)) / 255.0
+                        } else {
+                            0.0
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
 
         Some(Self {
             values,
             hival,
             base: Box::new(base_color_space),
+            present,
+            recovered: hival_recovered || present < entries,
+            tableless,
         })
+    }
+}
+
+/// PdfCraft patch (80): an Indexed space's `hival` (ISO 32000-2 §8.6.6.3) as drawn, and whether
+/// it had to be recovered: a real is truncated toward zero and a value past 255 is taken as 255.
+/// `None` for a value below zero once truncated, or one that is not finite.
+fn indexed_hival(number: object::Number) -> Option<(u8, bool)> {
+    let value = number.as_f64();
+    let whole = value.trunc();
+    // NaN fails this test too.
+    if !(whole >= 0.0 && whole.is_finite()) {
+        return None;
+    }
+    let clamped = whole.min(f64::from(u8::MAX));
+    // `clamped` is a whole number in 0..=255, so the cast is exact.
+    Some((clamped as u8, clamped != value))
+}
+
+/// PdfCraft patch (80): whether `object` is an `/Indexed` colour space array whose `hival` has no
+/// reading (below zero, or not a number), which `Indexed::new` cannot recover. Reads the array's
+/// first and third entries only; the lookup table is not touched.
+pub(crate) fn has_unusable_hival(object: &Object<'_>) -> bool {
+    let Object::Array(array) = object else {
+        return false;
+    };
+    let mut iter = array.flex_iter();
+    if !iter
+        .next::<Name<'_>>()
+        .is_some_and(|family| matches!(family.deref(), INDEXED | I))
+    {
+        return false;
+    }
+    let _base = iter.next::<Object<'_>>();
+    iter.next::<object::Number>()
+        .and_then(indexed_hival)
+        .is_none()
+}
+
+/// PdfCraft patch (80): an Indexed space's lookup table, a byte string or a stream (ISO 32000-2
+/// §8.6.6.3), with a stream's filters applied. `None` for any other object or a stream that
+/// cannot be decoded. A stream that decodes to nothing although it holds data counts as one that
+/// cannot be decoded: the Flate decoder recovers what it can from a broken stream, and here
+/// recovered nothing. Each call is counted on `cache` (`Cache::indexed_lookup_reads`).
+fn indexed_lookup<'a>(lookup: Object<'a>, cache: &Cache) -> Option<Cow<'a, [u8]>> {
+    cache.count_indexed_lookup_read();
+    match lookup {
+        Object::Stream(s) => s
+            .decoded()
+            .ok()
+            .filter(|d| !d.is_empty() || s.raw_data().is_empty()),
+        Object::String(s) => Some(Cow::Owned(s.to_vec())),
+        _ => None,
     }
 }
 
@@ -1090,50 +1326,103 @@ impl ToRgb for Indexed {
             output.copy_from_slice(&self.values[idx]);
         }
 
-        self.base.convert_f32(&indexed, output, true)
+        self.base.convert_f32(&indexed, output, true)?;
+
+        // PdfCraft patch (80): an index past the entries the table holds is drawn black, in
+        // whatever space the base is (see `Indexed::new`).
+        if self.present <= usize::from(self.hival) {
+            for (input, rgb) in input.iter().copied().zip(output.chunks_exact_mut(3)) {
+                let idx = (input.clamp(0.0, self.hival as f32) + 0.5) as usize;
+                if idx >= self.present {
+                    rgb.fill(0);
+                }
+            }
+        }
+
+        Some(())
     }
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct Separation {
     alternate_space: ColorSpace,
-    tint_transform: Function,
+    /// PdfCraft patch (55): `None` when the tint transform cannot be read (see
+    /// `eval_tint_transform`).
+    tint_transform: Option<Function>,
     is_none_separation: bool,
     /// PdfCraft patch (35): the colorant the space paints, for separations.
     colorant: Colorant,
+    /// PdfCraft patch (66): the colourant is the special name `All`.
+    is_all: bool,
+}
+
+/// PdfCraft patch (55): `tint_transform` run on the tints of one colour, or, when it cannot be
+/// read or evaluated, the initial colour of `alternate_space` (black in every device space), with
+/// the fallback recorded. hayro already fell back this way when evaluation failed, silently; a
+/// transform it could not read made the whole colour space unreadable, and the space's
+/// paints were drawn in DeviceGray from their first tint instead (white for a full tint).
+fn eval_tint_transform(
+    tint_transform: Option<&Function>,
+    alternate_space: &ColorSpace,
+    tints: &[f32],
+) -> ColorComponents {
+    tint_transform
+        .and_then(|f| f.eval(tints.to_smallvec()))
+        .unwrap_or_else(|| {
+            note_color_fallback();
+            alternate_space.initial_color()
+        })
 }
 
 impl Separation {
-    fn new(array: &Array<'_>, cache: &Cache, depth: u8) -> Option<Self> {
+    fn new(array: &Array<'_>, cache: &Cache, depth: u32) -> Option<Self> {
         let mut iter = array.flex_iter();
         // Skip `/Separation`
         let _ = iter.next::<Name<'_>>()?;
         let name = iter.next::<Name<'_>>()?;
-        let alternate_space = ColorSpace::new_nested(iter.next::<Object<'_>>()?, cache, depth + 1)?;
-        let tint_transform = Function::new(&iter.next::<Object<'_>>()?)?;
-        // Either I did something wrong, or no other viewers properly handles
-        // `All`, so let's just ignore it as well.
+        let alternate_space = ColorSpace::within(iter.next::<Object<'_>>()?, cache, depth + 1)?;
+        // PdfCraft patch (55): an unreadable tint transform keeps the space (see
+        // `eval_tint_transform`).
+        let tint_transform = iter.next::<Object<'_>>().and_then(|f| Function::new(&f));
         let is_none_separation = name.as_str() == "None";
         let colorant = Colorant::from_name(name.deref());
+        // PdfCraft patch (66): `All` names every colourant of the output device at once
+        // (ISO 32000-2 §8.6.6.4), so its tints never go through the alternate space.
+        let is_all = name.as_str() == "All";
 
         Some(Self {
             alternate_space,
             tint_transform,
             is_none_separation,
             colorant,
+            is_all,
         })
     }
 }
 
 impl ToRgb for Separation {
     fn convert_f32(&self, input: &[f32], output: &mut [u8], _: bool) -> Option<()> {
+        if self.is_all {
+            // PdfCraft patch (66): §8.6.6.4: the tint applies to every colourant, and on an
+            // additive device it is complemented first, so tint t is the gray 1 − t on each of
+            // R, G and B whatever the alternate space and tint transform say.
+            for (tint, rgb) in input.iter().zip(output.chunks_exact_mut(3)) {
+                // `clamp` keeps NaN, and `f32_to_u8`'s cast saturates it to 0.
+                let gray = f32_to_u8(1.0 - tint.clamp(0.0, 1.0));
+                rgb.copy_from_slice(&[gray, gray, gray]);
+            }
+            return Some(());
+        }
         count_tint_transform_runs(input.len());
+        // PdfCraft patch (55): see `eval_tint_transform`.
         let evaluated = input
             .iter()
             .flat_map(|n| {
-                self.tint_transform
-                    .eval(smallvec![*n])
-                    .unwrap_or(self.alternate_space.initial_color())
+                eval_tint_transform(
+                    self.tint_transform.as_ref(),
+                    &self.alternate_space,
+                    &[*n],
+                )
             })
             .collect::<Vec<_>>();
         self.alternate_space.convert_f32(&evaluated, output, false)
@@ -1148,14 +1437,16 @@ impl ToRgb for Separation {
 pub(crate) struct DeviceN {
     alternate_space: ColorSpace,
     num_components: u8,
-    tint_transform: Function,
+    /// PdfCraft patch (55): `None` when the tint transform cannot be read (see
+    /// `eval_tint_transform`).
+    tint_transform: Option<Function>,
     is_none: bool,
     /// PdfCraft patch (35): the colorant of each component, for separations.
     colorants: Vec<Colorant>,
 }
 
 impl DeviceN {
-    fn new(array: &Array<'_>, cache: &Cache, depth: u8) -> Option<Self> {
+    fn new(array: &Array<'_>, cache: &Cache, depth: u32) -> Option<Self> {
         let mut iter = array.flex_iter();
         // Skip `/DeviceN`
         let _ = iter.next::<Name<'_>>()?;
@@ -1166,8 +1457,10 @@ impl DeviceN {
             .collect::<Vec<_>>();
         let num_components = u8::try_from(names.len()).ok()?;
         let all_none = names.iter().all(|n| n.as_str() == "None");
-        let alternate_space = ColorSpace::new_nested(iter.next::<Object<'_>>()?, cache, depth + 1)?;
-        let tint_transform = Function::new(&iter.next::<Object<'_>>()?)?;
+        let alternate_space = ColorSpace::within(iter.next::<Object<'_>>()?, cache, depth + 1)?;
+        // PdfCraft patch (55): an unreadable tint transform keeps the space (see
+        // `eval_tint_transform`).
+        let tint_transform = iter.next::<Object<'_>>().and_then(|f| Function::new(&f));
 
         if num_components == 0 {
             return None;
@@ -1197,12 +1490,11 @@ impl ToRgb for DeviceN {
     fn convert_f32(&self, input: &[f32], output: &mut [u8], _: bool) -> Option<()> {
         let colours = input.len().checked_div(usize::from(self.num_components));
         count_tint_transform_runs(colours.unwrap_or(0));
+        // PdfCraft patch (55): see `eval_tint_transform`.
         let evaluated = input
             .chunks_exact(self.num_components as usize)
             .flat_map(|n| {
-                self.tint_transform
-                    .eval(n.to_smallvec())
-                    .unwrap_or(self.alternate_space.initial_color())
+                eval_tint_transform(self.tint_transform.as_ref(), &self.alternate_space, n)
             })
             .collect::<Vec<_>>();
         self.alternate_space.convert_f32(&evaluated, output, false)
@@ -1213,12 +1505,45 @@ impl ToRgb for DeviceN {
     }
 }
 
+/// Matte patch (pdfcraft #7291): the physical L\*a\*b\* component ranges `ICCProfile::convert_f32`
+/// takes.
+const ICC_LAB_RANGE: [(f32, f32); 3] = [(0.0, 100.0), (-128.0, 127.0), (-128.0, 127.0)];
+
+/// Matte patch (pdfcraft #7291): component `k` of an ICC `/Lab` colour (its place in a run of
+/// L\*a\*b\* triples) in the unit encoding, taken to physical L\*a\*b\*.
+pub(crate) fn unit_lab_to_physical(k: usize, value: f32) -> f32 {
+    if k.is_multiple_of(3) {
+        value * 100.0
+    } else {
+        value * 255.0 - 128.0
+    }
+}
+
+fn is_unit_lab_range(ranges: &[(f32, f32)]) -> bool {
+    ranges.len() >= 3
+        && ranges[..3].iter().all(|&(lo, hi)| {
+            lo.is_finite() && hi.is_finite() && lo.min(hi) >= 0.0 && lo.max(hi) <= 1.0
+        })
+}
+
+/// Matte patch (pdfcraft #7291): an ICC-based space's `/Range`, as three ordered, finite pairs.
+fn icc_lab_range(dict: &Dict<'_>) -> Option<[(f32, f32); 3]> {
+    let [l0, l1, a0, a1, b0, b1] = dict.get::<[f32; 6]>(RANGE)?;
+    let pairs = [(l0, l1), (a0, a1), (b0, b1)];
+    pairs
+        .iter()
+        .all(|&(lo, hi)| lo.is_finite() && hi.is_finite() && lo <= hi)
+        .then_some(pairs)
+}
+
 struct ICCColorRepr {
     src_profile: ColorProfile,
     src_layout: Layout,
     number_components: usize,
     is_srgb: bool,
     is_lab: bool,
+    /// Matte patch (pdfcraft #7291): a `/Lab` profile's `/Range`, when its space gives one.
+    lab_range: Option<[(f32, f32); 3]>,
     transform_u8: Arc<Transform8BitExecutor>,
     transform_f32: OnceLock<Arc<TransformF32Executor>>,
     /// PdfCraft patch (36): a digest of the profile's bytes, to tell a colour in a
@@ -1239,7 +1564,11 @@ impl Debug for ICCProfile {
 }
 
 impl ICCProfile {
-    fn new(profile: &[u8], number_components: usize) -> Option<Self> {
+    fn new(
+        profile: &[u8],
+        number_components: usize,
+        lab_range: Option<[(f32, f32); 3]>,
+    ) -> Option<Self> {
         let src_profile = ColorProfile::new_from_slice(profile).ok()?;
 
         const SRGB_MARKER: &[u8] = b"sRGB";
@@ -1254,6 +1583,7 @@ impl ICCProfile {
             src_profile,
             is_srgb,
             is_lab,
+            lab_range,
             number_components,
             hash128(profile),
         )
@@ -1263,6 +1593,7 @@ impl ICCProfile {
         src_profile: ColorProfile,
         is_srgb: bool,
         is_lab: bool,
+        lab_range: Option<[(f32, f32); 3]>,
         number_components: usize,
         digest: u128,
     ) -> Option<Self> {
@@ -1294,6 +1625,7 @@ impl ICCProfile {
             number_components,
             is_srgb,
             is_lab,
+            lab_range: if is_lab { lab_range } else { None },
             transform_u8,
             transform_f32: OnceLock::new(),
             digest,
@@ -1404,7 +1736,10 @@ impl ToRgb for ICCProfile {
     }
 
     fn supports_u8(&self) -> bool {
-        true
+        // Matte patch (pdfcraft #7291): bytes are the whole unit encoding, not a physical
+        // `/Range`'s or a part of the unit one's (such as L\* `[0 .5]`), which the bytes would
+        // stretch to the whole.
+        self.0.lab_range.is_none_or(|r| r == [(0.0, 1.0); 3])
     }
 
     fn convert_u8(&self, input: &[u8], output: &mut [u8]) -> Option<()> {
@@ -1421,6 +1756,18 @@ impl ToRgb for ICCProfile {
 #[inline(always)]
 fn f32_to_u8(val: f32) -> u8 {
     (val * 255.0 + 0.5) as u8
+}
+
+// PdfCraft patch (63).
+/// The `/DeviceCMYK` to `/DeviceGray` conversion of ISO 32000-2 §10.4.2.3,
+/// `gray = 1.0 - min(1.0, 0.3 c + 0.59 m + 0.11 y + k)`, which §11.5.3 also gives for the
+/// luminosity of a soft mask whose group is in `/DeviceCMYK`. A missing component counts as
+/// zero, and each component is clamped to `[0, 1]` first (`NaN` and infinities read as zero).
+pub(crate) fn device_cmyk_to_gray(cmyk: &[f32]) -> f32 {
+    let component = |i: usize| clamp_component(cmyk.get(i).copied().unwrap_or(0.0), 0.0, 1.0);
+    let ink = 0.3 * component(0) + 0.59 * component(1) + 0.11 * component(2) + component(3);
+    // Every component is in [0, 1], so `ink` is not negative and the result is in [0, 1].
+    1.0 - ink.min(1.0)
 }
 
 /// Clamp an input-derived colour component to `[lo, hi]` without panicking on
@@ -1463,6 +1810,46 @@ impl Color {
     pub fn to_rgba(&self) -> AlphaColor {
         self.color_space
             .to_rgba(&self.components, self.opacity, false)
+    }
+
+    /// PdfCraft patch (70): the colour as process ink tints `[C, M, Y, K]` (0 = no ink) and
+    /// its opacity, for blending in a `DeviceCMYK` transparency group (ISO 32000-2 §11.3.4).
+    ///
+    /// `DeviceCMYK` gives its components. `DeviceGray` is black ink alone, `K = 1 − gray`
+    /// (§10.4.2.2). PdfCraft patch (104): an additive colour (`DeviceRGB`, `CalRGB`, `Lab`, a
+    /// three-component ICCBased colour) is the ink that draws back to it through the CMYK
+    /// profile. `None` for every other space, ICCBased CMYK included (it keeps its own
+    /// profile), and the caller draws it as before.
+    pub fn ink_tints(&self) -> Option<([f32; 4], f32)> {
+        let c = |i: usize| {
+            self.components
+                .get(i)
+                .copied()
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0)
+        };
+        let tints = match self.color_space.0.as_ref() {
+            ColorSpaceType::DeviceCmyk => [c(0), c(1), c(2), c(3)],
+            ColorSpaceType::DeviceGray => [0.0, 0.0, 0.0, 1.0 - c(0)],
+            ColorSpaceType::DeviceRgb | ColorSpaceType::CalRgb(_) | ColorSpaceType::Lab(_) => {
+                self.ink_from_srgb()?
+            }
+            ColorSpaceType::ICCBased(icc) if icc.0.number_components == 3 => {
+                self.ink_from_srgb()?
+            }
+            _ => return None,
+        };
+        Some((tints, self.opacity.clamp(0.0, 1.0)))
+    }
+
+    fn ink_from_srgb(&self) -> Option<[f32; 4]> {
+        // `to_rgba` turns a non-finite component into some finite colour, which is not the
+        // colour's ink, so such a colour has no tints.
+        if self.components.iter().any(|c| !c.is_finite()) {
+            return None;
+        }
+        let [r, g, b, _] = self.to_rgba().components();
+        crate::cmyk_inverse::srgb_to_cmyk([r, g, b])
     }
 
     /// Create a color from RGBA.
@@ -2133,7 +2520,8 @@ impl ColorSpace {
         };
         count_tint_transform_runs(1);
         function
-            .eval(components.iter().copied().collect())
+            .as_ref()
+            .and_then(|f| f.eval(components.iter().copied().collect()))
             .unwrap_or(alternate.initial_color())
     }
 
@@ -2501,9 +2889,11 @@ impl ToRgb for PlateSpace {
     }
 }
 
-static CMYK_TRANSFORM: LazyLock<ICCProfile> = LazyLock::new(|| {
-    ICCProfile::new(include_bytes!("../assets/CGATS001Compat-v2-micro.icc"), 4).unwrap()
-});
+/// The CMYK profile pages are drawn with.
+pub(crate) const CMYK_PROFILE: &[u8] = include_bytes!("../assets/CGATS001Compat-v2-micro.icc");
+
+static CMYK_TRANSFORM: LazyLock<ICCProfile> =
+    LazyLock::new(|| ICCProfile::new(CMYK_PROFILE, 4, None).unwrap());
 
 pub(crate) trait ToRgb {
     fn convert_sample(&self, input: &[f32], output: &mut [u8], manual_scale: bool) -> Option<()> {
@@ -2681,7 +3071,7 @@ impl ColorSpace {
             _ => return None,
         };
         if alternate.is_device_cmyk()
-            && let Some(cmyk) = transform.eval(components.clone())
+            && let Some(cmyk) = transform.as_ref().and_then(|f| f.eval(components.clone()))
             && let [c, m, y, k] = cmyk[..]
         {
             return Some(SpotAlternate::Cmyk([c, m, y, k].map(unit)));
@@ -2911,7 +3301,7 @@ mod nesting_tests {
 
     #[test]
     fn nested_color_spaces_stop_at_the_depth_limit() {
-        let deepest = usize::from(MAX_COLOR_SPACE_DEPTH) - 1;
+        let deepest = (MAX_COLOR_SPACE_DEPTH as usize) - 1;
         assert!(chain_space(1).is_some());
         assert!(chain_space(deepest).is_some(), "the base at the deepest allowed level resolves");
         assert!(chain_space(deepest + 1).is_none());
@@ -2920,5 +3310,38 @@ mod nesting_tests {
     #[test]
     fn a_long_indirect_chain_fails_without_exhausting_the_stack() {
         assert!(chain_space(100_000).is_none());
+    }
+}
+
+#[cfg(test)]
+mod device_cmyk_gray_tests {
+    use super::device_cmyk_to_gray;
+
+    fn assert_close(cmyk: &[f32], expected: f32) {
+        let got = device_cmyk_to_gray(cmyk);
+        assert!(
+            (got - expected).abs() < 1e-5,
+            "{cmyk:?}: gray {got}, expected {expected}"
+        );
+    }
+
+    #[test]
+    fn each_ink_darkens_by_its_iso_weight() {
+        assert_close(&[0.0, 0.0, 0.0, 0.0], 1.0);
+        assert_close(&[0.0, 0.0, 0.0, 1.0], 0.0);
+        assert_close(&[0.0, 0.0, 0.0, 0.5], 0.5);
+        assert_close(&[1.0, 0.0, 0.0, 0.0], 0.7);
+        assert_close(&[0.0, 1.0, 0.0, 0.0], 0.41);
+        assert_close(&[0.0, 0.0, 1.0, 0.0], 0.89);
+        assert_close(&[0.5, 0.5, 0.5, 0.25], 0.25);
+    }
+
+    #[test]
+    fn ink_past_full_coverage_is_black_and_bad_components_read_as_zero() {
+        assert_close(&[1.0, 1.0, 1.0, 1.0], 0.0);
+        assert_close(&[0.0, 0.0, 0.0, 1.5], 0.0);
+        assert_close(&[2.0, -1.0, f32::NAN, f32::INFINITY], 0.7);
+        assert_close(&[], 1.0);
+        assert_close(&[0.0, 0.0], 1.0);
     }
 }

@@ -1,4 +1,4 @@
-use super::state::{Dest, MARK_CLOSE, MARK_OPEN, MAX_PICT, St};
+use super::state::{Dest, MARK_CLOSE, MARK_OPEN, MAX_LEVEL_TEXT, MAX_PICT, St};
 use super::{Fmt, Inline, Reader, Rgb, make_img, model};
 use std::sync::Arc;
 
@@ -155,6 +155,11 @@ impl Reader {
             // Odd hex digit count: drop the dangling nibble.
         }
         let data = std::mem::take(&mut self.pict_hex);
+        // The picture Word writes of a shape just read (`\defshp`), for readers without shapes.
+        let after_shape = std::mem::take(&mut self.pict_after_shape);
+        if std::mem::take(&mut self.pict_defshp) && after_shape {
+            return;
+        }
         if self.pict_kind == 0 || data.is_empty() {
             return;
         }
@@ -189,31 +194,57 @@ impl Reader {
         }
     }
 
+    /// The current formatting with its tracked changes (insertion, deletion, formatting change).
+    pub(super) fn text_fmt(&mut self) -> Fmt {
+        let mut f = self.st.fmt.clone();
+        let r = self.st.rev;
+        if r.ins {
+            f.ins = Some(self.rev_mark(r.auth, r.dttm));
+        }
+        if r.del {
+            f.del = Some(self.rev_mark(r.authdel, r.dttmdel));
+        }
+        let c = &self.st.chg_c;
+        if let Some(words) = c.old.clone() {
+            let mark = self.rev_mark(c.auth, c.date);
+            let old = self.old_fmt(&words);
+            f.fmt_change = Some(Box::new(model::FmtChange { mark, old }));
+        }
+        f
+    }
+
     pub(super) fn text(&mut self, s: &str) {
         match self.st.dest {
             Dest::Body => {
                 if self.st.hidden {
-                    return;
-                }
-                let mut f = self.st.fmt.clone();
-                if s.contains([MARK_OPEN, MARK_CLOSE]) {
+                    // Text inside a field (its instruction or a result) drops with the field:
+                    // the field tests pin that. Field membership is syntactic (`\field`'s
+                    // group), so `parse()` — which makes no field objects — drops it too.
+                    // Body text outside any field keeps instead: `\v` marks the run's
+                    // formatting, the document model carries it in `Fmt::extra`, and a save
+                    // writes it back as `w:vanish` (#7116).
+                    if self.st.field.is_some() {
+                        self.hidden_text_dropped();
+                        return;
+                    }
+                    let mut f = self.text_fmt();
+                    let extra = f.extra.get_or_insert_with(Default::default);
+                    if extra.hidden.is_none() {
+                        extra.hidden = Some(true);
+                    }
+                    // The kept text passes the marker replacement too: a marker character in
+                    // it would pair with a real note marker's other half.
                     self.para.push_text(&s.replace([MARK_OPEN, MARK_CLOSE], "\u{FFFD}"), &f);
                     self.para_has = true;
                     return;
                 }
-                let r = self.st.rev;
-                if r.ins {
-                    f.ins = Some(self.rev_mark(r.auth, r.dttm));
+                if s.contains([MARK_OPEN, MARK_CLOSE]) {
+                    let f = self.st.fmt.clone();
+                    self.para.push_text(&s.replace([MARK_OPEN, MARK_CLOSE], "\u{FFFD}"), &f);
+                    self.para_has = true;
+                    return;
                 }
-                if r.del {
-                    f.del = Some(self.rev_mark(r.authdel, r.dttmdel));
-                }
-                let c = &self.st.chg_c;
-                if let Some(words) = c.old.clone() {
-                    let mark = self.rev_mark(c.auth, c.date);
-                    let old = self.old_fmt(&words);
-                    f.fmt_change = Some(Box::new(model::FmtChange { mark, old }));
-                }
+                let f = self.text_fmt();
                 self.para.push_text(s, &f);
                 self.para_has = true;
             }
@@ -281,10 +312,10 @@ impl Reader {
                 }
             }
             Dest::Bookmark => {
-                if let Some((_, n)) = &mut self.bkmk
-                    && n.len() < 256
+                if let Some(bookmark) = &mut self.bkmk
+                    && bookmark.name.len() < 256
                 {
-                    n.push_str(s);
+                    bookmark.name.push_str(s);
                 }
             }
             Dest::RevTbl => {
@@ -296,7 +327,18 @@ impl Reader {
                     }
                 }
             }
-            Dest::Skip | Dest::ListTable | Dest::ListOverride | Dest::OldProps(_) => {}
+            Dest::LevelText => {
+                if let Some(level) = self.list_cur.last_mut() {
+                    for c in s.chars() {
+                        if level.text.chars().count() >= MAX_LEVEL_TEXT {
+                            break;
+                        }
+                        level.text.push(c);
+                    }
+                }
+            }
+            Dest::ShpSn | Dest::ShpSv => self.shape_text(s),
+            Dest::Skip | Dest::InfoRoot | Dest::Created | Dest::ListTable | Dest::ListOverride | Dest::OldProps(_) | Dest::ShpInst => {}
         }
     }
 
@@ -304,12 +346,17 @@ impl Reader {
     /// `\oldcprops` words applied (a `\plain` among them starts from none).
     fn old_fmt(&mut self, words: &[(String, Option<i32>)]) -> Fmt {
         let fmt = Fmt { link: None, ins: None, del: None, fmt_change: None, ..self.st.fmt.clone() };
-        let saved = std::mem::replace(&mut self.st, St { dest: Dest::OldProps(false), fmt, ..Default::default() });
+        let hidden = self.st.hidden;
+        let saved = std::mem::replace(&mut self.st, St { dest: Dest::OldProps(false), fmt, hidden, ..Default::default() });
         for (w, p) in words {
             self.word(w, *p, false, false);
         }
-        let old = std::mem::replace(&mut self.st, saved).fmt;
-        Fmt { link: None, ..old }
+        let old = std::mem::replace(&mut self.st, saved);
+        let mut fmt = Fmt { link: None, ..old.fmt };
+        if old.hidden {
+            fmt.extra.get_or_insert_with(Default::default).hidden = Some(true);
+        }
+        fmt
     }
 
     pub(super) fn ch(&mut self, c: char) {
