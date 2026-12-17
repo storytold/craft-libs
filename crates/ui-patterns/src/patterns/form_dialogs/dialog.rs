@@ -2235,8 +2235,11 @@ impl HostedParamDialog {
         Some(if restored {
             let words = env.words::<ParamDialogWords>();
             let units = env.units();
-            let low = units.number(*alert.range.start(), alert.decimals.clone());
-            let high = units.number(*alert.range.end(), alert.decimals.clone());
+            let end = |n| match alert.unit_kind {
+                Some(kind) => units.text(kind, n, alert.decimals.clone()),
+                None => units.number(n, alert.decimals.clone()),
+            };
+            let (low, high) = (end(*alert.range.start()), end(*alert.range.end()));
             Alert::new(title, words.invalid_number_default.fill(&[("low", low.as_str()), ("high", high.as_str())]))
         } else {
             Alert::range(title, &alert, &env)

@@ -1432,7 +1432,11 @@ impl<'p> Pass<'p> {
                 alert
             });
             if let Some((bounds, default)) = restore.filter(|_| shown.edit.rejected) {
-                let mut alert = RangeAlert::new(default, default, bounds);
+                let lengths = option.length();
+                let scale = lengths.and_then(|lengths| self.units.length_scale(lengths));
+                let shown_bounds = scale.map_or_else(|| bounds.clone(), |scale| (*bounds.start() * scale)..=(*bounds.end() * scale));
+                let mut alert = RangeAlert::new(default, default, shown_bounds);
+                alert.unit_kind = lengths.map(|lengths| if scale.is_some() { lengths.shown } else { lengths.stored });
                 alert.decimals = option.alert_decimals().map_or(0..=12, |places| places..=places);
                 self.alert(Some(alert));
                 self.restored_number = true;
