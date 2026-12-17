@@ -11,7 +11,6 @@ use std::sync::Arc;
 
 use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, PointerButton, Preview, Selection, SizeHint};
 use craft_font_catalog::{Catalog, FaceInfo};
-use craft_theme::variant::Variant;
 use craft_ui::buttons::{Button, IconButton, ToggleButton};
 use craft_ui::choice::{Radio, RadioGroup};
 use craft_ui::contract::overlay::{Dismiss, OverlayFit, ViewportShare};
@@ -351,7 +350,8 @@ fn format_label(format: FontFormat, words: &FontPickerWords) -> Label {
 }
 
 /// The `Toolbar` filter row: the class column, Variable, Favorites and Similar toggles, a Script select when the host
-/// offers scripts, and Clear All. `reference` is the family the Similar toggle compares with when it turns on.
+/// offers scripts, and Clear, a standard push button (the app's `PushButtonLook`, no variant of its own), as tall as the
+/// toggles beside it. `reference` is the family the Similar toggle compares with when it turns on.
 ///
 /// While Show Similar Fonts is on (the similar view), the class column shows as collapsed and the collapse, Variable
 /// and Favorites toggles are disabled; the summary line below names the reference family. The view never writes
@@ -406,7 +406,7 @@ fn filter_bar(
             select.show(ui);
         }
         indic_preset_select(ui, filters, words);
-        let clear = Button::new(words.clear_all.clone()).variant(Variant::GHOST).enabled(filters.any()).show(ui);
+        let clear = Button::new(words.clear.clone()).enabled(filters.any()).show(ui);
         if clicked(&clear) {
             filters.clear();
         }
