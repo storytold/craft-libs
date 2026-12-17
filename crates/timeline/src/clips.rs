@@ -146,7 +146,10 @@ pub enum ClipEdit {
         clips: Vec<ClipId>,
         /// The shift in time; negative moves earlier.
         delta: Tick,
-        /// The shift in tracks of the clip's kind, counted away from the video/audio divider:
+        /// The track where the move began, including Track Select on an empty lane.
+        /// A standalone lane without a track ID reports `None`.
+        origin_track: Option<crate::model::TrackId>,
+        /// The shift in tracks of the origin track's kind, counted away from the video/audio divider:
         /// positive moves a video clip up and an audio clip down.
         track_delta: i32,
         /// Dropped past the last track of its kind.

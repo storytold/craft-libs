@@ -8,14 +8,14 @@
 #[cfg(feature = "font-picker")]
 use craft_font_manager::Catalog;
 #[cfg(feature = "font-picker")]
-use craft_font_manager::axes::{AxesButton, AxisSliders};
+use craft_font_manager::axes::{AxesButton, AxisSliders, OpticalSize};
 #[cfg(feature = "font-picker")]
 use craft_font_manager::picker::{FamilySet, FilterLayout, FontFilters, FontPickerSettings, FontScript, HostFontGroup};
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::ui::length::{DocUnit, fraction_decimals};
+use crate::ui::length::{DocUnit, fraction_decimals, report_decimals};
 use crate::ui::type_options::{TextAntiAlias, TypeOptionWords};
 use craft_behavior::{ColumnWidth, EditEvent, IconId, Preview};
 use craft_theme::{Rgba, Srgba};
@@ -571,6 +571,8 @@ pub struct FontPickerSource<'a> {
     pub scripts: &'a [FontScript],
     /// The layout of the list's filter area.
     pub filter_layout: FilterLayout,
+    /// Whether the picker offers its Appearance property filters; they show only when `filters` is set.
+    pub properties: bool,
     /// The host's font rows, listed above the catalogue families.
     pub host: &'a [HostFontGroup<'a>],
     /// The key of the host row shown as the field's value.
@@ -579,6 +581,9 @@ pub struct FontPickerSource<'a> {
     pub search_styles: bool,
     /// Whether the emoji families get their own section after the recents (the picker's `emoji_section`).
     pub emoji_section: bool,
+    /// Escape leaves this focused Library family field, including when dismissing its popup.
+    /// Off by default; hosts opt in only for fields that should return shortcuts to the canvas.
+    pub escape_leaves: bool,
 }
 
 #[cfg(feature = "font-picker")]
@@ -594,11 +599,20 @@ impl<'a> FontPickerSource<'a> {
             sets: &[],
             scripts: &[],
             filter_layout: FilterLayout::default(),
+            properties: false,
             host: &[],
             current_host: None,
             search_styles: false,
             emoji_section: false,
+            escape_leaves: false,
         }
+    }
+
+    /// Gives up the focused Library family field's key focus on Escape, with or without its popup.
+    /// Tab traversal, Enter, normal picks and clients that do not opt in are unchanged.
+    pub fn escape_leaves(mut self, on: bool) -> Self {
+        self.escape_leaves = on;
+        self
     }
 
     /// The app's stars and recents.
@@ -652,6 +666,13 @@ impl<'a> FontPickerSource<'a> {
     /// The layout of the picker's filter area.
     pub fn filter_layout(mut self, layout: FilterLayout) -> Self {
         self.filter_layout = layout;
+        self
+    }
+
+    /// Offer the picker's Appearance dropdowns for weight, width, height, contrast, case and figures.
+    /// The dropdowns show only when `filters` is also set; without filters, the picker hides its filter area.
+    pub fn properties(mut self, properties: bool) -> Self {
+        self.properties = properties;
         self
     }
 
@@ -1024,8 +1045,11 @@ pub struct CharacterControlsOutput {
     /// its range was clamped to the nearest limit, in the pass it committed (Enter, Tab, focus loss); never for an
     /// arrow, wheel, scrub or preset step, and never for an in-range value. The edit in [`Self::edits`] already
     /// carries the kept value; the controls show nothing for the clamp themselves, the host words this report as its
-    /// out-of-range alert (PhotoCraft #17864). Its ends, decimals and unit are the field's own, as the field shows
-    /// them. The other number fields clamp without a report.
+    /// out-of-range alert (PhotoCraft #17864). Its ends and unit are the field's own. Its decimals are the field's
+    /// own for tracking, the scales and baseline shift; a size or leading report names both ends at one fixed number of
+    /// decimals, in every unit, that writes each end as a nonzero number inside the range (so it can differ from what
+    /// the field paints: a fine points field painting "1296 pt" reports `2..=2`), and is not `whole` when an end is a
+    /// fraction. The other number fields clamp without a report.
     pub out_of_range: Option<RangeAlert>,
     /// Text committed into the size field that is not a valid number, in that pass: under a decimal-comma locale the
     /// field reads the comma only, so "12.345" and "0.004" (a dot) and "abc" (no number) are reported here instead of
@@ -1123,9 +1147,18 @@ pub struct CharacterControls<'a> {
     #[cfg(feature = "font-picker")]
     #[prop]
     axes_layout: AxesLayout,
+    /// Whether the `opsz` axis of `axes` has a slider, in either layout. Default [`OpticalSize::FontSize`], no slider:
+    /// a host whose text layout does not set the optical size from the font size passes [`OpticalSize::Slider`]. A
+    /// hidden `opsz` axis, or one with an empty or non-finite range, has none either way.
+    #[cfg(feature = "font-picker")]
+    #[prop]
+    axes_optical_size: OpticalSize,
     /// The row groups shown.
     #[prop]
     rows: CharacterRows,
+    /// Opt into reversible pointer hover previews from the size presets and separate Style dropdown.
+    #[prop]
+    preview_font_choices: bool,
     /// Lays the size and kerning menus out in groups (PhotoCraft's measured reference): the size menu starts with a
     /// disabled Other row and a separator before the sizes, and the kerning menu lists Metrics, Optical, then the
     /// negative values, 0 and the positive values, each group set off by a separator. The leading and tracking menus
@@ -1139,9 +1172,6 @@ pub struct CharacterControls<'a> {
     /// does not say, and every row stays enabled.
     #[prop]
     editing_text: Option<bool>,
-    /// Opt into reversible pointer hover previews from the size presets and separate Style dropdown.
-    #[prop]
-    preview_font_choices: bool,
     /// The methods the Anti-aliasing select offers (with `CharacterRows::ANTI_ALIAS`).
     #[prop]
     anti_alias_methods: &'a [TextAntiAlias],
@@ -1187,10 +1217,12 @@ impl<'a> CharacterControls<'a> {
             axes: None,
             #[cfg(feature = "font-picker")]
             axes_layout: AxesLayout::default(),
+            #[cfg(feature = "font-picker")]
+            axes_optical_size: OpticalSize::default(),
             rows: CharacterRows::default(),
+            preview_font_choices: false,
             grouped_menus: false,
             editing_text: None,
-            preview_font_choices: false,
             anti_alias_methods: &TextAntiAlias::BAR,
             opentype_rows: &[],
             color_placeholder: None,
@@ -1205,6 +1237,10 @@ impl<'a> CharacterControls<'a> {
     /// and so do the number fields of the variable-font axes, as sliders or behind their button.
     /// When the key changes, a value typed into one of them and not yet committed is discarded, even where the new
     /// text has the same value, and the field keeps its focus.
+    ///
+    /// A host that reuses the controls across selections must set it. Without a key the controls cannot tell that
+    /// the selection moved to another text of the same value, so a size typed and not yet committed under a decimal
+    /// comma (where the size field keeps typed sizes until Enter or a focus change) would apply to the new text.
     pub fn edit_target(mut self, key: impl AsIdSalt) -> Self {
         self.edit_target = Some(IdSalt::new(key));
         self
@@ -1222,6 +1258,8 @@ impl<'a> CharacterControls<'a> {
         let mixed_mark = self.mixed_mark;
         #[cfg(feature = "font-picker")]
         let axes_layout = self.axes_layout;
+        #[cfg(feature = "font-picker")]
+        let optical_size = self.axes_optical_size;
         #[cfg(feature = "font-picker")]
         let mut picker = self.picker;
         #[cfg(feature = "font-picker")]
@@ -1246,6 +1284,11 @@ impl<'a> CharacterControls<'a> {
         } else {
             (LEADING_RANGE, None)
         };
+        // The clamp report of size and leading names its ends at the decimals that write them nonzero and inside the
+        // range, in every unit; the field itself paints at `size_decimals` / `leading_decimals` (the unit's display
+        // outside fine points).
+        let size_report_decimals = report_decimals(&units, unit, size_range.clone());
+        let leading_report_decimals = report_decimals(&units, leading_unit, leading_range.clone());
 
         let size_presets = size_menu(&units, unit);
         // The Other row heads only the size field's own menu; the leading menu below reuses the bare sizes.
@@ -1352,6 +1395,7 @@ impl<'a> CharacterControls<'a> {
                         let mut sliders = AxisSliders::new(words.axes.clone(), axes.axes, Bind::given(held))
                             .instances(axes.instances)
                             .italic(axes.italic)
+                            .optical_size(optical_size)
                             .mixed(&values.mixed_axes);
                         if let Some(weight) = axes.weight {
                             sliders = sliders.weight(weight);
@@ -1365,6 +1409,7 @@ impl<'a> CharacterControls<'a> {
                         let mut button = AxesButton::new(words.variable_font.clone(), axes.axes, Bind::given(held))
                             .instances(axes.instances)
                             .italic(axes.italic)
+                            .optical_size(optical_size)
                             .mixed(&values.mixed_axes);
                         if let Some(weight) = axes.weight {
                             button = button.weight(weight);
@@ -1417,15 +1462,15 @@ impl<'a> CharacterControls<'a> {
                             RowLook { preview: self.preview_font_choices, auto: None },
                         ) {
                             size_picker = Some(out.edit.response.id);
+                            out_of_range = out_of_range.take().or(at_decimals(out.out_of_range, size_report_decimals));
                             preview_size = match out.preset_preview {
                                 Preview::Shows(NumberPick::Number(points)) => Preview::Shows(points as f32),
                                 Preview::Ended => Preview::Ended,
                                 _ => Preview::Unchanged,
                             };
-                            out_of_range = out_of_range.take().or(at_decimals(out.out_of_range, size_decimals));
                             // An invalid entry keeps the size the field had: what it committed (the number in front
                             // of the other decimal mark) is refused.
-                            let event = match at_decimals(out.invalid_entry, size_decimals) {
+                            let event = match at_decimals(out.invalid_entry, size_report_decimals) {
                                 Some(alert) => {
                                     invalid_size = Some(alert);
                                     refused(out.edit.events)
@@ -1476,7 +1521,7 @@ impl<'a> CharacterControls<'a> {
                             (out.edit.events, out.out_of_range)
                         });
                         let (events, alert) = field.inner.unwrap_or_default();
-                        out_of_range = out_of_range.take().or(at_decimals(alert, leading_decimals));
+                        out_of_range = out_of_range.take().or(at_decimals(alert, leading_report_decimals));
                         edits.extend(leading_events(ui, events, values.leading, |value: NamedOr<AutoLeading>| {
                             Some(value.number().map_or(Leading::Auto, |points| Leading::Fixed(points as f32)))
                         }));
@@ -1529,7 +1574,7 @@ impl<'a> CharacterControls<'a> {
                             presets: &[],
                             disabled: None,
                         };
-                        let (event, _, alerts) = lengths.panel_row(ui, shift, None, None, false);
+                        let (event, _, alerts) = lengths.panel_row(ui, shift, None, None, None, false);
                         out_of_range = out_of_range.take().or(alerts.out_of_range);
                         edits.extend(number_change(event, CharacterChange::BaselineShift));
                     }

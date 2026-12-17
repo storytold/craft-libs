@@ -62,6 +62,9 @@ craft_ui::words! {
         recently_used: "fontPicker.recentlyUsed" = "Recently Used Fonts";
         /// The `Plain` picker's heading over every family.
         all_fonts: "fontPicker.allFonts" = "All Fonts";
+        /// The `Plain` picker's heading over the families that cover the interface language's script, with `{script}` for
+        /// the script's name.
+        language_fonts: template "fontPicker.languageFonts" = "{script} Fonts";
         favorites: "fontPicker.favorites" = "Show favorite fonts";
         similar: "fontPicker.similar" = "Show similar fonts";
         variable: "fontPicker.variable" = "Show variable fonts";
@@ -84,7 +87,7 @@ craft_ui::words! {
         list: "fontPicker.list" = "Fonts";
         hide_classes: "fontPicker.hideClasses" = "Hide Font Classes";
         show_classes: "fontPicker.showClasses" = "Show Font Classes";
-        no_similar: "fontPicker.noSimilar" = "No similar fonts: the current font doesn't say what it looks like.";
+        no_similar: "fontPicker.noSimilar" = "No similar fonts: that font doesn't say what it looks like.";
         no_favorites: "fontPicker.noFavorites" = "No favorite fonts yet: click the star beside a font to add it.";
         no_match_filters: "fontPicker.noMatchFilters" = "No matches found.";
         information_loading: "fontPicker.informationLoading" = "Font information is loading.";
@@ -325,6 +328,47 @@ impl FontScript {
         FontScript::Kannada,
         FontScript::Malayalam,
     ];
+
+    /// The script other than Latin that the picker reads and `language` (a code such as `ja`, `zh-Hant` or `pa-Arab`)
+    /// is written in: its script subtag when it has one, else its language's usual script. `None` for a language
+    /// written in Latin or in a script the picker does not read.
+    pub fn of_language(language: &str) -> Option<FontScript> {
+        // A single-character subtag starts an extension or private use, whose subtags name no script.
+        let mut subtags = language.split(['-', '_']).take_while(|tag| tag.len() != 1);
+        let primary = subtags.next().unwrap_or_default().to_ascii_lowercase();
+        if let Some(script) = subtags.find(|tag| tag.len() == 4 && tag.chars().all(|c| c.is_ascii_alphabetic())) {
+            return match script.to_ascii_lowercase().as_str() {
+                "hans" | "hant" | "hani" | "hanb" | "hang" | "kore" => Some(FontScript::EastAsian),
+                "jpan" | "hrkt" | "hira" | "kana" => Some(FontScript::Japanese),
+                "thai" => Some(FontScript::Thai),
+                "deva" => Some(FontScript::Devanagari),
+                "beng" => Some(FontScript::Bengali),
+                "guru" => Some(FontScript::Gurmukhi),
+                "gujr" => Some(FontScript::Gujarati),
+                "orya" => Some(FontScript::Odia),
+                "taml" => Some(FontScript::Tamil),
+                "telu" => Some(FontScript::Telugu),
+                "knda" => Some(FontScript::Kannada),
+                "mlym" => Some(FontScript::Malayalam),
+                _ => None,
+            };
+        }
+        match primary.as_str() {
+            "zh" | "ko" | "yue" => Some(FontScript::EastAsian),
+            "ja" => Some(FontScript::Japanese),
+            "th" => Some(FontScript::Thai),
+            "hi" | "mr" | "ne" | "sa" | "kok" | "mai" => Some(FontScript::Devanagari),
+            "bn" | "as" => Some(FontScript::Bengali),
+            "pa" => Some(FontScript::Gurmukhi),
+            "gu" => Some(FontScript::Gujarati),
+            "or" => Some(FontScript::Odia),
+            "ta" => Some(FontScript::Tamil),
+            "te" => Some(FontScript::Telugu),
+            "kn" => Some(FontScript::Kannada),
+            "ml" => Some(FontScript::Malayalam),
+            _ => None,
+        }
+    }
 }
 
 /// A quick filter for Noto Sans or Noto Serif families covering an Indic script group.
@@ -579,6 +623,10 @@ pub struct FontPickerSettings {
     /// The key of the sample text chosen in the Sample Text dropdown; without one, or with a key the host no longer
     /// offers, the first of the host's sample texts.
     pub sample_text: Option<String>,
+    /// The browse list (nothing typed, no filter on) lists the families that cover the interface language's script as
+    /// a group under the recents, then every family as without it ([`FontScript::of_language`]). An interface in a
+    /// language written in Latin, or in a script the picker does not read, lists as without it. Off by default.
+    pub language_fonts_first: bool,
 }
 
 impl Default for FontPickerSettings {
@@ -591,6 +639,7 @@ impl Default for FontPickerSettings {
             names_in_english: false,
             samples_on_white: false,
             sample_text: None,
+            language_fonts_first: false,
         }
     }
 }
@@ -660,15 +709,24 @@ pub struct FamilyRow {
     pub styles: usize,
     /// The row is in the Recent group at the top.
     pub recent: bool,
+    /// The row is in the group of the interface language's families under the recents
+    /// ([`FontPickerSettings::language_fonts_first`]); the family is listed again below the group.
+    pub language_group: bool,
     /// The row is in the emoji section after the recents ([`FontPicker`]'s `emoji_section`); the family is not listed
     /// again below it.
     pub(crate) emoji: bool,
 }
 
 /// The families `listing` would show, in list order: recents first (when the query is empty and no filter is on),
-/// then the matching families, the best match first and ties in the order of `language` (its code, `ja`, `pt-BR`).
+/// then, under [`FontPickerSettings::language_fonts_first`], the families that cover `language`'s script, then the
+/// matching families, the best match first and ties in the order of `language` (its code, `ja`, `pt-BR`).
 /// For apps that draw their own list from the picker's filtering. `infos` is [`FamilyInfos::of`] of `catalog`, built
 /// again by the app when the catalog's generation moves.
+///
+/// Font files the list needs read are read on the calling thread and kept in `infos`. With
+/// [`FontPickerSettings::language_fonts_first`] on, a `language` that has a script ([`FontScript::of_language`]) and
+/// nothing typed or filtered, the first call with `infos` reads the regular face of every listed family, so an app
+/// should not make that call on its UI thread.
 pub fn family_rows(
     catalog: &Arc<Catalog>,
     infos: &FamilyInfos,
@@ -912,7 +970,8 @@ impl Codec for Loading {
 
 /// What the picker keeps between passes: the draft the list was last filtered for, the family the list previews,
 /// whether the class column is hidden, the watch that reports a preview the picker stopped showing, and, for the open
-/// list only, the families whose styles show and the families already reported as rested.
+/// list only, the highlighted family, the families whose styles show and the families already reported as rested. The
+/// room the class column took and the width of the column and list are kept for the picker's lifetime.
 #[derive(Clone, Default)]
 struct Typing {
     /// Armed while a preview shows: the picker's eviction then ends the preview it proposed.
@@ -923,14 +982,15 @@ struct Typing {
     lead_style: Option<String>,
     /// The lead's family was proposed by the pointer, so it ends when the pointer leaves the rows.
     lead_by_pointer: bool,
-    /// The family of the row the lead last moved to while the list is open, kept after its preview ends: the row the
-    /// pointer last hovered or the keys last reached, which Show Similar Fonts takes as its reference.
+    /// The family of the last family row the lead moved to while the list is open, kept after its preview ends: the
+    /// family row the pointer last hovered or the keys last reached, which Show Similar Fonts takes as its reference.
+    /// A host or action row leaves it on the earlier family.
     highlight: Option<String>,
     /// The pointer was over the open list's rows in the last pass.
     over_rows: bool,
     hide_classes: bool,
     /// The room the class column took when it last showed, across (with the gap after it) and down: the similar view
-    /// gives it to the list, so collapsing the column there keeps the menu's rect.
+    /// gives it to the list, so collapsing the column there keeps the menu's rect, and so does hiding the column.
     classes_room: Option<egui::Vec2>,
     /// How wide the class column and the list were together in the last pass: the toolbar's summary line is cut there.
     rows_width: Option<f32>,
@@ -1132,6 +1192,10 @@ pub struct FontPicker<'a> {
     /// What a click on the closed field's name does.
     #[prop]
     name_click: NameClick,
+    /// Escape leaves the focused Library family field, also when dismissing its popup.
+    /// Off by default: other pickers and dialogs retain their existing focus behavior. Tab and Enter are unchanged.
+    #[prop]
+    escape_leaves: bool,
     /// Action rows after the families (the `Plain` box), reported through `FontPickerOutput::action`.
     #[prop]
     actions: &'a [Label],
@@ -1202,6 +1266,7 @@ impl<'a> FontPicker<'a> {
             kind: FontPickerKind::default(),
             search_styles: false,
             name_click: NameClick::default(),
+            escape_leaves: false,
             actions: &[],
             shown_as: None,
             advice: MissingAdvice::default(),
@@ -1447,14 +1512,25 @@ impl<'a> FontPicker<'a> {
     }
 
     /// The families in the list's narrowed order (the bound filters and the host's sets apply) without the Recent
-    /// group and without the emoji section, which the arrows and the wheel step through. `None` while that order still
+    /// group and the language's group, and without the emoji section, which the arrows and the wheel step through. `None`
+    /// while that order still
     /// waits on font information reads.
     fn ordered(&self, cx: &Cx<'_, Self>, settings: Option<&FontPickerSettings>, filters: &FontFilters) -> Option<Vec<FamilyRow>> {
         let infos = infos_of(&cx.response.ctx, cx.id, self.catalog);
         let (folder, collator) = (cx.env.folder(), cx.env.collator());
         let language = ui_language(&cx.env);
-        let listing =
-            rank::Listing { query: "", search_styles: false, settings, filters, language: &language, served: &[], sets: self.sets, emoji: false };
+        // Without the language's group, so the steps wait on no script reads for it.
+        let settings = settings.map(|s| FontPickerSettings { language_fonts_first: false, ..s.clone() });
+        let listing = rank::Listing {
+            query: "",
+            search_styles: false,
+            settings: settings.as_ref(),
+            filters,
+            language: &language,
+            served: &[],
+            sets: self.sets,
+            emoji: false,
+        };
         let (found, _, pending) = rank::ui_list(self.catalog, &infos, &listing, &rank::Language { folder: &folder, collator: &collator }, cx);
         let mut rows = found.families;
         if pending {
@@ -1673,10 +1749,12 @@ impl Component for FontPicker<'_> {
             self.catalog.scan_in_background();
             let loading = Loading(cx.words::<FontPickerWords>().loading.clone());
             cx.text(text_key(), placed.text, &loading, &family, &options);
+            cx.text_escape_leaves(text_key(), self.escape_leaves && self.kind == FontPickerKind::Library);
             return;
         }
         let codec = self.codec(infos_of(cx.ui.ctx(), cx.id, self.catalog), &cx.env);
         cx.text(text_key(), placed.text, &codec, &family, &options);
+        cx.text_escape_leaves(text_key(), self.escape_leaves && self.kind == FontPickerKind::Library);
     }
 
     fn bind(&mut self) -> Option<craft_ui::contract::BindMut<'_, String>> {
@@ -1732,6 +1810,7 @@ impl Component for FontPicker<'_> {
         // The one place the picker forgets what belongs to an open list.
         rows::end_preview(self, cx);
         let typing = cx.memory::<Typing>();
+        typing.highlight = None;
         typing.expanded.clear();
         typing.rested.clear();
         // Collect stepping input before building the sorted stop list: idle frames carry neither arrow moves nor

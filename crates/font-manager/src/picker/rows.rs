@@ -20,6 +20,7 @@ use craft_ui::contract::{
     Remember as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn, WordSetCx as _, clicked,
 };
 use craft_ui::display::{Divider, Elide, Text};
+use craft_ui::layout::measure_slot;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::{List, ListRow, RowEvent, ThumbSize, ToggleCell, ToggleFace, ToggleState, TrailingFace, TreeLeaves};
 use craft_ui::pickers::Select;
@@ -54,15 +55,18 @@ const SAMPLE: ColumnKey = ColumnKey::new("sample");
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Heading {
     Recent,
+    /// Over the group of the families that cover the interface language's script.
+    Language(FontScript),
     All,
 }
 
-/// Which gap a gap slot is: the one after a host group (before the next group or the families), the one between
-/// the recents and the other families, or the one after the emoji section.
+/// Which gap a gap slot is: the one after a host group (before the next group or the families), the one after the
+/// recents, the one between the language's group and the other families, or the one after the emoji section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Gap {
     Host(usize),
     Recents,
+    Language,
     Emoji,
 }
 
@@ -85,6 +89,8 @@ struct Layout {
     sections: bool,
     /// How many action rows follow the families.
     actions: usize,
+    /// The interface language's script, which names the language's group.
+    script: Option<FontScript>,
 }
 
 /// What names a slot across passes. A family opening shifts the positions after it, so the list keys its rows by what
@@ -96,7 +102,7 @@ enum SlotKey {
     HostHeading(usize),
     Host { group: usize, at: usize },
     Action(usize),
-    Family { family: String, recent: bool },
+    Family { family: String, recent: bool, language_group: bool },
     Style { family: String, style: String },
 }
 
@@ -105,7 +111,7 @@ impl Slot {
         match self {
             Slot::HostHeading { group, .. } => SlotKey::HostHeading(*group),
             Slot::Host { group, at, .. } => SlotKey::Host { group: *group, at: *at },
-            Slot::Family { row, .. } => SlotKey::Family { family: row.family.clone(), recent: row.recent },
+            Slot::Family { row, .. } => SlotKey::Family { family: row.family.clone(), recent: row.recent, language_group: row.language_group },
             Slot::Style { family, face, .. } => SlotKey::Style { family: family.clone(), style: face.style.clone() },
             Slot::Gap(gap) => SlotKey::Gap(*gap),
             Slot::Heading(heading) => SlotKey::Heading(*heading),
@@ -160,10 +166,10 @@ impl DisplayOrder<SlotKey> for Slots<'_> {
         usize::from(!self.style_search && matches!(self.slots[at], Slot::Style { .. }))
     }
 
-    /// A family with several styles. A recent row has none: the family is listed again below the gap. In the similar
-    /// view no family has any.
+    /// A family with several styles. A recent row and a row of the language's group have none: the family is listed
+    /// again below the gap. In the similar view no family has any.
     fn has_children(&self, at: usize) -> bool {
-        self.opens && !self.style_search && matches!(&self.slots[at], Slot::Family { row, .. } if row.styles > 1 && !row.recent)
+        self.opens && !self.style_search && matches!(&self.slots[at], Slot::Family { row, .. } if row.styles > 1 && !listed_again(row))
     }
 
     fn open(&self, at: usize) -> bool {
@@ -204,10 +210,15 @@ impl ItemSource<SlotKey> for Slots<'_> {
     }
 }
 
+/// Whether `row` stands in a group at the top (the recents or the language's group) for a family listed again below.
+fn listed_again(row: &FamilyRow) -> bool {
+    row.recent || row.language_group
+}
+
 /// The `shown` host rows (as `host_rows` lists them) by group, each under its group's heading, with a gap after each
-/// group that has rows; then the family rows with a gap after the recents (headings over the recents and the
-/// families under `layout.sections`) and a gap after the emoji section, or the matching styles, and the action rows at
-/// the end.
+/// group that has rows; then the family rows with a gap after the recents, after the language's group and after the
+/// emoji section (headings over the recents, the language's group and the families under `layout.sections`), or the
+/// matching styles, and the action rows at the end.
 fn slots(
     catalog: &Catalog,
     host: &[HostFontGroup<'_>],
@@ -218,8 +229,9 @@ fn slots(
 ) -> Vec<Slot> {
     let RankedRows { families: rows, styles } = found;
     let recents = rows.iter().take_while(|row| row.recent).count();
-    let emoji = rows.iter().skip(recents).take_while(|row| row.emoji).count();
-    let mut slots: Vec<Slot> = Vec::with_capacity(shown.len() + rows.len() + 3);
+    let grouped = rows.iter().skip(recents).take_while(|row| row.language_group).count();
+    let emoji = rows.iter().skip(recents + grouped).take_while(|row| row.emoji).count();
+    let mut slots: Vec<Slot> = Vec::with_capacity(shown.len() + rows.len() + 4);
     let mut last_group: Option<usize> = None;
     for &(group, at) in shown {
         let Some(of) = host.get(group) else { continue };
@@ -251,22 +263,8 @@ fn slots(
             }));
             continue;
         }
-        if layout.sections {
-            if at == 0 && recents > 0 {
-                slots.push(Slot::Heading(Heading::Recent));
-            }
-            if at == recents {
-                slots.push(Slot::Heading(Heading::All));
-            }
-        } else {
-            if at == recents && recents > 0 {
-                slots.push(Slot::Gap(Gap::Recents));
-            }
-            if at == recents + emoji && emoji > 0 {
-                slots.push(Slot::Gap(Gap::Emoji));
-            }
-        }
-        let open = styles.is_none() && !row.recent && row.styles > 1 && expanded.contains(&row.family);
+        slots.extend(dividers(at, recents, grouped, emoji, layout));
+        let open = styles.is_none() && !listed_again(&row) && row.styles > 1 && expanded.contains(&row.family);
         let (family, shown) = (row.family.clone(), row.shown.clone());
         slots.push(Slot::Family { row, open });
         if open {
@@ -282,6 +280,40 @@ fn slots(
         slots.extend((0..layout.actions).map(Slot::Action));
     }
     slots
+}
+
+/// The gaps and headings before the family row at `at` of a list whose first `recents` rows are recents, the `grouped`
+/// rows after them the language's group and the `emoji` rows after those the emoji section: a gap after the recents, one
+/// after the language's group and one after the emoji section, or under `layout.sections` the headings over the
+/// recents, over the language's group and over the families listed once.
+fn dividers(at: usize, recents: usize, grouped: usize, emoji: usize, layout: &Layout) -> Vec<Slot> {
+    let listed_from = recents + grouped;
+    let mut dividers = Vec::new();
+    if layout.sections {
+        if at == 0 && recents > 0 {
+            dividers.push(Slot::Heading(Heading::Recent));
+        }
+        if let Some(script) = layout.script
+            && at == recents
+            && grouped > 0
+        {
+            dividers.push(Slot::Heading(Heading::Language(script)));
+        }
+        if at == listed_from {
+            dividers.push(Slot::Heading(Heading::All));
+        }
+    } else {
+        if at == recents && recents > 0 {
+            dividers.push(Slot::Gap(Gap::Recents));
+        }
+        if at == listed_from && grouped > 0 {
+            dividers.push(Slot::Gap(Gap::Language));
+        }
+        if at == listed_from + emoji && emoji > 0 {
+            dividers.push(Slot::Gap(Gap::Emoji));
+        }
+    }
+    dividers
 }
 
 /// The style a pick of `family`'s row reports: a style row's own `style`. A family row reports the family's first
@@ -388,10 +420,10 @@ fn filter_summary(ui: &mut egui::Ui, filters: &FontFilters, sets: &[FamilySet<'_
 }
 
 /// The toolbar's active filters, below its controls, without changing which optional axes the host offers: one line,
-/// cut at the menu's width, whose room, `line` points high, stays while no filter is on. In the similar view the line
-/// starts with "Similar to {family}…", naming the reference family, followed by the other active filters. `width` is
-/// the width of the class column and the list in the last pass: the line is cut there, so a long reference family
-/// does not widen the menu.
+/// whose room, `line` points high, stays while no filter is on. In the similar view the line starts with
+/// "Similar to {family}…", naming the reference family, followed by the other active filters. The line is cut at
+/// `width`, the width of the class column and the list in the last pass, when there is one, so a long reference family
+/// or filter text does not widen the menu; with no width it is cut at the menu's.
 fn summary_line(ui: &mut egui::Ui, filters: &FontFilters, sets: &[FamilySet<'_>], (words, line, width): (&FontPickerWords, f32, Option<f32>)) {
     let env = Env::of(ui);
     let sets: Vec<Label> =
@@ -797,6 +829,12 @@ impl ListSize {
         ListPlace { width: self.star + name + sample, name, sample }
     }
 
+    /// The size with the name column `by` points wider where there is room: the list takes the room of the hidden class
+    /// column, so it fills the menu the class column left.
+    fn wider(self, by: f32) -> ListSize {
+        ListSize { name: self.name + by.max(0.0), ..self }
+    }
+
     /// The height of as many whole rows, each `row` points high, as the list holds unfiltered, up to what fits in `room`
     /// points.
     fn height(&self, room: f32, row: f32) -> f32 {
@@ -808,9 +846,16 @@ impl ListSize {
 
 /// How many rows the list holds with nothing typed and no filter on, each heading and gap counted as a row: the length
 /// [`slots`] has for the unfiltered list. These are the host groups with rows, the recents among the families below, the
-/// gap after the emoji section, the listed families, each served family the catalog lacks, the `Plain` list's action
-/// rows, and the style rows of the families opened in it, shown or not.
-fn unfiltered_rows(picker: &FontPicker<'_>, infos: &FamilyInfos, settings: Option<&FontPickerSettings>, expanded: &[String]) -> usize {
+/// families of the language's group (`language`'s) whose script reads are held so far, the gap after the emoji section,
+/// the listed families, each served family the catalog lacks, the `Plain` list's action rows, and the style rows of the
+/// families opened in it, shown or not.
+fn unfiltered_rows(
+    picker: &FontPicker<'_>,
+    infos: &FamilyInfos,
+    settings: Option<&FontPickerSettings>,
+    language: &str,
+    expanded: &[String],
+) -> usize {
     let listed = picker.catalog.listed_families();
     let served: HashSet<&String> = picker.served.iter().filter(|family| !infos.families.contains_key(*family)).collect();
     let families = listed.len() + served.len();
@@ -828,8 +873,12 @@ fn unfiltered_rows(picker: &FontPicker<'_>, infos: &FamilyInfos, settings: Optio
     let emoji = if picker.emoji_section && !plain { listed.iter().filter(|family| emoji_family(family)).count() } else { 0 };
     let emoji_gap = usize::from(emoji > 0 && emoji < families);
     let headings = usize::from(recents > 0) + usize::from(plain && families > 0);
+    let script = settings.filter(|s| s.language_fonts_first).and_then(|_| FontScript::of_language(language));
+    let grouped = script.map_or(0, |script| infos.held_covering(listed.iter(), script));
+    // The gap after the group, or in the `Plain` list the heading over it.
+    let grouped = grouped + usize::from(grouped > 0);
     let actions = if plain { picker.actions.len() } else { 0 };
-    host + recents + headings + emoji_gap + families + actions + styles
+    host + recents + grouped + headings + emoji_gap + families + actions + styles
 }
 
 /// The menu's layer in a window of the size `window`: a dropdown whose share of the window is `kept_room` points higher
@@ -1127,10 +1176,10 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let (found, comparable, information_loading) =
         if open { ui_list(catalog, &infos, &listing, &language, cx) } else { closed_list(catalog, &infos, &listing, &language, cx) };
     let style_search = found.styles.is_some();
-    let layout = Layout { sections: plain && query.trim().is_empty(), actions: actions.len() };
+    let layout = Layout { sections: plain && query.trim().is_empty(), actions: actions.len(), script: FontScript::of_language(&language_code) };
     let shown_host = host_rows(picker.host, &query, &folder);
-    // The sections at the top, the recents and the emoji families, show when the list opens.
-    let has_recents = !plain && found.families.first().is_some_and(|row| row.recent || row.emoji);
+    // The sections at the top, the recents, the language's group and the emoji families, show when the list opens.
+    let has_recents = !plain && found.families.first().is_some_and(|row| listed_again(row) || row.emoji);
     // The `Toolbar` layout's similar view lists the ranked families only, with no styles to open between them. The
     // `Chips` layout and the plain list keep their tree.
     let similar_view = has_filters && !chips && narrowing.similar.is_some();
@@ -1144,7 +1193,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     };
     let preview = settings.as_ref().map_or(FontPreviewSize::None, |s| s.preview);
     let (size, sample_size) = (preview.thumb(), cx.style.sample(preview));
-    let list_size = ListSize::new(cx.style, plain, sample_size, unfiltered_rows(picker, &infos, settings.as_ref(), &expanded));
+    let list_size = ListSize::new(cx.style, plain, sample_size, unfiltered_rows(picker, &infos, settings.as_ref(), &language_code, &expanded));
     let kept_line = cx.style.kept_line;
     // Rows are keyed, so the stamp names only what rebuilds the list: opening a family keeps the lead.
     let mut stamp = DefaultHasher::new();
@@ -1212,6 +1261,20 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                     let column = class_column(ui, filters, &words);
                     classes_room = Some(egui::Vec2::new(before.x - ui.available_size().x, column.height()));
                 }
+                if similar_collapse && classes_room.is_none() {
+                    // The view began before the column ever showed: measure it unseen, under the same height, so the
+                    // list's room is the same as after the column has shown once. In the row the column also takes
+                    // the item gap after it.
+                    let mut measured = filters.clone().unwrap_or_default();
+                    let took = measure_slot(ui, before.x, |unseen| {
+                        unseen.set_max_height(before.y);
+                        class_column(unseen, &mut measured, &words);
+                    });
+                    classes_room = Some(egui::Vec2::new(took.x + ui.spacing().item_spacing.x, took.y));
+                }
+                // A hidden class column leaves its room to the name column, so the list fills the menu's width.
+                let list_size =
+                    if has_filters && hide_classes && !chips { list_size.wider(classes_room.map_or(0.0, |room| room.x)) } else { list_size };
                 let room = ui.available_size();
                 let kept = classes_room.filter(|_| similar_collapse).unwrap_or(egui::Vec2::ZERO);
                 let place = list_size.within(room.x - kept.x, beyond).widened(kept.x);
@@ -1255,6 +1318,10 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                             Slot::HostHeading { name, .. } => ListRow::new(name.clone()).heading(),
                             Slot::Host { row, .. } => host_line(row, current == Some(item.at), item.cells(), size, sample_size),
                             Slot::Heading(Heading::Recent) => ListRow::new(words.recently_used.clone()).section_heading(),
+                            Slot::Heading(Heading::Language(script)) => {
+                                let name = words.language_fonts.fill(&[("script", script_label(*script, &words).as_str())]);
+                                ListRow::new(Label::from(name)).section_heading()
+                            }
                             Slot::Heading(Heading::All) => ListRow::new(words.all_fonts.clone()).section_heading(),
                             Slot::Action(at) => ListRow::new(actions[*at].clone()).option().depth(0),
                             Slot::Style { family, shown, caption, face } => {

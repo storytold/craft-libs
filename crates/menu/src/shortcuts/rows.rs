@@ -8,8 +8,8 @@ use craft_keymap::chord::{Platform, Trigger};
 use craft_keymap::command::CommandRef;
 use craft_keymap::keymap::{Binding, CommandDef, CommandKind, ConflictKind, Keymap, MAX_BINDINGS, Overrides};
 
-use crate::shortcuts::Options;
 use crate::shortcuts::words::{Say, around_chord};
+use crate::shortcuts::{Area, Options};
 
 /// One entry of the Show menu.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -257,6 +257,14 @@ pub(crate) fn areas(keymap: &Keymap, options: &Options, text: &Say) -> Vec<AreaE
         out.push(AreaEntry { id: AreaId::Fixed, label: text.words().fixed_keys.as_str().to_owned() });
     }
     out
+}
+
+/// The app's own entry `area` names, when it names one.
+pub(crate) fn app_area<'o>(options: &'o Options, area: &AreaId) -> Option<&'o Area> {
+    match area {
+        AreaId::App(id) => options.areas.iter().find(|a| a.id == *id),
+        _ => None,
+    }
 }
 
 /// The area that shows `b`'s row: All Commands when Show lists it, else the first listed area that holds the row.
