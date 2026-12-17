@@ -256,6 +256,7 @@ craft-preview-policy = { workspace = true, optional = true }
 craft-font-features = { workspace = true, optional = true }
 craft-insv = { workspace = true, optional = true }
 craft-objects = { workspace = true, optional = true }
+craft-font-info = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -553,6 +554,8 @@ font-catalog-system = ["font-catalog", "craft-font-catalog/system"]
 
 font-features = ["dep:craft-font-features"]
 
+font-info = ["dep:craft-font-info"]
+
 font-manager = ["dep:craft-font-manager"]
 
 font-os-windows = ["dep:craft-font-os-windows"]
@@ -830,7 +833,6 @@ platform-browser = ["platform", "craft-platform/browser"]
 platform-clipboard = ["platform", "craft-platform/clipboard"]
 platform-clipboard-system = ["platform", "craft-platform/clipboard-system"]
 platform-diagnostics = ["platform", "craft-platform/diagnostics"]
-platform-pointer = ["platform", "craft-platform/pointer"]
 platform-screen = ["platform", "craft-platform/screen"]
 platform-testing = ["platform", "craft-platform/testing"]
 platform-trash = ["platform", "craft-platform/trash"]

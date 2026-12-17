@@ -1,14 +1,20 @@
 //! `SplitViews`: the panes of the arrangements in reading order, the divider lists that do not fit, the dividers'
 //! bounds and spans as the pointer drags them, and the document tabs dropped on the views.
 
-use craft_behavior::PartKey;
-use craft_ui::canvas::{PanePress, SplitAt, SplitLayout, SplitViews, TabDrop, TabDropTarget};
+use craft_behavior::kurbo::{Point, Size};
+use craft_behavior::{CancelReason, CanvasView, PartKey, PointerButton};
+use craft_keymap::Mods;
+use craft_ui::canvas::{
+    Canvas, CanvasTool, PanePress, SplitAt, SplitLayout, SplitViews, TabDrop, TabDropTarget, ToolAction, ToolContext, ToolHost, ToolPath,
+    ToolPointer, tool_pass,
+};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::primitives::Draw;
 use craft_ui::runtime::env::Direction;
 use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
-use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput, trial};
+use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput, pointer, trial};
 use egui::{Pos2, Rect, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// The area the geometry rows lay out in, in points.
@@ -51,6 +57,102 @@ fn clicking_a_control_in_an_inactive_pane_activates_both() {
     let seen = seen.borrow();
     assert_eq!(seen.0, [1], "the inactive pane becomes active");
     assert_eq!(seen.1, 1, "the same click operates the control");
+}
+
+/// A tool that counts the presses it takes, of every button: one that takes the secondary button (a 3D view's
+/// right-drag orbit) would act on a secondary press the divider let through.
+struct Counter(Rc<Cell<usize>>);
+
+impl CanvasTool for Counter {
+    fn takes(&self, _: PointerButton, _: Mods) -> bool {
+        true
+    }
+
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        self.0.set(self.0.get() + 1);
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the counter's form")
+    }
+}
+
+/// L-160d: the divider between two pane canvases, one with a view (its body on a layer of its own) and one without,
+/// takes a press on either side of the line between them: its drag moves the divider and no canvas tool takes it.
+/// L-164c: a secondary press on it, clicked or dragged, stays with it too, as it does on the nav column.
+#[trial]
+fn a_divider_between_pane_canvases_takes_the_press_over_both() {
+    let presses = Rc::new(Cell::new(0));
+    let seen = Rc::new(RefCell::new((SplitAt::default(), None::<egui::Id>)));
+    let (counted, held) = (Rc::clone(&presses), Rc::clone(&seen));
+    let mut at = SplitAt::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let views = SplitViews::new("Views", SplitLayout::TwoUpVertical, Bind::bound(&mut at)).count(2).pane_press(PanePress::Interact).show_panes(
+            ui,
+            |ui, _, pane| {
+                let canvas = Canvas::new(if pane.index == 0 { "Scene" } else { "Flat" }).document(Size::new(600.0, 400.0));
+                let canvas = if pane.index == 1 { canvas.view(CanvasView::new(pane.rect, Point::new(300.0, 200.0), 1.0)) } else { canvas };
+                let _ = canvas.show_at(ui, pane.rect, |ui, body| {
+                    if let Some(pass) = tool_pass(&body.env) {
+                        let _ = ToolHost::new().run(ui, &pass, &mut Counter(Rc::clone(&counted)));
+                    }
+                });
+            },
+        );
+        *held.borrow_mut() = (at.clone(), Some(views.output.edit.response.id));
+    });
+    fixture.room(ROOM).settle();
+    let id = seen.borrow().1.unwrap_or_else(|| panic!("the split views were shown"));
+    for side in [-1.0, 1.0] {
+        let divider = fixture.part(id, DIVIDER.at(0)).unwrap_or_else(|| panic!("the divider is shown")).rect;
+        let before = seen.borrow().0.clone();
+        fixture.drag_at(divider.center() + Vec2::new(side, 0.0), Vec2::new(40.0, 0.0)).settle();
+        assert_ne!(seen.borrow().0, before, "a drag {side} pt off the divider's middle moves it");
+    }
+    assert_eq!(presses.get(), 0, "neither canvas's tool took a press on the divider");
+
+    // The tool counts a secondary press beside the divider, so its silence below means something.
+    let divider = fixture.part(id, DIVIDER.at(0)).unwrap_or_else(|| panic!("the divider is shown")).rect;
+    let beside = divider.center() + Vec2::new(divider.width() + 40.0, 0.0);
+    fixture.frame(vec![pointer::moved(beside)]).frame(vec![pointer::secondary(beside, true)]).frame(vec![pointer::secondary(beside, false)]).settle();
+    let reached = presses.get();
+    assert!(reached > 0, "a secondary press beside the divider reaches the canvas's tool");
+    let before = seen.borrow().0.clone();
+    for side in [-1.0, 1.0] {
+        let at = divider.center() + Vec2::new(side, 0.0);
+        let to = at + Vec2::new(40.0, 0.0);
+        fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::secondary(at, true)]).frame(vec![pointer::secondary(at, false)]).settle();
+        fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::secondary(at, true)]).frame(vec![pointer::moved(to)]);
+        fixture.frame(vec![pointer::secondary(to, false)]).settle();
+    }
+    assert_eq!(presses.get(), reached, "no secondary press on the divider reached a canvas's tool");
+    assert_eq!(seen.borrow().0, before, "a secondary drag across the divider moves nothing");
+}
+
+/// Guards the no-edge option losing its meaning: two panes with `ActiveMark::None` paint less than the same panes with
+/// the default edge, which outlines the active pane.
+#[trial]
+fn views_without_an_active_mark_paint_no_edge() {
+    use craft_ui::canvas::ActiveMark;
+    let painted = |mark: ActiveMark| {
+        let mut at = SplitAt::default();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ =
+                SplitViews::new("Views", SplitLayout::TwoUpVertical, Bind::bound(&mut at)).active(1).active_mark(mark).show_panes(ui, |_, _, _| {});
+        });
+        fixture.room(ROOM).settle();
+        fixture.frame_shapes().len()
+    };
+    assert!(painted(ActiveMark::None) < painted(ActiveMark::Edge), "the default edge is a shape the no-edge views leave out");
 }
 
 fn near(a: f32, b: f32) -> bool {

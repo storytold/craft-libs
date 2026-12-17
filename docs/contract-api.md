@@ -70,7 +70,7 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::DockSide`: re-export of `craft_behavior::dock::DockSide`.
 - `craft_behavior::DragModifier`: re-export of `craft_behavior::value_drag::DragModifier`.
 - `craft_behavior::DragModifiers`: re-export of `craft_behavior::value_drag::DragModifiers`.
-- `craft_behavior::DragWarp`: re-export of `craft_behavior::value_drag::DragWarp`.
+- `craft_behavior::DragSegments`: re-export of `craft_behavior::value_drag::DragSegments`.
 - `craft_behavior::DropOperation`: re-export of `craft_behavior::keys::DropOperation`.
 - `craft_behavior::EditCommand`: re-export of `craft_behavior::intent::EditCommand`.
 - `craft_behavior::EditEvent`: re-export of `craft_behavior::value::EditEvent`.
@@ -1844,10 +1844,7 @@ The value core of chapter 10: the bound every value type meets, `Mixed`, edit ev
 - `craft_behavior::value_drag::DragModifier`: `pub enum DragModifier { Alt, Shift, Control, Command }`. A modifier that changes continuous pointer-drag sensitivity.
 - `craft_behavior::value_drag::DragModifiers`: `pub struct DragModifiers`. The pointer-only fine/coarse bindings of a continuous drag.
   - `pub const fn new(fine: Option<DragModifier>, coarse: Option<DragModifier>) -> Self`. Selects the fine and coarse bindings; `None` disables that binding.
-- `craft_behavior::value_drag::DragWarp`: `pub struct DragWarp`. The pointer warps of one drag.
-  - `pub fn shift(&mut self, pos: Pos2) -> Vec2`. The total warp so far, given the pointer `pos` of this pass.
-  - `pub const fn pending(&self) -> bool`. Whether a warp waits for the pointer to show up at its new place: no second warp starts before it does.
-  - `pub fn sent(&mut self, from: Pos2, by: Vec2)`. Records that the pointer at `from` was warped by `by`.
+- `craft_behavior::value_drag::DragSegments`: `pub struct DragSegments`. The modifier segments of one drag, carried from pass to pass: a fine or coarse modifier pressed or released mid-drag scales only the travel after it.
 - `craft_behavior::value_drag::ValueDrag`: `pub struct ValueDrag`. Turns a press into a value.
   - `pub fn absolute(track: Range<f32>, range: RangeInclusive<f64>) -> Self`. The value follows the pointer on `track`: `range.start()` at `track.start`, `range.end()` at `track.end`.
   - `pub fn relative(rate: f64, range: RangeInclusive<f64>) -> Self`. The value changes by `rate` units per point of travel from the press.
@@ -1855,12 +1852,13 @@ The value core of chapter 10: the bound every value type meets, `Mixed`, edit ev
   - `pub const fn fine(mut self, factor: f64) -> Self`. The factor Alt (Option) applies to travel.
   - `pub const fn coarse(mut self, factor: f64) -> Self`. The factor Shift applies to travel.
   - `pub const fn modifiers(mut self, modifiers: DragModifiers) -> Self`. Selects pointer fine/coarse bindings without changing keyboard or wheel behavior.
-  - `pub const fn warp(mut self, on: bool) -> Self`. Warps the pointer to the other side of the window when the drag reaches an edge, so the drag has no end ([`ValueDrag::warp_by`], [`DragWarp`]).
-  - `pub const fn hide_cursor(mut self, on: bool) -> Self`. Hides the pointer while the drag runs, as a scrub does that warps the pointer.
-  - `pub const fn warps(&self) -> bool`. Whether the pointer warps at a window edge.
-  - `pub fn warp_by(&self, pos: Pos2, bounds: Rect) -> Option<Vec2>`. How far to move the pointer when the drag at `pos` has reached an edge of `bounds` on the drag's axis: to the far side, inside the zone that warps. `None` away from the edges and for a drag that does not warp.
+  - `pub const fn hold_pointer(mut self, on: bool) -> Self`. Holds the pointer while the drag runs: hidden, its motion endless so no window edge stops the drag, and back at the press point when it ends.
+  - `pub const fn holds_pointer(&self) -> bool`. Whether the drag holds the pointer while it runs.
   - `pub fn value(&self, start: f64, press: &PressState, rtl: bool) -> Option<f64>`. The value the press gives, `None` while it gives none: before a drag starts, and after a cancel. `start` is the value when the drag began.
-  - `pub fn value_shifted(&self, start: f64, press: &PressState, rtl: bool, shift: Vec2) -> Option<f64>`. [`ValueDrag::value`] for a pointer that warped by `shift` in total ([`DragWarp::shift`]): the pointer counts as where it would be without the warps, so the value stays continuous across them.
+  - `pub fn value_segmented(&self, start: f64, press: &PressState, rtl: bool, segments: &mut DragSegments) -> Option<f64>`. [`ValueDrag::value`] where a fine or coarse modifier pressed or released mid-drag scales only the travel made after it; `segments` carries the drag's segments from pass to pass.
+  - `pub fn begin_segments(&self, start: f64, press: &PressState, rtl: bool) -> DragSegments`. The segments a drag begins with when it starts.
+  - `pub fn hold_segments(&self, start: f64, press: &PressState, rtl: bool, segments: &mut DragSegments)`. Records a pass of a press still within slop, so a modifier pressed or released before the drag starts scales only the travel made while it was down.
+  - `pub fn begin_held_segments(&self, start: f64, press: &PressState, rtl: bool, held: DragSegments) -> DragSegments`. [`ValueDrag::begin_segments`] for a press whose passes within slop went to [`ValueDrag::hold_segments`].
   - `pub fn at(&self, pos: Pos2, rtl: bool) -> Option<f64>`. The value at `pos` on an absolute drag's track, in the range: what a press there sets. `None` for a relative drag, whose value comes from travel, not from a place.
 - `craft_behavior::value_drag::wrap_value`: `pub fn wrap_value(value: f64, low: f64, period: f64) -> f64`. `value` moved by whole periods into `low..low + period`, as a wrapping slider or dial holds it.
 

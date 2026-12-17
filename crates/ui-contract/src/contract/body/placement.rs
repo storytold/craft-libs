@@ -42,25 +42,44 @@ pub(crate) fn placement_id(id: Id) -> Id {
     sub(id, "placement")
 }
 
+/// Where the user left a layer hung from its anchor in its current opening, in the session tier: the size goes to the
+/// layer's placement store, the position only here, so it never reaches the saved tier and the next opening drops it.
+#[derive(Clone, Copy, Default)]
+struct Dropped {
+    pos: Option<[f32; 2]>,
+}
+
+fn dropped_id(id: Id) -> Id {
+    sub(id, "dropped")
+}
+
+/// Whether the layer of `overlay` keeps where the user dropped it (`Dropped`): a movable layer hung from its anchor
+/// whose caller gives no offset. A caller that offsets the place keeps the move itself, so the layer follows its anchor
+/// at the caller's offset.
+fn keeps_drop(overlay: &crate::contract::Overlay) -> bool {
+    overlay.movable && matches!(overlay.place, Place::Anchored { offset: None, .. })
+}
+
 /// The one store of a layer's placement: the saved tier when `save` is set, else shown memory. A layer whose overlay
 /// is `placed` has the caller's rect instead: the slot reads it and writes nothing, since the caller owns the
-/// placement and learns of the user's changes from `PlacementChange` reports. A layer hung from its anchor keeps only
-/// its size, whether or not the user can move it: each opening places it from its anchor at that size, and a caller
-/// that keeps a moved layer where it was dropped places it (`placed_at`) from the change it was told of. While the
-/// user drags the move band, the layer host shows the layer at the drag's rect whatever the slot holds
-/// ([`shown_placement`]), so a caller places it from the drag's `Commit` alone.
+/// placement and learns of the user's changes from `PlacementChange` reports. A layer hung from its anchor stores only
+/// its size there; where the user moved or resized it to stays for the rest of that opening (`Dropped`) unless the
+/// caller offsets its place and so keeps the move itself, and the next opening places it from its anchor at the stored
+/// size again. While the user drags the move band, the layer host shows the layer at the drag's rect whatever the slot
+/// holds ([`shown_placement`]).
 pub(super) struct PlacementSlot<'s> {
     stage: &'s mut MemoryStage,
     id: Id,
     save: Option<&'s SaveKey>,
     controlled: Option<Placement>,
     anchored: bool,
+    keeps_drop: bool,
 }
 
 impl<'s> PlacementSlot<'s> {
     pub(super) fn new(stage: &'s mut MemoryStage, id: Id, save: Option<&'s SaveKey>, overlay: &crate::contract::Overlay) -> Self {
         let anchored = matches!(overlay.place, Place::Anchored { .. });
-        PlacementSlot { stage, id, save, controlled: Placement::given(overlay), anchored }
+        PlacementSlot { stage, id, save, controlled: Placement::given(overlay), anchored, keeps_drop: keeps_drop(overlay) }
     }
 
     fn stored(&mut self) -> &mut Placement {
@@ -73,16 +92,53 @@ impl<'s> PlacementSlot<'s> {
     pub(super) fn read(&mut self) -> Placement {
         match &self.controlled {
             Some(placement) => placement.clone(),
+            None if self.anchored => {
+                let pos = if self.keeps_drop { self.stage.session::<Dropped>(dropped_id(self.id)).pos } else { None };
+                Placement { pos, size: self.stored().size }
+            }
             None => self.stored().clone(),
         }
     }
 
+    /// Stores `placement`. A movable layer hung from its anchor keeps the position for this opening only: a cancel
+    /// that restores the placement from before its first move or resize puts it back on its anchor. One the user
+    /// cannot move, or whose caller offsets it, keeps no position, so it follows its anchor.
     pub(super) fn write(&mut self, placement: Placement) {
-        if self.controlled.is_none() {
-            let pos = if self.anchored { None } else { placement.pos };
-            *self.stored() = Placement { pos, ..placement };
+        if self.controlled.is_some() {
+            return;
+        }
+        if self.anchored {
+            if self.keeps_drop {
+                self.stage.session::<Dropped>(dropped_id(self.id)).pos = placement.pos;
+            }
+            *self.stored() = Placement { pos: None, ..placement };
+        } else {
+            *self.stored() = placement;
         }
     }
+}
+
+/// The placement of `id` as the last pass left it, with the position a movable layer hung from its anchor was dropped
+/// at in this opening ([`keeps_drop`]). In the pass the layer appears (it was hidden in the last pass), the position
+/// of its last opening is forgotten, so each opening places it from its anchor. A layer opened again during its exit
+/// fade is not hidden in between, so it keeps the position.
+fn placement_with_drop(ctx: &Context, id: Id, save: Option<&SaveKey>, overlay: &crate::contract::Overlay) -> Placement {
+    let mut placement = placement_of(ctx, id, save);
+    if !matches!(overlay.place, Place::Anchored { .. }) {
+        return placement;
+    }
+    if !keeps_drop(overlay) {
+        placement.pos = None;
+        return placement;
+    }
+    let dropped = MemoryStage::peek_session::<Dropped>(ctx, dropped_id(id)).pos;
+    // `exiting: true` reads only whether the layer was hidden in the last pass (`overlay::appears`).
+    if dropped.is_some() && crate::runtime::overlay::appears(ctx, id, true) {
+        crate::runtime::memory::forget(ctx, dropped_id(id));
+        return placement;
+    }
+    placement.pos = dropped;
+    placement
 }
 
 /// The placement of `id` as the last pass left it, read without opening a stage: the layer host places by it before
@@ -99,11 +155,11 @@ fn placement_of(ctx: &Context, id: Id, save: Option<&SaveKey>) -> Placement {
 /// `space.inset.screen` on each side, centred or at the overlay's float position and kept as `Overlay::drag_bounds`
 /// says. A saved size and position win over the default, and are kept as the rule says too, so a layer the user moved
 /// or resized past an edge keeps what the rule keeps of it inside. A size with no position places an anchored layer
-/// from its anchor at that size.
+/// from its anchor at that size; an anchored layer the user moved or resized in this opening stays where it was left.
 ///
 /// While a drag of the layer's move band runs, `moving` is the rect it puts the layer at in this pass
-/// (`WindowMode::running_move`): the layer shows there, within its bounds, at the size the placement gives. The
-/// caller's place, the stored one or the anchor applies again once the drag ends.
+/// (`WindowMode::running_move`): the layer shows there, within its bounds, at the size the placement gives. Once the
+/// drag ends the layer shows at the caller's place, else where the drag left it.
 pub(crate) fn shown_placement(
     ctx: &Context,
     id: Id,
@@ -132,13 +188,14 @@ fn resting_placement(
     if let Some(given) = Placement::given(overlay) {
         return given;
     }
-    let mut placement = placement_of(ctx, id, save);
+    let mut placement = placement_with_drop(ctx, id, save, overlay);
     // The layer centres, and is kept, inside the screen cut to `bounds`; bounds that miss the screen leave it whole.
     let region = overlay.bounds.map(|bounds| screen.intersect(bounds)).filter(|region| region.is_positive()).unwrap_or(screen);
     if let Some(size) = placement.size {
         // A size already stored is the one the layer took (a resize by the user): the keep rule still holds the part of
         // it the rule keeps inside, as it does while the user moves the layer, so a place a drag left past an edge puts
-        // back what the rule keeps. A layer hung from its anchor keeps no place, so the rule has nothing to keep there.
+        // back what the rule keeps. A layer hung from its anchor stores no place: the one a drag left it at in this
+        // opening is where the drag's limits kept it.
         if let (Some(pos), Place::Float(float)) = (placement.pos, &overlay.place) {
             let saved_size = Vec2::from(size);
             let fit_saved = overlay.fit_saved_layer_size_to_room && overlay.fit == OverlayFit::Resizable;

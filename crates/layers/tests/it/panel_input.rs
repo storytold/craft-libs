@@ -265,6 +265,26 @@ fn sublayer_center_drops_include_empty_sublayers_and_keep_sibling_edges() {
     }
 }
 
+/// Guards the announced state of a stack thumbnail (`LayerInfo::stack_thumbs`): its button reads out whether the host
+/// has its group open (`LayerTree::sub_rows_open`), and follows when the host closes it.
+#[trial]
+fn a_stack_thumbnail_reads_out_whether_its_group_is_open() {
+    let (mut fixture, app) = rig(FakeLayers::stacks());
+    let expanded = |fixture: &Fixture| {
+        let tree = fixture.tree();
+        let button = tree.keys().into_iter().find(|key| tree.name_of(*key).is_some_and(|name| name.starts_with("Select the layer content (Rust")));
+        let button = button.unwrap_or_else(|| {
+            let names: Vec<_> = tree.keys().into_iter().filter_map(|key| tree.name_of(key)).collect();
+            panic!("no content thumbnail button for Rust; the tree has {names:?}")
+        });
+        tree.expanded_of(button)
+    };
+    assert_eq!(expanded(&fixture), Some(true), "the open stack reads as expanded");
+    app.borrow_mut().tree.layer_mut(1).effects_open = false;
+    fixture.settle();
+    assert_eq!(expanded(&fixture), Some(false), "the host's close reads as collapsed");
+}
+
 /// A group made just now holds nothing, and the middle of its row still takes a dropped layer; the edges and a layer that is not a
 /// group keep their sibling slots. (storytold/photocraft#21728)
 #[trial]
@@ -838,8 +858,8 @@ impl LayerTree for RefusesGroup {
         self.tree.is_open(id)
     }
 
-    fn effects_open(&self, id: &u32) -> bool {
-        self.tree.effects_open(id)
+    fn sub_rows_open(&self, id: &u32, group: SubRowGroup) -> bool {
+        self.tree.sub_rows_open(id, group)
     }
 
     fn info(&self, id: &u32) -> LayerInfo {
