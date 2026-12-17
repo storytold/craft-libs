@@ -362,9 +362,14 @@ fn the_conflict_note_goes_under_the_conflict_message() {
     });
     rig.click("Export…: Ctrl+E");
     rig.press(Modifiers::COMMAND, Key::S);
-    let lines: Vec<String> = [Role::STATUS, Role::ALERT].into_iter().flat_map(|role| rig.names_with(role, CONFLICT_NOTE)).collect();
-    let under = lines.iter().any(|line| line.find("is used by Save").zip(line.find(CONFLICT_NOTE)).is_some_and(|(used, note)| used < note));
-    assert!(under, "the conflict is still named, with the note under it: {lines:?}");
+    assert!(says(&rig, "is used by Save") && says(&rig, CONFLICT_NOTE), "the conflict is still named, and the note is shown");
+    // The accessible name joins lines with a space, so the painted text says where the note starts: on a line of its
+    // own, after the conflict message.
+    let painted: Vec<String> = rig.fixture.texts().iter().map(|run| run.text.clone()).filter(|text| text.contains(CONFLICT_NOTE)).collect();
+    let under = painted.iter().any(|text| {
+        text.find("is used by Save").zip(text.find(CONFLICT_NOTE)).is_some_and(|(used, note)| used < note && text[used..note].contains('\n'))
+    });
+    assert!(under, "the note starts on a new line under the conflict message: {painted:?}");
     rig.press(Modifiers::NONE, Key::Escape);
 
     rig.click("Save: Ctrl+S");
