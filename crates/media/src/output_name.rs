@@ -419,18 +419,27 @@ fn token_value(name: &str, pad_width: usize, ctx: &OutputNameContext) -> Result<
 }
 
 /// Whether `path` names something, including a dangling symlink (`Path::exists` follows links
-/// and reports a broken link as absent, but the name is still occupied).
+/// and reports a broken link as absent, but the name is still occupied). `None` when the
+/// filesystem could not tell us (for example a component over the length limit, or one we may
+/// not inspect): callers must not treat that as a free name.
 #[cfg(not(target_arch = "wasm32"))]
-fn path_occupied(path: &Path) -> bool {
-    path.symlink_metadata().is_ok()
+fn path_occupied(path: &Path) -> Option<bool> {
+    match path.symlink_metadata() {
+        Ok(_) => Some(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
 }
 
 /// The first free variant of `path`: itself when it does not exist, otherwise `stem_1.ext`,
-/// `stem_2.ext`, … (the extension, if any, stays last). The stem is shortened so the candidate
-/// component stays within 255 bytes, the common filesystem component limit.
+/// `stem_2.ext`, … (the extension, if any, stays last). The stem is shortened so the complete
+/// candidate stays within 255 bytes, the common filesystem component limit; when the extension
+/// alone leaves no room for the stem and suffix, `path` comes back because no candidate can be
+/// made to fit. A name the filesystem cannot inspect is never reported as free: the search
+/// stops there.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn resolve_collision(path: &Path) -> PathBuf {
-    if !path_occupied(path) {
+    if path_occupied(path) == Some(false) {
         return path.to_path_buf();
     }
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -441,11 +450,24 @@ pub fn resolve_collision(path: &Path) -> PathBuf {
             Some(e) => format!(".{e}"),
             None => String::new(),
         };
-        let avail = MAX_COMPONENT_BYTES.saturating_sub(suffix.len() + ext_part.len());
+        let Some(avail) = MAX_COMPONENT_BYTES.checked_sub(suffix.len() + ext_part.len()) else {
+            // Even an empty stem would be over the limit: refuse instead of returning an
+            // uncreatable name.
+            return path.to_path_buf();
+        };
+        if avail == 0 {
+            // No room left for the stem: a name that is only the suffix loses the file's
+            // identity, so refuse.
+            return path.to_path_buf();
+        }
         let stem = truncate_str_to_boundary(&stem, avail);
         let candidate = path.with_file_name(format!("{stem}{suffix}{ext_part}"));
-        if !path_occupied(&candidate) {
-            return candidate;
+        match path_occupied(&candidate) {
+            Some(false) => return candidate,
+            Some(true) => continue,
+            // Cannot tell whether it exists: do not claim it is free, and stop instead of
+            // retrying every number against an unreadable name.
+            None => return candidate,
         }
     }
     // Unreachable in any real directory (four billion collisions), but a path must come back.
@@ -660,6 +682,40 @@ mod tests {
         let component = resolved.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         assert!(component.len() <= 255, "{} bytes: {component}", component.len());
         assert_eq!(resolved, dir.join(format!("{}_1.mp4", "a".repeat(249))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn collision_candidates_respect_the_component_limit() {
+        let dir = craft_media_testkit::private_dir("name-tokens-collision-limit");
+        // stem_1.mp4 is exactly 255 bytes: the stem keeps just enough room for the suffix
+        // and the extension.
+        let stem = "a".repeat(249);
+        let path = dir.join(format!("{stem}.mp4"));
+        std::fs::write(&path, b"x").unwrap();
+        let resolved = resolve_collision(&path);
+        let component = resolved.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        assert_eq!(component.len(), 255, "{} bytes: {component}", component.len());
+        assert_eq!(resolved, dir.join(format!("{stem}_1.mp4")));
+        // A 255-byte component whose extension leaves no room for the stem and suffix is
+        // refused: the base path comes back instead of an uncreatable candidate.
+        let ext = "x".repeat(253);
+        let huge = dir.join(format!("a.{ext}"));
+        std::fs::write(&huge, b"x").unwrap();
+        assert_eq!(resolve_collision(&huge), huge, "no candidate can fit");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn unreadable_names_are_not_reported_free() {
+        let dir = craft_media_testkit::private_dir("name-tokens-collision-unreadable");
+        // A component over the filesystem limit cannot be inspected (ENAMETOOLONG on Unix,
+        // an invalid-name error on Windows): that is not "free", so the path must not come
+        // back as if it were available.
+        let overlong = dir.join(format!("{}.mp4", "a".repeat(300)));
+        assert_ne!(resolve_collision(&overlong), overlong);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
