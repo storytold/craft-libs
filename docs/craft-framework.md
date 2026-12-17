@@ -285,7 +285,7 @@ Native-only modules use `#[cfg(not(target_arch = "wasm32"))]`. A crate that cann
 | Platform adapters | One operating-system, window-system or browser service each | `craft-platform`, `craft-dialogs`, `craft-window`, `craft-win32`, `craft-font-os-windows`, `craft-quit`, `craft-print`, `craft-web-api`, `craft-web-host`; next: `craft-gpu` |
 | Tooling | Not shipped in apps | `craft-ui-gallery`, `story-render`, `feature-root`, `craft-ui-bench`, `craft-ui-test-kit`, `craft-design-lint`, `craft-plate-test`, `craft-fonts-build`, `craft-media-testkit` |
 
-These crates allow `unsafe` code behind a safe API, so no other crate needs `unsafe`: `craft-win32` (the Win32 window-procedure subclassing and window-handle calls), `craft-appkit` and `craft-wayland` (the macOS and Wayland calls), `craft-font-os-windows` (the Win32 font registration calls) and `craft-font-map` (mapping a font file into memory, in one function, for `craft-font-manager`'s cuts of faces whose files are too large to draw whole). The workspace lint table sets `unsafe_code = "forbid"`; each of them sets it to `deny` and allows it where it is needed, and the design-lint rule `contract/unsafe-allow` names their sources (craft-font-os-windows is not among the paths it checks). The benchmark's counting allocator (`craft-ui-bench`, `src/alloc.rs`) is the other allowed site. The HarfBuzz FFI behind `craft-font-subset` is outside the workspace ([craft-font-subset](#craft-font-subset)).
+Two crates allow `unsafe` code, wrapping foreign calls behind a safe API so no other crate needs `unsafe`: `craft-win32` (the Win32 window-procedure subclassing and window-handle calls) and `craft-font-os-windows` (the Win32 font registration calls). The workspace lint table sets `unsafe_code = "forbid"`; both set it to `deny` and allow it in `lib.rs`, and the design-lint rule `contract/unsafe-allow` names craft-win32 (craft-font-os-windows is not among the paths it checks). The benchmark's counting allocator (`craft-ui-bench`, `src/alloc.rs`) is the other allowed site. The HarfBuzz FFI behind `craft-font-subset` is outside the workspace ([craft-font-subset](#craft-font-subset)).
 
 Services and adapters may carry a `ui` feature (`craft-keymap`, `craft-update`, `craft-dialogs`) but name no document concept. Module tables: [Appendix B](#appendix-b-crate-and-module-layout).
 
@@ -1847,7 +1847,7 @@ Release checking, downloading, installing and self-updating for the app suite an
 
 #### craft-win32
 
-The Win32 window-procedure subclassing and window-handle calls that need `unsafe`, behind a safe API; empty on other platforms. It is one of the crates that allow `unsafe` code ([3.4](#34-crate-taxonomy)).
+The Win32 window-procedure subclassing and window-handle calls that need `unsafe`, behind a safe API; empty on other platforms. It is one of the two crates that allow `unsafe` code ([3.4](#34-crate-taxonomy)).
 
 #### craft-window
 
