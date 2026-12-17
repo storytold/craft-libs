@@ -11,9 +11,10 @@ use craft_ui::runtime::overlay::{OpenFilter, any_open};
 use craft_ui::testing::focus::{AccessActionKind, key_release};
 use craft_ui::testing::input::{key_press, key_repeat};
 use craft_ui::testing::{Fixture, Frames, pointer, trial};
-use craft_ui::value_drag::{ScalarKeyPolicy, ScalarKeyTrigger, Slider};
+use craft_ui::value_drag::{ScalarKeyPolicy, ScalarKeyTrigger, Slider, TrackPress};
 use egui::{Event, Id, ImeEvent, Key, Modifiers, Pos2, Rect, Ui, Vec2, ViewportId};
 use std::cell::RefCell;
+use std::num::NonZeroU8;
 use std::rc::Rc;
 
 const ROWS: [Rect; 2] =
@@ -40,8 +41,11 @@ struct Scene {
     selected: usize,
     fields: bool,
     policy: Option<ScalarKeyPolicy>,
+    page_bounds: Option<(f64, f64)>,
     pointer_native: bool,
     pointer_model_step: Option<f64>,
+    track_press: TrackPress,
+    arrow_keys: bool,
     shown: [bool; 2],
     enabled: bool,
     read_only: bool,
@@ -76,8 +80,11 @@ impl Rig {
             selected: 0,
             fields,
             policy,
+            page_bounds: None,
             pointer_native: false,
             pointer_model_step: None,
+            track_press: TrackPress::OnRelease,
+            arrow_keys: true,
             shown: [true; 2],
             enabled: true,
             read_only: false,
@@ -112,7 +119,8 @@ impl Rig {
                         continue;
                     }
                     let name = if row == 0 { "Exposure" } else { "Contrast" };
-                    let (range, grid) = if row == 0 { (-4.0..=4.0, 0.01) } else { (-100.0..=100.0, 1.0) };
+                    let (range, grid) =
+                        if row == 0 { (scene.page_bounds.map_or(-4.0..=4.0, |(min, max)| min..=max), 0.01) } else { (-100.0..=100.0, 1.0) };
                     let mut value = scene.values[selected][row];
                     let row_policy = scene
                         .policy
@@ -120,6 +128,8 @@ impl Rig {
                     let output = if scene.fields {
                         let field = SliderField::new(name, Bind::bound(&mut value), range)
                             .step(grid)
+                            .track_press(scene.track_press)
+                            .slider_arrow_keys(scene.arrow_keys)
                             .layout(SliderFieldLayout::Stacked)
                             .id_salt(("row", row))
                             .enabled(scene.enabled)
@@ -132,6 +142,8 @@ impl Rig {
                     } else {
                         let slider = Slider::new(Bind::bound(&mut value), range)
                             .step(grid)
+                            .track_press(scene.track_press)
+                            .arrow_keys(scene.arrow_keys)
                             .wheel_step(0.02)
                             .label(name)
                             .id_salt(("row", row))
@@ -228,6 +240,26 @@ fn scalar_policy_adds_before_original_grid_snapping_in_both_directions() {
             rig.fixture.key(key, mods).settle();
             close(rig.scene.borrow().values[0][0], expected);
         }
+    }
+}
+
+#[trial]
+fn disabling_slider_arrows_blocks_scalar_keys_but_keeps_accessibility_steps() {
+    for fields in [false, true] {
+        let mut rig = Rig::new(fields, Some(policy()));
+        rig.scene.borrow_mut().arrow_keys = false;
+        rig.fixture.settle();
+        rig.focus_slider(0);
+        for (key, mods) in [(Key::ArrowUp, Modifiers::NONE), (Key::ArrowDown, Modifiers::SHIFT)] {
+            rig.fixture.key(key, mods).settle();
+            close(rig.scene.borrow().values[0][0], 0.01);
+        }
+
+        let slider = rig.fixture.by_role(Role::SLIDER)[0];
+        rig.fixture.access(AccessActionKind::Increment, &slider).settle();
+        close(rig.scene.borrow().values[0][0], 0.05);
+        rig.fixture.access(AccessActionKind::Decrement, &slider).settle();
+        close(rig.scene.borrow().values[0][0], 0.01);
     }
 }
 
@@ -972,6 +1004,45 @@ fn pointer_model_grid_track_click_uses_the_same_exact_model_grid_without_an_atom
         assert!(
             matches!(&scene.events[0][0], EditEvent::Set { before: craft_behavior::Mixed::Same(before), after, .. } if *before == 0.01 && *after == 1.2)
         );
+    }
+}
+
+#[trial]
+fn track_pages_count_pointer_grid_steps_in_both_directions() {
+    for fields in [false, true] {
+        let mut rig = pointer_grid_rig(fields, Some(0.02));
+        rig.scene.borrow_mut().track_press = TrackPress::PageOnRelease(NonZeroU8::MIN);
+        rig.set(0.02);
+        let (thumb, _) = pointer_grid_path(&mut rig, 0.0);
+        let slider = rig.fixture.by_role(Role::SLIDER)[0].rect;
+        for (fraction, expected) in [(0.85, 0.04), (0.15, 0.02)] {
+            let at = Pos2::new(slider.left() + slider.width() * fraction, thumb.y);
+            rig.fixture.click_at(at).settle();
+            close(rig.scene.borrow().values[0][0], expected);
+        }
+    }
+}
+
+#[trial]
+fn track_page_keeps_finite_out_of_range_sum_before_pointer_grid_clamping_at_off_grid_bounds() {
+    for fields in [false, true] {
+        for ((min, max), current, fraction, expected) in [((90.0, 94.0), 90.0, 0.85, 94.0), ((-94.0, -90.0), -90.0, 0.15, -94.0)] {
+            let mut rig = pointer_grid_rig(fields, Some(10.0));
+            {
+                let mut scene = rig.scene.borrow_mut();
+                scene.page_bounds = Some((min, max));
+                scene.values[0][0] = current;
+                scene.track_press = TrackPress::PageOnRelease(NonZeroU8::MIN);
+            }
+            rig.fixture.settle();
+            rig.focus_slider(0);
+            let slider = rig.fixture.by_role(Role::SLIDER)[0];
+            let owner = rig.fixture.ctx().memory(|memory| memory.focused()).expect("real slider focus");
+            let thumb = rig.fixture.part_rect(owner, Slider::THUMB).expect("real thumb part");
+            let at = Pos2::new(slider.rect.left() + thumb.width() * 0.5 + (slider.rect.width() - thumb.width()) * fraction, thumb.center().y);
+            rig.fixture.click_at(at).settle();
+            assert_eq!(rig.scene.borrow().values[0][0], expected, "fields={fields}, range={min}..={max}");
+        }
     }
 }
 

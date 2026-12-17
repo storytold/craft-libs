@@ -729,7 +729,7 @@ impl Scale {
 
     /// Whether keys and the wheel move along the track instead of through values: a log scale with no step, where a
     /// fixed change of value would be too coarse at the start and too fine at the end.
-    fn by_position(&self) -> bool {
+    pub(super) fn by_position(&self) -> bool {
         self.kind == SliderScale::Log && self.step.is_none()
     }
 

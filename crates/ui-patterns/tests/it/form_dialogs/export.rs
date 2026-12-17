@@ -13,6 +13,7 @@ use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Vec2};
 use std::cell::RefCell;
+use std::num::NonZeroU8;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -946,4 +947,44 @@ fn a_scale_preset_and_a_linked_side_past_the_pixel_limit_are_held_to_it() {
     assert_eq!(options.borrow().size, ExportSize::Scale(7498.0), "left alone");
     type_into(&mut fixture, "Width", "200");
     assert_eq!(options.borrow().size, ExportSize::pixels(74, 296_074), "held to the linked limit");
+}
+
+#[trial]
+fn paged_jpeg_quality_tracks_the_pointer_in_steps_and_keeps_numeric_input() {
+    let options = Rc::new(RefCell::new(ExportOptions::default()));
+    options.borrow_mut().format = "jpg".to_owned();
+    options.borrow_mut().quality = 1;
+    let formats = [
+        ExportFormat::new("jpg", "JPG").quality(true).quality_scale(1..=7).quality_page_steps(NonZeroU8::new(2).unwrap()),
+        ExportFormat::new("webp", "WebP").quality(true),
+    ];
+    let shared = Rc::clone(&options);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = shared.borrow_mut();
+        let _ = ExportAsDialog::new("Poster", document(), Bind::bound(&mut *current)).formats(&formats).show(ui);
+    });
+    fixture.settle();
+
+    let quality = |fixture: &Fixture, role| {
+        fixture.by_role(role).into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Quality")).expect("the quality control")
+    };
+    let slider = quality(&fixture, Role::SLIDER);
+    let field = quality(&fixture, Role::SPIN_BUTTON);
+    let right = egui::pos2(slider.rect.left() + slider.rect.width() * 0.88, field.center().y);
+    fixture.click_at(right).settle();
+    assert_eq!(options.borrow().quality, 3, "a distant track click advances one page");
+    fixture.access(AccessActionKind::Focus, &slider).settle();
+    for key in [Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown] {
+        fixture.key(key, Modifiers::NONE).settle();
+        assert_eq!(options.borrow().quality, 3, "{key:?} on the slider does not move it");
+    }
+    fixture.access(AccessActionKind::Increment, &slider).settle();
+    assert_eq!(options.borrow().quality, 4, "an accessibility increment still works");
+
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("1").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(options.borrow().quality, 1, "the number field keeps keyboard entry");
+    let left = egui::pos2(slider.rect.left() + slider.rect.width() * 0.08, field.center().y);
+    fixture.drag_at(left, right - left).settle();
+    assert!(options.borrow().quality >= 6, "a drag still follows the pointer");
 }

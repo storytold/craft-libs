@@ -167,6 +167,9 @@ pub struct SliderField<'a> {
     /// When a press on the slider's track sets the value (`Slider::track_press`): on its release or drag by default.
     #[prop]
     track_press: TrackPress,
+    /// Whether the arrow keys step the slider itself. The number field keeps its keyboard input.
+    #[prop]
+    slider_arrow_keys: bool,
     /// The change per point of a scrub on the number field or its caption, in the field's shown units
     /// (`NumberField::scrub_step`), in place of the field's step: the range over the track's width moves the value as
     /// far as the same drag on the slider's thumb. An omitted, non-positive or non-finite rate scrubs by the step.
@@ -334,6 +337,7 @@ impl<'a> SliderField<'a> {
             field_decimals: FieldDecimals::Look,
             wheel_step: None,
             track_press: TrackPress::OnRelease,
+            slider_arrow_keys: true,
             scrub_step: None,
             key_policy: None,
             pointer_modifiers: craft_behavior::DragModifiers::default(),
@@ -404,6 +408,7 @@ impl<'a> SliderField<'a> {
     fn look(&self) -> Look {
         Look {
             track_press: self.track_press,
+            slider_arrow_keys: self.slider_arrow_keys,
             range: self.range.clone(),
             typed_range: self.typed_range.clone(),
             numeric_range: self.numeric_range.clone(),
@@ -456,6 +461,7 @@ enum FieldMarks {
 /// What a `SliderField` builds its two children from.
 struct Look {
     track_press: TrackPress,
+    slider_arrow_keys: bool,
     range: RangeInclusive<f64>,
     /// The number field's range, when wider than the track's.
     typed_range: Option<RangeInclusive<f64>>,
@@ -532,6 +538,7 @@ impl Look {
         }
         let slider = Slider::new(bind, self.range.clone())
             .track_press(self.track_press)
+            .arrow_keys(self.slider_arrow_keys)
             .scale(self.scale)
             .fill(self.fill)
             .wraps(self.wraps)
