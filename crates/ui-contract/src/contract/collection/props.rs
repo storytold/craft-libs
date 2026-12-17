@@ -369,7 +369,8 @@ pub struct CollectionProps {
     /// as the first row: room a drop past the first row lands in (a timeline's new track above its top video track).
     pub lead_room: bool,
     /// The scroll bar of a collection that scrolls its own rows is docked ([`ScrollBarKind::Docked`]): a wide bar in a
-    /// gutter that cuts the rows, as a timeline's zoom bar is.
+    /// gutter that cuts the rows, as a timeline's zoom bar is. A collection that turns it off has a floating bar over
+    /// its rows, whose width grows under the pointer.
     ///
     /// [`ScrollBarKind::Docked`]: crate::style::ScrollBarKind::Docked
     pub docked_bar: bool,
@@ -497,7 +498,7 @@ impl CollectionProps {
             scroll_anchor: ScrollAnchor::Start,
             content_align: ContentAlign::Start,
             lead_room: false,
-            docked_bar: false,
+            docked_bar: true,
             bar_zooms: false,
             reset_scroll_on_open: false,
         }

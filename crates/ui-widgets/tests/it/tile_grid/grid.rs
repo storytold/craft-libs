@@ -412,6 +412,10 @@ fn a_column_rule_shares_the_width_between_its_columns() {
             },
         );
         held.borrow_mut().view = out.response.response.rect;
+        // A grid whose rows run past its view scrolls and keeps them clear of the docked bar's lane at the view's
+        // end edge; one whose rows fit takes the whole width and shows no bar.
+        let scrolls = out.response.shown.last().is_some_and(|row| row.rect.max.y >= out.response.response.rect.max.y - EPS);
+        held.borrow_mut().lane = if scrolls { craft_ui::runtime::env::Env::of(ui).tokens.size.icon.md } else { 0.0 };
     });
     for width in [480.0, 840.0] {
         fixture.room(Vec2::new(width, 700.0));
@@ -425,7 +429,7 @@ fn a_column_rule_shares_the_width_between_its_columns() {
                 assert!(seen.tiles.values().all(|rect| rect.left() >= seen.view.left() - EPS && rect.right() <= seen.view.right() + EPS));
                 if columns <= 1 {
                     assert!(seen.tiles.values().all(|rect| (rect.left() - first.left()).abs() < EPS), "one shared column");
-                    assert!((first.right() - seen.view.right()).abs() < 1.0, "the column takes the width");
+                    assert!((first.right() - seen.end()).abs() < 1.0, "the column takes the width");
                 } else {
                     let second = seen.tile(1);
                     assert!((first.top() - second.top()).abs() < EPS && second.left() >= first.right(), "two tiles share the first row");
@@ -442,7 +446,7 @@ fn a_column_rule_shares_the_width_between_its_columns() {
                 .filter(|rect| (rect.top() - first.top()).abs() < EPS)
                 .max_by(|a, b| a.right().total_cmp(&b.right()))
                 .expect("full row");
-            assert!((last.right() - seen.view.right()).abs() < 1.0, "a full row leaves no end slack");
+            assert!((last.right() - seen.end()).abs() < 1.0, "a full row leaves no end slack");
         }
     }
     rule.set(ColumnRule::Zoom);
@@ -450,6 +454,45 @@ fn a_column_rule_shares_the_width_between_its_columns() {
     let narrow = shown.borrow().tile(0).size();
     fixture.room(Vec2::new(840.0, 700.0)).settle();
     assert!((shown.borrow().tile(0).size() - narrow).length() < 1.0, "Zoom keeps the same card size in either width");
+}
+
+/// A grid whose columns are fixed keeps its scroll bar in every frame, even where its rows run past its view by less
+/// than the bar's column: the bar shows, and the rows are all there.
+#[craft_ui::testing::trial]
+fn a_fixed_column_grid_keeps_its_scroll_bar_where_its_rows_run_past_its_view() {
+    let shown = Shown::shared();
+    let held = shown.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<_> = (0usize..3).collect();
+        let source = keyed(&keys, |key: &usize| *key);
+        held.borrow_mut().tiles.clear();
+        let out = TileGrid::new("Library").column_rule(ColumnRule::Exactly(1)).show_items(ui, &source, &mut |key, cx| {
+            held.borrow_mut().tiles.insert(*key, cx.rect);
+            Tile::new(format!("Tile {key}"))
+        });
+        held.borrow_mut().view = out.response.response.rect;
+        // The bar's lane: the column it takes beside the rows.
+        held.borrow_mut().lane = craft_ui::runtime::env::Env::of(ui).tokens.size.icon.md;
+    });
+    // The rows' height at the room's width, and at the width the bar's lane leaves: a view between the two is where the
+    // grid's rows run past their view by less than the lane's width, so the narrower rows fit and the wider ones do not.
+    let width = 400.0;
+    fixture.room(Vec2::new(width, 2000.0)).settle();
+    let wide = shown.borrow().content_height();
+    let lane = shown.borrow().lane;
+    fixture.room(Vec2::new(width - lane, 2000.0)).settle();
+    let narrow = shown.borrow().content_height();
+    assert!(wide > narrow, "the narrower rows are shorter: {wide} and {narrow}");
+    fixture.room(Vec2::new(width, (wide + narrow) / 2.0)).settle();
+    for _ in 0..3 {
+        fixture.settle();
+        let (tiles, view, lane) = {
+            let seen = shown.borrow();
+            (seen.tiles.values().copied().collect::<Vec<Rect>>(), seen.view, seen.lane)
+        };
+        assert!(track_of(&fixture.frame_shapes(), view, lane).is_some(), "the grid keeps its scroll bar: {tiles:?} in {view:?}");
+        assert!(tiles.iter().all(|rect| rect.max.y <= view.max.y + EPS), "the rows are all there: {tiles:?} in {view:?}");
+    }
 }
 
 /// Fitting uses the visible grouped arrangement and tails, rebuilds on room changes and retains pointer hit geometry.
@@ -894,13 +937,15 @@ const TILES: usize = 120;
 struct Shown {
     tiles: HashMap<usize, Rect>,
     view: Rect,
+    /// The width of the docked scroll bar's lane at the view's end edge: the rows end there.
+    lane: f32,
     grid: Vec<GridEvent<usize>>,
 }
 
 impl Shown {
     /// Nothing shown yet, shared between a fixture's frames and the trial.
     fn shared() -> Rc<RefCell<Self>> {
-        Rc::new(RefCell::new(Shown { tiles: HashMap::new(), view: Rect::NOTHING, grid: Vec::new() }))
+        Rc::new(RefCell::new(Shown { tiles: HashMap::new(), view: Rect::NOTHING, lane: 0.0, grid: Vec::new() }))
     }
 
     /// The tile whose centre is nearest `at`, and its rect.
@@ -909,10 +954,31 @@ impl Shown {
         nearest.map(|(key, rect)| (*key, *rect)).expect("the grid shows tiles")
     }
 
+    /// The end edge the rows take: the view less the scroll bar's lane.
+    fn end(&self) -> f32 {
+        self.view.right() - self.lane
+    }
+
+    /// The height of the rows' content: the last row's end, less the view's top.
+    fn content_height(&self) -> f32 {
+        self.tiles.values().map(|rect| rect.max.y).fold(f32::MIN, f32::max) - self.view.min.y
+    }
+
     /// The rect tile `key` has now.
     fn tile(&self, key: usize) -> Rect {
         self.tiles.get(&key).copied().expect("the tile stays in view")
     }
+}
+
+/// The scroll bar's track among the shapes a frame painted: the narrow, tall rect at the view's end edge.
+fn track_of(shapes: &[egui::Shape], view: Rect, lane: f32) -> Option<Rect> {
+    shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) if rect.rect.width() <= lane + 1.0 && rect.rect.height() >= view.height() / 2.0 => Some(rect.rect),
+            _ => None,
+        })
+        .find(|rect| (rect.max.x - view.max.x).abs() < 2.0)
 }
 
 /// A Ctrl/Cmd+wheel zoom and a Cmd/Ctrl+= step reflow the grid into another column count, and the tile under the

@@ -21,7 +21,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             return;
         }
         let Some(layout) = self.layout.clone() else { return };
-        let view = self.below_header(pcx.content_rect);
+        // The band lies among the rows, in the lane's clear.
+        let view = self.clear_of_lane(self.below_header(pcx.content_rect), pcx.flow.is_rtl());
         // The band lies at the line nearest the pointer, which the rows then follow. A pen or finger lifting off the
         // band is gone in its release's pass: the band stays at the release for the click.
         let screen = crate::runtime::egui::areas::layer_to_screen(&ctx, pcx.measure.ui.layer_id()) * view;
