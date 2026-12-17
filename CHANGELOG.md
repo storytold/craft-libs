@@ -114,6 +114,16 @@ even when the embedding binary disables defaults.
   (`TypeRole::SectionCaption`), overline and band section headings (`craft-ui-panels`, `craft-ui-contract`) and the
   dock switcher's capitals use it, so a Georgian heading stays as written while other scripts become capitals.
 
+### craft-imaging: the Layer Style host names and picks the Blend If entries
+
+- New `LayerStyleDialog::blend_if_entries` and `HostedLayerStyle::blend_if_entries`, beside `blend_if_names` (one
+  name per entry, unchanged), which they take the place of when both are given: the Blend If entries the select
+  lists, as `Entry<usize>`s whose value is the entry's `BlendIf::channel`, shown as given ("Gray", "Red", "Green",
+  "Blue"). An entry of the style that none of them names is left out of the list and keeps its ranges, so a Lab host
+  can list Lightness, a and b without Gray; when the draft's `blend_if_channel` is not listed, the page shows the first
+  listed entry. The Channels check boxes keep the channel names. Without it nothing changes
+  (storytold/photocraft#14858).
+
 ### craft-ui-contract: a layer that resizes by its corners only
 
 - New `Resize::corners_only` field and `Overlay::resize_corners_only`, off by default, so existing layers are
