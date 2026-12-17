@@ -7,7 +7,7 @@ use craft_theme::{Edge, Elevation, Rgba, Stroke as StrokeStep};
 use egui::{Color32, CornerRadius, Shadow, Stroke};
 
 /// What the band behind a header paints.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum BandFill {
     /// A surface's fill.
@@ -108,19 +108,7 @@ pub(crate) fn surface_style(tokens: &UiTokens, kind: SurfaceKind) -> SurfaceStyl
     use SurfaceKind as K;
     let c = &tokens.color;
     let r = &tokens.shape.radius;
-    let fill = match kind {
-        K::Background => c.surface.background,
-        K::Canvas => c.surface.canvas,
-        K::Chrome => c.surface.chrome,
-        K::Panel | K::Popup | K::Dialog | K::Floating | K::ToolPalette => c.surface.panel,
-        K::Raised => c.surface.raised,
-        K::Sunken | K::Well => c.surface.sunken,
-        K::Pressed => c.state.pressed,
-        K::Knob => c.surface.knob,
-        K::Scrim => c.surface.scrim,
-        K::Frame => Rgba::TRANSPARENT,
-        K::Brand => c.accent.strong,
-    };
+    let fill = kind.fill_token().map_or(Rgba::TRANSPARENT, |token| c.get(token));
     let radius = match kind {
         K::Background | K::Canvas | K::Chrome | K::Scrim | K::Brand | K::ToolPalette => 0.0,
         K::Panel | K::Frame => r.panel,
@@ -139,12 +127,14 @@ pub(crate) fn surface_style(tokens: &UiTokens, kind: SurfaceKind) -> SurfaceStyl
     let stroke = |c: Rgba| SurfaceEdge::Border(Stroke::new(width, color(c)));
     let edge = match (tokens.shape.edge, kind) {
         (_, K::Background | K::Canvas | K::Chrome | K::Panel | K::Scrim | K::Brand) => SurfaceEdge::None,
-        (_, K::Popup | K::Dialog | K::Floating | K::ToolPalette | K::Frame) => stroke(c.line.border),
-        (Edge::Flat, K::Raised) => stroke(c.line.border),
+        (Edge::Flat, K::Raised | K::Popup | K::Dialog | K::Floating | K::ToolPalette | K::Frame) => stroke(c.line.border),
         (Edge::Flat, K::Sunken | K::Pressed | K::Well) => stroke(c.line.control_edge),
         (Edge::Flat, K::Knob) => stroke(c.line.knob_edge),
-        (Edge::Bevel { light, dark, width }, K::Raised | K::Knob) => SurfaceEdge::Bevel { top_left: color(light), bottom_right: color(dark), width },
-        (Edge::Bevel { light, dark, width }, K::Sunken | K::Pressed | K::Well) => {
+        // Windows rise as raised controls do; an unfilled frame sinks, as a list's or a group's frame.
+        (Edge::Bevel { light, dark, width }, K::Raised | K::Knob | K::Popup | K::Dialog | K::Floating | K::ToolPalette) => {
+            SurfaceEdge::Bevel { top_left: color(light), bottom_right: color(dark), width }
+        }
+        (Edge::Bevel { light, dark, width }, K::Sunken | K::Pressed | K::Well | K::Frame) => {
             SurfaceEdge::Bevel { top_left: color(dark), bottom_right: color(light), width }
         }
     };

@@ -64,8 +64,8 @@ fn field_style(cx: &StyleCx<'_>, recording: bool) -> FieldStyle {
     let well = cx.surface(SurfaceKind::Well);
     let fill = if recording { cx.tone_fill(craft_theme::variant::Tone::Accent) } else { cx.color(cx.tokens.color.surface.sunken) };
     let control = cx.control();
-    // The accent well reads in the accent ink, the pair the theme tables for it.
-    let ink = if recording { cx.tone(craft_theme::variant::Tone::Accent) } else { cx.ink(Ink::OnPanel) };
+    // The accent well reads in the ink the theme pairs with the accent fill.
+    let ink = if recording { cx.tone_on_fill(craft_theme::variant::Tone::Accent) } else { cx.ink(Ink::OnPanel) };
     FieldStyle {
         metrics: Metrics::new().min_size(Vec2::splat(control.height)),
         surface: SurfaceLook::new(Stateful::new(fill)).kind(SurfaceKind::Well).radius(well.radius),

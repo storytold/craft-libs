@@ -507,7 +507,7 @@ impl<E: 'static> Component for Node<'_, E> {
             SurfaceLook::new(Stateful::new(StyleColor(raised.fill)))
                 .kind(SurfaceKind::Raised)
                 .radius(raised.radius)
-                .border(edge.clone(), cx.tokens.stroke.thin)
+                .border(cx.kind_edge(SurfaceKind::Raised, edge.clone()), cx.tokens.stroke.thin)
         };
         let handle = cx.handle();
         let dimmed = key.dimmed.then(|| DimmedLook::new(cx, raised.fill));

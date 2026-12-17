@@ -164,6 +164,24 @@ impl SurfaceKind {
         SurfaceKind::Brand,
     ];
 
+    /// The colour role the surface fills with; `None` for a frame, which has no fill.
+    pub const fn fill_token(self) -> Option<craft_theme::ColorToken> {
+        use craft_theme::ColorToken as T;
+        Some(match self {
+            SurfaceKind::Background => T::SurfaceBackground,
+            SurfaceKind::Canvas => T::SurfaceCanvas,
+            SurfaceKind::Chrome => T::SurfaceChrome,
+            SurfaceKind::Panel | SurfaceKind::Popup | SurfaceKind::Dialog | SurfaceKind::Floating | SurfaceKind::ToolPalette => T::SurfacePanel,
+            SurfaceKind::Raised => T::SurfaceRaised,
+            SurfaceKind::Sunken | SurfaceKind::Well => T::SurfaceSunken,
+            SurfaceKind::Pressed => T::StatePressed,
+            SurfaceKind::Knob => T::SurfaceKnob,
+            SurfaceKind::Scrim => T::SurfaceScrim,
+            SurfaceKind::Frame => return None,
+            SurfaceKind::Brand => T::AccentStrong,
+        })
+    }
+
     /// The ink text and icons read on this surface.
     pub const fn ink(self) -> super::Ink {
         match self {
@@ -306,6 +324,21 @@ impl SurfaceLook {
         self.border = Some(border);
         self.border_width = width;
         self
+    }
+
+    /// What the surface kind `kind` draws under this look in `tokens`: the kind's surface with this look's radius when
+    /// it names one, and no flat edge when the border replaces it. The state fill replaces the kind's fill.
+    pub(crate) fn kind_style(&self, tokens: &super::UiTokens, kind: SurfaceKind) -> super::surface::SurfaceStyle {
+        let mut style = super::surface::surface_style(tokens, kind);
+        // A look that names its own radius (a capsule button) shapes the kind's fill and edge too, so no plate with the
+        // kind's corners shows outside it.
+        if self.radius != CornerRadius::ZERO {
+            style.radius = self.radius;
+        }
+        if self.border_replaces_edge && matches!(style.edge, super::surface::SurfaceEdge::Border(_)) {
+            style.edge = super::surface::SurfaceEdge::None;
+        }
+        style
     }
 }
 
@@ -455,10 +488,6 @@ pub struct TrackLook {
     pub unfilled: Stateful<StyleColor>,
     /// The part of the groove the value fills.
     pub filled: Stateful<StyleColor>,
-    /// The edge around the groove, for a track drawn as a bar.
-    pub edge: Stateful<StyleColor>,
-    /// The width of the edge.
-    pub edge_width: f32,
     /// The thickness of the groove.
     pub thickness: f32,
     /// The thickness of the groove when a gradient ramp is its face.

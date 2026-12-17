@@ -366,7 +366,7 @@ impl Component for EdgePicker<'_> {
             surface: SurfaceLook::new(Stateful::new(cx.color(colors.surface.sunken)))
                 .kind(SurfaceKind::Sunken)
                 .radius(sunken.radius)
-                .border(edge, cx.tokens.stroke.thin),
+                .border(cx.kind_edge(SurfaceKind::Sunken, edge), cx.tokens.stroke.thin),
             focus: cx.focus_look(),
             side: cx.tokens.size.thumb.lg,
             sample_side: cx.tokens.size.thumb.sample.lg,

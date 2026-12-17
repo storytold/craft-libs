@@ -1,8 +1,8 @@
 //! What a surface look shows in each state: its kind, its edges and its fill.
 
-use craft_theme::{Contrast, ControlSize, Mode, Variant};
-use craft_ui::style::{Flags, State, StateMix, StateSet, Stateful, StyleColor, SurfaceKind, SurfaceLook};
-use craft_ui::testing::style::{tokens, with_cx};
+use craft_theme::{Contrast, ControlSize, Edge, Mode, Rgba, States, Variant};
+use craft_ui::style::{Flags, State, StateMix, StateSet, Stateful, StyleColor, SurfaceEdge, SurfaceKind, SurfaceLook};
+use craft_ui::testing::style::{tokens, tokens_named, with_cx};
 use craft_ui::testing::trial;
 use egui::Color32;
 
@@ -135,4 +135,63 @@ fn a_tool_palette_keeps_square_corners_and_a_close_shadow() {
         assert!(matches!((palette.shadow, window.shadow), (Some(p), Some(w)) if p.blur < w.blur && p.offset[1] < w.offset[1]));
         assert_eq!(palette.fill, window.fill);
     });
+}
+
+/// The surfaces a window draws: popups, dialogs, floating windows, tool palettes and frames.
+const WINDOW_KINDS: [SurfaceKind; 5] = [SurfaceKind::Popup, SurfaceKind::Dialog, SurfaceKind::Floating, SurfaceKind::ToolPalette, SurfaceKind::Frame];
+
+/// Under a bevel theme (Classic) every window surface draws the theme's bevel: popups, dialogs, floating windows and
+/// tool palettes lit as a raised control, a frame as a sunken area. Under a flat theme (Graphite) each keeps the line a
+/// raised control has.
+#[trial]
+fn window_surfaces_bevel_under_a_bevel_theme_and_keep_their_line_under_a_flat_one() {
+    let ctx = egui::Context::default();
+    let classic = tokens_named("classic", Mode::Light, Contrast::Standard);
+    let Edge::Bevel { width: theme_width, .. } = classic.shape.edge else { panic!("Classic bevels") };
+    with_cx(&ctx, &classic, Variant::SECONDARY, ControlSize::Md, |cx| {
+        let bevel = |kind: SurfaceKind| match cx.surface(kind).edge {
+            SurfaceEdge::Bevel { top_left, bottom_right, width, .. } => (top_left, bottom_right, width),
+            other => panic!("{kind:?} bevels under Classic: {other:?}"),
+        };
+        let (raised, sunken) = (bevel(SurfaceKind::Raised), bevel(SurfaceKind::Sunken));
+        assert_eq!(raised.2, theme_width, "a bevel is the theme's width");
+        for kind in WINDOW_KINDS {
+            let want = if kind == SurfaceKind::Frame { sunken } else { raised };
+            assert_eq!(bevel(kind), want, "{kind:?} is lit as a {} control", if kind == SurfaceKind::Frame { "sunken" } else { "raised" });
+        }
+    });
+    let graphite = tokens_named("graphite", Mode::Light, Contrast::Standard);
+    assert_eq!(graphite.shape.edge, Edge::Flat, "Graphite is flat");
+    with_cx(&ctx, &graphite, Variant::SECONDARY, ControlSize::Md, |cx| {
+        let line = cx.surface(SurfaceKind::Raised).edge;
+        assert!(
+            matches!(line, SurfaceEdge::Border(stroke) if stroke.color == cx.color(cx.tokens.color.line.border).egui()),
+            "a raised control's line: {line:?}"
+        );
+        for kind in WINDOW_KINDS {
+            assert_eq!(cx.surface(kind).edge, line, "{kind:?} keeps the line under a flat theme");
+        }
+    });
+}
+
+/// A component's edge over a surface kind keeps the component's line on a flat theme, and on a bevelled one is clear at
+/// rest and while on, so the kind's bevel shows; a flag look draws over the bevel too.
+#[trial]
+fn a_kind_edge_keeps_the_line_on_a_flat_theme_and_gives_way_to_a_bevel() {
+    let ctx = egui::Context::default();
+    let rest = StateSet::new(State::Rest, Flags::empty(), StateMix::REST);
+    let on = StateSet::new(State::Rest, Flags::CHECKED, StateMix::new(0.0, 0.0, 1.0));
+    for (name, flat) in [("graphite", true), ("classic", false)] {
+        let tokens = tokens_named(name, Mode::Light, Contrast::Standard);
+        with_cx(&ctx, &tokens, Variant::SECONDARY, ControlSize::Md, |cx| {
+            let colors = &cx.tokens.color;
+            let (line, lit, accent, clear) =
+                (cx.color(colors.line.control_edge), cx.color(colors.text.normal), cx.color(colors.state.selected), cx.color(Rgba::TRANSPARENT));
+            let edge = cx.kind_edge(SurfaceKind::Raised, Stateful::new(line).on(States::new(lit, lit, lit, lit))).when(Flags::FOCUSED, accent);
+            let focused = StateSet::new(State::Rest, Flags::FOCUSED, StateMix::REST);
+            assert_eq!(rest.resolve(&edge), if flat { line } else { clear }, "{name}: the edge at rest");
+            assert_eq!(on.resolve(&edge), if flat { lit } else { clear }, "{name}: the edge while on");
+            assert_eq!(focused.resolve(&edge), accent, "{name}: a flag look draws in any edge style");
+        });
+    }
 }
