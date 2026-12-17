@@ -208,9 +208,11 @@ impl NativeWindow {
         }
     }
 
-    /// Shows or hides the operating system's application icon in the window's native title bar, leaving the taskbar
-    /// and Alt-Tab icons and the system menu (`Alt+Space` / title-bar context menu) intact. Returns whether the
-    /// platform applied it (`true` on Windows when `SetWindowThemeAttribute` succeeds; `false` on other platforms).
+    /// Configures whether Windows draws the application icon in the window's native title bar, leaving the taskbar
+    /// and Alt-Tab icons and the system menu (`Alt+Space` / title-bar context menu) intact. Apply this at window
+    /// startup: on Windows 10/11, DWM may retain the caption icon on an already-mapped window until the application
+    /// restarts. Returns whether the platform theme API accepted the attribute (`true` on Windows when
+    /// `SetWindowThemeAttribute` succeeds, regardless of whether DWM visibly updates immediately; `false` elsewhere).
     pub fn set_caption_icon_visible(&self, visible: bool) -> bool {
         #[cfg(windows)]
         {
