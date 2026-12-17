@@ -2,7 +2,7 @@
 
 Reads GIMP XCF images (`.xcf`, `.xcf.gz`). The
 [public specification](https://developer.gimp.org/core/standards/xcf/) describes
-the file layout. See [the independent framing review and zlib implementation
+the file layout. See [the framing and zlib implementation
 record](clean-room/tile-decoding.md) for evidence, scope and outstanding review.
 
 - `is_xcf`, `is_gzipped_xcf`, `gunzip`: recognise a file and inflate a compressed one.

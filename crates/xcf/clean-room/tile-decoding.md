@@ -20,7 +20,9 @@ below are a separate event. No earlier tree is claimed as pre-exposure.
    Please assess this replacement independently of the withdrawn framing.
 2. **Zlib.** Keep the implementation from `56a9fd307fc7` and fallible
    scratch allocation from `a9267267e962` for separate review under the
-   source record below. The framing replacement changes neither.
+   source record below. The framing replacement changes neither. The
+   subsequent diagnostic update preserves decoder errors and distinguishes
+   an incomplete stream, the input work limit and output size mismatches.
    Pixel comparisons measure interoperability only.
 
 Both decisions remain with the independent reviewer. Neither covers
@@ -89,7 +91,9 @@ for both pointer widths. The zlib tests use flate2 to encode a three-byte
 sequence twice in succession and a full tile of repeated samples. They check
 that a subsequent stream cannot complete a short tile, that maximum-size
 output round-trips, and that excessive expansion and invalid size requests
-fail. No fixture files or dependencies were added.
+fail. The synthetic tests generate their inputs in memory. The later
+`compare-previews` example adds `png` 0.18 as a development dependency
+to read external PNG exports. No image fixtures are bundled.
 
 The table reader bounds the final tile by the nearest known structure ahead
 of it or the file end. It checks the supplied hierarchy prefix through its
@@ -101,13 +105,16 @@ or independently establish interoperability with other programs.
 
 ## Test counts by revision
 
-Fresh Windows runs with Rust 1.100.0 and `cargo test --locked --offline -p craft-xcf`
+Windows runs with `cargo test --locked --offline -p craft-xcf`
 gave the following results, with no ignored tests.
 
 | Revision | XCF tests passed | Scope |
 | --- | ---: | --- |
 | `4128a394ff57` | 49 | Initial tile framing |
 | `56a9fd307fc7` | 53 | Adds one grayscale boundary test and three zlib tests |
+| `a9267267e962` | 54 | Adds the fallible allocation regression |
+| `1261c5cdeacd` | 54 | Replaces the framing module and fixtures in an isolated derivation |
+| `d5c902c37e3f` | 55 | Distinguishes trailer truncation from decoder failure and checks budget and size diagnostics |
 
 The [Ubuntu gate](https://github.com/storytold/craft-libs/actions/runs/48963004936/job/150596447925)
 checked out merge commit `8ffd8107b8ee` (head `56a9fd307fc7` over base
@@ -168,8 +175,16 @@ It does not establish byte ownership against unrelated drawable records.
 The input is the original [GIMP 2.9.6 U16 zlib corpus witness](https://github.com/storytold/photocraft-corpus/blob/c08e9b5af6d2d222d8c76582e9549b434fd5932c/tools/gimp-xcf/historical_2_9_6_v008_u16.provenance.json)
 (MIT OR Apache-2.0). Copy `gimp/historical-2-9-6-v008-u16-asymmetric-zlib.xcf`
 to an empty working directory as `input.xcf`. Set `XCF_PROOF` to that
-directory. In an isolated profile, run this batch with the public
-`python-fu-eval` interpreter and `-n -i -s --no-data --no-fonts --quit`.
+directory. Save the Python block below as `generate.py` beside the input.
+In PowerShell, start in that directory and set `$gimp` to the full path of
+the GIMP 3.2.4 console executable. Run the batch with an isolated profile.
+
+```powershell
+$env:XCF_PROOF = (Get-Location).Path
+$env:GIMP3_DIRECTORY = Join-Path $env:XCF_PROOF 'profile'
+& $gimp -n -i -s --no-data --no-fonts --quit --batch-interpreter=python-fu-eval -b "import os, runpy; runpy.run_path(os.path.join(os.environ['XCF_PROOF'], 'generate.py'))"
+```
+
 The stock writer retained the loaded compression choice. No wire bytes
 were edited and no image assets are included in this change.
 
@@ -192,8 +207,14 @@ if not Gimp.file_save(Gimp.RunMode.NONINTERACTIVE, img, file("saved.png")):
 img.delete()
 ```
 
-Pass that working directory as the second argument to the comparison
-command above. It checks the XCF version, compression, canvas and pixels.
+From the workspace root in the same PowerShell session, pass the corpus
+directory and the generated pair to the example.
+
+```powershell
+cargo run --locked -p craft-xcf --example compare-previews -- /path/to/photocraft-corpus/gimp "$env:XCF_PROOF"
+```
+
+The example accepts the generated pair as its second argument. It checks the XCF version, compression, canvas and pixels.
 These SHA-256 values identify the observed run. Metadata can vary on replay.
 
 | Input or output | SHA-256 |
