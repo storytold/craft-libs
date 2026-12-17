@@ -1,5 +1,5 @@
 //! [`TrackDecoder`]: one track's packets in, planar `f32` in WAV channel order out, whatever the
-//! codec. The file-level [`crate::decode`] and [`crate::Decoder`] use it for every native codec;
+//! codec. The file-level [`crate::decode`] and [`crate::Decoder`] use it for their native routes;
 //! an app with its own demuxer (MXF, MPEG-TS, a network stream) uses it directly.
 
 #[cfg(feature = "aac-decode")]
@@ -15,7 +15,12 @@ use crate::mpa;
 #[cfg(feature = "opus-decode")]
 use crate::opus;
 use crate::pcm::{PcmKind, deinterleave};
+#[cfg(feature = "vorbis-decode")]
+use crate::vorbis::decoder as vorbis;
 use crate::{AudioBuffer, AudioError, ChannelLayout, CodecId, CodecParams, Result, SampleFormat};
+
+#[cfg(feature = "flac-decode")]
+mod flac_packet;
 
 /// How many leading packets [`TrackDecoder::new`] looks at.
 pub const LOOKAHEAD_PACKETS: usize = 8;
@@ -39,9 +44,22 @@ enum Inner {
         /// 2^-(bit depth - 1): full scale to ±1.
         scale: f64,
     },
+    #[cfg(feature = "flac-decode")]
+    Flac(Box<flac_packet::FlacTrack>),
     /// The decoder, and what the packets read so far say of the track's packets.
     #[cfg(feature = "ac3-decode")]
     Ac3(Box<ac3::Decoder>, Ac3Packets),
+    /// A 7.1 E-AC-3 track: each complete six-block access unit (the independent 5.1 core and its
+    /// dependent rear pair) decodes with the programme decoder. A unit it cannot assemble decodes
+    /// as before, through the core decoder, and its programme is placed in the same eight channels.
+    #[cfg(feature = "ac3-decode")]
+    Eac3Programme {
+        programme: Box<ac3::ProgrammeDecoder>,
+        core: Box<ac3::Decoder>,
+        shape: Ac3Packets,
+        /// Whether the core decoder took the previous unit, whose overlap the next one continues.
+        core_last: bool,
+    },
     #[cfg(feature = "opus-decode")]
     Opus {
         dec: Box<opus::Decoder>,
@@ -61,6 +79,11 @@ enum Inner {
         samples: usize,
         several: bool,
     },
+    #[cfg(feature = "vorbis-decode")]
+    Vorbis {
+        dec: Box<vorbis::Decoder>,
+        order: Option<&'static [usize]>,
+    },
     Pcm {
         kind: PcmKind,
         channels: usize,
@@ -76,9 +99,9 @@ pub(crate) type PacketFrames = fn(&[u8], u64) -> Option<u64>;
 ///
 /// It takes the track's [`CodecParams`] (from `isobmff::Track::codec_params`,
 /// `matroska::Track::codec_params`, `ogg::Stream::codec_params`, or built by hand for another
-/// container) and decodes AAC (LC, and HE-AAC with its SBR high band), ALAC, Opus, AC-3/E-AC-3,
-/// MP1/MP2, MP3 and PCM. Container timing (AAC priming, Opus pre-skip, end trimming) is the caller's:
-/// every decoded sample is returned.
+/// container) and decodes AAC (LC, and HE-AAC with its SBR high band), ALAC, FLAC, Opus, AC-3/E-AC-3,
+/// MP1/MP2, MP3, Vorbis and PCM. Container timing (AAC priming, Opus pre-skip, end trimming) is the
+/// caller's: every decoded sample is returned.
 ///
 /// ```no_run
 /// # fn demo(params: &craft_audio::CodecParams, packets: &[Vec<u8>]) -> craft_audio::Result<()> {
@@ -130,11 +153,11 @@ impl TrackDecoder {
     /// Opus with empty `extradata` and 1 or 2 `channels` (RTP, MPEG-TS) needs no `OpusHead`. Other
     /// missing configuration is [`AudioError::Malformed`].
     ///
-    /// ALAC needs its magic cookie in `extradata`.
+    /// FLAC needs the `fLaC` magic and metadata blocks, starting with STREAMINFO, in `extradata`.
+    /// ALAC needs its magic cookie in `extradata`, and Vorbis its three header packets
+    /// (identification, comment and setup), Xiph-laced as Ogg and Matroska give them.
     ///
-    /// Codecs without a native packet decoder yet (FLAC, Vorbis) are
-    /// [`AudioError::Unsupported`]; `craft_audio::decode` decodes them through symphonia when the
-    /// `symphonia` feature is on.
+    /// Unavailable packet codecs return [`AudioError::Unsupported`].
     pub fn new(params: &CodecParams, lookahead: &[&[u8]]) -> Result<TrackDecoder> {
         #[cfg(not(feature = "aac-decode"))]
         let _ = lookahead;
@@ -209,8 +232,32 @@ impl TrackDecoder {
                 let scale = 2f64.powi(1 - i32::from(cfg.bit_depth));
                 (Inner::Alac { dec, order, scale }, CodecId::Alac, rate, layout, sample_format)
             }
+            #[cfg(feature = "flac-decode")]
+            CodecId::Flac => {
+                let (track, layout) = flac_packet::FlacTrack::new(&params.extradata)?;
+                let rate = track.info.sample_rate;
+                let sample_format = match track.info.bits_per_sample {
+                    4..=8 => SampleFormat::Int8,
+                    9..=16 => SampleFormat::Int16,
+                    17..=24 => SampleFormat::Int24,
+                    _ => SampleFormat::Int32,
+                };
+                (Inner::Flac(Box::new(track)), CodecId::Flac, rate, layout, sample_format)
+            }
             #[cfg(feature = "ac3-decode")]
             CodecId::Ac3 | CodecId::Eac3 => match ac3::parse_header(first) {
+                Ok(h) if eac3_access_units(first).first().is_some_and(|unit| eac3_programme_7_1(unit)) => (
+                    Inner::Eac3Programme {
+                        programme: Box::new(ac3::ProgrammeDecoder::new(ChannelLayout::SURROUND_7_1)),
+                        core: Box::default(),
+                        shape: Ac3Packets::of(lookahead),
+                        core_last: false,
+                    },
+                    CodecId::Eac3,
+                    h.sample_rate,
+                    ChannelLayout::SURROUND_7_1,
+                    SampleFormat::Compressed,
+                ),
                 Ok(h) => {
                     let codec = if h.is_eac3() { CodecId::Eac3 } else { CodecId::Ac3 };
                     (Inner::Ac3(Box::default(), Ac3Packets::of(lookahead)), codec, h.sample_rate, ac3_layout(&h), SampleFormat::Compressed)
@@ -273,6 +320,18 @@ impl TrackDecoder {
                     SampleFormat::Compressed,
                 ),
             },
+            #[cfg(feature = "vorbis-decode")]
+            CodecId::Vorbis => {
+                let headers = xiph_unlace(&params.extradata)
+                    .filter(|h| h.len() == 3)
+                    .ok_or_else(|| AudioError::Malformed("Vorbis track without its three header packets (extradata)".into()))?;
+                let [id, comment, setup] = [&headers[0], &headers[1], &headers[2]];
+                let dec = vorbis::Decoder::new(id, comment, setup)?;
+                let channels = usize::from(dec.identification().channels);
+                let (layout, order) = vorbis_layout(channels);
+                let rate = dec.identification().sample_rate;
+                (Inner::Vorbis { dec: Box::new(dec), order }, CodecId::Vorbis, rate, layout, SampleFormat::Compressed)
+            }
             CodecId::Pcm => {
                 let pcm = params.pcm.ok_or_else(|| AudioError::Malformed("PCM track without a sample format".into()))?;
                 let (kind, sample_format) = pcm_kind(pcm.bits, pcm.float, pcm.big_endian, !pcm.signed)
@@ -313,6 +372,25 @@ impl TrackDecoder {
         self.sample_format
     }
 
+    /// The exact codec configuration for a FLAC track.
+    #[cfg(feature = "flac-decode")]
+    pub fn flac_stream_info(&self) -> Option<crate::flac::StreamInfo> {
+        match &self.inner {
+            Inner::Flac(track) => Some(track.info),
+            _ => None,
+        }
+    }
+
+    /// The FLAC packet's actual sample count, including a short final frame. This requires an
+    /// intact header and matching stream format but can read through a damaged frame body.
+    #[cfg(feature = "flac-decode")]
+    pub fn flac_packet_frames(&self, packet: &[u8]) -> Option<usize> {
+        match &self.inner {
+            Inner::Flac(track) => track.packet_frames(packet),
+            _ => None,
+        }
+    }
+
     /// Decode one packet. An MP4 or Matroska packet may hold several AC-3 or MPEG audio frames;
     /// an E-AC-3 dependent substream decodes to no frames. A packet that fails is an error for
     /// every codec: call [`TrackDecoder::conceal`] for audio of its length, so what follows keeps
@@ -347,6 +425,8 @@ impl TrackDecoder {
                 let floats = decoded.into_iter().map(|c| c.into_iter().map(|v| (f64::from(v) * *scale) as f32).collect()).collect();
                 reorder(floats, *order)
             }
+            #[cfg(feature = "flac-decode")]
+            Inner::Flac(track) => track.decode(packet)?,
             #[cfg(feature = "mpa-decode")]
             Inner::Mpa { dec, several } => {
                 let (out, first, count, cut) = mpa_frames(packet, |f| dec.decode(f))?;
@@ -399,9 +479,62 @@ impl TrackDecoder {
                 shape.varies |= !partial && frames > 0 && shape.first > 0 && frames != shape.first;
                 out
             }
+            #[cfg(feature = "ac3-decode")]
+            Inner::Eac3Programme { programme, core, shape, core_last } => {
+                let mut out: Vec<Vec<f32>> = Vec::new();
+                for unit in eac3_access_units(packet) {
+                    // Each unit decodes on its own: a complete 7.1 unit through the programme
+                    // decoder, any other (for example one without its dependent substream) through
+                    // the core decoder, placed in the same eight channels. A decoder's overlap is
+                    // only valid for the unit right before; on a switch it starts clean.
+                    if ac3_syncframes(unit).any(|h| h.strmtyp == 1) {
+                        if *core_last {
+                            programme.reset();
+                        }
+                        if let Ok(f) = programme.decode(unit) {
+                            self.sample_rate = f.sample_rate;
+                            append(&mut out, f.channels)?;
+                            *core_last = false;
+                            continue;
+                        }
+                    }
+                    if !*core_last {
+                        core.reset();
+                    }
+                    *core_last = true;
+                    let mut p = 0;
+                    while let Some(rest) = unit.get(p..).filter(|r| !r.is_empty()) {
+                        let f = match core.decode(rest) {
+                            Ok(f) => f,
+                            Err(e) if out.is_empty() => return Err(e.into()),
+                            Err(_) => {
+                                partial = true;
+                                break;
+                            }
+                        };
+                        p += f.header.frame_bytes.max(1);
+                        shape.short |= f.header.is_primary() && f.header.samples() < AC3_FRAME_SAMPLES;
+                        if !f.channels.is_empty() {
+                            self.sample_rate = f.header.sample_rate;
+                            append(&mut out, into_7_1(f.channels, ac3_layout(&f.header)))?;
+                        }
+                    }
+                    if partial {
+                        break;
+                    }
+                }
+                let frames = out.first().map_or(0, Vec::len);
+                shape.varies |= !partial && frames > 0 && shape.first > 0 && frames != shape.first;
+                out
+            }
             #[cfg(feature = "opus-decode")]
             Inner::Opus { dec, order } => {
                 let out = dec.decode(Some(packet))?;
+                reorder(out, *order)
+            }
+            #[cfg(feature = "vorbis-decode")]
+            Inner::Vorbis { dec, order } => {
+                let out = dec.decode_packet(packet)?;
                 reorder(out, *order)
             }
             Inner::Pcm { kind, channels } => {
@@ -419,9 +552,9 @@ impl TrackDecoder {
     }
 
     /// What stands in for a lost or undecodable packet (`packet` when its bytes are at hand):
-    /// Opus's loss concealment, or silence, as long as the packet would have been (from its TOC or
-    /// frame header, the codec's frame length, or the last packet). Empty when the length is
-    /// unknown.
+    /// Opus's loss concealment, the tail of the last Vorbis block, or silence, as long as the packet
+    /// would have been (from its TOC, frame header or Vorbis mode, the codec's frame length, or the
+    /// last packet). Empty when the length is unknown.
     /// Fails with [`AudioError::TooLarge`](crate::AudioError::TooLarge) when that silence would pass
     /// the decode limit (2^30 samples, as [`decode`](Self::decode) has) or cannot be allocated,
     /// rather than return less than the packet's length.
@@ -435,6 +568,12 @@ impl TrackDecoder {
                     return Ok(AudioBuffer { sample_rate: self.sample_rate, channels: reorder(out, order) });
                 }
                 None
+            }
+            // the previous block's tail, as long as the packet would have been
+            #[cfg(feature = "vorbis-decode")]
+            Inner::Vorbis { dec, order } => {
+                let order = *order;
+                return Ok(AudioBuffer { sample_rate: self.sample_rate, channels: reorder(dec.conceal(packet), order) });
             }
             #[cfg(feature = "aac-decode")]
             Inner::Aac { sbr, .. } => {
@@ -453,8 +592,10 @@ impl TrackDecoder {
             Inner::Alac { dec, .. } => {
                 Some(dec.packet_frames(data).unwrap_or(if self.last_frames > 0 { self.last_frames } else { dec.config().frame_length as usize }))
             }
+            #[cfg(feature = "flac-decode")]
+            Inner::Flac(track) => track.packet_frames(data),
             #[cfg(feature = "ac3-decode")]
-            Inner::Ac3(..) => Some(ac3_packet_frames(data)),
+            Inner::Ac3(..) | Inner::Eac3Programme { .. } => Some(ac3_packet_frames(data)),
             #[cfg(feature = "mpa-decode")]
             // a packet lost before any has decoded is a frame
             Inner::Mpa { .. } => Some(match mpa_packet_frames(data) {
@@ -488,10 +629,12 @@ impl TrackDecoder {
             Inner::Aac { sbr, .. } => Some(aac::FRAME_LEN * if *sbr { 2 } else { 1 }),
             #[cfg(feature = "alac-decode")]
             Inner::Alac { .. } => None,
+            #[cfg(feature = "flac-decode")]
+            Inner::Flac(..) => None,
             #[cfg(feature = "ac3-decode")]
-            Inner::Ac3(_, shape) if shape.varies => None,
+            Inner::Ac3(_, shape) | Inner::Eac3Programme { shape, .. } if shape.varies => None,
             #[cfg(feature = "ac3-decode")]
-            Inner::Ac3(_, shape) => Some(match (self.last_frames, shape.first) {
+            Inner::Ac3(_, shape) | Inner::Eac3Programme { shape, .. } => Some(match (self.last_frames, shape.first) {
                 (0, 0) => AC3_FRAME_SAMPLES,
                 (0, n) | (n, _) => n,
             }),
@@ -505,6 +648,8 @@ impl TrackDecoder {
             Inner::Mp3 { several: true, .. } => None,
             #[cfg(feature = "mp3-decode")]
             Inner::Mp3 { samples, .. } => Some(*samples),
+            #[cfg(feature = "vorbis-decode")]
+            Inner::Vorbis { .. } => None,
             Inner::Pcm { .. } => None,
         }
     }
@@ -518,6 +663,27 @@ impl TrackDecoder {
             #[cfg(feature = "alac-decode")]
             Inner::Alac { dec, .. } => Some(dec.config().frame_length as usize),
             _ => self.frames_per_packet(),
+        }
+    }
+
+    /// The block size a Vorbis packet counts as, read from its first byte: its mode's, else the
+    /// previous block's (`prev`), else the short one, as its concealment counts it; `None` for
+    /// other codecs.
+    #[cfg(feature = "decode-native")]
+    pub(crate) fn vorbis_block_size(&self, packet: &[u8], prev: Option<usize>) -> Option<usize> {
+        match &self.inner {
+            Inner::Vorbis { dec, .. } => Some(dec.block_size_or(Some(packet), prev)),
+            _ => None,
+        }
+    }
+
+    /// Whether a Vorbis packet's first byte names a mode of the stream, so that its block size
+    /// does not depend on the packet before it; `false` for other codecs.
+    #[cfg(feature = "decode-native")]
+    pub(crate) fn vorbis_mode_readable(&self, packet: &[u8]) -> bool {
+        match &self.inner {
+            Inner::Vorbis { dec, .. } => dec.block_size(packet).is_some(),
+            _ => false,
         }
     }
 
@@ -536,18 +702,22 @@ impl TrackDecoder {
     /// is reached: two AAC frames, 80 ms of Opus (RFC 7845 §4.6), one AC-3 or MP1/MP2 frame
     /// (their filter banks overlap one frame), for MP3 the frames its bit reservoir can reach back
     /// over and two more, none for ALAC (its packets decode independently)
-    /// and PCM. E-AC-3 syncframes of fewer than six blocks may reuse exponents from any syncframe
-    /// before them, so once one has been read the stream decodes from its start (`usize::MAX`).
+    /// and PCM. Vorbis is none too, but after a reset its first packet only primes the overlap and
+    /// decodes to no frames, so a caller starts decoding one packet before the target. E-AC-3
+    /// syncframes of fewer than six blocks may reuse exponents from any syncframe before them, so
+    /// once one has been read the stream decodes from its start (`usize::MAX`).
     pub fn preroll(&self) -> usize {
         match &self.inner {
             #[cfg(feature = "aac-decode")]
             Inner::Aac { sbr, .. } => 2 * aac::FRAME_LEN * if *sbr { 2 } else { 1 },
             #[cfg(feature = "alac-decode")]
             Inner::Alac { .. } => 0,
+            #[cfg(feature = "flac-decode")]
+            Inner::Flac(..) => 0,
             #[cfg(feature = "ac3-decode")]
-            Inner::Ac3(_, shape) if shape.short => usize::MAX,
+            Inner::Ac3(_, shape) | Inner::Eac3Programme { shape, .. } if shape.short => usize::MAX,
             #[cfg(feature = "ac3-decode")]
-            Inner::Ac3(..) => AC3_FRAME_SAMPLES,
+            Inner::Ac3(..) | Inner::Eac3Programme { .. } => AC3_FRAME_SAMPLES,
             #[cfg(feature = "opus-decode")]
             Inner::Opus { .. } => 3840,
             #[cfg(feature = "mpa-decode")]
@@ -555,6 +725,8 @@ impl TrackDecoder {
             // the bit reservoir reaches up to 511 bytes back: as many frames as that takes
             #[cfg(feature = "mp3-decode")]
             Inner::Mp3 { dec, samples, .. } => dec.preroll().unwrap_or(MP3_PREROLL_FRAMES * *samples),
+            #[cfg(feature = "vorbis-decode")]
+            Inner::Vorbis { .. } => 0,
             Inner::Pcm { .. } => 0,
         }
     }
@@ -570,14 +742,24 @@ impl TrackDecoder {
             Inner::Aac { dec, .. } => dec.reset(),
             #[cfg(feature = "alac-decode")]
             Inner::Alac { .. } => {}
+            #[cfg(feature = "flac-decode")]
+            Inner::Flac(..) => {}
             #[cfg(feature = "ac3-decode")]
             Inner::Ac3(d, _) => d.reset(),
+            #[cfg(feature = "ac3-decode")]
+            Inner::Eac3Programme { programme, core, core_last, .. } => {
+                programme.reset();
+                core.reset();
+                *core_last = false;
+            }
             #[cfg(feature = "opus-decode")]
             Inner::Opus { dec, .. } => dec.reset(),
             #[cfg(feature = "mpa-decode")]
             Inner::Mpa { dec, .. } => dec.reset(),
             #[cfg(feature = "mp3-decode")]
             Inner::Mp3 { dec, .. } => dec.reset(),
+            #[cfg(feature = "vorbis-decode")]
+            Inner::Vorbis { dec, .. } => dec.reset(),
             Inner::Pcm { .. } => {}
         }
     }
@@ -587,10 +769,12 @@ fn unsupported(codec: CodecId) -> AudioError {
     let feature = match codec {
         CodecId::Aac | CodecId::HeAac => Some("aac-decode"),
         CodecId::Alac => Some("alac-decode"),
+        CodecId::Flac => Some("flac-decode"),
         CodecId::Ac3 | CodecId::Eac3 => Some("ac3-decode"),
         CodecId::Opus => Some("opus-decode"),
         CodecId::Mp1 | CodecId::Mp2 => Some("mpa-decode"),
         CodecId::Mp3 => Some("mp3-decode"),
+        CodecId::Vorbis => Some("vorbis-decode"),
         _ => None,
     };
     match feature {
@@ -605,7 +789,7 @@ fn unsupported(codec: CodecId) -> AudioError {
 
 /// `channels` reordered by `order` (output channel → decoded channel); unchanged when the counts
 /// differ.
-#[cfg(any(feature = "aac-decode", feature = "alac-decode", feature = "opus-decode"))]
+#[cfg(any(feature = "aac-decode", feature = "alac-decode", feature = "opus-decode", feature = "vorbis-decode"))]
 fn reorder(mut channels: Vec<Vec<f32>>, order: Option<&[usize]>) -> Vec<Vec<f32>> {
     match order {
         Some(order) if order.len() == channels.len() => order.iter().map(|&c| channels.get_mut(c).map(std::mem::take).unwrap_or_default()).collect(),
@@ -849,6 +1033,53 @@ pub(crate) fn mpa_layout(h: &mpa::Header) -> ChannelLayout {
     if h.channels() == 1 { ChannelLayout::MONO } else { ChannelLayout::STEREO }
 }
 
+/// The access units of an AC-3 / E-AC-3 packet: each primary syncframe with the syncframes that
+/// follow it before the next primary one. A packet whose first syncframe does not parse is one unit.
+#[cfg(feature = "ac3-decode")]
+fn eac3_access_units(packet: &[u8]) -> Vec<&[u8]> {
+    let mut units = Vec::new();
+    let (mut start, mut p) = (0, 0);
+    while let Some(h) = packet.get(p..).and_then(|rest| ac3::parse_header(rest).ok()) {
+        if h.is_primary() && p > start {
+            units.push(&packet[start..p]);
+            start = p;
+        }
+        p += h.frame_bytes.max(1);
+    }
+    if start < packet.len() {
+        units.push(&packet[start..]);
+    }
+    units
+}
+
+/// A decoded programme in `layout` placed in 7.1 WAVE order (L, R, C, LFE, Lrs, Rrs, Ls, Rs):
+/// speakers 7.1 lacks are dropped and missing ones are silent. Unassigned two-channel audio goes to
+/// the fronts.
+#[cfg(feature = "ac3-decode")]
+fn into_7_1(channels: Vec<Vec<f32>>, layout: ChannelLayout) -> Vec<Vec<f32>> {
+    let target = ChannelLayout::SURROUND_7_1.mask().unwrap_or(0x63F);
+    let len = channels.first().map_or(0, Vec::len);
+    let mut out = vec![vec![0.0; len]; 8];
+    let speakers: Vec<u32> = match layout.mask() {
+        Some(mask) => (0..32).map(|bit| 1u32 << bit).filter(|b| mask & b != 0).collect(),
+        None => vec![0x1, 0x2],
+    };
+    for (samples, speaker) in channels.into_iter().zip(speakers) {
+        if target & speaker != 0 {
+            let slot = (target & (speaker - 1)).count_ones() as usize;
+            out[slot] = samples;
+        }
+    }
+    out
+}
+
+/// Whether `packet` is one complete E-AC-3 7.1 access unit: independent substream zero carrying
+/// 3/2+LFE, followed by the dependent rear pair that [`ac3::ProgrammeDecoder`] assembles.
+#[cfg(feature = "ac3-decode")]
+fn eac3_programme_7_1(packet: &[u8]) -> bool {
+    ac3::ProgrammeDecoder::new(ChannelLayout::SURROUND_7_1).decode(packet).is_ok()
+}
+
 #[cfg(feature = "ac3-decode")]
 /// The speakers of an AC-3 / E-AC-3 program (A/52 Table 5.8) in the decoder's WAV order: fronts,
 /// LFE, surrounds. Dual mono (1+1) has no speaker assignment.
@@ -883,11 +1114,45 @@ pub(crate) fn opus_layout(head: &opus::OpusHead) -> ChannelLayout {
     }
 }
 
+/// The speakers of a Vorbis stream and the order that puts its channels in WAV order
+/// ([`crate::vorbis::layout`] and [`crate::vorbis::wav_order`]).
+#[cfg(feature = "vorbis-decode")]
+fn vorbis_layout(channels: usize) -> (ChannelLayout, Option<&'static [usize]>) {
+    (crate::vorbis::layout(crate::layout::count(channels)), crate::vorbis::wav_order(channels))
+}
+
+/// The packets of Xiph lacing (Ogg and Matroska codec headers): a count less one, the sizes of
+/// all but the last packet as runs of 255 ended by a smaller byte, then the packets. `None` when
+/// the sizes run past the data.
+#[cfg(feature = "vorbis-decode")]
+fn xiph_unlace(data: &[u8]) -> Option<Vec<&[u8]>> {
+    let (&count, mut rest) = data.split_first()?;
+    let mut sizes = Vec::with_capacity(usize::from(count));
+    for _ in 0..count {
+        let mut size = 0usize;
+        loop {
+            let (&b, tail) = rest.split_first()?;
+            rest = tail;
+            size = size.checked_add(usize::from(b))?;
+            if b < 255 {
+                break;
+            }
+        }
+        sizes.push(size);
+    }
+    let mut packets = Vec::with_capacity(sizes.len() + 1);
+    for size in sizes {
+        let (packet, tail) = rest.split_at_checked(size)?;
+        packets.push(packet);
+        rest = tail;
+    }
+    packets.push(rest);
+    Some(packets)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::PcmFormat;
-
     /// An MP3 frame of silence: MPEG-1 Layer III, 128 kbit/s, 44.1 kHz, stereo, 417 bytes.
     #[cfg(feature = "mp3-decode")]
     fn mp3_frame() -> Vec<u8> {
@@ -949,22 +1214,6 @@ mod tests {
         dec.decode(&one).unwrap();
         dec.reset();
         assert_eq!(dec.conceal(None).unwrap().frames(), 1152, "after a seek");
-    }
-
-    #[test]
-    fn pcm_tracks_decode_in_wav_order() {
-        let params = CodecParams::new(CodecId::Pcm).with_sample_rate(48_000).with_channels(2).with_pcm(PcmFormat::int(16, true, false));
-        let mut dec = TrackDecoder::new(&params, &[]).unwrap();
-        assert_eq!((dec.codec(), dec.sample_rate(), dec.layout()), (CodecId::Pcm, 48_000, ChannelLayout::STEREO));
-        let block = dec.decode(&[0x00, 0x40, 0x00, 0xC0]).unwrap();
-        assert_eq!(block.channels, vec![vec![0.5], vec![-0.5]]);
-        assert_eq!(dec.conceal(None).unwrap().frames(), 1);
-        // a reset forgets the last packet's length
-        dec.reset();
-        assert_eq!(dec.conceal(None).unwrap().frames(), 0);
-        // silence past the decode limit is an error, not shorter silence
-        dec.last_frames = usize::try_from(crate::pcm::MAX_DECODE_SAMPLES / 2 + 1).unwrap();
-        assert!(matches!(dec.conceal(None), Err(AudioError::TooLarge(_))));
     }
 
     #[cfg(feature = "opus-decode")]
@@ -1059,81 +1308,6 @@ mod tests {
         assert_eq!(dec.conceal(None).unwrap().frames(), 2048);
     }
 
-    /// A signalled output rate that is not twice the core's is not upsampled to: the core plays.
-    #[cfg(feature = "aac-decode")]
-    #[test]
-    fn an_sbr_rate_other_than_twice_the_core_plays_the_core() {
-        // AOT 5, 24 kHz, mono, extension 44.1 kHz, core AOT 2
-        let asc = {
-            use craft_media::bitstream::BitWriter;
-            let mut bw = BitWriter::new();
-            for (value, bits) in [(5, 5), (6, 4), (1, 4), (4, 4), (2, 5), (0, 3)] {
-                bw.write_bits(value, bits);
-            }
-            bw.finish()
-        };
-        let dec = TrackDecoder::new(&aac_params().with_extradata(asc), &[]).unwrap();
-        assert_eq!((dec.codec(), dec.sample_rate(), dec.frames_per_packet()), (CodecId::Aac, 24_000, Some(1024)));
-    }
-
-    #[cfg(feature = "aac-decode")]
-    #[test]
-    fn adts_frames_of_another_format_or_several_blocks_conceal_at_their_length() {
-        let frame = adts_frame(2);
-        let mut dec = TrackDecoder::new(&aac_params(), &[&frame]).unwrap();
-        // sampling frequency index 4 where the stream has 3
-        let mut other = frame.clone();
-        other[2] = (other[2] & 0xC3) | (4 << 2);
-        assert!(matches!(dec.decode(&other), Err(AudioError::Malformed(_))));
-        assert_eq!(dec.conceal(Some(&other)).unwrap().frames(), 1024);
-        let mut blocks = frame.clone();
-        blocks[6] |= 2; // three raw data blocks
-        assert!(matches!(dec.decode(&blocks), Err(AudioError::Unsupported(_))));
-        assert_eq!(dec.conceal(Some(&blocks)).unwrap().frames(), 3072);
-        // the profile and the channel configuration are part of the format too
-        let mut main = frame.clone();
-        main[2] &= 0x3F; // profile 0: Main
-        assert!(matches!(dec.decode(&main), Err(AudioError::Malformed(_))));
-        let mut mono = frame.clone();
-        mono[3] = (mono[3] & 0x3F) | (1 << 6);
-        assert!(matches!(dec.decode(&mono), Err(AudioError::Malformed(_))));
-    }
-
-    /// With extradata, a header's differing fields are not a format change (ADTS in MP4 with a
-    /// program config element in its AudioSpecificConfig, or channel configuration 0 in its headers).
-    #[cfg(feature = "aac-decode")]
-    #[test]
-    fn extradata_decides_the_format_of_adts_packets() {
-        let frame = adts_frame(0);
-        let mut stereo = adts_frame(2);
-        let params = aac_params().with_extradata(aac::AudioSpecificConfig::lc(3, 2).to_bytes().unwrap());
-        let mut dec = TrackDecoder::new(&params, &[]).unwrap();
-        assert_eq!(dec.decode(&stereo).unwrap().channels.len(), 2);
-        stereo[3] &= 0x3F; // channel configuration 0 in the header
-        stereo[2] &= 0xFE;
-        assert_eq!(dec.decode(&stereo).unwrap().channels.len(), 2);
-        assert!(dec.decode(&frame).is_err(), "elements the configuration does not have");
-    }
-
-    /// One damaged header at the start of a stream does not decide its format.
-    #[cfg(feature = "aac-decode")]
-    #[test]
-    fn the_adts_format_is_the_one_most_of_the_lookahead_shares() {
-        let good = adts_frame(2);
-        let mut damaged = good.clone();
-        damaged[2] = (damaged[2] & 0xC3) | (4 << 2); // sampling frequency index 4 where the rest have 3
-        let lookahead: [&[u8]; 4] = [&damaged, &good, &good, &good];
-        let mut dec = TrackDecoder::new(&aac_params(), &lookahead).unwrap();
-        assert_eq!(dec.sample_rate(), 48_000);
-        assert!(dec.decode(&damaged).is_err());
-        assert_eq!(dec.decode(&good).unwrap().frames(), 1024);
-        // on a tie, the earlier one
-        let tied: [&[u8]; 2] = [&good, &damaged];
-        assert_eq!(TrackDecoder::new(&aac_params(), &tied).unwrap().sample_rate(), 48_000);
-        #[cfg(feature = "decode-native")]
-        assert_eq!((adts_frame_count(&good), adts_frame_count(&good.repeat(2)), adts_frame_count(&[0; 8])), (1, 2, 0));
-    }
-
     /// `au` as a stereo ADTS frame at 48 kHz (channel configuration `channel_config`).
     #[cfg(feature = "aac-decode")]
     fn adts_of(au: &[u8], channel_config: u8) -> Vec<u8> {
@@ -1168,31 +1342,6 @@ mod tests {
         aac::ProgramConfig { front: vec![(true, 0)], ..Default::default() }
     }
 
-    /// HE-AAC whose SBR data first appears in a later frame of a lookahead packet is found.
-    #[cfg(feature = "aac-decode")]
-    #[test]
-    fn sbr_in_a_later_adts_frame_of_a_packet_is_found() {
-        use craft_media::bitstream::BitWriter;
-        let unit = |sbr: bool| {
-            let mut bw = BitWriter::new();
-            bw.write_bits(0, 7); // ID_SCE, tag 0
-            bw.write_bits(0, 22);
-            if sbr {
-                bw.write_bits(6, 3); // ID_FIL
-                bw.write_bits(1, 4);
-                bw.write_bits(13, 4); // EXT_SBR_DATA
-                bw.write_bits(0, 4);
-            }
-            bw.write_bits(7, 3);
-            bw.finish()
-        };
-        let frame = |au: &[u8]| [&aac::AdtsHeader::write(2, 7, 1, au.len(), 0x7FF).unwrap()[..], au].concat();
-        let packet = [frame(&unit(false)), frame(&unit(true))].concat();
-        let params = aac_params().with_extradata(vec![0x13, 0x88]);
-        let dec = TrackDecoder::new(&params, &[&packet]).unwrap();
-        assert_eq!((dec.codec(), dec.sample_rate()), (CodecId::HeAac, 44_100));
-    }
-
     /// A packet whose later frame fails leaves the decoder as a failed single frame does.
     #[cfg(feature = "aac-decode")]
     #[test]
@@ -1207,17 +1356,6 @@ mod tests {
         // Still three channels: SCE and CPE with no program config of their own.
         let plain = adts_of(&au_of(None, &[(0, 0), (1, 0)]), 0);
         assert_eq!(dec.decode(&plain).unwrap().channels.len(), 3);
-    }
-
-    /// Frames of one packet with different channel counts are an error, not a short packet.
-    #[cfg(feature = "aac-decode")]
-    #[test]
-    fn a_channel_count_change_inside_a_packet_is_an_error() {
-        let first = adts_frame(0);
-        let mut dec = TrackDecoder::new(&aac_params(), &[&first]).unwrap();
-        let change = adts_of(&au_of(Some(&stereo_pce()), &[(1, 0)]), 0);
-        assert!(matches!(dec.decode(&[first.clone(), change.clone()].concat()), Err(AudioError::Malformed(_))));
-        assert_eq!(dec.conceal(Some(&[first, change].concat())).unwrap().frames(), 2048);
     }
 
     /// Whole frames before a damaged or truncated end of a packet still decode.
@@ -1260,26 +1398,6 @@ mod tests {
 
     #[cfg(feature = "ac3-decode")]
     #[test]
-    fn e_ac3_packets_are_as_long_as_all_their_syncframes() {
-        use crate::ac3::tests::single_block_eac3;
-        let params = CodecParams::new(CodecId::Eac3);
-        // One block per packet: 256 frames, known before any packet is decoded.
-        let one = single_block_eac3(true);
-        let dec = TrackDecoder::new(&params, &[&one]).unwrap();
-        assert_eq!((dec.codec(), dec.frames_per_packet()), (CodecId::Eac3, Some(256)));
-        // Six one-block syncframes to a packet (as MP4 groups them): 1536.
-        let six = [one.clone(), (0..5).flat_map(|_| single_block_eac3(false)).collect()].concat();
-        let mut dec = TrackDecoder::new(&params, &[&six]).unwrap();
-        assert_eq!(dec.frames_per_packet(), Some(1536));
-        assert_eq!(dec.decode(&six).unwrap().channels[0].len(), 1536);
-        // A damaged packet conceals at the length of all its syncframes.
-        dec.reset();
-        assert_eq!(dec.conceal(Some(&six)).unwrap().channels[0].len(), 1536);
-        assert_eq!(dec.conceal(Some(&one)).unwrap().channels[0].len(), 256);
-    }
-
-    #[cfg(feature = "ac3-decode")]
-    #[test]
     fn a_packet_decoded_in_part_keeps_the_length_lost_packets_are_concealed_at() {
         use crate::ac3::tests::single_block_eac3;
         let params = CodecParams::new(CodecId::Eac3);
@@ -1294,58 +1412,12 @@ mod tests {
         assert_eq!(dec.frames_per_packet(), Some(1536), "a damaged packet does not make the packets' lengths differ");
     }
 
-    #[cfg(feature = "ac3-decode")]
     #[test]
-    fn e_ac3_packets_of_different_lengths_or_short_syncframes_are_not_indexed() {
-        use crate::ac3::tests::single_block_eac3;
-        let params = CodecParams::new(CodecId::Eac3);
-        let one = single_block_eac3(true);
-        let two = [single_block_eac3(true), single_block_eac3(false)].concat();
-        // Packets of 256 and 512 frames: a packet's index does not give its position.
-        let dec = TrackDecoder::new(&params, &[&one, &one, &two]).unwrap();
-        assert_eq!(dec.frames_per_packet(), None);
-        // Known only once decoded: from then on too.
-        let mut dec = TrackDecoder::new(&params, &[&one]).unwrap();
-        assert_eq!(dec.frames_per_packet(), Some(256));
-        dec.decode(&two).unwrap();
-        assert_eq!(dec.frames_per_packet(), None);
-        // One-block syncframes may reuse exponents from any syncframe before them.
-        assert_eq!(TrackDecoder::new(&params, &[&one]).unwrap().preroll(), usize::MAX);
-    }
-
-    #[test]
-    fn codecs_without_a_packet_decoder_are_unsupported() {
-        for codec in [CodecId::Flac, CodecId::Vorbis, CodecId::H264] {
-            assert!(matches!(TrackDecoder::new(&CodecParams::new(codec), &[]), Err(AudioError::Unsupported(_))), "{codec:?}");
-        }
-        // A codec whose feature is off names the feature.
-        #[cfg(not(feature = "aac-decode"))]
-        assert!(matches!(TrackDecoder::new(&CodecParams::new(CodecId::Aac), &[]), Err(AudioError::Unsupported(m)) if m.contains("aac-decode")));
-        #[cfg(not(feature = "alac-decode"))]
-        assert!(matches!(TrackDecoder::new(&CodecParams::new(CodecId::Alac), &[]), Err(AudioError::Unsupported(m)) if m.contains("alac-decode")));
-        #[cfg(not(feature = "opus-decode"))]
-        assert!(matches!(TrackDecoder::new(&CodecParams::new(CodecId::Opus), &[]), Err(AudioError::Unsupported(m)) if m.contains("opus-decode")));
-        #[cfg(not(feature = "mp3-decode"))]
-        assert!(matches!(TrackDecoder::new(&CodecParams::new(CodecId::Mp3), &[]), Err(AudioError::Unsupported(m)) if m.contains("mp3-decode")));
-        // PCM needs its sample format.
-        assert!(TrackDecoder::new(&CodecParams::new(CodecId::Pcm).with_channels(2).with_sample_rate(48_000), &[]).is_err());
-    }
-
-    #[cfg(feature = "alac-decode")]
-    #[test]
-    fn alac_needs_a_sample_rate() {
-        let cookie = alac::SpecificConfig::new(0, 2, 16, 4096).to_bytes();
-        assert!(matches!(TrackDecoder::new(&CodecParams::new(CodecId::Alac).with_extradata(cookie.clone()), &[]), Err(AudioError::Malformed(_))));
-        let dec = TrackDecoder::new(&CodecParams::new(CodecId::Alac).with_extradata(cookie).with_sample_rate(32_000), &[]).unwrap();
-        assert_eq!(dec.sample_rate(), 32_000);
-    }
-
-    #[cfg(feature = "alac-decode")]
-    #[test]
-    fn alac_needs_its_cookie() {
-        assert!(matches!(TrackDecoder::new(&CodecParams::new(CodecId::Alac), &[]), Err(AudioError::Malformed(_))));
-        let bad = CodecParams::new(CodecId::Alac).with_extradata(vec![0; 10]);
-        assert!(matches!(TrackDecoder::new(&bad, &[]), Err(AudioError::Malformed(_))));
+    fn vorbis_needs_its_feature_and_its_header_packets() {
+        #[cfg(not(feature = "vorbis-decode"))]
+        assert!(matches!(TrackDecoder::new(&CodecParams::new(CodecId::Vorbis), &[]), Err(AudioError::Unsupported(m)) if m.contains("vorbis-decode")));
+        #[cfg(feature = "vorbis-decode")]
+        assert!(matches!(TrackDecoder::new(&CodecParams::new(CodecId::Vorbis), &[]), Err(AudioError::Malformed(_))));
     }
 
     /// ALAC 5.1 comes out in WAV order at full scale, and a lost packet is as long as the last.

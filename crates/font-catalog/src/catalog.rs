@@ -1,13 +1,15 @@
 //! The catalog: every installed face, found by any of its names, loaded once.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, Weak};
 use std::time::{Duration, SystemTime};
 
-use crate::scan::{self, Face, FaceInfo, Source, norm, style_italic, style_weight, style_width};
-use crate::{FontEnv, Os, font_dirs, font_store_dir};
+use crate::scan::{self, Face, FaceInfo, IndexedStamp, Source, norm, style_italic, style_weight, style_width};
+use crate::{FaceData, FontEnv, Os, font_dirs, font_store_dir};
 
 /// Lists font files that the platform's font service knows outside the font folders. Called by
 /// every scan.
@@ -21,16 +23,33 @@ const MAX_ENTRIES: usize = 200_000;
 const MAX_SCAN_READ: u64 = 256 << 20;
 /// The largest font file loaded.
 const MAX_LOAD: u64 = 512 << 20;
+/// The most font files a change check compares one by one ([`Catalog::installed_fonts_changed`]). Files in the app's
+/// folders and the font store come first.
+const MAX_STAMPED_FILES: usize = 8192;
 
 /// The bytes of the file at `path`, at most `max`: the size was checked before, but a file can
-/// grow between that check and the read, so the read itself stops one byte past the limit.
-pub(crate) fn read_capped(path: &Path, max: u64) -> Result<Vec<u8>, FontFileError> {
+/// grow between that check and the read, so the read itself stops one byte past the limit. A path that names something
+/// other than a regular file (a FIFO) is not a font, and the open does not wait for a writer.
+/// The opened file must match `expected` before and after the read.
+pub(crate) fn read_capped(path: &Path, max: u64, expected: FileStamp) -> Result<Vec<u8>, FontFileError> {
     use std::io::Read as _;
+    let file = scan::open_nonblocking(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(FontFileError::NotAFont);
+    }
+    let changed = || std::io::Error::other("the font file changed while it was being loaded");
+    if FileStamp::of(&meta) != expected {
+        return Err(changed().into());
+    }
     let mut bytes = Vec::new();
-    std::fs::File::open(path)?.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
+    (&file).take(max.saturating_add(1)).read_to_end(&mut bytes)?;
     let size = bytes.len() as u64;
     if size > max {
         return Err(FontFileError::TooLarge { size, max });
+    }
+    if FileStamp::of(&file.metadata()?) != expected {
+        return Err(changed().into());
     }
     Ok(bytes)
 }
@@ -71,7 +90,7 @@ pub struct Limits {
     pub max_file_bytes: u64,
     /// The most faces read from one file (a collection).
     pub max_faces_per_file: u32,
-    /// The most added faces the catalog holds in all.
+    /// The most added faces the catalog holds in all, excluding static fonts.
     pub max_added_faces: usize,
 }
 
@@ -125,23 +144,59 @@ struct Index {
     faces: Vec<Face>,
     infos: Arc<[FaceInfo]>,
     families: Arc<[String]>,
+    /// `families` without private families and families with only hidden faces ([`Catalog::listed_families`]).
+    listed: Arc<[String]>,
     by_family: HashMap<String, Vec<usize>>,
     aliases: HashMap<String, Vec<Alias>>,
     postscript: HashMap<String, usize>,
+    /// The faces left out of `faces` for having a listed face's family, style, PostScript name
+    /// and variations (another file's version of it), by the listed face.
+    versions: HashMap<usize, Vec<FaceInfo>>,
+    /// A hash of each family's faces by lowercase name, for [`Catalog::changes_since`].
+    signatures: HashMap<String, u64>,
 }
 
 impl Index {
     /// Added faces first: a document's or the app's own face wins over an installed face of the
-    /// same family and style.
+    /// same family and style. Among scanned duplicates the font store's face wins, so a store
+    /// font copied into the OS font folder stays the store's wherever the folders sort, then a
+    /// face the platform lists wins over a hidden one ([`FaceInfo::is_hidden`]).
     fn build(added: &[Face], scanned: &[Face]) -> Self {
-        let mut faces: Vec<Face> = Vec::new();
-        let mut seen = HashSet::new();
-        for f in added.iter().chain(scanned) {
+        let all: Vec<&Face> = added.iter().chain(scanned).collect();
+        // How a scanned face ranks among its versions: lower wins.
+        let rank = |f: &Face| (f.info.source != Source::Store, f.info.hidden);
+        // The positions in `all` of each face's versions, the listed one first.
+        let mut groups: HashMap<_, Vec<usize>> = HashMap::new();
+        for (i, f) in all.iter().enumerate() {
             let variations: Vec<(u32, u32)> = f.info.variations.iter().map(|(t, v)| (u32::from_be_bytes(*t), v.to_bits())).collect();
             let key = (f.info.family.to_ascii_lowercase(), norm(&f.info.style), f.keys.postscript.first().cloned(), variations);
-            if seen.insert(key) {
-                faces.push(f.clone());
+            match groups.entry(key) {
+                Entry::Vacant(e) => {
+                    e.insert(vec![i]);
+                }
+                Entry::Occupied(mut e) => {
+                    let group = e.get_mut();
+                    let outranked = group.first().is_some_and(|held| *held >= added.len() && all.get(*held).is_some_and(|h| rank(f) < rank(h)));
+                    if outranked {
+                        group.insert(0, i);
+                    } else {
+                        group.push(i);
+                    }
+                }
             }
+        }
+        let mut groups: Vec<Vec<usize>> = groups.into_values().collect();
+        groups.sort_unstable();
+        let mut faces: Vec<Face> = Vec::new();
+        let mut versions = HashMap::new();
+        for group in &groups {
+            let mut group = group.iter().filter_map(|i| all.get(*i));
+            let Some(listed) = group.next() else { continue };
+            let others: Vec<_> = group.map(|f| f.info.clone()).collect();
+            if !others.is_empty() {
+                versions.insert(faces.len(), others);
+            }
+            faces.push((*listed).clone());
         }
         let mut by_family: HashMap<String, Vec<usize>> = HashMap::new();
         let mut aliases: HashMap<String, Vec<Alias>> = HashMap::new();
@@ -181,12 +236,52 @@ impl Index {
             });
         }
         families.sort_by_cached_key(|f| (f.to_lowercase(), f.clone()));
+        // A family is listed when any copy of any of its faces is, the versions left out of `faces` included.
+        let shown: HashSet<String> = all.iter().filter(|f| !f.info.hidden).map(|f| f.info.family.to_ascii_lowercase()).collect();
+        let listed: Arc<[String]> = families.iter().filter(|f| !is_private_family(f) && shown.contains(&f.to_ascii_lowercase())).cloned().collect();
         let infos: Arc<[FaceInfo]> = faces.iter().map(|f| f.info.clone()).collect();
-        Self { faces, infos, families: families.into(), by_family, aliases, postscript }
+        let mut index =
+            Self { faces, infos, families: families.into(), listed, by_family, aliases, postscript, versions, signatures: HashMap::new() };
+        index.signatures = index.family_signatures();
+        index
+    }
+
+    fn family_signatures(&self) -> HashMap<String, u64> {
+        self.by_family
+            .iter()
+            .map(|(key, faces)| {
+                let mut h = DefaultHasher::new();
+                for f in faces.iter().filter_map(|i| self.face(*i)) {
+                    let i = &f.info;
+                    (&i.family, &i.style, &i.postscript_name, &i.path, i.index, i.blob, i.source, i.italic, i.indexed_stamp.observed()).hash(&mut h);
+                    (i.weight.to_bits(), i.width.to_bits()).hash(&mut h);
+                    for (tag, value) in &i.variations {
+                        (tag, value.to_bits()).hash(&mut h);
+                    }
+                }
+                (key.clone(), h.finish())
+            })
+            .collect()
+    }
+
+    /// The name of the family with lowercase name `key`.
+    fn family_named(&self, key: &str) -> Option<&str> {
+        let i = *self.by_family.get(key)?.first()?;
+        self.face(i).map(|f| f.info.family.as_str())
     }
 
     fn face(&self, i: usize) -> Option<&Face> {
         self.faces.get(i)
+    }
+
+    fn file_stamp(&self, face: &FaceInfo) -> Option<u64> {
+        let expected = face.indexed_stamp.for_fallback()?;
+        self.faces
+            .iter()
+            .map(|f| &f.info)
+            .chain(self.versions.values().flatten())
+            .any(|info| info == face && info.indexed_stamp.for_fallback() == Some(expected))
+            .then_some(expected)
     }
 
     /// The family `name` names: a family name ignoring ASCII case, else any family name of a face
@@ -253,6 +348,93 @@ impl Index {
     }
 }
 
+/// How many changes of the family set the history keeps ([`Catalog::changes_since`]).
+const HISTORY_CHANGES: usize = 64;
+/// How many family names the history holds in all. A change naming more (the first scan of a
+/// large system) clears the history.
+const HISTORY_NAMES: usize = 4096;
+
+/// How a family changed between two indexes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Change {
+    Added,
+    Removed,
+    Changed,
+}
+
+/// A family's lowercase name, its name and how it changed.
+type FamilyChange = (String, String, Change);
+
+/// The families each recent generation added, removed or changed.
+#[derive(Default)]
+struct History {
+    /// Each generation that changed a family, oldest first.
+    changes: VecDeque<(u64, Vec<FamilyChange>)>,
+    names: usize,
+    /// The oldest generation [`Catalog::changes_since`] can start from: the history holds every
+    /// change after it.
+    floor: u64,
+}
+
+impl History {
+    fn record(&mut self, generation: u64, old: &Index, new: &Index) {
+        let mut changes = Vec::new();
+        for (key, sig) in &new.signatures {
+            let change = match old.signatures.get(key) {
+                None => Change::Added,
+                Some(old) if old != sig => Change::Changed,
+                Some(_) => continue,
+            };
+            changes.push((key.clone(), new.family_named(key).unwrap_or(key).to_owned(), change));
+        }
+        for key in old.signatures.keys().filter(|k| !new.signatures.contains_key(*k)) {
+            changes.push((key.clone(), old.family_named(key).unwrap_or(key).to_owned(), Change::Removed));
+        }
+        if changes.is_empty() {
+            return;
+        }
+        if changes.len() > HISTORY_NAMES {
+            self.changes.clear();
+            self.names = 0;
+            self.floor = generation;
+            return;
+        }
+        self.names += changes.len();
+        self.changes.push_back((generation, changes));
+        while self.changes.len() > HISTORY_CHANGES || self.names > HISTORY_NAMES {
+            let Some((generation, changes)) = self.changes.pop_front() else { break };
+            self.names -= changes.len();
+            self.floor = generation;
+        }
+    }
+}
+
+/// The families lookups find differently since a generation ([`Catalog::changes_since`]): what
+/// an app re-resolves to know which documents to lay out again. Each list is sorted ignoring
+/// case.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// The generation these changes lead to: pass it to the next call.
+    pub generation: u64,
+    /// The catalog no longer knows what changed since then: re-resolve every family, and the
+    /// lists are empty.
+    pub full: bool,
+    /// Families found now that weren't.
+    pub added: Vec<String>,
+    /// Families that were found and aren't any more.
+    pub removed: Vec<String>,
+    /// Families found before and now whose faces changed: a style installed or removed, a file
+    /// replaced, a face added over an installed one.
+    pub changed: Vec<String>,
+}
+
+impl Changes {
+    /// Nothing changed.
+    pub fn is_empty(&self) -> bool {
+        !self.full && self.added.is_empty() && self.removed.is_empty() && self.changed.is_empty()
+    }
+}
+
 /// A style name as compared: normalized, with no style meaning `Regular`.
 fn style_key(style: &str) -> String {
     let ns = norm(style);
@@ -262,8 +444,14 @@ fn style_key(style: &str) -> String {
 /// What the catalog reads besides the platform's font folders.
 struct Config {
     app_dirs: Vec<PathBuf>,
+    /// Folders a link inside is followed from only when it leads inside one of them ([`Catalog::set_confined_dirs`]).
+    confined_dirs: Vec<PathBuf>,
     listers: Vec<Lister>,
+    /// Listers that name every font the platform lists as available ([`Catalog::with_complete_lister`]).
+    complete_listers: Vec<Lister>,
     font_service: bool,
+    /// Scans on Windows read the fonts the registry lists, and change checks compare them ([`Catalog::with_registry`]).
+    registry: bool,
 }
 
 /// A file found by a scan, remembered so a rescan reads only files that changed.
@@ -285,6 +473,11 @@ struct Stamp {
     /// Every folder the scan listed, and the folders holding the files listers named, with their
     /// modification times (`None`: missing).
     dirs: Vec<(PathBuf, Option<SystemTime>)>,
+    /// The font store's folders among `dirs`.
+    store_dirs: Vec<(PathBuf, Option<SystemTime>)>,
+    /// Font files the scan read, with their sizes and modification times, at most [`MAX_STAMPED_FILES`]: a file
+    /// rewritten in place leaves its folder's modification time as it was.
+    files: Vec<(PathBuf, FileStamp)>,
     /// The fonts registered with Windows.
     registered: Vec<PathBuf>,
 }
@@ -292,8 +485,37 @@ struct Stamp {
 #[derive(Default)]
 struct Added {
     faces: Vec<Face>,
-    blobs: HashMap<u64, Arc<[u8]>>,
+    /// How many of `faces` are static fonts' ([`Catalog::add_static`]), which [`Limits::max_added_faces`] doesn't count.
+    static_faces: usize,
+    blobs: HashMap<u64, Blob>,
     next_blob: u64,
+    /// Static blobs ([`Catalog::add_static`]) whose faces have not been read yet, in the order they were added.
+    pending: Vec<(u64, Source)>,
+    /// The [`Limits`] each file added with [`Catalog::add_file`] was admitted under, by path and source.
+    files: HashMap<(PathBuf, Source), AddedFile>,
+}
+
+/// The limits a file added with [`Catalog::add_file`] was admitted under, which a scan that reads it again keeps.
+#[derive(Clone)]
+struct AddedFile {
+    /// How many fonts (collection indexes) of the file were admitted.
+    fonts: usize,
+    /// [`Limits::max_file_bytes`].
+    max_file_bytes: u64,
+    /// [`Limits::max_added_faces`].
+    max_added_faces: usize,
+    /// The last read of the file left out faces to stay within `max_added_faces`.
+    left_out: bool,
+    /// How many faces each time [`Catalog::add_file`] added the file added, in order.
+    copies: Vec<usize>,
+}
+
+/// The bytes of fonts added as bytes.
+enum Blob {
+    /// Bytes the catalog holds ([`Catalog::add_bytes`]).
+    Shared(Arc<[u8]>),
+    /// Static bytes ([`Catalog::add_static`]), and the copy [`Catalog::load`] made of them while one is held.
+    Static(&'static [u8], Option<Weak<[u8]>>),
 }
 
 /// A family's faces, loaded once ([`Catalog::load_family`]).
@@ -302,22 +524,38 @@ type FamilyLoad = Arc<OnceLock<Arc<[LoadedFace]>>>;
 /// The installed fonts: the platform's font folders, the files its font service knows, the font
 /// store and the app's own folders, plus faces added from files or bytes.
 ///
-/// The first scan runs on first use or on a background thread ([`Catalog::scan_in_background`]);
+/// The first scan runs on the first lookup or on a background thread ([`Catalog::scan_in_background`]);
 /// lookups wait for it. Lookups read an immutable snapshot, so they never wait for a rescan.
 /// Each family's files load once ([`Catalog::load_family`]): other threads asking for the same
 /// family wait for that load, other families load at the same time.
 pub struct Catalog {
+    id: u64,
     env: FontEnv,
     config: RwLock<Config>,
     index: RwLock<Arc<Index>>,
     ready: OnceLock<()>,
+    /// The first scan was started on a background thread.
+    scanning: AtomicBool,
     scan: Mutex<ScanState>,
+    /// The faces the last scan found, by path: what an added face is indexed with, read without waiting for a
+    /// running scan.
+    scanned: Mutex<Arc<[Face]>>,
     stamp: Mutex<Stamp>,
     generation: AtomicU64,
+    /// Locked while [`Catalog::publish`] moves the generation on, so it and the history agree.
+    history: Mutex<History>,
     added: Mutex<Added>,
+    /// `added` holds static blobs whose faces have not been read. Changed only while `added` is locked.
+    pending: AtomicBool,
     loaded: Mutex<HashMap<String, FamilyLoad>>,
-    files: Mutex<HashMap<PathBuf, Weak<[u8]>>>,
+    /// The bytes of each file read, while a face of it is loaded. A file's own lock is held while it is read, so faces of
+    /// one collection loading on several threads read it once and share the bytes.
+    files: Mutex<HashMap<PathBuf, FileSlot>>,
 }
+
+/// One file's shared bytes while any face of it is loaded, with the file's size and modification time when it was
+/// read, behind the lock held while the file is read.
+type FileSlot = Arc<Mutex<Option<(Weak<[u8]>, FileStamp)>>>;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -327,22 +565,260 @@ fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
+/// A file's size and modification time.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(crate) struct FileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+impl FileStamp {
+    pub(crate) fn record_parse(self, path: &Path, faces: &mut [Face]) {
+        if faces.is_empty() {
+            return;
+        }
+        let stamp = self.hash();
+        let indexed = if Self::now(path) == Some(self) { IndexedStamp::Verified(stamp) } else { IndexedStamp::Changed(stamp) };
+        for face in faces {
+            face.info.indexed_stamp = indexed;
+        }
+    }
+
+    fn of(meta: &std::fs::Metadata) -> Self {
+        Self { len: meta.len(), modified: meta.modified().ok() }
+    }
+
+    /// The stamp of the file at `path` now; `None` when it can't be read.
+    pub(crate) fn now(path: &Path) -> Option<Self> {
+        std::fs::metadata(path).ok().map(|m| Self::of(&m))
+    }
+
+    fn hash(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        Hash::hash(self, &mut h);
+        h.finish()
+    }
+}
+
+/// Keeps the faces of at most `fonts` fonts of a file (collection indexes), as [`Catalog::add_file`] does.
+fn keep_fonts(faces: &mut Vec<Face>, fonts: usize) {
+    let mut indexes: Vec<u32> = faces.iter().map(|f| f.info.index).collect();
+    indexes.dedup();
+    if let Some(&keep) = indexes.get(fonts) {
+        faces.retain(|f| f.info.index < keep);
+    }
+}
+
+/// The size of the file the faces were read from, as the read found it; `None` when it wasn't recorded.
+fn read_size(faces: &[Face]) -> Option<u64> {
+    faces.iter().filter_map(|f| f.info.file_bytes).max()
+}
+
+/// Keeps at most `n` of a file's faces, in their order: each font's own face first, then named instances.
+fn keep_faces(faces: &mut Vec<Face>, n: usize) {
+    if faces.len() <= n {
+        return;
+    }
+    let mut keep: Vec<bool> = faces.iter().map(|f| f.info.variations.is_empty()).collect();
+    let mut kept = 0;
+    for k in &mut keep {
+        if *k {
+            *k = kept < n;
+            kept += usize::from(*k);
+        }
+    }
+    for (k, f) in keep.iter_mut().zip(faces.iter()) {
+        if !f.info.variations.is_empty() && kept < n {
+            *k = true;
+            kept += 1;
+        }
+    }
+    let mut keep = keep.into_iter();
+    faces.retain(|_| keep.next().unwrap_or(false));
+}
+
+/// Reads again the faces added from a file ([`Catalog::add_file`]) whose file changed size or modification time since
+/// they were read, as a scan reads a file, so they carry the new file's names and flags and their family's signature
+/// changes. The file is read within the [`Limits`] it was added with ([`AddedFile`]): it keeps at most as many fonts
+/// as [`Catalog::add_file`] admitted, however many of them the faces held now, so a font that one save left unreadable
+/// comes back once the file is complete. A file now larger than its `max_file_bytes` is not read. A file keeps as many
+/// faces as it had when its new faces hold that many; faces beyond those are added only while the added faces stay
+/// within its `max_added_faces`, counted after every file read again in the same scan has given up the faces it lost.
+/// A file that left out faces for that limit is read again by a later scan that has room for them, even when the file
+/// did not change. A file that keeps fewer faces than it holds keeps each font's own face before named instances. A
+/// file added more than once is read once, and its new faces replace the faces of each time it was added. A file that
+/// can't be read, that holds no font now (one being written), whose path no longer names a regular file, or that grew
+/// past its `max_file_bytes` while it was read, keeps its faces and its stamp, so a later scan tries again. Returns
+/// whether any file was read again.
+fn refresh_added_files(added: &mut Added) -> bool {
+    type Key = (PathBuf, Source);
+    /// A file read again.
+    struct Read {
+        key: Key,
+        /// Its faces now.
+        new: Vec<Face>,
+        /// How many faces each time it was added had, in order.
+        old: Vec<usize>,
+        /// Its stamp changed.
+        changed: bool,
+    }
+    fn key(f: &Face) -> Option<(&Path, Source)> {
+        f.info.path.as_deref().filter(|_| f.info.blob.is_none()).map(|p| (p, f.info.source))
+    }
+    let Added { faces, static_faces, files, .. } = added;
+    // The added faces Limits::max_added_faces counts.
+    let counted = faces.len() - *static_faces;
+    // Each added file in the order of its first face, with that face's stamp, and how many faces it has.
+    let mut order: Vec<((&Path, Source), IndexedStamp)> = Vec::new();
+    let mut counts: HashMap<(&Path, Source), usize> = HashMap::new();
+    for f in faces.iter() {
+        let Some(k) = key(f) else { continue };
+        *counts.entry(k).or_insert_with(|| {
+            order.push((k, f.info.indexed_stamp));
+            0
+        }) += 1;
+    }
+    let mut read: Vec<Read> = Vec::new();
+    for ((path, source), file_stamp) in order {
+        let k: Key = (path.to_path_buf(), source);
+        let had = counts.get(&(path, source)).copied().unwrap_or(0);
+        let file = match files.get(&k) {
+            Some(file) => file.clone(),
+            None => AddedFile {
+                fonts: faces.iter().filter(|g| key(g) == Some((path, source))).map(|g| g.info.index).collect::<HashSet<_>>().len(),
+                max_file_bytes: MAX_SCAN_READ,
+                max_added_faces: usize::MAX,
+                left_out: false,
+                copies: vec![had],
+            },
+        };
+        // A path that now names a FIFO or a device keeps its faces: opening a FIFO waits for a writer.
+        let Some(meta) = std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file) else { continue };
+        let stamp = FileStamp::of(&meta);
+        let changed = Some(stamp.hash()) != file_stamp.observed() || file_stamp.for_fallback().is_none();
+        if !(changed || file.left_out && counted < file.max_added_faces) || stamp.len > file.max_file_bytes {
+            continue;
+        }
+        let mut new = scan::file_faces(path, file.max_file_bytes, source);
+        keep_fonts(&mut new, file.fonts);
+        // A file that grew past its limit after the check above keeps its faces too.
+        if new.is_empty() || read_size(&new).is_some_and(|s| s > file.max_file_bytes) {
+            continue;
+        }
+        stamp.record_parse(path, &mut new);
+        // Each time the file was added keeps its own count; counts that don't add up to its faces are taken as one.
+        let old = if file.copies.iter().sum::<usize>() == had { file.copies } else { vec![had] };
+        read.push(Read { key: k, new, old, changed });
+    }
+    // Each time a file was added keeps up to as many faces as it had; then, in order, they get the faces beyond those
+    // that fit. Only a file whose faces are replaced gives up the faces it lost.
+    let lost = |r: &Read| r.old.iter().map(|o| o - r.new.len().min(*o)).sum::<usize>();
+    let mut total = counted - read.iter().filter(|r| r.changed).map(lost).sum::<usize>();
+    // Each time a file was added, last first: how many faces it had, and its new faces.
+    type Copies = Vec<(usize, Vec<Face>)>;
+    // For each file whose faces are replaced: its copies, and how many old faces of the one being replaced are still to
+    // come.
+    let mut fresh: HashMap<Key, (Copies, usize)> = HashMap::new();
+    for Read { key: k, new, old, changed } in read {
+        let all = new.len();
+        let file = files.get_mut(&k);
+        // An unchanged file that now reads fewer faces than it had keeps its faces.
+        if !changed && old.iter().any(|o| all < *o) {
+            if let Some(file) = file {
+                file.left_out = false;
+            }
+            continue;
+        }
+        let limit = file.as_ref().map_or(usize::MAX, |f| f.max_added_faces);
+        let mut copies: Vec<Vec<Face>> = Vec::with_capacity(old.len());
+        for o in &old {
+            let extra = all.saturating_sub(*o).min(limit.saturating_sub(total));
+            let mut copy = new.clone();
+            keep_faces(&mut copy, all.min(*o) + extra);
+            total += extra;
+            copies.push(copy);
+        }
+        // An unchanged file read again for room it was waiting for, that got none, keeps its faces.
+        let replaced = changed || copies.iter().zip(&old).any(|(c, o)| c.len() > *o);
+        if let Some(file) = file {
+            file.left_out = copies.iter().any(|c| c.len() < all);
+            if replaced {
+                file.copies = copies.iter().map(Vec::len).collect();
+            }
+        }
+        if replaced {
+            fresh.insert(k, (old.into_iter().zip(copies).rev().collect(), 0));
+        }
+    }
+    if fresh.is_empty() {
+        return false;
+    }
+    let mut out = Vec::with_capacity(faces.len());
+    for f in std::mem::take(faces) {
+        match key(&f).and_then(|(p, s)| fresh.get_mut(&(p.to_path_buf(), s))) {
+            // Each time the file was added, its new faces take the place of the first of its old faces there, and its
+            // other old faces go.
+            Some((copies, left)) => {
+                if *left == 0
+                    && let Some((old, new)) = copies.pop()
+                {
+                    out.extend(new);
+                    *left = old;
+                }
+                *left = left.saturating_sub(1);
+            }
+            None => out.push(f),
+        }
+    }
+    *faces = out;
+    true
+}
+
+/// The faces of the font file at `path` as a scan reads them, named instances included, with
+/// `source` as their source. Empty when it isn't a font.
+pub fn read_faces(path: &Path, source: Source) -> Vec<FaceInfo> {
+    let stamp = FileStamp::now(path);
+    let mut faces = scan::file_faces(path, MAX_SCAN_READ, source);
+    if let Some(stamp) = stamp {
+        stamp.record_parse(path, &mut faces);
+    }
+    faces.into_iter().map(|face| face.info).collect()
+}
+
 impl Catalog {
     /// A catalog of the fonts installed on the system `env` describes, the font store, and the
     /// files the platform's font service lists (with the `system` feature).
     pub fn new(env: FontEnv) -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             env,
-            config: RwLock::new(Config { app_dirs: Vec::new(), listers: Vec::new(), font_service: cfg!(feature = "system") }),
+            config: RwLock::new(Config {
+                app_dirs: Vec::new(),
+                confined_dirs: Vec::new(),
+                listers: Vec::new(),
+                complete_listers: Vec::new(),
+                font_service: cfg!(feature = "system"),
+                registry: cfg!(feature = "system"),
+            }),
             index: RwLock::new(Arc::new(Index::default())),
             ready: OnceLock::new(),
+            scanning: AtomicBool::new(false),
             scan: Mutex::new(ScanState::default()),
+            scanned: Mutex::new(Arc::from([])),
             stamp: Mutex::new(Stamp::default()),
             generation: AtomicU64::new(0),
+            history: Mutex::new(History::default()),
             added: Mutex::new(Added::default()),
+            pending: AtomicBool::new(false),
             loaded: Mutex::new(HashMap::new()),
             files: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// A catalog of exactly `files`, built on the existing scan with no font folders and no store.
+    pub fn of_files(files: Vec<PathBuf>) -> Catalog {
+        Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false).with_lister(Arc::new(move || files.clone()))
     }
 
     /// The process's catalog, for [`FontEnv::from_process`].
@@ -352,10 +828,26 @@ impl Catalog {
     }
 
     /// Whether scans ask the platform's font service (CoreText, DirectWrite, fontconfig) for the
-    /// font files it knows: on by default with the `system` feature, which provides it.
+    /// font files it knows: on by default with the `system` feature, which provides it. It also
+    /// turns the registry's font list on or off ([`Catalog::with_registry`]).
     #[must_use]
     pub fn with_font_service(self, on: bool) -> Self {
-        self.write_config().font_service = on && cfg!(feature = "system");
+        {
+            let mut config = self.write_config();
+            config.font_service = on && cfg!(feature = "system");
+            config.registry = config.font_service;
+        }
+        self
+    }
+
+    /// Whether scans on Windows read the font files the registry lists, and
+    /// [`Catalog::installed_fonts_changed`] reports a change to that list. An app that lists the
+    /// font service's files itself ([`Catalog::with_lister`]) and turns the font service off turns
+    /// this back on after [`Catalog::with_font_service`], so a font registered from a folder no
+    /// scan has read is still picked up by the next check.
+    #[must_use]
+    pub fn with_registry(self, on: bool) -> Self {
+        self.write_config().registry = on;
         self
     }
 
@@ -367,11 +859,30 @@ impl Catalog {
         self
     }
 
+    /// [`Catalog::with_lister`] for a lister that names every font the platform lists as available, such as
+    /// CoreText's `CTFontManagerCopyAvailableFontURLs` on macOS. Each scan then marks the system faces found in the
+    /// font folders that no lister or font service named as hidden ([`FaceInfo::is_hidden`]): fonts the system keeps
+    /// for documents only, and fonts the user turned off. [`Catalog::listed_families`] leaves them out, while
+    /// [`Catalog::resolve`], [`Catalog::styles`] and the other lookups still find them, so a document that names one
+    /// still draws with it. A scan in which the complete listers name no file marks no face hidden.
+    #[must_use]
+    pub fn with_complete_lister(self, lister: Lister) -> Self {
+        self.write_config().complete_listers.push(lister);
+        self
+    }
+
     /// The app's own font folders (its Fonts folder, Office's, folders the user picked), read
     /// with their subfolders from the next scan on. A change shows in
     /// [`Catalog::installed_fonts_changed`].
     pub fn set_app_dirs(&self, dirs: Vec<PathBuf>) {
         self.write_config().app_dirs = dirs;
+    }
+
+    /// Folders in which a link is followed only when it stays inside a confined folder, from the next scan on: a link
+    /// in one of them (or in a folder below) that leads outside all of them is skipped, so a folder the user picked
+    /// reads no fonts from elsewhere.
+    pub fn set_confined_dirs(&self, dirs: Vec<PathBuf>) {
+        self.write_config().confined_dirs = dirs;
     }
 
     fn write_config(&self) -> std::sync::RwLockWriteGuard<'_, Config> {
@@ -382,19 +893,49 @@ impl Catalog {
         self.config.read().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Whether scans ask the platform's font service ([`Catalog::with_font_service`]).
+    pub(crate) fn uses_font_service(&self) -> bool {
+        self.read_config().font_service
+    }
+
     /// The environment the catalog was made for.
     pub fn env(&self) -> &FontEnv {
         &self.env
     }
 
     /// Start the first scan on a background thread, so the first lookup doesn't wait for all of
-    /// it. Does nothing once it has run, or when no thread can be started (the first lookup
-    /// then scans).
+    /// it. Does nothing once it has started or run, or when no thread can be started (the first
+    /// lookup then scans).
     pub fn scan_in_background(self: &Arc<Self>) {
-        if self.ready.get().is_none() {
-            let me = Arc::clone(self);
-            let _ = std::thread::Builder::new().name("font-catalog-scan".into()).spawn(move || me.ensure());
+        drop(self.start_background_scan());
+    }
+
+    /// [`Catalog::scan_in_background`], returning the thread it started, if it started one.
+    pub(crate) fn start_background_scan(self: &Arc<Self>) -> Option<std::thread::JoinHandle<()>> {
+        if self.ready.get().is_some() || self.scanning.swap(true, Ordering::AcqRel) {
+            return None;
         }
+        let me = Arc::clone(self);
+        let thread = std::thread::Builder::new().name("font-catalog-scan".into()).spawn(move || me.background_scan());
+        if thread.is_err() {
+            self.scanning.store(false, Ordering::Release);
+        }
+        thread.ok()
+    }
+
+    /// The background thread's scan. A scan that panics leaves the catalog unscanned and not
+    /// scanning, so the next [`Catalog::scan_in_background`] or lookup scans again.
+    fn background_scan(&self) {
+        struct Done<'a>(&'a Catalog);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                if self.0.ready.get().is_none() {
+                    self.0.scanning.store(false, Ordering::Release);
+                }
+            }
+        }
+        let _done = Done(self);
+        self.ensure();
     }
 
     fn ensure(&self) {
@@ -410,7 +951,8 @@ impl Catalog {
 
     /// Scan again, for fonts installed or removed since; only new and changed files are read.
     /// Families loaded before load again on their next [`Catalog::load_family`]. Returns the
-    /// number of faces cataloged.
+    /// number of faces cataloged: the faces [`Catalog::faces`] lists, added faces included, each
+    /// face once however many files have it ([`Catalog::versions`]).
     pub fn rescan(&self) -> usize {
         let mut first = false;
         self.ready.get_or_init(|| {
@@ -433,10 +975,12 @@ impl Catalog {
         changed
     }
 
-    /// Whether fonts were installed or removed since the last scan: a folder the scan read (or
-    /// the folder of a file the font service named) changed, a missing one appeared, the app's
-    /// folders changed, or on Windows the registry's font list changed. It looks at folders,
-    /// not files, so it costs far less than a scan. `false` before the first scan.
+    /// Whether fonts were installed, removed or rewritten since the last scan: a folder the scan read (or
+    /// the folder of a file the font service named) changed, a missing one appeared, a font file the scan read changed
+    /// size or modification time (a font saved again under the same name), the app's
+    /// folders changed, or on Windows the registry's font list changed ([`Catalog::with_registry`]). It reads the
+    /// folders' and files' metadata, not the files, so it costs far less than a scan. It compares at most 8,192 font
+    /// files one by one, those in the app's folders and the font store first. `false` before the first scan.
     ///
     /// Fonts a font service registers from a folder no scan has seen are found by the next
     /// [`Catalog::rescan`] only.
@@ -451,7 +995,18 @@ impl Catalog {
         if stamp.dirs.iter().any(|(p, t)| modified(p) != *t) {
             return true;
         }
-        self.read_config().font_service && self.env.os == Os::Windows && stamp.registered != crate::registry::registered_font_files()
+        if stamp.files.iter().any(|(p, s)| FileStamp::now(p) != Some(*s)) {
+            return true;
+        }
+        self.read_config().registry && self.env.os == Os::Windows && stamp.registered != crate::registry::registered_font_files()
+    }
+
+    /// Whether the font store's folders ([`font_store_dir`]) changed since the last scan: the
+    /// suite's font store installed or removed a font. It reads only the store's folders, so it
+    /// costs far less than [`Catalog::installed_fonts_changed`] and can be polled often.
+    /// `false` before the first scan.
+    pub fn store_changed(&self) -> bool {
+        self.is_ready() && lock(&self.stamp).store_dirs.iter().any(|(p, t)| modified(p) != *t)
     }
 
     /// Poll for installed and removed fonts every `interval` on a background thread: when
@@ -475,25 +1030,129 @@ impl Catalog {
         Watch { stop }
     }
 
-    /// Counts the catalog's changes: each scan, and each face added or removed.
+    /// The catalog's identity: unique among the catalogs of the process, fixed at construction. Clones of the `Arc`
+    /// share it. A holder of derived data keys it by the id and the [`generation`](Catalog::generation), which counts
+    /// changes of this catalog only.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Counts the catalog's changes: each scan, and each face added or removed. After the first scan, it first reads
+    /// the static fonts added since ([`Catalog::add_static`]), so a change check sees them.
     pub fn generation(&self) -> u64 {
+        if self.is_ready() {
+            self.publish_pending();
+        }
         self.generation.load(Ordering::Acquire)
+    }
+
+    /// What changed since `generation` (a value of [`Catalog::generation`]): the families added,
+    /// removed and changed, so an app re-resolves only the names those affect and lays out only
+    /// the documents that use them. Take the generation before resolving a document's fonts, so a
+    /// change during that shows in the next call. `full` when the history no longer reaches back
+    /// that far (it keeps the last 64 changes of the family set, and the first scan of a large
+    /// system clears it): re-resolve everything then.
+    pub fn changes_since(&self, generation: u64) -> Changes {
+        if self.is_ready() {
+            self.publish_pending();
+        }
+        let history = lock(&self.history);
+        let now = self.generation.load(Ordering::Acquire);
+        if generation >= now {
+            return Changes { generation: now, ..Changes::default() };
+        }
+        if generation < history.floor {
+            return Changes { generation: now, full: true, ..Changes::default() };
+        }
+        // Each family's state before the first change and after the last, with its latest name.
+        let mut net: HashMap<&str, (bool, bool, &str)> = HashMap::new();
+        for (key, name, change) in history.changes.iter().filter(|(g, _)| *g > generation).flat_map(|(_, c)| c) {
+            let entry = net.entry(key.as_str()).or_insert((*change != Change::Added, false, name.as_str()));
+            entry.1 = *change != Change::Removed;
+            entry.2 = name.as_str();
+        }
+        let mut changes = Changes { generation: now, ..Changes::default() };
+        for (before, after, name) in net.into_values() {
+            match (before, after) {
+                (false, true) => changes.added.push(name.to_owned()),
+                (true, false) => changes.removed.push(name.to_owned()),
+                (true, true) => changes.changed.push(name.to_owned()),
+                (false, false) => {}
+            }
+        }
+        for list in [&mut changes.added, &mut changes.removed, &mut changes.changed] {
+            list.sort_by_cached_key(|f| (f.to_lowercase(), f.clone()));
+        }
+        changes
     }
 
     fn snapshot(&self) -> Arc<Index> {
         self.ensure();
+        self.publish_pending();
         Arc::clone(&self.index.read().unwrap_or_else(PoisonError::into_inner))
     }
 
-    fn publish(&self, index: Index) {
-        *self.index.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(index);
-        lock(&self.loaded).clear();
-        self.generation.fetch_add(1, Ordering::AcqRel);
+    /// Read and publish the static fonts added since the last scan ([`Catalog::add_static`]), if any.
+    fn publish_pending(&self) {
+        if self.pending.load(Ordering::Acquire) {
+            let mut added = lock(&self.added);
+            if self.read_pending(&mut added) {
+                let scanned = self.scanned();
+                self.publish(Index::build(&added.faces, &scanned));
+            }
+            self.pending.store(false, Ordering::Release);
+        }
     }
 
-    /// The family names, sorted ignoring case.
+    /// Read the faces of the static blobs not read yet ([`Catalog::add_static`]) into the added faces. Returns
+    /// whether any face was added. The caller clears [`Catalog::pending`] once it has published them, so a lookup that
+    /// sees the flag waits for them.
+    fn read_pending(&self, added: &mut Added) -> bool {
+        let before = added.faces.len();
+        for (blob, source) in std::mem::take(&mut added.pending) {
+            let Some(&Blob::Static(bytes, _)) = added.blobs.get(&blob) else { continue };
+            let mut faces = scan::data_faces(bytes, u32::MAX, None, source);
+            if faces.is_empty() {
+                added.blobs.remove(&blob);
+                continue;
+            }
+            for f in &mut faces {
+                f.info.blob = Some(blob);
+            }
+            added.static_faces += faces.len();
+            added.faces.extend(faces);
+        }
+        added.faces.len() > before
+    }
+
+    fn publish(&self, index: Index) {
+        let mut history = lock(&self.history);
+        let new = Arc::new(index);
+        let old = std::mem::replace(&mut *self.index.write().unwrap_or_else(PoisonError::into_inner), Arc::clone(&new));
+        lock(&self.loaded).clear();
+        let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        history.record(generation, &old, &new);
+    }
+
+    /// Every face the last scan found, in path order, with the faces [`Catalog::faces`] drops as
+    /// duplicates of another of the same family, style and PostScript name. Faces added from
+    /// files or bytes aren't in it. For telling apart copies of one font in different places.
+    pub fn scanned_faces(&self) -> Vec<FaceInfo> {
+        self.ensure();
+        self.scanned().iter().map(|f| f.info.clone()).collect()
+    }
+
+    /// The family names, sorted ignoring case. Private system families are among them ([`is_private_family`]): a
+    /// document may name one, while font lists leave them out.
     pub fn families(&self) -> Arc<[String]> {
         Arc::clone(&self.snapshot().families)
+    }
+
+    /// The families font lists show, sorted ignoring case: [`Catalog::families`] without private families
+    /// ([`is_private_family`]) and without families whose every face is hidden ([`FaceInfo::is_hidden`]). Lookups
+    /// still find the families left out.
+    pub fn listed_families(&self) -> Arc<[String]> {
+        Arc::clone(&self.snapshot().listed)
     }
 
     /// Every face, added faces first.
@@ -513,6 +1172,25 @@ impl Catalog {
     pub fn styles(&self, family: &str) -> Vec<FaceInfo> {
         let index = self.snapshot();
         index.family_of(family).unwrap_or_default().iter().filter_map(|i| index.face(*i)).map(|f| f.info.clone()).collect()
+    }
+
+    /// Every cataloged version of `face`: the faces with its family, style, PostScript name and
+    /// variations, from every file that has it. The one the catalog lists ([`Catalog::faces`])
+    /// comes first, then the others: added faces, then installed files by path. Empty when `face`
+    /// is no longer cataloged.
+    pub fn versions(&self, face: &FaceInfo) -> Vec<FaceInfo> {
+        let index = self.snapshot();
+        let same = |f: &FaceInfo| {
+            f.path == face.path && f.blob == face.blob && f.index == face.index && f.style == face.style && f.variations == face.variations
+        };
+        for i in index.by_family.get(&face.family.to_ascii_lowercase()).map(Vec::as_slice).unwrap_or_default() {
+            let Some(listed) = index.face(*i) else { continue };
+            let others = index.versions.get(i).into_iter().flatten();
+            if same(&listed.info) || others.clone().any(same) {
+                return std::iter::once(&listed.info).chain(others).cloned().collect();
+            }
+        }
+        Vec::new()
     }
 
     /// The face for `name` in `style`, and how it matched. `name` is a family name (any of its
@@ -535,10 +1213,20 @@ impl Catalog {
         index.face(i).map(|f| f.info.clone())
     }
 
-    /// The data of `face`, read from its file (shared with other faces of the file still loaded).
+    /// The data of `face`, read from its file (shared with other faces of the file still loaded). A face added with
+    /// [`Catalog::add_static`] gets a copy of its static bytes, shared while it is held; [`Catalog::face_data`] uses
+    /// them without copying.
     pub fn load(&self, face: &FaceInfo) -> Result<FontData, FontFileError> {
         if let Some(blob) = face.blob {
-            let bytes = lock(&self.added).blobs.get(&blob).cloned().ok_or(FontFileError::Gone)?;
+            let mut added = lock(&self.added);
+            let bytes = match added.blobs.get_mut(&blob).ok_or(FontFileError::Gone)? {
+                Blob::Shared(bytes) => Arc::clone(bytes),
+                Blob::Static(bytes, copy) => copy.as_ref().and_then(Weak::upgrade).unwrap_or_else(|| {
+                    let held: Arc<[u8]> = Arc::from(*bytes);
+                    *copy = Some(Arc::downgrade(&held));
+                    held
+                }),
+            };
             return Ok(FontData { bytes, index: face.index });
         }
         let path = face.path.as_deref().ok_or(FontFileError::Gone)?;
@@ -546,21 +1234,58 @@ impl Catalog {
             let font = crate::suitcase::read_fonts(path).into_iter().nth(face.index as usize).ok_or(FontFileError::NotAFont)?;
             return Ok(FontData { bytes: font.into(), index: 0 });
         }
-        Ok(FontData { bytes: self.file_bytes(path)?, index: face.index })
+        Ok(FontData { bytes: self.file_bytes(path, face)?, index: face.index })
     }
 
-    fn file_bytes(&self, path: &Path) -> Result<Arc<[u8]>, FontFileError> {
-        if let Some(bytes) = lock(&self.files).get(path).and_then(Weak::upgrade) {
+    /// [`Catalog::load`] as [`FaceData`]: a face added with [`Catalog::add_static`] uses its static bytes, without
+    /// a copy.
+    pub fn face_data(&self, face: &FaceInfo) -> Result<FaceData, FontFileError> {
+        if let Some(blob) = face.blob
+            && let Some(&Blob::Static(bytes, _)) = lock(&self.added).blobs.get(&blob)
+        {
+            return Ok(FaceData::from_static(bytes, face.index));
+        }
+        self.load(face).map(FaceData::from)
+    }
+
+    fn file_bytes(&self, path: &Path, face: &FaceInfo) -> Result<Arc<[u8]>, FontFileError> {
+        let slot = {
+            let mut files = lock(&self.files);
+            // A slot another thread holds (it reads the file) stays; the others go once their bytes are dropped.
+            files.retain(|_, slot| {
+                Arc::strong_count(slot) > 1 || slot.try_lock().ok().is_none_or(|held| held.as_ref().is_some_and(|(w, _)| w.strong_count() > 0))
+            });
+            Arc::clone(files.entry(path.to_path_buf()).or_default())
+        };
+        let mut held = lock(&slot);
+        // Bytes read before the file was saved again are not shared: the file is read again. When the file can't be
+        // inspected or read now (removed, or a FIFO), the bytes still held are used if the face was indexed from them.
+        let indexed_bytes = || {
+            let (bytes, stamp) = held.as_ref()?;
+            let bytes = bytes.upgrade()?;
+            let index = self.index.read().unwrap_or_else(PoisonError::into_inner);
+            (index.file_stamp(face) == Some(stamp.hash())).then_some(bytes)
+        };
+        let stamp = std::fs::metadata(path)
+            .map_err(FontFileError::Io)
+            .and_then(|meta| meta.is_file().then(|| FileStamp::of(&meta)).ok_or(FontFileError::NotAFont));
+        let stamp = match stamp {
+            Ok(stamp) => stamp,
+            Err(error) => return indexed_bytes().ok_or(error),
+        };
+        if let Some(bytes) = held.as_ref().filter(|(_, s)| *s == stamp).and_then(|(w, _)| w.upgrade()) {
             return Ok(bytes);
         }
-        let size = std::fs::metadata(path)?.len();
+        let size = stamp.len;
         if size > MAX_LOAD {
             return Err(FontFileError::TooLarge { size, max: MAX_LOAD });
         }
-        let bytes: Arc<[u8]> = read_capped(path, MAX_LOAD)?.into();
-        let mut files = lock(&self.files);
-        files.retain(|_, w| w.strong_count() > 0);
-        files.insert(path.to_path_buf(), Arc::downgrade(&bytes));
+        let bytes: Arc<[u8]> = match read_capped(path, MAX_LOAD, stamp) {
+            Ok(bytes) => bytes.into(),
+            Err(error @ (FontFileError::Io(_) | FontFileError::NotAFont)) => return indexed_bytes().ok_or(error),
+            Err(error) => return Err(error),
+        };
+        *held = Some((Arc::downgrade(&bytes), stamp));
         Ok(bytes)
     }
 
@@ -577,7 +1302,8 @@ impl Catalog {
     }
 
     /// Add the faces of a font file's `bytes` (a font or a collection) for this session, as
-    /// `source`. Returns the faces added.
+    /// `source`. Returns the faces added. Doesn't wait for or start the first scan: the installed
+    /// faces join them when a lookup scans.
     pub fn add_bytes(&self, bytes: Vec<u8>, source: Source, limits: &Limits) -> Result<Vec<FaceInfo>, FontFileError> {
         let size = bytes.len() as u64;
         if size > limits.max_file_bytes {
@@ -587,58 +1313,112 @@ impl Catalog {
         if faces.is_empty() {
             return Err(FontFileError::NotAFont);
         }
-        self.ensure();
         let mut added = lock(&self.added);
-        if added.faces.len() + faces.len() > limits.max_added_faces {
+        if added.faces.len() - added.static_faces + faces.len() > limits.max_added_faces {
             return Err(FontFileError::TooManyFaces { max: limits.max_added_faces });
         }
         let blob = added.next_blob;
         added.next_blob += 1;
-        added.blobs.insert(blob, bytes.into());
+        added.blobs.insert(blob, Blob::Shared(bytes.into()));
         for f in &mut faces {
             f.info.blob = Some(blob);
         }
         Ok(self.push_added(added, faces))
     }
 
+    /// Add the faces of a font file the app carries in its binary (a font or a collection) for this session, as
+    /// `source`, without copying its bytes. The faces are not read here. The catalog reads pending faces on the next of
+    /// these calls: a lookup that searches the faces, [`Catalog::faces`] or [`Catalog::families`], a scan (including
+    /// one already running, and the first scan on its own thread when [`Catalog::scan_in_background`] started it), a
+    /// [`Catalog::rescan`], a successful [`Catalog::add_bytes`] or [`Catalog::add_file`] call, and
+    /// [`Catalog::generation`] or [`Catalog::changes_since`] once the first scan has finished. Until one of
+    /// these happens, the faces stay unread. Faces added later with [`Catalog::add_bytes`] or [`Catalog::add_file`] come
+    /// after these. Returns
+    /// [`FontFileError::NotAFont`] when `bytes` is neither a font nor a collection; [`Limits`] do not apply.
+    pub fn add_static(&self, bytes: &'static [u8], source: Source) -> Result<(), FontFileError> {
+        if scan::face_count(bytes) == 0 {
+            return Err(FontFileError::NotAFont);
+        }
+        let mut added = lock(&self.added);
+        let blob = added.next_blob;
+        added.next_blob += 1;
+        added.blobs.insert(blob, Blob::Static(bytes, None));
+        added.pending.push((blob, source));
+        self.pending.store(true, Ordering::Release);
+        Ok(())
+    }
+
     /// Add the faces of the font file at `path` for this session, as `source`, read in place.
-    /// Returns the faces added.
+    /// Returns the faces added. Like [`Catalog::add_bytes`], it doesn't scan.
     pub fn add_file(&self, path: &Path, source: Source, limits: &Limits) -> Result<Vec<FaceInfo>, FontFileError> {
-        let size = std::fs::metadata(path)?.len();
+        // Stamped before it is read: a file saved again meanwhile changes its stamp after this, so a scan reads it again.
+        let meta = std::fs::metadata(path)?;
+        // A FIFO or a device isn't a font, and opening a FIFO waits for a writer.
+        if !meta.is_file() {
+            return Err(FontFileError::NotAFont);
+        }
+        let stamp = FileStamp::of(&meta);
+        let size = stamp.len;
         if size > limits.max_file_bytes {
             return Err(FontFileError::TooLarge { size, max: limits.max_file_bytes });
         }
         let mut faces = scan::file_faces(path, limits.max_file_bytes, source);
-        let mut fonts: Vec<u32> = faces.iter().map(|f| f.info.index).collect();
-        fonts.dedup();
-        if let Some(&keep) = fonts.get(limits.max_faces_per_file as usize) {
-            faces.retain(|f| f.info.index < keep);
+        // The file can grow between the check above and the read.
+        if let Some(size) = read_size(&faces).filter(|s| *s > limits.max_file_bytes) {
+            return Err(FontFileError::TooLarge { size, max: limits.max_file_bytes });
         }
+        keep_fonts(&mut faces, limits.max_faces_per_file as usize);
         if faces.is_empty() {
             return Err(FontFileError::NotAFont);
         }
-        self.ensure();
-        let added = lock(&self.added);
-        if added.faces.len() + faces.len() > limits.max_added_faces {
+        stamp.record_parse(path, &mut faces);
+        let mut added = lock(&self.added);
+        if added.faces.len() - added.static_faces + faces.len() > limits.max_added_faces {
             return Err(FontFileError::TooManyFaces { max: limits.max_added_faces });
         }
+        let fonts = faces.iter().map(|f| f.info.index).collect::<HashSet<_>>().len();
+        let n = faces.len();
+        let file =
+            AddedFile { fonts, max_file_bytes: limits.max_file_bytes, max_added_faces: limits.max_added_faces, left_out: false, copies: vec![n] };
+        // The same file added again keeps the larger of the limits it was added with.
+        added
+            .files
+            .entry((path.to_path_buf(), source))
+            .and_modify(|f| {
+                f.copies.push(n);
+                f.fonts = f.fonts.max(file.fonts);
+                f.max_file_bytes = f.max_file_bytes.max(file.max_file_bytes);
+                f.max_added_faces = f.max_added_faces.max(file.max_added_faces);
+            })
+            .or_insert(file);
         Ok(self.push_added(added, faces))
     }
 
     fn push_added(&self, mut added: MutexGuard<'_, Added>, faces: Vec<Face>) -> Vec<FaceInfo> {
         let infos = faces.iter().map(|f| f.info.clone()).collect();
+        // Faces added before these come before them.
+        self.read_pending(&mut added);
         added.faces.extend(faces);
         let scanned = self.scanned();
         self.publish(Index::build(&added.faces, &scanned));
+        self.pending.store(false, Ordering::Release);
         infos
     }
 
-    /// Remove every added face of `source` (a closed document's fonts). Returns how many.
+    /// Remove every added face of `source` (a closed document's fonts). Returns how many. Static fonts of `source`
+    /// whose faces were not read yet ([`Catalog::add_static`]) are removed too, and not counted.
     pub fn remove_added(&self, source: Source) -> usize {
         let mut added = lock(&self.added);
         let before = added.faces.len();
         added.faces.retain(|f| f.info.source != source);
-        let blobs: HashSet<u64> = added.faces.iter().filter_map(|f| f.info.blob).collect();
+        added.files.retain(|(_, s), _| *s != source);
+        added.static_faces =
+            added.faces.iter().filter(|f| f.info.blob.is_some_and(|b| matches!(added.blobs.get(&b), Some(Blob::Static(..))))).count();
+        added.pending.retain(|(_, s)| *s != source);
+        if added.pending.is_empty() {
+            self.pending.store(false, Ordering::Release);
+        }
+        let blobs: HashSet<u64> = added.faces.iter().filter_map(|f| f.info.blob).chain(added.pending.iter().map(|(b, _)| *b)).collect();
         added.blobs.retain(|b, _| blobs.contains(b));
         let removed = before - added.faces.len();
         if removed > 0 {
@@ -649,18 +1429,15 @@ impl Catalog {
     }
 
     /// The faces the last scan found.
-    fn scanned(&self) -> Vec<Face> {
-        let scan = lock(&self.scan);
-        let mut faces: Vec<(&PathBuf, &Cached)> = scan.files.iter().collect();
-        faces.sort_by(|a, b| a.0.cmp(b.0));
-        faces.into_iter().flat_map(|(_, c)| c.faces.iter().cloned()).collect()
+    fn scanned(&self) -> Arc<[Face]> {
+        Arc::clone(&lock(&self.scanned))
     }
 
     fn scan_now(&self, refresh: bool) {
         let mut state = lock(&self.scan);
-        let (app_dirs, listers, service) = {
+        let (app_dirs, confined_dirs, listers, complete_listers, service, registry) = {
             let c = self.read_config();
-            (c.app_dirs.clone(), c.listers.clone(), c.font_service)
+            (c.app_dirs.clone(), c.confined_dirs.clone(), c.listers.clone(), c.complete_listers.clone(), c.font_service, c.registry)
         };
         let ignore_case = self.env.os == Os::Windows;
         let mut roots: Vec<(PathBuf, Source)> = font_dirs(&self.env).into_iter().map(|d| (d, Source::System)).collect();
@@ -671,23 +1448,50 @@ impl Catalog {
         let mut registered = Vec::new();
         if service {
             named.extend(crate::system::font_files(refresh));
-            if self.env.os == Os::Windows {
-                registered = crate::registry::registered_font_files();
-                named.extend(registered.iter().cloned());
-            }
+        }
+        if registry && self.env.os == Os::Windows {
+            registered = crate::registry::registered_font_files();
+            named.extend(registered.iter().cloned());
         }
         for lister in &listers {
             named.extend(lister());
         }
+        let complete: Vec<PathBuf> = complete_listers.iter().flat_map(|lister| lister()).collect();
+        // Without a complete list (none set, or the platform listed nothing) no face is hidden.
+        let hide_unnamed = !complete.is_empty();
+        named.extend(complete);
 
-        let mut walk = Walk { ignore_case, seen_dirs: HashSet::new(), seen_files: HashSet::new(), entries: 0, dirs: Vec::new(), files: Vec::new() };
+        let mut walk = Walk {
+            ignore_case,
+            confined: Vec::new(),
+            first: Vec::new(),
+            seen_dirs: HashSet::new(),
+            seen_files: HashSet::new(),
+            named_files: HashSet::new(),
+            named_dirs: HashSet::new(),
+            named_roots: Vec::new(),
+            entries: 0,
+            dirs: Vec::new(),
+            files: Vec::new(),
+        };
+        walk.confined = confined_dirs.iter().map(|dir| walk.key(dir)).collect();
+        // By path as well as by source: an app folder inside a system folder walked first has its files found as system
+        // files.
+        walk.first = roots.iter().filter(|(_, source)| *source != Source::System).map(|(dir, _)| walk.key(dir)).collect();
+        let mut store_dirs = Vec::new();
         for (root, source) in &roots {
-            walk.dir(root, *source, 0);
+            let first = walk.dirs.len();
+            walk.dir(root, *source, 0, false);
+            if *source == Source::Store {
+                store_dirs.extend(walk.dirs.iter().skip(first).cloned());
+            }
         }
         let mut parents = HashSet::new();
         for file in named {
             if file.is_dir() {
-                walk.dir(&file, Source::System, 0);
+                let key = walk.key(&file);
+                walk.named_roots.push(key);
+                walk.dir(&file, Source::System, 0, true);
                 continue;
             }
             if let Some(parent) = file.parent()
@@ -695,31 +1499,71 @@ impl Catalog {
             {
                 walk.dirs.push((parent.to_path_buf(), modified(parent)));
             }
-            walk.file(file, Source::System, true);
+            walk.file(file, Source::System, true, true);
         }
 
         let mut files = HashMap::new();
-        for (path, source, by_name) in walk.files {
+        let mut read = false;
+        // A cached file whose faces became hidden or listed.
+        let mut relisted = false;
+        // The font files to compare one by one, the app's folders and the font store first.
+        let mut stamped: Vec<(bool, PathBuf, FileStamp)> = Vec::new();
+        let walked = std::mem::take(&mut walk.files);
+        for (path, key, source, by_name, first) in walked {
             let Ok(meta) = std::fs::metadata(&path) else { continue };
-            let (len, mtime) = (meta.len(), meta.modified().ok());
-            let cached = state.files.remove(&path).filter(|c| c.len == len && c.modified == mtime);
+            // Only regular files: opening a FIFO named like a font blocks until something writes to it.
+            if !meta.is_file() {
+                continue;
+            }
+            let hidden = hide_unnamed && source == Source::System && !walk.is_named(&key);
+            let stamp = FileStamp::of(&meta);
+            let (len, mtime) = (stamp.len, stamp.modified);
+            let cached = state.files.remove(&path).filter(|c| {
+                c.len == len && c.modified == mtime && c.faces.first().is_none_or(|face| face.info.indexed_stamp.for_fallback().is_some())
+            });
+            read |= cached.is_none();
             let mut faces = match cached {
-                Some(c) => c.faces,
-                None if by_name || scan::is_font_file(&path) || crate::suitcase::is_suitcase(&path) => scan::file_faces(&path, MAX_SCAN_READ, source),
+                Some(c) => {
+                    relisted |= c.faces.iter().any(|f| f.info.hidden != hidden);
+                    c.faces
+                }
+                None if by_name || scan::is_font_file(&path) || crate::suitcase::is_suitcase(&path) => {
+                    let mut faces = scan::file_faces(&path, MAX_SCAN_READ, source);
+                    stamp.record_parse(&path, &mut faces);
+                    faces
+                }
                 None => continue,
             };
             for f in &mut faces {
                 f.info.source = source;
+                f.info.hidden = hidden;
             }
+            // Also a file with no faces: one read while it was being written is read again once it changes.
+            stamped.push((source == Source::System && !first, path.clone(), stamp));
             files.insert(path, Cached { len, modified: mtime, faces });
+        }
+        stamped.sort_by_key(|(later, ..)| *later);
+        let stamped_files: Vec<(PathBuf, FileStamp)> = stamped.into_iter().take(MAX_STAMPED_FILES).map(|(_, p, s)| (p, s)).collect();
+        // A rescan that read no file, lost none and hid or listed none keeps the index and its generation, so the
+        // caches keyed on the generation (the picker's family infos and samples) stay.
+        let unchanged = !read && !relisted && state.files.is_empty() && self.generation.load(Ordering::Acquire) > 0;
+        if !unchanged {
+            let mut by_path: Vec<(&PathBuf, &Cached)> = files.iter().collect();
+            by_path.sort_by(|a, b| a.0.cmp(b.0));
+            *lock(&self.scanned) = by_path.into_iter().flat_map(|(_, c)| c.faces.iter().cloned()).collect();
         }
         state.files = files;
         drop(state);
 
-        *lock(&self.stamp) = Stamp { app_dirs, dirs: walk.dirs, registered };
-        let added = lock(&self.added);
-        let scanned = self.scanned();
-        self.publish(Index::build(&added.faces, &scanned));
+        *lock(&self.stamp) = Stamp { app_dirs, dirs: walk.dirs, store_dirs, files: stamped_files, registered };
+        let mut added = lock(&self.added);
+        let read = self.read_pending(&mut added);
+        let refreshed = refresh_added_files(&mut added);
+        if !unchanged || read || refreshed {
+            let scanned = self.scanned();
+            self.publish(Index::build(&added.faces, &scanned));
+        }
+        self.pending.store(false, Ordering::Release);
     }
 }
 
@@ -738,12 +1582,24 @@ impl Drop for Watch {
 /// The files of one scan: each folder and file once, however links lead back to it.
 struct Walk {
     ignore_case: bool,
+    /// The keys of the confined folders ([`Catalog::set_confined_dirs`]).
+    confined: Vec<PathBuf>,
+    /// The keys of the app's folders and the font store, whose files a change check compares first.
+    first: Vec<PathBuf>,
     seen_dirs: HashSet<PathBuf>,
     seen_files: HashSet<PathBuf>,
+    /// The keys of the files a lister or the font service named or that were found in a folder one named, also those
+    /// the folder walk found first.
+    named_files: HashSet<PathBuf>,
+    /// The keys of the folders listed as part of a folder a lister or the font service named.
+    named_dirs: HashSet<PathBuf>,
+    /// The keys of the folders a lister or the font service named.
+    named_roots: Vec<PathBuf>,
     entries: usize,
     dirs: Vec<(PathBuf, Option<SystemTime>)>,
-    /// Each file with where it was found and whether a lister named it.
-    files: Vec<(PathBuf, Source, bool)>,
+    /// Each file with its key, where it was found, whether a lister named it and whether it is in one of the `first`
+    /// folders.
+    files: Vec<(PathBuf, PathBuf, Source, bool, bool)>,
 }
 
 impl Walk {
@@ -752,21 +1608,41 @@ impl Walk {
         if self.ignore_case { PathBuf::from(real.to_string_lossy().to_lowercase()) } else { real }
     }
 
-    fn dir(&mut self, dir: &Path, source: Source, depth: usize) {
+    /// Whether the folder or file with `key` is inside a confined folder.
+    fn confined(&self, key: &Path) -> bool {
+        self.confined.iter().any(|dir| key.starts_with(dir))
+    }
+
+    /// Walks `dir` and its subfolders. With `named` (a folder a lister or the font service named) every file found in
+    /// it counts as named, a link's target outside the folder included, and a folder the walk of the font folders
+    /// already listed is listed again to mark its files.
+    fn dir(&mut self, dir: &Path, source: Source, depth: usize, named: bool) {
         let key = self.key(dir);
-        if !self.seen_dirs.insert(key) {
+        let confined = self.confined(&key);
+        let new = self.seen_dirs.insert(key.clone());
+        let newly_named = named && self.named_dirs.insert(key);
+        if !new && !newly_named {
             return;
         }
         // Stamped before it is listed: a font installed meanwhile changes it after this.
-        self.dirs.push((dir.to_path_buf(), modified(dir)));
+        if new {
+            self.dirs.push((dir.to_path_buf(), modified(dir)));
+        }
         let Ok(entries) = std::fs::read_dir(dir) else { return };
         let mut paths: Vec<(PathBuf, bool)> = Vec::new();
         for e in entries.flatten() {
-            self.entries += 1;
+            // Listing a folder again to mark its files counts nothing more toward the limit.
+            if new {
+                self.entries += 1;
+            }
             if self.entries > MAX_ENTRIES {
                 break;
             }
             let path = e.path();
+            let link = e.file_type().is_ok_and(|t| t.is_symlink());
+            if link && confined && !self.confined(&self.key(&path)) {
+                continue;
+            }
             let is_dir = e.file_type().is_ok_and(|t| t.is_dir() || (t.is_symlink() && path.is_dir()));
             paths.push((path, is_dir));
         }
@@ -774,18 +1650,35 @@ impl Walk {
         for (path, is_dir) in paths {
             if is_dir {
                 if depth < MAX_DEPTH {
-                    self.dir(&path, source, depth + 1);
+                    self.dir(&path, source, depth + 1, named);
                 }
             } else {
-                self.file(path, source, false);
+                self.file(path, source, false, named);
             }
         }
     }
 
-    fn file(&mut self, path: PathBuf, source: Source, by_name: bool) {
+    /// Records the file at `path` once. `by_name` is a file a lister named, read whatever its name; `named` is one
+    /// found in a folder a lister named.
+    fn file(&mut self, path: PathBuf, source: Source, by_name: bool, named: bool) {
         let key = self.key(&path);
-        if self.seen_files.insert(key) {
-            self.files.push((path, source, by_name));
+        let first = self.first.iter().any(|dir| key.starts_with(dir));
+        if by_name || named {
+            self.named_files.insert(key.clone());
+        }
+        if self.seen_files.insert(key.clone()) {
+            self.files.push((path, key, source, by_name, first));
         }
     }
+
+    /// Whether a lister or the font service named the file with `key`, a folder it was found in or a folder holding it.
+    fn is_named(&self, key: &Path) -> bool {
+        self.named_files.contains(key) || self.named_roots.iter().any(|dir| key.starts_with(dir))
+    }
+}
+
+/// Whether `family` is a private system family, which font menus don't list: a name with a leading '.' (macOS's
+/// `.SF NS`, `.Aqua Kana`), as Photoshop hides them.
+pub fn is_private_family(family: &str) -> bool {
+    family.starts_with('.')
 }

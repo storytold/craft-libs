@@ -79,13 +79,13 @@ const BIDI_THEME_FALLBACK_FONT: &str = "Times New Roman";
 /// The script a language tag is written in, as a theme's `a:font script` names it (ISO 15924, and
 /// Office's own `Uigh` for Uyghur and `Viet` for Vietnamese): an explicit script subtag
 /// (`ku-Arab`), else the language's usual script. Languages not listed are taken as Latin.
-pub(crate) fn lang_script(tag: &str) -> &'static str {
+pub fn lang_script(tag: &str) -> &'static str {
     const SCRIPTS: &[&str] = &[
         "Arab", "Armn", "Beng", "Cans", "Cher", "Cyrl", "Deva", "Ethi", "Geor", "Grek", "Gujr", "Guru", "Hang", "Hans", "Hant", "Hebr", "Jpan",
         "Khmr", "Knda", "Laoo", "Latn", "Mlym", "Mong", "Mymr", "Orya", "Sinh", "Syrc", "Taml", "Telu", "Tfng", "Thaa", "Thai", "Tibt", "Uigh",
         "Viet", "Yiii",
     ];
-    let mut parts = tag.split(['-', '_']).filter(|p| !p.is_empty());
+    let mut parts = tag.trim().split(['-', '_']).filter(|p| !p.is_empty());
     let lang = parts.next().unwrap_or_default().to_ascii_lowercase();
     let rest: Vec<&str> = parts.take(8).collect();
     if let Some(s) = rest.iter().find_map(|p| SCRIPTS.iter().find(|s| s.eq_ignore_ascii_case(p))) {

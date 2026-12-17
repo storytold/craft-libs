@@ -3,11 +3,8 @@
 
 use super::source::Src;
 use crate::pcm::{PcmKind, le_u16, le_u32, le_u64, tag};
-use crate::wav::{GUID_TAIL, WAVE_FORMAT_EXTENSIBLE, WAVE_FORMAT_IEEE_FLOAT, WAVE_FORMAT_PCM};
+use crate::wav::{AMBISONIC_TAIL, GUID_TAIL, WAVE_FORMAT_EXTENSIBLE, WAVE_FORMAT_IEEE_FLOAT, WAVE_FORMAT_PCM};
 use crate::{AudioError, AudioInfo, BwfInfo, ChannelLayout, CodecId, Container, Result, SampleFormat};
-
-/// Tail of the Ambisonic subtype GUIDs {0000000x-0721-11D3-8644-C8C1CA000000}: PCM (x = 1) and float (x = 3) as well.
-const AMBISONIC_TAIL: [u8; 14] = [0x00, 0x00, 0x21, 0x07, 0xD3, 0x11, 0x86, 0x44, 0xC8, 0xC1, 0xCA, 0x00, 0x00, 0x00];
 
 /// Parsed WAV layout (no sample data decoded yet).
 pub(crate) struct WavLayout {
@@ -106,6 +103,12 @@ fn parse_bext(c: &[u8]) -> Option<BwfInfo> {
     let lo = u64::from(le_u32(c, 338)?);
     let hi = u64::from(le_u32(c, 342)?);
     Some(BwfInfo {
+        umid: le_u16(c, 346).filter(|&version| version >= 1).and_then(|_| {
+            let identifier: [u8; 32] = c.get(348..380)?.try_into().ok()?;
+            let source_pack = c.get(380..412)?.try_into().ok()?;
+            (identifier.starts_with(&[6, 10, 43, 52]) && matches!(identifier[12], 0x13 | 0x33))
+                .then(|| Box::new(crate::BwfUmid { identifier, source_pack }))
+        }),
         description: fixed_str(c.get(0..256)?),
         originator: fixed_str(c.get(256..288)?),
         originator_reference: fixed_str(c.get(288..320)?),
@@ -252,12 +255,25 @@ struct DataChunk {
     declared: u64,
 }
 
+/// Ids of the chunks that commonly follow a `data` chunk: metadata a writer appends after the
+/// samples, sometimes without correcting the RIFF size.
+const TRAILING_IDS: [&[u8; 4]; 12] = [b"LIST", b"fact", b"id3 ", b"ID3 ", b"cue ", b"JUNK", b"PEAK", b"bext", b"smpl", b"iXML", b"inst", b"PAD "];
+
 /// Bytes of audio a `data` chunk holds: leniently, whatever is present when the size is wrong or
 /// the recording was never finalised.
+///
+/// A size of 0 is an empty chunk when only whole chunks follow it and either the RIFF size is the
+/// file's or the first of them has an id that follows audio (#2123: a `LIST` chunk appended after
+/// the RIFF size was written). Otherwise it is a recording that was never finalised, and what
+/// follows is audio: the bytes of PCM can spell any id, but rarely whole chunks to the end.
 fn data_chunk_len(src: &Src<'_>, c: DataChunk) -> u64 {
+    if c.size32 != 0 || c.is_rf64 {
+        return c.declared.min(c.remaining);
+    }
     let finished = u64::from(src.le_u32(4).unwrap_or(0)) + 8 == src.size();
-    let empty = c.size32 == 0 && !c.is_rf64 && finished && only_chunks_follow(src, c.body);
-    if c.size32 == 0 && !c.is_rf64 && !empty { c.remaining } else { c.declared.min(c.remaining) }
+    let metadata_follows = src.tag(c.body).is_some_and(|id| TRAILING_IDS.contains(&&id));
+    let empty = (finished || metadata_follows) && only_chunks_follow(src, c.body);
+    if empty { 0 } else { c.remaining }
 }
 
 /// The sample layout of a `fmt` chunk, `None` for a format we do not read natively.
@@ -346,7 +362,8 @@ pub(crate) fn parse(src: &Src<'_>) -> Result<WavParse> {
                         ixml_time = ixml_time_reference(&small(IXML_MAX as u64));
                     }
                 }
-                b"ds64" => ds64_data = le_u64(&small(64), 8),
+                // The sizes come from the first `ds64` chunk that holds them.
+                b"ds64" if ds64_data.is_none() => ds64_data = le_u64(&small(64), 8),
                 _ => {}
             }
         }

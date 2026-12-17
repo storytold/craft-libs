@@ -1,0 +1,519 @@
+//! `quantity::Reader`: the one number and unit parser (18.3): locale digits, unit spellings, expressions and
+//! relative input.
+
+use crate::codec::NotAValue;
+
+/// The value of a decimal digit of any script ([`craft_i18n::decimal_digit`]: ASCII, Arabic-Indic, Persian,
+/// Devanagari, Bengali, Gujarati, Tamil, Thai, full-width and the rest).
+pub(crate) fn digit(c: char) -> Option<u32> {
+    craft_i18n::decimal_digit(c).map(|d| u32::from(d.value))
+}
+
+/// Whether `c` can be part of a unit spelling: a letter or a symbol that stands for a unit (`%`, `°`). `×` is the
+/// product sign, never part of a unit.
+fn is_unit_char(c: char) -> bool {
+    c.is_alphabetic() || matches!(c, '%' | '\u{2030}' | '°' | '′' | '″')
+}
+
+/// Whether `spelling` can be registered with [`Reader::unit`]: letters and unit symbols only, so the reader can
+/// tell it from a number or an operator, or one `/` followed by them (`/in`, a count per inch).
+pub fn is_unit_spelling(spelling: &str) -> bool {
+    let letters = spelling.strip_prefix('/').unwrap_or(spelling);
+    !letters.is_empty() && letters.chars().all(is_unit_char)
+}
+
+/// A unit spelling and the factor that turns its quantity into the base unit.
+#[derive(Clone, Debug, PartialEq)]
+struct Unit {
+    spelling: String,
+    factor: f64,
+    /// What the caller named this unit by, handed back by [`Reader::read_tagged`].
+    tag: Option<u32>,
+    /// The factor of a number written right after the spelling ([`Reader::split_unit`]).
+    rest: Option<f64>,
+}
+
+/// Reads numbers, expressions and unit quantities written in one locale.
+///
+/// Grammar: `expr = term (('+' | '-') term)*`, `term = factor (('*' | '/' | '÷' | 'x' | 'X' | '×') factor)*`,
+/// `factor = ('-' | '+')? (number unit? | '(' expr ')')`. A factor after `*`, `/`, `x` or `×` may be a percentage
+/// (`3cm*50%` is 1.5 cm), whatever `%` means elsewhere. Text that starts with `+`, `*`, `/`, `×` or `÷` is relative: it
+/// applies to the start value (`+5` adds 5, `*2` doubles), unless [`Reader::leading_plus_absolute`] makes `+` a sign.
+/// A leading `-` is a negative number. A unit is the longest
+/// registered spelling at the start of the letters after a number, so `2inx3` is `2in` times 3 and `2px` stays a
+/// quantity when `px` is registered. A registered spelling that starts with `/` (`/in`) is a unit when the letters after
+/// the `/` start it, so `40/in` is 40 of it; any other `/` divides (`80/2`). A group separator counts only before
+/// exactly three digits; so does one space between digits (`1 234`), in any locale.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reader {
+    decimal: char,
+    group: Option<char>,
+    units: Vec<Unit>,
+    /// The factor of a number with no unit ([`Reader::bare`]).
+    bare: f64,
+    leading_plus_absolute: bool,
+}
+
+impl Default for Reader {
+    fn default() -> Self {
+        Reader { decimal: '.', group: None, units: Vec::new(), bare: 1.0, leading_plus_absolute: false }
+    }
+}
+
+impl Reader {
+    /// Treats a leading `+` as the number's sign instead of an addition to `start`. Off by default.
+    /// Expressions and leading `*` and `/` retain their ordinary grammar.
+    #[must_use]
+    pub fn leading_plus_absolute(mut self, on: bool) -> Self {
+        self.leading_plus_absolute = on;
+        self
+    }
+
+    /// Whether a leading `+` is an absolute sign.
+    pub fn leading_plus_is_absolute(&self) -> bool {
+        self.leading_plus_absolute
+    }
+
+    /// A reader for plain numbers written with `.` as the decimal separator.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A number with no unit counts as `factor` of the reader's base unit (a picas field reads bare numbers as
+    /// points: `1.0 / 12.0`). The factor applies to the first number of each term; a number after `*`, `/`, `x` or
+    /// `×` is a plain multiplier, so `12*2` is two factors of twelve points.
+    #[must_use]
+    pub fn bare(mut self, factor: f64) -> Self {
+        self.bare = factor;
+        self
+    }
+
+    /// The decimal separator.
+    #[must_use]
+    pub fn decimal(mut self, decimal: char) -> Self {
+        self.decimal = decimal;
+        self
+    }
+
+    /// The digit-group separator, which the reader skips between digits. A comma or point after zero reads as a
+    /// decimal when it is the number's only separator and digits follow it.
+    #[must_use]
+    pub fn group(mut self, group: char) -> Self {
+        self.group = Some(group);
+        self
+    }
+
+    /// A unit spelling (case-insensitive; letters or the symbols `%`, `°`) and its factor to the base unit.
+    /// Spaces between the number and the spelling are skipped, so "12 %" reads like "12%".
+    #[must_use]
+    pub fn unit(mut self, spelling: &str, factor: f64) -> Self {
+        self.units.push(Unit { spelling: spelling.to_lowercase(), factor, tag: None, rest: None });
+        self
+    }
+
+    /// Like [`Reader::unit`], with a `tag` that [`Reader::read_tagged`] returns when the text names this spelling.
+    #[must_use]
+    pub fn unit_tagged(mut self, spelling: &str, factor: f64, tag: u32) -> Self {
+        self.units.push(Unit { spelling: spelling.to_lowercase(), factor, tag: Some(tag), rest: None });
+        self
+    }
+
+    /// Like [`Reader::unit_tagged`], where a number written right after the spelling adds that many of `rest`: picas
+    /// and points read as `2p6`, two picas and six points.
+    #[must_use]
+    pub fn split_unit(mut self, spelling: &str, factor: f64, rest: f64, tag: u32) -> Self {
+        self.units.push(Unit { spelling: spelling.to_lowercase(), factor, tag: Some(tag), rest: Some(rest) });
+        self
+    }
+
+    /// The decimal separator the reader reads and writes.
+    pub fn decimal_separator(&self) -> char {
+        self.decimal
+    }
+
+    /// The value of `text`. `start` is the value relative input applies to.
+    pub fn read(&self, text: &str, start: Option<f64>) -> Result<f64, NotAValue> {
+        self.read_tagged(text, start).map(|(value, _)| value)
+    }
+
+    /// The value of `text` and the tag of the unit its last quantity named (`None` for a bare number or an untagged
+    /// unit).
+    pub fn read_tagged(&self, text: &str, start: Option<f64>) -> Result<(f64, Option<u32>), NotAValue> {
+        let chars = self.squeeze(text)?;
+        let mut parse = Parse { reader: self, chars: &chars, at: 0, tag: None, depth: 0 };
+        let value = match (chars.first(), start) {
+            (Some('+'), Some(start)) if !self.leading_plus_absolute => parse.expr_from(start)?,
+            (Some('*' | '/' | '×' | '÷'), Some(start)) => parse.expr_from(start)?,
+            _ => parse.expr()?,
+        };
+        (parse.at == chars.len() && value.is_finite()).then_some((value, parse.tag)).ok_or(NotAValue)
+    }
+
+    /// `text` without its whitespace. One whitespace between a digit and exactly three more is a digit-group mark
+    /// (`1 234`, as fr, ru and pl write it with U+0020, U+00A0 or U+202F, whatever the reader's group mark), so the
+    /// number reads whole; any other whitespace between number characters (`1920 1080`, `1 .5`) refuses the text
+    /// rather than merging two numbers.
+    fn squeeze(&self, text: &str) -> Result<Vec<char>, NotAValue> {
+        let raw: Vec<char> = text.chars().collect();
+        let mut chars = Vec::with_capacity(raw.len());
+        let mut at = 0;
+        while let Some(&c) = raw.get(at) {
+            if !c.is_whitespace() {
+                chars.push(c);
+                at += 1;
+                continue;
+            }
+            let start = at;
+            while raw.get(at).is_some_and(|c| c.is_whitespace()) {
+                at += 1;
+            }
+            let number_char = |c: &char| digit(*c).is_some() || *c == self.decimal;
+            let before = start.checked_sub(1).and_then(|i| raw.get(i));
+            if before.is_some_and(number_char) && raw.get(at).is_some_and(number_char) {
+                let group = at == start + 1 && before.is_some_and(|c| digit(*c).is_some()) && three_digits_after(&raw, start);
+                if !group {
+                    return Err(NotAValue);
+                }
+            }
+        }
+        Ok(chars)
+    }
+
+    /// The fraction a lone percentage writes (`50%` is 0.5): a number and `%`, with no sign, unit or operator;
+    /// `None` for any other text.
+    pub fn share(&self, text: &str) -> Option<f64> {
+        let chars = self.squeeze(text).ok()?;
+        let number = chars.strip_suffix(&['%'])?;
+        let mut parse = Parse { reader: self, chars: number, at: 0, tag: None, depth: 0 };
+        let value = parse.number().ok()?;
+        (parse.at == number.len()).then_some(value / 100.0)
+    }
+}
+
+struct Parse<'a> {
+    reader: &'a Reader,
+    chars: &'a [char],
+    at: usize,
+    /// The tag of the unit the last quantity named.
+    tag: Option<u32>,
+    depth: usize,
+}
+
+fn three_digits_after(chars: &[char], at: usize) -> bool {
+    chars.iter().skip(at + 1).take_while(|c| digit(**c).is_some()).count() == 3
+}
+
+impl Parse<'_> {
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.at).copied()
+    }
+
+    fn expr(&mut self) -> Result<f64, NotAValue> {
+        let first = self.term()?;
+        self.sum(first)
+    }
+
+    /// An expression whose left operand is `start`, written without it.
+    fn expr_from(&mut self, start: f64) -> Result<f64, NotAValue> {
+        let term = self.product(start)?;
+        self.sum(term)
+    }
+
+    fn sum(&mut self, mut left: f64) -> Result<f64, NotAValue> {
+        while let Some(op @ ('+' | '-')) = self.peek() {
+            self.at += 1;
+            let right = self.term()?;
+            left = if op == '+' { left + right } else { left - right };
+        }
+        Ok(left)
+    }
+
+    fn term(&mut self) -> Result<f64, NotAValue> {
+        let first = self.factor(true)?;
+        self.product(first)
+    }
+
+    fn product(&mut self, mut left: f64) -> Result<f64, NotAValue> {
+        // A bare relative `+5` has no product to run; the sum loop takes it.
+        while let Some(op @ ('*' | '/' | '÷' | 'x' | 'X' | '×')) = self.peek() {
+            self.at += 1;
+            // A multiplier is a plain number: the reader's bare factor does not scale it.
+            let right = self.factor(false)?;
+            left = if matches!(op, '/' | '÷') { left / right } else { left * right };
+        }
+        Ok(left)
+    }
+
+    /// A factor; `scaled` says it starts a term, where a number with no unit counts as the reader's bare factor.
+    /// Otherwise it is a multiplier, which may be a percentage.
+    fn factor(&mut self, scaled: bool) -> Result<f64, NotAValue> {
+        let mut negative = false;
+        while let Some(sign @ ('+' | '-')) = self.peek() {
+            negative ^= sign == '-';
+            self.at += 1;
+        }
+        let value = if self.peek() == Some('(') { self.grouped()? } else { self.quantity(scaled)? };
+        Ok(if negative { -value } else { value })
+    }
+
+    /// A parenthesised expression; nesting is bounded so hostile text cannot exhaust the stack.
+    fn grouped(&mut self) -> Result<f64, NotAValue> {
+        if self.depth >= 64 {
+            return Err(NotAValue);
+        }
+        self.depth += 1;
+        self.at += 1;
+        let value = self.expr();
+        self.depth -= 1;
+        let value = value?;
+        (self.peek() == Some(')')).then(|| self.at += 1).ok_or(NotAValue)?;
+        Ok(value)
+    }
+
+    /// A number and the longest registered unit spelling at the start of the letters after it, or after a `/` when a
+    /// registered spelling starts with `/`. Letters that start no unit stay unread: a product sign (`2x3`) takes them,
+    /// and anything else leaves the text unread, which refuses it. A `/` that starts no unit is left to divide.
+    fn quantity(&mut self, scaled: bool) -> Result<f64, NotAValue> {
+        let number = self.number()?;
+        self.tag = None;
+        if !scaled && self.peek() == Some('%') {
+            self.at += 1;
+            return Ok(number / 100.0);
+        }
+        let reader = self.reader;
+        let after = &self.chars[self.at..];
+        let slash = usize::from(after.first() == Some(&'/'));
+        let letters = after[slash..].iter().take_while(|c| is_unit_char(**c)).count();
+        let run = &after[..slash + letters];
+        let unit = (1 + slash..=run.len()).rev().find_map(|len| {
+            let lowered = run[..len].iter().collect::<String>().to_lowercase();
+            reader.units.iter().find(|unit| unit.spelling == lowered).map(|unit| (len, unit))
+        });
+        match unit {
+            Some((len, unit)) => {
+                self.at += len;
+                self.tag = unit.tag;
+                let rest = match unit.rest {
+                    Some(rest) if self.peek().is_some_and(|c| digit(c).is_some() || c == reader.decimal) => rest * self.number()?,
+                    _ => 0.0,
+                };
+                Ok(number * unit.factor + rest)
+            }
+            None if scaled => Ok(number * reader.bare),
+            None => Ok(number),
+        }
+    }
+
+    fn number(&mut self) -> Result<f64, NotAValue> {
+        let mut text = String::new();
+        let mut seen_decimal = false;
+        // One number's digits come from one set: `1٢` is refused, as craft-i18n's `parse_number` refuses it.
+        let mut set = None;
+        while let Some(c) = self.peek() {
+            if let Some(d) = craft_i18n::decimal_digit(c) {
+                if *set.get_or_insert(d.set) != d.set {
+                    return Err(NotAValue);
+                }
+                text.push(d.ascii());
+            } else if c == self.reader.decimal && !seen_decimal {
+                seen_decimal = true;
+                text.push('.');
+            } else if Some(c) == self.reader.group && !seen_decimal && !text.is_empty() {
+                let after = &self.chars[self.at + 1..];
+                let digits = after.iter().take_while(|c| digit(**c).is_some()).count();
+                let only_mark = after.get(digits).is_none_or(|&next| next != c && next != self.reader.decimal);
+                if text == "0" && matches!(c, '.' | ',') && digits > 0 && only_mark {
+                    seen_decimal = true;
+                    text.push('.');
+                } else if digits != 3 {
+                    break;
+                }
+            } else {
+                break;
+            }
+            self.at += 1;
+        }
+        if text.is_empty() || text == "." {
+            return Err(NotAValue);
+        }
+        text.parse().map_err(|_| NotAValue)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_single_group_mark_after_zero_reads_as_a_decimal() {
+        for (decimal, group) in [('.', ','), (',', '.')] {
+            let reader = Reader::new().decimal(decimal).group(group).unit("cm", 2.0);
+            for (text, want) in [
+                (format!("0{group}125+2"), 2.125),
+                (format!("2x0{group}125"), 0.25),
+                (format!("-0{group}25 cm"), -0.5),
+                (format!("٠{group}١٢٥"), 0.125),
+                (format!("1{group}125"), 1125.0),
+                (format!("1{group}234{decimal}5"), 1234.5),
+                (format!("0{group}123{group}456"), 123456.0),
+                (format!("0{group}125{decimal}5"), 125.5),
+            ] {
+                assert_eq!(reader.read(&text, None), Ok(want), "{text}");
+            }
+            assert_eq!(reader.read(&format!("0{group}"), None), Err(NotAValue));
+        }
+        let swiss = Reader::new().group('\'');
+        assert_eq!(swiss.read("0'125", None), Ok(125.0));
+    }
+
+    #[test]
+    fn expressions_units_and_relative_input_read_through_one_grammar() {
+        let reader = Reader::new().decimal(',').group('.').unit("in", 72.0).unit("pt", 1.0);
+        assert_eq!(reader.read("2+3*4", None), Ok(14.0));
+        assert_eq!(reader.read("(2+3)*4", None), Ok(20.0));
+        assert_eq!(reader.read("1.234,5", None), Ok(1234.5), "group separator skipped, comma is the decimal");
+        assert_eq!(reader.read("1in + 6pt", None), Ok(78.0));
+        assert_eq!(reader.read("-3", Some(10.0)), Ok(-3.0), "a leading minus is a negative number");
+        assert_eq!(reader.read("+5", Some(10.0)), Ok(15.0));
+        assert_eq!(reader.read("*2", Some(10.0)), Ok(20.0));
+        assert_eq!(reader.read("6÷2", None), Ok(3.0));
+        assert_eq!(reader.read("÷2", Some(10.0)), Ok(5.0));
+        assert_eq!(reader.read("×2", Some(10.0)), Ok(20.0));
+        assert_eq!(reader.read("6×7", None), Ok(42.0));
+        assert_eq!(reader.read("٣٤", None), Ok(34.0), "Arabic-Indic digits");
+        let symbols = Reader::new().unit("%", 1.0).unit("°", 1.0);
+        assert_eq!(symbols.read("12 %", None), Ok(12.0), "a symbol spelling after a space");
+        assert_eq!(symbols.read("12°", None), Ok(12.0));
+        assert_eq!(symbols.read("1.5×2", None), Ok(3.0), "× is the product sign");
+        assert_eq!(symbols.read("10%+5%", None), Ok(15.0), "a symbol ends where the next operator starts");
+        for bad in ["", "abc", "1 +", "2px", "1/0", "(1"] {
+            assert_eq!(reader.read(bad, Some(1.0)), Err(NotAValue), "{bad:?} is not a value");
+        }
+    }
+
+    #[test]
+    fn numbers_separated_only_by_spaces_are_not_merged() {
+        let reader = Reader::new().unit("px", 1.0);
+        for text in ["1920 1080", "1 .5"] {
+            assert_eq!(reader.read(text, None), Err(NotAValue));
+        }
+        assert_eq!(reader.read("100 * 2", None), Ok(200.0));
+        assert_eq!(reader.read("10 px * 2", None), Ok(20.0));
+        assert_eq!(reader.read("10 x 20", None), Ok(200.0));
+        assert_eq!(Reader::new().group(' ').read("1 234", None), Ok(1234.0));
+        assert_eq!(reader.share("1 5%"), None);
+        assert_eq!(Reader::new().group(' ').share("1 234%"), Some(12.34));
+    }
+
+    #[test]
+    fn a_space_between_digit_groups_reads_as_one_number() {
+        // fr, ru and pl group with a space (U+0020 typed, U+00A0 or U+202F written); the reader for such a locale has
+        // no group mark, since a whitespace mark is not one (`craft_i18n::Format::separators`).
+        let comma = Reader::new().decimal(',').unit("px", 1.0);
+        for space in [' ', '\u{a0}', '\u{202f}'] {
+            assert_eq!(comma.read(&format!("1{space}234"), None), Ok(1234.0), "{space:?}");
+            assert_eq!(comma.read(&format!("1{space}234{space}567,5"), None), Ok(1_234_567.5), "{space:?}");
+            assert_eq!(comma.read(&format!("12{space}345 px"), None), Ok(12345.0), "{space:?}");
+            assert_eq!(comma.read(&format!("1{space}234+1"), None), Ok(1235.0), "{space:?}");
+            assert_eq!(comma.share(&format!("1{space}234%")), Some(12.34), "{space:?}");
+            assert_eq!(Reader::new().group(',').read(&format!("1{space}234"), None), Ok(1234.0), "{space:?}");
+            for refused in [format!("1920{space}1080"), format!("1{space}23"), format!("1{space}2345")] {
+                assert_eq!(comma.read(&refused, None), Err(NotAValue), "{refused:?}");
+            }
+            assert_eq!(comma.share(&format!("1{space}5%")), None, "{space:?}");
+        }
+    }
+
+    #[test]
+    fn deep_or_long_input_is_refused_without_overflowing() {
+        let reader = Reader::new();
+        for text in ["(".repeat(100_000), "9".repeat(400)] {
+            assert_eq!(reader.read(&text, None), Err(NotAValue));
+        }
+        // A run of signs is read without recursing: an even count of minus signs leaves the number positive.
+        assert_eq!(reader.read(&format!("{}1", "-".repeat(100_000)), None), Ok(1.0));
+    }
+
+    #[test]
+    fn absolute_plus_is_opt_in_and_preserves_the_rest_of_the_grammar() {
+        let relative = Reader::new().unit("px", 1.0);
+        let absolute = relative.clone().leading_plus_absolute(true);
+        assert_eq!(relative.read("+4", Some(10.0)), Ok(14.0));
+        assert_eq!(absolute.read("+4", Some(10.0)), Ok(4.0));
+        assert_eq!(absolute.read(" + 4px ", Some(10.0)), Ok(4.0));
+        for (text, expected) in [("10+5", 15.0), ("2*3", 6.0), ("70-3", 67.0), ("100/4", 25.0), ("*2", 20.0), ("/2", 5.0)] {
+            assert_eq!(absolute.read(text, Some(10.0)), Ok(expected), "{text}");
+            assert_eq!(relative.read(text, Some(10.0)), Ok(expected), "{text}");
+        }
+        assert_eq!(absolute.leading_plus_absolute(false).read("+4", Some(10.0)), Ok(14.0));
+    }
+
+    #[test]
+    fn times_signs_and_bare_numbers_read_through_the_grammar() {
+        let near = |reader: &Reader, text: &str, want: f64| {
+            let got = reader.read(text, None).unwrap_or(f64::NAN);
+            assert!((got - want).abs() < 1e-9, "{text:?} read {got}, wanted {want}");
+        };
+        let lengths = Reader::new().unit("px", 1.0).unit("in", 72.0);
+        for sign in ["x", "X", "×", "*"] {
+            near(&lengths, &format!("2{sign}3"), 6.0);
+        }
+        near(&lengths, "2inx3", 432.0);
+        near(&lengths, "2px", 2.0);
+        near(&lengths, "2px×2", 4.0);
+
+        let picas = Reader::new().bare(1.0 / 12.0).unit("pt", 1.0 / 12.0).unit("pc", 1.0);
+        near(&picas, "12", 1.0);
+        near(&picas, "1pt+12", 13.0 / 12.0);
+        near(&picas, "1pc+12", 2.0);
+        near(&picas, "12*2", 2.0);
+
+        let split = Reader::new().bare(1.0 / 12.0).split_unit("p", 1.0, 1.0 / 12.0, 0);
+        near(&split, "2p6", 2.5);
+        near(&split, "-2p6", -2.5);
+        near(&split, "2p", 2.0);
+
+        let percent = Reader::new().unit("cm", 1.0).unit("%", 7.0);
+        near(&percent, "3cm*50%", 1.5);
+        near(&percent, "3cm/50%", 6.0);
+        near(&percent, "2%", 14.0);
+        assert_eq!(percent.read("*50%", Some(4.0)), Ok(2.0), "a relative share");
+
+        let per_inch = Reader::new().unit_tagged("/in", 1.0, 0);
+        assert!(is_unit_spelling("/in") && !is_unit_spelling("/") && !is_unit_spelling("in/") && !is_unit_spelling("//in"));
+        for text in ["40/in", "40 /in", "40/IN", "80/2", "80/2/in"] {
+            near(&per_inch, text, 40.0);
+        }
+        assert_eq!(per_inch.read_tagged("40/in", None), Ok((40.0, Some(0))), "the spelling names its unit");
+        assert_eq!(per_inch.read("*2", Some(20.0)), Ok(40.0), "a relative product");
+        assert_eq!(per_inch.read("/2", Some(80.0)), Ok(40.0), "a leading / still divides the start value");
+        for bad in ["", "/in", "40/inch", "40/"] {
+            assert_eq!(per_inch.read(bad, Some(1.0)), Err(NotAValue), "{bad:?} is not a value");
+        }
+        near(&lengths, "144/2in", 1.0);
+        assert_eq!(lengths.read("144/in", None), Err(NotAValue), "without a /in spelling, /in is a division with no number");
+
+        let german = Reader::new().decimal(',').group('.');
+        near(&german, "1.234,5", 1234.5);
+        near(&german, "1.234.567", 1_234_567.0);
+        for bad in ["1.2", "1.2345", "×3", "x3"] {
+            assert_eq!(german.read(bad, None), Err(NotAValue), "{bad:?} is not a value");
+        }
+    }
+
+    /// Gujarati, Bengali, Tamil and Thai digits read as ASCII digits do, in numbers, units and expressions; one number
+    /// mixing two digit sets is refused, while each number of an expression may use its own.
+    #[test]
+    fn every_scripts_digits_read_and_one_number_keeps_to_one_set() {
+        let reader = Reader::new().unit("mm", 2.0).split_unit("p", 12.0, 1.0, 0);
+        for (ascii, native) in [("12.5 mm", "૧૨.૫ mm"), ("12.5 mm", "১২.৫ mm"), ("45*2", "௪௫*௨"), ("(1+2)*3", "(๑+๒)*๓"), ("2p6", "૨p૬")]
+        {
+            assert!(reader.read(ascii, None).is_ok(), "{ascii:?}");
+            assert_eq!(reader.read(native, None), reader.read(ascii, None), "{native:?} vs {ascii:?}");
+        }
+        for mixed in ["1૨", "૧२", "१.5", "૧૨.५ mm", "٣4"] {
+            assert_eq!(reader.read(mixed, None), Err(NotAValue), "{mixed:?}");
+        }
+        assert_eq!(reader.read("૧૨+3", None), reader.read("12+3", None));
+    }
+}

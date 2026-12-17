@@ -195,6 +195,7 @@ pub(crate) mod pid {
     pub const QUANTIZATION_BITS: u16 = 0x3D01;
     pub const LOCKED: u16 = 0x3D02;
     pub const AUDIO_SAMPLING_RATE: u16 = 0x3D03;
+    pub const SOUND_COMPRESSION: u16 = 0x3D06;
     pub const CHANNELS: u16 = 0x3D07;
     pub const AVERAGE_BPS: u16 = 0x3D09;
     pub const BLOCK_ALIGN: u16 = 0x3D0A;
@@ -229,7 +230,8 @@ pub(crate) mod def {
     pub const SMPTE_VIDEO_WIPE: Auid = guid(0x0C3BEA43, 0xFC05, 0x11D2, AV);
     pub const MONO_AUDIO_DISSOLVE: Auid = guid(0x0C3BEA44, 0xFC05, 0x11D2, AV);
     const AG: [u8; 8] = [0x8A, 0x38, 0x00, 0x50, 0x04, 0x0E, 0xF7, 0xD2];
-    pub const MONO_AUDIO_GAIN: Auid = guid(0x9D2EA893, 0x0968, 0x11D3, AG);
+    pub const MONO_AUDIO_PAN: Auid = guid(0x9D2EA893, 0x0968, 0x11D3, AG);
+    pub const MONO_AUDIO_GAIN: Auid = guid(0x9D2EA894, 0x0968, 0x11D3, AG);
     const PD: [u8; 8] = [0x8A, 0x4C, 0x00, 0x50, 0x04, 0x0E, 0xF7, 0xD2];
     pub const PARAM_LEVEL: Auid = guid(0xE4962320, 0x2267, 0x11D3, PD);
     pub const PARAM_AMPLITUDE: Auid = guid(0xE4962321, 0x2267, 0x11D3, PD);
@@ -238,6 +240,8 @@ pub(crate) mod def {
     pub const INTERP_CONSTANT: Auid = guid(0x5B6C85A5, 0x0EDE, 0x11D3, IP);
     const CD: [u8; 8] = [0x80, 0x9B, 0x00, 0x60, 0x08, 0x14, 0x3E, 0x6F];
     pub const CONTAINER_AAF: Auid = guid(0x4313B571, 0xD8BA, 0x11D2, CD);
+    /// AAF ContainerDef MXF (also found in Media Composer PCM FileDescriptors).
+    pub const CONTAINER_MXF: Auid = super::guid(0x4b464141, 0x000d, 0x4d4f, [6, 14, 43, 52, 1, 1, 1, 255]);
     pub const CONTAINER_EXTERNAL: Auid = guid(0x4313B572, 0xD8BA, 0x11D2, CD);
     /// Type ids of indirect values (SMPTE RP 210 type labels).
     pub const TYPE_RATIONAL: Auid = super::ul([0x06, 0x0E, 0x2B, 0x34, 0x01, 0x04, 0x01, 0x01, 0x03, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]);

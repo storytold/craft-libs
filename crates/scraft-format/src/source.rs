@@ -1,7 +1,7 @@
 //! Audio sources (files in the session's Audio Files folder) and their decoded data, and the
 //! movies video clips reference.
 
-use crate::SourceId;
+use crate::{PoolAudio, SourceId};
 use craft_audio::{AudioBuffer, AudioInfo, CodecId, Container, peaks::Peaks};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -117,24 +117,33 @@ impl SourceAudio {
     }
 }
 
-/// Shared decoded audio, keyed by source id.
+/// Runtime source storage. Clones share resident buffers or verified range readers.
 #[derive(Debug, Clone, Default)]
 pub struct SourcePool {
-    map: BTreeMap<SourceId, Arc<SourceAudio>>,
+    map: BTreeMap<SourceId, PoolAudio>,
 }
 
 impl SourcePool {
-    pub fn insert(&mut self, id: SourceId, audio: Arc<SourceAudio>) {
-        self.map.insert(id, audio);
+    pub fn insert(&mut self, id: SourceId, audio: impl Into<PoolAudio>) {
+        self.map.insert(id, audio.into());
     }
+    /// Obtain the full PCM for an operation that requires all samples. May decode and retain a paged source.
+    /// Playback, waveform and metadata callers should use `media`.
     pub fn get(&self, id: SourceId) -> Option<&Arc<SourceAudio>> {
+        self.media(id)?.full()
+    }
+    /// Inspect the backing or fetch a bounded range without materializing the recording.
+    pub fn media(&self, id: SourceId) -> Option<&PoolAudio> {
         self.map.get(&id)
     }
     pub fn remove(&mut self, id: SourceId) -> Option<Arc<SourceAudio>> {
-        self.map.remove(&id)
+        self.map.remove(&id)?.full().cloned()
+    }
+    pub fn discard(&mut self, id: SourceId) {
+        self.map.remove(&id);
     }
     pub fn contains(&self, id: SourceId) -> bool {
-        self.map.contains_key(&id)
+        self.media(id).is_some_and(|a| a.error().is_none())
     }
     pub fn len(&self) -> usize {
         self.map.len()
@@ -149,7 +158,7 @@ impl SourcePool {
 
 impl PartialEq for SourcePool {
     fn eq(&self, other: &Self) -> bool {
-        self.map.len() == other.map.len() && self.map.iter().zip(other.map.iter()).all(|((a, x), (b, y))| a == b && Arc::ptr_eq(x, y))
+        self.map.len() == other.map.len() && self.map.iter().zip(other.map.iter()).all(|((a, x), (b, y))| a == b && x.same(y))
     }
 }
 

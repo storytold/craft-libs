@@ -3,13 +3,18 @@
 //! Input covers the commands people type in equations: `\frac`, `\sqrt[n]{}`, scripts, big
 //! operators with limits, `\left…\middle…\right`, matrix and `cases`/`aligned` environments,
 //! accents, `\overbrace`/`\underbrace`, `\text`/`\mathrm`/`\mathbf`/`\mathbb`…, function names,
-//! spacing and every named symbol in [`crate::math_symbols`]. Unknown commands stay as text.
+//! spacing, colour (`\color`, `\textcolor`) and every named symbol in [`crate::math_symbols`].
+//! Unknown commands stay as text; [`parse_latex_checked`] reports them and the other input the
+//! tree can't carry.
+
+use std::cell::RefCell;
 
 use crate::math::{
     Arg, ColJc, FracKind, MAX_DEPTH, MNode, MRun, MScr, MSty, ScriptKind, WRAP_DEPTH, any_too_deep, is_nary_char, math_class, merge_runs, too_deep,
 };
 use crate::math_linear::{FUNCTION_NAMES, map_args};
 use crate::math_symbols::{name_of, symbol};
+use crate::rgb::Rgb;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Tok {
@@ -26,8 +31,13 @@ enum Tok {
 /// Commands whose `{…}` argument is text, where spaces are part of the content.
 const TEXT_COMMANDS: &[&str] = &["text", "textrm", "mbox", "hbox", "textnormal", "textbf", "textit", "emph", "textsf"];
 
-fn tokenize(s: &str) -> Vec<Tok> {
-    let cs: Vec<char> = s.chars().take(20_000).collect();
+/// The most characters of input the reader tokenizes; the rest is dropped.
+const MAX_INPUT_CHARS: usize = 20_000;
+
+/// The tokens of the first [`MAX_INPUT_CHARS`] characters, and whether input was left out.
+fn tokenize(s: &str) -> (Vec<Tok>, bool) {
+    let cs: Vec<char> = s.chars().take(MAX_INPUT_CHARS).collect();
+    let cut = s.chars().nth(MAX_INPUT_CHARS).is_some();
     let mut out = Vec::new();
     let mut i = 0;
     // A text command was just read: its `{` starts text, where spaces count (#448).
@@ -36,6 +46,22 @@ fn tokenize(s: &str) -> Vec<Tok> {
     let mut text_depth: Option<u32> = None;
     while let Some(&c) = cs.get(i) {
         i += 1;
+        // A percent reached here starts a comment; the backslash branch reads an escaped percent.
+        if c == '%' {
+            while cs.get(i).is_some_and(|c| !matches!(c, '\r' | '\n')) {
+                i += 1;
+            }
+            if cs.get(i) == Some(&'\r') {
+                i += 1;
+            }
+            if cs.get(i) == Some(&'\n') {
+                i += 1;
+            }
+            while matches!(cs.get(i), Some(' ' | '\t')) {
+                i += 1;
+            }
+            continue;
+        }
         if text_depth.is_some() && matches!(c, ' ' | '\t' | '\n' | '\r') {
             // A run of white space is one space, as in LaTeX.
             if out.last() != Some(&Tok::Ch(' ')) {
@@ -92,12 +118,29 @@ fn tokenize(s: &str) -> Vec<Tok> {
             c => out.push(Tok::Ch(c)),
         }
     }
-    out
+    (out, cut)
 }
 
 /// Parse LaTeX math into nodes. Never fails.
 pub fn parse_latex(s: &str) -> Arg {
-    let mut p = Lp { t: tokenize(s), i: 0, depth: 0 };
+    parse(s).0
+}
+
+/// Parse LaTeX math into nodes, or name the first input the tree can't carry: an unknown
+/// command or environment, a text size command (`\large`), a script style (`\scriptstyle`),
+/// a link (`\href`), a colour that is unknown or translucent, a colour over a radical sign, or input past the length limit. The name is a
+/// sentence subject ("The link \href"), for the caller's message. [`parse_latex`] reads the same input and keeps going.
+pub fn parse_latex_checked(s: &str) -> Result<Arg, String> {
+    match parse(s) {
+        (nodes, None) => Ok(nodes),
+        (_, Some(lost)) => Err(lost),
+    }
+}
+
+/// The nodes, and the first input they don't carry.
+fn parse(s: &str) -> (Arg, Option<String>) {
+    let (t, cut) = tokenize(s);
+    let mut p = Lp { t, i: 0, depth: 0, lost: RefCell::new(None), pending_color: None };
     let mut out = Vec::new();
     while p.i < p.t.len() {
         out.extend(p.seq(false));
@@ -110,11 +153,15 @@ pub fn parse_latex(s: &str) -> Arg {
         }
         p.i += 1;
     }
+    if cut {
+        // Past everything read, so an earlier loss is still the first.
+        p.lose(format!("The input past {MAX_INPUT_CHARS} characters"));
+    }
     let out = merge_runs(out);
     if out.iter().any(|n| matches!(n, MNode::Run(r) if !r.nor && r.text.contains('#'))) {
-        return vec![MNode::EqArr { rows: vec![out] }];
+        return (vec![MNode::EqArr { rows: vec![out] }], p.lost.into_inner());
     }
-    out
+    (out, p.lost.into_inner())
 }
 
 fn run(t: &str) -> MNode {
@@ -125,9 +172,18 @@ struct Lp {
     t: Vec<Tok>,
     i: usize,
     depth: usize,
+    /// The first input the nodes don't carry ([`parse_latex_checked`]).
+    lost: RefCell<Option<String>>,
+    /// A `\color` an argument-taking command read ahead; the enclosing `seq` colours the rest of
+    /// its group with it.
+    pending_color: Option<Rgb>,
 }
 
 impl Lp {
+    fn lose(&self, what: String) {
+        self.lost.borrow_mut().get_or_insert(what);
+    }
+
     fn peek(&self) -> Option<&Tok> {
         self.t.get(self.i)
     }
@@ -136,19 +192,25 @@ impl Lp {
     fn seq(&mut self, in_group: bool) -> Arg {
         self.depth += 1;
         let mut out: Arg = Vec::new();
+        let mut color = None;
         if self.depth > MAX_DEPTH {
             self.i = self.t.len();
             self.depth -= 1;
             return out;
         }
+        // A colour read ahead before this group started belongs to the group around it.
+        let outer_pending = self.pending_color.take();
         while let Some(tok) = self.peek().cloned() {
+            if let Some(c) = self.pending_color.take() {
+                color = Some(c);
+            }
             match tok {
                 Tok::Close if in_group => break,
                 Tok::Close | Tok::Amp | Tok::Row => break,
                 Tok::Cmd(ref c) if matches!(c.as_str(), "right" | "middle" | "end") => break,
                 Tok::Sup | Tok::Sub => {
                     self.i += 1;
-                    let s = self.arg();
+                    let s = paint_if_set(self.arg(), color, &self.lost);
                     if out.last().is_some_and(too_deep) {
                         // Too deep to wrap (`x^1^1^1…`): the operator is dropped, the script kept.
                         out.extend(s);
@@ -156,6 +218,11 @@ impl Lp {
                         let base = out.pop();
                         out.push(script(base, tok == Tok::Sup, s));
                     }
+                }
+                // `\color` colours the rest of its group, inside runs coloured already keeping theirs.
+                Tok::Cmd(ref c) if c == "color" => {
+                    self.i += 1;
+                    color = self.color_arg().or(color);
                 }
                 Tok::Cmd(ref c) if c == "limits" || c == "nolimits" || c == "displaystyle" || c == "textstyle" => {
                     self.i += 1;
@@ -171,18 +238,47 @@ impl Lp {
                     }
                 }
                 _ => {
-                    let a = self.atom();
-                    out.extend(a);
+                    out.extend(paint_if_set(self.atom(), color, &self.lost));
                 }
             }
         }
         self.depth -= 1;
+        self.pending_color = outer_pending;
         // Big operators take the following term as their operand.
         nary_operands(out, self.depth)
     }
 
+    /// Read the `\color` declarations next, for a command that looks for a script or an operand
+    /// after them. The last colour that is known colours what the command reads after it, and
+    /// the enclosing `seq` keeps it for the rest of its group.
+    fn color_decls(&mut self) -> Option<Rgb> {
+        let mut found = None;
+        while matches!(self.peek(), Some(Tok::Cmd(c)) if c == "color") {
+            self.i += 1;
+            found = self.color_arg().or(found);
+        }
+        if found.is_some() {
+            self.pending_color = found;
+        }
+        found
+    }
+
+    /// The end of the sequence being read: no more input, or the `}`, `&`, `\\`, `\right`,
+    /// `\middle` or `\end` that closes it. A command without its argument leaves it for the
+    /// sequence.
+    fn at_seq_end(&self) -> bool {
+        match self.peek() {
+            None | Some(Tok::Close | Tok::Amp | Tok::Row) => true,
+            Some(Tok::Cmd(c)) => matches!(c.as_str(), "right" | "middle" | "end"),
+            Some(_) => false,
+        }
+    }
+
     /// A command argument: a `{group}` or one token.
     fn arg(&mut self) -> Arg {
+        if self.at_seq_end() {
+            return Vec::new();
+        }
         match self.peek() {
             Some(Tok::Open) => {
                 self.i += 1;
@@ -215,12 +311,42 @@ impl Lp {
             }
             toks.push(t);
         }
-        let mut p = Lp { t: toks, i: 0, depth: self.depth };
-        Some(p.seq(false))
+        let mut p = Lp { t: toks, i: 0, depth: self.depth, lost: RefCell::new(None), pending_color: None };
+        let a = p.seq(false);
+        if let Some(lost) = p.lost.into_inner() {
+            self.lose(lost);
+        }
+        Some(a)
     }
 
-    /// The text of a `{…}` argument, verbatim.
-    fn raw_arg(&mut self) -> String {
+    /// The colour of `\color` or `\textcolor`: `[model]{spec}`. `None`, and the colour lost,
+    /// when it is unknown or translucent.
+    fn color_arg(&mut self) -> Option<Rgb> {
+        let mut model = None;
+        if self.peek() == Some(&Tok::Ch('[')) {
+            self.i += 1;
+            let mut m = String::new();
+            while let Some(Tok::Ch(c)) = self.peek().cloned() {
+                self.i += 1;
+                if c == ']' {
+                    break;
+                }
+                m.push(c);
+            }
+            model = Some(m);
+        }
+        let spec = self.raw_arg(false);
+        match latex_color(model.as_deref(), spec.trim()) {
+            Ok(c) => Some(c),
+            Err(lost) => {
+                self.lose(lost);
+                None
+            }
+        }
+    }
+
+    /// The text of a `{…}` argument. For displayed text, report commands not converted to symbols.
+    fn raw_arg(&mut self, report_lost: bool) -> String {
         let mut s = String::new();
         if self.peek() != Some(&Tok::Open) {
             if let Some(Tok::Ch(c)) = self.peek().cloned() {
@@ -248,17 +374,23 @@ impl Lp {
                     s.push('}');
                 }
                 Tok::Ch(c) => s.push(c),
+                Tok::Cmd(c) if report_lost && c == "nobreakspace" => s.push('\u{A0}'),
                 Tok::Cmd(c) => {
                     if c.chars().all(|c| c.is_ascii_alphabetic()) {
                         match symbol(&c) {
                             Some(sym) => s.push(sym),
-                            None => s.push_str(&c),
+                            None => {
+                                if report_lost {
+                                    self.lose(unknown_command(&c));
+                                }
+                                s.push_str(&c);
+                            }
                         }
                     } else {
+                        if report_lost && !matches!(c.as_str(), "{" | "}" | "%" | "$" | "#" | "&" | "_" | "~" | " ") {
+                            self.lose(unknown_command(&c));
+                        }
                         s.push_str(&c);
-                    }
-                    if c == " " {
-                        s.push(' ');
                     }
                 }
                 Tok::Sup => s.push('^'),
@@ -281,7 +413,13 @@ impl Lp {
                 "{" => Some('{'),
                 "}" => Some('}'),
                 "|" => Some('‖'),
-                other => symbol(other),
+                other => {
+                    let d = symbol(other);
+                    if d.is_none() {
+                        self.lose(unknown_command(other));
+                    }
+                    d
+                }
             },
             _ => None,
         }
@@ -379,23 +517,23 @@ impl Lp {
                 self.delim().map(|d| vec![run(&d.to_string())]).unwrap_or_default()
             }
             "begin" => {
-                let env = self.raw_arg();
+                let env = self.raw_arg(false);
                 self.environment(env.trim())
             }
             "text" | "textrm" | "mbox" | "hbox" | "textnormal" => {
-                let t = self.raw_arg();
+                let t = self.raw_arg(true);
                 one(MNode::Run(MRun { text: t, nor: true, sty: Some(MSty::Plain), ..Default::default() }))
             }
             "textbf" => {
-                let t = self.raw_arg();
+                let t = self.raw_arg(true);
                 one(MNode::Run(MRun { text: t, nor: true, sty: Some(MSty::Bold), ..Default::default() }))
             }
             "textit" | "emph" => {
-                let t = self.raw_arg();
+                let t = self.raw_arg(true);
                 one(MNode::Run(MRun { text: t, nor: true, sty: Some(MSty::Italic), ..Default::default() }))
             }
             "textsf" => {
-                let t = self.raw_arg();
+                let t = self.raw_arg(true);
                 one(MNode::Run(MRun { text: t, nor: true, sty: Some(MSty::Plain), scr: MScr::SansSerif, ..Default::default() }))
             }
             // MathLive's absolute value, upright constants and differential.
@@ -411,14 +549,15 @@ impl Lp {
                 if starred {
                     self.i += 1;
                 }
-                let t = self.raw_arg();
+                let t = self.raw_arg(true);
                 let name = vec![MNode::Run(MRun::plain(t))];
+                let color = self.color_decls();
                 if starred && self.peek() == Some(&Tok::Sub) {
                     self.i += 1;
-                    let lim = self.arg();
+                    let lim = paint_if_set(self.arg(), color, &self.lost);
                     vec![MNode::Lim { upper: false, e: name, lim }]
                 } else {
-                    self.apply(name)
+                    self.apply(name, color)
                 }
             }
             "tag" => {
@@ -426,7 +565,7 @@ impl Lp {
                 if starred {
                     self.i += 1;
                 }
-                let t = self.raw_arg();
+                let t = self.raw_arg(true);
                 let num_str = if starred { format!("#{t}") } else { format!("# ({t})") };
                 let mut r = MRun::new(num_str);
                 r.lit = false;
@@ -436,11 +575,19 @@ impl Lp {
                 let a = self.arg();
                 styled(a, Some(MSty::Plain), MScr::Roman, false)
             }
-            "mathbf" | "bf" => {
+            // `\pmb`, "poor man's bold", is bold.
+            "mathbf" | "bf" | "pmb" => {
                 let a = self.arg();
                 styled(a, Some(MSty::Bold), MScr::Roman, false)
             }
             "mathnormal" => self.arg(),
+            // The tree infers math classes from the contents of these wrappers.
+            "mathord" | "mathop" | "mathbin" | "mathrel" | "mathopen" | "mathclose" | "mathpunct" | "mathinner" => {
+                let a = self.arg();
+                // `\color` between the wrapper and its script doesn't split the wrapper.
+                self.color_decls();
+                if a.len() > 1 && matches!(self.peek(), Some(Tok::Sup | Tok::Sub)) { one(group(a)) } else { a }
+            }
             "mathit" => {
                 let a = self.arg();
                 styled(a, Some(MSty::Italic), MScr::Roman, false)
@@ -469,6 +616,11 @@ impl Lp {
                 let a = self.arg();
                 styled(a, None, MScr::Monospace, false)
             }
+            "textcolor" => {
+                let color = self.color_arg();
+                let a = self.arg();
+                paint_if_set(a, color, &self.lost)
+            }
             "overline" => one(MNode::Bar { top: true, e: self.arg() }),
             "underline" => one(MNode::Bar { top: false, e: self.arg() }),
             "boxed" | "fbox" => one(MNode::BorderBox { hide: [false; 4], strike: [false; 4], e: self.arg() }),
@@ -486,9 +638,10 @@ impl Lp {
                 let e = self.arg();
                 let g = MNode::GroupChr { chr, top, e };
                 let want = if top { Tok::Sup } else { Tok::Sub };
+                let color = self.color_decls();
                 if self.peek() == Some(&want) {
                     self.i += 1;
-                    let lim = self.arg();
+                    let lim = paint_if_set(self.arg(), color, &self.lost);
                     one(MNode::Lim { upper: top, e: vec![g], lim })
                 } else {
                     one(g)
@@ -537,6 +690,7 @@ impl Lp {
             ";" | "thickspace" => vec![run("\u{2005}")],
             "!" | "negthinspace" => Vec::new(),
             " " => vec![run(" ")],
+            "nobreakspace" => vec![run("\u{A0}")],
             "qquad" => vec![run("\u{2003}\u{2003}")],
             "{" | "}" | "%" | "$" | "#" | "&" | "_" => {
                 // Escaped characters (a literal `#` must not number the equation).
@@ -548,19 +702,20 @@ impl Lp {
             name if FUNCTION_NAMES.contains(&name) => {
                 let plain = vec![MNode::Run(MRun::plain(name))];
                 let limits = matches!(name, "lim" | "liminf" | "limsup" | "max" | "min" | "sup" | "inf" | "det" | "gcd" | "Pr");
+                let color = self.color_decls();
                 let named = if limits && self.peek() == Some(&Tok::Sub) {
                     self.i += 1;
-                    let lim = self.arg();
+                    let lim = paint_if_set(self.arg(), color, &self.lost);
                     vec![MNode::Lim { upper: false, e: plain, lim }]
                 } else if matches!(self.peek(), Some(Tok::Sup) | Some(Tok::Sub)) {
                     let sup = self.peek() == Some(&Tok::Sup);
                     self.i += 1;
-                    let s = self.arg();
+                    let s = paint_if_set(self.arg(), color, &self.lost);
                     vec![script(Some(MNode::Run(MRun::plain(name))), sup, s)]
                 } else {
                     plain
                 };
-                self.apply(named)
+                self.apply(named, color)
             }
             name => match symbol(name) {
                 Some(ch) if is_nary_char(ch) => vec![MNode::Nary {
@@ -574,17 +729,30 @@ impl Lp {
                     e: Vec::new(),
                 }],
                 Some(ch) => vec![run(&ch.to_string())],
-                None => vec![run(&format!("\\{name}"))],
+                None => {
+                    self.lose(unknown_command(name));
+                    vec![run(&format!("\\{name}"))]
+                }
             },
         }
     }
 
     /// A function name applied to the next atom (with its scripts).
-    fn apply(&mut self, name: Arg) -> Arg {
-        let mut e = self.atom();
-        while let Some(t @ (Tok::Sup | Tok::Sub)) = self.peek().cloned() {
+    /// `color` is the `\color` read after the name: it colours the scripts and the operand.
+    fn apply(&mut self, name: Arg, mut color: Option<Rgb>) -> Arg {
+        color = self.color_decls().or(color);
+        // `\textcolor{red}{\sin}x`: the `}` ends the group, it is not the operand.
+        if self.at_seq_end() {
+            return name;
+        }
+        let mut e = paint_if_set(self.atom(), color, &self.lost);
+        loop {
+            // The operand may have read a declaration itself (`\sin\mathord{ab}\color{red}^2`).
+            self.color_decls();
+            color = self.pending_color.or(color);
+            let Some(t @ (Tok::Sup | Tok::Sub)) = self.peek().cloned() else { break };
             self.i += 1;
-            let s = self.arg();
+            let s = paint_if_set(self.arg(), color, &self.lost);
             if any_too_deep(&e) {
                 e.extend(s);
                 continue;
@@ -600,10 +768,39 @@ impl Lp {
 
     fn environment(&mut self, env: &str) -> Arg {
         let base = env.trim_end_matches('*');
+        // Keep the permissive equation-array fallback, but do not claim it represents an unknown environment.
+        if !matches!(
+            base,
+            "matrix"
+                | "pmatrix"
+                | "bmatrix"
+                | "Bmatrix"
+                | "vmatrix"
+                | "Vmatrix"
+                | "smallmatrix"
+                | "array"
+                | "tabular"
+                | "cases"
+                | "dcases"
+                | "rcases"
+                | "aligned"
+                | "align"
+                | "gathered"
+                | "gather"
+                | "equation"
+                | "split"
+                | "multline"
+                | "flalign"
+                | "eqnarray"
+                | "displaymath"
+                | "math"
+        ) {
+            self.lose(format!("The environment {env}"));
+        }
         let mut col_jc = Vec::new();
         if base == "array" || base == "tabular" {
             let _ = self.opt();
-            let spec = self.raw_arg();
+            let spec = self.raw_arg(false);
             for ch in spec.chars() {
                 match ch {
                     'l' | 'L' => col_jc.push(ColJc::Left),
@@ -630,7 +827,7 @@ impl Lp {
                 }
                 Some(Tok::Cmd(k)) if k == "end" => {
                     self.i += 1;
-                    let _ = self.raw_arg();
+                    let _ = self.raw_arg(false);
                     break;
                 }
                 Some(Tok::Close) => self.i += 1,
@@ -754,6 +951,96 @@ fn nary_operands(a: Arg, depth: usize) -> Arg {
         }
     }
     out
+}
+
+/// What an unknown command loses, for [`parse_latex_checked`]: sizes, script styles and links
+/// have no place in the tree, the rest is unknown.
+fn unknown_command(name: &str) -> String {
+    let kind = match name {
+        "tiny" | "scriptsize" | "footnotesize" | "small" | "normalsize" | "large" | "Large" | "LARGE" | "huge" | "Huge" => "text size command",
+        "scriptstyle" | "scriptscriptstyle" => "script style command",
+        "href" | "url" => "link",
+        _ => "command",
+    };
+    format!("The {kind} \\{name}")
+}
+
+/// Colour every run inside that has no colour of its own, so an inner colour wins. The tree
+/// keeps a colour on runs only, so the sign of a radical inside stays uncoloured; that is a
+/// loss for [`parse_latex_checked`], recorded in `lost` unless an earlier one is there.
+fn paint_if_set(a: Arg, color: Option<Rgb>, lost: &RefCell<Option<String>>) -> Arg {
+    match color {
+        Some(color) => paint(a, color, lost),
+        None => a,
+    }
+}
+
+fn paint(a: Arg, color: Rgb, lost: &RefCell<Option<String>>) -> Arg {
+    a.into_iter()
+        .map(|n| match n {
+            MNode::Run(mut r) => {
+                r.color.get_or_insert(color);
+                MNode::Run(r)
+            }
+            other => {
+                if matches!(other, MNode::Rad { .. }) {
+                    lost.borrow_mut().get_or_insert_with(|| "The colour of a radical sign".into());
+                }
+                map_args(other, &|a| paint(a, color, lost))
+            }
+        })
+        .collect()
+}
+
+/// The base colours of the xcolor package (its manual, "Predefined colors"), by name.
+const COLOR_NAMES: &[(&str, Rgb)] = &[
+    ("black", Rgb(0, 0, 0)),
+    ("blue", Rgb(0, 0, 255)),
+    ("brown", Rgb(191, 128, 64)),
+    ("cyan", Rgb(0, 255, 255)),
+    ("darkgray", Rgb(64, 64, 64)),
+    ("gray", Rgb(128, 128, 128)),
+    ("green", Rgb(0, 255, 0)),
+    ("lightgray", Rgb(191, 191, 191)),
+    ("lime", Rgb(191, 255, 0)),
+    ("magenta", Rgb(255, 0, 255)),
+    ("olive", Rgb(128, 128, 0)),
+    ("orange", Rgb(255, 128, 0)),
+    ("pink", Rgb(255, 191, 191)),
+    ("purple", Rgb(191, 0, 64)),
+    ("red", Rgb(255, 0, 0)),
+    ("teal", Rgb(0, 128, 128)),
+    ("violet", Rgb(128, 0, 128)),
+    ("white", Rgb(255, 255, 255)),
+    ("yellow", Rgb(255, 255, 0)),
+];
+
+/// A colour spec: a base colour name, `#rgb` or `#rrggbb` (as KaTeX and MathLive take it), or
+/// `RRGGBB` in the `HTML` model. A run is opaque, so `transparent` and hex with alpha are lost,
+/// as are other names and models.
+fn latex_color(model: Option<&str>, spec: &str) -> Result<Rgb, String> {
+    let hex = match model {
+        Some("HTML") => Some(spec),
+        Some(_) => None,
+        None => spec.strip_prefix('#'),
+    };
+    if let Some(hex) = hex.filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit())) {
+        match hex.len() {
+            3 if model.is_none() => {
+                return Rgb::parse(&hex.chars().flat_map(|c| [c, c]).collect::<String>()).ok_or_else(|| format!("The colour {spec}"));
+            }
+            6 => return Rgb::parse(hex).ok_or_else(|| format!("The colour {spec}")),
+            4 | 8 if model.is_none() => return Err(format!("The translucent colour {spec}")),
+            _ => {}
+        }
+    }
+    if model.is_none() && spec == "transparent" {
+        return Err(format!("The translucent colour {spec}"));
+    }
+    match COLOR_NAMES.iter().find(|(name, _)| *name == spec) {
+        Some((_, c)) if model.is_none() => Ok(*c),
+        _ => Err(format!("The colour {spec}")),
+    }
 }
 
 /// Set a style on every run inside.
@@ -1298,6 +1585,317 @@ mod tests {
         }
         // The writer keeps its own names.
         assert_eq!(to_latex(&parse_latex(r"\infinity")), to_latex(&parse_latex(r"\infty")));
+    }
+
+    /// `\color` colours the rest of its group and `\textcolor` its argument, through structures;
+    /// an inner colour wins and black is a colour like another. `\pmb` is bold.
+    #[test]
+    fn colours_scope_and_pmb_is_bold() {
+        let colours = |src: &str| {
+            let mut out = Vec::new();
+            crate::math_tree::each_run_mut(&mut parse_latex(src), &mut |r| out.push((r.text.clone(), r.color)));
+            out
+        };
+        let (red, blue) = (Some(Rgb(255, 0, 0)), Some(Rgb(0, 0, 255)));
+        let nested = colours(r"\color{red}a{\color{blue}b}c");
+        assert_eq!(nested, [("a".into(), red), ("b".into(), blue), ("c".into(), red)]);
+        let scoped = colours(r"x\textcolor{#00f}{y}z{\color{black}w}v");
+        assert_eq!(scoped, [("x".into(), None), ("y".into(), blue), ("z".into(), None), ("w".into(), Some(Rgb::BLACK)), ("v".into(), None)]);
+        let structures = colours(r"\color[HTML]{FF0000}\frac{a}{b}^2");
+        assert!(structures.len() == 3 && structures.iter().all(|(_, c)| *c == red), "{structures:?}");
+
+        assert!(matches!(parse_latex(r"\pmb{x}").as_slice(), [MNode::Run(r)] if r.sty == Some(MSty::Bold)));
+    }
+
+    #[test]
+    fn color_declarations_keep_the_preceding_script_base() {
+        let red = Some(Rgb(255, 0, 0));
+        let blue = Some(Rgb(0, 0, 255));
+        let styled = |text, color| MNode::Run(MRun { color, ..MRun::new(text) });
+        let expected = MNode::Script { kind: ScriptKind::Sup, base: vec![run("x")], sub: Vec::new(), sup: vec![styled("2", red)] };
+        assert_eq!(parse_latex(r"x\color{red}^2"), vec![expected]);
+        let expected = MNode::Script { kind: ScriptKind::SubSup, base: vec![run("x")], sub: vec![styled("a", red)], sup: vec![styled("2", blue)] };
+        assert_eq!(parse_latex(r"x\color{red}_a\color{blue}^2"), vec![expected]);
+    }
+
+    /// A colour declaration between a multi-atom class wrapper and its script keeps the wrapper
+    /// as the script base, and colours only the script.
+    #[test]
+    fn color_declarations_keep_the_class_wrapper_as_script_base() {
+        let red = Some(Rgb(255, 0, 0));
+        let blue = Some(Rgb(0, 0, 255));
+        let styled = |text, color| MNode::Run(MRun { color, ..MRun::new(text) });
+        let base = || vec![group(vec![run("ab")])];
+        for class in ["mathord", "mathop", "mathbin", "mathrel", "mathopen", "mathclose", "mathpunct", "mathinner"] {
+            let sup = MNode::Script { kind: ScriptKind::Sup, base: base(), sub: Vec::new(), sup: vec![styled("2", red)] };
+            assert_eq!(parse_latex_checked(&format!(r"\{class}{{ab}}\color{{red}}^2")), Ok(vec![sup]), "{class}");
+        }
+        let sub = MNode::Script { kind: ScriptKind::Sub, base: base(), sub: vec![styled("1", red)], sup: Vec::new() };
+        assert_eq!(parse_latex(r"\mathord{ab}\color[HTML]{FF0000}_1"), vec![sub]);
+        let both = MNode::Script { kind: ScriptKind::SubSup, base: base(), sub: vec![styled("1", red)], sup: vec![styled("2", blue)] };
+        assert_eq!(parse_latex(r"\mathord{ab}\color{red}_1\color{blue}^2"), vec![both.clone()]);
+        assert_eq!(parse_latex(r"\mathord{ab}\color{red}\color{red}_1\color{blue}^2"), vec![both]);
+        // A colour the wrapper already has stays; the new one goes to the script only.
+        let kept = MNode::Script { kind: ScriptKind::Sup, base: vec![group(vec![styled("ab", blue)])], sub: Vec::new(), sup: vec![styled("2", red)] };
+        assert_eq!(parse_latex(r"\color{blue}\mathord{ab}\color{red}^2"), vec![kept]);
+        // Without a script after the declaration there is nothing to attach to the wrapper.
+        assert!(!parse_latex(r"\mathord{ab}\color{red}c").iter().any(|n| matches!(n, MNode::Script { .. } | MNode::Delim { .. })));
+    }
+
+    /// The text and colour of every run, in tree order.
+    fn run_colours(src: &str) -> Vec<(String, Option<Rgb>)> {
+        let mut out = Vec::new();
+        crate::math_tree::each_run_mut(&mut parse_latex(src), &mut |r| out.push((r.text.clone(), r.color)));
+        out
+    }
+
+    /// A colour declaration between a limit-taking wrapper and its limit keeps the limit form.
+    #[test]
+    fn color_declarations_keep_limits_on_over_and_under_wrappers() {
+        let red = Some(Rgb(255, 0, 0));
+        for (cmd, script, upper) in [
+            ("overbrace", '^', true),
+            ("overparen", '^', true),
+            ("overbracket", '^', true),
+            ("underbrace", '_', false),
+            ("underparen", '_', false),
+            ("underbracket", '_', false),
+        ] {
+            let tree = parse_latex(&format!(r"\{cmd}{{x}}\color{{red}}{script}2 y"));
+            let [MNode::Lim { upper: got, e, lim }, tail] = tree.as_slice() else { panic!("{cmd}: {tree:?}") };
+            assert_eq!(*got, upper, "{cmd}");
+            assert!(matches!(e.as_slice(), [MNode::GroupChr { .. }]), "{cmd}: {e:?}");
+            assert!(matches!(lim.as_slice(), [MNode::Run(r)] if r.text == "2" && r.color == red), "{cmd}: {lim:?}");
+            // The base keeps its colour, the declaration goes on for what follows.
+            assert_eq!(
+                run_colours(&format!(r"\{cmd}{{x}}\color{{red}}{script}2 y")),
+                [("x".into(), None), ("2".into(), red), ("y".into(), red)],
+                "{cmd}"
+            );
+            assert!(matches!(tail, MNode::Run(r) if r.text == "y" && r.color == red), "{cmd}: {tail:?}");
+        }
+        // The other script of a wrapper that takes the opposite one is still a plain script.
+        assert!(matches!(parse_latex(r"\overbrace{x}\color{red}_2").as_slice(), [MNode::Script { kind: ScriptKind::Sub, .. }]));
+    }
+
+    /// A colour declaration after a function name colours its script and operand, not the name.
+    #[test]
+    fn color_declarations_after_function_names() {
+        let red = Some(Rgb(255, 0, 0));
+        let name = || vec![MNode::Run(MRun::plain("sin"))];
+        let tree = parse_latex(r"\sin\color{red}^2 x+y");
+        let [MNode::Func { name: n, e }, rest] = tree.as_slice() else { panic!("{tree:?}") };
+        assert!(
+            matches!(n.as_slice(), [MNode::Script { kind: ScriptKind::Sup, base, sup, .. }]
+            if *base == name() && matches!(sup.as_slice(), [MNode::Run(r)] if r.text == "2" && r.color == red)),
+            "{n:?}"
+        );
+        assert!(matches!(e.as_slice(), [MNode::Run(r)] if r.text == "x" && r.color == red), "{e:?}");
+        assert!(matches!(rest, MNode::Run(r) if r.text == "+y" && r.color == red), "{rest:?}");
+        // The same without a script, with a limit and after `\operatorname`.
+        assert_eq!(run_colours(r"\sin\color{red}x"), [("sin".into(), None), ("x".into(), red)]);
+        assert_eq!(run_colours(r"\sin^2\color{red}x"), [("sin".into(), None), ("2".into(), None), ("x".into(), red)]);
+        assert_eq!(run_colours(r"\lim\color{red}_n x"), [("lim".into(), None), ("n".into(), red), ("x".into(), red)]);
+        assert!(
+            matches!(parse_latex(r"\lim\color{red}_n x").as_slice(), [MNode::Func { name, .. }] if matches!(name.as_slice(), [MNode::Lim { .. }]))
+        );
+        assert_eq!(run_colours(r"\operatorname*{foo}\color{red}_n x"), [("foo".into(), None), ("n".into(), red), ("x".into(), red)]);
+        assert!(matches!(parse_latex(r"\operatorname*{foo}\color{red}_n x").as_slice(), [MNode::Lim { upper: false, .. }, _]));
+        assert_eq!(run_colours(r"\operatorname{foo}\color{red}x"), [("foo".into(), None), ("x".into(), red)]);
+        assert!(parse_latex_checked(r"\sin\color{red}^2 x").is_ok());
+        // A script after the operand and a colour declaration goes on the operand, as in `\sin x^2`.
+        assert!(
+            matches!(parse_latex(r"\sin x\color{red}^2").as_slice(), [MNode::Func { e, .. }] if matches!(e.as_slice(), [MNode::Script { kind: ScriptKind::Sup, .. }]))
+        );
+        // The declaration ends with its group.
+        assert_eq!(run_colours(r"{\sin\color{red}x}y"), [("sin".into(), None), ("x".into(), red), ("y".into(), None)]);
+    }
+
+    /// A function name or a command without its argument leaves the `}` that ends the group, so a
+    /// colour stays inside its group.
+    #[test]
+    fn missing_operands_leave_the_group_end_alone() {
+        let red = Some(Rgb(255, 0, 0));
+        assert_eq!(run_colours(r"\textcolor{red}{\sin}x"), [("sin".into(), red), ("x".into(), None)]);
+        assert_eq!(run_colours(r"{\color{red}\lim}x"), [("lim".into(), red), ("x".into(), None)]);
+        assert_eq!(run_colours(r"\textcolor{red}{\sqrt}x"), [("x".into(), None)]);
+        assert_eq!(run_colours(r"\textcolor{red}{\hat}x"), [("x".into(), None)]);
+        // The same before `\right`, `&` and `\end`, where the operand is not the delimiter.
+        let tree = parse_latex_checked(r"\left(\sin\right)x").unwrap();
+        let [MNode::Delim { elems, .. }, MNode::Run(x)] = tree.as_slice() else { panic!("{tree:?}") };
+        assert!(matches!(elems.as_slice(), [e] if matches!(e.as_slice(), [MNode::Run(r)] if r.text == "sin")), "{elems:?}");
+        assert_eq!(x.text, "x");
+        let tree = parse_latex(r"\begin{matrix}\sin & x\end{matrix}");
+        let [MNode::Matrix { rows, .. }] = tree.as_slice() else { panic!("{tree:?}") };
+        assert!(matches!(rows.as_slice(), [r] if r.len() == 2 && matches!(r[0].as_slice(), [MNode::Run(n)] if n.text == "sin")), "{rows:?}");
+        // An operand that is there is still read.
+        assert_eq!(run_colours(r"\textcolor{red}{\sin x}y"), [("sin".into(), red), ("x".into(), red), ("y".into(), None)]);
+    }
+
+    /// A colour declaration the operand of a function reads (`\mathord{ab}\color{red}`) colours the
+    /// script after it, but not the operand.
+    #[test]
+    fn operand_colour_declarations_reach_the_scripts_of_a_function() {
+        let red = Some(Rgb(255, 0, 0));
+        let tree = parse_latex(r"\sin\mathord{ab}\color{red}^2");
+        let [MNode::Func { e, .. }] = tree.as_slice() else { panic!("{tree:?}") };
+        let [MNode::Script { kind: ScriptKind::Sup, base, sup, .. }] = e.as_slice() else { panic!("{e:?}") };
+        assert_eq!(*base, vec![group(vec![run("ab")])]);
+        assert_eq!(run_colours(r"\sin\mathord{ab}\color{red}^2"), [("sin".into(), None), ("ab".into(), None), ("2".into(), red)]);
+        assert!(matches!(sup.as_slice(), [MNode::Run(r)] if r.text == "2" && r.color == red), "{sup:?}");
+        // The colour goes on to what follows, as after any declaration.
+        assert_eq!(
+            run_colours(r"\sin\mathord{ab}\color{red}^2 y"),
+            [("sin".into(), None), ("ab".into(), None), ("2".into(), red), ("y".into(), red)]
+        );
+    }
+
+    /// Input past the length limit is dropped; the checked reader says so, the plain one goes on.
+    #[test]
+    fn checked_reader_reports_input_past_the_length_limit() {
+        let at_limit = "x".repeat(MAX_INPUT_CHARS);
+        assert_eq!(parse_latex_checked(&at_limit), Ok(parse_latex(&at_limit)));
+        let over = "x".repeat(MAX_INPUT_CHARS + 1);
+        assert_eq!(parse_latex_checked(&over), Err("The input past 20000 characters".into()));
+        assert_eq!(parse_latex(&over), parse_latex(&at_limit));
+        // A different loss before the limit is still the first one named.
+        assert_eq!(parse_latex_checked(&format!(r"\foo {over}")), Err(r"The command \foo".into()));
+    }
+
+    /// A radical sign has no colour in the tree: a colour that covers a radical is reported by the
+    /// checked reader. A colour inside the radical, or none, is carried.
+    #[test]
+    fn checked_reader_reports_a_colour_over_a_radical_sign() {
+        let lost = Err("The colour of a radical sign".to_string());
+        for src in [
+            r"\textcolor{red}{\sqrt{x}}",
+            r"\textcolor{green}{\sqrt{\textcolor{blue}{x}}}",
+            r"\color{red}\sqrt[3]{x}",
+            r"a\color{red}b\sqrt{x}",
+            r"\textcolor{red}{\frac{1}{\sqrt{x}}}",
+            r"\sin\color{red}\sqrt{x}",
+            r"\sqrt{x}^2\color{red}\sqrt{y}",
+        ] {
+            assert_eq!(parse_latex_checked(src), lost, "{src}");
+            assert!(!parse_latex(src).is_empty(), "{src}");
+        }
+        // The first loss stays the one named.
+        assert_eq!(parse_latex_checked(r"\foo\textcolor{red}{\sqrt{x}}"), Err(r"The command \foo".to_string()));
+        for src in [
+            r"\sqrt{x}",
+            r"\sqrt{\textcolor{blue}{x}}",
+            r"\textcolor{red}{x}\sqrt{y}",
+            r"\sqrt{\color{red}x}",
+            r"\sqrt{x}\color{red}y",
+            r"\sqrt[\textcolor{red}{3}]{x}",
+        ] {
+            assert!(parse_latex_checked(src).is_ok(), "{src}");
+        }
+    }
+
+    /// An unknown command used as a delimiter is reported like any other lost command.
+    #[test]
+    fn checked_reader_reports_unknown_delimiter_commands() {
+        for src in [
+            r"\left\unknowncmd x\right)",
+            r"\left( x\right\unknowncmd",
+            r"\left( x\middle\unknowncmd y\right)",
+            r"\bigl\unknowncmd x",
+            r"\Bigr\unknowncmd x",
+        ] {
+            assert_eq!(parse_latex_checked(src), Err(r"The command \unknowncmd".into()), "{src}");
+            assert!(!parse_latex(src).is_empty(), "{src}");
+        }
+        for src in
+            [r"\left\lfloor x\right\rfloor", r"\left. x\right|", r"\left\{ x\middle\| y\right\}", r"\bigl\langle x\bigr\rangle", r"\Biggl\lVert x"]
+        {
+            assert!(parse_latex_checked(src).is_ok(), "{src}");
+        }
+    }
+
+    /// The checked reader names what the tree can't carry; the plain one still reads it.
+    #[test]
+    fn checked_reader_reports_what_is_lost() {
+        for (src, lost) in [
+            (r"\large x", "text size command"),
+            (r"\frac{\tiny a}{b}", "text size command"),
+            (r"\scriptstyle x", "script style command"),
+            (r"\href{https://example.org}{x}", "link"),
+            (r"\foo x", "command \\foo"),
+            (r"\color{nocolour}x", "colour nocolour"),
+            (r"\color{transparent}x", "translucent colour"),
+            (r"\textcolor{#ff000080}{x}", "translucent colour"),
+            (r"\sqrt[\huge 3]{x}", "text size command"),
+        ] {
+            let err = parse_latex_checked(src).expect_err(src);
+            assert!(err.contains(lost), "{src}: {err}");
+            assert!(!parse_latex(src).is_empty(), "{src}");
+        }
+        for src in [r"\color{red}x", r"\displaystyle \frac{a}{b}", r"\hbox{ab}", r"\pmb{x}", r"\alpha+\sin x"] {
+            assert!(parse_latex_checked(src).is_ok(), "{src}");
+        }
+    }
+
+    #[test]
+    fn checked_reader_reports_commands_lost_from_text_arguments() {
+        for (src, lost) in [
+            (r"\text{\large x}", r"The text size command \large"),
+            (r"\textbf{\unknowncmd x}", r"The command \unknowncmd"),
+            (r"\hbox{\href{u}{x}}", r"The link \href"),
+            (r"\operatorname{\unknowncmd} x", r"The command \unknowncmd"),
+            (r"x\tag{\large 1}", r"The text size command \large"),
+            (r"\text{\scriptstyle \href{u}{x}}", r"The script style command \scriptstyle"),
+            (r"\text{a\,b}", r"The command \,"),
+            (r"\text{a\!b}", r"The command \!"),
+        ] {
+            assert_eq!(parse_latex_checked(src), Err(lost.into()), "{src}");
+        }
+        assert!(matches!(parse_latex(r"\text{\large x}").as_slice(), [MNode::Run(r)] if r.text == "large x"));
+        let escaped = parse_latex_checked(r"\text{\alpha\& \% \_ \backslash{}\ a\~b}").unwrap();
+        assert!(matches!(escaped.as_slice(), [MNode::Run(r)] if r.text == "α& % _ \\ a~b"));
+    }
+
+    #[test]
+    fn checked_reader_reports_unsupported_environments() {
+        let src = r"\begin{CD} A @>f>> B \end{CD}";
+        assert_eq!(parse_latex_checked(src), Err("The environment CD".into()));
+        assert!(matches!(parse_latex(src).as_slice(), [MNode::EqArr { .. }]));
+
+        for supported in [
+            r"\begin{pmatrix}a&b\\c&d\end{pmatrix}",
+            r"\begin{cases}x&x>0\\0&x\le 0\end{cases}",
+            r"\begin{aligned}[t]x&=1\\y&=2\end{aligned}",
+            r"\begin{equation*}x=1\end{equation*}",
+        ] {
+            assert_eq!(parse_latex_checked(supported), Ok(parse_latex(supported)), "{supported}");
+        }
+    }
+
+    #[test]
+    fn latex_comments_discard_the_line_end_and_keep_escaped_percent() {
+        for (src, expected) in [
+            ("x% note\ny", run("xy")),
+            ("x% note", run("x")),
+            ("\\text{a% discarded } \\large\r\n  b}", MNode::Run(MRun { nor: true, sty: Some(MSty::Plain), ..MRun::new("ab") })),
+            ("\\text% before opening brace\n{a b}", MNode::Run(MRun { nor: true, sty: Some(MSty::Plain), ..MRun::new("a b") })),
+            (r"x\%y", run("x%y")),
+            (r"\text{100\% sure}", MNode::Run(MRun { nor: true, sty: Some(MSty::Plain), ..MRun::new("100% sure") })),
+        ] {
+            assert_eq!(parse_latex_checked(src), Ok(vec![expected.clone()]), "{src}");
+            assert_eq!(parse_latex(src), vec![expected], "{src}");
+        }
+    }
+
+    #[test]
+    fn checked_reader_accepts_math_class_wrappers_and_nbsp() {
+        assert_eq!(parse_latex_checked(r"a\mathrel{=}b"), Ok(parse_latex("a=b")));
+        let scripted = MNode::Script { kind: ScriptKind::Sup, base: vec![group(vec![run("ab")])], sub: Vec::new(), sup: vec![run("2")] };
+        assert_eq!(parse_latex_checked(r"\mathord{ab}^2"), Ok(vec![scripted]));
+        for class in ["mathord", "mathop", "mathbin", "mathrel", "mathopen", "mathclose", "mathpunct", "mathinner"] {
+            assert_eq!(parse_latex_checked(&format!("\\{class}{{x}}")), Ok(vec![run("x")]));
+        }
+        assert_eq!(parse_latex_checked(r"a\nobreakspace b"), Ok(vec![run("a\u{A0}b")]));
+        assert_eq!(parse_latex_checked(r"\text{a\nobreakspace{}b}"), Ok(parse_latex(r"\text{a~b}")));
     }
 
     /// An operator name with a script still applies to its argument when the LaTeX is read back.

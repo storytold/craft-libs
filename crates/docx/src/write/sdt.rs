@@ -39,8 +39,23 @@ impl Plan<'_> {
     }
     /// The byte offsets of paragraph `i`'s markers that are written inline.
     pub fn inline_in(&self, i: usize) -> Vec<usize> {
-        self.inline.get(i).cloned().unwrap_or_default()
+        self.inline_bucket(i).into_iter().flatten().copied().collect()
     }
+
+    /// The inline markers of paragraph `i`: a lookup by block, not a search.
+    fn inline_bucket(&self, i: usize) -> Option<&Vec<usize>> {
+        #[cfg(test)]
+        super::save_cost::step(&super::save_cost::INLINE_BUCKET_STEPS);
+        self.inline.get(i)
+    }
+}
+
+/// The earliest close in `block`'s group that is not `control`'s own: a lookup in the per-block
+/// tables, not a comparison with every other control.
+fn clash_candidate(first_owner: &[usize], first_close: &[usize], second_close: &[usize], block: usize, control: usize) -> usize {
+    #[cfg(test)]
+    super::save_cost::step(&super::save_cost::CLASH_CANDIDATE_STEPS);
+    if first_owner[block] == control { second_close[block] } else { first_close[block] }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -140,6 +155,8 @@ pub fn plan(bl: &Blocks) -> Plan<'_> {
     let mut second_close: Vec<usize> = vec![usize::MAX; n + 1];
     let mut first_owner: Vec<usize> = vec![usize::MAX; n + 1];
     for (q, (_, qc)) in ranges.iter().enumerate() {
+        #[cfg(test)]
+        super::save_cost::step(&super::save_cost::CLASH_TABLE_BUILD_STEPS);
         if mode.get(q) != Some(&Mode::Block) {
             continue;
         }
@@ -160,7 +177,7 @@ pub fn plan(bl: &Blocks) -> Plan<'_> {
         let Some(&(o, _)) = ranges.get(k) else { continue };
         let Some(&(sb, eb)) = span.get(k) else { continue };
         let e = sb.min(n);
-        let close = if first_owner[e] == k { second_close[e] } else { first_close[e] };
+        let close = clash_candidate(&first_owner, &first_close, &second_close, e, k);
         if close < o {
             let to = (sb + 1).min(eb);
             if let Some(s) = span.get_mut(k) {
@@ -218,7 +235,8 @@ pub fn open(w: &mut W, c: &ContentControl) {
     if let Some(id) = c.id {
         w.val("w:id", &id.to_string());
     }
-    if let Some(l) = c.lock.ooxml() {
+    let lock = if c.radio_state().is_some() { craft_wordmodel::control::ControlLock::from_flags(!c.lock.can_delete(), true) } else { c.lock };
+    if let Some(l) = lock.ooxml() {
         w.val("w:lock", l);
     }
     if !c.placeholder.is_empty() {
@@ -235,13 +253,27 @@ pub fn open(w: &mut W, c: &ContentControl) {
     for x in c.extra.iter().filter(early) {
         w.raw(x);
     }
-    kind(w, &c.kind);
+    if c.radio_state().is_none() {
+        kind(w, &c.kind);
+    }
     for x in c.extra.iter().filter(|x| !early(x)) {
         w.raw(x);
     }
     w.close("w:sdtPr");
     w.raw(&c.end_pr_xml);
     w.open("w:sdtContent", &[]);
+    if c.radio_state().is_some() && !c.title.is_empty() {
+        // ODT labels otherwise live only in the SDT alias, which is not visible page content.
+        if c.block {
+            w.open("w:p", &[]);
+        }
+        w.open("w:r", &[]);
+        w.leaf("w:t", &[("xml:space", "preserve")], &format!("{} ", c.title));
+        w.close("w:r");
+        if c.block {
+            w.close("w:p");
+        }
+    }
 }
 
 /// Close `w:sdtContent` and `w:sdt`.

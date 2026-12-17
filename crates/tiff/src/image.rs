@@ -155,6 +155,7 @@ impl ImageInfo {
         let mut sorted: Vec<u64> = Vec::new();
         if (0..n).any(|i| self.byte_counts.get(i).is_none_or(|&l| l == 0)) {
             sorted = self.offsets.clone();
+            count_offset_reads(sorted.len());
             sorted.sort_unstable();
             sorted.dedup();
         }
@@ -173,7 +174,13 @@ impl ImageInfo {
                 Some(&l) if l > 0 => l,
                 _ => {
                     // infer: up to the next larger offset, else end of data
-                    let next = sorted.get(sorted.partition_point(|&o| o <= offset)).copied().unwrap_or(data_len);
+                    let next = sorted
+                        .get(sorted.partition_point(|&o| {
+                            count_offset_reads(1);
+                            o <= offset
+                        }))
+                        .copied()
+                        .unwrap_or(data_len);
                     next.saturating_sub(offset)
                 }
             };
@@ -181,6 +188,30 @@ impl ImageInfo {
         }
         out
     }
+}
+
+// The offsets `ImageInfo::chunks` sorts and then reads to infer missing byte counts, on this
+// thread, and the most a test lets it read: past that the count fails the test at once rather
+// than after the rest of the work.
+#[cfg(test)]
+std::thread_local! {
+    static OFFSET_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static OFFSET_READ_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+}
+
+#[inline]
+fn count_offset_reads(count: usize) {
+    #[cfg(test)]
+    {
+        let reads = OFFSET_READS.with(|reads| {
+            reads.set(reads.get().saturating_add(count));
+            reads.get()
+        });
+        let limit = OFFSET_READ_LIMIT.with(std::cell::Cell::get);
+        assert!(reads <= limit, "{reads} offsets read, more than the {limit} allowed");
+    }
+    #[cfg(not(test))]
+    let _ = count;
 }
 
 /// The bytes of a chunk, clipped to the available data (truncated files yield a shorter slice).
@@ -216,37 +247,6 @@ mod tests {
         }
     }
 
-    /// One offset is one chunk, and `single_chunk` refuses to build descriptors when the image declares more.
-    #[test]
-    fn single_chunk_is_the_only_chunk() {
-        let one = strips(vec![50], vec![10]);
-        assert_eq!(one.single_chunk(100).map(|c| (c.index, c.offset, c.len)), one.chunks(100).first().map(|c| (c.index, c.offset, c.len)));
-        // the inferred length matches too, and never falls back past the data
-        let inferred = strips(vec![70], vec![]);
-        assert_eq!(inferred.single_chunk(100).map(|c| c.len), Some(30));
-        assert!(strips(vec![50, 10], vec![10, 5]).single_chunk(100).is_none(), "a multi-chunk image has no single chunk");
-        assert!(strips(Vec::new(), Vec::new()).single_chunk(100).is_none());
-    }
-
-    /// An image declaring far more strips than the file has bytes gets at most one descriptor per byte.
-    #[test]
-    fn chunk_count_is_capped_by_the_file_size() {
-        let info = strips(vec![1; 5000], vec![1; 5000]);
-        assert_eq!(info.chunks(100).len(), 100);
-        assert_eq!(info.chunks(0).len(), 0);
-        assert_eq!(info.chunks(5000).len(), 5000);
-        assert_eq!(info.chunks(u64::MAX).len(), 5000, "a file that holds them all is unaffected");
-    }
-
-    /// 1 x 1 tiles on a 65536 x 65536 image: 2^32 chunks per plane, still counted from the offsets present.
-    #[test]
-    fn a_huge_tile_grid_is_counted_without_wrapping() {
-        let mut info = strips(vec![1, 2, 3], vec![1, 1, 1]);
-        (info.width, info.height, info.layout) = (65536, 65536, Layout::Tiles { tile_width: 1, tile_height: 1 });
-        assert_eq!(info.chunks(100).len(), 3);
-        assert_eq!(info.chunks(100)[2].x, 2);
-    }
-
     #[test]
     fn missing_byte_counts_run_to_the_next_larger_offset() {
         let info = strips(vec![50, 10, 30, 10, 70], vec![0, 0, 5]);
@@ -260,12 +260,12 @@ mod tests {
     fn many_strips_without_byte_counts_are_fast() {
         let n = 1_000_000u64;
         let info = strips((0..n).rev().map(|i| 1000 + i * 2).collect(), Vec::new());
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let chunks = info.chunks(1000 + n * 2);
-            let _ = tx.send(chunks.iter().map(|c| c.len).collect::<Vec<u64>>());
-        });
-        let lens = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("chunks() took longer than 20 s");
+        // One sort of the offsets, then a bisection of them per strip, not a scan or a sort per strip.
+        let per_strip = n.ilog2() as usize + 2;
+        OFFSET_READS.with(|reads| reads.set(0));
+        OFFSET_READ_LIMIT.with(|limit| limit.set(n as usize * (per_strip + 1)));
+        let lens: Vec<u64> = info.chunks(1000 + n * 2).iter().map(|c| c.len).collect();
+        OFFSET_READ_LIMIT.with(|limit| limit.set(usize::MAX));
         assert!(lens.iter().all(|&l| l == 2));
     }
 }

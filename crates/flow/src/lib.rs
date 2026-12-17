@@ -26,6 +26,7 @@ mod media;
 pub mod odf_object;
 mod to_doc;
 mod types;
+pub use types::continues_list;
 
 pub use color::parse_color;
 pub use from_doc::{
@@ -189,19 +190,24 @@ mod tests {
     #[test]
     fn trim_drops_a_long_run_of_blank_spans_in_linear_time() {
         // Separately formatted line breaks don't merge; each used to be removed with
-        // `Vec::remove(0)`, shifting all the rest (quadratic).
-        let mut p = Para::default();
+        // `Vec::remove(0)`, shifting all the rest (quadratic). The spans handled are counted, not timed.
         let (b, i) = (Fmt { bold: true, ..Default::default() }, Fmt { italic: true, ..Default::default() });
-        for _ in 0..200_000 {
-            p.push_text("\n", &b);
-            p.push_text(" ", &i);
-        }
-        p.push_text("  x ", &Fmt::default());
-        let t = std::time::Instant::now();
-        p.trim();
-        // A fraction of a second; `Vec::remove(0)` per span ran past 6 minutes.
-        assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
-        assert_eq!(p.inlines, vec![Inline::Text("x".into(), Fmt::default())]);
+        let trimmed = |n: usize| {
+            let mut p = Para::default();
+            for _ in 0..n {
+                p.push_text("\n", &b);
+                p.push_text(" ", &i);
+            }
+            p.push_text("  x ", &Fmt::default());
+            types::TRIM_STEPS.with(|steps| steps.set(0));
+            p.trim();
+            assert_eq!(p.inlines, vec![Inline::Text("x".into(), Fmt::default())], "{n} pairs");
+            types::TRIM_STEPS.with(std::cell::Cell::get)
+        };
+        let (small, large) = (trimmed(1_000), trimmed(8_000));
+        // Each span is handled a few times at most; removing them one at a time moves millions of
+        // spans at 8,000 pairs, 64 times as many as at 1,000.
+        assert!(small > 0 && large <= small * 16, "{small} spans handled at 1,000 pairs, {large} at 8,000");
         // The first span left keeps its formatting and loses only its leading blanks.
         let mut p = Para::default();
         p.push_text(" \t", &b);
@@ -209,5 +215,150 @@ mod tests {
         p.push_text("b ", &b);
         p.trim();
         assert_eq!(p.inlines, vec![Inline::Text("a ".into(), i), Inline::Text("b".into(), b)]);
+    }
+
+    /// Paragraphs of `text` in order, each with its props set by `set`.
+    fn doc_of(paras: &[(&str, &dyn Fn(&mut craft_wordmodel::ParaProps))]) -> craft_wordmodel::Document {
+        let mut doc = craft_wordmodel::Document::new();
+        doc.body = paras
+            .iter()
+            .map(|(t, set)| {
+                let mut p = craft_wordmodel::Paragraph::with_text(t, Default::default());
+                set(&mut p.props);
+                std::sync::Arc::new(craft_wordmodel::Block::Para(p))
+            })
+            .collect();
+        doc
+    }
+
+    /// The text and `item` of each flow paragraph, a table cell's included.
+    fn items(blocks: &[FBlock]) -> Vec<(String, Option<u8>)> {
+        let mut out = Vec::new();
+        for b in blocks {
+            match b {
+                FBlock::Para(p) => out.push((p.text(), p.item)),
+                FBlock::Table(t) => {
+                    for c in t.rows.iter().flatten() {
+                        out.extend(items(&c.blocks));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn character_indents_set_the_list_continuation_baseline() {
+        let mut doc = craft_wordmodel::Document::new();
+        let num = std::sync::Arc::make_mut(&mut doc.numbering).add_list(craft_wordmodel::ListKind::Numbered);
+        let numbered = move |p: &mut craft_wordmodel::ParaProps| {
+            p.numbering = Some(NumRef { num, level: 0 });
+            p.indent_left = Some(0.0);
+            p.indent_left_chars = Some(6.0);
+        };
+        let outdented = |p: &mut craft_wordmodel::ParaProps| {
+            p.list_item = Some(0);
+            p.indent_left = Some(0.0);
+        };
+        doc.body = doc_of(&[("One", &numbered), ("Out", &outdented)]).body;
+        let got = items(&from_doc(&doc).blocks);
+        assert_eq!(got.iter().find(|r| r.0 == "Out").map(|r| r.1), Some(None));
+    }
+
+    #[test]
+    fn a_zero_indent_header_keeps_its_explicit_list_membership() {
+        let header = |p: &mut craft_wordmodel::ParaProps| {
+            p.list_item = Some(0);
+            p.indent_left = Some(0.0);
+        };
+        let doc = doc_of(&[("Header", &header)]);
+        assert_eq!(items(&from_doc(&doc).blocks), [("Header".into(), Some(0))]);
+    }
+
+    /// A list item's further paragraph cut by a page break is that paragraph on both pages: the
+    /// text after the break stays in the item too.
+    #[test]
+    fn a_further_paragraph_stays_in_its_item_past_a_page_break() {
+        let cont = |p: &mut craft_wordmodel::ParaProps| {
+            p.list_item = Some(0);
+            p.indent_left = Some(36.0);
+        };
+        let doc = doc_of(&[("Before\u{c}After", &cont)]);
+        let got = items(&from_doc(&doc).blocks);
+        assert_eq!(got, [("Before".to_string(), Some(0)), ("After".to_string(), Some(0))], "{got:?}");
+    }
+
+    /// Body text ends the lists before it: a list starting with a header (no number) at its text
+    /// is a list's paragraph however far an earlier list's text was indented.
+    #[test]
+    fn a_list_header_after_body_text_is_in_its_list() {
+        let mut doc = craft_wordmodel::Document::new();
+        let num = std::sync::Arc::make_mut(&mut doc.numbering).add_list(craft_wordmodel::ListKind::Numbered);
+        let numbered = move |p: &mut craft_wordmodel::ParaProps| {
+            p.numbering = Some(NumRef { num, level: 0 });
+            p.indent_left = Some(72.0);
+        };
+        let header = |p: &mut craft_wordmodel::ParaProps| {
+            p.list_item = Some(0);
+            p.indent_left = Some(36.0);
+        };
+        let numbered_36 = move |p: &mut craft_wordmodel::ParaProps| {
+            p.numbering = Some(NumRef { num, level: 0 });
+            p.indent_left = Some(36.0);
+        };
+        let body = doc_of(&[("One", &numbered), ("Body", &|_| {}), ("Header", &header), ("Two", &numbered_36)]).body;
+        doc.body = body;
+        let got = items(&from_doc(&doc).blocks);
+        assert_eq!(got.iter().find(|r| r.0 == "Header").map(|r| r.1), Some(Some(0)), "{got:?}");
+    }
+
+    /// A further paragraph moved out of its item (to the margin) is body text: a list starting with
+    /// a header after it, less indented than the list before, keeps the header in its list.
+    #[test]
+    fn a_list_header_after_an_outdented_further_paragraph_is_in_its_list() {
+        let mut doc = craft_wordmodel::Document::new();
+        let num = std::sync::Arc::make_mut(&mut doc.numbering).add_list(craft_wordmodel::ListKind::Numbered);
+        let numbered = move |p: &mut craft_wordmodel::ParaProps| {
+            p.numbering = Some(NumRef { num, level: 0 });
+            p.indent_left = Some(72.0);
+        };
+        let outdented = |p: &mut craft_wordmodel::ParaProps| {
+            p.list_item = Some(0);
+            p.indent_left = Some(0.0);
+        };
+        let header = |p: &mut craft_wordmodel::ParaProps| {
+            p.list_item = Some(0);
+            p.indent_left = Some(36.0);
+        };
+        let numbered_36 = move |p: &mut craft_wordmodel::ParaProps| {
+            p.numbering = Some(NumRef { num, level: 0 });
+            p.indent_left = Some(36.0);
+        };
+        let body = doc_of(&[("One", &numbered), ("Out", &outdented), ("Header", &header), ("Two", &numbered_36)]).body;
+        doc.body = body;
+        let got = items(&from_doc(&doc).blocks);
+        assert_eq!(got.iter().find(|r| r.0 == "Out").map(|r| r.1), Some(None), "{got:?}");
+        assert_eq!(got.iter().find(|r| r.0 == "Header").map(|r| r.1), Some(Some(0)), "{got:?}");
+    }
+
+    /// A list item's further paragraph in a table cell a table style formats stays one.
+    #[test]
+    fn a_further_paragraph_in_a_styled_cell_stays_in_its_item() {
+        let cont = |p: &mut craft_wordmodel::ParaProps| {
+            p.list_item = Some(0);
+            p.indent_left = Some(36.0);
+        };
+        let mut doc = craft_wordmodel::Document::new();
+        // Table Grid: paragraph formatting of its own (no space after, single spacing).
+        let mut t = craft_wordmodel::table::Table::new(1, 1, 200.0);
+        if let Some(c) = t.rows.first_mut().and_then(|r| r.cells.first_mut()) {
+            c.blocks = doc_of(&[("Cont", &cont)]).body;
+        }
+        doc.body = vec![
+            std::sync::Arc::new(craft_wordmodel::Block::Table(t)),
+            std::sync::Arc::new(craft_wordmodel::Block::Para(craft_wordmodel::Paragraph::new())),
+        ];
+        let got = items(&from_doc_with(&doc, FlowOpts { paras: true, ..Default::default() }).blocks);
+        assert_eq!(got.iter().find(|r| r.0 == "Cont").map(|r| r.1), Some(Some(0)), "{got:?}");
     }
 }

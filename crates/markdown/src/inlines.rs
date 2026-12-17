@@ -377,7 +377,20 @@ fn tokenize(s: &str, base: &Fmt, depth: usize, refs: &Refs) -> Vec<Node> {
             }
             b'&' => {
                 let rest = s.get(i..).unwrap_or("");
-                match within(rest, 33).find(';').and_then(|k| decode_entity(rest.get(1..k)?).map(|ch| (ch, k))) {
+                match within(rest, 33).find(';').and_then(|k| {
+                    let name = rest.get(1..k)?;
+                    // CommonMark limits numeric references to seven decimal or six hexadecimal digits.
+                    if let Some(num) = name.strip_prefix('#') {
+                        let (digits, max) = match num.strip_prefix(['x', 'X']) {
+                            Some(hex) => (hex, 6),
+                            None => (num, 7),
+                        };
+                        if digits.len() > max {
+                            return None;
+                        }
+                    }
+                    decode_entity(name).map(|ch| (ch, k))
+                }) {
                     Some((ch, k)) => {
                         flush!();
                         push_text(&mut nodes, &ch, base);
@@ -415,7 +428,7 @@ fn angle_inlines(s: &str, start: usize, base: &Fmt) -> Option<(usize, Vec<Node>)
     } else if matches!(lower.trim_end_matches('/').trim(), "br") {
         push_text(&mut nodes, "\n", base);
         Some((end, nodes))
-    } else if lower.starts_with("a ") && rest.get(inner.len() + 1..).is_some_and(|tail| tail.to_ascii_lowercase().starts_with("</a>")) {
+    } else if lower.starts_with("a ") && rest.get(inner.len() + 1..).and_then(|tail| tail.get(..4)).is_some_and(|p| p.eq_ignore_ascii_case("</a>")) {
         if let Some(name) = tag_attr(inner, "id").or_else(|| tag_attr(inner, "name")) {
             nodes.push(Node::Inl(Inline::Anchor(name)));
         }
