@@ -101,22 +101,16 @@ fn the_info_units_triangle_points_down_beside_the_position() {
         assert!(x.rect.right() < w.rect.left());
         assert_eq!(fixture.by_role(Role::COMBO_BOX).len(), 1);
         assert_eq!(fixture.tree().role_of(opener.node), Some(Role::COMBO_BOX));
-        if filled {
-            let arrow_side = |point: egui::Pos2| opener.rect.contains(point) && point.x > opener.rect.center().x;
-            let triangle = fixture.frame_shapes().iter().any(|shape| match shape {
-                egui::Shape::Mesh(mesh) if mesh.texture_id == egui::TextureId::default()
-                    && mesh.indices.len() == 3 && mesh.vertices.len() == 3 => {
-                    let points: Vec<_> = mesh.vertices.iter().map(|vertex| vertex.pos).collect();
-                    points.iter().copied().all(arrow_side)
-                        && points.iter().any(|tip| points.iter().filter(|p| p.y < tip.y).count() == 2)
-                }
-                egui::Shape::Path(path) if path.closed && path.fill != egui::Color32::TRANSPARENT && path.points.len() == 3 => {
-                    path.points.iter().copied().all(arrow_side)
-                        && path.points.iter().any(|tip| path.points.iter().filter(|p| p.y < tip.y).count() == 2)
-                }
-                _ => false,
-            });
-            assert!(triangle, "a filled downward triangle lies beside the crosshair");
-        }
+        let arrow_side = |point: egui::Pos2| opener.rect.contains(point) && point.x > opener.rect.center().x;
+        let triangle = fixture.frame_shapes().iter().any(|shape| match shape {
+            egui::Shape::Mesh(mesh)
+                if mesh.texture_id == egui::TextureId::default() && mesh.indices.len() == 3 && mesh.vertices.len() == 3 =>
+            {
+                mesh.vertices.iter().all(|vertex| arrow_side(vertex.pos))
+                    && mesh.vertices.iter().any(|tip| mesh.vertices.iter().filter(|vertex| vertex.pos.y < tip.pos.y).count() == 2)
+            }
+            _ => false,
+        });
+        assert_eq!(triangle, filled, "{arrow:?} controls the filled downward triangle");
     }
 }
