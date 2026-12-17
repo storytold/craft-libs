@@ -255,6 +255,7 @@ craft-naming = { workspace = true, optional = true }
 craft-preview-policy = { workspace = true, optional = true }
 craft-font-features = { workspace = true, optional = true }
 craft-insv = { workspace = true, optional = true }
+craft-font-info = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -551,6 +552,8 @@ font-catalog = ["dep:craft-font-catalog"]
 font-catalog-system = ["font-catalog", "craft-font-catalog/system"]
 
 font-features = ["dep:craft-font-features"]
+
+font-info = ["dep:craft-font-info"]
 
 font-manager = ["dep:craft-font-manager"]
 
