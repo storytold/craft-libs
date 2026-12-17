@@ -8,7 +8,7 @@ use super::paint::{
 use super::words::HistogramWords;
 use craft_behavior::{AccessAction, CancelReason, CursorIcon, Flow, IconId, Intent, Metrics, NavMove, PartKey, PressPhase, Sense};
 pub use craft_theme::PlotHeight;
-use craft_theme::{Stateful, TypeRole};
+use craft_theme::{Stateful, Stroke as StrokeStep, TypeRole};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Name, Numeric, Outcome,
     PaintUi, PartsCx, Pointer as _, Props as _, Role, Styled as _, WordSetCx as _,
@@ -263,6 +263,22 @@ impl<'a> Histogram<'a> {
         self.data.bin_count()
     }
 
+    /// Keep the plot's first and last samples inside the frame stroke. Align the inner edges to
+    /// device pixels so equally tall endpoint bins enter the first and last pixel columns alike.
+    fn plot_rect(&self, rect: Rect, pixels_per_point: f32) -> Rect {
+        if !self.bordered {
+            return rect;
+        }
+        let inner = rect.shrink(StrokeStep::W1.width(pixels_per_point));
+        let first_pixel = |point: f32| (point * pixels_per_point).ceil() / pixels_per_point;
+        let last_pixel = |point: f32| (point * pixels_per_point).floor() / pixels_per_point;
+        let aligned = Rect::from_min_max(
+            Pos2::new(first_pixel(inner.left()), first_pixel(inner.top())),
+            Pos2::new(last_pixel(inner.right()), last_pixel(inner.bottom())),
+        );
+        if aligned.is_positive() { aligned } else { inner }
+    }
+
     /// Whether the plot takes the pointer and the keys for its selection.
     fn selectable(&self) -> bool {
         self.axis == HistogramAxis::LevelsAcross && self.selection.is_some() && self.bins() > 0
@@ -352,6 +368,7 @@ impl Component for Histogram<'_> {
         let bins = self.bins();
         let selectable = self.selectable();
         let (geometry, role) = (Geometry::of(cx.style), cx.style.caption.role);
+        let plot = self.plot_rect(rect, cx.ui.ctx().pixels_per_point());
         if selectable && bins > 0 && self.axis == HistogramAxis::LevelsAcross {
             cx.part(PLOT, rect)
                 .sense(Sense::CLICK | Sense::DRAG | Sense::TAKE_FOCUS)
@@ -365,8 +382,8 @@ impl Component for Histogram<'_> {
         // and their nodes offer the step that makes one.
         if selectable && bins > 0 && self.axis == HistogramAxis::LevelsAcross {
             let current = cx.value().copied().flatten();
-            let band = current.and_then(|range| selection_band(rect, bins, range));
-            let [start, end] = band.map_or([rect, rect], |band| selection_edges(band, geometry.marker_width));
+            let band = current.and_then(|range| selection_band(plot, bins, range));
+            let [start, end] = band.map_or([plot, plot], |band| selection_edges(band, geometry.marker_width));
             cx.part(START, start);
             cx.part(END, end);
         }
@@ -381,7 +398,7 @@ impl Component for Histogram<'_> {
             })
             .collect();
         for (i, (level, _, size)) in self.shaped.iter().enumerate() {
-            if let Some(area) = Self::caption_rect(rect, bins, *level, *size, geometry) {
+            if let Some(area) = Self::caption_rect(plot, bins, *level, *size, geometry) {
                 cx.part(CAPTION.at(i as u64), area);
             }
         }
@@ -404,13 +421,13 @@ impl Component for Histogram<'_> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let bins = self.bins();
-        let rect = cx.rect;
+        let rect = self.plot_rect(cx.rect, cx.ctx.pixels_per_point());
         let press = cx.part(PLOT).press;
         let pointer = match press.phase {
             PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => Some(pos),
             _ => cx.hover_pos(PLOT),
         };
-        self.hovered = pointer.filter(|_| bins > 0).map(|at| {
+        self.hovered = pointer.filter(|_| bins > 0 && super::paint::usable(rect)).map(|at| {
             let coordinate = if self.axis == HistogramAxis::LevelsUp { at.y } else { at.x };
             level_at(rect, bins, coordinate, self.axis)
         });
@@ -423,11 +440,17 @@ impl Component for Histogram<'_> {
         let last = bins as f32 - 1.0;
         let dragged = |origin: f32, at: f32| LevelRange::new(level_at(rect, bins, origin, self.axis), level_at(rect, bins, at, self.axis));
         match press.phase {
+            // A resize can remove the plot under a captured pointer. End the drag even on its release frame.
+            _ if !super::paint::usable(rect) => {
+                if cx.gesture().is_some() {
+                    cx.cancel(CancelReason::Refused);
+                }
+            }
             PressPhase::DragStart { start, pos, .. } => {
                 cx.begin();
                 cx.propose(Some(dragged(start.origin.x, pos.x)));
             }
-            PressPhase::Drag { start, pos, .. } => cx.propose(Some(dragged(start.origin.x, pos.x))),
+            PressPhase::Drag { start, pos, .. } if cx.gesture().is_some() => cx.propose(Some(dragged(start.origin.x, pos.x))),
             PressPhase::Release { start, pos, click, .. } => {
                 if cx.gesture().is_some() {
                     cx.propose(Some(dragged(start.origin.x, pos.x)));
@@ -517,11 +540,12 @@ impl Component for Histogram<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let (style, rect, bins) = (cx.style, cx.rect, self.bins());
+        let (style, outer, bins) = (cx.style, cx.rect, self.bins());
         let painter = ui.content_painter(cx);
+        let rect = self.plot_rect(outer, painter.pixels_per_point());
         let frame = if self.ribbons { style.frame.on(style.inks.scope()) } else { style.frame };
-        paint_frame(&painter, rect, &frame, false);
-        if bins > 0 {
+        paint_frame(&painter, outer, &frame, false);
+        if bins > 0 && super::paint::usable(rect) {
             // The unused levels lie under the series, the clipped ones over it.
             if let Some(range) = self.used {
                 paint_outside(&painter, rect, bins, range, OutsideFill::Hatch { ink: frame.edge(), pitch: style.hatch });
@@ -563,7 +587,7 @@ impl Component for Histogram<'_> {
             painter.painter.extend(transfer_shapes(rect, heights, style.marker_width, style.cut));
         }
         if self.bordered {
-            paint_edge(&painter, rect, &frame);
+            paint_edge(&painter, outer, &frame);
         }
         let (draw, geometry) = (ui.draw(), Geometry::of(style));
         for (level, text, size) in &self.shaped {
@@ -572,7 +596,7 @@ impl Component for Histogram<'_> {
             }
         }
         if self.stale.is_some() {
-            let area = Self::stale_rect(rect, cx.flow, geometry);
+            let area = Self::stale_rect(outer, cx.flow, geometry);
             draw.icon(area, &IconSpec::svg(IconId::new("warning")).color(cx.resolve(&style.stale.color)));
         }
     }

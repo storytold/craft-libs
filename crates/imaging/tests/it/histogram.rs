@@ -36,6 +36,34 @@ fn color_at(mesh: &Mesh, point: Pos2) -> Option<Color32> {
 }
 
 #[trial]
+fn a_narrow_bordered_histogram_shows_both_endpoint_peaks() {
+    let mut counts = [0_u32; 256];
+    counts[0] = 5_000;
+    counts[255] = 5_000;
+    let data = HistogramData::tone(&counts, ChannelColor::Neutral);
+    let mut frames = Frames::new();
+    let rect = Rect::from_min_size(pos2(10.0, 20.0), Vec2::new(228.0, 96.0));
+    let shapes = frames.frame_shapes(|ui| {
+        Histogram::new("Histogram", &data).bordered().show_at(ui, rect);
+    });
+    let mesh = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Mesh(mesh) => Some(mesh),
+            _ => None,
+        })
+        .max_by_key(|mesh| mesh.vertices.len())
+        .expect("histogram mesh");
+    // The frame covers the outer pixel on either side. Sample the first unoccluded column on each side
+    // half way down, where a peak is visible but the empty middle of the histogram has no ink.
+    let y = rect.center().y;
+    for x in [rect.left() + 1.5, rect.right() - 1.5] {
+        assert!(color_at(mesh, pos2(x, y)).is_some(), "endpoint peak has no ink at x={x}");
+    }
+    assert!(color_at(mesh, rect.center()).is_none(), "the empty middle has no ink");
+}
+
+#[trial]
 fn the_typical_scale_runs_spikes_off_the_top() {
     let mut bins = flat(256, 100.0);
     bins[128] = 100_000.0;
@@ -183,4 +211,31 @@ fn a_drag_selects_a_level_range_and_a_click_clears_it() {
     }
     pointer::click(&mut frames, rect.center(), &mut show);
     assert_eq!(*selection.borrow(), None, "a click clears the selection the plot shows");
+}
+
+#[trial]
+fn shrinking_a_bordered_plot_during_a_drag_keeps_the_keyboard_usable() {
+    use egui::{Key, Modifiers};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let bounds = Rc::new(Cell::new(rect()));
+    let initial = Some(LevelRange::new(2.0, 5.0));
+    let selection = Rc::new(RefCell::new(initial));
+    let (area, shown) = (Rc::clone(&bounds), Rc::clone(&selection));
+    let mut fixture = Fixture::new(move |ui| {
+        let data = HistogramData::tone(&[1_u32; 16], ChannelColor::Neutral);
+        Histogram::new("Histogram", &data).bordered().selection(Bind::bound(&mut *shown.borrow_mut())).show_at(ui, area.get());
+    });
+    fixture.settle();
+    let from = rect().center();
+    let to = from + Vec2::new(60.0, 0.0);
+    fixture.frame(vec![pointer::moved(from)]).frame(vec![pointer::press(from)]).frame(vec![pointer::moved(to)]);
+    bounds.set(Rect::from_min_size(rect().min, Vec2::new(1.0, PLOT.y)));
+    fixture.frame(vec![pointer::release(to)]);
+    bounds.set(rect());
+    fixture.settle();
+    assert_eq!(*selection.borrow(), initial, "a collapsed plot cancels the drag");
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    assert_eq!(*selection.borrow(), Some(LevelRange::new(2.0, 6.0)));
 }
