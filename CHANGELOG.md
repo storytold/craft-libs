@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-latex: footnotes go both ways
+
+- `export` writes footnotes and endnotes as `\footnote{…}`; it used to leave them out with no warning. Endnotes become
+  footnotes (plain LaTeX has no endnotes), a note in a table or heading follows it as `\footnotetext`, and a note in
+  a code block is still left out.
+- `import` reads `\footnote{…}` as a note instead of text in parentheses. A footnote inside a note, title or author,
+  `\footnotetext` and `\marginpar` stay in parentheses, so a table or heading note written by `export` reads back
+  as text (#3392).
+
 ### craft-gcode
 
 - `Writer::scan_line` writes one scan line of a sweep or raster pass: a rapid start followed by
