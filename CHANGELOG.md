@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-web-host: a host can leave out the app's title bar and File tab
+
+- New `Chrome`, read from `?chrome=none|notitlebar|nofiletab` on the frame's URL or `data-chrome` on the canvas
+  (`Chrome::detect`, and `web::chrome(canvas)` in a web build), with GridCraft's values (`ChromeValue`): an embedding
+  host that owns the files can keep the app's own Open and Save As out of reach. Anything else keeps the whole frame.
+  New `Host::post_ready_honouring_chrome` sends `ready` with `chrome`, the values the app names, so the host knows
+  whether it still has to cover the app's frame (storytold/craft-libs#610).
+
 ### craft-gcode
 
 - `Writer::scan_line` writes one scan line of a sweep or raster pass: a rapid start followed by
