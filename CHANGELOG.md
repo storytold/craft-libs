@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-manager: the font list takes the room of the hidden class column
+
+- In `FontPicker`'s `Toolbar` layout, hiding the class column with its toolbar toggle widens the list's name column by
+  the room the class column took, so the list fills the menu instead of leaving an empty area beside it. The menu keeps
+  its edges, and showing the classes again puts the list back (storytold/photocraft#10086).
+
 ### craft-font-manager: the font list can show the interface language's fonts first
 
 - New `FontPickerSettings::language_fonts_first`, off by default, so existing pickers list as before. With it on, the
