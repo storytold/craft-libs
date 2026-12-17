@@ -149,6 +149,45 @@ fn bounds(points: impl IntoIterator<Item = Point>) -> Rect {
     it.fold(Rect::from_points(first, first), |r, p| r.union_pt(p))
 }
 
+/// A freehand stroke smoothed through its recorded points: a Catmull-Rom spline through them,
+/// subdivided so no piece is longer than about a document point. The pointer is sampled per pass,
+/// so a fast stroke records sparse points and would otherwise commit as the same handful of straight
+/// chords it was drawn with; the spline passes through every recorded point, so what was drawn is
+/// what commits, only the chords between points curve. Dense strokes subdivide once per piece and
+/// are unchanged in effect.
+fn smoothed(points: &[Point]) -> Vec<Point> {
+    if points.len() < 3 {
+        return points.to_vec();
+    }
+    const STEP: f64 = 1.0;
+    let at = |index: isize| -> Point {
+        let last = points.len() as isize - 1;
+        points[index.clamp(0, last) as usize]
+    };
+    let mut out = Vec::with_capacity(points.len());
+    for index in 0..points.len() - 1 {
+        let (p0, p1, p2, p3) = (at(index as isize - 1), points[index], points[index + 1], at(index as isize + 2));
+        let pieces = (((p2 - p1).hypot() / STEP).ceil() as usize).max(1);
+        for piece in 0..pieces {
+            let t = piece as f64 / pieces as f64;
+            let t2 = t * t;
+            let t3 = t2 * t;
+            out.push(Point::new(
+                0.5 * ((2.0 * p1.x)
+                    + (-p0.x + p2.x) * t
+                    + (2.0 * p0.x - 5.0 * p1.x + 4.0 * p2.x - p3.x) * t2
+                    + (-p0.x + 3.0 * p1.x - 3.0 * p2.x + p3.x) * t3),
+                0.5 * ((2.0 * p1.y)
+                    + (-p0.y + p2.y) * t
+                    + (2.0 * p0.y - 5.0 * p1.y + 4.0 * p2.y - p3.y) * t2
+                    + (-p0.y + 3.0 * p1.y - 3.0 * p2.y + p3.y) * t3),
+            ));
+        }
+    }
+    out.push(*points.last().unwrap());
+    out
+}
+
 pub(super) fn color32(annotation: &Annotation) -> Color32 {
     let [r, g, b] = annotation.color;
     Color32::from_rgba_unmultiplied(r, g, b, (annotation.opacity.clamp(0.0, 1.0) * 255.0).round() as u8)
@@ -763,7 +802,7 @@ impl AnnotateTool {
         if self.strokes.is_empty() {
             return;
         }
-        let strokes = std::mem::take(&mut self.strokes);
+        let strokes: Vec<Vec<Point>> = std::mem::take(&mut self.strokes).iter().map(|stroke| smoothed(stroke)).collect();
         let mut annotation = self.fresh(self.ink_kind(), bounds(strokes.iter().flatten().copied()));
         annotation.strokes = strokes;
         self.create(annotation, words);
@@ -1088,7 +1127,7 @@ impl CanvasTool for AnnotateTool {
                 InkStrokes::PerStroke => {
                     // A click leaves a one-point stroke: a dot, which MIN_SHAPE does not drop.
                     let mut annotation = self.fresh(self.ink_kind(), bounds(points.iter().copied()));
-                    annotation.strokes = vec![points];
+                    annotation.strokes = vec![smoothed(&points)];
                     self.create(annotation, &words);
                 }
             },
@@ -1212,6 +1251,15 @@ impl CanvasTool for AnnotateTool {
             }
             draw.stroke(&PaintShape::Path(path), StrokeWidth::Heavy, DataColor::new(color));
         };
+        // An ink stroke previews at the width it will commit at (the annotation's stroke width,
+        // document units turned into screen points by the view's zoom), smoothed as it will commit:
+        // the heavy schematic outline above would lie about both, thin at a thick setting and angular
+        // where the committed spline curves.
+        let ink_width = DataWidth::points((self.width.max(0.0) * view.zoom) as f32);
+        let ink_outline = |points: &[Point], color: Color32| {
+            let path = screen(&smoothed(points));
+            draw.stroke(&PaintShape::Path(path), ink_width, DataColor::new(color));
+        };
         let drawn = |kind: AnnotationKind| color32(&self.fresh(kind, Rect::ZERO));
         let shift = cx.mods.shift;
         match &self.gesture {
@@ -1246,17 +1294,25 @@ impl CanvasTool for AnnotateTool {
                     }
                 }
             }
-            Some(Drag::Stroke(points)) => outline(screen(points), false, drawn(self.ink_kind())),
+            Some(Drag::Stroke(points)) => ink_outline(points, drawn(self.ink_kind())),
             Some(Drag::Erase { path, .. }) if self.draw_options.erase == EraseMode::Path => {
-                // The swath the eraser rubs, as wide on screen as its reach at any zoom: a flat grey band,
-                // painted segment by segment, never as one wide stroke over the whole path. Tessellating a
-                // wide stroke through the path's own reversals throws long spikes across the page (a large
-                // eraser scrubbed back and forth covered the window in a grey fan), where a two-point stroke
-                // is a plain band. The pieces meet without overlap, so the band's opacity lands once per
-                // covered pixel: a triangle on the outside of each turn fills what the segment caps leave
-                // open there, a semicircle fan closes each end, and only a reversal (where the path folds
-                // back on itself and the band already overlaps itself) takes a disc, for the coverage past
-                // the turn point that no disjoint piece reaches.
+                // The swath the eraser rubs, as wide on screen as its reach at any zoom: one flat grey
+                // band, the buffered outline of the path, painted as disjoint filled pieces so its
+                // opacity lands once per covered pixel. It is never one wide stroke over the whole path:
+                // tessellating that through the path's own reversals threw long spikes across the page
+                // (a large eraser scrubbed back and forth covered the window in a grey fan).
+                //
+                // Each segment is a quad clipped at its ends to the join's bisector: the two quads at a
+                // turn share the bisector edge (outside point to inside miter point), so their interiors
+                // are disjoint on both sides of the turn — no r-by-r double-painted square inside, unlike
+                // butt-ended segment rectangles. The outside of the turn, which the quads leave open
+                // between their outside corners, is a sector fan: the arc of radius `radius` about the
+                // turn point between the outside normals, closed by the bisector's outside point, so it
+                // reaches the full radius on the outside diagonal where a triangle wedge fell short.
+                // Turns sharper than 120 degrees put the bisector points too far out (the miter spikes
+                // again), so there the quads end butt at the turn point and sector fans about it cover
+                // both sides; only an exact reversal, where the path folds back on itself and the band
+                // overlaps itself either way, takes a disc. Semicircle fans close the two ends.
                 let radius = self.draw_options.eraser_radius;
                 let color = DataColor::new(Color32::from_rgba_unmultiplied(0x80, 0x80, 0x80, 0xA0));
                 let points: Vec<Pos2> = screen(path).into_iter().fold(Vec::new(), |mut kept, point| {
@@ -1265,63 +1321,160 @@ impl CanvasTool for AnnotateTool {
                     }
                     kept
                 });
-                for pair in points.windows(2) {
-                    draw.stroke(&PaintShape::Path(vec![pair[0], pair[1]]), DataWidth::points(2.0 * radius), color);
-                }
-                // The outward semicircle closing an end of the band at `center`, in the direction
-                // `outward` the path leaves it: a fan centred on `outward` (angles around it from
-                // -90° to +90°), disjoint from the end segment's butt edge.
-                let fan = |draw: &Draw<'_>, center: Pos2, outward: egui::Vec2| {
-                    if outward.length_sq() == 0.0 {
-                        return;
+                let rot90 = |v: egui::Vec2| egui::vec2(-v.y, v.x);
+                let rotate = |v: egui::Vec2, angle: f32| egui::vec2(v.x * angle.cos() - v.y * angle.sin(), v.x * angle.sin() + v.y * angle.cos());
+                // The points of the arc a normal sweeps turning by the signed `angle`, from (excluding)
+                // its start to (including) its end, in steps of at most 15 degrees.
+                let arc = |from: egui::Vec2, angle: f32| -> Vec<egui::Vec2> {
+                    let steps = ((angle.abs() / (std::f32::consts::PI / 12.0)).ceil() as usize).max(1);
+                    (1..=steps).map(|step| rotate(from, angle * step as f32 / steps as f32)).collect()
+                };
+                // Where the offset lines of adjacent segments meet: the outside points' lines meet on
+                // the outside bisector, the inside points' lines at the inside miter.
+                let meet = |a: Pos2, da: egui::Vec2, b: Pos2, db: egui::Vec2| -> Option<Pos2> {
+                    let cross = |x: egui::Vec2, y: egui::Vec2| x.x * y.y - x.y * y.x;
+                    let denom = cross(da, -db);
+                    if denom.abs() < 1e-9 {
+                        return None;
                     }
-                    let dir = outward.normalized();
-                    let side = egui::vec2(-dir.y, dir.x);
-                    let mut polygon = vec![center];
-                    for step in 0..=8 {
-                        let angle = (step as f32 / 8.0 - 0.5) * std::f32::consts::PI;
-                        polygon.push(center + (dir * angle.cos() + side * angle.sin()) * radius);
-                    }
-                    draw.data_fill(&PaintShape::Polygon(polygon), color);
+                    let t = cross(b - a, -db) / denom;
+                    let point = a + da * t;
+                    point.is_finite().then_some(point)
                 };
                 if points.len() == 1 {
                     draw.data_fill(&PaintShape::Circle(points[0], radius), color);
                 } else if points.len() > 1 {
-                    fan(draw, points[0], points[0] - points[1]);
-                    fan(draw, *points.last().unwrap(), points[points.len() - 1] - points[points.len() - 2]);
-                    for turn in points.windows(3) {
-                        let (a, b, c) = (turn[0], turn[1], turn[2]);
-                        let incoming = b - a;
-                        let outgoing = c - b;
-                        if incoming.length_sq() == 0.0 || outgoing.length_sq() == 0.0 {
+                    let dirs: Vec<egui::Vec2> = points.windows(2).map(|pair| (pair[1] - pair[0]).normalized()).collect();
+                    // What a turn at an interior point needs: the bisector corners the neighbouring
+                    // quads share (when the turn is gentle enough for them), the outside sector, and
+                    // — for the sharp fallback — the inside sector too. A reversal takes a disc.
+                    struct Join {
+                        clipped: bool,
+                        disc: bool,
+                        at: Pos2,
+                        inside_sign: f32,
+                        out_point: Pos2,
+                        in_point: Pos2,
+                        outside: Vec<Pos2>,
+                        inside: Vec<Pos2>,
+                    }
+                    let mut joins: Vec<Option<Join>> = Vec::with_capacity(points.len());
+                    joins.push(None);
+                    for index in 1..points.len() - 1 {
+                        let (p, d1, d2) = (points[index], dirs[index - 1], dirs[index]);
+                        let cross = d1.x * d2.y - d1.y * d2.x;
+                        let dot = d1.dot(d2);
+                        if cross == 0.0 && dot > 0.0 {
+                            joins.push(None);
                             continue;
                         }
-                        let (v1, v2) = (incoming.normalized(), outgoing.normalized());
-                        let straight = v1.x * v2.y - v1.y * v2.x == 0.0 && v1.dot(v2) > 0.0;
-                        if straight {
+                        if cross == 0.0 && dot < 0.0 {
+                            joins.push(Some(Join {
+                                clipped: false,
+                                disc: true,
+                                at: p,
+                                inside_sign: 1.0,
+                                out_point: p,
+                                in_point: p,
+                                outside: Vec::new(),
+                                inside: Vec::new(),
+                            }));
                             continue;
                         }
-                        if v1.dot(v2) < 0.0 {
-                            draw.data_fill(&PaintShape::Circle(b, radius), color);
+                        let inside_sign = cross.signum();
+                        let angle = cross.atan2(dot);
+                        let (n1, n2) = (rot90(d1), rot90(d2));
+                        let (out1, out2) = (-inside_sign * n1, -inside_sign * n2);
+                        let (in1, in2) = (inside_sign * n1, inside_sign * n2);
+                        let (o1, o2) = (p + out1 * radius, p + out2 * radius);
+                        // Beyond 120 degrees the bisector points pass twice the radius out.
+                        let clipped = dot > -0.5;
+                        let (out_point, in_point) = match (meet(o1, d1, o2, d2), meet(p + in1 * radius, d1, p + in2 * radius, d2)) {
+                            (Some(out), Some(inner)) if clipped => (out, inner),
+                            _ => (p, p),
+                        };
+                        let clipped = clipped && out_point != p;
+                        let sweep: Vec<Pos2> = arc(out1, angle).iter().map(|normal| p + *normal * radius).collect();
+                        let outside = if clipped {
+                            let mut fan = vec![o1];
+                            fan.extend(sweep);
+                            fan.push(out_point);
+                            fan
                         } else {
-                            // The outside of the turn: which side that is flips with the turn's
-                            // direction (the signed cross product), so the normals follow it.
-                            let (n1, n2) = if v1.x * v2.y - v1.y * v2.x > 0.0 {
-                                (egui::vec2(v1.y, -v1.x), egui::vec2(v2.y, -v2.x))
-                            } else {
-                                (egui::vec2(-v1.y, v1.x), egui::vec2(-v2.y, v2.x))
-                            };
-                            let wedge = vec![b, b + n1 * radius, b + n2 * radius];
-                            draw.data_fill(&PaintShape::Polygon(wedge), color);
+                            let mut fan = vec![p, o1];
+                            fan.extend(sweep);
+                            fan
+                        };
+                        let inside = if clipped {
+                            Vec::new()
+                        } else {
+                            let mut fan = vec![p, p + in1 * radius];
+                            fan.extend(arc(in1, angle).iter().map(|normal| p + *normal * radius));
+                            fan
+                        };
+                        joins.push(Some(Join { clipped, disc: false, at: p, inside_sign, out_point, in_point, outside, inside }));
+                    }
+                    joins.push(None);
+                    // Each segment's quad, its end corners replaced by the joins' bisector points
+                    // where a join clipped them.
+                    let corner = |at: Pos2, dir: egui::Vec2, side: f32, join: Option<&Join>| -> Pos2 {
+                        match join {
+                            Some(join) if join.clipped => {
+                                if side == join.inside_sign {
+                                    join.in_point
+                                } else {
+                                    join.out_point
+                                }
+                            }
+                            _ => at + rot90(dir) * (side * radius),
+                        }
+                    };
+                    for (index, dir) in dirs.iter().enumerate() {
+                        let quad = vec![
+                            corner(points[index], *dir, 1.0, joins[index].as_ref()),
+                            corner(points[index + 1], *dir, 1.0, joins[index + 1].as_ref()),
+                            corner(points[index + 1], *dir, -1.0, joins[index + 1].as_ref()),
+                            corner(points[index], *dir, -1.0, joins[index].as_ref()),
+                        ];
+                        draw.data_fill(&PaintShape::Polygon(quad), color);
+                    }
+                    for join in joins.iter().flatten() {
+                        if join.disc {
+                            draw.data_fill(&PaintShape::Circle(join.at, radius), color);
+                            continue;
+                        }
+                        if !join.outside.is_empty() {
+                            draw.data_fill(&PaintShape::Polygon(join.outside.clone()), color);
+                        }
+                        if !join.inside.is_empty() {
+                            draw.data_fill(&PaintShape::Polygon(join.inside.clone()), color);
                         }
                     }
+                    // The outward semicircle closing an end of the band at `center`, in the direction
+                    // `outward` the path leaves it: a fan centred on `outward` (angles around it from
+                    // -90° to +90°), disjoint from the end segment's butt edge.
+                    let fan = |center: Pos2, outward: egui::Vec2| {
+                        if outward.length_sq() == 0.0 {
+                            return;
+                        }
+                        let dir = outward.normalized();
+                        let side = rot90(dir);
+                        let mut polygon = vec![center];
+                        for step in 0..=8 {
+                            let angle = (step as f32 / 8.0 - 0.5) * std::f32::consts::PI;
+                            polygon.push(center + (dir * angle.cos() + side * angle.sin()) * radius);
+                        }
+                        draw.data_fill(&PaintShape::Polygon(polygon), color);
+                    };
+                    fan(points[0], points[0] - points[1]);
+                    fan(*points.last().unwrap(), points[points.len() - 1] - points[points.len() - 2]);
                 }
             }
             Some(Drag::Erase { path, .. }) => cx.marching_ants(&screen(path), false),
             Some(Drag::Edit { .. }) | None => {}
         }
         for stroke in &self.strokes {
-            outline(screen(stroke), false, drawn(self.ink_kind()));
+            ink_outline(stroke, drawn(self.ink_kind()));
         }
         if let AnnotationTool::Draw(kind) = self.tool
             && self.is_poly()

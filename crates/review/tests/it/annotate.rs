@@ -181,6 +181,40 @@ fn per_stroke_ink_reports_a_create_per_release_and_a_dot_on_a_click() {
     }
 }
 
+/// An ink stroke previews at the width and with the smoothing it commits at: the preview path is as
+/// wide as the annotation's stroke width (at this rig's zoom of one screen point per document unit),
+/// and the committed stroke subdivides the sparse recorded points through their spline — more
+/// points than were recorded, the recorded corners and ends among them.
+#[trial]
+fn ink_previews_at_its_width_and_commits_smoothed() {
+    let options = DrawOptions { ink: InkStrokes::PerStroke, ..DrawOptions::default() };
+    let mut tool = AnnotateTool::new(AnnotationTool::Draw(AnnotationKind::Ink), 0).draw_options(options);
+    tool.width = 12.0;
+    let color = tool.color;
+    let mut rig = rig(tool);
+    let (a, b, c) = (Point::new(60.0, 100.0), Point::new(220.0, 100.0), Point::new(220.0, 220.0));
+    let (sa, sb, sc) = (on_screen(&rig, a), on_screen(&rig, b), on_screen(&rig, c));
+    let fixture = rig.fixture();
+    fixture.hold(Modifiers::NONE);
+    fixture.frame(vec![pointer::moved(sa)]);
+    fixture.frame(vec![button(sa, true, Modifiers::NONE)]);
+    fixture.frame(vec![pointer::moved(sb)]);
+    fixture.frame(vec![pointer::moved(sc)]);
+    let held = fixture.frame_shapes();
+    let paths = colored_paths(&held, Color32::from_rgb(color[0], color[1], color[2]));
+    assert!(paths.iter().any(|path| (path.stroke.width - 12.0).abs() < 3.0), "the ink preview is drawn at its committed width while held: {paths:?}");
+    fixture.frame(vec![button(sc, false, Modifiers::NONE)]);
+    fixture.hold(Modifiers::NONE);
+    let made = created(&rig);
+    assert_eq!(made.len(), 1, "one ink annotation committed: {made:?}");
+    let stroke = &made[0].strokes[0];
+    assert!(stroke.len() > 3, "the committed stroke subdivides the sparse recorded points: {:?}", stroke.len());
+    for corner in [a, b, c] {
+        assert!(stroke.iter().any(|point| (*point - corner).hypot() < 0.6), "the committed stroke passes through {corner:?}: {stroke:?}");
+    }
+    assert!((made[0].stroke_width - 12.0).abs() < 0.01, "the committed width is the preview's: {}", made[0].stroke_width);
+}
+
 fn rig_for(kind: AnnotationKind) -> ToolFixture<AnnotateTool> {
     rig(AnnotateTool::new(AnnotationTool::Draw(kind), 0))
 }
@@ -720,55 +754,42 @@ fn place_and_erase_drags_paint_their_preview_while_held() {
     let after_shapes = callout_rig.fixture().frame_shapes();
     assert!(colored_paths(&after_shapes, stroke_color).is_empty(), "Callout preview clears after release");
 
-    // Path eraser: swath stroke width matches 2 * eraser_radius while held, gone on release. The swath is
-    // painted segment by segment (two points a stroke), never as one wide stroke over the whole path:
-    // tessellating that threw spikes across the page when a scrubbed path reversed itself.
+    // Path eraser: the swath is the path's buffered outline as filled pieces at twice the radius,
+    // gone on release — never one wide stroke over the whole path, whose tessellation through the
+    // path's reversals threw spikes across the page.
     for radius in [6.0_f32, 36.0_f32] {
         let options = DrawOptions { erase: EraseMode::Path, eraser_radius: radius, ..DrawOptions::default() };
         let mut eraser_rig = rig(AnnotateTool::new(AnnotationTool::Eraser, 0).draw_options(options));
-        let swath_widths = |shapes: &[Shape]| -> Vec<f32> {
-            shapes
-                .iter()
-                .filter_map(|shape| match shape {
-                    Shape::Path(path) if path.points.len() >= 2 && (path.stroke.width - 2.0 * radius).abs() < 0.1 => Some(path.stroke.width),
-                    _ => None,
-                })
-                .collect()
+        let grey_fill = |shapes: &[Shape]| -> bool {
+            shapes.iter().any(|shape| match shape {
+                Shape::Mesh(mesh) => mesh.vertices.iter().any(|vertex| {
+                    let c = vertex.color;
+                    (150..=170).contains(&c.a()) && c.r() == c.g() && c.g() == c.b() && (60..=100).contains(&c.r())
+                }),
+                _ => false,
+            })
         };
         hold_drag(&mut eraser_rig, Point::new(60.0, 100.0), Point::new(220.0, 100.0), Modifiers::NONE);
         let held_shapes = eraser_rig.fixture().frame_shapes();
-        assert!(!swath_widths(&held_shapes).is_empty(), "radius {radius}: swath painted at twice the radius while held");
-        let long_swaths = held_shapes.iter().filter(|shape| match shape {
-            Shape::Path(path) => path.points.len() > 2 && (path.stroke.width - 2.0 * radius).abs() < 0.1,
+        let wide_strokes = held_shapes.iter().filter(|shape| match shape {
+            Shape::Path(path) => (path.stroke.width - 2.0 * radius).abs() < 0.1,
             _ => false,
         });
-        assert_eq!(long_swaths.count(), 0, "radius {radius}: no wide stroke spans more than one segment of the path");
-        let grey = held_shapes.iter().any(|shape| match shape {
-            Shape::Path(path) if (path.stroke.width - 2.0 * radius).abs() < 0.1 => match path.stroke.color {
-                ColorMode::Solid(c) => c.r().abs_diff(c.b()) < 8 && c.r().abs_diff(c.g()) < 8,
-                _ => false,
-            },
-            _ => false,
-        });
-        assert!(grey, "radius {radius}: the swath is a flat grey");
+        assert_eq!(wide_strokes.count(), 0, "radius {radius}: the swath is filled pieces, never a wide stroke");
+        assert!(grey_fill(&held_shapes), "radius {radius}: the swath paints its flat grey fill while held");
         release_drag(&mut eraser_rig, Point::new(220.0, 100.0), Modifiers::NONE);
         let after_shapes = eraser_rig.fixture().frame_shapes();
-        assert!(swath_widths(&after_shapes).is_empty(), "radius {radius}: swath clears after release");
+        assert!(!grey_fill(&after_shapes), "radius {radius}: swath clears after release");
     }
 
     // A reversing drag (A→B→A) keeps the whole reach covered: beside the segment (its band),
     // past the reversal point B (its disc), and past the end A (its fan) — and nothing past
-    // the radius. Coverage reads the painted shapes: a wide segment covers within its radius
-    // of the segment, a filled mesh triangle covers its interior.
+    // the radius. Coverage reads the painted shapes: a filled mesh triangle covers its interior,
+    // a disc its circle.
     {
         let radius = 36.0_f32;
         let options = DrawOptions { erase: EraseMode::Path, eraser_radius: radius, ..DrawOptions::default() };
         let mut rev_rig = rig(AnnotateTool::new(AnnotationTool::Eraser, 0).draw_options(options));
-        let dist_to_segment = |at: egui::Pos2, a: egui::Pos2, b: egui::Pos2| -> f32 {
-            let ab = b - a;
-            let t = if ab.length_sq() == 0.0 { 0.0 } else { ((at - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) };
-            (a + ab * t - at).length()
-        };
         let in_triangle = |at: egui::Pos2, a: egui::Pos2, b: egui::Pos2, c: egui::Pos2| -> bool {
             let sign = |p: egui::Pos2, q: egui::Pos2, r: egui::Pos2| (p.x - r.x) * (q.y - r.y) - (q.x - r.x) * (p.y - r.y);
             let (d1, d2, d3) = (sign(at, a, b), sign(at, b, c), sign(at, c, a));
@@ -778,14 +799,6 @@ fn place_and_erase_drags_paint_their_preview_while_held() {
         };
         let covered = |shapes: &[Shape], at: egui::Pos2| -> bool {
             shapes.iter().any(|shape| match shape {
-                // A segment band is butt-ended: it covers only beside the segment itself
-                // (projection inside it), never past its ends — those are the fans'/disc's job.
-                Shape::Path(path) if (path.stroke.width - 2.0 * radius).abs() < 0.1 => path.points.windows(2).any(|w| {
-                    let ab = w[1] - w[0];
-                    ab.length_sq() > 0.0
-                        && (0.0..=1.0).contains(&((at - w[0]).dot(ab) / ab.length_sq()))
-                        && dist_to_segment(at, w[0], w[1]) <= radius + 0.6
-                }),
                 Shape::Circle(circle) if (circle.radius - radius).abs() < 0.1 => (circle.center - at).length() <= radius + 0.6,
                 Shape::Mesh(mesh) => mesh.indices.chunks(3).any(|tri| {
                     tri.len() == 3
@@ -814,8 +827,8 @@ fn place_and_erase_drags_paint_their_preview_while_held() {
         assert!(!covered(&held, on_screen(&rev_rig, Point::new(140.0, 40.0))), "nothing past the radius is covered");
         release_drag(&mut rev_rig, a, Modifiers::NONE);
 
-        // A right-angle turn (east, then south): the wedge covers the outside corner, which
-        // neither segment band reaches (both projections fall outside their segments there).
+        // A right-angle turn (east, then south): the outside sector reaches the full radius on
+        // the outside diagonal, and the inside is covered to the miter the clipped quads share.
         let mut turn_rig = rig(AnnotateTool::new(AnnotationTool::Eraser, 0).draw_options(options));
         let (sa, sb, sc) = (on_screen(&turn_rig, a), on_screen(&turn_rig, b), on_screen(&turn_rig, Point::new(220.0, 220.0)));
         let fixture = turn_rig.fixture();
@@ -829,9 +842,32 @@ fn place_and_erase_drags_paint_their_preview_while_held() {
             fixture.frame(vec![pointer::moved(sb + (sc - sb) * (step as f32 / 3.0))]);
         }
         let held = turn_rig.fixture().frame_shapes();
-        assert!(covered(&held, sb + egui::vec2(10.0, -10.0)), "the turn wedge covers the outside corner");
-        assert!(!covered(&held, sb + egui::vec2(40.0, -40.0)), "nothing past the radius at the turn either");
+        assert!(covered(&held, sb + egui::vec2(10.0, -10.0)), "the outside sector covers the outside corner");
+        assert!(covered(&held, sb + egui::vec2(25.0, -25.0)), "the outside sector reaches the full radius on the diagonal");
+        assert!(covered(&held, sb + egui::vec2(-25.0, 25.0)), "the inside of the turn is covered to its miter");
+        assert!(!covered(&held, sb + egui::vec2(40.0, -40.0)), "nothing past the radius outside the turn");
+        assert!(!covered(&held, sb + egui::vec2(-40.0, 40.0)), "nothing past the radius inside the turn either");
         release_drag(&mut turn_rig, Point::new(220.0, 220.0), Modifiers::NONE);
+
+        // A sharp turn (east, then back north-west, 135 degrees): no disc, and no spike — the
+        // butt-ended quads and the sectors about the turn point cover both sides to the radius.
+        let mut sharp_rig = rig(AnnotateTool::new(AnnotationTool::Eraser, 0).draw_options(options));
+        let sc = on_screen(&sharp_rig, Point::new(140.0, 20.0));
+        let fixture = sharp_rig.fixture();
+        fixture.hold(Modifiers::NONE);
+        fixture.frame(vec![pointer::moved(sa)]);
+        fixture.frame(vec![button(sa, true, Modifiers::NONE)]);
+        for step in 1..=3 {
+            fixture.frame(vec![pointer::moved(sa + (sb - sa) * (step as f32 / 3.0))]);
+        }
+        for step in 1..=3 {
+            fixture.frame(vec![pointer::moved(sb + (sc - sb) * (step as f32 / 3.0))]);
+        }
+        let held = sharp_rig.fixture().frame_shapes();
+        assert!(covered(&held, sb + egui::vec2(34.0, 10.0)), "the sharp turn's outside sector covers its reach");
+        assert!(covered(&held, sb + egui::vec2(-25.0, -25.0)), "the sharp turn's inside sector covers its reach");
+        assert!(!covered(&held, sb + egui::vec2(40.0, 14.0)), "nothing past the radius at the sharp turn");
+        release_drag(&mut sharp_rig, Point::new(140.0, 20.0), Modifiers::NONE);
     }
 
     // Strokes eraser: marching ants while held, gone on release.
