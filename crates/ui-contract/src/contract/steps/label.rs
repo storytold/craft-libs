@@ -342,6 +342,12 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
         PressPhase::Cancel { reason, .. } if running => v.cancel(reason.into()),
         _ => {}
     }
+    // An ended press leaves no segments: a press that began in the frame of this release shows no `Down` of its own,
+    // which would otherwise start it fresh, and must not scale its travel by this press's.
+    if matches!(press.phase, PressPhase::Release { .. } | PressPhase::Cancel { .. }) {
+        let core = v.core();
+        *core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")) = ScrubSegments::default();
+    }
 }
 
 /// The press count used by memory regression trials, without exposing the stored type.

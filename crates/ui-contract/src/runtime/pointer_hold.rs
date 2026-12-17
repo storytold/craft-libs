@@ -102,6 +102,9 @@ struct Held {
     putting_back: bool,
     /// The press let go: the next frame shows the pointer back at the anchor and drops the hold.
     let_go: bool,
+    /// When the press that took the hold began (`PointerState::press_start_time`): a press that began after it, in the
+    /// frame that released this one, keeps the hold until it is released.
+    press: Option<f64>,
 }
 
 impl Held {
@@ -145,19 +148,32 @@ impl Holds {
     /// The end of a shown pass of `viewport`: a press that asked in it takes or keeps the hold; a hold nobody asked for
     /// lets go, the pointer put back and its grab released. `pointer` is where the press began and where the pointer is.
     /// A press whose pointer never left the press point sends no put-back: nothing moved, so nothing moves back.
-    fn settle(&mut self, viewport: ViewportId, pass_nr: u64, pointer: (Option<Pos2>, Option<Pos2>)) -> Settled {
+    fn settle(&mut self, viewport: ViewportId, pass_nr: u64, pointer: (Option<Pos2>, Option<Pos2>), press: (bool, Option<f64>)) -> Settled {
         let mut settled = Settled::default();
         let ask = self.asked.filter(|ask| ask.viewport == viewport && ask.pass_nr == pass_nr);
         let held = self.held.as_mut().filter(|held| held.viewport == viewport && !held.let_go);
         match (ask, held) {
             (Some(_), Some(held)) => held.put_back(&mut settled.commands),
+            // A press that began in the frame that released the held one (a release and a new press in one frame) has
+            // not asked yet: its drag starts a pass later. Letting go now would show the pointer back at the old press
+            // point while the new press is down, and move it; the hold runs on until that press is released or asks.
+            (None, Some(held)) if press.0 && press.1.is_some() && press.1 != held.press => held.put_back(&mut settled.commands),
             (Some(ask), None) => {
                 let (origin, latest) = pointer;
                 let Some(seen) = latest else { return settled };
                 if ask.hold == PointerHold::Locked {
                     settled.commands.push(ViewportCommand::CursorGrab(CursorGrab::Locked));
                 }
-                let mut held = Held { viewport, hold: ask.hold, anchor: origin.unwrap_or(seen), seen, at: seen, putting_back: false, let_go: false };
+                let mut held = Held {
+                    viewport,
+                    hold: ask.hold,
+                    anchor: origin.unwrap_or(seen),
+                    seen,
+                    at: seen,
+                    putting_back: false,
+                    let_go: false,
+                    press: press.1,
+                };
                 held.put_back(&mut settled.commands);
                 self.held = Some(held);
             }
@@ -193,8 +209,11 @@ impl Holds {
                     moved = true;
                     // The put-back arrives on its way from where the pointer was to the press point: there, rounded,
                     // or clamped short of it. A move off that way is the hand's, reported before the put-back or in
-                    // place of one the system never made, and counts in full.
-                    let put_back = held.putting_back && off_path(to, held.seen, held.anchor) <= PUT_BACK_REACH;
+                    // place of one the system never made, and counts in full; so is a move that stays within reach of
+                    // where the pointer was away from the press point: a slow hand's half-point move on that way, which
+                    // a put-back, a jump toward the press point, never is.
+                    let lands = to.distance(held.anchor) <= PUT_BACK_REACH || to.distance(held.seen) > PUT_BACK_REACH;
+                    let put_back = held.putting_back && lands && off_path(to, held.seen, held.anchor) <= PUT_BACK_REACH;
                     held.putting_back &= !put_back;
                     if held.hold.puts_back() && !put_back {
                         held.at += to - held.seen;
@@ -241,8 +260,10 @@ fn settle(ctx: &Context) {
     }
     let viewport = pass::current_viewport(ctx);
     let pass_nr = pass::pass_nr(ctx, viewport);
-    let pointer = ctx.input(|input| (input.pointer.press_origin(), input.pointer.latest_pos()));
-    let settled = Service::<Holds>::run(ctx, |holds| holds.settle(viewport, pass_nr, pointer));
+    let (pointer, press) = ctx.input(|input| {
+        ((input.pointer.press_origin(), input.pointer.latest_pos()), (input.pointer.primary_down(), input.pointer.press_start_time()))
+    });
+    let settled = Service::<Holds>::run(ctx, |holds| holds.settle(viewport, pass_nr, pointer, press));
     for command in settled.commands {
         viewports::command(ctx, viewport, command);
     }
