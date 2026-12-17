@@ -28,6 +28,11 @@ impl<'a> EnvView<'a> {
         self.scoped.view_scale
     }
 
+    /// The roving group of the innermost body with `ContainerProps.roving` around the scope.
+    pub(crate) fn roving(&self) -> Option<egui::Id> {
+        self.scoped.roving
+    }
+
     /// The footer a `FooterSlot` under this scope places, if a container offers one.
     pub(crate) fn footer_slot(&self) -> Option<super::FooterSlotOf> {
         self.scoped.footer_slot

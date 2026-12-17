@@ -300,6 +300,13 @@ impl<C: Component> Cx<'_, C> {
         self.core.roving_member = true;
     }
 
+    /// The shape of the roving group this component joined in this pass (`Cx::join_roving`): a control that steps a
+    /// value leaves the arrows a spatial group moves by to it. `None` before it joins, or with no roving body around it.
+    pub fn roving_shape(&self) -> Option<craft_behavior::NavShape> {
+        let group = self.core.env.roving().filter(|_| self.core.roving_member)?;
+        focus::with(&self.core.ctx, |state| state.current_group(group)).map(|group| group.roving.shape)
+    }
+
     /// Asks for focus on the component's stop in this pass, as `Props::request_focus` does, for a component that
     /// decides in `update` from what it shows (a canvas whose document changed). Called from `update`: the stops
     /// register after it, in the same pass. A request the props made wins.

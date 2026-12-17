@@ -11,11 +11,13 @@ use crate::primitives::{Draw, PaintShape, StrokeWidth};
 use crate::runtime::env::{EnvValue, UnitKind};
 use crate::runtime::focus::{ActivateKeys, FocusShape, KeepKeys, KeyUse};
 use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceLook};
+use craft_behavior::NavShape;
 use craft_behavior::geometry::crop::snap_angle;
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, snap_to_step, step_value};
 use craft_behavior::{
     Axis, HitShape, Metrics, MoveMods, NavMove, PartKey, PressPhase, Sense, ValueDrag, Wheel, decimals_for_step, wheel_step, wrap_value,
 };
+use craft_keymap::{Chord, Key, Mods};
 use craft_theme::{Stateful, States};
 use egui::{CornerRadius, Pos2, Rect, Vec2};
 use std::ops::RangeInclusive;
@@ -28,6 +30,11 @@ const FACE: PartKey = PartKey::new("face");
 
 /// One turn in degrees.
 const TURN: f64 = 360.0;
+
+const MINUS: Chord = Chord::new(Mods::NONE, Key::Minus);
+/// The keys that step the angle by one step while the dial has the focus: + (or =, its unshifted key) raises it, −
+/// lowers it.
+const SIGNS: [Chord; 3] = [Chord::new(Mods::NONE, Key::Plus), Chord::new(Mods::NONE, Key::Equals), MINUS];
 /// The grid Shift snaps the pointer to, and the step the Page keys take.
 const OCTANT: f64 = 45.0;
 /// The range and the step of a dial that is given none a usable one.
@@ -215,6 +222,8 @@ pub struct AngleDial<'a> {
     #[style_key]
     #[prop]
     scale: u8,
+    /// The dial joined a spatial roving group in this pass: the group takes all four arrows (`keys`).
+    spatial: bool,
 }
 
 /// What a drag on an [`AngleDial`] does.
@@ -244,6 +253,7 @@ impl<'a> AngleDial<'a> {
             value_text: None,
             fill: DialFill::None,
             scale: 0,
+            spatial: false,
         }
     }
 
@@ -426,7 +436,7 @@ impl Pointing {
 impl Component for AngleDial<'_> {
     const ROLE: Role = Role::SLIDER;
     const OVERLAYS: bool = false;
-    const KEYS: KeyUse = KeyUse::of(Input::Pointer).with_keep(KeepKeys::BlockArrows).with_activate(ActivateKeys::Neither);
+    const KEYS: KeyUse = KeyUse::of(Input::Pointer).with_keep(KeepKeys::BlockArrows).with_activate(ActivateKeys::Neither).with_claims(&SIGNS);
     type Style = AngleDialStyle;
     type Output = EditResponse<f64>;
 
@@ -514,8 +524,15 @@ impl Component for AngleDial<'_> {
         craft_behavior::same_in_f32(*proposed, *host)
     }
 
+    /// A dial keeps all four arrows, except in a spatial roving group (a mixer's strips), which walks its members by
+    /// them: there it steps by the Page keys, + and −, and Home and End where the group leaves them.
+    fn keys(&self) -> KeyUse {
+        if self.spatial { Self::KEYS.with_keep(KeepKeys::None).with_value(true).with_moves() } else { Self::KEYS }
+    }
+
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         cx.join_roving();
+        self.spatial = cx.roving_shape() == Some(NavShape::Spatial);
         cx.focus_shape(FocusShape::Circle);
         let pointing = self.pointing(cx.rect, cx.style.dead_zone);
         let press = cx.part(FACE).press;
@@ -572,8 +589,17 @@ impl Component for AngleDial<'_> {
         let (running, rtl) = (cx.gesture().is_some(), cx.flow.is_rtl());
         let mut now = cx.value().copied();
         // While a drag runs, keys, the wheel and screen-reader requests change nothing; they are still taken.
+        // In a spatial group an arrow the group found no member for changes nothing.
         while let Some((mv, mods)) = cx.intents().take_move() {
-            if let Some(next) = self.key(now, mv, mods, rtl).filter(|_| !running) {
+            let arrow = matches!(mv, NavMove::Up | NavMove::Down | NavMove::Back | NavMove::Forward);
+            if let Some(next) = self.key(now, mv, mods, rtl).filter(|_| !running && !(self.spatial && arrow)) {
+                cx.set(next);
+                now = Some(next);
+            }
+        }
+        while let Some(sign) = cx.take_first_claimed(&SIGNS) {
+            let mv = if sign == MINUS { NavMove::Down } else { NavMove::Up };
+            if let Some(next) = self.key(now, mv, MoveMods::PLAIN, rtl).filter(|_| !running) {
                 cx.set(next);
                 now = Some(next);
             }

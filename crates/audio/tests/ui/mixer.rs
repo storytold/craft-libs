@@ -1166,6 +1166,36 @@ fn the_desk_head_is_a_member_of_its_rows_roving_group() {
     assert_eq!(fixture.tree().focused_key(), after, "Tab leaves the row for the button after it");
 }
 
+/// L-244 (app-r30a, journey 17): a dial kept all four arrows inside the strip row's spatial group, so Down stopped on
+/// the pan dial and nothing under it was reached. Down walks a strip from its head through both dials and the peak to
+/// the fader without stepping a dial, and the Page keys and + and − step the focused pan dial.
+#[trial]
+fn down_walks_a_desk_strip_past_its_dials_and_the_page_and_sign_keys_step_a_dial() {
+    use egui::{Key, Modifiers};
+    let (mut fixture, pans) = walked_desk();
+    let target = fixture.target(node_keyed(&fixture, "mixer.0.select")).expect("the first strip's head");
+    fixture.access(AccessActionKind::Focus, &target).settle();
+    for part in ["mute", "pan", "width", "peak", "volume"] {
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        let key = format!("mixer.0.{part}");
+        assert_eq!(fixture.tree().focused_key(), node_keyed(&fixture, &key), "Down reaches {key}");
+    }
+    assert_eq!(*pans.borrow(), [0.0, 0.0], "the walk stepped no dial");
+
+    let pan = fixture.target(node_keyed(&fixture, "mixer.0.pan")).expect("the first strip's pan dial");
+    fixture.access(AccessActionKind::Focus, &pan).settle();
+    fixture.key(Key::PageUp, Modifiers::NONE).settle();
+    let paged = pans.borrow()[0];
+    assert!(paged > 0.0, "PageUp raises the pan: {paged}");
+    fixture.key(Key::Minus, Modifiers::NONE).settle();
+    let lowered = pans.borrow()[0];
+    assert!(lowered < paged, "− lowers the pan: {lowered} after {paged}");
+    fixture.key(Key::Plus, Modifiers::NONE).settle();
+    assert!(pans.borrow()[0] > lowered, "+ raises the pan again");
+    assert_eq!(fixture.tree().focused_key(), node_keyed(&fixture, "mixer.0.pan"), "the keys kept the focus on the dial");
+    assert_eq!(pans.borrow()[1], 0.0, "only the focused dial stepped");
+}
+
 /// What a docked desk's strip 1 showed in the last real run: its fader region with the fader's least length, and the
 /// stack that holds the row.
 struct DockedDesk {
