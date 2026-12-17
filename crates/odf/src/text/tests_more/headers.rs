@@ -278,9 +278,7 @@ fn a_section_after_alternating_master_pages_keeps_its_own_header_on_even_pages()
     );
     let d = import(&crate::text::tests::package(&content, Some(&styles))).unwrap();
     let text = |id: Option<u32>| -> String {
-        id.and_then(|id| d.parts.get(&id))
-            .map(|p| p.blocks.iter().filter_map(|b| b.as_para()).map(|p| p.text.clone()).collect())
-            .unwrap_or_default()
+        id.and_then(|id| d.parts.get(&id)).map(|p| p.blocks.iter().filter_map(|b| b.as_para()).map(|p| p.text.clone()).collect()).unwrap_or_default()
     };
     let sec = &d.last_section;
     assert!(d.settings.even_odd_headers);
