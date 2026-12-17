@@ -135,12 +135,14 @@ impl Resolver<'_> {
         let mut waiting = HashMap::new();
         self.kept_frames(nodes, &mut kept, &mut waiting);
         let mut to_fallbacks: Vec<bool> = stories.iter().map(|story| story.frames.iter().any(|frame| !kept.contains(frame))).collect();
-        // Each story is taken up once, and with it the groups waiting on it, so this is linear
-        // however the groups and stories chain.
+        // Each story is taken up once, and with it the groups waiting on it. A group already walked
+        // (on its own or inside another waiting group) is not walked again, so each node is
+        // visited once however the groups nest and the stories chain.
         let mut going: Vec<usize> = to_fallbacks.iter().enumerate().filter_map(|(i, &to)| to.then_some(i)).collect();
+        let mut walked = HashSet::new();
         while let Some(story) = going.pop() {
             for group in waiting.remove(&story).into_iter().flatten() {
-                frame_stories(std::slice::from_ref(group), &mut |story| {
+                frame_stories(std::slice::from_ref(group), &mut walked, &mut |story| {
                     if let Some(to) = to_fallbacks.get_mut(story)
                         && !*to
                     {
@@ -434,8 +436,8 @@ fn story_index(node: &Node) -> Option<usize> {
 }
 
 /// Visit the index of the story of every text node among `nodes`, outside fallbacks (they hold
-/// no text).
-fn frame_stories(nodes: &[Node], visit: &mut impl FnMut(usize)) {
+/// no text) and groups in `walked`, and add the groups it enters to `walked`.
+fn frame_stories(nodes: &[Node], walked: &mut HashSet<NodeId>, visit: &mut impl FnMut(usize)) {
     for node in nodes {
         match &node.kind {
             NodeKind::Text(_) => {
@@ -443,7 +445,7 @@ fn frame_stories(nodes: &[Node], visit: &mut impl FnMut(usize)) {
                     visit(story);
                 }
             }
-            NodeKind::Group(group) => frame_stories(&group.children, visit),
+            NodeKind::Group(group) if walked.insert(node.id) => frame_stories(&group.children, walked, visit),
             _ => {}
         }
     }
