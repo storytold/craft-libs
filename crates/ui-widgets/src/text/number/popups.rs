@@ -44,7 +44,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let heading = cx.env.get::<crate::pickers::PickListHeading>();
         let reports_hover = self.preview_presets && cx.resolved.enabled && !cx.resolved.read_only;
         let shown = ui.show(popup, Overlay::dropdown().list(list), |ui, _| {
-            let selection = marked.map_or_else(Selection::default, |at| Selection::new(vec![at], Some(at), Some(at)));
+            // A held row that is disabled keeps its check mark but takes no lead, so the list opens on an enabled row.
+            let selection =
+                marked.filter(|at| rows[*at].is_enabled()).map_or_else(Selection::default, |at| Selection::new(vec![at], Some(at), Some(at)));
             let source = Presets { rows, labels: &labels };
             let shown = List::<usize>::options(name.clone()).id(list).selection(Bind::given(selection)).show_items(ui, &source, &mut |at, _| {
                 if rows[*at].is_separator() {
@@ -81,6 +83,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 }
             }
             self.picked = Some(pick);
+            // A field that keeps typed text as a draft ends it with the pick, also where the pick leaves the value as
+            // it is: the draft would otherwise commit over the explicit pick at the next Enter. A pick that changes
+            // the value ended the draft already, and a field applying typed text has no draft held back.
+            if self.commit_typed {
+                cx.set_draft(None);
+            }
         }
     }
 
@@ -340,6 +348,12 @@ impl DisplayOrder<usize> for Presets<'_> {
 
     fn is_section(&self, at: usize) -> bool {
         !self.rows[at].is_item()
+    }
+
+    /// A disabled preset never takes the lead, so neither the keyboard nor an assistive action picks it, as a press on
+    /// its dimmed row does not.
+    fn enabled(&self, at: usize) -> bool {
+        self.rows[at].is_enabled()
     }
 
     fn text(&self, at: usize) -> Option<Cow<'_, str>> {
