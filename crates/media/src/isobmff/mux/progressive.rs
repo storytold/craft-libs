@@ -1,7 +1,7 @@
 //! The progressive writer: [`Mp4Writer`], with optional faststart.
 
 use super::SubtitleOptions;
-use super::boxes::{movie_duration, write_ftyp, write_mvhd, write_trak, write_udta};
+use super::boxes::{movie_duration, presentation_duration, write_ftyp, write_mvhd, write_trak, write_udta};
 use super::{
     BoxBuf, Brand, Chapter, CodecConfig, Edit, Error, Handler, Read, Result, SampleEntry, Seek, SeekFrom, Tables, TimecodeConfig, TrackConfig,
     WTrack, Write, WriteSample, WriterOptions, handler_of, normalize_chapters, pcm_chunk_frames, rescale, same_codec, subtitle_sample_size,
@@ -12,6 +12,14 @@ use super::{
 /// have is an error here, not an overflow.
 fn advance(pos: u64, bytes: usize) -> Result<u64> {
     pos.checked_add(bytes as u64).ok_or_else(|| Error::Mux("the file would end past the last position".into()))
+}
+
+/// The movie duration the chapter track spans: the longest presented duration among the enabled
+/// tracks. A disabled track is in the movie but ignored by default, so it must not stretch a
+/// chapter interval past the 32-bit sample duration. With no enabled track the full movie
+/// duration is used, so chapters are not dropped.
+fn chapter_duration(tracks: &[WTrack], movie_ts: u32) -> u64 {
+    tracks.iter().filter(|t| t.enabled).map(|t| presentation_duration(t, movie_ts)).max().unwrap_or_else(|| movie_duration(tracks, movie_ts))
 }
 
 /// Progressive MP4/MOV writer: `ftyp`, then one `mdat` streamed to `W`, then `moov` at [`finish`](Self::finish)
@@ -341,13 +349,25 @@ impl<W: Write + Seek> Mp4Writer<W> {
     /// track. A first chapter after the start is placed with an empty edit.
     fn write_chapter_track(&mut self) -> Result<()> {
         let ts = self.opts.movie_timescale.max(1);
-        let duration = movie_duration(&self.tracks, ts);
+        let duration = chapter_duration(&self.tracks, ts);
         self.chapters = normalize_chapters(&self.opts.chapters, Some(duration));
         let Some(first) = self.chapters.first().map(|c| c.start) else { return Ok(()) };
         let Some(host) = self.tracks.iter().position(|t| matches!(t.handler, Handler::Video | Handler::Audio)) else {
             // nothing to hang a QuickTime chapter track on; `chpl` still carries the chapters
             return Ok(());
         };
+        // Every sample is built and every `u32` field it will be written as is checked before a
+        // byte is written or a table mutated: a chapter interval past 2^32 movie ticks is an
+        // error that leaves the output as it was, never a half-written chapter track after the
+        // media and subtitle bytes.
+        let mut samples: Vec<(u32, u32, Vec<u8>)> = Vec::with_capacity(self.chapters.len());
+        for (i, c) in self.chapters.iter().enumerate() {
+            let end = self.chapters.get(i + 1).map_or(duration, |n| n.start);
+            let d = u32::try_from(end.saturating_sub(c.start)).map_err(|_| Error::Mux("chapter longer than 2^32 movie ticks".into()))?;
+            let data = text_sample(&c.title);
+            let size = u32::try_from(data.len()).map_err(|_| Error::Mux("chapter title sample is too long".into()))?;
+            samples.push((d, size, data));
+        }
         let entry = SampleEntry {
             format: crate::isobmff::bytes::FourCc(*b"text"),
             data_reference_index: 1,
@@ -366,18 +386,15 @@ impl<W: Write + Seek> Mp4Writer<W> {
         let id = self.tracks.len() as u32 + 1;
         let mut t = Tables::new();
         let off = self.pos - self.start;
-        for (i, c) in self.chapters.iter().enumerate() {
-            let end = self.chapters.get(i + 1).map_or(duration, |n| n.start);
-            let d = u32::try_from(end.saturating_sub(c.start)).map_err(|_| Error::Mux("chapter longer than 2^32 movie ticks".into()))?;
-            let data = text_sample(&c.title);
-            self.w.write_all(&data)?;
+        for (d, size, data) in &samples {
+            self.w.write_all(data)?;
             self.pos = advance(self.pos, data.len())?;
-            Tables::push_run(&mut t.stts, 1, d);
+            Tables::push_run(&mut t.stts, 1, *d);
             Tables::push_run(&mut t.ctts, 1, 0);
-            t.sizes.push(data.len() as u32);
+            t.sizes.push(*size);
             t.sample_count += 1;
             t.sync.push(t.sample_count as u32);
-            t.media_duration += u64::from(d);
+            t.media_duration += u64::from(*d);
         }
         t.comp_end = t.media_duration;
         t.chunks.push((off, self.chapters.len() as u32));

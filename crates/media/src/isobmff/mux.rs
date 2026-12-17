@@ -686,6 +686,117 @@ mod tests {
         assert_eq!(craft_captions::mov_text::read_sample(&f.read_sample(out.as_slice(), 2, 0).unwrap()).unwrap().text, "Caption");
     }
 
+    /// A sink the test can still read after the writer consumed it, so a failed finish's partial
+    /// output is inspectable.
+    #[derive(Clone, Debug)]
+    struct SharedSink(std::rc::Rc<std::cell::RefCell<Vec<u8>>>, u64);
+
+    impl SharedSink {
+        fn new() -> Self {
+            Self(std::rc::Rc::new(std::cell::RefCell::new(Vec::new())), 0)
+        }
+    }
+
+    impl std::io::Write for SharedSink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let mut v = self.0.borrow_mut();
+            let start = self.1 as usize;
+            if v.len() < start + buf.len() {
+                v.resize(start + buf.len(), 0);
+            }
+            v[start..start + buf.len()].copy_from_slice(buf);
+            self.1 += buf.len() as u64;
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl std::io::Seek for SharedSink {
+        fn seek(&mut self, from: std::io::SeekFrom) -> std::io::Result<u64> {
+            let len = self.0.borrow().len() as u64;
+            self.1 = match from {
+                std::io::SeekFrom::Start(p) => p,
+                std::io::SeekFrom::End(o) => len.saturating_add_signed(o),
+                std::io::SeekFrom::Current(o) => self.1.saturating_add_signed(o),
+            };
+            Ok(self.1)
+        }
+    }
+
+    impl std::io::Read for SharedSink {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let v = self.0.borrow();
+            let start = self.1 as usize;
+            let n = buf.len().min(v.len().saturating_sub(start));
+            buf[..n].copy_from_slice(&v[start..start + n]);
+            self.1 += n as u64;
+            Ok(n)
+        }
+    }
+
+    /// A chapter interval that overflows only because an admitted subtitle extended the movie is
+    /// refused before the chapter track writes anything: finish errors, and its only added bytes
+    /// are the subtitle sample (every chapter sample was validated first). A disabled subtitle is
+    /// ignored by default and does not extend the chapter duration at all.
+    #[test]
+    fn an_overlong_chapter_interval_after_a_long_subtitle_writes_no_chapter_bytes() {
+        // Two movie seconds of video, chapters one second apart: both fit.
+        let chapters = vec![ch(0, "One"), ch(1000, "Two")];
+        let movie = |chapters: Vec<Chapter>, subtitle: Option<(u32, bool)>, fast: bool| {
+            let sink = SharedSink::new();
+            let bytes = sink.0.clone();
+            let mut opts = WriterOptions::new(Brand::Mp4);
+            opts.chapters = chapters;
+            let mut w = Mp4Writer::new(sink, opts).unwrap();
+            let v = w.add_track(TrackConfig::new(avc_entry(), 1000)).unwrap();
+            for _ in 0..2 {
+                w.write_sample(v, WriteSample { data: &[1, 2, 3], duration: 1000, composition_offset: 0, is_sync: true }).unwrap();
+            }
+            let mut cue = None;
+            if let Some((duration, enabled)) = subtitle {
+                // A one tick per second subtitle track: its duration is far past the movie's, so
+                // the last chapter's interval exceeds 2^32 movie ticks unless it is ignored.
+                let data = cue_bytes("Caption");
+                let opts = SubtitleOptions { enabled, ..SubtitleOptions::new(1) };
+                w.add_subtitle_track(tx3g_entry(&craft_captions::mov_text::Tx3gConfig::default()), vec![(0, duration, data.clone())], opts).unwrap();
+                cue = Some(data);
+            }
+            let before = bytes.borrow().len();
+            let result = if fast { w.finish_faststart() } else { w.finish() };
+            (result, bytes, before, cue)
+        };
+
+        for fast in [false, true] {
+            // The same chapters finish without a subtitle.
+            let (finished, _, _, _) = movie(chapters.clone(), None, fast);
+            assert!(finished.is_ok(), "faststart {fast}");
+
+            // A disabled subtitle is not presented, so it does not extend the chapter duration.
+            let (finished, bytes, _, _) = movie(chapters.clone(), Some((u32::MAX, false)), fast);
+            assert!(finished.is_ok(), "faststart {fast}: a disabled subtitle must not stretch chapters");
+            let out = bytes.borrow();
+            let f = crate::isobmff::open(out.as_slice()).unwrap();
+            assert_eq!(f.read_chapters(out.as_slice()).unwrap(), chapters, "faststart {fast}");
+            drop(out);
+
+            // A presented long subtitle extends the movie past the 32-bit chapter interval: the
+            // finish fails with a chapter error and adds only the subtitle sample.
+            let (finished, bytes, before, cue) = movie(chapters.clone(), Some((u32::MAX, true)), fast);
+            match finished {
+                Err(Error::Mux(msg)) => assert!(msg.contains("chapter"), "faststart {fast}: {msg}"),
+                other => panic!("faststart {fast}: expected a chapter error, got {other:?}"),
+            }
+            let out = bytes.borrow();
+            assert_eq!(
+                out.len() - before,
+                cue.expect("the subtitle was added").len(),
+                "faststart {fast}: only the subtitle sample was written before the chapter validation failed"
+            );
+        }
+    }
+
     #[test]
     fn fragmented_writer_carries_a_subtitle_track() {
         let mut w = FragmentedWriter::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4));
