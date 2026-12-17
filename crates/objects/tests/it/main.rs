@@ -300,8 +300,9 @@ fn without_a_fallback_unknown_values_take_their_defaults_and_unknown_kinds_are_l
 }
 
 #[test]
-fn unknown_frames_leave_their_stories_and_empty_stories_are_dropped() {
-    // Story 0 is shown by text node 1 and node 2 of a later text kind; story 1 only by node 3, of a later kind.
+fn stories_with_unknown_frames_are_dropped_and_the_rest_renumbered() {
+    // Story 0 is shown by text node 1 and node 2 of a later text kind; story 1 only by node 3, of a
+    // later kind; story 2 by text node 4.
     let mut doc = text_document();
     doc["roots"] = json!([1, 2, 3, 4]);
     doc["nodes"][1]["kind"] = json!({"type": "vertical_text", "story": 0});
@@ -309,11 +310,10 @@ fn unknown_frames_leave_their_stories_and_empty_stories_are_dropped() {
     let story = doc["stories"][0].clone();
     doc["stories"] = json!([story, {"text": "x", "paragraphs": [para()], "runs": [{"len": 1, "attrs": char_attrs()}], "frames": [3]}, {"text": "y", "paragraphs": [para()], "runs": [{"len": 1, "attrs": char_attrs()}], "frames": [4]}]);
     let payload = decode_json(&doc).unwrap().payload;
-    assert_eq!(payload.nodes.iter().map(|n| n.id).collect::<Vec<_>>(), [NodeId(1), NodeId(4)]);
-    assert_eq!(payload.stories.len(), 2);
-    assert_eq!(payload.stories[0].frames, [NodeId(1)]);
-    assert_eq!((payload.stories[1].text.as_str(), &payload.stories[1].frames), ("y", &vec![NodeId(4)]));
-    assert!(matches!(&payload.nodes[1].kind, NodeKind::Text(t) if t.story == StoryId(1)), "node 4 follows its story to its index");
+    assert_eq!(payload.nodes.iter().map(|n| n.id).collect::<Vec<_>>(), [NodeId(4)], "story 0's frames go together");
+    assert_eq!(payload.stories.len(), 1);
+    assert_eq!((payload.stories[0].text.as_str(), &payload.stories[0].frames), ("y", &vec![NodeId(4)]));
+    assert!(matches!(&payload.nodes[0].kind, NodeKind::Text(t) if t.story == StoryId(0)), "node 4 follows its story to its index");
 }
 
 #[test]
@@ -649,6 +649,33 @@ fn a_story_with_unknown_values_goes_to_its_fallbacks_in_every_frame() {
     assert!(matches!(&payload.nodes[0].kind, NodeKind::Group(g) if g.children[0].id == NodeId(3)), "frame 1 is its fallback");
     assert!(payload.stories.is_empty(), "the story lost every frame");
     assert!(dropped.dropped().contains(&Feature::Kerning));
+}
+
+#[test]
+fn a_frame_that_falls_back_takes_the_story_s_other_frames_with_it() {
+    // Frame 1 of story 0 lists a requirement from a later version; the story's text is all known.
+    let mut doc = text_document();
+    doc["nodes"][0]["requires"] = json!(["live_text"]);
+    doc["nodes"][0]["fallback"] = json!({"nodes": [3]});
+    doc["nodes"] = json!([doc["nodes"][0], doc["nodes"][1], path_node(3)]);
+    let payload = decode_json(&doc).unwrap().payload;
+    assert_eq!(payload.nodes.len(), 1, "frame 2 is left out, so the story's text doesn't start over in it");
+    assert!(matches!(&payload.nodes[0].kind, NodeKind::Group(g) if g.children[0].id == NodeId(3)), "frame 1 is its fallback");
+    assert!(payload.stories.is_empty(), "the story lost every frame");
+
+    doc["nodes"][1]["fallback"] = json!({"nodes": [4]});
+    doc["nodes"].as_array_mut().unwrap().push(path_node(4));
+    let payload = decode_json(&doc).unwrap().payload;
+    let fallbacks: Vec<NodeId> = payload
+        .nodes
+        .iter()
+        .filter_map(|node| match &node.kind {
+            NodeKind::Group(g) => Some(g.children[0].id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fallbacks, [NodeId(3), NodeId(4)], "frame 2 with a fallback of its own becomes it");
+    assert!(payload.stories.is_empty());
 }
 
 #[test]

@@ -41,8 +41,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   unknown value. A node with a requirement the crate doesn't know (`requires` on the node), an unknown value in its own
   fields or its story, or an image that is neither PNG nor JPEG is replaced by its fallback (a group of its nodes, or an
   image of the rendered PNG); without one, unknown values take their documented defaults and unknown kinds are left out.
-  A story's unknown values apply to all its frames: when one has a usable fallback, those with one become their
-  fallbacks and the rest are left out, so the text never starts over in a later frame.
+  A story's frames go together: when one is replaced by its fallback or left out, those with a usable fallback become
+  their fallbacks and the rest are left out, so the text never starts over in a later frame.
   An unknown requirement in the header refuses the payload. `decode` returns `Decoded { payload, report }`, and the
   `Report` lists each replaced or defaulted feature, with at most 64 unknown names; apps add what their conversion
   drops.

@@ -113,13 +113,13 @@ pub struct Decoded {
 /// visibility and lock, and its kind becomes a group of the fallback nodes, or an image of the
 /// rendered PNG whose transform is the node's times the fallback's. Without a fallback, unknown
 /// values take their documented defaults, and a node of an unknown kind, requirement or image
-/// format is left out. A story's unknown values apply to the whole story: when any of its frames
-/// has a usable fallback, each frame with one becomes its fallback and each frame without one is
-/// left out, so its text never starts over in a later frame. Text nodes replaced or left out leave
-/// their story's frames, and a story left with no frames is dropped. An inline table's unknown
-/// values and requirements count as its story's too; when its story keeps its text and the table is
-/// replaced by its fallback or left out, the table goes, with its cells' stories, and so does the
-/// paragraph that held it ([`Feature::InlineTable`](crate::model::Feature::InlineTable)). A
+/// format is left out. A story's frames go together, so its text never starts over in a later
+/// frame: when any of them is replaced by its fallback or left out (for its own values, or with a
+/// group or a node of an unknown kind that holds it), each frame with a usable fallback becomes its
+/// fallback, each other frame is left out, and the story is dropped. An
+/// inline table's unknown values and requirements count as its story's too; when its story keeps
+/// its text and the table is replaced by its fallback or left out, the table goes, with its cells'
+/// stories, and so does the paragraph that held it ([`Feature::InlineTable`](crate::model::Feature::InlineTable)). A
 /// fallback of a form this crate does not know counts as none. Each replaced or defaulted feature
 /// goes in [`Decoded::report`].
 ///

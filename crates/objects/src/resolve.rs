@@ -6,18 +6,20 @@
 //! is replaced by its fallback: the node keeps its id, name, transform, opacity, blend, visibility
 //! and lock, and its kind becomes a group of the fallback nodes or an image of the rendered PNG.
 //! Without a fallback, unknown values take their documented defaults, and a node of an unknown kind,
-//! an unknown requirement or an unknown image format is left out. A story's unknown values apply to
-//! the whole story: when any of its frames has a usable fallback, each frame with one becomes its
-//! fallback and each frame without one is left out, so its text never starts over in a later frame.
-//! Text nodes that are replaced or left out leave their story's frames; a story left with no frames
-//! is dropped, and so is a cell's story whose table is replaced or left out.
+//! an unknown requirement or an unknown image format is left out.
+//!
+//! A story's frames go together, so its text never starts over in a later frame: when any of them
+//! is replaced by its fallback or left out (for its own values, or with a group or a node of an
+//! unknown kind that holds it), each frame with a usable fallback becomes its fallback and each
+//! other frame is left out, and the story is dropped. So is a cell's story whose table is replaced
+//! or left out.
 //!
 //! An inline table is part of its story's text, so its unknown values and requirements count as
-//! the story's: when a frame of the story has a usable fallback, the frames become their fallbacks
-//! (which draw the table) and the story goes, with its inline tables. When the story keeps its text,
-//! the table follows the rule on its own, but a fallback has no place in the text flow: a table that
-//! would be replaced by its fallback or left out goes, with its cells' stories and the paragraph that
-//! held it. Each replaced or defaulted feature goes in the report.
+//! the story's: a frame with a usable fallback becomes it, the other frames follow, and the story
+//! goes with its inline tables (the fallbacks draw them). When the story keeps its text, the table
+//! follows the rule on its own, but a fallback has no place in the text flow: a table that would be
+//! replaced by its fallback or left out goes, with its cells' stories and the paragraph that held
+//! it. Each replaced or defaulted feature goes in the report.
 
 use std::collections::{HashMap, HashSet};
 
@@ -53,8 +55,10 @@ pub(crate) fn resolve(payload: &mut Payload) -> Report {
     let mut stories: Vec<Report> = payload.stories.iter_mut().map(story).collect();
     let hosts = table_hosts(&payload.stories);
     add_inline_tables(&mut stories, &payload.inline_tables, &hosts, &payload.assets);
-    let mut resolver = Resolver { assets: &payload.assets, stories: &stories, to_fallbacks: vec![false; stories.len()] };
-    resolver.mark_stories(&payload.nodes);
+    let mut resolver = Resolver { assets: &payload.assets, stories: &stories, to_fallbacks: Vec::new() };
+    let mut kept = HashSet::new();
+    resolver.kept_frames(&payload.nodes, &mut kept);
+    resolver.to_fallbacks = payload.stories.iter().map(|story| story.frames.iter().any(|frame| !kept.contains(frame))).collect();
     let nodes = std::mem::take(&mut payload.nodes);
     payload.nodes = resolver.nodes(nodes, &mut report);
     // The paragraphs of each story that held a table that goes.
@@ -82,7 +86,8 @@ pub(crate) fn resolve(payload: &mut Payload) -> Report {
             story.remove_paragraphs(paragraphs);
         }
     }
-    prune_stories(payload, &held_by_cells);
+    let Resolver { to_fallbacks, .. } = resolver;
+    prune_stories(payload, &to_fallbacks, &held_by_cells);
     report
 }
 
@@ -98,8 +103,7 @@ fn add_inline_tables(stories: &mut [Report], inline_tables: &[Node], hosts: &Has
     let found: Vec<(usize, Report)> = inline_tables
         .iter()
         .filter_map(|node| {
-            let mut unknown = Report::default();
-            probe.own_values(&mut node.clone(), &mut unknown);
+            let (unknown, _) = probe.probe(node);
             let (story, _) = hosts.get(&node.id)?;
             (!unknown.is_empty()).then_some((*story, unknown))
         })
@@ -115,33 +119,48 @@ struct Resolver<'a> {
     assets: &'a Assets,
     /// The unknown values of each story, already set to their defaults.
     stories: &'a [Report],
-    /// Whether each story's frames become their fallbacks or are left out: it has unknown values and
-    /// a frame with a usable fallback.
+    /// Whether each story's frames become their fallbacks or are left out: one of its frames is
+    /// replaced by its fallback or left out.
     to_fallbacks: Vec<bool>,
 }
 
 impl Resolver<'_> {
-    /// Mark in [`Resolver::to_fallbacks`] each story with unknown values that a text node among
-    /// `nodes` shows with a usable fallback. Fallbacks hold no text, so only groups are searched.
-    fn mark_stories(&mut self, nodes: &[Node]) {
+    /// Add to `kept` each text node among `nodes` that stays a text node: neither it nor a group
+    /// that holds it is replaced by its fallback or left out for its own values (a text node's
+    /// include its story's). Fallbacks hold no text, so only groups are searched.
+    fn kept_frames(&self, nodes: &[Node], kept: &mut HashSet<NodeId>) {
         for node in nodes {
             match &node.kind {
-                NodeKind::Text(text) => {
-                    let story = usize::try_from(text.story.0).ok().filter(|&i| self.stories.get(i).is_some_and(|s| !s.is_empty()));
-                    if node.fallback.as_ref().is_some_and(|fallback| self.usable(fallback))
-                        && let Some(to) = story.and_then(|i| self.to_fallbacks.get_mut(i))
-                    {
-                        *to = true;
-                    }
+                NodeKind::Text(_) if !self.goes(node) => {
+                    kept.insert(node.id);
                 }
-                NodeKind::Group(group) => self.mark_stories(&group.children),
+                NodeKind::Group(group) if !self.goes(node) => self.kept_frames(&group.children, kept),
                 _ => {}
             }
         }
     }
 
-    /// Whether the node's story has unknown values and its frames become their fallbacks or are left
-    /// out.
+    /// Whether the node's own values replace it by its fallback or leave it out.
+    fn goes(&self, node: &Node) -> bool {
+        let (unknown, undrawable) = self.probe(node);
+        undrawable || (!unknown.is_empty() && node.fallback.as_ref().is_some_and(|fallback| self.usable(fallback)))
+    }
+
+    /// The unknown values [`Resolver::own_values`] finds in the node's own fields, and whether it
+    /// has something with no default, without changing the node.
+    fn probe(&self, node: &Node) -> (Report, bool) {
+        let kind = match &node.kind {
+            // Its members are not its own fields.
+            NodeKind::Group(group) => NodeKind::Group(Group { clip: group.clip, ..Group::default() }),
+            kind => kind.clone(),
+        };
+        let mut copy = Node { requires: node.requires.clone(), blend: node.blend, ..Node::new(node.id, kind) };
+        let mut unknown = Report::default();
+        let undrawable = self.own_values(&mut copy, &mut unknown);
+        (unknown, undrawable)
+    }
+
+    /// Whether the node is a text node whose story's frames become their fallbacks or are left out.
     fn story_to_fallbacks(&self, node: &Node) -> bool {
         let NodeKind::Text(text) = &node.kind else { return false };
         usize::try_from(text.story.0).ok().and_then(|i| self.to_fallbacks.get(i)).is_some_and(|&to| to)
@@ -167,12 +186,13 @@ impl Resolver<'_> {
     fn node(&self, mut node: Node, report: &mut Report) -> Option<Node> {
         let mut unknown = Report::default();
         let undrawable = self.own_values(&mut node, &mut unknown);
-        if !unknown.is_empty() {
+        let whole_story = self.story_to_fallbacks(&node);
+        if !unknown.is_empty() || whole_story {
             report.merge(&unknown);
             if self.replace(&mut node, report) {
                 return Some(node);
             }
-            if undrawable || self.story_to_fallbacks(&node) {
+            if undrawable || whole_story {
                 return None;
             }
         }
@@ -273,7 +293,7 @@ fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
 /// The stories that tables' cells hold.
 fn cell_stories(nodes: &mut [Node]) -> HashSet<StoryId> {
     let mut held = HashSet::new();
-    for_each_story(nodes, &mut |_, story, frame| {
+    for_each_story(nodes, &mut |story, frame| {
         if !frame {
             held.insert(*story);
         }
@@ -281,28 +301,13 @@ fn cell_stories(nodes: &mut [Node]) -> HashSet<StoryId> {
     held
 }
 
-/// Take each story's frames that are no longer text nodes of it out of its list, drop the stories
-/// that lost every frame with their inline tables, drop the cells' stories (`cell_stories`, before
-/// resolving) that no cell holds any more, and renumber the stories that text nodes and cells name.
-fn prune_stories(payload: &mut Payload, cell_stories: &HashSet<StoryId>) {
-    let mut texts = HashMap::new();
-    for_each_story(&mut payload.nodes, &mut |node, story, frame| {
-        if frame {
-            texts.insert(node, *story);
-        }
-    });
-    let mut lost_frames = Vec::with_capacity(payload.stories.len());
-    for (i, story) in payload.stories.iter_mut().enumerate() {
-        let id = StoryId(u32::try_from(i).unwrap_or(u32::MAX));
-        let had_frames = !story.frames.is_empty();
-        story.frames.retain(|node| texts.get(node) == Some(&id));
-        lost_frames.push(had_frames && story.frames.is_empty());
-    }
-    let hosts = table_hosts(&payload.stories);
-    payload.inline_tables.retain(|node| hosts.get(&node.id).is_some_and(|(story, _)| lost_frames.get(*story) == Some(&false)));
+/// Drop the stories whose frames went (`to_fallbacks`) and the cells' stories (`cell_stories`,
+/// before resolving) that no cell holds any more, and renumber the stories that text nodes and
+/// cells name.
+fn prune_stories(payload: &mut Payload, to_fallbacks: &[bool], cell_stories: &HashSet<StoryId>) {
     let mut held = HashSet::new();
     for nodes in [&mut payload.nodes, &mut payload.inline_tables] {
-        for_each_story(nodes, &mut |_, story, frame| {
+        for_each_story(nodes, &mut |story, frame| {
             if !frame {
                 held.insert(*story);
             }
@@ -313,7 +318,7 @@ fn prune_stories(payload: &mut Payload, cell_stories: &HashSet<StoryId>) {
     for (i, story) in std::mem::take(&mut payload.stories).into_iter().enumerate() {
         let id = StoryId(u32::try_from(i).unwrap_or(u32::MAX));
         let lost_cell = cell_stories.contains(&id) && !held.contains(&id);
-        if lost_frames.get(i) == Some(&true) || lost_cell {
+        if to_fallbacks.get(i) == Some(&true) || lost_cell {
             renumber.push(id);
         } else {
             renumber.push(StoryId(u32::try_from(kept.len()).unwrap_or(u32::MAX)));
@@ -322,7 +327,7 @@ fn prune_stories(payload: &mut Payload, cell_stories: &HashSet<StoryId>) {
     }
     payload.stories = kept;
     for nodes in [&mut payload.nodes, &mut payload.inline_tables] {
-        for_each_story(nodes, &mut |_, story, _| {
+        for_each_story(nodes, &mut |story, _| {
             if let Some(id) = usize::try_from(story.0).ok().and_then(|i| renumber.get(i)) {
                 *story = *id;
             }
@@ -330,13 +335,13 @@ fn prune_stories(payload: &mut Payload, cell_stories: &HashSet<StoryId>) {
     }
 }
 
-/// Visit every story a node outside fallbacks names (fallbacks hold no text or tables), with the
-/// node's id and whether the node is a text node (a frame) rather than a table.
-fn for_each_story(nodes: &mut [Node], visit: &mut impl FnMut(NodeId, &mut StoryId, bool)) {
+/// Visit every story a node outside fallbacks names (fallbacks hold no text or tables), with
+/// whether the node is a text node (a frame) rather than a table.
+fn for_each_story(nodes: &mut [Node], visit: &mut impl FnMut(&mut StoryId, bool)) {
     for node in nodes {
         match &mut node.kind {
-            NodeKind::Text(text) => visit(node.id, &mut text.story, true),
-            NodeKind::Table(table) => table.cells.iter_mut().filter_map(|cell| cell.story.as_mut()).for_each(|story| visit(node.id, story, false)),
+            NodeKind::Text(text) => visit(&mut text.story, true),
+            NodeKind::Table(table) => table.cells.iter_mut().filter_map(|cell| cell.story.as_mut()).for_each(|story| visit(story, false)),
             NodeKind::Group(group) => for_each_story(&mut group.children, visit),
             _ => {}
         }
