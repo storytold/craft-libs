@@ -136,6 +136,7 @@ struct Typed {
     size: PixelSize,
     ppi: f64,
     constrained: bool,
+    together: bool,
 }
 
 /// The width, height and resolution of Image Size, Canvas Size, export and Save for Web, linked so that a change in
@@ -385,7 +386,20 @@ impl LinkedSize {
     /// typed in. A value typed in a physical unit also needs the resolution it was typed at; one in pixels or percent
     /// stands through a resolution change, which leaves the pixels. `None` once another field, the unit, Resample or
     /// Reset changed the size since.
+    ///
+    /// A dialog reports it beside [`is_linked`](Self::is_linked), so it is also `None` while the lock is not as it was
+    /// when the value was typed: a width typed with the sides apart left the height, and reported as a linked width
+    /// it would scale the height too.
     pub fn typed(&self) -> Option<TypedSide> {
+        let typed = self.typed.as_ref()?;
+        if typed.together != self.sides_scale_together() {
+            return None;
+        }
+        self.accepted_typed()
+    }
+
+    /// Returns the accepted edit and its original constraint even if the link has since changed.
+    pub fn accepted_typed(&self) -> Option<TypedSide> {
         let typed = self.typed.as_ref()?;
         let stands = typed.unit == self.side_unit(typed.side)
             && typed.relative == self.relative
@@ -574,8 +588,9 @@ impl LinkedSize {
             }
             return;
         }
+        let percent = (self.side_unit(side) == UnitKind::Percent && !self.relative).then_some(value);
         let pixels = if self.relative { original + pixels } else { pixels };
-        if self.scale(side, pixels) {
+        if self.scale(side, pixels, percent) {
             self.remember(side, value);
         }
     }
@@ -593,19 +608,26 @@ impl LinkedSize {
             relative: self.relative,
             size: self.current,
             ppi: self.ppi,
+            together: self.sides_scale_together(),
             constrained: self.resampling && self.sides_scale_together() && !self.multiple_sides_edited,
         });
     }
 
     /// Sets one side in pixels, scaling the other by the opening ratio when locked. Returns whether the other side
     /// came out as scaled: `false` when it was clamped to the limits, so the typed side no longer describes the size.
-    fn scale(&mut self, side: Side, pixels: f64) -> bool {
+    ///
+    /// A side typed as a `percent` makes the other that percentage of its opening size too, computed as a recorded
+    /// percentage replays (opening size x percent / 100), not from the typed side's rounded pixels (PhotoCraft
+    /// #24996). A pixel or length side scales the other from its whole pixels, as a recorded side does.
+    fn scale(&mut self, side: Side, pixels: f64, percent: Option<f64>) -> bool {
         let (original_width, original_height) = (f64::from(self.original.width.max(1)), f64::from(self.original.height.max(1)));
         let together = self.sides_scale_together();
+        let percent = percent.filter(|_| (1.0..=MAX_DOCUMENT_SIDE).contains(&pixels.round()));
+        let other = |rounded: u32, from: f64, to: f64| percent.map_or(f64::from(rounded) * to / from, |percent| to * percent / 100.0);
         let scaled = match side {
             Side::Width => {
                 self.current.width = clamp_pixels(pixels, self.current.width);
-                let scaled = f64::from(self.current.width) * original_height / original_width;
+                let scaled = other(self.current.width, original_width, original_height);
                 if together {
                     self.current.height = clamp_pixels(scaled, self.current.height);
                 }
@@ -613,7 +635,7 @@ impl LinkedSize {
             }
             Side::Height => {
                 self.current.height = clamp_pixels(pixels, self.current.height);
-                let scaled = f64::from(self.current.height) * original_width / original_height;
+                let scaled = other(self.current.height, original_height, original_width);
                 if together {
                     self.current.width = clamp_pixels(scaled, self.current.width);
                 }

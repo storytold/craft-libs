@@ -65,8 +65,8 @@ fn filter_directives_follow_env_logger_and_hostile_specs_never_panic() {
 // as the epoch.
 #[test]
 fn timestamps_are_utc_with_milliseconds() {
+    use craft_host::time::UNIX_EPOCH;
     use std::time::Duration;
-    use web_time::UNIX_EPOCH;
     assert_eq!(timestamp(UNIX_EPOCH), "1970-01-01T00:00:00.000Z");
     assert_eq!(timestamp(UNIX_EPOCH + Duration::from_millis(1_791_446_357_728)), "2026-10-08T07:59:17.728Z");
     assert_eq!(timestamp(UNIX_EPOCH + Duration::from_secs(1_709_164_800)), "2024-02-29T00:00:00.000Z");
@@ -254,7 +254,7 @@ fn filter_directives_pick_the_most_specific_match_and_hostile_specs_fall_back() 
 #[test]
 fn timestamps_are_utc_with_milliseconds_across_leap_days() {
     use std::time::Duration;
-    let at = |millis: u64| timestamp(web_time::UNIX_EPOCH + Duration::from_millis(millis));
+    let at = |millis: u64| timestamp(craft_host::time::UNIX_EPOCH + Duration::from_millis(millis));
     // 2024-02-29T00:00:00Z is 1_709_164_800 s after the epoch.
     assert_eq!(at(1_709_164_800_250), "2024-02-29T00:00:00.250Z");
     assert_eq!(at(1_709_251_199_999), "2024-02-29T23:59:59.999Z");
@@ -265,7 +265,7 @@ fn timestamps_are_utc_with_milliseconds_across_leap_days() {
     assert_eq!(at(4_107_542_400_000), "2100-03-01T00:00:00.000Z", "2100 has no 29 February");
     assert_eq!(at(0), "1970-01-01T00:00:00.000Z");
     assert_eq!(at(1), "1970-01-01T00:00:00.001Z");
-    let before = web_time::UNIX_EPOCH.checked_sub(Duration::from_secs(5)).unwrap();
+    let before = craft_host::time::UNIX_EPOCH.checked_sub(Duration::from_secs(5)).unwrap();
     assert_eq!(timestamp(before), "1970-01-01T00:00:00.000Z", "a clock before the epoch reads as the epoch");
 }
 
@@ -351,7 +351,7 @@ fn attaching_to_an_unusable_directory_reports_an_error_and_keeps_logging() {
 fn timestamps_far_past_year_9999_keep_their_full_year() {
     use std::time::Duration;
     // `u64::MAX / 2` seconds is `i64::MAX` seconds.
-    let at = |secs: u64| web_time::UNIX_EPOCH.checked_add(Duration::from_secs(secs)).expect("representable on this target");
+    let at = |secs: u64| craft_host::time::UNIX_EPOCH.checked_add(Duration::from_secs(secs)).expect("representable on this target");
     assert_eq!(timestamp(at(u64::MAX / 2)), "292277026596-12-04T15:30:07.000Z");
     assert_eq!(timestamp(at(10_000_000_000_000)), "318857-05-20T17:46:40.000Z");
 }

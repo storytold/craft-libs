@@ -34,7 +34,7 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
         doc,
         media_files: BTreeMap::new(),
         bookmarks: HashMap::new(),
-        next_rev_id: 0,
+        ids: super::AnnotationIds::new(doc),
         open_moves: Vec::new(),
         // Fresh drawing ids start past the shapes' own (connectors refer to those).
         docpr: doc.next_shape_id().saturating_sub(1),
@@ -53,6 +53,7 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
         trailing_para_id: None,
         pending_mark: None,
         current_note: None,
+        note_marks: Default::default(),
         toc_hold_end: false,
         toc_field: None,
         toc_begin_here: false,

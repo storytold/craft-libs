@@ -13,6 +13,7 @@ use craft_ui::patterns::form_dialogs::{
 use craft_ui::runtime::env::UnitKind;
 use craft_ui::runtime::focus::Initial;
 use craft_ui::runtime::measure;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Vec2};
 use serde_json::{Value, json};
@@ -167,7 +168,7 @@ fn hosted_image_size_reports_constrained_single_side_edits() {
     let id = host.open(image_size());
     assert!(host.confirm_by_id(&ctx, id));
     let answer = host.take::<HostedImageSize>().and_then(DialogResult::ok).expect("the untouched hosted dialog answers");
-    assert_eq!(answer.typed, None, "seeded dimensions do not imply an explicit axis edit");
+    assert_eq!(answer.accepted_typed, None, "seeded dimensions do not imply an explicit axis edit");
 
     for (axis, field, value) in [("width", true, 800.0), ("height", false, 450.0)] {
         let ctx = egui::Context::default();
@@ -176,7 +177,7 @@ fn hosted_image_size_reports_constrained_single_side_edits() {
         assert_eq!(host.set_json_field(&ctx, id, axis, json!(value)), Ok(()));
         assert!(host.confirm_by_id(&ctx, id));
         let answer = host.take::<HostedImageSize>().and_then(DialogResult::ok).expect("the hosted dialog answers");
-        let edit = answer.typed.expect("the changed dimension is the accepted typed side");
+        let edit = answer.accepted_typed.expect("the changed dimension is the accepted typed side");
         assert_eq!(edit.width, field);
         assert!(edit.constrained, "the default linked edit is recorded as constrained");
         assert!(answer.linked, "Image Size is still linked at acceptance");
@@ -192,7 +193,8 @@ fn hosted_image_size_reports_constrained_single_side_edits() {
     assert!(host.confirm_by_id(&ctx, id));
     let answer = host.take::<HostedImageSize>().and_then(DialogResult::ok).expect("the hosted dialog answers");
     assert!(answer.linked, "the link is on at acceptance");
-    assert_eq!(answer.typed.map(|edit| edit.constrained), Some(false), "the original unlocked edit stays explicit");
+    assert_eq!(answer.typed, None, "the current link differs from the link at the edit");
+    assert_eq!(answer.accepted_typed.map(|edit| edit.constrained), Some(false), "the original unlocked edit stays explicit");
 
     // An explicit value for each side must preserve both dimensions for recording.
     let ctx = egui::Context::default();
@@ -202,7 +204,7 @@ fn hosted_image_size_reports_constrained_single_side_edits() {
     assert_eq!(host.set_json_field(&ctx, id, "height", json!(500.0)), Ok(()));
     assert!(host.confirm_by_id(&ctx, id));
     let answer = host.take::<HostedImageSize>().and_then(DialogResult::ok).expect("the hosted dialog answers");
-    assert_eq!(answer.typed.map(|edit| edit.constrained), Some(false), "both explicit axes are not a single-axis intent");
+    assert_eq!(answer.accepted_typed.map(|edit| edit.constrained), Some(false), "both explicit axes are not a single-axis intent");
 
     // Seeded values alone carry no edit. A real typed pixel edit still stands after a resolution change, while a
     // unit change that makes it stop describing the shown value removes the recorded intent.
@@ -214,7 +216,7 @@ fn hosted_image_size_reports_constrained_single_side_edits() {
     assert_eq!(host.set_json_field(&ctx, id, "resolution", json!(288.0)), Ok(()));
     assert!(host.confirm_by_id(&ctx, id));
     let answer = host.take::<HostedImageSize>().and_then(DialogResult::ok).expect("the hosted dialog answers");
-    assert_eq!(answer.typed.map(|edit| edit.constrained), Some(true), "pixels keep their accepted axis across resolution changes");
+    assert_eq!(answer.accepted_typed.map(|edit| edit.constrained), Some(true), "pixels keep their accepted axis across resolution changes");
 
     let ctx = egui::Context::default();
     let mut host = DialogHost::new();
@@ -223,7 +225,7 @@ fn hosted_image_size_reports_constrained_single_side_edits() {
     assert_eq!(host.set_json_field(&ctx, id, "unit", json!(UnitKind::Inches)), Ok(()));
     assert!(host.confirm_by_id(&ctx, id));
     let answer = host.take::<HostedImageSize>().and_then(DialogResult::ok).expect("the hosted dialog answers");
-    assert_eq!(answer.typed, None, "a different displayed unit no longer represents the accepted input");
+    assert_eq!(answer.accepted_typed, None, "a different displayed unit no longer represents the accepted input");
 }
 
 #[trial]
@@ -536,6 +538,7 @@ fn export_as_writes_one_file_per_scale_all_row_and_only_from_its_button() {
     assert_eq!(ExportOptions::default().profile, ExportProfile::Srgb, "Convert to sRGB is on by default");
     let host = Rc::new(RefCell::new(DialogHost::new()));
     let mut fixture = fixture(&host);
+    fixture.window(Vec2::new(1400.0, 1400.0));
     host.borrow_mut().open(HostedExportAs::new("Poster", PICTURE, ExportOptions::default()));
     fixture.idle(10);
     let options = |host: &Rc<RefCell<DialogHost>>| host.borrow().get::<HostedExportAs>().map(|dialog| dialog.options().clone()).expect("open");
@@ -560,7 +563,11 @@ fn export_as_writes_one_file_per_scale_all_row_and_only_from_its_button() {
         [ScaleRow::default(), ScaleRow::new(ScaleSize::X0_5, "@0.5x"), ScaleRow::new(ScaleSize::X0_75, "@0.75x")],
         "+ adds the next sizes"
     );
-    let third = fixture.by_label("Remove size 3").expect("the third row's trash button");
+    let third = fixture.by_label("Remove size 3").expect("the third row's remove button");
+    fixture.access(AccessActionKind::ScrollIntoView, &third).settle();
+    let third = fixture.by_label("Remove size 3").expect("the third row's remove button after scrolling");
+    let visible_third = fixture.platform_tree().bounds_of(third.node).expect("the third row is in the platform tree");
+    assert!(visible_third.width() > 0.0 && visible_third.height() > 0.0, "the third row is visible in the explicit test window: {visible_third:?}");
     fixture.click(&third).idle(4);
     assert_eq!(options(&host).scale_all.len(), 2);
 

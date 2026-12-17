@@ -9,8 +9,8 @@ use craft_behavior::{GESTURE_GAP, PartKey, Preview};
 use craft_font_manager::craft_font_catalog::{Limits, Os, Source};
 use craft_font_manager::missing::MissingFontsWords;
 use craft_font_manager::picker::{
-    FamilyInfos, FamilySet, FilterLayout, FontClass, FontFilters, FontPicker, FontPickerKind, FontPickerSettings, FontPickerWords, FontPreviewSize,
-    FontScript, HostFontGroup, HostFontRow, IndicFontPreset, MissingAdvice, NameClick, SIMILAR_COUNT, SampleText, family_rows,
+    FamilyInfos, FamilyRow, FamilySet, FilterLayout, FontClass, FontFilters, FontPicker, FontPickerKind, FontPickerSettings, FontPickerWords,
+    FontPreviewSize, FontScript, HostFontGroup, HostFontRow, IndicFontPreset, MissingAdvice, NameClick, SIMILAR_COUNT, SampleText, family_rows,
 };
 use craft_font_manager::{Catalog, FontEnv};
 use craft_theme::{Contrast, Mode};
@@ -175,6 +175,115 @@ fn a_style_row_under_an_expanded_family_picks_family_and_style_once() {
 
     open(&mut fx);
     assert!(!present(&fx, "SemiBold"), "the expanded set is gone when the list reopens");
+}
+
+/// The style rows an expanded family lists, top to bottom.
+fn style_rows(fx: &Fixture, styles: &[&str]) -> Vec<String> {
+    let mut shown: Vec<_> = styles.iter().filter_map(|style| fx.by_label(style).map(|row| (row.rect.top(), (*style).to_owned()))).collect();
+    shown.sort_by(|a, b| a.0.total_cmp(&b.0));
+    shown.into_iter().map(|(_, style)| style).collect()
+}
+
+/// A click on a family row picks the family in its first listed style, the first row under its chevron, as the
+/// reference applications do: from Arial Bold, a click on Cambria gives Cambria Regular, not Cambria Bold.
+#[trial]
+fn a_family_row_click_picks_the_familys_first_listed_style() {
+    let (mut fx, seen) = rig(catalog_of(&[INTER_SEMIBOLD, INTER_REGULAR]), vec![]);
+    open(&mut fx);
+    let inter = fx.by_label("Inter").expect("the Inter row");
+    fx.access(AccessActionKind::Expand, &inter);
+    fx.settle();
+    let listed = style_rows(&fx, &["Regular", "SemiBold"]);
+    assert_eq!(listed.len(), 2, "the open family lists both styles: {listed:?}");
+    fx.key(Key::Escape, Modifiers::NONE);
+    fx.settle();
+
+    open(&mut fx);
+    assert!(!present(&fx, "SemiBold"), "the family is closed again");
+    let inter = fx.by_label("Inter").expect("the Inter row");
+    fx.click(&inter);
+    fx.settle();
+    assert_eq!(seen.borrow().picks, [("Inter".to_owned(), listed.first().cloned())], "the family in its first listed style");
+    assert_eq!(seen.borrow().family, "Inter");
+}
+
+/// A family name typed into the field and committed with Enter picks the family alone: the host keeps its style
+/// logic for a typed name.
+#[trial]
+fn a_typed_name_picks_no_style_and_a_row_clicked_under_a_query_does() {
+    let (mut fx, seen) = rig(catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD, epaint_default_fonts::HACK_REGULAR]), vec![]);
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.click(&field);
+    fx.settle();
+    fx.type_text("Inter");
+    fx.settle();
+    fx.key(Key::Enter, Modifiers::NONE);
+    fx.settle();
+    assert_eq!(seen.borrow().picks, [("Inter".to_owned(), None)], "the typed name picks the family without a style");
+
+    // A click on a family row the typed query lists is a row pick: the family's first listed style.
+    let (mut fx, seen) = rig(catalog_of(&[INTER_REGULAR, epaint_default_fonts::HACK_REGULAR]), vec![]);
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.click(&field);
+    fx.settle();
+    fx.type_text("Int");
+    fx.settle();
+    let inter = fx.by_label("Inter").expect("the typed query lists Inter");
+    fx.click(&inter);
+    fx.settle();
+    assert_eq!(seen.borrow().picks, [("Inter".to_owned(), Some("Regular".to_owned()))], "the clicked row picks its first style");
+}
+
+/// An accessibility click on a family row a typed query lists is a row pick too: the family's first listed style.
+#[trial]
+fn an_accessibility_click_on_a_row_under_a_query_picks_its_first_style() {
+    let (mut fx, seen) = rig(catalog_of(&[INTER_REGULAR, epaint_default_fonts::HACK_REGULAR]), vec![]);
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.click(&field);
+    fx.settle();
+    fx.type_text("Int");
+    fx.settle();
+    let inter = fx.by_label("Inter").expect("the typed query lists Inter");
+    fx.access(AccessActionKind::Click, &inter).settle();
+    assert_eq!(seen.borrow().picks, [("Inter".to_owned(), Some("Regular".to_owned()))], "the clicked row picks its first style");
+}
+
+/// Enter on a typed name stays a typed name while a pointer button is held outside the rows (here in the field): only
+/// a click on a row makes the pick a row pick.
+#[trial]
+fn a_typed_name_committed_while_the_pointer_is_held_in_the_field_picks_no_style() {
+    let (mut fx, seen) = rig(catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD, epaint_default_fonts::HACK_REGULAR]), vec![]);
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.click(&field);
+    fx.settle();
+    fx.type_text("Inter");
+    fx.settle();
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.press(&field);
+    fx.key(Key::Enter, Modifiers::NONE);
+    fx.release(&field);
+    fx.settle();
+    assert_eq!(seen.borrow().picks, [("Inter".to_owned(), None)], "the typed name picks the family without a style");
+}
+
+/// A query typed and then deleted leaves no typed name: Enter on the lead family row is a row pick, the family in
+/// its first listed style, as when no query was typed.
+#[trial]
+fn enter_on_a_family_row_after_the_query_was_deleted_picks_its_first_style() {
+    let (mut fx, seen) = rig(catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD]), vec![]);
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.click(&field);
+    fx.settle();
+    fx.type_text("Int");
+    fx.settle();
+    for _ in 0..3 {
+        fx.key(Key::Backspace, Modifiers::NONE);
+    }
+    fx.settle();
+    assert!(fx.by_label("Inter").is_some(), "the list stays open on every family");
+    fx.key(Key::Enter, Modifiers::NONE);
+    fx.settle();
+    assert_eq!(seen.borrow().picks, [("Inter".to_owned(), Some("Regular".to_owned()))], "an emptied query is no typed name");
 }
 
 /// The rows a typed query lists: Hack is listed only when the query does not narrow the list to Inter.
@@ -955,6 +1064,151 @@ fn an_indic_preset_excludes_a_served_family_with_unknown_script_coverage() {
     let (mut fx, _) = rig_with(catalog_of(&[INTER_REGULAR]), vec!["Noto Sans Tamil".to_owned()], FontPickerSettings::default(), Some(filters));
     open(&mut fx);
     assert!(!present(&fx, "Noto Sans Tamil"), "unknown coverage must not pass a Devanagari preset");
+}
+
+/// The families of `rows` that `pick` keeps.
+fn families_where(rows: &[FamilyRow], pick: impl Fn(&FamilyRow) -> bool) -> Vec<String> {
+    rows.iter().filter(|row| pick(row)).map(|row| row.family.clone()).collect()
+}
+
+/// With `language_fonts_first`, the browse list puts the families that cover the interface language's script in a
+/// group right under the recents and still lists every family below it, in the order it had without the group. A
+/// Latin interface, a typed query, a filter and the setting off list as without it.
+#[trial]
+fn the_interface_languages_fonts_list_as_a_group_under_the_recents() {
+    const THAI: &[u8] = include_bytes!("../../../font-subset/tests/data/sarabun/Sarabun-Regular.ttf");
+    let catalog = catalog_of(&[INTER_REGULAR, THAI, epaint_default_fonts::HACK_REGULAR]);
+    let infos = FamilyInfos::of(&catalog);
+    let none = FontFilters::default();
+    let all = family_rows(&catalog, &infos, "", None, &none, &[], "th");
+    let hack = all.iter().find(|row| row.family.contains("Hack")).expect("the Hack row").family.clone();
+    let mut settings = FontPickerSettings::default();
+    settings.recent = vec![hack.clone()];
+    let off = family_rows(&catalog, &infos, "", Some(&settings), &none, &[], "th");
+    assert!(off.iter().all(|row| !row.language_group), "the setting is off by default: {off:?}");
+
+    settings.language_fonts_first = true;
+    let rows = family_rows(&catalog, &infos, "", Some(&settings), &none, &[], "th");
+    assert!(rows[0].recent && rows[0].family == hack, "the recents stay first: {rows:?}");
+    let group = families_where(&rows, |row| row.language_group);
+    assert!(group.len() == 1 && group[0].contains("Sarabun"), "only the Thai family is in the group: {group:?}");
+    assert!(rows[1].language_group, "the group follows the recents: {rows:?}");
+    let below = |rows: &[FamilyRow]| families_where(rows, |row| !row.recent && !row.language_group);
+    assert_eq!(below(&rows), below(&off), "every family lists below the group as before");
+    assert!(below(&rows).iter().any(|family| family.contains("Sarabun")), "the Thai family lists again below the group");
+
+    let latin = family_rows(&catalog, &infos, "", Some(&settings), &none, &[], "en");
+    assert!(latin.iter().all(|row| !row.language_group), "an English interface has no group: {latin:?}");
+    let typed = family_rows(&catalog, &infos, "Sa", Some(&settings), &none, &[], "th");
+    assert!(typed.iter().all(|row| !row.language_group), "a typed query lists matches only: {typed:?}");
+    let mut latin_only = FontFilters::default();
+    latin_only.script = Some(FontScript::Latin);
+    let filtered = family_rows(&catalog, &infos, "", Some(&settings), &latin_only, &[], "th");
+    assert!(filtered.iter().all(|row| !row.language_group), "a filter lists the filtered families only: {filtered:?}");
+}
+
+/// A language's script comes from its script subtag when it has one: Punjabi in Arabic script is not Gurmukhi, and
+/// Serbian in Latin script has no group.
+#[trial]
+fn a_languages_script_subtag_names_its_script() {
+    assert_eq!(FontScript::of_language("pa"), Some(FontScript::Gurmukhi));
+    assert_eq!(FontScript::of_language("pa-Arab"), None);
+    assert_eq!(FontScript::of_language("zh-Hant-TW"), Some(FontScript::EastAsian));
+    assert_eq!(FontScript::of_language("ja_JP"), Some(FontScript::Japanese));
+    assert_eq!(FontScript::of_language("sr-Latn"), None);
+    assert_eq!(FontScript::of_language("pt-BR"), None);
+    assert_eq!(FontScript::of_language("ja-Hrkt"), Some(FontScript::Japanese));
+    assert_eq!(FontScript::of_language("zh-Hanb"), Some(FontScript::EastAsian));
+    assert_eq!(FontScript::of_language("en-u-nu-deva"), None, "an extension's subtag is no script");
+    assert_eq!(FontScript::of_language("ja-u-nu-thai"), Some(FontScript::Japanese), "an extension's subtag is no script");
+    assert_eq!(FontScript::of_language("en-x-deva"), None, "a private-use subtag is no script");
+}
+
+/// In a Japanese interface with `language_fonts_first`, the open list shows the CJK family above Inter, which sorts
+/// before it by name.
+#[trial]
+fn the_open_list_shows_the_interface_languages_fonts_above_the_others() {
+    const CJK: &[u8] = include_bytes!("../../../ui-contract/tests/fonts/NotoSansCJKsc-test.otf");
+    let catalog = catalog_of(&[INTER_REGULAR, CJK]);
+    let all = family_rows(&catalog, &FamilyInfos::of(&catalog), "", None, &FontFilters::default(), &[], "ja");
+    let shown = |part: &str| all.iter().find(|row| row.family.contains(part)).expect("a family row").shown.clone();
+    let (cjk, inter) = (shown("CJK"), shown("Inter"));
+    assert!(all.iter().position(|row| row.shown == inter) < all.iter().position(|row| row.shown == cjk), "Inter sorts first by name");
+
+    let (i18n, problems) = craft_i18n::I18n::new(craft_font_manager::CATALOGS, &["ja"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let lang = i18n.from_code("ja").expect("Japanese");
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" })
+        .i18n(Arc::new(i18n))
+        .lang(lang)
+        .jobs(jobs.clone())
+        .build();
+    let mut settings = FontPickerSettings::default();
+    settings.language_fonts_first = true;
+    let mut family = String::new();
+    let mut fx = Fixture::new(move |ui| {
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog).settings(Bind::bound(&mut settings)).show(ui);
+    });
+    fx.host(Arc::new(host));
+    fx.in_room(Room::Window);
+    fx.settle();
+    open(&mut fx);
+    for _ in 0..3 {
+        jobs.run_all();
+        fx.settle();
+    }
+    let (cjk_row, inter_row) = (fx.by_label(&cjk).expect("the CJK family row"), fx.by_label(&inter).expect("the Inter row"));
+    assert!(cjk_row.rect.top() < inter_row.rect.top(), "the CJK family lists above Inter: {:?} {:?}", cjk_row.rect, inter_row.rect);
+}
+
+/// The `Plain` list names the language's group with a heading of its own, between the recents and all fonts, and it
+/// does not wait for the group: while the script reads are still to run it lists without loading.
+#[trial]
+fn a_plain_box_lists_at_once_and_heads_the_interface_languages_fonts() {
+    const CJK: &[u8] = include_bytes!("../../../ui-contract/tests/fonts/NotoSansCJKsc-test.otf");
+    let catalog = catalog_of(&[INTER_REGULAR, CJK]);
+    let (i18n, problems) = craft_i18n::I18n::new(craft_font_manager::CATALOGS, &["ja"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let lang = i18n.from_code("ja").expect("Japanese");
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" })
+        .i18n(Arc::new(i18n))
+        .lang(lang)
+        .jobs(jobs.clone())
+        .build();
+    let mut settings = FontPickerSettings::default();
+    settings.language_fonts_first = true;
+    settings.recent = vec!["Inter".to_owned()];
+    let mut family = String::new();
+    let mut fx = Fixture::new(move |ui| {
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
+            .settings(Bind::bound(&mut settings))
+            .kind(FontPickerKind::Plain)
+            .name_click(NameClick::OpensList)
+            .show(ui);
+    });
+    fx.host(Arc::new(host));
+    fx.in_room(Room::Window);
+    fx.settle();
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.click(&field);
+    fx.settle();
+
+    let words = FontPickerWords::default();
+    let heading = words.language_fonts.fill(&[("script", words.script_japanese.as_str())]);
+    let (recently, all) = (words.recently_used.as_str(), words.all_fonts.as_str());
+    assert!(present(&fx, all), "the families list while the script reads wait");
+    assert!(!present(&fx, words.information_loading.as_str()), "the list does not wait for the group");
+    assert!(!present(&fx, &heading), "no heading stands over a group with no rows");
+
+    for _ in 0..3 {
+        jobs.run_all();
+        fx.settle();
+    }
+    let top = |label: &str| fx.by_label(label).expect("a heading").rect.top();
+    assert!(top(recently) < top(&heading), "the group's heading follows the recents");
+    assert!(top(&heading) < top(all), "the group stands above all fonts");
 }
 
 #[trial]
@@ -2004,6 +2258,82 @@ fn each_row_samples_the_preview_text_and_a_face_without_it_shows_its_name() {
     );
 }
 
+/// "אבגד הוז", Hebrew alef to zayin.
+const HEBREW_TEXT: &str = "\u{5D0}\u{5D1}\u{5D2}\u{5D3} \u{5D4}\u{5D5}\u{5D6}";
+
+/// A face named `family` with outlines for `!"#$%&` and the Hebrew letters alef to tav and no Latin letters, as a
+/// Hebrew-only face has: it draws neither the sample word nor its own name, and its `cmap` maps punctuation first.
+fn hebrew_face(family: &str) -> Vec<u8> {
+    use write_fonts::FontBuilder;
+    use write_fonts::read::tables::glyf::CurvePoint;
+    use write_fonts::tables::cmap::Cmap;
+    use write_fonts::tables::glyf::{Contour, GlyfLocaBuilder, Glyph, SimpleGlyph};
+    use write_fonts::tables::head::Head;
+    use write_fonts::tables::hhea::Hhea;
+    use write_fonts::tables::hmtx::{Hmtx, LongMetric};
+    use write_fonts::tables::maxp::Maxp;
+    use write_fonts::tables::name::{Name, NameRecord};
+    use write_fonts::tables::os2::Os2;
+    use write_fonts::types::{FWord, GlyphId, NameId};
+
+    let chars: Vec<char> = ('!'..='&').chain('\u{5D0}'..='\u{5EA}').collect();
+    let block = || {
+        let at = |x, y| CurvePoint { x, y, on_curve: true };
+        let mut simple =
+            SimpleGlyph { contours: vec![Contour::from(vec![at(50, 0), at(50, 600), at(450, 600), at(450, 0)])], ..SimpleGlyph::default() };
+        simple.recompute_bounding_box();
+        Glyph::Simple(simple)
+    };
+    let glyphs: Vec<Glyph> = std::iter::once(Glyph::Empty).chain(chars.iter().map(|_| block())).collect();
+    let mut outlines = GlyfLocaBuilder::new();
+    for g in &glyphs {
+        outlines.add_glyph(g).expect("a valid glyph");
+    }
+    let (glyf, loca, loca_format) = outlines.build();
+    let count = u16::try_from(glyphs.len()).expect("few glyphs");
+    let map = chars.iter().zip(1u32..).map(|(&c, g)| (c, GlyphId::new(g)));
+
+    let mut records = vec![
+        NameRecord::new(3, 1, 0x409, NameId::new(1), family.to_owned().into()),
+        NameRecord::new(3, 1, 0x409, NameId::new(2), "Regular".to_owned().into()),
+        NameRecord::new(3, 1, 0x409, NameId::new(4), format!("{family} Regular").into()),
+        NameRecord::new(3, 1, 0x409, NameId::new(6), format!("{}-Regular", family.replace(' ', "")).into()),
+    ];
+    records.sort_by_key(|r| r.name_id);
+    let mut builder = FontBuilder::new();
+    builder.add_table(&Name::new(records)).expect("name");
+    builder.add_table(&Os2 { us_weight_class: 400, us_width_class: 5, ..Default::default() }).expect("OS/2");
+    builder.add_table(&Head { units_per_em: 1000, index_to_loc_format: loca_format as i16, ..Default::default() }).expect("head");
+    builder
+        .add_table(&Hhea { ascender: FWord::new(800), descender: FWord::new(-200), number_of_h_metrics: count, ..Default::default() })
+        .expect("hhea");
+    builder.add_table(&Hmtx::new(vec![LongMetric::new(600, 50); usize::from(count)], Vec::new())).expect("hmtx");
+    builder.add_table(&Maxp::new(count)).expect("maxp");
+    builder.add_table(&Cmap::from_mappings(map).expect("a cmap")).expect("cmap");
+    builder.add_table(&glyf).expect("glyf");
+    builder.add_table(&loca).expect("loca");
+    builder.build()
+}
+
+/// A face that draws neither the sample word nor its name but draws Hebrew letters samples Hebrew letters in its row,
+/// not the punctuation its `cmap` maps first, while a Latin face keeps the sample word.
+#[trial]
+fn a_hebrew_face_without_latin_letters_samples_hebrew_letters() {
+    let hebrew = hebrew_face("Test Hebrew");
+    let catalog = catalog_of(&[INTER_REGULAR, &hebrew]);
+    let mut family = "Inter".to_owned();
+    let mut settings = FontPickerSettings::default();
+    let mut fx = Fixture::new(move |ui| {
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog).settings(Bind::bound(&mut settings)).show(ui);
+    });
+    fx.in_room(Room::Window);
+    fx.settle();
+    open(&mut fx);
+    assert!(fx.by_label("Inter: Sample").is_some(), "a face that draws the sample word shows it");
+    assert!(fx.by_label("Test Hebrew: !\"#$%&").is_none(), "the Hebrew face's sample is not its first mapped punctuation");
+    assert!(fx.by_label(&format!("Test Hebrew: {HEBREW_TEXT}")).is_some(), "the Hebrew face samples Hebrew letters");
+}
+
 /// The sample texts the host offers in the chips rigs: the selection's text first, then a fixed word.
 const SAMPLE_TEXTS: [(&str, &str, &str); 2] = [("selection", "Selected Text", "Hello"), ("word", "Word", "Abc")];
 
@@ -2360,7 +2690,7 @@ fn a_click_on_a_rows_sample_picks_its_family() {
         .expect("Inter's row shows its sample");
     fx.click_at(sample);
     fx.settle();
-    assert_eq!(seen.borrow().picks, [("Inter".to_owned(), None)], "the click picks the row");
+    assert_eq!(seen.borrow().picks, [("Inter".to_owned(), Some("Regular".to_owned()))], "the click picks the row and its only style");
 }
 
 /// The open list loads its rows' faces through the host's jobs, never in a pass, and a list opened again over the

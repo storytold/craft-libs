@@ -373,7 +373,7 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
     }
 
     fn text(&mut self, ui: &mut Ui, step: &mut crate::contract::text::TextStep, keys: focus::KeyUse, rtl: bool, ink: egui::Color32, underline: f32) {
-        crate::contract::text::run(self.cx, ui, step, keys, rtl, (ink, underline));
+        crate::contract::text::run(self.cx, ui, step, keys, rtl, (ink, underline), self.comp.scrub());
     }
 
     fn editor(&mut self, ui: &mut Ui, step: &mut crate::contract::text::TextStep, keys: focus::KeyUse) {
@@ -1039,7 +1039,7 @@ fn report_member(core: &CxCore<'_>, access: &Access, node: &MemberNode, role: cr
     };
     let mut sub = SubNode::new(node.part, access.role.unwrap_or(role));
     sub.name = name;
-    sub.description = access.description.clone();
+    sub.description = access.description.clone().or_else(|| core.resolved.description.map(str::to_owned));
     sub.value = access.value.clone();
     sub.color = access.color;
     sub.numeric = access.numeric.clone();

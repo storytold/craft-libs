@@ -42,6 +42,9 @@ pub(crate) struct Own<'a> {
     /// `Common.selected`: the component's chosen state outside a collection; for a button, else its two-state value.
     pub selected: Option<bool>,
     pub enabled: bool,
+    /// The node's control takes no input: the inner component it stands for is disabled, or the component's own
+    /// text part is declared disabled.
+    pub input_disabled: bool,
     pub read_only: bool,
     pub focusable: bool,
     pub clickable: bool,
@@ -308,7 +311,7 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
         .or(own.hint)
         // The tooltip a sighted user sees describes the node: the given one, else the whole text of a cut run
         // (`contract::tooltip`), which describes it where it is not already its name.
-        .or_else(|| match own.tooltip {
+        .or_else(|| match own.tooltip.filter(|_| !access.untipped) {
             Some(tip) => Some(tip).filter(|tip| own.display || name.text.as_deref() != Some(*tip)),
             None => own.elided.filter(|full| name.text.as_deref() != Some(*full)),
         });
@@ -395,8 +398,8 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
             description: spec.description.clone(),
             unnamed,
             inner_stop: None,
-            focusable: own.focusable || crate::runtime::focus::has_reachable_stop(ctx, own.id),
-            disabled: !own.enabled,
+            focusable: scope::is_focusable(ctx, own.id, own.focusable),
+            disabled: !own.enabled || own.input_disabled,
             arranged: false,
             display: own.display,
         },

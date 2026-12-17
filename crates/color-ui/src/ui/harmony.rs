@@ -484,7 +484,7 @@ impl<'a> HarmonyPanel<'a> {
             let rules: Vec<Entry<Harmony>> = Harmony::ALL.iter().map(|rule| Entry::new(*rule, words.rule_name(*rule).clone())).collect();
             Row::new().show(ui, |ui, _| {
                 set_base |= craft_ui::choice::Swatch::new(words.set_base.clone(), base).tooltip(words.set_base.clone()).show(ui).clicked;
-                if let Some(rule) = Select::new(words.rule.clone(), Bind::given(before.rule), &rules).show(ui).value().copied() {
+                if let Some(rule) = Select::new(words.rule.clone(), Bind::given(before.rule), &rules).show(ui).events.committed().copied() {
                     now.rule = rule;
                 }
             });
