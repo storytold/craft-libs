@@ -250,7 +250,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         // bound command is unavailable: the click would run nothing.
         clickable: resolved.enabled && resolved.command_enabled() && input.sense.contains(Sense::CLICK),
         context_menu: crate::runtime::egui::access::offers_context_menu(ctx, id),
-        keeps_name: resolved.keeps_name,
+        keeps_name: resolved.keeps_name || access.keeps_name,
         scrolls: input.scrolls,
         access: &access,
         popups: &if facts.overlays { crate::contract::overlay::popups_shown(ctx, id) } else { Vec::new() },

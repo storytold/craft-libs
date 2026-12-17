@@ -145,7 +145,7 @@ fn switched_off_draws_toggles_unpressed_and_disables_the_controls_until_on_again
     click(&mut fixture, SWITCH);
     fixture.frame(vec![moved(egui::pos2(700.0, 500.0))]).settle();
     assert!(!plate(&mut fixture), "off: drawn unpressed");
-    for name in [PIXEL, "Filter type"] {
+    for name in [PIXEL, "Kind filter type"] {
         let node = fixture.by_label(name).expect("a filter control").node;
         assert!(fixture.tree().is_disabled_key(node), "off: {name} is disabled");
     }
@@ -156,7 +156,7 @@ fn switched_off_draws_toggles_unpressed_and_disables_the_controls_until_on_again
     click(&mut fixture, SWITCH);
     fixture.frame(vec![moved(egui::pos2(700.0, 500.0))]).settle();
     assert!(plate(&mut fixture), "on again: the pressed plate returns");
-    let node = fixture.by_label("Filter type").expect("the type select").node;
+    let node = fixture.by_label("Kind filter type").expect("the type select").node;
     assert!(!fixture.tree().is_disabled_key(node), "on again: the type select takes input");
 }
 

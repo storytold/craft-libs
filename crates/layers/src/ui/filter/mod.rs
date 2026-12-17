@@ -708,8 +708,13 @@ mod label_name {
 craft_ui::words! {
     /// The words of the filter bar.
     pub struct LayerFilterWords {
-        /// The type select's name.
+        /// The type select's name, for its edits.
         filter_type: "layerFilterBar.type" = "Filter type";
+        /// The type select's accessible name: the type its face shows, then what the select is, so the name starts
+        /// with the visible label.
+        type_named: template "layerFilterBar.typeNamed" = "{type} filter type";
+        /// The type select's tooltip while it shows Kind.
+        kind_tooltip: "layerFilterBar.kindTooltip" = "Filter layers by type";
         /// The type select's entries.
         kind: "layerFilterBar.kind" = "Kind";
         name: "layerFilterBar.name" = "Name";
@@ -809,6 +814,8 @@ craft_ui::words! {
 /// if out.changed { /* the app stores the filter; the panel reads it next time it's drawn */ }
 /// ```
 ///
+/// - **Type select**: a magnifier before the type it shows, named "{type} filter type" so its name starts with
+///   that type; while it shows Kind its tooltip is "Filter layers by type".
 /// - **Kind**: five icon toggle buttons in [`FilterKind::ALL`] order, pressed while on; a click or
 ///   Space adds or removes the kind.
 /// - **Name**: a search field named "Search layers", filtering as the user types; Escape clears.
@@ -956,8 +963,24 @@ impl<'a> LayerFilterBar<'a> {
             }
             if offered.len() > 1 {
                 let types: Vec<Entry<FilterBy>> = offered.iter().copied().map(|by| Entry::new(by, type_label(by, &words).clone())).collect();
-                // The type select fits its widest type, so the controls after it keep their room.
-                let picked = Select::new(words.filter_type.clone(), Bind::given(next.by), &types).sizing(Sizing::Content).enabled(live).show(ui);
+                // Named after the type its face shows, so the accessible name starts with the visible label. The select
+                // names itself again from the type it shows after this pass's keys, so a step's frame reads the new type.
+                let named = |by: &FilterBy| Label::from(words.type_named.fill(&[("type", type_label(*by, &words).as_str())]));
+                // The type select fits its widest type and the magnifier, so the controls after it keep their room.
+                let select = Select::new(named(&next.by), Bind::given(next.by), &types)
+                    .named_by(named)
+                    .face_icon(IconSpec::svg(IconId::new("search")))
+                    .sizing(Sizing::Content)
+                    .enabled(live);
+                // Only Kind's tooltip is measured in the reference; the other types keep showing none. The description
+                // follows the type shown after this pass's keys, as the name does.
+                let tip = |by: &FilterBy| (*by == FilterBy::Kind).then(|| words.kind_tooltip.clone());
+                let select = select.described_by(tip);
+                let select = match tip(&next.by) {
+                    Some(tooltip) => select.tooltip(tooltip),
+                    None => select,
+                };
+                let picked = select.show(ui);
                 if let Some(by) = picked.value() {
                     next.by = *by;
                 }
