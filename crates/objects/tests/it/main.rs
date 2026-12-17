@@ -300,6 +300,61 @@ fn without_a_fallback_unknown_values_take_their_defaults_and_unknown_kinds_are_l
 }
 
 #[test]
+fn a_clip_group_whose_region_is_left_out_becomes_its_fallback() {
+    // Path 3 is clipped by a node of a later kind; path 4 is the group's fallback.
+    let group = json!({
+        "id": 1, "transform": [2.0, 0.0, 0.0, 2.0, 5.0, 5.0], "fallback": {"nodes": [4]},
+        "kind": {"type": "group", "clip": "outline", "children": [2, 3]},
+    });
+    let doc = document(json!([1]), json!([group, {"id": 2, "kind": {"type": "mask"}}, path_node(3), path_node(4)]));
+    let Decoded { payload, report: dropped } = decode_json(&doc).unwrap();
+    let [node] = payload.nodes.as_slice() else { panic!("one node: {:?}", payload.nodes) };
+    assert_eq!(node.transform, Some(Affine::new([2.0, 0.0, 0.0, 2.0, 5.0, 5.0])), "the group keeps its transform");
+    let NodeKind::Group(fallback) = &node.kind else { panic!("the group is its fallback: {:?}", node.kind) };
+    assert_eq!(fallback.children.iter().map(|child| child.id).collect::<Vec<_>>(), [NodeId(4)], "the unclipped path is not shown");
+    assert_eq!(dropped, report(&[Feature::Other("mask".into())]));
+}
+
+/// A story of one paragraph that runs through `frames`.
+fn story_in(text: &str, frames: Value) -> Value {
+    json!({"text": text, "paragraphs": [{}], "runs": [{"len": text.len(), "attrs": {"font": 0, "size": 9}}], "frames": frames})
+}
+
+#[test]
+fn text_in_a_clip_group_that_becomes_its_fallback_takes_its_story_s_frames_with_it() {
+    // Frame 3 of story 0 is clipped by a node of a later kind; frame 4 of the story is outside the group.
+    let group = json!({"id": 1, "fallback": {"nodes": [5]}, "kind": {"type": "group", "clip": "outline", "children": [2, 3]}});
+    let mut doc = document(json!([1, 4]), json!([group, {"id": 2, "kind": {"type": "mask"}}, text_node(3, 0), text_node(4, 0), path_node(5)]));
+    doc["fonts"] = json!([{"family": "Example", "style": "Regular"}]);
+    doc["stories"] = json!([story_in("a", json!([3, 4]))]);
+    let payload = decode_json(&doc).unwrap().payload;
+    assert_eq!(payload.nodes.iter().map(|node| node.id).collect::<Vec<_>>(), [NodeId(1)], "frame 4 is left out");
+    assert!(payload.stories.is_empty());
+
+    // The clip region is frame 2 of story 0, whose frame 10 falls back, so the region is left out
+    // with it; frame 3 of story 1 goes with the group, and so does story 1's frame 11.
+    let group = json!({"id": 1, "fallback": {"nodes": [5]}, "kind": {"type": "group", "clip": "outline", "children": [2, 3]}});
+    let falls_back = json!({"id": 10, "requires": ["live_text"], "fallback": {"nodes": [6]},
+        "kind": {"type": "text", "story": 0, "frame": {"type": "point", "origin": [0, 0]}}});
+    let nodes = json!([falls_back, group, text_node(2, 0), text_node(3, 1), text_node(11, 1), path_node(5), path_node(6)]);
+    let mut doc = document(json!([10, 1, 11]), nodes);
+    doc["fonts"] = json!([{"family": "Example", "style": "Regular"}]);
+    doc["stories"] = json!([story_in("a", json!([10, 2])), story_in("b", json!([3, 11]))]);
+    let payload = decode_json(&doc).unwrap().payload;
+    let fallbacks: Vec<(NodeId, NodeId)> = payload
+        .nodes
+        .iter()
+        .filter_map(|node| match &node.kind {
+            NodeKind::Group(g) => Some((node.id, g.children.first()?.id)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fallbacks, [(NodeId(10), NodeId(6)), (NodeId(1), NodeId(5))]);
+    assert_eq!(payload.nodes.len(), 2, "frame 11 is left out");
+    assert!(payload.stories.is_empty());
+}
+
+#[test]
 fn stories_with_unknown_frames_are_dropped_and_the_rest_renumbered() {
     // Story 0 is shown by text node 1 and node 2 of a later text kind; story 1 only by node 3, of a
     // later kind; story 2 by text node 4.

@@ -6,7 +6,9 @@
 //! is replaced by its fallback: the node keeps its id, name, transform, opacity, blend, visibility
 //! and lock, and its kind becomes a group of the fallback nodes or an image of the rendered PNG.
 //! Without a fallback, unknown values take their documented defaults, and a node of an unknown kind,
-//! an unknown requirement or an unknown image format is left out.
+//! an unknown requirement or an unknown image format is left out. A clip group whose clip region
+//! (its first child) is left out becomes its fallback, so what the region hid stays hidden; without
+//! one it is drawn unclipped.
 //!
 //! A story's frames go together, so its text never starts over in a later frame: when any of them
 //! is replaced by its fallback or left out (for its own values, or with a group or a node of an
@@ -56,9 +58,7 @@ pub(crate) fn resolve(payload: &mut Payload) -> Report {
     let hosts = table_hosts(&payload.stories);
     add_inline_tables(&mut stories, &payload.inline_tables, &hosts, &payload.assets);
     let mut resolver = Resolver { assets: &payload.assets, stories: &stories, to_fallbacks: Vec::new() };
-    let mut kept = HashSet::new();
-    resolver.kept_frames(&payload.nodes, &mut kept);
-    resolver.to_fallbacks = payload.stories.iter().map(|story| story.frames.iter().any(|frame| !kept.contains(frame))).collect();
+    resolver.to_fallbacks = resolver.stories_to_fallbacks(&payload.nodes, &payload.stories);
     let nodes = std::mem::take(&mut payload.nodes);
     payload.nodes = resolver.nodes(nodes, &mut report);
     // The paragraphs of each story that held a table that goes.
@@ -125,25 +125,93 @@ struct Resolver<'a> {
 }
 
 impl Resolver<'_> {
-    /// Add to `kept` each text node among `nodes` that stays a text node: neither it nor a group
-    /// that holds it is replaced by its fallback or left out for its own values (a text node's
-    /// include its story's). Fallbacks hold no text, so only groups are searched.
-    fn kept_frames(&self, nodes: &[Node], kept: &mut HashSet<NodeId>) {
+    /// Whether each story's frames become their fallbacks or are left out: one of its frames among
+    /// `nodes` is, or a group that holds one is.
+    fn stories_to_fallbacks(&self, nodes: &[Node], stories: &[Story]) -> Vec<bool> {
+        let mut kept = HashSet::new();
+        let mut waiting = HashMap::new();
+        self.kept_frames(nodes, &mut kept, &mut waiting);
+        let mut to_fallbacks: Vec<bool> = stories.iter().map(|story| story.frames.iter().any(|frame| !kept.contains(frame))).collect();
+        // Each story is taken up once, and with it the groups waiting on it, so this is linear
+        // however the groups and stories chain.
+        let mut going: Vec<usize> = to_fallbacks.iter().enumerate().filter_map(|(i, &to)| to.then_some(i)).collect();
+        while let Some(story) = going.pop() {
+            for group in waiting.remove(&story).into_iter().flatten() {
+                frame_stories(std::slice::from_ref(group), &mut |story| {
+                    if let Some(to) = to_fallbacks.get_mut(story)
+                        && !*to
+                    {
+                        *to = true;
+                        going.push(story);
+                    }
+                });
+            }
+        }
+        to_fallbacks
+    }
+
+    /// Add to `kept` each text node among `nodes` that stays a text node for what the nodes hold
+    /// themselves: neither it nor a group that holds it [goes](Resolver::goes). Add to `waiting`,
+    /// under the story they wait on, the groups that go when that story's frames go
+    /// ([`Resolver::clip_waits_on`]). Fallbacks hold no text, so only groups are searched.
+    fn kept_frames<'n>(&self, nodes: &'n [Node], kept: &mut HashSet<NodeId>, waiting: &mut HashMap<usize, Vec<&'n Node>>) {
         for node in nodes {
             match &node.kind {
                 NodeKind::Text(_) if !self.goes(node) => {
                     kept.insert(node.id);
                 }
-                NodeKind::Group(group) if !self.goes(node) => self.kept_frames(&group.children, kept),
+                NodeKind::Group(group) if !self.goes(node) => {
+                    if let Some(story) = self.clip_waits_on(node) {
+                        waiting.entry(story).or_default().push(node);
+                    }
+                    self.kept_frames(&group.children, kept, waiting);
+                }
                 _ => {}
             }
         }
     }
 
-    /// Whether the node's own values replace it by its fallback or leave it out.
+    /// Whether [`Resolver::node`] replaces the node by its fallback or leaves it out for its own
+    /// values or a clip region that is left out.
     fn goes(&self, node: &Node) -> bool {
         let (unknown, undrawable) = self.probe(node);
-        undrawable || (!unknown.is_empty() && node.fallback.as_ref().is_some_and(|fallback| self.usable(fallback)))
+        undrawable || ((!unknown.is_empty() || self.lost_clip_region(node).is_some()) && self.has_usable_fallback(node))
+    }
+
+    /// The clip region of a clip group that [`Resolver::node`] leaves out. With a fallback this crate
+    /// can draw, the group becomes it, so what the region hid stays hidden; without one the group
+    /// is drawn unclipped.
+    fn lost_clip_region<'g>(&self, node: &'g Node) -> Option<&'g Node> {
+        self.clip_region(node).filter(|region| self.left_out(region, self.story_to_fallbacks(region)))
+    }
+
+    /// The story whose frames going would leave out the clip region of this clip group, which has
+    /// a fallback this crate can draw: the region is a frame of that story that is otherwise kept
+    /// and has no such fallback.
+    fn clip_waits_on(&self, node: &Node) -> Option<usize> {
+        let region = self.clip_region(node)?;
+        let NodeKind::Text(text) = &region.kind else { return None };
+        let waits = self.has_usable_fallback(node) && !self.left_out(region, false) && self.left_out(region, true);
+        waits.then(|| usize::try_from(text.story.0).ok()).flatten()
+    }
+
+    /// The first child of a clip group, which gives the region.
+    fn clip_region<'g>(&self, node: &'g Node) -> Option<&'g Node> {
+        match &node.kind {
+            NodeKind::Group(group) if !matches!(group.clip, ClipMode::None | ClipMode::Unknown) => group.children.first(),
+            _ => None,
+        }
+    }
+
+    /// Whether [`Resolver::node`] leaves the node out, given whether it is a frame of a story whose
+    /// frames go: it has something with no default or is such a frame, and has no fallback this
+    /// crate can draw.
+    fn left_out(&self, node: &Node, story_goes: bool) -> bool {
+        (story_goes || self.probe(node).1) && !self.has_usable_fallback(node)
+    }
+
+    fn has_usable_fallback(&self, node: &Node) -> bool {
+        node.fallback.as_ref().is_some_and(|fallback| self.usable(fallback))
     }
 
     /// The unknown values [`Resolver::own_values`] finds in the node's own fields, and whether it
@@ -187,8 +255,12 @@ impl Resolver<'_> {
         let mut unknown = Report::default();
         let undrawable = self.own_values(&mut node, &mut unknown);
         let whole_story = self.story_to_fallbacks(&node);
-        if !unknown.is_empty() || whole_story {
+        let lost_clip = self.lost_clip_region(&node).map(|region| self.probe(region).0);
+        if !unknown.is_empty() || whole_story || lost_clip.is_some() {
             report.merge(&unknown);
+            if let Some(lost) = &lost_clip {
+                report.merge(lost);
+            }
             if self.replace(&mut node, report) {
                 return Some(node);
             }
@@ -332,6 +404,22 @@ fn prune_stories(payload: &mut Payload, to_fallbacks: &[bool], cell_stories: &Ha
                 *story = *id;
             }
         });
+    }
+}
+
+/// Visit the index of the story of every text node among `nodes`, outside fallbacks (they hold
+/// no text).
+fn frame_stories(nodes: &[Node], visit: &mut impl FnMut(usize)) {
+    for node in nodes {
+        match &node.kind {
+            NodeKind::Text(text) => {
+                if let Ok(story) = usize::try_from(text.story.0) {
+                    visit(story);
+                }
+            }
+            NodeKind::Group(group) => frame_stories(&group.children, visit),
+            _ => {}
+        }
     }
 }
 
