@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-develop: content-aware fill can keep the grain
+
+- New `inpaint::CompleteParams::keep_grain`, off by default, so existing fills render as before, and
+  `CompleteParams::keeping_grain` to turn it on. With it, `inpaint::complete` fills the coarsest level from the
+  hole's edge inwards instead of starting from the membrane fill, so two different backgrounds no longer blend into
+  a third colour that gets copied in; the pyramid stops while the hole is three patches across; and the last vote
+  copies the source pixel closest to the matches' mean instead of the mean, so the fill keeps the grain of its
+  surroundings (storytold/lightcraft#2367).
+
 ### craft-gcode
 
 - `Writer::scan_line` writes one scan line of a sweep or raster pass: a rapid start followed by

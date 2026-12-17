@@ -107,22 +107,23 @@ mod tests {
         let (w, h) = (48usize, 48usize);
         let img: Vec<f32> = (0..w * h).map(|i| ((i % w) as f32 * 0.37).sin() * 0.5 + 0.5).collect();
         let hole: Vec<bool> = (0..w * h).map(|i| (i % w).abs_diff(24) < 5 && (i / w).abs_diff(24) < 5).collect();
-        let p = CompleteParams::default();
-        let polls = AtomicUsize::new(0);
-        let count = || {
-            polls.fetch_add(1, Ordering::Relaxed);
-            false
-        };
-        assert!(matches!(complete_with(w, h, 1, &img, &hole, &p, &count), Ok(Some(_))));
-        let total = polls.load(Ordering::Relaxed);
-        assert!(total > 8, "the scene polls in the workers too: {total}");
-        // Cancelling at the first, a quarter, the middle, three quarters and the last polls, workers' polls included.
-        let mut picks = vec![0, 1, 2, total / 4, total / 2, 3 * total / 4, total - 3, total - 2, total - 1];
-        picks.dedup();
-        for nth in picks {
+        for p in [CompleteParams::default(), CompleteParams::keeping_grain()] {
             let polls = AtomicUsize::new(0);
-            let once = || polls.fetch_add(1, Ordering::Relaxed) == nth;
-            assert_eq!(complete_with(w, h, 1, &img, &hole, &p, &once), Err(Cancelled), "poll {nth} of {total}");
+            let count = || {
+                polls.fetch_add(1, Ordering::Relaxed);
+                false
+            };
+            assert!(matches!(complete_with(w, h, 1, &img, &hole, &p, &count), Ok(Some(_))));
+            let total = polls.load(Ordering::Relaxed);
+            assert!(total > 8, "the scene polls in the workers too: {total}");
+            // Cancelling at the first, a quarter, the middle, three quarters and the last polls, workers' polls included.
+            let mut picks = vec![0, 1, 2, total / 4, total / 2, 3 * total / 4, total - 3, total - 2, total - 1];
+            picks.dedup();
+            for nth in picks {
+                let polls = AtomicUsize::new(0);
+                let once = || polls.fetch_add(1, Ordering::Relaxed) == nth;
+                assert_eq!(complete_with(w, h, 1, &img, &hole, &p, &once), Err(Cancelled), "{p:?}: poll {nth} of {total}");
+            }
         }
     }
 

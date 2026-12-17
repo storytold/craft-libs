@@ -8,6 +8,9 @@
 //!   every patch overlapping the hole, its most similar fully-known patch, then re-estimates hole
 //!   pixels by a similarity-weighted vote of the overlapping matches. Coarse-to-fine over an image
 //!   pyramid (the coarsest level is initialised by membrane interpolation), so large holes stay cheap.
+//!   With [`CompleteParams::keep_grain`] the coarsest level is filled from the hole's edge inwards
+//!   instead, and the last vote copies real source pixels instead of averaging them, so the fill
+//!   continues the structure at its edge and keeps the grain of its surroundings.
 //! * `best_offset`, proximity match: the single displacement whose surrounding ring best matches the
 //!   ring around the hole (sum of squared differences), i.e. an automatic Healing Brush source.
 //! * `synthesize`, create texture: patch-based texture synthesis in the style of A. Efros,
@@ -63,15 +66,35 @@ pub struct CompleteParams {
     /// PatchMatch passes per EM iteration.
     pub pm_iters: usize,
     /// Levels where the hole is wider than this (in that level's pixels) only *refine* the upsampled
-    /// match field (one local PatchMatch pass and one vote), which keeps big holes tractable: the
-    /// structure is decided at coarse scale, fine levels just add detail.
+    /// match field (one local PatchMatch pass and one vote; with `keep_grain`, `min_em_iters` EM
+    /// iterations of one PatchMatch pass searching two patches around), which keeps big holes
+    /// tractable: the structure is decided at coarse scale, fine levels just add detail.
     pub refine_extent: usize,
     pub seed: u64,
+    /// Keep the grain and the structure of the surroundings (off by default, so a fill an app has
+    /// already shown renders the same; [`CompleteParams::keeping_grain`] turns it on with the
+    /// `refine_extent` it was tuned with). The pyramid stops while the hole is still three patches
+    /// across, not two: smaller, and a patch at the coarsest level spans so much of the surroundings
+    /// that it matches the wrong structure. That level is filled from the hole's edge inwards instead
+    /// of by the membrane fill (see `Solver::onion_init`). And the last vote on the finest level gives
+    /// each hole pixel the overlapping match that is closest to the vote's mean instead of the mean
+    /// itself: a real pixel of the source, so the fill keeps the grain and texture of its
+    /// surroundings instead of averaging them away.
+    pub keep_grain: bool,
 }
 
 impl Default for CompleteParams {
     fn default() -> Self {
-        Self { patch_radius: 3, em_iters: 8, min_em_iters: 2, pm_iters: 2, refine_extent: 96, seed: 1 }
+        Self { patch_radius: 3, em_iters: 8, min_em_iters: 2, pm_iters: 2, refine_extent: 96, seed: 1, keep_grain: false }
+    }
+}
+
+impl CompleteParams {
+    /// The default parameters with [`CompleteParams::keep_grain`] on, and `refine_extent` 256: with 96,
+    /// the fine levels of a big hole only refined what a coarse level, with few source patches beside
+    /// the hole, had picked.
+    pub fn keeping_grain() -> Self {
+        Self { refine_extent: 256, keep_grain: true, ..Self::default() }
     }
 }
 
@@ -317,8 +340,9 @@ impl Solver<'_> {
         }
     }
 
-    /// Re-estimate hole pixels by a similarity-weighted vote of all overlapping patch matches.
-    fn vote(&mut self, nnf: &[(i32, i32)], cost: &[f32]) {
+    /// Re-estimate hole pixels by a similarity-weighted vote of all overlapping patch matches. With
+    /// `sharp`, each pixel takes the vote closest to the weighted mean (see [`CompleteParams::keep_grain`]).
+    fn vote(&mut self, nnf: &[(i32, i32)], cost: &[f32], sharp: bool) {
         let (w, h, ch, r) = (self.w, self.h, self.ch, self.r);
         // σ² from the 75th percentile of match costs (Wexler et al. use a robust scale like this).
         let mut cs: Vec<f32> = cost.iter().zip(&self.targets).filter(|(c, t)| **t && c.is_finite()).map(|(c, _)| *c).collect();
@@ -341,6 +365,8 @@ impl Solver<'_> {
                 }
                 let mut acc = vec![0.0f32; ch];
                 let mut wsum = 0.0f32;
+                // with `sharp`, the source pixel index of every vote
+                let mut cands: Vec<usize> = Vec::new();
                 for dy in -r..=r {
                     let ty = y as i32 + dy;
                     if ty < 0 || ty as usize >= h {
@@ -363,10 +389,17 @@ impl Solver<'_> {
                             acc[c] += img[si + c] * wt;
                         }
                         wsum += wt;
+                        if sharp {
+                            cands.push(si);
+                        }
                     }
                 }
                 if wsum > 0.0 {
                     acc.iter_mut().for_each(|v| *v /= wsum);
+                    let near = |si: &usize| -> f32 { (0..ch).map(|c| (img[si + c] - acc[c]).powi(2)).sum() };
+                    if let Some(&si) = cands.iter().min_by(|a, b| near(a).total_cmp(&near(b))) {
+                        acc.copy_from_slice(&img[si..si + ch]);
+                    }
                     out.push((x, acc));
                 }
             }
@@ -386,6 +419,136 @@ impl Solver<'_> {
                 self.img[(y * w + x) * ch..(y * w + x + 1) * ch].copy_from_slice(&v);
             }
         }
+    }
+
+    /// Start for the coarsest level with [`CompleteParams::keep_grain`]: the hole filled from its edge
+    /// inwards, a ring at a time. Each pixel takes the centre of the source patch that best matches the
+    /// *known* pixels around it (the surroundings and the rings already filled), so the hole starts out
+    /// continuing the structure at its edge. A smooth membrane start instead makes the first matches
+    /// favour flat patches whose colour is the average of the surroundings (two different backgrounds
+    /// blend into a third colour that then gets copied in).
+    fn onion_init(&mut self) -> Result<(), Cancelled> {
+        let (w, h, ch, r) = (self.w, self.h, self.ch, self.r);
+        let mut known: Vec<bool> = self.hole.iter().map(|h| !h).collect();
+        let left = self.hole.iter().filter(|h| **h).count();
+        let step = (left.saturating_mul(self.valid_list.len()) / ONION_BUDGET).max(1);
+        let mut todo = left;
+        while todo > 0 {
+            if (self.ctl)() {
+                return Err(Cancelled);
+            }
+            let ring = onion_ring(w, h, &known);
+            if ring.is_empty() {
+                break;
+            }
+            let (img, sources, known_now, ctl) = (&*self.img, &self.valid_list, &known, self.ctl);
+            let fill = |&(x, y): &(i32, i32)| -> (usize, usize) {
+                let mut best = (f32::INFINITY, 0usize);
+                for (tried, (k, &(sx, sy))) in sources.iter().enumerate().step_by(step).enumerate() {
+                    // a big level's search takes long for one pixel: stop it when cancelled (the
+                    // picks are then dropped below)
+                    if tried > 0 && tried % ONION_POLL == 0 && ctl() {
+                        break;
+                    }
+                    let (mut sum, mut n) = (0.0f32, 0usize);
+                    for dy in -r..=r {
+                        let ty = y + dy;
+                        if ty < 0 || ty as usize >= h {
+                            continue;
+                        }
+                        for dx in -r..=r {
+                            let tx = x + dx;
+                            if tx < 0 || tx as usize >= w || !known_now[ty as usize * w + tx as usize] {
+                                continue;
+                            }
+                            let (ti, si) = ((ty as usize * w + tx as usize) * ch, ((sy + dy) as usize * w + (sx + dx) as usize) * ch);
+                            for c in 0..ch {
+                                let d = img[ti + c] - img[si + c];
+                                sum += d * d;
+                            }
+                            n += 1;
+                        }
+                    }
+                    let cost = if n == 0 { f32::INFINITY } else { sum / n as f32 };
+                    if cost < best.0 {
+                        best = (cost, k);
+                    }
+                }
+                let (sx, sy) = sources[best.1];
+                (y as usize * w + x as usize, sy as usize * w + sx as usize)
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            let picks: Vec<(usize, usize)> = {
+                use rayon::prelude::*;
+                ring.par_iter().map(fill).collect()
+            };
+            #[cfg(target_arch = "wasm32")]
+            let picks: Vec<(usize, usize)> = ring.iter().map(fill).collect();
+            if (self.ctl)() {
+                return Err(Cancelled);
+            }
+            for (t, s) in picks {
+                self.img.copy_within(s * ch..(s + 1) * ch, t * ch);
+                known[t] = true;
+            }
+            todo -= ring.len().min(todo);
+        }
+        Ok(())
+    }
+}
+
+/// Most patch comparisons `Solver::onion_init` makes (hole pixels × sources): past it, every n-th source.
+const ONION_BUDGET: usize = 40_000_000;
+/// `Solver::onion_init` polls for cancellation every this many sources it compares a pixel with.
+const ONION_POLL: usize = 1024;
+
+/// The next ring `Solver::onion_init` fills: the unknown pixels with a known 8-neighbour.
+fn onion_ring(w: usize, h: usize, known: &[bool]) -> Vec<(i32, i32)> {
+    let mut ring = Vec::new();
+    for y in 0..h as i32 {
+        for x in 0..w as i32 {
+            if known[y as usize * w + x as usize] {
+                continue;
+            }
+            let touches = (-1..=1).any(|dy: i32| {
+                (-1..=1).any(|dx: i32| {
+                    let (nx, ny) = (x + dx, y + dy);
+                    nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h && known[ny as usize * w + nx as usize]
+                })
+            });
+            if touches {
+                ring.push((x, y));
+            }
+        }
+    }
+    ring
+}
+
+/// EM iterations and PatchMatch passes per EM iteration for level `li` of `nlev` (0 the finest).
+fn level_iters(p: &CompleteParams, li: usize, nlev: usize, refine_only: bool) -> (usize, usize) {
+    let em = if li + 1 == nlev {
+        p.em_iters
+    } else if refine_only && p.keep_grain {
+        p.min_em_iters
+    } else if refine_only {
+        1
+    } else {
+        (p.em_iters >> (nlev - 1 - li)).max(p.min_em_iters)
+    };
+    (em, if refine_only { 1 } else { p.pm_iters })
+}
+
+/// Random search radius of a PatchMatch pass: wide on the coarsest level and a level's first EM
+/// iteration (`wide`), local refinement afterwards.
+fn search_radius(p: &CompleteParams, refine_only: bool, wide: bool, psz: usize, full_search: i32) -> i32 {
+    if refine_only && p.keep_grain {
+        (2 * psz).min(full_search as usize) as i32
+    } else if refine_only {
+        2
+    } else if wide {
+        full_search
+    } else {
+        (4 * psz).min(full_search as usize) as i32
     }
 }
 
@@ -439,13 +602,14 @@ pub fn complete_with(
         return Ok(None);
     }
     let psz = 2 * r + 1;
-    // Pyramid: shrink until the hole is a few patches across.
+    // Pyramid: shrink until the hole is a few patches across (three with `keep_grain`, see there).
+    let across = if p.keep_grain { 3 } else { 2 };
     let mut levels = vec![Level { w, h, img: img.to_vec(), hole: hole.to_vec() }];
     let mut ext = (bx1 - bx0).max(by1 - by0);
     let mut exts = vec![ext];
     while let Some(l) = levels.last() {
         check()?;
-        if ext <= 2 * psz || l.w / 2 < 3 * psz || l.h / 2 < 3 * psz {
+        if ext <= across * psz || l.w / 2 < 3 * psz || l.h / 2 < 3 * psz {
             break;
         }
         let d = downsample(l, ch);
@@ -504,6 +668,9 @@ pub fn complete_with(
         }
         let valid_list = source_centres(lw, &valid, valid_count, &check)?;
         let mut solver = Solver { w: lw, h: lh, ch, r: ri, img: &mut limg, hole: &lhole, valid, valid_list, targets, ctl: cancelled };
+        if p.keep_grain && prev.is_none() {
+            solver.onion_init()?;
+        }
         // NNF init: upsampled from the coarser level where possible, random otherwise.
         let mut rng = Rng::new(p.seed ^ (li as u64) << 20);
         let pw_prev = prev.as_ref().map_or(0, |p| p.0);
@@ -532,14 +699,8 @@ pub fn complete_with(
         }
         nnf = new_nnf;
         let refine_only = li + 1 < nlev && exts[li] > p.refine_extent;
-        let em = if li + 1 == nlev {
-            p.em_iters
-        } else if refine_only {
-            1
-        } else {
-            (p.em_iters >> (nlev - 1 - li)).max(p.min_em_iters)
-        };
-        let pm_iters = if refine_only { 1 } else { p.pm_iters };
+        let (em, pm_iters) = level_iters(p, li, nlev, refine_only);
+        let finest = li == 0;
         let full_search = (lw.max(lh)) as i32;
         let mut cost = vec![f32::INFINITY; lw * lh];
         for it in 0..em {
@@ -552,20 +713,13 @@ pub fn complete_with(
                     *c = solver.dist(((i % lw) as i32, (i / lw) as i32), nnf[i], f32::INFINITY);
                 }
             }
-            // Wide random search on coarse levels / first iteration, local refinement afterwards.
-            let radius = if refine_only {
-                2
-            } else if li + 1 == nlev || it == 0 {
-                full_search
-            } else {
-                (4 * psz).min(full_search as usize) as i32
-            };
+            let radius = search_radius(p, refine_only, li + 1 == nlev || it == 0, psz, full_search);
             for pass in 0..pm_iters {
                 check()?;
                 solver.patchmatch(&mut nnf, &mut cost, pass + it * pm_iters, p.seed.wrapping_add((li * 1000 + it) as u64), radius);
             }
             check()?;
-            solver.vote(&nnf, &cost);
+            solver.vote(&nnf, &cost, p.keep_grain && finest && it + 1 == em);
             check()?;
         }
         prev = Some((lw, lh, limg));
@@ -629,14 +783,16 @@ mod tests {
                 dirty[i * ch..i * ch + ch].copy_from_slice(&[0.02, 0.02, 0.02]);
             }
         }
-        let out = complete(w, h, ch, &dirty, &hole, &CompleteParams::default()).unwrap();
-        let before = hole_rmse(&dirty, &clean, &hole, ch);
-        let after = hole_rmse(&out, &clean, &hole, ch);
-        assert!(after < 0.06 && after < before * 0.15, "rmse before {before} after {after}");
-        // Outside the hole untouched.
-        assert!(out.iter().zip(&dirty).zip(hole.iter().flat_map(|h| [*h; 3])).all(|((a, b), h)| h || a == b));
-        // Deterministic.
-        assert_eq!(out, complete(w, h, ch, &dirty, &hole, &CompleteParams::default()).unwrap());
+        for p in [CompleteParams::default(), CompleteParams::keeping_grain()] {
+            let out = complete(w, h, ch, &dirty, &hole, &p).unwrap();
+            let before = hole_rmse(&dirty, &clean, &hole, ch);
+            let after = hole_rmse(&out, &clean, &hole, ch);
+            assert!(after < 0.06 && after < before * 0.15, "{p:?}: rmse before {before} after {after}");
+            // Outside the hole untouched.
+            assert!(out.iter().zip(&dirty).zip(hole.iter().flat_map(|h| [*h; 3])).all(|((a, b), h)| h || a == b));
+            // Deterministic.
+            assert_eq!(out, complete(w, h, ch, &dirty, &hole, &p).unwrap());
+        }
     }
 
     #[test]
@@ -646,8 +802,59 @@ mod tests {
         let clean: Vec<f32> = (0..w * h).map(|i| if (i % w / 4) % 2 == 0 { 0.2 } else { 0.8 }).collect();
         let hole = disc(w, h, 40.0, 40.0, 7.0);
         let dirty: Vec<f32> = clean.iter().zip(&hole).map(|(c, h)| if *h { 0.5 } else { *c }).collect();
-        let out = complete(w, h, ch, &dirty, &hole, &CompleteParams::default()).unwrap();
-        let err = hole_rmse(&out, &clean, &hole, ch);
-        assert!(err < 0.15, "{err}");
+        for p in [CompleteParams::default(), CompleteParams::keeping_grain()] {
+            let out = complete(w, h, ch, &dirty, &hole, &p).unwrap();
+            let err = hole_rmse(&out, &clean, &hole, ch);
+            assert!(err < 0.15, "{p:?}: {err}");
+        }
+    }
+
+    /// Mean, standard deviation and mean absolute difference to the right-hand neighbour (the fine
+    /// grain) of the pixels inside (`inside`) or outside the hole; a neighbour pair counts when both
+    /// pixels are on that side.
+    fn stats(img: &[f32], hole: &[bool], w: usize, inside: bool) -> (f32, f32, f32) {
+        let v: Vec<f32> = img.iter().zip(hole).filter(|(_, h)| **h == inside).map(|(v, _)| *v).collect();
+        let m = v.iter().sum::<f32>() / v.len() as f32;
+        let sd = (v.iter().map(|x| (x - m).powi(2)).sum::<f32>() / v.len() as f32).sqrt();
+        let d: Vec<f32> = (0..img.len() - 1)
+            .filter(|&i| (i + 1) % w != 0 && hole[i] == inside && hole[i + 1] == inside)
+            .map(|i| (img[i + 1] - img[i]).abs())
+            .collect();
+        (m, sd, d.iter().sum::<f32>() / d.len() as f32)
+    }
+
+    #[test]
+    fn completion_keeps_the_grain() {
+        // Noise: a fill that averages its matches comes out much smoother than its surroundings. With
+        // `keep_grain` the fill keeps the noise's statistics: its level, its spread and its
+        // pixel-to-pixel grain.
+        let (w, h, ch) = (96, 96, 1);
+        let mut rng = Rng::new(3);
+        let clean: Vec<f32> = (0..w * h).map(|_| 0.4 + (rng.next() % 1000) as f32 / 1000.0 * 0.2).collect();
+        let hole = disc(w, h, 48.0, 48.0, 14.0);
+        let out = complete(w, h, ch, &clean, &hole, &CompleteParams::keeping_grain()).unwrap();
+        let ((m_fill, sd_fill, grain_fill), (m_around, sd_around, grain_around)) = (stats(&out, &hole, w, true), stats(&out, &hole, w, false));
+        assert!((m_fill - m_around).abs() < 0.02, "fill mean {m_fill}, surroundings {m_around}");
+        assert!((0.7..1.3).contains(&(sd_fill / sd_around)), "fill σ {sd_fill}, surroundings σ {sd_around}");
+        assert!((0.7..1.3).contains(&(grain_fill / grain_around)), "fill grain {grain_fill}, surroundings {grain_around}");
+        // the default completion averages its matches and loses the grain
+        let smooth = complete(w, h, ch, &clean, &hole, &CompleteParams::default()).unwrap();
+        let (_, _, grain_smooth) = stats(&smooth, &hole, w, true);
+        assert!(grain_smooth < grain_fill, "default grain {grain_smooth}, keep_grain {grain_fill}");
+    }
+
+    #[test]
+    fn completion_of_a_flat_area_is_flat() {
+        // A hole in a flat area, centred or at the frame's edge, is filled with the area's own value
+        // exactly, whatever was in it: the fill adds nothing of its own.
+        let (w, h, ch) = (64, 48, 3);
+        let flat = [0.25f32, 0.5, 0.75];
+        for hole in [disc(w, h, 32.0, 24.0, 10.0), disc(w, h, 0.0, 10.0, 8.0)] {
+            let img: Vec<f32> = hole.iter().flat_map(|hh| if *hh { [0.9, 0.05, 0.3] } else { flat }).collect();
+            for p in [CompleteParams::default(), CompleteParams::keeping_grain()] {
+                let out = complete(w, h, ch, &img, &hole, &p).unwrap();
+                assert!(out.chunks(ch).all(|px| px == flat), "{p:?}: a flat area's fill isn't flat");
+            }
+        }
     }
 }

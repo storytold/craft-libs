@@ -37,6 +37,9 @@ Each module comes with a test that its output is LightCraft's at the base commit
 
 Differences from LightCraft (ordinary-range output is covered by the baseline fixtures):
 
+- `inpaint::CompleteParams::keep_grain` (off by default) is new here: a completion that continues the structure at
+  the hole's edge and keeps the grain of its surroundings. The parity fixtures are of the default.
+
 - `inpaint::complete_with` returns `None` for a patch radius wider than the image before computing with it (LightCraft
   reaches the same `None`, or overflows on a huge radius), returns an image with no pixels at once, and reports
   `Cancelled` when any one poll said so, including a poll made on a worker thread.
