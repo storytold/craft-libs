@@ -96,6 +96,22 @@ fn a_script_click_on_a_later_submenu_row_keeps_its_submenu_open_with_focus_on_th
     assert!(report.rect.is_positive(), "the submenu's row is on screen: {report:?}");
 }
 
+/// A script's click on a submenu row keeps its submenu open while the pointer rests, unmoved since an earlier move,
+/// over another row of the menu: only the pointer's motion takes the level over. Guards against a resting pointer's
+/// row that shut the clicked row's submenu on the next frame (LoopCraft journey 2: Tools, then Transpose).
+#[trial]
+fn a_resting_pointer_over_another_row_leaves_a_clicked_submenu_open() {
+    use craft_ui::testing::focus::AccessActionKind;
+    let mut fixture = open_menu();
+    let new = fixture.by_label("New").expect("the menu is open").center();
+    fixture.frame(vec![pointer::moved(new)]).idle(1);
+    let templates = fixture.by_label("Templates").expect("the menu is open");
+    fixture.access(AccessActionKind::Click, &templates).settle();
+    fixture.idle(3);
+    let blank = fixture.by_label("Blank").expect("the submenu stays open under the resting pointer");
+    assert!(blank.rect.is_positive(), "the submenu's row is on screen: {blank:?}");
+}
+
 #[trial]
 fn a_submenu_remains_clickable_when_its_parent_fills_the_window_width() {
     let picked = Rc::new(Cell::new(false));
