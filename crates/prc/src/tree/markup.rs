@@ -126,8 +126,8 @@ impl Ctx<'_, '_> {
     }
 
     /// `MKP_View` (501) [WD 7.7.3]: its name, default flag and scene, when it has a scene.
-    // prc-rs: the view's field order, and its flags, linked items and filters from version
-    // 8137.
+    // The view's field order [WD 7.7.3]. prc-rs: its flags, linked items and filters from
+    // version 8137, where the WD gives them no version.
     fn view(&mut self) -> Result<Option<StoredView>, PrcError> {
         self.expect_type(MKP_VIEW)?;
         self.base_with_graphics()?;
@@ -171,8 +171,9 @@ impl Ctx<'_, '_> {
 
     /// A light (731-734) [WD 7.5.15-7.5.18], type code first: three colour indices, then its
     /// own fields. The fall-off angle is stored in degrees.
-    // prc-rs: the lights' field orders, and a directional light's intensity from version 8030
-    // (pdf-issues #745).
+    // prc-rs: three colour indices, with no emissive one (pdf-issues #745), where the WD's
+    // tables list four; and a directional light's intensity, which the WD lists with no
+    // version, from version 8030. The fields after the indices are the WD's.
     pub(super) fn light(&mut self) -> Result<StoredLight, PrcError> {
         let t = self.r.unsigned_integer()?;
         if !(AMBIENT_LIGHT..=SPOT_LIGHT).contains(&t) {

@@ -5,8 +5,8 @@
 //! Scene lights are kept ([`ModelLight`], [`ViewLights`]); markups (PMI), views' other
 //! content, cameras and clipping planes are read past and not modelled.
 
-// prc-rs: where the working draft leaves an entity's field order open, the order here is
-// prc-rs's format description's; each such entity's reader carries its own marker.
+// Field orders follow the working draft; where it leaves one open or prc-rs reads it
+// differently, the reader follows prc-rs and carries a `prc-rs:` marker naming the choice.
 
 use std::sync::Arc;
 
@@ -77,11 +77,14 @@ const DIRECTIONAL_LIGHT: u32 = 733;
 const SPOT_LIGHT: u32 = 734;
 const SCENE_DISPLAY_PARAMETERS: u32 = 741;
 const CAMERA: u32 = 742;
-/// prc-rs: a scene's `is_absolute` exists from this authoring version.
+/// prc-rs: a scene's `is_absolute` exists from this authoring version; the WD lists it last
+/// with no version [WD 7.5.19].
 const ABSOLUTE_SCENE_FROM: u32 = 8137;
-/// prc-rs: a view's flags, linked items and filters exist from this authoring version.
+/// prc-rs: a view's flags, linked items and filters exist from this authoring version; the WD
+/// gives them no version [WD 7.7.3].
 const VIEW_FLAGS_FROM: u32 = 8137;
-/// prc-rs: a directional light's intensity exists from this authoring version.
+/// prc-rs: a directional light's intensity exists from this authoring version (pdf-issues
+/// #745); the WD gives it no version [WD 7.5.17].
 const LIGHT_INTENSITY_FROM: u32 = 8030;
 /// `TextureDefinition` mapping type "operator" and function "blend", 0-based
 /// (pdf-issues #485).

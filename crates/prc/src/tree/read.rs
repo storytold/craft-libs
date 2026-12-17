@@ -222,7 +222,7 @@ impl Ctx<'_, '_> {
 
     /// `SceneDisplayParameters` (741) [WD 7.5.19]: its lights (if [`Ctx::light_room`] keeps them),
     /// whether it is active and whether they are absolute; the camera, clipping planes and styles read past.
-    // prc-rs: the scene's field order, and `is_absolute` from version 8137.
+    // The scene's field order [WD 7.5.19]; prc-rs: `is_absolute` from version 8137.
     pub(super) fn scene_display_parameters(&mut self) -> Result<SceneLights, PrcError> {
         self.expect_type(SCENE_DISPLAY_PARAMETERS)?;
         self.content_prc_ref_base()?;
@@ -263,7 +263,7 @@ impl Ctx<'_, '_> {
     }
 
     /// `Camera` (742) [WD 7.5.20]: read past.
-    // prc-rs: the camera's field order.
+    // The camera's field order [WD 7.5.20].
     fn camera(&mut self) -> Result<(), PrcError> {
         self.expect_type(CAMERA)?;
         self.content_prc_ref_base()?;
