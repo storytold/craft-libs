@@ -3,5 +3,6 @@
 mod block_tab;
 mod disabled_solid;
 mod dumps;
+mod house_contrast;
 mod selection;
 mod strong_hover;

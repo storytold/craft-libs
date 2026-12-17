@@ -34,14 +34,14 @@
     "knob": "tab"
   },
   "light": {
-    "accent.soft": "{accent.solid}",
+    "accent.soft": "#b9cce6",
     "accent.solid": "#2f5c9e",
     "caption.close_hover": "#c42b1c",
     "caption.close_text": "#ffffff",
     "edge.dark": "#8b8984",
     "edge.light": "#ffffff",
     "line.border": "#9c9a95",
-    "line.control_edge": "#7f7d78",
+    "line.control_edge": "#7a7873",
     "line.divider": "{line.border}",
     "state.hover": "#e6e4df",
     "state.pressed": "#c6c4bf",
