@@ -43,6 +43,16 @@ fn side_label(core: &CxCore<'_>) -> Option<(craft_behavior::PressState, bool)> {
     }
 }
 
+/// Whether a scrub starts in this pass: a drag starts on one of the scrub's sources as `press_of` reads them (a scrub
+/// part, the side label of a `by_label` scrub the root's `ScrubDrags` leaves on, the body while the text leaves it the
+/// pointer). A drag on another part that senses one (a presets chevron) starts no scrub, and neither does a press of an
+/// earlier edit target.
+pub(crate) fn scrub_drag_started(scrub: Option<&ScrubSources<'_>>, core: &CxCore<'_>) -> bool {
+    scrub
+        .and_then(|scrub| press_of(scrub, core))
+        .is_some_and(|(press, _)| matches!(press.phase, craft_behavior::PressPhase::DragStart { .. }) && !scrub_press_blocked(core, press))
+}
+
 /// The value a label scrub started from.
 #[derive(Clone, Default)]
 struct ScrubStart(f64);
