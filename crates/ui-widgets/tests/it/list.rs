@@ -1481,6 +1481,57 @@ fn a_plain_click_opens_the_menu_only_on_allowed_rows(by_access: bool) {
     }
 }
 
+/// Under `menu_on_click` Enter on the lead row does what a plain click does: on a row the source allows
+/// (`ItemSource::menu_on_click`) it opens the host's menu at the row, as the menu key does, and the list reports that
+/// row's request; on the rows it turns off Enter only activates, as a rack's loaded effect slots do.
+#[trial]
+fn enter_opens_the_row_menu_only_on_the_rows_the_source_allows() {
+    use craft_ui::contract::{Entry, Role};
+    use craft_ui::menu::Menu;
+    use egui::{Key, Modifiers};
+    let entered = |row: usize| {
+        let reported = Rc::new(RefCell::new(None::<usize>));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let (menu_of, events) = (reported.clone(), seen.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1, 2];
+            let source = keyed(&keys, |key: &usize| *key)
+                .with_text(|key| std::borrow::Cow::Borrowed(NAMES[*key]))
+                .with_menu_on_click(|at| at + 1 == keys.len());
+            let out = List::new("Slots").menu_on_click(true).show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]));
+            *menu_of.borrow_mut() = out.menu.as_ref().map(|request| request.key);
+            events.borrow_mut().extend(out.events);
+            if out.menu.is_some() {
+                let entries = [Entry::new(String::from("delay"), "Delay"), Entry::new(String::from("reverb"), "Reverb")];
+                let _ = Menu::context("Slot", &out.response).pick(ui, &entries);
+            }
+        });
+        fixture.room(Vec2::new(400.0, 300.0));
+        fixture.settle();
+        fixture.key(Key::Tab, Modifiers::NONE).key(Key::Home, Modifiers::NONE).settle();
+        for _ in 0..row {
+            fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        }
+        let rect = fixture.by_label(NAMES[row]).expect("the row shows").rect;
+        seen.borrow_mut().clear();
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        let menu = fixture.by_role(Role::MENU).first().map(|node| node.rect);
+        let key = *reported.borrow();
+        let activated = seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Activate(key) if *key == row));
+        (rect, menu, key, activated)
+    };
+    let (row, menu, key, activated) = entered(2);
+    let menu = menu.expect("Enter on the allowed row opens the host's menu");
+    assert_eq!(key, Some(2), "the list reports the entered row's request while the menu is open");
+    assert!(activated, "Enter still activates the row");
+    assert!(menu.left() < row.center().x && menu.top() >= row.center().y, "the menu hangs at the row's start, below it: {menu:?} for {row:?}");
+    for at in [0, 1] {
+        let (_, menu, key, activated) = entered(at);
+        assert!(menu.is_none() && key.is_none(), "Enter on row {at} opens no menu: {menu:?} {key:?}");
+        assert!(activated, "Enter on row {at} activates it");
+    }
+}
+
 /// A cell field shows in its column's cell in place of the cell's text, and in the label's column in the label's place
 /// with the label still the row's name; a click on it takes the focus and its edit reaches the output.
 #[trial]

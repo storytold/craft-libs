@@ -3,9 +3,7 @@
 use super::lead::PickBy;
 use super::rows;
 use super::{ItemsHooks, Placement, Typing};
-use crate::contract::collection::{
-    CollectionEvent, CollectionProps, ContextMenuRequest, LeadSource, OpenChange, SelectMode, SpaceAction, ToggleColumn,
-};
+use crate::contract::collection::{CollectionEvent, CollectionProps, LeadSource, OpenChange, SelectMode, SpaceAction, ToggleColumn};
 use crate::contract::{Collection, Cx};
 use crate::runtime::frame;
 use crate::runtime::memory::sub;
@@ -189,17 +187,27 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         self.events.push(CollectionEvent::Activate(key));
     }
 
-    /// The context-menu key at the lead: the event's request is at the row's bottom start corner, and the context
-    /// request a `Trigger::Context` opener reads (9.2 rule 3) is the row's rect. With no lead the intent stays
+    /// The context-menu key at the lead asks for the lead row's menu (`row_menu`). With no lead the intent stays
     /// untaken, so the collection's own context request covers it, as a secondary release on its empty area does.
     pub(super) fn context_key(&mut self, cx: &mut Cx<'_, C>, layout: &C::ItemLayout, at: Placement, lead_at: Option<usize>) {
         if let Some(row) = lead_at
             && cx.core.intents.take(Intent::ContextMenu)
         {
-            let rect = self.screen(layout, at.rect, row, at.offset, at.rtl);
-            crate::runtime::keys::request_context(&cx.core.ctx, cx.core.id, rect, None);
-            let place = self.on_screen(rect.left_bottom());
-            self.ask_menu(ContextMenuRequest { key: self.source.key(row), at: place, column: None, part: None, pointer: None });
+            self.row_menu(cx, layout, at, row, None);
+        }
+    }
+
+    /// Under `menu_on_click`, this pass's keyed activation of a row the source lets open its menu on a click
+    /// (`ItemSource::menu_on_click`) also asks for that row's menu, as a plain click on it does (`press.rs`); the
+    /// menu sits at the row (`row_menu`), as the context-menu key's does. Other rows only activate.
+    pub(super) fn menu_on_keyed_activation(&mut self, cx: &mut Cx<'_, C>, props: &CollectionProps, layout: &C::ItemLayout, at: Placement) {
+        if !props.menu_on_click {
+            return;
+        }
+        if let Some(row) = self.keyed_activation.as_ref().and_then(|key| self.index_of(key))
+            && self.source.menu_on_click(row)
+        {
+            self.row_menu(cx, layout, at, row, None);
         }
     }
 

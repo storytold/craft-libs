@@ -575,7 +575,7 @@ fn list_row_menu(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 
 /// Effect slots whose menu opens on a plain click (`menu_on_click`), as a rack's empty slot lists the effects to load:
 /// the click opens the host's menu at the pointer, for the row the list reports for the open menu
-/// (`CollectionResponse::menu`). A secondary click opens it too.
+/// (`CollectionResponse::menu`). Enter on the lead slot opens it at the slot, and a secondary click opens it too.
 #[story(List<'static, usize>, covers = [], drive = Drive::Never, title = "Menu on click")]
 fn list_menu_on_click(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let slots: Vec<String> = (1..=4).map(|slot| format!("Slot {slot}")).collect();
@@ -593,8 +593,9 @@ fn list_menu_on_click(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 }
 
 /// A rack's effect slots: three loaded effects and the empty slot after them. The source turns `menu_on_click` off for
-/// the loaded ones (`ItemSource::menu_on_click`), so a plain click on one only activates it (opens its editor), and
-/// only a click on the empty slot opens the menu of effects to load. A secondary click opens the menu on any slot.
+/// the loaded ones (`ItemSource::menu_on_click`), so a plain click or Enter on one only activates it (opens its
+/// editor), and only a click or Enter on the empty slot opens the menu of effects to load. A secondary click opens the
+/// menu on any slot.
 #[story(List<'static, usize>, covers = [], drive = Drive::Never, title = "Menu on click, some rows")]
 fn list_menu_on_click_some_rows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let slots = [String::from("Delay"), String::from("Reverb"), String::from("Chorus"), String::from("Empty slot")];

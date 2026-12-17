@@ -324,8 +324,9 @@ pub struct CollectionProps {
     pub digit_keys: bool,
     /// A plain primary click on a row, off any part that takes the press, asks for its menu as a secondary click does:
     /// `CollectionEvent::ContextMenu` at the pointer, which `CollectionResponse::menu` holds, and a context request
-    /// there, so a `Menu::context` on the collection's response opens at the pointer. The source narrows it per row
-    /// (`ItemSource::menu_on_click`): a row it turns off only picks and activates on that click.
+    /// there, so a `Menu::context` on the collection's response opens at the pointer. A keyed activation of the lead
+    /// row (Enter) asks for its menu the same way, at the row as the menu key does. The source narrows it per row
+    /// (`ItemSource::menu_on_click`): a row it turns off only picks and activates on that click or key.
     pub menu_on_click: bool,
     /// Who takes the arrow keys.
     pub item_keys: ItemKeys,
