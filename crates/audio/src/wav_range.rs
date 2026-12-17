@@ -230,12 +230,13 @@ impl WavHeader {
 /// # Errors
 ///
 /// - [`AudioError::Unsupported`]: a 12-byte header other than `RIFF`…`WAVE`, so RF64 and RIFX
-///   (use [`WavRange`] for RF64), and a format [`ProbeOptions`] refuses.
+///   (use [`WavRange`] for RF64). With [`probe_header_with`], also a format the [`ProbeOptions`]
+///   refuse; [`probe_header`] uses the defaults, which refuse none.
 /// - [`AudioError::Malformed`]: a source shorter than 12 bytes, a `fmt ` chunk shorter than 16
 ///   bytes or running past the end of the source (reported as truncated), `data` before any
 ///   `fmt `, a zero channel count, rate or sample size, and no `data` within
 ///   [`MAX_HEADER_CHUNKS`] chunks.
-/// - Any error from reading `source` is returned as the source gave it.
+/// - [`AudioError::Io`]: reading `source` failed; it wraps the source's own error.
 ///
 /// A `data` chunk running past the end is reported, not refused: compare
 /// [`WavHeader::data_in_file`] with [`WavHeader::data_len`].
