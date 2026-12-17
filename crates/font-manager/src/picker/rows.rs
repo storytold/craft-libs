@@ -30,13 +30,15 @@ use craft_ui::runtime::memory::StageAccess;
 use craft_ui::runtime::pointer;
 
 use super::banner::FontPreviewBanner;
-use super::rank::{FamilyInfos, Language, Listing, RankedRows, closed_list, emoji_family, host_rows, shown_name, style_faces, ui_list};
+use super::rank::{
+    FamilyInfos, Language, Listing, RankedRows, closed_list, emoji_family, host_rows, sample_choice, shown_name, style_faces, ui_list,
+};
 use super::{
     FamilyRow, FamilySet, FilterLayout, FontCase, FontClass, FontFigures, FontFilters, FontFormat, FontPicker, FontPickerKind, FontPickerSettings,
     FontPickerStyle, FontPickerWords, FontPreviewSize, FontProperties, FontScript, Grade, HostFontGroup, HostFontKind, HostFontRow, IndicFontPreset,
     POPUP, SAMPLE_EM, SIMILAR, Sample, SampleText, Typing, chosen_sample, infos_of, read, ui_language, write,
 };
-use crate::panel::faces::{self, Owner, Shown};
+use crate::panel::faces::{self, Owner};
 use crate::panel::specimen::{FontSample, SampleFace};
 
 /// The sample column is this many times as wide as the sample band is high, where the window has room.
@@ -969,15 +971,13 @@ fn style_sample<'a>(
     FontSample::new(format!("{shown} {style}: {text}"), text, face, size.side * SAMPLE_EM).band(size.side)
 }
 
-/// What `family`'s sample says ([`FamilyInfos::sample_text`]) once its regular face is ready; `text` while it loads,
-/// when the sample shows nothing yet.
+/// What `family`'s sample says ([`FamilyInfos::sample_text`]), chosen from what its regular face draws once the face is
+/// ready; `text` while it loads, when the sample shows nothing yet.
 fn row_text(at: &impl FacesCx, catalog: &Arc<Catalog>, infos: &FamilyInfos, family: &str, text: &str, shown: &str) -> String {
     let Some(info) = infos.families.get(family) else { return text.to_owned() };
-    match faces::shown(at, catalog, Owner::Installed, &info.regular, text) {
-        Shown::Ready(_) => faces::bytes(at, Owner::Installed, &info.regular, text)
-            .map_or_else(|| text.to_owned(), |face| infos.sample_text(family, text, shown, &face)),
-        _ => text.to_owned(),
-    }
+    infos
+        .sample_text(family, text, || faces::chosen(at, catalog, Owner::Installed, &info.regular, (text, shown), sample_choice(text, shown)))
+        .unwrap_or_else(|| text.to_owned())
 }
 
 /// The line of a host row: a face with its name as the sample in its own face, an action, or a notice that takes no

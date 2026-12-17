@@ -10,8 +10,9 @@ use craft_ui::primitives::FacesCx;
 use craft_ui::testing::trial;
 use skrifa::MetadataProvider as _;
 
-use super::{Owner, UNCUT_FILE_MAX, WHOLE_FILE_MAX, Way, bytes_within, shown_within};
+use super::{Owner, UNCUT_FILE_MAX, WHOLE_FILE_MAX, Way, bytes_within, chosen_within, shown_within};
 use crate::craft_font_catalog::{Limits, Os};
+use crate::picker::rank::sample_choice;
 use crate::{Catalog, FontEnv, Source};
 
 /// A Thai and Latin face, read in place.
@@ -72,6 +73,28 @@ fn each_sample_is_drawn_from_its_own_cut() -> Option<()> {
     assert!(!maps(&thai_cut, latin), "another text gets a cut of its own");
     assert!(thai_cut.bytes.len() as u64 * 4 < file && latin_cut.bytes.len() as u64 * 4 < file, "the registry holds far less than the file");
     assert_eq!(drawn(thai, file)?.bytes.len() as u64, file, "a file at the limit is drawn whole");
+    Some(())
+}
+
+#[trial]
+fn a_face_too_large_to_draw_whole_that_lacks_the_sample_shows_what_the_whole_face_would() {
+    assert!(lacking_the_sample_shows_what_the_whole_face_would().is_some());
+}
+
+fn lacking_the_sample_shows_what_the_whole_face_would() -> Option<()> {
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let faces = catalog.add_file(Path::new(SARABUN), Source::Bundled, &Limits::default()).ok();
+    let faces = present(faces, "the test face")?;
+    let face = present(faces.first(), "a face")?;
+    let file = present(face.file_bytes, "the file's size")?;
+    let registry = Loads::default();
+    let (sample, shown) = ("漢字", face.family.as_str());
+    let chosen = |whole_file_max: u64| {
+        chosen_within(&registry, &catalog, Owner::Installed, face, (sample, shown), sample_choice(sample, shown), whole_file_max)
+    };
+    let whole = present(chosen(file), "the whole face's choice")?;
+    assert_eq!(whole, shown, "the whole face, lacking the sample, shows its name");
+    assert_eq!(chosen(file - 1).as_deref(), Some(shown), "a cut face shows what the whole face would");
     Some(())
 }
 

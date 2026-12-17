@@ -21,4 +21,8 @@ impl Cut {
     pub(super) fn load(&self, _: &Catalog, _: &FaceInfo) -> Option<FaceBytes> {
         match *self {}
     }
+
+    pub(super) fn chosen(_: &Catalog, _: &FaceInfo, _: impl Fn(&FaceBytes) -> String) -> Option<FaceBytes> {
+        None
+    }
 }

@@ -2,6 +2,7 @@
 //! in the background, keeps the ones drawn lately and wakes the UI when one lands. A face of a large file is a cut
 //! of it for the sample's text ([`WHOLE_FILE_MAX`]).
 
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
 use craft_i18n::{Direction, base_direction};
@@ -137,19 +138,73 @@ pub(crate) fn subset(at: &impl FacesCx, subset: &SubsetFont) -> Shown {
     })
 }
 
-/// The bytes of `face` once [`shown`] has it ready for `text`, for reading its tables without loading the file again.
-/// For a cut, the tables hold only the characters of `text`.
-pub(crate) fn bytes(at: &impl FacesCx, owner: Owner, face: &FaceInfo, text: &str) -> Option<FaceBytes> {
-    bytes_within(at, owner, face, text, WHOLE_FILE_MAX)
-}
-
-/// [`bytes`], with files up to `whole_file_max` drawn whole.
+/// The bytes of `face` once [`shown`] has it ready for `text`, with files up to `whole_file_max` drawn whole, for reading
+/// its tables without loading the file again. For a cut, the tables hold only the characters of `text`.
 fn bytes_within(at: &impl FacesCx, owner: Owner, face: &FaceInfo, text: &str, whole_file_max: u64) -> Option<FaceBytes> {
     match Drawn::of(face, text, whole_file_max) {
         Drawn::Whole => at.document_face_bytes(&key(owner, face)),
         Drawn::Cut(cut) => at.document_face_bytes(&cut_key(owner, face, &cut)),
         Drawn::Unavailable => None,
     }
+}
+
+/// What `face` shows where `text` is asked for and `choose` picks the text from what the face draws, once the faces it
+/// takes are ready. `choose` gives `text` itself whenever the face draws all of it; `by` names everything else it
+/// depends on. The choice is the whole face's: a face drawn whole is read as [`shown`] loads it, and a cut for `text`
+/// draws `text` exactly when the whole face does, so it answers when it does. Otherwise a background job reads the
+/// whole face and cuts it for its choice. `None` while a face loads or when it can't be drawn.
+pub(crate) fn chosen<C>(
+    at: &impl FacesCx,
+    catalog: &Arc<Catalog>,
+    owner: Owner,
+    face: &FaceInfo,
+    (text, by): (&str, &str),
+    choose: C,
+) -> Option<String>
+where
+    C: Fn(&FaceBytes) -> String + Clone + Send + 'static,
+{
+    chosen_within(at, catalog, owner, face, (text, by), choose, WHOLE_FILE_MAX)
+}
+
+/// [`chosen`], with files up to `whole_file_max` drawn whole.
+fn chosen_within<C>(
+    at: &impl FacesCx,
+    catalog: &Arc<Catalog>,
+    owner: Owner,
+    face: &FaceInfo,
+    (text, by): (&str, &str),
+    choose: C,
+    whole_file_max: u64,
+) -> Option<String>
+where
+    C: Fn(&FaceBytes) -> String + Clone + Send + 'static,
+{
+    if !matches!(shown_within(at, catalog, owner, face, text, whole_file_max), Shown::Ready(_)) {
+        return None;
+    }
+    let drawn = choose(&bytes_within(at, owner, face, text, whole_file_max)?);
+    if drawn == text || !matches!(Drawn::of(face, text, whole_file_max), Drawn::Cut(_)) {
+        return Some(drawn);
+    }
+    let key = choice_key(owner, face, text, by);
+    let job = || {
+        let (catalog, info, choose) = (Arc::clone(catalog), face.clone(), choose.clone());
+        move || Cut::chosen(&catalog, &info, choose)
+    };
+    if !matches!(at.document_face(&key, job), Shown::Ready(_)) {
+        return None;
+    }
+    // The cut holds the characters of the whole face's choice, and the whole face maps every character the cut maps, so
+    // `choose` picks the same text from the cut: each text it prefers to the choice is one the whole face does not draw.
+    at.document_face_bytes(&key).map(|cut| choose(&cut))
+}
+
+/// The registry key of `face` cut for what [`chosen`] picks where `text` is asked for, by `by`.
+fn choice_key(owner: Owner, face: &FaceInfo, text: &str, by: &str) -> String {
+    let mut hasher = DefaultHasher::new();
+    (text, by).hash(&mut hasher);
+    format!("{} choice:{:016x}", key(owner, face), hasher.finish())
 }
 
 /// The layout of a sample's `runs`: one row, cut with an ellipsis where `room` does not fit it. Measure and paint both

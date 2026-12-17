@@ -39,9 +39,26 @@ impl Cut {
     /// face's own tables are read from its file ([`Catalog::load_single`]), and they are dropped once the cut is made.
     /// `None`, logged, when the face can't be read or cut.
     pub(super) fn load(&self, catalog: &Catalog, face: &FaceInfo) -> Option<FaceBytes> {
-        let at = || format!("{:?}#{}", face.path, face.index);
-        let data = catalog.load_single(face).inspect_err(|e| log::debug!("cut of {}: {e}", at())).ok()?;
-        let cut = craft_font_subset::cut_face(&data.bytes, data.index, &self.codepoints).inspect_err(|e| log::debug!("cut of {}: {e}", at())).ok()?;
+        self.of_face(&single(catalog, face)?, face)
+    }
+
+    /// `face` cut for the text `choose` picks from the whole face, read as [`Cut::load`] reads it.
+    pub(super) fn chosen(catalog: &Catalog, face: &FaceInfo, choose: impl Fn(&FaceBytes) -> String) -> Option<FaceBytes> {
+        let whole = single(catalog, face)?;
+        Cut::of(&choose(&whole))?.of_face(&whole, face)
+    }
+
+    /// `whole`, the face `face` as a single font, cut to the characters at `face`'s variation setting.
+    fn of_face(&self, whole: &FaceBytes, face: &FaceInfo) -> Option<FaceBytes> {
+        let cut = craft_font_subset::cut_face(&whole.bytes, whole.index, &self.codepoints)
+            .inspect_err(|e| log::debug!("cut of {:?}#{}: {e}", face.path, face.index))
+            .ok()?;
         Some(FaceBytes::new(cut.into(), 0).coords(face.variations.iter().map(|(tag, v)| (*tag, *v))))
     }
+}
+
+/// `face` as a font of its own, read from its own tables ([`Catalog::load_single`]); `None`, logged, when it can't be.
+fn single(catalog: &Catalog, face: &FaceInfo) -> Option<FaceBytes> {
+    let data = catalog.load_single(face).inspect_err(|e| log::debug!("cut of {:?}#{}: {e}", face.path, face.index)).ok()?;
+    Some(FaceBytes::new(data.bytes, data.index))
 }
