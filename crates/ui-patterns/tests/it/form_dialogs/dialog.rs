@@ -3264,3 +3264,51 @@ fn invalid_number_alert_preserves_fractional_bounds() {
         assert!(messages[0].contains(expected.0) && messages[0].contains(expected.1), "{}", messages[0]);
     }
 }
+
+// Length alerts use displayed units while restoring the stored value.
+#[trial]
+fn invalid_length_alert_uses_displayed_bounds() {
+    for explicit in [false, true] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let messages = Rc::new(RefCell::new(Vec::<String>::new()));
+        let (shown, recorded) = (Rc::clone(&host), Rc::clone(&messages));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut host = shown.borrow_mut();
+            host.run(ui);
+            if let Some(alert) = host.get_mut::<HostedParamDialog>().and_then(HostedParamDialog::take_range_alert) {
+                let alert = craft_ui::dialog::HostedAlert::new(alert);
+                let message = alert
+                    .json_fields()
+                    .and_then(|fields| fields.get("message").and_then(serde_json::Value::as_str).map(str::to_owned))
+                    .expect("alert message");
+                recorded.borrow_mut().push(message);
+                host.open(alert);
+            }
+        });
+        fixture.room(Vec2::new(1200.0, 900.0));
+        let mut remembered = DialogFields::new();
+        remembered.set("value", FieldValue::Number(43.2));
+        host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "fraction", remembered, move |fields| {
+            let row = Param::new("value", "Amount", ParamKind::number(Some(7.2), Some(64.8), 28.8, 7.2, 2))
+                .length(craft_ui::runtime::env::LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0))
+                .restore_invalid_number();
+            let row = if explicit { row.alert_decimals(2) } else { row };
+            ParamDialog::new("fraction", "Settings", vec![row]).values(Bind::bound(fields))
+        }));
+        fixture.idle(6);
+        let field = fixture
+            .by_role(Role::SPIN_BUTTON)
+            .into_iter()
+            .find(|target| fixture.tree().name_of(target.node) == Some("Amount"))
+            .expect("amount field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("abc");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert!(host.borrow_mut().take_keyed::<HostedParamDialog>().is_none());
+        assert_eq!(on_dialog(&host, |dialog| dialog.fields().number("value")).flatten(), Some(28.8));
+        let messages = messages.borrow();
+        assert_eq!(messages.len(), 1);
+        let expected = if explicit { ("0.10", "0.90") } else { ("0.1", "0.9") };
+        assert!(messages[0].contains(expected.0) && messages[0].contains(expected.1), "{}", messages[0]);
+    }
+}
