@@ -209,7 +209,7 @@ impl<'a> Picture<'a> {
             }
             Source::Sized { key, image } => {
                 let side = (rect.width().max(rect.height()) * cx.ctx.pixels_per_point()).round();
-                if !(side >= 1.0) {
+                if side.is_nan() || side < 1.0 {
                     return;
                 }
                 // The saturating cast keeps an absurd side finite; the image closure decides what it makes for it.

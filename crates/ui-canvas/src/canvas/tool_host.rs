@@ -533,6 +533,40 @@ fn state_id(canvas: Id) -> Id {
 
 /// Whether a primary press made with `mods` held goes to the stand-in `stand` and is navigation: the selected tool
 /// does not take it, so the host offers it to the stand-in (`Run::begin`), which takes it and changes only the view.
+/// Publishes the momentary commands around the canvas `canvas`, enabled while the host runs a momentary set.
+fn publish_momentary(ctx: &Context, canvas: Id, around: &commands::CommandChain, enabled: bool) {
+    for command in MomentaryCommands::ALL {
+        let state = commands::CommandState::new().enabled(enabled);
+        commands::publish_around(ctx, canvas, around, &command.into(), state);
+    }
+}
+
+/// Notes the presses navigation takes in `rect`: with a momentary tool in effect, all of them when it only moves the
+/// view; otherwise those of the held keys whose stand-ins (`(alt, command)`) navigate for the selected tool.
+fn note_navigation_holds(
+    ctx: &Context,
+    rect: Rect,
+    momentary: bool,
+    view_only: bool,
+    selected: &dyn CanvasTool,
+    (alt, command): (Option<&dyn CanvasTool>, Option<&dyn CanvasTool>),
+) {
+    if momentary {
+        if view_only {
+            overlay::note_navigation(ctx, rect, overlay::NavigationHold::Nothing);
+        }
+        return;
+    }
+    let alt_navigates = stand_in_navigates(selected, alt, Mods::ALT);
+    let command_navigates = stand_in_navigates(selected, command, Mods::CMD);
+    if alt_navigates {
+        overlay::note_navigation(ctx, rect, overlay::NavigationHold::Alt);
+    }
+    if command_navigates {
+        overlay::note_navigation(ctx, rect, overlay::NavigationHold::Command);
+    }
+}
+
 fn stand_in_navigates(selected: &dyn CanvasTool, stand: Option<&dyn CanvasTool>, mods: Mods) -> bool {
     !selected.takes(PointerButton::Primary, mods) && stand.is_some_and(|tool| tool.view_only() && tool.takes(PointerButton::Primary, mods))
 }
@@ -724,10 +758,7 @@ impl<'m> ToolHost<'m> {
         // Under `MomentaryKeys::PassedOn` the momentary keys are the canvas's only while the host runs a momentary set;
         // elsewhere they are disabled, so the board passes their keys on to the next binding (a monitor's Space plays).
         if pass.momentary_keys == super::MomentaryKeys::PassedOn {
-            for command in MomentaryCommands::ALL {
-                let state = commands::CommandState::new().enabled(momentary.is_some());
-                commands::publish_around(&ctx, pass.id, env.view().command_chain(), &command.into(), state);
-            }
+            publish_momentary(&ctx, pass.id, env.view().command_chain(), momentary.is_some());
         }
         let fired = std::iter::from_fn(|| commands::take_around::<MomentaryCommands>(&ctx, pass.id, env.view().command_chain()));
         let momentary_tool = match momentary.as_deref_mut() {
@@ -755,20 +786,8 @@ impl<'m> ToolHost<'m> {
         pointer::withhold_members(&ctx, pass.id, momentary_tool.is_some());
         // The presses navigation takes here, which a layer that closes on a press beside it leaves alone.
         if !disabled {
-            if momentary_tool.is_some() {
-                if view_only {
-                    overlay::note_navigation(&ctx, rect, overlay::NavigationHold::Nothing);
-                }
-            } else {
-                let alt_navigates = stand_in_navigates(&*tool, alt_stand_in.as_deref(), Mods::ALT);
-                let command_navigates = stand_in_navigates(&*tool, command_stand_in.as_deref(), Mods::CMD);
-                if alt_navigates {
-                    overlay::note_navigation(&ctx, rect, overlay::NavigationHold::Alt);
-                }
-                if command_navigates {
-                    overlay::note_navigation(&ctx, rect, overlay::NavigationHold::Command);
-                }
-            }
+            let stand_ins = (alt_stand_in.as_deref(), command_stand_in.as_deref());
+            note_navigation_holds(&ctx, rect, momentary_tool.is_some(), view_only, &*tool, stand_ins);
         }
         let mut run = Run {
             selected: &mut *tool,

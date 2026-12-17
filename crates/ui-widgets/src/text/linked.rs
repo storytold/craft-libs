@@ -460,7 +460,7 @@ fn number_of(value: Mixed<Option<f64>>) -> Mixed<f64> {
 
 /// What one field of the group reported: a number field, or a slider line in the `Sliders` layout.
 enum Part {
-    Number(NumberOutput),
+    Number(Box<NumberOutput>),
     Slider(SliderFieldOutput),
 }
 
@@ -637,7 +637,7 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
                         Part::Slider(ui.labelled_in_column_after(("scale", i), place(cell), leads[at], caption.clone(), side, line))
                     } else {
                         let field = self.scale_field(i, base, caption, shown[i]).scrub_by_label();
-                        Part::Number(ui.labelled_in_column_after(("scale", i), place(cell), leads[at], caption.clone(), side, field))
+                        Part::Number(Box::new(ui.labelled_in_column_after(("scale", i), place(cell), leads[at], caption.clone(), side, field)))
                     }
                 } else {
                     match (self.shown_captions(), sliders) {
@@ -649,13 +649,20 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
                         (Some(captions), false) => {
                             let field = self.field(i, &group, &words, cx.format(), shown[i]).scrub_by_label();
                             let side = self.caption_side(Some(i), &captions[i]);
-                            Part::Number(ui.labelled_in_column_after(("field", i), place(cell), leads[at], captions[i].clone(), side, field))
+                            Part::Number(Box::new(ui.labelled_in_column_after(
+                                ("field", i),
+                                place(cell),
+                                leads[at],
+                                captions[i].clone(),
+                                side,
+                                field,
+                            )))
                         }
                         (None, true) => {
                             Part::Slider(ui.child(("field", i), place(bare(cell)), self.slider(i, &group, &words, cx.format(), shown[i])))
                         }
                         (None, false) => {
-                            Part::Number(ui.child(("field", i), place(bare(cell)), self.field(i, &group, &words, cx.format(), shown[i])))
+                            Part::Number(Box::new(ui.child(("field", i), place(bare(cell)), self.field(i, &group, &words, cx.format(), shown[i]))))
                         }
                     }
                 }

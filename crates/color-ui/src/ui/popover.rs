@@ -58,8 +58,11 @@ pub struct ColorPopover<'a> {
     kind: ColorPopoverKind,
     dismiss: Option<Dismiss>,
     remember: Option<SaveKey>,
-    below: Option<Box<dyn FnMut(&mut Ui) + 'a>>,
+    below: Option<BelowBody<'a>>,
 }
+
+/// The body the popover shows below the picker.
+type BelowBody<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
 
 /// What [`ColorPopover::show`] reports.
 #[derive(Debug)]

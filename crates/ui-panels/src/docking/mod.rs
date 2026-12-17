@@ -723,7 +723,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
     /// adds the fold button at its handle's centre, its own Tab stop.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let Some(layout) = cx.value() else { return };
-        let (sizes, rtl, side) = (self.sizes_of(&cx.style), cx.flow.is_rtl(), cx.style.fold);
+        let (sizes, rtl, side) = (self.sizes_of(cx.style), cx.flow.is_rtl(), cx.style.fold);
         let frames = self.frames_of(cx.ui.ctx(), cx.id, layout, rect, &sizes, rtl);
         for (at, (handle, _)) in frames.handles.iter().enumerate() {
             let divider = divider_of(handle, (0.0, 0.0), rect, &sizes, rtl);
@@ -745,7 +745,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let Some(layout) = cx.value().cloned() else { return };
-        let (rect, rtl, sizes, rules) = (cx.rect, cx.flow.is_rtl(), self.sizes_of(&cx.style), self.rules);
+        let (rect, rtl, sizes, rules) = (cx.rect, cx.flow.is_rtl(), self.sizes_of(cx.style), self.rules);
         let folded = self.folded();
         let frames = self.frames_of(&cx.core.ctx, cx.core.id, &layout, rect, &sizes, rtl);
         if let Some((shown_folded, _)) = &self.fold
@@ -807,7 +807,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
     /// run after `update`'s divider edits.
     fn content_env(&self, cx: &Cx<'_, Self>, values: &mut AppValues) {
         let frames = match cx.value() {
-            Some(layout) => self.frames_of(&cx.core.ctx, cx.core.id, layout, cx.rect, &self.sizes_of(&cx.style), cx.flow.is_rtl()),
+            Some(layout) => self.frames_of(&cx.core.ctx, cx.core.id, layout, cx.rect, &self.sizes_of(cx.style), cx.flow.is_rtl()),
             None => Arc::new(SplitFrames::none()),
         };
         values.set(frames.groups.clone());
@@ -816,7 +816,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
 
     fn paint_over(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let Some(layout) = cx.value() else { return };
-        let (sizes, rtl) = (self.sizes_of(&cx.style), cx.flow.is_rtl());
+        let (sizes, rtl) = (self.sizes_of(cx.style), cx.flow.is_rtl());
         let frames = self.frames_of(&cx.core.ctx, cx.core.id, layout, cx.rect, &sizes, rtl);
         for (at, (handle, _)) in frames.handles.iter().enumerate() {
             ui.face(HANDLE.at(at as u64), Splitter::new(handle.axis));

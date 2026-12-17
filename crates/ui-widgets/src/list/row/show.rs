@@ -322,25 +322,7 @@ impl Component for ListRow<'_> {
             }
         }
         // The thumbnails come first among the focusable parts, as they come first on the row.
-        let mut focusable = false;
-        let thumbs = placed.first.into_iter().chain(placed.extras.iter().map(|(thumb, _)| *thumb));
-        for (at, thumb) in thumbs.enumerate() {
-            let target = target_at(at);
-            let button = self.thumb_button_of(target).is_some();
-            let pick = Sense::CLICK | Sense::PICKS_ITEM | if button { Sense::FOCUS } else { Sense::empty() };
-            let part = cx.part(target.part(), thumb);
-            let part = if button { part.focusable() } else { part.pointer_only("A thumbnail is a pointer target; the keys act on the row") };
-            // A drag the thumbnail does not start itself passes to the collection, which drags the row.
-            let part = if self.drag_at(RowDragSpot::Thumb(target)).is_some() {
-                part.sense(pick | Sense::DRAG)
-            } else {
-                part.sense(pick | Sense::PASSES_DRAG).drag_to_root()
-            };
-            if let Some((_, cursor)) = self.cursors.iter().find(|(held, _)| *held == target) {
-                part.cursor(cursor.clone());
-            }
-            focusable |= button;
-        }
+        let mut focusable = self.thumb_parts(&placed, cx);
         // Declared after the thumbnails, so its tip shows over the first one's corner; it senses nothing, so a press
         // there stays the thumbnail's.
         if let (Some(status), Some(badge)) = (&self.thumb_status, badge) {
@@ -380,39 +362,7 @@ impl Component for ListRow<'_> {
                 focusable = true;
             }
         }
-        let side = cx.style.sizes.icon;
-        for (at, (trailing, slot)) in self.trailing.iter().zip(&placed.items).enumerate() {
-            let Some(slot) = slot else { continue };
-            let shape = Rect::from_center_size(slot.center(), Vec2::splat(side));
-            match &trailing.item {
-                TrailingItem::Text { name: None, .. } | TrailingItem::Hosted(_) => {}
-                TrailingItem::Text { name: Some(name), .. } => {
-                    cx.part(TRAILING_TEXT.at(at as u64), *slot).tooltip(name.clone());
-                }
-                TrailingItem::Icon { name, .. } => {
-                    cx.part(TRAILING_ICON.at(at as u64), shape).tooltip(name.clone());
-                }
-                TrailingItem::Part { part, face, name, enabled, .. } => {
-                    // A text face takes its whole slot; the other faces the icon square in it.
-                    let shape = if matches!(face, TrailingFace::Strong(_)) { *slot } else { shape };
-                    let key = part.part();
-                    if self.drag_at(RowDragSpot::Trailing(*part)).is_some() {
-                        cx.part(key, shape)
-                            .sense(Sense::CLICK | Sense::DRAG | Sense::PICKS_ITEM)
-                            .pointer_only("A drag handle is a pointer target; a click on it is a click on the row")
-                            .tooltip(name.clone());
-                    } else if *enabled {
-                        let name = self.part_name(*part, name, &cx.words::<ListWords>(), cx.resolved.label);
-                        let on = matches!(face, TrailingFace::Toggle { on: true, .. });
-                        let flags = if on { Flags::CHECKED } else { Flags::empty() };
-                        cx.part(key, shape).flags(flags).sense(Sense::CLICK | Sense::FOCUS).focusable().tooltip(name);
-                        focusable = true;
-                    } else {
-                        cx.part(key, shape).tooltip(name.clone());
-                    }
-                }
-            }
-        }
+        focusable |= self.trailing_parts(&placed, cx);
         if focusable {
             cx.roving(Roving::new(NavShape::Flat));
         }
@@ -628,28 +578,7 @@ impl Component for ListRow<'_> {
             node.grid.column_index = column_of(column);
             node.flags.set(Flags::SELECTED, selected);
         }
-        for (at, toggle) in self.toggles.iter().enumerate() {
-            let cell = access.node(TOGGLE_CELL.at(at as u64), Role::CELL);
-            if let Some(rect) = self.cell_rect(TOGGLE_CELL.at(at as u64)) {
-                cell.bounds(rect);
-            }
-            cell.name = Name::Text(label.to_owned());
-            cell.grid.column_index = column_of(&toggle.column);
-            cell.flags.set(Flags::SELECTED, selected);
-            // The collection reports the toggle of its own toggle column under this cell, with its state and click: the
-            // painted toggle adds no node of its own.
-            if self.toggle_columns.contains(&toggle.column) {
-                access.node(TOGGLE.at(at as u64), Role::None);
-                continue;
-            }
-            let role = if toggle.check_box { Role::CHECK_BOX } else { Role::BUTTON };
-            let node = access.node(TOGGLE.at(at as u64), role);
-            node.name = Name::Text(named(toggle.name_pattern(&words), label));
-            node.under(TOGGLE_CELL.at(at as u64));
-            if let Some(key) = &toggle.key {
-                node.full_key(key.clone());
-            }
-        }
+        self.toggle_nodes(access, &words, label, selected);
         for text in &self.texts {
             let Some(position) = self.cells.iter().position(|(column, _)| *column == text.column) else { continue };
             let node = access.node(TEXT_CELL.at(position as u64), Role::CELL);
@@ -842,6 +771,96 @@ fn part_mods(cx: &Cx<'_, ListRow<'_>>, part: PartRef, source: FireSource) -> Mod
 }
 
 impl ListRow<'_> {
+    /// Declares a part per thumbnail, in the row's order; whether one of them is a focus stop.
+    fn thumb_parts(&self, placed: &Placed, cx: &mut PartsCx<'_, Self>) -> bool {
+        let mut focusable = false;
+        let thumbs = placed.first.into_iter().chain(placed.extras.iter().map(|(thumb, _)| *thumb));
+        for (at, thumb) in thumbs.enumerate() {
+            let target = target_at(at);
+            let button = self.thumb_button_of(target).is_some();
+            let pick = Sense::CLICK | Sense::PICKS_ITEM | if button { Sense::FOCUS } else { Sense::empty() };
+            let part = cx.part(target.part(), thumb);
+            let part = if button { part.focusable() } else { part.pointer_only("A thumbnail is a pointer target; the keys act on the row") };
+            // A drag the thumbnail does not start itself passes to the collection, which drags the row.
+            let part = if self.drag_at(RowDragSpot::Thumb(target)).is_some() {
+                part.sense(pick | Sense::DRAG)
+            } else {
+                part.sense(pick | Sense::PASSES_DRAG).drag_to_root()
+            };
+            if let Some((_, cursor)) = self.cursors.iter().find(|(held, _)| *held == target) {
+                part.cursor(cursor.clone());
+            }
+            focusable |= button;
+        }
+        focusable
+    }
+
+    /// Declares the parts of the trailing items placed in their slots; whether one of them is a focus stop.
+    fn trailing_parts(&self, placed: &Placed, cx: &mut PartsCx<'_, Self>) -> bool {
+        let mut focusable = false;
+        let side = cx.style.sizes.icon;
+        for (at, (trailing, slot)) in self.trailing.iter().zip(&placed.items).enumerate() {
+            let Some(slot) = slot else { continue };
+            let shape = Rect::from_center_size(slot.center(), Vec2::splat(side));
+            match &trailing.item {
+                TrailingItem::Text { name: None, .. } | TrailingItem::Hosted(_) => {}
+                TrailingItem::Text { name: Some(name), .. } => {
+                    cx.part(TRAILING_TEXT.at(at as u64), *slot).tooltip(name.clone());
+                }
+                TrailingItem::Icon { name, .. } => {
+                    cx.part(TRAILING_ICON.at(at as u64), shape).tooltip(name.clone());
+                }
+                TrailingItem::Part { part, face, name, enabled, .. } => {
+                    // A text face takes its whole slot; the other faces the icon square in it.
+                    let shape = if matches!(face, TrailingFace::Strong(_)) { *slot } else { shape };
+                    let key = part.part();
+                    if self.drag_at(RowDragSpot::Trailing(*part)).is_some() {
+                        cx.part(key, shape)
+                            .sense(Sense::CLICK | Sense::DRAG | Sense::PICKS_ITEM)
+                            .pointer_only("A drag handle is a pointer target; a click on it is a click on the row")
+                            .tooltip(name.clone());
+                    } else if *enabled {
+                        let name = self.part_name(*part, name, &cx.words::<ListWords>(), cx.resolved.label);
+                        let on = matches!(face, TrailingFace::Toggle { on: true, .. });
+                        let flags = if on { Flags::CHECKED } else { Flags::empty() };
+                        cx.part(key, shape).flags(flags).sense(Sense::CLICK | Sense::FOCUS).focusable().tooltip(name);
+                        focusable = true;
+                    } else {
+                        cx.part(key, shape).tooltip(name.clone());
+                    }
+                }
+            }
+        }
+        focusable
+    }
+
+    /// The access nodes of the toggle cells and of the toggles in them, `selected` as the row is.
+    fn toggle_nodes(&self, access: &mut Access, words: &ListWords, label: &str, selected: bool) {
+        let column_of = |key: &ColumnKey| self.cells.iter().position(|(column, _)| column == key);
+        for (at, toggle) in self.toggles.iter().enumerate() {
+            let cell = access.node(TOGGLE_CELL.at(at as u64), Role::CELL);
+            if let Some(rect) = self.cell_rect(TOGGLE_CELL.at(at as u64)) {
+                cell.bounds(rect);
+            }
+            cell.name = Name::Text(label.to_owned());
+            cell.grid.column_index = column_of(&toggle.column);
+            cell.flags.set(Flags::SELECTED, selected);
+            // The collection reports the toggle of its own toggle column under this cell, with its state and click: the
+            // painted toggle adds no node of its own.
+            if self.toggle_columns.contains(&toggle.column) {
+                access.node(TOGGLE.at(at as u64), Role::None);
+                continue;
+            }
+            let role = if toggle.check_box { Role::CHECK_BOX } else { Role::BUTTON };
+            let node = access.node(TOGGLE.at(at as u64), role);
+            node.name = Name::Text(named(toggle.name_pattern(words), label));
+            node.under(TOGGLE_CELL.at(at as u64));
+            if let Some(key) = &toggle.key {
+                node.full_key(key.clone());
+            }
+        }
+    }
+
     /// Paints the lead column in its slot: its lines placed as its `LeadAlign` says, or the lead picture.
     fn paint_lead(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed) {
         let rtl = cx.env.direction().is_rtl();

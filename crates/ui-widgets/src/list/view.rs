@@ -130,7 +130,7 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     #[prop(name = "document_rows")]
     document: Option<DocumentRows>,
     /// The body below the last row, set by `tail_body`.
-    tail_body: Option<Box<dyn FnMut(&mut Ui) + 'a>>,
+    tail_body: Option<crate::tile_grid::grid::TailBody<'a>>,
     /// Once the list is as wide as two cells `aspect` times as wide as its first row is high, a tight token gap
     /// (`space.gap.tight`) apart, its rows keep that width and flow into columns: down a column as tall as the list
     /// shows, then on to the next column to the right; a column takes more rows only where the columns the width holds

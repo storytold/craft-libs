@@ -450,8 +450,11 @@ pub struct TileGrid<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     renaming_group: Option<usize>,
     events: Vec<GridEvent<K>>,
     /// The body below the tail rows, set by `tail_body`.
-    tail_body: Option<Box<dyn FnMut(&mut Ui) + 'a>>,
+    tail_body: Option<TailBody<'a>>,
 }
+
+/// The body a grid or a list shows below its tail rows.
+pub(crate) type TailBody<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
 
 /// How the groups of a grid or a list are set apart.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]

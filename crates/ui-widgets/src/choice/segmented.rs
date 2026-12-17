@@ -174,7 +174,7 @@ impl<'a, T: Value + 'static> Segmented<'a, T> {
         } else {
             room
         };
-        place(&wants, room, self.segment_gap(&cx.style))
+        place(&wants, room, self.segment_gap(cx.style))
     }
 }
 
@@ -272,7 +272,7 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         if Self::fills(cx.resolved.sizing()) {
             let count = self.segments().count().max(1) as f32;
-            let least = count * cx.style.height + (count - 1.0) * self.segment_gap(&cx.style);
+            let least = count * cx.style.height + (count - 1.0) * self.segment_gap(cx.style);
             let room = cx.room.filter(|room| room.is_finite() && cx.proposal != Proposal::Min);
             return Vec2::new(room.map_or(least, |room| room.max(least)), cx.style.height);
         }
@@ -282,7 +282,7 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
             _ => cx.column_room().unwrap_or(f32::INFINITY),
         };
         let least_fold = cx.proposal == Proposal::Min && matches!(self.layout, SegmentedLayout::Fold { .. });
-        if least_fold || self.folds(&self.widths(cx), room, self.segment_gap(&cx.style)) {
+        if least_fold || self.folds(&self.widths(cx), room, self.segment_gap(cx.style)) {
             return Vec2::splat(cx.style.height);
         }
         self.arrange(cx, room).size(cx.style.height, cx.style.gap)
@@ -297,7 +297,7 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
     /// icon or one cut to its line, its label as the fallback. A `Fold` strip whose line `rect` does not hold is one
     /// button that toggles the menu of the entries.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
-        let (gap, between, rtl) = (cx.style.gap, self.segment_gap(&cx.style), cx.flow.is_rtl());
+        let (gap, between, rtl) = (cx.style.gap, self.segment_gap(cx.style), cx.flow.is_rtl());
         let wants = self.widths(cx);
         if self.folds(&wants, rect.width(), between) {
             let cell = Flow::new(rect, rtl).span(0.0, rect.height().min(rect.width()));
@@ -554,7 +554,7 @@ impl Component for Segment {
 
     /// The face's measure, and for a marked segment the dot and its gap after it.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        face::measure(cx, &self.spec(cx.resolved.label), cx.style.icon.side) + vec2(self.mark_room(&cx.style), 0.0)
+        face::measure(cx, &self.spec(cx.resolved.label), cx.style.icon.side) + vec2(self.mark_room(cx.style), 0.0)
     }
 
     /// A hued segment's word reads in its hue at rest, under the pointer and pressed while it is not picked; the picked
@@ -562,7 +562,7 @@ impl Component for Segment {
     /// A marked segment's face keeps the end of its content for the modified dot, which takes the word's ink.
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let spec = self.spec(cx.resolved.label);
-        let (dot, content) = Flow::new(cx.content_rect, cx.flow.is_rtl()).take_end(self.mark_room(&cx.style));
+        let (dot, content) = Flow::new(cx.content_rect, cx.flow.is_rtl()).take_end(self.mark_room(cx.style));
         let content = if self.marked { content.rect() } else { cx.content_rect };
         let paint_dot = |ui: &mut PaintUi<'_>, color: &Stateful<crate::style::StyleColor>| {
             if self.marked {

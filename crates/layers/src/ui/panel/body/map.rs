@@ -156,19 +156,17 @@ pub(super) fn map_events<T: LayerTree>(
             },
             CollectionEvent::Delete(keys) => events.push(LayersEvent::Delete(keys)),
             CollectionEvent::Toggle(edit) => toggle_events(edit, session.sweeps_for(cx.look, cx.eye_alt), &mut toggle_label, events),
-            CollectionEvent::Rename(edit) => {
-                if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = edit {
-                    let current = match &after.key {
-                        LayerRowKey::Layer(id) => Some(tree.info(id).name),
-                        sub => sub_row_of(tree, sub).map(|row| row.label),
-                    };
-                    let text = after.name.trim();
-                    if let Some(current) = current
-                        && !text.is_empty()
-                        && text != current
-                    {
-                        events.push(LayersEvent::Rename { row: after.key.clone(), text: text.to_owned() });
-                    }
+            CollectionEvent::Rename(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) => {
+                let current = match &after.key {
+                    LayerRowKey::Layer(id) => Some(tree.info(id).name),
+                    sub => sub_row_of(tree, sub).map(|row| row.label),
+                };
+                let text = after.name.trim();
+                if let Some(current) = current
+                    && !text.is_empty()
+                    && text != current
+                {
+                    events.push(LayersEvent::Rename { row: after.key.clone(), text: text.to_owned() });
                 }
             }
             CollectionEvent::Item(row, RowEvent::LinkToggled { thumb, linked, .. }) => {
@@ -178,30 +176,57 @@ pub(super) fn map_events<T: LayerTree>(
                 }
             }
             CollectionEvent::Item(row, RowEvent::Trailing { part, mods, clicks, source, .. }) => {
-                let layer = row.layer().clone();
-                match part {
-                    part if part == craft_ui::list::TrailingPart::new(LOCK_PART) => {
-                        let unlock = EditEvent::set(Mixed::Same(true), false, Arc::from(lock_name.as_str()), None);
-                        events.push(LayersEvent::Toggle(LayerToggle::new(vec![row], LayerColumn::Lock, unlock)));
-                    }
-                    part if part == craft_ui::list::TrailingPart::new(FX_PART) => {
-                        let open = tree.sub_rows_open(&layer, SubRowGroup::Effects);
-                        events.push(LayersEvent::FxOpen { open: !open, layer, all: mods.alt });
-                    }
-                    // The Blending Options open on a double click, as Photoshop's do, or on any non-pointer activation.
-                    part if part == craft_ui::list::TrailingPart::new(OPTIONS_PART)
-                        && (clicks == 2 || source != craft_ui::runtime::commands::FireSource::Pointer) =>
-                    {
-                        events.push(LayersEvent::Activate { row, on: ActivateOn::Options });
-                    }
-                    // A sub-row's remove part deletes that row, whether or not Delete is on for the rows.
-                    part if part == craft_ui::list::TrailingPart::new(REMOVE_PART) => events.push(LayersEvent::Delete(vec![row])),
-                    _ => {}
-                }
+                events.extend(trailing_event(tree, lock_name, row, part, mods, clicks, source));
             }
             _ => {}
         }
     }
+    thumb_clicks(tree, session, &clicks, &used, &activated, events);
+}
+
+/// The event of a click on the trailing part `part` of the row `row`, with the modifiers `mods` held, the press
+/// count `clicks` and the activation's `source`; `None` for a part that reports nothing.
+fn trailing_event<T: LayerTree>(
+    tree: &T,
+    lock_name: &Label,
+    row: LayerRowKey<T::Id>,
+    part: TrailingPart,
+    mods: Mods,
+    clicks: u32,
+    source: craft_ui::runtime::commands::FireSource,
+) -> Option<LayersEvent<T::Id>> {
+    let layer = row.layer().clone();
+    match part {
+        part if part == craft_ui::list::TrailingPart::new(LOCK_PART) => {
+            let unlock = EditEvent::set(Mixed::Same(true), false, Arc::from(lock_name.as_str()), None);
+            Some(LayersEvent::Toggle(LayerToggle::new(vec![row], LayerColumn::Lock, unlock)))
+        }
+        part if part == craft_ui::list::TrailingPart::new(FX_PART) => {
+            let open = tree.sub_rows_open(&layer, SubRowGroup::Effects);
+            Some(LayersEvent::FxOpen { open: !open, layer, all: mods.alt })
+        }
+        // The Blending Options open on a double click, as Photoshop's do, or on any non-pointer activation.
+        part if part == craft_ui::list::TrailingPart::new(OPTIONS_PART)
+            && (clicks == 2 || source != craft_ui::runtime::commands::FireSource::Pointer) =>
+        {
+            Some(LayersEvent::Activate { row, on: ActivateOn::Options })
+        }
+        // A sub-row's remove part deletes that row, whether or not Delete is on for the rows.
+        part if part == craft_ui::list::TrailingPart::new(REMOVE_PART) => Some(LayersEvent::Delete(vec![row])),
+        _ => None,
+    }
+}
+
+/// The events of the thumbnail clicks `clicks` after the list's other events: `used` marks the clicks a selection
+/// already took, and `activated` the rows the list activated.
+fn thumb_clicks<T: LayerTree>(
+    tree: &T,
+    session: &mut Session<T::Id>,
+    clicks: &[ThumbHit<T::Id>],
+    used: &[bool],
+    activated: &[LayerRowKey<T::Id>],
+    events: &mut Vec<LayersEvent<T::Id>>,
+) {
     // A thumbnail's double click activates it; any other click that selected nothing new still acts.
     for (i, (row, target, mods, count, rect)) in clicks.iter().enumerate() {
         if (used[i] && *count != 2) || (*count < 2 && activated.contains(row)) {
