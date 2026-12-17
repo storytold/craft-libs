@@ -5,6 +5,7 @@ use craft_ui::fonts::FaceBytes;
 use crate::{Catalog, FaceInfo};
 
 /// No cut is ever made.
+#[derive(Clone)]
 pub(super) enum Cut {}
 
 impl Cut {
@@ -12,6 +13,10 @@ impl Cut {
 
     pub(super) fn of(_: &str) -> Option<Cut> {
         None
+    }
+
+    pub(super) fn within(&self, _: &Cut) -> bool {
+        match *self {}
     }
 
     pub(super) fn key(&self) -> String {

@@ -1,7 +1,10 @@
 //! Drawing text in a font face itself: each face shown is a document face of craft-ui's registry, which loads them
 //! in the background, keeps the ones drawn lately and wakes the UI when one lands. A face of a large file is a cut
-//! of it for the sample's text ([`WHOLE_FILE_MAX`]).
+//! of it for the sample's text ([`WHOLE_FILE_MAX`]), and draws from its last ready cut while a new sample's loads
+//! ([`Lasts`]).
 
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
@@ -59,9 +62,9 @@ fn key(owner: Owner, face: &FaceInfo) -> String {
     format!("face:{owner:?}:{file}#{}{coords}", face.index)
 }
 
-/// The registry key of `face` drawn from `cut`: the whole face's key and the cut's characters.
-fn cut_key(owner: Owner, face: &FaceInfo, cut: &Cut) -> String {
-    format!("{} cut:{}", key(owner, face), cut.key())
+/// The registry key of a face drawn from `cut`: the whole face's key `whole` and the cut's characters.
+fn cut_key(whole: &str, cut: &Cut) -> String {
+    format!("{whole} cut:{}", cut.key())
 }
 
 /// How a face is drawn: from its whole file, from a cut of the file for the sample, or not at all.
@@ -108,26 +111,172 @@ fn load(catalog: &Catalog, face: &FaceInfo) -> Option<FaceBytes> {
     Some(FaceBytes::new(data.bytes, data.index).coords(face.variations.iter().map(|(tag, v)| (*tag, *v))))
 }
 
-/// The font that draws `text` in `face`, once the registry has loaded it in the background. `at` is the context the
-/// caller draws or measures in. Where cuts are made, a face whose file is larger than [`WHOLE_FILE_MAX`] is a cut
-/// that holds the characters of `text`, so another text gets a font of its own; a face drawn whole draws any text.
-pub(crate) fn shown(at: &impl FacesCx, catalog: &Arc<Catalog>, owner: Owner, face: &FaceInfo, text: &str) -> Shown {
+/// The most faces whose last ready cut a context remembers ([`Lasts`]): more than a window shows at once.
+const LASTS_MAX: usize = 256;
+
+/// A face's last cut that was ready, and the last text drawn from it.
+struct Last {
+    cut: Cut,
+    /// The cut's registry key.
+    key: String,
+    text: String,
+    /// When it was last drawn from, in [`Lasts::clock`] ticks.
+    used: u64,
+}
+
+/// The last ready cut of each face drawn from cuts, by the face's whole key ([`key`]), kept in the context
+/// ([`FacesCx::faces_state`]) for at most [`LASTS_MAX`] faces, those drawn from longest ago going first. A new sample
+/// whose characters that cut holds is drawn from it at once; while the cut for any other sample loads, the face draws
+/// the text it last drew from it, so typing a sample never leaves the face blank.
+#[derive(Default)]
+struct Lasts {
+    faces: HashMap<String, Last>,
+    clock: u64,
+}
+
+impl Lasts {
+    fn tick(&mut self) -> u64 {
+        self.clock += 1;
+        self.clock
+    }
+
+    /// `text` is drawn from the last cut of the face `whole`, which has the registry key `key`.
+    fn drew(&mut self, whole: &str, key: &str, text: &str) {
+        let used = self.tick();
+        if let Some(last) = self.faces.get_mut(whole).filter(|last| last.key == key) {
+            last.used = used;
+            if last.text != text {
+                text.clone_into(&mut last.text);
+            }
+        }
+    }
+
+    /// `cut`, with the registry key `key`, is ready and draws `text` in the face `whole`.
+    fn ready(&mut self, whole: &str, key: &str, cut: &Cut, text: &str) {
+        if self.faces.get(whole).is_some_and(|last| last.key == key) {
+            self.drew(whole, key, text);
+            return;
+        }
+        let used = self.tick();
+        self.faces.insert(whole.to_owned(), Last { cut: cut.clone(), key: key.to_owned(), text: text.to_owned(), used });
+        if self.faces.len() > LASTS_MAX
+            && let Some(oldest) = self.faces.iter().min_by_key(|(_, last)| last.used).map(|(whole, _)| whole.clone())
+        {
+            self.faces.remove(&oldest);
+        }
+    }
+}
+
+/// The face's last ready cut as [`found`] reads it: its key, whether it holds the new sample's characters, and the text
+/// last drawn from it.
+struct Held {
+    key: String,
+    holds: bool,
+    text: String,
+}
+
+/// What a face is asked for: a sample to draw, which [`Lasts`] remembers and which shows the text last drawn while its
+/// own cut loads, or a text to read the face's tables for, which a face's last cut answers only where it holds the
+/// text's characters.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ask {
+    Draw,
+    Read,
+}
+
+/// Where a face draws a text from: the registry key, the face's state there, and the text drawn.
+struct Found<'t> {
+    key: String,
+    shown: Shown,
+    /// The text asked for, or, while its cut loads, the text last drawn from the face's last ready cut.
+    text: Cow<'t, str>,
+    /// Whether `key` names a cut.
+    cut: bool,
+}
+
+/// Where `face` draws `text`, with files up to `whole_file_max` drawn whole, asked for as `ask`; `None` when the face
+/// can't be drawn.
+fn found<'t>(
+    at: &impl FacesCx,
+    catalog: &Arc<Catalog>,
+    owner: Owner,
+    face: &FaceInfo,
+    text: &'t str,
+    whole_file_max: u64,
+    ask: Ask,
+) -> Option<Found<'t>> {
+    let whole = key(owner, face);
+    match Drawn::of(face, text, whole_file_max) {
+        Drawn::Whole => {
+            let shown = at.document_face(&whole, || {
+                let (catalog, info) = (Arc::clone(catalog), face.clone());
+                move || load(&catalog, &info)
+            });
+            Some(Found { key: whole, shown, text: Cow::Borrowed(text), cut: false })
+        }
+        Drawn::Cut(cut) => Some(found_cut(at, catalog, face, &whole, (text, &cut), ask)),
+        Drawn::Unavailable => None,
+    }
+}
+
+/// [`found`] for `face`, whose whole key is `whole`, drawn from cuts: `cut` is the cut for `text`.
+fn found_cut<'t>(at: &impl FacesCx, catalog: &Arc<Catalog>, face: &FaceInfo, whole: &str, (text, cut): (&'t str, &Cut), ask: Ask) -> Found<'t> {
+    let held = at.faces_state(|lasts: &mut Lasts| {
+        lasts.faces.get(whole).map(|last| Held { key: last.key.clone(), holds: cut.within(&last.cut), text: last.text.clone() })
+    });
+    // Only a cut the registry still keeps stands in: asking for one it took out would load it again.
+    let held = held.filter(|held| at.document_face_bytes(&held.key).is_some());
+    let last_job = || {
+        let last = at.faces_state(|lasts: &mut Lasts| lasts.faces.get(whole).map(|last| last.cut.clone()));
+        let (catalog, info) = (Arc::clone(catalog), face.clone());
+        move || last?.load(&catalog, &info)
+    };
+    if let Some(held) = held.as_ref().filter(|held| held.holds) {
+        let shown = at.document_face(&held.key, last_job);
+        if matches!(shown, Shown::Ready(_)) {
+            if ask == Ask::Draw {
+                at.faces_state(|lasts: &mut Lasts| lasts.drew(whole, &held.key, text));
+            }
+            return Found { key: held.key.clone(), shown, text: Cow::Borrowed(text), cut: true };
+        }
+    }
+    let key = cut_key(whole, cut);
+    let shown = at.document_face(&key, || {
+        let (catalog, info, cut) = (Arc::clone(catalog), face.clone(), cut.clone());
+        move || cut.load(&catalog, &info)
+    });
+    match (&shown, held) {
+        (Shown::Ready(_), _) if ask == Ask::Draw => at.faces_state(|lasts: &mut Lasts| lasts.ready(whole, &key, cut, text)),
+        (Shown::Loading, Some(held)) if ask == Ask::Draw => {
+            let last = at.document_face(&held.key, last_job);
+            if matches!(last, Shown::Ready(_)) {
+                return Found { key: held.key, shown: last, text: Cow::Owned(held.text), cut: true };
+            }
+        }
+        _ => {}
+    }
+    Found { key, shown, text: Cow::Borrowed(text), cut: true }
+}
+
+/// The font that draws `text` in `face`, once the registry has loaded it in the background, and the text it draws.
+/// `at` is the context the caller draws or measures in. Where cuts are made, a face whose file is larger than
+/// [`WHOLE_FILE_MAX`] is a cut that holds the characters of `text`, so another text gets a font of its own ([`Lasts`]
+/// covers the wait for it); a face drawn whole draws any text.
+pub(crate) fn shown<'t>(at: &impl FacesCx, catalog: &Arc<Catalog>, owner: Owner, face: &FaceInfo, text: &'t str) -> (Shown, Cow<'t, str>) {
     shown_within(at, catalog, owner, face, text, WHOLE_FILE_MAX)
 }
 
 /// [`shown`], with files up to `whole_file_max` drawn whole.
-fn shown_within(at: &impl FacesCx, catalog: &Arc<Catalog>, owner: Owner, face: &FaceInfo, text: &str, whole_file_max: u64) -> Shown {
-    match Drawn::of(face, text, whole_file_max) {
-        Drawn::Whole => at.document_face(&key(owner, face), || {
-            let (catalog, info) = (Arc::clone(catalog), face.clone());
-            move || load(&catalog, &info)
-        }),
-        Drawn::Cut(cut) => at.document_face(&cut_key(owner, face, &cut), || {
-            let (catalog, info) = (Arc::clone(catalog), face.clone());
-            move || cut.load(&catalog, &info)
-        }),
-        Drawn::Unavailable => Shown::Unavailable,
-    }
+fn shown_within<'t>(
+    at: &impl FacesCx,
+    catalog: &Arc<Catalog>,
+    owner: Owner,
+    face: &FaceInfo,
+    text: &'t str,
+    whole_file_max: u64,
+) -> (Shown, Cow<'t, str>) {
+    found(at, catalog, owner, face, text, whole_file_max, Ask::Draw)
+        .map_or((Shown::Unavailable, Cow::Borrowed(text)), |found| (found.shown, found.text))
 }
 
 /// The font that draws a subset of the preview service, once the registry has taken it.
@@ -138,21 +287,12 @@ pub(crate) fn subset(at: &impl FacesCx, subset: &SubsetFont) -> Shown {
     })
 }
 
-/// The bytes of `face` once [`shown`] has it ready for `text`, with files up to `whole_file_max` drawn whole, for reading
-/// its tables without loading the file again. For a cut, the tables hold only the characters of `text`.
-fn bytes_within(at: &impl FacesCx, owner: Owner, face: &FaceInfo, text: &str, whole_file_max: u64) -> Option<FaceBytes> {
-    match Drawn::of(face, text, whole_file_max) {
-        Drawn::Whole => at.document_face_bytes(&key(owner, face)),
-        Drawn::Cut(cut) => at.document_face_bytes(&cut_key(owner, face, &cut)),
-        Drawn::Unavailable => None,
-    }
-}
-
 /// What `face` shows where `text` is asked for and `choose` picks the text from what the face draws, once the faces it
 /// takes are ready. `choose` gives `text` itself whenever the face draws all of it; `by` names everything else it
-/// depends on. The choice is the whole face's: a face drawn whole is read as [`shown`] loads it, and a cut for `text`
-/// draws `text` exactly when the whole face does, so it answers when it does. Otherwise a background job reads the
-/// whole face and cuts it for its choice. `None` while a face loads or when it can't be drawn.
+/// depends on. The choice is the whole face's: a face drawn whole is read as [`shown`] loads it, and a cut that holds
+/// the characters of `text` (its own, or the face's last ready cut where that holds them) draws `text` exactly when the
+/// whole face does, so it answers when it does. Otherwise a background job reads the whole face and cuts it for its
+/// choice. `None` while a face loads or when it can't be drawn.
 pub(crate) fn chosen<C>(
     at: &impl FacesCx,
     catalog: &Arc<Catalog>,
@@ -180,11 +320,13 @@ fn chosen_within<C>(
 where
     C: Fn(&FaceBytes) -> String + Clone + Send + 'static,
 {
-    if !matches!(shown_within(at, catalog, owner, face, text, whole_file_max), Shown::Ready(_)) {
+    // Read, not drawn: the choice may be another text, so `text` is not what the face's sample last drew.
+    let found = found(at, catalog, owner, face, text, whole_file_max, Ask::Read)?;
+    if !matches!(found.shown, Shown::Ready(_)) {
         return None;
     }
-    let drawn = choose(&bytes_within(at, owner, face, text, whole_file_max)?);
-    if drawn == text || !matches!(Drawn::of(face, text, whole_file_max), Drawn::Cut(_)) {
+    let drawn = choose(&at.document_face_bytes(&found.key)?);
+    if drawn == text || !found.cut {
         return Some(drawn);
     }
     let key = choice_key(owner, face, text, by);

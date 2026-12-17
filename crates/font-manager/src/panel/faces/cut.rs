@@ -14,6 +14,7 @@ const ELLIPSIS: u32 = 0x2026;
 
 /// The cut of a face for a sample: the sample's characters and the ellipsis, their decompositions and the characters
 /// every subset carries.
+#[derive(Clone)]
 pub(super) struct Cut {
     codepoints: BTreeSet<u32>,
 }
@@ -26,6 +27,11 @@ impl Cut {
     pub(super) fn of(text: &str) -> Option<Cut> {
         let chars: Vec<u32> = of_text(text).into_iter().chain([ELLIPSIS]).collect();
         Some(Cut { codepoints: closure(&chars) })
+    }
+
+    /// Whether `other` holds every character of this cut, so it draws what this cut draws.
+    pub(super) fn within(&self, other: &Cut) -> bool {
+        self.codepoints.is_subset(&other.codepoints)
     }
 
     /// The cut's characters as a part of a registry key: texts with the same characters share one cut.
