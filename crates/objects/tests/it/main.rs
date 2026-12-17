@@ -572,7 +572,6 @@ fn text_that_does_not_hold_together_is_refused() {
             |d| d["stories"][0]["runs"][0]["attrs"]["fill"] = json!({"type": "solid", "colour": {"space": "gray", "components": [0]}, "swatch": 2}),
             Error::MissingSwatch(SwatchId(2)),
         ),
-        (|d| d["stories"][0]["runs"][0]["attrs"]["variations"] = json!({"wght": 1e39}), Error::NonFinite { node: None }),
         (|d| d["para_styles"] = json!([{"name": "Head", "char": {"font": 3, "size": 9}}]), Error::MissingFont(FontId(3))),
     ];
     for (change, error) in cases {
@@ -583,6 +582,11 @@ fn text_that_does_not_hold_together_is_refused() {
     let mut doc = text_document();
     doc["stories"][0]["runs"][0]["attrs"]["features"] = json!({"kern1": 1});
     assert!(matches!(decode_json(&doc), Err(Error::Json(_))), "an OpenType tag is four characters");
+    // A variation value beyond f32 is refused either way: as a JSON range error when serde_json's
+    // `float_roundtrip` is on in the build (feature unification), else as a non-finite number.
+    let mut doc = text_document();
+    doc["stories"][0]["runs"][0]["attrs"]["variations"] = json!({"wght": 1e39});
+    assert!(matches!(decode_json(&doc), Err(Error::NonFinite { node: None } | Error::Json(_))));
 }
 
 #[test]
