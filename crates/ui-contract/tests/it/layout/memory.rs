@@ -82,6 +82,78 @@ fn a_settled_body_measures_each_leaf_once_and_a_changed_leaf_shows_in_its_frame(
     assert!((last.get().width() - 140.0).abs() < 0.5, "the changed leaf shows its new size in its frame: {:?}", last.get());
 }
 
+/// A leaf whose size changes on every frame (a ticking readout) asks for its discard pass when it first
+/// changes and for none while it keeps changing — the repeat-change rule the placement path already
+/// follows — so the app can idle instead of discarding and repainting forever. A settled frame re-arms
+/// the ask: a later one-off change discards in its own frame and shows its new size there.
+#[trial]
+fn a_leaf_changing_every_frame_asks_once_and_a_settled_change_asks_in_its_frame() {
+    let size = Cell::new(Vec2::new(80.0, 20.0));
+    let last = Cell::new(Rect::NOTHING);
+    let show = |ui: &mut Ui| {
+        let at = Rect::from_min_size(ui.cursor().min, Vec2::new(300.0, 200.0));
+        let _ = Slab::new(ContainerProps::new().sizing(Sizing::Fill)).id_salt("slab").show_at(ui, at, |ui, _| {
+            for _ in 0..3 {
+                Block::new(Vec2::new(60.0, 20.0)).show(ui);
+            }
+            last.set(Block::new(size.get()).show(ui).rect);
+        });
+    };
+    let mut frames = Frames::new();
+    frames.idle(4, show);
+    assert_eq!(frames.frame(vec![], show), 1, "a settled frame runs one pass");
+
+    let mut alternating = Vec::new();
+    for width in [140.0, 80.0, 140.0, 80.0, 140.0, 80.0] {
+        size.set(Vec2::new(width, 20.0));
+        alternating.push(frames.frame(vec![], show));
+    }
+    assert_eq!(alternating[0], 2, "the first change asks for its discard pass: {alternating:?}");
+    assert!(alternating[1..].iter().all(|passes| *passes == 1), "consecutive changes ask for none: {alternating:?}");
+    assert_eq!(frames.repaint_delay(), None, "no repaint is requested from the end hook while the leaf keeps changing");
+
+    frames.idle(14, show);
+    assert_eq!(frames.frame(vec![], show), 1, "settled");
+    size.set(Vec2::new(200.0, 20.0));
+    assert_eq!(frames.frame(vec![], show), 2, "a change after settled frames asks in its frame");
+    assert!((last.get().width() - 200.0).abs() < 0.5, "the changed leaf shows its new size in its frame: {:?}", last.get());
+    frames.idle(14, show);
+    assert_eq!(frames.frame(vec![], show), 1, "settled again");
+    size.set(Vec2::new(80.0, 20.0));
+    assert_eq!(frames.frame(vec![], show), 2, "the next settled change asks again");
+}
+
+/// A hole whose leaf changes every frame asks for its discard pass once and for none while it keeps
+/// changing — each nesting level the change is found at is stamped, so no level asks in turn — and
+/// places fresh once settled.
+#[trial]
+fn a_hole_changing_every_frame_asks_once_and_places_fresh_once_settled() {
+    let (_, layout, middle, _) = nested_layouts().into_iter().next().unwrap();
+    let runs = Cell::new(0);
+    let leaf = Cell::new(40.0);
+    let last = RefCell::new(Vec::new());
+    let show = |ui: &mut Ui| {
+        *last.borrow_mut() = nested_fixture(&layout, middle, leaf.get(), &runs)(ui);
+    };
+    let mut frames = Frames::new();
+    frames.idle(4, show);
+    let settled = (0..30).any(|_| frames.frame(vec![], show) == 1);
+    assert!(settled, "the nested fixture settles to one pass");
+
+    let mut alternating = Vec::new();
+    for width in [140.0, 40.0, 140.0, 40.0, 140.0, 40.0] {
+        leaf.set(width);
+        alternating.push(frames.frame(vec![], show));
+    }
+    assert!(alternating[0] <= 2, "the first change asks at most its discard pass: {alternating:?}");
+    assert!(alternating[1..].iter().all(|passes| *passes == 1), "consecutive changes ask for none: {alternating:?}");
+    assert_eq!(frames.repaint_delay(), None, "no repaint is requested from the end hook while the hole keeps changing");
+
+    let settled = (0..10).any(|_| frames.frame(vec![], show) == 1);
+    assert!(settled, "the fixture settles to one pass once the leaf stops changing");
+    assert_eq!(*last.borrow(), fresh_rects(&layout, middle, 40.0), "once settled, every block lands where a fresh measurement places it");
+}
+
 /// A container that fills a `Stack` body scrolling along y takes a share of the view through one draft run of its body.
 /// A settled frame measures it from its kept record, and a hover or a wheel frame runs its body at most once more than
 /// the same container in a `Stack` that does not scroll: the draft. With content shorter and longer than the view.
@@ -309,10 +381,10 @@ fn shrinking_row(leaf: f32) -> impl Fn(&mut Ui) -> Vec<Rect> {
 }
 
 /// A nested body in a row that shrinks its children, whose ideal width changes while the bodies around it serve their
-/// kept measurements with it as a hole, growing and then shrinking, leaves every block where a fresh measurement places
-/// it in that frame.
+/// kept measurements with it as a hole, growing and then shrinking, leaves every block where a fresh measurement
+/// places it by the next frame (a repeat change inside the gate asks for no discard pass in its own frame).
 #[trial]
-fn a_hole_whose_ideal_width_changes_in_a_shrinking_row_places_every_block_in_its_frame() {
+fn a_hole_whose_ideal_width_changes_in_a_shrinking_row_places_every_block_in_the_next_frame() {
     let mut failures = Vec::new();
     for width in [150.0, 240.0] {
         let leaf = Cell::new(40.0);
@@ -323,6 +395,7 @@ fn a_hole_whose_ideal_width_changes_in_a_shrinking_row_places_every_block_in_its
         // The last step shrinks the nested body back in one frame.
         for step in [60.0, width, 40.0] {
             leaf.set(step);
+            frames.frame(vec![], show);
             frames.frame(vec![], show);
             let mut fresh_frames = Frames::new();
             let fresh = std::cell::RefCell::new(Vec::new());
@@ -336,10 +409,10 @@ fn a_hole_whose_ideal_width_changes_in_a_shrinking_row_places_every_block_in_its
 }
 
 /// A nested body that changes size while the bodies around it serve their kept measurements with it as a hole shows
-/// its new size in that frame: every block lands where a fresh measurement places it, with no frame of stale
-/// placement, growing and shrinking, in each layout.
+/// its new size by the next frame: a repeat change inside the gate asks for no discard pass in its own frame, and
+/// every block lands where a fresh measurement places it by the following one, growing and shrinking, in each layout.
 #[trial]
-fn a_hole_that_changes_size_places_every_block_in_its_frame() {
+fn a_hole_that_changes_size_places_every_block_in_the_next_frame() {
     let mut failures = Vec::new();
     for (name, layout, middle, _) in nested_layouts() {
         for width in [140.0, 300.0] {
@@ -356,6 +429,8 @@ fn a_hole_that_changes_size_places_every_block_in_its_frame() {
                 leaf.set(step);
                 frames.frame(vec![], show);
             }
+            // The repeat change asks for no discard pass in its frame; the next frame places fresh.
+            frames.frame(vec![], show);
             let fresh = fresh_rects(&layout, middle, width);
             if *last.borrow() != fresh {
                 failures.push(format!("{name}, to {width}: the blocks land at {:?}, a fresh measurement places them at {fresh:?}", last.borrow()));
