@@ -186,7 +186,13 @@ fn open_with(tool: VanishingTool, session: VanishingPointSession, verdicts: Vec<
 }
 
 /// [`open_with`], with the host holding OK for the app's answer when `held`.
-fn open_hosted(tool: VanishingTool, session: VanishingPointSession, verdicts: Vec<PlaneCheck>, limits: StampLimits, held: bool) -> (Fixture, Rc<RefCell<App>>) {
+fn open_hosted(
+    tool: VanishingTool,
+    session: VanishingPointSession,
+    verdicts: Vec<PlaneCheck>,
+    limits: StampLimits,
+    held: bool,
+) -> (Fixture, Rc<RefCell<App>>) {
     open_fixture(tool, session, verdicts, limits, false, VanishingPointSettings::default(), held)
 }
 
