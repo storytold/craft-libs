@@ -102,6 +102,84 @@ pub fn visible_part_on_monitors(content: Rect, inner: Rect, pixels_per_point: f3
     Some(trusted(content, work.translate(content.min - inner.min)))
 }
 
+/// The visible part of a macOS window, using AppKit's desktop layout and each screen's work area.
+#[cfg(all(feature = "appkit", target_os = "macos"))]
+pub fn visible_part_on_appkit_screens(content: Rect, inner: Rect, zoom: f32) -> Option<Rect> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSScreen;
+
+    let screens = NSScreen::screens(MainThreadMarker::new()?);
+    let primary = screens.firstObject()?.frame();
+    visible_part_in_appkit_layout(
+        content,
+        inner,
+        zoom,
+        primary.origin.y + primary.size.height,
+        screens.iter().map(|screen| (screen.frame(), screen.visibleFrame())),
+    )
+}
+
+#[cfg(all(feature = "appkit", target_os = "macos"))]
+fn visible_part_in_appkit_layout(
+    content: Rect,
+    inner: Rect,
+    zoom: f32,
+    primary_top: f64,
+    screens: impl Iterator<Item = (objc2_foundation::NSRect, objc2_foundation::NSRect)>,
+) -> Option<Rect> {
+    if !inner.is_finite() || !inner.is_positive() || !zoom.is_finite() || zoom <= 0.0 {
+        return None;
+    }
+    // winit flips AppKit's y axis about the primary screen. egui divides those desktop
+    // points by its zoom factor when it reports the viewport's inner rect.
+    let appkit_rect = |rect: objc2_foundation::NSRect| {
+        Rect::from_min_size(
+            pos2(rect.origin.x as f32, (primary_top - rect.origin.y - rect.size.height) as f32),
+            vec2(rect.size.width as f32, rect.size.height as f32),
+        )
+    };
+    let window = Rect::from_min_max(inner.min * zoom, inner.max * zoom);
+    let shift = content.min - inner.min;
+    let mut visible: Vec<_> = screens
+        .filter_map(|(screen, work)| {
+            let overlap = window.intersect(appkit_rect(screen));
+            if !overlap.is_positive() {
+                return None;
+            }
+            // Clip in the window's original coordinates so fractional zoom cannot round a content edge inward.
+            let visible = content.intersect((appkit_rect(work) / zoom).translate(shift));
+            visible.is_positive().then_some((overlap.area(), visible))
+        })
+        .collect();
+    let best = visible.iter().enumerate().max_by(|(_, a), (_, b)| a.0.total_cmp(&b.0))?.0;
+    let (_, mut safe) = visible.swap_remove(best);
+    // Keep one safe rectangle for the viewport. Join additional displays when their shared band leaves more room.
+    while let Some((at, joined)) = visible
+        .iter()
+        .enumerate()
+        .filter_map(|(at, &(_, next))| shared_band(safe, next).map(|joined| (at, joined)))
+        .filter(|(_, joined)| joined.area() > safe.area())
+        .max_by(|(_, a), (_, b)| a.area().total_cmp(&b.area()))
+    {
+        visible.swap_remove(at);
+        safe = joined;
+    }
+    Some(safe)
+}
+
+/// A rectangle covered by both work areas together, with no gaps across a display seam.
+#[cfg(all(feature = "appkit", target_os = "macos"))]
+fn shared_band(a: Rect, b: Rect) -> Option<Rect> {
+    let span = a.union(b);
+    let shared = a.intersect(b);
+    if shared.width() >= 0.0 && shared.height() > 0.0 {
+        let horizontal = Rect::from_min_max(pos2(span.left(), shared.top()), pos2(span.right(), shared.bottom()));
+        let vertical = Rect::from_min_max(pos2(shared.left(), span.top()), pos2(shared.right(), span.bottom()));
+        return Some(if horizontal.area() >= vertical.area() { horizontal } else { vertical });
+    }
+    (shared.height() == 0.0 && shared.width() > 0.0).then(|| Rect::from_min_max(pos2(shared.left(), span.top()), pos2(shared.right(), span.bottom())))
+}
+
 /// `content` cut to `usable`, unless that leaves too little to be a sensible guess.
 fn trusted(content: Rect, usable: Rect) -> Rect {
     let visible = content.intersect(usable);
@@ -120,6 +198,45 @@ mod tests {
 
     fn window(x: f32, y: f32, w: f32, h: f32) -> (Rect, Rect) {
         (Rect::from_min_size(pos2(0.0, 0.0), vec2(w, h)), Rect::from_min_size(pos2(x, y), vec2(w, h)))
+    }
+
+    #[cfg(all(feature = "appkit", target_os = "macos"))]
+    #[test]
+    fn appkit_work_area_keeps_the_left_edge_on_a_wider_second_display() {
+        use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+        let rect = |x, y, w, h| NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
+        let primary = rect(0.0, 0.0, 1512.0, 982.0);
+        let external = rect(1512.0, -98.0, 1920.0, 1080.0);
+        let work = rect(1512.0, -58.0, 1920.0, 1018.0);
+        for zoom in [1.0, 1.25] {
+            let (content, inner) = window(1793.0 / zoom, 53.0 / zoom, 1440.0 / zoom, 920.0 / zoom);
+            assert_eq!(visible_part_in_appkit_layout(content, inner, zoom, 982.0, [(primary, primary), (external, work)].into_iter()), Some(content));
+        }
+    }
+
+    #[cfg(all(feature = "appkit", target_os = "macos"))]
+    #[test]
+    fn appkit_work_area_keeps_room_on_both_sides_of_a_spanning_window() {
+        use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+        let rect = |x, y, w, h| NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
+        let primary = rect(0.0, 0.0, 1512.0, 982.0);
+        let external = rect(1512.0, -98.0, 1920.0, 1080.0);
+        let primary_work = rect(0.0, 0.0, 1512.0, 892.0);
+        for zoom in [1.0, 1.25] {
+            let (content, inner) = window(1320.0 / zoom, 53.0 / zoom, 1440.0 / zoom, 920.0 / zoom);
+            let safe =
+                |work, second| visible_part_in_appkit_layout(content, inner, zoom, 982.0, [(primary, work), (second, second)].into_iter()).unwrap();
+            assert_eq!(safe(primary, external), content);
+            let band = safe(primary_work, external);
+            assert_eq!(band.left(), content.left());
+            assert_eq!(band.right(), content.right());
+            assert_eq!(band.bottom(), content.bottom());
+            assert!(band.top() > content.top() && band.top() < 132.0 / zoom, "the usable band includes the toolbar");
+            let with_gap = safe(primary, rect(1532.0, -98.0, 1920.0, 1080.0));
+            assert!(with_gap.left() > 192.0 / zoom, "the safe rect does not join across the gap: {with_gap:?}");
+        }
     }
 
     #[test]
