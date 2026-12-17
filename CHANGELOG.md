@@ -188,13 +188,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   function must not use the same `Clipboard`.
 - `Clipboard::own_copy::<T>()` gives the snapshot back while the clipboard still holds that copy. On X11 the check
   reads the first flavour written, and its text and HTML, and compares them with the copy; a read that times out
-  answers "not ours" for that paste and keeps the snapshot. On the OS clipboard (`ClipboardBackend::process_wide`)
-  every `Clipboard` of the process shares the snapshot of the latest copy, so paste in another window of the app takes
-  it back; on any other backend it is the `Clipboard`'s own.
+  answers "not ours" for that paste and keeps the snapshot. On the OS clipboard, whose backend answers
+  `ClipboardBackend::process_wide` with its `ProcessWide` numbered writes, every `Clipboard` of the process shares the
+  snapshot of the latest copy, so paste in another window of the app takes it back; on any other backend it is the
+  `Clipboard`'s own. A backend wrapper forwards `process_wide` to share the snapshot.
 - `SystemClipboard` writes one owner token per process, and its record of the last write (the macOS change count,
   whether the Windows owner marker was added, the Wayland and X11 marks) is the process's, so `owns` on any
   `SystemClipboard` of the process answers for the last copy any of them wrote. Its writes are numbered in the order
-  they reach the clipboard (`ClipboardBackend::written_serial`), and `ClipboardBackend::holds_write` tells whether the
+  they reach the clipboard (`ProcessWide::written_serial`), and `ProcessWide::holds_write` tells whether the
   clipboard still holds a given write, so a later write of any window, or one made on the backend directly, retires
   the shared snapshot, and `Clipboard::holds_ours` answers for the `Clipboard`'s own last write.
 

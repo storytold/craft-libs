@@ -12,8 +12,9 @@ use super::types::{ClipCopy, ClipboardError, ClipboardImage, ClipboardLimits, Co
 type Snapshot = Arc<dyn Any + Send + Sync>;
 
 /// The snapshot of the latest write to a process-wide clipboard ([`ClipboardBackend::process_wide`]) that a
-/// `Clipboard` made, with that write's number ([`ClipboardBackend::written_serial`]). A write replaces it only when its
-/// number is higher, so the slot follows the order in which the writes reached the clipboard.
+/// `Clipboard` made, with that write's number ([`ProcessWide::written_serial`](super::ProcessWide::written_serial)). A
+/// write replaces it only when its number is higher, so the slot follows the order in which the writes reached the
+/// clipboard.
 static PROCESS_SNAPSHOT: Mutex<(u64, Option<Snapshot>)> = Mutex::new((0, None));
 
 fn process_snapshot() -> MutexGuard<'static, (u64, Option<Snapshot>)> {
@@ -44,7 +45,7 @@ pub struct Clipboard {
     ours: Option<Ours>,
     /// The snapshot of this instance's last copy, when the backend isn't process-wide.
     snapshot: Option<Snapshot>,
-    /// The number of this instance's last write to a process-wide backend ([`ClipboardBackend::written_serial`]).
+    /// The number of this instance's last write to a process-wide backend ([`ProcessWide::written_serial`](super::ProcessWide::written_serial)).
     written: Option<u64>,
 }
 
@@ -129,8 +130,8 @@ impl Clipboard {
     ///
     /// On a process-wide backend ([`ClipboardBackend::process_wide`], the OS clipboard) every `Clipboard` of the
     /// process shares the snapshot of the latest copy, which the backend's check of that write
-    /// ([`ClipboardBackend::holds_write`]) answers for: any later write of the process, through a `Clipboard` or the
-    /// backend directly, and another app's copy leave none. Where the backend can't tell, only the `Clipboard` that
+    /// ([`ProcessWide::holds_write`](super::ProcessWide::holds_write)) answers for: any later write of the process,
+    /// through a `Clipboard` or the backend directly, and another app's copy leave none. Where the backend can't tell, only the `Clipboard` that
     /// made the copy answers, through [`holds_ours`](Self::holds_ours). On any other backend the snapshot is this
     /// `Clipboard`'s, while [`holds_ours`](Self::holds_ours).
     ///
@@ -138,17 +139,18 @@ impl Clipboard {
     /// of the first flavour written, and its text and HTML) until the selection-owner signal replaces it, and a read
     /// that times out answers "not ours" for that paste and keeps the snapshot.
     pub fn own_copy<T: Any + Send + Sync>(&mut self) -> Option<Arc<T>> {
-        let snapshot = if self.backend.process_wide() {
-            let (serial, snapshot) = {
-                let slot = process_snapshot();
-                (slot.0, slot.1.clone()?)
-            };
-            match self.backend.holds_write(serial) {
-                Some(holds) => holds.then_some(snapshot),
-                None => (self.written == Some(serial) && self.holds_ours()).then_some(snapshot),
+        let snapshot = match self.backend.process_wide() {
+            Some(shared) => {
+                let (serial, snapshot) = {
+                    let slot = process_snapshot();
+                    (slot.0, slot.1.clone()?)
+                };
+                match shared.holds_write(serial) {
+                    Some(holds) => holds.then_some(snapshot),
+                    None => (self.written == Some(serial) && self.holds_ours()).then_some(snapshot),
+                }
             }
-        } else {
-            self.snapshot.clone().filter(|_| self.holds_ours())
+            None => self.snapshot.clone().filter(|_| self.holds_ours()),
         };
         snapshot?.downcast::<T>().ok()
     }
@@ -170,7 +172,7 @@ impl Clipboard {
             Some(image) => Some(Ours::Image(image_signature(image.width, image.height, &image.rgba))),
             None => flavors.get(wrote).map(|f| Ours::Flavor { mime: f.mime.to_string(), hash: hash_bytes(&f.data) }),
         });
-        self.written = self.backend.written_serial();
+        self.written = self.backend.process_wide().and_then(|shared| shared.written_serial());
         match self.written {
             Some(serial) => {
                 // A write that reached the clipboard before a later one, and resumed after it, keeps out of the slot.
@@ -307,9 +309,9 @@ impl Clipboard {
     /// each capped at the short wait for incremental transfers. A PNG it encoded from pixels is
     /// compared by its decoded size and pixels. The first read that differs, times out or fails
     /// makes this method return `false` without the reads after it. The fallback read runs only when
-    /// the backend cannot tell ownership itself ([`ClipboardBackend::holds_write`], or [`ClipboardBackend::owns`] on a
-    /// backend that doesn't number its writes, returns `None`), and it
-    /// reads the flavor written last through the backend's normal read path.
+    /// the backend cannot tell ownership itself ([`ProcessWide::holds_write`](super::ProcessWide::holds_write), or
+    /// [`ClipboardBackend::owns`] on a backend that doesn't number its writes, returns `None`), and it reads the
+    /// flavor written last through the backend's normal read path.
     // vectorcraft: crates/ui-egui/src/sysclip.rs:25 SystemClipboard::holds_ours
     pub fn holds_ours(&mut self) -> bool {
         if self.ours.is_none() {
@@ -318,7 +320,7 @@ impl Clipboard {
         // The platform's owner signal answers first, for this instance's write when the backend numbers writes;
         // content is compared here only when it cannot tell.
         let owned = match self.written {
-            Some(serial) => self.backend.holds_write(serial),
+            Some(serial) => self.backend.process_wide().and_then(|shared| shared.holds_write(serial)),
             None => self.backend.owns(),
         };
         if let Some(owned) = owned {

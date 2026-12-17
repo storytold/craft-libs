@@ -158,22 +158,12 @@ pub trait ClipboardBackend: Send {
     fn owns(&mut self) -> Option<bool> {
         None
     }
-    /// Whether the clipboard is the whole process's (the OS clipboard), so every
-    /// [`Clipboard`](crate::clipboard::Clipboard) of the process shares one copy's snapshot; `false` when the clipboard
-    /// is this backend's own.
-    fn process_wide(&self) -> bool {
-        false
-    }
-    /// The number of this backend's last successful [`write`](Self::write) in a sequence that every write to a
-    /// [`process_wide`](Self::process_wide) clipboard advances, in the order the writes reached the clipboard; `None`
-    /// before the first write and on a backend whose clipboard is its own. [`holds_write`](Self::holds_write) takes
-    /// it.
-    fn written_serial(&self) -> Option<u64> {
-        None
-    }
-    /// Whether the clipboard still holds the write [`written_serial`](Self::written_serial) numbered `serial`:
-    /// `Some(false)` once a later write of the process replaced it, else as [`owns`](Self::owns) answers.
-    fn holds_write(&mut self, _serial: u64) -> Option<bool> {
+    /// The clipboard's numbered writes when it is the whole process's (the OS clipboard), so every
+    /// [`Clipboard`](crate::clipboard::Clipboard) of the process shares one copy's snapshot; `None` when the clipboard
+    /// is this backend's own, and each `Clipboard` keeps its own copy's snapshot. A wrapper forwards it to the backend
+    /// it wraps, or answers with itself when it implements [`ProcessWide`] around that backend's.
+    // One method for the whole capability: a wrapper that forwards it can't leave half of it at a default.
+    fn process_wide(&mut self) -> Option<&mut dyn ProcessWide> {
         None
     }
     /// If the last [`write`](Self::write) wrote a bitmap's pixels rather than a caller-supplied
@@ -186,6 +176,18 @@ pub trait ClipboardBackend: Send {
     fn take_arrived(&mut self) -> bool {
         false
     }
+}
+
+/// The numbered writes of a clipboard the whole process shares ([`ClipboardBackend::process_wide`]). A
+/// [`Clipboard`](crate::clipboard::Clipboard) keeps the shared snapshot under the number of the write that put its copy
+/// on the clipboard and gives it back while the clipboard holds that write.
+pub trait ProcessWide {
+    /// The number of the backend's last successful [`write`](ClipboardBackend::write) in a sequence that every write
+    /// to the clipboard advances, in the order the writes reached the clipboard; `None` before the first write.
+    fn written_serial(&mut self) -> Option<u64>;
+    /// Whether the clipboard still holds the write numbered `serial`: `Some(false)` once a later write of the process
+    /// replaced it, else as [`ClipboardBackend::owns`] answers.
+    fn holds_write(&mut self, serial: u64) -> Option<bool>;
 }
 
 /// A boxed backend is the backend it holds, so a host can choose one at run time
@@ -230,14 +232,8 @@ impl<B: ClipboardBackend + ?Sized> ClipboardBackend for Box<B> {
     fn owns(&mut self) -> Option<bool> {
         (**self).owns()
     }
-    fn process_wide(&self) -> bool {
+    fn process_wide(&mut self) -> Option<&mut dyn ProcessWide> {
         (**self).process_wide()
-    }
-    fn written_serial(&self) -> Option<u64> {
-        (**self).written_serial()
-    }
-    fn holds_write(&mut self, serial: u64) -> Option<bool> {
-        (**self).holds_write(serial)
     }
     fn written_image_signature(&self) -> Option<u64> {
         (**self).written_image_signature()
@@ -284,7 +280,7 @@ pub(crate) type Decode = Box<dyn Fn(&[u8]) -> Option<ClipboardImage> + Send>;
 
 /// The number of the process's last successful write to the system clipboard, by any `SystemClipboard`. A write holds
 /// it while it writes, so the writes reach the clipboard, record their marks and are numbered in one order, and
-/// [`ClipboardBackend::holds_write`] holds it while it checks, so no write lands between its two answers.
+/// [`ProcessWide::holds_write`] holds it while it checks, so no write lands between its two answers.
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 static LATEST_WRITE: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
 
@@ -706,11 +702,18 @@ impl ClipboardBackend for SystemClipboard {
         offer::owns(&mut self.offer, owner_token())
     }
 
-    fn process_wide(&self) -> bool {
-        true
+    fn process_wide(&mut self) -> Option<&mut dyn ProcessWide> {
+        Some(self)
     }
 
-    fn written_serial(&self) -> Option<u64> {
+    fn written_image_signature(&self) -> Option<u64> {
+        self.written_image
+    }
+}
+
+#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+impl ProcessWide for SystemClipboard {
+    fn written_serial(&mut self) -> Option<u64> {
         self.written
     }
 
@@ -720,9 +723,5 @@ impl ClipboardBackend for SystemClipboard {
             return Some(false);
         }
         offer::owns(&mut self.offer, owner_token())
-    }
-
-    fn written_image_signature(&self) -> Option<u64> {
-        self.written_image
     }
 }

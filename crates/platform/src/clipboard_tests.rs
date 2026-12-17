@@ -895,10 +895,13 @@ impl ClipboardBackend for ProcessClipboard {
     fn owns(&mut self) -> Option<bool> {
         *self.owns.lock().unwrap()
     }
-    fn process_wide(&self) -> bool {
-        true
+    fn process_wide(&mut self) -> Option<&mut dyn ProcessWide> {
+        Some(self)
     }
-    fn written_serial(&self) -> Option<u64> {
+}
+
+impl ProcessWide for ProcessClipboard {
+    fn written_serial(&mut self) -> Option<u64> {
         self.written
     }
     fn holds_write(&mut self, serial: u64) -> Option<bool> {
@@ -909,17 +912,61 @@ impl ClipboardBackend for ProcessClipboard {
     }
 }
 
+/// An app's wrapper around the backend it holds: it forwards the required methods, `owns`, and `process_wide` only
+/// when `shares` is set.
+struct Wrapper<B> {
+    inner: B,
+    shares: bool,
+}
+
+impl<B: ClipboardBackend> ClipboardBackend for Wrapper<B> {
+    fn write(&mut self, flavors: &[Flavor]) -> Result<usize, ClipboardError> {
+        self.inner.write(flavors)
+    }
+    fn read(&mut self, mimes: &[&str], limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+        self.inner.read(mimes, limit)
+    }
+    fn read_image(&mut self, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+        self.inner.read_image(limit)
+    }
+    fn read_files(&mut self, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+        self.inner.read_files(limit)
+    }
+    fn has(&mut self, mimes: &[&str]) -> bool {
+        self.inner.has(mimes)
+    }
+    fn owns(&mut self) -> Option<bool> {
+        self.inner.owns()
+    }
+    fn process_wide(&mut self) -> Option<&mut dyn ProcessWide> {
+        if self.shares { self.inner.process_wide() } else { None }
+    }
+}
+
 // Two windows over a process-wide clipboard share the snapshot while the clipboard reports this process owns it; when
 // it can't tell, only the window that copied takes it back; a check that answers "not ours" declines it without
 // dropping it; a later write in either window, or straight to the backend, retires it. When two windows write at once
-// and the first write to reach the clipboard returns last, the snapshot is still the copy the clipboard holds. One
-// test, as the process-wide snapshot is one slot.
+// and the first write to reach the clipboard returns last, the snapshot is still the copy the clipboard holds. A
+// wrapper that forwards `process_wide` shares the snapshot as its backend does; one that doesn't keeps each window's
+// own. One test, as the process-wide snapshot is one slot.
 #[test]
 fn clip_copy_snapshot_is_shared_by_every_window_on_a_process_wide_clipboard() {
     let os = ProcessClipboard::default();
+    os.set_owns(Some(true));
+    let mut first = Clipboard::new(Wrapper { inner: os.clone(), shares: true });
+    let mut second = Clipboard::new(Wrapper { inner: os.clone(), shares: true });
+    assert_eq!(first.copy(shapes_copy(1)), Ok(Written::Written));
+    assert_eq!(first.own_copy::<Shapes>().as_deref(), Some(&Shapes(1)), "through a wrapper, the window that copied");
+    assert_eq!(second.own_copy::<Shapes>().as_deref(), Some(&Shapes(1)), "through a wrapper, another window");
+    assert_eq!(second.write_text("plain"), Ok(Written::Written));
+    assert_eq!(first.own_copy::<Shapes>(), None, "through a wrapper, a later write retires the snapshot");
+    let mut alone = Clipboard::new(Wrapper { inner: os.clone(), shares: false });
+    assert_eq!(alone.copy(shapes_copy(1)), Ok(Written::Written));
+    assert_eq!(alone.own_copy::<Shapes>().as_deref(), Some(&Shapes(1)), "a wrapper that doesn't share keeps its own");
+    assert_eq!(second.own_copy::<Shapes>(), None, "which another window doesn't see");
+
     let mut first = Clipboard::new(os.clone());
     let mut second = Clipboard::new(os.clone());
-    os.set_owns(Some(true));
     assert_eq!(first.copy(shapes_copy(1)), Ok(Written::Written));
     assert_eq!(second.own_copy::<Shapes>().as_deref(), Some(&Shapes(1)), "another window takes the snapshot back");
     assert_eq!(first.own_copy::<Shapes>().as_deref(), Some(&Shapes(1)));
