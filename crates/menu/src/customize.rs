@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use craft_theme::Srgba;
 
+#[cfg(doc)]
+use crate::model::ItemRole;
 use crate::model::{MenuBar, Node, Row};
 
 /// Edit › Menus: the command ids the user hid and the colour each coloured command has, and the
@@ -49,6 +51,8 @@ impl Customization {
     /// menu that lost a row ending with a separator and the row `show_all` makes for its path: a "Show All Menu Items"
     /// row that shows the hidden rows again. A menu whose every row is hidden is gone, so its row goes to the nearest
     /// menu around it that keeps a row; a top-level menu always keeps its row. A menu that lost nothing gets none.
+    /// Tag each such row of the built bar with [`ItemRole::ShowAllMenuItems`] ([`MenuBar::tag_item`]), so the
+    /// layouts keep it last after the items they move to a menu's end.
     pub fn apply_showing(&self, rows: &mut Vec<Row>, full: Option<&str>, show_all: impl Fn(&[String]) -> Row) {
         let lost = self.hide(rows, full);
         let mut ends: Vec<Vec<String>> = Vec::new();

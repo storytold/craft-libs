@@ -181,7 +181,9 @@ egui::Panel::top("menu-bar").show(ui, |ui| {
 
 - **Show All Menu Items:** `Customization::apply_showing(&mut rows, full, show_all)` hides the
   user's hidden rows as `apply` does, except in the top-level menu `full`, and ends each other menu
-  that lost a row with a separator and the row `show_all` makes for its path. When that row runs, the
+  that lost a row with a separator and the row `show_all` makes for its path. Tagged
+  `ItemRole::ShowAllMenuItems`, the row stays last when a layout adds Preferences, Exit or About
+  to the menu's end. When that row runs, the
   host builds the bar again with that menu as `full` and reopens it with `.open_menu(index)` for one
   pass. `MenuBarOutput::command_opened` names the menu whose title a ⌘-click (Ctrl+click) opened,
   which the host shows whole for that open.

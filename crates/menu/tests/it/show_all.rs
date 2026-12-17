@@ -6,7 +6,9 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use craft_host::target::Os;
-use craft_menu::{CommandRef, Customization, Item, Menu, MenuBar, MenuBarUi, Node, Row, from_items};
+use craft_menu::{
+    CommandRef, Customization, Item, ItemRole, LayoutOptions, Menu, MenuBar, MenuBarUi, MenuRole, Node, Row, Target, desktop_layout, from_items,
+};
 use craft_ui::contract::Tracked;
 use craft_ui::testing::{Fixture, trial};
 
@@ -160,4 +162,27 @@ fn the_app_opens_a_menu_again() {
     assert!(fixture.by_label("Open").is_some() && fixture.by_label("Copy").is_none(), "File opens in its place");
     fixture.settle();
     assert!(fixture.by_label("Open").is_some(), "and stays open once the request is gone");
+}
+
+#[trial]
+fn the_windows_layout_keeps_the_row_last() {
+    let mut rows = rows();
+    rows.push(Row::new(&["Edit", "Preferences"], CommandRef::new("prefs.general"), "General"));
+    rows.push(Row::new(&["File"], CommandRef::new("file.exit"), "Exit"));
+    customization().apply_showing(&mut rows, None, show_all);
+    let mut bar = from_items(&["File", "Edit", "Image", "Help"], &rows);
+    bar.tag_item(&CommandRef::new("file.exit"), ItemRole::Quit);
+    bar.tag_menu("Edit", MenuRole::Edit);
+    bar.tag_menu("File", MenuRole::File);
+    bar.tag_submenu(MenuRole::Edit, "Preferences", ItemRole::Settings);
+    for id in ["showAll:Edit", "showAll:File"] {
+        bar.tag_item(&CommandRef::new(id), ItemRole::ShowAllMenuItems);
+    }
+    let laid = desktop_layout(&bar, Target::Windows, &LayoutOptions::new("App")).bar;
+    let edit = ids(menu(&laid, "Edit"));
+    assert_eq!(edit[edit.len() - 2..], ["---".to_owned(), "showAll:Edit".to_owned()], "after Preferences: {edit:?}");
+    assert!(edit.contains(&"<Preferences>".to_owned()), "{edit:?}");
+    let file = ids(menu(&laid, "File"));
+    assert_eq!(file[file.len() - 2..], ["---".to_owned(), "showAll:File".to_owned()], "after Exit: {file:?}");
+    assert!(file.contains(&"file.exit".to_owned()), "{file:?}");
 }
