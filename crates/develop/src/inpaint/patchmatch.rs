@@ -441,10 +441,15 @@ impl Solver<'_> {
             if ring.is_empty() {
                 break;
             }
-            let (img, sources, known_now) = (&*self.img, &self.valid_list, &known);
+            let (img, sources, known_now, ctl) = (&*self.img, &self.valid_list, &known, self.ctl);
             let fill = |&(x, y): &(i32, i32)| -> (usize, usize) {
                 let mut best = (f32::INFINITY, 0usize);
-                for (k, &(sx, sy)) in sources.iter().enumerate().step_by(step) {
+                for (tried, (k, &(sx, sy))) in sources.iter().enumerate().step_by(step).enumerate() {
+                    // a big level's search takes long for one pixel: stop it when cancelled (the
+                    // picks are then dropped below)
+                    if tried > 0 && tried % ONION_POLL == 0 && ctl() {
+                        break;
+                    }
                     let (mut sum, mut n) = (0.0f32, 0usize);
                     for dy in -r..=r {
                         let ty = y + dy;
@@ -479,6 +484,9 @@ impl Solver<'_> {
             };
             #[cfg(target_arch = "wasm32")]
             let picks: Vec<(usize, usize)> = ring.iter().map(fill).collect();
+            if (self.ctl)() {
+                return Err(Cancelled);
+            }
             for (t, s) in picks {
                 self.img.copy_within(s * ch..(s + 1) * ch, t * ch);
                 known[t] = true;
@@ -491,6 +499,8 @@ impl Solver<'_> {
 
 /// Most patch comparisons `Solver::onion_init` makes (hole pixels × sources): past it, every n-th source.
 const ONION_BUDGET: usize = 40_000_000;
+/// `Solver::onion_init` polls for cancellation every this many sources it compares a pixel with.
+const ONION_POLL: usize = 1024;
 
 /// The next ring `Solver::onion_init` fills: the unknown pixels with a known 8-neighbour.
 fn onion_ring(w: usize, h: usize, known: &[bool]) -> Vec<(i32, i32)> {
