@@ -23,6 +23,9 @@ skrifa = { version = "0.47", default-features = false, features = ["std"] }
 thiserror = { workspace = true }
 wuff = { version = "0.2.9", default-features = false }
 
+[package.metadata.craft]
+reads = ["crates/fonts-build/tests/fixture/subset/Tiny-glyf.ttf"]
+
 # The store and the network are native only; the web keeps fonts elsewhere.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 cap-primitives = "4.0.3"

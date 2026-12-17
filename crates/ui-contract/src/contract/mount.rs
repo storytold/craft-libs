@@ -248,7 +248,7 @@ impl Host for LayerHost {
             overlay = mapped;
         }
         let screen = overlay::screen_for(&ctx, env, &overlay);
-        let placement = shown_placement(&ctx, id, self.save.as_ref(), &overlay, self.moving, screen, &env.tokens);
+        let mut placement = shown_placement(&ctx, id, self.save.as_ref(), &overlay, self.moving, screen, &env.tokens);
         // An anchored resizable layer has no position to seed: its default size is held as its minimum until the
         // user resizes it.
         if overlay.fit == overlay::OverlayFit::Resizable
@@ -256,6 +256,11 @@ impl Host for LayerHost {
             && let Some(size) = overlay.size
         {
             overlay.size_limits.min = overlay.size_limits.min.max(size);
+            // It opens at the raised minimum, so a layer whose own minimum is wider than the size is placed by the
+            // size it shows at.
+            if overlay.opens_at_size {
+                placement.size = Some(overlay.size_limits.min.into());
+            }
         }
         if let Some(pos) = placement.pos {
             overlay.place = Place::Float(FloatPlace::at(Pos2::from(pos)));
@@ -402,6 +407,8 @@ impl Host for ViewportHost {
             // window its caller sizes takes no resize from the OS: the app runs its grips.
             resizable: full_window || (self.overlay.resize.edges != ResizeEdges::NONE && !self.overlay.resize.by_caller),
             moved_by_app: self.overlay.moved_by_app,
+            // A full-window container's opening size is the opener's: a maximized opener's would run off the screen.
+            fits_opener: full_window,
             app_modal: self.overlay.rank.is_modal(),
         };
         let dismissed = &mut self.dismissed;

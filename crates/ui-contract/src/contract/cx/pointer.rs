@@ -3,46 +3,15 @@
 use super::context::{Activation, Cx, CxCore};
 use crate::contract::{Component, Hover};
 use crate::primitives::PartResult;
+pub use crate::runtime::drag::DragEnd;
 use crate::runtime::drag::{self, DragPreview, DropTarget, DropZone, Typed, WindowDropTarget};
 use crate::runtime::egui::areas;
 use crate::runtime::{cursor, frame, pointer, wheel};
-use craft_behavior::{Cursor, CursorPriority, DropOperation, MultiTap, PartKey, PartRef, PressCancel, PressState, Wheel, WheelPhase};
+use craft_behavior::{Cursor, CursorPriority, MultiTap, PartKey, PartRef, PressCancel, PressState, Wheel, WheelPhase};
 use egui::{Id, Pos2, Vec2};
 use std::any::{Any, TypeId};
 use std::ops::Range;
 use std::sync::Arc;
-
-/// How a drag this component started ended, read in the pass the release is reported.
-#[derive(Clone, Debug)]
-#[non_exhaustive]
-pub struct DragEnd<P> {
-    /// What the drop did; `None` when the drag was released with no taker.
-    pub op: Option<DropOperation>,
-    /// Where the pointer was released, in the source's layer space.
-    pub at: Pos2,
-    /// The payload the drag carried.
-    pub payload: P,
-    /// What the topmost target under a release with no taker refused, as its `DropTarget::refusal` named it.
-    pub refused: Option<Arc<dyn Any + Send + Sync>>,
-}
-
-impl<P> DragEnd<P> {
-    /// The refusal, when it is an `R`.
-    pub fn refused_by<R: 'static>(&self) -> Option<&R> {
-        self.refused.as_deref()?.downcast_ref()
-    }
-}
-
-/// Two ends are equal when they carry the same refusal value, not merely equal ones.
-impl<P: PartialEq> PartialEq for DragEnd<P> {
-    fn eq(&self, other: &Self) -> bool {
-        let refused = match (&self.refused, &other.refused) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (a, b) => a.is_none() && b.is_none(),
-        };
-        self.op == other.op && self.at == other.at && self.payload == other.payload && refused
-    }
-}
 
 /// Pointer state and requests (chapter 8).
 pub trait Pointer {
@@ -290,6 +259,12 @@ impl Pointer for CxCore<'_> {
 }
 
 impl CxCore<'_> {
+    /// Whether the held press that opened this component's popup is over the visible part of the component.
+    pub fn opening_drag_over(&self) -> bool {
+        let screen = areas::layer_to_screen(&self.ctx, self.response.layer_id) * self.visible;
+        crate::contract::steps::takes_activation(self.resolved) && crate::runtime::overlay::opening_drag_inside(&self.ctx, screen)
+    }
+
     /// The active drag payload whose type is `payload` and the pointer in this component's egui layer space.
     pub(crate) fn dragging_of(&self, payload: TypeId) -> Option<(Arc<dyn Any + Send + Sync>, Pos2)> {
         let (payload, at) = drag::dragging_of(&self.ctx, payload)?;

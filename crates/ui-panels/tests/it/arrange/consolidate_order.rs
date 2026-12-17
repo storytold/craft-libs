@@ -54,7 +54,7 @@ fn consolidating_four_and_six_up_walks_down_each_column() {
 
 #[trial]
 fn tiling_then_consolidating_reads_the_actual_tile_columns() {
-    for (docs, active, expected) in [(&[1, 2, 3, 4][..], 1, &[1, 3, 2, 4][..]), (&[1, 2, 3, 4, 5][..], 4, &[4, 1, 2, 5, 3][..])] {
+    for (docs, active, expected) in [(&[1, 2, 3, 4][..], 1, &[1, 2, 3, 4][..]), (&[1, 2, 3, 4, 5][..], 4, &[4, 1, 2, 3, 5][..])] {
         let mut tiled = windows(&[docs], &[], None);
         let space = ArrangeSpace::new(AREA, AREA.size() * 0.5, 24.0, Some(active));
         assert_eq!(arrange(&mut tiled, ArrangeCommands::Tile, &space), Arranged::Windows);

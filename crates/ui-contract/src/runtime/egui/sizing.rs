@@ -124,7 +124,12 @@ pub(crate) fn rerun_has_foreign(ctx: &Context) -> bool {
 /// Whether a discard requested in the running pass would be honoured: egui runs at most `Options::max_passes` passes a
 /// frame.
 pub(crate) fn discardable(ctx: &Context) -> bool {
-    ctx.current_pass_index() + 1 < ctx.options(|options| options.max_passes.get())
+    ctx.current_pass_index() + 1 < pass_limit(ctx)
+}
+
+/// The configured number of passes available to one frame.
+fn pass_limit(ctx: &Context) -> usize {
+    ctx.options(|options| options.max_passes.get())
 }
 
 /// Runs `f` in an invisible sizing pass `width` wide, at the start of the rest of the parent's region, and returns

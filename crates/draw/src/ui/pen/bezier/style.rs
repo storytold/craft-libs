@@ -19,7 +19,7 @@ pub struct BezierStyle {
     pub(crate) halo_width: f32,
     /// An anchor: a hollow square.
     pub(crate) anchor: HandleLook,
-    /// The end of a direction handle.
+    /// The end of a direction handle: its size and outline. Its fill follows the Path Options' handle style.
     pub(crate) control: HandleLook,
     /// The anchor or handle end under the pointer, which a click would take.
     pub(crate) close: HandleLook,
@@ -41,8 +41,7 @@ impl BezierStyle {
             crate::ui::PathHandles::Fine => tokens.size.handle.md,
             _ => tokens.size.handle.sm,
         };
-        let mut control = anchor.clone();
-        control.fill = cx.handle().fill;
+        let control = anchor.clone();
         let close = cx.handle();
         BezierStyle {
             metrics: Metrics::new(),

@@ -66,6 +66,20 @@ impl Umid {
         u[16..].copy_from_slice(&hash128(seed));
         Umid(u)
     }
+    /// Alternate lookup key for legacy basic UMIDs whose material label appears
+    /// first in AAF and last in some OP-Atom files. Keep the original for storage.
+    /// Require exactly one labeled half so ambiguous numbers only match exactly.
+    pub fn legacy_alternate(self) -> Option<Self> {
+        const LEGACY: [u8; 13] = [6, 10, 43, 52, 1, 1, 1, 1, 1, 1, 15, 0, 19];
+        const LABEL: [u8; 6] = [6, 14, 43, 52, 127, 127];
+        let mut bytes = self.0;
+        if !bytes.starts_with(&LEGACY) || bytes[16..].starts_with(&LABEL) == bytes[24..].starts_with(&LABEL) {
+            return None;
+        }
+        bytes[16..].rotate_left(8);
+        Some(Self(bytes))
+    }
+
     /// The material number (bytes 16..32).
     pub fn material_number(&self) -> [u8; 16] {
         self.0[16..].try_into().unwrap_or([0; 16])

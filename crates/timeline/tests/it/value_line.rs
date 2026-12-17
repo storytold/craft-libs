@@ -119,8 +119,12 @@ struct Seen {
 }
 
 fn panel() -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>) {
+    panel_at(TimeView::new(Tick::ZERO, POINTS_PER_SECOND))
+}
+
+fn panel_at(view: TimeView) -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>) {
     let mut model = Model {
-        view: TimeView::new(Tick::ZERO, POINTS_PER_SECOND),
+        view,
         selection: Vec::new(),
         keys: vec![ValueKey::new(seconds(3.0), LEVEL), ValueKey::new(seconds(5.0), LEVEL)],
         points: Vec::new(),
@@ -504,4 +508,67 @@ fn a_key_at_a_covered_clips_end_shows_over_the_next_clip() {
     });
     assert!(key.is_some() && face.is_some(), "premise: the key and the next clip are painted: {key:?} {face:?}");
     assert!(key > face, "the key is painted after the clip it reaches over: {key:?} {face:?}");
+}
+
+#[trial]
+fn modifier_click_on_a_clip_line_adds_one_key_without_selecting_the_clip() {
+    for modifier in [Modifiers::ALT, Modifiers::COMMAND] {
+        let (mut fixture, model, seen) = panel();
+        let place = Place::of(&fixture);
+        seen.borrow_mut().twice = true;
+        fixture.hold(modifier).click_at(place.at(4.0) + vec2(3.0, 0.0));
+        let edits = sets(&seen.borrow());
+        match edits.as_slice() {
+            [ValueLineEdit::AddKey { at, position, .. }] => {
+                assert!(*at > seconds(3.0) && *at < seconds(5.0));
+                assert_eq!(FrameRate::FPS_24.snap_nearest(*at), *at);
+                assert!((*position - LEVEL).abs() < 0.001);
+            }
+            other => panic!("{modifier:?} click adds one key: {other:?}"),
+        }
+        assert!(model.borrow().selection.is_empty());
+        assert_eq!(model.borrow().keys.len(), 3);
+    }
+}
+
+#[trial]
+fn modifier_drag_on_a_clip_line_still_moves_the_level() {
+    for modifier in [Modifiers::ALT, Modifiers::COMMAND] {
+        let (mut fixture, model, seen) = panel();
+        let place = Place::of(&fixture);
+        fixture.hold(modifier).drag_at(place.at(4.0), vec2(0.0, -10.0));
+        assert!(matches!(committed(&seen.borrow()), Some(ValueLineEdit::Level { position, .. }) if position > LEVEL));
+        assert_eq!(model.borrow().keys.len(), 2);
+    }
+}
+
+#[trial]
+fn a_click_beside_a_key_does_not_add_a_second_key_on_the_same_frame() {
+    let (mut fixture, _, seen) = panel_at(TimeView::new(seconds(2.9), 2400.0));
+    let key = fixture.by_label("Volume 00:00:03:00").expect("first key in view").rect.center();
+    // At 24 fps a frame spans 100 points. Miss the key handle but snap back to its frame.
+    fixture.hold(Modifiers::ALT).click_at(key + vec2(24.0, 0.0));
+    assert!(sets(&seen.borrow()).is_empty(), "occupied frame: {:?}", sets(&seen.borrow()));
+    fixture.hold(Modifiers::COMMAND).click_at(key + vec2(100.0, 0.0));
+    let edits = sets(&seen.borrow());
+    assert!(matches!(edits.as_slice(), [ValueLineEdit::AddKey { at, .. }] if *at == seconds(3.0) + FrameRate::FPS_24.tick_of(1)), "{edits:?}");
+}
+
+#[trial]
+fn a_pen_click_beside_a_track_key_does_not_add_a_second_key_on_the_same_frame() {
+    let (mut fixture, model, seen) = panel_at(TimeView::new(seconds(6.9), 2400.0));
+    // Past the clip, where the track's band takes the click.
+    model.borrow_mut().keys.push(ValueKey::new(seconds(7.0), LEVEL));
+    model.borrow_mut().redraw();
+    model.borrow_mut().on_track = true;
+    seen.borrow_mut().tool = TimelineTool::Pen;
+    fixture.settle();
+    let key = fixture.by_label("Track volume 00:00:07:00").expect("the track key in view").rect.center();
+    // At 24 fps a frame spans 100 points. Miss the key handle and the line but snap back to the key's frame.
+    fixture.click_at(key + vec2(24.0, -8.0));
+    assert!(sets(&seen.borrow()).is_empty(), "occupied frame: {:?}", sets(&seen.borrow()));
+    fixture.click_at(key + vec2(100.0, -8.0));
+    let edits = sets(&seen.borrow());
+    assert!(matches!(edits.as_slice(), [ValueLineEdit::AddKey { at, .. }] if *at == seconds(7.0) + FrameRate::FPS_24.tick_of(1)), "{edits:?}");
+    assert_eq!(model.borrow().keys.len(), 4);
 }
