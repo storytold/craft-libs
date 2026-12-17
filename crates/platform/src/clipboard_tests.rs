@@ -146,6 +146,53 @@ fn a_backend_without_acquisition_text_can_still_read_a_flavor() {
     assert!(read.text.is_none());
 }
 
+/// Reads `clipboard`'s text as the system clipboard's deferred read observes it ([`observed_text`]), counting the calls.
+fn observe_text(clipboard: &CountedClipboard, calls: &Arc<std::sync::atomic::AtomicUsize>) -> impl FnOnce() -> Option<Vec<u8>> + Send + 'static {
+    let (mut clipboard, calls) = (clipboard.clone(), Arc::clone(calls));
+    move || {
+        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let text = clipboard.read(&[TEXT], u64::MAX);
+        observed_text(text, || clipboard.has(&[TEXT]))
+    }
+}
+
+// A deferred read with text reads the text once the bitmap's bytes have arrived, so a copy made during the transfer
+// shows as other text. A read that finds no bitmap observes nothing, and a clipboard without one gives no read at all.
+#[test]
+fn a_deferred_read_observes_the_text_after_its_transfer() {
+    let calls = Arc::default();
+    let clipboard = counted(&[Flavor::rgba8(&image(1)), Flavor::text("copied with the bitmap")]);
+    let mut transfer = clipboard.clone();
+    let read: TryLaterRead = Box::new(move || {
+        let bitmap = transfer.read(&[BITMAP], u64::MAX);
+        transfer.write(&[Flavor::rgba8(&image(2)), Flavor::text("copied during the transfer")]).unwrap();
+        bitmap
+    });
+    let read = read_later_with_text(Some(read), observe_text(&clipboard, &calls)).unwrap();
+    let read = std::thread::spawn(read).join().unwrap().unwrap().unwrap();
+    assert_eq!(read.flavor.rgba8_image(), Some(image(1)));
+    assert_eq!(read.text.as_deref(), Some(b"copied during the transfer".as_slice()));
+
+    let read = read_later_with_text(Some(Box::new(|| Ok(None))), observe_text(&clipboard, &calls)).unwrap();
+    assert!(read().unwrap().is_none());
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "observed only after a bitmap arrived");
+
+    let mut no_bitmap = counted(&[Flavor::text("words")]);
+    assert!(read_later_with_text(read_later_counted(&mut no_bitmap, &[BITMAP]), observe_text(&no_bitmap, &calls)).is_none());
+}
+
+// The text a deferred read observed: what it read, empty text included; no text when it read none and none is
+// offered; unknown when the read failed, or read none while text is still offered (an X11 transfer that failed).
+#[test]
+fn the_observed_text_tells_no_text_from_a_failed_read() {
+    let text = |data: &str| Ok(Some(Flavor::text(data)));
+    assert_eq!(observed_text(text("words"), || true).as_deref(), Some(b"words".as_slice()));
+    assert_eq!(observed_text(text(""), || true), Some(Vec::new()));
+    assert_eq!(observed_text(Ok(None), || false), Some(Vec::new()));
+    assert_eq!(observed_text(Ok(None), || true), None);
+    assert_eq!(observed_text(Err(ClipboardError::TimedOut), || false), None);
+}
+
 fn read_later_counted(clipboard: &mut CountedClipboard, mimes: &[&str]) -> Option<TryLaterRead> {
     let fresh = clipboard.clone();
     read_later_deferring_bitmaps(clipboard, mimes, u64::MAX, |clipboard, mime| Ok(clipboard.has(&[mime])), move || fresh).unwrap()

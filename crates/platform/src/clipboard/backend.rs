@@ -33,7 +33,9 @@ pub type TryLaterRead = Box<dyn FnOnce() -> Result<Option<Flavor>, ClipboardErro
 pub struct FlavorWithText {
     /// The requested flavor.
     pub flavor: Flavor,
-    /// The observed text as UTF-8 bytes. `None` means the backend did not obtain text at acquisition.
+    /// The text the clipboard held once the flavor's bytes had arrived, as UTF-8 bytes; no bytes when it held no
+    /// text. `None` when the text couldn't be read (an error, a transfer that failed, text over the text limit) or
+    /// the backend doesn't observe text ([`ClipboardBackend::try_read_later_with_text`]).
     pub text: Option<Vec<u8>>,
 }
 
@@ -88,6 +90,36 @@ pub(crate) fn read_later_deferring_bitmaps<B: ClipboardBackend + 'static>(
     }
 }
 
+/// [`ClipboardBackend::try_read_later_with_text`] made from a deferred read: `None` when there is no `read`; else a
+/// closure that runs `read` and, only when it gives a flavor, then runs `observe`, so the text is read after the
+/// flavor's bytes arrived.
+#[cfg(any(test, all(feature = "clipboard-system", unix, not(target_os = "macos"), not(target_arch = "wasm32"))))]
+pub(crate) fn read_later_with_text(
+    read: Option<TryLaterRead>,
+    observe: impl FnOnce() -> Option<Vec<u8>> + Send + 'static,
+) -> Option<TryLaterReadWithText> {
+    let read = read?;
+    Some(Box::new(move || {
+        let Some(flavor) = read()? else { return Ok(None) };
+        Ok(Some(FlavorWithText { flavor, text: observe() }))
+    }))
+}
+
+/// [`FlavorWithText::text`] from a read of the clipboard's text: its bytes; no bytes when it read nothing and
+/// `holds_text` says the clipboard offers no text; `None` when it read nothing while text is still offered (a
+/// transfer that failed: arboard reads an X11 owner that never answers as no text) or the read failed.
+#[cfg(any(test, all(feature = "clipboard-system", unix, not(target_os = "macos"), not(target_arch = "wasm32"))))]
+pub(crate) fn observed_text(read: Result<Option<Flavor>, ClipboardError>, holds_text: impl FnOnce() -> bool) -> Option<Vec<u8>> {
+    match read {
+        Ok(Some(flavor)) => Some(flavor.data),
+        Ok(None) => (!holds_text()).then(Vec::new),
+        Err(error) => {
+            log::debug!("the clipboard's text after a deferred read couldn't be read: {error}");
+            None
+        }
+    }
+}
+
 /// What a write did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
@@ -134,7 +166,9 @@ pub trait ClipboardBackend: Send {
         Ok(self.read(mimes, limit)?.map(|flavor| Box::new(move || Ok(Some(flavor))) as TryLaterRead))
     }
     /// As [`try_read_later`](Self::try_read_later), optionally with the text the backend acquired alongside the
-    /// requested flavor, up to `text_limit` bytes. The default returns the flavor without a text observation.
+    /// requested flavor, up to `text_limit` bytes ([`FlavorWithText::text`]). `SystemClipboard` on Linux and the BSDs,
+    /// which have no clipboard change counter, reads the text in the closure once the flavor's bytes have arrived. The
+    /// default, used by every other backend here, returns the flavor without a text observation.
     fn try_read_later_with_text(&mut self, mimes: &[&str], limit: u64, _text_limit: u64) -> Result<Option<TryLaterReadWithText>, ClipboardError> {
         Ok(self
             .try_read_later(mimes, limit)?
@@ -363,6 +397,21 @@ impl SystemClipboard {
             Some(display) => self.wayland_display(display),
             None => self,
         }
+    }
+
+    /// The clipboard a deferred read opens on the thread that runs it: no time limit on arboard reads (the thread is
+    /// not the UI's), longer waits for an X11 owner that sends in pieces, and the UI clipboard's Wayland client.
+    fn deferred(wayland_client: Option<offer::WaylandClient>) -> Self {
+        let mut clipboard = SystemClipboard::new();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            clipboard.bounded = None;
+        }
+        clipboard.offer.set_deferred(true);
+        if let Some(client) = wayland_client {
+            clipboard.offer.attach_wayland_client(client);
+        }
+        clipboard
     }
 
     /// True when the last attempt to open the clipboard found no backend at all.
@@ -665,19 +714,24 @@ impl ClipboardBackend for SystemClipboard {
                 }
                 Ok(offer::holds(&mut clipboard.offer, mime, &mut offered))
             },
-            move || {
-                let mut clipboard = SystemClipboard::new();
-                #[cfg(all(unix, not(target_os = "macos")))]
-                {
-                    clipboard.bounded = None;
-                }
-                clipboard.offer.set_deferred(true);
-                if let Some(client) = wayland_client {
-                    clipboard.offer.attach_wayland_client(client);
-                }
-                clipboard
-            },
+            move || SystemClipboard::deferred(wayland_client),
         )
+    }
+
+    // The text is read on a clipboard of its own once the flavor's bytes have arrived, so the caller can tell whether
+    // the clipboard still holds the copy the flavor came from. The read has its own time limit, shorter than arboard's
+    // X11 wait, so an owner that doesn't answer is an error rather than no text, and an earlier UI read still waiting
+    // on that owner doesn't fail it at once.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn try_read_later_with_text(&mut self, mimes: &[&str], limit: u64, text_limit: u64) -> Result<Option<TryLaterReadWithText>, ClipboardError> {
+        let wayland_client = self.offer.wayland_client();
+        let read = self.try_read_later(mimes, limit)?;
+        Ok(read_later_with_text(read, move || {
+            let mut clipboard = SystemClipboard::deferred(wayland_client);
+            clipboard.bounded = Some(super::bounded::Bounded::default());
+            let text = clipboard.read(&[TEXT], text_limit);
+            observed_text(text, || offer::holds(&mut clipboard.offer, TEXT, &mut None))
+        }))
     }
 
     // The same deferred read for callers of the Option closure; its error is logged, and try_read_later returns it.
