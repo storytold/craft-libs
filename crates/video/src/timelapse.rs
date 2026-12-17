@@ -108,22 +108,18 @@ impl Deflicker {
         // a window containing one still yields a non-finite smoothed value (unity gain),
         // and the sum recovers once the sample leaves the window.
         let (mut sum, mut nan_count, mut pos_inf_count, mut neg_inf_count) = (0.0f64, 0u64, 0u64, 0u64);
-        let add = |v: f64, sum: &mut f64, nan_count: &mut u64, pos_inf_count: &mut u64, neg_inf_count: &mut u64| {
-            if v.is_nan() {
-                *nan_count += 1;
-            } else if v == f64::INFINITY {
-                *pos_inf_count += 1;
-            } else if v == f64::NEG_INFINITY {
-                *neg_inf_count += 1;
-            } else {
-                *sum += v;
-            }
-        };
+        // Large finite samples can still overflow the sum (`f64::MAX + f64::MAX` is
+        // `+inf`), and subtracting them back out of an infinite sum never recovers the
+        // original value. Remember where the window that poisoned the sum ended: until
+        // the window has scrolled past it, rebuild the sum from the current window each
+        // frame instead of trusting the poisoned accumulator.
+        let mut poisoned_until = 0usize;
         let (mut cur_lo, mut cur_hi) = (0usize, 0usize);
         let mut out = Vec::with_capacity(n);
         for i in 0..n {
             let lo = i.saturating_sub(left);
             let hi = i.saturating_add(forward).min(n);
+            let was_finite = sum.is_finite();
             for &v in &mean_lumas[cur_lo..lo] {
                 if v.is_nan() {
                     nan_count -= 1;
@@ -136,10 +132,29 @@ impl Deflicker {
                 }
             }
             for &v in &mean_lumas[cur_hi..hi] {
-                add(v, &mut sum, &mut nan_count, &mut pos_inf_count, &mut neg_inf_count);
+                if v.is_nan() {
+                    nan_count += 1;
+                } else if v == f64::INFINITY {
+                    pos_inf_count += 1;
+                } else if v == f64::NEG_INFINITY {
+                    neg_inf_count += 1;
+                } else {
+                    sum += v;
+                }
             }
             cur_lo = lo;
             cur_hi = hi;
+            if was_finite && !sum.is_finite() {
+                poisoned_until = poisoned_until.max(hi);
+            }
+            if poisoned_until > 0 && lo <= poisoned_until {
+                sum = mean_lumas[lo..hi].iter().sum();
+                if !sum.is_finite() {
+                    poisoned_until = poisoned_until.max(hi);
+                } else if lo >= poisoned_until {
+                    poisoned_until = 0;
+                }
+            }
             let smoothed = if nan_count > 0 || (pos_inf_count > 0 && neg_inf_count > 0) {
                 f64::NAN
             } else if pos_inf_count > 0 {
@@ -347,6 +362,9 @@ fn clamp_crop(center: (f64, f64), w: u32, h: u32, crop_w: u32, crop_h: u32) -> C
 /// moved (total weight zero), so the tracker holds position.
 fn motion_centroid(a: &LumaFrame<'_>, b: &LumaFrame<'_>, cols: u32, rows: u32) -> Option<(f64, f64)> {
     let (w, h) = (a.width.max(1), a.height.max(1));
+    // A grid finer than the frame would make several blocks cover the same pixels, so
+    // those pixels would count once per repeated block; clamp to one block per pixel.
+    let (cols, rows) = (cols.clamp(1, w), rows.clamp(1, h));
     let (mut sx, mut sy, mut total) = (0.0f64, 0.0f64, 0.0f64);
     for by in 0..rows {
         for bx in 0..cols {
@@ -540,6 +558,59 @@ mod tests {
         assert_eq!(gains[5], 1.0, "windows still containing the NaN keep unity gain");
         // Frame 8's window (6..10) no longer contains it: mean of 70,80,90,100 over 90.
         assert!((gains[8] - 85.0 / 90.0).abs() < 1e-9, "gain recovers after the NaN leaves: {}", gains[8]);
+    }
+
+    #[test]
+    fn sliding_sum_recovers_after_overflowing_finite_samples_leave() {
+        // f64::MAX + f64::MAX overflows the running sum to +inf although both samples are
+        // finite (unlike the NaN test above, which never enters the sum at all), and
+        // subtracting them from inf never returns to a normal value.
+        let means = [f64::MAX, f64::MAX, 100.0, 200.0, 400.0, 50.0];
+        let d = Deflicker { window_frames: 3, max_gain: 100.0 };
+        let gains = d.gains(&means);
+        // From-scratch window mean, independent of the incremental accumulator.
+        let expected = |i: usize| -> f64 {
+            let lo = i.saturating_sub(1);
+            let hi = (i + 2).min(means.len());
+            let smoothed = means[lo..hi].iter().sum::<f64>() / (hi - lo) as f64;
+            (smoothed / means[i]).clamp(0.01, 100.0)
+        };
+        // The overflowing window itself keeps unity gain (non-finite smoothed mean).
+        assert_eq!(gains[1], 1.0);
+        // Once the huge pair has left, the gain must equal an uncontaminated window's:
+        // frame 4's window is 200,400,50 over a mean of 400.
+        for i in [3, 4] {
+            assert!((gains[i] - expected(i)).abs() < 1e-9, "frame {i}: {} != {}", gains[i], expected(i));
+        }
+        assert!(gains[4] < 1.0, "the recovered sum is used, not unity: {}", gains[4]);
+    }
+
+    #[test]
+    fn tiny_frame_clamps_the_motion_grid_to_one_block_per_pixel() {
+        // 3x2 frame with the default 8x8 grid: without clamping, columns/rows 3..8 repeat
+        // the same pixels in several blocks and weight them unevenly.
+        let a = [0u8; 6];
+        let b = [10u8, 0, 0, 0, 0, 255];
+        let fa = LumaFrame::new(3, 2, &a);
+        let fb = LumaFrame::new(3, 2, &b);
+        let default_grid = motion_centroid(&fa, &fb, 8, 8).unwrap();
+        let clamped_grid = motion_centroid(&fa, &fb, 3, 2).unwrap();
+        assert!(
+            (default_grid.0 - clamped_grid.0).abs() < 1e-12 && (default_grid.1 - clamped_grid.1).abs() < 1e-12,
+            "default grid {default_grid:?} != clamped grid {clamped_grid:?}"
+        );
+        // Brute force: the diff-weighted centroid over every pixel, centres at +0.5.
+        let (mut sx, mut sy, mut total) = (0.0f64, 0.0f64, 0.0f64);
+        for y in 0..2usize {
+            for x in 0..3usize {
+                let d = f64::from(a[y * 3 + x].abs_diff(b[y * 3 + x]));
+                sx += d * (x as f64 + 0.5);
+                sy += d * (y as f64 + 0.5);
+                total += d;
+            }
+        }
+        let (bx, by) = (sx / total, sy / total);
+        assert!((clamped_grid.0 - bx).abs() < 1e-12 && (clamped_grid.1 - by).abs() < 1e-12, "clamped {clamped_grid:?} != brute force ({bx}, {by})");
     }
 
     #[test]
