@@ -69,6 +69,7 @@ fn fnv1a(mut hash: u64, bytes: &[u8]) -> u64 {
 /// This catches a replaced or rewritten file at the same path; it is not a cryptographic
 /// digest, so a deliberate collision is possible.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SourceBinding {
     /// Size of the video file in bytes.
     pub size: u64,
@@ -77,6 +78,11 @@ pub struct SourceBinding {
 }
 
 impl SourceBinding {
+    /// A binding with the given file size and fingerprint.
+    pub const fn new(size: u64, fingerprint: u64) -> Self {
+        Self { size, fingerprint }
+    }
+
     /// Bind to the video file at `path`, reading at most its first and last MiB.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn for_file(path: &Path) -> Result<Self> {
@@ -108,6 +114,7 @@ impl SourceBinding {
 
 /// The settings one export was made with.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub struct ExportPresetMetadata {
     /// Schema version ([`EXPORT_PRESET_VERSION`]).
     pub version: u32,
@@ -140,6 +147,7 @@ pub struct ExportPresetMetadata {
 
 /// Preset metadata errors.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
     /// Reading or writing the sidecar failed.
     Io(std::io::Error),
@@ -356,6 +364,16 @@ impl ExportPresetMetadata {
     /// name at the filesystem's component limit still publishes.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn write_sidecar(&self, video_path: &Path) -> Result<PathBuf> {
+        self.publish_sidecar(video_path, None)
+    }
+
+    /// Shared publication path for [`write_sidecar`](Self::write_sidecar): stages `self` beside
+    /// the sidecar and renames it into place. When `expected` is given, the video at
+    /// `video_path` is re-checked against it immediately before the rename: a save that sampled
+    /// the video and then paused must not displace a successor's already-committed sidecar after
+    /// the video was replaced.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn publish_sidecar(&self, video_path: &Path, expected: Option<&SourceBinding>) -> Result<PathBuf> {
         use std::io::Write;
         use std::sync::atomic::{AtomicUsize, Ordering};
         static STAGING_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -380,6 +398,12 @@ impl ExportPresetMetadata {
             let _ = std::fs::remove_file(&tmp);
             return Err(e.into());
         }
+        if let Some(expected) = expected
+            && let Err(e) = expected.verify(video_path)
+        {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
         match std::fs::rename(&tmp, &path) {
             Ok(()) => Ok(path),
             Err(e) => {
@@ -393,10 +417,12 @@ impl ExportPresetMetadata {
     /// ([`write_sidecar`](Self::write_sidecar)). Only the video's first and last MiB are read,
     /// so call this once the file is complete: a later rewrite makes
     /// [`read_for_video`](Self::read_for_video) reject the sidecar with [`Error::Mismatch`].
+    /// The identity is checked again just before publication, so a save that resumes after the
+    /// video and sidecar were replaced fails instead of overwriting the successor's preset.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn write_sidecar_for(&self, video_path: &Path) -> Result<PathBuf> {
         let source = SourceBinding::for_file(video_path)?;
-        self.clone().with_source(source).write_sidecar(video_path)
+        self.clone().with_source(source).publish_sidecar(video_path, Some(&source))
     }
 
     /// Read the sidecar preset belonging to `video_path`. At most
@@ -1127,6 +1153,26 @@ mod tests {
         legacy.write_sidecar(&video).unwrap();
         assert!(ExportPresetMetadata::read_sidecar(&video).unwrap().source.is_none());
         assert_eq!(ExportPresetMetadata::read_for_video(&video).unwrap(), legacy);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_bound_save_does_not_displace_a_successors_sidecar() {
+        let dir = craft_media_testkit::private_dir("preset-bound-publication");
+        let video = dir.join("clip.mp4");
+        std::fs::write(&video, b"first export").unwrap();
+        let stale_binding = SourceBinding::for_file(&video).unwrap();
+        let stale = full().with_name("stale");
+        // A successor replaces the video and publishes a sidecar matching it.
+        std::fs::write(&video, b"second export").unwrap();
+        let successor = full().with_name("successor");
+        successor.write_sidecar_for(&video).unwrap();
+        // The first save resumes with the binding it sampled before the replacement; publishing
+        // it would leave a sidecar recovery refuses in place of the successor's valid one.
+        let err = stale.publish_sidecar(&video, Some(&stale_binding)).unwrap_err();
+        assert!(matches!(err, Error::Mismatch), "{err:?}");
+        assert_eq!(ExportPresetMetadata::read_sidecar(&video).unwrap().name.as_deref(), Some("successor"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
