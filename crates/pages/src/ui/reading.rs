@@ -20,6 +20,7 @@ use craft_ui::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
 use craft_ui::style::{ComponentStyle, DataColor, FocusLook, StyleCx, UiTokens};
 use egui::{CornerRadius, Pos2, Rect, Response, Ui, Vec2, pos2, vec2};
 
+use super::texel::texel_aligned;
 use super::view::PageSource;
 use crate::layout::SCREEN_POINTS_PER_POINT;
 
@@ -428,12 +429,13 @@ impl Component for ReadingView<'_> {
                 continue;
             }
             let priority = if shown { Priority::VISIBLE } else { Priority::NEAR };
-            let request = ThumbRequest::for_cell(size.x.max(size.y), ppp);
+            let request = ThumbRequest::exact(size.x.max(size.y), ppp);
             let picture = thumbs.state(&ctx, self.source, &page, &request, priority);
             if shown {
+                let (target, fit) = texel_aligned(at, &picture, ppp, false);
                 // The paper shows under a page that has no picture yet; under a picture the thumbnail paints it.
-                ui.draw().clipped(viewport, |draw| draw.data_fill(&PaintShape::Rect(at, CornerRadius::ZERO), self.paper));
-                thumbs.paint(&painter, at, &picture, &ThumbPaint::default().paper(self.paper));
+                ui.draw().clipped(viewport, |draw| draw.data_fill(&PaintShape::Rect(target, CornerRadius::ZERO), self.paper));
+                thumbs.paint(&painter, target, &picture, &ThumbPaint::default().paper(self.paper).fit(fit));
             }
         }
     }

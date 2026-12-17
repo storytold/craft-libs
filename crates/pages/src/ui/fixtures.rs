@@ -34,24 +34,31 @@ pub const INK: DataColor = DataColor::new(Color32::from_rgb(0x1c, 0x1c, 0x20));
 /// A document of `count` US Letter pages whose pictures the fake thumbnail source makes.
 pub struct DemoPages {
     count: usize,
+    size: Size,
     fake: FakeThumbSource<usize>,
 }
 
 impl DemoPages {
     /// A document of `count` pages.
     pub fn new(count: usize) -> Self {
-        DemoPages { count, fake: FakeThumbSource::new().aspect(612, 792) }
+        Self::sized(count, LETTER_WIDTH, LETTER_HEIGHT)
+    }
+
+    /// A document of `count` pages `width` by `height` points, for a view of another paper shape.
+    pub fn sized(count: usize, width: f64, height: f64) -> Self {
+        let aspect = |points: f64| u32::try_from(points.round().max(1.0) as u64).unwrap_or(u32::MAX);
+        DemoPages { count, size: Size::new(width, height), fake: FakeThumbSource::new().aspect(aspect(width), aspect(height)) }
     }
 
     /// A document of `count` pages whose pictures render as jobs on the loader's queue, so a page shows its loading
     /// state until its job lands.
     pub fn rendering(count: usize) -> Self {
-        DemoPages { count, fake: FakeThumbSource::new().aspect(612, 792).later(true) }
+        DemoPages { fake: FakeThumbSource::new().aspect(612, 792).later(true), ..Self::sized(count, LETTER_WIDTH, LETTER_HEIGHT) }
     }
 
     /// A document of `count` pages whose every picture fails to render.
     pub fn failing(count: usize) -> Self {
-        DemoPages { count, fake: FakeThumbSource::new().aspect(612, 792).failing(0..count) }
+        DemoPages { fake: FakeThumbSource::new().aspect(612, 792).failing(0..count), ..Self::sized(count, LETTER_WIDTH, LETTER_HEIGHT) }
     }
 }
 
@@ -71,7 +78,7 @@ impl PageSource for DemoPages {
     }
 
     fn page_size(&self, _: usize) -> Size {
-        Size::new(LETTER_WIDTH, LETTER_HEIGHT)
+        self.size
     }
 }
 
