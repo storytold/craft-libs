@@ -29,9 +29,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use kurbo::{Affine, Point, Rect, Size};
-use serde::{Deserialize, Serialize};
+use serde::de::MapAccess;
+use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::wire::{is_default, is_false, is_one, is_zero, one, opt_point, point};
+use crate::wire::{Tagged, is_default, is_false, is_one, is_zero, one, opt_point, point, rest, skip, tagged};
 
 macro_rules! id_type {
     ($(#[$doc:meta])* $name:ident) => {
@@ -576,7 +577,7 @@ impl Default for Colour {
 }
 
 /// How a fill or stroke is painted.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Paint {
@@ -589,8 +590,32 @@ pub enum Paint {
     Gradient(Gradient),
     /// A paint a later minor version added. Decoding replaces the node by its fallback, or else reads
     /// it as [`Paint::None`].
-    #[serde(other)]
     Unknown,
+}
+
+impl Tagged for Paint {
+    const EXPECTING: &'static str = "a paint object";
+
+    fn read<'de, A: MapAccess<'de>>(name: &str, fields: A) -> Result<Self, A::Error> {
+        Ok(match name {
+            "solid" => Self::Solid(rest(fields)?),
+            "gradient" => Self::Gradient(rest(fields)?),
+            "none" => {
+                skip(fields)?;
+                Self::None
+            }
+            _ => {
+                skip(fields)?;
+                Self::Unknown
+            }
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for Paint {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        tagged(d)
+    }
 }
 
 /// A solid colour paint. The default is opaque sRGB black.

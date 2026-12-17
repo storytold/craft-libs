@@ -29,10 +29,13 @@ pub struct Limits {
     pub runs: usize,
     /// Most table cells, over every table, covered cells included.
     pub cells: usize,
-    /// Most bytes of memory the payload's lists and maps take as they are read: each element of a
-    /// list and each entry of a map counts its size in memory, the first of each four times (the
-    /// room a list takes for it). It bounds every list, whatever it holds, and is checked while the
-    /// JSON is read, so a payload over it is refused before the list that goes over is built.
+    /// Most bytes of memory the payload's lists and maps take as they are read. A list counts the
+    /// room it has, as it grows from empty: four elements at its first, then twice as many each time
+    /// it fills. A map counts a B-tree node (eleven entries and the node's links) for its first
+    /// entry and every fifth after it, at least what it takes. A part of the JSON read into a buffer
+    /// and then converted counts until it is converted. It bounds every list, whatever it holds, and
+    /// is checked while the JSON is read, so a payload over it is refused before the list that goes
+    /// over is built.
     pub decoded_bytes: usize,
     /// The bundle's limits on JSON size, asset size and total expansion.
     pub bundle: ReadLimits,
@@ -43,9 +46,9 @@ impl Limits {
     /// 1 GiB expanded for one compressed asset (a stored asset is bounded by the archive's size
     /// instead), and the archive's size plus 1 GiB read from all its members together. At about 60
     /// bytes per anchor the JSON limit holds some 2,000,000 anchors, so for the largest payloads it
-    /// is reached before the anchor limit. The 1 GiB of decoded lists and maps holds each count
-    /// limit reached on its own, except that more than about 400,000 stories of one short paragraph
-    /// each (as in table cells or text frames) go over it first.
+    /// is reached before the anchor limit. The 1 GiB of decoded lists and maps holds about 450,000
+    /// paths with one subpath, fill and stroke each (about 2.3 KB apiece, so about as many as the
+    /// JSON limit holds), or as many table cells with a story of one short paragraph (about 2.4 KB).
     pub const DEFAULT: Self = Self {
         nodes: 1_000_000,
         depth: 64,

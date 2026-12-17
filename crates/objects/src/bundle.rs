@@ -17,8 +17,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use craft_document_bundle::Spec;
 use kurbo::{Affine, Rect, Size};
-use serde::de::value::{MapAccessDeserializer, MapDeserializer};
-use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
+use serde::de::{self, Deserializer, IgnoredAny, MapAccess};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -30,7 +29,7 @@ use crate::model::{
     Frame, Generator, Group, Image, Insets, KNOWN_REQUIREMENTS, Leading, Node, NodeId, NodeKind, Paint, ParaAttrs, ParaStyle, ParaStyleId, Paragraph,
     Path, Payload, Profile, Report, Source, Story, StoryId, Stroke, SubPath, Swatch, SwatchId, Table, Text, VERSION, Version,
 };
-use crate::wire::{is_default, is_false, is_one, is_true, one, yes};
+use crate::wire::{Tagged, is_default, is_false, is_one, is_true, one, rest, skip, tagged, yes};
 
 const SPEC: Spec<'static> = Spec {
     mimetype_entry: "mimetype",
@@ -133,8 +132,8 @@ pub struct Decoded {
 ///
 /// The lists and maps of `objects.json` count against [`Limits::decoded_bytes`] as they are read, so
 /// a payload over it is refused before the list that goes over is built; the other limits are
-/// checked once the document is read. Peak memory stays within a few times the JSON's size and
-/// [`Limits::decoded_bytes`] together.
+/// checked once the document is read. Peak memory stays within about twice the JSON's size and
+/// twice [`Limits::decoded_bytes`] together.
 pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Decoded, Error> {
     if !craft_document_bundle::starts_with_mimetype(bytes, SPEC) {
         return Err(Error::NotObjects);
@@ -421,13 +420,12 @@ enum KindIn {
     Unknown(String),
 }
 
-impl KindIn {
-    /// The kind named `name`, read from the rest of its object. A name this crate does not know is
-    /// kept for the report; `unknown` names its kind in its `kind` field.
+/// A name this crate does not know is kept for the report; `unknown` names its kind in its `kind`
+/// field.
+impl Tagged for KindIn {
+    const EXPECTING: &'static str = "a node kind object";
+
     fn read<'de, A: MapAccess<'de>>(name: &str, mut map: A) -> Result<Self, A::Error> {
-        fn rest<'de, T: Deserialize<'de>, A: MapAccess<'de>>(map: A) -> Result<T, A::Error> {
-            T::deserialize(MapAccessDeserializer::new(map))
-        }
         Ok(match name {
             "group" => Self::Group(rest(map)?),
             "path" => Self::Path(rest(map)?),
@@ -446,46 +444,16 @@ impl KindIn {
                 Self::Unknown(kind.as_ref().and_then(Value::as_str).unwrap_or("unknown").to_owned())
             }
             _ => {
-                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                skip(map)?;
                 Self::Unknown(name.to_owned())
             }
         })
     }
 }
 
-/// A kind is read as it streams when `type` is its first key, as this crate writes it. Otherwise
-/// that one kind object is buffered to find its `type`.
 impl<'de> Deserialize<'de> for KindIn {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Kind;
-        impl<'de> Visitor<'de> for Kind {
-            type Value = KindIn;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a node kind object")
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<KindIn, A::Error> {
-                const ENTRY: usize = size_of::<(String, Value)>();
-                let mut object = serde_json::Map::new();
-                if let Some(first) = map.next_key::<String>()? {
-                    let value: Value = map.next_value()?;
-                    if let ("type", Some(name)) = (first.as_str(), value.as_str()) {
-                        return KindIn::read(name, map);
-                    }
-                    budget::element(object.len(), ENTRY)?;
-                    object.insert(first, value);
-                }
-                while let Some((key, value)) = map.next_entry::<String, Value>()? {
-                    budget::element(object.len(), ENTRY)?;
-                    object.insert(key, value);
-                }
-                let name =
-                    object.get("type").and_then(Value::as_str).map(str::to_owned).ok_or_else(|| de::Error::custom("the node kind has no type"))?;
-                KindIn::read(&name, budget::fields(MapDeserializer::new(object.into_iter()))).map_err(de::Error::custom)
-            }
-        }
-        // Read as a struct, so its fields don't count as a map's entries; the entries it buffers
-        // count as they are kept.
-        deserializer.deserialize_struct("kind", &["type"], Kind)
+        tagged(deserializer)
     }
 }
 
@@ -499,15 +467,19 @@ enum FallbackIn {
 
 impl<'de> Deserialize<'de> for FallbackIn {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = Value::deserialize(deserializer)?;
-        Ok(if value.get("nodes").is_some() {
-            Self::Nodes(NodesFallbackIn::deserialize(Counted(value)).map_err(de::Error::custom)?.nodes)
-        } else if value.get("asset").is_some() {
-            let image = ImageFallbackIn::deserialize(Counted(value)).map_err(de::Error::custom)?;
-            Self::Image { asset: image.asset, transform: image.transform.unwrap_or(Affine::IDENTITY) }
-        } else {
-            Self::Unknown
-        })
+        budget::buffered(
+            || Value::deserialize(deserializer),
+            |value| {
+                Ok(if value.get("nodes").is_some() {
+                    Self::Nodes(NodesFallbackIn::deserialize(Counted(value)).map_err(de::Error::custom)?.nodes)
+                } else if value.get("asset").is_some() {
+                    let image = ImageFallbackIn::deserialize(Counted(value)).map_err(de::Error::custom)?;
+                    Self::Image { asset: image.asset, transform: image.transform.unwrap_or(Affine::IDENTITY) }
+                } else {
+                    Self::Unknown
+                })
+            },
+        )
     }
 }
 

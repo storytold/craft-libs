@@ -757,6 +757,26 @@ fn a_long_list_is_refused_while_it_is_read() {
 }
 
 #[test]
+fn filled_and_stroked_paths_count_about_the_memory_they_take() {
+    // 4096 paths, each with one subpath, one fill and one stroke: every list but the node list
+    // holds one element in room for four.
+    let n = 4096;
+    let grey = json!({"type": "solid", "colour": {"space": "gray", "components": [0.5]}});
+    let nodes: Vec<Value> = (1..=n)
+        .map(|id| json!({"id": id, "kind": {"type": "path", "subpaths": square(), "fills": [grey], "strokes": [{"paint": grey, "width": 1}]}}))
+        .collect();
+    let doc = document(json!((1..=n).collect::<Vec<_>>()), Value::Array(nodes));
+    let bytes = bundle_bytes(&serde_json::to_vec(&doc).unwrap(), 1, &[("0", fixtures::PNG_1X1)]);
+    let per_node = size_of::<Node>()
+        + size_of::<NodeId>()
+        + 4 * (size_of::<SubPath>() + size_of::<Anchor>() + size_of::<Paint>() + size_of::<Stroke>() + 2 * size_of::<f64>());
+    let memory = n as usize * per_node;
+    assert!(decode(&bytes, &limits(|l| l.decoded_bytes = memory * 5 / 4)).is_ok());
+    let max = memory * 3 / 4;
+    assert_eq!(decode(&bytes, &limits(|l| l.decoded_bytes = max)), Err(Error::Limit { limit: Limit::DecodedBytes, max }));
+}
+
+#[test]
 fn a_table_round_trips_with_its_spans_and_borders() {
     let Decoded { payload, report: dropped } = decode_json(&table_document()).unwrap();
     assert!(dropped.is_empty());

@@ -15,11 +15,13 @@ use std::num::NonZeroU32;
 use std::ops::Range;
 
 use kurbo::Point;
+use serde::de::MapAccess;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use super::{CharStyleId, Colour, ColourSpace, FontId, NodeId, Paint, ParaStyleId, Solid, StoryId, SubPath};
-use crate::wire::{is_default, is_false, is_one, is_zero, one, point};
+use crate::budget;
+use crate::wire::{Tagged, is_default, is_false, is_one, is_zero, one, point, rest, skip, tagged};
 
 /// A run of text and the frames that show it, or the text of a table cell.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -267,7 +269,7 @@ fn is_one_column(v: &NonZeroU32) -> bool {
 
 /// The shape text is set in. Columns, gutter, insets, vertical alignment and first baseline apply
 /// to area frames only.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Frame {
@@ -296,8 +298,55 @@ pub enum Frame {
     },
     /// A frame a later minor version added. Decoding replaces the node by its fallback, or else
     /// reads it as point text with its origin at (0, 0).
-    #[serde(other)]
     Unknown,
+}
+
+impl Tagged for Frame {
+    const EXPECTING: &'static str = "a text frame object";
+
+    fn read<'de, A: MapAccess<'de>>(name: &str, fields: A) -> Result<Self, A::Error> {
+        #[derive(Deserialize)]
+        struct PointIn {
+            #[serde(with = "point")]
+            origin: Point,
+        }
+        #[derive(Deserialize)]
+        struct AreaIn {
+            path: Vec<SubPath>,
+        }
+        #[derive(Deserialize)]
+        struct OnPathIn {
+            path: SubPath,
+            start: f64,
+            end: f64,
+            #[serde(default)]
+            flip: bool,
+        }
+        Ok(match name {
+            "point" => {
+                let PointIn { origin } = rest(fields)?;
+                Self::Point { origin }
+            }
+            "area" => {
+                let AreaIn { path } = rest(fields)?;
+                Self::Area { path }
+            }
+            "on_path" => {
+                let OnPathIn { path, start, end, flip } = rest(fields)?;
+                Self::OnPath { path, start, end, flip }
+            }
+            _ => {
+                skip(fields)?;
+                Self::Unknown
+            }
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for Frame {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        tagged(d)
+    }
 }
 
 /// The space between an area frame's or table cell's edges and its text, in points. Each side
@@ -339,7 +388,7 @@ pub enum VerticalAlign {
 }
 
 /// Where an area frame's first baseline sits below the top inset.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum FirstBaseline {
@@ -359,8 +408,34 @@ pub enum FirstBaseline {
     },
     /// A rule a later minor version added. Decoding replaces the node by its fallback, or else reads
     /// it as [`FirstBaseline::Ascent`].
-    #[serde(other)]
     Unknown,
+}
+
+impl Tagged for FirstBaseline {
+    const EXPECTING: &'static str = "a first baseline object";
+
+    fn read<'de, A: MapAccess<'de>>(name: &str, fields: A) -> Result<Self, A::Error> {
+        #[derive(Deserialize)]
+        struct FixedIn {
+            offset: f64,
+        }
+        let rule = match name {
+            "ascent" => Self::Ascent,
+            "cap_height" => Self::CapHeight,
+            "x_height" => Self::XHeight,
+            "leading" => Self::Leading,
+            "fixed" => return Ok(Self::Fixed { offset: rest::<FixedIn, _>(fields)?.offset }),
+            _ => Self::Unknown,
+        };
+        skip(fields)?;
+        Ok(rule)
+    }
+}
+
+impl<'de> Deserialize<'de> for FirstBaseline {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        tagged(d)
+    }
 }
 
 /// Character attributes, every one resolved. Every field but `font` and `size` has a default, named
@@ -486,11 +561,16 @@ impl Serialize for Leading {
 
 impl<'de> Deserialize<'de> for Leading {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(match Value::deserialize(d)? {
-            Value::Number(n) => n.as_f64().map_or(Self::Unknown, Self::Points),
-            Value::String(name) if name == "auto" => Self::Auto,
-            _ => Self::Unknown,
-        })
+        budget::buffered(
+            || Value::deserialize(d),
+            |value| {
+                Ok(match value {
+                    Value::Number(n) => n.as_f64().map_or(Self::Unknown, Self::Points),
+                    Value::String(name) if name == "auto" => Self::Auto,
+                    _ => Self::Unknown,
+                })
+            },
+        )
     }
 }
 

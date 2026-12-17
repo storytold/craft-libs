@@ -35,9 +35,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   frames do not match their text and nodes, and tables whose cells do not fill their grid once each or whose cells'
   stories have frames or are shared. `decode`
   reads `objects.json` straight into typed structs, never as a JSON tree of the whole document, and counts the memory
-  of every list and map against `Limits::decoded_bytes` (1 GiB) as it reads them, so a payload over it is refused
-  before that list is built and its peak memory stays within a few times the JSON's size and that limit;
-  craft-document-bundle's `read_raw_with_limits` returns the document entry's bytes for this.
+  every list and map takes (its capacity as it grows) against `Limits::decoded_bytes` (1 GiB) as it reads them, so a
+  payload over it is refused before that list is built and its peak memory stays within about twice the JSON's size
+  and twice that limit; a buffer read to find an object's `type` counts until it is converted. craft-document-bundle's
+  `read_raw_with_limits` returns the document entry's bytes for this.
 - A later minor version decodes: unknown fields are skipped, and `decode` applies the fallback rule, so apps never see an
   unknown value. A node with a requirement the crate doesn't know (`requires` on the node), an unknown value in its own
   fields or its story, or an image that is neither PNG nor JPEG is replaced by its fallback (a group of its nodes, or an

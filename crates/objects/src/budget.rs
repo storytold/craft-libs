@@ -3,12 +3,19 @@
 //! refused before the list that goes over is built.
 //!
 //! [`Budget::read`] runs the JSON deserializer through [`Counted`], which passes every call on and
-//! counts each element of a sequence and each entry of a map that a type reads as a sequence or map
-//! (not as a struct or tuple, whose fields are already part of their owner) at its size in memory.
-//! The first element or entry counts four times, the room a `Vec` takes for it. Strings take no
-//! more than their JSON, so they are not counted. The bytes left are kept in a thread-local, so
-//! the `Deserialize` impls that buffer part of the document and read it again count what they build
-//! too.
+//! counts the sequences and maps that a type reads as such (not as a struct or tuple, whose fields
+//! are already part of their owner):
+//!
+//! - A sequence counts the capacity a `Vec` reaches as it grows from empty: room for four elements
+//!   at the first, then as many again as it holds at the fifth, ninth, seventeenth and so on.
+//! - A map counts B-tree nodes: room for eleven entries and a node's links at the first entry and at
+//!   every fifth after it. Each node of a `BTreeMap` but its root holds at least five entries, so
+//!   this is at least what one takes.
+//!
+//! Strings take no more than their JSON, so they are not counted. A value read into a buffer and
+//! then converted ([`buffered`]) counts while both exist, and only what the converted value keeps
+//! stays counted. The bytes left are kept in a thread-local, so the `Deserialize` impls that buffer
+//! count too.
 
 use std::cell::Cell;
 use std::fmt;
@@ -78,10 +85,24 @@ impl Drop for Scope {
     }
 }
 
-/// Count the `index`th element of a list, or entry of a map, `size` bytes in memory, against the
-/// read running on this thread, if any.
-pub(crate) fn element<E: de::Error>(index: usize, size: usize) -> Result<(), E> {
-    let bytes = if index == 0 { size.saturating_mul(4) } else { size };
+/// Count the `index`th element of a list, `size` bytes in memory: the room a `Vec` adds for it.
+fn element<E: de::Error>(index: usize, size: usize) -> Result<(), E> {
+    match index {
+        0 => charge(size.saturating_mul(4)),
+        4.. if index.is_power_of_two() => charge(size.saturating_mul(index)),
+        _ => Ok(()),
+    }
+}
+
+/// Count the `index`th entry of a map, `size` bytes in memory: a B-tree node for it and every fifth
+/// after it.
+pub(crate) fn entry<E: de::Error>(index: usize, size: usize) -> Result<(), E> {
+    const LINKS: usize = 12 * size_of::<usize>() + 16;
+    if index.is_multiple_of(5) { charge(size.saturating_mul(11).saturating_add(LINKS)) } else { Ok(()) }
+}
+
+/// Take `bytes` from the read running on this thread, if any.
+fn charge<E: de::Error>(bytes: usize) -> Result<(), E> {
     let next = match STATE.get() {
         State::Off => return Ok(()),
         State::Left(left) => left.checked_sub(bytes).map_or(State::Over, State::Left),
@@ -92,6 +113,19 @@ pub(crate) fn element<E: de::Error>(index: usize, size: usize) -> Result<(), E> 
         State::Over => Err(E::custom("the payload goes over the decoded byte limit")),
         _ => Ok(()),
     }
+}
+
+/// Read a buffer with `buffer` and turn it into a value with `convert`, which takes the buffer.
+/// Both count while the conversion runs; once it is done, only what the value keeps stays counted.
+pub(crate) fn buffered<B, T, E>(buffer: impl FnOnce() -> Result<B, E>, convert: impl FnOnce(B) -> Result<T, E>) -> Result<T, E> {
+    let before = STATE.get();
+    let buffer = buffer()?;
+    let buffered = STATE.get();
+    let value = convert(buffer)?;
+    if let (State::Left(before), State::Left(buffered), State::Left(after)) = (before, buffered, STATE.get()) {
+        STATE.set(State::Left(before.saturating_sub(buffered.saturating_sub(after))));
+    }
+    Ok(value)
 }
 
 /// `access`, read as the fields of a struct: the entries are not counted, the lists and maps in
@@ -244,7 +278,7 @@ impl<'de, A: MapAccess<'de>> MapAccess<'de> for Map<A> {
     fn next_value_seed<T: DeserializeSeed<'de>>(&mut self, seed: T) -> Result<T::Value, A::Error> {
         let value = self.access.next_value_seed(Seed(seed))?;
         if self.counts {
-            element(self.index, self.key.saturating_add(size_of::<T::Value>()))?;
+            entry(self.index, self.key.saturating_add(size_of::<T::Value>()))?;
             self.index += 1;
         }
         Ok(value)
