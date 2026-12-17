@@ -13,8 +13,8 @@ use craft_font_manager::picker::{
     FontPreviewSize, FontScript, HostFontGroup, HostFontRow, IndicFontPreset, MissingAdvice, NameClick, SIMILAR_COUNT, SampleText, family_rows,
 };
 use craft_font_manager::{Catalog, FontEnv};
-use craft_theme::{Contrast, Mode};
-use craft_ui::buttons::ControlPlace;
+use craft_theme::{Contrast, Mode, Variant};
+use craft_ui::buttons::{Button, ControlPlace, PushButtonLook};
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::runtime::env::{Label, with_env};
@@ -2899,7 +2899,7 @@ fn east_asian_script_filter_keeps_cjk_faces_and_narrows_a_plain_picker() {
     }
 
     let words = FontPickerWords::default();
-    assert!(!present(&fx, words.clear_all.as_str()), "plain picker keeps the filter bar hidden");
+    assert!(!present(&fx, words.clear.as_str()), "plain picker keeps the filter bar hidden");
     assert!(present(&fx, "Noto Sans CJK SC"), "plain picker with East Asian filter lists CJK font");
     assert!(!present(&fx, "Inter"), "plain picker with East Asian filter excludes Latin font");
     assert!(!present(&fx, "Sarabun"), "plain picker with East Asian filter excludes Thai font");
@@ -2962,6 +2962,50 @@ fn the_toolbar_script_select_names_a_kept_script_the_host_does_not_offer() {
     fx.settle();
     open(&mut fx);
     assert!(present(&fx, "Thai"), "the closed select names the kept script");
+}
+
+/// The `Toolbar` filter row's Clear (storytold/photocraft#10084): it reads "Clear", stands as tall as the filter
+/// toggles beside it and is the standard push button that asks for no variant, not the flat ghost, under the outline and
+/// the filled push looks; a click on it turns every filter off.
+#[trial]
+fn the_toolbar_clear_button_is_the_standard_push_button_as_tall_as_the_toggles() {
+    let words = FontPickerWords::default();
+    for look in [PushButtonLook::Outline, PushButtonLook::Filled] {
+        let catalog = catalog_of(&[INTER_REGULAR]);
+        let mut favorites = FontFilters::default();
+        favorites.favorites = true;
+        let filters = Rc::new(RefCell::new(favorites));
+        let kept = Rc::clone(&filters);
+        let mut family = "Inter".to_owned();
+        let mut fx = Fixture::new(move |ui| {
+            let mut filters = kept.borrow_mut();
+            FontPicker::new("Font family", Bind::bound(&mut family), &catalog).filters(Bind::bound(&mut filters)).show(ui);
+            // A plain standard push button: it asks for no variant.
+            let _ = Button::new("Cancel").show(ui);
+        });
+        fx.root_value(look);
+        fx.in_room(Room::Window);
+        fx.settle();
+        open(&mut fx);
+        assert!(fx.by_label("Clear All").is_none(), "{look:?}: the button reads Clear, not Clear All");
+        let clear = fx.by_label(words.clear.as_str()).expect("the filter row shows Clear");
+        let toggle = fx.by_label(words.variable_tip.as_str()).expect("the filter row shows the variable fonts toggle");
+        assert!(
+            (clear.rect.height() - toggle.rect.height()).abs() < 0.5,
+            "{look:?}: Clear is as tall as the toggles beside it: {} against {}",
+            clear.rect.height(),
+            toggle.rect.height()
+        );
+        let seen: Vec<Variant> = fx.styles_of(std::any::type_name::<Button<'static>>()).iter().map(|style| style.variant).collect();
+        assert!(!seen.is_empty(), "{look:?}: the push buttons' styles are recorded");
+        assert!(!seen.contains(&Variant::GHOST), "{look:?}: Clear is not the flat ghost button: {seen:?}");
+        assert!(
+            seen.windows(2).all(|pair| pair[0] == pair[1]),
+            "{look:?}: Clear takes the look of the standard push button that asks for no variant: {seen:?}"
+        );
+        fx.click(&clear).settle();
+        assert!(!filters.borrow().any(), "{look:?}: Clear turns every filter off");
+    }
 }
 
 #[trial]
