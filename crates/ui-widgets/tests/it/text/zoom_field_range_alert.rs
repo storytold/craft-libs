@@ -269,3 +269,18 @@ fn zooms_while_typing_with_tab(steps: &[&str], after: &str) -> f64 {
     fixture.settle();
     zoom::device(&view.get(), pixels_per_point.get()) * 100.0
 }
+
+/// A second decimal separator is reported even after Tab rewrites the draft.
+#[trial]
+fn a_second_separator_is_reported_after_tab() {
+    for clamp in [false, true] {
+        let direct = commit_from(LARGE, 1.0, clamp, "1.2.3", Commit::Enter);
+        let tabbed = commit_from(LARGE, 1.0, clamp, "1.2.3", Commit::TabThenEnter);
+        assert!(direct.invalid.is_some(), "{direct:?}");
+        assert!(close(direct.zoom, tabbed.zoom), "{direct:?} {tabbed:?}");
+        assert_eq!(direct.message, tabbed.message);
+        assert!(tabbed.invalid.is_some(), "{tabbed:?}");
+        let clean = commit_from(LARGE, 1.0, clamp, "1.2", Commit::TabThenEnter);
+        assert!(clean.invalid.is_none(), "{clean:?}");
+    }
+}

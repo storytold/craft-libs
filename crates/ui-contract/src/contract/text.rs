@@ -292,6 +292,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
         let started = state.start.as_ref().and_then(|start| start.downcast_ref::<K::Value>()).cloned();
         let mut run = EditRun::new(started.unwrap_or_else(|| value.clone()));
         run.draft = state.draft.clone();
+        run.rewrote_cut = state.rewrote_cut;
         if state.invalid {
             run.error = Some(NotAValue);
         }
@@ -412,6 +413,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
             },
             None => {}
         }
+        state.rewrote_cut = run.rewrote_cut;
         state.draft = run.draft.clone();
         state.start = run.is_open().then(|| Arc::new(run.start.clone()) as Arc<dyn Any + Send + Sync>);
         state.invalid = run.error.is_some();
