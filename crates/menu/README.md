@@ -179,6 +179,12 @@ egui::Panel::top("menu-bar").show(ui, |ui| {
 // The commands chosen arrive in `FrameOutput.fired`.
 ```
 
+- **Show All Menu Items:** `Customization::apply_showing(&mut rows, full, show_all)` hides the
+  user's hidden rows as `apply` does, except in the top-level menu `full`, and ends each other menu
+  that lost a row with a separator and the row `show_all` makes for its path. When that row runs, the
+  host builds the bar again with that menu as `full` and reopens it with `.open_menu(index)` for one
+  pass. `MenuBarOutput::command_opened` names the menu whose title a ⌘-click (Ctrl+click) opened,
+  which the host shows whole for that open.
 - **Mouse and keys inside the menus** are `craft_ui::menu::MenuBar`'s. `craft_ui::menu::any_open(ctx)`
   is true while any menu is open; `craft_ui::menu::bar::is_open(ctx)` and `is_focused(ctx)` answer
   for the bar alone.

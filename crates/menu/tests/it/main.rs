@@ -20,6 +20,7 @@ pub(crate) mod native;
 pub(crate) mod ribbon;
 pub(crate) mod ribbon_gallery;
 mod sample;
+mod show_all;
 pub(crate) mod shortcuts;
 pub(crate) mod title_bar;
 

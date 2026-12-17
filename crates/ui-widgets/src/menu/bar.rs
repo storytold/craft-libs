@@ -45,7 +45,7 @@ use crate::runtime::words::common::CommonWords;
 use crate::style::{ComponentStyle, FocusLook, IconLook, StyleCx, SurfaceLook, TextLook, TypeRole, UiTokens};
 use crate::text::TextField;
 use craft_behavior::fit::{FitItem, FitKeep, fit_items};
-use craft_behavior::{Arrows, Flow, Intent, Metrics, NavMove, NavShape, PartKey, PartRef, Proposal, Roving, Sense};
+use craft_behavior::{Arrows, Flow, Intent, Metrics, NavMove, NavShape, PartKey, PartRef, PressPhase, Proposal, Roving, Sense};
 use craft_host::target::MenuPlacement;
 use craft_keymap::mnemonic;
 use craft_theme::Flags;
@@ -293,6 +293,9 @@ pub struct MenuBarOutput {
     /// True in the one pass where a menu of the bar opened while no menu of the bar was open when the pass began. A
     /// rerun pass in the same frame and a switch from one open title to another report false.
     pub opened: bool,
+    /// The title (its position among the titles) whose menu a press with the command modifier (⌘ on macOS, Ctrl
+    /// elsewhere) on it opened in this pass: an app can show that menu differently for this open.
+    pub command_opened: Option<usize>,
 }
 
 impl Outcome for MenuBarOutput {
@@ -390,7 +393,12 @@ pub struct MenuBar<'a> {
     /// `ScreenTop`, which hides the app menu's bar. Off by default.
     #[prop]
     in_view: bool,
+    /// The title (its position among the titles) whose menu opens in this pass, closing any other: the app reopens a
+    /// menu it changed (a menu that shows its hidden rows). A title in the overflow menu opens nothing.
+    #[prop]
+    open_menu: Option<usize>,
     open: bool,
+    command_opened: Option<usize>,
     /// The width of every title side by side, from this pass's measure or parts step.
     natural: f32,
     /// A menu opened in this pass while none was open when it began.
@@ -407,7 +415,9 @@ impl<'a> MenuBar<'a> {
             keyboard: true,
             alt_keys: true,
             in_view: false,
+            open_menu: None,
             open: false,
+            command_opened: None,
             natural: 0.0,
             opened: false,
         }
@@ -607,6 +617,18 @@ impl Component for MenuBar<'_> {
         if opened.is_none() && !cx.is_focused() {
             focus::forget_bar_return(&cx.core.ctx);
         }
+        // The press on a title toggled its menu before this step: one the command modifier held opened is reported.
+        self.command_opened = (0..found.shown).find(|at| {
+            let press = cx.part_if_declared(TITLE.at(*at as u64)).map(|result| result.press);
+            press.is_some_and(|press| matches!(press.phase, PressPhase::Down { .. }) && press.mods.cmd)
+                && Self::popup(cx, Open::Title(*at), found).is_open(cx)
+        });
+        if let Some(at) = self.open_menu.filter(|at| *at < found.shown)
+            && opened != Some(Open::Title(at))
+        {
+            Self::open_only(cx, &slots, found, Open::Title(at));
+        }
+        let opened = Self::opened(cx, &slots, found);
         for key in keys {
             match key {
                 MenuKey::Letter(letter) => {
@@ -833,6 +855,13 @@ impl Component for MenuBar<'_> {
         let rects = Self::slots(found).into_iter().filter_map(|slot| cx.part_if_declared(Self::slot_part(slot)).map(|result| result.rect));
         let start = if cx.flow.is_rtl() { cx.rect.right_top() } else { cx.rect.left_top() };
         let titles = rects.reduce(Rect::union).unwrap_or_else(|| Rect::from_min_size(start, Vec2::ZERO));
-        MenuBarOutput { response: cx.response.clone(), open: self.open, titles, natural: self.natural, opened: self.opened }
+        MenuBarOutput {
+            response: cx.response.clone(),
+            open: self.open,
+            titles,
+            natural: self.natural,
+            opened: self.opened,
+            command_opened: self.command_opened,
+        }
     }
 }
