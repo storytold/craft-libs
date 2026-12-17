@@ -1908,7 +1908,19 @@ fn room_step(t: &mut dyn Erased, ui: &Ui, at: ShowAt, begun: &Begun) -> Room {
     // so it is no unit.
     let in_flow = matches!(at, ShowAt::Flow) && t.fills().is_none();
     let fill_body = shape == ShapeKind::Body && in_flow && t.in_flow() && t.fills_width() && crate::layout::flow_room(ui, &begun.place).x.is_finite();
-    let shrink = env.shrink.filter(|_| in_flow && (shape == ShapeKind::Leaf || (shape == ShapeKind::Body && t.in_flow() && !fill_body)));
+    // In a row sized from its content a leaf that fills the width shows at its measured width (`ShapeHooks::sized`),
+    // so it narrows there as any other leaf does. Uncounted, it would keep that width and leave the leaves after it
+    // only the rest of the room: an eliding heading stayed whole while the button at the row's end was cut. A row that
+    // scrolls cuts no leaf: there it keeps its natural width and the row scrolls.
+    let fills_at_measure = shape == ShapeKind::Leaf
+        && matches!(at, ShowAt::Flow)
+        && t.fills() == Some(craft_behavior::Axis::X)
+        && begun.place.content.0
+        && crate::layout::view_room(ui, &begun.place, craft_behavior::Axis::X).is_none();
+    let shrink = env.shrink.filter(|shrink| {
+        (in_flow && (shape == ShapeKind::Leaf || (shape == ShapeKind::Body && t.in_flow() && !fill_body)))
+            || (fills_at_measure && *shrink != crate::layout::Shrink::Fit)
+    });
     let given = match shrink {
         Some(crate::layout::Shrink::Apply(row)) => crate::layout::shrink_cap(ctx, row, id),
         _ => None,
