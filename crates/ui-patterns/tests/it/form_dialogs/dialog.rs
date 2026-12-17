@@ -3232,7 +3232,7 @@ fn alert_format_host(tag: &str) -> std::sync::Arc<craft_host::Host> {
 // Fractional bounds remain visible in the hosted invalid-entry alert, with and without an explicit precision.
 #[trial]
 fn invalid_number_alert_preserves_fractional_bounds() {
-    for explicit in [false, true] {
+    for (explicit, tag) in [(false, "en"), (true, "en"), (true, "de")] {
         let host = Rc::new(RefCell::new(DialogHost::new()));
         let messages = Rc::new(RefCell::new(Vec::<String>::new()));
         let (shown, recorded) = (Rc::clone(&host), Rc::clone(&messages));
@@ -3249,7 +3249,7 @@ fn invalid_number_alert_preserves_fractional_bounds() {
                 host.open(alert);
             }
         });
-        fixture.host(alert_format_host("en"));
+        fixture.host(alert_format_host(tag));
         fixture.room(Vec2::new(1200.0, 900.0));
         let mut remembered = DialogFields::new();
         remembered.set("value", FieldValue::Number(0.6));
@@ -3271,7 +3271,11 @@ fn invalid_number_alert_preserves_fractional_bounds() {
         assert_eq!(on_dialog(&host, |dialog| dialog.fields().number("value")).flatten(), Some(0.4));
         let messages = messages.borrow();
         assert_eq!(messages.len(), 1);
-        let expected = if explicit { ("0.10", "0.90") } else { ("0.1", "0.9") };
+        let expected = match (explicit, tag) {
+            (_, "de") => ("0,10", "0,90"),
+            (true, _) => ("0.10", "0.90"),
+            _ => ("0.1", "0.9"),
+        };
         assert!(messages[0].contains(expected.0) && messages[0].contains(expected.1), "{}", messages[0]);
     }
 }
