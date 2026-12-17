@@ -33,7 +33,7 @@ pub use label::scrub_press_blocked;
 #[cfg(feature = "testing")]
 pub(crate) use label::scrub_seen_presses;
 pub(crate) use label::{block_edit_target_scrub, block_held_scrub, click_blocked, scrub_by_label};
-pub(crate) use measure::{MeasureIn, guard, measure, measure_content, measure_cx, padding, whole};
+pub(crate) use measure::{MeasureIn, guard, measure, measure_content, measure_cx, padded, padding, whole};
 pub(crate) use paint::{Fade, UnderVeil, fade, paint_focus, paint_part_layers, paint_surface, surface_ink, unfade};
 #[cfg(feature = "testing")]
 pub(crate) use parts::declares_none;

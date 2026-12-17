@@ -342,6 +342,12 @@ impl Host for FullWindowHost {
     }
 }
 
+/// Whether the OS window of a viewport mount with the fallback layer `fallback` takes its size from the container's
+/// content: one with no placed rect, no default size of a resizable fallback, and not covering the window.
+pub(super) fn window_sized_by_content(fallback: &Overlay) -> bool {
+    fallback.placed.is_none() && !fallback.is_full_window() && !(fallback.fit == overlay::OverlayFit::Resizable && fallback.size.is_some())
+}
+
 /// An OS viewport of the integration; the fallback layer is `LayerHost`. The fallback overlay's rank, key class,
 /// focus scope and dismissal rules (but for outside presses, which an OS window has no outside for) apply to the
 /// window as they do to the layer: the window is an entry of its viewport's layer stack.
@@ -386,8 +392,8 @@ impl Host for ViewportHost {
             title: title.as_str(),
             // A placed rect is the caller's size for the window, within the window's limits, which the OS would clamp it
             // to; then a resizable fallback's default size, as the layer takes it; the measured size is for a window
-            // sized by content: what the whole container took in the window, its header, footer and padding with its
-            // body, recorded once the window reported its place (`steps::record_window_size`), or a full-window
+            // sized by content (`window_sized_by_content`): the whole container as its measuring run sized it from its
+            // content, recorded at step 5 of this pass (`steps::record_window_size`), or a full-window
             // container's opening size.
             size: placed
                 .map(|rect| self.overlay.size_limits.clamp(rect.size()))

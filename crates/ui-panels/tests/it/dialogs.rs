@@ -2884,43 +2884,58 @@ fn a_dialog_button_size_sizes_the_footer_buttons() {
     assert!((ok.height() - 30.0).abs() < 0.5, "OK is 30 high: {ok:?}");
 }
 
-/// A dialog sized by its content keeps its size in a window of its own. The window was sent the size of the dialog's
-/// body alone each frame, without its footer and padding, so it lost them every frame: first the height, down to the
-/// title bar, then the width, down to a pixel.
-#[trial]
-fn a_content_sized_dialog_in_its_own_window_keeps_its_size() {
-    const CONTENT: Vec2 = Vec2::new(240.0, 120.0);
-    let windows = craft_ui_test_kit::windows::Windows::new();
-    let given = Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(500.0, 400.0));
-    windows.child_info(egui::ViewportInfo {
-        inner_rect: Some(given),
-        outer_rect: Some(given),
-        native_pixels_per_point: Some(1.0),
-        ..Default::default()
-    });
-    let frame = || {
-        windows.frame(vec![], vec![], |ui| {
+/// The content of the dialogs in their own windows below: wider than a dialog's least width, so the window's width is
+/// the content's.
+const WINDOW_CONTENT: Vec2 = Vec2::new(480.0, 120.0);
+
+/// A frame of `windows` that shows an "Options" dialog in a window of its own from a flow with no room left.
+fn options_window_frame(windows: &craft_ui_test_kit::windows::Windows) -> craft_ui_test_kit::windows::Out {
+    windows.frame(vec![], vec![], |ui| {
+        let full = Rect::from_min_size(ui.cursor().min, Vec2::ZERO);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(full), |ui| {
             let mut open = true;
             Dialog::new("Options")
                 .viewport()
                 .opened(Bind::bound(&mut open))
                 .buttons([FooterButton::new("Cancel", DialogRole::Cancel), FooterButton::new("OK", DialogRole::Accept)])
                 .show(ui, |ui, _| {
-                    ui.allocate_exact_size(CONTENT, egui::Sense::hover());
+                    ui.allocate_exact_size(WINDOW_CONTENT, egui::Sense::hover());
                 });
-        })
-    };
-    let first = frame();
-    let (window, _) = first.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Options")).expect("the dialog opened a window");
-    let window = *window;
+        });
+    })
+}
+
+/// The window facts of a child window at `rect`.
+fn window_at(rect: Rect) -> egui::ViewportInfo {
+    egui::ViewportInfo { inner_rect: Some(rect), outer_rect: Some(rect), native_pixels_per_point: Some(1.0), ..Default::default() }
+}
+
+/// Whether `size` holds the window content with a footer of one line of buttons and the padding around them, and is
+/// about as wide as the content: no wider than a quarter again.
+fn holds_the_content(size: Vec2) -> bool {
+    size.x > WINDOW_CONTENT.x && size.y > WINDOW_CONTENT.y + 24.0 && size.x < WINDOW_CONTENT.x * 1.25
+}
+
+/// A dialog sized by its content opens at that size in a window of its own and keeps it, also when it is shown from a
+/// flow with no room left. Measured in that flow, its footer buttons stacked and the window lost the difference to
+/// the footer it showed in every frame; the window was also as wide as the room it was first given.
+#[trial]
+fn a_content_sized_dialog_in_its_own_window_keeps_its_size() {
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    windows.child_info(window_at(Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(900.0, 700.0))));
+    let first = options_window_frame(&windows);
+    let (window, builder) =
+        first.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Options")).expect("the dialog opened a window");
+    let (window, opening) = (*window, builder.inner_size);
     let size = || windows.facts(window).inner_rect.expect("the window has a place").size();
     for _ in 0..6 {
-        frame();
+        options_window_frame(&windows);
     }
     let settled = size();
-    assert!(settled.x > CONTENT.x && settled.y > CONTENT.y, "the window holds the content and the footer: {settled:?}");
+    assert!(holds_the_content(settled), "the window holds the content and the footer: {settled:?}");
+    assert!(opening.is_some_and(|opening| (settled - opening).abs().max_elem() < 0.5), "the window opens at that size: {opening:?}, {settled:?}");
     for _ in 0..6 {
-        frame();
+        options_window_frame(&windows);
     }
     assert_eq!(size(), settled, "the window keeps its size from frame to frame");
 }

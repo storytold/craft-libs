@@ -57,15 +57,11 @@ pub(crate) fn record_body_size(ctx: &Context, mount: &Mount, id: Id, took: Vec2)
     record_size(ctx, id, took);
 }
 
-/// The size a viewport mount of container `id` records at step 17 for its window: the whole container, its regions
-/// and what lies around them. A content-sized window takes this size once its content measured in it
-/// (`ViewportHost`); nothing is recorded before the window reported its place.
-pub(crate) fn record_window_size(ctx: &Context, mount: &Mount, id: Id, whole: Vec2) {
-    if let Mount::Viewport { spec, .. } = mount
-        && !windows::unplaced(ctx, id, spec.as_ref())
-    {
-        record_size(ctx, window_size_key(id), whole);
-    }
+/// The size a viewport mount of container `id` records at step 5 for an OS window sized by its content: the whole
+/// container, as its measuring run sized it from its content. The window opens and stays at this size
+/// (`ViewportHost`), which follows nothing of the window's own.
+pub(crate) fn record_window_size(ctx: &Context, id: Id, whole: Vec2) {
+    record_size(ctx, window_size_key(id), whole);
 }
 
 /// The key the window size of a viewport mount of container `id` is recorded under ([`record_window_size`]).
