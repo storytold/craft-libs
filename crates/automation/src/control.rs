@@ -29,7 +29,7 @@ use craft_ui::runtime::windows::WindowHost;
 use serde_json::{Value, json};
 use web_time::Instant;
 
-use crate::screenshot::{Captures, DocumentId, Finished, ScreenshotParams, ScreenshotRequest, screenshot_reply};
+use crate::screenshot::{Captures, DocumentId, Finished, ScreenshotParams, ScreenshotRequest, screenshot_reply_with_format};
 use crate::synthetic::TARGET_CHANGED;
 
 /// A reply: the JSON object the transport writes as one line.
@@ -138,6 +138,10 @@ pub enum Reply {
         region: Option<egui::Rect>,
         /// The viewport to capture.
         viewport: egui::ViewportId,
+        /// Write/return raw RGBA bytes instead of PNG.
+        raw: bool,
+        /// Skip settle delay for fast capture.
+        quick: bool,
     },
     /// Synthetic input was queued: reply once the app has processed all of it.
     AfterInput,
@@ -171,7 +175,7 @@ impl Reply {
     /// A `ui.screenshot` reply for `token` of `viewport` with what [`ScreenshotParams::from_params`] read: the PNG
     /// goes to `params.path` or is inlined when `None`, and shows `params.region` or the whole window.
     pub fn screenshot(token: u64, params: ScreenshotParams, viewport: egui::ViewportId) -> Self {
-        Self::Screenshot { token, path: params.path, region: params.region, viewport }
+        Self::Screenshot { token, path: params.path, region: params.region, viewport, raw: params.raw, quick: params.quick }
     }
 
     /// `Done` with the [`result_reply`] of a method's result.
@@ -298,8 +302,9 @@ impl ControlChannel {
                 }
                 self.held_waiters.push((dialog, open, reply));
             }
-            Reply::Screenshot { token, path, region, viewport } => {
-                let request = ScreenshotRequest { token, path, region, viewport, reply, document, settle_ms };
+            Reply::Screenshot { token, path, region, viewport, raw, quick } => {
+                let settle_ms = if quick { 0.0 } else { settle_ms };
+                let request = ScreenshotRequest { token, path, region, viewport, reply, document, settle_ms, raw };
                 if let Err((reply, e)) = self.captures.admit(request, now) {
                     let _ = reply.send(json!({"ok": false, "error": e}));
                 }
@@ -440,7 +445,7 @@ impl ControlChannel {
     pub fn finish_captures(&mut self, finished: Vec<Finished>, write: &mut crate::screenshot::PngWriter<'_>) {
         for f in finished {
             let reply = match f.result {
-                Ok(image) => screenshot_reply(f.token, image, f.region, f.geometry, f.path.as_deref(), write),
+                Ok(image) => screenshot_reply_with_format(f.token, image, f.region, f.geometry, f.path.as_deref(), f.raw, write),
                 Err(e) => json!({"ok": false, "error": e}),
             };
             if let Some(tx) = f.reply {

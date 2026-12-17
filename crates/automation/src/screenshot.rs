@@ -151,6 +151,7 @@ pub struct PendingCapture {
     viewport: ViewportId,
     path: Option<String>,
     region: Option<Rect>,
+    raw: bool,
     reply: Option<Sender<ControlResponse>>,
     deadline: Instant,
     ready_at: Instant,
@@ -185,6 +186,8 @@ pub struct Finished {
     pub path: Option<String>,
     /// The part of the window to crop the image to, in points; `None` keeps the whole window.
     pub region: Option<egui::Rect>,
+    /// Write/return raw RGBA bytes instead of PNG when true (`format: "raw"`).
+    pub raw: bool,
     /// The layout the image was captured from; the crop and the reply's `pixels_per_point` read it.
     pub geometry: CaptureGeometry,
     /// Where to send the answer.
@@ -204,7 +207,7 @@ impl Finished {
         reply: Option<Sender<ControlResponse>>,
         result: Result<Arc<ColorImage>, String>,
     ) -> Self {
-        Self { token, path, region, geometry, reply, result }
+        Self { token, path, region, raw: false, geometry, reply, result }
     }
 }
 
@@ -225,12 +228,14 @@ pub struct ScreenshotRequest {
     pub document: Option<DocumentId>,
     /// The settle delay in milliseconds of animation time.
     pub settle_ms: f64,
+    /// Return raw RGBA bytes instead of encoding PNG (`format: "raw"`).
+    pub raw: bool,
 }
 
 impl ScreenshotRequest {
     /// A request for the whole of `viewport` answered on `reply`: no file, no document, no settle delay.
     pub fn new(token: u64, viewport: ViewportId, reply: Sender<ControlResponse>) -> Self {
-        Self { token, path: None, region: None, viewport, reply, document: None, settle_ms: 0.0 }
+        Self { token, path: None, region: None, viewport, reply, document: None, settle_ms: 0.0, raw: false }
     }
 }
 
@@ -240,6 +245,7 @@ struct WaitingAdmit {
     viewport: ViewportId,
     path: Option<String>,
     region: Option<Rect>,
+    raw: bool,
     reply: Sender<ControlResponse>,
     deadline: Instant,
     settle_ms: f64,
@@ -339,14 +345,14 @@ impl Captures {
     /// the whole window, region or not: the slot retains the whole image until it is cropped.
     /// While the viewport's geometry is not recorded the request waits.
     pub fn admit(&mut self, request: ScreenshotRequest, now: Instant) -> Result<(), (Sender<ControlResponse>, String)> {
-        let ScreenshotRequest { token, path, region, viewport, reply, document, settle_ms } = request;
+        let ScreenshotRequest { token, path, region, viewport, reply, document, settle_ms, raw } = request;
         if self.records.iter().any(|r| r.token == token) || self.waiting.iter().any(|w| w.token == token) {
             return Err((reply, format!("screenshot token {token} is already pending")));
         }
         if self.pending() >= MAX_PENDING {
             return Err((reply, format!("too many screenshots pending (at most {MAX_PENDING})")));
         }
-        let request = WaitingAdmit { token, viewport, path, region, reply, deadline: now + DEADLINE, settle_ms, document };
+        let request = WaitingAdmit { token, viewport, path, region, raw, reply, deadline: now + DEADLINE, settle_ms, document };
         match self.windows.get(&viewport).copied() {
             None => {
                 self.waiting.push(request);
@@ -359,7 +365,7 @@ impl Captures {
 
     /// Queues `request` at `geometry` and `epoch`, what its viewport's window recorded.
     fn admit_with_geometry(&mut self, request: WaitingAdmit, geometry: CaptureGeometry, epoch: u64) -> Result<(), (Sender<ControlResponse>, String)> {
-        let WaitingAdmit { token, viewport, path, region, reply, deadline, settle_ms, document } = request;
+        let WaitingAdmit { token, viewport, path, region, raw, reply, deadline, settle_ms, document } = request;
         // The request's clock started when it arrived.
         let arrived = deadline - DEADLINE;
         if self.records.iter().any(|r| r.token == token) {
@@ -385,6 +391,7 @@ impl Captures {
             viewport,
             path,
             region,
+            raw,
             reply: Some(reply),
             deadline,
             ready_at: arrived + Duration::from_secs_f64(settle / 1000.0),
@@ -567,6 +574,7 @@ impl Captures {
                 token: w.token,
                 path: w.path,
                 region: w.region,
+                raw: w.raw,
                 // No geometry was recorded for a waiting request; the result is an error, so nothing reads it.
                 geometry: CaptureGeometry::new([0.0, 0.0], 0),
                 reply: Some(w.reply),
@@ -581,6 +589,7 @@ impl Captures {
                 token: r.token,
                 path: r.path.take(),
                 region: r.region,
+                raw: r.raw,
                 geometry: r.geometry,
                 reply: r.reply.take(),
                 result: Err(format!("screenshot {} cancelled: {reason}", r.token)),
@@ -642,7 +651,7 @@ fn finish(r: &mut PendingCapture, result: Result<Arc<ColorImage>, String>) -> Fi
     if let Some(slot) = r.slot.take() {
         slot.cancel();
     }
-    Finished { token: r.token, path: r.path.take(), region: r.region, geometry: r.geometry, reply: r.reply.take(), result }
+    Finished { token: r.token, path: r.path.take(), region: r.region, raw: r.raw, geometry: r.geometry, reply: r.reply.take(), result }
 }
 
 /// The returned image must be the issued viewport (within a pixel) or a uniform renderer fit
@@ -732,18 +741,30 @@ pub struct ScreenshotParams {
     /// The part of the window to capture as `[x0, y0, x1, y1]` in points, finite and ordered; `None` captures the
     /// whole window.
     pub region: Option<egui::Rect>,
+    /// Output format: `"png"` (default) or `"raw"` (uncompressed RGBA bytes).
+    pub raw: bool,
+    /// Skip settle delay when true (for high-rate frame capture).
+    pub quick: bool,
 }
 
 impl ScreenshotParams {
-    /// `{path?, region?}`, no other fields. `path` is a string; `region` is `[x0, y0, x1, y1]` in points, four finite
-    /// numbers with `x0 < x1` and `y0 < y1`: ``"region must be [x0, y0, x1, y1] in points, finite, with x0 < x1 and
-    /// y0 < y1"`` otherwise. Whether it lies inside the window is checked at admission, against the window's geometry.
+    /// `{path?, region?, format?, quick?}`, no other fields. `path` is a string; `region` is `[x0, y0, x1, y1]` in points,
+    /// four finite numbers with `x0 < x1` and `y0 < y1`. `format` is `"png"` or `"raw"`; `quick` is a bool.
     pub fn from_params(params: &Value) -> Result<ScreenshotParams, String> {
-        let p = Params(params).only(None, &["path", "region"])?;
+        let p = Params(params).only(None, &["path", "region", "format", "quick"])?;
         let p = Params(&p);
         let path = p.str_field("path")?.map(str::to_owned);
         let region = p.0.get("region").map(region_param).transpose()?;
-        Ok(ScreenshotParams { path, region })
+        let raw = match p.str_field("format")? {
+            None | Some("png") => false,
+            Some("raw") => true,
+            Some(other) => return Err(format!("unknown screenshot format `{other}` (expected `png` or `raw`)")),
+        };
+        let quick = match p.0.get("quick") {
+            None | Some(Value::Null) => false,
+            Some(v) => v.as_bool().ok_or("`quick` must be a boolean")?,
+        };
+        Ok(ScreenshotParams { path, region, raw, quick })
     }
 }
 
@@ -801,6 +822,19 @@ pub fn screenshot_reply(
     path: Option<&str>,
     write: &mut PngWriter<'_>,
 ) -> ControlResponse {
+    screenshot_reply_with_format(token, image, region, geometry, path, false, write)
+}
+
+/// Like [`screenshot_reply`], but writes/returns uncompressed RGBA bytes when `raw` is true.
+pub fn screenshot_reply_with_format(
+    token: u64,
+    image: Arc<ColorImage>,
+    region: Option<egui::Rect>,
+    geometry: CaptureGeometry,
+    path: Option<&str>,
+    raw: bool,
+    write: &mut PngWriter<'_>,
+) -> ControlResponse {
     let [w, h] = image.size;
     let crop = match region {
         None => Some([0, 0, w, h]),
@@ -825,11 +859,30 @@ pub fn screenshot_reply(
         rgba.extend(row.iter().flat_map(|c| c.to_array()));
     }
     drop(image);
+    let ppp = geometry.pixels_per_point;
+    if raw {
+        let Some(path) = path else {
+            return serde_json::json!({
+                "ok": true,
+                "result": {
+                    "base64": base64::engine::general_purpose::STANDARD.encode(&rgba),
+                    "mime": "application/octet-stream",
+                    "format": "raw",
+                    "width": cw,
+                    "height": ch,
+                    "pixels_per_point": ppp,
+                },
+            });
+        };
+        return match write(path, &rgba) {
+            Ok(()) => serde_json::json!({"ok": true, "result": {"path": path, "format": "raw", "width": cw, "height": ch, "pixels_per_point": ppp}}),
+            Err(e) => serde_json::json!({"ok": false, "error": e}),
+        };
+    }
     let png = match encode_png(cw, ch, &rgba) {
         Ok(png) => png,
         Err(e) => return serde_json::json!({"ok": false, "error": e}),
     };
-    let ppp = geometry.pixels_per_point;
     let Some(path) = path else {
         return serde_json::json!({
             "ok": true,
