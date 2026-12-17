@@ -116,6 +116,9 @@ pub enum Error {
     MissingValue(&'static str),
     /// The rendered name is empty after sanitizing, or over the length cap.
     InvalidName(String),
+    /// Resolving a collision failed: a candidate could not be inspected, or no unique name
+    /// fits the component limit.
+    Io(std::io::Error),
 }
 
 impl fmt::Display for Error {
@@ -124,11 +127,19 @@ impl fmt::Display for Error {
             Error::InvalidTemplate(s) => write!(f, "invalid output name template: {s}"),
             Error::MissingValue(t) => write!(f, "no value for output name token {{{t}}}"),
             Error::InvalidName(s) => write!(f, "invalid output file name: {s}"),
+            Error::Io(e) => write!(f, "could not resolve the output file name: {e}"),
         }
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Io(e) => Some(e),
+            _ => None,
+        }
+    }
+}
 
 /// Result alias for this module.
 pub type Result<T> = std::result::Result<T, Error>;
@@ -365,7 +376,7 @@ impl OutputNameTemplate {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn render_unique_path(&self, context: &OutputNameContext, dir: &Path, extension: &str) -> Result<PathBuf> {
         let path = self.render_path(context, dir, extension)?;
-        Ok(resolve_collision(&path))
+        resolve_collision(&path).map_err(Error::Io)
     }
 }
 
@@ -433,14 +444,17 @@ fn path_occupied(path: &Path) -> Option<bool> {
 
 /// The first free variant of `path`: itself when it does not exist, otherwise `stem_1.ext`,
 /// `stem_2.ext`, … (the extension, if any, stays last). The stem is shortened so the complete
-/// candidate stays within 255 bytes, the common filesystem component limit; when the extension
-/// alone leaves no room for the stem and suffix, `path` comes back because no candidate can be
-/// made to fit. A name the filesystem cannot inspect is never reported as free: the search
-/// stops there.
+/// candidate stays within 255 bytes, the common filesystem component limit.
+///
+/// A name the filesystem cannot inspect is never reported as free: `Err` comes back instead,
+/// for the candidate that could not be inspected and for a path whose extension alone leaves
+/// no room for a stem and suffix (no unique name can be made to fit). An original path that
+/// cannot be inspected does not stop the search by itself: its first numbered candidate is
+/// tried, and returned when that one is inspected and absent.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn resolve_collision(path: &Path) -> PathBuf {
+pub fn resolve_collision(path: &Path) -> std::io::Result<PathBuf> {
     if path_occupied(path) == Some(false) {
-        return path.to_path_buf();
+        return Ok(path.to_path_buf());
     }
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let ext = path.extension().map(|e| e.to_string_lossy().into_owned());
@@ -450,28 +464,26 @@ pub fn resolve_collision(path: &Path) -> PathBuf {
             Some(e) => format!(".{e}"),
             None => String::new(),
         };
-        let Some(avail) = MAX_COMPONENT_BYTES.checked_sub(suffix.len() + ext_part.len()) else {
-            // Even an empty stem would be over the limit: refuse instead of returning an
-            // uncreatable name.
-            return path.to_path_buf();
-        };
-        if avail == 0 {
-            // No room left for the stem: a name that is only the suffix loses the file's
-            // identity, so refuse.
-            return path.to_path_buf();
-        }
+        let avail = MAX_COMPONENT_BYTES
+            .checked_sub(suffix.len() + ext_part.len())
+            .filter(|&avail| avail > 0)
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no unique name fits the component limit"))?;
         let stem = truncate_str_to_boundary(&stem, avail);
         let candidate = path.with_file_name(format!("{stem}{suffix}{ext_part}"));
         match path_occupied(&candidate) {
-            Some(false) => return candidate,
+            Some(false) => return Ok(candidate),
             Some(true) => continue,
             // Cannot tell whether it exists: do not claim it is free, and stop instead of
             // retrying every number against an unreadable name.
-            None => return candidate,
+            None => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("cannot inspect whether {} exists", candidate.display()),
+                ));
+            }
         }
     }
-    // Unreachable in any real directory (four billion collisions), but a path must come back.
-    path.to_path_buf()
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no free name among 2^32 candidates"))
 }
 
 #[cfg(test)]
@@ -631,15 +643,15 @@ mod tests {
     fn collisions_get_a_numeric_suffix_before_the_extension() {
         let dir = craft_media_testkit::private_dir("name-tokens-collision");
         let path = dir.join("clip.mp4");
-        assert_eq!(resolve_collision(&path), path);
+        assert_eq!(resolve_collision(&path).unwrap(), path);
         std::fs::write(&path, b"x").unwrap();
-        assert_eq!(resolve_collision(&path), dir.join("clip_1.mp4"));
+        assert_eq!(resolve_collision(&path).unwrap(), dir.join("clip_1.mp4"));
         std::fs::write(dir.join("clip_1.mp4"), b"x").unwrap();
-        assert_eq!(resolve_collision(&path), dir.join("clip_2.mp4"));
+        assert_eq!(resolve_collision(&path).unwrap(), dir.join("clip_2.mp4"));
         // No extension: the suffix goes at the end.
         let bare = dir.join("clip");
         std::fs::write(&bare, b"x").unwrap();
-        assert_eq!(resolve_collision(&bare), dir.join("clip_1"));
+        assert_eq!(resolve_collision(&bare).unwrap(), dir.join("clip_1"));
         // Through the template API.
         let t = OutputNameTemplate::parse("{project}").unwrap();
         let c = OutputNameContext { project: Some("clip".into()), ..Default::default() };
@@ -672,13 +684,13 @@ mod tests {
         #[cfg(unix)]
         let created = std::os::unix::fs::symlink(dir.join("missing-target"), dir.join("clip.mp4"));
         if created.is_ok() {
-            assert_eq!(resolve_collision(&dir.join("clip.mp4")), dir.join("clip_1.mp4"), "dangling symlink counts as occupied");
+            assert_eq!(resolve_collision(&dir.join("clip.mp4")).unwrap(), dir.join("clip_1.mp4"), "dangling symlink counts as occupied");
         }
         // A 255-byte component still gets a usable numbered candidate within the limit.
         let long_stem = "a".repeat(251);
         let long_path = dir.join(format!("{long_stem}.mp4"));
         std::fs::write(&long_path, b"x").unwrap();
-        let resolved = resolve_collision(&long_path);
+        let resolved = resolve_collision(&long_path).unwrap();
         let component = resolved.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         assert!(component.len() <= 255, "{} bytes: {component}", component.len());
         assert_eq!(resolved, dir.join(format!("{}_1.mp4", "a".repeat(249))));
@@ -694,7 +706,7 @@ mod tests {
         let stem = "a".repeat(249);
         let path = dir.join(format!("{stem}.mp4"));
         std::fs::write(&path, b"x").unwrap();
-        let resolved = resolve_collision(&path);
+        let resolved = resolve_collision(&path).unwrap();
         let component = resolved.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         assert_eq!(component.len(), 255, "{} bytes: {component}", component.len());
         assert_eq!(resolved, dir.join(format!("{stem}_1.mp4")));
@@ -703,7 +715,7 @@ mod tests {
         let ext = "x".repeat(253);
         let huge = dir.join(format!("a.{ext}"));
         std::fs::write(&huge, b"x").unwrap();
-        assert_eq!(resolve_collision(&huge), huge, "no candidate can fit");
+        assert!(resolve_collision(&huge).is_err(), "no candidate can fit");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -715,7 +727,37 @@ mod tests {
         // an invalid-name error on Windows): that is not "free", so the path must not come
         // back as if it were available.
         let overlong = dir.join(format!("{}.mp4", "a".repeat(300)));
-        assert_ne!(resolve_collision(&overlong), overlong);
+        // The original cannot be inspected, but its shortened first candidate can, and is
+        // absent: that candidate is returned (not the overlong path as if it were free).
+        let resolved = resolve_collision(&overlong).unwrap();
+        assert_ne!(resolved, overlong);
+        assert!(resolved.file_name().map(|n| n.len() <= 255).unwrap_or(false), "{resolved:?}");
+        let meta = resolved.symlink_metadata();
+        assert!(
+            matches!(&meta, Err(e) if e.kind() == std::io::ErrorKind::NotFound),
+            "the returned candidate must be inspectable and absent: {resolved:?} {meta:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A numbered candidate that cannot be inspected is an error, not a resolved name: neither
+    /// the plain resolver nor the template API may hand it back as available. The directory
+    /// itself is uninspectable, so shortening the file's stem cannot make a candidate readable.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_uninspectable_candidate_is_an_error_not_a_resolved_name() {
+        let dir = craft_media_testkit::private_dir("name-tokens-candidate-unreadable");
+        // An invalid name character on Windows; over the component limit on Unix.
+        #[cfg(windows)]
+        let unreadable_dir = dir.join("<locked>");
+        #[cfg(unix)]
+        let unreadable_dir = dir.join("a".repeat(300));
+        let path = unreadable_dir.join("clip.mp4");
+        assert!(path.symlink_metadata().is_err());
+        assert!(resolve_collision(&path).is_err(), "an uninspectable candidate is never reported as free");
+        let t = OutputNameTemplate::parse("{project}").unwrap();
+        let c = OutputNameContext { project: Some("clip".into()), ..Default::default() };
+        assert!(t.render_unique_path(&c, &unreadable_dir, "mp4").is_err(), "the template API propagates the failure");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
