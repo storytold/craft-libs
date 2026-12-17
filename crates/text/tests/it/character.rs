@@ -1213,6 +1213,58 @@ fn the_kerning_numbers_are_disabled_only_while_the_text_is_not_edited() {
     }
 }
 
+/// The kerning values the controls set when the keyboard opens the kerning presets (the lead on the held Metrics), moves
+/// down `downs` rows and presses Enter, with `grouped` menus and the host's `editing` state.
+fn kerning_picked_by_keys(grouped: bool, editing: Option<bool>, downs: usize) -> Vec<Kerning> {
+    use craft_text::ui::character::CharacterChange;
+    use egui::{Key, Modifiers};
+    use std::{cell::RefCell, rc::Rc};
+
+    let kernings: Rc<RefCell<Vec<Kerning>>> = Rc::default();
+    let sink = kernings.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues { size: Some(12.0), kerning: Some(Kerning::Metrics), ..CharacterValues::default() };
+        let controls = CharacterControls::new("Character", &values, &[], &[]).rows(CharacterRows::PROPERTIES).grouped_menus(grouped);
+        let controls = match editing {
+            Some(editing) => controls.editing_text(editing),
+            None => controls,
+        };
+        let out = controls.show(ui);
+        sink.borrow_mut().extend(out.edits.iter().filter_map(|edit| match edit.value() {
+            Some(CharacterChange::Kerning(kerning)) => Some(*kerning),
+            _ => None,
+        }));
+    });
+    fixture.room(vec2(402.0, 1600.0)).settle();
+    let target = fixture.by_label("Kerning").expect("the Kerning field is shown");
+    fixture.click(&target).key(Key::ArrowDown, Modifiers::ALT).settle();
+    assert!(!preset_rows(&fixture).is_empty(), "Alt+Down opens the kerning presets");
+    for _ in 0..downs {
+        fixture.key(Key::ArrowDown, Modifiers::NONE);
+    }
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    kernings.take()
+}
+
+/// photocraft#17961: the kerning number rows a host disables while its text is only selected cannot be picked from
+/// the keyboard either: Down passes over them and Enter sets no value, in both menu layouts. While the text is edited
+/// the same keys reach a number row and set it.
+#[trial]
+fn the_keyboard_cannot_pick_a_disabled_kerning_number() {
+    fn manual(kernings: &[Kerning]) -> bool {
+        kernings.iter().any(|kerning| matches!(kerning, Kerning::Manual(_)))
+    }
+    for grouped in [true, false] {
+        // Metrics, Optical, then the first number row past the separator.
+        let edited = kerning_picked_by_keys(grouped, Some(true), 2);
+        assert!(manual(&edited), "Down twice and Enter set a kerning value while the text is edited (grouped {grouped}): {edited:?}");
+        for downs in [2, 3] {
+            let selected = kerning_picked_by_keys(grouped, Some(false), downs);
+            assert!(!manual(&selected), "no kerning value is set while the text is only selected (grouped {grouped}, {downs} downs): {selected:?}");
+        }
+    }
+}
+
 /// #21480 (PhotoCraft): the Character panel's colour well of a mixed colour, with the host's `QuestionOnWhite`, is a black
 /// question mark on white that still reads "Mixed" and files a request with no colour; a single colour keeps its colour
 /// well and shows no mark; controls that name no mark keep the shared mixed well. A dark theme, whose sunken well is not
