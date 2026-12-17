@@ -1,0 +1,112 @@
+//! Shortcut presentation uses display ranks without changing the keymap.
+
+use craft_keymap::{CommandDef, Keymap, Platform, Scope, Scopes};
+use craft_menu::shortcuts::Area;
+use craft_ui::testing::trial;
+
+use super::fixture::{Rig, options};
+
+fn catalog() -> Keymap {
+    let tool = |id: &str, label: &str| CommandDef::new(id, label, Scope::app()).with_path(vec!["Tools".into(), label.into()]);
+    Keymap::new(
+        vec![
+            tool("tool.extra", "Extra Tool"),
+            tool("tool.second", "Second Tool").with_icon("save"),
+            tool("tool.tie", "Tied Tool"),
+            tool("tool.first", "First Tool"),
+            tool("tool.other", "Other Tool"),
+        ],
+        Scopes::new(),
+        Platform::Mac,
+    )
+}
+
+fn rank(command: &CommandDef) -> Option<usize> {
+    match command.command.id.as_str() {
+        "tool.first" => Some(0),
+        "tool.second" | "tool.tie" => Some(1),
+        _ => None,
+    }
+}
+
+fn rig(ordered: bool) -> Rig {
+    let mut opts = options();
+    opts.own_areas = true;
+    opts.area_tabs = true;
+    let area = Area::new("tools", "Tools", |_| true);
+    opts.areas = vec![if ordered { area.order_by(rank).with_icons() } else { area }, Area::new("other", "Other", |_| true)];
+    Rig::new(catalog(), opts, None)
+}
+
+/// The labels' painted positions establish the visible order.
+fn visible_order(rig: &Rig) -> Vec<&'static str> {
+    let texts = rig.fixture.texts();
+    let mut labels: Vec<_> = ["Extra Tool", "Second Tool", "Tied Tool", "First Tool", "Other Tool"]
+        .into_iter()
+        .filter_map(|label| texts.iter().find(|text| text.text == label).map(|text| (label, text.rect.top())))
+        .collect();
+    labels.sort_by(|a, b| a.1.total_cmp(&b.1));
+    labels.into_iter().map(|(label, _)| label).collect()
+}
+
+#[trial]
+fn area_order_is_stable_searchable_and_does_not_reorder_the_catalog() {
+    let mut rig = rig(true);
+    assert_eq!(visible_order(&rig), ["First Tool", "Second Tool", "Tied Tool", "Extra Tool", "Other Tool"]);
+    let ids: Vec<_> = rig.shared.borrow().km.catalog().iter().map(|def| def.command.id.clone()).collect();
+    assert_eq!(ids, ["tool.extra", "tool.second", "tool.tie", "tool.first", "tool.other"]);
+    let search = rig.find("Search:");
+    rig.fixture.click(&search);
+    rig.fixture.type_text("Tool");
+    rig.fixture.idle(2);
+    assert_eq!(visible_order(&rig), ["First Tool", "Second Tool", "Tied Tool", "Extra Tool", "Other Tool"]);
+    rig.click("Other");
+    assert_eq!(visible_order(&rig), ["Extra Tool", "Second Tool", "Tied Tool", "First Tool", "Other Tool"]);
+}
+
+#[trial]
+fn an_icon_reserves_visible_space_only_for_its_command() {
+    let mut default = rig(false);
+    let texts = default.fixture.texts();
+    let left = |label: &str| texts.iter().find(|text| text.text == label).expect("painted label").rect.left();
+    assert_eq!(left("Second Tool"), left("Extra Tool"), "icons are hidden by default");
+    let row = default.named("Second Tool", craft_ui::contract::Role::ROW).rect;
+    assert!(
+        !default.fixture.frame_shapes().iter().any(|shape| {
+            let rect = match shape {
+                egui::Shape::Rect(rect) if shape.texture_id() != egui::TextureId::default() => rect.rect,
+                egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => mesh.calc_bounds(),
+                _ => return false,
+            };
+            row.contains(rect.center()) && rect.center().x < row.left() + 30.0
+        }),
+        "default area paints no icon"
+    );
+    let mut rig = rig(true);
+    assert_eq!(visible_order(&rig), ["First Tool", "Second Tool", "Tied Tool", "Extra Tool", "Other Tool"]);
+    let texts = rig.fixture.texts();
+    let left = |label: &str| texts.iter().find(|text| text.text == label).expect("painted label").rect.left();
+    assert!(left("Second Tool") > left("Extra Tool"), "the icon precedes the label");
+    assert_eq!(left("Extra Tool"), left("Tied Tool"), "rows without icons keep their normal alignment");
+    let label_left = left("Second Tool");
+    let row = rig.named("Second Tool", craft_ui::contract::Role::ROW).rect;
+    let shapes = rig.fixture.frame_shapes();
+    let icon_drawn = shapes.iter().any(|shape| {
+        let rect = match shape {
+            egui::Shape::Rect(rect) if shape.texture_id() != egui::TextureId::default() => rect.rect,
+            egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => mesh.calc_bounds(),
+            _ => return false,
+        };
+        row.contains(rect.center()) && rect.center().x < label_left
+    });
+    assert!(icon_drawn, "the command icon is painted before its label");
+}
+
+#[trial]
+fn duplicate_area_ids_include_rows_from_each_definition() {
+    let mut opts = options();
+    opts.own_areas = true;
+    opts.areas = vec![Area::new("tools", "Tools", |b| b.command.id == "tool.first"), Area::new("tools", "Tools", |b| b.command.id == "tool.second")];
+    let rig = Rig::new(catalog(), opts, None);
+    assert_eq!(visible_order(&rig), ["Second Tool", "First Tool"]);
+}

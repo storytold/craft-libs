@@ -249,12 +249,31 @@ pub struct Area {
     pub heading: Option<&'static str>,
     /// The search field's placeholder while this entry is shown. `None`: no placeholder.
     pub search_hint: Option<&'static str>,
+    /// Optional display rank for this area's rows. Unranked rows follow ranked rows in catalog order.
+    pub order: Option<fn(&CommandDef) -> Option<usize>>,
+    /// Whether command icons are shown beside labels in this area.
+    pub show_icons: bool,
 }
 
 impl Area {
     /// An entry with the id `id`, shown as `label`, listing the catalog entries `rows` returns true for.
     pub const fn new(id: &'static str, label: &'static str, rows: fn(&CommandDef) -> bool) -> Self {
-        Area { id, label, rows, heading: None, search_hint: None }
+        Area { id, label, rows, heading: None, search_hint: None, order: None, show_icons: false }
+    }
+
+    /// Show the catalog's optional command icons beside labels in this area.
+    #[must_use]
+    pub const fn with_icons(mut self) -> Self {
+        self.show_icons = true;
+        self
+    }
+
+    /// Show this area as a flat list sorted by a display-only rank. Equal and unranked rows retain catalog order.
+    /// This does not change the keymap or other areas.
+    #[must_use]
+    pub const fn order_by(mut self, order: fn(&CommandDef) -> Option<usize>) -> Self {
+        self.order = Some(order);
+        self
     }
 
     /// The entry with `heading` over the command column while it is shown.
