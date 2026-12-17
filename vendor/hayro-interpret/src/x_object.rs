@@ -2177,7 +2177,7 @@ mod tests {
     /// space, before the colours are converted, and an ICC `/Lab` image's components reach the
     /// converter in the units it takes on every path.
     mod matte_source_space {
-        use super::super::{ImageData, ImageXObject, decode_raster};
+        use super::super::{ImageData, ImageXObject, decode_inks, decode_raster};
         use crate::color::{ColorSpace, Ink, Plate};
         use crate::cache::Cache;
         use crate::interpret::WarningSinkFn;
