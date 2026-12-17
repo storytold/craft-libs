@@ -340,6 +340,10 @@ pub struct Access {
     pub(crate) bounds: Option<egui::Rect>,
     /// The own node reports no automation key: a part or a child the component shows carries it.
     pub(crate) key_moved: bool,
+    /// The name given here stays when a label scope would name the node; the scope's label describes it.
+    pub(crate) keeps_name: bool,
+    /// The tooltip does not describe the node.
+    pub(crate) untipped: bool,
 }
 
 impl Access {
@@ -471,6 +475,20 @@ impl Access {
     pub fn no_shortcut(&mut self) -> &mut Self {
         self.shortcut = None;
         self.no_shortcut = true;
+        self
+    }
+
+    /// The name given with [`name`](Access::name) stays this pass when a label scope (an enclosing field label) would
+    /// name the node; the scope's label describes it, as for a component built with `keeps_name`.
+    pub fn keeps_name(&mut self) -> &mut Self {
+        self.keeps_name = true;
+        self
+    }
+
+    /// The tooltip does not describe the node this pass: without a description of its own, a hint or a validity
+    /// message, it has none.
+    pub fn untipped(&mut self) -> &mut Self {
+        self.untipped = true;
         self
     }
 

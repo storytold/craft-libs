@@ -82,6 +82,52 @@ pub(crate) fn disabled_for<P: Props>(component: P, name: &Label, reason: Option<
     }
 }
 
+/// What a length row reports to its host to word as an alert.
+#[derive(Default)]
+pub(crate) struct RowAlerts {
+    /// A typed value committed outside the range and was clamped (the field's `out_of_range`).
+    pub(crate) out_of_range: Option<RangeAlert>,
+    /// Text with the other decimal mark committed the number in front of it (the field's `invalid_entry`).
+    pub(crate) invalid_entry: Option<RangeAlert>,
+}
+
+/// The decimals of a length row with a clamp report: what the field paints, and what its reports name the range's ends
+/// at (they can differ: the report keeps both ends inside the range, the field writes only the numbers it shows).
+#[derive(Clone, Copy, Default)]
+struct Decimals {
+    /// The field writes up to this many decimals ([`NumberField::max_decimals`]); `None` keeps the unit's display.
+    paint: Option<usize>,
+    /// The reports name the range's ends at exactly this many; `None` keeps the field's own display decimals.
+    report: Option<usize>,
+}
+
+/// How a length row's field takes typed text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RowMode {
+    /// A panel's field: the field and its label scrub, a plain number applies as it is typed, and the reader takes the
+    /// locale's group mark.
+    Panel,
+    /// A panel's field that reads the locale's decimal mark only ([`NumberField::strict_decimal`]): text with the
+    /// other mark, and Enter over text that is no number ([`NumberField::cancel_rejected_submit`]), are reported in
+    /// [`RowAlerts::invalid_entry`]. Typed text applies when it commits ([`NumberField::commit_typed`]), so no part
+    /// of an entry that turns out invalid ("12" of "12.345") has changed the value; the scrub and the steps still
+    /// apply as they move. The host decides what the entry changes.
+    StrictPanel,
+    /// An options bar's field: only its side label scrubs, the value changes when the text commits, and it reads the
+    /// locale's decimal mark only.
+    Bar,
+}
+
+/// How [`Lengths::row_output`] shows a length field besides its row, key, decimals and mode.
+#[derive(Default)]
+pub(super) struct RowLook {
+    /// The presets preview on hover.
+    pub(super) preview: bool,
+    /// The field holds no number and reads this word in parentheses, "(Auto)" (an automatic leading over several font
+    /// sizes), as [`Lengths::row_shown`] shows it.
+    pub(super) auto: Option<Label>,
+}
+
 impl Lengths<'_> {
     /// `field` with the rows' edit target, when one is set.
     fn targeted<'a, V: NumberValue + 'static>(&self, field: NumberField<'a, V>) -> NumberField<'a, V> {
@@ -96,14 +142,21 @@ impl Lengths<'_> {
     /// never for an arrow, wheel or scrub step). The row itself shows nothing for the clamp: it hands the report
     /// to the host to word as an alert. `decimals` writes the field's number at up to that many decimals, without
     /// trailing zeros ([`NumberField::max_decimals`]: "12 pt", "0.01 pt"), and the report names its range's ends at
-    /// exactly that many; `None` keeps the unit's own display. The field fills its grid cell.
+    /// `report_decimals` many; `None` keeps the unit's own display. The two counts are separate: the report names both
+    /// ends at one count that keeps them inside the range, which can be more than the field paints. The field fills
+    /// its grid cell. It is an options bar's
+    /// field: only its side label scrubs, and a drag on the field selects its text (photocraft#16814); typing and the
+    /// step keys change only its text until the text commits ([`NumberField::applies_on_commit`], photocraft#19757).
+    /// It reads the locale's decimal mark only ([`NumberField::strict_decimal`]): text with the other mark commits the
+    /// number in front of it and is reported in the [`RowAlerts::invalid_entry`].
     pub(crate) fn row_with_alert(
         &self,
         ui: &mut Ui,
         spec: LengthRow<'_>,
         decimals: Option<usize>,
-    ) -> (EditEvents<Option<f64>>, Option<NumberPick>, Option<RangeAlert>) {
-        self.row_keyed_alert(ui, spec, None, decimals, None)
+        report_decimals: Option<usize>,
+    ) -> (EditEvents<Option<f64>>, Option<NumberPick>, RowAlerts) {
+        self.row_keyed_alert(ui, spec, None, Decimals { paint: decimals, report: report_decimals }, RowMode::Bar, None)
     }
 
     /// As [`row`](Self::row), the field carrying the document `key` a host focuses it by.
@@ -115,41 +168,66 @@ impl Lengths<'_> {
     /// parentheses, "(Auto)", in place of the value (an automatic leading over several font sizes). A number typed or
     /// stepped still reports as usual.
     fn row_shown(&self, ui: &mut Ui, spec: LengthRow<'_>, key: Option<DocKey>, auto: Option<Label>) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
-        let (events, picked, _) = self.row_keyed_alert(ui, spec, key, None, auto);
+        let (events, picked, _) = self.row_keyed_alert(ui, spec, key, Decimals::default(), RowMode::Panel, auto);
         (events, picked)
     }
 
-    /// Every knob: the field carries `key`; with `decimals` it writes up to that many decimals and reports the
-    /// clamped out-of-range value with its ends at exactly that many; with `auto` it reads as [`row_shown`](Self::row_shown).
-    fn row_keyed_alert(
+    /// A panel's length field ([`RowMode::Panel`] or [`RowMode::StrictPanel`]) carrying `key`, with its reports: as
+    /// [`row_with_alert`](Self::row_with_alert) for `decimals`, `report_decimals` and the clamped value, without the
+    /// options bar's scrub and commit rules.
+    pub(crate) fn panel_row(
         &self,
         ui: &mut Ui,
         spec: LengthRow<'_>,
         key: Option<DocKey>,
         decimals: Option<usize>,
-        auto: Option<Label>,
-    ) -> (EditEvents<Option<f64>>, Option<NumberPick>, Option<RangeAlert>) {
-        let Some(out) = self.row_output(ui, spec, key, decimals, false, auto) else { return Default::default() };
-        let alert = out.out_of_range.map(|mut alert| {
-            if let Some(decimals) = decimals {
-                alert.decimals = decimals..=decimals;
-            }
-            alert
-        });
-        (out.edit.events, out.preset, alert)
+        report_decimals: Option<usize>,
+        strict: bool,
+    ) -> (EditEvents<Option<f64>>, Option<NumberPick>, RowAlerts) {
+        self.row_keyed_alert(
+            ui,
+            spec,
+            key,
+            Decimals { paint: decimals, report: report_decimals },
+            if strict { RowMode::StrictPanel } else { RowMode::Panel },
+            None,
+        )
     }
 
-    /// Shows a length field whose host also needs its preview and identity, besides the edit; with an `auto` word it
-    /// reads as [`row_shown`](Self::row_shown).
+    /// Every knob: the field carries `key`; with `decimals` it writes up to that many decimals and reports the
+    /// clamped out-of-range value with its ends at exactly `report_decimals`; `mode` says how the field takes typed text; with
+    /// `auto` it reads as [`row_shown`](Self::row_shown).
+    fn row_keyed_alert(
+        &self,
+        ui: &mut Ui,
+        spec: LengthRow<'_>,
+        key: Option<DocKey>,
+        decimals: Decimals,
+        mode: RowMode,
+        auto: Option<Label>,
+    ) -> (EditEvents<Option<f64>>, Option<NumberPick>, RowAlerts) {
+        let Some(out) = self.row_output(ui, spec, key, decimals.paint, mode, RowLook { preview: false, auto }) else { return Default::default() };
+        let alerts = RowAlerts {
+            out_of_range: at_decimals(out.out_of_range, decimals.report),
+            invalid_entry: at_decimals(out.invalid_entry, decimals.report),
+        };
+        (out.edit.events, out.preset, alerts)
+    }
+
+    /// Shows a length field whose host also needs its preview and identity, besides the edit: the field as
+    /// [`row_keyed_alert`](Self::row_keyed_alert) draws it for `key`, `decimals` and `mode`, its presets previewing
+    /// on hover with `look.preview`; with a `look.auto` word it reads as [`row_shown`](Self::row_shown). Its reports
+    /// keep the unit's ends; [`at_decimals`] words them at `decimals`.
     pub(super) fn row_output(
         &self,
         ui: &mut Ui,
         spec: LengthRow<'_>,
         key: Option<DocKey>,
         decimals: Option<usize>,
-        preview: bool,
-        auto: Option<Label>,
+        mode: RowMode,
+        look: RowLook,
     ) -> Option<NumberOutput> {
+        let RowLook { preview, auto } = look;
         let LengthRow { label, side, value, range, presets, disabled } = spec;
         let points = if auto.is_some() { Mixed::Same(None) } else { value.map_or(Mixed::Mixed, |value| Mixed::Same(Some(f64::from(value)))) };
         let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
@@ -164,6 +242,11 @@ impl Lengths<'_> {
                 None => field,
             };
             let field = self.targeted(field);
+            let field = match mode {
+                RowMode::Panel => field,
+                RowMode::StrictPanel => field.strict_decimal().cancel_rejected_submit().commit_typed(true),
+                RowMode::Bar => field.label_scrub_only().applies_on_commit().strict_decimal(),
+            };
             let field = match key {
                 Some(key) => field.doc_key(key),
                 None => field,
@@ -178,7 +261,7 @@ impl Lengths<'_> {
     }
 
     /// [`Lengths::row_with_alert`] without the out-of-range report and at the unit's own display decimals: the row
-    /// stays silent about a clamped typed value, as every caller but the type bar's size field keeps it.
+    /// stays silent about a clamped typed value, for the fields that have no measured alert.
     pub(crate) fn row(&self, ui: &mut Ui, spec: LengthRow<'_>) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
         self.row_keyed(ui, spec, None)
     }
@@ -214,11 +297,19 @@ impl Lengths<'_> {
 
     /// A field over a number that is not a length: its event and the preset row picked. The field fills its grid cell.
     pub(crate) fn plain(&self, ui: &mut Ui, spec: PlainRow<'_>) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
-        self.plain_keyed(ui, spec, None)
+        let (events, picked, _) = self.plain_keyed(ui, spec, None);
+        (events, picked)
     }
 
-    /// As [`plain`](Self::plain), the field carrying the document `key` a host focuses it by.
-    pub(crate) fn plain_keyed(&self, ui: &mut Ui, spec: PlainRow<'_>, key: Option<DocKey>) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
+    /// As [`plain`](Self::plain), the field carrying the document `key` a host focuses it by, with the report of a
+    /// typed value that committed outside the range and was clamped (the field's `out_of_range`, never for an arrow,
+    /// wheel or scrub step), in the field's own unit and decimals.
+    pub(crate) fn plain_keyed(
+        &self,
+        ui: &mut Ui,
+        spec: PlainRow<'_>,
+        key: Option<DocKey>,
+    ) -> (EditEvents<Option<f64>>, Option<NumberPick>, Option<RangeAlert>) {
         let PlainRow { label, side, value, range, percent, presets, disabled } = spec;
         let units = self.units;
         let shown = Field::new(label.clone()).side(side).show(ui, |ui, _| {
@@ -235,10 +326,25 @@ impl Lengths<'_> {
                 None => field,
             };
             let out = disabled_for(field, &label, disabled.as_ref()).show(ui);
-            (out.edit.events, out.preset)
+            (out.edit.events, out.preset, out.out_of_range)
         });
         shown.inner.unwrap_or_default()
     }
+}
+
+/// `alert`, the clamp report of a field that writes up to `decimals` decimals ([`NumberField::max_decimals`]), naming
+/// its range's ends at exactly that many, and no longer whole when an end is a fraction; `None` keeps the field's own
+/// display decimals.
+pub(crate) fn at_decimals(alert: Option<RangeAlert>, decimals: Option<usize>) -> Option<RangeAlert> {
+    alert.map(|mut alert| {
+        if let Some(decimals) = decimals {
+            alert.decimals = decimals..=decimals;
+            if alert.range.start().fract() != 0.0 || alert.range.end().fract() != 0.0 {
+                alert.whole = false;
+            }
+        }
+        alert
+    })
 }
 
 /// A label shown as a mark at `layout`, whose drag scrubs the field; `hint`, when given, is its tooltip in place of the
@@ -272,6 +378,20 @@ pub(crate) fn number_change<C>(events: EditEvents<Option<f64>>, change: impl Fn(
         .into_iter()
         .filter(|event| !matches!(event.value(), Some(None)))
         .map(|event| event.map(|value| change(value.unwrap_or_default() as f32)))
+        .collect()
+}
+
+/// `events` with what they committed refused: a gesture's `Commit` becomes a `Cancel` ([`CancelReason::Refused`])
+/// that puts back the value it began with, so a value applied as it was typed goes back too, and a one-step `Set`
+/// is dropped. For an entry the host reports as invalid, which keeps the value the field had.
+pub(crate) fn refused<T>(events: EditEvents<T>) -> EditEvents<T> {
+    events
+        .into_iter()
+        .filter_map(|event| match event {
+            EditEvent::Commit { id, before, .. } => Some(EditEvent::cancel(id, CancelReason::Refused, Some(before))),
+            EditEvent::Set { .. } => None,
+            event => Some(event),
+        })
         .collect()
 }
 
@@ -581,6 +701,10 @@ pub(crate) fn family_field_keyed(
     if let Some(source) = picker {
         let shown = Field::new(words.family.clone()).side(hidden_side()).show(ui, |ui, _| {
             let mut field = FontPicker::new(words.family.clone(), Bind::given(value.clone()), source.catalog)
+                .properties(source.properties)
+                .search_styles(source.search_styles)
+                .emoji_section(source.emoji_section)
+                .escape_leaves(source.escape_leaves)
                 .served(source.served)
                 .sets(source.sets)
                 .scripts(source.scripts)

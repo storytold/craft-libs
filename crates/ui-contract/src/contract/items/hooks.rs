@@ -1208,7 +1208,7 @@ fn register_wheel(core: &CxCore<'_>, sense: Sense, rows: &RowsWheel) {
         if core.resolved.enabled
             && let Some(taker) = WheelTaker::for_sense(core.id, core.rect, sense)
         {
-            wheel::register(&core.ctx, taker.notch(rows.notch).gated(taker.gated || core.env.wheel() == WheelScope::Gated));
+            wheel::register(&core.ctx, taker.notch(rows.notch).gated(taker.gated || core.env.wheel() == WheelScope::Gated), Some(core.clip));
         }
     } else if rows.scrolls {
         // The wheel over the header scrolls the rows (Shift sideways).
@@ -1226,6 +1226,7 @@ fn register_wheel(core: &CxCore<'_>, sense: Sense, rows: &RowsWheel) {
                 .gated(core.env.wheel() == WheelScope::Gated)
                 .room(WheelRoom::new(offset, max - offset))
                 .zoom(rows.zooms),
+            Some(core.clip),
         );
     }
 }
@@ -1687,7 +1688,7 @@ pub(super) fn rows_height(layout: &impl ItemLayout, len: usize, rows: u16, row: 
             let last = laid.saturating_sub(1) * columns..count;
             (laid, last.map(|at| layout.rect(at, ScrollPos::default()).max.y).fold(0.0_f32, f32::max))
         }
-        NavShape::RaggedGrid => {
+        NavShape::RaggedGrid | NavShape::RaggedTree => {
             let (mut at, mut laid, mut built) = (0, 0, 0.0_f32);
             let mut index = 0;
             while at < len && laid < rows {

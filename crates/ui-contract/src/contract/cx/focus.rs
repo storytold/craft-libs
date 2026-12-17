@@ -106,8 +106,10 @@ impl Focus for CxCore<'_> {
         let rect =
             if quiet { crate::contract::peek_reveal(&self.ctx, self.id, into) } else { crate::contract::take_reveal(&self.ctx, self.id, into) }?;
         let (by, shown) = crate::contract::steps::reveal_move(rect, view);
+        // The shown part goes on as a scroll body's does: settle widens it to the enclosing strip row, and an explicit
+        // `reveal` of the component still comes first.
         if !quiet {
-            self.reveal = Some(shown);
+            self.forwarded_reveal = Some(shown);
         }
         Some(by)
     }
