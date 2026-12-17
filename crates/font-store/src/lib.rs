@@ -52,7 +52,7 @@ pub use preflight::{FontBinaryFormat, FontPreflight, FontPreflightError, preflig
 pub use service::{Conflict, LegalText, PREVIEW_SERVICE_ENV, PreviewServiceSource, PreviewStore};
 pub use sources::{SourceEntry, SourcesFile};
 pub use verify::{VerifyError, is_font, sha256_hex, verify_face, verify_font};
-pub use webfont::{Woff2DecodeError, WoffDecodeError, decode_woff, decode_woff2};
+pub use webfont::{Woff2BoundedDecodeError, Woff2DecodeError, WoffDecodeError, decode_woff, decode_woff2, decode_woff2_bounded};
 
 /// A source the user added: an index file at an https URL, never curated. Plain data, so it builds on every target
 /// for the interfaces that list the sources.

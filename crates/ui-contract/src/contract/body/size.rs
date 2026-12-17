@@ -3,7 +3,7 @@
 use super::BodyHooks;
 use super::placement::overlay_of;
 use super::regions::{RegionSizes, end_full_height, footer_in_body, footer_in_end, least_of};
-use super::scroll::{overflow_inset, scroll_of};
+use super::scroll::{overflow_inset, past_end_start, scroll_of};
 use crate::contract::run::ShowAt;
 use crate::contract::{ContainerProps, Mount, PadEdges, PaneEdge, ShellPane, Sizing};
 use crate::layout;
@@ -46,6 +46,9 @@ pub(super) struct MeasureKey {
     /// Where its parent flow showed the container: as a row of a vertical flow (`label::in_column`), and with a rule
     /// just before it (a rule above its header is not drawn).
     flow: (bool, bool),
+    /// Where the last child started in the last real run, for a body with room past its end (`past_end_start`): the
+    /// room a measure adds is read from it, so a new start measures again.
+    past_end: Option<Vec2>,
 }
 
 impl MeasureKey {
@@ -118,8 +121,8 @@ impl EnvFacts {
 }
 
 impl<'b> BodyHooks<'b> {
-    /// The inputs this body's measuring run measures under, once `measured_extent` has its room.
-    pub(super) fn measure_key(&self, env: &Env, width: Option<f32>) -> MeasureKey {
+    /// The inputs the measuring run of the body `id` measures under, once `measured_extent` has its room.
+    pub(super) fn measure_key(&self, env: &Env, width: Option<f32>, ctx: &Context, id: Id) -> MeasureKey {
         MeasureKey {
             props: MeasuredProps(Arc::clone(&self.props)),
             room: self.keyed_room(),
@@ -130,6 +133,7 @@ impl<'b> BodyHooks<'b> {
             shows: (self.open, self.presence.t),
             env: EnvFacts::of(env),
             flow: (self.in_column, self.after_rule),
+            past_end: past_end_start(ctx, id, &self.props),
         }
     }
 
@@ -314,9 +318,13 @@ impl<'b> BodyHooks<'b> {
     /// serve a run offered its keyed room (`keyed_room`): on each axis the room equals the recorded one, or the
     /// container is not given that axis, took less than the recorded room (the room did not bound it) and fits in the
     /// room now. A `Stack` measured in an unbounded height and now given the height it took serves too when no child
-    /// fills its height (`layout::content_fills`): it lays its children out as measured.
+    /// fills its height (`layout::content_fills`): it lays its children out as measured. A record that holds no share
+    /// for a run that shares the width (`lacks_share`) never serves.
     pub(super) fn reusable(&self, props: &ContainerProps, ctx: &Context, id: Id, pad: Vec2, tolerance: f32) -> Option<Vec2> {
         let body = layout_memory::measured(ctx, id)?;
+        if self.lacks_share(props, ctx, id, body) {
+            return None;
+        }
         let region =
             |key: &str, has: bool| if has { layout_memory::measured(ctx, sub(id, key)).map_or(Vec2::ZERO, |region| region.took) } else { Vec2::ZERO };
         let (header, footer, end) =
@@ -334,6 +342,23 @@ impl<'b> BodyHooks<'b> {
         }
         let body = if self.open { body.took } else { Vec2::ZERO };
         Some(self.regions_size(props, body, header, footer, end) + pad)
+    }
+
+    /// Whether the record `body` of container `id` cannot serve this run because it holds no share of the width: the
+    /// run lays the body out across its room (`wide`) as an unwrapped `Start` row, which shares the width among the
+    /// children that fill it (`layout::body::run_sharing`), while the record was measured at the row's content, where
+    /// they took their own width and no share was recorded (`sub(layout, "share")`), and the measure counted children
+    /// that fill the width. A run that took the record would give them the whole room and push the members after them
+    /// out. A record measured across the room, one whose row has nothing to share, a body that shares the height (a
+    /// `Stack`), and a row a measure this pass already gave its share all serve.
+    fn lacks_share(&self, props: &ContainerProps, ctx: &Context, id: Id, body: layout_memory::Measured) -> bool {
+        let layout_id = sub(id, "layout");
+        self.open
+            && self.wide()
+            && !body.wide
+            && matches!(props.layout, layout::BodyLayout::Row { wrap: false, align: layout::RowAlign::Start })
+            && layout_memory::measured(ctx, sub(layout_id, "share")).is_none()
+            && layout::content_fills(ctx, layout_id) != Some(0)
     }
 
     /// What a header, footer or end region took: what its content allocated.
@@ -456,7 +481,7 @@ impl<'b> BodyHooks<'b> {
     /// (a popover) takes its content's width once placed, its padding all round.
     pub(super) fn least_width_of(&self, props: &ContainerProps, env: &Env, tokens: &UiTokens) -> f32 {
         let floor = if props.collection_body { self.layer_floor(props, tokens).min(self.room.x) } else { 0.0 };
-        least_of(&env.tokens, props.least_width).max(floor)
+        least_of(&env.tokens, props.least_width).max(props.least_points).max(floor)
     }
 
     /// The anchor floor of a layer's outer width (`anchor_floor`), as the room it leaves its regions inside the padding;
@@ -505,7 +530,9 @@ impl<'b> BodyHooks<'b> {
             && !overlay.is_full_window()
         {
             let ctx = ui.ctx();
-            let opened = overlay.opened_in(env);
+            // A default body size stands for the layer's default size here, as it does for `fixed`: the measuring run
+            // takes about the room the host shows the layer in, which `host_in` then sizes exactly.
+            let opened = overlay.sized_by_body().opened_in(env);
             let overlay = opened.in_screen(areas::layer_to_screen(ctx, ui.layer_id()));
             let screen = crate::contract::overlay::screen_for(ctx, env, &overlay);
             let placement = super::placement::shown_placement(ctx, id, props.save.as_ref(), &overlay, None, screen, tokens);

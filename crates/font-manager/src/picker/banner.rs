@@ -106,8 +106,8 @@ impl Component for FontPreviewBanner<'_> {
         let points = style.band * SAMPLE_EM;
         let painter = ui.content_painter(cx);
         let ink = faces::sample_ink(&painter, band, self.on_white, style.ink.egui());
-        if let Some(font) = self.face.ready(cx) {
-            faces::paint_sample(&painter, band, Sample::new(self.text, &font, points, ink));
+        if let Some((font, text)) = self.face.ready(cx, self.text) {
+            faces::paint_sample(&painter, band, Sample::new(&text, &font, points, ink));
         }
     }
 

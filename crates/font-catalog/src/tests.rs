@@ -1834,3 +1834,50 @@ fn static_faces_do_not_count_toward_the_added_face_limit() {
     assert_eq!(cat.remove_added(Source::Document), 1);
     cat.add_bytes(regular.to_vec(), Source::Document, &limits).unwrap();
 }
+
+/// Ubuntu Regular: a real font, with every table a drawing face has.
+const UBUNTU: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../font-subset/tests/data/ubuntu/Ubuntu-Regular.ttf");
+
+#[test]
+fn a_face_of_a_collection_loads_alone_from_its_own_tables() {
+    use skrifa::MetadataProvider as _;
+    use skrifa::raw::TableProvider as _;
+    let ubuntu = std::fs::read(UBUNTU).unwrap();
+    let ttc = collection(&[font(&spec("Before Sans", "Regular", 400)), ubuntu.clone()]);
+    let file = temp("single-face").join("two.ttc");
+    write(&file, &ttc);
+    let cat = Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false);
+    let faces = cat.add_file(&file, Source::Document, &Limits::default()).unwrap();
+    let face = faces.iter().find(|f| f.index == 1).unwrap();
+    let alone = cat.load_single(face).unwrap();
+    assert!(alone.bytes.len() < ttc.len(), "only the face's tables are read");
+    let sum = alone.bytes.as_chunks::<4>().0.iter().fold(0u32, |sum, word| sum.wrapping_add(u32::from_be_bytes(*word)));
+    assert_eq!(sum, 0xB1B0_AFBA, "the rebuilt font's checksum adjustment matches its layout");
+    let (alone, whole) = (skrifa::FontRef::from_index(&alone.bytes, alone.index).unwrap(), skrifa::FontRef::new(&ubuntu).unwrap());
+    assert_eq!(alone.maxp().unwrap().num_glyphs(), whole.maxp().unwrap().num_glyphs());
+    assert!(alone.charmap().mappings().eq(whole.charmap().mappings()), "the face maps the same characters to the same glyphs");
+}
+
+#[test]
+fn a_damaged_collection_gives_a_whole_face_or_an_error() {
+    let ttc = collection(&[font(&spec("First Sans", "Regular", 400)), font(&spec("Second Sans", "Bold", 700))]);
+    let read = |bytes: &[u8], len: usize, index: u32| crate::single_face::read(&mut std::io::Cursor::new(bytes), len as u64, index, 1 << 20);
+    let parses = |result: Result<Vec<u8>, FontFileError>| match result {
+        Ok(font) => skrifa::FontRef::new(&font).is_ok(),
+        Err(_) => true,
+    };
+    for index in 0..3 {
+        for end in 0..ttc.len() {
+            assert!(parses(read(&ttc[..end], end, index)), "cut at {end}");
+            // A file that shrank after its length was read.
+            assert!(parses(read(&ttc[..end], ttc.len(), index)), "shrank to {end}");
+        }
+        for at in 0..ttc.len() {
+            let mut damaged = ttc.clone();
+            damaged[at] = 0xff;
+            assert!(parses(read(&damaged, damaged.len(), index)), "byte {at}");
+        }
+    }
+    let limited = crate::single_face::read(&mut std::io::Cursor::new(&ttc), ttc.len() as u64, 1, 64);
+    assert!(matches!(limited, Err(FontFileError::TooLarge { .. })), "the font is held to the limit");
+}

@@ -20,7 +20,7 @@ use crate::contract::{
 use crate::menu::{GroupItem, Menu, MenuWords, PanelMenu, PanelRow};
 use crate::primitives::TextRun;
 use crate::runtime::env::{Env, EnvValue, Label, with_env};
-use crate::runtime::focus::KeyUse;
+use crate::runtime::focus::{ActivateKeys, KeyUse};
 use crate::runtime::memory::sub;
 use crate::runtime::windows::ResizeEdge;
 use crate::style::{ComponentStyle, Corners, FocusLook, GlyphRole, RuleKind, StyleColor, StyleCx, SurfaceKind, SurfaceStyle};
@@ -229,7 +229,8 @@ pub struct IconicColumnStyle {
 /// opens the flyout of its panel beside the column, switches it to that panel or closes it; one flyout is open at a
 /// time. A drag of an icon starts a move of its panel, a drag of the grip on top of a group a move of the group, a
 /// drag of the bar beside its button a move of the column; each starts through the drag session. Escape closes the
-/// flyout; with `auto_collapse` a press outside it and the focus leaving it do too.
+/// flyout; with `auto_collapse` a press outside it and the focus leaving it do too, and a primary press that closes it
+/// reaches nothing below it.
 ///
 /// A right click on an icon or its name, or the Menu key or Shift+F10 on a focused icon, opens that icon's menu under
 /// it: the host's rows for the icon's panel ([`icon_menu`](IconicColumn::icon_menu)), then Expand Panels (Collapse to
@@ -306,6 +307,10 @@ pub struct IconicColumn<'a, P: Value + Hash + 'static> {
     /// columns do ([`Flyout::docked`], [`DockConfig::flush_docks`](super::DockConfig::flush_docks)).
     #[prop]
     framed: bool,
+    /// Whether a pointer that opens a flyout leaves the key focus where it was, on the icon, instead of moving it to the
+    /// flyout's first control ([`Flyout::pointer_keeps_focus`]). Off by default.
+    #[prop(must_use)]
+    pointer_keeps_focus: bool,
     open: Bind<'a, Option<P>>,
     view: Option<FlyoutView<'a, P>>,
     /// The bar's rect this pass.
@@ -398,6 +403,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             tab_look: PanelTabLook::Plain,
             active_look: None,
             framed: false,
+            pointer_keeps_focus: false,
             open,
             view: None,
             bar_rect: Rect::NOTHING,
@@ -639,7 +645,9 @@ type FlyoutView<'a, P> = Box<dyn FnMut(&Group<P>, GroupAt, &mut Ui, &mut BodyCx<
 
 impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
     const ROLE: Role = Role::GROUP;
-    const KEYS: KeyUse = KeyUse::SPLITTER;
+    /// The edge's arrows, and Enter and Space for an icon, which toggles its flyout, and the chevron: a part stop takes
+    /// its component's keys.
+    const KEYS: KeyUse = KeyUse::SPLITTER.with_activate(ActivateKeys::Both);
     type Style = IconicColumnStyle;
     type Output = IconicColumnOutput<P>;
 
@@ -931,7 +939,12 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         let mut resized = None;
         for (at, plan) in plans.into_iter().enumerate() {
             let Some(FlyoutPlan { group, top_left, size, fixed, growth, icons_top }) = plan else { continue };
-            let flyout = Flyout::new(opens, size, auto_collapse).within(bounds).least(least).docked(self.framed).sized(fixed);
+            let flyout = Flyout::new(opens, size, auto_collapse)
+                .within(bounds)
+                .least(least)
+                .docked(self.framed)
+                .sized(fixed)
+                .pointer_keeps_focus(self.pointer_keeps_focus);
             let flyout = match growth {
                 Some(growth) => flyout.growth(growth),
                 None => flyout,

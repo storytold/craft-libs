@@ -1,6 +1,6 @@
 //! Trials of the bare-Tab chrome toggle: when a Tab press toggles a window's panels and when it moves focus.
 
-use crate::runtime::commands::{ChromeCommand, CommandInput, CommandSet as _, EditCommands};
+use crate::runtime::commands::{AppCatalog, ChromeCommand, CommandInput, CommandSet as _, EditCommands, TypingRule};
 use crate::runtime::env::RootEnv;
 use crate::runtime::focus::{FocusTarget, KeyUse, request};
 use crate::runtime::frame::{ChromeToggle, take_output};
@@ -199,6 +199,33 @@ fn a_rebound_command_fires_on_its_new_key_and_tab_then_moves_focus() {
     assert_eq!(press(&mut frames, &mut show, Key::F9, Modifiers::NONE), [(ViewportId::ROOT, ChromeToggle::Panels)]);
     assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE).is_empty());
     assert_eq!(egui_focused(&frames.ctx), Some(id("button")), "Tab moves focus once its command is rebound");
+}
+
+/// The window's toggles from a press of F7, the key its Show or Hide Panels command is rebound to, under an app catalog
+/// whose typing rule lets nothing fire while typing (`TypingRule::AllWait`), with the stop `focused` holding the keys,
+/// or nothing focused.
+fn chrome_key_under_all_wait(focused: Option<&str>) -> Vec<(ViewportId, ChromeToggle)> {
+    let mut overrides = Overrides::default();
+    overrides.insert(ChromeCommand::TogglePanels.id(), vec!["F7".to_owned()]);
+    let Ok(catalog) = AppCatalog::new(Vec::new(), 1) else { return Vec::new() };
+    let mut show = with_canvas;
+    let mut frames = Frames::new();
+    frames.commands(CommandInput::new().catalog(catalog.typing_rule(TypingRule::AllWait)).overrides(Arc::new(overrides)));
+    frames.frame(Vec::new(), &mut show);
+    take_output(&frames.ctx);
+    if let Some(name) = focused {
+        focus_on(&mut frames, &mut show, name);
+    }
+    press(&mut frames, &mut show, Key::F7, Modifiers::NONE)
+}
+
+/// A chrome command's key waits for a text field that has the keys as every command's key does under the app's typing
+/// rule: with `AllWait` a bound function key does not toggle the panels while the field is focused (production
+/// TextureCraft runs no shortcut while typing), and toggles them with nothing focused.
+#[trial]
+fn a_chrome_key_waits_for_a_text_field_under_the_typing_rule() {
+    assert!(chrome_key_under_all_wait(Some("field")).is_empty(), "F7 in the focused field toggles nothing");
+    assert_eq!(chrome_key_under_all_wait(None), [(ViewportId::ROOT, ChromeToggle::Panels)], "with nothing focused F7 toggles the panels");
 }
 
 /// What a press of Ctrl+Shift+K gave the stop `name`: the chords it took, and the shortcut events left to the

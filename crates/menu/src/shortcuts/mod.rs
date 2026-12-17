@@ -235,6 +235,22 @@ pub enum CellEdit {
     Pending,
 }
 
+/// Where the table in [`Layout::Table`] edits mouse shortcuts (click bindings, [`craft_keymap::Click`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ClickCells {
+    /// No column of their own: a command's clicks show among its shortcuts and are not recorded here.
+    #[default]
+    None,
+    /// A Mouse column beside the shortcut column, whose cells record a button pressed anywhere in the window with the
+    /// modifiers and one key held (at most three inputs together). A plain primary click goes on to the control under the
+    /// pointer and ends the recording, except in the row of a [`Gesture`](craft_keymap::CommandKind::Gesture), whose
+    /// clicks are its only shortcuts. Keys and clicks are edited separately: the shortcut column records keys, this one
+    /// clicks. Delete or Backspace while recording over a click removes it when it is an alternate (not the command's
+    /// first shortcut).
+    Column,
+}
+
 /// An app's own Show entry.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
@@ -500,6 +516,12 @@ pub struct Options {
     /// `None`: no instructions. Otherwise this text, already translated, is shown under the table while no shortcut
     /// cell is being edited.
     pub instructions: Option<String>,
+    /// [`MAX_BINDINGS`](craft_keymap::keymap::MAX_BINDINGS): the most bindings one command may hold in the dialog; a
+    /// further one is refused by the dialog's too-many rule, and a full row offers no add button. A value over
+    /// `MAX_BINDINGS` counts as `MAX_BINDINGS`, the keymap's own limit.
+    pub bindings_per_command: usize,
+    /// [`ClickCells::None`]: whether the table edits mouse shortcuts in a column of their own.
+    pub clicks: ClickCells,
 }
 
 impl Default for Options {
@@ -540,11 +562,19 @@ impl Default for Options {
             cell_edit: CellEdit::Immediate,
             pending_note: None,
             instructions: None,
+            bindings_per_command: craft_keymap::keymap::MAX_BINDINGS,
+            clicks: ClickCells::None,
         }
     }
 }
 
 impl Options {
+    /// The most bindings one command may hold in the dialog: [`Options::bindings_per_command`], within the keymap's
+    /// own limit.
+    pub(crate) fn binding_cap(&self) -> usize {
+        self.bindings_per_command.min(craft_keymap::keymap::MAX_BINDINGS)
+    }
+
     /// `self` with `f` applied, for options built in one expression:
     /// `Options::default().with(|o| o.keyboard = true)`.
     pub fn with(mut self, f: impl FnOnce(&mut Options)) -> Options {
