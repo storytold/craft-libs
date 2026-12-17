@@ -51,6 +51,8 @@ craft-host = { workspace = true }
 craft-i18n = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+# Pure reading of an app's Info.plist document types, for macOS default-app selection.
+craft-plist = { workspace = true }
 # `watch`: the digest of each version a document came from.
 sha2 = { version = "0.10", default-features = false, features = ["std"] }
 
