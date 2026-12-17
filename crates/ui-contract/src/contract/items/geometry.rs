@@ -8,7 +8,7 @@ use egui::{Context, Id, Pos2, Rect};
 impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     /// The rect of the rows: the content rect below the header row.
     pub(super) fn below_header(&self, area: Rect) -> Rect {
-        Rect::from_min_max(Pos2::new(area.min.x, area.min.y + self.header.height), area.max)
+        Rect::from_min_max(Pos2::new(area.min.x, area.min.y + self.header.height), Pos2::new(area.max.x, area.max.y - self.horizontal_bar))
     }
 
     pub(super) fn rows_rect(&self, cx: &Cx<'_, C>) -> Rect {

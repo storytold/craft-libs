@@ -30,6 +30,8 @@ pub struct Common {
     /// Step 16 reads it into `Access` for the label-scope patch (`described_by` instead of `labelled_by`).
     pub(crate) keeps_name: bool,
     pub(crate) access_key: Option<char>,
+    /// The character of the label the access key sits on (`Props::access_key_at`).
+    pub(crate) access_at: Option<usize>,
     pub(crate) default_stop: bool,
     pub(crate) focus_request: Option<crate::runtime::focus::FocusRequest>,
     pub(crate) doc_key: Option<DocKey>,
@@ -78,6 +80,7 @@ impl Common {
             command: None,
             keeps_name: false,
             access_key: None,
+            access_at: None,
             default_stop: false,
             focus_request: None,
             doc_key: None,
@@ -210,6 +213,16 @@ pub trait Props: Meta + Sized {
         self
     }
 
+    /// [`access_key`](Props::access_key), on the character `at` of the label: a control that shows its own label
+    /// after it (a check box) underlines that character while Alt is held, never on macOS. Where the character there
+    /// does not type the letter (a translated label), the first that does takes the underline.
+    fn access_key_at(mut self, key: char, at: usize) -> Self {
+        let common = self.common_mut(Internal::new());
+        common.access_key = Some(key);
+        common.access_at = Some(at);
+        self
+    }
+
     /// A leaf is an instance of `scope` while it holds key focus: commands of `scope` reach it and the items it
     /// shows. Containers and collections take the scope as their own `command_scope` prop.
     fn command_scope(mut self, scope: CommandScope) -> Self
@@ -331,6 +344,11 @@ impl Resolved<'_> {
         self.sizing
     }
 
+    /// The letter that activates the component from the keyboard (`Props::access_key`), if any.
+    pub const fn access_key(&self) -> Option<char> {
+        self.access_key
+    }
+
     /// The text of the component's own tooltip as the tooltip shows it: its disabled text while the component is
     /// disabled. `None` when the component has no tooltip.
     pub fn tooltip_text(&self, env: &crate::runtime::env::EnvView<'_>) -> Option<String> {
@@ -354,6 +372,8 @@ pub struct TooltipSpec {
     pub at: TooltipAt,
     /// When it appears.
     pub when: TooltipWhen,
+    /// Whether rich content can show when the window's plain tooltips are disabled.
+    pub(super) independent_rich_content: bool,
 }
 
 /// Where a tooltip appears.
@@ -379,7 +399,7 @@ pub enum TooltipWhen {
 impl TooltipSpec {
     /// A tooltip of `text` under the control, after the hover delay.
     pub fn new(text: impl Into<Label>) -> Self {
-        TooltipSpec { text: text.into(), disabled_text: None, at: TooltipAt::Control, when: TooltipWhen::Hover }
+        TooltipSpec { text: text.into(), disabled_text: None, at: TooltipAt::Control, when: TooltipWhen::Hover, independent_rich_content: false }
     }
 
     /// The text shown while the control is disabled.
@@ -397,6 +417,14 @@ impl TooltipSpec {
     /// When it appears.
     pub const fn when(mut self, when: TooltipWhen) -> Self {
         self.when = when;
+        self
+    }
+
+    /// Allows content from `show_with_tip` to appear even when the window disables tooltips.
+    /// Use this for rich content governed by a separate host preference. Text-only tooltips still follow the
+    /// window setting.
+    pub const fn independent_rich_content(mut self) -> Self {
+        self.independent_rich_content = true;
         self
     }
 }

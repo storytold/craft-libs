@@ -91,12 +91,14 @@ pub(super) fn ribbon_pad(tokens: &UiTokens) -> f32 {
     tokens.space.gap.item + tokens.space.gap.tight
 }
 
-/// The type roles a tab's label measures and rests in: `(role, idle_role)`. `strong` is a semibold document tab and
-/// `semibold_text` a text tab whose `TextTabLook` sets the shown label semibold.
-fn label_roles(key: &TabStyleKey, strong: bool, semibold_text: bool) -> (TypeRole, TypeRole) {
+/// The type roles a tab's label measures and rests in: `(role, idle_role)`. `strong` is a semibold document tab,
+/// `title_width` the face its title takes, and `semibold_text` a text tab whose `TextTabLook` sets the shown label
+/// semibold.
+fn label_roles(key: &TabStyleKey, strong: bool, title_width: super::TabTitleWidth, semibold_text: bool) -> (TypeRole, TypeRole) {
     let (text_only, ribbon, filled) = (key.kind.text_only(), key.kind == TabKind::Ribbon, key.kind == TabKind::Filled);
     // A ribbon tab measures at the shown tab's semibold type, so showing a tab does not move its neighbours. A
-    // semibold document tab's title is in the tab-title role: the condensed face where the app embeds it.
+    // semibold document tab's title is in the tab-title role (the condensed face where the app embeds it), or in the
+    // label role under `TabTitleWidth::Regular`, where `label_text` sets it in the label's semibold face.
     let role = if ribbon {
         TypeRole::BodyStrong
     } else if text_only || filled {
@@ -105,7 +107,7 @@ fn label_roles(key: &TabStyleKey, strong: bool, semibold_text: bool) -> (TypeRol
         TypeRole::Body
     } else if key.kind == TabKind::Panel && key.panel_look == PanelTabLook::PillCaption {
         TypeRole::SectionCaption
-    } else if strong {
+    } else if strong && title_width == super::TabTitleWidth::Condensed {
         TypeRole::TabTitle
     } else {
         TypeRole::Label
@@ -203,7 +205,8 @@ pub struct TabStyle {
     /// How many of the title's first letters the tab shows at its least ([`PanelTabLook::least_letters`]).
     least_letters: usize,
     /// Document tabs in [`DocumentTabLook::Semibold`](super::DocumentTabLook::Semibold): the label and its `*` in the
-    /// role's semibold face, the [`TypeRole::TabTitle`] role for a tab that is not large.
+    /// role's semibold face, the [`TypeRole::TabTitle`] role for a tab that is not large unless the app's
+    /// [`TabTitleWidth`](super::TabTitleWidth) is `Regular`.
     strong: bool,
     /// The marker dot's diameter.
     marker: f32,
@@ -500,7 +503,7 @@ impl Component for Tab<'_> {
         // under `Accent`.
         let text_look = if key.kind == TabKind::Text { cx.env::<super::TextTabLook>() } else { super::TextTabLook::Plain };
         let accent_text = text_look == super::TextTabLook::Accent;
-        let (role, idle_role) = label_roles(&key, strong, text_look.semibold_shown());
+        let (role, idle_role) = label_roles(&key, strong, cx.env::<super::TabTitleWidth>(), text_look.semibold_shown());
         let line = |role: TypeRole| tokens.typography.get(role).line_height;
         // A ribbon tab is a bar's tab, its label in the middle of the old ribbon's 28-point strip (compact sizes) and
         // padded by an item and a tight gap on each side (10 points in the compact sizes, as the old ribbon padded them).

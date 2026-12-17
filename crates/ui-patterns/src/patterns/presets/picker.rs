@@ -22,6 +22,7 @@ use crate::contract::{
     Pointer as _, Props as _, Remember as _, Role, SaveKey, Show as _, ShowContainer as _, Tooltip, WordSetCx as _,
 };
 use crate::layout_components::Stack;
+use crate::list::ThumbSize;
 use crate::pickers::{FaceKind, SelectFace};
 use crate::popover::Popover;
 use crate::primitives::FacePaint;
@@ -107,7 +108,7 @@ pub struct PresetPickerOutput<K> {
     pub closed_as: Option<CloseReason>,
     /// Whether the popover is open after this pass.
     pub open: bool,
-    /// The thumbnail of the face was pressed (with `edit_face`): the host opens its editor.
+    /// The thumbnail of the face was activated (with `edit_face`, by click or keyboard): the host opens its editor.
     pub edit_requested: bool,
     /// The index, among the `action_rows`, of the row chosen in this pass; the popover has closed.
     pub action: Option<usize>,
@@ -241,6 +242,10 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// picked preset's preview.
     #[prop]
     face_thumb: Option<FacePaint>,
+    /// The side of the closed field's thumbnail in place of `size.thumb.sm`, or of `size.icon.sm` on a chip field
+    /// (`SelectFace::thumb_size`): a field whose picture is the point of the pick, such as a pattern's tile.
+    #[prop]
+    face_thumb_size: Option<ThumbSize>,
     /// The columns of the popover's grid: the popover is as wide as this many tiles, at least its field.
     #[prop]
     columns: u16,
@@ -303,6 +308,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             edit_face: self.edit_face,
             action_rows: self.action_rows.clone(),
             face_thumb: self.face_thumb.clone(),
+            face_thumb_size: self.face_thumb_size,
             columns: self.columns,
             resizable: self.resizable.clone(),
             face_sizing: self.face_sizing,
@@ -357,6 +363,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             edit_face: false,
             action_rows: Vec::new(),
             face_thumb: None,
+            face_thumb_size: None,
             columns: 6,
             resizable: None,
             face_sizing: None,
@@ -419,6 +426,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             edit_face,
             action_rows,
             face_thumb,
+            face_thumb_size,
             columns,
             resizable,
             face_sizing,
@@ -450,6 +458,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                         caption: caption.clone(),
                         caption_range: caption_range.clone(),
                         face_thumb: face_thumb.clone(),
+                        face_thumb_size,
                         edit_face,
                         open,
                         toggle: false,
@@ -668,6 +677,7 @@ struct PickerFace<'a, K: Value + Eq + Hash + 'static> {
     caption: Option<Label>,
     caption_range: Option<(RangeInclusive<f64>, usize)>,
     face_thumb: Option<FacePaint>,
+    face_thumb_size: Option<ThumbSize>,
     edit_face: bool,
     open: bool,
     toggle: bool,
@@ -726,6 +736,15 @@ impl<K: Value + Eq + Hash + 'static> PickerFace<'_, K> {
         self.captioned(face.thumb(self.cell_shape.aspect(), |_, _| {}).name(!self.thumb_only()), caption)
     }
 
+    /// A face showing `text`, at the host's `face_thumb_size` when it gave one.
+    fn sized_face(&self, text: Label) -> SelectFace<'static> {
+        let face = SelectFace::new(text);
+        match self.face_thumb_size {
+            Some(size) => face.thumb_size(size),
+            None => face,
+        }
+    }
+
     /// The caption the field measures with: the widest number of `caption_range`, else the caption.
     fn measured_caption(&self, env: &EnvView<'_>) -> Option<Label> {
         let Some((range, decimals)) = &self.caption_range else { return self.caption.clone() };
@@ -736,7 +755,7 @@ impl<K: Value + Eq + Hash + 'static> PickerFace<'_, K> {
     /// without, the muted look of a mixed value or a placeholder, which a thumbnail-only field shows as an empty
     /// thumbnail. The measured candidates and the painted face are both built here.
     fn face_of(&self, text: Label, row: Option<&PresetRow<K>>, paint: bool, caption: Option<&Label>) -> SelectFace<'static> {
-        let face = SelectFace::new(text);
+        let face = self.sized_face(text);
         if let Some(thumb) = self.face_thumb.as_ref().filter(|_| self.field != PickerField::Name) {
             let face = if row.is_some() { face } else { face.placeholder() };
             let draw = paint.then(|| thumb.clone());
@@ -801,7 +820,7 @@ impl<K: Value + Eq + Hash + 'static> Component for PickerFace<'_, K> {
         let words = cx.words::<PresetWords>();
         let caption = self.measured_caption(&cx.env);
         let caption = caption.as_ref();
-        let empty = SelectFace::new(Label::Empty);
+        let empty = self.sized_face(Label::Empty);
         let empty = if self.field == PickerField::Name { empty } else { self.empty_thumb(empty, caption) };
         let rows = self.rows.iter().filter(|row| !row.is_group());
         let faces = rows.map(|row| {
@@ -819,11 +838,15 @@ impl<K: Value + Eq + Hash + 'static> Component for PickerFace<'_, K> {
             .priority(HitPriority::new(HitLevel::Body, 0))
             .pointer_only("Enter, Space and Alt+Down open the presets");
         if self.edit_face {
+            let words = cx.words::<PresetWords>();
+            let edit_name =
+                if cx.resolved.label.is_empty() { words.edit.as_str().to_owned() } else { words.edit_named.fill(&[("name", cx.resolved.label)]) };
             let (thumb, _) = cx.flow.take_start(cx.content_rect.height());
             cx.part(THUMB, thumb)
-                .sense(Sense::CLICK | Sense::HOVER)
+                .sense(Sense::CLICK | Sense::HOVER | Sense::FOCUS | Sense::TAKE_FOCUS)
                 .priority(HitPriority::new(HitLevel::Body, 1))
-                .pointer_only("the host's edit command opens the editor");
+                .focusable()
+                .node(Role::BUTTON, edit_name);
         }
     }
 
@@ -831,15 +854,17 @@ impl<K: Value + Eq + Hash + 'static> Component for PickerFace<'_, K> {
         Some(self.value.reborrow())
     }
 
-    /// A click on the face, Enter and Space toggle the popover; Alt+Down opens it.
+    /// A click on the face, Enter and Space toggle the popover; Alt+Down opens it. With `edit_face`, activating the
+    /// focusable thumbnail button asks the host for its editor without toggling the popover.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if self.edit_face && cx.part_activated(THUMB).is_some() {
+            self.edit_requested = true;
+            return;
+        }
         let clicked = matches!(cx.part(FACE).press.phase, PressPhase::Release { click: true, .. });
         let keyed = cx.activation().is_some_and(|activation| activation.by_key);
         let opens = !self.open && cx.intents().take(Intent::Open);
         self.toggle = clicked || keyed || opens;
-        if self.edit_face && matches!(cx.part(THUMB).press.phase, PressPhase::Release { click: true, .. }) {
-            self.edit_requested = true;
-        }
     }
 
     /// The current preset's name as the field's value, and whether the popover is open after this pass's toggle.
