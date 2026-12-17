@@ -60,6 +60,9 @@ pub struct FooterBar {
     /// The bar stands a section gap below the body, with no rule: a body bar whose edge is [`FooterEdge::Spaced`].
     #[style_key]
     spaced: bool,
+    /// Use tighter outer padding in the compact density.
+    #[style_key]
+    compact_padding: bool,
     /// Whether an Enter that the focused part left untaken, pressed with the focus inside the open layer, activates the
     /// default button (the first enabled `Accept` one) like a click on it.
     #[prop(name = "enter_activates")]
@@ -879,6 +882,7 @@ impl FooterBar {
             content: Content::Body,
             ruled: false,
             spaced: false,
+            compact_padding: false,
             enter: false,
             column: false,
             one_line: false,
@@ -903,6 +907,13 @@ impl FooterBar {
     pub fn edge(mut self, edge: FooterEdge) -> Self {
         self.ruled = self.ruled || edge == FooterEdge::Ruled;
         self.spaced = edge == FooterEdge::Spaced;
+        self
+    }
+
+    /// Reduce the outer padding of a ruled footer in compact density. Button sizes remain unchanged.
+    #[must_use]
+    pub fn compact_padding(mut self) -> Self {
+        self.compact_padding = true;
         self
     }
 
@@ -1218,6 +1229,7 @@ impl FooterBar {
             content: Content::Body,
             ruled: self.ruled,
             spaced: self.spaced,
+            compact_padding: self.compact_padding,
             enter: false,
             column: self.column,
             one_line: self.one_line,
@@ -1447,7 +1459,12 @@ impl Component for FooterBar {
 
     fn style(cx: &StyleCx<'_>, key: FooterBarStyleKey) -> FooterBarStyle {
         if key.ruled {
-            FooterBarStyle { metrics: Metrics::new().padding(Insets::vertical(cx.tokens.space.pad.control)), rule: true }
+            let padding = if key.compact_padding && cx.density() == craft_theme::Size::Compact {
+                cx.tokens.space.gap.tight.min(cx.tokens.space.pad.control)
+            } else {
+                cx.tokens.space.pad.control
+            };
+            FooterBarStyle { metrics: Metrics::new().padding(Insets::vertical(padding)), rule: true }
         } else if key.spaced {
             FooterBarStyle { metrics: Metrics::new().padding(Insets::new(0.0, 0.0, cx.tokens.space.gap.section, 0.0)), rule: false }
         } else {

@@ -116,6 +116,7 @@ pub(super) struct FooterProps<'a, Id> {
     pub(super) list: egui::Id,
     pub(super) has_active: bool,
     pub(super) multi_selected: bool,
+    pub(super) compact_padding: bool,
     #[memo_props(covered_by = "list", reason = "an outbox is write-only and feeds nothing into the key")]
     pub(super) events: Outbox<'a, LayersEvent<Id>>,
 }
@@ -139,7 +140,9 @@ pub(super) fn show_footer<Id: Clone + Eq + Hash + Debug + Send + Sync + 'static>
         FooterAction::new(icon("fx"), words.add_style.clone()).popup(PopupKind::Menu),
         FooterAction::new(icon("link_layers"), words.link_layers.clone()).enabled(state.link_enabled),
     ];
-    let out = FooterBar::actions(actions).show_footer(ui);
+    let bar = FooterBar::actions(actions);
+    let bar = if props.compact_padding { bar.compact_padding() } else { bar };
+    let out = bar.show_footer(ui);
 
     if let Some(at) = out.picked {
         let mods = out.mods;
