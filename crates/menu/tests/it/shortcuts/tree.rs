@@ -92,3 +92,15 @@ fn a_second_shortcut_has_a_row_of_its_own_that_delete_clears() {
     rig.press(Modifiers::NONE, Key::Delete);
     assert_eq!(rig.bindings("file.save"), vec!["Cmd+S".to_owned()], "Delete removed the row's own shortcut");
 }
+
+/// The top-level menus follow the order the app gives, not the catalog's.
+#[trial]
+fn the_top_level_menus_follow_the_apps_order() {
+    let rig = Rig::tuned(Platform::Mac, |options| {
+        options.own_areas = true;
+        options.areas = vec![Area::new("menus", "Menus", |def| !is_tool(def)).tree_order(&["Object", "File"])];
+    });
+    let object = rig.named("Object", Role::HEADING).rect;
+    let file = rig.named("File", Role::HEADING).rect;
+    assert!(object.top() < file.top(), "Object comes first, as the app orders it");
+}

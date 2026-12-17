@@ -574,7 +574,8 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
             None => groups.push((rank, header, vec![row])),
         }
     }
-    if let Some(tree) = trees {
+    if let Some(mut tree) = trees {
+        tree.order(own.map_or(&[], |area| area.tree_order));
         tree.emit(&mut built, &mut Vec::new(), text, view, !query.is_empty(), key_rows);
         return built;
     }
@@ -647,6 +648,18 @@ impl Tree {
         if let Some(TreeEntry::Menu(_, menu)) = self.entries.get_mut(at) {
             menu.insert(rest, row);
         }
+    }
+
+    /// Puts the top-level menus in `menus`' order, a menu it leaves out after them and a command outside every menu
+    /// last, each kind keeping catalog order.
+    fn order(&mut self, menus: &[&str]) {
+        if menus.is_empty() {
+            return;
+        }
+        self.entries.sort_by_key(|entry| match entry {
+            TreeEntry::Menu(name, _) => menus.iter().position(|menu| menu == name).unwrap_or(menus.len()),
+            TreeEntry::Row(_) => menus.len() + 1,
+        });
     }
 
     /// The commands under this level, the ones in closed menus too.
