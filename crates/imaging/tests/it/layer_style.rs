@@ -43,6 +43,10 @@ fn host(draft: LayerStyleDraft, specs: Vec<EffectSpec>) -> Host {
 }
 
 fn rig_of(host: Host) -> (Fixture, Rc<RefCell<Host>>) {
+    rig_of_modes(host, Vec::new())
+}
+
+fn rig_of_modes(host: Host, modes: Vec<craft_ui::contract::Entry<String>>) -> (Fixture, Rc<RefCell<Host>>) {
     let host = Rc::new(RefCell::new(host));
     let shown = host.clone();
     let rows = |_: &(), _: &_| {
@@ -56,10 +60,11 @@ fn rig_of(host: Host) -> (Fixture, Rc<RefCell<Host>>) {
     let mut fixture = Fixture::new(move |ui| {
         let mut guard = shown.borrow_mut();
         let host = &mut *guard;
-        let out = LayerStyleDialog::new("Layer Style", &host.draft, &host.channels).specs(&host.specs).style_presets(&presets).show(ui);
+        let out =
+            LayerStyleDialog::new("Layer Style", &host.draft, &host.channels).specs(&host.specs).blend_modes(&modes).style_presets(&presets).show(ui);
         out.apply_view(&mut host.draft);
         for event in out.edit {
-            if let Some(value) = event.value() {
+            if let Some(value) = event.landed() {
                 host.draft.style = value.clone();
             }
             host.edits.push(event);
@@ -121,7 +126,8 @@ fn an_inline_check_shares_the_select_row_and_edits_independently() {
     let mut draft = LayerStyleDraft::new(LayerStyle { effects: vec![overlay], ..LayerStyle::default() });
     draft.page = LayerStylePage::Effect(id);
     let mut spec = EffectSpec::photoshop(EffectKind::GradientOverlay);
-    spec.fields.insert(1, EffectField { key: "dither".into(), label: "Dither".into(), kind: FieldKind::InlineCheck });
+    let blend_index = spec.fields.iter().position(|field| field.key == "blend").expect("the Blend Mode field");
+    spec.fields.insert(blend_index + 1, EffectField { key: "dither".into(), label: "Dither".into(), kind: FieldKind::InlineCheck });
     spec.defaults.set("dither", StyleValue::Bool(false));
 
     let (mut fixture, host) = rig_of(host(draft, vec![spec]));
@@ -144,6 +150,45 @@ fn an_inline_check_shares_the_select_row_and_edits_independently() {
     focus(&mut fixture, &dither);
     fixture.key(Key::Space, Modifiers::NONE);
     assert_eq!(host.borrow().draft.style.effect(id).unwrap().params.bool("dither"), Some(false));
+}
+
+/// A preview that reveals an inline check must leave the select's open list and focus intact.
+#[trial]
+fn a_blend_preview_keeps_its_list_when_an_inline_check_appears() {
+    let overlay = instance(1, EffectKind::GradientOverlay, true);
+    let mut draft = LayerStyleDraft::new(LayerStyle { effects: vec![overlay], ..LayerStyle::default() });
+    draft.page = LayerStylePage::Effect(EffectId(1));
+    let mut spec = spec(EffectKind::GradientOverlay);
+    spec.fields = vec![
+        EffectField { key: "blend".into(), label: "Blend Mode".into(), kind: FieldKind::Blend },
+        EffectField { key: "dither".into(), label: "Dither".into(), kind: FieldKind::InlineCheck },
+    ];
+    spec.defaults.set("blend", StyleValue::Text("Normal".into()));
+    spec.defaults.set("dither", StyleValue::Bool(false));
+    spec = spec.show_when("dither", "blend", vec![StyleValue::Text("Multiply".into())]);
+    let modes = ["Normal", "Multiply"].map(|mode| craft_ui::contract::Entry::new(mode.to_owned(), mode.to_owned())).to_vec();
+    let (mut fixture, host) = rig_of_modes(host(draft, vec![spec]), modes);
+    assert!(named(&fixture, Role::CHECK_BOX, "Dither").is_empty());
+
+    let blend = one(&fixture, Role::COMBO_BOX, "Blend Mode");
+    fixture.click(&blend).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert!(named(&fixture, Role::CHECK_BOX, "Dither").len() == 1, "the preview reveals Dither");
+    assert!(!named(&fixture, Role::LIST_BOX_OPTION, "Multiply").is_empty(), "the list remains open during preview");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(named(&fixture, Role::CHECK_BOX, "Dither").is_empty(), "Escape restores the original visibility");
+    assert!(named(&fixture, Role::LIST_BOX_OPTION, "Multiply").is_empty(), "Escape closes the list");
+
+    let blend = one(&fixture, Role::COMBO_BOX, "Blend Mode");
+    fixture.click(&blend).settle();
+    let multiply = one(&fixture, Role::LIST_BOX_OPTION, "Multiply");
+    fixture.click(&multiply).settle();
+    let dither = one(&fixture, Role::CHECK_BOX, "Dither");
+    fixture.click(&dither).settle();
+    assert_eq!(host.borrow().draft.style.effect(EffectId(1)).unwrap().params.bool("dither"), Some(true));
+    focus(&mut fixture, &dither);
+    fixture.key(Key::Space, Modifiers::NONE);
+    assert_eq!(host.borrow().draft.style.effect(EffectId(1)).unwrap().params.bool("dither"), Some(false));
 }
 
 fn size_spec(kind: EffectKind) -> EffectSpec {

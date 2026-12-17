@@ -281,10 +281,13 @@ fn field_rows(ui: &mut Ui, input: &PageInput<'_>, fields: &[EffectField], shown:
             let beside = beside.filter(|check| input.spec.shows(&check.key, shown));
             gradient_row(ui, input, field, beside, shown, out);
         } else if matches!(field.kind, FieldKind::Blend | FieldKind::Choice(_)) {
-            if let Some(check) = fields.next_if(|next| matches!(next.kind, FieldKind::InlineCheck) && input.spec.shows(&next.key, shown)) {
+            if let Some(check) = fields.next_if(|next| matches!(next.kind, FieldKind::InlineCheck)) {
+                // Keep the select's scope stable when a preview changes the check's visibility.
                 Row::new().id_salt(field.key.as_ref()).fill_width().wrap(true).wrap_width(WrapWidth::Room).show(ui, |ui, _| {
                     field_row(ui, input, field, shown, out, true);
-                    field_row(ui, input, check, shown, out, false);
+                    if input.spec.shows(&check.key, shown) {
+                        field_row(ui, input, check, shown, out, false);
+                    }
                 });
             } else {
                 field_row(ui, input, field, shown, out, false);
