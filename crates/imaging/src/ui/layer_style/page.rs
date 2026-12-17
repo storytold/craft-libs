@@ -539,15 +539,17 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
             let picker = Field::new(label.clone())
                 .id_salt(key)
                 .show(ui, |ui, _| {
-                    let picker = PresetPicker::new(label.clone(), Bind::given(current.clone()), input.patterns, Bind::kept());
-                    let picker = match input.pattern_picker {
-                        Some(adjust) => adjust(picker),
-                        None => picker,
+                    let make_picker = || {
+                        let picker = PresetPicker::new(label.clone(), Bind::given(current.clone()), input.patterns, Bind::kept());
+                        match input.pattern_picker {
+                            Some(adjust) => adjust(picker),
+                            None => picker,
+                        }
                     };
                     if let Some(copyable) = input.pattern_preset_creation.filter(|_| input.instance.kind == EffectKind::PatternOverlay) {
                         Row::new()
                             .show(ui, |ui, _| {
-                                let edit = picker.show(ui).edit;
+                                let edit = make_picker().show(ui).edit;
                                 let source = current.as_ref().filter(|key| !key.is_empty() && copyable(key));
                                 let copy = IconButton::new(IconId::new("plus"))
                                     .label(input.words.new_pattern_preset.clone())
@@ -562,7 +564,7 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                             })
                             .inner
                     } else {
-                        Some(picker.show(ui).edit)
+                        Some(make_picker().show(ui).edit)
                     }
                 })
                 .inner
