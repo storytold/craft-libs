@@ -102,6 +102,52 @@ pub fn visible_part_on_monitors(content: Rect, inner: Rect, pixels_per_point: f3
     Some(trusted(content, work.translate(content.min - inner.min)))
 }
 
+/// The visible part of a macOS window, using AppKit's desktop layout and each screen's work area.
+#[cfg(all(feature = "appkit", target_os = "macos"))]
+pub fn visible_part_on_appkit_screens(content: Rect, inner: Rect, zoom: f32) -> Option<Rect> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSScreen;
+
+    let screens = NSScreen::screens(MainThreadMarker::new()?);
+    let primary = screens.firstObject()?.frame();
+    visible_part_in_appkit_layout(
+        content,
+        inner,
+        zoom,
+        primary.origin.y + primary.size.height,
+        screens.iter().map(|screen| (screen.frame(), screen.visibleFrame())),
+    )
+}
+
+#[cfg(all(feature = "appkit", target_os = "macos"))]
+fn visible_part_in_appkit_layout(
+    content: Rect,
+    inner: Rect,
+    zoom: f32,
+    primary_top: f64,
+    screens: impl Iterator<Item = (objc2_foundation::NSRect, objc2_foundation::NSRect)>,
+) -> Option<Rect> {
+    if !inner.is_finite() || !inner.is_positive() || !zoom.is_finite() || zoom <= 0.0 {
+        return None;
+    }
+    // winit flips AppKit's y axis about the primary screen. egui divides those desktop
+    // points by its zoom factor when it reports the viewport's inner rect.
+    let appkit_rect = |rect: objc2_foundation::NSRect| {
+        Rect::from_min_size(
+            pos2(rect.origin.x as f32, (primary_top - rect.origin.y - rect.size.height) as f32),
+            vec2(rect.size.width as f32, rect.size.height as f32),
+        )
+    };
+    let window = Rect::from_min_max(inner.min * zoom, inner.max * zoom);
+    let (_, work) = screens
+        .filter_map(|(screen, work)| {
+            let overlap = window.intersect(appkit_rect(screen));
+            overlap.is_positive().then(|| (overlap.area(), appkit_rect(work)))
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))?;
+    Some(trusted(content, (work / zoom).translate(content.min - inner.min)))
+}
+
 /// `content` cut to `usable`, unless that leaves too little to be a sensible guess.
 fn trusted(content: Rect, usable: Rect) -> Rect {
     let visible = content.intersect(usable);
@@ -120,6 +166,21 @@ mod tests {
 
     fn window(x: f32, y: f32, w: f32, h: f32) -> (Rect, Rect) {
         (Rect::from_min_size(pos2(0.0, 0.0), vec2(w, h)), Rect::from_min_size(pos2(x, y), vec2(w, h)))
+    }
+
+    #[cfg(all(feature = "appkit", target_os = "macos"))]
+    #[test]
+    fn appkit_work_area_keeps_the_left_edge_on_a_wider_second_display() {
+        use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+        let rect = |x, y, w, h| NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
+        let primary = rect(0.0, 0.0, 1512.0, 982.0);
+        let external = rect(1512.0, -98.0, 1920.0, 1080.0);
+        let work = rect(1512.0, -58.0, 1920.0, 1018.0);
+        for zoom in [1.0, 1.25] {
+            let (content, inner) = window(1793.0 / zoom, 53.0 / zoom, 1440.0 / zoom, 920.0 / zoom);
+            assert_eq!(visible_part_in_appkit_layout(content, inner, zoom, 982.0, [(primary, primary), (external, work)].into_iter()), Some(content));
+        }
     }
 
     #[test]
