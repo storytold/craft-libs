@@ -261,7 +261,9 @@ impl ExportPresetMetadata {
     /// The payload is validated before anything is written, each save stages through its own
     /// exclusively-created sibling (concurrent saves cannot commit each other's bytes), and
     /// publication is a single rename — a failed rename cleans up only the staging file and
-    /// never deletes an already-committed sidecar.
+    /// never deletes an already-committed sidecar. The staging name is a short fixed prefix plus
+    /// the process id and a counter, independent of the destination name, so a valid sidecar
+    /// name at the filesystem's component limit still publishes.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn write_sidecar(&self, video_path: &Path) -> Result<PathBuf> {
         use std::io::Write;
@@ -269,10 +271,9 @@ impl ExportPresetMetadata {
         static STAGING_COUNTER: AtomicUsize = AtomicUsize::new(0);
         let payload = self.validated_json()?;
         let path = Self::sidecar_path_for(video_path);
-        let stem_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let (tmp, mut file) = loop {
             let n = STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let candidate = path.with_file_name(format!("{stem_name}.tmp-{}-{n}", std::process::id()));
+            let candidate = path.with_file_name(format!(".craft-export-{}-{n}.tmp", std::process::id()));
             match std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
                 Ok(f) => break (candidate, f),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -317,8 +318,9 @@ impl ExportPresetMetadata {
 
     /// Choose between the embedded entry and the sidecar: a readable embedded preset wins;
     /// an embedded entry that cannot be used (unsupported version, malformed) falls back to a
-    /// readable sidecar, and its error surfaces when no usable sidecar exists. With no
-    /// embedded entry, a missing sidecar is [`Error::Missing`].
+    /// readable sidecar, and its error surfaces when no usable sidecar exists — including when
+    /// the sidecar is present but unreadable or malformed. With no embedded entry, a missing
+    /// sidecar is [`Error::Missing`].
     #[cfg(not(target_arch = "wasm32"))]
     fn recover_preset(embedded: Result<Option<Self>>, sidecar: Result<Self>) -> Result<Self> {
         match embedded {
@@ -330,8 +332,9 @@ impl ExportPresetMetadata {
             },
             Err(embedded_err) => match sidecar {
                 Ok(preset) => Ok(preset),
-                Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Err(embedded_err),
-                Err(e) => Err(e),
+                // Documented precedence: the embedded entry's error is the one reported when
+                // no usable sidecar exists, whatever failed the sidecar.
+                Err(_) => Err(embedded_err),
             },
         }
     }
@@ -949,6 +952,23 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn write_sidecar_publishes_a_destination_name_at_the_component_limit() {
+        let dir = craft_media_testkit::private_dir("preset-sidecar-long");
+        // The sidecar name is the video name plus the suffix, and 250 bytes is still a valid
+        // file name on the common filesystems while leaving no room for a staging suffix
+        // appended to it (the staging name must be independent of the destination name).
+        let video = dir.join(format!("{}.mp4", "a".repeat(250 - EXPORT_PRESET_SIDECAR_SUFFIX.len() - 4)));
+        let sidecar = ExportPresetMetadata::sidecar_path_for(&video);
+        assert_eq!(sidecar.file_name().map(|n| n.len()), Some(250));
+        let p = full();
+        let written = p.write_sidecar(&video).unwrap();
+        assert_eq!(written, sidecar);
+        assert_eq!(ExportPresetMetadata::read_sidecar(&video).unwrap(), p);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn embedded_errors_fall_back_to_a_readable_sidecar() {
         let sidecar = full();
         // Both sources present, embedded entry unsupported: the sidecar recovers the preset.
@@ -960,11 +980,30 @@ mod tests {
             ExportPresetMetadata::recover_preset(Err(Error::UnsupportedVersion(2)), missing_sidecar),
             Err(Error::UnsupportedVersion(2))
         ));
+        // Both sources fail: the documented precedence keeps the embedded error, so a
+        // malformed sidecar never hides an unsupported embedded schema.
+        let malformed_sidecar = Err(Error::Invalid("sidecar is not UTF-8".into()));
+        assert!(matches!(
+            ExportPresetMetadata::recover_preset(Err(Error::UnsupportedVersion(2)), malformed_sidecar),
+            Err(Error::UnsupportedVersion(2))
+        ));
         // A readable embedded preset wins; no embedded entry + no sidecar is Missing.
         let embedded = full().with_name("embedded");
         assert_eq!(ExportPresetMetadata::recover_preset(Ok(Some(embedded.clone())), Ok(sidecar.clone())).unwrap(), embedded);
         let missing_sidecar = Err(Error::Io(std::io::Error::new(std::io::ErrorKind::NotFound, "no sidecar")));
         assert!(matches!(ExportPresetMetadata::recover_preset(Ok(None), missing_sidecar), Err(Error::Missing)));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn embedded_error_wins_over_a_malformed_sidecar_file() {
+        let dir = craft_media_testkit::private_dir("preset-sidecar-malformed");
+        let video = dir.join("clip.mp4");
+        std::fs::write(ExportPresetMetadata::sidecar_path_for(&video), b"not a preset").unwrap();
+        let sidecar = ExportPresetMetadata::read_sidecar(&video);
+        assert!(sidecar.is_err(), "the sidecar really is malformed");
+        assert!(matches!(ExportPresetMetadata::recover_preset(Err(Error::UnsupportedVersion(2)), sidecar), Err(Error::UnsupportedVersion(2))));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
