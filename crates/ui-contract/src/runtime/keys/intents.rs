@@ -642,9 +642,11 @@ pub(crate) fn hand_on_cancel(ctx: &Context) {
 /// The end hook's last Escape step, after the hand-on: an Escape still routed to the focused stop once every taker of
 /// the pass has run (its component, the scopes around it, the app reading its window intents) lets the keyboard go when
 /// the stop is a control that is no text field (`EscapeStep::ReleaseFocus`), so the app's bare keys reach it again. A
-/// text field, the app's own widget and a canvas keep their own Escape rules.
+/// text field, the app's own widget and a canvas keep their own Escape rules. As for the hand-on, a popup or a modal
+/// open in the running window keeps the Escapes it leaves: its focus stays where it is (an alert that ignores Escape
+/// keeps its button focused), and the pass whose Escape closes a menu leaves the focus the menu gives back.
 pub(crate) fn release_on_escape(ctx: &Context) {
-    if crate::runtime::measure::active(ctx) {
+    if crate::runtime::measure::active(ctx) || crate::runtime::overlay::popup_or_modal_open(ctx) {
         return;
     }
     let Some(rec) = focus::focused_rec(ctx) else { return };
