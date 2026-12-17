@@ -107,7 +107,7 @@ pub fn extend_length_to(sp: &SubPath, at_start: bool, to: Point, mode: ExtendMod
 
 /// `sp` with `cut` pt taken off its end.
 fn trim_end(sp: &SubPath, cut: f64) -> Option<SubPath> {
-    if cut >= length(sp) - MIN_LEFT {
+    if cut > length(sp) - MIN_LEFT {
         return None;
     }
     let mut s = sp.clone();

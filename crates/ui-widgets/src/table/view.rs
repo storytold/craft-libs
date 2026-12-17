@@ -82,7 +82,8 @@ pub struct Table<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     #[prop]
     tree: bool,
     /// The header menu lists the column choices and Reset Columns only, without the column commands (Resize Column,
-    /// Move Column Left and Right): a table whose columns the pointer arranges.
+    /// Move Column Left and Right): a table whose columns the pointer arranges. With nothing to arrange (no column
+    /// hideable, resizable, movable or removable, no bound `column_layout` and no `header_commands`) no menu opens.
     #[prop]
     plain_header_menu: bool,
     /// Which rows may be renamed; a rename request on another row does nothing.
@@ -187,6 +188,11 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Table<'_, K> {
     /// The header menu: the item step's header asks for it after `update`, so it opens here.
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
         let popup = cx.popup(HEADER_MENU);
+        let arranges = |spec: &ColumnSpec| spec.hideable || spec.resizable || spec.movable || spec.remove.is_some();
+        // A plain menu would hold only a Reset Columns with nothing to reset.
+        if self.plain_header_menu && self.header_commands.is_empty() && self.column_layout.is_none() && !self.items.columns.iter().any(arranges) {
+            return;
+        }
         let Some((_, asked)) = cx.header_menu() else { return };
         if asked {
             popup.open(cx);
@@ -257,10 +263,6 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for Table<'_, K> {
         &self.items
     }
 
-    fn shows_row_focus(&self) -> bool {
-        true
-    }
-
     fn selection(&mut self) -> Option<BindMut<'_, Selection<K>>> {
         self.selection.as_mut().map(Bind::reborrow)
     }
@@ -318,7 +320,9 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for Table<'_, K> {
     }
 
     fn rename_editor(&mut self, ui: &mut Ui, draft: Bind<'_, String>, label: Rect, name: &str) -> Option<EditResponse<String>> {
-        Some(crate::text::rename_field(draft, name).show_at(ui, label))
+        let field = crate::text::rename_field(draft, name);
+        let field = if self.items.rename_selects_name { field.select_name_on_focus() } else { field };
+        Some(field.show_at(ui, label))
     }
 
     fn hosts_header(&self, column: &ColumnKey) -> bool {

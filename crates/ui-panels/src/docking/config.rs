@@ -42,6 +42,10 @@ impl DockSides {
 
 /// How a dock behaves. The sizes of its drop bands and zones are `DockSizes`; the
 /// look is the dock's style; the words are `DockWords`.
+///
+/// Two look options are root environment values an app sets once (`RootEnv::values`) rather than fields here, because the
+/// dock's styles read them: [`IconGroupSeparator`](super::IconGroupSeparator) and [`DockGripMarks`](super::DockGripMarks),
+/// the way an app hides the grip marks.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct DockConfig {
@@ -60,6 +64,9 @@ pub struct DockConfig {
     /// Without `side_edge_zones`, the body of a frame or floating group that takes no tabs takes no drop: a
     /// release there floats as over no target.
     pub new_dock_zones: bool,
+    /// The panel menu starts with a Tab Group submenu of the tabs of the panel's group, the active one checked, and a
+    /// separator; picking a tab makes it the group's active panel.
+    pub tab_group_item: bool,
     /// Group menu item Close Other Panels in Group.
     pub close_others_item: bool,
     /// Group menu item Maximize Frame / Restore Frame Size, for groups of the split tree.
@@ -97,6 +104,9 @@ pub struct DockConfig {
     /// VectorCraft 0.24's dock.
     /// Off: a `size.pane.gap` gap of the window's background parts them.
     pub flush_docks: bool,
+    /// A transient side reveal draws over the body while leaving its original dock allocation in place.
+    /// During Shift+Tab, the host's `HidePanels::Except` identifies the panels visible before the reveal.
+    pub overlay_edge_reveals: bool,
     /// Shows a close button on the tabs of closable panels in docked and floating groups, where a middle click also
     /// closes them, for tabs that act as documents. Off: panels close from their menu. Accordion headers and iconic
     /// columns never show it.
@@ -105,6 +115,8 @@ pub struct DockConfig {
     /// single titled panel does; the panels are shown from a rail or a menu instead. Closing follows
     /// `tab_close_buttons`.
     pub titled_headers: bool,
+    /// Centers the title and moves Close to the trailing slot of a titled group header.
+    pub centered_titled_headers: bool,
     /// The wheel over a tab strip shows the next or previous panel, one per wheel notch.
     pub wheel_selects_tabs: bool,
     /// The look of the groups' panel tabs: the shown tab on the panel surface ([`PanelTabLook::Plain`]), on a
@@ -119,8 +131,17 @@ pub struct DockConfig {
     pub native_windows: bool,
     /// Docked groups' menus get Minimize and Move Group Up and Down.
     pub group_order_items: bool,
+    /// Right-clicking a docked group's tab opens a tab menu of its own instead of the group's panel menu: the Close
+    /// rows `close_menu_items` shows, the Minimize row `group_order_items` shows, a separator, and the column's
+    /// Collapse to Icons and Auto-Collapse Iconic Panels rows, with the host's [`tab_rows`] rows after them.
+    /// The menu of a docked column's icon gets the host's `tab_rows` rows after its own too. The panel menu button keeps
+    /// the full menu either way; floating groups, accordion sections and iconic flyouts keep today's context menu.
+    ///
+    /// [`tab_rows`]: crate::docking::DockPanels::tab_rows
+    pub tab_context_menu: bool,
     /// Every group shows its panel menu button, whose menu holds the dock's own rows when the shown panel has none of
-    /// its own (`DockPanels::panel_rows`). Off: only a group whose shown panel has rows of its own shows the button.
+    /// its own (`DockPanels::panel_rows`); a group whose menu would have no rows at all shows none. Off: only a group
+    /// whose shown panel has rows of its own shows the button.
     pub panel_menu_always: bool,
     /// The panel menu button's icon: `more` (the default), or `menu` for the three-line mark.
     pub panel_menu_icon: IconId,
@@ -163,6 +184,7 @@ impl Default for DockConfig {
             side_edge_zones: false,
             drop_edges: DockSides::ALL,
             new_dock_zones: true,
+            tab_group_item: false,
             close_others_item: false,
             maximize_item: false,
             float_on_empty_drop: true,
@@ -173,12 +195,15 @@ impl Default for DockConfig {
             floating_rounded_body: false,
             column_cards: ColumnCards::None,
             flush_docks: false,
+            overlay_edge_reveals: false,
             tab_close_buttons: false,
             titled_headers: false,
+            centered_titled_headers: false,
             wheel_selects_tabs: false,
             tab_look: PanelTabLook::Plain,
             native_windows: true,
             group_order_items: false,
+            tab_context_menu: false,
             panel_menu_always: false,
             panel_menu_icon: IconId::new("more"),
             panel_menu_glyphs: GlyphRole::Control,
@@ -219,6 +244,13 @@ impl DockConfig {
         self
     }
 
+    /// The tab menu of docked groups on or off ([`tab_context_menu`](Self::tab_context_menu)).
+    #[must_use]
+    pub fn tab_context_menu(mut self, on: bool) -> Self {
+        self.tab_context_menu = on;
+        self
+    }
+
     /// The panel menu button on every group on or off ([`panel_menu_always`](Self::panel_menu_always)).
     #[must_use]
     pub fn panel_menu_always(mut self, on: bool) -> Self {
@@ -230,6 +262,13 @@ impl DockConfig {
     #[must_use]
     pub fn panel_menu_icon(mut self, icon: IconId) -> Self {
         self.panel_menu_icon = icon;
+        self
+    }
+
+    /// Transient side reveals cover the body without taking new layout space.
+    #[must_use]
+    pub fn overlay_edge_reveals(mut self, on: bool) -> Self {
+        self.overlay_edge_reveals = on;
         self
     }
 
@@ -258,6 +297,13 @@ impl DockConfig {
     #[must_use]
     pub fn new_dock_zones(mut self, on: bool) -> Self {
         self.new_dock_zones = on;
+        self
+    }
+
+    /// The Tab Group submenu at the top of the panel menu on or off.
+    #[must_use]
+    pub fn tab_group_item(mut self, on: bool) -> Self {
+        self.tab_group_item = on;
         self
     }
 
@@ -356,6 +402,13 @@ impl DockConfig {
     #[must_use]
     pub fn titled_headers(mut self, on: bool) -> Self {
         self.titled_headers = on;
+        self
+    }
+
+    /// Centers the title of a group when titled headers are enabled.
+    #[must_use]
+    pub fn centered_titled_headers(mut self, on: bool) -> Self {
+        self.centered_titled_headers = on;
         self
     }
 

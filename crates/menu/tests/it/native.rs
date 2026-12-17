@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use craft_behavior::{EditCommand, Input, Intent};
 use craft_keymap::Mods;
 use craft_menu::{
-    Alternate, Attempt, Backend, Builtin, Chord, ClipboardKeys, CommandRef, Dispatch, Event, Gate, ItemState, LayoutOptions, MenuBar, NativeMenu,
-    REBUILD_RETRY, RebuildRetry, apply_state, mac_layout, structure_key,
+    Alternate, Attempt, Backend, Builtin, Chord, ClipboardKeys, CommandRef, Dispatch, Event, Gate, Item, ItemKind, ItemState, LayoutOptions, Menu,
+    MenuBar, NativeMenu, REBUILD_RETRY, RebuildRetry, apply_state, mac_layout, structure_key,
 };
 use craft_ui::contract::{
     Common, Component, Container, ContainerProps, Cx, Mount, Overlay, Props as _, Role, Show as _, ShowContainer as _, Tracked,
@@ -174,7 +174,7 @@ fn selected_text(frames: &mut Frames) -> impl FnMut(&mut egui::Ui) + use<> {
 
 /// ⌘ on a Mac keyboard, with ⇧ when `shift`: the modifiers egui reports for a key equivalent.
 fn mac_cmd(shift: bool) -> Modifiers {
-    Modifiers { shift, mac_cmd: true, command: true, ..Modifiers::NONE }
+    Mods { shift, ..Mods::CMD }.to_egui(craft_keymap::Platform::Mac)
 }
 
 fn key(key: Key, pressed: bool, modifiers: Modifiers) -> egui::Event {
@@ -344,6 +344,32 @@ fn a_key_equivalent_pressed_twice_fires_twice() {
         let mut held = Vec::new();
         through_in(&mut menu, &mut frames, vec![egui::Event::ModifiersChanged(Modifiers::NONE)], |ui| held = craft_ui::runtime::keys::held(ui.ctx()));
         assert!(!held.contains(&craft_keymap::Key::Z), "Z is not held after ⌘Z number {n}");
+    }
+}
+
+#[trial]
+fn a_repeated_key_equivalent_reaches_egui_with_one_release() {
+    let mut frames = Frames::new();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let mut menu = NativeMenu::new(Box::new(Fake { events: events.clone(), ..Default::default() }));
+    let cmd = mac_cmd(false);
+    let undo = chord("Cmd+Z");
+
+    for delivered in [false, true] {
+        // egui reads a press as a repeat only while it holds the key, so Z is held before the repeat arrives.
+        through(&mut menu, &mut frames, vec![key(Key::Z, true, cmd)]);
+        let release = key(Key::Z, false, if delivered { Modifiers::COMMAND } else { cmd });
+        let input = if delivered { vec![release.clone()] } else { vec![] };
+        events.borrow_mut().push(Event::Repeat(undo));
+        let seen = through(&mut menu, &mut frames, input);
+        assert!(
+            matches!(
+                seen.as_slice(),
+                [egui::Event::Key { key: Key::Z, pressed: true, repeat: true, modifiers, .. }, up]
+                    if *modifiers == cmd && up == &release
+            ),
+            "expected one repeat press and one release (delivered: {delivered}), saw {seen:?}"
+        );
     }
 }
 
@@ -657,6 +683,20 @@ fn apply_state_with_no_change_keeps_the_revision() {
     let moved = model.revision();
     apply_state(&mut model, |command| ItemState::default().enabled(*command != cmd("file.new")));
     assert_eq!(model.revision(), moved, "and the same changed state again does not");
+}
+
+/// A frame's bool checked state sets a check item and leaves a mixed mark as the model gave it: the dash is the
+/// app's own statement, not something a plain checked state clears.
+#[trial]
+fn apply_state_sets_a_check_item_and_keeps_a_mixed_mark() {
+    let mut model = Tracked::new(MenuBar::new(vec![Menu::new(
+        "Edit",
+        vec![Item::new("edit.undo", "Undo").mixed().into(), Item::new("edit.redo", "Redo").check(false).into()],
+    )]));
+    let redo = cmd("edit.redo");
+    apply_state(&mut model, |command| ItemState::default().checked(Some(*command == redo)));
+    let kinds: Vec<ItemKind> = model.items().iter().map(|it| it.kind).collect();
+    assert_eq!(kinds, [ItemKind::Mixed, ItemKind::Check(true)], "the check item took the state and the mixed mark stayed dashed");
 }
 
 /// Menus whose build failed are not built again before their retry is due, are built once when it

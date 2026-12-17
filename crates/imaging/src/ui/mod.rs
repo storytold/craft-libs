@@ -8,7 +8,7 @@
 //! - [`adjust`]: the [`LevelsEditor`] and the editors of the other colour adjustments (curves,
 //!   hue and saturation, color balance, channel mixer, selective color and more).
 //! - [`live_preview`]: the [`LivePreview`] of an adjustment on a proxy of the image.
-//! - [`layer_style`]: the [`LayerStyleDialog`], the [`BlendIfBar`] and the [`ContourField`].
+//! - [`layer_style`]: the [`LayerStyleDialog`], the [`BlendIfBar`], the [`ContourField`] and the [`GradientField`].
 //! - [`color_range`]: the [`ColorRangeDialog`] of Select › Color Range, its [`ColorRangeValue`] and the
 //!   [`HostedColorRange`] on the dialog host.
 //! - [`select`]: the [`MarqueeTool`] and the lasso tools; [`selection`]: the [`SelectionOverlay`];
@@ -89,8 +89,9 @@ pub use histogram::{
     PlotFrame, PlotHeight, StaleMark,
 };
 pub use layer_style::{
-    BlendIfBar, BlendIfWords, ContourField, ContourFieldOutput, ContourWords, HostedLayerStyle, LayerStyleAsk, LayerStyleDialog, LayerStyleOutput,
-    LayerStyleWords,
+    BlendIfBar, BlendIfWords, ContourField, ContourFieldOutput, ContourWords, GradientAction, GradientField, GradientFieldOutput, GradientFieldWords,
+    GradientKey, GradientPresetGroup, GradientRequest, GradientView, HostedLayerStyle, LayerStyleAnswer, LayerStyleAsk, LayerStyleDialog,
+    LayerStyleOutput, LayerStyleWords,
 };
 pub use liquify::{
     LiquifyCommands, LiquifyDone, LiquifyEvent, LiquifyOpen, LiquifyPanel, LiquifyPanelOutput, LiquifySession, LiquifySettings, LiquifySource,
@@ -136,8 +137,9 @@ pub use warp::pin::{
     Pin, PinWarp, PinWarpBar, PinWarpBarOutput, PinWarpBarWords, PinWarpCommands, PinWarpOutput, PinWarpSession, PinWarpSettings, PinWarpWords,
 };
 pub use warp::{
-    CylinderHandle, CylinderValues, CylinderWarp, CylinderWarpOutput, WarpEdit, WarpFieldValues, WarpFields, WarpFieldsEdit, WarpFieldsOutput,
-    WarpFieldsWords, WarpGrid, WarpGridChoice, WarpGridOutput, WarpGridStyle, WarpMesh, WarpSide, WarpSplit, WarpStyleEntry, WarpWords,
+    CylinderHandle, CylinderValues, CylinderWarp, CylinderWarpOutput, WarpBend, WarpBendOutput, WarpBendWords, WarpEdit, WarpFieldValues, WarpFields,
+    WarpFieldsEdit, WarpFieldsOutput, WarpFieldsWords, WarpGrid, WarpGridChoice, WarpGridOutput, WarpGridStyle, WarpMesh, WarpSide, WarpSplit,
+    WarpStyleEntry, WarpWords,
 };
 pub use wide_angle::{
     PreviewDone, WideAngleConstraint, WideAngleEvent, WideAngleModel, WideAngleOpen, WideAnglePanel, WideAnglePanelOutput, WideAngleSession,

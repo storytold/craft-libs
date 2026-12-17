@@ -7,21 +7,25 @@ use craft_behavior::kurbo::Size;
 use craft_theme::ControlSize;
 use craft_theme::variant::Tone;
 use craft_ui::bars::{
-    Bar, BarGroup, BarKind, BreadcrumbBar, StatusItem, StatusMessage, StatusMessageLook, StatusProgress, StatusReadout, StatusValues, path_crumbs,
+    Bar, BarGroup, BarKind, BarTool, BreadcrumbBar, StatusItem, StatusMessage, StatusMessageLook, StatusProgress, StatusReadout, StatusValues,
+    path_crumbs,
 };
 use craft_ui::buttons::{Button, IconButton, Link};
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Entry, Props as _, Role, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{Bind, Entry, Props as _, Role, Show as _, ShowContainer as _, Sizing, clicked};
 use craft_ui::display::Text;
 use craft_ui::form::Field;
+use craft_ui::layout::RowUnitCount;
 use craft_ui::layout_components::{Row, Stack};
+use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::commands::EditCommands;
+use craft_ui::runtime::env::LayerSize;
 use craft_ui::runtime::env::with_env;
 use craft_ui::style::GlyphRole;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::layout::Block;
-use craft_ui::testing::pointer::moved;
+use craft_ui::testing::pointer::{moved, secondary};
 use craft_ui::testing::{Fixture, shrink_least_runs, trial};
 use craft_ui::text::TextField;
 use egui::{Event, Key, Modifiers, Rect, Vec2};
@@ -30,6 +34,81 @@ use std::rc::Rc;
 use std::time::Duration;
 
 const SLACK: f32 = 0.5;
+
+/// The picker shares one focus and anchor across both glyphs, while the same response still opens Reset on right-click.
+#[trial]
+fn a_tool_picker_uses_one_named_button_for_its_icon_and_arrow() {
+    let open = Rc::new(Cell::new(false));
+    let shown_open = Rc::clone(&open);
+    let mut fixture = Fixture::new(move |ui| {
+        Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+            let tool = BarTool::new(IconId::new("crop"), "Crop Tool").preset_picker(shown_open.get()).show(ui);
+            if clicked(&tool.response) {
+                shown_open.set(!shown_open.get());
+            }
+            Menu::context("Tool options", &tool.response).show(ui, |ui, _| {
+                MenuItem::new("Reset Tool").show(ui);
+            });
+        });
+    });
+    fixture.settle();
+    let tool = fixture.by_label("Crop Tool").expect("the accessible picker button");
+    assert_eq!(fixture.by_role(Role::BUTTON).len(), 1);
+    assert_eq!(fixture.tree().expanded_of(tool.node), Some(false));
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert_eq!(fixture.tree().expanded_of(tool.node), Some(true), "Tab reaches the picker and Space opens it");
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert_eq!(fixture.tree().expanded_of(tool.node), Some(false), "Space closes the picker again");
+
+    let icon = egui::pos2(tool.rect.left() + tool.rect.width() * 0.25, tool.rect.center().y);
+    let arrow = egui::pos2(tool.rect.right() - tool.rect.width() * 0.15, tool.rect.center().y);
+
+    for (point, expanded) in [(icon, true), (arrow, false)] {
+        fixture.frame(vec![moved(point)]);
+        fixture.advance(craft_ui::contract::tooltip::DELAY).settle();
+        assert!(fixture.by_role(Role::TOOLTIP).is_empty(), "hover must not show a tooltip, even an empty one");
+        fixture.click_at(point).settle();
+        assert_eq!(fixture.tree().expanded_of(tool.node), Some(expanded), "both glyphs dispatch through the picker button");
+    }
+    fixture.frame(vec![moved(icon)]);
+    fixture.frame(vec![secondary(icon, true)]);
+    fixture.frame(vec![secondary(icon, false)]);
+    fixture.settle();
+    assert!(fixture.by_label("Reset Tool").is_some(), "right-click still opens the host's context menu");
+    assert!(!open.get(), "opening Reset does not also open the picker");
+}
+
+/// Both dropdown glyphs fit the arrow side of an icon button placed in a narrower slot.
+#[trial]
+fn a_tool_picker_arrow_fits_its_narrow_button() {
+    use craft_ui::buttons::PopupMark;
+    use craft_ui::contract::PopupKind;
+    use craft_ui::controls::disclosure::DropdownArrow;
+
+    for (look, filled) in [(DropdownArrow::Chevron, false), (DropdownArrow::Triangle, true)] {
+        let mut fixture = Fixture::new(|ui| {
+            let rect = Rect::from_min_size(ui.cursor().min + Vec2::splat(8.0), Vec2::new(12.0, 24.0));
+            IconButton::new(IconId::new("crop")).label("Crop Tool").popup(PopupKind::Dialog).popup_mark(PopupMark::Beside).show_at(ui, rect);
+        });
+        // Keep the triangle's three corners directly observable by omitting its feathering ring.
+        fixture.ctx().tessellation_options_mut(|options| options.feathering = false);
+        fixture.root_value(look).settle();
+        let button = fixture.by_label("Crop Tool").expect("the narrow picker button");
+        let in_arrow_half = |point| button.rect.contains(point) && point.x > button.rect.center().x;
+        let painted = fixture.frame_shapes().iter().any(|shape| match shape {
+            egui::Shape::Path(path) if !filled => !path.closed && path.points.len() == 3 && path.points.iter().copied().all(in_arrow_half),
+            egui::Shape::Mesh(mesh) if filled => {
+                mesh.texture_id == egui::TextureId::default()
+                    && mesh.indices.len() == 3
+                    && mesh.vertices.len() == 3
+                    && mesh.vertices.iter().all(|vertex| in_arrow_half(vertex.pos))
+            }
+            _ => false,
+        });
+        assert!(painted, "{look:?} is painted inside the arrow side of the narrow picker");
+    }
+}
 
 /// Painted hints and over-picture bars must resolve one surface in the current theme, rather than maintaining two
 /// scrim recipes which can drift when the theme changes. Chrome bars keep their existing props surface.
@@ -618,6 +697,50 @@ fn ranked_rows_leave_a_narrow_bar_by_rank_and_take_their_rule() {
         assert!(!(*low && !*mid), "the higher rank left before the lower at {width}");
     }
     assert!(shown.iter().any(|[low, mid, _]| !low && *mid), "the lowest rank never left alone: {shown:?}");
+}
+
+/// The texts a bar `width` wide paints, each with whether it was cut: a short text, a ranked row of one button, then a
+/// row of two that leaves first. The two stand in a row of their own when `nested`.
+fn ranked_texts(width: f32, nested: bool, counted: RowUnitCount) -> Vec<(String, bool)> {
+    let mut fixture = Fixture::new(move |ui| {
+        Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+            Text::new("Name").show(ui);
+            Row::new().fit_rank(2).show(ui, |ui, _| {
+                Button::new("Preferences").show(ui);
+            });
+            Row::new().fit_rank(1).show(ui, |ui, _| {
+                let pair = |ui: &mut egui::Ui| {
+                    Button::new("Document Setup").show(ui);
+                    Button::new("Artboards").show(ui);
+                };
+                if nested {
+                    Row::new().show(ui, |ui, _| pair(ui));
+                } else {
+                    pair(ui);
+                }
+            });
+        });
+    });
+    fixture.root_value(counted);
+    fixture.room(Vec2::new(width, 80.0)).settle();
+    fixture.texts().iter().map(|text| (text.text.clone(), text.elided)).collect()
+}
+
+/// A ranked row whose buttons can elide leaves a bar too narrow for it whole: no width shows one of its buttons cut
+/// short, whether the row is the last member or another follows it.
+#[trial]
+fn a_ranked_row_leaves_a_bar_before_its_buttons_elide() {
+    for (nested, counted) in [(false, RowUnitCount::Room), (true, RowUnitCount::Room), (false, RowUnitCount::Asked)] {
+        let mut sets = Vec::new();
+        for width in (40..=480).step_by(4) {
+            let texts = ranked_texts(width as f32, nested, counted);
+            assert!(texts.iter().all(|(_, cut)| !cut), "a bar {width} wide, nested {nested}, {counted:?}: {texts:?}");
+            if sets.last() != Some(&texts.len()) {
+                sets.push(texts.len());
+            }
+        }
+        assert_eq!(sets, [1, 2, 4], "nested {nested}, {counted:?}: the rows come back one at a time, each whole");
+    }
 }
 
 /// The texts a status bar `width` wide paints, each with whether it was cut: the readout of the document sizes, a long
@@ -1227,8 +1350,9 @@ fn a_bar_whose_middle_drops_keeps_one_line_while_it_fits_and_centres_the_middle_
     }
 }
 
-/// The height of each option row of the open list of a select over three scales, shown in a status bar or not.
-fn scale_rows(in_status_bar: bool) -> Vec<f32> {
+/// The height of each option row of the open list of a select over three scales, shown in a status bar or not, with
+/// the app's `LayerSize` when `layer` names one.
+fn scale_rows(in_status_bar: bool, layer: Option<LayerSize>) -> Vec<f32> {
     let select = |ui: &mut egui::Ui| {
         let entries = [Entry::new(0u8, "8 Bit"), Entry::new(1u8, "Float"), Entry::new(2u8, "HDR")];
         Select::new("Signal scale", Bind::given(0u8), &entries).show(ui);
@@ -1240,18 +1364,34 @@ fn scale_rows(in_status_bar: bool) -> Vec<f32> {
             select(ui);
         }
     });
+    if let Some(layer) = layer {
+        fixture.root_value(layer);
+    }
     fixture.room(Vec2::new(480.0, 400.0)).settle();
     let field = *fixture.by_role(Role::COMBO_BOX).first().expect("the select");
     fixture.click(&field).settle();
     fixture.by_role(Role::LIST_BOX_OPTION).iter().map(|option| option.rect.height()).collect()
 }
 
-/// A pick list opened from a status bar's small controls is a layer of its own: its rows stand as tall as those of
-/// the same list opened outside any bar, not at the bar's small size.
+/// By default a pick list opened from a status bar's small controls stands at the bar's small size: its rows are
+/// shorter than those of the same list opened outside any bar, as before apps could start layers at the root size.
 #[trial]
-fn a_select_in_a_status_bar_opens_its_list_at_the_standard_row_height() {
-    let plain = scale_rows(false);
-    let in_bar = scale_rows(true);
+fn a_select_in_a_status_bar_opens_its_list_at_the_bars_size() {
+    let plain = scale_rows(false, None);
+    let in_bar = scale_rows(true, None);
+    assert_eq!(in_bar.len(), 3, "the bar's list shows its three options: {in_bar:?}");
+    assert_eq!(plain.len(), 3, "the plain list shows its three options: {plain:?}");
+    for (bar, standard) in in_bar.iter().zip(&plain) {
+        assert!(*bar < standard - SLACK, "a row of the status bar's list is {bar} tall, the standard list's {standard}");
+    }
+}
+
+/// Under `LayerSize::Root` a pick list opened from a status bar's small controls is a layer of its own: its rows stand
+/// as tall as those of the same list opened outside any bar, not at the bar's small size.
+#[trial]
+fn under_a_root_layer_size_a_status_bar_select_opens_its_list_at_the_standard_row_height() {
+    let plain = scale_rows(false, Some(LayerSize::Root));
+    let in_bar = scale_rows(true, Some(LayerSize::Root));
     assert_eq!(in_bar.len(), 3, "the bar's list shows its three options: {in_bar:?}");
     assert_eq!(plain.len(), 3, "the plain list shows its three options: {plain:?}");
     for (bar, standard) in in_bar.iter().zip(&plain) {

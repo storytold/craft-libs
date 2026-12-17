@@ -64,8 +64,13 @@ pub struct Wheel {
     /// read it before it turned them into the taker's points; zero for points and pages. A value control steps once
     /// per whole line ([`wheel_step`](crate::nav::wheel_step)).
     pub lines: Vec2,
+    /// A raw scroll event was finer than a whole line before the pass was summed. Travels only with scroll shares.
+    pub scroll_fine: bool,
     /// Zoom factor; 1 for none.
     pub zoom: f32,
+    /// This pass included a nonneutral explicit pinch zoom, separately from a zoom-modifier wheel's factor.
+    /// The input layer's legacy touchpad-pinch emulation counts too. Travels only with the zoom share.
+    pub pinch_zoom: bool,
     /// The wheel motion that reached the share as `zoom` instead of `scroll`, in wheel lines: wheel events under the
     /// zoom modifier, and the Ctrl+wheel steps the service reads as a touchpad's pinch on Windows and Linux. A line
     /// event counts its lines (notches) as the device sent them, a point or page event its points over egui's line
@@ -254,7 +259,9 @@ impl Wheel {
         Wheel {
             scroll,
             lines: Vec2::ZERO,
+            scroll_fine: false,
             zoom: 1.0,
+            pinch_zoom: false,
             zoom_lines: Vec2::ZERO,
             zoom_fine: false,
             zoom_gathered: Vec2::ZERO,
@@ -285,10 +292,24 @@ impl Wheel {
         self
     }
 
+    /// Whether the pass included an explicit pinch zoom, independently of a zoom-modifier wheel factor.
+    #[must_use]
+    pub const fn pinch_zoom(mut self, pinch: bool) -> Self {
+        self.pinch_zoom = pinch;
+        self
+    }
+
     /// The same gesture with `lines` wheel lines of motion that zoom (`Wheel::zoom_lines`).
     #[must_use]
     pub const fn zoom_lines(mut self, lines: Vec2) -> Self {
         self.zoom_lines = lines;
+        self
+    }
+
+    /// The same gesture with the raw-scroll resolution recorded before summing events.
+    #[must_use]
+    pub const fn scroll_fine(mut self, fine: bool) -> Self {
+        self.scroll_fine = fine;
         self
     }
 
@@ -415,8 +436,12 @@ pub struct WheelTaker<O> {
     /// inside it, as horizontal scroll.
     pub sideways: Option<SidewaysWheel>,
     /// A value field: while it holds key focus it takes the field's share of the wheel wherever the pointer is
-    /// (`split`).
+    /// (`split`), or only inside `field_area` when that is set.
     pub field: bool,
+    /// Where a focused value field takes the field's share: with the pointer outside it (over the canvas below an
+    /// options bar) that share goes to no taker, as an app's own field's does. `None`: wherever the pointer is. A
+    /// field with an area takes the wheel only while focused: arming does not open it.
+    pub field_area: Option<Rect>,
     /// A value control (a slider, a field, a closed select), in any wheel scope: when a gesture it owns ends by the
     /// gap or a press, the wheel service hands it one zero-scroll share with `WheelPhase::End`.
     pub value: bool,
@@ -497,6 +522,7 @@ impl<O> WheelTaker<O> {
             zooms_view: false,
             sideways: None,
             field: false,
+            field_area: None,
             value: false,
         }
     }
@@ -544,6 +570,13 @@ impl<O> WheelTaker<O> {
     #[must_use]
     pub const fn field(mut self, on: bool) -> Self {
         self.field = on;
+        self
+    }
+
+    /// Where a focused value field takes the wheel (`WheelTaker::field_area`).
+    #[must_use]
+    pub const fn field_area(mut self, area: Option<Rect>) -> Self {
+        self.field_area = area;
         self
     }
 
@@ -685,6 +718,7 @@ fn pinches(wheel: &Wheel) -> bool {
 const fn scroll_only(wheel: Wheel) -> Wheel {
     Wheel {
         zoom: 1.0,
+        pinch_zoom: false,
         zoom_lines: Vec2::ZERO,
         zoom_fine: false,
         zoom_gathered: Vec2::ZERO,
@@ -698,7 +732,8 @@ const fn scroll_only(wheel: Wheel) -> Wheel {
 }
 
 /// The split rule. A focused field (a `WheelTaker::field` taker that holds `focus`, or an app's own text field) takes
-/// the field's share of the scroll wherever the pointer is, except over another layer that goes by position (a popup
+/// the field's share of the scroll wherever the pointer is (a field with a `field_area`: only with the pointer inside
+/// it; outside, the share goes to no taker), except over another layer that goes by position (a popup
 /// opened above it, the canvas its modal dialog keeps open: `WheelFocus::by_position`): a vertical or Shift wheel without Alt or Cmd/Ctrl; an app's field reads it itself, so
 /// no taker gets it. A running `gesture` (an event at `now` less than [`GESTURE_GAP`] after
 /// its last one, inside its device phase) keeps the taker it started on: each scroll axis that taker takes goes to it
@@ -712,7 +747,7 @@ const fn scroll_only(wheel: Wheel) -> Wheel {
 /// vertical wheel sideways when its vertical owner is a scroll region. When the innermost open taker under `at` for the
 /// vertical share is a zoom zone, the share goes to the innermost open zoom taker enclosing it, with `Wheel::zooms`
 /// set; without one the zone is passed over. A vertical wheel goes to the innermost open sideways zone under `at` that
-/// takes it (`WheelTaker::sideways`: plain, or with Cmd or Ctrl) ahead of the scroll regions inside it, as its vertical
+/// takes it (`WheelTaker::sideways`: plain, or with Cmd or Ctrl; with Alt either) ahead of the scroll regions inside it, as its vertical
 /// share. The pinch, touch zoom and rotations travel only in the zoom share, which
 /// goes by position. Shares of one owner merge.
 ///
@@ -731,9 +766,13 @@ pub fn split<O: Copy + PartialEq>(
     if !running {
         *gesture = WheelGesture::default();
     }
-    let field =
-        focus.taker.filter(|focused| !focus.by_position && takers.iter().any(|taker| taker.field && !taker.directional && taker.owner == *focused));
-    let app_field = focus.app_field && !focus.by_position;
+    let focused_field =
+        focus.taker.and_then(|focused| takers.iter().find(|taker| !focus.by_position && taker.field && !taker.directional && taker.owner == focused));
+    // A focused field with a `field_area` takes the field's share only with the pointer inside it; outside, the share
+    // goes to no taker, so the view below an options bar neither steps the field nor moves.
+    let field = focused_field.filter(|taker| taker.field_area.is_none_or(|area| area.contains(at))).map(|taker| taker.owner);
+    let held_outside = focused_field.is_some() && field.is_none();
+    let app_field = (focus.app_field && !focus.by_position) || held_outside;
     // A value control keeps its gesture only while the pointer is over it: once the pointer leaves, the gesture goes
     // on by position as a running one (value controls excluded) and the control hears its end now, so its edit run
     // commits and coming back in the same gesture does not step it again.
@@ -803,7 +842,9 @@ fn split_at<O: Copy + PartialEq>(
         if taker.directional {
             !(wheel.mods.alt || wheel.mods.cmd || wheel.mods.ctrl) && (sideways || armed == Some(taker.owner))
         } else {
-            (!taker.gated && !(fingers && taker.value)) || armed == Some(taker.owner) || focused == Some(taker.owner)
+            // A field with a `field_area` opens by focus alone: arming outlives the focus (it ends only when the pointer
+            // leaves), so a field tabbed away from under a still pointer would otherwise keep stepping.
+            (!taker.gated && !(fingers && taker.value)) || (armed == Some(taker.owner) && taker.field_area.is_none()) || focused == Some(taker.owner)
         }
     };
     // The running gesture's owner, while it is registered and open; it takes its axes wherever the pointer is. A
@@ -836,11 +877,14 @@ fn split_at<O: Copy + PartialEq>(
     // A sideways zone takes the vertical wheel it names (plain or Cmd/Ctrl) ahead of the scroll regions inside it (a
     // timeline whose wheel scrolls time over its panes), as its `scroll.y`; a value control inside it keeps its own
     // wheel. The other wheel passes the zone over, and the pane under the pointer takes it.
+    // With Alt, which zooms such a view, either zone takes it: a pane that can scroll would keep the zoom from it.
     let held_wheel = SidewaysWheel::of(wheel.mods);
+    let alt = wheel.mods.alt;
+    let is_zone = |t: &WheelTaker<O>| t.sideways.is_some_and(|zone| alt || zone == held_wheel);
     let sideways = (wheel.scroll.y != 0.0 && zone_view.is_none() && held_vertical.is_none())
-        .then(|| under.iter().copied().find(|t| free(t) && (t.sideways == Some(held_wheel) || (t.vertical && !t.scrolls))))
+        .then(|| under.iter().copied().find(|t| free(t) && (is_zone(t) || (t.vertical && !t.scrolls))))
         .flatten()
-        .filter(|t| t.sideways == Some(held_wheel))
+        .filter(|t| is_zone(t))
         .map(|t| t.owner);
     let vertical_taker = held_vertical.or_else(|| under.iter().copied().find(|t| t.vertical && free(t)));
     // Shift turns the vertical wheel sideways over a scroll region (Photoshop); a value control that takes the
@@ -871,7 +915,7 @@ fn split_at<O: Copy + PartialEq>(
     let parts = [
         (vertical, Wheel { scroll: Vec2::new(0.0, wheel.scroll.y), zooms: zone_view.is_some(), ..scroll }),
         (horizontal, Wheel { scroll: Vec2::new(wheel.scroll.x, 0.0), ..scroll }),
-        (zoom, Wheel { scroll: Vec2::ZERO, zooms: false, ..wheel }),
+        (zoom, Wheel { scroll: Vec2::ZERO, scroll_fine: false, zooms: false, ..wheel }),
     ];
     let mut shares: Vec<(O, Wheel)> = Vec::new();
     for (owner, part) in parts {
@@ -879,7 +923,9 @@ fn split_at<O: Copy + PartialEq>(
         match shares.iter_mut().find(|(o, _)| *o == owner) {
             Some((_, share)) => {
                 share.scroll += part.scroll;
+                share.scroll_fine |= part.scroll_fine;
                 share.zoom *= part.zoom;
+                share.pinch_zoom |= part.pinch_zoom;
                 share.zoom_lines += part.zoom_lines;
                 share.zoom_fine |= part.zoom_fine;
                 share.touch_zoom *= part.touch_zoom;
@@ -921,6 +967,39 @@ mod tests {
     }
 
     #[test]
+    fn explicit_pinch_provenance_follows_only_the_zoom_share_and_survives_merging() {
+        assert!(!wheel(0.0, 1.0).pinch_zoom);
+        let mixed = wheel(2.0, 3.0).zoom(1.25).pinch_zoom(true);
+        let scroll = WheelTaker::new(1u8, rect(300.0)).horizontal(true).vertical(true).scrolls(true);
+        let zoom = WheelTaker::new(2u8, rect(200.0)).zoom(true);
+        let at = pos2(10.0, 10.0);
+        let parts = split(&[scroll, zoom], at, mixed, WheelFocus::new(None), None, &mut WheelGesture::default(), 0.0);
+        assert_eq!(parts.len(), 2);
+        assert!(!parts.iter().find(|(id, _)| *id == 1).unwrap().1.pinch_zoom);
+        assert!(parts.iter().find(|(id, _)| *id == 2).unwrap().1.pinch_zoom);
+        let canvas = scroll.zoom(true);
+        let combined = split(&[canvas], at, mixed, WheelFocus::new(None), None, &mut WheelGesture::default(), 0.0);
+        assert_eq!(combined.len(), 1);
+        assert!(combined[0].1.pinch_zoom);
+        assert_eq!(combined[0].1.scroll, mixed.scroll);
+    }
+
+    #[test]
+    fn raw_scroll_fineness_follows_scroll_shares_and_survives_merging() {
+        assert!(!wheel(0.0, 1.0).scroll_fine);
+        let mixed = wheel(2.0, 3.0).zoom(1.25).scroll_fine(true);
+        let scroll = WheelTaker::new(1u8, rect(300.0)).horizontal(true).vertical(true).scrolls(true);
+        let zoom = WheelTaker::new(2u8, rect(200.0)).zoom(true);
+        let at = pos2(10.0, 10.0);
+        let parts = split(&[scroll, zoom], at, mixed, WheelFocus::new(None), None, &mut WheelGesture::default(), 0.0);
+        assert!(parts.iter().find(|(id, _)| *id == 1).unwrap().1.scroll_fine);
+        assert!(!parts.iter().find(|(id, _)| *id == 2).unwrap().1.scroll_fine);
+        let combined = split(&[scroll.zoom(true)], at, mixed, WheelFocus::new(None), None, &mut WheelGesture::default(), 0.0);
+        assert_eq!(combined.len(), 1);
+        assert!(combined[0].1.scroll_fine);
+    }
+
+    #[test]
     fn a_scroll_region_at_its_end_hands_the_wheel_to_the_enclosing_one() {
         let outer = WheelTaker::new(1u8, rect(200.0)).vertical(true).scrolls(true).room(WheelRoom::new(Vec2::splat(50.0), Vec2::splat(50.0)));
         let inner = WheelTaker::new(2u8, rect(100.0)).vertical(true).scrolls(true).room(WheelRoom::new(Vec2::ZERO, Vec2::splat(30.0)));
@@ -929,6 +1008,19 @@ mod tests {
             |y| split(&[outer, inner], at, wheel(0.0, y), WheelFocus::new(None), None, &mut WheelGesture::default(), 0.0).first().map(|(o, _)| *o);
         assert_eq!(owner(7.0), Some(1), "no room toward positive: the outer takes it");
         assert_eq!(owner(-7.0), Some(2), "room toward negative: the inner keeps it");
+    }
+
+    /// Alt zooms the view a sideways zone stands for, so the zone takes that wheel whichever it names, ahead of a pane
+    /// inside it that could scroll.
+    #[test]
+    fn a_sideways_zone_takes_the_alt_wheel_over_a_pane_that_can_scroll() {
+        let room = WheelRoom::new(Vec2::splat(50.0), Vec2::splat(50.0));
+        let pane = WheelTaker::new(2u8, rect(100.0)).vertical(true).scrolls(true).room(room);
+        for (zone, plain, command) in [(SidewaysWheel::Command, 2, 1), (SidewaysWheel::Plain, 1, 2)] {
+            let view = WheelTaker::new(1u8, rect(200.0)).horizontal(true).vertical(true).zoom(true).sideways(Some(zone));
+            let owner = |mods| share_of(&[view, pane], pos2(10.0, 10.0), Wheel { mods, ..wheel(0.0, 7.0) }, None, None).0;
+            assert_eq!((owner(Mods::NONE), owner(Mods::CMD), owner(Mods::ALT)), (plain, command, 1), "{zone:?}");
+        }
     }
 
     #[test]
@@ -951,6 +1043,47 @@ mod tests {
         assert_eq!(owners(alt, WheelFocus::new(None).app_field(true)), [1]);
         assert_eq!(owners(wheel(0.0, 5.0), focused.by_position(true)), [1], "over a popup above the field or a canvas below its modal: by position");
         assert_eq!(owners(wheel(0.0, 5.0), WheelFocus::new(None).app_field(true).by_position(true)), [1]);
+    }
+
+    /// A focused field with an area (an options bar's) takes the plain wheel over the area, also away from the field;
+    /// with the pointer outside it (over the canvas) the plain wheel goes to no taker, and Alt still reaches the view.
+    #[test]
+    fn a_focused_field_with_an_area_takes_the_wheel_only_inside_it() {
+        let bar = Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(600.0, 30.0));
+        let canvas = WheelTaker::new(1u8, Rect::from_min_size(pos2(0.0, 30.0), Vec2::splat(300.0))).horizontal(true).vertical(true).zoom(true);
+        let field = WheelTaker::new(2u8, Rect::from_min_size(pos2(400.0, 5.0), Vec2::splat(20.0)))
+            .vertical(true)
+            .gated(true)
+            .field(true)
+            .field_area(Some(bar));
+        let owners = |at: Pos2, wheel: Wheel, focus: WheelFocus<u8>| {
+            split(&[canvas, field], at, wheel, focus, None, &mut WheelGesture::default(), 0.0).iter().map(|(o, _)| *o).collect::<Vec<_>>()
+        };
+        let focused = WheelFocus::new(Some(2));
+        let plain = wheel(0.0, 5.0);
+        let alt = Wheel { mods: Mods::ALT, ..plain };
+        assert_eq!(owners(pos2(100.0, 15.0), plain, focused), [2], "over the bar, away from the field: the focused field");
+        assert_eq!(owners(pos2(100.0, 100.0), plain, focused), [] as [u8; 0], "over the canvas: neither the field nor the canvas");
+        assert_eq!(owners(pos2(100.0, 100.0), alt, focused), [1], "Alt over the canvas stays the view's");
+        assert_eq!(owners(pos2(100.0, 100.0), plain, WheelFocus::new(None)), [1], "no focus: the canvas under the pointer");
+        assert_eq!(owners(pos2(410.0, 15.0), plain, WheelFocus::new(None)), [] as [u8; 0], "an unfocused gated field takes nothing");
+    }
+
+    /// A field with an area that was clicked (armed) and then lost the focus, the pointer still over it, takes no
+    /// wheel: only focus opens it. A field without an area still opens by arming.
+    #[test]
+    fn an_armed_field_with_an_area_takes_the_wheel_only_while_focused() {
+        let bar = Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(600.0, 30.0));
+        let field = WheelTaker::new(2u8, Rect::from_min_size(pos2(400.0, 5.0), Vec2::splat(20.0))).vertical(true).gated(true).field(true);
+        let owners = |taker: WheelTaker<u8>, focus: Option<u8>| {
+            split(&[taker], pos2(410.0, 15.0), wheel(0.0, 5.0), WheelFocus::new(focus), Some(2), &mut WheelGesture::default(), 0.0)
+                .iter()
+                .map(|(o, _)| *o)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(owners(field.field_area(Some(bar)), None), [] as [u8; 0], "armed but unfocused, with an area: no wheel");
+        assert_eq!(owners(field.field_area(Some(bar)), Some(2)), [2], "focused, with an area: the field");
+        assert_eq!(owners(field, None), [2], "armed, without an area: the field, as before");
     }
 
     #[test]

@@ -286,7 +286,8 @@ pub struct CurveGraphStyle {
     /// Thickness of the tone bars and the gap between them and the plot.
     bar: f32,
     bar_gap: f32,
-    /// Radius around a point that takes a press: `GRAB_TARGETS` hit targets.
+    /// Radius around a point that takes a press: `GRAB_TARGETS` hit targets. The graph's rect reaches this far past
+    /// the value area on every side.
     hit: f32,
     /// How far outside the plot a dragged interior point is removed.
     drag_off: f32,
@@ -387,7 +388,8 @@ impl Deref for CurveGraphOutput {
 /// The graph of a curve editor: the plot with its grid, the diagonal, the curve, the other channels' curves, the
 /// histogram backdrop, the tone bars and the points. A press on a point drags it, a press on the plot adds a point
 /// there, and the keys select, nudge, add and delete points. Pencil mode draws one output per input level. The
-/// selection comes in as a prop and goes out in the output.
+/// selection comes in as a prop and goes out in the output. Input runs left to right under a right-to-left interface
+/// too (`ltr_axis`): Right Arrow nudges a point to a higher input in either direction.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component(content_painter)]
 pub struct CurveGraph<'a> {
@@ -428,6 +430,8 @@ pub struct CurveGraph<'a> {
     /// Accessible values in percent of the levels.
     #[prop(flag)]
     percent: bool,
+    /// The top of the accessible values' scale, when it is not the levels.
+    field_levels: Option<u32>,
     /// The active channel's histogram, drawn behind the curve.
     #[prop]
     histogram: Option<&'a HistogramData>,
@@ -471,6 +475,7 @@ impl<'a> CurveGraph<'a> {
             domain: CurveDomain::Tone,
             handles: PointHandles::Square,
             percent: false,
+            field_levels: None,
             histogram: None,
             overlays: &[],
             selection: None,
@@ -481,12 +486,27 @@ impl<'a> CurveGraph<'a> {
             hovered: None,
         }
         .label(label)
+        .ltr_axis()
     }
 
     /// The top level of input and output.
     #[must_use]
     pub fn levels(mut self, levels: u32) -> Self {
         self.levels = levels.max(1) as f32;
+        self
+    }
+
+    /// The points' accessible values in `0..=field_levels`, mapped onto the levels, as the editor's fields write them
+    /// ([`CurveEditor::field_levels`](super::CurveEditor::field_levels)). [`percent`](CurveGraph::percent) takes
+    /// precedence.
+    #[must_use]
+    pub fn field_levels(self, field_levels: u32) -> Self {
+        self.field_scale(Some(field_levels))
+    }
+
+    /// The scale of [`field_levels`](CurveGraph::field_levels), or the levels themselves with `None`.
+    pub(super) fn field_scale(mut self, field_levels: Option<u32>) -> Self {
+        self.field_levels = field_levels.map(|top| top.max(1));
         self
     }
 
@@ -519,9 +539,13 @@ impl<'a> CurveGraph<'a> {
     }
 
     fn frame(&self, rect: Rect, style: &CurveGraphStyle) -> Frame {
-        let bottom = if self.shows_bars() { style.bar + style.bar_gap } else { 0.0 };
-        let left = if self.domain == CurveDomain::Tone { bottom } else { 0.0 };
-        let plot = Rect::from_min_size(rect.min + vec2(left, 0.0), (rect.size() - vec2(left, bottom)).max(Vec2::ZERO));
+        // A point on the plot's edge takes presses its whole grab radius out, so the graph keeps that reach inside its
+        // own rect: a host clips its content there (the editor's stack), and a press past it goes to the host.
+        let reach = (style.hit - style.look.pad).max(0.0);
+        let bars = if self.shows_bars() { style.bar + style.bar_gap } else { 0.0 };
+        let bottom = bars.max(reach);
+        let left = if self.domain == CurveDomain::Tone { bottom } else { reach };
+        let plot = Rect::from_min_size(rect.min + vec2(left, reach), (rect.size() - vec2(left + reach, reach + bottom)).max(Vec2::ZERO));
         let area = plot.shrink(style.look.pad);
         let under =
             Rect::from_min_max(pos2(area.left(), plot.bottom() + style.bar_gap), pos2(area.right(), plot.bottom() + style.bar_gap + style.bar));
@@ -534,14 +558,16 @@ impl<'a> CurveGraph<'a> {
         !self.pencil && curve.is_some_and(|curve| curve.points().is_some())
     }
 
-    /// The value text of a level as the fields write it: whole levels, or a whole percent.
+    /// The value text of a level as the fields write it: whole levels, a whole percent, or a whole value of the field
+    /// levels.
     fn level_text(&self, cx: &Cx<'_, Self>, words: &CurveWords, level: f32) -> String {
-        match self.percent {
-            true => {
+        match (self.percent, self.field_levels) {
+            (true, _) => {
                 let percent = (level / self.levels * 100.0).round();
                 words.percent.fill(&[("n", cx.format().number(f64::from(percent), 0).as_str())])
             }
-            false => cx.format().number(f64::from(level), 0),
+            (false, Some(top)) => cx.format().number((f64::from(level) / f64::from(self.levels) * f64::from(top)).round(), 0),
+            (false, None) => cx.format().number(f64::from(level), 0),
         }
     }
 }
@@ -568,9 +594,9 @@ fn follow(rules: &CurveRules, map: Map, reach: f32, curve: &Curve, drag: &mut Dr
     let target = [at[0] + drag.offset[0], at[1] + drag.offset[1]];
     let was = drag.index;
     let changed = match was {
-        Some(i) if outside && rules.can_delete(&points, i) => {
+        Some(i) if outside && rules.can_delete_point(&points, i) => {
             drag.corner = flags.get(i).copied().unwrap_or(false);
-            rules.delete(&mut points, i);
+            rules.delete_point(&mut points, i);
             drag.index = None;
             *selected = None;
             true
@@ -955,8 +981,8 @@ impl CurveGraph<'_> {
                 }
             }
         }
-        let rtl = cx.flow.is_rtl();
         let mut by = [0.0f32; 2];
+        // The graph keeps its axis (`ltr_axis`), so Forward is Right Arrow in either direction.
         while let Some((mv, mods)) = cx.intents().take_move() {
             // Alt and Cmd/Ctrl with an arrow stay the app's.
             if mods.fine || mods.lead {
@@ -964,8 +990,8 @@ impl CurveGraph<'_> {
             }
             let steps = if mods.extend { NUDGE_LARGE } else { NUDGE };
             let (dx, dy) = match mv {
-                NavMove::Forward => (if rtl { -1.0 } else { 1.0 }, 0.0),
-                NavMove::Back => (if rtl { 1.0 } else { -1.0 }, 0.0),
+                NavMove::Forward => (1.0, 0.0),
+                NavMove::Back => (-1.0, 0.0),
                 NavMove::Up => (0.0, 1.0),
                 NavMove::Down => (0.0, -1.0),
                 _ => continue,

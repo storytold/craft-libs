@@ -27,6 +27,7 @@ LINT_SOURCE = """
 if [ "$RUNNER_OS" = Linux ]; then
   python3 scripts/test-workspace-concurrency.py
   python3 scripts/test-workspace-tests.py
+  cargo run --locked -q -p craft-design-lint -- time-bounds
 fi
 if [ "$RUNNER_OS" != Windows ]; then
   cargo fmt --check
@@ -116,6 +117,8 @@ COMMON = [
     "clippy --workspace --all-targets --locked -- -D warnings",
     "clippy --workspace --all-targets --all-features --locked -- -D warnings",
 ]
+# The Linux leg also checks the wall-clock bounds in test code against design/time-bounds.toml.
+LINUX = ["run --locked -q -p craft-design-lint -- time-bounds"] + COMMON
 CONFIG = "--config .config/cargo-dev.toml --config .config/cargo-ci.toml"
 ALL = f"--workspace --all-features --locked --profile ci {CONFIG}"
 DEFAULT = f"-p craft-image-codecs -p craft-raster3d --locked --profile ci {CONFIG}"
@@ -170,8 +173,8 @@ class WorkspaceTests(unittest.TestCase):
     def test_every_leg_lints_with_both_feature_sets(self):
         # Windows skips only rustfmt: one call with every source root of the workspace is longer
         # than a Windows command line may be (os error 206), and Linux and macOS check the same
-        # formatting.
-        for os_name, expected in (("Linux", COMMON), ("macOS", COMMON), ("Windows", COMMON[1:])):
+        # formatting. Only Linux checks the time bounds; the result is the same on every system.
+        for os_name, expected in (("Linux", LINUX), ("macOS", COMMON), ("Windows", COMMON[1:])):
             with self.subTest(os=os_name):
                 result = lint(os_name)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -298,11 +301,11 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(result.stdout.strip(), expected)
 
     def test_each_stage_failure_remains_fatal(self):
-        for index, command in enumerate(COMMON):
+        for index, command in enumerate(LINUX):
             with self.subTest(block="lint-command", command=command):
                 result = lint("Linux", command)
                 self.assertEqual(result.returncode, 17, result.stderr)
-                self.assertEqual(result.stdout.splitlines(), COMMON[:index + 1])
+                self.assertEqual(result.stdout.splitlines(), LINUX[:index + 1])
         for index, command in enumerate(run_commands()):
             with self.subTest(step="run", command=command):
                 result, _ = step("run", fail=command)
@@ -354,20 +357,21 @@ class WorkspaceTests(unittest.TestCase):
             self.assertNotIn("retries", profile)
         self.assertEqual(config["profile"]["ci"]["slow-timeout"], {"period": "60s"})
 
-    def test_unix_resource_groups_are_serial_and_leave_windows_alone(self):
+    def test_default_resource_groups_serialize_unix_and_keep_windows_fallbacks(self):
         config = tomllib.loads((ROOT / ".config/nextest.toml").read_text())
-        # The priority overrides (slowest tests first) set no group or platform; only the group
-        # overrides are the resource audit's.
-        overrides = [o for o in config["profile"]["ci"]["overrides"] if "priority" not in o]
-        for o in config["profile"]["ci"]["overrides"]:
-            if "priority" in o:
-                self.assertEqual(set(o), {"filter", "priority"})
+        for override in config["profile"]["ci"]["overrides"]:
+            self.assertEqual(set(override), {"filter", "priority"})
+        # Coverage selects the default profile. The first matching video group takes precedence.
+        overrides = config["profile"]["default"]["overrides"]
         self.assertEqual(overrides, [
             {"platform": "cfg(unix)",
              "filter": "package(craft-ui) | package(craft-keymap) | package(craft-update)",
              "test-group": "gpu"},
             {"platform": "cfg(unix)", "filter": "package(craft-video) & kind(test)",
              "test-group": "video-integration"},
+            {"filter": "package(craft-video) & binary(it) & test(/^h264_decode::/)",
+             "test-group": "video-fixtures"},
+            {"filter": "package(craft-print)", "test-group": "print"},
         ])
         for override in overrides:
             self.assertEqual(config["test-groups"][override["test-group"]]["max-threads"], 1)
@@ -377,16 +381,21 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn("uses: storytold/craft-common-actions/.github/workflows/gate.yml@main", source)
         self.assertIn('os: \'["ubuntu-latest"]\'', source)
         self.assertIn('os: \'["windows-latest","macos-latest"]\'', source)
-        self.assertIn("if: needs.platforms.outputs.platform == 'true'", source)
-        # Pull requests run Linux only, unless labelled full-ci; every other event runs every leg.
+        # The macOS and Windows legs run when the platforms job asks for them (and, on a pull
+        # request, when it has the full-ci label) or when that job did not succeed.
+        self.assertIn("    if: ${{ !cancelled() && (needs.platforms.result != 'success' "
+                      "|| (needs.platforms.outputs.platform == 'true' && (github.event_name != 'pull_request' "
+                      "|| contains(github.event.pull_request.labels.*.name, 'full-ci')))) }}\n", source)
+        # Pull requests run Linux only, unless labelled full-ci or the selection job failed.
         self.assertIn("&& (github.event_name != 'pull_request'"
-                      " || contains(github.event.pull_request.labels.*.name, 'full-ci'))", source)
-        # Every leg reads the test selection of the platforms job.
-        self.assertIn("  native:\n    name: Workspace\n    needs: platforms\n", source)
+                      " || contains(github.event.pull_request.labels.*.name, 'full-ci')", source)
+        # Every leg reads the test selection of the platforms job, and runs every test when that
+        # job did not succeed: a failed selection never skips the gate.
+        self.assertIn("  native:\n    name: Workspace\n    needs: platforms\n    if: ${{ !cancelled() }}\n", source)
         self.assertIn("          select-tests: true\n", source)
-        self.assertIn("        CRAFT_TESTS=${{ needs.platforms.outputs.tests }}\n"
-                      "        CRAFT_TEST_FILTER=${{ needs.platforms.outputs.filter }}\n"
-                      "        CRAFT_IMAGE_CODECS=${{ needs.platforms.outputs.codecs }}\n", source)
+        self.assertIn("        CRAFT_TESTS=${{ needs.platforms.result == 'success' && needs.platforms.outputs.tests || 'all' }}\n"
+                      "        CRAFT_TEST_FILTER=${{ needs.platforms.result == 'success' && needs.platforms.outputs.filter || 'all()' }}\n"
+                      "        CRAFT_IMAGE_CODECS=${{ needs.platforms.result == 'success' && needs.platforms.outputs.codecs || 'true' }}\n", source)
         self.assertIn('          echo "codecs=$(bash scripts/ci-workspace-tests.sh codecs)" >> "$GITHUB_OUTPUT"\n', source)
         self.assertIn("      codecs: ${{ steps.audit.outputs.codecs }}\n", source)
         self.assertIn("          CRAFT_TEST_SKIP: ${{ steps.select.outputs.skip }}\n", source)
@@ -400,7 +409,12 @@ class WorkspaceTests(unittest.TestCase):
         # Only the Linux leg splits into a build job and shards, and only for the audit.
         self.assertEqual(source.count("test-shards:"), 1)
         # The script that writes the archives and runs the shards also gives their count.
-        self.assertIn("test-shards: ${{ fromJSON(needs.platforms.outputs.shards) }}\n", source)
+        self.assertIn("test-shards: ${{ fromJSON(needs.platforms.result == 'success' && needs.platforms.outputs.shards || '5') }}\n", source)
+        # The fallback shard count is the one a full selection gives.
+        self.assertEqual(NO_TIFF_SHARD, 5)
+        self.assertIn("shard-archives: ${{ needs.platforms.result != 'success' || needs.platforms.outputs.audit == 'true' }}\n", source)
+        self.assertIn("archive-command: ${{ (needs.platforms.result != 'success' || needs.platforms.outputs.audit == 'true') "
+                      "&& 'bash scripts/ci-workspace-tests.sh archive' || '' }}\n", source)
         self.assertIn("      shards: ${{ steps.audit.outputs.shards }}\n", source)
         self.assertIn('          echo "shards=$(bash scripts/ci-workspace-tests.sh shards)" >> "$GITHUB_OUTPUT"\n', source)
         # The Linux leg's entry, which keeps workspace crates, is named after every profile override;

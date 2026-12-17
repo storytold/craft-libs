@@ -107,7 +107,7 @@ pub struct PresetPickerOutput<K> {
     pub closed_as: Option<CloseReason>,
     /// Whether the popover is open after this pass.
     pub open: bool,
-    /// The thumbnail of the face was pressed (with `edit_face`): the host opens its editor.
+    /// The thumbnail of the face was activated (with `edit_face`, by click or keyboard): the host opens its editor.
     pub edit_requested: bool,
     /// The index, among the `action_rows`, of the row chosen in this pass; the popover has closed.
     pub action: Option<usize>,
@@ -218,6 +218,9 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// A click on a preset picks it and keeps the popover open; a double click or Enter picks it and closes.
     #[prop(flag)]
     keep_open: bool,
+    /// Close after a focused field commits with Enter and leaves the submit intent available.
+    #[prop]
+    close_on_enter: bool,
     /// The popover stays open under a modal layer opened above it (`Popover::stays_under_modal`): a range alert its
     /// head's field raised shows over it, and it is still open after OK.
     #[prop(flag)]
@@ -293,6 +296,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             tooltip: self.tooltip.clone(),
             head: self.head.as_mut().map(|head| PickerHead::new(move |ui, body| (head.0)(ui, body))),
             keep_open: self.keep_open,
+            close_on_enter: self.close_on_enter,
             stays_under_modal: self.stays_under_modal,
             footer: self.footer.clone(),
             thumb_range: self.thumb_range,
@@ -346,6 +350,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             tooltip: None,
             head: None,
             keep_open: false,
+            close_on_enter: false,
             stays_under_modal: false,
             footer: None,
             thumb_range: TileZoom::Ladder,
@@ -407,6 +412,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             tooltip,
             mut head,
             keep_open,
+            close_on_enter,
             stays_under_modal,
             footer,
             thumb_range,
@@ -531,7 +537,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                 }
                 browser.show(ui)
             };
-            let popover = popover.collection_body().initial_focus(Initial::Default);
+            let popover = popover.collection_body().initial_focus(Initial::Default).close_on_enter(close_on_enter);
             let popover = match resizable.clone() {
                 Some(key) => popover.resizable(true).remember(key),
                 None => popover,
@@ -813,11 +819,15 @@ impl<K: Value + Eq + Hash + 'static> Component for PickerFace<'_, K> {
             .priority(HitPriority::new(HitLevel::Body, 0))
             .pointer_only("Enter, Space and Alt+Down open the presets");
         if self.edit_face {
+            let words = cx.words::<PresetWords>();
+            let edit_name =
+                if cx.resolved.label.is_empty() { words.edit.as_str().to_owned() } else { words.edit_named.fill(&[("name", cx.resolved.label)]) };
             let (thumb, _) = cx.flow.take_start(cx.content_rect.height());
             cx.part(THUMB, thumb)
-                .sense(Sense::CLICK | Sense::HOVER)
+                .sense(Sense::CLICK | Sense::HOVER | Sense::FOCUS | Sense::TAKE_FOCUS)
                 .priority(HitPriority::new(HitLevel::Body, 1))
-                .pointer_only("the host's edit command opens the editor");
+                .focusable()
+                .node(Role::BUTTON, edit_name);
         }
     }
 
@@ -825,15 +835,17 @@ impl<K: Value + Eq + Hash + 'static> Component for PickerFace<'_, K> {
         Some(self.value.reborrow())
     }
 
-    /// A click on the face, Enter and Space toggle the popover; Alt+Down opens it.
+    /// A click on the face, Enter and Space toggle the popover; Alt+Down opens it. With `edit_face`, activating the
+    /// focusable thumbnail button asks the host for its editor without toggling the popover.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if self.edit_face && cx.part_activated(THUMB).is_some() {
+            self.edit_requested = true;
+            return;
+        }
         let clicked = matches!(cx.part(FACE).press.phase, PressPhase::Release { click: true, .. });
         let keyed = cx.activation().is_some_and(|activation| activation.by_key);
         let opens = !self.open && cx.intents().take(Intent::Open);
         self.toggle = clicked || keyed || opens;
-        if self.edit_face && matches!(cx.part(THUMB).press.phase, PressPhase::Release { click: true, .. }) {
-            self.edit_requested = true;
-        }
     }
 
     /// The current preset's name as the field's value, and whether the popover is open after this pass's toggle.
