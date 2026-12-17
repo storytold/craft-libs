@@ -970,3 +970,41 @@ fn lifting_an_inline_table_leaves_the_story_without_it_for_the_app_to_place() {
     assert_eq!(lifted[0].after, None, "a table before every paragraph follows none");
     assert_eq!(payload.stories[0].text, "b\n.");
 }
+
+#[test]
+fn dropping_thousands_of_inline_tables_keeps_the_text_between_them() {
+    // Story 0 alternates text paragraphs and tables that list a requirement from a later version
+    // and have no fallback, so each table goes with its paragraph. Each paragraph has its own run;
+    // the tables' runs are 10 points.
+    const TABLES: u32 = 10_000;
+    let mut nodes = vec![text_node(1, 0)];
+    let mut paragraphs = Vec::new();
+    let mut parts = Vec::new();
+    for i in 0..TABLES {
+        let id = i + 2;
+        nodes
+            .push(json!({"id": id, "requires": ["live_table"], "kind": {"type": "table", "columns": [10], "rows": [{"height": 10}], "cells": [{}]}}));
+        parts.push((i.to_string(), json!({})));
+        parts.push(("\u{FFFC}".to_owned(), json!({"table": id})));
+    }
+    let mut runs = Vec::new();
+    for (i, (text, paragraph)) in parts.iter().enumerate() {
+        let separator = usize::from(i + 1 < parts.len());
+        let size = if paragraph.get("table").is_some() { 10 } else { 9 };
+        runs.push(json!({"len": text.len() + separator, "attrs": {"font": 0, "size": size}}));
+        paragraphs.push(paragraph.clone());
+    }
+    let text = parts.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>().join("\n");
+    let mut doc = document(json!([1]), Value::Array(nodes));
+    doc["fonts"] = json!([{"family": "Example", "style": "Regular"}]);
+    doc["stories"] = json!([{"text": text, "paragraphs": paragraphs, "runs": runs, "frames": [1]}]);
+
+    let Decoded { payload, report: dropped } = decode_json(&doc).unwrap();
+    assert!(payload.inline_tables.is_empty() && dropped.dropped().contains(&Feature::InlineTable));
+    let story = &payload.stories[0];
+    let expected = (0..TABLES).map(|i| i.to_string()).collect::<Vec<_>>().join("\n");
+    assert_eq!(story.text, expected, "the text paragraphs stay, one separator between each");
+    assert_eq!(story.paragraphs.len(), TABLES as usize);
+    assert!(story.runs.iter().all(|run| run.attrs.size == 9.0), "the tables' runs go");
+    assert_eq!(story.runs.iter().map(|run| run.len).sum::<usize>(), story.text.len());
+}

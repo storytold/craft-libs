@@ -439,25 +439,27 @@ impl Payload {
     /// left with left-to-right text), or the top of the story's first frame when `after` is
     /// `None`. An app without tables then calls [`Payload::explode_tables`] as for any table.
     pub fn lift_inline_tables(&mut self, report: &mut Report) -> Vec<LiftedTable> {
-        let mut tables = std::mem::take(&mut self.inline_tables);
+        let mut at = HashMap::with_capacity(self.inline_tables.len());
+        for (i, node) in self.inline_tables.iter().enumerate() {
+            at.entry(node.id).or_insert(i);
+        }
+        let mut tables: Vec<Option<Node>> = std::mem::take(&mut self.inline_tables).into_iter().map(Some).collect();
         let mut lifted = Vec::with_capacity(tables.len());
         for (s, story) in self.stories.iter_mut().enumerate() {
+            let story_id = StoryId(u32::try_from(s).unwrap_or(u32::MAX));
             let anchors: Vec<(usize, NodeId)> = story.tables().collect();
             for (before, &(paragraph, id)) in anchors.iter().enumerate() {
-                let Some(at) = tables.iter().position(|node| node.id == id) else { continue };
+                let Some(node) = at.get(&id).and_then(|&i| tables.get_mut(i)).and_then(Option::take) else { continue };
                 let after = paragraph.saturating_sub(before).checked_sub(1);
-                let story_id = StoryId(u32::try_from(s).unwrap_or(u32::MAX));
-                lifted.push(LiftedTable { story: story_id, after, node: tables.remove(at) });
+                lifted.push(LiftedTable { story: story_id, after, node });
             }
-            for &(paragraph, _) in anchors.iter().rev() {
-                story.remove_paragraph(paragraph);
-            }
+            story.remove_paragraphs(anchors.into_iter().map(|(paragraph, _)| paragraph));
         }
         if !lifted.is_empty() {
             report.drop_feature(Feature::InlineTable);
         }
         // Tables no paragraph names, which a valid payload does not have, stay where they were.
-        self.inline_tables = tables;
+        self.inline_tables = tables.into_iter().flatten().collect();
         lifted
     }
 

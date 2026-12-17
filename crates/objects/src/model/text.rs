@@ -57,22 +57,57 @@ impl Story {
         self.paragraphs.iter().enumerate().filter_map(|(i, p)| p.table.map(|table| (i, table)))
     }
 
-    /// Take paragraph `index` out: its text and one separator (the one after it, or before it for
-    /// the last paragraph) leave the text and the runs, and runs left empty go. The only paragraph
-    /// of a story stays, empty and holding no table.
-    pub(crate) fn remove_paragraph(&mut self, index: usize) {
+    /// Take out each paragraph whose index `remove` lists (in any order; indices past the last
+    /// paragraph are ignored): its text and one separator (the one after it, or the one before it
+    /// when no paragraph after it stays) leave the text and the runs, and runs left empty go. When
+    /// no paragraph stays, the first one does, empty and holding no table, and the empty text keeps
+    /// the formatting of the first run. Linear in the story's size.
+    pub(crate) fn remove_paragraphs(&mut self, remove: impl IntoIterator<Item = usize>) {
         let ranges = self.paragraph_ranges();
-        let Some(range) = ranges.get(index) else { return };
-        let cut = match (index.checked_sub(1).and_then(|i| ranges.get(i)), ranges.get(index + 1)) {
-            (_, Some(next)) => range.start..next.start,
-            (Some(before), None) => before.end..range.end,
-            (None, None) => range.clone(),
-        };
-        self.text.replace_range(cut.clone(), "");
+        let mut goes = vec![false; ranges.len()];
+        for index in remove {
+            if let Some(goes) = goes.get_mut(index) {
+                *goes = true;
+            }
+        }
+        if !goes.contains(&true) {
+            return;
+        }
+        // The byte ranges that go, in text order and apart from each other.
+        let last_kept = goes.iter().rposition(|goes| !goes);
+        let cuts: Vec<Range<usize>> = ranges
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| goes.get(i) == Some(&true))
+            .filter_map(|(i, range)| match (last_kept, i.checked_sub(1)) {
+                (Some(last_kept), _) if i < last_kept => Some(range.start..ranges.get(i + 1)?.start),
+                (_, Some(before)) => Some(ranges.get(before)?.end..range.end),
+                (_, None) => Some(range.clone()),
+            })
+            .collect();
+        let mut text = String::with_capacity(self.text.len());
+        let mut kept_from = 0;
+        for cut in &cuts {
+            text.push_str(self.text.get(kept_from..cut.start).unwrap_or_default());
+            kept_from = cut.end;
+        }
+        text.push_str(self.text.get(kept_from..).unwrap_or_default());
+        self.text = text;
         let mut start = 0usize;
+        let mut first_cut = 0;
         for run in &mut self.runs {
             let end = start.saturating_add(run.len);
-            run.len -= end.min(cut.end).saturating_sub(start.max(cut.start));
+            while cuts.get(first_cut).is_some_and(|cut| cut.end <= start) {
+                first_cut += 1;
+            }
+            let overlap: usize = cuts
+                .get(first_cut..)
+                .unwrap_or_default()
+                .iter()
+                .take_while(|cut| cut.start < end)
+                .map(|cut| end.min(cut.end).saturating_sub(start.max(cut.start)))
+                .sum();
+            run.len = run.len.saturating_sub(overlap);
             start = end;
         }
         let first = self.runs.first().cloned();
@@ -80,14 +115,15 @@ impl Story {
         if self.runs.is_empty()
             && let Some(mut run) = first
         {
-            // The empty text keeps the formatting of its first run.
             run.len = 0;
             self.runs.push(run);
         }
-        if ranges.len() > 1 && index < self.paragraphs.len() {
-            self.paragraphs.remove(index);
-        } else if let Some(paragraph) = self.paragraphs.get_mut(index) {
-            paragraph.table = None;
+        if goes.contains(&false) {
+            let mut goes = goes.iter();
+            self.paragraphs.retain(|_| goes.next() != Some(&true));
+        } else {
+            self.paragraphs.truncate(1);
+            self.paragraphs.iter_mut().for_each(|paragraph| paragraph.table = None);
         }
     }
 }

@@ -57,7 +57,8 @@ pub(crate) fn resolve(payload: &mut Payload) -> Report {
     resolver.mark_stories(&payload.nodes);
     let nodes = std::mem::take(&mut payload.nodes);
     payload.nodes = resolver.nodes(nodes, &mut report);
-    let mut anchors = Vec::new();
+    // The paragraphs of each story that held a table that goes.
+    let mut anchors = vec![Vec::new(); payload.stories.len()];
     for node in std::mem::take(&mut payload.inline_tables) {
         let host = hosts.get(&node.id).copied();
         // A story whose frames become their fallbacks is dropped, and its inline tables with it.
@@ -68,15 +69,17 @@ pub(crate) fn resolve(payload: &mut Payload) -> Report {
             Some(node) if matches!(node.kind, NodeKind::Table(_)) => payload.inline_tables.push(node),
             _ => {
                 report.drop_feature(Feature::InlineTable);
-                anchors.extend(host);
+                if let Some((story, paragraph)) = host
+                    && let Some(anchors) = anchors.get_mut(story)
+                {
+                    anchors.push(paragraph);
+                }
             }
         }
     }
-    // From the last paragraph back, so the indices of those still to go stay put.
-    anchors.sort_unstable();
-    for (story, paragraph) in anchors.into_iter().rev() {
-        if let Some(story) = payload.stories.get_mut(story) {
-            story.remove_paragraph(paragraph);
+    for (story, paragraphs) in payload.stories.iter_mut().zip(anchors) {
+        if !paragraphs.is_empty() {
+            story.remove_paragraphs(paragraphs);
         }
     }
     prune_stories(payload, &held_by_cells);
