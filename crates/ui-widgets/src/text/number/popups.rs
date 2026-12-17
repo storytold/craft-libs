@@ -210,6 +210,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         } else {
             ui.show(popup, overlay, slider)
         };
+        let closes_on_enter = self.popup_slider_close_on_enter && ui.closing(popup) == Some(CloseReason::Enter);
+        if closes_on_enter {
+            // The field has already updated this pass. Return focus and select its text on the next pass.
+            cx.memory::<RestoreSliderFocus>().0 = true;
+            crate::runtime::frame::request_repaint(&cx.core.ctx);
+        }
         if bounds_lost {
             let overlay_escape = ui.closing(popup) == Some(CloseReason::Escape);
             let cancellation = edit.iter().flat_map(|edit| edit.events.iter()).find_map(|event| match event {
@@ -219,12 +225,6 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             self.finish_slider_without_bounds(cx, restores, overlay_escape, cancellation);
             popup.close_and_refresh(cx);
             return;
-        }
-        let closes_on_enter = self.popup_slider_close_on_enter && ui.closing(popup) == Some(CloseReason::Enter);
-        if closes_on_enter {
-            // The field has already updated this pass. Return focus and select its text on the next pass.
-            cx.memory::<RestoreSliderFocus>().0 = true;
-            crate::runtime::frame::request_repaint(&cx.core.ctx);
         }
         let whole = self.whole_only;
         if !restores {
@@ -375,10 +375,9 @@ fn stops_on_grid(step: f64, range: &RangeInclusive<f64>, grid: f64) -> bool {
         return false;
     }
     let mut near_zero = 0.0f64;
-    let mut count = first;
-    while count <= last {
+    for offset in 0..window as u32 {
+        let count = first + f64::from(offset);
         near_zero = near_zero.max(off((low + count * step).clamp(low, high)));
-        count += 1.0;
     }
     let farthest = off(*range.start()).max(off(*range.end())).max(near_zero) + off(step) * stops + NEAR_STOP * step;
     craft_behavior::same_in_f32(0.0, farthest)

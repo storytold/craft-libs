@@ -5882,3 +5882,92 @@ fn whole_popup_losing_its_bounds_settles_the_active_edit() {
         }
     }
 }
+
+#[trial]
+fn whole_popup_rejects_disjoint_bounds_close_to_the_same_integer() {
+    use craft_ui::contract::Role;
+
+    let mut fixture = craft_ui::testing::Fixture::new(|ui| {
+        NumberField::new("Amount", Bind::given(Some(3.0)))
+            .range(2.0f64.next_up()..=10.0)
+            .popup_slider(0.0..=2.0f64.next_down())
+            .whole_only(true)
+            .show(ui);
+    });
+    fixture.settle();
+    let chevron = *fixture.by_role(Role::BUTTON).first().expect("the popup chevron");
+    fixture.click(&chevron).settle();
+    assert!(fixture.by_role(Role::SLIDER).is_empty(), "disjoint ranges do not expose a slider");
+}
+
+#[trial]
+fn whole_popup_wheel_keeps_converted_steps_with_coarse_stored_offsets() {
+    use craft_ui::runtime::env::LengthUnits;
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+
+    let model = std::rc::Rc::new(Cell::new(Some(0.0)));
+    let host = model.clone();
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut value = host.get();
+        NumberField::length("Amount", Bind::bound(&mut value), LengthUnits::new(UnitKind::Inches, UnitKind::Points, 72.0))
+            .range(0.0..=10.0)
+            .popup_slider(0.0..=10.0)
+            .whole_only(true)
+            .step(7.2)
+            .stored_offsets(Some(1))
+            .show(ui);
+        host.set(value);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Amount").expect("the field");
+    fixture.click(&field).settle();
+    fixture.frame(vec![moved(field.center())]);
+    fixture.frame(vec![wheel_lines(1.0)]).settle();
+    let shown = model.get().expect("stepped value") * 72.0;
+    assert!((shown - 1.0).abs() < 1e-9, "a wheel notch lands on one shown point: {shown}");
+}
+
+#[trial]
+fn whole_popup_losing_its_bounds_on_enter_selects_the_field_text() {
+    use craft_ui::contract::Role;
+
+    let model = std::rc::Rc::new(Cell::new(Some(50.0)));
+    let narrow = std::rc::Rc::new(Cell::new(false));
+    let (host, host_narrow) = (model.clone(), narrow.clone());
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut value = host.get();
+        let range = if host_narrow.get() { 20.2..=20.8 } else { 0.0..=100.0 };
+        NumberField::new("Amount", Bind::bound(&mut value))
+            .range(0.0..=100.0)
+            .popup_slider(range)
+            .whole_only(true)
+            .popup_slider_escape(PopupSliderEscape::Restore)
+            .popup_slider_close_on_enter(true)
+            .show(ui);
+        host.set(value);
+    });
+    fixture.settle();
+    let chevron = *fixture.by_role(Role::BUTTON).first().expect("the popup chevron");
+    fixture.click(&chevron).settle();
+    assert!(!fixture.by_role(Role::SLIDER).is_empty(), "the slider opened");
+    narrow.set(true);
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(fixture.by_role(Role::SLIDER).is_empty(), "Enter closed the slider");
+    fixture.type_text("7").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(model.get(), Some(7.0), "typing replaces the selected text");
+}
+
+#[trial]
+fn whole_field_without_a_popup_can_scrub_to_fractional_bounds() {
+    let model = std::rc::Rc::new(Cell::new(Some(0.5)));
+    let host = model.clone();
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut value = host.get();
+        NumberField::new("Amount", Bind::bound(&mut value)).range(0.2..=0.8).whole_only(true).show(ui);
+        host.set(value);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Amount").expect("the field");
+    fixture.drag_at(field.center(), Vec2::new(30.0, 0.0)).settle();
+    assert_eq!(model.get(), Some(0.8), "the scrub keeps the configured upper bound");
+}

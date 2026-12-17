@@ -1271,13 +1271,13 @@ impl<'p> Pass<'p> {
         let whole = option.whole_only();
         let default_step = if range.end() - range.start() <= 10.0 && !whole { 0.01 } else { 1.0 };
         let lengths = option.length();
+        let length_scale = lengths.and_then(|lengths| self.units.length_scale(lengths));
         // A converted whole shown unit may need more decimals in storage (one point is 1/72 inch).
         // Keep the field's whole shown value intact rather than rounding it a second time in the stored unit.
-        let places = if whole && lengths.is_some_and(|lengths| lengths.stored != lengths.shown) { None } else { places };
+        let places = if whole && length_scale.is_some() && lengths.is_some_and(|lengths| lengths.stored != lengths.shown) { None } else { places };
         // A length row's set step is in the stored unit, so it is judged below in the shown unit; any other row's is judged here.
         let set_step = set_step.filter(|step| lengths.is_some() || !whole || is_whole_step(*step));
         let step = set_step.unwrap_or(default_step);
-        let length_scale = lengths.and_then(|lengths| self.units.length_scale(lengths));
         let fallback = lengths.is_some() && length_scale.is_none();
         let kind = lengths.map(|lengths| if fallback { lengths.stored } else { lengths.shown }).or(line.param.unit);
         let symbol: Option<Label> =

@@ -2290,8 +2290,7 @@ fn a_whole_only_length_popup_row_keeps_a_step_that_is_whole_in_the_shown_unit() 
     fixture.click(&field).settle();
     fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
     let after = values.borrow().number("depth");
-    // It moved by more than half the set step and by no more than the step, so it stepped by the set step.
-    assert!(after.is_some_and(|inches| inches - 2.0 > 0.25 && inches - 2.0 <= 0.5 + 1e-6), "the step is 0.5 in (36 pt), not 1 pt: {after:?}");
+    assert!(after.is_some_and(|inches| (inches - 2.5).abs() <= 1e-6), "the step is 0.5 in (36 pt), not 1 pt: {after:?}");
 }
 
 /// A converted step that is whole only up to rounding error still counts: 25.4 cm is 9.999999999999998 in.
@@ -2324,8 +2323,7 @@ fn a_whole_only_length_popup_row_keeps_a_step_that_is_whole_up_to_rounding() {
     fixture.click(&field).settle();
     fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
     let after = values.borrow().number("depth");
-    // It moved by more than half the set step and by no more than the step, so it stepped by the set step.
-    assert!(after.is_some_and(|cm| cm > 12.7 && cm <= 25.4 + 1e-6), "the step is 25.4 cm (10 in), not 1 in: {after:?}");
+    assert!(after.is_some_and(|cm| (cm - 25.4).abs() <= 1e-6), "the step is 25.4 cm (10 in), not 1 in: {after:?}");
 }
 
 /// A row marked `beside_previous` stands on the line of the row before it, where an unmarked one stands below.
@@ -3144,4 +3142,21 @@ fn dialog_step_pages_leave_the_hosted_snap_typed_draft_pending() {
             assert_eq!(number(), Some(63.0), "Enter still commits the snap-typed draft");
         }
     }
+}
+#[trial]
+fn whole_popup_length_fallback_keeps_integer_storage() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Inches, UnitKind::Pixels, 0.0);
+    let depth = Param::new("depth", "Depth", ParamKind::range(0.0, 10.0, 2.0, SliderScale::Linear))
+        .length(lengths)
+        .popup_slider()
+        .decimals(0)
+        .step(1.0)
+        .whole_only();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(vec![depth], &values);
+    fixture.settle();
+    let field = fixture.by_label("Depth").expect("the length field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("3").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(values.borrow().get("depth"), Some(&FieldValue::Int(3)));
 }

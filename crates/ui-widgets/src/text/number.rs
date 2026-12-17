@@ -210,6 +210,9 @@ const ON_GRID: f64 = 1e-9;
 
 /// Rounds bounds inward, allowing for a few ulps lost when converting lengths to their shown unit.
 fn whole_bounds(low: f64, high: f64) -> (f64, f64) {
+    if low > high {
+        return (low, high);
+    }
     let near_integer = |value: f64| {
         let integer = value.round();
         if (value - integer).abs() <= 4.0 * f64::EPSILON * value.abs().max(1.0) { integer } else { value }
@@ -1246,11 +1249,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     }
 
     /// A wheel offset in stored units. Ordinary fields round to the fine step in shown units.
-    fn wheel_landing(&self, rule: &Rule, shown: f64) -> f64 {
+    fn wheel_landing(&self, rule: &Rule, shown: f64, whole_popup: bool) -> f64 {
         if self.round_trip_f32 {
             self.to_stored(rule.settle(shown))
         } else if let OffsetPrecision::Stored(places) = self.offset_precision {
-            Rule::new(self.range.as_ref(), None).store_offset(shown, self.scale, places)
+            let rule = Rule::new(self.range.as_ref(), None);
+            if whole_popup { rule.store_whole_offset(shown, self.scale, places, None) } else { rule.store_offset(shown, self.scale, places) }
         } else {
             self.store_landing(rule.settle(round_to(shown, decimals_for_step(rule.step / LARGE_STEPS))))
         }
@@ -1393,7 +1397,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                         None
                     };
                     match wheel_step_by(&steps, ValueAxes::Both, &wheel, rtl, wheel_rule) {
-                        StepResult::Set(next) => Some(self.wheel_landing(rule, whole(next + origin))),
+                        StepResult::Set(next) => Some(self.wheel_landing(rule, whole(next + origin), whole_popup)),
                         _ => None,
                     }
                     .and_then(|next| self.write_number(next))
@@ -1793,14 +1797,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     /// `scrub_by_label`, moves by the scrub step per point;
     /// a drag on the popup slider's chevron moves the value as far as the same drag on the slider.
     fn scrub(&self) -> Option<Scrub<V>> {
-        let field_rule = self.rule();
-        let mut rule = field_rule.clone();
-        if self.whole_only {
-            (rule.low, rule.high) = whole_bounds(rule.low, rule.high);
-            if rule.low > rule.high {
-                return None;
-            }
-        }
+        let rule = self.rule();
+        let field_rule = rule.clone();
         let step = self.scrub_step.filter(|step| step.is_finite() && *step > 0.0).unwrap_or(rule.step);
         let drag = ValueDrag::relative(step, rule.bounds())
             .warp(true)
@@ -1819,7 +1817,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let decimals = self.commit_places().map_or(decimals, |places| places.min(decimals));
         let offset_precision = self.offset_precision;
         let scale = self.scale;
-        let whole_only = self.whole_only;
+        let whole_popup = self.whole_only && self.popup_slider.is_some();
         let shown_rule = rule.clone();
         let clamp_display = self.clamp_display;
         let exact = self.round_trip_f32;
@@ -1834,12 +1832,13 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             V::of_number(if exact {
                 in_f32_range(number / scale, range.as_ref()).unwrap_or(fallback)
             } else if let OffsetPrecision::Stored(places) = offset_precision {
-                let shown = match (whole_only, truncate) {
-                    (false, _) => number,
-                    (true, true) => truncate_toward(start, number, 0),
-                    (true, false) => round_to(number, 0),
-                };
-                stored_rule.store_offset_from(shown, scale, places, truncate.then_some(start))
+                let from = truncate.then_some(start);
+                if whole_popup {
+                    let shown = if truncate { truncate_toward(start, number, 0) } else { round_to(number, 0) };
+                    stored_rule.store_whole_offset(shown, scale, places, from)
+                } else {
+                    stored_rule.store_offset_from(number, scale, places, from)
+                }
             } else {
                 let shown = field_rule.settle(if truncate { truncate_toward(start, number, decimals) } else { round_to(number, decimals) });
                 stored_rule.store_shown(shown, scale)
