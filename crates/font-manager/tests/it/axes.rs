@@ -79,3 +79,19 @@ fn changing_the_edit_target_drops_an_unfinished_axis_value() {
         }
     }
 }
+
+/// An axis the selection mixes shows no number, instead of the first run's weight or the font's default; the other axes
+/// keep theirs.
+#[trial]
+fn a_mixed_axis_shows_no_number() {
+    let mut fixture = Fixture::new(|ui| {
+        let axes = axes();
+        let mut held: AxisValues = vec![(WDTH, 90.0)];
+        let mixed = [WGHT];
+        let _ = AxisSliders::new("Axes", &axes, Bind::bound(&mut held)).mixed(&mixed[..]).show(ui);
+    });
+    fixture.room(vec2(400.0, 600.0)).settle();
+    let shown = |text: &str| fixture.texts().iter().any(|painted| painted.text == text);
+    assert!(!shown("400"), "the mixed weight shows no number");
+    assert!(shown("90"), "the width keeps its value");
+}
