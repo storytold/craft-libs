@@ -17,7 +17,7 @@ use craft_ui::runtime::env::Label;
 use craft_ui::style::DataColor;
 
 use super::filter::{EffectKind, LayerFilter, SmartSource};
-use super::panel::MenuTarget;
+use super::panel::{MenuTarget, RowTransfer};
 
 /// The app's model of its layers, held in a [`Tracked`](craft_ui::contract::Tracked) the panel reads
 /// (`LayersPanel::new(&Tracked<T>)`). It is plain data, so every edit moves the tracked revision, which keys what
@@ -140,6 +140,23 @@ pub trait LayerTree: PlainData {
         !self.info(to).masks.iter().any(|mask| mask.part == part)
     }
 
+    /// Whether the row of layer `to` takes Smart Filter rows dragged from another layer. A row that refuses shows no
+    /// marker and takes nothing. By default only a smart object takes them; an app that converts a layer to a smart
+    /// object as the filters land on it (PhotoCraft: the layers its Convert to Smart Object takes) takes those too.
+    /// [`accepts_filter_drop`](Self::accepts_filter_drop) asks this by default.
+    fn takes_smart_filters(&self, to: &Self::Id) -> bool {
+        self.info(to).kind == LayerKind::SmartObject
+    }
+
+    /// Whether the drop `transfer` would report may happen: Smart Filter rows of one layer (its Smart Filters row or some
+    /// of its filters), dragged out of that layer, moved or copied onto layer `transfer.to`. A layer that refuses shows
+    /// no marker and takes nothing. By default it asks [`takes_smart_filters`](Self::takes_smart_filters) about the
+    /// target, so only a smart object takes them, as in the reference application; an app whose answer depends on the
+    /// rows or on whether they are copied overrides this. Effects rows are not asked about: every other layer takes them.
+    fn accepts_filter_drop(&self, transfer: &RowTransfer<Self::Id>) -> bool {
+        self.takes_smart_filters(&transfer.to)
+    }
+
     /// Whether the row menu opened at `target`, a layer row, ends with the Label Color submenu (the eye menu's
     /// colours). By default the row's own menu has it and a thumbnail's menu, which is the host's own, has none;
     /// PhotoCraft keeps it on the thumbnails of layers whose thumbnail opens the layer menu (type, shape, fill).
@@ -199,6 +216,11 @@ pub struct LayerInfo {
     /// on its name reports [`ActivateOn::Row`](super::panel::ActivateOn::Row)) and greys blend,
     /// opacity and fill.
     pub background: bool,
+    /// The app's own words on what the layer's own lock means, for a lock the user may not read as a full one
+    /// (PhotoCraft's Background: its pixels can still be painted, and the lock converts it to a normal layer). The
+    /// lock indicator's tooltip and screen-reader name give them after "Unlock {row}". Read only while `locks` has a
+    /// lock; `None` (the default) or an empty text names the indicator "Unlock {row}" alone.
+    pub lock_hint: Option<String>,
     /// Whether a double click or F2 renames the layer in place.
     pub renamable: bool,
     /// Clipped to the layer below: the row's clip arrow and indent.
@@ -210,6 +232,10 @@ pub struct LayerInfo {
     /// The blend label at the row's trailing end: `Some` when the mode is neither Normal nor Pass
     /// Through. Dropped first when the name would get narrower than `list.min_label`.
     pub blend_label: Option<String>,
+    /// A glyph just before the blend label, and its name for a screen reader and its tooltip (the mode's group, such
+    /// as "Darken modes"): `None` for none. Unlike the label it always shows, so a narrow panel keeps the mark of a
+    /// blended layer; the name joins the row's description.
+    pub blend_icon: Option<BlendIcon>,
     /// The kinds of the layer's effects that are on, for the Effect filter.
     pub effect_kinds: Vec<EffectKind>,
     /// Whether an Advanced Blending option is away from its default (a channel left out,
@@ -279,11 +305,13 @@ impl LayerInfo {
             locks: LayerLocks::default(),
             inherited_lock: false,
             background: false,
+            lock_hint: None,
             renamable: true,
             clipped: false,
             linked: false,
             blend_key: String::from("normal"),
             blend_label: None,
+            blend_icon: None,
             effect_kinds: Vec::new(),
             advanced_blending: false,
             smart: None,
@@ -346,6 +374,9 @@ pub enum ThumbBadge {
     /// A video layer: a film strip, so a blank video layer is told from an empty pixel layer
     /// (photocraft#20359). The row's description names the layer a video layer.
     Video,
+    /// A type layer set in a font that is not installed: a warning triangle in the theme's warning colour
+    /// (photocraft#18326). The row's description says the font is missing, so the badge is not colour alone.
+    MissingFont,
 }
 
 /// What a layer is.
@@ -434,6 +465,24 @@ pub struct LayerLocks {
     pub artboard: bool,
     /// Lock all.
     pub all: bool,
+}
+
+/// The glyph a layer row shows just before its blend label ([`LayerInfo::blend_icon`]). Build it with
+/// [`BlendIcon::new`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PlainData)]
+#[non_exhaustive]
+pub struct BlendIcon {
+    /// The glyph.
+    pub icon: IconId,
+    /// Its name for a screen reader and its tooltip, such as "Darken modes".
+    pub name: String,
+}
+
+impl BlendIcon {
+    /// A glyph `icon` named `name`.
+    pub fn new(icon: IconId, name: impl Into<String>) -> Self {
+        Self { icon, name: name.into() }
+    }
 }
 
 impl MaskInfo {
@@ -633,7 +682,7 @@ impl LayerProperties {
 }
 
 /// What the footer shows, from [`LayerTree::footer`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui::contract::MemoProps)]
 #[non_exhaustive]
 pub struct LayersFooterState {
     /// Link Layers is enabled (two or more layers selected, PhotoCraft).

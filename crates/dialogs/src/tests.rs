@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle};
 
-use crate::{Answer, Dialogs, FileDialog, Reply, Request, STOPPED, Wake};
+use crate::{Answer, DialogAnswer, Dialogs, FileDialog, Reply, Request, STOPPED, Wake};
 
 /// No window: `show_pending(None::<&NoWindow>)`.
 struct NoWindow;
@@ -62,6 +62,17 @@ fn held() -> (Dialogs<Rc<str>>, Shown, Arc<AtomicUsize>) {
 
 fn answered(dialogs: &mut Dialogs<Rc<str>>) -> Vec<(String, Answer)> {
     dialogs.take_answers().into_iter().map(|(then, answer)| (then.to_string(), answer)).collect()
+}
+
+#[trial]
+fn the_public_queue_reports_the_raw_save_path() {
+    let (mut dialogs, shown, _) = held();
+    dialogs.ask(FileDialog::save(), "save".into());
+    dialogs.show_pending(NONE);
+    let (_, reply) = shown.borrow_mut().remove(0);
+    let raw = Answer::Saved { path: "/scratch/drawing.svg".into(), filter: Some(0) };
+    reply.send(DialogAnswer { answer: raw.clone(), settled_portal_path: Some("/scratch/drawing.svg.png".into()) });
+    assert_eq!(answered(&mut dialogs), [("save".to_owned(), raw)]);
 }
 
 #[trial]

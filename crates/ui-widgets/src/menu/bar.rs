@@ -425,7 +425,7 @@ impl<'a> MenuBar<'a> {
         let refs: Vec<&str> = labels.iter().map(Label::as_str).collect();
         let own: Vec<Option<char>> = self.titles.iter().map(|title| title.mnemonic).collect();
         let folder = env.folder();
-        let marks = if env.shell().os.is_mac() { vec![None; refs.len()] } else { mnemonic::assign_with(&refs, &own, &folder) };
+        let marks = if env.os().is_mac() { vec![None; refs.len()] } else { mnemonic::assign_with(&refs, &own, &folder) };
         refs.iter().zip(marks).map(|(label, mark)| (mnemonic::marked(label, &folder).0, mark)).collect()
     }
 
@@ -725,7 +725,13 @@ impl Component for MenuBar<'_> {
                                         .collect()
                                 };
                                 for entry in &listed {
-                                    let row = MenuItem::command(entry.command().clone()).label(entry.label().clone());
+                                    // An entry's label is the text its menu row shows, not markup: its `&` marks no letter.
+                                    // An entry without one leaves the row its command's label.
+                                    let row = MenuItem::command(entry.command().clone());
+                                    let row = match cx.env.resolve(entry.label()) {
+                                        Label::Empty => row,
+                                        label => row.label(mnemonic::literal(label.as_str())),
+                                    };
                                     if entry.path().is_empty() {
                                         row.show(ui)
                                     } else {

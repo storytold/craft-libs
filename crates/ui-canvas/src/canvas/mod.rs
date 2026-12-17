@@ -22,11 +22,12 @@ pub(crate) mod stories;
 pub(crate) mod testing;
 mod words;
 
-mod tool;
+pub(crate) mod tool;
 mod tool_groups;
 mod tool_host;
 
 pub use crate::canvas_data::{Guide, GuideColor, GuideDrag, GuideKey, GuideLine, NavigatorOptions, NavigatorSettings, ProxyColor};
+pub use crate::contract::ghost::ReadoutCorner;
 pub use craft_behavior::{FRAME_STEP_MAX, frame_step};
 pub use crop::{CropApply, CropOutside, CropOverlay, CropOverlayOutput, CropScope, CropShield, CropStyle, ShieldColor, paint_outside};
 pub use display_part::CanvasBody;
@@ -479,6 +480,11 @@ impl<'a> Canvas<'a> {
         self
     }
 
+    /// Whether the app said it moved the view itself this pass ([`jumped`](Self::jumped)).
+    fn app_jumped(&self) -> bool {
+        matches!(self.ease, Some(Steer::Stop))
+    }
+
     /// Leaves the view commands to the instance around the canvas that owns its view (a full-window dialog's): the
     /// canvas is no instance of them, so the chords reach that instance while the canvas has the focus.
     #[must_use]
@@ -568,6 +574,19 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// The limit of a middle-button pan with Overscroll on: the Hand tool's ([`tools::clamp_hand_overscroll`]), in the
+    /// part of the view the chrome over it leaves. Unlike [`limit_scroll`](Self::limit_scroll) it also bounds a turned
+    /// view (photocraft#18745).
+    fn limit_hand_pan(&self, view: &mut CanvasView) {
+        if self.navigation.overscroll
+            && let Some(target) = self.document.filter(|target| !target.is_unbounded())
+        {
+            tools::in_uncovered(view, target.covered, |view| {
+                tools::clamp_hand_overscroll(view, target.bounds());
+            });
+        }
+    }
+
     fn apply_page_key(&self, view: &mut CanvasView, key: PageKey, document: DocRect, bounds: Option<ViewTarget>) -> bool {
         let before = *view;
         let moved = key.apply_in(view, document);
@@ -638,9 +657,14 @@ impl<'a> Canvas<'a> {
             motion.wheel_zoom.stop_if(true);
             motion.wheel = WheelNavigation::default();
         }
+        // The app's own move of the view ([`jumped`](Self::jumped)) ends the zoom still owed before this pass's wheel
+        // reads it or pays any of it, as a pan of the canvas's own does.
+        motion.wheel_zoom.stop_if(self.app_jumped());
         if let Some(wheel) = wheel.as_ref().filter(|wheel| !freeze_wheel && !wheel.claimed) {
             let read = self.read_wheel(cx, &mut motion, &mut view, wheel, now);
             line_pan = read.line_pan;
+            // A wheel line that pans ends the zoom still owed, which would otherwise halt the eased wheel and drop it.
+            motion.wheel_zoom.stop_if(line_pan != Vec2::ZERO);
             jumped |= read.jumped;
             zoom_anchor = read.zoom_anchor.or(zoom_anchor);
             halt |= read.zoomed;
@@ -683,7 +707,12 @@ impl<'a> Canvas<'a> {
         // elsewhere a middle drag pans the view 1:1.
         let (middle_pan, held_pan) = self.middle_pan(cx, &press, on_region, &mut motion);
         if let Some(delta) = middle_pan {
+            let before = view;
             motion.pan_rest.pan(&mut view, delta, pixels_per_point);
+            // A middle-button drag is a Hand drag too: with Overscroll on it stops at the same limit as the tool's own
+            // (photocraft#12025, a turned view's photocraft#18745), without pulling back a view that already lay past
+            // it; with Overscroll off [`clamped`] stops it at the document's edges.
+            tools::limit_drag(&before, &mut view, |view| self.limit_hand_pan(view));
             jumped = true;
         }
         let mut swallowing = false;
@@ -730,7 +759,7 @@ impl<'a> Canvas<'a> {
             if to_body {
                 keys.page = Some((step, mods));
             } else if let (Some(document), Some(key)) =
-                (self.document_bounds(), PageKey::of(step, mods, area.size(), PageKey::small_step(view.zoom, pixels_per_point)))
+                (self.document_bounds(), PageKey::of(step, mods, area.size(), PageKey::small_steps(&view, pixels_per_point)))
             {
                 let paged = self.apply_page_key(&mut view, key, document, self.scroll_bounds(cx));
                 jumped |= paged;
@@ -840,25 +869,66 @@ impl<'a> Canvas<'a> {
         let (line, os) = (self.navigation.wheel_line, cx.env.shell().os);
         let mut read = WheelRead::default();
         motion.wheel.note_pass(wheel, now);
-        if let Some(action) = motion.wheel.read(wheel, line, os, &self.navigation) {
+        if let Some(action) = motion.wheel.read_for_view(wheel, line, os, &self.navigation, view) {
+            let current = craft_behavior::canvas::zoom::device(view, pixels_per_point);
+            let scheme = cx.env.get::<ZoomScheme>();
+            // The factors from the view's zoom to the scheme's limits, so the zoom owed never passes one. A zoom that is
+            // not finite and positive, or so far from a limit that a factor's log is not finite, has none: its notch
+            // applies at once and clamps.
+            let limits = (current.is_finite() && current > 0.0)
+                .then(|| scheme.min(document.size()) / current..=scheme.max_device() / current)
+                .filter(|limits| limits.start().ln().is_finite() && limits.end().ln().is_finite());
             match action {
                 // The eased wheel hands a line's pan to the wheel service, which pays it out over the passes after.
                 WheelAction::Pan(delta) if self.navigation.eased_wheel && wheel.unit == WheelUnit::Line => read.line_pan = delta,
                 // The eased wheel zoom owes a notch's zoom, which `settle` pays over this pass and the ones after.
-                WheelAction::Zoom(factor) if self.navigation.eased_wheel_zoom && eases_zoom(wheel) => {
+                WheelAction::Zoom(factor)
+                    if self.navigation.eased_wheel_zoom && limits.is_some() && eases_zoom(wheel, motion.wheel.fine_gesture()) =>
+                {
                     let at = wheel.at.unwrap_or_else(|| view.rect.center());
                     let frame_dt = f64::from(cx.core.ctx.input(|input| input.stable_dt));
-                    motion.wheel_zoom.feed(factor, at, now, frame_dt);
+                    if let Some(limits) = limits {
+                        motion.wheel_zoom.feed(factor, at, now, frame_dt, limits);
+                    }
                     read.zoomed = true;
                 }
                 // A pan moves by whole device pixels and keeps the part of a pixel for the next one.
                 WheelAction::Pan(delta) => {
+                    // Cancel the zoom still owed so it cannot clear the glide samples.
+                    motion.wheel_zoom.stop_if(true);
                     let before = *view;
                     motion.pan_rest.pan(view, delta, pixels_per_point);
                     read.jumped |= *view != before;
                 }
+                // A Shift + wheel page is a pan along the screen's height (production's #12029): it neither zooms nor
+                // halts the eased wheel, and the overscroll limit below holds it as it holds a wheel line or a Page key.
+                // It ends the eased zoom still owed, whose payment would otherwise take the page's place.
+                page @ WheelAction::Page(..) => {
+                    motion.wheel_zoom.stop_if(true);
+                    let at = wheel.at.unwrap_or_else(|| view.rect.center());
+                    let scheme = cx.env.get::<ZoomScheme>();
+                    read.jumped |= WheelNavigation::apply_in(view, page, at, document, pixels_per_point, &scheme, &self.navigation);
+                }
                 action => {
                     read.zoomed = true;
+                    let action = match action {
+                        WheelAction::Zoom(factor)
+                            if wheel.zoom == 1.0
+                                && wheel.touch_zoom == 1.0
+                                && !wheel.pinch_zoom
+                                && wheel.unit == WheelUnit::Line
+                                && wheel.source != WheelSource::Trackpad
+                                && !wheel.source.fingers() =>
+                        {
+                            // Apply the remaining notch together with the fine wheel factor about this event's anchor.
+                            WheelAction::Zoom(motion.wheel_zoom.take_factor() * factor)
+                        }
+                        _ => {
+                            // An independent zoom or ladder step drops the remaining notch.
+                            motion.wheel_zoom.stop_if(true);
+                            action
+                        }
+                    };
                     // The pointer the wheel came at: the canvas's own widget is not hovered where an app widget in
                     // its body covers it.
                     let at = wheel.at.unwrap_or_else(|| view.rect.center());
@@ -1023,6 +1093,7 @@ impl<'a> Canvas<'a> {
             .with_keys(keys)
             .with_rotation_reset(self.settled.is_some_and(|settled| settled.rotation_reset))
             .with_document_bounds(self.document_bounds())
+            .with_covered(self.document.map(|target| target.covered).unwrap_or_default())
             .with_rulers(self.rulers.map(|rulers| CanvasRulers::new(rulers.x, rulers.y, self.ruler_zero)))
             .with_pasteboard(self.pasteboard)
             .with_background(background)
@@ -1697,7 +1768,13 @@ fn pay_wheel_zoom(
     let paid = motion.wheel_zoom.step(now).map(|(factor, at)| {
         let action = WheelAction::Zoom(factor);
         let (anchor, zoom) = (WheelNavigation::zoom_anchor_in(view, action, at, document, navigation), view.zoom);
+        // End the ease when the payment is clamped or reaches the limit it travels toward, so the remaining zoom
+        // cannot move the view off the limit or offset the next notch.
+        let wanted = craft_behavior::canvas::zoom::device(view, pixels_per_point) * factor;
+        let next = scheme.clamp(wanted, document.size());
+        let at_limit = next != wanted || if factor > 1.0 { next >= scheme.max_device() } else { next <= scheme.min(document.size()) };
         let jumped = WheelNavigation::apply_in(view, action, at, document, pixels_per_point, scheme, navigation);
+        motion.wheel_zoom.stop_if(at_limit);
         let zoom_anchor = anchor.filter(|_| view.zoom != zoom).map(|at| ZoomAnchor { at, pinch_pan: Vec2::ZERO });
         WheelRead { jumped, zoom_anchor, zoomed: true, ..WheelRead::default() }
     });
@@ -1711,13 +1788,28 @@ fn repaint_while_owed(ctx: &Context, motion: &ViewMotion) {
     }
 }
 
-/// Whether the eased wheel zoom takes `wheel`'s zoom: a wheel notch under the zoom modifier (Cmd or Ctrl), whose
-/// deltas the wheel service turns into the share's zoom and never into scroll. A pinch (no modifier), a trackpad's
-/// steps and a step under 8 points of egui's wheel zoom speed (which egui leaves unsmoothed too) zoom at once.
-fn eases_zoom(wheel: &Wheel) -> bool {
+/// Whether the eased wheel zoom takes `wheel`'s zoom. Two kinds of mouse-wheel notch ease:
+/// - a notch under the zoom modifier (Cmd or Ctrl), whose deltas the wheel service turns into the share's zoom;
+/// - whole wheel lines that the wheel scheme reads as a zoom: Alt + wheel under the Scroll scheme, and a plain wheel
+///   under the Zoom scheme.
+///
+/// A pinch, two fingers, a trackpad's steps, page and point scroll, fine lines and a zoom-modifier step under 8 points
+/// of egui's wheel zoom speed (which egui leaves unsmoothed too) zoom at once. A gesture's fine motion
+/// (`fine_gesture`, [`WheelNavigation::fine_gesture`]) also keeps whole lines immediate unless their source is a known
+/// mouse wheel.
+fn eases_zoom(wheel: &Wheel, fine_gesture: bool) -> bool {
     /// The log of the factor of 8 points at egui's default wheel zoom speed (1/200 a point).
     const SMALLEST: f32 = 8.0 / 200.0;
-    (wheel.mods.cmd || wheel.mods.ctrl) && wheel.source != WheelSource::Trackpad && wheel.zoom.ln().abs() >= SMALLEST
+    let modifier_notch = (wheel.mods.cmd || wheel.mods.ctrl) && wheel.source != WheelSource::Trackpad && wheel.zoom.ln().abs() >= SMALLEST;
+    let line_notch = wheel.unit == WheelUnit::Line
+        && !wheel.scroll_fine
+        && (!fine_gesture || wheel.source == WheelSource::Wheel)
+        && wheel.zoom == 1.0
+        && wheel.touch_zoom == 1.0
+        && !wheel.pinch_zoom
+        && wheel.source != WheelSource::Trackpad
+        && !wheel.source.fingers();
+    modifier_notch || line_notch
 }
 
 /// What a pass's wheel did to the view ([`Canvas::read_wheel`]).
