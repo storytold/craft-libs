@@ -336,6 +336,31 @@ impl<K> PresetRow<K> {
         self
     }
 
+    /// This row under another `key`, with everything else kept: a host that shows the same preset more than once (a
+    /// recent row's entries) keys each place on its own.
+    pub fn with_key<J>(self, key: J) -> PresetRow<J> {
+        PresetRow {
+            key,
+            label: self.label,
+            depth: self.depth,
+            kind: self.kind,
+            count: self.count,
+            caption: self.caption,
+            icon: self.icon,
+            preview: self.preview,
+            dimmed: self.dimmed,
+            tooltip: self.tooltip,
+            accessible_name: self.accessible_name,
+            trailing: self.trailing,
+            search_name: self.search_name,
+            badges: self.badges,
+            keywords: self.keywords,
+            mark: self.mark,
+            tag: self.tag,
+            automation_key: self.automation_key,
+        }
+    }
+
     /// Whether the row is a group or folder.
     pub fn is_group(&self) -> bool {
         self.kind == PresetKind::Group

@@ -11,7 +11,6 @@ use std::sync::Arc;
 
 use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, PointerButton, Preview, Selection, SizeHint};
 use craft_font_catalog::{Catalog, FaceInfo};
-use craft_theme::variant::Variant;
 use craft_ui::buttons::{Button, IconButton, ToggleButton};
 use craft_ui::choice::{Radio, RadioGroup};
 use craft_ui::contract::overlay::{Dismiss, OverlayFit, ViewportShare};
@@ -30,13 +29,15 @@ use craft_ui::runtime::memory::StageAccess;
 use craft_ui::runtime::pointer;
 
 use super::banner::FontPreviewBanner;
-use super::rank::{FamilyInfos, Language, Listing, RankedRows, closed_list, emoji_family, host_rows, shown_name, style_faces, ui_list};
+use super::rank::{
+    FamilyInfos, Language, Listing, RankedRows, closed_list, emoji_family, host_rows, sample_choice, shown_name, style_faces, ui_list,
+};
 use super::{
     FamilyRow, FamilySet, FilterLayout, FontCase, FontClass, FontFigures, FontFilters, FontFormat, FontPicker, FontPickerKind, FontPickerSettings,
     FontPickerStyle, FontPickerWords, FontPreviewSize, FontProperties, FontScript, Grade, HostFontGroup, HostFontKind, HostFontRow, IndicFontPreset,
     POPUP, SAMPLE_EM, SIMILAR, Sample, SampleText, Typing, chosen_sample, infos_of, read, ui_language, write,
 };
-use crate::panel::faces::{self, Owner, Shown};
+use crate::panel::faces::{self, Owner};
 use crate::panel::specimen::{FontSample, SampleFace};
 
 /// The sample column is this many times as wide as the sample band is high, where the window has room.
@@ -351,7 +352,8 @@ fn format_label(format: FontFormat, words: &FontPickerWords) -> Label {
 }
 
 /// The `Toolbar` filter row: the class column, Variable, Favorites and Similar toggles, a Script select when the host
-/// offers scripts, and Clear All. `reference` is the family the Similar toggle compares with when it turns on.
+/// offers scripts, and Clear, a standard push button (the app's `PushButtonLook`, no variant of its own), as tall as the
+/// toggles beside it. `reference` is the family the Similar toggle compares with when it turns on.
 ///
 /// While Show Similar Fonts is on (the similar view), the class column shows as collapsed and the collapse, Variable
 /// and Favorites toggles are disabled; the summary line below names the reference family. The view never writes
@@ -406,7 +408,7 @@ fn filter_bar(
             select.show(ui);
         }
         indic_preset_select(ui, filters, words);
-        let clear = Button::new(words.clear_all.clone()).variant(Variant::GHOST).enabled(filters.any()).show(ui);
+        let clear = Button::new(words.clear.clone()).enabled(filters.any()).show(ui);
         if clicked(&clear) {
             filters.clear();
         }
@@ -829,6 +831,12 @@ impl ListSize {
         ListPlace { width: self.star + name + sample, name, sample }
     }
 
+    /// The size with the name column `by` points wider where there is room: the list takes the room of the hidden class
+    /// column, so it fills the menu the class column left.
+    fn wider(self, by: f32) -> ListSize {
+        ListSize { name: self.name + by.max(0.0), ..self }
+    }
+
     /// The height of as many whole rows, each `row` points high, as the list holds unfiltered, up to what fits in `room`
     /// points.
     fn height(&self, room: f32, row: f32) -> f32 {
@@ -969,16 +977,13 @@ fn style_sample<'a>(
     FontSample::new(format!("{shown} {style}: {text}"), text, face, size.side * SAMPLE_EM).band(size.side)
 }
 
-/// What `family`'s sample says ([`FamilyInfos::sample_text`]) once its regular face is ready; `text` while it loads,
-/// when the sample shows nothing yet.
+/// What `family`'s sample says ([`FamilyInfos::sample_text`]), chosen from what its regular face draws once the face is
+/// ready; `text` while it loads, when the sample shows nothing yet.
 fn row_text(at: &impl FacesCx, catalog: &Arc<Catalog>, infos: &FamilyInfos, family: &str, text: &str, shown: &str) -> String {
     let Some(info) = infos.families.get(family) else { return text.to_owned() };
-    match faces::shown(at, catalog, Owner::Installed, &info.regular) {
-        Shown::Ready(_) => {
-            faces::bytes(at, Owner::Installed, &info.regular).map_or_else(|| text.to_owned(), |face| infos.sample_text(family, text, shown, &face))
-        }
-        _ => text.to_owned(),
-    }
+    infos
+        .sample_text(family, text, || faces::chosen(at, catalog, Owner::Installed, &info.regular, (text, shown), sample_choice(text, shown)))
+        .unwrap_or_else(|| text.to_owned())
 }
 
 /// The line of a host row: a face with its name as the sample in its own face, an action, or a notice that takes no
@@ -1266,6 +1271,9 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                     });
                     classes_room = Some(egui::Vec2::new(took.x + ui.spacing().item_spacing.x, took.y));
                 }
+                // A hidden class column leaves its room to the name column, so the list fills the menu's width.
+                let list_size =
+                    if has_filters && hide_classes && !chips { list_size.wider(classes_room.map_or(0.0, |room| room.x)) } else { list_size };
                 let room = ui.available_size();
                 let kept = classes_room.filter(|_| similar_collapse).unwrap_or(egui::Vec2::ZERO);
                 let place = list_size.within(room.x - kept.x, beyond).widened(kept.x);

@@ -701,8 +701,10 @@ pub(crate) fn family_field_keyed(
     if let Some(source) = picker {
         let shown = Field::new(words.family.clone()).side(hidden_side()).show(ui, |ui, _| {
             let mut field = FontPicker::new(words.family.clone(), Bind::given(value.clone()), source.catalog)
+                .properties(source.properties)
                 .search_styles(source.search_styles)
                 .emoji_section(source.emoji_section)
+                .escape_leaves(source.escape_leaves)
                 .served(source.served)
                 .sets(source.sets)
                 .scripts(source.scripts)

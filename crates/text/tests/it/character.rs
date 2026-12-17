@@ -346,6 +346,64 @@ fn changing_the_edit_target_drops_an_unfinished_axis_value() {
     }
 }
 
+/// `axes_optical_size` reaches the axes in both layouts: with `OpticalSize::Slider` the face's `opsz` axis gets a number
+/// field whose value comes back as an axes change. Without the setter, and with `OpticalSize::FontSize`, it gets none
+/// while Weight keeps its field.
+#[cfg(feature = "font-picker")]
+#[trial]
+fn the_optical_size_axis_shows_when_the_host_asks() {
+    use craft_font_manager::axes::{FontAxis, OpticalSize};
+    use craft_text::ui::character::{AxesLayout, CharacterChange, FaceAxes};
+    use craft_ui::contract::Role;
+    use egui::{Key, Modifiers};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    for layout in [AxesLayout::Sliders, AxesLayout::Button] {
+        for optical_size in [None, Some(OpticalSize::FontSize), Some(OpticalSize::Slider)] {
+            let edits: Rc<RefCell<Vec<CharacterChange>>> = Rc::new(RefCell::new(Vec::new()));
+            let sink = edits.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let values = CharacterValues { axes: Some(vec![(*b"wght", 600.0)]), ..CharacterValues::default() };
+                let axes = [FontAxis::new(*b"wght", "", 100.0, 400.0, 900.0), FontAxis::new(*b"opsz", "", 8.0, 14.0, 144.0)];
+                let mut controls = CharacterControls::new("Character", &values, &[], &[]).axes(FaceAxes::new(&axes, &[])).axes_layout(layout);
+                if let Some(optical_size) = optical_size {
+                    controls = controls.axes_optical_size(optical_size);
+                }
+                let out = controls.show(ui);
+                sink.borrow_mut().extend(out.edits.iter().filter_map(|event| event.value().cloned()));
+            });
+            fixture.room(vec2(402.0, 1200.0)).settle();
+            if matches!(layout, AxesLayout::Button) {
+                let button = fixture.by_label("Variable Font").unwrap_or_else(|| panic!("the axes button is shown"));
+                fixture.click(&button).settle();
+            }
+            let field = |fixture: &Fixture, name: &str| {
+                let tree = fixture.tree();
+                let key = tree.keys().into_iter().find(|key| tree.name_of(*key) == Some(name) && tree.role_of(*key) == Some(Role::SPIN_BUTTON));
+                key.and_then(|key| fixture.target(key))
+            };
+            assert!(field(&fixture, "Weight").is_some(), "{layout:?} {optical_size:?}: Weight has a number field");
+            if optical_size != Some(OpticalSize::Slider) {
+                let tree = fixture.tree();
+                let named = tree.keys().into_iter().any(|key| tree.name_of(key) == Some("Optical size"));
+                assert!(!named, "{layout:?} {optical_size:?}: the optical size has no slider or field");
+                continue;
+            }
+            let at = field(&fixture, "Optical size").unwrap_or_else(|| panic!("{layout:?}: the optical size has a number field when the host asks"));
+            fixture.click(&at).settle();
+            fixture.key(Key::A, Modifiers::COMMAND).type_text("36").key(Key::Enter, Modifiers::NONE).settle();
+            let edits = edits.borrow();
+            let Some(CharacterChange::Axes(coordinates)) = edits.last() else {
+                panic!("{layout:?}: the last edit commits axis coordinates");
+            };
+            assert_eq!(coordinates.len(), 2, "{layout:?}: the edit commits exactly two axis coordinates");
+            assert!(coordinates.contains(&(*b"wght", 600.0)), "{layout:?}: the edit preserves the weight coordinate");
+            assert!(coordinates.contains(&(*b"opsz", 36.0)), "{layout:?}: the edit commits the typed optical size coordinate");
+        }
+    }
+}
+
 /// Edges closer than this are the same edge.
 const EDGE: f32 = 0.5;
 
@@ -1209,6 +1267,58 @@ fn the_kerning_numbers_are_disabled_only_while_the_text_is_not_edited() {
             let (_, rows, _) = open_presets(grouped, editing, "Kerning");
             let disabled: Vec<&str> = rows.iter().filter(|row| row.disabled).map(|row| row.name.as_str()).collect();
             assert!(disabled.is_empty(), "every row is enabled with editing {editing:?} (grouped {grouped}): {disabled:?}");
+        }
+    }
+}
+
+/// The kerning values the controls set when the keyboard opens the kerning presets (the lead on the held Metrics), moves
+/// down `downs` rows and presses Enter, with `grouped` menus and the host's `editing` state.
+fn kerning_picked_by_keys(grouped: bool, editing: Option<bool>, downs: usize) -> Vec<Kerning> {
+    use craft_text::ui::character::CharacterChange;
+    use egui::{Key, Modifiers};
+    use std::{cell::RefCell, rc::Rc};
+
+    let kernings: Rc<RefCell<Vec<Kerning>>> = Rc::default();
+    let sink = kernings.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues { size: Some(12.0), kerning: Some(Kerning::Metrics), ..CharacterValues::default() };
+        let controls = CharacterControls::new("Character", &values, &[], &[]).rows(CharacterRows::PROPERTIES).grouped_menus(grouped);
+        let controls = match editing {
+            Some(editing) => controls.editing_text(editing),
+            None => controls,
+        };
+        let out = controls.show(ui);
+        sink.borrow_mut().extend(out.edits.iter().filter_map(|edit| match edit.value() {
+            Some(CharacterChange::Kerning(kerning)) => Some(*kerning),
+            _ => None,
+        }));
+    });
+    fixture.room(vec2(402.0, 1600.0)).settle();
+    let target = fixture.by_label("Kerning").expect("the Kerning field is shown");
+    fixture.click(&target).key(Key::ArrowDown, Modifiers::ALT).settle();
+    assert!(!preset_rows(&fixture).is_empty(), "Alt+Down opens the kerning presets");
+    for _ in 0..downs {
+        fixture.key(Key::ArrowDown, Modifiers::NONE);
+    }
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    kernings.take()
+}
+
+/// photocraft#17961: the kerning number rows a host disables while its text is only selected cannot be picked from
+/// the keyboard either: Down passes over them and Enter sets no value, in both menu layouts. While the text is edited
+/// the same keys reach a number row and set it.
+#[trial]
+fn the_keyboard_cannot_pick_a_disabled_kerning_number() {
+    fn manual(kernings: &[Kerning]) -> bool {
+        kernings.iter().any(|kerning| matches!(kerning, Kerning::Manual(_)))
+    }
+    for grouped in [true, false] {
+        // Metrics, Optical, then the first number row past the separator.
+        let edited = kerning_picked_by_keys(grouped, Some(true), 2);
+        assert!(manual(&edited), "Down twice and Enter set a kerning value while the text is edited (grouped {grouped}): {edited:?}");
+        for downs in [2, 3] {
+            let selected = kerning_picked_by_keys(grouped, Some(false), downs);
+            assert!(!manual(&selected), "no kerning value is set while the text is only selected (grouped {grouped}, {downs} downs): {selected:?}");
         }
     }
 }

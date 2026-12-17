@@ -119,6 +119,8 @@ pub struct CxCore<'a> {
     pub(crate) state: StateSet,
     /// True once step 12 wrote `state` in this pass.
     pub(crate) stated: bool,
+    /// `update` asked for the `on` look of the style ([`Cx::show_on_look`]); step 12 reads it.
+    pub(crate) on_look: bool,
     /// True once the run reached step 7 with something to show. A measuring run, a sizing pass of the parent or host
     /// `Ui`, and a host that shows nothing (a layer in its parent's sizing pass) stop before it, and an inert run (a
     /// size the guard refuses) declares no parts: their core is blank and every part reads idle.
@@ -258,6 +260,13 @@ pub struct CxCore<'a> {
 }
 
 impl<C: Component> Cx<'_, C> {
+    /// Draws this pass with the `on` look of its style: a component whose style gives its `on` and `off` looks apart
+    /// for a state the flags do not reach (a greyed row under the pointer) calls it from `update`. It changes the look
+    /// of this pass only, not the component's flags or what assistive technology reads.
+    pub fn show_on_look(&mut self) {
+        self.core.on_look = true;
+    }
+
     /// The part a reset aimed at, when it declared `own_reset`; `update` proposes the value with that part at its
     /// default. Reads `None` when the reset was the whole binding's, which step 9 applied.
     pub fn reset_part(&self) -> Option<PartRef> {
