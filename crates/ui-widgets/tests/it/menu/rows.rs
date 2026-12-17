@@ -5,7 +5,7 @@ use craft_host::target::Os;
 use craft_i18n::Direction;
 use craft_ui::buttons::Button;
 use craft_ui::contract::tooltip::DELAY;
-use craft_ui::contract::{CommandSet, Entry, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft_ui::contract::{CommandSet, Entry, PopupKind, Props as _, Show as _, ShowContainer as _, TooltipSpec, Trigger};
 use craft_ui::list::{CommandHighlight, ThumbAspect};
 use craft_ui::menu::{
     ContextMenuShortcuts, GroupItem, Menu, MenuIcon, MenuIconRow, MenuIcons, MenuItem, MenuRow, MenuShortcutType, PanelMenu, PanelRow, ValueMark,
@@ -15,11 +15,46 @@ use craft_ui::primitives::FacePaint;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, Scope};
 use craft_ui::runtime::env::{Scale, with_env};
 use craft_ui::testing::{Fixture, Room, pointer, trial};
-use egui::Rect;
-use std::cell::Cell;
+use egui::{Id, Key, Modifiers, Rect};
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+
+/// A disabled row with a reason stays focusable so the keyboard can read the reason; arrows move past it rather
+/// than stalling on the row the menu still had active.
+#[trial]
+fn arrow_keys_move_past_a_focused_disabled_row_with_a_reason() {
+    let rows: Rc<RefCell<HashMap<&'static str, Id>>> = Rc::default();
+    let seen = rows.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Open actions").show(ui);
+        Menu::new("Actions").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            let alpha = MenuItem::new("Alpha").show(ui);
+            let bravo = MenuItem::new("Bravo").enabled(false).tooltip(TooltipSpec::new("Unavailable now").disabled_text("Unavailable now")).show(ui);
+            let charlie = MenuItem::new("Charlie").show(ui);
+            for (label, response) in [("Alpha", alpha), ("Bravo", bravo), ("Charlie", charlie)] {
+                seen.borrow_mut().insert(label, response.response.id);
+            }
+        });
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Open actions").expect("the opener");
+    fixture.click(&opener).settle();
+    let focused = |fixture: &Fixture| {
+        let (id, _) = fixture.focused_stop()?;
+        rows.borrow().iter().find(|(_, row)| **row == id).map(|(label, _)| *label)
+    };
+    let press = |fixture: &mut Fixture, key: Key| {
+        fixture.key(key, Modifiers::NONE).settle();
+        focused(fixture)
+    };
+    assert_eq!(press(&mut fixture, Key::ArrowDown), Some("Alpha"), "Down enters at the first row");
+    assert_eq!(press(&mut fixture, Key::ArrowDown), Some("Bravo"), "Down reaches the disabled row and its reason");
+    assert_eq!(press(&mut fixture, Key::ArrowDown), Some("Charlie"), "Down leaves the disabled row for the next");
+    assert_eq!(press(&mut fixture, Key::ArrowUp), Some("Bravo"), "Up returns to the disabled row");
+    assert_eq!(press(&mut fixture, Key::ArrowUp), Some("Alpha"), "and continues past it");
+}
 
 #[trial]
 fn panel_row_groups_show_one_separator_with_no_empty_edge_groups() {
