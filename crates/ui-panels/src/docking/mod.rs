@@ -75,6 +75,7 @@ use crate::runtime::commands::CommandRef;
 use crate::runtime::derived::derived;
 use crate::runtime::env::{AppValues, EnvValue, Label};
 use crate::runtime::focus::KeyUse;
+use crate::runtime::memory::sub;
 use crate::style::{ComponentStyle, FocusLook, StyleCx};
 use craft_behavior::dock::{DockEdge, Layout, Node, SplitSize};
 use craft_behavior::{Axis, EditEvents, Flow, Metrics, PartKey, Sense};
@@ -89,6 +90,14 @@ use tree::{FrameRules, SplitHandle};
 type SourceKeyFn<'a, P> = &'a dyn Fn(&SourceKind<P>) -> Option<Arc<str>>;
 
 const HANDLE: PartKey = PartKey::new("handle");
+
+/// Where a divider's pointer drag started: whether the first body showed alone, the area's rect, the layout as shown and
+/// the divider's place. Each move of the drag is measured from it, so a pane a move pushed gets its room back when the
+/// pointer returns.
+type DragStart<P> = Option<(bool, Rect, Layout<P>, f32)>;
+
+/// The memory slot of a handle's [`DragStart`] under the area's id.
+const DRAG_START: &str = "divider_drag_start";
 
 /// The stable key of a panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, crate::contract::MemoProps, crate::contract::PlainData)]
@@ -648,18 +657,36 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
             }
             let divider = divider_of(handle, (0.0, 0.0), rect, &sizes, rtl);
             let dragged = divider::pointer(cx, HANDLE, at as u64, &divider);
+            let slot = sub(cx.core.id, (DRAG_START, at));
             if let Some(Drag::Start(_)) = dragged {
                 cx.begin();
+                *cx.core.memory.shown::<DragStart<P>>(slot) = Some((alone.is_some(), rect, shown.clone(), divider.at));
             }
-            // The drag's start moves the handle as each later move does, in the same pass.
+            // The drag's start moves the handle as each later move does, in the same pass. Every move applies the
+            // pointer's whole travel to the layout the press found, not to the one the last move left. When the area's
+            // rect or its alone body changed during the drag, the drag starts over from the layout as shown and the
+            // divider's place now, so the divider stays under the pointer.
             match dragged {
                 Some(Drag::Start(coord) | Drag::To(coord)) => {
-                    if let Some(next) = moved(shown, rect, &sizes, &rules, handle, coord - divider.at) {
+                    let start =
+                        cx.core.memory.recall::<DragStart<P>>(slot).filter(|(was_alone, was, ..)| *was_alone == alone.is_some() && *was == rect);
+                    let (base, from) = match start {
+                        Some((_, _, base, from)) => (base, from),
+                        None => {
+                            *cx.core.memory.shown::<DragStart<P>>(slot) = Some((alone.is_some(), rect, shown.clone(), divider.at));
+                            (shown.clone(), divider.at)
+                        }
+                    };
+                    let next = moved(&base, rect, &sizes, &rules, handle, coord - from).unwrap_or(base);
+                    if next != *shown {
                         cx.propose(whole(next));
                         edited = true;
                     }
                 }
-                Some(Drag::Release) => cx.commit(),
+                Some(Drag::Release) => {
+                    cx.commit();
+                    *cx.core.memory.shown::<DragStart<P>>(slot) = None;
+                }
                 None => {}
             }
         }
