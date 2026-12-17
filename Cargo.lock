@@ -3951,7 +3951,6 @@ dependencies = [
  "async-io",
  "async-process",
  "clipboard-win",
- "core-graphics",
  "craft-appkit",
  "craft-atomic",
  "craft-docpath",
