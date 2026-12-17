@@ -356,12 +356,12 @@ fn a_framed_picture_has_an_edge_at_rest_and_a_rounded_selection_ring() {
     assert!(framed[0].corner_radius != egui::CornerRadius::ZERO, "a framed picture's ring is rounded");
 }
 
-/// The shapes a lone tile paints once it has settled.
 /// The root of a theme with rounded surfaces and a panel apart from white paper; the default theme is square.
 fn rounded_root() -> craft_ui::runtime::env::RootEnv {
     craft_ui::runtime::env::RootEnv::default().theme(craft_theme::ThemeId::parse("craft.pro").expect("a built-in theme id"))
 }
 
+/// The shapes a lone tile paints once it has settled.
 fn tile_shapes(tile: impl Fn() -> Tile<'static>) -> Vec<Shape> {
     let mut frames = Frames::new();
     frames.root(rounded_root());
