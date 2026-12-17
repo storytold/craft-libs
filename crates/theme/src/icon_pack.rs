@@ -200,6 +200,8 @@ pub enum PackEdit {
     },
     /// Sets the drawings' own stroke width; `None` draws them as drawn.
     StrokeWidth(Option<f32>),
+    /// Sets the built-in set that draws the icons the pack has no drawing of; `None` takes the suite's default set.
+    Base(Option<IconPackId>),
 }
 
 /// `pack` with `edit` made. Fails with [`IconPackDef::validate`]'s errors when the result is not a valid pack: a bad
@@ -214,6 +216,7 @@ pub fn apply(pack: &IconPackDef, edit: &PackEdit) -> Result<IconPackDef, FormatE
             after.icons.remove(name);
         }
         PackEdit::StrokeWidth(width) => after.stroke_width = *width,
+        PackEdit::Base(base) => after.base.clone_from(base),
     }
     after.validate()?;
     Ok(after)
@@ -223,6 +226,13 @@ pub fn apply(pack: &IconPackDef, edit: &PackEdit) -> Result<IconPackDef, FormatE
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum PackChange {
+    /// The built-in set behind the pack differs.
+    Base {
+        /// The set before.
+        saved: Option<IconPackId>,
+        /// The set after.
+        draft: Option<IconPackId>,
+    },
     /// The stroke width differs.
     StrokeWidth {
         /// The value before.
@@ -245,6 +255,7 @@ impl PackChange {
     /// The edit that sets this difference back to the saved value.
     pub fn revert(&self) -> PackEdit {
         match self {
+            PackChange::Base { saved, .. } => PackEdit::Base(saved.clone()),
             PackChange::StrokeWidth { saved, .. } => PackEdit::StrokeWidth(*saved),
             PackChange::Icon { name, saved: Some(svg), .. } => PackEdit::SetIcon { name: name.clone(), svg: Arc::clone(svg) },
             PackChange::Icon { name, saved: None, .. } => PackEdit::RemoveIcon { name: name.clone() },
@@ -252,9 +263,12 @@ impl PackChange {
     }
 }
 
-/// The differences from `saved` to `draft`: the stroke width first, then the icons by id.
+/// The differences from `saved` to `draft`: the base set and the stroke width first, then the icons by id.
 pub fn diff(saved: &IconPackDef, draft: &IconPackDef) -> Vec<PackChange> {
     let mut out = Vec::new();
+    if saved.base != draft.base {
+        out.push(PackChange::Base { saved: saved.base.clone(), draft: draft.base.clone() });
+    }
     if saved.stroke_width != draft.stroke_width {
         out.push(PackChange::StrokeWidth { saved: saved.stroke_width, draft: draft.stroke_width });
     }

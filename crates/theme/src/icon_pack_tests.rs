@@ -71,6 +71,11 @@ fn an_edit_that_leaves_an_invalid_pack_is_refused_at_its_path_and_a_change_rever
     assert_eq!(refused(PackEdit::SetIcon { name: "big".into(), svg: Arc::from("x".repeat(MAX_DRAWING_BYTES + 1)) }), ["icons.big"]);
     assert_eq!(refused(PackEdit::StrokeWidth(Some(0.0))), ["stroke_width"]);
 
+    let other = Some(crate::IconPackId::parse("craft.tabler").unwrap());
+    let moved = icon_pack::apply(&saved, &PackEdit::Base(other)).unwrap();
+    let back = icon_pack::diff(&saved, &moved).iter().try_fold(moved, |pack, change| icon_pack::apply(&pack, &change.revert())).unwrap();
+    assert_eq!(back, saved);
+
     let replaced = icon_pack::apply(&saved, &PackEdit::SetIcon { name: "close".into(), svg: Arc::from("<svg><path/></svg>") }).unwrap();
     let draft = icon_pack::apply(&replaced, &PackEdit::SetIcon { name: "search".into(), svg }).unwrap();
     let changes = icon_pack::diff(&saved, &draft);

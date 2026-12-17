@@ -137,6 +137,25 @@ pub fn check_icon_svg(svg: &str) -> Result<(), String> {
     svg_tree::parse(svg.as_bytes()).map(|_| ())
 }
 
+/// A drawing of the built-in catalog, as a set draws it: what an icon pack can hold to draw one icon as another.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct CatalogDrawing {
+    /// The SVG document.
+    pub svg: &'static str,
+    /// The document's own stroke width; `None` when it is drawn with fills or as drawn.
+    pub stroke_width: Option<f32>,
+}
+
+impl IconSet {
+    /// The set's drawing of the built-in icon called `name`; `None` for a name the catalog lacks.
+    pub fn drawing(self, name: &str) -> Option<CatalogDrawing> {
+        let index = find(name)?;
+        let svg = std::str::from_utf8(svg(index, self)).ok()?;
+        Some(CatalogDrawing { svg, stroke_width: stroke_width(index, self) })
+    }
+}
+
 /// Whether the catalog marks the icon called `name` as directional (it flips under right-to-left, and so does a
 /// pack's drawing of it); false for names the catalog lacks.
 pub(crate) fn is_directional(name: &str) -> bool {

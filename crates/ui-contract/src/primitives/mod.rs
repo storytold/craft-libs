@@ -74,7 +74,7 @@ pub use surround::paint_surround;
 pub(crate) use svg_set::Class;
 #[cfg(feature = "suite")]
 pub(crate) use svg_set::Layer;
-pub use svg_set::{AppIconNames, AppIcons, app_icon_names, check_icon_svg, register_app_icons};
+pub use svg_set::{AppIconNames, AppIcons, CatalogDrawing, app_icon_names, check_icon_svg, register_app_icons};
 pub use text::{ChordText, HAlign, LayoutRun, LeastLayout, ReadingMeasure, Span, TextLayout, TextRun, Wrap};
 pub use text_input::{
     Completer, Completion, EditorLine, EditorPurpose, EditorRun, EditorState, EditorSurrounding, ImeStamp, LineBreak, LineBreaks, SubmitKey, TabKey,
