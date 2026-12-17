@@ -1,0 +1,94 @@
+//! An entry listed as its menus' tree, and a command's later shortcuts on rows of their own.
+
+use craft_keymap::{Binding, CommandDef, CommandKind, CommandRef, Platform, Policy};
+use craft_menu::shortcuts::Area;
+use craft_ui::contract::Role;
+use craft_ui::testing::trial;
+use egui::{Key, Modifiers};
+
+use super::fixture::Rig;
+
+fn is_tool(def: &CommandDef) -> bool {
+    matches!(def.kind, CommandKind::Tool { .. })
+}
+
+/// The menu commands as a tree with a row per shortcut, the only entry.
+fn tree_rig() -> Rig {
+    Rig::tuned(Platform::Mac, |options| {
+        options.own_areas = true;
+        options.areas = vec![Area::new("menus", "Menus", |def| !is_tool(def)).tree().key_rows()];
+    })
+}
+
+fn rows(rig: &Rig) -> Vec<String> {
+    rig.names_with(Role::ROW, "")
+}
+
+fn heading(rig: &Rig, name: &str) -> bool {
+    rig.has_role(Role::HEADING, name)
+}
+
+/// The top-level menus open closed; a press on one opens it, its submenu is a row of its own ending in ">" that opens
+/// in turn, and the arrow keys close and open a menu again.
+#[trial]
+fn the_tree_opens_closed_and_its_menus_open_one_level_at_a_time() {
+    let mut rig = tree_rig();
+    assert!(heading(&rig, "File") && heading(&rig, "Object"), "the top-level menus are listed: {:?}", rig.names_with(Role::HEADING, ""));
+    assert!(!rows(&rig).iter().any(|row| row.starts_with("Save")), "closed on opening: {:?}", rows(&rig));
+
+    rig.fixture.click(&rig.named("File", Role::HEADING));
+    rig.fixture.settle();
+    assert!(rows(&rig).iter().any(|row| row.starts_with("Save")), "File opened: {:?}", rows(&rig));
+
+    rig.fixture.click(&rig.named("Object", Role::HEADING));
+    rig.fixture.settle();
+    assert!(heading(&rig, "Arrange>"), "the submenu is a row ending in >: {:?}", rig.names_with(Role::HEADING, ""));
+    assert!(!rows(&rig).iter().any(|row| row.starts_with("Bring to Front")), "its command waits under it");
+    let object = rig.named("Object", Role::HEADING).rect;
+    let arrange = rig.named("Arrange>", Role::HEADING).rect;
+    assert!(arrange.top() > object.top(), "the submenu is listed under its menu");
+
+    rig.fixture.click(&rig.named("Arrange>", Role::HEADING));
+    rig.fixture.settle();
+    assert!(rows(&rig).iter().any(|row| row.starts_with("Bring to Front")), "Arrange opened: {:?}", rows(&rig));
+
+    rig.press(Modifiers::NONE, Key::ArrowLeft);
+    assert!(!rows(&rig).iter().any(|row| row.starts_with("Bring to Front")), "Left closes the submenu that holds the lead");
+    rig.press(Modifiers::NONE, Key::ArrowRight);
+    assert!(rows(&rig).iter().any(|row| row.starts_with("Bring to Front")), "Right opens it again");
+}
+
+/// A search shows every menu over a hit open, the submenu too, while the tree is closed without it.
+#[trial]
+fn a_search_opens_the_menus_over_every_hit() {
+    let mut rig = tree_rig();
+    let field = rig.find("Search:");
+    rig.fixture.click(&field);
+    rig.fixture.type_text("bring");
+    rig.fixture.idle(2);
+    assert!(heading(&rig, "Object") && heading(&rig, "Arrange>"), "the hit's menus show: {:?}", rig.names_with(Role::HEADING, ""));
+    assert!(rows(&rig).iter().any(|row| row.starts_with("Bring to Front")), "and the hit under them: {:?}", rows(&rig));
+    assert!(!heading(&rig, "File"), "a menu with no hit is not listed");
+}
+
+/// A command with two shortcuts shows the second on a row of its own below, and Delete there removes that one.
+#[trial]
+fn a_second_shortcut_has_a_row_of_its_own_that_delete_clears() {
+    let mut rig = tree_rig();
+    rig.shared.borrow_mut().km.assign(&CommandRef::from("file.save"), Binding::parse("F2").expect("a chord"), Policy::Keep).expect("assigns");
+    rig.pass();
+    rig.fixture.click(&rig.named("File", Role::HEADING));
+    rig.fixture.settle();
+    let first = rig.named("Save: ⌘S", Role::BUTTON).rect;
+    let second = rig.named("Save: F2", Role::BUTTON).rect;
+    assert!(second.top() >= first.bottom(), "the second shortcut is on the row below the first: {first:?} {second:?}");
+    let save_rows = rows(&rig).into_iter().filter(|row| row.starts_with("Save") && !row.starts_with("Save As")).count();
+    assert_eq!(save_rows, 2, "a row per shortcut: {:?}", rows(&rig));
+
+    // The second row's empty command cell selects it.
+    let row = rig.fixture.by_role(Role::ROW).into_iter().find(|row| row.rect.contains(second.center())).expect("the second shortcut's row");
+    rig.fixture.click_at(egui::pos2(row.rect.left() + 20.0, row.rect.center().y));
+    rig.fixture.settle();
+    rig.press(Modifiers::NONE, Key::Delete);
+    assert_eq!(rig.bindings("file.save"), vec!["Cmd+S".to_owned()], "Delete removed the row's own shortcut");
+}

@@ -249,12 +249,18 @@ pub struct Area {
     pub heading: Option<&'static str>,
     /// The search field's placeholder while this entry is shown. `None`: no placeholder.
     pub search_hint: Option<&'static str>,
+    /// The entry lists its commands as their menus' tree: each top-level menu and each submenu is a row that opens and
+    /// closes, the top-level menus closed while no search is typed, a submenu's name ending in ">", every level
+    /// indented one step more, and a search opens the parents of every hit.
+    pub tree: bool,
+    /// A command's second and later shortcuts show on rows of their own below its row, with an empty command cell.
+    pub key_rows: bool,
 }
 
 impl Area {
     /// An entry with the id `id`, shown as `label`, listing the catalog entries `rows` returns true for.
     pub const fn new(id: &'static str, label: &'static str, rows: fn(&CommandDef) -> bool) -> Self {
-        Area { id, label, rows, heading: None, search_hint: None }
+        Area { id, label, rows, heading: None, search_hint: None, tree: false, key_rows: false }
     }
 
     /// The entry with `heading` over the command column while it is shown.
@@ -268,6 +274,20 @@ impl Area {
     #[must_use]
     pub const fn search_hint(mut self, hint: &'static str) -> Self {
         self.search_hint = Some(hint);
+        self
+    }
+
+    /// The entry listed as its menus' tree ([`Area::tree`]).
+    #[must_use]
+    pub const fn tree(mut self) -> Self {
+        self.tree = true;
+        self
+    }
+
+    /// The entry with each shortcut after a command's first on a row of its own ([`Area::key_rows`]).
+    #[must_use]
+    pub const fn key_rows(mut self) -> Self {
+        self.key_rows = true;
         self
     }
 }
