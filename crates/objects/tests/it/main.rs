@@ -556,7 +556,7 @@ fn text_document() -> Value {
 fn text_that_does_not_hold_together_is_refused() {
     assert_eq!(decode_json(&text_document()).unwrap().payload.stories[0].text, "é\nb");
     let story = StoryId(0);
-    let cases: [(Change, Error); 14] = [
+    let cases: [(Change, Error); 13] = [
         (|d| d["stories"][0]["runs"][1]["len"] = json!(1), Error::RunLengths(story)),
         (|d| d["stories"][0]["runs"][0]["len"] = json!(5), Error::RunLengths(story)),
         (|d| d["stories"][0]["runs"] = json!([{"len": 1, "attrs": char_attrs()}, {"len": 3, "attrs": char_attrs()}]), Error::RunBoundary(story)),
