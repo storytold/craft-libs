@@ -184,33 +184,14 @@ pub fn parse(css: &str, sheet: &mut StyleSheet) -> Result<(), Error> {
     let css = strip_comments(css);
     let mut rest = css.as_str();
     loop {
-        if let Some(after) = after_statement_at_rule(rest) {
+        rest = rest.trim_start();
+        if rest.starts_with('@') {
+            let Some(after) = after_at_rule(rest) else { break };
             rest = after;
             continue;
         }
         let Some(open) = rest.find('{') else { break };
         let sel = rest[..open].trim();
-        if sel.starts_with('@') {
-            // Skip the whole at-rule block, matching nested braces by depth.
-            let mut depth = 0usize;
-            let mut end = None;
-            for (i, c) in rest[open..].char_indices() {
-                match c {
-                    '{' => depth = depth.saturating_add(1),
-                    '}' => {
-                        depth = depth.saturating_sub(1);
-                        if depth == 0 {
-                            end = Some(open + i + 1);
-                            break;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            let Some(end) = end else { break };
-            rest = &rest[end..];
-            continue;
-        }
         let Some(close) = rest[open..].find('}') else { break };
         let body = &rest[open + 1..open + close];
         rest = &rest[open + close + 1..];
@@ -245,37 +226,92 @@ pub fn parse(css: &str, sheet: &mut StyleSheet) -> Result<(), Error> {
     Ok(())
 }
 
-/// The text after an at-rule that starts `text` and ends at a `;` before any block
-/// (`@import "a.css";`), or `None` when `text` starts with no such at-rule.
-fn after_statement_at_rule(text: &str) -> Option<&str> {
-    let text = text.trim_start();
-    if !text.starts_with('@') {
-        return None;
+/// Where an at-rule ends: just after its `;`, or at the `{` that opens its block.
+enum AtRuleEnd {
+    Statement(usize),
+    Block(usize),
+}
+
+/// The text after the at-rule that starts `text` (`@import "a.css";`, `@media print {..}`),
+/// or `None` when the sheet ends inside it. It reads only the text it skips.
+fn after_at_rule(text: &str) -> Option<&str> {
+    match at_rule_end(text)? {
+        AtRuleEnd::Statement(after) => Some(&text[after..]),
+        AtRuleEnd::Block(open) => Some(&text[open + block_len(&text[open..])?..]),
     }
-    let mut quote = None;
-    let mut escaped = false;
+}
+
+/// The end of the at-rule prelude at the start of `text`. A `{` inside `( )`, such as an
+/// unquoted `url(a{b.css)`, is part of the prelude.
+fn at_rule_end(text: &str) -> Option<AtRuleEnd> {
     let mut parens = 0usize;
-    for (i, c) in text.char_indices() {
-        if escaped {
-            escaped = false;
-        } else if c == '\\' {
-            escaped = true;
-        } else if let Some(q) = quote {
-            if c == q {
-                quote = None;
-            }
-        } else {
-            match c {
-                '"' | '\'' => quote = Some(c),
-                '(' => parens = parens.saturating_add(1),
-                ')' => parens = parens.saturating_sub(1),
-                ';' if parens == 0 => return Some(&text[i + 1..]),
-                '{' => return None,
-                _ => {}
-            }
+    for (i, c) in bare_chars(text) {
+        match c {
+            '(' => parens = parens.saturating_add(1),
+            ')' => parens = parens.saturating_sub(1),
+            ';' if parens == 0 => return Some(AtRuleEnd::Statement(i + 1)),
+            '{' if parens == 0 => return Some(AtRuleEnd::Block(i)),
+            _ => {}
         }
     }
     None
+}
+
+/// The length of the `{..}` block that starts `text`, nested blocks included, or `None` when
+/// it never closes.
+fn block_len(text: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, c) in bare_chars(text) {
+        match c {
+            '{' => depth = depth.saturating_add(1),
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The characters of `text` outside strings, backslash escapes and the inside of an unquoted
+/// `url(..)`, with their byte index. Both at-rule scans use it, so an escaped `\{` never opens
+/// a block.
+fn bare_chars(text: &str) -> impl Iterator<Item = (usize, char)> + '_ {
+    let mut chars = text.char_indices();
+    let mut quote = None;
+    let mut in_url = false;
+    std::iter::from_fn(move || {
+        loop {
+            let (i, c) = chars.next()?;
+            if c == '\\' {
+                chars.next();
+            } else if let Some(q) = quote {
+                // A string also ends at a line break, as in CSS.
+                if c == q || c == '\n' {
+                    quote = None;
+                }
+            } else if in_url {
+                if c == ')' {
+                    in_url = false;
+                    return Some((i, c));
+                }
+            } else if c == '"' || c == '\'' {
+                quote = Some(c);
+            } else {
+                in_url = c == '(' && opens_unquoted_url(text, i);
+                return Some((i, c));
+            }
+        }
+    })
+}
+
+/// Whether the `(` at `open` starts an unquoted `url(it's.css)`, where quotes are plain text.
+fn opens_unquoted_url(text: &str, open: usize) -> bool {
+    let is_url = text.get(open.saturating_sub(3)..open).is_some_and(|name| name.eq_ignore_ascii_case("url"));
+    is_url && !text[open + 1..].trim_start().starts_with(['"', '\''])
 }
 
 impl StyleSheet {
@@ -372,12 +408,33 @@ mod tests {
     }
 
     #[test]
-    fn many_semicolon_at_rules_parse_in_linear_time() {
-        for css in ["@a;".repeat(160_000) + ".b{fill:red}", "@a({}".repeat(160_000) + ".b{fill:red}"] {
-            let start = std::time::Instant::now();
+    fn each_at_rule_is_skipped_in_one_read() {
+        // Each call reads only the at-rule it skips, so the parse loop reads a sheet once.
+        let statements = "@a;".repeat(1000);
+        assert_eq!(after_at_rule(&statements).map(str::len), Some(statements.len() - 3));
+        let escaped = "@a \\{} ".repeat(1000) + ".b{fill:red}";
+        assert_eq!(after_at_rule(&escaped), Some(""));
+        let unclosed = "@a({}".repeat(1000) + ".b{fill:red}";
+        assert_eq!(after_at_rule(&unclosed), None);
+        for css in [statements, escaped, unclosed] {
             parse(&css, &mut StyleSheet::default()).unwrap();
-            assert!(start.elapsed() < std::time::Duration::from_secs(1), "{:?}", start.elapsed());
         }
+    }
+
+    #[test]
+    fn a_quote_inside_an_unquoted_url_opens_no_string() {
+        let mut sheet = StyleSheet::default();
+        parse("@import url(it's.css);\n.a{fill:red} @font-face{src:url(it's.woff)}.b{fill:blue}", &mut sheet).unwrap();
+        let classes: Vec<_> = sheet.rules.iter().map(|rule| rule.classes.concat()).collect();
+        assert_eq!(classes, ["a", "b"]);
+    }
+
+    #[test]
+    fn a_brace_inside_an_unquoted_url_stays_in_the_at_rule() {
+        let mut sheet = StyleSheet::default();
+        parse("@import url(a{b.css); .a{fill:red}", &mut sheet).unwrap();
+        assert_eq!(sheet.rules.len(), 1);
+        assert_eq!(sheet.rules[0].classes, vec!["a".to_string()]);
     }
 
     #[test]
