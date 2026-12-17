@@ -7,6 +7,7 @@ mod common;
 
 mod hostile_params;
 mod ops;
+mod origins;
 mod pathfinder_pinned;
 mod prop_pathops;
 mod props;

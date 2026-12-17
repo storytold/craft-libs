@@ -1,4 +1,5 @@
-//! `SectionList`: a pick is reported once, and the list stays where it is while the body scrolls.
+//! `SectionList`: a pick is reported once, the list stays where it is while the body scrolls, and another section
+//! opens at the top.
 
 use craft_behavior::{DisplayOrder, ItemSource};
 use craft_ui::contract::Show as _;
@@ -80,6 +81,80 @@ fn a_pick_returns_its_key_once_and_the_list_stays_put_while_the_body_scrolls() {
     fixture.click(&row).settle();
     assert_eq!(*picks.borrow(), vec![1], "the pick is reported once, in the pass of the pick");
     assert_eq!(shown.get(), 1, "the caller keeps the picked section");
+}
+
+/// The passes a frame may run in the scroll trial.
+const PASS_BUDGET: std::num::NonZeroUsize = std::num::NonZeroUsize::new(8).expect("a nonzero pass budget");
+
+/// Whether the node named `label` lies inside the visible room.
+fn in_view(fixture: &Fixture, label: &str, room: Vec2) -> bool {
+    rect_of(fixture, label).is_some_and(|rect| rect.min.y >= 0.0 && rect.max.y <= room.y)
+}
+
+/// The section list of the scroll trial, with a body longer than the room; drawn only while `visible` is set.
+fn scroll_fixture(shown: Rc<Cell<usize>>, visible: Rc<Cell<bool>>, room: Vec2) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| {
+        // Room for more passes than a change of section needs, so a reset repeated in every pass shows.
+        ui.ctx().options_mut(|options| options.max_passes = PASS_BUDGET);
+        if !visible.get() {
+            return;
+        }
+        let section = shown.get();
+        let key = SectionList::new("Sections", &Names, section).show(
+            ui,
+            |key| ListRow::new(Label::from(NAMES.get(*key).copied().unwrap_or_default())),
+            |ui| {
+                for line in 1..=LINES {
+                    Text::new(format!("{} line {line}", NAMES.get(section).copied().unwrap_or_default())).show(ui);
+                }
+            },
+        );
+        if let Some(key) = key {
+            shown.set(key);
+        }
+    });
+    fixture.room(room).settle();
+    fixture
+}
+
+/// Changing sections starts the new body at the top. Hiding the same section keeps its scroll position.
+#[trial]
+fn another_section_opens_at_the_top() {
+    let shown = Rc::new(Cell::new(0_usize));
+    let visible = Rc::new(Cell::new(true));
+    let room = Vec2::new(600.0, 300.0);
+    let mut fixture = scroll_fixture(Rc::clone(&shown), Rc::clone(&visible), room);
+    let over_body = Pos2::new(room.x - 60.0, room.y / 2.0);
+    let scroll_to_end = |fixture: &mut Fixture, name: &str| {
+        for _ in 0..30 {
+            fixture.frame(vec![pointer::moved(over_body), pointer::wheel(-240.0)]);
+        }
+        fixture.settle();
+        assert!(!in_view(fixture, &format!("{name} line 1"), room), "the wheel scrolls {name} away from its first line");
+    };
+
+    scroll_to_end(&mut fixture, "General");
+    visible.set(false);
+    fixture.advance(1.0).idle(5);
+    assert!(fixture.by_label("Compression").is_none(), "the list stayed hidden past the eviction grace");
+    visible.set(true);
+    fixture.settle();
+    assert!(!in_view(&fixture, "General line 1", room), "showing the same section again keeps its scroll position");
+
+    let row = fixture.by_label("Compression").expect("the Compression row");
+    fixture.click(&row).settle();
+    assert_eq!(shown.get(), 1, "the pick shows Compression");
+    assert!(in_view(&fixture, "Compression line 1", room), "a picked section opens at the top");
+
+    scroll_to_end(&mut fixture, "Compression");
+    shown.set(2);
+    fixture.frame(Vec::new());
+    assert!(in_view(&fixture, "Marks line 1", room), "a section the caller shows opens at the top in its first frame");
+    assert!(fixture.passes() < PASS_BUDGET.get(), "the change resets the scroll once, not in every pass the frame allows");
+
+    shown.set(0);
+    fixture.frame(Vec::new());
+    assert!(in_view(&fixture, "General line 1", room), "a section shown again opens at the top, not where it was left");
 }
 
 /// The height of a section row under app sizes `sizes`.
