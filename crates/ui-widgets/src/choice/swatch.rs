@@ -293,8 +293,8 @@ impl<E> crate::contract::ItemOutput<E> for SwatchOutput {
 /// A colour well that shows a colour from data and reports its activation; it edits nothing.
 ///
 /// The colour fills the well over a checkerboard where it has alpha, inside a thin ring that separates it from the
-/// panel. A `Mixed` colour shows a neutral well with a dash, or a question mark with
-/// [`mixed_mark`](Swatch::mixed_mark), and has no colour value. `with_fill` shows any
+/// panel. A `Mixed` colour shows a neutral well with a dash, or with [`mixed_mark`](Swatch::mixed_mark) a question
+/// mark, muted on the neutral well or black on white, and has no colour value. `with_fill` shows any
 /// [`SwatchFill`]: a before and after pair, the hue wheel, a picture or an empty well. An [`optional`](Swatch::optional)
 /// swatch of no colour shows the sunken well with a diagonal and reads "None". An [`icon`](Swatch::icon) swatch shows
 /// its glyph on the empty well, as a palette's Other… cell does. A click reports `clicked` and the
@@ -356,7 +356,7 @@ pub struct Swatch<T: Value + 'static = ()> {
     /// The shape of the well.
     #[prop]
     shape: SwatchShape,
-    /// The mark a `Mixed` well shows: the dash, or a question mark.
+    /// The mark a `Mixed` well shows: the dash, or a question mark (muted, or black on white).
     #[prop]
     mixed_mark: MixedMark,
     /// The key of the `ColorRequest` a click files.

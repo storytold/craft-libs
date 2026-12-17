@@ -183,6 +183,8 @@ pub struct Overlay {
     pub size: Option<Vec2>,
     /// The least an `OverlayFit::Resizable` layer and the most a movable or resizable layer may be resized to.
     pub size_limits: SizeLimits,
+    /// Whether a remembered resizable layer shrinks to the current room for this pass, without replacing its saved size.
+    pub(crate) fit_saved_layer_size_to_room: bool,
     /// The rect the caller places the layer at, in the layer's parent space. The container reports the user's moves
     /// and resizes as `PlacementChange`s and keeps no placement of its own.
     pub placed: Option<Rect>,
@@ -242,6 +244,9 @@ pub struct Overlay {
     /// The share of the viewport's height an `OverlayFit::Resizable` layer may take until it has a size: a dialog's.
     /// `None` lets it take the whole safe rect.
     pub(crate) opening_height: Option<f32>,
+    /// Whether an anchored `OverlayFit::Resizable` layer with no saved size opens at [`size`](Self::size) instead of taking
+    /// the room its anchor leaves; the size is then the layer's own until the user resizes it.
+    pub opens_at_size: bool,
     /// Set only by [`Overlay::full_window`].
     full_window: bool,
 }
@@ -274,6 +279,7 @@ impl Overlay {
             popup: PopupKind::Dialog,
             size: None,
             size_limits: SizeLimits::default(),
+            fit_saved_layer_size_to_room: false,
             placed: None,
             placed_at: None,
             bounds: None,
@@ -292,6 +298,7 @@ impl Overlay {
             most_points: None,
             cap_floor: None,
             opening_height: None,
+            opens_at_size: false,
             full_window: false,
         }
     }
@@ -523,6 +530,14 @@ impl Overlay {
         self
     }
 
+    /// Sets the size a resizable layer opens at while it has no saved size, and holds it to that size instead of the room
+    /// its anchor leaves; the user's resize replaces it.
+    pub fn opening_size(mut self, size: Vec2) -> Overlay {
+        self.size = Some(size);
+        self.opens_at_size = true;
+        self
+    }
+
     /// Sets the least a resizable layer may be resized to.
     pub fn min_size(mut self, min_size: Vec2) -> Overlay {
         self.size_limits.min = min_size;
@@ -532,6 +547,13 @@ impl Overlay {
     /// Sets the least and the most a resizable layer may be resized to.
     pub fn size_limits(mut self, limits: SizeLimits) -> Overlay {
         self.size_limits = limits;
+        self
+    }
+
+    /// Fits a remembered resizable float to its current limits and room for this pass, preserving the saved size so
+    /// the layer returns to its user-sized dimensions when the room grows again.
+    pub fn fit_saved_layer_size_to_room(mut self, on: bool) -> Overlay {
+        self.fit_saved_layer_size_to_room = on;
         self
     }
 

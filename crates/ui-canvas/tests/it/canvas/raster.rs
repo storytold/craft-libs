@@ -1118,6 +1118,109 @@ fn a_zoom_into_the_other_sampling_reads_the_texture_again_once() {
     assert_eq!(frame(3.0), (vec![Nearest], vec![]), "300 %: the same sampling, kept");
 }
 
+/// A canvas showing a display of `document` through whatever view `view` holds at each frame, unfiltered while
+/// `unfiltered` holds true, with no checkerboard.
+fn filtering_canvas(document: Rc<Document>, view: Rc<Cell<CanvasView>>, unfiltered: Rc<Cell<bool>>) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| {
+        Canvas::new("Document").view(view.get()).show(ui, |ui, body| {
+            RasterDisplay::new("Picture", &*document).unfiltered(unfiltered.get()).show_at(ui, body.rect);
+        });
+    });
+    fixture.room(CANVAS);
+    fixture.settle();
+    fixture
+}
+
+/// How each texture a frame of `fixture` draws is sampled, in paint order: magnified, shrunk, and whether shrinking
+/// blends mip levels.
+fn samplers(fixture: &mut Fixture) -> Vec<(TextureFilter, TextureFilter, bool)> {
+    let shapes = fixture.frame_shapes();
+    let textures = fixture.ctx().tex_manager();
+    let textures = textures.read();
+    textured(&shapes)
+        .iter()
+        .map(|mesh| {
+            let options = textures.meta(mesh.texture_id).expect("a drawn texture is allocated").options;
+            (options.magnification, options.minification, options.mipmap_mode.is_some())
+        })
+        .collect()
+}
+
+/// storytold/photocraft#9831: zoomed out, a display shrinks the document linearly, so a picture of only black and white
+/// pixels (a threshold preview) shows grey where they mix. An unfiltered display samples its texture nearest, shrunk
+/// and magnified, with no mip levels to average, at any zoom: each screen pixel shows one document pixel.
+#[trial]
+fn an_unfiltered_display_samples_nearest_at_any_zoom() {
+    use TextureFilter::{Linear, Nearest};
+    let document = Document::new(400, 300);
+    for device_zoom in [0.175, 0.5, 1.0, 1.083, 1.5, 3.0] {
+        for flip in [false, true] {
+            let view = Rc::new(Cell::new(view_at(&document, device_zoom, 1.0).flip_x(flip)));
+            let mut filtered = filtering_canvas(Rc::clone(&document), Rc::clone(&view), Rc::new(Cell::new(false)));
+            let shrunk: Vec<TextureFilter> = samplers(&mut filtered).iter().map(|(_, shrunk, _)| *shrunk).collect();
+            assert_eq!(shrunk, [Linear], "{device_zoom}×, flipped {flip}: shrunk linearly by default");
+            let mut unfiltered = filtering_canvas(Rc::clone(&document), view, Rc::new(Cell::new(true)));
+            assert_eq!(samplers(&mut unfiltered), [(Nearest, Nearest, false)], "{device_zoom}×, flipped {flip}: unfiltered");
+        }
+    }
+}
+
+/// An unfiltered display samples nearest whatever texture it draws: a large document's reduced whole and the detail
+/// over it, and a mapped picture's texture.
+#[trial]
+fn an_unfiltered_display_samples_every_texture_nearest() {
+    use TextureFilter::Nearest;
+    // Past any device's texture side, so the whole document is reduced and a detail is added zoomed in.
+    let large = Document::new(MAX_TEXTURE * 3, 300);
+    let small = Document::new(400, 300);
+    let corners = [Point::new(0.0, 0.0), Point::new(800.0, 0.0), Point::new(800.0, 600.0), Point::new(0.0, 600.0)];
+    let frame = Homography::unit_to_quad(corners).expect("a rectangle");
+    for device_zoom in [0.175, 1.083, 2.0] {
+        for flip in [false, true] {
+            let view = view_at(&large, device_zoom, 1.0).flip_x(flip);
+            let mut fixture = filtering_canvas(Rc::clone(&large), Rc::new(Cell::new(view)), Rc::new(Cell::new(true)));
+            let sampled = samplers(&mut fixture);
+            assert!(!sampled.is_empty(), "{device_zoom}×, flipped {flip}: the large document is drawn");
+            assert!(sampled.iter().all(|s| *s == (Nearest, Nearest, false)), "{device_zoom}×, flipped {flip}: large, not {sampled:?}");
+
+            let view = view_at(&small, device_zoom, 1.0).flip_x(flip);
+            let shown = Rc::clone(&small);
+            let mut fixture = Fixture::new(move |ui| {
+                Canvas::new("Document").view(view).show(ui, |ui, body| {
+                    RasterDisplay::new("Picture", &*shown).mapped(frame, 4).unfiltered(true).show_at(ui, body.rect);
+                });
+            });
+            fixture.room(CANVAS);
+            fixture.settle();
+            let sampled = samplers(&mut fixture);
+            assert!(!sampled.is_empty(), "{device_zoom}×, flipped {flip}: the mapped picture is drawn");
+            assert!(sampled.iter().all(|s| *s == (Nearest, Nearest, false)), "{device_zoom}×, flipped {flip}: mapped, not {sampled:?}");
+        }
+    }
+}
+
+/// Turning unfiltered on or off moves the texture to the other sampling: it is read again once, and kept while the
+/// setting stays.
+#[trial]
+fn turning_unfiltered_on_and_off_reads_the_texture_again_once() {
+    use TextureFilter::{Linear, Nearest};
+    let document = Document::new(400, 300);
+    let whole = PixelRect::new(0, 0, 400, 300);
+    let view = Rc::new(Cell::new(view_at(&document, 0.5, 1.0)));
+    let unfiltered = Rc::new(Cell::new(false));
+    let mut fixture = filtering_canvas(Rc::clone(&document), view, Rc::clone(&unfiltered));
+    let mut frame = |on: bool| {
+        unfiltered.set(on);
+        document.reads.borrow_mut().clear();
+        let shrunk: Vec<TextureFilter> = samplers(&mut fixture).iter().map(|(_, shrunk, _)| *shrunk).collect();
+        (shrunk, document.reads.borrow().clone())
+    };
+    assert_eq!(frame(false), (vec![Linear], vec![]), "filtered: as shown");
+    assert_eq!(frame(true), (vec![Nearest], vec![(whole, 1)]), "unfiltered: read again, sampled nearest");
+    assert_eq!(frame(true), (vec![Nearest], vec![]), "unfiltered again: kept");
+    assert_eq!(frame(false), (vec![Linear], vec![(whole, 1)]), "filtered again: read again");
+}
+
 /// photocraft#21699: a pan that moves the detail region by a step reads only what the old region did not hold, not the
 /// whole new region again: the reads lie right of what was in view before and are a small part of what is in view now.
 #[trial]
