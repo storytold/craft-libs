@@ -9,7 +9,7 @@ use craft_keymap::command::CommandRef;
 use craft_keymap::keymap::{Binding, CommandDef, CommandKind, ConflictKind, Keymap, MAX_BINDINGS, Overrides};
 
 use crate::shortcuts::words::{Say, around_chord};
-use crate::shortcuts::{Area, Options};
+use crate::shortcuts::{Area, Layout, Options};
 
 /// One entry of the Show menu.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -500,7 +500,9 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
             }
         }
     }
-    let own = app_area(options, view.area);
+    // The tree and the shortcut lines are the table's: the Commands list of `Layout::CommandLists` is one flat entry
+    // per command, with no header to open.
+    let own = app_area(options, view.area).filter(|_| options.layout == Layout::Table);
     let key_rows = own.is_some_and(|area| area.key_rows);
     // An entry listed as a tree gathers its rows with their menus and its rank first, and places them once sorted.
     let mut tree_rows: Option<Vec<(usize, Vec<String>, Row)>> = own.is_some_and(|area| area.tree).then(Vec::new);

@@ -1,12 +1,16 @@
 //! An entry listed as its menus' tree, and a command's later shortcuts on rows of their own.
 
 use craft_keymap::{Binding, CommandDef, CommandKind, CommandRef, Platform, Policy};
-use craft_menu::shortcuts::Area;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use craft_menu::shortcuts::{Area, HostedShortcuts, Layout};
 use craft_ui::contract::Role;
-use craft_ui::testing::trial;
+use craft_ui::dialog::DialogHost;
+use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers};
 
-use super::fixture::Rig;
+use super::fixture::{self, Rig};
 
 fn is_tool(def: &CommandDef) -> bool {
     matches!(def.kind, CommandKind::Tool { .. })
@@ -118,4 +122,64 @@ fn commands_follow_the_apps_rank() {
     let export = shown.iter().position(|row| row.starts_with("Export")).expect("Export");
     let save = shown.iter().position(|row| row.starts_with("Save")).expect("Save");
     assert!(export < save, "Export ranks first: {shown:?}");
+}
+
+/// After Delete removes a command's second shortcut, Enter still records over that command, not over the command
+/// whose row moved up into the deleted line's place.
+#[trial]
+fn enter_after_deleting_a_second_shortcut_records_over_its_command() {
+    let mut rig = tree_rig();
+    rig.shared.borrow_mut().km.assign(&CommandRef::from("file.save"), Binding::parse("F2").expect("a chord"), Policy::Keep).expect("assigns");
+    rig.pass();
+    rig.fixture.click(&rig.named("File", Role::HEADING));
+    rig.fixture.settle();
+    let second = rig.named("Save: F2", Role::BUTTON).rect;
+    let row = rig.fixture.by_role(Role::ROW).into_iter().find(|row| row.rect.contains(second.center())).expect("the second shortcut's row");
+    rig.fixture.click_at(egui::pos2(row.rect.left() + 20.0, row.rect.center().y));
+    rig.fixture.settle();
+    rig.press(Modifiers::NONE, Key::Delete);
+    rig.press(Modifiers::NONE, Key::Enter);
+    rig.press(Modifiers::NONE, Key::F3);
+    rig.fixture.idle(2);
+    assert_eq!(rig.bindings("file.saveAs"), vec!["Cmd+Shift+S".to_owned()], "Save As was not recorded over");
+    assert_eq!(rig.bindings("file.save"), vec!["F3".to_owned()], "Enter recorded over Save's remaining shortcut");
+}
+
+/// Recording over a command's second shortcut keeps `<key>.cell.<command>` on one node: the recorder.
+#[trial]
+fn recording_over_a_second_shortcut_keeps_one_keyed_cell() {
+    let mut keymap = fixture::keymap(Platform::Mac);
+    keymap.assign(&CommandRef::from("file.save"), Binding::parse("F2").expect("a chord"), Policy::Keep).expect("assigns");
+    let mut options = fixture::options();
+    options.own_areas = true;
+    options.areas = vec![Area::new("menus", "Menus", |def| !is_tool(def)).tree().key_rows()];
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(egui::vec2(1000.0, 700.0));
+    host.borrow_mut().open(HostedShortcuts::new(keymap).options(options).automation_key("shortcuts"));
+    fixture.settle();
+    let file = fixture.by_role(Role::HEADING).into_iter().find(|node| fixture.tree().name_of(node.node) == Some("File")).expect("File");
+    fixture.click(&file).settle();
+    let second = fixture.by_label("Save: F2").expect("Save's second shortcut");
+    fixture.click(&second).settle();
+    let keyed = fixture.tree().find_key("shortcuts.cell.file.save");
+    assert_eq!(keyed.len(), 1, "one node carries the cell's key while the second shortcut records");
+    assert_eq!(fixture.tree().focused_key(), keyed[0], "and it is the recorder, which holds key focus");
+}
+
+/// The Commands list of the two-list layout stays one flat entry per command: no closed menu hides a command, and a
+/// command with two shortcuts is listed once.
+#[trial]
+fn the_command_lists_layout_stays_flat() {
+    let mut rig = Rig::tuned(Platform::Mac, |options| {
+        options.layout = Layout::CommandLists;
+        options.own_areas = true;
+        options.areas = vec![Area::new("menus", "Menus", |def| !is_tool(def)).tree().key_rows()];
+    });
+    rig.shared.borrow_mut().km.assign(&CommandRef::from("file.save"), Binding::parse("F2").expect("a chord"), Policy::Keep).expect("assigns");
+    rig.pass();
+    assert!(rig.has("Bring to Front"), "a command under a submenu is listed");
+    let saves = rig.fixture.tree().update().nodes.iter().filter(|(_, node)| node.label() == Some("Save")).count();
+    assert_eq!(saves, 1, "Save is listed once");
 }
