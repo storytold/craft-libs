@@ -9,10 +9,12 @@ use craft_host::target::Os;
 use craft_timeline::ui::stack::Tracks;
 use craft_timeline::ui::{ClipLane, HeaderColumns, TimeKeys, TimelineView, TimelineWords, TrackRow, TrackStack};
 use craft_timeline::{ClipInfo, Division, FrameRate, Tick, TimeDivisions, TimeFormat, TimeRange, TimeView, TrackId, TrackInfo, TrackKind};
-use craft_ui::contract::{Bind, CollectionEvent, ShowCollection as _, ShowContainer as _};
+use craft_ui::contract::{Bind, CollectionEvent, CommandSet, Props as _, ShowCollection as _, ShowContainer as _, Sizing};
+use craft_ui::layout_components::Stack;
+use craft_ui::runtime::commands::Commands as _;
 use craft_ui::runtime::env::{Direction, Env};
 use craft_ui::testing::{Fixture, trial};
-use egui::{Id, Key, Modifiers, vec2};
+use egui::{Id, Key, Modifiers, Ui, vec2};
 
 const ROOM: egui::Vec2 = vec2(800.0, 300.0);
 const POINTS_PER_SECOND: f64 = 60.0;
@@ -88,17 +90,38 @@ struct Rig {
     stack: Rc<Cell<Option<Id>>>,
     /// While set, every frame runs its first pass again.
     rerun: Rc<Cell<bool>>,
+    /// How many of the panel's [`PlaylistCommand`]s ran, in a rig that scopes them around the stack.
+    commands: Rc<Cell<usize>>,
+}
+
+/// A host's playlist commands, scoped around the stack and bound to the cell cursor's own keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
+#[command(prefix = "host", scope = "trial.playlist")]
+#[non_exhaustive]
+pub enum PlaylistCommand {
+    #[command(label = "Place", default = "Enter")]
+    Place,
+    #[command(label = "Insert Here", default = "Insert")]
+    InsertHere,
 }
 
 /// Three tracks in a time area over [`Meter`] under `TimeKeys::Cells`, the stack's cursor bound, the stack focused.
 fn cursor_rig(rtl: bool) -> Rig {
+    rig(rtl, false)
+}
+
+/// As [`cursor_rig`]; with `scoped`, the time area stands in a panel scope whose [`PlaylistCommand`]s bind Enter and
+/// Insert.
+fn rig(rtl: bool, scoped: bool) -> Rig {
     let cursor = Rc::new(RefCell::new((Tick::ZERO, DRUMS)));
     let activated = Rc::new(RefCell::new(Vec::new()));
     let stack = Rc::new(Cell::new(None));
     let rerun = Rc::new(Cell::new(false));
     let view = RefCell::new(TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
-    let (shown_cursor, shown_activated, shown_stack, again) = (cursor.clone(), activated.clone(), stack.clone(), rerun.clone());
-    let mut fixture = Fixture::new(move |ui| {
+    let commands = Rc::new(Cell::new(0));
+    let (shown_cursor, shown_activated, shown_stack, again, ran) =
+        (cursor.clone(), activated.clone(), stack.clone(), rerun.clone(), commands.clone());
+    let show = move |ui: &mut Ui| {
         let tracks = [track(BASS, "Bass"), track(DRUMS, "Drums"), track(KEYS, "Keys")];
         let header = HeaderColumns::measure(ui, &tracks, None, 0.0);
         let words = Env::of(ui).words::<TimelineWords>();
@@ -134,6 +157,19 @@ fn cursor_rig(rtl: bool) -> Rig {
         if again.get() && ui.ctx().current_pass_index() == 0 {
             ui.ctx().request_discard("the trial runs the input pass again");
         }
+    };
+    let mut fixture = Fixture::new(move |ui| {
+        if !scoped {
+            show(ui);
+            return;
+        }
+        let room = ui.max_rect();
+        Stack::new().sizing(Sizing::Fill).command_scope(<PlaylistCommand as CommandSet>::SCOPE).show_at(ui, room, |ui, cx| {
+            while cx.take_command::<PlaylistCommand>().is_some() {
+                ran.set(ran.get() + 1);
+            }
+            show(ui);
+        });
     });
     // Linux's word step is Ctrl with the arrow, the coarser move the cursor takes for a bar.
     fixture.os(Os::Linux).room(ROOM);
@@ -141,7 +177,7 @@ fn cursor_rig(rtl: bool) -> Rig {
         fixture.direction(Direction::Rtl);
     }
     fixture.settle();
-    let mut rig = Rig { fixture, cursor, activated, stack, rerun };
+    let mut rig = Rig { fixture, cursor, activated, stack, rerun, commands };
     rig.focus();
     rig
 }
@@ -209,6 +245,25 @@ fn space_on_the_focused_stack_runs_the_apps_command() {
     assert!(fired.iter().any(|fired| fired.command.id == PLAY), "Space ran the app's command: {fired:?}");
     assert_eq!((rig.at(), rig.fixture.focused_stop()), (before, focused), "and left the cursor and the focus where they were");
     assert!(rig.activated.borrow().is_empty(), "and activated no row");
+}
+
+/// Regression (L-240): the focused stack took Enter and Insert itself, so a panel command bound to them around the
+/// stack (LoopCraft's playlist.cursorPlace) never ran. Bound, each runs its command and the stack reports no
+/// activation; with nothing bound, Insert reports the cursor on its row as Enter does.
+#[trial]
+fn enter_and_insert_run_a_panel_command_bound_to_them_and_otherwise_report_the_cursor() {
+    let mut scoped = rig(false, true);
+    for key in [Key::Enter, Key::Insert] {
+        let before = scoped.commands.get();
+        scoped.fixture.key(key, Modifiers::NONE);
+        scoped.fixture.settle();
+        assert!(scoped.commands.get() > before, "{key:?} ran the panel command bound to it");
+    }
+    assert!(scoped.activated.borrow().is_empty(), "and the stack reported no activation: {:?}", scoped.activated.borrow());
+    let mut plain = cursor_rig(false);
+    plain.fixture.key(Key::Insert, Modifiers::NONE);
+    plain.fixture.settle();
+    assert_eq!(plain.activated.borrow().len(), 1, "with no command bound, Insert reports the cursor on its row");
 }
 
 /// A step at the exact start of a cell goes to the cell before, not the same one; the word step goes by bar; Up and

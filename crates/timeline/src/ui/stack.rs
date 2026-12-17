@@ -24,7 +24,7 @@ use craft_behavior::{
     Intent, ItemSource, MarqueeSelect, Metrics, Mixed, NavMove, PartKey, PressPhase, Proposal, ScrollPos, Selection, SelectionChange, Sense,
     SizeHint, SpanLayout, Wheel, WheelNotch, WheelPhase,
 };
-use craft_keymap::{Key, Mods};
+use craft_keymap::{Chord, Key, Mods};
 use craft_theme::{ControlSize, Opacity, Variant};
 use craft_ui::buttons::{ActiveLook, IconButton, SwitchMeaning, ToggleButton};
 use craft_ui::contract::{
@@ -39,10 +39,13 @@ use craft_ui::runtime::access::PopupKind;
 use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::{Env, Label};
-use craft_ui::runtime::focus::KeyUse;
+use craft_ui::runtime::focus::{ActivateKeys, KeyUse};
 use craft_ui::style::{ComponentStyle, DataColor, Flags, FocusLook, GlyphRole, Stateful, StyleColor, StyleCx, TextLook, TypeRole, UiTokens};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Ui, Vec2};
 use std::sync::Arc;
+
+/// Insert on the cell cursor, which reports it as Enter does.
+const INSERT: Chord = Chord::plain(Key::Insert);
 
 /// The colour strip: a click on it opens the label menu.
 pub const STRIP: ColumnKey = ColumnKey::new("strip");
@@ -845,7 +848,8 @@ pub struct TrackEvent {
     /// turned this pass.
     pub height_steps: EditEvents<(f32, bool)>,
     /// Enter or Insert on the stack's cell cursor (`TrackStack::cursor`): the time of the cursor's cell, reported on the
-    /// cursor's row.
+    /// cursor's row. A key that the host's keymap binds to a panel command around the stack runs that command instead
+    /// and reports nothing here.
     pub activate_at: Option<Tick>,
     /// A press the lock or the host's `allows` refused.
     pub refused: bool,
@@ -905,7 +909,7 @@ pub struct TrackStack<'a> {
     /// The cell cursor: the time and the track the keyboard cursor stands at. It moves and paints only inside a
     /// `TimelineView` with divisions under `TimeKeys::Cells`, where the stack, holding focus, takes the arrows: Left
     /// and Right step one cell (by bar with the coarser step, Ctrl or Option), Up and Down one row; Enter or Insert
-    /// reports `TrackEvent::activate_at` on the cursor's row.
+    /// reports `TrackEvent::activate_at` on the cursor's row, unless a panel command around the stack is bound to it.
     #[prop]
     cursor: Option<Bind<'a, (Tick, TrackId)>>,
     /// What Alt+wheel over a row does, read this pass from the `TimelineView` around the stack (`alt_wheel`): under
@@ -1066,8 +1070,13 @@ impl<'a> TrackStack<'a> {
             };
             (at, row) = cell_cursor::step(at, row, step, &*divisions, &rows);
         }
-        let entered = cx.activation().is_some_and(|activation| activation.by_key) || cx.intents().take(Intent::Activate);
-        let inserted = cx.intents().take_release(Key::Insert).is_some();
+        // Enter and Insert are a panel command's when the host's keymap binds one to them around the stack: Enter then
+        // arrives as no `Submit` (`TrackStack::keys`), and Insert is claimed only while no such command binds it.
+        let entered = cx.intents().take(Intent::Submit);
+        let inserted = cx.take_claimed(INSERT);
+        if cx.is_focused() && !craft_ui::runtime::commands::binds_scoped(&cx.ctx, &INSERT) {
+            cx.claim(INSERT);
+        }
         if (at, row) != start {
             // A cursor move is no edit of the document: it names no undo step.
             let event = EditEvent::set(Mixed::Same(start), (at, row), Arc::from(""), None);
@@ -1090,6 +1099,12 @@ impl Component for TrackStack<'_> {
 
     fn style(_: &StyleCx<'_>, _: TrackStackStyleKey) -> TrackStackStyle {
         TrackStackStyle { metrics: Metrics::new() }
+    }
+
+    /// While the cell cursor is live, Enter is the cursor's, not the rows' activation: a panel command around the
+    /// stack that binds it runs instead, and otherwise it arrives as `Submit`, which the stack takes.
+    fn keys(&self) -> KeyUse {
+        if self.items.item_keys == ItemKeys::Cursor { Self::KEYS.with_activate(ActivateKeys::Neither).with_submits() } else { Self::KEYS }
     }
 
     /// The cell cursor's place, in the host's `cursor_words`.

@@ -2306,8 +2306,10 @@ pub fn bound_around<S: CommandSet>(ctx: &Context, at: Id, around: &CommandChain,
 }
 
 /// Whether the keymap binds `chord` to an enabled scoped command of the focused component's command chain, matched
-/// as the key stage matches the press. A key the focused stop would activate with is left to that command.
-pub(crate) fn binds_scoped(ctx: &Context, chord: &Chord) -> bool {
+/// as the key stage matches the press. A key the focused stop would activate with is left to that command, and a
+/// component that takes a key of its own only while no panel command takes it (a timeline stack's Insert) claims the
+/// key only while this is `false`. The chain is the one the focused component recorded in its last pass.
+pub fn binds_scoped(ctx: &Context, chord: &Chord) -> bool {
     let viewport = pass::current_viewport(ctx);
     let focused = focus::record(ctx, viewport).focused;
     let layout = keys::layout_of(ctx);
