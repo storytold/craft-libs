@@ -1851,6 +1851,8 @@ fn a_face_of_a_collection_loads_alone_from_its_own_tables() {
     let face = faces.iter().find(|f| f.index == 1).unwrap();
     let alone = cat.load_single(face).unwrap();
     assert!(alone.bytes.len() < ttc.len(), "only the face's tables are read");
+    let sum = alone.bytes.as_chunks::<4>().0.iter().fold(0u32, |sum, word| sum.wrapping_add(u32::from_be_bytes(*word)));
+    assert_eq!(sum, 0xB1B0_AFBA, "the rebuilt font's checksum adjustment matches its layout");
     let (alone, whole) = (skrifa::FontRef::from_index(&alone.bytes, alone.index).unwrap(), skrifa::FontRef::new(&ubuntu).unwrap());
     assert_eq!(alone.maxp().unwrap().num_glyphs(), whole.maxp().unwrap().num_glyphs());
     assert!(alone.charmap().mappings().eq(whole.charmap().mappings()), "the face maps the same characters to the same glyphs");

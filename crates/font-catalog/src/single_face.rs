@@ -70,12 +70,27 @@ pub(crate) fn read<R: Read + Seek>(file: &mut R, len: u64, index: u32, max: u64)
         out[8..12].copy_from_slice(&to.to_be_bytes());
         out[12..].copy_from_slice(&size.to_be_bytes());
     }
-    for (from, to, size) in placed {
+    for &(from, to, size) in &placed {
         let range = usize::try_from(to).ok().zip(usize::try_from(to + size).ok()).ok_or(FontFileError::NotAFont)?;
         let table = font.get_mut(range.0..range.1).ok_or(FontFileError::NotAFont)?;
         at(from, table)?;
     }
+    let head = records.iter().zip(&placed).find(|(record, (_, _, size))| record.starts_with(b"head") && *size >= 12).map(|(_, (_, to, _))| *to);
+    adjust_checksum(&mut font, head);
     Ok(font)
+}
+
+/// Sets `head.checkSumAdjustment` of `font`, whose `head` table starts at `head`, for the font as laid out: 0xB1B0AFBA
+/// less the wrapping sum of the font's big-endian 32-bit words with the adjustment zeroed (OpenType, "Calculating
+/// checksums"). Each table's own checksum stays: `head`'s is taken with the adjustment zeroed.
+fn adjust_checksum(font: &mut [u8], head: Option<u64>) {
+    let Some(range) = head.and_then(|to| usize::try_from(to).ok()).and_then(|to| Some(to.checked_add(8)?..to.checked_add(12)?)) else { return };
+    let Some(adjustment) = font.get_mut(range.clone()) else { return };
+    adjustment.fill(0);
+    let sum = font.as_chunks::<4>().0.iter().fold(0u32, |sum, word| sum.wrapping_add(u32::from_be_bytes(*word)));
+    if let Some(adjustment) = font.get_mut(range) {
+        adjustment.copy_from_slice(&0xB1B0_AFBAu32.wrapping_sub(sum).to_be_bytes());
+    }
 }
 
 /// The first 12 bytes of a table directory of `tables` tables, with its binary search fields.
