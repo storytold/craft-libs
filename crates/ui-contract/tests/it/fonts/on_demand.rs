@@ -1021,6 +1021,8 @@ fn candidates_with_collapsed_outlines_are_skipped_for_the_next_usable_font() {
     assert_eq!(SystemCandidates.covers(&collapsed, 'ع'), None, "collapsed zero-length contour must not cover");
     assert_eq!(SystemCandidates.covers(&flat_horiz, 'ع'), None, "zero-height contour must not cover");
     assert_eq!(SystemCandidates.covers(&flat_vert, 'ع'), None, "zero-width contour must not cover");
+    let diagonal = super::synthetic_flat_ttf("DiagonalArabic", 'ع', 500, 500);
+    assert_eq!(SystemCandidates.covers(&diagonal, 'ع'), None, "a contour that retraces a diagonal has no area and must not cover");
     let collapsed_path = write("collapsed-arabic.ttf", &collapsed);
     let flat_horiz_path = write("flat-horiz-arabic.ttf", &flat_horiz);
     let flat_vert_path = write("flat-vert-arabic.ttf", &flat_vert);
